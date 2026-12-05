@@ -8,6 +8,9 @@ from transformers import Qwen2Config
 
 from llm_dag_tracer import (
   GraphIR,
+  discover_components,
+  discover_components_json,
+  extract_bundle,
   extract_from_config_json,
   extract_graph,
   extract_graph_json,
@@ -314,3 +317,107 @@ def test_cli_enrichment_toggle_and_model_explorer_attrs(
 
   with pytest.raises(ValueError, match="GGUF-only repository"):
     extract_graph_json(str(gguf_dir))
+
+
+def test_discover_components_across_repo_kinds(tmp_path: Path) -> None:
+  tf_dir = tmp_path / "qwen_repo"
+  tf_dir.mkdir()
+  (tf_dir / "config.json").write_text(_sample_qwen_cfg().to_json_string(), encoding="utf-8")
+  tf_info = json.loads(discover_components_json(tf_dir))
+  assert tf_info["repo_kind"] == "transformers"
+  assert tf_info["components"] == ["auto"]
+  assert tf_info["pipeline_class"] is None
+
+  diff_dir = tmp_path / "diff_repo"
+  diff_dir.mkdir()
+  (diff_dir / "model_index.json").write_text(
+    json.dumps({
+      "_class_name": "FluxPipeline",
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"],
+      "text_encoder": ["transformers", "CLIPTextModel"],
+      "tokenizer": ["transformers", "CLIPTokenizer"],
+      "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+    }),
+    encoding="utf-8",
+  )
+  diff_info = discover_components(diff_dir)
+  assert diff_info["repo_kind"] == "diffusers"
+  assert diff_info["pipeline_class"] == "FluxPipeline"
+  assert diff_info["components"] == ["text_encoder", "transformer", "vae_encoder", "vae_decoder"]
+
+  lerobot_dir = tmp_path / "act_repo"
+  lerobot_dir.mkdir()
+  (lerobot_dir / "config.json").write_text(
+    json.dumps({"type": "act", "input_features": {}, "output_features": {}}),
+    encoding="utf-8",
+  )
+  lr_info = discover_components(lerobot_dir)
+  assert lr_info["repo_kind"] == "lerobot"
+  assert lr_info["lerobot_policy_type"] == "act"
+  assert lr_info["components"] == ["policy"]
+
+  adapter_dir = tmp_path / "lora_repo"
+  adapter_dir.mkdir()
+  (adapter_dir / "adapter_config.json").write_text(
+    json.dumps({"peft_type": "LORA", "r": 8, "lora_alpha": 16}),
+    encoding="utf-8",
+  )
+  with pytest.raises(ValueError, match="base_model_name_or_path"):
+    discover_components(adapter_dir)
+  lora_info = discover_components(adapter_dir, base_model=tf_dir)
+  assert lora_info["repo_kind"] == "peft_adapter"
+  assert lora_info["base_model"] == str(tf_dir)
+  assert lora_info["components"] == ["auto"]
+
+  gguf_dir = tmp_path / "gguf_repo"
+  gguf_dir.mkdir()
+  (gguf_dir / "model.gguf").write_bytes(b"GGUF")
+  with pytest.raises(ValueError, match="GGUF-only repository"):
+    discover_components(gguf_dir)
+
+
+def test_extract_bundle_single_pass_and_config_json(monkeypatch: pytest.MonkeyPatch) -> None:
+  import llm_dag_tracer as pkg
+
+  calls = 0
+  orig_trace_model = pkg.trace_model
+
+  def counting_trace_model(*args: object, **kwargs: object) -> GraphIR:
+    nonlocal calls
+    calls += 1
+    return orig_trace_model(*args, **kwargs)  # type: ignore[arg-type]
+
+  monkeypatch.setattr(pkg, "trace_model", counting_trace_model)
+
+  cfg_text = _sample_qwen_cfg().to_json_string()
+  bundle = extract_bundle(
+    config_json=cfg_text,
+    model_id="inline/qwen-bundle",
+    modes=("prefill", "decode"),
+    seq_len=8,
+    cache_len=16,
+    include_model_explorer=True,
+    include_node_data=True,
+    indent=None,
+  )
+  # Exactly one trace_model invocation per requested mode even with both ME + NodeData enabled.
+  assert calls == 2
+  assert len(bundle["irs_json"]) == 2
+  irs = [GraphIR.model_validate_json(raw) for raw in bundle["irs_json"]]
+  assert [ir.trace.mode for ir in irs] == ["prefill", "decode"]
+  assert all(ir.model.model_id == "inline/qwen-bundle" for ir in irs)
+
+  me = json.loads(bundle["model_explorer_json"])
+  assert len(me["graphs"]) == 2
+  flops_nd = json.loads(bundle["node_data_flops_json"])
+  act_nd = json.loads(bundle["node_data_activation_bytes_json"])
+  assert len(flops_nd) == 2
+  assert len(act_nd) == 2
+
+  with pytest.raises(ValueError, match="exactly one"):
+    extract_bundle()
+  with pytest.raises(ValueError, match="at least one TraceMode"):
+    extract_bundle(config_json=cfg_text, modes=())
+  with pytest.raises(ValueError, match="Unsupported trace mode"):
+    extract_bundle(config_json=cfg_text, modes=("eval",))  # type: ignore[arg-type]

@@ -8,6 +8,7 @@ state so Rust/PyO3 callers can invoke them directly and deserialize via serde.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -55,7 +56,7 @@ from llm_dag_tracer.schema import (
   TraceMode,
   WeightSpec,
 )
-from llm_dag_tracer.tracer import trace_components, trace_model
+from llm_dag_tracer.tracer import discover_components, trace_components, trace_model
 
 __version__ = "0.7.0"
 
@@ -85,6 +86,9 @@ __all__ = [
   "TraceConfig",
   "TraceMode",
   "WeightSpec",
+  "discover_components",
+  "discover_components_json",
+  "extract_bundle",
   "extract_components",
   "extract_components_model_explorer_json",
   "extract_from_config_json",
@@ -358,6 +362,132 @@ def extract_from_config_json(
   if output_format == "ir":
     return to_graph_ir_json(ir, indent=indent)
   raise ValueError(f"Unsupported output_format: {output_format}")
+
+
+def discover_components_json(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  base_model: str | Path | None = None,
+  trust_remote_code: bool = False,
+  indent: int | None = None,
+) -> str:
+  """Pure string-out API returning repo classification and traceable components JSON."""
+  info = discover_components(
+    model_source,
+    base_model=base_model,
+    trust_remote_code=trust_remote_code,
+    require_optional_deps=False,
+  )
+  return json.dumps(info, indent=indent, ensure_ascii=False)
+
+
+def extract_bundle(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig | None = None,
+  *,
+  config_json: str | None = None,
+  model_id: str | None = None,
+  modes: Sequence[TraceMode] = ("prefill",),
+  component: str = "text",
+  granularity: Granularity = "module",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 128,
+  fold_layers: bool = True,
+  dtype: str | None = None,
+  attn_implementation: str = "sdpa",
+  trust_remote_code: bool = False,
+  enrich: bool = True,
+  all_shards: bool = False,
+  base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
+  include_model_explorer: bool = True,
+  include_node_data: bool = False,
+  ir_indent: int | None = None,
+  indent: int | None = 2,
+) -> dict[str, Any]:
+  """Single-pass tracer returning GraphIR JSON list plus optional Model Explorer/NodeData JSON."""
+  if (model_source is None) == (config_json is None):
+    raise ValueError("Specify exactly one of `model_source` or `config_json`.")
+  mode_list = list(modes)
+  if not mode_list:
+    raise ValueError("`modes` must contain at least one TraceMode ('prefill' or 'decode').")
+  for mode in mode_list:
+    if mode not in ("prefill", "decode"):
+      raise ValueError(f"Unsupported trace mode: {mode!r}")
+
+  effective_source: str | Path | dict[str, Any] | PretrainedConfig
+  effective_enrich = enrich
+  if config_json is not None:
+    cfg, _ = load_config_json(config_json, model_id=model_id)
+    effective_source = cfg
+    effective_enrich = False
+  else:
+    assert model_source is not None
+    effective_source = model_source
+
+  traced_irs: list[GraphIR] = []
+  for mode in mode_list:
+    if component == "all":
+      batch_irs = trace_components(
+        effective_source,
+        mode=mode,
+        granularity=granularity,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        cache_len=cache_len,
+        fold_layers=fold_layers,
+        dtype=dtype,
+        attn_implementation=attn_implementation,
+        trust_remote_code=trust_remote_code,
+        enrich=effective_enrich,
+        all_shards=all_shards,
+        base_model=base_model,
+        height=height,
+        width=width,
+        num_frames=num_frames,
+      )
+    else:
+      batch_irs = [
+        trace_model(
+          effective_source,
+          mode=mode,
+          component=component,
+          granularity=granularity,
+          batch_size=batch_size,
+          seq_len=seq_len,
+          cache_len=cache_len,
+          fold_layers=fold_layers,
+          dtype=dtype,
+          attn_implementation=attn_implementation,
+          trust_remote_code=trust_remote_code,
+          enrich=effective_enrich,
+          all_shards=all_shards,
+          base_model=base_model,
+          height=height,
+          width=width,
+          num_frames=num_frames,
+        )
+      ]
+    traced_irs.extend(batch_irs)
+
+  return {
+    "irs_json": [to_graph_ir_json(ir, indent=ir_indent) for ir in traced_irs],
+    "model_explorer_json": (
+      to_model_explorer_json(traced_irs, indent=indent) if include_model_explorer else None
+    ),
+    "node_data_flops_json": (
+      to_model_explorer_node_data_json(traced_irs, metric="flops", indent=indent)
+      if include_node_data
+      else None
+    ),
+    "node_data_activation_bytes_json": (
+      to_model_explorer_node_data_json(traced_irs, metric="activation_bytes", indent=indent)
+      if include_node_data
+      else None
+    ),
+  }
 
 
 def graph_ir_json_schema(indent: int | None = 2) -> str:

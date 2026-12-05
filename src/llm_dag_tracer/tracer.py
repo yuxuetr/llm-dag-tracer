@@ -1083,6 +1083,87 @@ def trace_model(
     return ir
 
 
+def discover_components(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  base_model: str | Path | None = None,
+  trust_remote_code: bool = False,
+  require_optional_deps: bool = False,
+) -> dict[str, Any]:
+  """Discovers repo kind, pipeline metadata, and traceable sub-component names without tracing."""
+  cfg_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
+  target_components: list[str] | None = None
+  repo_kind = "transformers"
+  pipeline_class: str | None = None
+  lerobot_policy_type: str | None = None
+  resolved_base_model: str | None = None
+  source_label = (
+    str(model_source)
+    if isinstance(model_source, (str, Path))
+    else str(getattr(model_source, "_name_or_path", "") or "inline")
+  )
+
+  if base_model is not None:
+    cfg_source = base_model
+    resolved_base_model = str(base_model)
+    if isinstance(model_source, (str, Path)):
+      local_path = Path(str(model_source)).expanduser()
+      if (local_path.is_file() and local_path.name == "adapter_config.json") or (
+        local_path.is_dir()
+        and (local_path / "adapter_config.json").is_file()
+        and not (local_path / "config.json").is_file()
+      ):
+        repo_kind = "peft_adapter"
+  elif _should_probe_source(model_source) and isinstance(model_source, (str, Path)):
+    probe = probe_repository(model_source)
+    source_label = probe.source
+    repo_kind = probe.repo_kind
+    pipeline_class = probe.pipeline_class
+    lerobot_policy_type = probe.lerobot_policy_type
+    if probe.repo_kind == "gguf" or probe.is_jax_only:
+      raise ValueError(format_unsupported_repo_error(probe))
+    if probe.repo_kind == "lerobot":
+      if require_optional_deps:
+        from llm_dag_tracer.lerobot_loader import _require_lerobot
+
+        _require_lerobot(probe)
+      target_components = ["policy"]
+    elif probe.repo_kind == "diffusers":
+      from llm_dag_tracer.diffusers_loader import (
+        _require_diffusers,
+        list_diffusers_traceable_components,
+      )
+
+      if require_optional_deps:
+        _require_diffusers(probe)
+      target_components = list_diffusers_traceable_components(
+        probe.diffusers_components
+      )
+    elif probe.repo_kind == "peft_adapter":
+      adapter_info, _, _ = load_adapter_info(probe)
+      if adapter_info and adapter_info.base_model_name_or_path:
+        cfg_source = adapter_info.base_model_name_or_path
+        resolved_base_model = adapter_info.base_model_name_or_path
+      else:
+        raise ValueError(
+          f"PEFT adapter '{probe.source}' does not declare base_model_name_or_path; "
+          "pass --base-model to resolve traceable components."
+        )
+
+  if target_components is None:
+    root_cfg, _ = load_config(cfg_source, trust_remote_code=trust_remote_code)
+    target_components = list_traceable_components(root_cfg)
+
+  return {
+    "source": source_label,
+    "repo_kind": repo_kind,
+    "pipeline_class": pipeline_class,
+    "lerobot_policy_type": lerobot_policy_type,
+    "base_model": resolved_base_model,
+    "components": target_components,
+  }
+
+
 def trace_components(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
@@ -1105,36 +1186,13 @@ def trace_components(
 ) -> list[GraphIR]:
   """Traces multiple sub-components of a transformers or Diffusers repo into GraphIRs."""
   if components is None:
-    cfg_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
-    target_components: list[str] | None = None
-    if base_model is not None:
-      cfg_source = base_model
-    elif _should_probe_source(model_source) and isinstance(model_source, (str, Path)):
-      probe = probe_repository(model_source)
-      if probe.repo_kind == "gguf" or probe.is_jax_only:
-        raise ValueError(format_unsupported_repo_error(probe))
-      if probe.repo_kind == "lerobot":
-        from llm_dag_tracer.lerobot_loader import _require_lerobot
-
-        _require_lerobot(probe)
-        target_components = ["policy"]
-      elif probe.repo_kind == "diffusers":
-        from llm_dag_tracer.diffusers_loader import (
-          _require_diffusers,
-          list_diffusers_traceable_components,
-        )
-
-        _require_diffusers(probe)
-        target_components = list_diffusers_traceable_components(
-          probe.diffusers_components
-        )
-      elif probe.repo_kind == "peft_adapter":
-        adapter_info, _, _ = load_adapter_info(probe)
-        if adapter_info and adapter_info.base_model_name_or_path:
-          cfg_source = adapter_info.base_model_name_or_path
-    if target_components is None:
-      root_cfg, _ = load_config(cfg_source, trust_remote_code=trust_remote_code)
-      target_components = list_traceable_components(root_cfg)
+    discovered = discover_components(
+      model_source,
+      base_model=base_model,
+      trust_remote_code=trust_remote_code,
+      require_optional_deps=True,
+    )
+    target_components: list[str] = list(discovered["components"])
   else:
     target_components = list(components)
 

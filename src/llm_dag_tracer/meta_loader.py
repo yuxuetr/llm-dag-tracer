@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import importlib
 import inspect
 import json
+import math
 import re
+import types
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +17,13 @@ from typing import Any, Literal
 
 import torch
 from torch import nn
-from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, PretrainedConfig
+from transformers import (
+  AutoConfig,
+  AutoModel,
+  AutoModelForCausalLM,
+  AutoModelForSpeechSeq2Seq,
+  PretrainedConfig,
+)
 from transformers.cache_utils import (
   CacheLayerMixin,
   DynamicCache,
@@ -176,6 +185,79 @@ def _is_standalone_vision_config(cfg: PretrainedConfig) -> bool:
   )
 
 
+_MEL_AUDIO_MODEL_TYPES: frozenset[str] = frozenset({
+  "ast",
+  "audio_spectrogram_transformer",
+  "clap_audio_model",
+  "parakeet_ctc",
+  "parakeet_encoder",
+  "qwen2_5_omni_audio_encoder",
+  "qwen2_audio_encoder",
+  "qwen3_asr_encoder",
+  "qwen3_omni_moe_audio_encoder",
+  "seamless_m4t",
+  "seamless_m4t_v2",
+  "speech_to_text",
+  "voxtral_encoder",
+  "whisper",
+})
+
+_WAVEFORM_CODEC_MODEL_TYPES: frozenset[str] = frozenset({
+  "dac",
+  "encodec",
+  "mimi",
+  "mimi_decoder",
+  "mimi_encoder",
+  "xcodec",
+  "xcodec2",
+})
+
+_DIRECT_AUDIO_MODEL_CLASSES: dict[str, tuple[str, str]] = {
+  "qwen2_5_omni_audio_encoder": (
+    "transformers.models.qwen2_5_omni.modeling_qwen2_5_omni",
+    "Qwen2_5OmniAudioEncoder",
+  ),
+  "qwen3_omni_moe_audio_encoder": (
+    "transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe",
+    "Qwen3OmniMoeAudioEncoder",
+  ),
+}
+
+
+def _is_mel_audio_config(cfg: PretrainedConfig) -> bool:
+  model_type = str(getattr(cfg, "model_type", ""))
+  if hasattr(cfg, "num_mel_bins") or model_type in _MEL_AUDIO_MODEL_TYPES:
+    return True
+  return hasattr(cfg, "max_source_positions") and hasattr(cfg, "encoder_layers")
+
+
+def _is_waveform_codec_config(cfg: PretrainedConfig) -> bool:
+  model_type = str(getattr(cfg, "model_type", ""))
+  if model_type in _WAVEFORM_CODEC_MODEL_TYPES:
+    return True
+  return (
+    hasattr(cfg, "upsampling_ratios")
+    and hasattr(cfg, "audio_channels")
+    and hasattr(cfg, "codebook_size")
+  )
+
+
+def _is_waveform_encoder_config(cfg: PretrainedConfig) -> bool:
+  return (
+    hasattr(cfg, "conv_dim")
+    and hasattr(cfg, "conv_kernel")
+    and hasattr(cfg, "conv_stride")
+  )
+
+
+def _is_standalone_audio_config(cfg: PretrainedConfig) -> bool:
+  return (
+    _is_mel_audio_config(cfg)
+    or _is_waveform_codec_config(cfg)
+    or _is_waveform_encoder_config(cfg)
+  )
+
+
 def _inherit_root_dtype(
   sub_cfg: PretrainedConfig, root_cfg: PretrainedConfig
 ) -> PretrainedConfig:
@@ -192,12 +274,26 @@ def _inherit_root_dtype(
   return copied
 
 
+def _find_nested_subconfig(
+  root_config: PretrainedConfig, attr: str
+) -> PretrainedConfig | None:
+  sub = getattr(root_config, attr, None)
+  if isinstance(sub, PretrainedConfig):
+    return sub
+  thinker = getattr(root_config, "thinker_config", None)
+  if isinstance(thinker, PretrainedConfig):
+    nested = getattr(thinker, attr, None)
+    if isinstance(nested, PretrainedConfig):
+      return nested
+  return None
+
+
 def select_component_config(
   root_config: PretrainedConfig, component: ComponentKind = "text"
 ) -> tuple[PretrainedConfig, str]:
   """Selects text, vision, or audio sub-config from composite multimodal configs."""
   if component == "vision":
-    sub = getattr(root_config, "vision_config", None)
+    sub = _find_nested_subconfig(root_config, "vision_config")
     if sub is not None:
       return _inherit_root_dtype(sub, root_config), "vision"
     if _is_standalone_vision_config(root_config):
@@ -207,20 +303,29 @@ def select_component_config(
     )
 
   if component == "audio":
-    sub = getattr(root_config, "audio_config", None)
-    if sub is None:
-      raise ValueError(
-        f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no audio_config."
-      )
-    return _inherit_root_dtype(sub, root_config), "audio"
+    for attr in ("audio_config", "audio_encoder"):
+      sub = _find_nested_subconfig(root_config, attr)
+      if sub is not None:
+        return _inherit_root_dtype(sub, root_config), "audio"
+    if _is_standalone_audio_config(root_config):
+      return copy.deepcopy(root_config), "audio"
+    raise ValueError(
+      f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no audio_config or audio_encoder."
+    )
 
   if component in ("text", "auto"):
     for attr in ("text_config", "language_config", "llm_config"):
-      sub = getattr(root_config, attr, None)
-      if isinstance(sub, PretrainedConfig):
+      sub = _find_nested_subconfig(root_config, attr)
+      if sub is not None:
         return _inherit_root_dtype(sub, root_config), "text"
     if component == "auto" and _is_standalone_vision_config(root_config):
       return copy.deepcopy(root_config), "vision"
+    if component == "auto" and _is_standalone_audio_config(root_config):
+      return copy.deepcopy(root_config), "audio"
+    if component == "auto":
+      audio_sub = _find_nested_subconfig(root_config, "audio_encoder")
+      if audio_sub is not None:
+        return _inherit_root_dtype(audio_sub, root_config), "audio"
     return copy.deepcopy(root_config), "text"
 
   raise ValueError(f"Unsupported component: {component}")
@@ -555,7 +660,9 @@ def build_model_metadata(
   if not archs and root_config is not None:
     archs = list(getattr(root_config, "architectures", None) or [])
 
-  hidden_size = getattr(original_config, "hidden_size", None)
+  hidden_size = getattr(original_config, "hidden_size", None) or getattr(
+    original_config, "d_model", None
+  )
   num_heads = getattr(original_config, "num_attention_heads", None)
   head_dim = getattr(original_config, "head_dim", None)
   if head_dim is None and isinstance(hidden_size, int) and isinstance(num_heads, int) and num_heads > 0:
@@ -570,6 +677,13 @@ def build_model_metadata(
   if quantization is None:
     quantization = extract_quantization_info(original_config, root_config)
 
+  intermediate_size = (
+    getattr(original_config, "intermediate_size", None)
+    or getattr(original_config, "encoder_ffn_dim", None)
+    or getattr(original_config, "ffn_dim", None)
+    or getattr(original_config, "d_ff", None)
+  )
+
   return ModelMetadata(
     model_id=model_id,
     model_type=str(getattr(original_config, "model_type", "unknown")),
@@ -582,7 +696,7 @@ def build_model_metadata(
     num_attention_heads=num_heads,
     num_key_value_heads=num_kv_heads,
     head_dim=head_dim,
-    intermediate_size=getattr(original_config, "intermediate_size", None),
+    intermediate_size=intermediate_size,
     num_experts=_get_num_experts(original_config),
     num_experts_per_tok=getattr(original_config, "num_experts_per_tok", None),
     layer_types=layer_types,
@@ -870,6 +984,330 @@ class NaViTVisionWrapper(nn.Module):
     return out[0]
 
 
+def _freeze_static_conv_padding(model: nn.Module) -> None:
+  """Converts 0-d scalar integer conv padding buffers (EnCodec/Mimi) to Python ints.
+
+  Audio codecs like EnCodec and Mimi register `stride`, `kernel_size`, and
+  `padding_total` as 0-d int64 buffers. Moving those to `meta` makes `torch.export`
+  treat padding math as unbacked symbolic expressions (`Sym(u0)`). Replacing them
+  with exact Python ints keeps every conv/attention shape 100% static.
+  """
+  padding_attrs = (
+    "stride",
+    "kernel_size",
+    "padding_total",
+    "padding_left",
+    "padding_right",
+  )
+  for sub in model.modules():
+    if hasattr(sub, "_get_extra_padding_for_conv1d"):
+      raw_stride = getattr(sub, "stride", None)
+      raw_kernel = getattr(sub, "kernel_size", None)
+      raw_padding = getattr(sub, "padding_total", None)
+      if raw_stride is None or raw_kernel is None or raw_padding is None:
+        continue
+      stride_val = (
+        int(raw_stride.item()) if isinstance(raw_stride, torch.Tensor) else int(raw_stride)
+      )
+      kernel_val = (
+        int(raw_kernel.item()) if isinstance(raw_kernel, torch.Tensor) else int(raw_kernel)
+      )
+      padding_val = (
+        int(raw_padding.item()) if isinstance(raw_padding, torch.Tensor) else int(raw_padding)
+      )
+      for attr in padding_attrs:
+        buf = sub._buffers.get(attr)
+        if buf is not None and buf.ndim == 0 and not buf.is_floating_point():
+          sub._buffers.pop(attr)
+          setattr(sub, attr, int(buf.item()))
+
+      def _static_extra_padding(
+        _self: nn.Module,
+        hidden_states: torch.Tensor,
+        _s: int = stride_val,
+        _k: int = kernel_val,
+        _p: int = padding_val,
+      ) -> int:
+        length = int(hidden_states.shape[-1])
+        n_frames = math.ceil((length - _k + _p) / _s + 1) - 1
+        ideal_length = n_frames * _s + _k - _p
+        return ideal_length - length
+
+      sub._get_extra_padding_for_conv1d = types.MethodType(  # type: ignore[method-assign]
+        _static_extra_padding, sub
+      )
+    elif type(sub).__name__.endswith("ConvTranspose1d"):
+      for attr in padding_attrs:
+        buf = sub._buffers.get(attr)
+        if buf is not None and buf.ndim == 0 and not buf.is_floating_point():
+          sub._buffers.pop(attr)
+          setattr(sub, attr, int(buf.item()))
+
+
+def _call_from_config_with_attn_fallback(
+  auto_cls: Any,
+  traced_cfg: PretrainedConfig,
+  *,
+  trust_remote_code: bool = False,
+) -> nn.Module:
+  """Calls `auto_cls.from_config`, falling back to `eager` if the model lacks SDPA support."""
+  try:
+    return auto_cls.from_config(
+      traced_cfg, trust_remote_code=trust_remote_code
+    ).eval()
+  except ValueError as exc:
+    msg = str(exc)
+    if (
+      "does not support an attention implementation" in msg
+      and getattr(traced_cfg, "_attn_implementation", None) != "eager"
+    ):
+      traced_cfg._attn_implementation = "eager"
+      return auto_cls.from_config(
+        traced_cfg, trust_remote_code=trust_remote_code
+      ).eval()
+    raise
+
+
+def _instantiate_audio_model(
+  traced_cfg: PretrainedConfig,
+  *,
+  trust_remote_code: bool = False,
+) -> nn.Module:
+  """Instantiates an audio model config on meta, including non-AutoModel omni towers."""
+  for auto_cls in (AutoModel, AutoModelForSpeechSeq2Seq):
+    try:
+      return _call_from_config_with_attn_fallback(
+        auto_cls, traced_cfg, trust_remote_code=trust_remote_code
+      )
+    except ValueError as exc:
+      if "Unrecognized configuration class" not in str(exc):
+        raise
+
+  model_type = str(getattr(traced_cfg, "model_type", ""))
+  direct = _DIRECT_AUDIO_MODEL_CLASSES.get(model_type)
+  if direct is not None:
+    mod_path, cls_name = direct
+    mod = importlib.import_module(mod_path)
+    cls = getattr(mod, cls_name)
+    return cls(traced_cfg).eval()
+
+  raise ValueError(
+    f"Unsupported audio config '{type(traced_cfg).__name__}' (model_type='{model_type}')."
+  )
+
+
+def _positive_int_from_dict(
+  data: dict[str, Any] | None, key: str
+) -> int | None:
+  if not isinstance(data, dict):
+    return None
+  val = data.get(key)
+  if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+    return val
+  return None
+
+
+class AudioWrapper(nn.Module):
+  """Explicit tensor-in, tensor-out wrapper for Mel spectrogram and raw waveform models."""
+
+  def __init__(
+    self,
+    model: nn.Module,
+    *,
+    input_kwarg: Literal["input_features", "input_values"],
+    call_method: Literal["forward", "encode"] = "forward",
+  ) -> None:
+    super().__init__()
+    self.m = model
+    self._input_kwarg = input_kwarg
+    self._call_method = call_method
+
+  def forward(self, audio_input: torch.Tensor) -> torch.Tensor:
+    target = self.m.encode if self._call_method == "encode" else self.m
+    out = target(**{self._input_kwarg: audio_input})
+    for attr in ("last_hidden_state", "audio_codes", "audio_values", "pooler_output"):
+      val = getattr(out, attr, None)
+      if isinstance(val, torch.Tensor):
+        return val
+    if isinstance(out, torch.Tensor):
+      return out
+    return out[0]
+
+
+class PackedAudioWrapper(nn.Module):
+  """Static-shape wrapper for chunk-packed audio encoders (e.g. Qwen2.5-Omni audio tower)."""
+
+  def __init__(
+    self,
+    model: nn.Module,
+    *,
+    batch_size: int,
+    feature_size: int,
+    num_frames: int,
+    n_window: int,
+  ) -> None:
+    super().__init__()
+    self.m = model
+    chunk_len = n_window * 2
+    chunks_per_item = max(1, num_frames // chunk_len)
+    self._chunk_len = chunk_len
+    self._feature_size = feature_size
+    self._total_chunks = batch_size * chunks_per_item
+    effective_frames = chunks_per_item * chunk_len
+
+    from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
+      get_audio_cu_seqlens,
+      get_pool_indices,
+      get_valid_indices,
+    )
+
+    feature_lens_cpu = torch.full(
+      (batch_size,), effective_frames, dtype=torch.long
+    )
+    chunk_lengths_cpu = torch.full(
+      (self._total_chunks,), chunk_len, dtype=torch.long
+    )
+    valid_indices_cpu = get_valid_indices(chunk_lengths_cpu)
+    pool_indices_cpu = get_pool_indices(feature_lens_cpu)
+    cu_seqlens_cpu = get_audio_cu_seqlens(chunk_lengths_cpu)
+
+    self.register_buffer(
+      "_feature_lens", feature_lens_cpu.to("meta"), persistent=False
+    )
+    self.register_buffer(
+      "_chunk_lengths", chunk_lengths_cpu.to("meta"), persistent=False
+    )
+    self.register_buffer(
+      "_valid_indices", valid_indices_cpu.to("meta"), persistent=False
+    )
+    self.register_buffer(
+      "_pool_indices", pool_indices_cpu.to("meta"), persistent=False
+    )
+    self._cu_seqlens = _StaticCuSeqlens([int(x) for x in cu_seqlens_cpu.tolist()])
+    after_conv1 = (chunk_len - 1) // 2 + 1
+    self._max_seqlen = int(after_conv1)
+
+  def forward(self, input_features: torch.Tensor) -> torch.Tensor:
+    # input_features: [batch_size, feature_size, total_frames] where total_frames is a multiple of chunk_len.
+    padded_feature = (
+      input_features.transpose(1, 2)
+      .reshape(self._total_chunks, self._chunk_len, self._feature_size)
+      .transpose(1, 2)
+    )
+    out = self.m(
+      input_features=input_features,
+      feature_lens=self._feature_lens,
+      padded_feature=padded_feature,
+      chunk_lengths=self._chunk_lengths,
+      valid_indices=self._valid_indices,
+      pool_indices=self._pool_indices,
+      cu_seqlens=self._cu_seqlens,
+      max_seqlen=self._max_seqlen,
+    )
+    if hasattr(out, "last_hidden_state"):
+      return out.last_hidden_state
+    return out[0]
+
+
+def _build_audio_wrapper_and_inputs(
+  model: nn.Module,
+  traced_cfg: PretrainedConfig,
+  *,
+  batch_size: int,
+  target_dtype: torch.dtype,
+  preprocessor_config: dict[str, Any] | None = None,
+) -> tuple[nn.Module, tuple[torch.Tensor, ...], list[str], list[str]]:
+  """Constructs explicit tensor-in/out wrapper and meta inputs for audio encoders/codecs."""
+  sig_params = inspect.signature(model.forward).parameters
+
+  if "feature_lens" in sig_params and hasattr(model, "n_window"):
+    feature_size = (
+      _positive_int_from_dict(preprocessor_config, "feature_size")
+      or _scalar_int(getattr(traced_cfg, "num_mel_bins", 128), 128)
+    )
+    n_window = max(1, _scalar_int(getattr(model, "n_window", 100), 100))
+    chunk_len = n_window * 2
+    raw_frames = _positive_int_from_dict(preprocessor_config, "nb_max_frames") or (
+      chunk_len * 2
+    )
+    num_frames = max(chunk_len, (raw_frames // chunk_len) * chunk_len)
+    # Keep default packed frame count compact if preprocessor sets 3000 (15 chunks) — still exact multiple.
+    input_features = torch.empty(
+      (batch_size, feature_size, num_frames), dtype=target_dtype, device="meta"
+    )
+    wrapper: nn.Module = PackedAudioWrapper(
+      model,
+      batch_size=batch_size,
+      feature_size=feature_size,
+      num_frames=num_frames,
+      n_window=n_window,
+    )
+    return wrapper, (input_features,), ["input_features"], ["last_hidden_state"]
+
+  if _is_waveform_codec_config(traced_cfg) and hasattr(model, "encode"):
+    sampling_rate = (
+      _positive_int_from_dict(preprocessor_config, "sampling_rate")
+      or _scalar_int(getattr(traced_cfg, "sampling_rate", 24000), 24000)
+    )
+    channels = _scalar_int(getattr(traced_cfg, "audio_channels", 1), 1)
+    input_values = torch.empty(
+      (batch_size, channels, sampling_rate), dtype=target_dtype, device="meta"
+    )
+    return (
+      AudioWrapper(model, input_kwarg="input_values", call_method="encode"),
+      (input_values,),
+      ["input_values"],
+      ["audio_codes"],
+    )
+
+  if "input_values" in sig_params or _is_waveform_encoder_config(traced_cfg):
+    sampling_rate = (
+      _positive_int_from_dict(preprocessor_config, "sampling_rate")
+      or _scalar_int(getattr(traced_cfg, "sampling_rate", 16000), 16000)
+    )
+    input_values = torch.empty(
+      (batch_size, sampling_rate), dtype=target_dtype, device="meta"
+    )
+    return (
+      AudioWrapper(model, input_kwarg="input_values"),
+      (input_values,),
+      ["input_values"],
+      ["last_hidden_state"],
+    )
+
+  # Mel spectrogram audio encoders (Whisper, Qwen2-Audio, Voxtral, Speech2Text, AST, etc.).
+  feature_size = (
+    _positive_int_from_dict(preprocessor_config, "feature_size")
+    or _scalar_int(getattr(traced_cfg, "num_mel_bins", 80), 80)
+  )
+  max_src = getattr(traced_cfg, "max_source_positions", None)
+  default_frames = int(max_src) * 2 if isinstance(max_src, int) and max_src > 0 else 3000
+  nb_frames = (
+    _positive_int_from_dict(preprocessor_config, "nb_max_frames") or default_frames
+  )
+  if "input_features" in sig_params:
+    input_features = torch.empty(
+      (batch_size, feature_size, nb_frames), dtype=target_dtype, device="meta"
+    )
+    return (
+      AudioWrapper(model, input_kwarg="input_features"),
+      (input_features,),
+      ["input_features"],
+      ["last_hidden_state"],
+    )
+
+  # Fallback for spectrogram encoders taking `input_values` in [B, T, feature_size] (e.g. AST).
+  input_values = torch.empty(
+    (batch_size, nb_frames, feature_size), dtype=target_dtype, device="meta"
+  )
+  return (
+    AudioWrapper(model, input_kwarg="input_values"),
+    (input_values,),
+    ["input_values"],
+    ["last_hidden_state"],
+  )
+
+
 @dataclass
 class PreparedModel:
   """Container holding a meta-instantiated model, wrapper, inputs, and metadata."""
@@ -1109,6 +1547,7 @@ def prepare_meta_model(
   dtype_override: str | None = None,
   attn_implementation: str = "sdpa",
   trust_remote_code: bool = False,
+  preprocessor_config: dict[str, Any] | None = None,
 ) -> PreparedModel:
   """Loads config, folds layers if requested, instantiates on meta, and builds sample inputs."""
   warnings: list[str] = []
@@ -1140,12 +1579,22 @@ def prepare_meta_model(
         model = AutoModel.from_config(
           traced_cfg, trust_remote_code=trust_remote_code
         ).eval()
+    elif resolved_component == "audio":
+      model = _instantiate_audio_model(
+        traced_cfg, trust_remote_code=trust_remote_code
+      )
+      if hasattr(traced_cfg, "decoder_layers") and hasattr(model, "get_encoder"):
+        enc = model.get_encoder()
+        if isinstance(enc, nn.Module):
+          model = enc.eval()
     else:
       model = AutoModel.from_config(
         traced_cfg, trust_remote_code=trust_remote_code
       ).eval()
 
   _cast_floating_params_inplace(model, target_dtype)
+  if resolved_component == "audio":
+    _freeze_static_conv_padding(model)
   quantization = extract_quantization_info(comp_cfg, root_cfg)
   (
     traced_count,
@@ -1164,6 +1613,30 @@ def prepare_meta_model(
     root_config=root_cfg,
     quantization=quantization,
   )
+
+  if resolved_component == "audio":
+    wrapper, example_inputs, in_names, out_names = _build_audio_wrapper_and_inputs(
+      model,
+      traced_cfg,
+      batch_size=batch_size,
+      target_dtype=target_dtype,
+      preprocessor_config=preprocessor_config,
+    )
+    return PreparedModel(
+      wrapper=wrapper,
+      example_inputs=example_inputs,
+      input_names=in_names,
+      output_names=out_names,
+      metadata=metadata,
+      folding=folding,
+      traced_param_count=traced_count,
+      traced_param_bytes=traced_bytes,
+      full_param_count=full_count,
+      full_param_bytes=full_bytes,
+      estimated_quantized_param_bytes=estimated_quant_bytes,
+      warnings=warnings,
+      root_config=root_cfg,
+    )
 
   if resolved_component == "vision":
     sig_params = inspect.signature(model.forward).parameters

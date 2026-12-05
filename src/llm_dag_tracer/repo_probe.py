@@ -72,6 +72,13 @@ _COMPONENT_PREFIX_CANDIDATES = (
   "model.vision_model.",
   "audio_tower.",
   "model.audio_tower.",
+  "thinker.audio_tower.",
+  "audio_encoder.",
+  "text_encoder.",
+  "model.encoder.",
+  "model.decoder.",
+  "encoder.",
+  "decoder.",
 )
 
 _EMBEDDING_SUFFIXES = (
@@ -584,12 +591,29 @@ def _candidate_unstacked_moe_keys(key: str) -> list[str]:
 
 
 def _expand_lookup_forms(fqn: str, prefix: str) -> list[str]:
-  forms = [_apply_prefix(fqn, prefix)]
+  base_forms = [_apply_prefix(fqn, prefix)]
   if fqn.startswith("model.") and not prefix:
-    forms.append(fqn.removeprefix("model."))
+    base_forms.append(fqn.removeprefix("model."))
   elif fqn.startswith("model.") and prefix and not prefix.endswith("model."):
-    forms.append(prefix + fqn.removeprefix("model."))
-  return list(dict.fromkeys(forms))
+    base_forms.append(prefix + fqn.removeprefix("model."))
+  # PyTorch parametrized weight_norm uses `.parametrizations.weight.original{0,1}`,
+  # while legacy HF safetensors checkpoints (EnCodec, Wav2Vec2, MusicGen) store `.weight_{g,v}`.
+  expanded: list[str] = []
+  for form in base_forms:
+    expanded.append(form)
+    if ".parametrizations.weight.original0" in form:
+      expanded.append(form.replace(".parametrizations.weight.original0", ".weight_g"))
+    elif ".parametrizations.weight.original1" in form:
+      expanded.append(form.replace(".parametrizations.weight.original1", ".weight_v"))
+    elif form.endswith(".weight_g"):
+      expanded.append(
+        form.removesuffix(".weight_g") + ".parametrizations.weight.original0"
+      )
+    elif form.endswith(".weight_v"):
+      expanded.append(
+        form.removesuffix(".weight_v") + ".parametrizations.weight.original1"
+      )
+  return list(dict.fromkeys(expanded))
 
 
 def _detect_checkpoint_prefix(
@@ -706,7 +730,9 @@ def _match_single_weight(
           dtype = tensors[moe_key].dtype
         return "fused_or_packed", dtype, None, total_b
 
-  if has_embedding and w.fqn.endswith(("lm_head.weight", "embed_out.weight")):
+  if has_embedding and w.fqn.endswith(
+    ("lm_head.weight", "embed_out.weight", "proj_out.weight")
+  ):
     return "tied", None, None, None
 
   return "missing", None, None, None

@@ -22,6 +22,7 @@ from llm_dag_tracer.repo_probe import (
   format_unsupported_repo_error,
   load_adapter_info,
   probe_repository,
+  read_repo_json,
 )
 from llm_dag_tracer.schema import (
   AdapterInfo,
@@ -49,7 +50,17 @@ _LEAF_COLLAPSE_CLASSES: frozenset[str] = frozenset({
   "Conv1d",
   "Conv2d",
   "Conv3d",
+  "ConvTranspose1d",
+  "ConvTranspose2d",
+  "ConvTranspose3d",
+  "ParametrizedConv1d",
+  "ParametrizedConvTranspose1d",
 })
+
+_NORMALIZED_LEAF_OP_NAMES: dict[str, str] = {
+  "ParametrizedConv1d": "Conv1d",
+  "ParametrizedConvTranspose1d": "ConvTranspose1d",
+}
 
 _PASSTHROUGH_OPS: frozenset[str] = frozenset({
   "aten.detach.default",
@@ -137,6 +148,32 @@ def _estimate_op_flops(
       d_v = v_shape[-1]
       if min(batch_prod, h_q, l_q, l_kv, d_qk, d_v) > 0:
         return 2 * batch_prod * h_q * l_q * l_kv * (d_qk + d_v)
+    return 0
+
+  if op in (
+    "nn.ConvTranspose1d",
+    "nn.ConvTranspose2d",
+    "nn.ConvTranspose3d",
+  ) or op.startswith((
+    "aten.conv_transpose1d.",
+    "aten.conv_transpose2d.",
+    "aten.conv_transpose3d.",
+  )):
+    weight_nd = next(
+      (inp for inp in inputs if inp.role == "weight" and len(inp.shape) >= 3),
+      None,
+    )
+    if weight_nd is None and len(inputs) >= 2 and len(inputs[1].shape) >= 3:
+      weight_nd = inputs[1]
+    act_in = next(
+      (inp for inp in inputs if inp is not weight_nd and len(inp.shape) >= 3),
+      None,
+    )
+    if weight_nd is not None and act_in is not None:
+      in_numel = tensor_numel(act_in.shape)
+      macs_per_in = tensor_numel(weight_nd.shape[1:])
+      if in_numel > 0 and macs_per_in > 0:
+        return 2 * in_numel * macs_per_in
     return 0
 
   if op in ("nn.Conv1d", "nn.Conv2d", "nn.Conv3d") or op.startswith((
@@ -574,8 +611,9 @@ def _extract_graph_ir(
             if dep not in group_set:
               raw_input_fx.append(dep)
         parent_ns, leaf_label = _split_parent_and_leaf(fqn)
-        op_type = f"nn.{mod_cls}"
-        label = leaf_label or mod_cls
+        norm_cls = _NORMALIZED_LEAF_OP_NAMES.get(mod_cls, mod_cls)
+        op_type = f"nn.{norm_cls}"
+        label = leaf_label or norm_cls
         namespace = parent_ns
         attrs = _extract_non_node_attrs(fx_node)
         if len(group_nodes) == 1:
@@ -892,6 +930,17 @@ def trace_model(
         else:
           base_probe = probe
 
+    raw_preprocessor: dict[str, Any] | None = None
+    if (
+      base_probe is not None
+      and "preprocessor_config.json" in base_probe.files
+      and component in ("audio", "auto")
+    ):
+      try:
+        raw_preprocessor = read_repo_json(base_probe, "preprocessor_config.json")
+      except (HfHubHTTPError, OSError, ValueError):
+        raw_preprocessor = None
+
     prepared = prepare_meta_model(
       effective_source,
       mode=mode,
@@ -903,6 +952,7 @@ def trace_model(
       dtype_override=dtype,
       attn_implementation=attn_implementation,
       trust_remote_code=trust_remote_code,
+      preprocessor_config=raw_preprocessor,
     )
     ep, strategy, warnings = _export_program(prepared)
     ir = _extract_graph_ir(

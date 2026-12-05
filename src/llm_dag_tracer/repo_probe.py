@@ -17,10 +17,14 @@ from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import HfHubHTTPError, SafetensorsParsingError
 
 from llm_dag_tracer.schema import (
+  GenerationInfo,
   GraphIR,
+  PreprocessorInfo,
+  RepoEnrichment,
   RepoKind,
   SafetensorsAudit,
   SafetensorsDtypeStat,
+  TokenizerInfo,
   WeightSpec,
   normalize_safetensors_dtype,
 )
@@ -28,6 +32,8 @@ from llm_dag_tracer.schema import (
 _LOG = logging.getLogger(__name__)
 _MAX_SAFETENSORS_HEADER_BYTES = 256 * 1024 * 1024
 _MAX_SAMPLE_EXTRA_KEYS = 16
+_MAX_SPECIAL_TOKENS_LIST = 64
+_MAX_REASONABLE_CONTEXT_LEN = 1_000_000_000_000
 _MAX_FALLBACK_SHARD_WORKERS = 8
 
 _LAYER_SEGMENT_RE = re.compile(
@@ -876,3 +882,309 @@ def load_safetensors_audit(
     return None, []
   audit = audit_safetensors_against_ir(raw, ir)
   return audit, raw.files_loaded
+
+
+def _opt_int(val: Any) -> int | None:
+  if isinstance(val, bool):
+    return None
+  if isinstance(val, int):
+    return val
+  return None
+
+
+def _opt_float(val: Any) -> float | None:
+  if isinstance(val, bool):
+    return None
+  if isinstance(val, (int, float)):
+    return float(val)
+  return None
+
+
+def _opt_str(val: Any) -> str | None:
+  if isinstance(val, str) and val:
+    return val
+  return None
+
+
+def _float_list(val: Any) -> list[float]:
+  if isinstance(val, list):
+    return [float(x) for x in val if isinstance(x, (int, float)) and not isinstance(x, bool)]
+  if isinstance(val, (int, float)) and not isinstance(val, bool):
+    return [float(val)]
+  return []
+
+
+def _int_id_list(val: Any) -> list[int]:
+  if isinstance(val, bool) or val is None:
+    return []
+  if isinstance(val, int):
+    return [val]
+  if isinstance(val, list):
+    return [x for x in val if isinstance(x, int) and not isinstance(x, bool)]
+  return []
+
+
+def _unwrap_token_str(val: Any) -> str | None:
+  if isinstance(val, str):
+    return val
+  if isinstance(val, dict):
+    content = val.get("content")
+    if isinstance(content, str):
+      return content
+  return None
+
+
+def parse_preprocessor_info(
+  data: dict[str, Any], *, source_file: str
+) -> PreprocessorInfo:
+  """Parses preprocessor_config.json / video_preprocessor_config.json into PreprocessorInfo."""
+  raw_size = data.get("size")
+  size: dict[str, int] = {}
+  if isinstance(raw_size, dict):
+    for k, v in sorted(raw_size.items()):
+      iv = _opt_int(v)
+      if iv is not None:
+        size[str(k)] = iv
+  elif isinstance(raw_size, int) and not isinstance(raw_size, bool):
+    size["size"] = raw_size
+
+  min_pixels = _opt_int(data.get("min_pixels"))
+  max_pixels = _opt_int(data.get("max_pixels"))
+  if min_pixels is None and "shortest_edge" in size and size["shortest_edge"] >= 1024:
+    min_pixels = size["shortest_edge"]
+  if max_pixels is None and "longest_edge" in size and size["longest_edge"] >= 4096:
+    max_pixels = size["longest_edge"]
+
+  do_norm = data.get("do_normalize")
+  return PreprocessorInfo(
+    source_file=source_file,
+    processor_class=_opt_str(data.get("processor_class")),
+    image_processor_type=_opt_str(
+      data.get("image_processor_type") or data.get("video_processor_type")
+    ),
+    feature_extractor_type=_opt_str(data.get("feature_extractor_type")),
+    size=size,
+    min_pixels=min_pixels,
+    max_pixels=max_pixels,
+    patch_size=_opt_int(data.get("patch_size")),
+    temporal_patch_size=_opt_int(data.get("temporal_patch_size")),
+    merge_size=_opt_int(data.get("merge_size")),
+    do_normalize=do_norm if isinstance(do_norm, bool) else None,
+    image_mean=_float_list(data.get("image_mean")),
+    image_std=_float_list(data.get("image_std")),
+    sampling_rate=_opt_int(data.get("sampling_rate")),
+    feature_size=_opt_int(data.get("feature_size")),
+  )
+
+
+def parse_generation_info(data: dict[str, Any]) -> GenerationInfo:
+  """Parses generation_config.json into GenerationInfo."""
+  do_sample = data.get("do_sample")
+  return GenerationInfo(
+    do_sample=do_sample if isinstance(do_sample, bool) else None,
+    temperature=_opt_float(data.get("temperature")),
+    top_p=_opt_float(data.get("top_p")),
+    top_k=_opt_int(data.get("top_k")),
+    repetition_penalty=_opt_float(data.get("repetition_penalty")),
+    max_new_tokens=_opt_int(data.get("max_new_tokens")),
+    max_length=_opt_int(data.get("max_length")),
+    bos_token_id=_int_id_list(data.get("bos_token_id")),
+    eos_token_id=_int_id_list(data.get("eos_token_id")),
+    pad_token_id=_opt_int(data.get("pad_token_id")),
+  )
+
+
+def parse_tokenizer_info(
+  data: dict[str, Any], *, repo_files: frozenset[str] = frozenset()
+) -> TokenizerInfo:
+  """Parses tokenizer_config.json without downloading multi-MB tokenizer.json."""
+  raw_max_len = _opt_int(data.get("model_max_length"))
+  # HF encodes "unset" model_max_length with VERY_LARGE_INTEGER (~1e30), which overflows u64.
+  model_max_length = (
+    raw_max_len
+    if raw_max_len is not None and 0 < raw_max_len < _MAX_REASONABLE_CONTEXT_LEN
+    else None
+  )
+
+  added_count = 0
+  special_tokens: list[str] = []
+  seen_special: set[str] = set()
+
+  decoder = data.get("added_tokens_decoder")
+  if isinstance(decoder, dict) and decoder:
+    added_count = len(decoder)
+    for _, entry in sorted(
+      decoder.items(),
+      key=lambda kv: (0, int(kv[0])) if str(kv[0]).isdigit() else (1, str(kv[0])),
+    ):
+      if not isinstance(entry, dict) or not entry.get("special", False):
+        continue
+      tok = _unwrap_token_str(entry)
+      if tok is not None and tok not in seen_special:
+        seen_special.add(tok)
+        special_tokens.append(tok)
+  else:
+    for field_name in ("bos_token", "eos_token", "pad_token", "unk_token"):
+      tok = _unwrap_token_str(data.get(field_name))
+      if tok is not None and tok not in seen_special:
+        seen_special.add(tok)
+        special_tokens.append(tok)
+    for list_field in ("additional_special_tokens", "extra_special_tokens"):
+      raw_extra = data.get(list_field)
+      if isinstance(raw_extra, list):
+        for item in raw_extra:
+          tok = _unwrap_token_str(item)
+          if tok is not None and tok not in seen_special:
+            seen_special.add(tok)
+            special_tokens.append(tok)
+
+  has_chat_template = bool(data.get("chat_template")) or (
+    "chat_template.jinja" in repo_files or "chat_template.json" in repo_files
+  )
+
+  return TokenizerInfo(
+    tokenizer_class=_opt_str(data.get("tokenizer_class")),
+    model_max_length=model_max_length,
+    bos_token=_unwrap_token_str(data.get("bos_token")),
+    eos_token=_unwrap_token_str(data.get("eos_token")),
+    pad_token=_unwrap_token_str(data.get("pad_token")),
+    unk_token=_unwrap_token_str(data.get("unk_token")),
+    added_tokens_count=added_count,
+    special_tokens_count=len(special_tokens),
+    special_tokens=special_tokens[:_MAX_SPECIAL_TOKENS_LIST],
+    has_chat_template=has_chat_template,
+  )
+
+
+def enrich_graph_ir(
+  ir: GraphIR,
+  model_source: str | Path,
+  *,
+  root_config: Any | None = None,
+  probe: RepoProbeResult | None = None,
+  all_shards: bool = False,
+  timeout: float = 20.0,
+) -> tuple[RepoEnrichment | None, list[str]]:
+  """Enriches a traced GraphIR with modality-matched auxiliary repo metadata (zero weights).
+
+  Errors on auxiliary file reads are downgraded to warning strings so core DAG tracing
+  never fails due to missing or temporarily unreachable metadata files.
+  """
+  warnings: list[str] = []
+  active_probe = probe
+  if active_probe is None:
+    try:
+      active_probe = probe_repository(model_source, timeout=timeout)
+    except (HfHubHTTPError, OSError, ValueError) as exc:
+      warnings.append(f"Skipped repository enrichment ({exc}).")
+      return None, warnings
+
+  files_loaded: list[str] = []
+  if "config.json" in active_probe.files:
+    files_loaded.append("config.json")
+
+  safetensors_audit: SafetensorsAudit | None = None
+  try:
+    safetensors_audit, sf_files = load_safetensors_audit(
+      active_probe, ir, all_shards=all_shards, timeout=timeout
+    )
+    files_loaded.extend(sf_files)
+    if safetensors_audit is not None:
+      ir.summary.actual_checkpoint_bytes = safetensors_audit.total_bytes
+  except (HfHubHTTPError, SafetensorsParsingError, OSError, TypeError, ValueError) as exc:
+    warnings.append(f"Safetensors header audit skipped ({exc}).")
+
+  is_multimodal = (
+    ir.model.component in ("vision", "audio")
+    or getattr(root_config, "vision_config", None) is not None
+    or getattr(root_config, "audio_config", None) is not None
+    or "preprocessor_config.json" in active_probe.files
+  )
+  preprocessor_info: PreprocessorInfo | None = None
+  video_preprocessor_info: PreprocessorInfo | None = None
+  if is_multimodal:
+    if "preprocessor_config.json" in active_probe.files:
+      try:
+        raw_pre = read_repo_json(
+          active_probe, "preprocessor_config.json", timeout=timeout
+        )
+        if raw_pre is not None:
+          preprocessor_info = parse_preprocessor_info(
+            raw_pre, source_file="preprocessor_config.json"
+          )
+          files_loaded.append("preprocessor_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read preprocessor_config.json ({exc}).")
+    elif "processor_config.json" in active_probe.files:
+      try:
+        raw_proc = read_repo_json(
+          active_probe, "processor_config.json", timeout=timeout
+        )
+        if isinstance(raw_proc, dict):
+          sub = raw_proc.get("image_processor") or raw_proc
+          if isinstance(sub, dict):
+            preprocessor_info = parse_preprocessor_info(
+              sub, source_file="processor_config.json"
+            )
+            files_loaded.append("processor_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read processor_config.json ({exc}).")
+
+    if "video_preprocessor_config.json" in active_probe.files:
+      try:
+        raw_vpre = read_repo_json(
+          active_probe, "video_preprocessor_config.json", timeout=timeout
+        )
+        if raw_vpre is not None:
+          video_preprocessor_info = parse_preprocessor_info(
+            raw_vpre, source_file="video_preprocessor_config.json"
+          )
+          files_loaded.append("video_preprocessor_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read video_preprocessor_config.json ({exc}).")
+
+  has_text_modality = (
+    ir.model.component == "text"
+    or getattr(root_config, "text_config", None) is not None
+    or getattr(root_config, "vocab_size", None) is not None
+  )
+  generation_info: GenerationInfo | None = None
+  tokenizer_info: TokenizerInfo | None = None
+  if has_text_modality:
+    if "generation_config.json" in active_probe.files:
+      try:
+        raw_gen = read_repo_json(
+          active_probe, "generation_config.json", timeout=timeout
+        )
+        if raw_gen is not None:
+          generation_info = parse_generation_info(raw_gen)
+          files_loaded.append("generation_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read generation_config.json ({exc}).")
+
+    if "tokenizer_config.json" in active_probe.files:
+      try:
+        raw_tok = read_repo_json(
+          active_probe, "tokenizer_config.json", timeout=timeout
+        )
+        if raw_tok is not None:
+          tokenizer_info = parse_tokenizer_info(
+            raw_tok, repo_files=active_probe.files
+          )
+          files_loaded.append("tokenizer_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read tokenizer_config.json ({exc}).")
+
+  enrichment = RepoEnrichment(
+    repo_kind=active_probe.repo_kind,
+    source=active_probe.source,
+    files_loaded=list(dict.fromkeys(files_loaded)),
+    diffusers_components=dict(active_probe.diffusers_components),
+    safetensors=safetensors_audit,
+    preprocessor=preprocessor_info,
+    video_preprocessor=video_preprocessor_info,
+    generation=generation_info,
+    tokenizer=tokenizer_info,
+  )
+  ir.enrichment = enrichment
+  return enrichment, warnings

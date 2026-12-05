@@ -10,8 +10,12 @@ from transformers import DeepseekV3Config, Qwen2Config
 
 from llm_dag_tracer.repo_probe import (
   classify_repo_files,
+  enrich_graph_ir,
   format_unsupported_repo_error,
   load_safetensors_audit,
+  parse_generation_info,
+  parse_preprocessor_info,
+  parse_tokenizer_info,
   probe_repository,
   read_local_safetensors_header,
 )
@@ -201,3 +205,93 @@ def test_sharded_safetensors_folded_layer_remap_moe_unstacked_and_mtp_extra(
   assert audit.extra_key_prefixes == {"model.layers.5": 2}
   assert audit.quant_aux_tensor_count == 4
   assert audit.lm_head_tied is False
+
+
+def test_p1_auxiliary_metadata_parsers_and_sentinel_sanitization() -> None:
+  pre = parse_preprocessor_info(
+    {
+      "processor_class": "Qwen2_5_VLProcessor",
+      "image_processor_type": "Qwen2VLImageProcessor",
+      "size": {"longest_edge": 12845056, "shortest_edge": 3136},
+      "patch_size": 14,
+      "temporal_patch_size": 2,
+      "merge_size": 2,
+      "do_normalize": True,
+      "image_mean": [0.48, 0.45, 0.4],
+      "image_std": [0.27, 0.26, 0.27],
+    },
+    source_file="preprocessor_config.json",
+  )
+  assert pre.min_pixels == 3136
+  assert pre.max_pixels == 12845056
+  assert pre.patch_size == 14
+  assert pre.merge_size == 2
+
+  gen = parse_generation_info({
+    "do_sample": True,
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "bos_token_id": 151643,
+    "eos_token_id": [151645, 151643],
+  })
+  assert gen.bos_token_id == [151643]
+  assert gen.eos_token_id == [151645, 151643]
+  assert gen.temperature == 0.7
+
+  # Sentinel 1e30 model_max_length must normalize to None so Rust u64 never overflows.
+  tok = parse_tokenizer_info(
+    {
+      "tokenizer_class": "Qwen2Tokenizer",
+      "model_max_length": 1000000000000000019884624838656,
+      "eos_token": {"__type": "AddedToken", "content": "<|im_end|>"},
+      "added_tokens_decoder": {
+        "151643": {"content": "<|endoftext|>", "special": True},
+        "151644": {"content": "<|im_start|>", "special": True},
+        "151645": {"content": "<|fim_prefix|>", "special": False},
+      },
+    },
+    repo_files=frozenset({"tokenizer_config.json", "chat_template.jinja"}),
+  )
+  assert tok.model_max_length is None
+  assert tok.eos_token == "<|im_end|>"
+  assert tok.added_tokens_count == 3
+  assert tok.special_tokens_count == 2
+  assert tok.special_tokens == ["<|endoftext|>", "<|im_start|>"]
+  assert tok.has_chat_template is True
+
+
+def test_enrich_graph_ir_local_dir_and_corrupt_file_warning_fallback(
+  tmp_path: Path,
+) -> None:
+  cfg = Qwen2Config(
+    hidden_size=128,
+    intermediate_size=256,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=512,
+    dtype="bfloat16",
+  )
+  (tmp_path / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  (tmp_path / "generation_config.json").write_text(
+    json.dumps({"temperature": 0.6, "top_p": 0.95, "eos_token_id": [1, 2]}),
+    encoding="utf-8",
+  )
+  (tmp_path / "tokenizer_config.json").write_text("{not valid json", encoding="utf-8")
+  (tmp_path / "preprocessor_config.json").write_text(
+    json.dumps({"image_processor_type": "SiglipImageProcessor", "size": {"height": 384, "width": 384}}),
+    encoding="utf-8",
+  )
+
+  ir = trace_model(cfg, mode="prefill", seq_len=8, fold_layers=True)
+  enrichment, warns = enrich_graph_ir(ir, tmp_path)
+  assert enrichment is not None
+  assert ir.enrichment == enrichment
+  assert enrichment.repo_kind == "transformers"
+  assert enrichment.generation is not None
+  assert enrichment.generation.temperature == 0.6
+  assert enrichment.preprocessor is not None
+  assert enrichment.preprocessor.size == {"height": 384, "width": 384}
+  assert enrichment.tokenizer is None
+  assert any("tokenizer_config.json" in w for w in warns)

@@ -1,0 +1,500 @@
+#![cfg(feature = "pyo3")]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use llm_dag_tracer_rs::{
+  ComponentKind, ExportStrategy, Granularity, SCHEMA_VERSION, TraceMode, TraceOptions, TracerError,
+  extract_from_config_json, extract_graph, extract_model_explorer_from_config_json,
+  extract_model_explorer_json, graph_ir_json_schema,
+};
+
+fn schema_property_keys(obj: &serde_json::Value) -> BTreeSet<String> {
+  obj
+    .get("properties")
+    .and_then(|v| v.as_object())
+    .expect("schema object must contain properties")
+    .keys()
+    .cloned()
+    .collect()
+}
+
+fn expected_set(items: &[&str]) -> BTreeSet<String> {
+  items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn json_schema_matches_rust_contract_exactly() {
+  let schema = graph_ir_json_schema().expect("fetch GraphIR JSON schema over PyO3");
+  assert_eq!(
+    schema["properties"]["schema_version"]["default"].as_u64(),
+    Some(u64::from(SCHEMA_VERSION))
+  );
+
+  assert_eq!(
+    schema_property_keys(&schema),
+    expected_set(&[
+      "schema_version",
+      "model",
+      "trace",
+      "layer_folding",
+      "summary",
+      "inputs",
+      "outputs",
+      "weights",
+      "nodes",
+      "edges",
+    ])
+  );
+
+  let defs = schema["$defs"]
+    .as_object()
+    .expect("GraphIR JSON schema must include $defs");
+  let expected_defs: BTreeMap<&str, &[&str]> = BTreeMap::from([
+    (
+      "Edge",
+      &[
+        "src_node", "src_port", "dst_node", "dst_port", "shape", "dtype", "name",
+      ][..],
+    ),
+    (
+      "GraphSummary",
+      &[
+        "num_nodes",
+        "num_ops",
+        "num_edges",
+        "traced_param_count",
+        "traced_param_bytes",
+        "full_param_count",
+        "full_param_bytes",
+        "estimated_quantized_param_bytes",
+        "traced_flops",
+        "full_flops",
+        "traced_activation_bytes",
+        "full_activation_bytes",
+        "op_counts",
+      ][..],
+    ),
+    (
+      "LayerFoldingInfo",
+      &[
+        "folded",
+        "original_num_layers",
+        "traced_num_layers",
+        "mappings",
+      ][..],
+    ),
+    (
+      "LayerGroupMapping",
+      &[
+        "traced_layer_idx",
+        "archetype",
+        "original_layer_indices",
+        "repeat_count",
+      ][..],
+    ),
+    (
+      "ModelMetadata",
+      &[
+        "model_id",
+        "model_type",
+        "architectures",
+        "component",
+        "dtype",
+        "vocab_size",
+        "hidden_size",
+        "num_hidden_layers",
+        "num_attention_heads",
+        "num_key_value_heads",
+        "head_dim",
+        "intermediate_size",
+        "num_experts",
+        "num_experts_per_tok",
+        "layer_types",
+        "quantization",
+      ][..],
+    ),
+    (
+      "OpNode",
+      &[
+        "id",
+        "kind",
+        "op",
+        "label",
+        "namespace",
+        "module_class",
+        "fx_name",
+        "source_file",
+        "source_line",
+        "inputs",
+        "outputs",
+        "attrs",
+        "flops",
+        "activation_bytes",
+      ][..],
+    ),
+    (
+      "QuantizationInfo",
+      &[
+        "quant_method",
+        "bits",
+        "fmt",
+        "activation_scheme",
+        "group_size",
+        "weight_block_size",
+        "modules_to_not_convert",
+        "raw",
+      ][..],
+    ),
+    (
+      "TensorSpec",
+      &[
+        "name",
+        "shape",
+        "dtype",
+        "role",
+        "weight_id",
+        "source_node_id",
+        "source_output_index",
+      ][..],
+    ),
+    (
+      "TraceConfig",
+      &[
+        "mode",
+        "granularity",
+        "batch_size",
+        "seq_len",
+        "cache_len",
+        "fold_layers",
+        "export_strategy",
+        "warnings",
+      ][..],
+    ),
+    (
+      "WeightSpec",
+      &["id", "fqn", "kind", "shape", "dtype", "numel", "bytes"][..],
+    ),
+  ]);
+
+  let actual_def_names: BTreeSet<String> = defs.keys().cloned().collect();
+  let expected_def_names: BTreeSet<String> =
+    expected_defs.keys().map(|k| (*k).to_owned()).collect();
+  assert_eq!(actual_def_names, expected_def_names);
+
+  for (name, fields) in expected_defs {
+    assert_eq!(
+      schema_property_keys(&defs[name]),
+      expected_set(fields),
+      "schema field mismatch in $defs.{name}"
+    );
+  }
+}
+
+#[test]
+fn qwen2_prefill_and_decode_over_pyo3() {
+  let config_json = r#"{
+    "model_type": "qwen2",
+    "architectures": ["Qwen2ForCausalLM"],
+    "hidden_size": 256,
+    "intermediate_size": 512,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 1024,
+    "torch_dtype": "bfloat16"
+  }"#;
+
+  let prefill_opts = TraceOptions {
+    mode: TraceMode::Prefill,
+    seq_len: 16,
+    granularity: Granularity::Module,
+    ..TraceOptions::default()
+  };
+  let prefill = extract_from_config_json(config_json, Some("ffi/qwen2-mini"), &prefill_opts)
+    .expect("trace Qwen2 prefill over PyO3");
+  assert_eq!(prefill.schema_version, SCHEMA_VERSION);
+  assert_eq!(prefill.model.model_id, "ffi/qwen2-mini");
+  assert_eq!(prefill.model.model_type, "qwen2");
+  assert_eq!(
+    prefill.trace.export_strategy,
+    ExportStrategy::ExportNonStrict
+  );
+  assert!(!prefill.has_dynamic_dims());
+  assert!(prefill.layer_folding.folded);
+  assert_eq!(prefill.layer_folding.original_num_layers, 4);
+  assert_eq!(prefill.layer_folding.traced_num_layers, 1);
+  assert!(prefill.summary.full_flops > prefill.summary.traced_flops);
+
+  let q_proj = prefill
+    .nodes
+    .iter()
+    .find(|n| n.label == "q_proj")
+    .expect("q_proj node must exist");
+  assert_eq!(q_proj.op, "nn.Linear");
+  assert_eq!(q_proj.outputs[0].shape, vec![1, 16, 256]);
+  assert_eq!(q_proj.flops, 2 * 16 * 256 * 256);
+
+  let decode_opts = TraceOptions {
+    mode: TraceMode::Decode,
+    cache_len: 64,
+    ..TraceOptions::default()
+  };
+  let decode = extract_from_config_json(config_json, Some("ffi/qwen2-mini"), &decode_opts)
+    .expect("trace Qwen2 decode over PyO3");
+  assert_eq!(decode.trace.mode, TraceMode::Decode);
+  assert_eq!(decode.trace.seq_len, 1);
+  assert_eq!(decode.trace.cache_len, 64);
+  assert!(!decode.has_dynamic_dims());
+
+  let past_k = decode
+    .inputs
+    .iter()
+    .find(|t| t.name == "past_key_0")
+    .expect("past_key_0 input");
+  let present_k = decode
+    .outputs
+    .iter()
+    .find(|t| t.name == "present_key_0")
+    .expect("present_key_0 output");
+  assert_eq!(past_k.shape, vec![1, 2, 64, 64]);
+  assert_eq!(present_k.shape, vec![1, 2, 65, 64]);
+}
+
+#[test]
+fn deepseek_v3_mla_decode_and_fp8_quantization_over_pyo3() {
+  let config_json = r#"{
+    "model_type": "deepseek_v3",
+    "architectures": ["DeepseekV3ForCausalLM"],
+    "hidden_size": 256,
+    "intermediate_size": 512,
+    "moe_intermediate_size": 128,
+    "num_hidden_layers": 5,
+    "first_k_dense_replace": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 4,
+    "kv_lora_rank": 64,
+    "q_lora_rank": 96,
+    "qk_rope_head_dim": 32,
+    "v_head_dim": 64,
+    "qk_nope_head_dim": 32,
+    "n_routed_experts": 8,
+    "n_group": 2,
+    "topk_group": 1,
+    "num_experts_per_tok": 2,
+    "n_shared_experts": 1,
+    "vocab_size": 1024,
+    "torch_dtype": "bfloat16",
+    "quantization_config": {
+      "quant_method": "fp8",
+      "fmt": "e4m3",
+      "activation_scheme": "dynamic",
+      "weight_block_size": [128, 128]
+    }
+  }"#;
+
+  let opts = TraceOptions {
+    mode: TraceMode::Decode,
+    cache_len: 32,
+    ..TraceOptions::default()
+  };
+  let ir = extract_from_config_json(config_json, Some("ffi/deepseek-v3-mini"), &opts)
+    .expect("trace DeepSeek-V3 MLA decode over PyO3");
+  assert_eq!(ir.trace.export_strategy, ExportStrategy::ExportNonStrict);
+  assert!(!ir.has_dynamic_dims());
+  assert_eq!(ir.layer_folding.traced_num_layers, 2);
+
+  let quant = ir
+    .model
+    .quantization
+    .as_ref()
+    .expect("quantization metadata must be extracted");
+  assert_eq!(quant.quant_method, "fp8");
+  assert_eq!(quant.bits, Some(8));
+  assert_eq!(quant.fmt.as_deref(), Some("e4m3"));
+  assert_eq!(quant.weight_block_size, Some(vec![128, 128]));
+
+  let est_bytes = ir
+    .summary
+    .estimated_quantized_param_bytes
+    .expect("quantized byte estimate must be present");
+  assert!(est_bytes > 0 && est_bytes < ir.summary.full_param_bytes);
+
+  let past_latent = ir
+    .inputs
+    .iter()
+    .find(|t| t.name == "past_kv_latent_0")
+    .expect("past_kv_latent_0");
+  let past_rope = ir
+    .inputs
+    .iter()
+    .find(|t| t.name == "past_k_rope_0")
+    .expect("past_k_rope_0");
+  assert_eq!(past_latent.shape, vec![1, 1, 32, 64]);
+  assert_eq!(past_rope.shape, vec![1, 1, 32, 32]);
+}
+
+#[test]
+fn qwen3_5_hybrid_linear_attention_decode_over_pyo3() {
+  let config_json = r#"{
+    "model_type": "qwen3_5_text",
+    "architectures": ["Qwen3_5ForCausalLM"],
+    "hidden_size": 256,
+    "intermediate_size": 512,
+    "num_hidden_layers": 8,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "head_dim": 64,
+    "linear_num_key_heads": 2,
+    "linear_num_value_heads": 4,
+    "linear_key_head_dim": 32,
+    "linear_value_head_dim": 32,
+    "linear_conv_kernel_dim": 4,
+    "layer_types": [
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention"
+    ],
+    "vocab_size": 1024,
+    "torch_dtype": "bfloat16"
+  }"#;
+
+  let opts = TraceOptions {
+    mode: TraceMode::Decode,
+    cache_len: 64,
+    ..TraceOptions::default()
+  };
+  let ir = extract_from_config_json(config_json, Some("ffi/qwen35-mini"), &opts)
+    .expect("trace Qwen3.5 hybrid decode over PyO3");
+  assert_eq!(ir.trace.export_strategy, ExportStrategy::ExportNonStrict);
+  assert!(!ir.has_dynamic_dims());
+  assert_eq!(ir.layer_folding.traced_num_layers, 2);
+
+  let repeat_counts: Vec<usize> = ir
+    .layer_folding
+    .mappings
+    .iter()
+    .map(|m| m.repeat_count)
+    .collect();
+  assert_eq!(repeat_counts, vec![6, 2]);
+
+  let conv = ir
+    .inputs
+    .iter()
+    .find(|t| t.name == "past_conv_0")
+    .expect("past_conv_0");
+  let rec = ir
+    .inputs
+    .iter()
+    .find(|t| t.name == "past_recurrent_0")
+    .expect("past_recurrent_0");
+  let kv = ir
+    .inputs
+    .iter()
+    .find(|t| t.name == "past_key_1")
+    .expect("past_key_1");
+  assert_eq!(conv.shape, vec![1, 256, 4]);
+  assert_eq!(rec.shape, vec![1, 4, 32, 32]);
+  assert_eq!(rec.dtype, "float32");
+  assert_eq!(kv.shape, vec![1, 2, 64, 64]);
+}
+
+#[test]
+fn qwen2_5_vl_navit_vision_tower_over_pyo3() {
+  let config_json = r#"{
+    "model_type": "qwen2_5_vl",
+    "torch_dtype": "bfloat16",
+    "vision_config": {
+      "depth": 8,
+      "hidden_size": 256,
+      "intermediate_size": 512,
+      "num_heads": 4,
+      "in_channels": 3,
+      "patch_size": 14,
+      "temporal_patch_size": 2,
+      "spatial_merge_size": 2,
+      "window_size": 112,
+      "fullatt_block_indexes": [3, 7],
+      "out_hidden_size": 512
+    }
+  }"#;
+
+  let opts = TraceOptions {
+    component: ComponentKind::Vision,
+    ..TraceOptions::default()
+  };
+  let ir = extract_from_config_json(config_json, Some("ffi/qwen25vl-vision"), &opts)
+    .expect("trace Qwen2.5-VL NaViT vision tower over PyO3");
+  assert_eq!(ir.model.component, "vision");
+  assert_eq!(ir.trace.export_strategy, ExportStrategy::ExportNonStrict);
+  assert!(!ir.has_dynamic_dims());
+  assert_eq!(ir.layer_folding.original_num_layers, 8);
+  assert_eq!(ir.layer_folding.traced_num_layers, 2);
+  assert_eq!(ir.inputs[0].shape, vec![256, 1176]);
+  assert_eq!(ir.outputs[0].shape, vec![64, 512]);
+  assert!(ir.nodes.iter().any(|n| n.op == "nn.Conv3d"));
+}
+
+#[test]
+fn model_explorer_json_and_error_propagation_over_pyo3() {
+  let valid_cfg = r#"{
+    "model_type": "qwen2",
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 512,
+    "torch_dtype": "bfloat16"
+  }"#;
+  let me = extract_model_explorer_from_config_json(
+    valid_cfg,
+    Some("ffi/qwen2-me"),
+    &TraceOptions::default(),
+  )
+  .expect("extract Model Explorer JSON over PyO3");
+  let graphs = me["graphs"].as_array().expect("graphs array");
+  assert_eq!(graphs.len(), 1);
+  let nodes = graphs[0]["nodes"].as_array().expect("nodes array");
+  assert!(!nodes.is_empty());
+
+  let bad_err = extract_from_config_json("{}", None, &TraceOptions::default())
+    .expect_err("missing model_type must return TracerError::Python");
+  assert!(matches!(bad_err, TracerError::Python(_)));
+  assert!(bad_err.to_string().contains("model_type"));
+}
+
+#[test]
+fn extract_graph_and_model_explorer_from_local_config_path() {
+  let tmp_path = std::env::temp_dir().join(format!(
+    "llm_dag_tracer_rs_test_{}.json",
+    std::process::id()
+  ));
+  let cfg = r#"{
+    "_name_or_path": "local/qwen2-path",
+    "model_type": "qwen2",
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 512,
+    "torch_dtype": "bfloat16"
+  }"#;
+  std::fs::write(&tmp_path, cfg).expect("write temp config.json");
+  let path_str = tmp_path.to_str().expect("utf-8 temp path");
+
+  let opts = TraceOptions::default();
+  let ir = extract_graph(path_str, &opts).expect("extract_graph from local config path");
+  assert_eq!(ir.model.model_type, "qwen2");
+  assert!(!ir.has_dynamic_dims());
+
+  let me = extract_model_explorer_json(path_str, &opts)
+    .expect("extract_model_explorer_json from local config path");
+  let _ = std::fs::remove_file(&tmp_path);
+  assert_eq!(me["graphs"].as_array().map(Vec::len), Some(1));
+}

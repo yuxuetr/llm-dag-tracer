@@ -56,24 +56,33 @@ ir_json = extract_from_config_json(
 )
 ```
 
-Calling from Rust via `pyo3` + `serde_json`:
+Calling from Rust via the bundled [`llm-dag-tracer-rs`](rust/) crate (`pyo3` + `serde`, with strict `#[serde(deny_unknown_fields)]` schema verification and automatic `uv` virtualenv `PyConfig` initialization):
 
 ```rust
-use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use llm_dag_tracer_rs::{TraceMode, TraceOptions, extract_from_config_json};
 
-fn trace_config_json(config_json: &str, model_id: &str) -> PyResult<String> {
-  Python::with_gil(|py| {
-    let tracer = py.import("llm_dag_tracer")?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("model_id", model_id)?;
-    kwargs.set_item("mode", "prefill")?;
-    kwargs.set_item("seq_len", 16)?;
-    let out: String = tracer
-      .getattr("extract_from_config_json")?
-      .call((config_json,), Some(&kwargs))?
-      .extract()?;
-    Ok(out)
-  })
-}
+let opts = TraceOptions {
+  mode: TraceMode::Decode,
+  cache_len: 128,
+  ..TraceOptions::default()
+};
+let ir = extract_from_config_json(raw_config_json, Some("my-org/my-model"), &opts)?;
+println!("ops={} full_flops={}", ir.summary.num_ops, ir.summary.full_flops);
+```
+
+For pure-Rust / `wasm32` consumers that only deserialize `graph_ir.json` without linking CPython:
+
+```toml
+[dependencies]
+llm-dag-tracer-rs = { path = "../llm-dag-tracer/rust", default-features = false }
+```
+
+Verify the Rust contract and end-to-end PyO3 tests locally:
+
+```bash
+# Pure-Rust schema tests (zero Python dependency, wasm32-compatible)
+cargo test --manifest-path rust/Cargo.toml --no-default-features
+
+# End-to-end Rust -> PyO3 -> Python tests (schema parity + GQA/MLA/GDN/NaViT)
+uv run -- cargo test --manifest-path rust/Cargo.toml
 ```

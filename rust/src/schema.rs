@@ -1,0 +1,739 @@
+//! Strongly-typed pure-Rust representation of `llm-dag-tracer` `GraphIR` (schema v1).
+//!
+//! Every struct enforces `#[serde(deny_unknown_fields)]` so any unannounced field
+//! addition or rename on the Python side surfaces immediately as a contract error.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::TracerError;
+
+/// Current `GraphIR` JSON contract version produced by `llm_dag_tracer`.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Semantic role of a tensor at an operator input or output port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TensorRole {
+  Activation,
+  Weight,
+  Buffer,
+  Constant,
+}
+
+/// Storage category of a lifted parameter, buffer, or constant tensor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeightKind {
+  Param,
+  Buffer,
+  Constant,
+}
+
+/// Kind of node in the traced computation DAG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+  Input,
+  Op,
+  Output,
+}
+
+/// Operator collapse granularity used during FX extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Granularity {
+  Module,
+  Aten,
+}
+
+impl Granularity {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Module => "module",
+      Self::Aten => "aten",
+    }
+  }
+}
+
+/// Inference phase traced by `llm_dag_tracer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceMode {
+  Prefill,
+  Decode,
+}
+
+impl TraceMode {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Prefill => "prefill",
+      Self::Decode => "decode",
+    }
+  }
+}
+
+/// Sub-model component selector for multimodal checkpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentKind {
+  Text,
+  Vision,
+  Auto,
+}
+
+impl ComponentKind {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Text => "text",
+      Self::Vision => "vision",
+      Self::Auto => "auto",
+    }
+  }
+}
+
+/// Export strategy used by PyTorch FX capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportStrategy {
+  ExportNonStrict,
+  ExportStrict,
+  DraftExport,
+}
+
+fn default_tensor_role() -> TensorRole {
+  TensorRole::Activation
+}
+
+fn default_component() -> String {
+  "text".to_owned()
+}
+
+fn default_dtype() -> String {
+  "bfloat16".to_owned()
+}
+
+fn default_trace_mode() -> TraceMode {
+  TraceMode::Prefill
+}
+
+fn default_granularity() -> Granularity {
+  Granularity::Module
+}
+
+fn default_batch_size() -> usize {
+  1
+}
+
+fn default_seq_len() -> usize {
+  16
+}
+
+fn default_fold_layers() -> bool {
+  true
+}
+
+fn default_export_strategy() -> ExportStrategy {
+  ExportStrategy::ExportNonStrict
+}
+
+fn default_schema_version() -> u32 {
+  SCHEMA_VERSION
+}
+
+/// Exact tensor specification for an operator input/output or graph boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TensorSpec {
+  pub name: String,
+  pub shape: Vec<i64>,
+  pub dtype: String,
+  #[serde(default = "default_tensor_role")]
+  pub role: TensorRole,
+  #[serde(default)]
+  pub weight_id: Option<String>,
+  #[serde(default)]
+  pub source_node_id: Option<String>,
+  #[serde(default)]
+  pub source_output_index: Option<usize>,
+}
+
+/// Parameter, buffer, or constant tensor referenced by the traced graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeightSpec {
+  pub id: String,
+  pub fqn: String,
+  pub kind: WeightKind,
+  pub shape: Vec<i64>,
+  pub dtype: String,
+  pub numel: u64,
+  pub bytes: u64,
+}
+
+/// Single node in the DAG (graph input, operator/collapsed leaf module, or output).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpNode {
+  pub id: String,
+  pub kind: NodeKind,
+  pub op: String,
+  pub label: String,
+  #[serde(default)]
+  pub namespace: String,
+  #[serde(default)]
+  pub module_class: Option<String>,
+  #[serde(default)]
+  pub fx_name: String,
+  #[serde(default)]
+  pub source_file: String,
+  #[serde(default)]
+  pub source_line: u32,
+  #[serde(default)]
+  pub inputs: Vec<TensorSpec>,
+  #[serde(default)]
+  pub outputs: Vec<TensorSpec>,
+  #[serde(default)]
+  pub attrs: BTreeMap<String, String>,
+  #[serde(default)]
+  pub flops: u64,
+  #[serde(default)]
+  pub activation_bytes: u64,
+}
+
+/// Directed dataflow edge connecting a producer output port to a consumer input port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+  pub src_node: String,
+  pub src_port: usize,
+  pub dst_node: String,
+  pub dst_port: usize,
+  pub shape: Vec<i64>,
+  pub dtype: String,
+  #[serde(default)]
+  pub name: String,
+}
+
+/// Maps a single traced representative layer back to all matching layers in the full model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerGroupMapping {
+  pub traced_layer_idx: usize,
+  pub archetype: String,
+  pub original_layer_indices: Vec<usize>,
+  pub repeat_count: usize,
+}
+
+/// Describes whether repeated Transformer layers were folded during tracing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerFoldingInfo {
+  pub folded: bool,
+  pub original_num_layers: usize,
+  pub traced_num_layers: usize,
+  #[serde(default)]
+  pub mappings: Vec<LayerGroupMapping>,
+}
+
+/// Structured summary of Hugging Face `quantization_config`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuantizationInfo {
+  pub quant_method: String,
+  #[serde(default)]
+  pub bits: Option<u32>,
+  #[serde(default)]
+  pub fmt: Option<String>,
+  #[serde(default)]
+  pub activation_scheme: Option<String>,
+  #[serde(default)]
+  pub group_size: Option<i64>,
+  #[serde(default)]
+  pub weight_block_size: Option<Vec<i64>>,
+  #[serde(default)]
+  pub modules_to_not_convert: Vec<String>,
+  #[serde(default)]
+  pub raw: BTreeMap<String, serde_json::Value>,
+}
+
+/// Architecture summary extracted from Hugging Face `config.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelMetadata {
+  pub model_id: String,
+  pub model_type: String,
+  #[serde(default)]
+  pub architectures: Vec<String>,
+  #[serde(default = "default_component")]
+  pub component: String,
+  #[serde(default = "default_dtype")]
+  pub dtype: String,
+  #[serde(default)]
+  pub vocab_size: Option<usize>,
+  #[serde(default)]
+  pub hidden_size: Option<usize>,
+  #[serde(default)]
+  pub num_hidden_layers: Option<usize>,
+  #[serde(default)]
+  pub num_attention_heads: Option<usize>,
+  #[serde(default)]
+  pub num_key_value_heads: Option<usize>,
+  #[serde(default)]
+  pub head_dim: Option<usize>,
+  #[serde(default)]
+  pub intermediate_size: Option<usize>,
+  #[serde(default)]
+  pub num_experts: Option<usize>,
+  #[serde(default)]
+  pub num_experts_per_tok: Option<usize>,
+  #[serde(default)]
+  pub layer_types: Vec<String>,
+  #[serde(default)]
+  pub quantization: Option<QuantizationInfo>,
+}
+
+/// Exact tracing parameters and strategy used to capture the DAG.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceConfig {
+  #[serde(default = "default_trace_mode")]
+  pub mode: TraceMode,
+  #[serde(default = "default_granularity")]
+  pub granularity: Granularity,
+  #[serde(default = "default_batch_size")]
+  pub batch_size: usize,
+  #[serde(default = "default_seq_len")]
+  pub seq_len: usize,
+  #[serde(default)]
+  pub cache_len: usize,
+  #[serde(default = "default_fold_layers")]
+  pub fold_layers: bool,
+  #[serde(default = "default_export_strategy")]
+  pub export_strategy: ExportStrategy,
+  #[serde(default)]
+  pub warnings: Vec<String>,
+}
+
+/// Aggregate graph, parameter, and operator statistics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSummary {
+  pub num_nodes: usize,
+  pub num_ops: usize,
+  pub num_edges: usize,
+  pub traced_param_count: u64,
+  pub traced_param_bytes: u64,
+  pub full_param_count: u64,
+  pub full_param_bytes: u64,
+  #[serde(default)]
+  pub estimated_quantized_param_bytes: Option<u64>,
+  #[serde(default)]
+  pub traced_flops: u64,
+  #[serde(default)]
+  pub full_flops: u64,
+  #[serde(default)]
+  pub traced_activation_bytes: u64,
+  #[serde(default)]
+  pub full_activation_bytes: u64,
+  #[serde(default)]
+  pub op_counts: BTreeMap<String, usize>,
+}
+
+/// Top-level architecture DAG and shape IR produced by `llm-dag-tracer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphIr {
+  #[serde(default = "default_schema_version")]
+  pub schema_version: u32,
+  pub model: ModelMetadata,
+  pub trace: TraceConfig,
+  pub layer_folding: LayerFoldingInfo,
+  pub summary: GraphSummary,
+  #[serde(default)]
+  pub inputs: Vec<TensorSpec>,
+  #[serde(default)]
+  pub outputs: Vec<TensorSpec>,
+  #[serde(default)]
+  pub weights: Vec<WeightSpec>,
+  #[serde(default)]
+  pub nodes: Vec<OpNode>,
+  #[serde(default)]
+  pub edges: Vec<Edge>,
+}
+
+impl GraphIr {
+  /// Deserializes a `GraphIR` JSON string and verifies `schema_version == SCHEMA_VERSION`.
+  pub fn from_json_str(json: &str) -> Result<Self, TracerError> {
+    let ir: Self = serde_json::from_str(json)?;
+    if ir.schema_version != SCHEMA_VERSION {
+      return Err(TracerError::UnsupportedSchemaVersion {
+        expected: SCHEMA_VERSION,
+        found: ir.schema_version,
+      });
+    }
+    Ok(ir)
+  }
+
+  /// Serializes this `GraphIr` back to compact JSON.
+  pub fn to_json_string(&self) -> Result<String, TracerError> {
+    Ok(serde_json::to_string(self)?)
+  }
+
+  /// Verifies structural DAG, port, tensor-shape, weight-reference, and summary invariants.
+  pub fn validate_invariants(&self) -> Result<(), TracerError> {
+    if self.schema_version != SCHEMA_VERSION {
+      return Err(TracerError::UnsupportedSchemaVersion {
+        expected: SCHEMA_VERSION,
+        found: self.schema_version,
+      });
+    }
+
+    let mut node_by_id: HashMap<&str, &OpNode> = HashMap::with_capacity(self.nodes.len());
+    let mut op_count = 0usize;
+    for node in &self.nodes {
+      if node_by_id.insert(node.id.as_str(), node).is_some() {
+        return Err(TracerError::IntegrityViolation(format!(
+          "duplicate node id '{}'",
+          node.id
+        )));
+      }
+      if node.kind == NodeKind::Op {
+        op_count += 1;
+      }
+    }
+
+    if self.summary.num_nodes != self.nodes.len() {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.num_nodes ({}) != nodes.len() ({})",
+        self.summary.num_nodes,
+        self.nodes.len()
+      )));
+    }
+    if self.summary.num_ops != op_count {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.num_ops ({}) != op node count ({})",
+        self.summary.num_ops, op_count
+      )));
+    }
+    if self.summary.num_edges != self.edges.len() {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.num_edges ({}) != edges.len() ({})",
+        self.summary.num_edges,
+        self.edges.len()
+      )));
+    }
+
+    let weight_ids: HashSet<&str> = self.weights.iter().map(|w| w.id.as_str()).collect();
+    for node in &self.nodes {
+      for input in &node.inputs {
+        if let Some(wid) = &input.weight_id
+          && !weight_ids.contains(wid.as_str())
+        {
+          return Err(TracerError::IntegrityViolation(format!(
+            "node '{}' references unknown weight_id '{}'",
+            node.id, wid
+          )));
+        }
+      }
+    }
+
+    for edge in &self.edges {
+      let src = node_by_id.get(edge.src_node.as_str()).ok_or_else(|| {
+        TracerError::IntegrityViolation(format!(
+          "edge references missing src_node '{}'",
+          edge.src_node
+        ))
+      })?;
+      let dst = node_by_id.get(edge.dst_node.as_str()).ok_or_else(|| {
+        TracerError::IntegrityViolation(format!(
+          "edge references missing dst_node '{}'",
+          edge.dst_node
+        ))
+      })?;
+
+      let src_tensor = src.outputs.get(edge.src_port).ok_or_else(|| {
+        TracerError::IntegrityViolation(format!(
+          "edge src_port {} out of bounds for node '{}' (outputs={})",
+          edge.src_port,
+          edge.src_node,
+          src.outputs.len()
+        ))
+      })?;
+      let dst_tensor = dst.inputs.get(edge.dst_port).ok_or_else(|| {
+        TracerError::IntegrityViolation(format!(
+          "edge dst_port {} out of bounds for node '{}' (inputs={})",
+          edge.dst_port,
+          edge.dst_node,
+          dst.inputs.len()
+        ))
+      })?;
+
+      if src_tensor.shape != edge.shape || src_tensor.dtype != edge.dtype {
+        return Err(TracerError::IntegrityViolation(format!(
+          "edge {}[{}] -> {}[{}] shape/dtype mismatch with producer",
+          edge.src_node, edge.src_port, edge.dst_node, edge.dst_port
+        )));
+      }
+      if dst_tensor.shape != edge.shape || dst_tensor.dtype != edge.dtype {
+        return Err(TracerError::IntegrityViolation(format!(
+          "edge {}[{}] -> {}[{}] shape/dtype mismatch with consumer",
+          edge.src_node, edge.src_port, edge.dst_node, edge.dst_port
+        )));
+      }
+    }
+
+    Ok(())
+  }
+
+  /// Returns `true` if any traced node output contains a dynamic (`-1`) dimension.
+  pub fn has_dynamic_dims(&self) -> bool {
+    self
+      .nodes
+      .iter()
+      .flat_map(|n| n.outputs.iter())
+      .any(|t| t.shape.iter().any(|&d| d < 0))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn sample_ir() -> GraphIr {
+    let input_tensor = TensorSpec {
+      name: "input_ids".to_owned(),
+      shape: vec![1, 16],
+      dtype: "int64".to_owned(),
+      role: TensorRole::Activation,
+      weight_id: None,
+      source_node_id: None,
+      source_output_index: None,
+    };
+    let embed_weight = WeightSpec {
+      id: "w_0".to_owned(),
+      fqn: "model.embed_tokens.weight".to_owned(),
+      kind: WeightKind::Param,
+      shape: vec![1024, 64],
+      dtype: "bfloat16".to_owned(),
+      numel: 65536,
+      bytes: 131072,
+    };
+    let hidden_tensor = TensorSpec {
+      name: "embed".to_owned(),
+      shape: vec![1, 16, 64],
+      dtype: "bfloat16".to_owned(),
+      role: TensorRole::Activation,
+      weight_id: None,
+      source_node_id: None,
+      source_output_index: None,
+    };
+
+    GraphIr {
+      schema_version: SCHEMA_VERSION,
+      model: ModelMetadata {
+        model_id: "unit/test-model".to_owned(),
+        model_type: "qwen2".to_owned(),
+        architectures: vec!["Qwen2ForCausalLM".to_owned()],
+        component: "text".to_owned(),
+        dtype: "bfloat16".to_owned(),
+        vocab_size: Some(1024),
+        hidden_size: Some(64),
+        num_hidden_layers: Some(2),
+        num_attention_heads: Some(4),
+        num_key_value_heads: Some(2),
+        head_dim: Some(16),
+        intermediate_size: Some(128),
+        num_experts: None,
+        num_experts_per_tok: None,
+        layer_types: vec!["full_attention".to_owned(); 2],
+        quantization: None,
+      },
+      trace: TraceConfig {
+        mode: TraceMode::Prefill,
+        granularity: Granularity::Module,
+        batch_size: 1,
+        seq_len: 16,
+        cache_len: 0,
+        fold_layers: true,
+        export_strategy: ExportStrategy::ExportNonStrict,
+        warnings: vec![],
+      },
+      layer_folding: LayerFoldingInfo {
+        folded: true,
+        original_num_layers: 2,
+        traced_num_layers: 1,
+        mappings: vec![LayerGroupMapping {
+          traced_layer_idx: 0,
+          archetype: "full_attention".to_owned(),
+          original_layer_indices: vec![0, 1],
+          repeat_count: 2,
+        }],
+      },
+      summary: GraphSummary {
+        num_nodes: 3,
+        num_ops: 1,
+        num_edges: 2,
+        traced_param_count: 65536,
+        traced_param_bytes: 131072,
+        full_param_count: 65536,
+        full_param_bytes: 131072,
+        estimated_quantized_param_bytes: None,
+        traced_flops: 0,
+        full_flops: 0,
+        traced_activation_bytes: 2048,
+        full_activation_bytes: 2048,
+        op_counts: BTreeMap::from([("nn.Embedding".to_owned(), 1)]),
+      },
+      inputs: vec![input_tensor.clone()],
+      outputs: vec![hidden_tensor.clone()],
+      weights: vec![embed_weight],
+      nodes: vec![
+        OpNode {
+          id: "input_0".to_owned(),
+          kind: NodeKind::Input,
+          op: "Placeholder".to_owned(),
+          label: "input_ids".to_owned(),
+          namespace: String::new(),
+          module_class: None,
+          fx_name: "input_ids".to_owned(),
+          source_file: String::new(),
+          source_line: 0,
+          inputs: vec![],
+          outputs: vec![input_tensor.clone()],
+          attrs: BTreeMap::new(),
+          flops: 0,
+          activation_bytes: 0,
+        },
+        OpNode {
+          id: "op_0".to_owned(),
+          kind: NodeKind::Op,
+          op: "nn.Embedding".to_owned(),
+          label: "embed_tokens".to_owned(),
+          namespace: "model/embed_tokens".to_owned(),
+          module_class: Some("Embedding".to_owned()),
+          fx_name: "embedding".to_owned(),
+          source_file: "modeling_qwen2.py".to_owned(),
+          source_line: 100,
+          inputs: vec![
+            TensorSpec {
+              source_node_id: Some("input_0".to_owned()),
+              source_output_index: Some(0),
+              ..input_tensor.clone()
+            },
+            TensorSpec {
+              name: "model.embed_tokens.weight".to_owned(),
+              shape: vec![1024, 64],
+              dtype: "bfloat16".to_owned(),
+              role: TensorRole::Weight,
+              weight_id: Some("w_0".to_owned()),
+              source_node_id: None,
+              source_output_index: None,
+            },
+          ],
+          outputs: vec![hidden_tensor.clone()],
+          attrs: BTreeMap::new(),
+          flops: 0,
+          activation_bytes: 2048,
+        },
+        OpNode {
+          id: "output_0".to_owned(),
+          kind: NodeKind::Output,
+          op: "Output".to_owned(),
+          label: "logits".to_owned(),
+          namespace: String::new(),
+          module_class: None,
+          fx_name: "output".to_owned(),
+          source_file: String::new(),
+          source_line: 0,
+          inputs: vec![TensorSpec {
+            source_node_id: Some("op_0".to_owned()),
+            source_output_index: Some(0),
+            ..hidden_tensor.clone()
+          }],
+          outputs: vec![hidden_tensor.clone()],
+          attrs: BTreeMap::new(),
+          flops: 0,
+          activation_bytes: 0,
+        },
+      ],
+      edges: vec![
+        Edge {
+          src_node: "input_0".to_owned(),
+          src_port: 0,
+          dst_node: "op_0".to_owned(),
+          dst_port: 0,
+          shape: vec![1, 16],
+          dtype: "int64".to_owned(),
+          name: "input_ids".to_owned(),
+        },
+        Edge {
+          src_node: "op_0".to_owned(),
+          src_port: 0,
+          dst_node: "output_0".to_owned(),
+          dst_port: 0,
+          shape: vec![1, 16, 64],
+          dtype: "bfloat16".to_owned(),
+          name: "logits".to_owned(),
+        },
+      ],
+    }
+  }
+
+  #[test]
+  fn round_trip_and_invariants_pass() {
+    let ir = sample_ir();
+    ir.validate_invariants().expect("sample IR must be valid");
+    assert!(!ir.has_dynamic_dims());
+
+    let encoded = ir.to_json_string().expect("serialize GraphIr");
+    let decoded = GraphIr::from_json_str(&encoded).expect("deserialize GraphIr");
+    assert_eq!(decoded, ir);
+  }
+
+  #[test]
+  fn deny_unknown_fields_rejects_schema_drift() {
+    let encoded = sample_ir().to_json_string().expect("serialize");
+    let mut raw: serde_json::Value = serde_json::from_str(&encoded).expect("parse value");
+    raw["unexpected_future_field"] = serde_json::json!(42);
+    let mutated = serde_json::to_string(&raw).expect("re-encode");
+
+    let err = GraphIr::from_json_str(&mutated).expect_err("unknown field must fail");
+    assert!(matches!(err, TracerError::Json(_)));
+    assert!(err.to_string().contains("unknown field"));
+  }
+
+  #[test]
+  fn rejects_unsupported_schema_version() {
+    let mut ir = sample_ir();
+    ir.schema_version = 99;
+    let encoded = ir.to_json_string().expect("serialize");
+
+    let err = GraphIr::from_json_str(&encoded).expect_err("wrong version must fail");
+    assert!(matches!(
+      err,
+      TracerError::UnsupportedSchemaVersion {
+        expected: 1,
+        found: 99
+      }
+    ));
+  }
+
+  #[test]
+  fn validate_invariants_catches_dangling_edge_and_weight() {
+    let mut bad_edge = sample_ir();
+    bad_edge.edges[0].dst_port = 9;
+    let err = bad_edge
+      .validate_invariants()
+      .expect_err("out-of-bounds dst_port must fail");
+    assert!(matches!(err, TracerError::IntegrityViolation(_)));
+
+    let mut bad_weight = sample_ir();
+    bad_weight.nodes[1].inputs[1].weight_id = Some("w_missing".to_owned());
+    let err = bad_weight
+      .validate_invariants()
+      .expect_err("missing weight_id must fail");
+    assert!(matches!(err, TracerError::IntegrityViolation(_)));
+  }
+}

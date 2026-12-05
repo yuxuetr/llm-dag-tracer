@@ -8,4 +8,6 @@ dist/
 build/
 *.egg-info/
 out/
+target/
+rust/Cargo.lock
 .DS_Store

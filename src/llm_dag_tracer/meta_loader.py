@@ -25,6 +25,7 @@ from llm_dag_tracer.schema import (
   LayerFoldingInfo,
   LayerGroupMapping,
   ModelMetadata,
+  QuantizationInfo,
   TraceMode,
   normalize_dtype,
   tensor_bytes,
@@ -370,10 +371,112 @@ def plan_layer_folding(
   )
 
 
+_UNQUANTIZED_MODULE_TOKENS = (
+  "embed_tokens",
+  "word_embeddings",
+  "wte",
+  "wpe",
+  "lm_head",
+)
+
+
+def _extract_raw_quantization_dict(config: PretrainedConfig) -> dict[str, Any] | None:
+  raw = getattr(config, "quantization_config", None)
+  if raw is None:
+    return None
+  if isinstance(raw, dict):
+    return copy.deepcopy(raw)
+  to_dict = getattr(raw, "to_dict", None)
+  if callable(to_dict):
+    data = to_dict()
+    if isinstance(data, dict):
+      return data
+  return None
+
+
+def extract_quantization_info(
+  original_config: PretrainedConfig,
+  root_config: PretrainedConfig | None = None,
+) -> QuantizationInfo | None:
+  """Parses Hugging Face quantization_config into structured QuantizationInfo."""
+  raw = _extract_raw_quantization_dict(original_config)
+  if raw is None and root_config is not None:
+    raw = _extract_raw_quantization_dict(root_config)
+  if not raw:
+    return None
+
+  method = str(raw.get("quant_method") or "unknown").lower()
+  bits: int | None = None
+  if isinstance(raw.get("bits"), int):
+    bits = int(raw["bits"])
+  elif raw.get("load_in_4bit") or any(tok in method for tok in ("fp4", "mxfp4", "int4", "4bit")):
+    bits = 4
+  elif raw.get("load_in_8bit") or any(tok in method for tok in ("fp8", "int8", "8bit")):
+    bits = 8
+  elif isinstance(raw.get("config_groups"), dict):
+    for grp in raw["config_groups"].values():
+      if isinstance(grp, dict) and isinstance(grp.get("weights"), dict):
+        num_bits = grp["weights"].get("num_bits")
+        if isinstance(num_bits, int):
+          bits = num_bits
+          break
+
+  fmt_raw = raw.get("fmt") or raw.get("bnb_4bit_quant_type")
+  fmt = str(fmt_raw) if fmt_raw is not None else None
+
+  act_raw = raw.get("activation_scheme")
+  activation_scheme = str(act_raw) if act_raw is not None else None
+
+  group_raw = raw.get("group_size")
+  if group_raw is None:
+    group_raw = raw.get("q_group_size")
+  group_size = int(group_raw) if isinstance(group_raw, int) else None
+
+  block_raw = raw.get("weight_block_size")
+  weight_block_size = (
+    [int(x) for x in block_raw]
+    if isinstance(block_raw, (list, tuple)) and all(isinstance(x, int) for x in block_raw)
+    else None
+  )
+
+  skip_raw = (
+    raw.get("modules_to_not_convert")
+    or raw.get("ignore")
+    or raw.get("llm_int8_skip_modules")
+    or []
+  )
+  modules_to_not_convert = (
+    [str(x) for x in skip_raw] if isinstance(skip_raw, (list, tuple)) else []
+  )
+
+  return QuantizationInfo(
+    quant_method=method,
+    bits=bits,
+    fmt=fmt,
+    activation_scheme=activation_scheme,
+    group_size=group_size,
+    weight_block_size=weight_block_size,
+    modules_to_not_convert=modules_to_not_convert,
+    raw=raw,
+  )
+
+
+def _is_quantized_param(
+  fqn: str, shape: list[int], quantization: QuantizationInfo
+) -> bool:
+  if len(shape) < 2:
+    return False
+  if any(tok in fqn for tok in _UNQUANTIZED_MODULE_TOKENS):
+    return False
+  return not any(skip and skip in fqn for skip in quantization.modules_to_not_convert)
+
+
 def compute_param_stats(
-  model: nn.Module, folding: LayerFoldingInfo
-) -> tuple[int, int, int, int]:
-  """Computes exact traced and full-model (param_count, param_bytes) on meta.
+  model: nn.Module,
+  folding: LayerFoldingInfo,
+  quantization: QuantizationInfo | None = None,
+) -> tuple[int, int, int, int, int | None]:
+  """Computes exact traced, full, and optional quantized (param_count, param_bytes) on meta.
 
   Deduplicates shared/tied parameters (e.g. embed_tokens & lm_head) while
   scaling each traced representative layer by its exact repeat_count.
@@ -384,6 +487,8 @@ def compute_param_stats(
   traced_bytes = 0
   full_count = 0
   full_bytes = 0
+  quant_bytes_acc = 0
+  quant_bits = quantization.bits if quantization is not None else None
 
   for fqn, param in model.named_parameters():
     pid = id(param)
@@ -406,7 +511,15 @@ def compute_param_stats(
     full_count += numel * scale
     full_bytes += nbytes * scale
 
-  return traced_count, traced_bytes, full_count, full_bytes
+    if quantization is not None and quant_bits is not None:
+      if _is_quantized_param(fqn, shape, quantization):
+        param_q_bytes = int(numel * quant_bits / 8)
+      else:
+        param_q_bytes = nbytes
+      quant_bytes_acc += param_q_bytes * scale
+
+  estimated_quant_bytes = quant_bytes_acc if quant_bits is not None else None
+  return traced_count, traced_bytes, full_count, full_bytes, estimated_quant_bytes
 
 
 def build_model_metadata(
@@ -415,6 +528,7 @@ def build_model_metadata(
   component: str,
   resolved_dtype: torch.dtype,
   root_config: PretrainedConfig | None = None,
+  quantization: QuantizationInfo | None = None,
 ) -> ModelMetadata:
   """Extracts structured ModelMetadata from the original unfolded config."""
   archs = list(getattr(original_config, "architectures", None) or [])
@@ -433,6 +547,8 @@ def build_model_metadata(
 
   num_layers = _get_num_layers(original_config) or None
   layer_types = list(getattr(original_config, "layer_types", None) or [])
+  if quantization is None:
+    quantization = extract_quantization_info(original_config, root_config)
 
   return ModelMetadata(
     model_id=model_id,
@@ -450,6 +566,7 @@ def build_model_metadata(
     num_experts=_get_num_experts(original_config),
     num_experts_per_tok=getattr(original_config, "num_experts_per_tok", None),
     layer_types=layer_types,
+    quantization=quantization,
   )
 
 
@@ -747,6 +864,7 @@ class PreparedModel:
   traced_param_bytes: int
   full_param_count: int
   full_param_bytes: int
+  estimated_quantized_param_bytes: int | None
   warnings: list[str]
 
 
@@ -1007,9 +1125,14 @@ def prepare_meta_model(
       ).eval()
 
   _cast_floating_params_inplace(model, target_dtype)
-  traced_count, traced_bytes, full_count, full_bytes = compute_param_stats(
-    model, folding
-  )
+  quantization = extract_quantization_info(comp_cfg, root_cfg)
+  (
+    traced_count,
+    traced_bytes,
+    full_count,
+    full_bytes,
+    estimated_quant_bytes,
+  ) = compute_param_stats(model, folding, quantization=quantization)
   move_buffers_to_meta(model)
 
   metadata = build_model_metadata(
@@ -1018,6 +1141,7 @@ def prepare_meta_model(
     component=resolved_component,
     resolved_dtype=target_dtype,
     root_config=root_cfg,
+    quantization=quantization,
   )
 
   if resolved_component == "vision":
@@ -1055,6 +1179,7 @@ def prepare_meta_model(
         traced_param_bytes=traced_bytes,
         full_param_count=full_count,
         full_param_bytes=full_bytes,
+        estimated_quantized_param_bytes=estimated_quant_bytes,
         warnings=warnings,
       )
 
@@ -1078,6 +1203,7 @@ def prepare_meta_model(
       traced_param_bytes=traced_bytes,
       full_param_count=full_count,
       full_param_bytes=full_bytes,
+      estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
     )
 
@@ -1111,6 +1237,7 @@ def prepare_meta_model(
       traced_param_bytes=traced_bytes,
       full_param_count=full_count,
       full_param_bytes=full_bytes,
+      estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
     )
 
@@ -1129,5 +1256,6 @@ def prepare_meta_model(
     traced_param_bytes=traced_bytes,
     full_param_count=full_count,
     full_param_bytes=full_bytes,
+    estimated_quantized_param_bytes=estimated_quant_bytes,
     warnings=warnings,
   )

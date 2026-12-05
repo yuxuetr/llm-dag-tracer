@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from llm_dag_tracer.schema import Edge, GraphIR, OpNode
+from llm_dag_tracer.schema import Edge, GraphIR, OpNode, QuantizationInfo
 
 _OP_BG_COLORS: dict[str, str] = {
   "nn.Linear": "#e3f2fd",
@@ -90,29 +90,52 @@ def _graph_id(ir: GraphIR) -> str:
   return f"prefill_seq{ir.trace.seq_len}_{ir.trace.granularity}"
 
 
+def format_quantization_summary(q: QuantizationInfo) -> str:
+  """Formats QuantizationInfo into a concise human-readable label."""
+  details: list[str] = []
+  if q.fmt:
+    details.append(q.fmt)
+  if q.bits is not None:
+    details.append(f"{q.bits}-bit")
+  if q.weight_block_size:
+    details.append(f"block={q.weight_block_size}")
+  if q.group_size is not None:
+    details.append(f"group={q.group_size}")
+  if q.activation_scheme:
+    details.append(f"act={q.activation_scheme}")
+  if details:
+    return f"{q.quant_method} ({', '.join(details)})"
+  return q.quant_method
+
+
 def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
   """Builds Model Explorer groupNodeAttributes for root graph info and folded layers."""
-  group_attrs: dict[str, dict[str, str]] = {
-    "": {
-      "model_id": ir.model.model_id,
-      "model_type": ir.model.model_type,
-      "component": ir.model.component,
-      "dtype": ir.model.dtype,
-      "mode": ir.trace.mode,
-      "granularity": ir.trace.granularity,
-      "traced_layers": (
-        f"{ir.layer_folding.traced_num_layers} / {ir.layer_folding.original_num_layers}"
-      ),
-      "traced_params": (
-        f"{_format_count(ir.summary.traced_param_count)} "
-        f"({_format_bytes(ir.summary.traced_param_bytes)})"
-      ),
-      "full_params": (
-        f"{_format_count(ir.summary.full_param_count)} "
-        f"({_format_bytes(ir.summary.full_param_bytes)})"
-      ),
-    }
+  root_attrs: dict[str, str] = {
+    "model_id": ir.model.model_id,
+    "model_type": ir.model.model_type,
+    "component": ir.model.component,
+    "dtype": ir.model.dtype,
+    "mode": ir.trace.mode,
+    "granularity": ir.trace.granularity,
+    "traced_layers": (
+      f"{ir.layer_folding.traced_num_layers} / {ir.layer_folding.original_num_layers}"
+    ),
+    "traced_params": (
+      f"{_format_count(ir.summary.traced_param_count)} "
+      f"({_format_bytes(ir.summary.traced_param_bytes)})"
+    ),
+    "full_params": (
+      f"{_format_count(ir.summary.full_param_count)} "
+      f"({_format_bytes(ir.summary.full_param_bytes)})"
+    ),
   }
+  if ir.model.quantization is not None:
+    root_attrs["quantization"] = format_quantization_summary(ir.model.quantization)
+    if ir.summary.estimated_quantized_param_bytes is not None:
+      root_attrs["estimated_quantized_size"] = _format_bytes(
+        ir.summary.estimated_quantized_param_bytes
+      )
+  group_attrs: dict[str, dict[str, str]] = {"": root_attrs}
 
   # Match actual layer group prefix present in node namespaces (e.g. "model/layers.0").
   layer_ns_by_idx: dict[int, str] = {}

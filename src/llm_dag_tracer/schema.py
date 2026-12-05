@@ -145,6 +145,19 @@ class LayerFoldingInfo(BaseModel):
   mappings: list[LayerGroupMapping] = Field(default_factory=list)
 
 
+class QuantizationInfo(BaseModel):
+  """Structured summary of Hugging Face quantization_config (FP8/AWQ/GPTQ/BnB/etc.)."""
+
+  quant_method: str
+  bits: int | None = None
+  fmt: str | None = None
+  activation_scheme: str | None = None
+  group_size: int | None = None
+  weight_block_size: list[int] | None = None
+  modules_to_not_convert: list[str] = Field(default_factory=list)
+  raw: dict[str, Any] = Field(default_factory=dict)
+
+
 class ModelMetadata(BaseModel):
   """Architecture summary extracted from Hugging Face config.json."""
 
@@ -163,6 +176,7 @@ class ModelMetadata(BaseModel):
   num_experts: int | None = None
   num_experts_per_tok: int | None = None
   layer_types: list[str] = Field(default_factory=list)
+  quantization: QuantizationInfo | None = None
 
 
 class TraceConfig(BaseModel):
@@ -188,6 +202,7 @@ class GraphSummary(BaseModel):
   traced_param_bytes: int
   full_param_count: int
   full_param_bytes: int
+  estimated_quantized_param_bytes: int | None = None
   op_counts: dict[str, int] = Field(default_factory=dict)
 
 

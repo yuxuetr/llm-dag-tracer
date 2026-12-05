@@ -10,6 +10,7 @@ from typing import Literal
 from llm_dag_tracer.exporter import (
   _format_bytes,
   _format_count,
+  format_quantization_summary,
   write_graph_ir,
   write_model_explorer,
 )
@@ -130,6 +131,14 @@ def _print_summary(ir: GraphIR) -> None:
     f"  params: {_format_count(s.full_param_count)} ({_format_bytes(s.full_param_bytes)}) full | "
     f"{_format_count(s.traced_param_count)} traced"
   )
+  if m.quantization is not None:
+    q_desc = format_quantization_summary(m.quantization)
+    if s.estimated_quantized_param_bytes is not None:
+      print(
+        f"  quant : {q_desc} | est. {_format_bytes(s.estimated_quantized_param_bytes)}"
+      )
+    else:
+      print(f"  quant : {q_desc}")
   print(
     f"  graph : {s.num_ops} ops, {s.num_nodes} nodes, {s.num_edges} edges, "
     f"{len(ir.weights)} weights [{ir.trace.export_strategy}]"

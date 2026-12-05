@@ -137,3 +137,55 @@ def test_vision_component_prepare() -> None:
   assert prepared.metadata.component == "vision"
   assert prepared.input_names == ["pixel_values"]
   assert list(prepared.example_inputs[0].shape) == [1, 3, 112, 112]
+
+
+def test_quantization_metadata_and_storage_estimate() -> None:
+  cfg_fp8 = Qwen2Config(
+    hidden_size=512,
+    intermediate_size=1024,
+    num_hidden_layers=4,
+    num_attention_heads=8,
+    num_key_value_heads=2,
+    vocab_size=2048,
+    dtype="bfloat16",
+    quantization_config={
+      "quant_method": "fp8",
+      "fmt": "e4m3",
+      "activation_scheme": "dynamic",
+      "weight_block_size": [128, 128],
+    },
+  )
+  prep_fp8 = prepare_meta_model(cfg_fp8, fold_layers=True)
+  q = prep_fp8.metadata.quantization
+  assert q is not None
+  assert q.quant_method == "fp8"
+  assert q.bits == 8
+  assert q.fmt == "e4m3"
+  assert q.activation_scheme == "dynamic"
+  assert q.weight_block_size == [128, 128]
+  assert prep_fp8.estimated_quantized_param_bytes is not None
+  assert prep_fp8.estimated_quantized_param_bytes < prep_fp8.full_param_bytes
+  # Embeddings/lm_head remain bfloat16 while transformer linear weights drop to 1 byte/param.
+  assert prep_fp8.estimated_quantized_param_bytes > prep_fp8.full_param_bytes // 2
+
+  cfg_awq = Qwen2Config(
+    hidden_size=512,
+    intermediate_size=1024,
+    num_hidden_layers=4,
+    num_attention_heads=8,
+    num_key_value_heads=2,
+    vocab_size=2048,
+    dtype="float16",
+    quantization_config={
+      "quant_method": "awq",
+      "bits": 4,
+      "group_size": 128,
+      "modules_to_not_convert": ["lm_head"],
+    },
+  )
+  prep_awq = prepare_meta_model(cfg_awq, fold_layers=True)
+  assert prep_awq.metadata.quantization is not None
+  assert prep_awq.metadata.quantization.bits == 4
+  assert prep_awq.metadata.quantization.group_size == 128
+  assert prep_awq.estimated_quantized_param_bytes is not None
+  assert prep_awq.estimated_quantized_param_bytes < prep_fp8.estimated_quantized_param_bytes

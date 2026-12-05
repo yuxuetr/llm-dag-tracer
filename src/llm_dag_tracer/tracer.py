@@ -646,6 +646,7 @@ def _extract_graph_ir(
     traced_param_bytes=prepared.traced_param_bytes,
     full_param_count=prepared.full_param_count,
     full_param_bytes=prepared.full_param_bytes,
+    estimated_quantized_param_bytes=prepared.estimated_quantized_param_bytes,
     op_counts=dict(sorted(op_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
   )
 

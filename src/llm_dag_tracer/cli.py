@@ -1,0 +1,201 @@
+"""Command-line interface for llm-dag-tracer."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Literal
+
+from llm_dag_tracer.exporter import (
+  _format_bytes,
+  _format_count,
+  write_graph_ir,
+  write_model_explorer,
+)
+from llm_dag_tracer.schema import GraphIR, TraceMode
+from llm_dag_tracer.tracer import trace_model
+
+CliMode = Literal["prefill", "decode", "both"]
+
+
+def _build_parser() -> argparse.ArgumentParser:
+  parser = argparse.ArgumentParser(
+    prog="llm-dag-tracer",
+    description=(
+      "Zero-weight Hugging Face LLM architecture DAG & per-operator shape extractor."
+    ),
+  )
+  sub = parser.add_subparsers(dest="command", required=True)
+
+  extract_cmd = sub.add_parser(
+    "extract",
+    help="Trace a Hugging Face repo ID or local config.json into GraphIR / Model Explorer JSON.",
+  )
+  extract_cmd.add_argument(
+    "model",
+    help="Hugging Face repo ID (e.g. Qwen/Qwen2.5-7B-Instruct), local dir, or config.json path.",
+  )
+  extract_cmd.add_argument(
+    "-o",
+    "--out-dir",
+    type=Path,
+    default=Path("out"),
+    help="Output directory for generated JSON files (default: ./out).",
+  )
+  extract_cmd.add_argument(
+    "--mode",
+    choices=("prefill", "decode", "both"),
+    default="prefill",
+    help="Execution mode to trace (default: prefill).",
+  )
+  extract_cmd.add_argument(
+    "--component",
+    choices=("text", "vision", "audio", "auto"),
+    default="text",
+    help="Sub-model component to trace on multimodal configs (default: text).",
+  )
+  extract_cmd.add_argument(
+    "--granularity",
+    choices=("module", "aten"),
+    default="module",
+    help="Operator granularity: collapse leaf modules or emit raw ATen ops (default: module).",
+  )
+  extract_cmd.add_argument(
+    "--batch-size",
+    type=int,
+    default=1,
+    help="Batch size for symbolic tracing (default: 1).",
+  )
+  extract_cmd.add_argument(
+    "--seq-len",
+    type=int,
+    default=16,
+    help="Sequence length for prefill mode (default: 16).",
+  )
+  extract_cmd.add_argument(
+    "--cache-len",
+    type=int,
+    default=128,
+    help="Past KV cache length for decode mode (default: 128).",
+  )
+  extract_cmd.add_argument(
+    "--no-fold-layers",
+    action="store_true",
+    help="Trace all layers without representative-layer folding.",
+  )
+  extract_cmd.add_argument(
+    "--dtype",
+    default=None,
+    help="Override model dtype (e.g. bfloat16, float16, float32).",
+  )
+  extract_cmd.add_argument(
+    "--attn-impl",
+    default="sdpa",
+    choices=("sdpa", "eager"),
+    help="Attention implementation for tracing (default: sdpa).",
+  )
+  extract_cmd.add_argument(
+    "--trust-remote-code",
+    action="store_true",
+    help="Allow custom modeling code from Hugging Face repos.",
+  )
+  extract_cmd.add_argument(
+    "--format",
+    choices=("both", "ir", "model-explorer"),
+    default="both",
+    help="Which JSON outputs to write (default: both).",
+  )
+  extract_cmd.add_argument(
+    "--compact",
+    action="store_true",
+    help="Write minified JSON without indentation.",
+  )
+  return parser
+
+
+def _print_summary(ir: GraphIR) -> None:
+  m = ir.model
+  s = ir.summary
+  f = ir.layer_folding
+  print(
+    f"[{ir.trace.mode}/{ir.trace.granularity}] {m.model_id} "
+    f"({m.model_type}, {m.component}, {m.dtype})"
+  )
+  print(
+    f"  layers: {f.traced_num_layers} traced / {f.original_num_layers} total "
+    f"(folded={f.folded})"
+  )
+  print(
+    f"  params: {_format_count(s.full_param_count)} ({_format_bytes(s.full_param_bytes)}) full | "
+    f"{_format_count(s.traced_param_count)} traced"
+  )
+  print(
+    f"  graph : {s.num_ops} ops, {s.num_nodes} nodes, {s.num_edges} edges, "
+    f"{len(ir.weights)} weights [{ir.trace.export_strategy}]"
+  )
+  if f.mappings:
+    arch_desc = ", ".join(
+      f"{mp.archetype} x{mp.repeat_count}" for mp in f.mappings
+    )
+    print(f"  blocks: {arch_desc}")
+  for warn in ir.trace.warnings:
+    print(f"  warning: {warn}", file=sys.stderr)
+
+
+def _run_extract(args: argparse.Namespace) -> int:
+  modes: list[TraceMode] = (
+    ["prefill", "decode"] if args.mode == "both" else [args.mode]
+  )
+  indent = None if args.compact else 2
+  out_dir: Path = args.out_dir
+  out_dir.mkdir(parents=True, exist_ok=True)
+
+  traced_irs: list[GraphIR] = []
+  for mode in modes:
+    ir = trace_model(
+      args.model,
+      mode=mode,
+      component=args.component,
+      granularity=args.granularity,
+      batch_size=args.batch_size,
+      seq_len=args.seq_len,
+      cache_len=args.cache_len,
+      fold_layers=not args.no_fold_layers,
+      dtype=args.dtype,
+      attn_implementation=args.attn_impl,
+      trust_remote_code=args.trust_remote_code,
+    )
+    traced_irs.append(ir)
+    _print_summary(ir)
+
+    if args.format in ("both", "ir"):
+      ir_name = (
+        f"graph_ir_{mode}.json" if len(modes) > 1 else "graph_ir.json"
+      )
+      ir_path = write_graph_ir(ir, out_dir / ir_name, indent=indent)
+      print(f"  wrote : {ir_path}")
+
+  if args.format in ("both", "model-explorer"):
+    me_path = write_model_explorer(
+      traced_irs,
+      out_dir / "model_explorer.json",
+      indent=indent,
+    )
+    print(f"  wrote : {me_path}")
+
+  return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+  """CLI entrypoint returning exit status code."""
+  parser = _build_parser()
+  args = parser.parse_args(argv)
+  if args.command == "extract":
+    return _run_extract(args)
+  parser.error(f"Unknown command: {args.command}")
+  return 2
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())

@@ -1,0 +1,107 @@
+"""Tests for GraphIR/Model Explorer JSON exporters, PyO3-style string API, and CLI."""
+
+import json
+from pathlib import Path
+
+from transformers import Qwen2Config
+
+from llm_dag_tracer import (
+  GraphIR,
+  extract_graph,
+  extract_graph_json,
+  extract_model_explorer_json,
+  to_model_explorer_collection,
+)
+from llm_dag_tracer.cli import main as cli_main
+
+
+def _sample_qwen_cfg() -> Qwen2Config:
+  return Qwen2Config(
+    hidden_size=256,
+    intermediate_size=512,
+    num_hidden_layers=6,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=1024,
+    dtype="bfloat16",
+  )
+
+
+def test_pyo3_friendly_json_apis() -> None:
+  cfg = _sample_qwen_cfg()
+  ir_raw = extract_graph_json(cfg, mode="prefill", seq_len=8)
+  ir = GraphIR.model_validate_json(ir_raw)
+  assert ir.summary.num_ops > 0
+  assert ir.outputs[0].shape == [1, 8, 1024]
+
+  me_raw = extract_model_explorer_json(cfg, mode="prefill", seq_len=8)
+  me = json.loads(me_raw)
+  assert "label" in me
+  assert len(me["graphs"]) == 1
+  graph = me["graphs"][0]
+  assert graph["id"] == "prefill_seq8_module"
+  assert "" in graph["groupNodeAttributes"]
+  assert "model/layers.0" in graph["groupNodeAttributes"]
+  assert graph["groupNodeAttributes"]["model/layers.0"]["repeat_count"] == "6"
+  assert graph["groupNodeAttributes"]["model/layers.0"]["original_layers"] == "0..5"
+
+  # Every op node must expose BOTH inputsMetadata and outputsMetadata with tensor_shape.
+  op_nodes = [n for n in graph["nodes"] if n["id"].startswith("op_")]
+  assert op_nodes
+  for node in op_nodes:
+    assert "inputsMetadata" in node
+    assert "outputsMetadata" in node
+    assert len(node["outputsMetadata"]) >= 1
+    for out_meta in node["outputsMetadata"]:
+      keys = {a["key"] for a in out_meta["attrs"]}
+      assert "tensor_shape" in keys
+
+
+def test_multi_graph_model_explorer_collection() -> None:
+  cfg = _sample_qwen_cfg()
+  prefill = extract_graph(cfg, mode="prefill", seq_len=8)
+  decode = extract_graph(cfg, mode="decode", cache_len=32)
+  col = to_model_explorer_collection([prefill, decode], label="qwen_test")
+  assert col["label"] == "qwen_test"
+  assert [g["id"] for g in col["graphs"]] == [
+    "prefill_seq8_module",
+    "decode_cache32_module",
+  ]
+
+
+def test_cli_extract_both_modes_and_formats(tmp_path: Path) -> None:
+  cfg_path = tmp_path / "config.json"
+  cfg_path.write_text(
+    json.dumps({
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 256,
+      "intermediate_size": 512,
+      "num_hidden_layers": 4,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 1024,
+      "dtype": "bfloat16",
+    }),
+    encoding="utf-8",
+  )
+  out_dir = tmp_path / "out"
+  rc = cli_main([
+    "extract",
+    str(cfg_path),
+    "-o",
+    str(out_dir),
+    "--mode",
+    "both",
+    "--seq-len",
+    "8",
+    "--cache-len",
+    "32",
+  ])
+  assert rc == 0
+  assert (out_dir / "graph_ir_prefill.json").is_file()
+  assert (out_dir / "graph_ir_decode.json").is_file()
+  assert (out_dir / "model_explorer.json").is_file()
+
+  me = json.loads((out_dir / "model_explorer.json").read_text(encoding="utf-8"))
+  assert len(me["graphs"]) == 2

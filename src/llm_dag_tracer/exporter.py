@@ -1,0 +1,282 @@
+"""Exporters for GraphIR JSON and Model Explorer GraphCollection JSON."""
+
+from __future__ import annotations
+
+import collections
+import json
+from pathlib import Path
+from typing import Any
+
+from llm_dag_tracer.schema import Edge, GraphIR, OpNode
+
+_OP_BG_COLORS: dict[str, str] = {
+  "nn.Linear": "#e3f2fd",
+  "linear": "#e3f2fd",
+  "matmul": "#e3f2fd",
+  "bmm": "#e3f2fd",
+  "addmm": "#e3f2fd",
+  "nn.Embedding": "#f3e5f5",
+  "embedding": "#f3e5f5",
+  "nn.Conv1d": "#e8f5e9",
+  "nn.Conv2d": "#e8f5e9",
+  "conv1d": "#e8f5e9",
+  "conv2d": "#e8f5e9",
+  "scaled_dot_product_attention": "#fff3e0",
+  "softmax": "#fff8e1",
+  "silu": "#fce4ec",
+  "gelu": "#fce4ec",
+  "rsqrt": "#e0f2f1",
+  "layer_norm": "#e0f2f1",
+  "native_layer_norm": "#e0f2f1",
+  "Placeholder": "#eceff1",
+  "Output": "#eceff1",
+}
+
+
+def _format_index_ranges(indices: list[int]) -> str:
+  """Formats sorted integers like [0, 1, 2, 5, 6] into '0..2, 5..6'."""
+  if not indices:
+    return ""
+  sorted_idx = sorted(indices)
+  ranges: list[str] = []
+  start = prev = sorted_idx[0]
+  for val in sorted_idx[1:]:
+    if val == prev + 1:
+      prev = val
+      continue
+    ranges.append(f"{start}..{prev}" if start != prev else str(start))
+    start = prev = val
+  ranges.append(f"{start}..{prev}" if start != prev else str(start))
+  return ", ".join(ranges)
+
+
+def _format_count(count: int) -> str:
+  if count >= 1_000_000_000:
+    return f"{count / 1_000_000_000:.2f}B"
+  if count >= 1_000_000:
+    return f"{count / 1_000_000:.2f}M"
+  if count >= 1_000:
+    return f"{count / 1_000:.2f}K"
+  return str(count)
+
+
+def _format_bytes(nbytes: int) -> str:
+  gib = 1024**3
+  mib = 1024**2
+  kib = 1024
+  if nbytes >= gib:
+    return f"{nbytes / gib:.2f} GiB"
+  if nbytes >= mib:
+    return f"{nbytes / mib:.2f} MiB"
+  if nbytes >= kib:
+    return f"{nbytes / kib:.2f} KiB"
+  return f"{nbytes} B"
+
+
+def _node_bg_color(node: OpNode) -> str | None:
+  if node.op in _OP_BG_COLORS:
+    return _OP_BG_COLORS[node.op]
+  base = node.op.removeprefix("aten.").split(".")[0]
+  return _OP_BG_COLORS.get(base)
+
+
+def _graph_id(ir: GraphIR) -> str:
+  if ir.model.component != "text":
+    return f"{ir.model.component}_{ir.trace.granularity}"
+  if ir.trace.mode == "decode":
+    return f"decode_cache{ir.trace.cache_len}_{ir.trace.granularity}"
+  return f"prefill_seq{ir.trace.seq_len}_{ir.trace.granularity}"
+
+
+def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
+  """Builds Model Explorer groupNodeAttributes for root graph info and folded layers."""
+  group_attrs: dict[str, dict[str, str]] = {
+    "": {
+      "model_id": ir.model.model_id,
+      "model_type": ir.model.model_type,
+      "component": ir.model.component,
+      "dtype": ir.model.dtype,
+      "mode": ir.trace.mode,
+      "granularity": ir.trace.granularity,
+      "traced_layers": (
+        f"{ir.layer_folding.traced_num_layers} / {ir.layer_folding.original_num_layers}"
+      ),
+      "traced_params": (
+        f"{_format_count(ir.summary.traced_param_count)} "
+        f"({_format_bytes(ir.summary.traced_param_bytes)})"
+      ),
+      "full_params": (
+        f"{_format_count(ir.summary.full_param_count)} "
+        f"({_format_bytes(ir.summary.full_param_bytes)})"
+      ),
+    }
+  }
+
+  # Match actual layer group prefix present in node namespaces (e.g. "model/layers.0").
+  layer_ns_by_idx: dict[int, str] = {}
+  for node in ir.nodes:
+    if not node.namespace:
+      continue
+    parts = node.namespace.split("/")
+    for pos, segment in enumerate(parts):
+      if "." not in segment:
+        continue
+      prefix, suffix = segment.rsplit(".", 1)
+      if prefix in ("layers", "h", "blocks", "decoder_layers") and suffix.isdigit():
+        idx = int(suffix)
+        layer_ns_by_idx.setdefault(idx, "/".join(parts[: pos + 1]))
+
+  for mapping in ir.layer_folding.mappings:
+    ns = layer_ns_by_idx.get(mapping.traced_layer_idx)
+    if ns is None:
+      continue
+    group_attrs[ns] = {
+      "archetype": mapping.archetype,
+      "repeat_count": str(mapping.repeat_count),
+      "original_layers": _format_index_ranges(mapping.original_layer_indices),
+    }
+
+  return group_attrs
+
+
+def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict[str, Any]:
+  """Converts a single GraphIR into one Model Explorer Graph dict."""
+  incoming_by_dst: dict[str, list[Edge]] = collections.defaultdict(list)
+  for edge in ir.edges:
+    incoming_by_dst[edge.dst_node].append(edge)
+
+  me_nodes: list[dict[str, Any]] = []
+  for node in ir.nodes:
+    attrs: list[dict[str, str]] = [
+      {"key": "op", "value": node.op},
+      {"key": "kind", "value": node.kind},
+    ]
+    if node.module_class:
+      attrs.append({"key": "module_class", "value": node.module_class})
+    if node.source_file:
+      src_val = (
+        f"{node.source_file}:{node.source_line}"
+        if node.source_line
+        else node.source_file
+      )
+      attrs.append({"key": "source", "value": src_val})
+    for k, v in node.attrs.items():
+      attrs.append({"key": k, "value": v})
+
+    # Attach non-activation weight/buffer summary entries as quick-view attrs too.
+    for inp in node.inputs:
+      if inp.role != "activation":
+        short_name = inp.name.rsplit(".", 1)[-1]
+        attrs.append({
+          "key": f"{inp.role}:{short_name}",
+          "value": f"{inp.name} {inp.dtype}{inp.shape}",
+        })
+
+    inputs_meta = [
+      {
+        "id": str(i),
+        "attrs": [
+          {"key": "tensor_name", "value": t.name},
+          {"key": "tensor_shape", "value": f"{t.dtype}{t.shape}"},
+          {"key": "role", "value": t.role},
+        ],
+      }
+      for i, t in enumerate(node.inputs)
+    ]
+
+    outputs_meta = [
+      {
+        "id": str(i),
+        "attrs": [
+          {"key": "tensor_name", "value": t.name},
+          {"key": "tensor_shape", "value": f"{t.dtype}{t.shape}"},
+        ],
+      }
+      for i, t in enumerate(node.outputs)
+    ]
+
+    incoming_edges = [
+      {
+        "sourceNodeId": edge.src_node,
+        "sourceNodeOutputId": str(edge.src_port),
+        "targetNodeInputId": str(edge.dst_port),
+      }
+      for edge in incoming_by_dst.get(node.id, [])
+    ]
+
+    me_node: dict[str, Any] = {
+      "id": node.id,
+      "label": node.label,
+      "namespace": node.namespace,
+      "attrs": attrs,
+      "incomingEdges": incoming_edges,
+      "inputsMetadata": inputs_meta,
+      "outputsMetadata": outputs_meta,
+    }
+    bg = _node_bg_color(node)
+    if bg is not None:
+      me_node["style"] = {"backgroundColor": bg}
+    me_nodes.append(me_node)
+
+  return {
+    "id": graph_id or _graph_id(ir),
+    "nodes": me_nodes,
+    "groupNodeAttributes": _build_layer_group_attributes(ir),
+    "layoutConfigs": {"keepLayersWithASingleChild": True},
+  }
+
+
+def to_model_explorer_collection(
+  irs: GraphIR | list[GraphIR],
+  label: str | None = None,
+) -> dict[str, Any]:
+  """Builds a Model Explorer GraphCollection dict from one or more GraphIRs."""
+  ir_list = [irs] if isinstance(irs, GraphIR) else list(irs)
+  if not ir_list:
+    raise ValueError("At least one GraphIR is required to build a GraphCollection.")
+  collection_label = label or ir_list[0].model.model_id.replace("/", "_")
+  return {
+    "label": collection_label,
+    "graphs": [ir_to_model_explorer_graph(ir) for ir in ir_list],
+  }
+
+
+def to_graph_ir_json(ir: GraphIR, indent: int | None = 2) -> str:
+  """Serializes GraphIR to a JSON string (PyO3/serde friendly)."""
+  return ir.model_dump_json(indent=indent)
+
+
+def to_model_explorer_json(
+  irs: GraphIR | list[GraphIR],
+  *,
+  label: str | None = None,
+  indent: int | None = 2,
+) -> str:
+  """Serializes one or more GraphIRs to a Model Explorer GraphCollection JSON string."""
+  payload = to_model_explorer_collection(irs, label=label)
+  return json.dumps(payload, indent=indent, ensure_ascii=False)
+
+
+def write_graph_ir(ir: GraphIR, path: str | Path, indent: int | None = 2) -> Path:
+  """Writes GraphIR JSON to disk, creating parent directories if needed."""
+  out = Path(path)
+  out.parent.mkdir(parents=True, exist_ok=True)
+  out.write_text(to_graph_ir_json(ir, indent=indent), encoding="utf-8")
+  return out
+
+
+def write_model_explorer(
+  irs: GraphIR | list[GraphIR],
+  path: str | Path,
+  *,
+  label: str | None = None,
+  indent: int | None = 2,
+) -> Path:
+  """Writes Model Explorer GraphCollection JSON to disk."""
+  out = Path(path)
+  out.parent.mkdir(parents=True, exist_ok=True)
+  out.write_text(
+    to_model_explorer_json(irs, label=label, indent=indent),
+    encoding="utf-8",
+  )
+  return out

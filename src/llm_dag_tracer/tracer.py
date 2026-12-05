@@ -36,6 +36,7 @@ _LEAF_COLLAPSE_CLASSES: frozenset[str] = frozenset({
   "Embedding",
   "Conv1d",
   "Conv2d",
+  "Conv3d",
 })
 
 _PASSTHROUGH_OPS: frozenset[str] = frozenset({

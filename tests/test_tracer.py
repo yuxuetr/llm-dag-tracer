@@ -3,8 +3,10 @@
 from transformers import (
   DeepseekV3Config,
   Gemma3TextConfig,
+  Qwen2_5_VLVisionConfig,
   Qwen2Config,
   Qwen3_5TextConfig,
+  Qwen3_5VisionConfig,
   Qwen3MoeConfig,
   SiglipVisionConfig,
 )
@@ -317,3 +319,65 @@ def test_deepseek_v3_mla_decode_compressed_cache() -> None:
     assert out_by_name[f"present_kv_latent_{layer_idx}"].shape == [1, 1, 65, 64]
     assert out_by_name[f"present_k_rope_{layer_idx}"].shape == [1, 1, 65, 32]
   assert out_by_name["logits"].shape == [1, 1, 1024]
+
+
+def test_qwen2_5_vl_navit_vision_tower_trace() -> None:
+  vc = Qwen2_5_VLVisionConfig(
+    depth=8,
+    hidden_size=256,
+    intermediate_size=512,
+    num_heads=4,
+    in_channels=3,
+    patch_size=14,
+    temporal_patch_size=2,
+    spatial_merge_size=2,
+    window_size=112,
+    fullatt_block_indexes=[3, 7],
+    out_hidden_size=512,
+    dtype="bfloat16",
+  )
+  ir = trace_model(vc, component="vision", fold_layers=True)
+  _assert_dag_invariants(ir)
+
+  assert ir.model.component == "vision"
+  assert ir.model.dtype == "bfloat16"
+  assert ir.layer_folding.folded is True
+  assert ir.layer_folding.original_num_layers == 8
+  assert ir.layer_folding.traced_num_layers == 2
+  assert [m.archetype for m in ir.layer_folding.mappings] == [
+    "window_attention|dense",
+    "full_attention|dense",
+  ]
+  assert [m.repeat_count for m in ir.layer_folding.mappings] == [6, 2]
+  # Default grid [1, 16, 16] -> 256 patches, patch_dim = 3 * 2 * 14 * 14 = 1176
+  assert ir.inputs[0].name == "hidden_states"
+  assert ir.inputs[0].shape == [256, 1176]
+  # Spatial merge 2x2 reduces 256 patches to 64 merged visual tokens of dim out_hidden_size=512
+  assert ir.outputs[0].shape == [64, 512]
+  assert any(n.op == "nn.Conv3d" for n in ir.nodes)
+
+
+def test_qwen3_5_navit_vision_tower_trace() -> None:
+  vc = Qwen3_5VisionConfig(
+    depth=6,
+    hidden_size=256,
+    intermediate_size=512,
+    num_heads=4,
+    in_channels=3,
+    patch_size=16,
+    temporal_patch_size=2,
+    spatial_merge_size=2,
+    out_hidden_size=512,
+    num_position_embeddings=2304,
+    dtype="bfloat16",
+  )
+  ir = trace_model(vc, component="vision", fold_layers=True)
+  _assert_dag_invariants(ir)
+
+  assert ir.model.component == "vision"
+  assert ir.layer_folding.original_num_layers == 6
+  assert ir.layer_folding.traced_num_layers == 1
+  # Default grid [1, 16, 16] -> 256 patches, patch_dim = 3 * 2 * 16 * 16 = 1536
+  assert ir.inputs[0].shape == [256, 1536]
+  assert ir.outputs[0].shape == [64, 512]
+  assert any(n.op == "nn.Conv3d" for n in ir.nodes)

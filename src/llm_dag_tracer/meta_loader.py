@@ -149,6 +149,28 @@ def load_config(
   return cfg, source_str
 
 
+def _is_standalone_vision_config(cfg: PretrainedConfig) -> bool:
+  return (hasattr(cfg, "image_size") or hasattr(cfg, "patch_size")) and not hasattr(
+    cfg, "vocab_size"
+  )
+
+
+def _inherit_root_dtype(
+  sub_cfg: PretrainedConfig, root_cfg: PretrainedConfig
+) -> PretrainedConfig:
+  """Preserves top-level dtype when a multimodal sub-config leaves dtype unset."""
+  copied = copy.deepcopy(sub_cfg)
+  if getattr(copied, "dtype", None) is None and copied.__dict__.get(
+    "torch_dtype"
+  ) is None:
+    top_dtype = getattr(root_cfg, "dtype", None) or root_cfg.__dict__.get(
+      "torch_dtype"
+    )
+    if top_dtype is not None:
+      copied.dtype = top_dtype
+  return copied
+
+
 def select_component_config(
   root_config: PretrainedConfig, component: ComponentKind = "text"
 ) -> tuple[PretrainedConfig, str]:
@@ -156,8 +178,8 @@ def select_component_config(
   if component == "vision":
     sub = getattr(root_config, "vision_config", None)
     if sub is not None:
-      return copy.deepcopy(sub), "vision"
-    if hasattr(root_config, "image_size") and not hasattr(root_config, "vocab_size"):
+      return _inherit_root_dtype(sub, root_config), "vision"
+    if _is_standalone_vision_config(root_config):
       return copy.deepcopy(root_config), "vision"
     raise ValueError(
       f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no vision_config."
@@ -169,26 +191,14 @@ def select_component_config(
       raise ValueError(
         f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no audio_config."
       )
-    return copy.deepcopy(sub), "audio"
+    return _inherit_root_dtype(sub, root_config), "audio"
 
   if component in ("text", "auto"):
     for attr in ("text_config", "language_config", "llm_config"):
       sub = getattr(root_config, attr, None)
       if isinstance(sub, PretrainedConfig):
-        # Preserve top-level dtype when sub-config leaves dtype unset.
-        copied = copy.deepcopy(sub)
-        if getattr(copied, "dtype", None) is None and copied.__dict__.get(
-          "torch_dtype"
-        ) is None:
-          top_dtype = getattr(root_config, "dtype", None) or root_config.__dict__.get(
-            "torch_dtype"
-          )
-          if top_dtype is not None:
-            copied.dtype = top_dtype
-        return copied, "text"
-    if component == "auto" and hasattr(root_config, "image_size") and not hasattr(
-      root_config, "vocab_size"
-    ):
+        return _inherit_root_dtype(sub, root_config), "text"
+    if component == "auto" and _is_standalone_vision_config(root_config):
       return copy.deepcopy(root_config), "vision"
     return copy.deepcopy(root_config), "text"
 
@@ -215,6 +225,9 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
   layer_types = getattr(config, "layer_types", None)
   if isinstance(layer_types, list) and idx < len(layer_types):
     return str(layer_types[idx])
+  fullatt_indexes = getattr(config, "fullatt_block_indexes", None)
+  if isinstance(fullatt_indexes, (list, tuple, set)) and fullatt_indexes:
+    return "full_attention" if idx in fullatt_indexes else "window_attention"
   if getattr(config, "use_sliding_window", False):
     max_window_layers = getattr(config, "max_window_layers", None)
     if isinstance(max_window_layers, int):
@@ -325,6 +338,11 @@ def plan_layer_folding(
 
   if isinstance(getattr(traced_cfg, "layer_types", None), list):
     traced_cfg.layer_types = [attn_by_key[k] for k in order]
+
+  if isinstance(getattr(traced_cfg, "fullatt_block_indexes", None), list):
+    traced_cfg.fullatt_block_indexes = [
+      i for i, k in enumerate(order) if attn_by_key[k] == "full_attention"
+    ]
 
   # Align MoE vs dense layer assignment flags to the folded representative indices.
   dense_indices = [i for i, k in enumerate(order) if ffn_by_key[k] == "dense"]
@@ -581,7 +599,7 @@ class DecodeWrapper(nn.Module):
 
 
 class VisionWrapper(nn.Module):
-  """Explicit tensor-in, tensor-out wrapper for vision encoder towers."""
+  """Explicit tensor-in, tensor-out wrapper for fixed-resolution vision encoder towers."""
 
   def __init__(self, model: nn.Module) -> None:
     super().__init__()
@@ -593,6 +611,125 @@ class VisionWrapper(nn.Module):
       return out.last_hidden_state
     if hasattr(out, "pooler_output"):
       return out.pooler_output
+    return out[0]
+
+
+def _scalar_int(val: Any, default: int) -> int:
+  if isinstance(val, (list, tuple)) and val:
+    return int(val[0])
+  if isinstance(val, int):
+    return val
+  return default
+
+
+class _StaticCuSeqlens:
+  """Constant int sequence for packed vision cu_seqlens so torch.export stays 100% static."""
+
+  def __init__(self, values: list[int]) -> None:
+    self._values = values
+
+  def __len__(self) -> int:
+    return len(self._values)
+
+  def __getitem__(self, idx: slice | int) -> Any:
+    if isinstance(idx, slice):
+      return _StaticCuSeqlens(self._values[idx])
+    return self._values[idx]
+
+  def __sub__(self, other: _StaticCuSeqlens) -> _StaticCuSeqlens:
+    return _StaticCuSeqlens([
+      a - b for a, b in zip(self._values, other._values, strict=True)
+    ])
+
+  def tolist(self) -> list[int]:
+    return list(self._values)
+
+
+class NaViTVisionWrapper(nn.Module):
+  """Explicit wrapper for dynamic-resolution NaViT vision towers (Qwen2.5-VL/3-VL/3.5/4)."""
+
+  def __init__(
+    self,
+    model: nn.Module,
+    traced_cfg: PretrainedConfig,
+    grid_thw_cpu: torch.Tensor,
+  ) -> None:
+    super().__init__()
+    self.m = model
+    self._grid_thw_cpu = grid_thw_cpu
+
+    from transformers.vision_utils import (
+      get_vision_attention_seqlens,
+      get_vision_interpolation_indices_and_weights,
+      get_vision_position_ids,
+      get_vision_window_index,
+    )
+
+    spatial_merge_size = _scalar_int(
+      getattr(traced_cfg, "spatial_merge_size", 2), 2
+    )
+    patch_size = _scalar_int(getattr(traced_cfg, "patch_size", 14), 14)
+
+    pos_ids = get_vision_position_ids(grid_thw_cpu, spatial_merge_size)
+    self.register_buffer("_pos_ids", pos_ids.to("meta"), persistent=False)
+
+    cu_seqlens, _ = get_vision_attention_seqlens(grid_thw_cpu, traced_cfg)
+    self._cu_seqlens = _StaticCuSeqlens([int(x) for x in cu_seqlens.tolist()])
+
+    window_size = getattr(model, "window_size", None)
+    if isinstance(window_size, int) and window_size > 0:
+      win_idx, cu_win_seqlens = get_vision_window_index(
+        grid_thw_cpu,
+        spatial_merge_size=spatial_merge_size,
+        window_size=window_size,
+        patch_size=patch_size,
+      )
+      self.register_buffer("_window_index", win_idx.to("meta"), persistent=False)
+      self._cu_window_seqlens: _StaticCuSeqlens | None = _StaticCuSeqlens([
+        int(x) for x in cu_win_seqlens.tolist()
+      ])
+    else:
+      self._window_index = None
+      self._cu_window_seqlens = None
+
+    num_grid_per_side = getattr(model, "num_grid_per_side", None)
+    if isinstance(num_grid_per_side, int) and num_grid_per_side > 0:
+      interp_indices, interp_weights = (
+        get_vision_interpolation_indices_and_weights(
+          grid_thw_cpu,
+          num_grid_per_side=num_grid_per_side,
+          mode=str(getattr(model, "interpolation_mode", "bilinear")),
+          align_corners=bool(getattr(model, "interpolation_align_corners", True)),
+          spatial_merge_size=spatial_merge_size,
+        )
+      )
+      self.register_buffer(
+        "_interp_indices", interp_indices.to("meta"), persistent=False
+      )
+      self.register_buffer(
+        "_interp_weights", interp_weights.to("meta"), persistent=False
+      )
+    else:
+      self._interp_indices = None
+      self._interp_weights = None
+
+  def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+    kwargs: dict[str, Any] = {
+      "position_ids": self._pos_ids,
+      "cu_seqlens": self._cu_seqlens,
+    }
+    if self._window_index is not None and self._cu_window_seqlens is not None:
+      kwargs["window_index"] = self._window_index
+      kwargs["cu_window_seqlens"] = self._cu_window_seqlens
+    if self._interp_indices is not None and self._interp_weights is not None:
+      kwargs["interp_indices"] = self._interp_indices
+      kwargs["interp_weights"] = self._interp_weights
+
+    out = self.m(hidden_states=hidden_states, grid_thw=self._grid_thw_cpu, **kwargs)
+    if getattr(out, "pooler_output", None) is not None:
+      return out.pooler_output
+    if hasattr(out, "last_hidden_state"):
+      return out.last_hidden_state
     return out[0]
 
 
@@ -884,6 +1021,43 @@ def prepare_meta_model(
   )
 
   if resolved_component == "vision":
+    sig_params = inspect.signature(model.forward).parameters
+    if "grid_thw" in sig_params:
+      spatial_merge_size = _scalar_int(
+        getattr(traced_cfg, "spatial_merge_size", 2), 2
+      )
+      patch_size = _scalar_int(getattr(traced_cfg, "patch_size", 14), 14)
+      temporal_patch_size = _scalar_int(
+        getattr(traced_cfg, "temporal_patch_size", 2), 2
+      )
+      in_channels = _scalar_int(
+        getattr(traced_cfg, "in_channels", getattr(traced_cfg, "num_channels", 3)),
+        3,
+      )
+      grid_side = 16 if 16 % spatial_merge_size == 0 else spatial_merge_size * 8
+      grid_thw_cpu = torch.tensor(
+        [[1, grid_side, grid_side]] * batch_size, dtype=torch.long
+      )
+      num_patches = batch_size * grid_side * grid_side
+      patch_dim = in_channels * temporal_patch_size * patch_size * patch_size
+      hidden_states = torch.empty(
+        (num_patches, patch_dim), dtype=target_dtype, device="meta"
+      )
+      wrapper: nn.Module = NaViTVisionWrapper(model, traced_cfg, grid_thw_cpu)
+      return PreparedModel(
+        wrapper=wrapper,
+        example_inputs=(hidden_states,),
+        input_names=["hidden_states"],
+        output_names=["pooler_output"],
+        metadata=metadata,
+        folding=folding,
+        traced_param_count=traced_count,
+        traced_param_bytes=traced_bytes,
+        full_param_count=full_count,
+        full_param_bytes=full_bytes,
+        warnings=warnings,
+      )
+
     image_size = getattr(traced_cfg, "image_size", 224)
     if isinstance(image_size, (list, tuple)):
       h, w = int(image_size[0]), int(image_size[1])

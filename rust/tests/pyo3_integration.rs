@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use llm_dag_tracer_rs::{
-  ComponentKind, ExportStrategy, Granularity, SCHEMA_VERSION, TraceMode, TraceOptions, TracerError,
-  extract_from_config_json, extract_graph, extract_model_explorer_from_config_json,
-  extract_model_explorer_json, graph_ir_json_schema,
+  CheckpointWeightStatus, ComponentKind, ExportStrategy, Granularity, RepoKind, SCHEMA_VERSION,
+  TraceMode, TraceOptions, TracerError, extract_from_config_json, extract_graph,
+  extract_model_explorer_from_config_json, extract_model_explorer_json, graph_ir_json_schema,
 };
 
 fn schema_property_keys(obj: &serde_json::Value) -> BTreeSet<String> {
@@ -38,6 +38,7 @@ fn json_schema_matches_rust_contract_exactly() {
       "trace",
       "layer_folding",
       "summary",
+      "enrichment",
       "inputs",
       "outputs",
       "weights",
@@ -57,6 +58,21 @@ fn json_schema_matches_rust_contract_exactly() {
       ][..],
     ),
     (
+      "GenerationInfo",
+      &[
+        "do_sample",
+        "temperature",
+        "top_p",
+        "top_k",
+        "repetition_penalty",
+        "max_new_tokens",
+        "max_length",
+        "bos_token_id",
+        "eos_token_id",
+        "pad_token_id",
+      ][..],
+    ),
+    (
       "GraphSummary",
       &[
         "num_nodes",
@@ -67,6 +83,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "full_param_count",
         "full_param_bytes",
         "estimated_quantized_param_bytes",
+        "actual_checkpoint_bytes",
         "traced_flops",
         "full_flops",
         "traced_activation_bytes",
@@ -133,6 +150,26 @@ fn json_schema_matches_rust_contract_exactly() {
       ][..],
     ),
     (
+      "PreprocessorInfo",
+      &[
+        "source_file",
+        "processor_class",
+        "image_processor_type",
+        "feature_extractor_type",
+        "size",
+        "min_pixels",
+        "max_pixels",
+        "patch_size",
+        "temporal_patch_size",
+        "merge_size",
+        "do_normalize",
+        "image_mean",
+        "image_std",
+        "sampling_rate",
+        "feature_size",
+      ][..],
+    ),
+    (
       "QuantizationInfo",
       &[
         "quant_method",
@@ -146,6 +183,49 @@ fn json_schema_matches_rust_contract_exactly() {
       ][..],
     ),
     (
+      "RepoEnrichment",
+      &[
+        "repo_kind",
+        "source",
+        "files_loaded",
+        "diffusers_components",
+        "safetensors",
+        "preprocessor",
+        "video_preprocessor",
+        "generation",
+        "tokenizer",
+      ][..],
+    ),
+    (
+      "SafetensorsAudit",
+      &[
+        "sharded",
+        "num_shards",
+        "parsed_shards",
+        "all_shards_parsed",
+        "total_tensors",
+        "total_params",
+        "total_bytes",
+        "index_total_size",
+        "dtype_breakdown",
+        "matched_traced_weights",
+        "fused_or_packed_traced_weights",
+        "tied_traced_weights",
+        "missing_traced_weights",
+        "quant_aux_tensor_count",
+        "extra_layer_indices",
+        "extra_key_prefixes",
+        "sample_extra_keys",
+        "checkpoint_prefix",
+        "lm_head_tied",
+        "format_metadata",
+      ][..],
+    ),
+    (
+      "SafetensorsDtypeStat",
+      &["dtype", "tensor_count", "param_count", "bytes"][..],
+    ),
+    (
       "TensorSpec",
       &[
         "name",
@@ -155,6 +235,21 @@ fn json_schema_matches_rust_contract_exactly() {
         "weight_id",
         "source_node_id",
         "source_output_index",
+      ][..],
+    ),
+    (
+      "TokenizerInfo",
+      &[
+        "tokenizer_class",
+        "model_max_length",
+        "bos_token",
+        "eos_token",
+        "pad_token",
+        "unk_token",
+        "added_tokens_count",
+        "special_tokens_count",
+        "special_tokens",
+        "has_chat_template",
       ][..],
     ),
     (
@@ -172,7 +267,19 @@ fn json_schema_matches_rust_contract_exactly() {
     ),
     (
       "WeightSpec",
-      &["id", "fqn", "kind", "shape", "dtype", "numel", "bytes"][..],
+      &[
+        "id",
+        "fqn",
+        "kind",
+        "shape",
+        "dtype",
+        "numel",
+        "bytes",
+        "checkpoint_dtype",
+        "checkpoint_shape",
+        "checkpoint_bytes",
+        "checkpoint_status",
+      ][..],
     ),
   ]);
 
@@ -497,4 +604,82 @@ fn extract_graph_and_model_explorer_from_local_config_path() {
     .expect("extract_model_explorer_json from local config path");
   let _ = std::fs::remove_file(&tmp_path);
   assert_eq!(me["graphs"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn enriched_local_repo_dir_over_pyo3() {
+  let repo_dir =
+    std::env::temp_dir().join(format!("llm_dag_tracer_rs_enriched_{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&repo_dir);
+  std::fs::create_dir_all(&repo_dir).expect("create temp repo dir");
+
+  std::fs::write(
+    repo_dir.join("config.json"),
+    r#"{
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 512,
+      "torch_dtype": "bfloat16"
+    }"#,
+  )
+  .expect("write config.json");
+  std::fs::write(
+    repo_dir.join("generation_config.json"),
+    r#"{"do_sample": true, "temperature": 0.6, "top_p": 0.95, "eos_token_id": [1, 2]}"#,
+  )
+  .expect("write generation_config.json");
+  std::fs::write(
+    repo_dir.join("tokenizer_config.json"),
+    r#"{
+      "tokenizer_class": "Qwen2TokenizerFast",
+      "model_max_length": 1000000000000000019884624838656,
+      "added_tokens_decoder": {
+        "1": {"content": "<|im_start|>", "special": true},
+        "2": {"content": "<|fim|>", "special": false}
+      }
+    }"#,
+  )
+  .expect("write tokenizer_config.json");
+  std::fs::write(
+    repo_dir.join("preprocessor_config.json"),
+    r#"{"image_processor_type": "Qwen2VLImageProcessor", "min_pixels": 3136, "max_pixels": 12845056}"#,
+  )
+  .expect("write preprocessor_config.json");
+
+  let header = br#"{"__metadata__":{"format":"pt"},"model.layers.0.self_attn.q_proj.weight":{"dtype":"F8_E4M3","shape":[128,128],"data_offsets":[0,16384]}}"#;
+  let mut sf_bytes = (header.len() as u64).to_le_bytes().to_vec();
+  sf_bytes.extend_from_slice(header);
+  std::fs::write(repo_dir.join("model.safetensors"), sf_bytes).expect("write model.safetensors");
+
+  let repo_str = repo_dir.to_str().expect("utf-8 repo dir");
+  let ir = extract_graph(repo_str, &TraceOptions::default()).expect("trace enriched repo dir");
+  let _ = std::fs::remove_dir_all(&repo_dir);
+
+  assert_eq!(ir.summary.actual_checkpoint_bytes, Some(16384));
+  let enr = ir.enrichment.as_ref().expect("enrichment must be present");
+  assert_eq!(enr.repo_kind, RepoKind::Transformers);
+  let sf = enr.safetensors.as_ref().expect("safetensors audit");
+  assert_eq!(sf.total_bytes, 16384);
+  assert_eq!(sf.matched_traced_weights, 1);
+  let q_w = ir
+    .weights
+    .iter()
+    .find(|w| w.fqn.ends_with("q_proj.weight"))
+    .expect("q_proj weight");
+  assert_eq!(q_w.checkpoint_dtype.as_deref(), Some("float8_e4m3fn"));
+  assert_eq!(q_w.checkpoint_status, Some(CheckpointWeightStatus::Matched));
+
+  let tok = enr.tokenizer.as_ref().expect("tokenizer info");
+  assert_eq!(tok.model_max_length, None);
+  assert_eq!(tok.added_tokens_count, 2);
+  assert_eq!(tok.special_tokens_count, 1);
+  let pre = enr.preprocessor.as_ref().expect("preprocessor info");
+  assert_eq!(pre.min_pixels, Some(3136));
+  let generation = enr.generation.as_ref().expect("generation info");
+  assert_eq!(generation.eos_token_id, vec![1, 2]);
 }

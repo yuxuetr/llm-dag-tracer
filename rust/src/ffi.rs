@@ -261,6 +261,10 @@ fn build_common_kwargs<'py>(
     kwargs
       .set_item("trust_remote_code", options.trust_remote_code)
       .map_err(set_err)?;
+    kwargs.set_item("enrich", options.enrich).map_err(set_err)?;
+    kwargs
+      .set_item("all_shards", options.all_shards)
+      .map_err(set_err)?;
   }
   Ok(kwargs)
 }

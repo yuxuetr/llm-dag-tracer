@@ -102,6 +102,27 @@ pub enum ExportStrategy {
   DraftExport,
 }
 
+/// High-level classification of a Hugging Face repository or local model directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoKind {
+  Transformers,
+  PeftAdapter,
+  Diffusers,
+  Gguf,
+  Unknown,
+}
+
+/// Cross-check status of a traced weight tensor against safetensors checkpoint headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointWeightStatus {
+  Matched,
+  FusedOrPacked,
+  Tied,
+  Missing,
+}
+
 fn default_tensor_role() -> TensorRole {
   TensorRole::Activation
 }
@@ -170,6 +191,14 @@ pub struct WeightSpec {
   pub dtype: String,
   pub numel: u64,
   pub bytes: u64,
+  #[serde(default)]
+  pub checkpoint_dtype: Option<String>,
+  #[serde(default)]
+  pub checkpoint_shape: Option<Vec<i64>>,
+  #[serde(default)]
+  pub checkpoint_bytes: Option<u64>,
+  #[serde(default)]
+  pub checkpoint_status: Option<CheckpointWeightStatus>,
 }
 
 /// Single node in the DAG (graph input, operator/collapsed leaf module, or output).
@@ -316,6 +345,164 @@ pub struct TraceConfig {
   pub warnings: Vec<String>,
 }
 
+/// Exact tensor, element, and byte totals grouped by safetensors storage dtype.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SafetensorsDtypeStat {
+  pub dtype: String,
+  pub tensor_count: usize,
+  pub param_count: u64,
+  pub bytes: u64,
+}
+
+/// Zero-weight safetensors header audit cross-checked against traced GraphIR weights.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SafetensorsAudit {
+  pub sharded: bool,
+  pub num_shards: usize,
+  pub parsed_shards: usize,
+  pub all_shards_parsed: bool,
+  pub total_tensors: usize,
+  pub total_params: u64,
+  pub total_bytes: u64,
+  #[serde(default)]
+  pub index_total_size: Option<u64>,
+  #[serde(default)]
+  pub dtype_breakdown: Vec<SafetensorsDtypeStat>,
+  #[serde(default)]
+  pub matched_traced_weights: usize,
+  #[serde(default)]
+  pub fused_or_packed_traced_weights: usize,
+  #[serde(default)]
+  pub tied_traced_weights: usize,
+  #[serde(default)]
+  pub missing_traced_weights: Vec<String>,
+  #[serde(default)]
+  pub quant_aux_tensor_count: usize,
+  #[serde(default)]
+  pub extra_layer_indices: Vec<usize>,
+  #[serde(default)]
+  pub extra_key_prefixes: BTreeMap<String, usize>,
+  #[serde(default)]
+  pub sample_extra_keys: Vec<String>,
+  #[serde(default)]
+  pub checkpoint_prefix: String,
+  #[serde(default)]
+  pub lm_head_tied: Option<bool>,
+  #[serde(default)]
+  pub format_metadata: BTreeMap<String, String>,
+}
+
+/// Summary of vision/audio/video preprocessing metadata from `preprocessor_config.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreprocessorInfo {
+  pub source_file: String,
+  #[serde(default)]
+  pub processor_class: Option<String>,
+  #[serde(default)]
+  pub image_processor_type: Option<String>,
+  #[serde(default)]
+  pub feature_extractor_type: Option<String>,
+  #[serde(default)]
+  pub size: BTreeMap<String, u64>,
+  #[serde(default)]
+  pub min_pixels: Option<u64>,
+  #[serde(default)]
+  pub max_pixels: Option<u64>,
+  #[serde(default)]
+  pub patch_size: Option<u64>,
+  #[serde(default)]
+  pub temporal_patch_size: Option<u64>,
+  #[serde(default)]
+  pub merge_size: Option<u64>,
+  #[serde(default)]
+  pub do_normalize: Option<bool>,
+  #[serde(default)]
+  pub image_mean: Vec<f64>,
+  #[serde(default)]
+  pub image_std: Vec<f64>,
+  #[serde(default)]
+  pub sampling_rate: Option<u64>,
+  #[serde(default)]
+  pub feature_size: Option<u64>,
+}
+
+/// Default decoding and sampling parameters from `generation_config.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationInfo {
+  #[serde(default)]
+  pub do_sample: Option<bool>,
+  #[serde(default)]
+  pub temperature: Option<f64>,
+  #[serde(default)]
+  pub top_p: Option<f64>,
+  #[serde(default)]
+  pub top_k: Option<i64>,
+  #[serde(default)]
+  pub repetition_penalty: Option<f64>,
+  #[serde(default)]
+  pub max_new_tokens: Option<u64>,
+  #[serde(default)]
+  pub max_length: Option<u64>,
+  #[serde(default)]
+  pub bos_token_id: Vec<i64>,
+  #[serde(default)]
+  pub eos_token_id: Vec<i64>,
+  #[serde(default)]
+  pub pad_token_id: Option<i64>,
+}
+
+/// Lightweight tokenizer summary from `tokenizer_config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenizerInfo {
+  #[serde(default)]
+  pub tokenizer_class: Option<String>,
+  #[serde(default)]
+  pub model_max_length: Option<u64>,
+  #[serde(default)]
+  pub bos_token: Option<String>,
+  #[serde(default)]
+  pub eos_token: Option<String>,
+  #[serde(default)]
+  pub pad_token: Option<String>,
+  #[serde(default)]
+  pub unk_token: Option<String>,
+  #[serde(default)]
+  pub added_tokens_count: usize,
+  #[serde(default)]
+  pub special_tokens_count: usize,
+  #[serde(default)]
+  pub special_tokens: Vec<String>,
+  #[serde(default)]
+  pub has_chat_template: bool,
+}
+
+/// Auxiliary repository metadata collected without downloading weight payloads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoEnrichment {
+  pub repo_kind: RepoKind,
+  pub source: String,
+  #[serde(default)]
+  pub files_loaded: Vec<String>,
+  #[serde(default)]
+  pub diffusers_components: BTreeMap<String, String>,
+  #[serde(default)]
+  pub safetensors: Option<SafetensorsAudit>,
+  #[serde(default)]
+  pub preprocessor: Option<PreprocessorInfo>,
+  #[serde(default)]
+  pub video_preprocessor: Option<PreprocessorInfo>,
+  #[serde(default)]
+  pub generation: Option<GenerationInfo>,
+  #[serde(default)]
+  pub tokenizer: Option<TokenizerInfo>,
+}
+
 /// Aggregate graph, parameter, and operator statistics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -329,6 +516,8 @@ pub struct GraphSummary {
   pub full_param_bytes: u64,
   #[serde(default)]
   pub estimated_quantized_param_bytes: Option<u64>,
+  #[serde(default)]
+  pub actual_checkpoint_bytes: Option<u64>,
   #[serde(default)]
   pub traced_flops: u64,
   #[serde(default)]
@@ -351,6 +540,8 @@ pub struct GraphIr {
   pub trace: TraceConfig,
   pub layer_folding: LayerFoldingInfo,
   pub summary: GraphSummary,
+  #[serde(default)]
+  pub enrichment: Option<RepoEnrichment>,
   #[serde(default)]
   pub inputs: Vec<TensorSpec>,
   #[serde(default)]
@@ -519,6 +710,10 @@ mod tests {
       dtype: "bfloat16".to_owned(),
       numel: 65536,
       bytes: 131072,
+      checkpoint_dtype: None,
+      checkpoint_shape: None,
+      checkpoint_bytes: None,
+      checkpoint_status: None,
     };
     let hidden_tensor = TensorSpec {
       name: "embed".to_owned(),
@@ -580,12 +775,14 @@ mod tests {
         full_param_count: 65536,
         full_param_bytes: 131072,
         estimated_quantized_param_bytes: None,
+        actual_checkpoint_bytes: None,
         traced_flops: 0,
         full_flops: 0,
         traced_activation_bytes: 2048,
         full_activation_bytes: 2048,
         op_counts: BTreeMap::from([("nn.Embedding".to_owned(), 1)]),
       },
+      enrichment: None,
       inputs: vec![input_tensor.clone()],
       outputs: vec![hidden_tensor.clone()],
       weights: vec![embed_weight],

@@ -11,9 +11,11 @@ pub mod schema;
 pub mod ffi;
 
 pub use schema::{
-  ComponentKind, Edge, ExportStrategy, Granularity, GraphIr, GraphSummary, LayerFoldingInfo,
-  LayerGroupMapping, ModelMetadata, NodeKind, OpNode, QuantizationInfo, SCHEMA_VERSION, TensorRole,
-  TensorSpec, TraceConfig, TraceMode, WeightKind, WeightSpec,
+  CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, GenerationInfo, Granularity,
+  GraphIr, GraphSummary, LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind, OpNode,
+  PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION, SafetensorsAudit,
+  SafetensorsDtypeStat, TensorRole, TensorSpec, TokenizerInfo, TraceConfig, TraceMode, WeightKind,
+  WeightSpec,
 };
 
 #[cfg(feature = "pyo3")]
@@ -35,6 +37,8 @@ pub struct TraceOptions {
   pub dtype: Option<String>,
   pub attn_implementation: String,
   pub trust_remote_code: bool,
+  pub enrich: bool,
+  pub all_shards: bool,
 }
 
 impl Default for TraceOptions {
@@ -50,6 +54,8 @@ impl Default for TraceOptions {
       dtype: None,
       attn_implementation: "sdpa".to_owned(),
       trust_remote_code: false,
+      enrich: true,
+      all_shards: false,
     }
   }
 }

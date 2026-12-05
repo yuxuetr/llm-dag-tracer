@@ -196,7 +196,7 @@ def probe_repository(
 
   repo_id = str(model_source)
   api = HfApi()
-  repo_files = frozenset(api.list_repo_files(repo_id, timeout=timeout))
+  repo_files = frozenset(api.list_repo_files(repo_id))
   kind = classify_repo_files(repo_files)
   probe = RepoProbeResult(
     repo_kind=kind,

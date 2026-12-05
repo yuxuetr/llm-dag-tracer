@@ -15,7 +15,6 @@ from torch import fx
 from transformers import PretrainedConfig
 
 from llm_dag_tracer.meta_loader import (
-  ComponentKind,
   PreparedModel,
   list_traceable_components,
   load_config,
@@ -876,20 +875,27 @@ _TRACE_LOCK = threading.Lock()
 
 
 def _should_probe_source(model_source: str | Path | dict[str, Any] | PretrainedConfig) -> bool:
-  """Returns True when model_source refers to a repo dir, config/adapter manifest, or HF repo ID."""
+  """Returns True when model_source refers to a repo dir, config/adapter/pipeline manifest, or HF repo ID."""
   if not isinstance(model_source, (str, Path)):
     return False
   path = Path(str(model_source)).expanduser()
   if path.is_file():
-    return path.name in ("config.json", "adapter_config.json")
+    return path.name in ("config.json", "adapter_config.json", "model_index.json")
   return True
+
+
+def _is_local_diffusers_source(model_source: str | Path) -> bool:
+  path = Path(str(model_source)).expanduser()
+  if path.is_file() and path.name == "model_index.json":
+    return True
+  return path.is_dir() and (path / "model_index.json").is_file() and not (path / "config.json").is_file()
 
 
 def trace_model(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
   mode: TraceMode = "prefill",
-  component: ComponentKind = "text",
+  component: str = "text",
   granularity: Granularity = "module",
   batch_size: int = 1,
   seq_len: int = 16,
@@ -901,8 +907,11 @@ def trace_model(
   enrich: bool = True,
   all_shards: bool = False,
   base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
 ) -> GraphIR:
-  """Traces a Hugging Face model config (or PEFT adapter repo) on meta device into GraphIR."""
+  """Traces a Hugging Face model config, Diffusers pipeline, or PEFT adapter on meta into GraphIR."""
   with _TRACE_LOCK:
     probe: RepoProbeResult | None = None
     probe_warnings: list[str] = []
@@ -911,17 +920,24 @@ def trace_model(
     adapter_source_label: str | None = None
     effective_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
     base_probe: RepoProbeResult | None = None
+    enrich_subdir = ""
 
-    should_probe = enrich and _should_probe_source(model_source)
-    if should_probe and isinstance(model_source, (str, Path)):
+    can_probe = _should_probe_source(model_source) and isinstance(model_source, (str, Path))
+    should_probe = enrich and can_probe
+    need_dispatch_probe = can_probe and (
+      should_probe or _is_local_diffusers_source(model_source)
+    )
+    if need_dispatch_probe and isinstance(model_source, (str, Path)):
       try:
         probe = probe_repository(model_source)
       except (HfHubHTTPError, OSError, ValueError) as exc:
         probe_warnings.append(f"Skipped repository enrichment ({exc}).")
       else:
-        if probe.repo_kind in ("diffusers", "gguf"):
+        if probe.repo_kind == "gguf":
           raise ValueError(format_unsupported_repo_error(probe))
-        if "adapter_config.json" in probe.files:
+        if probe.repo_kind == "diffusers":
+          base_probe = probe
+        elif "adapter_config.json" in probe.files:
           adapter_info, adapter_files, adapter_warns = load_adapter_info(probe)
           probe_warnings.extend(adapter_warns)
           if probe.repo_kind == "peft_adapter":
@@ -950,30 +966,47 @@ def trace_model(
         else:
           base_probe = probe
 
-    raw_preprocessor: dict[str, Any] | None = None
-    if (
-      base_probe is not None
-      and "preprocessor_config.json" in base_probe.files
-      and component in ("audio", "audio_encoder", "audio_decoder", "encoder", "decoder", "auto")
-    ):
-      try:
-        raw_preprocessor = read_repo_json(base_probe, "preprocessor_config.json")
-      except (HfHubHTTPError, OSError, ValueError):
-        raw_preprocessor = None
+    if base_probe is not None and base_probe.repo_kind == "diffusers":
+      from llm_dag_tracer.diffusers_loader import prepare_diffusers_model
 
-    prepared = prepare_meta_model(
-      effective_source,
-      mode=mode,
-      component=component,
-      batch_size=batch_size,
-      seq_len=seq_len,
-      cache_len=cache_len,
-      fold_layers=fold_layers,
-      dtype_override=dtype,
-      attn_implementation=attn_implementation,
-      trust_remote_code=trust_remote_code,
-      preprocessor_config=raw_preprocessor,
-    )
+      prepared, enrich_subdir = prepare_diffusers_model(
+        base_probe,
+        component=component,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        fold_layers=fold_layers,
+        dtype_override=dtype,
+        attn_implementation=attn_implementation,
+        trust_remote_code=trust_remote_code,
+        height=height,
+        width=width,
+        num_frames=num_frames,
+      )
+    else:
+      raw_preprocessor: dict[str, Any] | None = None
+      if (
+        base_probe is not None
+        and "preprocessor_config.json" in base_probe.files
+        and component in ("audio", "audio_encoder", "audio_decoder", "encoder", "decoder", "auto")
+      ):
+        try:
+          raw_preprocessor = read_repo_json(base_probe, "preprocessor_config.json")
+        except (HfHubHTTPError, OSError, ValueError):
+          raw_preprocessor = None
+
+      prepared = prepare_meta_model(
+        effective_source,
+        mode=mode,
+        component=component,  # type: ignore[arg-type]
+        batch_size=batch_size,
+        seq_len=seq_len,
+        cache_len=cache_len,
+        fold_layers=fold_layers,
+        dtype_override=dtype,
+        attn_implementation=attn_implementation,
+        trust_remote_code=trust_remote_code,
+        preprocessor_config=raw_preprocessor,
+      )
     ep, strategy, warnings = _export_program(prepared)
     ir = _extract_graph_ir(
       ep,
@@ -996,6 +1029,7 @@ def trace_model(
         effective_source,
         root_config=prepared.root_config,
         probe=base_probe,
+        subdir=enrich_subdir,
         all_shards=all_shards,
       )
       ir.trace.warnings.extend(enrich_warnings)
@@ -1023,7 +1057,7 @@ def trace_model(
 def trace_components(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
-  components: list[ComponentKind] | None = None,
+  components: list[str] | None = None,
   mode: TraceMode = "prefill",
   granularity: Granularity = "module",
   batch_size: int = 1,
@@ -1036,22 +1070,37 @@ def trace_components(
   enrich: bool = True,
   all_shards: bool = False,
   base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
 ) -> list[GraphIR]:
-  """Traces multiple sub-components of a repo into an ordered list of GraphIRs."""
+  """Traces multiple sub-components of a transformers or Diffusers repo into GraphIRs."""
   if components is None:
     cfg_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
+    target_components: list[str] | None = None
     if base_model is not None:
       cfg_source = base_model
     elif _should_probe_source(model_source) and isinstance(model_source, (str, Path)):
       probe = probe_repository(model_source)
-      if probe.repo_kind in ("diffusers", "gguf"):
+      if probe.repo_kind == "gguf":
         raise ValueError(format_unsupported_repo_error(probe))
-      if probe.repo_kind == "peft_adapter":
+      if probe.repo_kind == "diffusers":
+        from llm_dag_tracer.diffusers_loader import (
+          _require_diffusers,
+          list_diffusers_traceable_components,
+        )
+
+        _require_diffusers(probe)
+        target_components = list_diffusers_traceable_components(
+          probe.diffusers_components
+        )
+      elif probe.repo_kind == "peft_adapter":
         adapter_info, _, _ = load_adapter_info(probe)
         if adapter_info and adapter_info.base_model_name_or_path:
           cfg_source = adapter_info.base_model_name_or_path
-    root_cfg, _ = load_config(cfg_source, trust_remote_code=trust_remote_code)
-    target_components: list[ComponentKind] = list_traceable_components(root_cfg)  # type: ignore[assignment]
+    if target_components is None:
+      root_cfg, _ = load_config(cfg_source, trust_remote_code=trust_remote_code)
+      target_components = list_traceable_components(root_cfg)
   else:
     target_components = list(components)
 
@@ -1071,6 +1120,9 @@ def trace_components(
       enrich=enrich,
       all_shards=all_shards,
       base_model=base_model,
+      height=height,
+      width=width,
+      num_frames=num_frames,
     )
     for comp in target_components
   ]

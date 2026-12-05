@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
+import pytest
+
+from llm_dag_tracer import (
+  diffusers_loader,
+  extract_components,
+  extract_graph,
+)
+from llm_dag_tracer.cli import main as cli_main
 from llm_dag_tracer.diffusers_loader import (
   list_diffusers_traceable_components,
   plan_diffusers_layer_folding,
@@ -624,3 +633,186 @@ def test_audio_diffusion_stable_audio_oobleck_and_audioldm_unet() -> None:
   )
   assert aldm_ir.outputs[0].shape == [1, 8, 16, 16]
   _assert_all_static_shapes(aldm_ir)
+
+
+def _write_fake_safetensors_header(
+  path: Path, tensors: dict[str, tuple[str, list[int], int]]
+) -> None:
+  header: dict[str, object] = {"__metadata__": {"format": "pt"}}
+  cursor = 0
+  for name, (dtype, shape, nbytes) in tensors.items():
+    header[name] = {
+      "dtype": dtype,
+      "shape": shape,
+      "data_offsets": [cursor, cursor + nbytes],
+    }
+    cursor += nbytes
+  hb = json.dumps(header).encode("utf-8")
+  with path.open("wb") as fh:
+    fh.write(struct.pack("<Q", len(hb)))
+    fh.write(hb)
+
+
+def test_diffusers_pipeline_component_all_cli_and_subdir_safetensors_audit(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  pipe_dir = tmp_path / "mini_flux"
+  out_dir = tmp_path / "out"
+  pipe_dir.mkdir()
+  (pipe_dir / "model_index.json").write_text(
+    json.dumps({
+      "_class_name": "FluxPipeline",
+      "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+      "tokenizer": ["transformers", "CLIPTokenizer"],
+      "text_encoder": ["transformers", "CLIPTextModel"],
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"],
+    }),
+    encoding="utf-8",
+  )
+  (pipe_dir / "text_encoder").mkdir()
+  (pipe_dir / "text_encoder" / "config.json").write_text(
+    json.dumps({
+      "model_type": "clip_text_model",
+      "hidden_size": 64,
+      "intermediate_size": 128,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "vocab_size": 128,
+      "max_position_embeddings": 77,
+    }),
+    encoding="utf-8",
+  )
+  (pipe_dir / "transformer").mkdir()
+  (pipe_dir / "transformer" / "config.json").write_text(
+    json.dumps({
+      "patch_size": 1,
+      "in_channels": 64,
+      "out_channels": 64,
+      "num_layers": 2,
+      "num_single_layers": 3,
+      "attention_head_dim": 16,
+      "num_attention_heads": 4,
+      "joint_attention_dim": 64,
+      "pooled_projection_dim": 64,
+      "guidance_embeds": True,
+      "axes_dims_rope": [4, 6, 6],
+    }),
+    encoding="utf-8",
+  )
+  (pipe_dir / "vae").mkdir()
+  (pipe_dir / "vae" / "config.json").write_text(
+    json.dumps({
+      "in_channels": 3,
+      "out_channels": 3,
+      "down_block_types": ["DownEncoderBlock2D", "DownEncoderBlock2D"],
+      "up_block_types": ["UpDecoderBlock2D", "UpDecoderBlock2D"],
+      "block_out_channels": [16, 32],
+      "layers_per_block": 1,
+      "latent_channels": 4,
+      "norm_num_groups": 8,
+      "sample_size": 64,
+    }),
+    encoding="utf-8",
+  )
+
+  # Capture exact param keys first, then write sharded transformer + single-file vae headers.
+  raw_irs = extract_components(
+    pipe_dir, height=128, width=128, seq_len=8, enrich=False
+  )
+  assert [ir.model.component for ir in raw_irs] == [
+    "text_encoder",
+    "transformer",
+    "vae_encoder",
+    "vae_decoder",
+  ]
+  tx_ir = raw_irs[1]
+  tx_params = [w for w in tx_ir.weights if w.kind == "param"]
+  mid = max(1, len(tx_params) // 2)
+  shard1 = {w.fqn: ("BF16", list(w.shape), w.numel * 2) for w in tx_params[:mid]}
+  shard2 = {w.fqn: ("BF16", list(w.shape), w.numel * 2) for w in tx_params[mid:]}
+  # Include an extra single_transformer_blocks.2 weight (within num_single_layers=3) to verify no false extra!
+  shard2["single_transformer_blocks.2.norm.linear.weight"] = ("BF16", [1, 1], 2)
+  _write_fake_safetensors_header(
+    pipe_dir / "transformer" / "diffusion_pytorch_model-00001-of-00002.safetensors",
+    shard1,
+  )
+  _write_fake_safetensors_header(
+    pipe_dir / "transformer" / "diffusion_pytorch_model-00002-of-00002.safetensors",
+    shard2,
+  )
+  weight_map = {
+    **{k: "diffusion_pytorch_model-00001-of-00002.safetensors" for k in shard1},
+    **{k: "diffusion_pytorch_model-00002-of-00002.safetensors" for k in shard2},
+  }
+  (pipe_dir / "transformer" / "diffusion_pytorch_model.safetensors.index.json").write_text(
+    json.dumps({"metadata": {"total_size": 0}, "weight_map": weight_map}),
+    encoding="utf-8",
+  )
+
+  vae_params = {
+    w.fqn: ("F32", list(w.shape), w.bytes)
+    for ir in (raw_irs[2], raw_irs[3])
+    for w in ir.weights
+    if w.kind == "param"
+  }
+  _write_fake_safetensors_header(
+    pipe_dir / "vae" / "diffusion_pytorch_model.safetensors", vae_params
+  )
+
+  rc = cli_main([
+    "extract",
+    str(pipe_dir),
+    "-o",
+    str(out_dir),
+    "--component",
+    "all",
+    "--height",
+    "128",
+    "--width",
+    "128",
+    "--seq-len",
+    "8",
+    "--with-node-data",
+  ])
+  assert rc == 0
+  for name in ("text_encoder", "transformer", "vae_encoder", "vae_decoder"):
+    assert (out_dir / f"graph_ir_{name}.json").is_file()
+  me = json.loads((out_dir / "model_explorer.json").read_text(encoding="utf-8"))
+  assert [g["id"] for g in me["graphs"]] == [
+    "text_encoder_module",
+    "transformer_module",
+    "vae_encoder_module",
+    "vae_decoder_module",
+  ]
+  nd_flops = json.loads((out_dir / "node_data_flops.json").read_text(encoding="utf-8"))
+  assert set(nd_flops.keys()) == {
+    "text_encoder_module",
+    "transformer_module",
+    "vae_encoder_module",
+    "vae_decoder_module",
+  }
+
+  audited_tx = GraphIR.model_validate_json(
+    (out_dir / "graph_ir_transformer.json").read_text(encoding="utf-8")
+  )
+  assert audited_tx.enrichment is not None
+  assert audited_tx.enrichment.repo_kind == "diffusers"
+  assert audited_tx.enrichment.pipeline_class == "FluxPipeline"
+  assert audited_tx.enrichment.safetensors is not None
+  assert audited_tx.enrichment.safetensors.sharded is True
+  assert audited_tx.enrichment.safetensors.num_shards == 2
+  assert audited_tx.enrichment.safetensors.missing_traced_weights == []
+  assert audited_tx.enrichment.safetensors.extra_layer_indices == []
+
+  audited_vae = GraphIR.model_validate_json(
+    (out_dir / "graph_ir_vae_decoder.json").read_text(encoding="utf-8")
+  )
+  assert audited_vae.enrichment is not None
+  assert audited_vae.enrichment.safetensors is not None
+  assert audited_vae.enrichment.safetensors.missing_traced_weights == []
+
+  # Verify actionable install hint when optional `diffusers` extra is absent.
+  monkeypatch.setattr(diffusers_loader, "is_diffusers_available", lambda: False)
+  with pytest.raises(ImportError, match=r"llm-dag-tracer\[diffusers\]"):
+    extract_graph(pipe_dir, component="transformer")

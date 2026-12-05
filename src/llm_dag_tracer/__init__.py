@@ -111,7 +111,7 @@ def extract_graph(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
   mode: TraceMode = "prefill",
-  component: ComponentKind = "text",
+  component: str = "text",
   granularity: Granularity = "module",
   batch_size: int = 1,
   seq_len: int = 16,
@@ -123,6 +123,9 @@ def extract_graph(
   enrich: bool = True,
   all_shards: bool = False,
   base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
 ) -> GraphIR:
   """Extracts a lossless GraphIR with exact per-op input/output shapes."""
   return trace_model(
@@ -140,6 +143,9 @@ def extract_graph(
     enrich=enrich,
     all_shards=all_shards,
     base_model=base_model,
+    height=height,
+    width=width,
+    num_frames=num_frames,
   )
 
 
@@ -147,7 +153,7 @@ def extract_graph_json(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
   mode: TraceMode = "prefill",
-  component: ComponentKind = "text",
+  component: str = "text",
   granularity: Granularity = "module",
   batch_size: int = 1,
   seq_len: int = 16,
@@ -159,6 +165,9 @@ def extract_graph_json(
   enrich: bool = True,
   all_shards: bool = False,
   base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
   indent: int | None = None,
 ) -> str:
   """Pure string-out API for PyO3 / FFI callers returning GraphIR JSON."""
@@ -177,6 +186,9 @@ def extract_graph_json(
     enrich=enrich,
     all_shards=all_shards,
     base_model=base_model,
+    height=height,
+    width=width,
+    num_frames=num_frames,
   )
   return to_graph_ir_json(ir, indent=indent)
 
@@ -185,7 +197,7 @@ def extract_model_explorer_json(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
   mode: TraceMode = "prefill",
-  component: ComponentKind = "text",
+  component: str = "text",
   granularity: Granularity = "module",
   batch_size: int = 1,
   seq_len: int = 16,
@@ -197,6 +209,9 @@ def extract_model_explorer_json(
   enrich: bool = True,
   all_shards: bool = False,
   base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
   indent: int | None = None,
 ) -> str:
   """Pure string-out API returning Model Explorer GraphCollection JSON."""
@@ -215,6 +230,9 @@ def extract_model_explorer_json(
     enrich=enrich,
     all_shards=all_shards,
     base_model=base_model,
+    height=height,
+    width=width,
+    num_frames=num_frames,
   )
   return to_model_explorer_json(ir, indent=indent)
 
@@ -222,7 +240,7 @@ def extract_model_explorer_json(
 def extract_components(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
-  components: list[ComponentKind] | None = None,
+  components: list[str] | None = None,
   mode: TraceMode = "prefill",
   granularity: Granularity = "module",
   batch_size: int = 1,
@@ -235,6 +253,9 @@ def extract_components(
   enrich: bool = True,
   all_shards: bool = False,
   base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
 ) -> list[GraphIR]:
   """Extracts GraphIRs for all (or selected) sub-components of a composite model."""
   return trace_components(
@@ -252,13 +273,16 @@ def extract_components(
     enrich=enrich,
     all_shards=all_shards,
     base_model=base_model,
+    height=height,
+    width=width,
+    num_frames=num_frames,
   )
 
 
 def extract_components_model_explorer_json(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
-  components: list[ComponentKind] | None = None,
+  components: list[str] | None = None,
   mode: TraceMode = "prefill",
   granularity: Granularity = "module",
   batch_size: int = 1,
@@ -271,6 +295,9 @@ def extract_components_model_explorer_json(
   enrich: bool = True,
   all_shards: bool = False,
   base_model: str | Path | None = None,
+  height: int | None = None,
+  width: int | None = None,
+  num_frames: int | None = None,
   indent: int | None = None,
 ) -> str:
   """Exports multiple sub-components into a single Model Explorer GraphCollection JSON."""
@@ -289,6 +316,9 @@ def extract_components_model_explorer_json(
     enrich=enrich,
     all_shards=all_shards,
     base_model=base_model,
+    height=height,
+    width=width,
+    num_frames=num_frames,
   )
   return to_model_explorer_json(irs, indent=indent)
 

@@ -188,11 +188,17 @@ def probe_repository(
   """Lists repository manifest files and classifies repository kind without downloading weights."""
   local_dir = resolve_local_dir(model_source)
   if local_dir is not None:
-    files = frozenset(p.name for p in local_dir.iterdir() if p.is_file())
-    kind = classify_repo_files(files)
+    root_files = [p.name for p in local_dir.iterdir() if p.is_file()]
+    kind = classify_repo_files(frozenset(root_files))
+    file_entries = list(root_files)
     diffusers_components: dict[str, str] = {}
     pipeline_class: str | None = None
     if kind == "diffusers":
+      for sub in local_dir.iterdir():
+        if sub.is_dir():
+          for child in sub.iterdir():
+            if child.is_file():
+              file_entries.append(f"{sub.name}/{child.name}")
       raw_index = json.loads(
         (local_dir / "model_index.json").read_text(encoding="utf-8")
       )
@@ -201,6 +207,7 @@ def probe_repository(
         raw_cls = raw_index.get("_class_name")
         if isinstance(raw_cls, str) and raw_cls:
           pipeline_class = raw_cls
+    files = frozenset(file_entries)
     return RepoProbeResult(
       repo_kind=kind,
       source=str(local_dir),
@@ -341,30 +348,81 @@ def _parse_index_total_size(raw_meta: Any) -> int | None:
   return None
 
 
-def _select_single_safetensors_file(files: frozenset[str]) -> str | None:
-  if "model.safetensors" in files:
-    return "model.safetensors"
+_INDEX_PRIORITY: tuple[str, ...] = (
+  "diffusion_pytorch_model.safetensors.index.json",
+  "model.safetensors.index.json",
+  "diffusion_pytorch_model.bf16.safetensors.index.json",
+  "diffusion_pytorch_model.fp16.safetensors.index.json",
+  "model.bf16.safetensors.index.json",
+  "model.fp16.safetensors.index.json",
+)
+
+_SINGLE_SAFETENSORS_PRIORITY: tuple[str, ...] = (
+  "diffusion_pytorch_model.safetensors",
+  "model.safetensors",
+  "diffusion_pytorch_model.bf16.safetensors",
+  "diffusion_pytorch_model.fp16.safetensors",
+  "model.bf16.safetensors",
+  "model.fp16.safetensors",
+)
+
+
+def _dir_entries(files: frozenset[str], subdir: str) -> frozenset[str]:
+  """Returns basenames directly inside `subdir` (or repo root when `subdir == ''`)."""
+  clean = subdir.strip("/")
+  if not clean:
+    return frozenset(name for name in files if "/" not in name)
+  prefix = f"{clean}/"
+  return frozenset(
+    name.removeprefix(prefix)
+    for name in files
+    if name.startswith(prefix) and "/" not in name.removeprefix(prefix)
+  )
+
+
+def _select_index_file(files: frozenset[str], subdir: str = "") -> str | None:
+  entries = _dir_entries(files, subdir)
+  for cand in _INDEX_PRIORITY:
+    if cand in entries:
+      return cand
+  matches = sorted(name for name in entries if name.endswith(".safetensors.index.json"))
+  if len(matches) == 1:
+    return matches[0]
+  return None
+
+
+def _select_single_safetensors_file(
+  files: frozenset[str], subdir: str = ""
+) -> str | None:
+  entries = _dir_entries(files, subdir)
+  for cand in _SINGLE_SAFETENSORS_PRIORITY:
+    if cand in entries:
+      return cand
   candidates = sorted(
     name
-    for name in files
-    if name.endswith(".safetensors")
-    and "/" not in name
-    and not name.startswith("adapter_model")
+    for name in entries
+    if name.endswith(".safetensors") and not name.startswith("adapter_model")
   )
   if len(candidates) == 1:
     return candidates[0]
   return None
 
 
-def _load_local_safetensors(probe: RepoProbeResult) -> _RawSafetensorsData | None:
+def _load_local_safetensors(
+  probe: RepoProbeResult, *, subdir: str = ""
+) -> _RawSafetensorsData | None:
   local_dir = probe.local_dir
   if local_dir is None:
     return None
+  clean_sub = subdir.strip("/")
+  base_dir = local_dir / clean_sub if clean_sub else local_dir
+  rel_prefix = f"{clean_sub}/" if clean_sub else ""
+  if not base_dir.is_dir():
+    return None
 
-  if "model.safetensors.index.json" in probe.files:
-    raw_index = json.loads(
-      (local_dir / "model.safetensors.index.json").read_text(encoding="utf-8")
-    )
+  index_name = _select_index_file(probe.files, clean_sub)
+  if index_name is not None:
+    raw_index = json.loads((base_dir / index_name).read_text(encoding="utf-8"))
     weight_map = {
       str(k): str(v) for k, v in (raw_index.get("weight_map") or {}).items()
     }
@@ -372,9 +430,9 @@ def _load_local_safetensors(probe: RepoProbeResult) -> _RawSafetensorsData | Non
     tensors: dict[str, _RawTensorHeader] = {}
     format_meta: dict[str, str] = {}
     parsed_shards = 0
-    files_loaded = ["model.safetensors.index.json"]
+    files_loaded = [f"{rel_prefix}{index_name}"]
     for shard in shard_names:
-      shard_path = local_dir / shard
+      shard_path = base_dir / shard
       if not shard_path.is_file():
         continue
       shard_tensors, shard_meta = read_local_safetensors_header(shard_path)
@@ -382,7 +440,7 @@ def _load_local_safetensors(probe: RepoProbeResult) -> _RawSafetensorsData | Non
       if not format_meta and shard_meta:
         format_meta = shard_meta
       parsed_shards += 1
-      files_loaded.append(shard)
+      files_loaded.append(f"{rel_prefix}{shard}")
     return _RawSafetensorsData(
       sharded=True,
       num_shards=len(shard_names),
@@ -395,10 +453,10 @@ def _load_local_safetensors(probe: RepoProbeResult) -> _RawSafetensorsData | Non
       files_loaded=files_loaded,
     )
 
-  single = _select_single_safetensors_file(probe.files)
+  single = _select_single_safetensors_file(probe.files, clean_sub)
   if single is None:
     return None
-  tensors, format_meta = read_local_safetensors_header(local_dir / single)
+  tensors, format_meta = read_local_safetensors_header(base_dir / single)
   return _RawSafetensorsData(
     sharded=False,
     num_shards=1,
@@ -408,7 +466,7 @@ def _load_local_safetensors(probe: RepoProbeResult) -> _RawSafetensorsData | Non
     tensors=tensors,
     index_total_size=None,
     format_metadata=format_meta,
-    files_loaded=[single],
+    files_loaded=[f"{rel_prefix}{single}"],
   )
 
 
@@ -433,47 +491,53 @@ def _load_remote_safetensors(
   probe: RepoProbeResult,
   *,
   candidate_keys: set[str],
+  subdir: str = "",
   all_shards: bool = False,
   timeout: float = 20.0,
 ) -> _RawSafetensorsData | None:
   api = HfApi()
-  if "model.safetensors.index.json" in probe.files:
-    # Fast path: single Hub API request returns every shard header at once
+  clean_sub = subdir.strip("/")
+  rel_prefix = f"{clean_sub}/" if clean_sub else ""
+  index_name = _select_index_file(probe.files, clean_sub)
+  if index_name is not None:
+    rel_index = f"{rel_prefix}{index_name}"
+    # Fast path: single Hub API request returns every root shard header at once
     # (e.g. all 163 shards of DeepSeek-V3 in ~2s with zero weight download).
-    try:
-      repo_meta = api.get_sharded_safetensors_metadata(
-        probe.source, timeout=timeout
-      )
-      tensors: dict[str, _RawTensorHeader] = {}
-      format_meta: dict[str, str] = {}
-      for shard_name, file_meta in repo_meta.files_metadata.items():
-        shard_tensors, shard_meta = _convert_hf_file_metadata(
-          shard_name, file_meta
+    if not clean_sub and index_name == "model.safetensors.index.json":
+      try:
+        repo_meta = api.get_sharded_safetensors_metadata(
+          probe.source, timeout=timeout
         )
-        tensors.update(shard_tensors)
-        if not format_meta and shard_meta:
-          format_meta = shard_meta
-      shard_names = sorted(set(repo_meta.files_metadata.keys()))
-      return _RawSafetensorsData(
-        sharded=True,
-        num_shards=len(shard_names),
-        parsed_shards=len(shard_names),
-        all_shards_parsed=bool(shard_names),
-        weight_map=dict(repo_meta.weight_map),
-        tensors=tensors,
-        index_total_size=_parse_index_total_size(repo_meta.metadata),
-        format_metadata=format_meta,
-        files_loaded=["model.safetensors.index.json"],
-      )
-    except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
-      _LOG.debug(
-        "Single-request sharded safetensors metadata unavailable for %s (%s); falling back to index.json",
-        probe.source,
-        exc,
-      )
+        tensors: dict[str, _RawTensorHeader] = {}
+        format_meta: dict[str, str] = {}
+        for shard_name, file_meta in repo_meta.files_metadata.items():
+          shard_tensors, shard_meta = _convert_hf_file_metadata(
+            shard_name, file_meta
+          )
+          tensors.update(shard_tensors)
+          if not format_meta and shard_meta:
+            format_meta = shard_meta
+        shard_names = sorted(set(repo_meta.files_metadata.keys()))
+        return _RawSafetensorsData(
+          sharded=True,
+          num_shards=len(shard_names),
+          parsed_shards=len(shard_names),
+          all_shards_parsed=bool(shard_names),
+          weight_map=dict(repo_meta.weight_map),
+          tensors=tensors,
+          index_total_size=_parse_index_total_size(repo_meta.metadata),
+          format_metadata=format_meta,
+          files_loaded=[rel_index],
+        )
+      except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
+        _LOG.debug(
+          "Single-request sharded safetensors metadata unavailable for %s (%s); falling back to index.json",
+          probe.source,
+          exc,
+        )
 
-    # Fallback: fetch index.json and HTTP-Range-read only needed shards (or all if requested).
-    raw_index = read_repo_json(probe, "model.safetensors.index.json", timeout=timeout)
+    # Fallback (and subdirectory path): fetch index.json and HTTP-Range-read needed shards.
+    raw_index = read_repo_json(probe, rel_index, timeout=timeout)
     if raw_index is None:
       return None
     weight_map = {
@@ -495,7 +559,7 @@ def _load_remote_safetensors(
 
     def _fetch_shard(shard: str) -> tuple[str, dict[str, _RawTensorHeader], dict[str, str]]:
       fm = api.parse_safetensors_file_metadata(
-        probe.source, shard, timeout=timeout
+        probe.source, f"{rel_prefix}{shard}", timeout=timeout
       )
       st, sm = _convert_hf_file_metadata(shard, fm)
       return shard, st, sm
@@ -524,14 +588,15 @@ def _load_remote_safetensors(
       tensors=tensors,
       index_total_size=_parse_index_total_size(raw_index.get("metadata")),
       format_metadata=format_meta,
-      files_loaded=["model.safetensors.index.json"],
+      files_loaded=[rel_index],
     )
 
-  single = _select_single_safetensors_file(probe.files)
+  single = _select_single_safetensors_file(probe.files, clean_sub)
   if single is None:
     return None
+  rel_single = f"{rel_prefix}{single}"
   file_meta = api.parse_safetensors_file_metadata(
-    probe.source, single, timeout=timeout
+    probe.source, rel_single, timeout=timeout
   )
   tensors, format_meta = _convert_hf_file_metadata(single, file_meta)
   return _RawSafetensorsData(
@@ -543,7 +608,7 @@ def _load_remote_safetensors(
     tensors=tensors,
     index_total_size=None,
     format_metadata=format_meta,
-    files_loaded=[single],
+    files_loaded=[rel_single],
   )
 
 
@@ -860,6 +925,16 @@ def audit_safetensors_against_ir(
       if seg is not None:
         expected_layer_roots.add(seg[0])
 
+  # Per-token upper bound handles dual-stream MMDiT (e.g. 19 joint + 38 single blocks).
+  expected_count_by_token: dict[str, int] = {}
+  for mapping in ir.layer_folding.mappings:
+    if "|" in mapping.archetype and mapping.original_layer_indices:
+      tok = mapping.archetype.split("|", 1)[0]
+      expected_count_by_token[tok] = max(
+        expected_count_by_token.get(tok, 0),
+        max(mapping.original_layer_indices) + 1,
+      )
+
   for key in sorted(all_ckpt_keys):
     if _is_quant_aux_key(key):
       quant_aux_count += 1
@@ -867,8 +942,9 @@ def audit_safetensors_against_ir(
     if orig_layers > 0:
       seg = find_folded_layer_segment(key)
       if seg is not None:
-        layer_root, layer_idx, _token, _end = seg
-        if layer_root in expected_layer_roots and layer_idx >= orig_layers:
+        layer_root, layer_idx, token, _end = seg
+        limit = expected_count_by_token.get(token, orig_layers)
+        if layer_root in expected_layer_roots and layer_idx >= limit:
           extra_layers.add(layer_idx)
           extra_prefix_counts[_prefix_group_label(key)] += 1
           if len(sample_extra) < _MAX_SAMPLE_EXTRA_KEYS:
@@ -904,16 +980,18 @@ def load_safetensors_audit(
   probe: RepoProbeResult,
   ir: GraphIR,
   *,
+  subdir: str = "",
   all_shards: bool = False,
   timeout: float = 20.0,
 ) -> tuple[SafetensorsAudit | None, list[str]]:
   """Loads safetensors header(s) with zero weight download and audits against GraphIR."""
   if probe.is_local:
-    raw = _load_local_safetensors(probe)
+    raw = _load_local_safetensors(probe, subdir=subdir)
   else:
     raw = _load_remote_safetensors(
       probe,
       candidate_keys=_build_candidate_key_hints(ir),
+      subdir=subdir,
       all_shards=all_shards,
       timeout=timeout,
     )
@@ -1101,6 +1179,7 @@ def enrich_graph_ir(
   *,
   root_config: Any | None = None,
   probe: RepoProbeResult | None = None,
+  subdir: str = "",
   all_shards: bool = False,
   timeout: float = 20.0,
 ) -> tuple[RepoEnrichment | None, list[str]]:
@@ -1119,13 +1198,18 @@ def enrich_graph_ir(
       return None, warnings
 
   files_loaded: list[str] = []
-  if "config.json" in active_probe.files:
+  clean_sub = subdir.strip("/")
+  if "model_index.json" in active_probe.files:
+    files_loaded.append("model_index.json")
+  if clean_sub and f"{clean_sub}/config.json" in active_probe.files:
+    files_loaded.append(f"{clean_sub}/config.json")
+  elif "config.json" in active_probe.files:
     files_loaded.append("config.json")
 
   safetensors_audit: SafetensorsAudit | None = None
   try:
     safetensors_audit, sf_files = load_safetensors_audit(
-      active_probe, ir, all_shards=all_shards, timeout=timeout
+      active_probe, ir, subdir=clean_sub, all_shards=all_shards, timeout=timeout
     )
     files_loaded.extend(sf_files)
     if safetensors_audit is not None:

@@ -60,20 +60,12 @@ def _build_parser() -> argparse.ArgumentParser:
   )
   extract_cmd.add_argument(
     "--component",
-    choices=(
-      "text",
-      "vision",
-      "audio",
-      "encoder",
-      "decoder",
-      "text_encoder",
-      "audio_encoder",
-      "audio_decoder",
-      "auto",
-      "all",
-    ),
     default="text",
-    help="Sub-model component to trace ('all' exports every sub-component into one GraphCollection; default: text).",
+    help=(
+      "Sub-model component to trace (e.g. text, vision, audio, encoder, decoder, "
+      "transformer, unet, vae, vae_encoder, vae_decoder, text_encoder_2, auto, or "
+      "'all' for a multi-graph GraphCollection; default: text)."
+    ),
   )
   extract_cmd.add_argument(
     "--granularity",
@@ -151,6 +143,24 @@ def _build_parser() -> argparse.ArgumentParser:
     default=None,
     help="Override base model repo ID or local dir when tracing a PEFT/LoRA adapter repo.",
   )
+  extract_cmd.add_argument(
+    "--height",
+    type=int,
+    default=None,
+    help="Target image/video pixel height for Diffusers latent sizing (optional).",
+  )
+  extract_cmd.add_argument(
+    "--width",
+    type=int,
+    default=None,
+    help="Target image/video pixel width for Diffusers latent sizing (optional).",
+  )
+  extract_cmd.add_argument(
+    "--num-frames",
+    type=int,
+    default=None,
+    help="Target video frame count or audio diffusion latent length (optional).",
+  )
 
   schema_cmd = sub.add_parser(
     "schema",
@@ -212,6 +222,10 @@ def _print_summary(ir: GraphIR) -> None:
     print(f"  blocks: {arch_desc}")
   if ir.enrichment is not None:
     enr = ir.enrichment
+    if enr.pipeline_class:
+      print(
+        f"  pipe  : {enr.pipeline_class} ({len(enr.diffusers_components)} pipeline entries)"
+      )
     if enr.safetensors is not None:
       print(f"  ckpt  : {format_safetensors_summary(enr.safetensors)}")
       if enr.safetensors.extra_key_prefixes:
@@ -261,6 +275,9 @@ def _run_extract(args: argparse.Namespace) -> int:
         enrich=not args.no_enrich,
         all_shards=args.all_shards,
         base_model=args.base_model,
+        height=args.height,
+        width=args.width,
+        num_frames=args.num_frames,
       )
     else:
       batch_irs = [
@@ -279,6 +296,9 @@ def _run_extract(args: argparse.Namespace) -> int:
           enrich=not args.no_enrich,
           all_shards=args.all_shards,
           base_model=args.base_model,
+          height=args.height,
+          width=args.width,
+          num_frames=args.num_frames,
         )
       ]
     multi_out = args.component == "all" or len(modes) > 1

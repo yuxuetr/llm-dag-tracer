@@ -4,6 +4,7 @@ from transformers import (
   DeepseekV3Config,
   Gemma3TextConfig,
   Qwen2Config,
+  Qwen3_5TextConfig,
   Qwen3MoeConfig,
   SiglipVisionConfig,
 )
@@ -224,3 +225,58 @@ def test_siglip_vision_tower_trace() -> None:
   # 384 // 14 = 27 -> 27 * 27 = 729 patches
   assert ir.outputs[0].shape == [1, 729, 1152]
   assert ir.outputs[0].dtype == "float16"
+
+
+def test_qwen3_5_hybrid_linear_attention_decode_states() -> None:
+  cfg = Qwen3_5TextConfig(
+    hidden_size=256,
+    intermediate_size=512,
+    num_hidden_layers=8,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=64,
+    linear_num_key_heads=2,
+    linear_num_value_heads=4,
+    linear_key_head_dim=32,
+    linear_value_head_dim=32,
+    linear_conv_kernel_dim=4,
+    layer_types=[
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+    ],
+    vocab_size=1024,
+    dtype="bfloat16",
+  )
+  ir = trace_model(cfg, mode="decode", cache_len=64, fold_layers=True)
+  _assert_dag_invariants(ir)
+
+  assert ir.trace.mode == "decode"
+  assert ir.layer_folding.folded is True
+  assert ir.layer_folding.traced_num_layers == 2
+  assert [m.archetype for m in ir.layer_folding.mappings] == [
+    "linear_attention|dense",
+    "full_attention|dense",
+  ]
+  assert [m.repeat_count for m in ir.layer_folding.mappings] == [6, 2]
+
+  in_by_name = {t.name: t for t in ir.inputs}
+  out_by_name = {t.name: t for t in ir.outputs}
+  # Layer 0 is linear_attention (GatedDeltaNet): conv_dim = 2*32*2 + 4*32 = 256, kernel = 4
+  assert in_by_name["past_conv_0"].shape == [1, 256, 4]
+  assert in_by_name["past_conv_0"].dtype == "bfloat16"
+  assert in_by_name["past_recurrent_0"].shape == [1, 4, 32, 32]
+  assert in_by_name["past_recurrent_0"].dtype == "float32"
+  assert out_by_name["present_conv_0"].shape == [1, 256, 4]
+  assert out_by_name["present_recurrent_0"].shape == [1, 4, 32, 32]
+  # Layer 1 is full_attention: standard KV cache [B, num_kv_heads, cache_len, head_dim]
+  assert in_by_name["past_key_1"].shape == [1, 2, 64, 64]
+  assert in_by_name["past_value_1"].shape == [1, 2, 64, 64]
+  assert out_by_name["present_key_1"].shape == [1, 2, 65, 64]
+  assert out_by_name["present_value_1"].shape == [1, 2, 65, 64]
+  assert out_by_name["logits"].shape == [1, 1, 1024]

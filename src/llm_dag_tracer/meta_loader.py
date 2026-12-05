@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import inspect
 import json
 import re
 from collections.abc import Iterator
@@ -14,7 +15,11 @@ from typing import Any, Literal
 import torch
 from torch import nn
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, PretrainedConfig
-from transformers.cache_utils import DynamicCache
+from transformers.cache_utils import (
+  CacheLayerMixin,
+  DynamicCache,
+  LinearAttentionCacheLayerMixin,
+)
 
 from llm_dag_tracer.schema import (
   LayerFoldingInfo,
@@ -452,39 +457,122 @@ class PrefillWrapper(nn.Module):
     return out[0]
 
 
-class DecodeWrapper(nn.Module):
-  """Explicit single-step decode wrapper with meta DynamicCache KV tensors."""
+@dataclass(frozen=True)
+class _DecodeCacheSlot:
+  """Single cache state slot bound into a DecodeWrapper DynamicCache layer."""
 
-  def __init__(self, model: nn.Module, num_layers: int) -> None:
+  layer_idx: int
+  kind: Literal["kv", "conv", "recurrent"]
+  state_idx: int = 0
+
+
+class DecodeWrapper(nn.Module):
+  """Explicit single-step decode wrapper supporting KV, sliding, and linear-attention caches."""
+
+  def __init__(
+    self,
+    model: nn.Module,
+    traced_cfg: PretrainedConfig,
+    cache_slots: list[_DecodeCacheSlot],
+    cache_len: int,
+  ) -> None:
     super().__init__()
     self.m = model
-    self.num_layers = num_layers
+    self.traced_cfg = traced_cfg
+    self.cache_slots = cache_slots
+    self.cache_len = cache_len
+    sig_params = inspect.signature(model.forward).parameters
+    self._cache_kwarg = "cache" if "cache" in sig_params else "past_key_values"
 
   def forward(
     self,
     input_ids: torch.Tensor,
     attention_mask: torch.Tensor,
     position_ids: torch.Tensor,
-    *kv_flat: torch.Tensor,
+    *state_tensors: torch.Tensor,
   ) -> tuple[torch.Tensor, ...]:
-    pairs = [
-      (kv_flat[2 * i], kv_flat[2 * i + 1]) for i in range(self.num_layers)
-    ]
-    cache = DynamicCache(ddp_cache_data=pairs)
-    out = self.m(
-      input_ids=input_ids,
-      attention_mask=attention_mask,
-      position_ids=position_ids,
-      past_key_values=cache,
-      use_cache=True,
-    )
+    cache = DynamicCache(config=self.traced_cfg)
+    if not cache.layers:
+      # Fallback for custom configs where DynamicCache(config=...) stays lazy.
+      kv_pairs = [
+        (state_tensors[2 * i], state_tensors[2 * i + 1])
+        for i in range(len(self.cache_slots))
+      ]
+      cache = DynamicCache(ddp_cache_data=kv_pairs)
+    else:
+      cursor = 0
+      for slot in self.cache_slots:
+        layer = cache.layers[slot.layer_idx]
+        if slot.kind == "kv":
+          k = state_tensors[cursor]
+          v = state_tensors[cursor + 1]
+          cursor += 2
+          layer.keys = k
+          layer.values = v
+          layer.is_initialized = True
+          layer.device = k.device
+          if hasattr(layer, "cumulative_length"):
+            layer.cumulative_length = self.cache_len
+          if hasattr(layer, "_sliding_window_tensor"):
+            layer._sliding_window_tensor = layer._sliding_window_tensor.to(
+              k.device
+            )
+        elif slot.kind == "conv":
+          conv_t = state_tensors[cursor]
+          cursor += 1
+          # Clone so in-place copy_() inside causal_conv1d_update does not mutate graph input.
+          layer.conv_states[slot.state_idx] = conv_t.clone()
+          layer.is_conv_states_initialized[slot.state_idx] = True
+          layer.has_previous_state[slot.state_idx] = True
+          layer.conv_kernel_size[slot.state_idx] = int(conv_t.shape[-1])
+          layer.device = conv_t.device
+          layer.dtype = conv_t.dtype
+          if slot.state_idx == 0:
+            layer.cumulative_length_linear = torch.tensor(
+              self.cache_len, dtype=torch.long, device=conv_t.device
+            )
+        elif slot.kind == "recurrent":
+          rec_t = state_tensors[cursor]
+          cursor += 1
+          # Clone so in-place copy_() inside update_recurrent_state does not mutate graph input.
+          layer.recurrent_states[slot.state_idx] = rec_t.clone()
+          layer.is_recurrent_states_initialized[slot.state_idx] = True
+          layer.has_previous_state[slot.state_idx] = True
+          if layer.device is None:
+            layer.device = rec_t.device
+          if layer.dtype is None:
+            layer.dtype = rec_t.dtype
+
+    call_kwargs: dict[str, Any] = {
+      "input_ids": input_ids,
+      "attention_mask": attention_mask,
+      "position_ids": position_ids,
+      self._cache_kwarg: cache,
+      "use_cache": True,
+    }
+    out = self.m(**call_kwargs)
     outputs: list[torch.Tensor] = [out.logits]
-    past = out.past_key_values
-    if hasattr(past, "layers"):
-      for layer in past.layers:
-        if layer.keys is not None and layer.values is not None:
-          outputs.append(layer.keys)
-          outputs.append(layer.values)
+    past = getattr(out, "cache", None)
+    if past is None:
+      past = getattr(out, "past_key_values", None)
+    if past is None:
+      past = cache
+
+    if hasattr(past, "layers") and past.layers:
+      for slot in self.cache_slots:
+        layer = past.layers[slot.layer_idx]
+        if slot.kind == "kv":
+          if layer.keys is not None and layer.values is not None:
+            outputs.append(layer.keys)
+            outputs.append(layer.values)
+        elif slot.kind == "conv":
+          state = layer.conv_states.get(slot.state_idx)
+          if state is not None:
+            outputs.append(state)
+        elif slot.kind == "recurrent":
+          state = layer.recurrent_states.get(slot.state_idx)
+          if state is not None:
+            outputs.append(state)
     else:
       for k, v in past:
         outputs.append(k)
@@ -540,6 +628,189 @@ def _resolve_kv_head_dims(config: PretrainedConfig) -> tuple[int, int, int]:
     return num_heads, qk_nope + qk_rope, v_dim
 
   return num_kv_heads, head_dim, head_dim
+
+
+def _find_layer_module(model: nn.Module, layer_idx: int) -> nn.Module | None:
+  """Locates the decoder layer module at `layer_idx` inside a Hugging Face model."""
+  candidates = [model]
+  for attr in ("model", "transformer", "backbone", "decoder"):
+    sub = getattr(model, attr, None)
+    if isinstance(sub, nn.Module):
+      candidates.append(sub)
+  for container in candidates:
+    for list_attr in ("layers", "h", "blocks", "decoder_layers"):
+      mod_list = getattr(container, list_attr, None)
+      if isinstance(mod_list, nn.ModuleList) and layer_idx < len(mod_list):
+        return mod_list[layer_idx]
+  return None
+
+
+def _find_layer_conv1d(model: nn.Module, layer_idx: int) -> nn.Conv1d | None:
+  layer_mod = _find_layer_module(model, layer_idx)
+  if layer_mod is None:
+    return None
+  for sub in layer_mod.modules():
+    if isinstance(sub, nn.Conv1d):
+      return sub
+  return None
+
+
+def _resolve_linear_state_specs(
+  model: nn.Module,
+  config: PretrainedConfig,
+  layer_idx: int,
+  batch_size: int,
+  target_dtype: torch.dtype,
+) -> tuple[
+  tuple[tuple[int, ...], torch.dtype] | None,
+  tuple[tuple[int, ...], torch.dtype] | None,
+]:
+  """Returns ((conv_shape, conv_dtype), (recurrent_shape, recurrent_dtype)) for a linear/SSM layer."""
+  conv_spec: tuple[tuple[int, ...], torch.dtype] | None = None
+  conv1d = _find_layer_conv1d(model, layer_idx)
+  if conv1d is not None:
+    kernel_size = (
+      int(conv1d.kernel_size[0])
+      if isinstance(conv1d.kernel_size, tuple)
+      else int(conv1d.kernel_size)
+    )
+    conv_spec = ((batch_size, int(conv1d.in_channels), kernel_size), target_dtype)
+  else:
+    n_k = getattr(config, "linear_num_key_heads", None)
+    n_v = getattr(config, "linear_num_value_heads", None)
+    k_dim = getattr(config, "linear_key_head_dim", None)
+    v_dim = getattr(config, "linear_value_head_dim", None)
+    conv_k = getattr(config, "linear_conv_kernel_dim", None)
+    if all(isinstance(x, int) for x in (n_k, n_v, k_dim, v_dim, conv_k)):
+      conv_dim = int(n_k) * int(k_dim) * 2 + int(n_v) * int(v_dim)
+      conv_spec = ((batch_size, conv_dim, int(conv_k)), target_dtype)
+
+  recurrent_spec: tuple[tuple[int, ...], torch.dtype] | None = None
+  layer_type = _layer_attn_kind(config, layer_idx)
+  if layer_type != "conv":
+    n_v = getattr(config, "linear_num_value_heads", None)
+    k_dim = getattr(config, "linear_key_head_dim", None)
+    v_dim = getattr(config, "linear_value_head_dim", None)
+    if all(isinstance(x, int) for x in (n_v, k_dim, v_dim)):
+      # GatedDeltaNet recurrent state is computed and stored in float32.
+      recurrent_spec = (
+        (batch_size, int(n_v), int(k_dim), int(v_dim)),
+        torch.float32,
+      )
+    else:
+      m_heads = getattr(config, "mamba_num_heads", None) or getattr(
+        config, "mamba_n_heads", None
+      )
+      m_head_dim = getattr(config, "mamba_head_dim", None) or getattr(
+        config, "mamba_d_head", None
+      )
+      m_state = (
+        getattr(config, "mamba_d_state", None)
+        or getattr(config, "ssm_state_size", None)
+        or getattr(config, "state_size", None)
+      )
+      if all(isinstance(x, int) for x in (m_heads, m_head_dim, m_state)):
+        recurrent_spec = (
+          (batch_size, int(m_heads), int(m_head_dim), int(m_state)),
+          target_dtype,
+        )
+
+  return conv_spec, recurrent_spec
+
+
+def _build_decode_cache_plan(
+  model: nn.Module,
+  traced_cfg: PretrainedConfig,
+  traced_layers: int,
+  batch_size: int,
+  cache_len: int,
+  target_dtype: torch.dtype,
+) -> tuple[list[_DecodeCacheSlot], list[torch.Tensor], list[str], list[str]]:
+  """Builds per-layer decode cache slots, meta tensors, and input/output names."""
+  num_kv_heads, k_dim, v_dim = _resolve_kv_head_dims(traced_cfg)
+  slots: list[_DecodeCacheSlot] = []
+  state_tensors: list[torch.Tensor] = []
+  in_names: list[str] = []
+  out_names: list[str] = []
+
+  template = DynamicCache(config=traced_cfg)
+  if len(template.layers) != traced_layers:
+    for i in range(traced_layers):
+      slots.append(_DecodeCacheSlot(layer_idx=i, kind="kv"))
+      state_tensors.append(
+        torch.empty(
+          (batch_size, num_kv_heads, cache_len, k_dim),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+      state_tensors.append(
+        torch.empty(
+          (batch_size, num_kv_heads, cache_len, v_dim),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+      in_names.extend([f"past_key_{i}", f"past_value_{i}"])
+      out_names.extend([f"present_key_{i}", f"present_value_{i}"])
+    return slots, state_tensors, in_names, out_names
+
+  for i, layer in enumerate(template.layers):
+    if isinstance(layer, CacheLayerMixin):
+      sliding_win = getattr(layer, "sliding_window", None)
+      if (
+        getattr(layer, "is_sliding", False)
+        and isinstance(sliding_win, int)
+        and sliding_win > 1
+      ):
+        effective_kv_len = min(cache_len, sliding_win - 1)
+      else:
+        effective_kv_len = cache_len
+      slots.append(_DecodeCacheSlot(layer_idx=i, kind="kv"))
+      state_tensors.append(
+        torch.empty(
+          (batch_size, num_kv_heads, effective_kv_len, k_dim),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+      state_tensors.append(
+        torch.empty(
+          (batch_size, num_kv_heads, effective_kv_len, v_dim),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+      in_names.extend([f"past_key_{i}", f"past_value_{i}"])
+      out_names.extend([f"present_key_{i}", f"present_value_{i}"])
+
+    if isinstance(layer, LinearAttentionCacheLayerMixin):
+      conv_spec, rec_spec = _resolve_linear_state_specs(
+        model, traced_cfg, i, batch_size, target_dtype
+      )
+      num_states = int(getattr(layer, "number_of_states", 1))
+      for s in range(num_states):
+        suffix = "" if num_states == 1 else f"_{s}"
+        if conv_spec is not None:
+          c_shape, c_dtype = conv_spec
+          slots.append(_DecodeCacheSlot(layer_idx=i, kind="conv", state_idx=s))
+          state_tensors.append(
+            torch.empty(c_shape, dtype=c_dtype, device="meta")
+          )
+          in_names.append(f"past_conv_{i}{suffix}")
+          out_names.append(f"present_conv_{i}{suffix}")
+        if rec_spec is not None:
+          r_shape, r_dtype = rec_spec
+          slots.append(
+            _DecodeCacheSlot(layer_idx=i, kind="recurrent", state_idx=s)
+          )
+          state_tensors.append(
+            torch.empty(r_shape, dtype=r_dtype, device="meta")
+          )
+          in_names.append(f"past_recurrent_{i}{suffix}")
+          out_names.append(f"present_recurrent_{i}{suffix}")
+
+  return slots, state_tensors, in_names, out_names
 
 
 def prepare_meta_model(
@@ -630,35 +901,26 @@ def prepare_meta_model(
 
   if mode == "decode":
     traced_layers = folding.traced_num_layers
-    num_kv_heads, k_dim, v_dim = _resolve_kv_head_dims(traced_cfg)
     input_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
     attention_mask = torch.empty(
       (batch_size, cache_len + 1), dtype=torch.long, device="meta"
     )
     position_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
-    kv_tensors: list[torch.Tensor] = []
-    input_names = ["input_ids", "attention_mask", "position_ids"]
-    output_names = ["logits"]
-    for i in range(traced_layers):
-      kv_tensors.append(
-        torch.empty(
-          (batch_size, num_kv_heads, cache_len, k_dim),
-          dtype=target_dtype,
-          device="meta",
-        )
+    cache_slots, state_tensors, cache_in_names, cache_out_names = (
+      _build_decode_cache_plan(
+        model,
+        traced_cfg,
+        traced_layers,
+        batch_size,
+        cache_len,
+        target_dtype,
       )
-      kv_tensors.append(
-        torch.empty(
-          (batch_size, num_kv_heads, cache_len, v_dim),
-          dtype=target_dtype,
-          device="meta",
-        )
-      )
-      input_names.extend([f"past_key_{i}", f"past_value_{i}"])
-      output_names.extend([f"present_key_{i}", f"present_value_{i}"])
+    )
+    input_names = ["input_ids", "attention_mask", "position_ids", *cache_in_names]
+    output_names = ["logits", *cache_out_names]
     return PreparedModel(
-      wrapper=DecodeWrapper(model, traced_layers),
-      example_inputs=(input_ids, attention_mask, position_ids, *kv_tensors),
+      wrapper=DecodeWrapper(model, traced_cfg, cache_slots, cache_len),
+      example_inputs=(input_ids, attention_mask, position_ids, *state_tensors),
       input_names=input_names,
       output_names=output_names,
       metadata=metadata,

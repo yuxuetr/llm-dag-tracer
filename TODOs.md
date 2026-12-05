@@ -11,8 +11,7 @@
 
 ## v0.2: Edge-Case Hardening & PyO3 Contract Readiness
 
-- [ ] **T7**: Support hybrid linear-attention / SSM Decode cache (`Qwen3.5` GatedDeltaNet) — update `meta_loader.py` to build `DynamicCache(config=traced_cfg)` and bind KV + conv/recurrent states explicitly; verify on offline config and live `Qwen/Qwen3.5-2B --mode decode`
-  - Fixes `ValueError: Cannot get recurrent state for non linear attention layer 0 of type DynamicLayer`
+- [x] **T7** *(DONE)*: Support hybrid linear-attention / SSM Decode cache (`Qwen3.5` GatedDeltaNet) — updated `meta_loader.py` (`DynamicCache(config=traced_cfg)`, explicit KV/conv/recurrent state slots + clone-on-bind) and verified on offline config + live `Qwen/Qwen3.5-2B --mode decode` (`288 ops`, `export_non_strict`, 0 warnings)
 - [ ] **T8**: Support DeepSeek-V3 MLA compressed-latent Decode cache — fix MLA cache shape `[B, 1, cache_len, kv_lora_rank + qk_rope_head_dim]` in `meta_loader.py`; verify on offline config and live `deepseek-ai/DeepSeek-V3 --mode decode`
   - Fixes `RuntimeError: Expected 128 in dimension 1 but got 1`
 - [ ] **T9**: Support dynamic-resolution NaViT Vision towers (`Qwen2.5-VL` / `Qwen3-VL` / `Qwen3.5`) — dispatch `(hidden_states, grid_thw)` vs `pixel_values` in `meta_loader.py` by inspecting vision `forward` signature; verify on offline config and live `Qwen/Qwen2.5-VL-7B-Instruct --component vision`

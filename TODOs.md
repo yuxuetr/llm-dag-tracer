@@ -12,8 +12,7 @@
 ## v0.2: Edge-Case Hardening & PyO3 Contract Readiness
 
 - [x] **T7** *(DONE)*: Support hybrid linear-attention / SSM Decode cache (`Qwen3.5` GatedDeltaNet) — updated `meta_loader.py` (`DynamicCache(config=traced_cfg)`, explicit KV/conv/recurrent state slots + clone-on-bind) and verified on offline config + live `Qwen/Qwen3.5-2B --mode decode` (`288 ops`, `export_non_strict`, 0 warnings)
-- [ ] **T8**: Support DeepSeek-V3 MLA compressed-latent Decode cache — fix MLA cache shape `[B, 1, cache_len, kv_lora_rank + qk_rope_head_dim]` in `meta_loader.py`; verify on offline config and live `deepseek-ai/DeepSeek-V3 --mode decode`
-  - Fixes `RuntimeError: Expected 128 in dimension 1 but got 1`
+- [x] **T8** *(DONE)*: Support DeepSeek-V3 MLA compressed-latent Decode cache — fixed MLA cache slots to `[B, 1, cache_len, kv_lora_rank]` (`past_kv_latent_i`) and `[B, 1, cache_len, qk_rope_head_dim]` (`past_k_rope_i`) in `meta_loader.py`, verified on offline config + live `deepseek-ai/DeepSeek-V3 --mode decode` (`671.03B`, `272 ops`, `export_non_strict`, 0 warnings)
 - [ ] **T9**: Support dynamic-resolution NaViT Vision towers (`Qwen2.5-VL` / `Qwen3-VL` / `Qwen3.5`) — dispatch `(hidden_states, grid_thw)` vs `pixel_values` in `meta_loader.py` by inspecting vision `forward` signature; verify on offline config and live `Qwen/Qwen2.5-VL-7B-Instruct --component vision`
   - Fixes `TypeError: missing 2 required positional arguments: 'hidden_states' and 'grid_thw'`
 - [ ] **T10**: Capture `quantization_config` metadata and quantized storage size estimate — preserve `quantization_config` (FP8/AWQ/GPTQ/BnB) in `ModelMetadata` (`schema.py`, `meta_loader.py`, `exporter.py`, `cli.py`) and verify against `deepseek-ai/DeepSeek-V3` (`fp8 e4m3`, block `[128, 128]`)

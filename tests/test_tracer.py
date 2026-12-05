@@ -280,3 +280,40 @@ def test_qwen3_5_hybrid_linear_attention_decode_states() -> None:
   assert out_by_name["present_key_1"].shape == [1, 2, 65, 64]
   assert out_by_name["present_value_1"].shape == [1, 2, 65, 64]
   assert out_by_name["logits"].shape == [1, 1, 1024]
+
+
+def test_deepseek_v3_mla_decode_compressed_cache() -> None:
+  cfg = DeepseekV3Config(
+    hidden_size=256,
+    intermediate_size=512,
+    moe_intermediate_size=128,
+    num_hidden_layers=5,
+    first_k_dense_replace=2,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    kv_lora_rank=64,
+    q_lora_rank=96,
+    qk_rope_head_dim=32,
+    v_head_dim=64,
+    qk_nope_head_dim=32,
+    n_routed_experts=8,
+    n_group=2,
+    topk_group=1,
+    num_experts_per_tok=2,
+    n_shared_experts=1,
+    vocab_size=1024,
+    dtype="bfloat16",
+  )
+  ir = trace_model(cfg, mode="decode", cache_len=64, fold_layers=True)
+  _assert_dag_invariants(ir)
+
+  assert ir.trace.mode == "decode"
+  assert ir.layer_folding.traced_num_layers == 2
+  in_by_name = {t.name: t for t in ir.inputs}
+  out_by_name = {t.name: t for t in ir.outputs}
+  for layer_idx in (0, 1):
+    assert in_by_name[f"past_kv_latent_{layer_idx}"].shape == [1, 1, 64, 64]
+    assert in_by_name[f"past_k_rope_{layer_idx}"].shape == [1, 1, 64, 32]
+    assert out_by_name[f"present_kv_latent_{layer_idx}"].shape == [1, 1, 65, 64]
+    assert out_by_name[f"present_k_rope_{layer_idx}"].shape == [1, 1, 65, 32]
+  assert out_by_name["logits"].shape == [1, 1, 1024]

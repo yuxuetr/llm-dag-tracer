@@ -613,21 +613,27 @@ class PreparedModel:
   warnings: list[str]
 
 
-def _resolve_kv_head_dims(config: PretrainedConfig) -> tuple[int, int, int]:
-  """Returns (num_kv_heads, k_head_dim, v_head_dim) for decode KV cache inputs."""
+def _resolve_kv_head_dims(config: PretrainedConfig) -> tuple[int, int, int, bool]:
+  """Returns (num_kv_heads, k_head_dim, v_head_dim, is_mla_compressed) for decode KV cache."""
   num_heads = getattr(config, "num_attention_heads", 1)
   num_kv_heads = getattr(config, "num_key_value_heads", None) or num_heads
   hidden_size = getattr(config, "hidden_size", num_heads * 64)
   head_dim = getattr(config, "head_dim", None) or (hidden_size // num_heads)
 
-  # DeepSeek-V2/V3 MLA uses separate qk_nope + qk_rope for K and v_head_dim for V.
-  qk_nope = getattr(config, "qk_nope_head_dim", None)
+  # DeepSeek-V2/V3 & MLA variants cache compressed latents before kv_b_proj expansion:
+  # keys = [B, 1, cache_len, kv_lora_rank], values = [B, 1, cache_len, qk_rope_head_dim].
+  kv_lora_rank = getattr(config, "kv_lora_rank", None)
   qk_rope = getattr(config, "qk_rope_head_dim", None)
+  if isinstance(kv_lora_rank, int) and isinstance(qk_rope, int):
+    return 1, kv_lora_rank, qk_rope, True
+
+  # Non-compressed decoupled K/V head dims fallback.
+  qk_nope = getattr(config, "qk_nope_head_dim", None)
   v_dim = getattr(config, "v_head_dim", None)
   if isinstance(qk_nope, int) and isinstance(qk_rope, int) and isinstance(v_dim, int):
-    return num_heads, qk_nope + qk_rope, v_dim
+    return num_heads, qk_nope + qk_rope, v_dim, False
 
-  return num_kv_heads, head_dim, head_dim
+  return num_kv_heads, head_dim, head_dim, False
 
 
 def _find_layer_module(model: nn.Module, layer_idx: int) -> nn.Module | None:
@@ -727,7 +733,9 @@ def _build_decode_cache_plan(
   target_dtype: torch.dtype,
 ) -> tuple[list[_DecodeCacheSlot], list[torch.Tensor], list[str], list[str]]:
   """Builds per-layer decode cache slots, meta tensors, and input/output names."""
-  num_kv_heads, k_dim, v_dim = _resolve_kv_head_dims(traced_cfg)
+  num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(traced_cfg)
+  k_prefix = "kv_latent" if is_mla_compressed else "key"
+  v_prefix = "k_rope" if is_mla_compressed else "value"
   slots: list[_DecodeCacheSlot] = []
   state_tensors: list[torch.Tensor] = []
   in_names: list[str] = []
@@ -751,8 +759,8 @@ def _build_decode_cache_plan(
           device="meta",
         )
       )
-      in_names.extend([f"past_key_{i}", f"past_value_{i}"])
-      out_names.extend([f"present_key_{i}", f"present_value_{i}"])
+      in_names.extend([f"past_{k_prefix}_{i}", f"past_{v_prefix}_{i}"])
+      out_names.extend([f"present_{k_prefix}_{i}", f"present_{v_prefix}_{i}"])
     return slots, state_tensors, in_names, out_names
 
   for i, layer in enumerate(template.layers):
@@ -781,8 +789,8 @@ def _build_decode_cache_plan(
           device="meta",
         )
       )
-      in_names.extend([f"past_key_{i}", f"past_value_{i}"])
-      out_names.extend([f"present_key_{i}", f"present_value_{i}"])
+      in_names.extend([f"past_{k_prefix}_{i}", f"past_{v_prefix}_{i}"])
+      out_names.extend([f"present_{k_prefix}_{i}", f"present_{v_prefix}_{i}"])
 
     if isinstance(layer, LinearAttentionCacheLayerMixin):
       conv_spec, rec_spec = _resolve_linear_state_specs(

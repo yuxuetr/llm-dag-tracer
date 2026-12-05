@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import difflib
 import importlib
 import inspect
 import json
@@ -56,6 +57,172 @@ ComponentKind = Literal[
   "action_expert",
   "auto",
 ]
+
+BuiltinArchFamily = Literal[
+  "causal-lm",
+  "seq2seq",
+  "masked-lm",
+  "vlm",
+  "speech",
+  "vision",
+  "all",
+]
+
+_BUILTIN_FAMILY_ORDER: tuple[str, ...] = (
+  "causal-lm",
+  "vlm",
+  "seq2seq",
+  "speech",
+  "masked-lm",
+  "vision",
+)
+
+
+def _iter_mapping_class_names(raw: Any) -> list[str]:
+  if isinstance(raw, str):
+    return [raw] if raw else []
+  if isinstance(raw, (tuple, list)):
+    return [item for item in raw if isinstance(item, str) and item]
+  return []
+
+
+def _builtin_family_mappings() -> dict[str, dict[str, Any]]:
+  from transformers.models.auto.modeling_auto import (
+    MODEL_FOR_CAUSAL_LM_MAPPING_NAMES,
+    MODEL_FOR_IMAGE_CLASSIFICATION_MAPPING_NAMES,
+    MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES,
+    MODEL_FOR_MASKED_LM_MAPPING_NAMES,
+    MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES,
+    MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES,
+  )
+
+  return {
+    "causal-lm": dict(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES),
+    "vlm": dict(MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES),
+    "seq2seq": dict(MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES),
+    "speech": dict(MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES),
+    "masked-lm": dict(MODEL_FOR_MASKED_LM_MAPPING_NAMES),
+    "vision": dict(MODEL_FOR_IMAGE_CLASSIFICATION_MAPPING_NAMES),
+  }
+
+
+def list_builtin_architectures(
+  family: BuiltinArchFamily = "all",
+) -> list[dict[str, Any]]:
+  """Lists built-in `transformers` architectures without importing modeling modules."""
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
+
+  mappings = _builtin_family_mappings()
+  if family != "all" and family not in mappings:
+    valid = ", ".join((*_BUILTIN_FAMILY_ORDER, "all"))
+    raise ValueError(f"Unsupported architecture family {family!r}. Choose from: {valid}.")
+
+  selected_families = _BUILTIN_FAMILY_ORDER if family == "all" else (family,)
+  entries: dict[tuple[str, str], list[str]] = {}
+  for fam in selected_families:
+    for model_type, raw_cls in mappings[fam].items():
+      for cls_name in _iter_mapping_class_names(raw_cls):
+        key = (str(model_type), cls_name)
+        fams = entries.setdefault(key, [])
+        if fam not in fams:
+          fams.append(fam)
+
+  result: list[dict[str, Any]] = []
+  for (model_type, cls_name), fams in sorted(entries.items()):
+    cfg_cls = CONFIG_MAPPING_NAMES.get(model_type)
+    result.append({
+      "model_type": model_type,
+      "class_name": cls_name,
+      "config_class": cfg_cls if isinstance(cfg_cls, str) else None,
+      "families": fams,
+    })
+  return result
+
+
+def resolve_builtin_arch_config(
+  name: str,
+  *,
+  model_id: str | None = None,
+) -> tuple[PretrainedConfig, str]:
+  """Instantiates a default built-in `transformers` config from `model_type` or class name."""
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
+  from transformers.models.auto.modeling_auto import MODEL_MAPPING_NAMES
+
+  query = name.strip()
+  if not query:
+    raise ValueError("Built-in architecture name must be non-empty.")
+  query_low = query.lower()
+
+  mappings = _builtin_family_mappings()
+  base_map = dict(MODEL_MAPPING_NAMES)
+  search_maps: list[dict[str, Any]] = [mappings[f] for f in _BUILTIN_FAMILY_ORDER]
+  search_maps.append(base_map)
+
+  matched_model_type: str | None = None
+  matched_class_name: str | None = None
+
+  # 1. Exact or case-insensitive match on registered model class name (e.g. LlamaForCausalLM).
+  # Multiple model_types can alias the same class (e.g. exaone -> LlamaForCausalLM in transformers v5);
+  # prefer the canonical model_type whose normalized name is a prefix of the class name.
+  def _pick_class_match(*, exact: bool) -> tuple[str, str] | None:
+    hits: list[tuple[int, int, int, str, str]] = []
+    for map_idx, mapping in enumerate(search_maps):
+      for mt, raw_cls in mapping.items():
+        mt_str = str(mt)
+        mt_norm = mt_str.replace("_", "").replace("-", "").lower()
+        for cls_name in _iter_mapping_class_names(raw_cls):
+          matched = (cls_name == query) if exact else (cls_name.lower() == query_low)
+          if not matched:
+            continue
+          cls_norm = cls_name.replace("_", "").lower()
+          prefix_hit = 1 if cls_norm.startswith(mt_norm) else 0
+          hits.append((-prefix_hit, -len(mt_norm) if prefix_hit else 0, map_idx, mt_str, cls_name))
+    if not hits:
+      return None
+    hits.sort()
+    _, _, _, best_mt, best_cls = hits[0]
+    return best_mt, best_cls
+
+  hit = _pick_class_match(exact=True) or _pick_class_match(exact=False)
+  if hit is not None:
+    matched_model_type, matched_class_name = hit
+
+  # 2. Match on model_type (e.g. "llama", "qwen2", "deepseek_v3").
+  if matched_model_type is None:
+    if query in CONFIG_MAPPING_NAMES:
+      matched_model_type = query
+    else:
+      for mt in CONFIG_MAPPING_NAMES:
+        if mt.lower() == query_low:
+          matched_model_type = mt
+          break
+    if matched_model_type is not None:
+      for mapping in search_maps:
+        if matched_model_type in mapping:
+          names = _iter_mapping_class_names(mapping[matched_model_type])
+          if names:
+            matched_class_name = names[0]
+            break
+
+  if matched_model_type is None:
+    candidates: set[str] = set(CONFIG_MAPPING_NAMES.keys())
+    for mapping in search_maps:
+      for raw_cls in mapping.values():
+        candidates.update(_iter_mapping_class_names(raw_cls))
+    close = difflib.get_close_matches(query, sorted(candidates), n=5, cutoff=0.5)
+    hint = f" Did you mean: {', '.join(close)}?" if close else ""
+    raise ValueError(
+      f"Unknown built-in transformers architecture {name!r}.{hint} "
+      "Run `llm-dag-tracer archs` to list available architectures, or pass a local/HF repo "
+      "(with --trust-remote-code for custom modeling_*.py)."
+    )
+
+  cfg = AutoConfig.for_model(matched_model_type)
+  if matched_class_name:
+    cfg.architectures = [matched_class_name]
+  resolved_id = model_id or f"transformers/{matched_class_name or matched_model_type}"
+  cfg._name_or_path = resolved_id
+  return cfg, resolved_id
 
 _DTYPE_MAP: dict[str, torch.dtype] = {
   "float32": torch.float32,

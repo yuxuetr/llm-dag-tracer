@@ -22,6 +22,10 @@ from llm_dag_tracer.exporter import (
   write_model_explorer,
   write_model_explorer_node_data,
 )
+from llm_dag_tracer.meta_loader import (
+  list_builtin_architectures,
+  resolve_builtin_arch_config,
+)
 from llm_dag_tracer.schema import GraphIR, TraceMode
 from llm_dag_tracer.tracer import trace_components, trace_model
 
@@ -43,7 +47,14 @@ def _build_parser() -> argparse.ArgumentParser:
   )
   extract_cmd.add_argument(
     "model",
+    nargs="?",
+    default=None,
     help="Hugging Face repo ID (e.g. Qwen/Qwen2.5-7B-Instruct), local dir, or config.json path.",
+  )
+  extract_cmd.add_argument(
+    "--arch",
+    default=None,
+    help="Built-in transformers model_type or class name (e.g. llama, LlamaForCausalLM) using default config.",
   )
   extract_cmd.add_argument(
     "-o",
@@ -162,6 +173,27 @@ def _build_parser() -> argparse.ArgumentParser:
     help="Target video frame count or audio diffusion latent length (optional).",
   )
 
+  archs_cmd = sub.add_parser(
+    "archs",
+    help="List built-in transformers architectures available for `extract --arch`.",
+  )
+  archs_cmd.add_argument(
+    "--family",
+    choices=("causal-lm", "seq2seq", "masked-lm", "vlm", "speech", "vision", "all"),
+    default="all",
+    help="Filter by AutoModel architecture family (default: all).",
+  )
+  archs_cmd.add_argument(
+    "--json",
+    action="store_true",
+    help="Output architectures as JSON array.",
+  )
+  archs_cmd.add_argument(
+    "--compact",
+    action="store_true",
+    help="Write minified JSON (with --json).",
+  )
+
   schema_cmd = sub.add_parser(
     "schema",
     help="Export the versioned GraphIR JSON Schema (for Rust serde / consumer validation).",
@@ -251,6 +283,17 @@ def _print_summary(ir: GraphIR) -> None:
 
 
 def _run_extract(args: argparse.Namespace) -> int:
+  if (args.model is None) == (args.arch is None):
+    print("error: specify exactly one of <model> or --arch <name>.", file=sys.stderr)
+    return 2
+  source: object
+  effective_enrich = not args.no_enrich
+  if args.arch is not None:
+    source, _ = resolve_builtin_arch_config(args.arch)
+    effective_enrich = False
+  else:
+    source = args.model
+
   modes: list[TraceMode] = (
     ["prefill", "decode"] if args.mode == "both" else [args.mode]
   )
@@ -262,7 +305,7 @@ def _run_extract(args: argparse.Namespace) -> int:
   for mode in modes:
     if args.component == "all":
       batch_irs = trace_components(
-        args.model,
+        source,  # type: ignore[arg-type]
         mode=mode,
         granularity=args.granularity,
         batch_size=args.batch_size,
@@ -272,7 +315,7 @@ def _run_extract(args: argparse.Namespace) -> int:
         dtype=args.dtype,
         attn_implementation=args.attn_impl,
         trust_remote_code=args.trust_remote_code,
-        enrich=not args.no_enrich,
+        enrich=effective_enrich,
         all_shards=args.all_shards,
         base_model=args.base_model,
         height=args.height,
@@ -282,7 +325,7 @@ def _run_extract(args: argparse.Namespace) -> int:
     else:
       batch_irs = [
         trace_model(
-          args.model,
+          source,  # type: ignore[arg-type]
           mode=mode,
           component=args.component,
           granularity=args.granularity,
@@ -293,7 +336,7 @@ def _run_extract(args: argparse.Namespace) -> int:
           dtype=args.dtype,
           attn_implementation=args.attn_impl,
           trust_remote_code=args.trust_remote_code,
-          enrich=not args.no_enrich,
+          enrich=effective_enrich,
           all_shards=args.all_shards,
           base_model=args.base_model,
           height=args.height,
@@ -345,6 +388,18 @@ def _run_extract(args: argparse.Namespace) -> int:
   return 0
 
 
+def _run_archs(args: argparse.Namespace) -> int:
+  entries = list_builtin_architectures(family=args.family)
+  if args.json:
+    indent = None if args.compact else 2
+    print(json.dumps(entries, indent=indent, ensure_ascii=False))
+  else:
+    for item in entries:
+      fams = ",".join(item["families"])
+      print(f"{item['model_type']:32s} {item['class_name']:44s} [{fams}]")
+  return 0
+
+
 def _run_schema(args: argparse.Namespace) -> int:
   indent = None if args.compact else 2
   schema_text = json.dumps(
@@ -365,6 +420,8 @@ def main(argv: list[str] | None = None) -> int:
   args = parser.parse_args(argv)
   if args.command == "extract":
     return _run_extract(args)
+  if args.command == "archs":
+    return _run_archs(args)
   if args.command == "schema":
     return _run_schema(args)
   parser.error(f"Unknown command: {args.command}")

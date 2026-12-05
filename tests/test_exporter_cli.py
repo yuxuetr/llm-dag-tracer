@@ -421,3 +421,172 @@ def test_extract_bundle_single_pass_and_config_json(monkeypatch: pytest.MonkeyPa
     extract_bundle(config_json=cfg_text, modes=())
   with pytest.raises(ValueError, match="Unsupported trace mode"):
     extract_bundle(config_json=cfg_text, modes=("eval",))  # type: ignore[arg-type]
+
+
+def test_builtin_architecture_listing_resolution_and_extract_bundle() -> None:
+  from llm_dag_tracer import (
+    list_builtin_architectures,
+    list_builtin_architectures_json,
+    resolve_builtin_arch_config,
+  )
+  from llm_dag_tracer.cli import main as cli_main
+
+  causal = list_builtin_architectures(family="causal-lm")
+  assert len(causal) >= 200
+  llama_entry = next(
+    (e for e in causal if e["model_type"] == "llama" and e["class_name"] == "LlamaForCausalLM"),
+    None,
+  )
+  assert llama_entry is not None
+  assert llama_entry["config_class"] == "LlamaConfig"
+  assert llama_entry["families"] == ["causal-lm"]
+
+  # Tuple-valued mappings (e.g. DeiT in vision) must be flattened cleanly.
+  vision = list_builtin_architectures(family="vision")
+  assert any(e["class_name"] == "DeiTForImageClassification" for e in vision)
+  assert any(e["class_name"] == "DeiTForImageClassificationWithTeacher" for e in vision)
+
+  all_entries = json.loads(list_builtin_architectures_json(family="all"))
+  assert len(all_entries) >= len(causal)
+
+  with pytest.raises(ValueError, match="Unsupported architecture family"):
+    list_builtin_architectures(family="nonexistent")  # type: ignore[arg-type]
+
+  cfg_by_cls, id_cls = resolve_builtin_arch_config("LlamaForCausalLM")
+  cfg_by_mt, id_mt = resolve_builtin_arch_config("llama")
+  cfg_ci, id_ci = resolve_builtin_arch_config("llamaforcausallm", model_id="custom/llama")
+  assert cfg_by_cls.model_type == "llama"
+  assert cfg_by_cls.architectures == ["LlamaForCausalLM"]
+  assert id_cls == "transformers/LlamaForCausalLM"
+  assert cfg_by_mt.model_type == "llama"
+  assert id_mt == "transformers/LlamaForCausalLM"
+  assert cfg_ci.model_type == "llama"
+  assert id_ci == "custom/llama"
+
+  with pytest.raises(ValueError, match="Did you mean"):
+    resolve_builtin_arch_config("LlamaForCausalL")
+
+  bundle = extract_bundle(
+    arch="LlamaForCausalLM",
+    modes=("prefill", "decode"),
+    granularity="aten",
+    seq_len=8,
+    cache_len=16,
+    include_model_explorer=False,
+    indent=None,
+  )
+  assert len(bundle["irs_json"]) == 2
+  pre_ir = GraphIR.model_validate_json(bundle["irs_json"][0])
+  dec_ir = GraphIR.model_validate_json(bundle["irs_json"][1])
+  assert pre_ir.model.model_type == "llama"
+  assert pre_ir.model.architectures == ["LlamaForCausalLM"]
+  assert pre_ir.trace.granularity == "aten"
+  assert pre_ir.trace.export_strategy == "export_non_strict"
+  assert pre_ir.layer_folding.folded is True
+  assert pre_ir.layer_folding.traced_num_layers == 1
+  assert "nn.Linear" not in pre_ir.summary.op_counts
+  assert any(op.startswith("aten.") for op in pre_ir.summary.op_counts)
+  assert dec_ir.trace.mode == "decode"
+  assert all(-1 not in t.shape for n in pre_ir.nodes for t in n.outputs)
+  assert all(-1 not in t.shape for n in dec_ir.nodes for t in n.outputs)
+
+  with pytest.raises(ValueError, match="exactly one"):
+    extract_bundle(model_source="foo", arch="llama")
+
+  assert cli_main(["archs", "--family", "speech", "--json", "--compact"]) == 0
+
+
+def test_offline_mock_auto_map_modeling_py_trust_remote_code(tmp_path: Path) -> None:
+  from llm_dag_tracer import extract_graph
+
+  repo = tmp_path / "mock_custom_repo"
+  repo.mkdir()
+  (repo / "configuration_mock_decoder.py").write_text(
+    (
+      "from transformers import PretrainedConfig\n\n"
+      "class MockDecoderConfig(PretrainedConfig):\n"
+      "  model_type = 'mock_custom_decoder'\n"
+      "  def __init__(\n"
+      "    self,\n"
+      "    vocab_size=128,\n"
+      "    hidden_size=32,\n"
+      "    intermediate_size=64,\n"
+      "    num_hidden_layers=4,\n"
+      "    **kwargs,\n"
+      "  ):\n"
+      "    super().__init__(**kwargs)\n"
+      "    self.vocab_size = vocab_size\n"
+      "    self.hidden_size = hidden_size\n"
+      "    self.intermediate_size = intermediate_size\n"
+      "    self.num_hidden_layers = num_hidden_layers\n"
+    ),
+    encoding="utf-8",
+  )
+  (repo / "modeling_mock_decoder.py").write_text(
+    (
+      "import torch\n"
+      "from torch import nn\n"
+      "from transformers import PreTrainedModel\n"
+      "from transformers.modeling_outputs import CausalLMOutputWithPast\n"
+      "from .configuration_mock_decoder import MockDecoderConfig\n\n"
+      "class MockBlock(nn.Module):\n"
+      "  def __init__(self, cfg):\n"
+      "    super().__init__()\n"
+      "    self.up = nn.Linear(cfg.hidden_size, cfg.intermediate_size, bias=False)\n"
+      "    self.down = nn.Linear(cfg.intermediate_size, cfg.hidden_size, bias=False)\n"
+      "  def forward(self, x):\n"
+      "    return x + self.down(nn.functional.silu(self.up(x)))\n\n"
+      "class MockDecoderBackbone(nn.Module):\n"
+      "  def __init__(self, cfg):\n"
+      "    super().__init__()\n"
+      "    self.embed_tokens = nn.Embedding(cfg.vocab_size, cfg.hidden_size)\n"
+      "    self.layers = nn.ModuleList([MockBlock(cfg) for _ in range(cfg.num_hidden_layers)])\n"
+      "  def forward(self, input_ids):\n"
+      "    h = self.embed_tokens(input_ids)\n"
+      "    for layer in self.layers:\n"
+      "      h = layer(h)\n"
+      "    return h\n\n"
+      "class MockDecoderForCausalLM(PreTrainedModel):\n"
+      "  config_class = MockDecoderConfig\n"
+      "  def __init__(self, config):\n"
+      "    super().__init__(config)\n"
+      "    self.model = MockDecoderBackbone(config)\n"
+      "    self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)\n"
+      "  def forward(self, input_ids, attention_mask=None, position_ids=None, use_cache=False, **kwargs):\n"
+      "    return CausalLMOutputWithPast(logits=self.lm_head(self.model(input_ids)))\n"
+    ),
+    encoding="utf-8",
+  )
+  (repo / "config.json").write_text(
+    json.dumps({
+      "model_type": "mock_custom_decoder",
+      "architectures": ["MockDecoderForCausalLM"],
+      "vocab_size": 128,
+      "hidden_size": 32,
+      "intermediate_size": 64,
+      "num_hidden_layers": 4,
+      "torch_dtype": "float32",
+      "auto_map": {
+        "AutoConfig": "configuration_mock_decoder.MockDecoderConfig",
+        "AutoModelForCausalLM": "modeling_mock_decoder.MockDecoderForCausalLM",
+      },
+    }),
+    encoding="utf-8",
+  )
+
+  # Default trust_remote_code=False must reject custom auto_map code.
+  with pytest.raises(ValueError, match="mock_custom_decoder|trust_remote_code|custom code"):
+    extract_graph(repo, trust_remote_code=False)
+
+  # Explicit trust_remote_code=True loads and traces zero-weight with layer folding.
+  ir = extract_graph(repo, trust_remote_code=True, fold_layers=True, seq_len=8)
+  assert ir.model.model_type == "mock_custom_decoder"
+  assert ir.trace.export_strategy == "export_non_strict"
+  assert ir.layer_folding.folded is True
+  assert ir.layer_folding.original_num_layers == 4
+  assert ir.layer_folding.traced_num_layers == 1
+  # embed (128*32) + 4 * (up 32*64 + down 64*32) + lm_head (32*128) = 24576
+  assert ir.summary.full_param_count == 128 * 32 + 4 * (32 * 64 + 64 * 32) + 32 * 128
+  assert ir.outputs[0].shape == [1, 8, 128]
+  assert all(-1 not in t.shape for n in ir.nodes for t in n.outputs)
+  assert any("modeling_mock_decoder.py" in n.source_file for n in ir.nodes)

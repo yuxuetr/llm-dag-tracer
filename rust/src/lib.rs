@@ -22,11 +22,22 @@ pub use schema::{
 
 #[cfg(feature = "pyo3")]
 pub use ffi::{
-  discover_components, ensure_venv_site_packages, extract_bundle, extract_bundle_from_config_json,
-  extract_components_model_explorer_json, extract_from_config_json, extract_from_config_json_raw,
-  extract_graph, extract_model_explorer_from_config_json, extract_model_explorer_json,
-  graph_ir_json_schema, set_preferred_venv,
+  discover_components, ensure_venv_site_packages, extract_bundle, extract_bundle_from_arch,
+  extract_bundle_from_config_json, extract_components_model_explorer_json,
+  extract_from_config_json, extract_from_config_json_raw, extract_graph,
+  extract_model_explorer_from_config_json, extract_model_explorer_json, graph_ir_json_schema,
+  list_builtin_architectures, set_preferred_venv,
 };
+
+/// Built-in `transformers` architecture registry entry returned by [`list_builtin_architectures`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuiltinArchitecture {
+  pub model_type: String,
+  pub class_name: String,
+  pub config_class: Option<String>,
+  pub families: Vec<String>,
+}
 
 /// Lightweight repository classification and traceable sub-component listing
 /// returned by [`discover_components`] (without running `torch.export`).

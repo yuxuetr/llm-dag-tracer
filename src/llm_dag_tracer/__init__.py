@@ -26,9 +26,12 @@ from llm_dag_tracer.exporter import (
   write_model_explorer_node_data,
 )
 from llm_dag_tracer.meta_loader import (
+  BuiltinArchFamily,
   ComponentKind,
+  list_builtin_architectures,
   list_traceable_components,
   load_config_json,
+  resolve_builtin_arch_config,
 )
 from llm_dag_tracer.repo_probe import RepoProbeResult, probe_repository
 from llm_dag_tracer.schema import (
@@ -63,6 +66,7 @@ __version__ = "0.7.0"
 __all__ = [
   "SCHEMA_VERSION",
   "AdapterInfo",
+  "BuiltinArchFamily",
   "CheckpointWeightStatus",
   "Edge",
   "GenerationInfo",
@@ -96,8 +100,11 @@ __all__ = [
   "extract_graph_json",
   "extract_model_explorer_json",
   "graph_ir_json_schema",
+  "list_builtin_architectures",
+  "list_builtin_architectures_json",
   "list_traceable_components",
   "probe_repository",
+  "resolve_builtin_arch_config",
   "to_graph_ir_json",
   "to_model_explorer_collection",
   "to_model_explorer_json",
@@ -381,10 +388,24 @@ def discover_components_json(
   return json.dumps(info, indent=indent, ensure_ascii=False)
 
 
+def list_builtin_architectures_json(
+  family: BuiltinArchFamily = "all",
+  *,
+  indent: int | None = None,
+) -> str:
+  """Pure string-out API returning built-in `transformers` architectures as JSON."""
+  return json.dumps(
+    list_builtin_architectures(family=family),
+    indent=indent,
+    ensure_ascii=False,
+  )
+
+
 def extract_bundle(
   model_source: str | Path | dict[str, Any] | PretrainedConfig | None = None,
   *,
   config_json: str | None = None,
+  arch: str | None = None,
   model_id: str | None = None,
   modes: Sequence[TraceMode] = ("prefill",),
   component: str = "text",
@@ -408,8 +429,9 @@ def extract_bundle(
   indent: int | None = 2,
 ) -> dict[str, Any]:
   """Single-pass tracer returning GraphIR JSON list plus optional Model Explorer/NodeData JSON."""
-  if (model_source is None) == (config_json is None):
-    raise ValueError("Specify exactly one of `model_source` or `config_json`.")
+  provided = sum(x is not None for x in (model_source, config_json, arch))
+  if provided != 1:
+    raise ValueError("Specify exactly one of `model_source`, `config_json`, or `arch`.")
   mode_list = list(modes)
   if not mode_list:
     raise ValueError("`modes` must contain at least one TraceMode ('prefill' or 'decode').")
@@ -421,6 +443,10 @@ def extract_bundle(
   effective_enrich = enrich
   if config_json is not None:
     cfg, _ = load_config_json(config_json, model_id=model_id)
+    effective_source = cfg
+    effective_enrich = False
+  elif arch is not None:
+    cfg, _ = resolve_builtin_arch_config(arch, model_id=model_id)
     effective_source = cfg
     effective_enrich = False
   else:

@@ -1017,3 +1017,39 @@ fn discover_components_and_extract_bundle_over_pyo3() {
   assert!(bundle.node_data_flops_json.is_some());
   assert!(bundle.node_data_activation_bytes_json.is_some());
 }
+
+#[test]
+fn list_and_extract_builtin_architecture_over_pyo3() {
+  use llm_dag_tracer_rs::{BundleOptions, extract_bundle_from_arch, list_builtin_architectures};
+
+  let archs =
+    list_builtin_architectures("causal-lm", true).expect("list causal-lm architectures over PyO3");
+  assert!(archs.len() >= 200);
+  assert!(
+    archs
+      .iter()
+      .any(|a| a.model_type == "llama" && a.class_name == "LlamaForCausalLM")
+  );
+
+  let opts = BundleOptions {
+    modes: vec![TraceMode::Prefill],
+    trace: TraceOptions {
+      granularity: Granularity::Aten,
+      seq_len: 8,
+      ..TraceOptions::default()
+    },
+    include_model_explorer: false,
+    compact: true,
+    redirect_stdout_to_stderr: true,
+    ..BundleOptions::default()
+  };
+  let bundle =
+    extract_bundle_from_arch("LlamaForCausalLM", &opts).expect("extract LlamaForCausalLM arch");
+  assert_eq!(bundle.irs.len(), 1);
+  let ir = &bundle.irs[0];
+  assert_eq!(ir.model.model_type, "llama");
+  assert_eq!(ir.trace.granularity, Granularity::Aten);
+  assert!(!ir.has_dynamic_dims());
+  assert!(ir.layer_folding.folded);
+  assert!(!ir.summary.op_counts.contains_key("nn.Linear"));
+}

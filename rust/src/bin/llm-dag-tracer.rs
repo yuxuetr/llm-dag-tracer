@@ -14,8 +14,9 @@ use serde::Serialize;
 
 use llm_dag_tracer_rs::{
   BundleOptions, ExportStrategy, Granularity, GraphIr, GraphSummary, RepoKind, TraceMode,
-  TraceOptions, discover_components, extract_bundle, extract_bundle_from_config_json,
-  graph_ir_json_schema, set_preferred_venv,
+  TraceOptions, discover_components, extract_bundle, extract_bundle_from_arch,
+  extract_bundle_from_config_json, graph_ir_json_schema, list_builtin_architectures,
+  set_preferred_venv,
 };
 
 #[derive(Debug, Parser)]
@@ -40,6 +41,8 @@ enum Command {
   Extract(Box<ExtractArgs>),
   /// List traceable sub-components for a repository without running `torch.export`.
   Components(ComponentsArgs),
+  /// List built-in `transformers` architectures available for `extract --arch`.
+  Archs(ArchsArgs),
   /// Export the versioned GraphIR JSON Schema (for serde / TypeScript codegen & validation).
   Schema(SchemaArgs),
   /// Validate a GraphIR JSON file (or `-` for stdin) in pure Rust without starting Python.
@@ -97,17 +100,22 @@ enum OutputFormat {
 struct ExtractArgs {
   /// Hugging Face repo ID (e.g. Qwen/Qwen2.5-7B-Instruct), local dir, or config.json path.
   #[arg(
-    required_unless_present = "from_config",
-    conflicts_with = "from_config"
+    required_unless_present_any = ["from_config", "arch"],
+    conflicts_with_all = ["from_config", "arch"]
   )]
   model: Option<String>,
 
   /// Read raw inline `config.json` from a file path or `-` (stdin) instead of a repo ID.
-  #[arg(long, value_name = "PATH|-", conflicts_with = "model")]
+  #[arg(long, value_name = "PATH|-", conflicts_with_all = ["model", "arch"])]
   from_config: Option<String>,
 
-  /// Model identifier label to attach when using `--from-config`.
-  #[arg(long, requires = "from_config")]
+  /// Trace a built-in `transformers` architecture directly using its default config
+  /// (accepts `model_type` like `llama` or class name like `LlamaForCausalLM`).
+  #[arg(long, value_name = "NAME", conflicts_with_all = ["model", "from_config"])]
+  arch: Option<String>,
+
+  /// Model identifier label to attach when using `--from-config` or `--arch`.
+  #[arg(long)]
   model_id: Option<String>,
 
   /// Output directory for generated JSON files (ignored with `--stdout`).
@@ -218,6 +226,52 @@ struct ComponentsArgs {
   trust_remote_code: bool,
 
   /// Output full discovery metadata (`repo_kind`, `pipeline_class`, `components`) as JSON.
+  #[arg(long)]
+  json: bool,
+
+  /// Write minified JSON (with `--json`).
+  #[arg(long, requires = "json")]
+  compact: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliArchFamily {
+  #[value(name = "causal-lm")]
+  CausalLm,
+  Seq2seq,
+  #[value(name = "masked-lm")]
+  MaskedLm,
+  Vlm,
+  Speech,
+  Vision,
+  All,
+}
+
+impl CliArchFamily {
+  fn as_str(self) -> &'static str {
+    match self {
+      Self::CausalLm => "causal-lm",
+      Self::Seq2seq => "seq2seq",
+      Self::MaskedLm => "masked-lm",
+      Self::Vlm => "vlm",
+      Self::Speech => "speech",
+      Self::Vision => "vision",
+      Self::All => "all",
+    }
+  }
+}
+
+#[derive(Debug, Args)]
+struct ArchsArgs {
+  /// Filter by AutoModel architecture family.
+  #[arg(long, value_enum, default_value_t = CliArchFamily::All)]
+  family: CliArchFamily,
+
+  /// Case-insensitive substring filter on `model_type` or `class_name`.
+  #[arg(long, value_name = "SUBSTR")]
+  filter: Option<String>,
+
+  /// Output matching architectures as a JSON array.
   #[arg(long)]
   json: bool,
 
@@ -790,16 +844,24 @@ fn run_extract(venv: Option<&Path>, args: ExtractArgs) -> Result<(), CliError> {
     redirect_stdout_to_stderr: machine_stdout,
   };
 
+  if args.model_id.is_some() && args.from_config.is_none() && args.arch.is_none() {
+    return Err(CliError::Usage(
+      "--model-id requires --from-config or --arch".to_owned(),
+    ));
+  }
+
   apply_venv(venv)?;
 
   let bundle = if let Some(cfg_path) = &args.from_config {
     let raw_cfg = read_text_or_stdin(cfg_path)?;
     extract_bundle_from_config_json(&raw_cfg, &bundle_opts)?
+  } else if let Some(arch_name) = &args.arch {
+    extract_bundle_from_arch(arch_name, &bundle_opts)?
   } else if let Some(model) = &args.model {
     extract_bundle(model, &bundle_opts)?
   } else {
     return Err(CliError::Usage(
-      "either <MODEL> or --from-config <PATH|-> is required".to_owned(),
+      "one of <MODEL>, --from-config <PATH|->, or --arch <NAME> is required".to_owned(),
     ));
   };
 
@@ -965,6 +1027,35 @@ fn run_components(venv: Option<&Path>, args: ComponentsArgs) -> Result<(), CliEr
   Ok(())
 }
 
+fn run_archs(venv: Option<&Path>, args: ArchsArgs) -> Result<(), CliError> {
+  apply_venv(venv)?;
+  let mut entries = list_builtin_architectures(args.family.as_str(), args.json)?;
+  if let Some(needle) = &args.filter {
+    let low = needle.to_lowercase();
+    entries.retain(|item| {
+      item.model_type.to_lowercase().contains(&low) || item.class_name.to_lowercase().contains(&low)
+    });
+  }
+  if args.json {
+    let text = if args.compact {
+      serde_json::to_string(&entries)?
+    } else {
+      serde_json::to_string_pretty(&entries)?
+    };
+    write_stdout_line(&text)?;
+  } else {
+    for item in &entries {
+      write_stdout_line(&format!(
+        "{:<32} {:<44} [{}]",
+        item.model_type,
+        item.class_name,
+        item.families.join(",")
+      ))?;
+    }
+  }
+  Ok(())
+}
+
 fn run_schema(venv: Option<&Path>, args: SchemaArgs) -> Result<(), CliError> {
   apply_venv(venv)?;
   let schema = graph_ir_json_schema()?;
@@ -1111,6 +1202,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
   match cli.command {
     Command::Extract(args) => run_extract(cli.venv.as_deref(), *args),
     Command::Components(args) => run_components(cli.venv.as_deref(), args),
+    Command::Archs(args) => run_archs(cli.venv.as_deref(), args),
     Command::Schema(args) => run_schema(cli.venv.as_deref(), args),
     Command::Validate(args) => run_validate(args),
     Command::Inspect(args) => run_inspect(args),

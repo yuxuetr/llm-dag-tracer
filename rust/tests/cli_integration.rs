@@ -946,3 +946,212 @@ fn cli_rejects_unsupported_gguf_and_jax_repos() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_archs_discovery_extract_by_arch_and_auto_map() {
+  use llm_dag_tracer_rs::BuiltinArchitecture;
+
+  let list_out = isolated_cli_cmd()
+    .args(["archs", "--family", "causal-lm", "--json", "--compact"])
+    .output()
+    .expect("run archs --json");
+  assert!(
+    list_out.status.success(),
+    "archs failed: {}",
+    String::from_utf8_lossy(&list_out.stderr)
+  );
+  let entries: Vec<BuiltinArchitecture> =
+    serde_json::from_slice(&list_out.stdout).expect("parse BuiltinArchitecture vec");
+  assert!(entries.len() >= 200);
+  assert!(
+    entries
+      .iter()
+      .any(|a| a.model_type == "llama" && a.class_name == "LlamaForCausalLM")
+  );
+
+  let filtered = isolated_cli_cmd()
+    .args(["archs", "--filter", "LlamaForCausalLM"])
+    .output()
+    .expect("run archs --filter");
+  assert!(filtered.status.success());
+  let filtered_text = String::from_utf8_lossy(&filtered.stdout);
+  assert!(filtered_text.contains("LlamaForCausalLM"));
+
+  // Trace built-in LlamaForCausalLM directly in ATen granularity (prefill + decode).
+  let arch_out = isolated_cli_cmd()
+    .args([
+      "extract",
+      "--arch",
+      "LlamaForCausalLM",
+      "--model-id",
+      "builtin/llama-aten",
+      "--granularity",
+      "aten",
+      "--mode",
+      "both",
+      "--format",
+      "ir",
+      "--stdout",
+      "--compact",
+      "--quiet",
+      "--seq-len",
+      "8",
+      "--cache-len",
+      "16",
+    ])
+    .output()
+    .expect("run extract --arch");
+  assert!(
+    arch_out.status.success(),
+    "extract --arch failed: {}",
+    String::from_utf8_lossy(&arch_out.stderr)
+  );
+  let irs: Vec<GraphIr> = serde_json::from_slice(&arch_out.stdout).expect("parse arch IR array");
+  assert_eq!(irs.len(), 2);
+  assert_eq!(irs[0].model.model_id, "builtin/llama-aten");
+  assert_eq!(irs[0].model.model_type, "llama");
+  assert_eq!(irs[0].trace.mode, TraceMode::Prefill);
+  assert_eq!(irs[1].trace.mode, TraceMode::Decode);
+  assert!(!irs[0].has_dynamic_dims());
+  assert!(!irs[1].has_dynamic_dims());
+  assert!(!irs[0].summary.op_counts.contains_key("nn.Linear"));
+
+  // Unknown architecture -> exit 1 with suggestions.
+  let bad_arch = isolated_cli_cmd()
+    .args([
+      "extract",
+      "--arch",
+      "LlamaForCausalL",
+      "--format",
+      "ir",
+      "--stdout",
+    ])
+    .output()
+    .expect("run unknown arch");
+  assert_eq!(bad_arch.status.code(), Some(1));
+  assert!(String::from_utf8_lossy(&bad_arch.stderr).contains("Did you mean"));
+
+  // Conflicting arguments -> exit 2.
+  for bad_args in [
+    &["extract", "foo", "--arch", "llama"][..],
+    &["extract", "--from-config", "-", "--arch", "llama"][..],
+    &["extract", "foo", "--model-id", "bar"][..],
+  ] {
+    let res = isolated_cli_cmd()
+      .args(bad_args)
+      .output()
+      .expect("run conflict");
+    assert_eq!(
+      res.status.code(),
+      Some(2),
+      "expected exit 2 for {bad_args:?}"
+    );
+  }
+
+  // Offline mock auto_map modeling_*.py repo: rejected without --trust-remote-code, accepted with it.
+  let root = temp_test_dir("auto_map_cli");
+  std::fs::write(
+    root.join("configuration_cli_mock.py"),
+    concat!(
+      "from transformers import PretrainedConfig\n",
+      "class CliMockConfig(PretrainedConfig):\n",
+      "  model_type = 'cli_mock_decoder'\n",
+      "  def __init__(self, vocab_size=64, hidden_size=16, num_hidden_layers=3, **kwargs):\n",
+      "    super().__init__(**kwargs)\n",
+      "    self.vocab_size = vocab_size\n",
+      "    self.hidden_size = hidden_size\n",
+      "    self.num_hidden_layers = num_hidden_layers\n",
+    ),
+  )
+  .expect("write configuration_cli_mock.py");
+  std::fs::write(
+    root.join("modeling_cli_mock.py"),
+    concat!(
+      "from torch import nn\n",
+      "from transformers import PreTrainedModel\n",
+      "from transformers.modeling_outputs import CausalLMOutputWithPast\n",
+      "from .configuration_cli_mock import CliMockConfig\n",
+      "class CliMockLayer(nn.Module):\n",
+      "  def __init__(self, h):\n",
+      "    super().__init__()\n",
+      "    self.proj = nn.Linear(h, h, bias=False)\n",
+      "  def forward(self, x):\n",
+      "    return x + self.proj(x)\n",
+      "class CliMockModel(nn.Module):\n",
+      "  def __init__(self, cfg):\n",
+      "    super().__init__()\n",
+      "    self.embed_tokens = nn.Embedding(cfg.vocab_size, cfg.hidden_size)\n",
+      "    self.layers = nn.ModuleList([CliMockLayer(cfg.hidden_size) for _ in range(cfg.num_hidden_layers)])\n",
+      "  def forward(self, input_ids):\n",
+      "    h = self.embed_tokens(input_ids)\n",
+      "    for layer in self.layers:\n",
+      "      h = layer(h)\n",
+      "    return h\n",
+      "class CliMockForCausalLM(PreTrainedModel):\n",
+      "  config_class = CliMockConfig\n",
+      "  def __init__(self, config):\n",
+      "    super().__init__(config)\n",
+      "    self.model = CliMockModel(config)\n",
+      "    self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)\n",
+      "  def forward(self, input_ids, **kwargs):\n",
+      "    return CausalLMOutputWithPast(logits=self.lm_head(self.model(input_ids)))\n",
+    ),
+  )
+  .expect("write modeling_cli_mock.py");
+  std::fs::write(
+    root.join("config.json"),
+    r#"{
+      "model_type": "cli_mock_decoder",
+      "architectures": ["CliMockForCausalLM"],
+      "vocab_size": 64,
+      "hidden_size": 16,
+      "num_hidden_layers": 3,
+      "torch_dtype": "float32",
+      "auto_map": {
+        "AutoConfig": "configuration_cli_mock.CliMockConfig",
+        "AutoModelForCausalLM": "modeling_cli_mock.CliMockForCausalLM"
+      }
+    }"#,
+  )
+  .expect("write mock auto_map config.json");
+
+  let root_str = root.to_str().expect("utf-8 root");
+  let denied = isolated_cli_cmd()
+    .args(["extract", root_str, "--format", "ir", "--stdout"])
+    .output()
+    .expect("run auto_map without trust");
+  assert_eq!(denied.status.code(), Some(1));
+
+  let allowed = isolated_cli_cmd()
+    .args([
+      "extract",
+      root_str,
+      "--trust-remote-code",
+      "--format",
+      "ir",
+      "--stdout",
+      "--compact",
+      "--quiet",
+      "--seq-len",
+      "4",
+    ])
+    .output()
+    .expect("run auto_map with trust");
+  assert!(
+    allowed.status.success(),
+    "auto_map with --trust-remote-code failed: {}",
+    String::from_utf8_lossy(&allowed.stderr)
+  );
+  let mock_ir = GraphIr::from_json_str(std::str::from_utf8(&allowed.stdout).expect("utf-8"))
+    .expect("parse mock auto_map GraphIr");
+  mock_ir.validate_invariants().expect("mock invariants");
+  assert_eq!(mock_ir.model.model_type, "cli_mock_decoder");
+  assert_eq!(mock_ir.layer_folding.original_num_layers, 3);
+  assert_eq!(mock_ir.layer_folding.traced_num_layers, 1);
+  assert_eq!(
+    mock_ir.summary.full_param_count,
+    64 * 16 + 3 * (16 * 16) + 16 * 64
+  );
+
+  let _ = std::fs::remove_dir_all(&root);
+}

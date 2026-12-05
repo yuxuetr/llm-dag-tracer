@@ -534,9 +534,36 @@ pub fn discover_components(
   Ok(serde_json::from_str(&raw)?)
 }
 
+/// Lists built-in `transformers` architectures for a given family
+/// (`causal-lm`, `seq2seq`, `masked-lm`, `vlm`, `speech`, `vision`, or `all`).
+pub fn list_builtin_architectures(
+  family: &str,
+  redirect_stdout_to_stderr: bool,
+) -> Result<Vec<crate::BuiltinArchitecture>, TracerError> {
+  let raw = with_python(|py| {
+    with_optional_stdout_redirect(py, redirect_stdout_to_stderr, |py| {
+      let tracer = import_tracer(py)?;
+      let kwargs = PyDict::new(py);
+      let set_err = |err: PyErr| map_py_err(py, err);
+      kwargs.set_item("family", family).map_err(set_err)?;
+      let func = tracer
+        .getattr("list_builtin_architectures_json")
+        .map_err(set_err)?;
+      let json_str: String = func
+        .call((), Some(&kwargs))
+        .map_err(set_err)?
+        .extract()
+        .map_err(set_err)?;
+      Ok(json_str)
+    })
+  })?;
+  Ok(serde_json::from_str(&raw)?)
+}
+
 fn run_extract_bundle(
   model_source: Option<&str>,
   config_json: Option<&str>,
+  arch: Option<&str>,
   options: &BundleOptions,
 ) -> Result<ExtractedBundle, TracerError> {
   let (irs_json, model_explorer_json, node_data_flops_json, node_data_activation_bytes_json) =
@@ -556,6 +583,9 @@ fn run_extract_bundle(
         }
         if let Some(cfg) = config_json {
           kwargs.set_item("config_json", cfg).map_err(set_err)?;
+        }
+        if let Some(arch_name) = arch {
+          kwargs.set_item("arch", arch_name).map_err(set_err)?;
         }
         if let Some(id) = &options.model_id {
           kwargs.set_item("model_id", id.as_str()).map_err(set_err)?;
@@ -618,7 +648,7 @@ pub fn extract_bundle(
   model_source: &str,
   options: &BundleOptions,
 ) -> Result<ExtractedBundle, TracerError> {
-  run_extract_bundle(Some(model_source), None, options)
+  run_extract_bundle(Some(model_source), None, None, options)
 }
 
 /// Traces raw inline `config.json` text in a single pass, returning validated
@@ -627,7 +657,16 @@ pub fn extract_bundle_from_config_json(
   config_json: &str,
   options: &BundleOptions,
 ) -> Result<ExtractedBundle, TracerError> {
-  run_extract_bundle(None, Some(config_json), options)
+  run_extract_bundle(None, Some(config_json), None, options)
+}
+
+/// Traces a built-in `transformers` architecture (by `model_type` or class name, e.g.
+/// `llama` or `LlamaForCausalLM`) using its default config in a single pass.
+pub fn extract_bundle_from_arch(
+  arch: &str,
+  options: &BundleOptions,
+) -> Result<ExtractedBundle, TracerError> {
+  run_extract_bundle(None, None, Some(arch), options)
 }
 
 /// Calls `llm_dag_tracer.graph_ir_json_schema` and parses the JSON Schema document.

@@ -1,0 +1,711 @@
+"""Symbolic FX graph tracer and exact per-operator shape/dtype extractor."""
+
+from __future__ import annotations
+
+import collections
+import operator
+import re
+from pathlib import Path
+from typing import Any
+
+import torch
+from torch import fx
+from transformers import PretrainedConfig
+
+from llm_dag_tracer.meta_loader import ComponentKind, PreparedModel, prepare_meta_model
+from llm_dag_tracer.schema import (
+  Edge,
+  ExportStrategy,
+  Granularity,
+  GraphIR,
+  GraphSummary,
+  OpNode,
+  TensorRole,
+  TensorSpec,
+  TraceConfig,
+  TraceMode,
+  WeightKind,
+  WeightSpec,
+  normalize_dtype,
+  tensor_bytes,
+  tensor_numel,
+)
+
+_LEAF_COLLAPSE_CLASSES: frozenset[str] = frozenset({
+  "Linear",
+  "Embedding",
+  "Conv1d",
+  "Conv2d",
+})
+
+_PASSTHROUGH_OPS: frozenset[str] = frozenset({
+  "aten.detach.default",
+  "aten.alias.default",
+  "aten.lift_fresh_copy.default",
+  "aten.clone.default",
+})
+
+_STACK_FRAME_RE = re.compile(r'File "([^"]+)", line (\d+), in ([^\n]+)')
+_SKIP_FRAME_MARKERS = (
+  "torch/_dynamo",
+  "torch/fx",
+  "torch/export",
+  "torch/_functorch",
+  "torch/utils/_pytree",
+  "llm_dag_tracer/meta_loader.py",
+)
+
+_MAX_ATTR_LEN = 120
+
+
+def _strip_wrapper_prefix(path: str) -> str:
+  if path == "m":
+    return ""
+  if path.startswith("m."):
+    return path[2:]
+  return path
+
+
+def _op_name(target: Any) -> str:
+  if target is operator.getitem:
+    return "operator.getitem"
+  text = str(target)
+  if text.startswith("aten."):
+    return text
+  if hasattr(target, "__module__") and hasattr(target, "__name__"):
+    mod = target.__module__
+    name = target.__name__
+    if mod == "builtins":
+      return name
+    return f"{mod}.{name}"
+  return text
+
+
+def _short_op_label(op: str) -> str:
+  if op.startswith("aten."):
+    parts = op.split(".")
+    if len(parts) >= 2:
+      return parts[1]
+  return op.rsplit(".", 1)[-1]
+
+
+def _extract_tensor_vals(val: Any) -> tuple[list[tuple[list[int], str]], dict[int, int]]:
+  """Extracts tensor (shape, dtype) list and original tuple_idx -> port_idx map."""
+  if isinstance(val, torch.Tensor):
+    shape = [int(d) if isinstance(d, int) else -1 for d in val.shape]
+    return [(shape, normalize_dtype(val.dtype))], {0: 0}
+
+  if isinstance(val, (tuple, list)):
+    tensors: list[tuple[list[int], str]] = []
+    idx_map: dict[int, int] = {}
+    for orig_idx, item in enumerate(val):
+      if isinstance(item, torch.Tensor):
+        shape = [int(d) if isinstance(d, int) else -1 for d in item.shape]
+        idx_map[orig_idx] = len(tensors)
+        tensors.append((shape, normalize_dtype(item.dtype)))
+    return tensors, idx_map
+
+  return [], {}
+
+
+def _extract_module_info(node: fx.Node) -> tuple[str, str | None]:
+  """Returns (stripped_module_fqn, module_class_name) from nn_module_stack."""
+  stack = node.meta.get("nn_module_stack")
+  if not isinstance(stack, dict) or not stack:
+    return "", None
+  entries = list(stack.values())
+  for raw_path, raw_cls in reversed(entries):
+    fqn = _strip_wrapper_prefix(str(raw_path))
+    cls_name = str(raw_cls).rsplit(".", 1)[-1]
+    if fqn:
+      return fqn, cls_name
+  return "", None
+
+
+def _fqn_to_namespace(fqn: str) -> str:
+  """Converts PyTorch dotted module FQN into a Model Explorer slash namespace.
+
+  Merges numeric ModuleList indices with their parent (`layers.0`) for concise
+  hierarchy readability.
+  """
+  if not fqn:
+    return ""
+  parts = fqn.split(".")
+  merged: list[str] = []
+  for part in parts:
+    if part.isdigit() and merged:
+      merged[-1] = f"{merged[-1]}.{part}"
+    else:
+      merged.append(part)
+  return "/".join(merged)
+
+
+def _split_parent_and_leaf(fqn: str) -> tuple[str, str]:
+  """Splits 'model.layers.0.self_attn.q_proj' into ('model/layers.0/self_attn', 'q_proj')."""
+  ns = _fqn_to_namespace(fqn)
+  if "/" not in ns:
+    return "", ns
+  parent, leaf = ns.rsplit("/", 1)
+  return parent, leaf
+
+
+def _extract_source_location(node: fx.Node) -> tuple[str, int]:
+  """Returns (short_file_path, line_number) for the innermost relevant frame."""
+  trace_text = node.meta.get("stack_trace")
+  if not isinstance(trace_text, str) or not trace_text:
+    return "", 0
+  matches = _STACK_FRAME_RE.findall(trace_text)
+  for file_path, line_str, _func in reversed(matches):
+    normalized = file_path.replace("\\", "/")
+    if any(marker in normalized for marker in _SKIP_FRAME_MARKERS):
+      continue
+    short = _shorten_source_path(normalized)
+    return short, int(line_str)
+  if matches:
+    file_path, line_str, _func = matches[-1]
+    return _shorten_source_path(file_path.replace("\\", "/")), int(line_str)
+  return "", 0
+
+
+def _shorten_source_path(path: str) -> str:
+  for marker in ("transformers/", "torch/nn/", "site-packages/"):
+    pos = path.find(marker)
+    if pos != -1:
+      if marker == "site-packages/":
+        return path[pos + len(marker):]
+      return path[pos:]
+  return Path(path).name
+
+
+def _format_attr_value(val: Any) -> str:
+  if isinstance(val, torch.dtype):
+    return normalize_dtype(val)
+  if isinstance(val, torch.device):
+    return str(val)
+  text = repr(val)
+  if len(text) > _MAX_ATTR_LEN:
+    return text[: _MAX_ATTR_LEN - 3] + "..."
+  return text
+
+
+def _collect_fx_node_args(obj: Any, out: list[fx.Node]) -> None:
+  if isinstance(obj, fx.Node):
+    out.append(obj)
+  elif isinstance(obj, (list, tuple)):
+    for item in obj:
+      _collect_fx_node_args(item, out)
+  elif isinstance(obj, dict):
+    for item in obj.values():
+      _collect_fx_node_args(item, out)
+
+
+def _extract_non_node_attrs(node: fx.Node) -> dict[str, str]:
+  attrs: dict[str, str] = {}
+  non_node_pos = [
+    (i, arg)
+    for i, arg in enumerate(node.args)
+    if not _contains_fx_node(arg) and arg is not None
+  ]
+  for i, arg in non_node_pos:
+    attrs[f"arg_{i}"] = _format_attr_value(arg)
+  for key, val in node.kwargs.items():
+    if not _contains_fx_node(val) and val is not None:
+      attrs[str(key)] = _format_attr_value(val)
+  return attrs
+
+
+def _contains_fx_node(obj: Any) -> bool:
+  if isinstance(obj, fx.Node):
+    return True
+  if isinstance(obj, (list, tuple)):
+    return any(_contains_fx_node(item) for item in obj)
+  if isinstance(obj, dict):
+    return any(_contains_fx_node(item) for item in obj.values())
+  return False
+
+
+def _export_program(
+  prepared: PreparedModel,
+) -> tuple[torch.export.ExportedProgram, ExportStrategy, list[str]]:
+  """Runs torch.export with automatic fallback to draft_export."""
+  warnings = list(prepared.warnings)
+  try:
+    ep = torch.export.export(
+      prepared.wrapper,
+      prepared.example_inputs,
+      strict=False,
+    )
+    return ep, "export_non_strict", warnings
+  # torch.export raises diverse Dynamo/Guard/UserError/RuntimeError exceptions
+  # on data-dependent control flow; fall back to draft_export before failing.
+  except Exception as err:  # noqa: BLE001
+    warnings.append(
+      f"torch.export(strict=False) failed ({type(err).__name__}: {err}); "
+      "falling back to torch.export.draft_export."
+    )
+
+  if not hasattr(torch.export, "draft_export"):
+    raise RuntimeError(
+      f"torch.export failed and torch.export.draft_export is unavailable: {warnings[-1]}"
+    )
+
+  ep = torch.export.draft_export(
+    prepared.wrapper,
+    prepared.example_inputs,
+  )
+  return ep, "draft_export", warnings
+
+
+def _find_collapsible_leaf_groups(
+  graph: fx.Graph,
+  granularity: Granularity,
+) -> tuple[dict[fx.Node, list[fx.Node]], set[fx.Node]]:
+  """Identifies leaf module op groups (Linear/Embedding/Conv) eligible for collapse.
+
+  Returns:
+    exit_to_group: maps each leaf module's exit FX node to its ordered member FX nodes.
+    internal_nodes: FX nodes absorbed into a multi-op leaf group's exit node.
+  """
+  if granularity != "module":
+    return {}, set()
+
+  by_leaf_fqn: dict[str, list[fx.Node]] = collections.defaultdict(list)
+  for node in graph.nodes:
+    if node.op != "call_function":
+      continue
+    if node.target is operator.getitem:
+      continue
+    if _op_name(node.target) in _PASSTHROUGH_OPS:
+      continue
+    tensors, _ = _extract_tensor_vals(node.meta.get("val"))
+    if not tensors:
+      continue
+    fqn, cls_name = _extract_module_info(node)
+    if fqn and cls_name in _LEAF_COLLAPSE_CLASSES:
+      by_leaf_fqn[fqn].append(node)
+
+  exit_to_group: dict[fx.Node, list[fx.Node]] = {}
+  internal_nodes: set[fx.Node] = set()
+  for member_nodes in by_leaf_fqn.values():
+    if len(member_nodes) == 1:
+      exit_to_group[member_nodes[0]] = member_nodes
+      continue
+    member_set = set(member_nodes)
+    exits = [
+      n for n in member_nodes if any(u not in member_set for u in n.users)
+    ]
+    # Only collapse multi-op leaf when it has a single clean exit node.
+    if len(exits) == 1:
+      exit_node = exits[0]
+      exit_to_group[exit_node] = member_nodes
+      for n in member_nodes:
+        if n is not exit_node:
+          internal_nodes.add(n)
+
+  return exit_to_group, internal_nodes
+
+
+def _extract_graph_ir(
+  ep: torch.export.ExportedProgram,
+  prepared: PreparedModel,
+  *,
+  mode: TraceMode,
+  granularity: Granularity,
+  batch_size: int,
+  seq_len: int,
+  cache_len: int,
+  fold_layers: bool,
+  export_strategy: ExportStrategy,
+  warnings: list[str],
+) -> GraphIR:
+  """Converts an ExportedProgram into a lossless GraphIR with exact per-op shapes."""
+  sig = ep.graph_signature
+  param_map = dict(sig.inputs_to_parameters)
+  buffer_map = dict(sig.inputs_to_buffers)
+  const_map = dict(getattr(sig, "inputs_to_lifted_tensor_constants", {}))
+
+  weights: list[WeightSpec] = []
+  # fx_node -> WeightSpec for lifted parameters / buffers / constants
+  weight_by_fx: dict[fx.Node, WeightSpec] = {}
+  # fx_node -> (emitted_node_id, output_port_idx, TensorSpec)
+  producer_by_fx: dict[fx.Node, tuple[str, int, TensorSpec]] = {}
+  # fx_node -> {orig_tuple_idx: (emitted_node_id, output_port_idx, TensorSpec)}
+  tuple_producer_by_fx: dict[fx.Node, dict[int, tuple[str, int, TensorSpec]]] = {}
+
+  nodes: list[OpNode] = []
+  edges: list[Edge] = []
+  graph_inputs: list[TensorSpec] = []
+  graph_outputs: list[TensorSpec] = []
+  op_counts: dict[str, int] = collections.Counter()
+
+  exit_to_group, internal_nodes = _find_collapsible_leaf_groups(
+    ep.graph, granularity
+  )
+
+  user_input_idx = 0
+  op_counter = 0
+
+  def resolve_fx_input(
+    fx_node: fx.Node,
+  ) -> tuple[WeightSpec | None, tuple[str, int, TensorSpec] | None]:
+    if fx_node in weight_by_fx:
+      return weight_by_fx[fx_node], None
+    if fx_node in producer_by_fx:
+      return None, producer_by_fx[fx_node]
+    return None, None
+
+  for fx_node in ep.graph.nodes:
+    if fx_node.op == "placeholder":
+      tensors, _ = _extract_tensor_vals(fx_node.meta.get("val"))
+      if not tensors:
+        continue
+      shape, dtype = tensors[0]
+
+      weight_kind: WeightKind | None = None
+      raw_fqn: str | None = None
+      if fx_node.name in param_map:
+        weight_kind = "param"
+        raw_fqn = param_map[fx_node.name]
+      elif fx_node.name in buffer_map:
+        weight_kind = "buffer"
+        raw_fqn = buffer_map[fx_node.name]
+      elif fx_node.name in const_map:
+        weight_kind = "constant"
+        raw_fqn = const_map[fx_node.name]
+
+      if weight_kind is not None and raw_fqn is not None:
+        fqn = _strip_wrapper_prefix(raw_fqn)
+        wid = f"w_{len(weights)}"
+        spec = WeightSpec(
+          id=wid,
+          fqn=fqn,
+          kind=weight_kind,
+          shape=shape,
+          dtype=dtype,
+          numel=tensor_numel(shape),
+          bytes=tensor_bytes(shape, dtype),
+        )
+        weights.append(spec)
+        weight_by_fx[fx_node] = spec
+        continue
+
+      in_name = (
+        prepared.input_names[user_input_idx]
+        if user_input_idx < len(prepared.input_names)
+        else fx_node.name
+      )
+      node_id = f"input_{user_input_idx}"
+      user_input_idx += 1
+      tspec = TensorSpec(name=in_name, shape=shape, dtype=dtype, role="activation")
+      graph_inputs.append(tspec)
+      nodes.append(
+        OpNode(
+          id=node_id,
+          kind="input",
+          op="Placeholder",
+          label=in_name,
+          fx_name=fx_node.name,
+          outputs=[tspec],
+        )
+      )
+      producer_by_fx[fx_node] = (node_id, 0, tspec)
+      continue
+
+    if fx_node.op == "call_function":
+      raw_op = _op_name(fx_node.target)
+
+      # Unpack tuple outputs cleanly without cluttering the DAG.
+      if fx_node.target is operator.getitem and len(fx_node.args) == 2:
+        src_fx, idx = fx_node.args
+        if isinstance(src_fx, fx.Node) and isinstance(idx, int):
+          if src_fx in tuple_producer_by_fx and idx in tuple_producer_by_fx[src_fx]:
+            producer_by_fx[fx_node] = tuple_producer_by_fx[src_fx][idx]
+            continue
+          if src_fx in producer_by_fx and idx == 0:
+            producer_by_fx[fx_node] = producer_by_fx[src_fx]
+            continue
+
+      # Forward pass-through ops (detach/alias/clone) so edges never break.
+      if raw_op in _PASSTHROUGH_OPS and fx_node.args:
+        first_arg = fx_node.args[0]
+        if isinstance(first_arg, fx.Node):
+          w_spec, prod = resolve_fx_input(first_arg)
+          if w_spec is not None:
+            weight_by_fx[fx_node] = w_spec
+            continue
+          if prod is not None:
+            producer_by_fx[fx_node] = prod
+            continue
+
+      if fx_node in internal_nodes:
+        continue
+
+      out_tensors, idx_map = _extract_tensor_vals(fx_node.meta.get("val"))
+      if not out_tensors:
+        continue
+
+      node_id = f"op_{op_counter}"
+      op_counter += 1
+
+      fqn, mod_cls = _extract_module_info(fx_node)
+      src_file, src_line = _extract_source_location(fx_node)
+
+      # Gather inputs (either for a single FX node or a collapsed multi-op leaf).
+      group_nodes = exit_to_group.get(fx_node)
+      if group_nodes is not None and mod_cls in _LEAF_COLLAPSE_CLASSES:
+        group_set = set(group_nodes)
+        raw_input_fx: list[fx.Node] = []
+        for member in group_nodes:
+          member_args: list[fx.Node] = []
+          _collect_fx_node_args(member.args, member_args)
+          _collect_fx_node_args(member.kwargs, member_args)
+          for dep in member_args:
+            if dep not in group_set:
+              raw_input_fx.append(dep)
+        parent_ns, leaf_label = _split_parent_and_leaf(fqn)
+        op_type = f"nn.{mod_cls}"
+        label = leaf_label or mod_cls
+        namespace = parent_ns
+        attrs = _extract_non_node_attrs(fx_node)
+        if len(group_nodes) == 1:
+          attrs["aten_op"] = raw_op
+        else:
+          attrs["collapsed_ops"] = ", ".join(
+            _op_name(n.target) for n in group_nodes
+          )
+      else:
+        raw_input_fx = []
+        _collect_fx_node_args(fx_node.args, raw_input_fx)
+        _collect_fx_node_args(fx_node.kwargs, raw_input_fx)
+        op_type = raw_op
+        label = _short_op_label(raw_op)
+        namespace = _fqn_to_namespace(fqn)
+        attrs = _extract_non_node_attrs(fx_node)
+
+      node_inputs: list[TensorSpec] = []
+      for dep_fx in raw_input_fx:
+        w_spec, prod = resolve_fx_input(dep_fx)
+        if w_spec is not None:
+          role: TensorRole = (
+            "weight"
+            if w_spec.kind == "param"
+            else ("buffer" if w_spec.kind == "buffer" else "constant")
+          )
+          node_inputs.append(
+            TensorSpec(
+              name=w_spec.fqn,
+              shape=w_spec.shape,
+              dtype=w_spec.dtype,
+              role=role,
+              weight_id=w_spec.id,
+            )
+          )
+        elif prod is not None:
+          src_id, src_port, src_tspec = prod
+          dst_port = len(node_inputs)
+          node_inputs.append(
+            TensorSpec(
+              name=src_tspec.name,
+              shape=src_tspec.shape,
+              dtype=src_tspec.dtype,
+              role="activation",
+              source_node_id=src_id,
+              source_output_index=src_port,
+            )
+          )
+          edges.append(
+            Edge(
+              src_node=src_id,
+              src_port=src_port,
+              dst_node=node_id,
+              dst_port=dst_port,
+              shape=src_tspec.shape,
+              dtype=src_tspec.dtype,
+              name=src_tspec.name,
+            )
+          )
+
+      node_outputs: list[TensorSpec] = []
+      for port_idx, (out_shape, out_dtype) in enumerate(out_tensors):
+        out_name = (
+          f"{fx_node.name}:{port_idx}" if len(out_tensors) > 1 else fx_node.name
+        )
+        node_outputs.append(
+          TensorSpec(
+            name=out_name,
+            shape=out_shape,
+            dtype=out_dtype,
+            role="activation",
+          )
+        )
+
+      nodes.append(
+        OpNode(
+          id=node_id,
+          kind="op",
+          op=op_type,
+          label=label,
+          namespace=namespace,
+          module_class=mod_cls,
+          fx_name=fx_node.name,
+          source_file=src_file,
+          source_line=src_line,
+          inputs=node_inputs,
+          outputs=node_outputs,
+          attrs=attrs,
+        )
+      )
+      op_counts[op_type] += 1
+
+      if len(node_outputs) == 1:
+        producer_by_fx[fx_node] = (node_id, 0, node_outputs[0])
+      tuple_producer_by_fx[fx_node] = {
+        orig_idx: (node_id, port_idx, node_outputs[port_idx])
+        for orig_idx, port_idx in idx_map.items()
+      }
+      continue
+
+    if fx_node.op == "output":
+      raw_outs: list[fx.Node] = []
+      _collect_fx_node_args(fx_node.args, raw_outs)
+      for out_idx, out_fx in enumerate(raw_outs):
+        w_spec, prod = resolve_fx_input(out_fx)
+        out_label = (
+          prepared.output_names[out_idx]
+          if out_idx < len(prepared.output_names)
+          else f"output_{out_idx}"
+        )
+        out_node_id = f"output_{out_idx}"
+        if prod is not None:
+          src_id, src_port, src_tspec = prod
+          in_tspec = TensorSpec(
+            name=src_tspec.name,
+            shape=src_tspec.shape,
+            dtype=src_tspec.dtype,
+            role="activation",
+            source_node_id=src_id,
+            source_output_index=src_port,
+          )
+          out_tspec = TensorSpec(
+            name=out_label,
+            shape=src_tspec.shape,
+            dtype=src_tspec.dtype,
+            role="activation",
+          )
+          graph_outputs.append(out_tspec)
+          nodes.append(
+            OpNode(
+              id=out_node_id,
+              kind="output",
+              op="Output",
+              label=out_label,
+              fx_name=out_fx.name,
+              inputs=[in_tspec],
+              outputs=[out_tspec],
+            )
+          )
+          edges.append(
+            Edge(
+              src_node=src_id,
+              src_port=src_port,
+              dst_node=out_node_id,
+              dst_port=0,
+              shape=src_tspec.shape,
+              dtype=src_tspec.dtype,
+              name=out_label,
+            )
+          )
+        elif w_spec is not None:
+          out_tspec = TensorSpec(
+            name=out_label,
+            shape=w_spec.shape,
+            dtype=w_spec.dtype,
+            role="weight",
+            weight_id=w_spec.id,
+          )
+          graph_outputs.append(out_tspec)
+          nodes.append(
+            OpNode(
+              id=out_node_id,
+              kind="output",
+              op="Output",
+              label=out_label,
+              fx_name=out_fx.name,
+              inputs=[out_tspec],
+              outputs=[out_tspec],
+            )
+          )
+
+  summary = GraphSummary(
+    num_nodes=len(nodes),
+    num_ops=op_counter,
+    num_edges=len(edges),
+    traced_param_count=prepared.traced_param_count,
+    traced_param_bytes=prepared.traced_param_bytes,
+    full_param_count=prepared.full_param_count,
+    full_param_bytes=prepared.full_param_bytes,
+    op_counts=dict(sorted(op_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+  )
+
+  return GraphIR(
+    model=prepared.metadata,
+    trace=TraceConfig(
+      mode=mode,
+      granularity=granularity,
+      batch_size=batch_size,
+      seq_len=1 if mode == "decode" else seq_len,
+      cache_len=cache_len if mode == "decode" else 0,
+      fold_layers=fold_layers,
+      export_strategy=export_strategy,
+      warnings=warnings,
+    ),
+    layer_folding=prepared.folding,
+    summary=summary,
+    inputs=graph_inputs,
+    outputs=graph_outputs,
+    weights=weights,
+    nodes=nodes,
+    edges=edges,
+  )
+
+
+def trace_model(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  mode: TraceMode = "prefill",
+  component: ComponentKind = "text",
+  granularity: Granularity = "module",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 128,
+  fold_layers: bool = True,
+  dtype: str | None = None,
+  attn_implementation: str = "sdpa",
+  trust_remote_code: bool = False,
+) -> GraphIR:
+  """Traces a Hugging Face model config on meta device into a lossless GraphIR."""
+  prepared = prepare_meta_model(
+    model_source,
+    mode=mode,
+    component=component,
+    batch_size=batch_size,
+    seq_len=seq_len,
+    cache_len=cache_len,
+    fold_layers=fold_layers,
+    dtype_override=dtype,
+    attn_implementation=attn_implementation,
+    trust_remote_code=trust_remote_code,
+  )
+  ep, strategy, warnings = _export_program(prepared)
+  return _extract_graph_ir(
+    ep,
+    prepared,
+    mode=mode,
+    granularity=granularity,
+    batch_size=batch_size,
+    seq_len=seq_len,
+    cache_len=cache_len,
+    fold_layers=fold_layers,
+    export_strategy=strategy,
+    warnings=warnings,
+  )

@@ -1,0 +1,224 @@
+"""End-to-end tracer tests across GQA, Decode KV Cache, Hybrid, MoE, MLA, and Vision."""
+
+from transformers import (
+  DeepseekV3Config,
+  Gemma3TextConfig,
+  Qwen2Config,
+  Qwen3MoeConfig,
+  SiglipVisionConfig,
+)
+
+from llm_dag_tracer.schema import GraphIR
+from llm_dag_tracer.tracer import trace_model
+
+
+def _assert_dag_invariants(ir: GraphIR) -> None:
+  """Verifies strict DAG, edge, port, shape, and weight integrity invariants."""
+  node_by_id = {n.id: n for n in ir.nodes}
+  weight_by_id = {w.id: w for w in ir.weights}
+  assert len(node_by_id) == len(ir.nodes)
+  assert ir.summary.num_nodes == len(ir.nodes)
+  assert ir.summary.num_edges == len(ir.edges)
+
+  # Check every edge matches producer output and consumer input shapes/dtypes.
+  edge_keys: set[tuple[str, int, str, int]] = set()
+  for edge in ir.edges:
+    assert edge.src_node in node_by_id
+    assert edge.dst_node in node_by_id
+    src = node_by_id[edge.src_node]
+    dst = node_by_id[edge.dst_node]
+    assert 0 <= edge.src_port < len(src.outputs)
+    assert 0 <= edge.dst_port < len(dst.inputs)
+    src_out = src.outputs[edge.src_port]
+    dst_in = dst.inputs[edge.dst_port]
+    assert src_out.shape == dst_in.shape == edge.shape
+    assert src_out.dtype == dst_in.dtype == edge.dtype
+    assert dst_in.role == "activation"
+    assert dst_in.source_node_id == edge.src_node
+    assert dst_in.source_output_index == edge.src_port
+    edge_keys.add((edge.src_node, edge.src_port, edge.dst_node, edge.dst_port))
+
+  # Check every node input is either backed by a valid weight_id or a matching edge.
+  for node in ir.nodes:
+    for port_idx, inp in enumerate(node.inputs):
+      if inp.role == "activation":
+        assert inp.source_node_id is not None
+        assert inp.source_output_index is not None
+        assert (
+          inp.source_node_id,
+          inp.source_output_index,
+          node.id,
+          port_idx,
+        ) in edge_keys
+      else:
+        assert inp.weight_id is not None
+        assert inp.weight_id in weight_by_id
+        w = weight_by_id[inp.weight_id]
+        assert inp.shape == w.shape
+        assert inp.dtype == w.dtype
+
+  # Verify topological ordering (acyclic DAG): every edge goes forward in node list.
+  order = {n.id: i for i, n in enumerate(ir.nodes)}
+  for edge in ir.edges:
+    assert order[edge.src_node] < order[edge.dst_node]
+
+
+def test_qwen2_7b_prefill_module_and_aten_granularities() -> None:
+  cfg = Qwen2Config(
+    hidden_size=3584,
+    intermediate_size=18944,
+    num_hidden_layers=28,
+    num_attention_heads=28,
+    num_key_value_heads=4,
+    vocab_size=152064,
+    dtype="bfloat16",
+  )
+  ir_mod = trace_model(cfg, mode="prefill", seq_len=16, granularity="module")
+  _assert_dag_invariants(ir_mod)
+
+  assert ir_mod.model.dtype == "bfloat16"
+  assert ir_mod.layer_folding.folded is True
+  assert ir_mod.layer_folding.original_num_layers == 28
+  assert ir_mod.layer_folding.traced_num_layers == 1
+  assert ir_mod.inputs[0].shape == [1, 16]
+  assert ir_mod.outputs[0].shape == [1, 16, 152064]
+  assert ir_mod.outputs[0].dtype == "bfloat16"
+
+  # Module granularity collapses Linear and Embedding leaves with clean labels.
+  linear_nodes = [n for n in ir_mod.nodes if n.op == "nn.Linear"]
+  embed_nodes = [n for n in ir_mod.nodes if n.op == "nn.Embedding"]
+  assert len(embed_nodes) == 1
+  assert embed_nodes[0].label == "embed_tokens"
+  linear_labels = {n.label for n in linear_nodes}
+  assert {"q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj", "lm_head"}.issubset(
+    linear_labels
+  )
+  q_proj = next(n for n in linear_nodes if n.label == "q_proj")
+  assert q_proj.namespace == "model/layers.0/self_attn"
+  assert q_proj.inputs[0].shape == [1, 16, 3584]
+  assert q_proj.inputs[1].shape == [3584, 3584]
+  assert q_proj.inputs[1].role == "weight"
+  assert q_proj.outputs[0].shape == [1, 16, 3584]
+
+  # Full 7B parameter count (~7.6B for Qwen2-7B).
+  assert 7_000_000_000 < ir_mod.summary.full_param_count < 8_000_000_000
+
+  # ATen granularity preserves raw aten.linear.default ops.
+  ir_aten = trace_model(cfg, mode="prefill", seq_len=16, granularity="aten")
+  _assert_dag_invariants(ir_aten)
+  assert any(n.op == "aten.linear.default" for n in ir_aten.nodes)
+  assert not any(n.op == "nn.Linear" for n in ir_aten.nodes)
+
+
+def test_qwen2_7b_decode_kv_cache_shapes() -> None:
+  cfg = Qwen2Config(
+    hidden_size=3584,
+    intermediate_size=18944,
+    num_hidden_layers=28,
+    num_attention_heads=28,
+    num_key_value_heads=4,
+    vocab_size=152064,
+    dtype="bfloat16",
+  )
+  ir = trace_model(cfg, mode="decode", cache_len=128, fold_layers=True)
+  _assert_dag_invariants(ir)
+
+  assert ir.trace.mode == "decode"
+  assert ir.trace.seq_len == 1
+  assert ir.trace.cache_len == 128
+  in_by_name = {t.name: t for t in ir.inputs}
+  out_by_name = {t.name: t for t in ir.outputs}
+  assert in_by_name["input_ids"].shape == [1, 1]
+  assert in_by_name["past_key_0"].shape == [1, 4, 128, 128]
+  assert in_by_name["past_value_0"].shape == [1, 4, 128, 128]
+  assert out_by_name["logits"].shape == [1, 1, 152064]
+  assert out_by_name["present_key_0"].shape == [1, 4, 129, 128]
+  assert out_by_name["present_value_0"].shape == [1, 4, 129, 128]
+
+
+def test_gemma3_hybrid_sliding_and_full() -> None:
+  cfg = Gemma3TextConfig(
+    hidden_size=2560,
+    intermediate_size=10240,
+    num_hidden_layers=12,
+    num_attention_heads=8,
+    num_key_value_heads=4,
+    head_dim=256,
+    vocab_size=262208,
+    layer_types=["sliding_attention"] * 5 + ["full_attention"] + ["sliding_attention"] * 5 + ["full_attention"],
+    dtype="bfloat16",
+  )
+  ir = trace_model(cfg, mode="prefill", seq_len=16, fold_layers=True)
+  _assert_dag_invariants(ir)
+  assert ir.layer_folding.traced_num_layers == 2
+  assert ir.outputs[0].shape == [1, 16, 262208]
+
+
+def test_qwen3_moe_128_experts_full_width() -> None:
+  cfg = Qwen3MoeConfig(
+    hidden_size=2048,
+    intermediate_size=6144,
+    moe_intermediate_size=768,
+    num_hidden_layers=48,
+    num_attention_heads=32,
+    num_key_value_heads=4,
+    num_experts=128,
+    num_experts_per_tok=8,
+    decoder_sparse_step=1,
+    vocab_size=151936,
+    dtype="bfloat16",
+  )
+  ir = trace_model(cfg, mode="prefill", seq_len=16, fold_layers=True)
+  _assert_dag_invariants(ir)
+  assert ir.layer_folding.traced_num_layers == 1
+  assert ir.layer_folding.original_num_layers == 48
+  # Verify 128-expert batched weight tensors appear in weights table.
+  assert any(128 in w.shape for w in ir.weights)
+
+
+def test_deepseek_v3_671b_mla_moe_full_width() -> None:
+  cfg = DeepseekV3Config(
+    hidden_size=7168,
+    intermediate_size=18432,
+    moe_intermediate_size=2048,
+    num_hidden_layers=61,
+    first_k_dense_replace=3,
+    num_attention_heads=128,
+    num_key_value_heads=128,
+    kv_lora_rank=512,
+    q_lora_rank=1536,
+    qk_rope_head_dim=64,
+    v_head_dim=128,
+    qk_nope_head_dim=128,
+    n_routed_experts=256,
+    num_experts_per_tok=8,
+    n_shared_experts=1,
+    vocab_size=129280,
+    dtype="bfloat16",
+  )
+  ir = trace_model(cfg, mode="prefill", seq_len=8, fold_layers=True)
+  _assert_dag_invariants(ir)
+  assert ir.layer_folding.traced_num_layers == 2
+  assert [m.repeat_count for m in ir.layer_folding.mappings] == [3, 58]
+  assert ir.outputs[0].shape == [1, 8, 129280]
+  # Full DeepSeek-V3 parameter count is ~671B.
+  assert 650_000_000_000 < ir.summary.full_param_count < 700_000_000_000
+
+
+def test_siglip_vision_tower_trace() -> None:
+  vc = SiglipVisionConfig(
+    hidden_size=1152,
+    intermediate_size=4304,
+    num_hidden_layers=27,
+    num_attention_heads=16,
+    image_size=384,
+    patch_size=14,
+    dtype="float16",
+  )
+  ir = trace_model(vc, component="vision", fold_layers=True)
+  _assert_dag_invariants(ir)
+  assert ir.model.component == "vision"
+  assert ir.inputs[0].shape == [1, 3, 384, 384]
+  # 384 // 14 = 27 -> 27 * 27 = 729 patches
+  assert ir.outputs[0].shape == [1, 729, 1152]
+  assert ir.outputs[0].dtype == "float16"

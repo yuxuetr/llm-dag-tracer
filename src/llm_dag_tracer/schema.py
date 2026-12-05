@@ -18,7 +18,14 @@ NodeKind = Literal["input", "op", "output"]
 Granularity = Literal["module", "aten"]
 TraceMode = Literal["prefill", "decode"]
 ExportStrategy = Literal["export_non_strict", "export_strict", "draft_export"]
-RepoKind = Literal["transformers", "peft_adapter", "diffusers", "gguf", "unknown"]
+RepoKind = Literal[
+  "transformers",
+  "peft_adapter",
+  "diffusers",
+  "lerobot",
+  "gguf",
+  "unknown",
+]
 CheckpointWeightStatus = Literal["matched", "fused_or_packed", "tied", "missing"]
 
 _SAFETENSORS_DTYPE_MAP: dict[str, str] = {

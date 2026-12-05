@@ -95,6 +95,7 @@ pub enum ComponentKind {
   VaeDecoder,
   Controlnet,
   ProjectionModel,
+  ActionExpert,
   Auto,
 }
 
@@ -118,6 +119,7 @@ impl ComponentKind {
       Self::VaeDecoder => "vae_decoder",
       Self::Controlnet => "controlnet",
       Self::ProjectionModel => "projection_model",
+      Self::ActionExpert => "action_expert",
       Self::Auto => "auto",
     }
   }
@@ -139,6 +141,7 @@ pub enum RepoKind {
   Transformers,
   PeftAdapter,
   Diffusers,
+  Lerobot,
   Gguf,
   Unknown,
 }

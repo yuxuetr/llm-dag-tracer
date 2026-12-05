@@ -71,6 +71,12 @@ _COMPONENT_PREFIX_CANDIDATES = (
   "vision_model.",
   "model.vision_tower.",
   "model.vision_model.",
+  "vision_tower.vision_model.",
+  "vlm.vision_tower.vision_model.",
+  "vlm.language_model.",
+  "vlm.language_model.model.",
+  "dit.",
+  "action_expert.",
   "audio_tower.",
   "model.audio_tower.",
   "thinker.audio_tower.",
@@ -91,6 +97,24 @@ _EMBEDDING_SUFFIXES = (
 )
 
 
+LEROBOT_POLICY_TYPES: frozenset[str] = frozenset({
+  "act",
+  "diffusion",
+  "vqbet",
+  "smolvla",
+  "pi0",
+  "pi05",
+  "groot",
+  "tdmpc",
+  "sac",
+  "reward_classifier",
+  "sarm",
+  "xvla",
+  "wall_x",
+  "rtc",
+})
+
+
 @dataclass(frozen=True)
 class RepoProbeResult:
   """Lightweight classification result for a local directory or Hugging Face repo."""
@@ -102,6 +126,8 @@ class RepoProbeResult:
   files: frozenset[str]
   pipeline_class: str | None = None
   diffusers_components: dict[str, str] = field(default_factory=dict)
+  lerobot_policy_type: str | None = None
+  is_jax_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +149,56 @@ class _RawSafetensorsData:
   index_total_size: int | None
   format_metadata: dict[str, str]
   files_loaded: list[str]
+
+
+def is_lerobot_config_dict(data: dict[str, Any]) -> str | None:
+  """Returns the normalized LeRobot policy type if `data` is a LeRobot policy config.json."""
+  if "model_type" in data:
+    return None
+  raw_type = data.get("type")
+  if not isinstance(raw_type, str) or not raw_type:
+    return None
+  lowered = raw_type.lower()
+  if lowered in LEROBOT_POLICY_TYPES:
+    return lowered
+  if "input_features" in data or "output_features" in data:
+    return lowered
+  return None
+
+
+def is_jax_only_repo(
+  files: set[str] | frozenset[str],
+  config_data: dict[str, Any] | None = None,
+) -> bool:
+  """Detects JAX/Flax/Orbax-only repositories (e.g. native OpenPI JAX, Octo)."""
+  has_pytorch_weights = any(
+    name.lower().endswith((".safetensors", ".bin", ".pt", ".pth"))
+    for name in files
+  )
+  if has_pytorch_weights:
+    return False
+  has_jax_artifacts = any(
+    name.lower().endswith((".msgpack", ".ocdbt"))
+    or name.endswith(("/_METADATA", "/default/checkpoint", "/checkpoint"))
+    or "orbax" in name.lower()
+    or "ocdbt" in name.lower()
+    or "flax_model" in name.lower()
+    for name in files
+  )
+  if has_jax_artifacts:
+    if config_data is None:
+      return True
+    if "model_type" not in config_data and is_lerobot_config_dict(config_data) is None:
+      return True
+  if isinstance(config_data, dict) and "model_type" not in config_data:
+    model_block = config_data.get("model")
+    if (
+      isinstance(model_block, dict)
+      and "observation_tokenizers" in model_block
+      and "heads" in model_block
+    ):
+      return True
+  return False
 
 
 def classify_repo_files(files: set[str] | frozenset[str]) -> RepoKind:
@@ -209,6 +285,24 @@ def probe_repository(
         if isinstance(raw_cls, str) and raw_cls:
           pipeline_class = raw_cls
     files = frozenset(file_entries)
+    lerobot_policy_type: str | None = None
+    jax_only = False
+    if kind == "transformers" and (local_dir / "config.json").is_file():
+      try:
+        raw_cfg = json.loads((local_dir / "config.json").read_text(encoding="utf-8"))
+      except (OSError, ValueError):
+        raw_cfg = None
+      if isinstance(raw_cfg, dict):
+        pol = is_lerobot_config_dict(raw_cfg)
+        if pol is not None:
+          kind = "lerobot"
+          lerobot_policy_type = pol
+          pipeline_class = f"lerobot.{pol}"
+        elif is_jax_only_repo(files, raw_cfg):
+          kind = "unknown"
+          jax_only = True
+    elif kind == "unknown" and is_jax_only_repo(files):
+      jax_only = True
     return RepoProbeResult(
       repo_kind=kind,
       source=str(local_dir),
@@ -217,6 +311,8 @@ def probe_repository(
       files=files,
       pipeline_class=pipeline_class,
       diffusers_components=diffusers_components,
+      lerobot_policy_type=lerobot_policy_type,
+      is_jax_only=jax_only,
     )
 
   repo_id = str(model_source)
@@ -244,6 +340,41 @@ def probe_repository(
         pipeline_class=pipeline_class,
         diffusers_components=parse_diffusers_components(raw_index),
       )
+  elif kind == "transformers":
+    try:
+      raw_cfg = read_repo_json(probe, "config.json", timeout=timeout)
+    except (HfHubHTTPError, OSError, ValueError):
+      raw_cfg = None
+    if isinstance(raw_cfg, dict):
+      pol = is_lerobot_config_dict(raw_cfg)
+      if pol is not None:
+        return RepoProbeResult(
+          repo_kind="lerobot",
+          source=repo_id,
+          is_local=False,
+          local_dir=None,
+          files=repo_files,
+          pipeline_class=f"lerobot.{pol}",
+          lerobot_policy_type=pol,
+        )
+      if is_jax_only_repo(repo_files, raw_cfg):
+        return RepoProbeResult(
+          repo_kind="unknown",
+          source=repo_id,
+          is_local=False,
+          local_dir=None,
+          files=repo_files,
+          is_jax_only=True,
+        )
+  elif kind == "unknown" and is_jax_only_repo(repo_files):
+    return RepoProbeResult(
+      repo_kind="unknown",
+      source=repo_id,
+      is_local=False,
+      local_dir=None,
+      files=repo_files,
+      is_jax_only=True,
+    )
   return probe
 
 
@@ -264,10 +395,29 @@ def format_missing_diffusers_error(probe: RepoProbeResult) -> str:
   return f"{header}. {hint}"
 
 
+def format_missing_lerobot_error(probe: RepoProbeResult) -> str:
+  """Builds an actionable error message when a LeRobot policy is traced without [lerobot]."""
+  pol = f" (type='{probe.lerobot_policy_type}')" if probe.lerobot_policy_type else ""
+  return (
+    f"'{probe.source}' is a LeRobot PyTorch robot policy repository{pol}. "
+    "Install the optional lerobot extra to trace it: "
+    "`uv pip install 'llm-dag-tracer[lerobot]'` (or `pip install 'llm-dag-tracer[lerobot]'`)."
+  )
+
+
 def format_unsupported_repo_error(probe: RepoProbeResult) -> str:
   """Builds an actionable error message when a repo is not directly traceable as transformers."""
   if probe.repo_kind == "diffusers":
     return format_missing_diffusers_error(probe)
+  if probe.repo_kind == "lerobot":
+    return format_missing_lerobot_error(probe)
+  if probe.is_jax_only:
+    return (
+      f"'{probe.source}' is a JAX/Flax/Orbax-only repository (no PyTorch weights or Hugging Face "
+      "transformers `model_type` / LeRobot policy `type`). PyTorch `torch.export` tracing is "
+      "unsupported for JAX-only repos (e.g. native OpenPI JAX, Octo); use a PyTorch `lerobot` "
+      "or `transformers` port instead (e.g. `lerobot/pi0_base`, `lerobot/pi05_base`)."
+    )
   if probe.repo_kind == "gguf":
     gguf_files = sorted(f for f in probe.files if f.lower().endswith(".gguf"))
     preview = ", ".join(gguf_files[:4])

@@ -53,6 +53,7 @@ ComponentKind = Literal[
   "text_encoder",
   "audio_encoder",
   "audio_decoder",
+  "action_expert",
   "auto",
 ]
 
@@ -153,6 +154,45 @@ def load_config_json(
   return cfg, resolved_id
 
 
+def _try_build_inline_vla_config(
+  data: dict[str, Any], resolved_id: str
+) -> PretrainedConfig | None:
+  """Builds a composite PretrainedConfig from inline sub-configs of custom VLA repos.
+
+  Custom VLA checkpoints such as OpenVLA (`openvla`) and SpatialVLA (`spatialvla`)
+  ship `auto_map` remote code (`configuration_prismatic.py` / `configuration_spatialvla.py`)
+  while embedding standard `transformers` `text_config` / `vision_config` dicts inside
+  `config.json`. Extracting those inline sub-configs lets users trace the backbone LLM
+  and vision encoder zero-weight without executing untrusted remote Python.
+  """
+  sub_objs: dict[str, PretrainedConfig] = {}
+  for key in ("text_config", "vision_config", "audio_config", "dit_config"):
+    raw_sub = data.get(key)
+    if not isinstance(raw_sub, dict):
+      continue
+    sub_mt = raw_sub.get("model_type")
+    if not isinstance(sub_mt, str) or not sub_mt:
+      continue
+    try:
+      sub_objs[key] = AutoConfig.for_model(
+        sub_mt, **{k: v for k, v in raw_sub.items() if k != "model_type"}
+      )
+    except ValueError:
+      continue
+  if not sub_objs:
+    return None
+  cfg = PretrainedConfig(
+    architectures=data.get("architectures"),
+    dtype=data.get("dtype") or data.get("torch_dtype"),
+  )
+  cfg.model_type = str(data.get("model_type") or "custom_vla")
+  cfg._name_or_path = resolved_id
+  for key, sub_cfg in sub_objs.items():
+    setattr(cfg, key, sub_cfg)
+  cfg._inline_subconfig_fallback = True
+  return cfg
+
+
 def load_config(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   trust_remote_code: bool = False,
@@ -168,10 +208,17 @@ def load_config(
     model_type = model_source.get("model_type")
     if not model_type:
       raise ValueError("Inline config dict must include 'model_type'.")
-    cfg = AutoConfig.for_model(
-      model_type, **{k: v for k, v in model_source.items() if k != "model_type"}
-    )
-    return cfg, str(model_source.get("_name_or_path") or model_type)
+    resolved_id = str(model_source.get("_name_or_path") or model_type)
+    try:
+      cfg = AutoConfig.for_model(
+        model_type, **{k: v for k, v in model_source.items() if k != "model_type"}
+      )
+      return cfg, resolved_id
+    except ValueError:
+      inline = _try_build_inline_vla_config(model_source, resolved_id)
+      if inline is not None:
+        return inline, resolved_id
+      raise
 
   source_str = str(model_source)
   path = Path(source_str).expanduser()
@@ -179,15 +226,46 @@ def load_config(
     data = json.loads(path.read_text(encoding="utf-8"))
     if "model_type" not in data:
       raise ValueError(f"Config JSON {path} is missing 'model_type'.")
-    cfg = AutoConfig.from_pretrained(
-      str(path), trust_remote_code=trust_remote_code
-    )
-    return cfg, path.parent.name or path.stem
+    resolved_id = path.parent.name or path.stem
+    try:
+      cfg = AutoConfig.from_pretrained(
+        str(path), trust_remote_code=trust_remote_code
+      )
+      return cfg, resolved_id
+    except ValueError:
+      if not trust_remote_code:
+        inline = _try_build_inline_vla_config(data, resolved_id)
+        if inline is not None:
+          return inline, resolved_id
+      raise
 
-  cfg = AutoConfig.from_pretrained(
-    source_str, trust_remote_code=trust_remote_code
-  )
-  return cfg, source_str
+  try:
+    cfg = AutoConfig.from_pretrained(
+      source_str, trust_remote_code=trust_remote_code
+    )
+    return cfg, source_str
+  except ValueError:
+    if not trust_remote_code:
+      raw_data: dict[str, Any] | None = None
+      if path.is_dir() and (path / "config.json").is_file():
+        loaded = json.loads((path / "config.json").read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+          raw_data = loaded
+      elif not path.exists():
+        from huggingface_hub import hf_hub_download
+
+        try:
+          local_cfg = hf_hub_download(repo_id=source_str, filename="config.json")
+          loaded = json.loads(Path(local_cfg).read_text(encoding="utf-8"))
+          if isinstance(loaded, dict):
+            raw_data = loaded
+        except OSError:
+          raw_data = None
+      if raw_data is not None:
+        inline = _try_build_inline_vla_config(raw_data, source_str)
+        if inline is not None:
+          return inline, source_str
+    raise
 
 
 def _is_standalone_vision_config(cfg: PretrainedConfig) -> bool:
@@ -291,11 +369,12 @@ def _find_nested_subconfig(
   sub = getattr(root_config, attr, None)
   if isinstance(sub, PretrainedConfig):
     return sub
-  thinker = getattr(root_config, "thinker_config", None)
-  if isinstance(thinker, PretrainedConfig):
-    nested = getattr(thinker, attr, None)
-    if isinstance(nested, PretrainedConfig):
-      return nested
+  for parent_attr in ("thinker_config", "vlm_config"):
+    parent = getattr(root_config, parent_attr, None)
+    if isinstance(parent, PretrainedConfig):
+      nested = getattr(parent, attr, None)
+      if isinstance(nested, PretrainedConfig):
+        return nested
   return None
 
 
@@ -349,6 +428,8 @@ def list_traceable_components(root_config: PretrainedConfig) -> list[str]:
     multi.append("vision")
   if _find_nested_subconfig(root_config, "audio_config") is not None:
     multi.append("audio")
+  if isinstance(getattr(root_config, "dit_config", None), PretrainedConfig):
+    multi.append("action_expert")
   if multi:
     return multi
 
@@ -414,6 +495,14 @@ def select_component_config(
       return copy.deepcopy(root_config), "audio_decoder"
     raise ValueError(
       f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no decoder component."
+    )
+
+  if component in ("action_expert", "dit"):
+    sub = getattr(root_config, "dit_config", None)
+    if isinstance(sub, PretrainedConfig):
+      return _inherit_root_dtype(sub, root_config), "action_expert"
+    raise ValueError(
+      f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no dit_config (action expert)."
     )
 
   if component == "text_encoder":
@@ -1891,6 +1980,12 @@ def prepare_meta_model(
   root_cfg, model_id = load_config(
     model_source, trust_remote_code=trust_remote_code
   )
+  if getattr(root_cfg, "_inline_subconfig_fallback", False):
+    warnings.append(
+      f"Custom VLA model_type '{getattr(root_cfg, 'model_type', 'unknown')}' loaded via inline "
+      "sub-configs without executing auto_map remote code (projector layers omitted; pass "
+      "--trust-remote-code if needed)."
+    )
   comp_cfg, resolved_component = select_component_config(root_cfg, component)
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
 
@@ -1922,7 +2017,7 @@ def prepare_meta_model(
 
   param_targets: nn.Module | Sequence[nn.Module]
   with init_params_on_meta():
-    if resolved_component == "text":
+    if resolved_component in ("text", "action_expert"):
       try:
         model = _call_from_config_with_attn_fallback(
           AutoModelForCausalLM, traced_cfg, trust_remote_code=trust_remote_code

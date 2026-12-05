@@ -933,8 +933,10 @@ def trace_model(
       except (HfHubHTTPError, OSError, ValueError) as exc:
         probe_warnings.append(f"Skipped repository enrichment ({exc}).")
       else:
-        if probe.repo_kind == "gguf":
+        if probe.repo_kind == "gguf" or probe.is_jax_only:
           raise ValueError(format_unsupported_repo_error(probe))
+        if probe.repo_kind == "lerobot":
+          raise ImportError(format_unsupported_repo_error(probe))
         if probe.repo_kind == "diffusers":
           base_probe = probe
         elif "adapter_config.json" in probe.files:
@@ -1082,8 +1084,10 @@ def trace_components(
       cfg_source = base_model
     elif _should_probe_source(model_source) and isinstance(model_source, (str, Path)):
       probe = probe_repository(model_source)
-      if probe.repo_kind == "gguf":
+      if probe.repo_kind == "gguf" or probe.is_jax_only:
         raise ValueError(format_unsupported_repo_error(probe))
+      if probe.repo_kind == "lerobot":
+        raise ImportError(format_unsupported_repo_error(probe))
       if probe.repo_kind == "diffusers":
         from llm_dag_tracer.diffusers_loader import (
           _require_diffusers,

@@ -588,6 +588,16 @@ def _candidate_unstacked_moe_keys(key: str) -> list[str]:
   return []
 
 
+_LEGACY_SUBMODULE_RENAMES: tuple[tuple[str, str], ...] = (
+  ("encoder.encoder_seanet.", "encoder."),
+  ("encoder.encoder_transformer.", "encoder_transformer."),
+  ("encoder.downsample.", "downsample."),
+  ("decoder.decoder_seanet.", "decoder."),
+  ("decoder.decoder_transformer.", "decoder_transformer."),
+  ("decoder.upsample.", "upsample."),
+)
+
+
 def _expand_lookup_forms(fqn: str, prefix: str) -> list[str]:
   base_forms = [_apply_prefix(fqn, prefix)]
   if fqn.startswith("model.") and not prefix:
@@ -596,9 +606,13 @@ def _expand_lookup_forms(fqn: str, prefix: str) -> list[str]:
     base_forms.append(prefix + fqn.removeprefix("model."))
   # PyTorch parametrized weight_norm uses `.parametrizations.weight.original{0,1}`,
   # while legacy HF safetensors checkpoints (EnCodec, Wav2Vec2, MusicGen) store `.weight_{g,v}`.
+  # Transformers v5 also nests Mimi codec submodules under `encoder.encoder_*` / `decoder.decoder_*`.
   expanded: list[str] = []
   for form in base_forms:
     expanded.append(form)
+    for new_seg, old_seg in _LEGACY_SUBMODULE_RENAMES:
+      if new_seg in form:
+        expanded.append(form.replace(new_seg, old_seg, 1))
     if ".parametrizations.weight.original0" in form:
       expanded.append(form.replace(".parametrizations.weight.original0", ".weight_g"))
     elif ".parametrizations.weight.original1" in form:

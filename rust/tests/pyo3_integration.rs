@@ -768,3 +768,53 @@ fn peft_lora_adapter_repo_chaining_over_pyo3() {
     .expect("q_proj node");
   assert_eq!(q_node.attrs.get("lora_rank").map(String::as_str), Some("8"));
 }
+
+#[test]
+fn whisper_audio_encoder_and_decoder_over_pyo3() {
+  let config_json = r#"{
+    "model_type": "whisper",
+    "architectures": ["WhisperForConditionalGeneration"],
+    "d_model": 64,
+    "encoder_layers": 4,
+    "decoder_layers": 6,
+    "encoder_attention_heads": 4,
+    "decoder_attention_heads": 8,
+    "encoder_ffn_dim": 128,
+    "decoder_ffn_dim": 192,
+    "num_mel_bins": 80,
+    "max_source_positions": 100,
+    "vocab_size": 256,
+    "pad_token_id": 0,
+    "bos_token_id": 1,
+    "eos_token_id": 2,
+    "decoder_start_token_id": 1
+  }"#;
+
+  let enc_opts = TraceOptions {
+    component: ComponentKind::Encoder,
+    ..TraceOptions::default()
+  };
+  let enc = extract_from_config_json(config_json, Some("ffi/whisper-mini"), &enc_opts)
+    .expect("trace Whisper encoder over PyO3");
+  assert_eq!(enc.model.component, "encoder");
+  assert_eq!(enc.layer_folding.original_num_layers, 4);
+  assert_eq!(enc.layer_folding.traced_num_layers, 1);
+  assert_eq!(enc.inputs[0].shape, vec![1, 80, 200]);
+  assert!(!enc.has_dynamic_dims());
+  assert!(enc.nodes.iter().any(|n| n.op == "nn.Conv1d"));
+
+  let dec_opts = TraceOptions {
+    component: ComponentKind::Decoder,
+    ..TraceOptions::default()
+  };
+  let dec = extract_from_config_json(config_json, Some("ffi/whisper-mini"), &dec_opts)
+    .expect("trace Whisper decoder over PyO3");
+  assert_eq!(dec.model.component, "decoder");
+  assert_eq!(dec.layer_folding.original_num_layers, 6);
+  assert_eq!(dec.layer_folding.traced_num_layers, 1);
+  assert_eq!(dec.model.num_attention_heads, Some(8));
+  assert_eq!(dec.inputs[0].shape, vec![1, 16]);
+  assert_eq!(dec.inputs[1].shape, vec![1, 100, 64]);
+  assert_eq!(dec.outputs[0].shape, vec![1, 16, 256]);
+  assert!(!dec.has_dynamic_dims());
+}

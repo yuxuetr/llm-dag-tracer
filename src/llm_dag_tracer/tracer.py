@@ -478,6 +478,19 @@ def _extract_graph_ir(
   buffer_map = dict(sig.inputs_to_buffers)
   const_map = dict(getattr(sig, "inputs_to_lifted_tensor_constants", {}))
 
+  # Collect object identities of referenced parameters/buffers so tied aliases
+  # (e.g. model.embed_tokens.weight tied to lm_head.weight) are preserved even
+  # when torch.export routes all users to one placeholder, while genuinely unused
+  # sibling submodule weights (e.g. Whisper encoder layers during decoder export)
+  # are pruned.
+  used_state_ids: set[int] = set()
+  for fx_node in ep.graph.nodes:
+    if fx_node.op != "placeholder" or not fx_node.users:
+      continue
+    fqn_key = param_map.get(fx_node.name) or buffer_map.get(fx_node.name)
+    if fqn_key is not None and fqn_key in ep.state_dict:
+      used_state_ids.add(id(ep.state_dict[fqn_key]))
+
   weights: list[WeightSpec] = []
   # fx_node -> WeightSpec for lifted parameters / buffers / constants
   weight_by_fx: dict[fx.Node, WeightSpec] = {}
@@ -528,6 +541,10 @@ def _extract_graph_ir(
         raw_fqn = const_map[fx_node.name]
 
       if weight_kind is not None and raw_fqn is not None:
+        if not fx_node.users:
+          state_obj = ep.state_dict.get(raw_fqn)
+          if state_obj is None or id(state_obj) not in used_state_ids:
+            continue
         fqn = _strip_wrapper_prefix(raw_fqn)
         wid = f"w_{len(weights)}"
         spec = WeightSpec(

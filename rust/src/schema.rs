@@ -80,6 +80,12 @@ impl TraceMode {
 pub enum ComponentKind {
   Text,
   Vision,
+  Audio,
+  Encoder,
+  Decoder,
+  TextEncoder,
+  AudioEncoder,
+  AudioDecoder,
   Auto,
 }
 
@@ -88,6 +94,12 @@ impl ComponentKind {
     match self {
       Self::Text => "text",
       Self::Vision => "vision",
+      Self::Audio => "audio",
+      Self::Encoder => "encoder",
+      Self::Decoder => "decoder",
+      Self::TextEncoder => "text_encoder",
+      Self::AudioEncoder => "audio_encoder",
+      Self::AudioDecoder => "audio_decoder",
       Self::Auto => "auto",
     }
   }

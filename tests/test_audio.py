@@ -338,6 +338,7 @@ def test_whisper_asymmetric_encoder_decoder_folding_and_cli_all(tmp_path: Path) 
   assert dec_ir.outputs[0].shape == [1, 16, 256]
   assert dec_ir.summary.full_param_count == dec_unfolded.summary.full_param_count
   assert dec_ir.summary.full_flops == dec_unfolded.summary.full_flops
+  assert not any("model.encoder." in w.fqn for w in dec_ir.weights)
   _assert_all_static_shapes(enc_ir)
   _assert_all_static_shapes(dec_ir)
 

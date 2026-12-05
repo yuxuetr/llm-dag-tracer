@@ -31,3 +31,31 @@
 - [x] **T18** *(DONE)*: Wire `enrich` into `tracer.py`, `__init__.py`, `exporter.py` (Model Explorer root & weight attributes), and `cli.py` (`--no-enrich`, `probe` summary lines) with tests
 - [x] **T19** *(DONE)*: Synchronize `rust/` (`llm-dag-tracer-rs` `schema.rs`, `lib.rs`, `ffi.rs`, `pyo3_integration.rs`) with the enriched `GraphIR` JSON Schema and run live HF verification across dense/MoE/MLA-FP8/VLM repos (Scheme A gate) — 4/4 Rust schema + 8/8 PyO3 tests + `clippy -D warnings` + `wasm32` passed; 8/8 live HF repos (`Qwen2.5-7B`, `Qwen3-30B-A3B`, `DeepSeek-V3` 163/163 shards 641.29 GiB + MTP layer 61, `Qwen2.5-VL-7B` text/vision, `Qwen3.5-2B` text/vision, `SigLIP-SO400M`) passed with 0 missing weights and 0 warnings
 - [x] **T20** *(DONE)*: Add P2 PEFT/LoRA `adapter_config.json` support (`AdapterInfo`), base-model chaining (`--base-model` override), node-level LoRA target matching & trainable param accounting, Rust schema sync, and tests (Scheme B) — supports LoRA/DoRA/rsLoRA, `rank_pattern`/`alpha_pattern`, `all-linear`, `exclude_modules`, `adapter_model.safetensors` header stats, Model Explorer border highlight; verified 34/34 Python tests + 4/4 Rust schema + 9/9 PyO3 tests + `clippy -D warnings` + `wasm32`
+
+## v0.5: Audio Understanding & Generation (`transformers`, Zero New Dependencies)
+
+- [ ] **T21**: Implement `AudioWrapper` and audio sub-config resolution (`audio_config` / `audio_encoder` / standalone audio configs) in `meta_loader.py` — construct Mel spectrogram (`[B, feature_size, T]`, Whisper / Qwen2-Audio / Qwen2.5-Omni `audio_tower`) and raw waveform (`[B, samples]`, Wav2Vec2 / HuBERT / EnCodec / Mimi) meta inputs from `config.json` + optional `preprocessor_config.json` (`feature_size`, `sampling_rate`, `nb_max_frames`), reusing `nn.Conv1d` leaf collapse & FLOPs
+- [ ] **T22**: Support encoder-decoder and audio codec/generation models (`Whisper` encoder+decoder, `EnCodec` / `Mimi` encode/decode, `MusicGen` sub-components) with representative folding for `encoder_layers` / `decoder_layers` and multi-graph export
+- [ ] **T23**: Pass offline audio unit tests + live Hugging Face audio smoke suite (`openai/whisper-large-v3`, `facebook/wav2vec2-base`, `facebook/encodec_24khz`, `Qwen/Qwen2-Audio-7B-Instruct --component audio`, `facebook/musicgen-small`) including zero-weight `safetensors` header audit (`missing=0`)
+
+## v0.6: Image, Video & Audio Diffusion Pipelines (`[diffusers]` Optional Extra)
+
+- [ ] **T24**: Add `diffusers` optional dependency extra (`pyproject.toml`) with clear install hint when tracing `model_index.json` repos without it; extend `schema.py` & `rust/src/schema.rs` only as needed for multi-component pipeline metadata (keeping `schema_version = 1` strictly backwards-compatible)
+- [ ] **T25**: Implement `diffusers_loader.py` parsing `model_index.json` and instantiating sub-components on `meta` via `init_params_on_meta()` (`ModelMixin.from_config` for `transformer`/`unet`/`vae`/`controlnet`, reusing `transformers` loader for `text_encoder*`), plus DiT/MMDiT representative layer folding (`num_layers`, `num_single_layers` with exact full-model param & FLOPs restoration)
+- [ ] **T26**: Add Image Diffusion tracers (`UNet2DConditionModel` SD1.5/SDXL, `SD3Transformer2DModel` SD3.5, `FluxTransformer2DModel` FLUX.1, `Sana`/`PixArt`/`QwenImage` DiT, `AutoencoderKL` encode/decode) with configurable `--height` / `--width` latent dimensions
+- [ ] **T27**: Add Video & Audio Diffusion tracers — 5D spacetime latent inputs `[B, C, T, H, W]` (`--num-frames`), 3D VAE, and 3D RoPE (`WanTransformer3DModel`, `CogVideoXTransformer3DModel`, `HunyuanVideoTransformer3DModel`, `LTXVideoTransformer3DModel`), plus `StableAudioDiTModel` / `AudioLDM`
+- [ ] **T28**: Add `--component all` multi-graph pipeline export (single `model_explorer.json` collection containing `text_encoder*` + `transformer`/`unet` + `vae` + per-graph `NodeData` FLOPs/activation heatmaps) and sub-directory `safetensors` header auditing (`transformer/diffusion_pytorch_model.safetensors[.index.json]`, `vae/...`)
+- [ ] **T29**: Verify offline unit tests + live HF `diffusers` zero-weight smoke suite (SDXL, SD3.5, FLUX.1-schnell, Wan 2.1, Stable Audio Open), synchronize Rust `llm-dag-tracer-rs` schema & PyO3 tests, and pass full quality gates (`ruff`, `pytest`, `clippy`, `wasm32`)
+
+## v0.7: Embodied AI / VLA & Robot Policy Models (`transformers` + `[lerobot]` Optional Extra)
+
+- [ ] **T30**: Audit & verify `transformers`-based VLA architectures (PaliGemma-VLA, OpenVLA / Prismatic vision+projector+LLM, SpatialVLA); add `RepoKind` `"lerobot"` classification in `repo_probe.py` (detecting `lerobot` policy `config.json` `type`: `act`/`diffusion`/`vqbet`/`smolvla`/`pi0`/`pi05`/`groot`) and actionable diagnostics for unsupported JAX-only repos (native OpenPI JAX / Octo)
+- [ ] **T31**: Add `lerobot` optional extra (`pyproject.toml`) and implement `lerobot_loader.py` for zero-weight `meta` instantiation & tracing of PyTorch robot policies (**ACT**, **Diffusion Policy**, **VQ-BeT**, **SmolVLA**, **Pi0 / Pi0.5**), deriving camera image (`[B, C, H, W]`), state (`[B, state_dim]`), and action-chunk (`[B, chunk_size, action_dim]`) meta tensors from `input_features` / `output_features`
+- [ ] **T32**: Synchronize Rust `llm-dag-tracer-rs` (`RepoKind::Lerobot` + optional fields/options) & PyO3 tests, verify live HF `lerobot` / VLA checkpoints (`safetensors` header parity), and run a live public HF PEFT/LoRA repo smoke test
+- [ ] **T33**: Pass cross-modality release gate (`LLM` + `VLM` + `LoRA` + `Audio` + `Image/Video/Audio Diffusion` + `Embodied VLA/Policy`), update `README.md` with per-modality command matrix, bump version, merge into `main`, and tag
+
+## Explicit Non-Goals (Current Scope)
+
+- **Single-file `.safetensors` without `config.json` / `model_index.json`** (ComfyUI / Civitai checkpoints): inspectable only via raw header stats; no heuristic graph guessing.
+- **Standalone custom TTS/audio scripts lacking unified `config.json`** (e.g. CosyVoice, F5-TTS, Fish-Speech, IndexTTS): re-evaluate if upstream merges into `transformers` or `diffusers`.
+- **JAX/Flax-only embodied repos** (native OpenPI JAX, Octo): incompatible with PyTorch `torch.export`; re-evaluate when standard PyTorch `lerobot` or `transformers` ports ship.

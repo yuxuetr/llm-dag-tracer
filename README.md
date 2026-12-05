@@ -1,46 +1,59 @@
 # llm-dag-tracer
 
-Zero-weight Hugging Face LLM architecture DAG and per-operator tensor shape/dtype extractor.
+Zero-weight Hugging Face multi-modality architecture DAG and per-operator tensor shape/dtype/FLOPs extractor (LLMs, VLMs, PEFT/LoRA adapters, Audio, Image/Video/Audio Diffusion pipelines, and Embodied VLA / LeRobot robot policies).
 
 ## Features
 
-- **Zero Weight Download**: Instantiates models from `config.json` only using `init_params_on_meta()` (parameters on `meta`, small buffers like RoPE `inv_freq` initialized cleanly) and preserves native `dtype` and full model widths.
-- **Representative Layer Folding**: Keeps real `hidden_size` / `num_heads` / `intermediate_size` / `num_experts` while folding repeated homogeneous or periodic layer patterns for fast tracing, recording exact `layer_folding` maps and full-model parameter counts (or `--no-fold-layers` to trace every layer).
+- **Zero Weight Download**: Instantiates models from `config.json` / `model_index.json` only using `init_params_on_meta()` (parameters on `meta`, small buffers like RoPE `inv_freq` initialized cleanly) and preserves native `dtype` and full model widths.
+- **Representative Layer Folding**: Keeps real `hidden_size` / `num_heads` / `intermediate_size` / `num_experts` while folding repeated homogeneous, periodic, T5 layer-0 relative-bias, Whisper `encoder_layers`/`decoder_layers`, dual-stream MMDiT (`num_layers` + `num_single_layers` on FLUX/HunyuanVideo), and SD3 `dual_attention_layers` + final `context_pre_only` blocks with exact full-model parameter and FLOPs restoration (or `--no-fold-layers` to trace every layer).
 - **Exact Per-Operator I/O Shapes**: Extracts every op's `inputs[]` and `outputs[]` with exact `shape`, `dtype`, and `role` (`activation` / `weight` / `buffer`), module `namespace`, and source `file:line`.
-- **Dual Granularity**: Defaults to `module` (collapses leaf `Linear` / `Embedding` / `Conv1d` / `Conv2d` / `Conv3d` ops), or `--granularity aten` for raw ATen ops.
-- **Broad Architecture Coverage**: Supports GQA/MQA, MoE (`batched_mm`), MLA compressed-latent Decode cache (DeepSeek-V2/V3), hybrid Linear-Attention/SSM Decode states (Qwen3.5 GatedDeltaNet), dynamic-resolution NaViT Vision towers (Qwen2.5-VL / Qwen3-VL / Qwen3.5), and `quantization_config` metadata/storage estimation (FP8 / AWQ / GPTQ / BnB).
-- **Zero-Weight Repository Classification & Enrichment**: Automatically classifies repositories (`transformers` / `peft_adapter` / `diffusers` / `gguf`), audits local and Hugging Face single/sharded `safetensors` headers (via single-request `get_sharded_safetensors_metadata` + HTTP Range fallback — true `data_offsets` disk byte size, per-dtype breakdown, packed/MoE/tied checks, and extra layer detection such as DeepSeek-V3 MTP layers), loads modality-matched `preprocessor_config.json` / `video_preprocessor_config.json` / `generation_config.json` / `tokenizer_config.json` (skipping multi-MB `tokenizer.json`), and chains PEFT/LoRA/DoRA `adapter_config.json` repos onto their base model with per-node LoRA rank/scale/param annotations (disable with `--no-enrich`).
-- **Dual Output Formats**:
-  - `graph_ir.json`: Clean, versioned, PyO3/Rust `serde`-friendly JSON contract (with `llm-dag-tracer schema` JSON Schema export).
-  - `model_explorer.json`: Directly openable in Google AI Edge Model Explorer (with both `inputsMetadata` and `outputsMetadata`), plus optional `--with-node-data` FLOPs & activation-byte heatmap overlays (`node_data_flops.json`, `node_data_activation_bytes.json`).
+- **Dual Granularity**: Defaults to `module` (collapses leaf `Linear` / `Embedding` / `Conv1d` / `Conv2d` / `Conv3d` / `ConvTranspose1d..3d` / `ParametrizedConv1d` ops), or `--granularity aten` for raw ATen ops.
+- **Broad Multi-Modality Coverage**:
+  - **LLM & VLM (`transformers`)**: GQA/MQA, MoE (`batched_mm`), DeepSeek-V2/V3 MLA compressed-latent Decode cache, Qwen3.5 hybrid GatedDeltaNet linear-attention Decode cache, dynamic-resolution NaViT Vision towers (`Qwen2.5-VL` / `Qwen3-VL` / `Qwen3.5`), fixed-res ViT (`SigLIP`), and `quantization_config` metadata/storage estimation (FP8 / AWQ / GPTQ / BnB).
+  - **Audio (`transformers`, zero new deps)**: Mel spectrogram encoders & seq2seq (`Whisper` encoder+decoder, `Qwen2-Audio`, `Qwen2.5-Omni` packed `audio_tower`), raw waveform encoders (`Wav2Vec2`, `HuBERT`), neural audio codecs (`EnCodec`, `Mimi` encode+decode with static conv padding), and multi-component audio generation (`MusicGen`: T5 + 4-codebook decoder + EnCodec).
+  - **Image / Video / Audio Diffusion (`[diffusers]` optional extra)**: `model_index.json` pipelines covering `UNet2DConditionModel` (SD1.5 / SDXL / AudioLDM), `SD3Transformer2DModel` (SD3.5), `FluxTransformer2DModel` / `Flux2Transformer2DModel`, `Sana`, `PixArt` (incl. legacy `Transformer2DModel` alias), `QwenImage`, `ControlNet`, `WanTransformer3DModel`, `CogVideoXTransformer3DModel` (3D RoPE), `HunyuanVideoTransformer3DModel`, `LTXVideoTransformer3DModel`, `StableAudioDiTModel` / `StableAudioProjectionModel`, and 2D/3D/1D VAEs (`AutoencoderKL`, `AutoencoderKLWan`, `AutoencoderKLCogVideoX`, `AutoencoderKLLTXVideo`, `AutoencoderOobleck`).
+  - **Embodied AI / VLA & Robot Policies (`transformers` + `[lerobot]` optional extra)**: Native `transformers` VLAs (`PaliGemma`, `PI0` / `PI05` with `text` + `vision` + `action_expert`), safe inline sub-config fallback for custom `auto_map` VLAs (`OpenVLA`, `SpatialVLA`), and LeRobot PyTorch policies (`ACT`, `Diffusion Policy`, `VQ-BeT`, `SmolVLA`, `Pi0`, `Pi0.5`). Actionable diagnostics for unsupported JAX/Flax/Orbax-only repos (e.g. Octo, native OpenPI JAX).
+- **Zero-Weight Repository Classification & Enrichment**: Automatically classifies repositories (`transformers` / `peft_adapter` / `diffusers` / `lerobot` / `gguf`), audits root & Diffusers subdirectory single/sharded `safetensors` headers (exact `data_offsets` disk byte size, per-dtype breakdown, packed/MoE/weight-norm/legacy-rename/tied/reverse-tied checks, extra MTP layer detection), loads modality-matched `preprocessor_config.json` / `video_preprocessor_config.json` / `generation_config.json` / `tokenizer_config.json` (skipping multi-MB `tokenizer.json`), and chains PEFT/LoRA/DoRA `adapter_config.json` repos onto their base model with per-node LoRA rank/scale/param annotations (disable with `--no-enrich`).
+- **Dual Output Formats & Multi-Graph `--component all`**:
+  - `graph_ir.json` (or `graph_ir_<component>.json` with `--component all`): Clean, versioned (`schema_version = 1`), PyO3/Rust `serde`-friendly JSON contract (`llm-dag-tracer schema`).
+  - `model_explorer.json`: Directly openable in Google AI Edge Model Explorer (single or multi-graph `GraphCollection`), plus optional `--with-node-data` FLOPs & activation-byte heatmap overlays (`node_data_flops.json`, `node_data_activation_bytes.json`).
 
-## Quick Start
+## Installation
 
 ```bash
+# Core (LLM, VLM, PEFT/LoRA, Audio, transformers VLA — zero extra deps)
 uv sync --extra dev
 
-# Trace a Hugging Face repo ID (downloads config.json only)
-uv run llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct -o out/qwen25_7b
-
-# Trace from a local config.json (offline, zero network)
-uv run llm-dag-tracer extract ./config.json -o out/local_model --mode prefill --seq-len 16
-
-# Trace decode step with meta KV / MLA / linear-attention cache
-uv run llm-dag-tracer extract Qwen/Qwen3.5-2B -o out/qwen35_decode --mode decode --cache-len 64
-uv run llm-dag-tracer extract deepseek-ai/DeepSeek-V3 -o out/dsv3_decode --mode decode --cache-len 64
-
-# Trace dynamic-resolution NaViT vision tower
-uv run llm-dag-tracer extract Qwen/Qwen2.5-VL-7B-Instruct --component vision -o out/qwen25vl_vision
-
-# Trace a PEFT / LoRA adapter repo (auto-chains base_model_name_or_path, or override via --base-model)
-uv run llm-dag-tracer extract ./my-lora-adapter --base-model Qwen/Qwen2.5-7B-Instruct -o out/lora
-
-# Skip auxiliary repo probing (config.json only)
-uv run llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct --no-enrich -o out/qwen25_7b_plain
-
-# Export versioned GraphIR JSON Schema for Rust/TypeScript consumers
-uv run llm-dag-tracer schema -o graph_ir.schema.json
+# Optional modality extras
+uv sync --extra diffusers          # Image / Video / Audio Diffusion pipelines
+uv sync --extra lerobot            # LeRobot PyTorch robot policies
+uv sync --extra all --extra dev    # All modalities + dev tools
 ```
+
+## Per-Modality Command Matrix
+
+| Modality | Extra | Example Command | Key Flags |
+| --- | --- | --- | --- |
+| **LLM Prefill** | core | `uv run llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct -o out/qwen25` | `--seq-len 16 --granularity module\|aten` |
+| **LLM Decode (KV / MLA / GDN)** | core | `uv run llm-dag-tracer extract deepseek-ai/DeepSeek-V3 --mode decode --cache-len 64 -o out/dsv3` | `--mode decode\|both --cache-len 64` |
+| **VLM Vision (NaViT / ViT)** | core | `uv run llm-dag-tracer extract Qwen/Qwen2.5-VL-7B-Instruct --component vision -o out/vl` | `--component text\|vision\|all` |
+| **PEFT / LoRA / DoRA** | core | `uv run llm-dag-tracer extract posprivacy/teachmaster -o out/lora` | `--base-model <repo_or_dir>` |
+| **Audio Encoder / Seq2Seq** | core | `uv run llm-dag-tracer extract openai/whisper-large-v3 --component all -o out/whisper` | `--component encoder\|decoder\|audio\|all` |
+| **Audio Codec / Waveform** | core | `uv run llm-dag-tracer extract facebook/encodec_24khz --component all -o out/encodec` | `--component audio_encoder\|audio_decoder\|all` |
+| **Audio Generation (MusicGen)** | core | `uv run llm-dag-tracer extract facebook/musicgen-small --component all -o out/musicgen` | `--component text_encoder\|decoder\|audio_encoder\|audio_decoder\|all` |
+| **Image Diffusion** | `[diffusers]` | `uv run llm-dag-tracer extract stabilityai/stable-diffusion-xl-base-1.0 --component all --height 1024 --width 1024 -o out/sdxl` | `--height --width --component transformer\|unet\|vae_encoder\|vae_decoder\|all` |
+| **Video Diffusion** | `[diffusers]` | `uv run llm-dag-tracer extract Wan-AI/Wan2.1-T2V-1.3B-Diffusers --component all --height 480 --width 832 --num-frames 17 -o out/wan` | `--height --width --num-frames` |
+| **Audio Diffusion** | `[diffusers]` | `uv run llm-dag-tracer extract cvssp/audioldm-s-full-v2 --component unet --height 256 --width 128 -o out/audioldm` | `--height --width --num-frames` |
+| **VLA (`transformers`)** | core | `uv run llm-dag-tracer extract IPEC-COMMUNITY/spatialvla-4b-224-pt --component all -o out/spatialvla` | `--component text\|vision\|action_expert\|all` |
+| **Robot Policy (`lerobot`)** | `[lerobot]` | `uv run llm-dag-tracer extract lerobot/pi05_base -o out/pi05` | `--seq-len 8 --height --width` |
+| **Offline `config.json`** | core | `uv run llm-dag-tracer extract ./config.json --no-enrich -o out/local` | `--no-enrich --no-fold-layers --with-node-data` |
+| **JSON Schema Export** | core | `uv run llm-dag-tracer schema -o graph_ir.schema.json` | `--compact` |
+
+## Explicit Non-Goals
+
+- **Single-file `.safetensors` without `config.json` / `model_index.json`** (ComfyUI / Civitai checkpoints): header inspection only, no heuristic graph guessing.
+- **Standalone custom TTS/audio repos lacking unified `config.json`** (e.g. CosyVoice, F5-TTS, Fish-Speech, IndexTTS).
+- **JAX/Flax/Orbax-only embodied repos** (e.g. native OpenPI JAX, Octo): use PyTorch `lerobot` or `transformers` ports instead.
 
 ## PyO3 / Rust Consumer Contract
 
@@ -48,15 +61,21 @@ All top-level JSON APIs are pure string-in / string-out with zero global state:
 
 ```python
 from llm_dag_tracer import (
+  extract_components_model_explorer_json,
   extract_from_config_json,
   extract_graph_json,
   graph_ir_json_schema,
 )
 
-# 1. From Hugging Face repo ID or local path
+# 1. From Hugging Face repo ID or local path (single component)
 ir_json: str = extract_graph_json("Qwen/Qwen2.5-7B-Instruct", mode="prefill", seq_len=16)
 
-# 2. Directly from raw config.json text in memory (no temp files needed)
+# 2. Multi-component Diffusers / Audio / VLA GraphCollection JSON
+me_json: str = extract_components_model_explorer_json(
+  "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", height=256, width=256, num_frames=5
+)
+
+# 3. Directly from raw config.json text in memory (no temp files needed)
 raw_config = open("config.json", encoding="utf-8").read()
 ir_json = extract_from_config_json(
   raw_config, model_id="my-org/my-model", mode="decode", cache_len=128
@@ -66,15 +85,20 @@ ir_json = extract_from_config_json(
 Calling from Rust via the bundled [`llm-dag-tracer-rs`](rust/) crate (`pyo3` + `serde`, with strict `#[serde(deny_unknown_fields)]` schema verification and automatic `uv` virtualenv `PyConfig` initialization):
 
 ```rust
-use llm_dag_tracer_rs::{TraceMode, TraceOptions, extract_from_config_json};
+use llm_dag_tracer_rs::{
+  ComponentKind, TraceOptions, extract_components_model_explorer_json, extract_graph,
+};
 
 let opts = TraceOptions {
-  mode: TraceMode::Decode,
-  cache_len: 128,
+  component: ComponentKind::Transformer,
+  height: Some(512),
+  width: Some(512),
   ..TraceOptions::default()
 };
-let ir = extract_from_config_json(raw_config_json, Some("my-org/my-model"), &opts)?;
+let ir = extract_graph("PixArt-alpha/PixArt-Sigma-XL-2-1024-MS", &opts)?;
 println!("ops={} full_flops={}", ir.summary.num_ops, ir.summary.full_flops);
+
+let collection = extract_components_model_explorer_json("openai/whisper-large-v3", None, &opts)?;
 ```
 
 For pure-Rust / `wasm32` consumers that only deserialize `graph_ir.json` without linking CPython:
@@ -90,6 +114,6 @@ Verify the Rust contract and end-to-end PyO3 tests locally:
 # Pure-Rust schema tests (zero Python dependency, wasm32-compatible)
 cargo test --manifest-path rust/Cargo.toml --no-default-features
 
-# End-to-end Rust -> PyO3 -> Python tests (schema parity + GQA/MLA/GDN/NaViT)
+# End-to-end Rust -> PyO3 -> Python tests (schema parity + LLM/VLM/LoRA/Audio/Diffusers/LeRobot)
 uv run -- cargo test --manifest-path rust/Cargo.toml
 ```

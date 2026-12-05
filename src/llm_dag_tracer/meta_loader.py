@@ -1,0 +1,689 @@
+"""Zero-weight Hugging Face config loader, meta-device instantiator, and wrappers."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import torch
+from torch import nn
+from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, PretrainedConfig
+from transformers.cache_utils import DynamicCache
+
+from llm_dag_tracer.schema import (
+  LayerFoldingInfo,
+  LayerGroupMapping,
+  ModelMetadata,
+  TraceMode,
+  normalize_dtype,
+  tensor_bytes,
+  tensor_numel,
+)
+
+ComponentKind = Literal["text", "vision", "audio", "auto"]
+
+_DTYPE_MAP: dict[str, torch.dtype] = {
+  "float32": torch.float32,
+  "float": torch.float32,
+  "float16": torch.float16,
+  "half": torch.float16,
+  "bfloat16": torch.bfloat16,
+  "float64": torch.float64,
+}
+
+_LAYER_INDEX_RE = re.compile(r"(?:^|\.)(?:layers|h|blocks|decoder_layers)\.(\d+)(?:\.|$)")
+
+
+@contextlib.contextmanager
+def init_params_on_meta() -> Iterator[None]:
+  """Places nn.Parameters on the meta device while leaving buffers on CPU.
+
+  Non-persistent buffers (e.g. RoPE inv_freq, causal mask tables) often execute
+  small tensor ops during __init__, so keeping buffers on CPU during model
+  construction avoids meta-device init failures while allocating zero weight RAM.
+  """
+  original_register_parameter = nn.Module.register_parameter
+
+  def register_meta_parameter(
+    self: nn.Module, name: str, param: nn.Parameter | None
+  ) -> None:
+    original_register_parameter(self, name, param)
+    if param is not None and param.device.type != "meta":
+      self._parameters[name] = nn.Parameter(
+        param.to("meta"), requires_grad=param.requires_grad
+      )
+
+  nn.Module.register_parameter = register_meta_parameter
+  try:
+    yield
+  finally:
+    nn.Module.register_parameter = original_register_parameter
+
+
+def move_buffers_to_meta(module: nn.Module) -> None:
+  """Moves all module buffers to meta right before symbolic tracing."""
+  for sub in module.modules():
+    for name, buf in list(sub._buffers.items()):
+      if buf is not None and buf.device.type != "meta":
+        sub._buffers[name] = buf.to("meta")
+
+
+def _cast_floating_params_inplace(module: nn.Module, dtype: torch.dtype) -> None:
+  """Casts floating-point meta parameters without altering buffers like inv_freq."""
+  seen: dict[int, nn.Parameter] = {}
+  for sub in module.modules():
+    for name, param in list(sub._parameters.items()):
+      if param is None or not param.is_floating_point() or param.dtype == dtype:
+        continue
+      pid = id(param)
+      if pid not in seen:
+        seen[pid] = nn.Parameter(
+          param.to(dtype=dtype), requires_grad=param.requires_grad
+        )
+      sub._parameters[name] = seen[pid]
+
+
+def resolve_config_dtype(
+  config: PretrainedConfig, dtype_override: str | None = None
+) -> torch.dtype:
+  """Resolves the model's native floating-point dtype from config or override."""
+  raw: Any = dtype_override
+  if raw is None:
+    raw = getattr(config, "dtype", None)
+  if raw is None:
+    raw = getattr(config, "torch_dtype", None)
+  if isinstance(raw, torch.dtype):
+    return raw
+  if isinstance(raw, str):
+    key = normalize_dtype(raw).lower()
+    if key in _DTYPE_MAP:
+      return _DTYPE_MAP[key]
+  return torch.float32
+
+
+def load_config(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  trust_remote_code: bool = False,
+) -> tuple[PretrainedConfig, str]:
+  """Loads a Hugging Face PretrainedConfig without downloading model weights."""
+  if isinstance(model_source, PretrainedConfig):
+    model_id = getattr(model_source, "name_or_path", "") or getattr(
+      model_source, "model_type", "in_memory_config"
+    )
+    return copy.deepcopy(model_source), model_id
+
+  if isinstance(model_source, dict):
+    model_type = model_source.get("model_type")
+    if not model_type:
+      raise ValueError("Inline config dict must include 'model_type'.")
+    cfg = AutoConfig.for_model(
+      model_type, **{k: v for k, v in model_source.items() if k != "model_type"}
+    )
+    return cfg, str(model_source.get("_name_or_path") or model_type)
+
+  source_str = str(model_source)
+  path = Path(source_str).expanduser()
+  if path.is_file() and path.suffix == ".json":
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if "model_type" not in data:
+      raise ValueError(f"Config JSON {path} is missing 'model_type'.")
+    cfg = AutoConfig.from_pretrained(
+      str(path), trust_remote_code=trust_remote_code
+    )
+    return cfg, path.parent.name or path.stem
+
+  cfg = AutoConfig.from_pretrained(
+    source_str, trust_remote_code=trust_remote_code
+  )
+  return cfg, source_str
+
+
+def select_component_config(
+  root_config: PretrainedConfig, component: ComponentKind = "text"
+) -> tuple[PretrainedConfig, str]:
+  """Selects text, vision, or audio sub-config from composite multimodal configs."""
+  if component == "vision":
+    sub = getattr(root_config, "vision_config", None)
+    if sub is not None:
+      return copy.deepcopy(sub), "vision"
+    if hasattr(root_config, "image_size") and not hasattr(root_config, "vocab_size"):
+      return copy.deepcopy(root_config), "vision"
+    raise ValueError(
+      f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no vision_config."
+    )
+
+  if component == "audio":
+    sub = getattr(root_config, "audio_config", None)
+    if sub is None:
+      raise ValueError(
+        f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no audio_config."
+      )
+    return copy.deepcopy(sub), "audio"
+
+  if component in ("text", "auto"):
+    for attr in ("text_config", "language_config", "llm_config"):
+      sub = getattr(root_config, attr, None)
+      if isinstance(sub, PretrainedConfig):
+        # Preserve top-level dtype when sub-config leaves dtype unset.
+        copied = copy.deepcopy(sub)
+        if getattr(copied, "dtype", None) is None and getattr(
+          copied, "torch_dtype", None
+        ) is None:
+          top_dtype = getattr(root_config, "dtype", None) or getattr(
+            root_config, "torch_dtype", None
+          )
+          if top_dtype is not None:
+            copied.dtype = top_dtype
+        return copied, "text"
+    if component == "auto" and hasattr(root_config, "image_size") and not hasattr(
+      root_config, "vocab_size"
+    ):
+      return copy.deepcopy(root_config), "vision"
+    return copy.deepcopy(root_config), "text"
+
+  raise ValueError(f"Unsupported component: {component}")
+
+
+def _get_num_layers(config: PretrainedConfig) -> int:
+  for attr in ("num_hidden_layers", "num_layers", "n_layer"):
+    val = getattr(config, attr, None)
+    if isinstance(val, int) and val > 0:
+      return val
+  return 0
+
+
+def _get_num_experts(config: PretrainedConfig) -> int | None:
+  for attr in ("num_experts", "num_local_experts", "n_routed_experts"):
+    val = getattr(config, attr, None)
+    if isinstance(val, int) and val > 0:
+      return val
+  return None
+
+
+def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
+  layer_types = getattr(config, "layer_types", None)
+  if isinstance(layer_types, list) and idx < len(layer_types):
+    return str(layer_types[idx])
+  if getattr(config, "use_sliding_window", False):
+    max_window_layers = getattr(config, "max_window_layers", None)
+    if isinstance(max_window_layers, int):
+      return "sliding_attention" if idx >= max_window_layers else "full_attention"
+    return "sliding_attention"
+  return "full_attention"
+
+
+def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
+  num_experts = _get_num_experts(config)
+  if not num_experts or num_experts <= 1:
+    return "dense"
+  first_k_dense = getattr(config, "first_k_dense_replace", None)
+  if isinstance(first_k_dense, int) and idx < first_k_dense:
+    return "dense"
+  mlp_only = getattr(config, "mlp_only_layers", None)
+  if isinstance(mlp_only, (list, tuple, set)) and idx in mlp_only:
+    return "dense"
+  sparse_step = getattr(config, "decoder_sparse_step", 1)
+  if isinstance(sparse_step, int) and sparse_step > 1:
+    return "moe" if (idx + 1) % sparse_step == 0 else "dense"
+  return "moe"
+
+
+def _has_kv_sharing(config: PretrainedConfig) -> bool:
+  val = getattr(config, "num_kv_shared_layers", None)
+  return isinstance(val, int) and val > 0
+
+
+def plan_layer_folding(
+  config: PretrainedConfig, fold_layers: bool = True
+) -> tuple[PretrainedConfig, LayerFoldingInfo]:
+  """Folds repeated identical layers into unique representative archetypes.
+
+  Keeps all width dimensions (hidden_size, heads, intermediate_size, vocab_size,
+  num_experts) 100% intact while reducing layer count to unique layer archetypes.
+  """
+  traced_cfg = copy.deepcopy(config)
+  num_layers = _get_num_layers(config)
+  if num_layers <= 0:
+    return traced_cfg, LayerFoldingInfo(
+      folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+    )
+
+  if not fold_layers or num_layers == 1 or _has_kv_sharing(config):
+    mappings = [
+      LayerGroupMapping(
+        traced_layer_idx=i,
+        archetype=f"{_layer_attn_kind(config, i)}|{_layer_ffn_kind(config, i)}",
+        original_layer_indices=[i],
+        repeat_count=1,
+      )
+      for i in range(num_layers)
+    ]
+    return traced_cfg, LayerFoldingInfo(
+      folded=False,
+      original_num_layers=num_layers,
+      traced_num_layers=num_layers,
+      mappings=mappings,
+    )
+
+  groups: dict[str, list[int]] = {}
+  order: list[str] = []
+  attn_by_key: dict[str, str] = {}
+  ffn_by_key: dict[str, str] = {}
+  for idx in range(num_layers):
+    attn_kind = _layer_attn_kind(config, idx)
+    ffn_kind = _layer_ffn_kind(config, idx)
+    key = f"{attn_kind}|{ffn_kind}"
+    if key not in groups:
+      groups[key] = []
+      order.append(key)
+      attn_by_key[key] = attn_kind
+      ffn_by_key[key] = ffn_kind
+    groups[key].append(idx)
+
+  if len(order) == num_layers:
+    mappings = [
+      LayerGroupMapping(
+        traced_layer_idx=i,
+        archetype=order[i],
+        original_layer_indices=groups[order[i]],
+        repeat_count=1,
+      )
+      for i in range(num_layers)
+    ]
+    return traced_cfg, LayerFoldingInfo(
+      folded=False,
+      original_num_layers=num_layers,
+      traced_num_layers=num_layers,
+      mappings=mappings,
+    )
+
+  mappings = [
+    LayerGroupMapping(
+      traced_layer_idx=traced_idx,
+      archetype=key,
+      original_layer_indices=groups[key],
+      repeat_count=len(groups[key]),
+    )
+    for traced_idx, key in enumerate(order)
+  ]
+  traced_num = len(mappings)
+
+  for attr in ("num_hidden_layers", "num_layers", "n_layer"):
+    if hasattr(traced_cfg, attr) and isinstance(getattr(traced_cfg, attr), int):
+      setattr(traced_cfg, attr, traced_num)
+
+  if isinstance(getattr(traced_cfg, "layer_types", None), list):
+    traced_cfg.layer_types = [attn_by_key[k] for k in order]
+
+  # Align MoE vs dense layer assignment flags to the folded representative indices.
+  dense_indices = [i for i, k in enumerate(order) if ffn_by_key[k] == "dense"]
+  moe_indices = [i for i, k in enumerate(order) if ffn_by_key[k] == "moe"]
+  if moe_indices:
+    if hasattr(traced_cfg, "decoder_sparse_step"):
+      traced_cfg.decoder_sparse_step = 1
+    if hasattr(traced_cfg, "mlp_only_layers"):
+      traced_cfg.mlp_only_layers = dense_indices
+    if hasattr(traced_cfg, "first_k_dense_replace"):
+      # Use contiguous leading dense prefix if dense layers come first.
+      leading_dense = 0
+      for i, k in enumerate(order):
+        if ffn_by_key[k] == "dense":
+          leading_dense = i + 1
+        else:
+          break
+      traced_cfg.first_k_dense_replace = leading_dense
+
+  return traced_cfg, LayerFoldingInfo(
+    folded=True,
+    original_num_layers=num_layers,
+    traced_num_layers=traced_num,
+    mappings=mappings,
+  )
+
+
+def compute_param_stats(
+  model: nn.Module, folding: LayerFoldingInfo
+) -> tuple[int, int, int, int]:
+  """Computes exact traced and full-model (param_count, param_bytes) on meta.
+
+  Deduplicates shared/tied parameters (e.g. embed_tokens & lm_head) while
+  scaling each traced representative layer by its exact repeat_count.
+  """
+  repeat_by_layer = {m.traced_layer_idx: m.repeat_count for m in folding.mappings}
+  seen_ids: set[int] = set()
+  traced_count = 0
+  traced_bytes = 0
+  full_count = 0
+  full_bytes = 0
+
+  for fqn, param in model.named_parameters():
+    pid = id(param)
+    if pid in seen_ids:
+      continue
+    seen_ids.add(pid)
+    shape = list(param.shape)
+    dtype = normalize_dtype(param.dtype)
+    numel = tensor_numel(shape)
+    nbytes = tensor_bytes(shape, dtype)
+    traced_count += numel
+    traced_bytes += nbytes
+
+    scale = 1
+    if folding.folded:
+      match = _LAYER_INDEX_RE.search(fqn)
+      if match:
+        layer_idx = int(match.group(1))
+        scale = repeat_by_layer.get(layer_idx, 1)
+    full_count += numel * scale
+    full_bytes += nbytes * scale
+
+  return traced_count, traced_bytes, full_count, full_bytes
+
+
+def build_model_metadata(
+  model_id: str,
+  original_config: PretrainedConfig,
+  component: str,
+  resolved_dtype: torch.dtype,
+  root_config: PretrainedConfig | None = None,
+) -> ModelMetadata:
+  """Extracts structured ModelMetadata from the original unfolded config."""
+  archs = list(getattr(original_config, "architectures", None) or [])
+  if not archs and root_config is not None:
+    archs = list(getattr(root_config, "architectures", None) or [])
+
+  hidden_size = getattr(original_config, "hidden_size", None)
+  num_heads = getattr(original_config, "num_attention_heads", None)
+  head_dim = getattr(original_config, "head_dim", None)
+  if head_dim is None and isinstance(hidden_size, int) and isinstance(num_heads, int) and num_heads > 0:
+    head_dim = hidden_size // num_heads
+
+  num_kv_heads = getattr(original_config, "num_key_value_heads", None)
+  if num_kv_heads is None and isinstance(num_heads, int):
+    num_kv_heads = num_heads
+
+  num_layers = _get_num_layers(original_config) or None
+  layer_types = list(getattr(original_config, "layer_types", None) or [])
+
+  return ModelMetadata(
+    model_id=model_id,
+    model_type=str(getattr(original_config, "model_type", "unknown")),
+    architectures=archs,
+    component=component,
+    dtype=normalize_dtype(resolved_dtype),
+    vocab_size=getattr(original_config, "vocab_size", None),
+    hidden_size=hidden_size,
+    num_hidden_layers=num_layers,
+    num_attention_heads=num_heads,
+    num_key_value_heads=num_kv_heads,
+    head_dim=head_dim,
+    intermediate_size=getattr(original_config, "intermediate_size", None),
+    num_experts=_get_num_experts(original_config),
+    num_experts_per_tok=getattr(original_config, "num_experts_per_tok", None),
+    layer_types=layer_types,
+  )
+
+
+class PrefillWrapper(nn.Module):
+  """Explicit tensor-in, tensor-out prefill wrapper for CausalLM tracing."""
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.m = model
+
+  def forward(
+    self, input_ids: torch.Tensor, attention_mask: torch.Tensor
+  ) -> torch.Tensor:
+    out = self.m(
+      input_ids=input_ids,
+      attention_mask=attention_mask,
+      use_cache=False,
+    )
+    if hasattr(out, "logits"):
+      return out.logits
+    if hasattr(out, "last_hidden_state"):
+      return out.last_hidden_state
+    return out[0]
+
+
+class DecodeWrapper(nn.Module):
+  """Explicit single-step decode wrapper with meta DynamicCache KV tensors."""
+
+  def __init__(self, model: nn.Module, num_layers: int) -> None:
+    super().__init__()
+    self.m = model
+    self.num_layers = num_layers
+
+  def forward(
+    self,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    position_ids: torch.Tensor,
+    *kv_flat: torch.Tensor,
+  ) -> tuple[torch.Tensor, ...]:
+    pairs = [
+      (kv_flat[2 * i], kv_flat[2 * i + 1]) for i in range(self.num_layers)
+    ]
+    cache = DynamicCache(ddp_cache_data=pairs)
+    out = self.m(
+      input_ids=input_ids,
+      attention_mask=attention_mask,
+      position_ids=position_ids,
+      past_key_values=cache,
+      use_cache=True,
+    )
+    outputs: list[torch.Tensor] = [out.logits]
+    past = out.past_key_values
+    if hasattr(past, "layers"):
+      for layer in past.layers:
+        if layer.keys is not None and layer.values is not None:
+          outputs.append(layer.keys)
+          outputs.append(layer.values)
+    else:
+      for k, v in past:
+        outputs.append(k)
+        outputs.append(v)
+    return tuple(outputs)
+
+
+class VisionWrapper(nn.Module):
+  """Explicit tensor-in, tensor-out wrapper for vision encoder towers."""
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.m = model
+
+  def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+    out = self.m(pixel_values=pixel_values)
+    if hasattr(out, "last_hidden_state"):
+      return out.last_hidden_state
+    if hasattr(out, "pooler_output"):
+      return out.pooler_output
+    return out[0]
+
+
+@dataclass
+class PreparedModel:
+  """Container holding a meta-instantiated model, wrapper, inputs, and metadata."""
+
+  wrapper: nn.Module
+  example_inputs: tuple[torch.Tensor, ...]
+  input_names: list[str]
+  output_names: list[str]
+  metadata: ModelMetadata
+  folding: LayerFoldingInfo
+  traced_param_count: int
+  traced_param_bytes: int
+  full_param_count: int
+  full_param_bytes: int
+  warnings: list[str]
+
+
+def _resolve_kv_head_dims(config: PretrainedConfig) -> tuple[int, int, int]:
+  """Returns (num_kv_heads, k_head_dim, v_head_dim) for decode KV cache inputs."""
+  num_heads = getattr(config, "num_attention_heads", 1)
+  num_kv_heads = getattr(config, "num_key_value_heads", None) or num_heads
+  hidden_size = getattr(config, "hidden_size", num_heads * 64)
+  head_dim = getattr(config, "head_dim", None) or (hidden_size // num_heads)
+
+  # DeepSeek-V2/V3 MLA uses separate qk_nope + qk_rope for K and v_head_dim for V.
+  qk_nope = getattr(config, "qk_nope_head_dim", None)
+  qk_rope = getattr(config, "qk_rope_head_dim", None)
+  v_dim = getattr(config, "v_head_dim", None)
+  if isinstance(qk_nope, int) and isinstance(qk_rope, int) and isinstance(v_dim, int):
+    return num_heads, qk_nope + qk_rope, v_dim
+
+  return num_kv_heads, head_dim, head_dim
+
+
+def prepare_meta_model(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  mode: TraceMode = "prefill",
+  component: ComponentKind = "text",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 128,
+  fold_layers: bool = True,
+  dtype_override: str | None = None,
+  attn_implementation: str = "sdpa",
+  trust_remote_code: bool = False,
+) -> PreparedModel:
+  """Loads config, folds layers if requested, instantiates on meta, and builds sample inputs."""
+  warnings: list[str] = []
+  root_cfg, model_id = load_config(
+    model_source, trust_remote_code=trust_remote_code
+  )
+  comp_cfg, resolved_component = select_component_config(root_cfg, component)
+  target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
+
+  traced_cfg, folding = plan_layer_folding(comp_cfg, fold_layers=fold_layers)
+  if fold_layers and not folding.folded and _has_kv_sharing(comp_cfg):
+    warnings.append(
+      "Layer folding disabled automatically because config uses num_kv_shared_layers."
+    )
+
+  # Configure export-safe attention and MoE implementations.
+  traced_cfg._attn_implementation = attn_implementation
+  if _get_num_experts(traced_cfg):
+    traced_cfg._experts_implementation = "batched_mm"
+  traced_cfg.dtype = target_dtype
+
+  with init_params_on_meta():
+    if resolved_component == "text":
+      try:
+        model = AutoModelForCausalLM.from_config(
+          traced_cfg, trust_remote_code=trust_remote_code
+        ).eval()
+      except ValueError:
+        model = AutoModel.from_config(
+          traced_cfg, trust_remote_code=trust_remote_code
+        ).eval()
+    else:
+      model = AutoModel.from_config(
+        traced_cfg, trust_remote_code=trust_remote_code
+      ).eval()
+
+  _cast_floating_params_inplace(model, target_dtype)
+  traced_count, traced_bytes, full_count, full_bytes = compute_param_stats(
+    model, folding
+  )
+  move_buffers_to_meta(model)
+
+  metadata = build_model_metadata(
+    model_id=model_id,
+    original_config=comp_cfg,
+    component=resolved_component,
+    resolved_dtype=target_dtype,
+    root_config=root_cfg,
+  )
+
+  if resolved_component == "vision":
+    image_size = getattr(traced_cfg, "image_size", 224)
+    if isinstance(image_size, (list, tuple)):
+      h, w = int(image_size[0]), int(image_size[1])
+    else:
+      h = w = int(image_size)
+    channels = int(getattr(traced_cfg, "num_channels", 3))
+    pixel_values = torch.empty(
+      (batch_size, channels, h, w), dtype=target_dtype, device="meta"
+    )
+    return PreparedModel(
+      wrapper=VisionWrapper(model),
+      example_inputs=(pixel_values,),
+      input_names=["pixel_values"],
+      output_names=["last_hidden_state"],
+      metadata=metadata,
+      folding=folding,
+      traced_param_count=traced_count,
+      traced_param_bytes=traced_bytes,
+      full_param_count=full_count,
+      full_param_bytes=full_bytes,
+      warnings=warnings,
+    )
+
+  if mode == "decode":
+    traced_layers = folding.traced_num_layers
+    num_kv_heads, k_dim, v_dim = _resolve_kv_head_dims(traced_cfg)
+    input_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
+    attention_mask = torch.empty(
+      (batch_size, cache_len + 1), dtype=torch.long, device="meta"
+    )
+    position_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
+    kv_tensors: list[torch.Tensor] = []
+    input_names = ["input_ids", "attention_mask", "position_ids"]
+    output_names = ["logits"]
+    for i in range(traced_layers):
+      kv_tensors.append(
+        torch.empty(
+          (batch_size, num_kv_heads, cache_len, k_dim),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+      kv_tensors.append(
+        torch.empty(
+          (batch_size, num_kv_heads, cache_len, v_dim),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+      input_names.extend([f"past_key_{i}", f"past_value_{i}"])
+      output_names.extend([f"present_key_{i}", f"present_value_{i}"])
+    return PreparedModel(
+      wrapper=DecodeWrapper(model, traced_layers),
+      example_inputs=(input_ids, attention_mask, position_ids, *kv_tensors),
+      input_names=input_names,
+      output_names=output_names,
+      metadata=metadata,
+      folding=folding,
+      traced_param_count=traced_count,
+      traced_param_bytes=traced_bytes,
+      full_param_count=full_count,
+      full_param_bytes=full_bytes,
+      warnings=warnings,
+    )
+
+  input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
+  attention_mask = torch.empty(
+    (batch_size, seq_len), dtype=torch.long, device="meta"
+  )
+  return PreparedModel(
+    wrapper=PrefillWrapper(model),
+    example_inputs=(input_ids, attention_mask),
+    input_names=["input_ids", "attention_mask"],
+    output_names=["logits"],
+    metadata=metadata,
+    folding=folding,
+    traced_param_count=traced_count,
+    traced_param_bytes=traced_bytes,
+    full_param_count=full_count,
+    full_param_bytes=full_bytes,
+    warnings=warnings,
+  )

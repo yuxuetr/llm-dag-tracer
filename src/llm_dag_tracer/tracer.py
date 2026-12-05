@@ -37,6 +37,7 @@ from llm_dag_tracer.schema import (
   Granularity,
   GraphIR,
   GraphSummary,
+  LayerFoldingInfo,
   OpNode,
   RepoEnrichment,
   TensorRole,
@@ -45,6 +46,7 @@ from llm_dag_tracer.schema import (
   TraceMode,
   WeightKind,
   WeightSpec,
+  lookup_folded_repeat,
   match_folded_layer_namespace,
   normalize_dtype,
   tensor_bytes,
@@ -203,12 +205,12 @@ def _estimate_op_flops(
   return 0
 
 
-def _node_layer_scale(namespace: str, repeat_by_layer: dict[int, int]) -> int:
-  if not namespace or not repeat_by_layer:
+def _node_layer_scale(namespace: str, folding: LayerFoldingInfo) -> int:
+  if not namespace or not folding.folded:
     return 1
   matched = match_folded_layer_namespace(namespace)
   if matched is not None:
-    return repeat_by_layer.get(matched[0], 1)
+    return lookup_folded_repeat(folding, matched[2], matched[0])
   return 1
 
 
@@ -815,11 +817,6 @@ def _extract_graph_ir(
             )
           )
 
-  repeat_by_layer = (
-    {m.traced_layer_idx: m.repeat_count for m in prepared.folding.mappings}
-    if prepared.folding.folded
-    else {}
-  )
   traced_flops = 0
   full_flops = 0
   traced_act_bytes = 0
@@ -827,7 +824,7 @@ def _extract_graph_ir(
   for node in nodes:
     if node.kind != "op":
       continue
-    scale = _node_layer_scale(node.namespace, repeat_by_layer)
+    scale = _node_layer_scale(node.namespace, prepared.folding)
     traced_flops += node.flops
     full_flops += node.flops * scale
     traced_act_bytes += node.activation_bytes

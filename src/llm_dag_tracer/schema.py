@@ -108,6 +108,8 @@ _FOLDABLE_LAYER_TOKENS: frozenset[str] = frozenset({
   "blocks",
   "block",
   "decoder_layers",
+  "transformer_blocks",
+  "single_transformer_blocks",
 })
 
 _NON_FOLDED_PARENT_MARKERS: tuple[str, ...] = (
@@ -147,8 +149,8 @@ def find_folded_layer_segment(fqn: str) -> tuple[str, int, str, int] | None:
   return None
 
 
-def match_folded_layer_namespace(namespace: str) -> tuple[int, str] | None:
-  """Returns (layer_idx, group_namespace) for a slash-separated Model Explorer namespace."""
+def match_folded_layer_namespace(namespace: str) -> tuple[int, str, str] | None:
+  """Returns (layer_idx, group_namespace, token) for a slash-separated namespace."""
   if not namespace:
     return None
   parts = namespace.split("/")
@@ -166,8 +168,57 @@ def match_folded_layer_namespace(namespace: str) -> tuple[int, str] | None:
       if token == "layers":
         saw_layers = True
       continue
-    return int(suffix), "/".join(parts[: pos + 1])
+    return int(suffix), "/".join(parts[: pos + 1]), token
   return None
+
+
+def _mapping_token_prefix(archetype: str) -> str | None:
+  """Extracts an explicit layer-container token prefix (e.g. 'single_transformer_blocks|...')."""
+  if "|" not in archetype:
+    return None
+  head = archetype.split("|", 1)[0]
+  return head if head in _FOLDABLE_LAYER_TOKENS else None
+
+
+def lookup_folded_repeat(
+  folding: LayerFoldingInfo, token: str, layer_idx: int
+) -> int:
+  """Resolves exact repeat_count for (token, layer_idx), supporting multi-stack MMDiTs."""
+  if not folding.folded:
+    return 1
+  for m in folding.mappings:
+    prefix_tok = _mapping_token_prefix(m.archetype)
+    if prefix_tok is not None and prefix_tok == token and m.traced_layer_idx == layer_idx:
+      return m.repeat_count
+  for m in folding.mappings:
+    if _mapping_token_prefix(m.archetype) is None and m.traced_layer_idx == layer_idx:
+      return m.repeat_count
+  return 1
+
+
+def lookup_folded_origin(
+  folding: LayerFoldingInfo, token: str, layer_idx: int
+) -> int:
+  """Maps a traced (token, layer_idx) back to its first original checkpoint layer index."""
+  if not folding.folded:
+    return layer_idx
+  for m in folding.mappings:
+    prefix_tok = _mapping_token_prefix(m.archetype)
+    if (
+      prefix_tok is not None
+      and prefix_tok == token
+      and m.traced_layer_idx == layer_idx
+      and m.original_layer_indices
+    ):
+      return m.original_layer_indices[0]
+  for m in folding.mappings:
+    if (
+      _mapping_token_prefix(m.archetype) is None
+      and m.traced_layer_idx == layer_idx
+      and m.original_layer_indices
+    ):
+      return m.original_layer_indices[0]
+  return layer_idx
 
 
 class TensorSpec(BaseModel):
@@ -409,6 +460,7 @@ class RepoEnrichment(BaseModel):
   repo_kind: RepoKind
   source: str
   files_loaded: list[str] = Field(default_factory=list)
+  pipeline_class: str | None = None
   diffusers_components: dict[str, str] = Field(default_factory=dict)
   safetensors: SafetensorsAudit | None = None
   preprocessor: PreprocessorInfo | None = None

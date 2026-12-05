@@ -38,6 +38,7 @@ from llm_dag_tracer.schema import (
   QuantizationInfo,
   TraceMode,
   find_folded_layer_segment,
+  lookup_folded_repeat,
   normalize_dtype,
   tensor_bytes,
   tensor_numel,
@@ -742,7 +743,6 @@ def compute_param_stats(
   modules: Sequence[nn.Module] = (
     [model] if isinstance(model, nn.Module) else list(model)
   )
-  repeat_by_layer = {m.traced_layer_idx: m.repeat_count for m in folding.mappings}
   seen_ids: set[int] = set()
   traced_count = 0
   traced_bytes = 0
@@ -768,7 +768,7 @@ def compute_param_stats(
       if folding.folded:
         seg = find_folded_layer_segment(fqn)
         if seg is not None:
-          scale = repeat_by_layer.get(seg[1], 1)
+          scale = lookup_folded_repeat(folding, seg[2], seg[1])
       full_count += numel * scale
       full_bytes += nbytes * scale
 

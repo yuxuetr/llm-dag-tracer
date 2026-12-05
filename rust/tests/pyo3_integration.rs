@@ -213,6 +213,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "repo_kind",
         "source",
         "files_loaded",
+        "pipeline_class",
         "diffusers_components",
         "safetensors",
         "preprocessor",

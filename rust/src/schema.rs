@@ -547,6 +547,8 @@ pub struct RepoEnrichment {
   #[serde(default)]
   pub files_loaded: Vec<String>,
   #[serde(default)]
+  pub pipeline_class: Option<String>,
+  #[serde(default)]
   pub diffusers_components: BTreeMap<String, String>,
   #[serde(default)]
   pub safetensors: Option<SafetensorsAudit>,

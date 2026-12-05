@@ -290,6 +290,8 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
   if ir.enrichment is not None:
     enr = ir.enrichment
     root_attrs["repo_kind"] = enr.repo_kind
+    if enr.pipeline_class:
+      root_attrs["pipeline_class"] = enr.pipeline_class
     if enr.files_loaded:
       root_attrs["files_loaded"] = ", ".join(enr.files_loaded[:8])
     if enr.safetensors is not None:
@@ -322,14 +324,20 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
   group_attrs: dict[str, dict[str, str]] = {"": root_attrs}
 
   # Match actual layer group prefix present in node namespaces (e.g. "model/layers.0").
+  layer_ns_by_key: dict[tuple[str, int], str] = {}
   layer_ns_by_idx: dict[int, str] = {}
   for node in ir.nodes:
     matched = match_folded_layer_namespace(node.namespace)
     if matched is not None:
-      layer_ns_by_idx.setdefault(matched[0], matched[1])
+      idx, group_ns, token = matched
+      layer_ns_by_key.setdefault((token, idx), group_ns)
+      layer_ns_by_idx.setdefault(idx, group_ns)
 
   for mapping in ir.layer_folding.mappings:
-    ns = layer_ns_by_idx.get(mapping.traced_layer_idx)
+    tok_prefix = mapping.archetype.split("|", 1)[0] if "|" in mapping.archetype else ""
+    ns = layer_ns_by_key.get((tok_prefix, mapping.traced_layer_idx)) or layer_ns_by_idx.get(
+      mapping.traced_layer_idx
+    )
     if ns is None:
       continue
     group_attrs[ns] = {

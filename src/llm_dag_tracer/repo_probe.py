@@ -20,6 +20,7 @@ from llm_dag_tracer.schema import (
   AdapterInfo,
   GenerationInfo,
   GraphIR,
+  LayerFoldingInfo,
   PreprocessorInfo,
   RepoEnrichment,
   RepoKind,
@@ -28,6 +29,8 @@ from llm_dag_tracer.schema import (
   TokenizerInfo,
   WeightSpec,
   find_folded_layer_segment,
+  lookup_folded_origin,
+  lookup_folded_repeat,
   match_folded_layer_namespace,
   normalize_safetensors_dtype,
   tensor_bytes,
@@ -96,6 +99,7 @@ class RepoProbeResult:
   is_local: bool
   local_dir: Path | None
   files: frozenset[str]
+  pipeline_class: str | None = None
   diffusers_components: dict[str, str] = field(default_factory=dict)
 
 
@@ -187,18 +191,23 @@ def probe_repository(
     files = frozenset(p.name for p in local_dir.iterdir() if p.is_file())
     kind = classify_repo_files(files)
     diffusers_components: dict[str, str] = {}
+    pipeline_class: str | None = None
     if kind == "diffusers":
       raw_index = json.loads(
         (local_dir / "model_index.json").read_text(encoding="utf-8")
       )
       if isinstance(raw_index, dict):
         diffusers_components = parse_diffusers_components(raw_index)
+        raw_cls = raw_index.get("_class_name")
+        if isinstance(raw_cls, str) and raw_cls:
+          pipeline_class = raw_cls
     return RepoProbeResult(
       repo_kind=kind,
       source=str(local_dir),
       is_local=True,
       local_dir=local_dir,
       files=files,
+      pipeline_class=pipeline_class,
       diffusers_components=diffusers_components,
     )
 
@@ -216,31 +225,41 @@ def probe_repository(
   if kind == "diffusers":
     raw_index = read_repo_json(probe, "model_index.json", timeout=timeout)
     if raw_index is not None:
+      raw_cls = raw_index.get("_class_name")
+      pipeline_class = raw_cls if isinstance(raw_cls, str) and raw_cls else None
       return RepoProbeResult(
         repo_kind=kind,
         source=repo_id,
         is_local=False,
         local_dir=None,
         files=repo_files,
+        pipeline_class=pipeline_class,
         diffusers_components=parse_diffusers_components(raw_index),
       )
   return probe
 
 
+def format_missing_diffusers_error(probe: RepoProbeResult) -> str:
+  """Builds an actionable error message when a Diffusers pipeline is traced without [diffusers]."""
+  header = f"'{probe.source}' is a Diffusers multi-component pipeline (model_index.json)"
+  if probe.pipeline_class:
+    header += f" [{probe.pipeline_class}]"
+  hint = (
+    "Install the optional diffusers extra to trace it: "
+    "`uv pip install 'llm-dag-tracer[diffusers]'` (or `pip install 'llm-dag-tracer[diffusers]'`)."
+  )
+  if probe.diffusers_components:
+    comps = ", ".join(
+      f"{name} ({cls})" for name, cls in probe.diffusers_components.items()
+    )
+    return f"{header}. Discovered components: {comps}. {hint}"
+  return f"{header}. {hint}"
+
+
 def format_unsupported_repo_error(probe: RepoProbeResult) -> str:
   """Builds an actionable error message when a repo is not directly traceable as transformers."""
   if probe.repo_kind == "diffusers":
-    if probe.diffusers_components:
-      comps = ", ".join(
-        f"{name} ({cls})" for name, cls in probe.diffusers_components.items()
-      )
-      return (
-        f"'{probe.source}' is a Diffusers multi-component pipeline (model_index.json), "
-        f"not a single transformers config.json. Discovered components: {comps}."
-      )
-    return (
-      f"'{probe.source}' is a Diffusers pipeline (model_index.json) without a root config.json."
-    )
+    return format_missing_diffusers_error(probe)
   if probe.repo_kind == "gguf":
     gguf_files = sorted(f for f in probe.files if f.lower().endswith(".gguf"))
     preview = ", ".join(gguf_files[:4])
@@ -534,14 +553,14 @@ def _is_quant_aux_key(key: str) -> bool:
   )
 
 
-def _remap_folded_fqn(fqn: str, traced_to_orig: dict[int, int]) -> str:
-  if not traced_to_orig:
+def _remap_folded_fqn(fqn: str, folding: LayerFoldingInfo) -> str:
+  if not folding.folded:
     return fqn
   seg = find_folded_layer_segment(fqn)
   if seg is None:
     return fqn
-  prefix, idx, _token, seg_end = seg
-  mapped = traced_to_orig.get(idx, idx)
+  prefix, idx, token, seg_end = seg
+  mapped = lookup_folded_origin(folding, token, idx)
   return f"{prefix}{mapped}{fqn[seg_end:]}"
 
 
@@ -655,20 +674,11 @@ def _detect_checkpoint_prefix(
 
 
 def _build_candidate_key_hints(ir: GraphIR) -> set[str]:
-  traced_to_orig = (
-    {
-      m.traced_layer_idx: m.original_layer_indices[0]
-      for m in ir.layer_folding.mappings
-      if m.original_layer_indices
-    }
-    if ir.layer_folding.folded
-    else {}
-  )
   hints: set[str] = set()
   for w in ir.weights:
     if w.kind != "param":
       continue
-    remapped = _remap_folded_fqn(w.fqn, traced_to_orig)
+    remapped = _remap_folded_fqn(w.fqn, ir.layer_folding)
     for prefix in _COMPONENT_PREFIX_CANDIDATES:
       for cand in _expand_lookup_forms(remapped, prefix):
         hints.add(cand)
@@ -764,19 +774,9 @@ def audit_safetensors_against_ir(
 ) -> SafetensorsAudit:
   """Cross-checks parsed safetensors header metadata against traced GraphIR weights in place."""
   all_ckpt_keys = set(raw.weight_map.keys()) | set(raw.tensors.keys())
-  traced_to_orig = (
-    {
-      m.traced_layer_idx: m.original_layer_indices[0]
-      for m in ir.layer_folding.mappings
-      if m.original_layer_indices
-    }
-    if ir.layer_folding.folded
-    else {}
-  )
-
   param_weights = [w for w in ir.weights if w.kind == "param"]
   remapped_pairs = [
-    (w, _remap_folded_fqn(w.fqn, traced_to_orig)) for w in param_weights
+    (w, _remap_folded_fqn(w.fqn, ir.layer_folding)) for w in param_weights
   ]
   prefix = _detect_checkpoint_prefix(
     [rm for _, rm in remapped_pairs], all_ckpt_keys
@@ -1218,6 +1218,7 @@ def enrich_graph_ir(
     repo_kind=active_probe.repo_kind,
     source=active_probe.source,
     files_loaded=list(dict.fromkeys(files_loaded)),
+    pipeline_class=active_probe.pipeline_class,
     diffusers_components=dict(active_probe.diffusers_components),
     safetensors=safetensors_audit,
     preprocessor=preprocessor_info,
@@ -1318,22 +1319,17 @@ def _module_matches_pattern(label: str, module_path: str, pattern: str) -> bool:
     return False
 
 
-def _node_repeat_scale(namespace: str, repeat_by_layer: dict[int, int]) -> int:
-  if not namespace or not repeat_by_layer:
+def _node_repeat_scale(namespace: str, folding: LayerFoldingInfo) -> int:
+  if not namespace or not folding.folded:
     return 1
   matched = match_folded_layer_namespace(namespace)
   if matched is not None:
-    return repeat_by_layer.get(matched[0], 1)
+    return lookup_folded_repeat(folding, matched[2], matched[0])
   return 1
 
 
 def annotate_lora_on_ir(ir: GraphIR, adapter: AdapterInfo) -> None:
   """Annotates base-model OpNodes matched by PEFT target_modules and tallies LoRA params."""
-  repeat_by_layer = (
-    {m.traced_layer_idx: m.repeat_count for m in ir.layer_folding.mappings}
-    if ir.layer_folding.folded
-    else {}
-  )
   all_linear = adapter.target_modules == ["all-linear"]
 
   matched_traced = 0
@@ -1397,7 +1393,7 @@ def annotate_lora_on_ir(ir: GraphIR, adapter: AdapterInfo) -> None:
     if adapter.use_dora and node.op == "nn.Linear":
       node_params += out_dim
 
-    scale = _node_repeat_scale(node.namespace, repeat_by_layer)
+    scale = _node_repeat_scale(node.namespace, ir.layer_folding)
     matched_traced += 1
     matched_full += scale
     total_trainable_params += node_params * scale

@@ -1,0 +1,1318 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-05T14:47:49+00:00",
+  "binary_version": "llm-dag-tracer 0.7.0",
+  "notes": "Zero-weight live Hugging Face golden calibration matrix executed via the compiled Rust llm-dag-tracer CLI binary. Run scripts/calibrate.py --suite smoke|full|gated.",
+  "cases": [
+    {
+      "id": "qwen2_5_7b",
+      "repo": "Qwen/Qwen2.5-7B-Instruct",
+      "modality": "llm",
+      "suite": "smoke",
+      "args": [
+        "--mode",
+        "both",
+        "--seq-len",
+        "16",
+        "--cache-len",
+        "128"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 28,
+          "traced_num_layers": 1,
+          "num_ops": 105,
+          "full_param_count": 7615616512,
+          "full_flops": 226351906816,
+          "safetensors_total_bytes": 15231233024,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "text:decode": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 28,
+          "traced_num_layers": 1,
+          "num_ops": 103,
+          "full_param_count": 7615616512,
+          "full_flops": 14192353280,
+          "safetensors_total_bytes": 15231233024,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "qwen3_30b_a3b",
+      "repo": "Qwen/Qwen3-30B-A3B",
+      "modality": "llm",
+      "suite": "full",
+      "args": [
+        "--mode",
+        "prefill",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 48,
+          "traced_num_layers": 1,
+          "num_ops": 146,
+          "full_param_count": 30532122624,
+          "full_flops": 97534345216,
+          "safetensors_total_bytes": 61064245248,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "qwen3_5_2b_text",
+      "repo": "Qwen/Qwen3.5-2B",
+      "modality": "llm",
+      "suite": "smoke",
+      "args": [
+        "--mode",
+        "both",
+        "--seq-len",
+        "16",
+        "--cache-len",
+        "128"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 2,
+          "num_ops": 1030,
+          "full_param_count": 1881825088,
+          "full_flops": 63552126976,
+          "safetensors_total_bytes": 4548144832,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "text:decode": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 2,
+          "num_ops": 288,
+          "full_param_count": 1881825088,
+          "full_flops": 3770662912,
+          "safetensors_total_bytes": 4548144832,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "deepseek_v3_671b",
+      "repo": "deepseek-ai/DeepSeek-V3",
+      "modality": "llm",
+      "suite": "smoke",
+      "args": [
+        "--mode",
+        "both",
+        "--seq-len",
+        "16",
+        "--cache-len",
+        "128"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 61,
+          "traced_num_layers": 2,
+          "num_ops": 273,
+          "full_param_count": 671026404352,
+          "full_flops": 1173266366464,
+          "safetensors_total_bytes": 688574839360,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "text:decode": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 61,
+          "traced_num_layers": 2,
+          "num_ops": 272,
+          "full_param_count": 671026404352,
+          "full_flops": 335886827520,
+          "safetensors_total_bytes": 688574839360,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "siglip_so400m",
+      "repo": "google/siglip-so400m-patch14-384",
+      "modality": "vlm",
+      "suite": "full",
+      "args": [
+        "--component",
+        "vision"
+      ],
+      "baseline": {
+        "vision:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 27,
+          "traced_num_layers": 1,
+          "num_ops": 67,
+          "full_param_count": 428225600,
+          "full_flops": 670346449920,
+          "safetensors_total_bytes": 3511841992,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "qwen2_5_vl_7b_text",
+      "repo": "Qwen/Qwen2.5-VL-7B-Instruct",
+      "modality": "vlm",
+      "suite": "smoke",
+      "args": [
+        "--component",
+        "text",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 28,
+          "traced_num_layers": 1,
+          "num_ops": 117,
+          "full_param_count": 7070619136,
+          "full_flops": 208911990784,
+          "safetensors_total_bytes": 16584333312,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "qwen2_5_vl_7b_vision",
+      "repo": "Qwen/Qwen2.5-VL-7B-Instruct",
+      "modality": "vlm",
+      "suite": "smoke",
+      "args": [
+        "--component",
+        "vision"
+      ],
+      "baseline": {
+        "vision:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 32,
+          "traced_num_layers": 2,
+          "num_ops": 181,
+          "full_param_count": 676550144,
+          "full_flops": 332707921920,
+          "safetensors_total_bytes": 16584333312,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "qwen3_5_2b_vision",
+      "repo": "Qwen/Qwen3.5-2B",
+      "modality": "vlm",
+      "suite": "full",
+      "args": [
+        "--component",
+        "vision"
+      ],
+      "baseline": {
+        "vision:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 1,
+          "num_ops": 77,
+          "full_param_count": 331416576,
+          "full_flops": 165087805440,
+          "safetensors_total_bytes": 4548144832,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "lora_teachmaster",
+      "repo": "posprivacy/teachmaster",
+      "modality": "lora",
+      "suite": "smoke",
+      "args": [
+        "--mode",
+        "prefill",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 64,
+          "traced_num_layers": 2,
+          "num_ops": 1032,
+          "full_param_count": 26895998464,
+          "full_flops": 846653030400,
+          "safetensors_total_bytes": 55562855904,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "peft_adapter",
+          "pipeline_class": null,
+          "adapter_trainable_params": 41943040
+        }
+      }
+    },
+    {
+      "id": "whisper_large_v3",
+      "repo": "openai/whisper-large-v3",
+      "modality": "audio",
+      "suite": "smoke",
+      "args": [
+        "--component",
+        "all",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 32,
+          "traced_num_layers": 1,
+          "num_ops": 40,
+          "full_param_count": 636968960,
+          "full_flops": 2273771520000,
+          "safetensors_total_bytes": 3086981120,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 32,
+          "traced_num_layers": 1,
+          "num_ops": 98,
+          "full_param_count": 906521600,
+          "full_flops": 344159436800,
+          "safetensors_total_bytes": 3086981120,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "wav2vec2_base",
+      "repo": "facebook/wav2vec2-base",
+      "modality": "audio",
+      "suite": "full",
+      "args": [
+        "--component",
+        "audio"
+      ],
+      "baseline": {
+        "audio:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 12,
+          "traced_num_layers": 1,
+          "num_ops": 75,
+          "full_param_count": 94371712,
+          "full_flops": 13822748672,
+          "safetensors_total_bytes": null,
+          "missing_traced_weights_count": null,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "encodec_24khz",
+      "repo": "facebook/encodec_24khz",
+      "modality": "audio",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": {
+        "audio_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 118,
+          "full_param_count": 7425792,
+          "full_flops": 2389708800,
+          "safetensors_total_bytes": 93092872,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "audio_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 90,
+          "full_param_count": 7426018,
+          "full_flops": 2350387200,
+          "safetensors_total_bytes": 93092872,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "kyutai_mimi",
+      "repo": "kyutai/mimi",
+      "modality": "audio",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": {
+        "audio_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 8,
+          "traced_num_layers": 1,
+          "num_ops": 664,
+          "full_param_count": 39391520,
+          "full_flops": 5334917120,
+          "safetensors_total_bytes": 384605572,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "audio_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 8,
+          "traced_num_layers": 1,
+          "num_ops": 349,
+          "full_param_count": 40441377,
+          "full_flops": 5616439296,
+          "safetensors_total_bytes": 384605572,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "qwen2_audio_7b",
+      "repo": "Qwen/Qwen2-Audio-7B-Instruct",
+      "modality": "audio",
+      "suite": "full",
+      "args": [
+        "--component",
+        "audio"
+      ],
+      "baseline": {
+        "audio:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 32,
+          "traced_num_layers": 1,
+          "num_ops": 41,
+          "full_param_count": 636968960,
+          "full_flops": 2273771520000,
+          "safetensors_total_bytes": 16794189824,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "musicgen_small",
+      "repo": "facebook/musicgen-small",
+      "modality": "audio",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "text_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 12,
+          "traced_num_layers": 2,
+          "num_ops": 151,
+          "full_param_count": 109628544,
+          "full_flops": 2727346176,
+          "safetensors_total_bytes": 2364348696,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 1,
+          "num_ops": 110,
+          "full_param_count": 419584000,
+          "full_flops": 13203668992,
+          "safetensors_total_bytes": 2364348696,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "audio_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 140,
+          "full_param_count": 28441984,
+          "full_flops": 6202163200,
+          "safetensors_total_bytes": 2364348696,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "audio_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 84,
+          "full_param_count": 28442690,
+          "full_flops": 6097305600,
+          "safetensors_total_bytes": 2364348696,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "sdxl_base_1_0",
+      "repo": "stabilityai/stable-diffusion-xl-base-1.0",
+      "modality": "diffusion",
+      "suite": "smoke",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": {
+        "text_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 12,
+          "traced_num_layers": 1,
+          "num_ops": 61,
+          "full_param_count": 123060480,
+          "full_flops": 2727346176,
+          "safetensors_total_bytes": 492241920,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "StableDiffusionXLPipeline",
+          "adapter_trainable_params": null
+        },
+        "text_encoder_2:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 32,
+          "traced_num_layers": 1,
+          "num_ops": 60,
+          "full_param_count": 694659840,
+          "full_flops": 20177879040,
+          "safetensors_total_bytes": 2778639360,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "StableDiffusionXLPipeline",
+          "adapter_trainable_params": null
+        },
+        "unet:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 3490,
+          "full_param_count": 2567463684,
+          "full_flops": 6694075105280,
+          "safetensors_total_bytes": 10269854736,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "StableDiffusionXLPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 132,
+          "full_param_count": 34163664,
+          "full_flops": 4878950727680,
+          "safetensors_total_bytes": 334615452,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "StableDiffusionXLPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 163,
+          "full_param_count": 49490199,
+          "full_flops": 10470392594432,
+          "safetensors_total_bytes": 334615452,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "StableDiffusionXLPipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "pixart_sigma",
+      "repo": "PixArt-alpha/PixArt-Sigma-XL-2-1024-MS",
+      "modality": "diffusion",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": {
+        "text_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 2,
+          "num_ops": 169,
+          "full_param_count": 4762310656,
+          "full_flops": 148277035008,
+          "safetensors_total_bytes": 19049242624,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "PixArtSigmaPipeline",
+          "adapter_trainable_params": null
+        },
+        "transformer:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 28,
+          "traced_num_layers": 1,
+          "num_ops": 99,
+          "full_param_count": 610856096,
+          "full_flops": 6437844320256,
+          "safetensors_total_bytes": 2443424384,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "PixArtSigmaPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 132,
+          "full_param_count": 34163664,
+          "full_flops": 1116658466816,
+          "safetensors_total_bytes": 334615452,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "PixArtSigmaPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 163,
+          "full_param_count": 49490199,
+          "full_flops": 2514518933504,
+          "safetensors_total_bytes": 334615452,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "PixArtSigmaPipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "qwen_image_tx",
+      "repo": "Qwen/Qwen-Image",
+      "modality": "diffusion",
+      "suite": "full",
+      "args": [
+        "--component",
+        "transformer"
+      ],
+      "baseline": {
+        "transformer:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 60,
+          "traced_num_layers": 1,
+          "num_ops": 215,
+          "full_param_count": 20430401088,
+          "full_flops": 14945374175232,
+          "safetensors_total_bytes": 40860802176,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "QwenImagePipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "wan2_1_t2v_1_3b",
+      "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+      "modality": "diffusion",
+      "suite": "smoke",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": {
+        "text_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 1,
+          "num_ops": 117,
+          "full_param_count": 5680910336,
+          "full_flops": 148277035008,
+          "safetensors_total_bytes": 22723641344,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "WanPipeline",
+          "adapter_trainable_params": null
+        },
+        "transformer:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 30,
+          "traced_num_layers": 1,
+          "num_ops": 179,
+          "full_param_count": 1418996800,
+          "full_flops": 328397488128,
+          "safetensors_total_bytes": 5675987200,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "WanPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 740,
+          "full_param_count": 53596928,
+          "full_flops": 109245890560,
+          "safetensors_total_bytes": 507570124,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "WanPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 985,
+          "full_param_count": 73295603,
+          "full_flops": 182398025728,
+          "safetensors_total_bytes": 507570124,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "WanPipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "ltx_video",
+      "repo": "Lightricks/LTX-Video",
+      "modality": "diffusion",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": {
+        "text_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 2,
+          "num_ops": 169,
+          "full_param_count": 4762310656,
+          "full_flops": 148277035008,
+          "safetensors_total_bytes": 19049242624,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "LTXPipeline",
+          "adapter_trainable_params": null
+        },
+        "transformer:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 28,
+          "traced_num_layers": 1,
+          "num_ops": 166,
+          "full_param_count": 1923385472,
+          "full_flops": 113591189504,
+          "safetensors_total_bytes": 7693541888,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "LTXPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 625,
+          "full_param_count": 180404353,
+          "full_flops": 526002814976,
+          "safetensors_total_bytes": 1676775620,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "LTXPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 727,
+          "full_param_count": 238789296,
+          "full_flops": 567673880576,
+          "safetensors_total_bytes": 1676775620,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "LTXPipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "cogvideox_5b",
+      "repo": "THUDM/CogVideoX-5b",
+      "modality": "diffusion",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": {
+        "text_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 2,
+          "num_ops": 174,
+          "full_param_count": 4762310656,
+          "full_flops": 148277035008,
+          "safetensors_total_bytes": 9524621312,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "CogVideoXPipeline",
+          "adapter_trainable_params": null
+        },
+        "transformer:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 42,
+          "traced_num_layers": 1,
+          "num_ops": 153,
+          "full_param_count": 5570283072,
+          "full_flops": 326364392554496,
+          "safetensors_total_bytes": 11140566144,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "CogVideoXPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 250,
+          "full_param_count": 92215456,
+          "full_flops": 16793085542400,
+          "safetensors_total_bytes": 862335628,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "CogVideoXPipeline",
+          "adapter_trainable_params": null
+        },
+        "vae_decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 472,
+          "full_param_count": 123368451,
+          "full_flops": 51255056793600,
+          "safetensors_total_bytes": 862335628,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "CogVideoXPipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "hunyuan_video_tx",
+      "repo": "hunyuanvideo-community/HunyuanVideo",
+      "modality": "diffusion",
+      "suite": "full",
+      "args": [
+        "--component",
+        "transformer"
+      ],
+      "baseline": {
+        "transformer:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 60,
+          "traced_num_layers": 2,
+          "num_ops": 461,
+          "full_param_count": 12821012544,
+          "full_flops": 668715712512,
+          "safetensors_total_bytes": 25642025088,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "HunyuanVideoPipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "audioldm_unet",
+      "repo": "cvssp/audioldm-s-full-v2",
+      "modality": "diffusion",
+      "suite": "full",
+      "args": [
+        "--component",
+        "unet"
+      ],
+      "baseline": {
+        "unet:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 1219,
+          "full_param_count": 185036552,
+          "full_flops": 555956436992,
+          "safetensors_total_bytes": 740146208,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "diffusers",
+          "pipeline_class": "AudioLDMPipeline",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "openvla_7b",
+      "repo": "openvla/openvla-7b",
+      "modality": "vla",
+      "suite": "full",
+      "args": [
+        "--component",
+        "text",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 32,
+          "traced_num_layers": 1,
+          "num_ops": 105,
+          "full_param_count": 6738939904,
+          "full_flops": 211569082368,
+          "safetensors_total_bytes": 15082474368,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "spatialvla_4b",
+      "repo": "IPEC-COMMUNITY/spatialvla-4b-224-pt",
+      "modality": "vla",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "text:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 26,
+          "traced_num_layers": 2,
+          "num_ops": 282,
+          "full_param_count": 3247236864,
+          "full_flops": 84394860544,
+          "safetensors_total_bytes": 8055709462,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "vision:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 27,
+          "traced_num_layers": 1,
+          "num_ops": 29,
+          "full_param_count": 412442352,
+          "full_flops": 218968621056,
+          "safetensors_total_bytes": 8055709462,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "lerobot_act",
+      "repo": "lerobot/act_aloha_sim_insertion_human",
+      "modality": "lerobot",
+      "suite": "smoke",
+      "args": [
+        "--component",
+        "auto"
+      ],
+      "baseline": {
+        "policy:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 5,
+          "traced_num_layers": 2,
+          "num_ops": 416,
+          "full_param_count": 51613582,
+          "full_flops": 39038621696,
+          "safetensors_total_bytes": 206740024,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "lerobot",
+          "pipeline_class": "lerobot.act",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "lerobot_diffusion",
+      "repo": "lerobot/diffusion_pusht",
+      "modality": "lerobot",
+      "suite": "full",
+      "args": [
+        "--component",
+        "auto"
+      ],
+      "baseline": {
+        "policy:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": false,
+          "original_num_layers": 0,
+          "traced_num_layers": 0,
+          "num_ops": 279,
+          "full_param_count": 262709026,
+          "full_flops": 3523884288,
+          "safetensors_total_bytes": 1050836176,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "lerobot",
+          "pipeline_class": "lerobot.diffusion",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "lerobot_vqbet",
+      "repo": "lerobot/vqbet_pusht",
+      "modality": "lerobot",
+      "suite": "full",
+      "args": [
+        "--component",
+        "auto"
+      ],
+      "baseline": {
+        "policy:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 8,
+          "traced_num_layers": 1,
+          "num_ops": 156,
+          "full_param_count": 37515530,
+          "full_flops": 3843157120,
+          "safetensors_total_bytes": 158128146,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "lerobot",
+          "pipeline_class": "lerobot.vqbet",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "lerobot_smolvla",
+      "repo": "lerobot/smolvla_base",
+      "modality": "lerobot",
+      "suite": "full",
+      "args": [
+        "--component",
+        "auto"
+      ],
+      "baseline": {
+        "policy:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 44,
+          "traced_num_layers": 5,
+          "num_ops": 711,
+          "full_param_count": 450046176,
+          "full_flops": 708186877952,
+          "safetensors_total_bytes": 906639456,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "lerobot",
+          "pipeline_class": "lerobot.smolvla",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "lerobot_pi0",
+      "repo": "lerobot/pi0_base",
+      "modality": "lerobot",
+      "suite": "smoke",
+      "args": [
+        "--component",
+        "auto"
+      ],
+      "baseline": {
+        "policy:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 63,
+          "traced_num_layers": 3,
+          "num_ops": 217,
+          "full_param_count": 4028019472,
+          "full_flops": 4714895122432,
+          "safetensors_total_bytes": 14005488704,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "lerobot",
+          "pipeline_class": "lerobot.pi0",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "lerobot_pi05",
+      "repo": "lerobot/pi05_base",
+      "modality": "lerobot",
+      "suite": "full",
+      "args": [
+        "--component",
+        "auto"
+      ],
+      "baseline": {
+        "policy:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 63,
+          "traced_num_layers": 3,
+          "num_ops": 229,
+          "full_param_count": 4143404816,
+          "full_flops": 4713982754816,
+          "safetensors_total_bytes": 14467030080,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "lerobot",
+          "pipeline_class": "lerobot.pi05",
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "neg_gguf_qwen",
+      "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+      "modality": "negative",
+      "suite": "smoke",
+      "negative": true,
+      "expect_exit": 1,
+      "expect_stderr_contains": [
+        "gguf"
+      ],
+      "args": []
+    },
+    {
+      "id": "neg_jax_octo",
+      "repo": "rail-berkeley/octo-small-1.5",
+      "modality": "negative",
+      "suite": "smoke",
+      "negative": true,
+      "expect_exit": 1,
+      "expect_stderr_contains": [
+        "jax"
+      ],
+      "args": []
+    },
+    {
+      "id": "gated_flux_schnell",
+      "repo": "black-forest-labs/FLUX.1-schnell",
+      "modality": "diffusion",
+      "suite": "gated",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": null
+    },
+    {
+      "id": "gated_sd3_5_large",
+      "repo": "stabilityai/stable-diffusion-3.5-large",
+      "modality": "diffusion",
+      "suite": "gated",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": null
+    },
+    {
+      "id": "gated_stable_audio_open",
+      "repo": "stabilityai/stable-audio-open-1.0",
+      "modality": "diffusion",
+      "suite": "gated",
+      "args": [
+        "--component",
+        "all"
+      ],
+      "baseline": null
+    }
+  ]
+}

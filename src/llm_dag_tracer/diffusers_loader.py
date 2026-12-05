@@ -1201,11 +1201,23 @@ def _build_video_vae_wrapper(
     lat_ch = _int_val(cfg_dict.get("latent_channels"), 16)
     in_ch = _int_val(cfg_dict.get("in_channels"), 3)
 
+  # Video VAE configs (e.g. AutoencoderKLCogVideoX) store sample_height/sample_width
+  # in pixel space rather than latent space (unlike DiT transformer configs).
+  eff_h = height
+  eff_w = width
+  if eff_h is None and eff_w is None:
+    raw_h = cfg_dict.get("sample_height")
+    raw_w = cfg_dict.get("sample_width")
+    if isinstance(raw_h, int) and raw_h > 0:
+      eff_h = raw_h
+    if isinstance(raw_w, int) and raw_w > 0:
+      eff_w = raw_w
+
   lat_t, lat_h, lat_w = _resolve_video_latent_thw(
     cfg_dict,
     num_frames=num_frames,
-    height=height,
-    width=width,
+    height=eff_h,
+    width=eff_w,
     spatial_scale=s_scale,
     temporal_scale=t_scale,
     default_lat_t=2,

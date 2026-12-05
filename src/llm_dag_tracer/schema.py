@@ -102,6 +102,74 @@ def tensor_bytes(shape: list[int], dtype: str) -> int:
   return int(numel * itemsize)
 
 
+_FOLDABLE_LAYER_TOKENS: frozenset[str] = frozenset({
+  "layers",
+  "h",
+  "blocks",
+  "block",
+  "decoder_layers",
+})
+
+_NON_FOLDED_PARENT_MARKERS: tuple[str, ...] = (
+  "seanet",
+  "quantizer",
+  "feature_extractor",
+  "conv_layers",
+)
+
+
+def find_folded_layer_segment(fqn: str) -> tuple[str, int, str, int] | None:
+  """Returns (prefix_incl_dot, layer_idx, token, segment_end) for a folded Transformer layer.
+
+  Skips non-folded CNN/RVQ containers (e.g. Mimi `encoder_seanet.layers.0`,
+  `quantizer.*.layers.0`) and residual `block.<idx>` nested under `layers.<idx>`.
+  """
+  parts = fqn.split(".")
+  saw_layers = False
+  pos = 0
+  for i in range(len(parts) - 1):
+    token = parts[i]
+    nxt = parts[i + 1]
+    parent = parts[i - 1].lower() if i > 0 else ""
+    if token in _FOLDABLE_LAYER_TOKENS and nxt.isdigit():
+      if token == "block" and saw_layers:
+        pos += len(token) + 1
+        continue
+      if any(marker in parent for marker in _NON_FOLDED_PARENT_MARKERS):
+        if token == "layers":
+          saw_layers = True
+        pos += len(token) + 1
+        continue
+      prefix_end = pos + len(token) + 1
+      seg_end = prefix_end + len(nxt)
+      return fqn[:prefix_end], int(nxt), token, seg_end
+    pos += len(token) + 1
+  return None
+
+
+def match_folded_layer_namespace(namespace: str) -> tuple[int, str] | None:
+  """Returns (layer_idx, group_namespace) for a slash-separated Model Explorer namespace."""
+  if not namespace:
+    return None
+  parts = namespace.split("/")
+  saw_layers = False
+  for pos, seg in enumerate(parts):
+    if "." not in seg:
+      continue
+    token, suffix = seg.rsplit(".", 1)
+    if token not in _FOLDABLE_LAYER_TOKENS or not suffix.isdigit():
+      continue
+    if token == "block" and saw_layers:
+      continue
+    parent = parts[pos - 1].lower() if pos > 0 else ""
+    if any(marker in parent for marker in _NON_FOLDED_PARENT_MARKERS):
+      if token == "layers":
+        saw_layers = True
+      continue
+    return int(suffix), "/".join(parts[: pos + 1])
+  return None
+
+
 class TensorSpec(BaseModel):
   """Exact tensor specification for an operator input/output or graph boundary."""
 

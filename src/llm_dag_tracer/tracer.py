@@ -14,7 +14,13 @@ from huggingface_hub.errors import HfHubHTTPError
 from torch import fx
 from transformers import PretrainedConfig
 
-from llm_dag_tracer.meta_loader import ComponentKind, PreparedModel, prepare_meta_model
+from llm_dag_tracer.meta_loader import (
+  ComponentKind,
+  PreparedModel,
+  list_traceable_components,
+  load_config,
+  prepare_meta_model,
+)
 from llm_dag_tracer.repo_probe import (
   RepoProbeResult,
   annotate_lora_on_ir,
@@ -39,6 +45,7 @@ from llm_dag_tracer.schema import (
   TraceMode,
   WeightKind,
   WeightSpec,
+  match_folded_layer_namespace,
   normalize_dtype,
   tensor_bytes,
   tensor_numel,
@@ -81,7 +88,6 @@ _SKIP_FRAME_MARKERS = (
 )
 
 _MAX_ATTR_LEN = 120
-_LAYER_NS_RE = re.compile(r"(?:^|/)(?:layers|h|blocks|decoder_layers)\.(\d+)(?:/|$)")
 
 
 def _estimate_op_flops(
@@ -200,9 +206,9 @@ def _estimate_op_flops(
 def _node_layer_scale(namespace: str, repeat_by_layer: dict[int, int]) -> int:
   if not namespace or not repeat_by_layer:
     return 1
-  match = _LAYER_NS_RE.search(namespace)
-  if match:
-    return repeat_by_layer.get(int(match.group(1)), 1)
+  matched = match_folded_layer_namespace(namespace)
+  if matched is not None:
+    return repeat_by_layer.get(matched[0], 1)
   return 1
 
 
@@ -934,7 +940,7 @@ def trace_model(
     if (
       base_probe is not None
       and "preprocessor_config.json" in base_probe.files
-      and component in ("audio", "auto")
+      and component in ("audio", "audio_encoder", "audio_decoder", "encoder", "decoder", "auto")
     ):
       try:
         raw_preprocessor = read_repo_json(base_probe, "preprocessor_config.json")
@@ -998,3 +1004,59 @@ def trace_model(
         )
         ir.enrichment.adapter = adapter_info
     return ir
+
+
+def trace_components(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  components: list[ComponentKind] | None = None,
+  mode: TraceMode = "prefill",
+  granularity: Granularity = "module",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 128,
+  fold_layers: bool = True,
+  dtype: str | None = None,
+  attn_implementation: str = "sdpa",
+  trust_remote_code: bool = False,
+  enrich: bool = True,
+  all_shards: bool = False,
+  base_model: str | Path | None = None,
+) -> list[GraphIR]:
+  """Traces multiple sub-components of a repo into an ordered list of GraphIRs."""
+  if components is None:
+    cfg_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
+    if base_model is not None:
+      cfg_source = base_model
+    elif _should_probe_source(model_source) and isinstance(model_source, (str, Path)):
+      probe = probe_repository(model_source)
+      if probe.repo_kind in ("diffusers", "gguf"):
+        raise ValueError(format_unsupported_repo_error(probe))
+      if probe.repo_kind == "peft_adapter":
+        adapter_info, _, _ = load_adapter_info(probe)
+        if adapter_info and adapter_info.base_model_name_or_path:
+          cfg_source = adapter_info.base_model_name_or_path
+    root_cfg, _ = load_config(cfg_source, trust_remote_code=trust_remote_code)
+    target_components: list[ComponentKind] = list_traceable_components(root_cfg)  # type: ignore[assignment]
+  else:
+    target_components = list(components)
+
+  return [
+    trace_model(
+      model_source,
+      mode=mode,
+      component=comp,
+      granularity=granularity,
+      batch_size=batch_size,
+      seq_len=seq_len,
+      cache_len=cache_len,
+      fold_layers=fold_layers,
+      dtype=dtype,
+      attn_implementation=attn_implementation,
+      trust_remote_code=trust_remote_code,
+      enrich=enrich,
+      all_shards=all_shards,
+      base_model=base_model,
+    )
+    for comp in target_components
+  ]

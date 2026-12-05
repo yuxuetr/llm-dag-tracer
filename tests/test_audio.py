@@ -25,7 +25,13 @@ from transformers.models.qwen2_5_omni.configuration_qwen2_5_omni import (
   Qwen2_5OmniThinkerConfig,
 )
 
-from llm_dag_tracer import extract_graph
+from llm_dag_tracer import (
+  extract_components,
+  extract_graph,
+  to_model_explorer_collection,
+  to_model_explorer_node_data,
+)
+from llm_dag_tracer.cli import main as cli_main
 from llm_dag_tracer.meta_loader import select_component_config
 
 
@@ -287,3 +293,160 @@ def test_mimi_codec_and_musicgen_audio_encoder_resolution() -> None:
   assert mg_audio.model.model_type == "encodec"
   assert mg_audio.inputs[0].shape == [1, 1, 24000]
   _assert_all_static_shapes(mg_audio)
+
+
+def test_whisper_asymmetric_encoder_decoder_folding_and_cli_all(tmp_path: Path) -> None:
+  cfg = WhisperConfig(
+    encoder_layers=4,
+    decoder_layers=6,
+    d_model=64,
+    encoder_attention_heads=4,
+    decoder_attention_heads=8,
+    encoder_ffn_dim=128,
+    decoder_ffn_dim=192,
+    num_mel_bins=80,
+    max_source_positions=100,
+    vocab_size=256,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    decoder_start_token_id=1,
+  )
+  model_dir = tmp_path / "whisper"
+  out_dir = tmp_path / "out"
+  cfg.save_pretrained(model_dir)
+
+  irs = extract_components(model_dir, fold_layers=True, enrich=False)
+  assert [ir.model.component for ir in irs] == ["encoder", "decoder"]
+  enc_ir, dec_ir = irs
+
+  enc_unfolded = extract_graph(model_dir, component="encoder", fold_layers=False, enrich=False)
+  dec_unfolded = extract_graph(model_dir, component="decoder", fold_layers=False, enrich=False)
+
+  assert enc_ir.layer_folding.original_num_layers == 4
+  assert enc_ir.layer_folding.traced_num_layers == 1
+  assert enc_ir.summary.full_param_count == enc_unfolded.summary.full_param_count
+  assert enc_ir.summary.full_flops == enc_unfolded.summary.full_flops
+
+  assert dec_ir.layer_folding.original_num_layers == 6
+  assert dec_ir.layer_folding.traced_num_layers == 1
+  assert dec_ir.model.num_hidden_layers == 6
+  assert dec_ir.model.num_attention_heads == 8
+  assert dec_ir.model.intermediate_size == 192
+  assert dec_ir.inputs[0].shape == [1, 16]
+  assert dec_ir.inputs[1].shape == [1, 100, 64]
+  assert dec_ir.outputs[0].shape == [1, 16, 256]
+  assert dec_ir.summary.full_param_count == dec_unfolded.summary.full_param_count
+  assert dec_ir.summary.full_flops == dec_unfolded.summary.full_flops
+  _assert_all_static_shapes(enc_ir)
+  _assert_all_static_shapes(dec_ir)
+
+  rc = cli_main([
+    "extract",
+    str(model_dir),
+    "-o",
+    str(out_dir),
+    "--component",
+    "all",
+    "--with-node-data",
+    "--no-enrich",
+  ])
+  assert rc == 0
+  assert (out_dir / "graph_ir_encoder.json").is_file()
+  assert (out_dir / "graph_ir_decoder.json").is_file()
+  me = json.loads((out_dir / "model_explorer.json").read_text(encoding="utf-8"))
+  assert [g["id"] for g in me["graphs"]] == ["encoder_module", "decoder_module"]
+  nd = json.loads((out_dir / "node_data_flops.json").read_text(encoding="utf-8"))
+  assert sorted(nd.keys()) == ["decoder_module", "encoder_module"]
+
+
+def test_encodec_and_mimi_encode_decode_exact_folding_parity() -> None:
+  ecfg = EncodecConfig(
+    hidden_size=32,
+    num_filters=16,
+    upsampling_ratios=[8, 5, 4, 2],
+    num_residual_layers=1,
+    sampling_rate=24000,
+    audio_channels=1,
+  )
+  ec_irs = extract_components(ecfg)
+  assert [ir.model.component for ir in ec_irs] == ["audio_encoder", "audio_decoder"]
+  ec_enc, ec_dec = ec_irs
+  assert ec_enc.outputs[0].shape == [1, 1, 2, 75]
+  assert ec_dec.inputs[0].shape == [1, 1, 2, 75]
+  assert ec_dec.inputs[1].shape == [1, 1]
+  assert ec_dec.outputs[0].shape == [1, 1, 24000]
+  assert ec_dec.summary.op_counts.get("nn.ConvTranspose1d", 0) >= 4
+  assert ec_dec.summary.full_flops > 0
+  _assert_all_static_shapes(ec_enc)
+  _assert_all_static_shapes(ec_dec)
+
+  # Mimi mixes non-folded SEANet layers + RVQ quantizer layers with folded Transformer layers.
+  mcfg = MimiConfig(num_hidden_layers=3)
+  m_enc_f = extract_graph(mcfg, component="audio_encoder", fold_layers=True)
+  m_enc_u = extract_graph(mcfg, component="audio_encoder", fold_layers=False)
+  assert m_enc_f.summary.full_param_count == m_enc_u.summary.full_param_count
+  assert m_enc_f.summary.full_flops == m_enc_u.summary.full_flops
+
+  m_dec_f = extract_graph(mcfg, component="audio_decoder", fold_layers=True)
+  m_dec_u = extract_graph(mcfg, component="audio_decoder", fold_layers=False)
+  assert m_dec_f.summary.full_param_count == m_dec_u.summary.full_param_count
+  assert m_dec_f.summary.full_flops == m_dec_u.summary.full_flops
+  assert m_dec_f.summary.op_counts.get("nn.ConvTranspose1d", 0) >= 4
+  _assert_all_static_shapes(m_enc_f)
+  _assert_all_static_shapes(m_dec_f)
+
+
+def test_musicgen_all_subcomponents_and_t5_exact_folding() -> None:
+  ecfg = EncodecConfig(
+    hidden_size=32, num_filters=16, upsampling_ratios=[8, 5, 4, 2], num_residual_layers=1
+  )
+  mgcfg = MusicgenConfig(
+    text_encoder=T5Config(
+      vocab_size=128, d_model=48, d_kv=16, d_ff=96, num_layers=4, num_heads=3
+    ).to_dict(),
+    audio_encoder=ecfg.to_dict(),
+    decoder=MusicgenDecoderConfig(
+      vocab_size=64,
+      hidden_size=64,
+      num_hidden_layers=3,
+      num_attention_heads=4,
+      ffn_dim=128,
+      num_codebooks=4,
+      pad_token_id=0,
+      bos_token_id=1,
+    ).to_dict(),
+  )
+  irs = extract_components(mgcfg, fold_layers=True)
+  assert [ir.model.component for ir in irs] == [
+    "text_encoder",
+    "decoder",
+    "audio_encoder",
+    "audio_decoder",
+  ]
+  t5_ir, dec_ir, enc_ir, adec_ir = irs
+
+  # T5 block 0 holds relative_attention_bias, so 4 layers fold into 2 archetypes (1 + 3).
+  assert t5_ir.layer_folding.original_num_layers == 4
+  assert t5_ir.layer_folding.traced_num_layers == 2
+  t5_unfolded = extract_graph(mgcfg, component="text_encoder", fold_layers=False)
+  assert t5_ir.summary.full_param_count == t5_unfolded.summary.full_param_count
+  assert t5_ir.summary.full_flops == t5_unfolded.summary.full_flops
+
+  assert dec_ir.layer_folding.original_num_layers == 3
+  assert dec_ir.layer_folding.traced_num_layers == 1
+  assert dec_ir.inputs[0].shape == [4, 16]
+  assert dec_ir.inputs[1].shape == [1, 16, 64]
+  assert dec_ir.outputs[0].shape == [4, 16, 64]
+  dec_unfolded = extract_graph(mgcfg, component="decoder", fold_layers=False)
+  assert dec_ir.summary.full_param_count == dec_unfolded.summary.full_param_count
+  assert dec_ir.summary.full_flops == dec_unfolded.summary.full_flops
+
+  for ir in (t5_ir, dec_ir, enc_ir, adec_ir):
+    assert ir.trace.export_strategy == "export_non_strict"
+    _assert_all_static_shapes(ir)
+
+  coll = to_model_explorer_collection(irs)
+  assert len(coll["graphs"]) == 4
+  nd = to_model_explorer_node_data(irs, metric="flops")
+  assert len(nd) == 4

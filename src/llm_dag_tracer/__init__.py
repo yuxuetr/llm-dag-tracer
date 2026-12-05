@@ -24,7 +24,11 @@ from llm_dag_tracer.exporter import (
   write_model_explorer,
   write_model_explorer_node_data,
 )
-from llm_dag_tracer.meta_loader import ComponentKind, load_config_json
+from llm_dag_tracer.meta_loader import (
+  ComponentKind,
+  list_traceable_components,
+  load_config_json,
+)
 from llm_dag_tracer.repo_probe import RepoProbeResult, probe_repository
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
@@ -51,7 +55,7 @@ from llm_dag_tracer.schema import (
   TraceMode,
   WeightSpec,
 )
-from llm_dag_tracer.tracer import trace_model
+from llm_dag_tracer.tracer import trace_components, trace_model
 
 __version__ = "0.4.0"
 
@@ -81,17 +85,21 @@ __all__ = [
   "TraceConfig",
   "TraceMode",
   "WeightSpec",
+  "extract_components",
+  "extract_components_model_explorer_json",
   "extract_from_config_json",
   "extract_graph",
   "extract_graph_json",
   "extract_model_explorer_json",
   "graph_ir_json_schema",
+  "list_traceable_components",
   "probe_repository",
   "to_graph_ir_json",
   "to_model_explorer_collection",
   "to_model_explorer_json",
   "to_model_explorer_node_data",
   "to_model_explorer_node_data_json",
+  "trace_components",
   "trace_model",
   "write_graph_ir",
   "write_model_explorer",
@@ -209,6 +217,80 @@ def extract_model_explorer_json(
     base_model=base_model,
   )
   return to_model_explorer_json(ir, indent=indent)
+
+
+def extract_components(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  components: list[ComponentKind] | None = None,
+  mode: TraceMode = "prefill",
+  granularity: Granularity = "module",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 128,
+  fold_layers: bool = True,
+  dtype: str | None = None,
+  attn_implementation: str = "sdpa",
+  trust_remote_code: bool = False,
+  enrich: bool = True,
+  all_shards: bool = False,
+  base_model: str | Path | None = None,
+) -> list[GraphIR]:
+  """Extracts GraphIRs for all (or selected) sub-components of a composite model."""
+  return trace_components(
+    model_source,
+    components=components,
+    mode=mode,
+    granularity=granularity,
+    batch_size=batch_size,
+    seq_len=seq_len,
+    cache_len=cache_len,
+    fold_layers=fold_layers,
+    dtype=dtype,
+    attn_implementation=attn_implementation,
+    trust_remote_code=trust_remote_code,
+    enrich=enrich,
+    all_shards=all_shards,
+    base_model=base_model,
+  )
+
+
+def extract_components_model_explorer_json(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  components: list[ComponentKind] | None = None,
+  mode: TraceMode = "prefill",
+  granularity: Granularity = "module",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 128,
+  fold_layers: bool = True,
+  dtype: str | None = None,
+  attn_implementation: str = "sdpa",
+  trust_remote_code: bool = False,
+  enrich: bool = True,
+  all_shards: bool = False,
+  base_model: str | Path | None = None,
+  indent: int | None = None,
+) -> str:
+  """Exports multiple sub-components into a single Model Explorer GraphCollection JSON."""
+  irs = extract_components(
+    model_source,
+    components=components,
+    mode=mode,
+    granularity=granularity,
+    batch_size=batch_size,
+    seq_len=seq_len,
+    cache_len=cache_len,
+    fold_layers=fold_layers,
+    dtype=dtype,
+    attn_implementation=attn_implementation,
+    trust_remote_code=trust_remote_code,
+    enrich=enrich,
+    all_shards=all_shards,
+    base_model=base_model,
+  )
+  return to_model_explorer_json(irs, indent=indent)
 
 
 def extract_from_config_json(

@@ -23,7 +23,7 @@ from llm_dag_tracer.exporter import (
   write_model_explorer_node_data,
 )
 from llm_dag_tracer.schema import GraphIR, TraceMode
-from llm_dag_tracer.tracer import trace_model
+from llm_dag_tracer.tracer import trace_components, trace_model
 
 CliMode = Literal["prefill", "decode", "both"]
 
@@ -60,9 +60,20 @@ def _build_parser() -> argparse.ArgumentParser:
   )
   extract_cmd.add_argument(
     "--component",
-    choices=("text", "vision", "audio", "auto"),
+    choices=(
+      "text",
+      "vision",
+      "audio",
+      "encoder",
+      "decoder",
+      "text_encoder",
+      "audio_encoder",
+      "audio_decoder",
+      "auto",
+      "all",
+    ),
     default="text",
-    help="Sub-model component to trace on multimodal configs (default: text).",
+    help="Sub-model component to trace ('all' exports every sub-component into one GraphCollection; default: text).",
   )
   extract_cmd.add_argument(
     "--granularity",
@@ -235,31 +246,57 @@ def _run_extract(args: argparse.Namespace) -> int:
 
   traced_irs: list[GraphIR] = []
   for mode in modes:
-    ir = trace_model(
-      args.model,
-      mode=mode,
-      component=args.component,
-      granularity=args.granularity,
-      batch_size=args.batch_size,
-      seq_len=args.seq_len,
-      cache_len=args.cache_len,
-      fold_layers=not args.no_fold_layers,
-      dtype=args.dtype,
-      attn_implementation=args.attn_impl,
-      trust_remote_code=args.trust_remote_code,
-      enrich=not args.no_enrich,
-      all_shards=args.all_shards,
-      base_model=args.base_model,
-    )
-    traced_irs.append(ir)
-    _print_summary(ir)
-
-    if args.format in ("both", "ir"):
-      ir_name = (
-        f"graph_ir_{mode}.json" if len(modes) > 1 else "graph_ir.json"
+    if args.component == "all":
+      batch_irs = trace_components(
+        args.model,
+        mode=mode,
+        granularity=args.granularity,
+        batch_size=args.batch_size,
+        seq_len=args.seq_len,
+        cache_len=args.cache_len,
+        fold_layers=not args.no_fold_layers,
+        dtype=args.dtype,
+        attn_implementation=args.attn_impl,
+        trust_remote_code=args.trust_remote_code,
+        enrich=not args.no_enrich,
+        all_shards=args.all_shards,
+        base_model=args.base_model,
       )
-      ir_path = write_graph_ir(ir, out_dir / ir_name, indent=indent)
-      print(f"  wrote : {ir_path}")
+    else:
+      batch_irs = [
+        trace_model(
+          args.model,
+          mode=mode,
+          component=args.component,
+          granularity=args.granularity,
+          batch_size=args.batch_size,
+          seq_len=args.seq_len,
+          cache_len=args.cache_len,
+          fold_layers=not args.no_fold_layers,
+          dtype=args.dtype,
+          attn_implementation=args.attn_impl,
+          trust_remote_code=args.trust_remote_code,
+          enrich=not args.no_enrich,
+          all_shards=args.all_shards,
+          base_model=args.base_model,
+        )
+      ]
+    multi_out = args.component == "all" or len(modes) > 1
+    for ir in batch_irs:
+      traced_irs.append(ir)
+      _print_summary(ir)
+
+      if args.format in ("both", "ir"):
+        if args.component == "all" and len(modes) > 1:
+          ir_name = f"graph_ir_{ir.model.component}_{mode}.json"
+        elif args.component == "all":
+          ir_name = f"graph_ir_{ir.model.component}.json"
+        elif multi_out:
+          ir_name = f"graph_ir_{mode}.json"
+        else:
+          ir_name = "graph_ir.json"
+        ir_path = write_graph_ir(ir, out_dir / ir_name, indent=indent)
+        print(f"  wrote : {ir_path}")
 
   if args.format in ("both", "model-explorer"):
     me_path = write_model_explorer(

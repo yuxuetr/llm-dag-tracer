@@ -27,6 +27,8 @@ from llm_dag_tracer.schema import (
   SafetensorsDtypeStat,
   TokenizerInfo,
   WeightSpec,
+  find_folded_layer_segment,
+  match_folded_layer_namespace,
   normalize_safetensors_dtype,
   tensor_bytes,
 )
@@ -37,10 +39,6 @@ _MAX_SAMPLE_EXTRA_KEYS = 16
 _MAX_SPECIAL_TOKENS_LIST = 64
 _MAX_REASONABLE_CONTEXT_LEN = 1_000_000_000_000
 _MAX_FALLBACK_SHARD_WORKERS = 8
-
-_LAYER_SEGMENT_RE = re.compile(
-  r"(^|\.)(layers|h|blocks|decoder_layers)\.(\d+)(\.|$)"
-)
 
 _QUANT_AUX_SUFFIXES = (
   ".weight_scale_inv",
@@ -85,6 +83,7 @@ _EMBEDDING_SUFFIXES = (
   "embed_tokens.weight",
   "word_embeddings.weight",
   "wte.weight",
+  "shared.weight",
 )
 
 
@@ -538,13 +537,12 @@ def _is_quant_aux_key(key: str) -> bool:
 def _remap_folded_fqn(fqn: str, traced_to_orig: dict[int, int]) -> str:
   if not traced_to_orig:
     return fqn
-
-  def _replace(match: re.Match[str]) -> str:
-    idx = int(match.group(3))
-    mapped = traced_to_orig.get(idx, idx)
-    return f"{match.group(1)}{match.group(2)}.{mapped}{match.group(4)}"
-
-  return _LAYER_SEGMENT_RE.sub(_replace, fqn, count=1)
+  seg = find_folded_layer_segment(fqn)
+  if seg is None:
+    return fqn
+  prefix, idx, _token, seg_end = seg
+  mapped = traced_to_orig.get(idx, idx)
+  return f"{prefix}{mapped}{fqn[seg_end:]}"
 
 
 def _apply_prefix(fqn: str, prefix: str) -> str:
@@ -731,7 +729,7 @@ def _match_single_weight(
         return "fused_or_packed", dtype, None, total_b
 
   if has_embedding and w.fqn.endswith(
-    ("lm_head.weight", "embed_out.weight", "proj_out.weight")
+    ("lm_head.weight", "embed_out.weight", "proj_out.weight", "encoder.embed_tokens.weight")
   ):
     return "tied", None, None, None
 
@@ -739,9 +737,9 @@ def _match_single_weight(
 
 
 def _prefix_group_label(key: str) -> str:
-  match = _LAYER_SEGMENT_RE.search(key)
-  if match is not None:
-    return key[: match.end(3)]
+  seg = find_folded_layer_segment(key)
+  if seg is not None:
+    return key[: seg[3]]
   parts = key.split(".")
   return ".".join(parts[:2]) if len(parts) >= 2 else parts[0]
 
@@ -844,19 +842,18 @@ def audit_safetensors_against_ir(
   expected_layer_roots: set[str] = set()
   for _, remapped in remapped_pairs:
     for cand in _expand_lookup_forms(remapped, prefix):
-      m = _LAYER_SEGMENT_RE.search(cand)
-      if m is not None:
-        expected_layer_roots.add(cand[: m.start(3)])
+      seg = find_folded_layer_segment(cand)
+      if seg is not None:
+        expected_layer_roots.add(seg[0])
 
   for key in sorted(all_ckpt_keys):
     if _is_quant_aux_key(key):
       quant_aux_count += 1
       continue
     if orig_layers > 0:
-      m = _LAYER_SEGMENT_RE.search(key)
-      if m is not None:
-        layer_root = key[: m.start(3)]
-        layer_idx = int(m.group(3))
+      seg = find_folded_layer_segment(key)
+      if seg is not None:
+        layer_root, layer_idx, _token, _end = seg
         if layer_root in expected_layer_roots and layer_idx >= orig_layers:
           extra_layers.add(layer_idx)
           extra_prefix_counts[_prefix_group_label(key)] += 1
@@ -1310,12 +1307,9 @@ def _module_matches_pattern(label: str, module_path: str, pattern: str) -> bool:
 def _node_repeat_scale(namespace: str, repeat_by_layer: dict[int, int]) -> int:
   if not namespace or not repeat_by_layer:
     return 1
-  for seg in namespace.split("/"):
-    if "." not in seg:
-      continue
-    prefix, suffix = seg.rsplit(".", 1)
-    if prefix in ("layers", "h", "blocks", "decoder_layers") and suffix.isdigit():
-      return repeat_by_layer.get(int(suffix), 1)
+  matched = match_folded_layer_namespace(namespace)
+  if matched is not None:
+    return repeat_by_layer.get(matched[0], 1)
   return 1
 
 

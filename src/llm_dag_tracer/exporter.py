@@ -17,6 +17,7 @@ from llm_dag_tracer.schema import (
   QuantizationInfo,
   SafetensorsAudit,
   TokenizerInfo,
+  match_folded_layer_namespace,
 )
 
 NodeDataMetric = Literal["flops", "activation_bytes"]
@@ -323,16 +324,9 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
   # Match actual layer group prefix present in node namespaces (e.g. "model/layers.0").
   layer_ns_by_idx: dict[int, str] = {}
   for node in ir.nodes:
-    if not node.namespace:
-      continue
-    parts = node.namespace.split("/")
-    for pos, segment in enumerate(parts):
-      if "." not in segment:
-        continue
-      prefix, suffix = segment.rsplit(".", 1)
-      if prefix in ("layers", "h", "blocks", "decoder_layers") and suffix.isdigit():
-        idx = int(suffix)
-        layer_ns_by_idx.setdefault(idx, "/".join(parts[: pos + 1]))
+    matched = match_folded_layer_namespace(node.namespace)
+    if matched is not None:
+      layer_ns_by_idx.setdefault(matched[0], matched[1])
 
   for mapping in ir.layer_folding.mappings:
     ns = layer_ns_by_idx.get(mapping.traced_layer_idx)
@@ -454,6 +448,24 @@ def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict
   }
 
 
+def _unique_graph_ids(ir_list: list[GraphIR]) -> list[str]:
+  base_ids = [_graph_id(ir) for ir in ir_list]
+  counts = collections.Counter(base_ids)
+  seen: collections.Counter[str] = collections.Counter()
+  resolved: list[str] = []
+  for ir, gid in zip(ir_list, base_ids, strict=True):
+    if counts[gid] == 1:
+      resolved.append(gid)
+      continue
+    candidate = f"{ir.model.component}_{ir.trace.mode}_{ir.trace.granularity}"
+    seen[candidate] += 1
+    if seen[candidate] == 1:
+      resolved.append(candidate)
+    else:
+      resolved.append(f"{candidate}_{seen[candidate]}")
+  return resolved
+
+
 def to_model_explorer_collection(
   irs: GraphIR | list[GraphIR],
   label: str | None = None,
@@ -463,9 +475,13 @@ def to_model_explorer_collection(
   if not ir_list:
     raise ValueError("At least one GraphIR is required to build a GraphCollection.")
   collection_label = label or ir_list[0].model.model_id.replace("/", "_")
+  graph_ids = _unique_graph_ids(ir_list)
   return {
     "label": collection_label,
-    "graphs": [ir_to_model_explorer_graph(ir) for ir in ir_list],
+    "graphs": [
+      ir_to_model_explorer_graph(ir, graph_id=gid)
+      for ir, gid in zip(ir_list, graph_ids, strict=True)
+    ],
   }
 
 
@@ -528,7 +544,8 @@ def to_model_explorer_node_data(
     raise ValueError(f"Unsupported NodeData metric: {metric}")
 
   graphs_data: dict[str, Any] = {}
-  for ir in ir_list:
+  graph_ids = _unique_graph_ids(ir_list)
+  for ir, gid in zip(ir_list, graph_ids, strict=True):
     results: dict[str, dict[str, int]] = {}
     for node in ir.nodes:
       if node.kind != "op":
@@ -536,7 +553,7 @@ def to_model_explorer_node_data(
       val = node.flops if metric == "flops" else node.activation_bytes
       if val > 0:
         results[node.id] = {"value": val}
-    graphs_data[_graph_id(ir)] = {
+    graphs_data[gid] = {
       "name": display_name,
       "results": results,
       "gradient": list(_HEATMAP_GRADIENT),

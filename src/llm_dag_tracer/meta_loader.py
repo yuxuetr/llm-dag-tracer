@@ -8,9 +8,8 @@ import importlib
 import inspect
 import json
 import math
-import re
 import types
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -22,7 +21,9 @@ from transformers import (
   AutoModel,
   AutoModelForCausalLM,
   AutoModelForSpeechSeq2Seq,
+  MusicgenForCausalLM,
   PretrainedConfig,
+  T5EncoderModel,
 )
 from transformers.cache_utils import (
   CacheLayerMixin,
@@ -36,12 +37,23 @@ from llm_dag_tracer.schema import (
   ModelMetadata,
   QuantizationInfo,
   TraceMode,
+  find_folded_layer_segment,
   normalize_dtype,
   tensor_bytes,
   tensor_numel,
 )
 
-ComponentKind = Literal["text", "vision", "audio", "auto"]
+ComponentKind = Literal[
+  "text",
+  "vision",
+  "audio",
+  "encoder",
+  "decoder",
+  "text_encoder",
+  "audio_encoder",
+  "audio_decoder",
+  "auto",
+]
 
 _DTYPE_MAP: dict[str, torch.dtype] = {
   "float32": torch.float32,
@@ -51,8 +63,6 @@ _DTYPE_MAP: dict[str, torch.dtype] = {
   "bfloat16": torch.bfloat16,
   "float64": torch.float64,
 }
-
-_LAYER_INDEX_RE = re.compile(r"(?:^|\.)(?:layers|h|blocks|decoder_layers)\.(\d+)(?:\.|$)")
 
 
 @contextlib.contextmanager
@@ -288,10 +298,66 @@ def _find_nested_subconfig(
   return None
 
 
+def _is_audio_seq2seq_config(cfg: PretrainedConfig) -> bool:
+  enc = getattr(cfg, "encoder_layers", None)
+  dec = getattr(cfg, "decoder_layers", None)
+  return (
+    _is_mel_audio_config(cfg)
+    and isinstance(enc, int)
+    and enc > 0
+    and isinstance(dec, int)
+    and dec > 0
+  )
+
+
+def _is_composite_audio_gen_config(cfg: PretrainedConfig) -> bool:
+  return isinstance(getattr(cfg, "audio_encoder", None), PretrainedConfig) and isinstance(
+    getattr(cfg, "decoder", None), PretrainedConfig
+  )
+
+
+def _is_t5_family_config(cfg: PretrainedConfig) -> bool:
+  return str(getattr(cfg, "model_type", "")) in ("t5", "mt5", "umt5", "longt5")
+
+
+def list_traceable_components(root_config: PretrainedConfig) -> list[str]:
+  """Returns ordered sub-component names for multi-graph `--component all` export."""
+  if _is_composite_audio_gen_config(root_config):
+    comps: list[str] = []
+    if isinstance(getattr(root_config, "text_encoder", None), PretrainedConfig):
+      comps.append("text_encoder")
+    comps.append("decoder")
+    comps.append("audio_encoder")
+    audio_enc = getattr(root_config, "audio_encoder", None)
+    if isinstance(audio_enc, PretrainedConfig) and _is_waveform_codec_config(audio_enc):
+      comps.append("audio_decoder")
+    return comps
+
+  if _is_audio_seq2seq_config(root_config):
+    return ["encoder", "decoder"]
+
+  if _is_waveform_codec_config(root_config):
+    return ["audio_encoder", "audio_decoder"]
+
+  multi: list[str] = []
+  for attr in ("text_config", "language_config", "llm_config"):
+    if _find_nested_subconfig(root_config, attr) is not None:
+      multi.append("text")
+      break
+  if _find_nested_subconfig(root_config, "vision_config") is not None:
+    multi.append("vision")
+  if _find_nested_subconfig(root_config, "audio_config") is not None:
+    multi.append("audio")
+  if multi:
+    return multi
+
+  return ["auto"]
+
+
 def select_component_config(
   root_config: PretrainedConfig, component: ComponentKind = "text"
 ) -> tuple[PretrainedConfig, str]:
-  """Selects text, vision, or audio sub-config from composite multimodal configs."""
+  """Selects text, vision, audio, encoder, or decoder sub-config from root_config."""
   if component == "vision":
     sub = _find_nested_subconfig(root_config, "vision_config")
     if sub is not None:
@@ -302,30 +368,82 @@ def select_component_config(
       f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no vision_config."
     )
 
-  if component == "audio":
+  if component in ("audio", "audio_encoder"):
     for attr in ("audio_config", "audio_encoder"):
       sub = _find_nested_subconfig(root_config, attr)
       if sub is not None:
-        return _inherit_root_dtype(sub, root_config), "audio"
+        return _inherit_root_dtype(sub, root_config), component
     if _is_standalone_audio_config(root_config):
-      return copy.deepcopy(root_config), "audio"
+      return copy.deepcopy(root_config), component
     raise ValueError(
       f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no audio_config or audio_encoder."
     )
 
+  if component == "audio_decoder":
+    sub = _find_nested_subconfig(root_config, "audio_encoder")
+    if sub is not None and _is_waveform_codec_config(sub):
+      return _inherit_root_dtype(sub, root_config), "audio_decoder"
+    if _is_waveform_codec_config(root_config):
+      return copy.deepcopy(root_config), "audio_decoder"
+    raise ValueError(
+      f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no audio codec decoder."
+    )
+
+  if component == "encoder":
+    if _is_audio_seq2seq_config(root_config) or _is_standalone_audio_config(root_config):
+      return copy.deepcopy(root_config), "encoder"
+    if _is_t5_family_config(root_config):
+      return copy.deepcopy(root_config), "text_encoder"
+    for attr in ("audio_config", "audio_encoder"):
+      sub = _find_nested_subconfig(root_config, attr)
+      if sub is not None:
+        return _inherit_root_dtype(sub, root_config), "encoder"
+    if isinstance(getattr(root_config, "text_encoder", None), PretrainedConfig):
+      return _inherit_root_dtype(root_config.text_encoder, root_config), "text_encoder"
+    raise ValueError(
+      f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no encoder component."
+    )
+
+  if component == "decoder":
+    if _is_composite_audio_gen_config(root_config):
+      return _inherit_root_dtype(root_config.decoder, root_config), "decoder"
+    if _is_audio_seq2seq_config(root_config):
+      return copy.deepcopy(root_config), "decoder"
+    if _is_waveform_codec_config(root_config):
+      return copy.deepcopy(root_config), "audio_decoder"
+    raise ValueError(
+      f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no decoder component."
+    )
+
+  if component == "text_encoder":
+    sub = _find_nested_subconfig(root_config, "text_encoder")
+    if sub is not None:
+      return _inherit_root_dtype(sub, root_config), "text_encoder"
+    if _is_t5_family_config(root_config):
+      return copy.deepcopy(root_config), "text_encoder"
+    raise ValueError(
+      f"Config '{getattr(root_config, 'model_type', 'unknown')}' has no text_encoder."
+    )
+
   if component in ("text", "auto"):
+    if _is_composite_audio_gen_config(root_config):
+      if component == "text" and isinstance(
+        getattr(root_config, "text_encoder", None), PretrainedConfig
+      ):
+        return _inherit_root_dtype(root_config.text_encoder, root_config), "text_encoder"
+      return _inherit_root_dtype(root_config.decoder, root_config), "decoder"
     for attr in ("text_config", "language_config", "llm_config"):
       sub = _find_nested_subconfig(root_config, attr)
       if sub is not None:
         return _inherit_root_dtype(sub, root_config), "text"
+    if component == "text" and _is_audio_seq2seq_config(root_config):
+      return copy.deepcopy(root_config), "decoder"
     if component == "auto" and _is_standalone_vision_config(root_config):
       return copy.deepcopy(root_config), "vision"
     if component == "auto" and _is_standalone_audio_config(root_config):
       return copy.deepcopy(root_config), "audio"
-    if component == "auto":
-      audio_sub = _find_nested_subconfig(root_config, "audio_encoder")
-      if audio_sub is not None:
-        return _inherit_root_dtype(audio_sub, root_config), "audio"
+    if _is_t5_family_config(root_config):
+      return copy.deepcopy(root_config), "text_encoder"
     return copy.deepcopy(root_config), "text"
 
   raise ValueError(f"Unsupported component: {component}")
@@ -348,6 +466,9 @@ def _get_num_experts(config: PretrainedConfig) -> int | None:
 
 
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
+  # Standard T5/mT5/LongT5 instantiate relative_attention_bias exclusively on block 0.
+  if str(getattr(config, "model_type", "")) in ("t5", "mt5", "longt5"):
+    return "relative_bias_attention" if idx == 0 else "full_attention"
   layer_types = getattr(config, "layer_types", None)
   if isinstance(layer_types, list) and idx < len(layer_types):
     return str(layer_types[idx])
@@ -384,15 +505,24 @@ def _has_kv_sharing(config: PretrainedConfig) -> bool:
 
 
 def plan_layer_folding(
-  config: PretrainedConfig, fold_layers: bool = True
+  config: PretrainedConfig,
+  fold_layers: bool = True,
+  *,
+  layer_attr: str | None = None,
 ) -> tuple[PretrainedConfig, LayerFoldingInfo]:
   """Folds repeated identical layers into unique representative archetypes.
 
   Keeps all width dimensions (hidden_size, heads, intermediate_size, vocab_size,
   num_experts) 100% intact while reducing layer count to unique layer archetypes.
+  When `layer_attr` is provided (e.g. `"encoder_layers"` or `"decoder_layers"` on
+  Whisper), only that specific stack attribute is read and folded.
   """
   traced_cfg = copy.deepcopy(config)
-  num_layers = _get_num_layers(config)
+  if layer_attr is not None:
+    raw_count = getattr(config, layer_attr, None)
+    num_layers = raw_count if isinstance(raw_count, int) and raw_count > 0 else 0
+  else:
+    num_layers = _get_num_layers(config)
   if num_layers <= 0:
     return traced_cfg, LayerFoldingInfo(
       folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
@@ -458,9 +588,12 @@ def plan_layer_folding(
   ]
   traced_num = len(mappings)
 
-  for attr in ("num_hidden_layers", "num_layers", "n_layer"):
-    if hasattr(traced_cfg, attr) and isinstance(getattr(traced_cfg, attr), int):
-      setattr(traced_cfg, attr, traced_num)
+  if layer_attr is not None:
+    setattr(traced_cfg, layer_attr, traced_num)
+  else:
+    for attr in ("num_hidden_layers", "num_layers", "n_layer"):
+      if hasattr(traced_cfg, attr) and isinstance(getattr(traced_cfg, attr), int):
+        setattr(traced_cfg, attr, traced_num)
 
   if isinstance(getattr(traced_cfg, "layer_types", None), list):
     traced_cfg.layer_types = [attn_by_key[k] for k in order]
@@ -597,7 +730,7 @@ def _is_quantized_param(
 
 
 def compute_param_stats(
-  model: nn.Module,
+  model: nn.Module | Sequence[nn.Module],
   folding: LayerFoldingInfo,
   quantization: QuantizationInfo | None = None,
 ) -> tuple[int, int, int, int, int | None]:
@@ -606,6 +739,9 @@ def compute_param_stats(
   Deduplicates shared/tied parameters (e.g. embed_tokens & lm_head) while
   scaling each traced representative layer by its exact repeat_count.
   """
+  modules: Sequence[nn.Module] = (
+    [model] if isinstance(model, nn.Module) else list(model)
+  )
   repeat_by_layer = {m.traced_layer_idx: m.repeat_count for m in folding.mappings}
   seen_ids: set[int] = set()
   traced_count = 0
@@ -615,33 +751,33 @@ def compute_param_stats(
   quant_bytes_acc = 0
   quant_bits = quantization.bits if quantization is not None else None
 
-  for fqn, param in model.named_parameters():
-    pid = id(param)
-    if pid in seen_ids:
-      continue
-    seen_ids.add(pid)
-    shape = list(param.shape)
-    dtype = normalize_dtype(param.dtype)
-    numel = tensor_numel(shape)
-    nbytes = tensor_bytes(shape, dtype)
-    traced_count += numel
-    traced_bytes += nbytes
+  for mod in modules:
+    for fqn, param in mod.named_parameters():
+      pid = id(param)
+      if pid in seen_ids:
+        continue
+      seen_ids.add(pid)
+      shape = list(param.shape)
+      dtype = normalize_dtype(param.dtype)
+      numel = tensor_numel(shape)
+      nbytes = tensor_bytes(shape, dtype)
+      traced_count += numel
+      traced_bytes += nbytes
 
-    scale = 1
-    if folding.folded:
-      match = _LAYER_INDEX_RE.search(fqn)
-      if match:
-        layer_idx = int(match.group(1))
-        scale = repeat_by_layer.get(layer_idx, 1)
-    full_count += numel * scale
-    full_bytes += nbytes * scale
+      scale = 1
+      if folding.folded:
+        seg = find_folded_layer_segment(fqn)
+        if seg is not None:
+          scale = repeat_by_layer.get(seg[1], 1)
+      full_count += numel * scale
+      full_bytes += nbytes * scale
 
-    if quantization is not None and quant_bits is not None:
-      if _is_quantized_param(fqn, shape, quantization):
-        param_q_bytes = int(numel * quant_bits / 8)
-      else:
-        param_q_bytes = nbytes
-      quant_bytes_acc += param_q_bytes * scale
+      if quantization is not None and quant_bits is not None:
+        if _is_quantized_param(fqn, shape, quantization):
+          param_q_bytes = int(numel * quant_bits / 8)
+        else:
+          param_q_bytes = nbytes
+        quant_bytes_acc += param_q_bytes * scale
 
   estimated_quant_bytes = quant_bytes_acc if quant_bits is not None else None
   return traced_count, traced_bytes, full_count, full_bytes, estimated_quant_bytes
@@ -654,6 +790,8 @@ def build_model_metadata(
   resolved_dtype: torch.dtype,
   root_config: PretrainedConfig | None = None,
   quantization: QuantizationInfo | None = None,
+  *,
+  is_decoder_subcomponent: bool = False,
 ) -> ModelMetadata:
   """Extracts structured ModelMetadata from the original unfolded config."""
   archs = list(getattr(original_config, "architectures", None) or [])
@@ -663,26 +801,48 @@ def build_model_metadata(
   hidden_size = getattr(original_config, "hidden_size", None) or getattr(
     original_config, "d_model", None
   )
-  num_heads = getattr(original_config, "num_attention_heads", None)
-  head_dim = getattr(original_config, "head_dim", None)
+  if is_decoder_subcomponent and isinstance(
+    getattr(original_config, "decoder_attention_heads", None), int
+  ):
+    num_heads: int | None = int(original_config.decoder_attention_heads)
+  else:
+    num_heads = getattr(original_config, "num_attention_heads", None)
+  head_dim = getattr(original_config, "head_dim", None) or getattr(
+    original_config, "d_kv", None
+  )
   if head_dim is None and isinstance(hidden_size, int) and isinstance(num_heads, int) and num_heads > 0:
     head_dim = hidden_size // num_heads
 
-  num_kv_heads = getattr(original_config, "num_key_value_heads", None)
+  num_kv_heads = (
+    num_heads
+    if is_decoder_subcomponent
+    and isinstance(getattr(original_config, "decoder_attention_heads", None), int)
+    else getattr(original_config, "num_key_value_heads", None)
+  )
   if num_kv_heads is None and isinstance(num_heads, int):
     num_kv_heads = num_heads
 
-  num_layers = _get_num_layers(original_config) or None
+  if is_decoder_subcomponent and isinstance(
+    getattr(original_config, "decoder_layers", None), int
+  ):
+    num_layers: int | None = int(original_config.decoder_layers)
+  else:
+    num_layers = _get_num_layers(original_config) or None
   layer_types = list(getattr(original_config, "layer_types", None) or [])
   if quantization is None:
     quantization = extract_quantization_info(original_config, root_config)
 
-  intermediate_size = (
-    getattr(original_config, "intermediate_size", None)
-    or getattr(original_config, "encoder_ffn_dim", None)
-    or getattr(original_config, "ffn_dim", None)
-    or getattr(original_config, "d_ff", None)
-  )
+  if is_decoder_subcomponent and isinstance(
+    getattr(original_config, "decoder_ffn_dim", None), int
+  ):
+    intermediate_size: int | None = int(original_config.decoder_ffn_dim)
+  else:
+    intermediate_size = (
+      getattr(original_config, "intermediate_size", None)
+      or getattr(original_config, "encoder_ffn_dim", None)
+      or getattr(original_config, "ffn_dim", None)
+      or getattr(original_config, "d_ff", None)
+    )
 
   return ModelMetadata(
     model_id=model_id,
@@ -1308,6 +1468,183 @@ def _build_audio_wrapper_and_inputs(
   )
 
 
+class Seq2SeqDecoderWrapper(nn.Module):
+  """Explicit wrapper for speech/audio encoder-decoder decoders (e.g. Whisper + proj_out)."""
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.m = model
+
+  def forward(
+    self,
+    decoder_input_ids: torch.Tensor,
+    encoder_hidden_states: torch.Tensor,
+  ) -> torch.Tensor:
+    decoder = self.m.get_decoder()
+    dec_out = decoder(
+      input_ids=decoder_input_ids,
+      encoder_hidden_states=encoder_hidden_states,
+      use_cache=False,
+    )
+    hidden = (
+      dec_out.last_hidden_state
+      if hasattr(dec_out, "last_hidden_state")
+      else dec_out[0]
+    )
+    proj = getattr(self.m, "proj_out", None) or getattr(self.m, "lm_head", None)
+    if callable(proj):
+      return proj(hidden)
+    return hidden
+
+
+class AudioCodecDecoderWrapper(nn.Module):
+  """Explicit wrapper for neural audio codec `.decode(...)` (EnCodec and Mimi)."""
+
+  def __init__(self, model: nn.Module, *, expects_scales: bool) -> None:
+    super().__init__()
+    self.m = model
+    self._expects_scales = expects_scales
+
+  def forward(
+    self,
+    audio_codes: torch.Tensor,
+    *rest: torch.Tensor,
+  ) -> torch.Tensor:
+    if self._expects_scales and rest:
+      out = self.m.decode(audio_codes=audio_codes, audio_scales=rest[0])
+    else:
+      out = self.m.decode(audio_codes=audio_codes)
+    if hasattr(out, "audio_values"):
+      return out.audio_values
+    if isinstance(out, torch.Tensor):
+      return out
+    return out[0]
+
+
+class TextEncoderWrapper(nn.Module):
+  """Explicit wrapper for encoder-only text backbones (e.g. T5EncoderModel in MusicGen)."""
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.m = model
+
+  def forward(
+    self, input_ids: torch.Tensor, attention_mask: torch.Tensor
+  ) -> torch.Tensor:
+    out = self.m(input_ids=input_ids, attention_mask=attention_mask)
+    if hasattr(out, "last_hidden_state"):
+      return out.last_hidden_state
+    return out[0]
+
+
+class MusicgenDecoderWrapper(nn.Module):
+  """Explicit wrapper for multi-codebook MusicGen autoregressive decoder."""
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.m = model
+
+  def forward(
+    self,
+    input_ids: torch.Tensor,
+    encoder_hidden_states: torch.Tensor,
+  ) -> torch.Tensor:
+    out = self.m(
+      input_ids=input_ids,
+      encoder_hidden_states=encoder_hidden_states,
+      use_cache=False,
+    )
+    return out.logits if hasattr(out, "logits") else out[0]
+
+
+def _resolve_codec_frame_count(
+  traced_cfg: PretrainedConfig, sampling_rate: int
+) -> int:
+  cfg_sr = _scalar_int(getattr(traced_cfg, "sampling_rate", sampling_rate), sampling_rate)
+  frame_rate = getattr(traced_cfg, "frame_rate", None)
+  if isinstance(frame_rate, (int, float)) and frame_rate > 0 and cfg_sr > 0:
+    return max(1, math.ceil(sampling_rate * float(frame_rate) / cfg_sr))
+  ratios = getattr(traced_cfg, "upsampling_ratios", None)
+  if isinstance(ratios, (list, tuple)) and ratios:
+    hop = max(1, math.prod(int(r) for r in ratios))
+    return max(1, math.ceil(sampling_rate / hop))
+  return 75
+
+
+def _build_codec_decoder_wrapper_and_inputs(
+  model: nn.Module,
+  traced_cfg: PretrainedConfig,
+  *,
+  batch_size: int,
+  target_dtype: torch.dtype,
+  preprocessor_config: dict[str, Any] | None = None,
+) -> tuple[nn.Module, tuple[torch.Tensor, ...], list[str], list[str]]:
+  sampling_rate = (
+    _positive_int_from_dict(preprocessor_config, "sampling_rate")
+    or _scalar_int(getattr(traced_cfg, "sampling_rate", 24000), 24000)
+  )
+  num_frames = _resolve_codec_frame_count(traced_cfg, sampling_rate)
+  decode_sig = inspect.signature(model.decode).parameters
+  expects_scales = "audio_scales" in decode_sig
+  if expects_scales:
+    # EnCodec decode expects [nb_chunks, batch_size, num_codebooks, frames] + audio_scales [nb_chunks, batch_size].
+    num_codebooks = 2
+    quantizer = getattr(model, "quantizer", None)
+    target_bws = getattr(traced_cfg, "target_bandwidths", None)
+    if (
+      quantizer is not None
+      and hasattr(quantizer, "get_num_quantizers_for_bandwidth")
+      and isinstance(target_bws, (list, tuple))
+      and target_bws
+    ):
+      num_codebooks = max(
+        1,
+        int(quantizer.get_num_quantizers_for_bandwidth(target_bws[0])),
+      )
+    audio_codes = torch.empty(
+      (1, batch_size, num_codebooks, num_frames), dtype=torch.long, device="meta"
+    )
+    audio_scales = torch.empty(
+      (1, batch_size), dtype=target_dtype, device="meta"
+    )
+    return (
+      AudioCodecDecoderWrapper(model, expects_scales=True),
+      (audio_codes, audio_scales),
+      ["audio_codes", "audio_scales"],
+      ["audio_values"],
+    )
+
+  # Mimi decode expects [batch_size, num_quantizers, frames].
+  num_quantizers = _scalar_int(
+    getattr(traced_cfg, "num_quantizers", getattr(traced_cfg, "num_codebooks", 32)),
+    32,
+  )
+  audio_codes = torch.empty(
+    (batch_size, num_quantizers, num_frames), dtype=torch.long, device="meta"
+  )
+  return (
+    AudioCodecDecoderWrapper(model, expects_scales=False),
+    (audio_codes,),
+    ["audio_codes"],
+    ["audio_values"],
+  )
+
+
+def _codec_param_submodules(
+  model: nn.Module, *, role: Literal["encode", "decode"]
+) -> Sequence[nn.Module]:
+  """Selects only the active codec half + quantizer for exact per-graph parameter counts."""
+  sub_name = "encoder" if role == "encode" else "decoder"
+  subs: list[nn.Module] = []
+  primary = getattr(model, sub_name, None)
+  if isinstance(primary, nn.Module):
+    subs.append(primary)
+  quantizer = getattr(model, "quantizer", None)
+  if isinstance(quantizer, nn.Module):
+    subs.append(quantizer)
+  return subs if subs else [model]
+
+
 @dataclass
 class PreparedModel:
   """Container holding a meta-instantiated model, wrapper, inputs, and metadata."""
@@ -1557,7 +1894,21 @@ def prepare_meta_model(
   comp_cfg, resolved_component = select_component_config(root_cfg, component)
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
 
-  traced_cfg, folding = plan_layer_folding(comp_cfg, fold_layers=fold_layers)
+  is_seq2seq_decoder = resolved_component == "decoder" and _is_audio_seq2seq_config(
+    comp_cfg
+  )
+  is_seq2seq_encoder = resolved_component in ("audio", "audio_encoder", "encoder") and (
+    _is_audio_seq2seq_config(comp_cfg)
+  )
+  layer_attr: str | None = None
+  if is_seq2seq_decoder:
+    layer_attr = "decoder_layers"
+  elif is_seq2seq_encoder:
+    layer_attr = "encoder_layers"
+
+  traced_cfg, folding = plan_layer_folding(
+    comp_cfg, fold_layers=fold_layers, layer_attr=layer_attr
+  )
   if fold_layers and not folding.folded and _has_kv_sharing(comp_cfg):
     warnings.append(
       "Layer folding disabled automatically because config uses num_kv_shared_layers."
@@ -1569,31 +1920,70 @@ def prepare_meta_model(
     traced_cfg._experts_implementation = "batched_mm"
   traced_cfg.dtype = target_dtype
 
+  param_targets: nn.Module | Sequence[nn.Module]
   with init_params_on_meta():
     if resolved_component == "text":
       try:
-        model = AutoModelForCausalLM.from_config(
-          traced_cfg, trust_remote_code=trust_remote_code
-        ).eval()
-      except ValueError:
-        model = AutoModel.from_config(
-          traced_cfg, trust_remote_code=trust_remote_code
-        ).eval()
-    elif resolved_component == "audio":
+        model = _call_from_config_with_attn_fallback(
+          AutoModelForCausalLM, traced_cfg, trust_remote_code=trust_remote_code
+        )
+      except ValueError as exc:
+        if "Unrecognized configuration class" not in str(exc):
+          raise
+        model = _call_from_config_with_attn_fallback(
+          AutoModel, traced_cfg, trust_remote_code=trust_remote_code
+        )
+      param_targets = model
+    elif resolved_component == "text_encoder":
+      if _is_t5_family_config(traced_cfg):
+        traced_cfg._attn_implementation = "eager"
+        model = T5EncoderModel(traced_cfg).eval()
+      else:
+        model = _call_from_config_with_attn_fallback(
+          AutoModel, traced_cfg, trust_remote_code=trust_remote_code
+        )
+      param_targets = model
+    elif is_seq2seq_decoder:
+      model = _call_from_config_with_attn_fallback(
+        AutoModelForSpeechSeq2Seq, traced_cfg, trust_remote_code=trust_remote_code
+      )
+      dec_subs: list[nn.Module] = [model.get_decoder()]
+      proj = getattr(model, "proj_out", None) or getattr(model, "lm_head", None)
+      if isinstance(proj, nn.Module):
+        dec_subs.append(proj)
+      param_targets = dec_subs
+    elif resolved_component == "decoder":
+      if str(getattr(traced_cfg, "model_type", "")) == "musicgen_decoder":
+        model = MusicgenForCausalLM(traced_cfg).eval()
+      else:
+        model = _call_from_config_with_attn_fallback(
+          AutoModelForCausalLM, traced_cfg, trust_remote_code=trust_remote_code
+        )
+      param_targets = model
+    elif resolved_component in ("audio", "audio_encoder", "audio_decoder", "encoder"):
       model = _instantiate_audio_model(
         traced_cfg, trust_remote_code=trust_remote_code
       )
-      if hasattr(traced_cfg, "decoder_layers") and hasattr(model, "get_encoder"):
+      if is_seq2seq_encoder and hasattr(model, "get_encoder"):
         enc = model.get_encoder()
         if isinstance(enc, nn.Module):
           model = enc.eval()
+        param_targets = model
+      elif _is_waveform_codec_config(traced_cfg):
+        role: Literal["encode", "decode"] = (
+          "decode" if resolved_component == "audio_decoder" else "encode"
+        )
+        param_targets = _codec_param_submodules(model, role=role)
+      else:
+        param_targets = model
     else:
-      model = AutoModel.from_config(
-        traced_cfg, trust_remote_code=trust_remote_code
-      ).eval()
+      model = _call_from_config_with_attn_fallback(
+        AutoModel, traced_cfg, trust_remote_code=trust_remote_code
+      )
+      param_targets = model
 
   _cast_floating_params_inplace(model, target_dtype)
-  if resolved_component == "audio":
+  if resolved_component in ("audio", "audio_encoder", "audio_decoder", "encoder"):
     _freeze_static_conv_padding(model)
   quantization = extract_quantization_info(comp_cfg, root_cfg)
   (
@@ -1602,7 +1992,7 @@ def prepare_meta_model(
     full_count,
     full_bytes,
     estimated_quant_bytes,
-  ) = compute_param_stats(model, folding, quantization=quantization)
+  ) = compute_param_stats(param_targets, folding, quantization=quantization)
   move_buffers_to_meta(model)
 
   metadata = build_model_metadata(
@@ -1612,9 +2002,36 @@ def prepare_meta_model(
     resolved_dtype=target_dtype,
     root_config=root_cfg,
     quantization=quantization,
+    is_decoder_subcomponent=is_seq2seq_decoder,
   )
 
-  if resolved_component == "audio":
+  if resolved_component == "audio_decoder":
+    wrapper, example_inputs, in_names, out_names = (
+      _build_codec_decoder_wrapper_and_inputs(
+        model,
+        traced_cfg,
+        batch_size=batch_size,
+        target_dtype=target_dtype,
+        preprocessor_config=preprocessor_config,
+      )
+    )
+    return PreparedModel(
+      wrapper=wrapper,
+      example_inputs=example_inputs,
+      input_names=in_names,
+      output_names=out_names,
+      metadata=metadata,
+      folding=folding,
+      traced_param_count=traced_count,
+      traced_param_bytes=traced_bytes,
+      full_param_count=full_count,
+      full_param_bytes=full_bytes,
+      estimated_quantized_param_bytes=estimated_quant_bytes,
+      warnings=warnings,
+      root_config=root_cfg,
+    )
+
+  if resolved_component in ("audio", "audio_encoder", "encoder"):
     wrapper, example_inputs, in_names, out_names = _build_audio_wrapper_and_inputs(
       model,
       traced_cfg,
@@ -1627,6 +2044,79 @@ def prepare_meta_model(
       example_inputs=example_inputs,
       input_names=in_names,
       output_names=out_names,
+      metadata=metadata,
+      folding=folding,
+      traced_param_count=traced_count,
+      traced_param_bytes=traced_bytes,
+      full_param_count=full_count,
+      full_param_bytes=full_bytes,
+      estimated_quantized_param_bytes=estimated_quant_bytes,
+      warnings=warnings,
+      root_config=root_cfg,
+    )
+
+  if resolved_component == "text_encoder":
+    input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
+    attention_mask = torch.empty(
+      (batch_size, seq_len), dtype=torch.long, device="meta"
+    )
+    return PreparedModel(
+      wrapper=TextEncoderWrapper(model),
+      example_inputs=(input_ids, attention_mask),
+      input_names=["input_ids", "attention_mask"],
+      output_names=["last_hidden_state"],
+      metadata=metadata,
+      folding=folding,
+      traced_param_count=traced_count,
+      traced_param_bytes=traced_bytes,
+      full_param_count=full_count,
+      full_param_bytes=full_bytes,
+      estimated_quantized_param_bytes=estimated_quant_bytes,
+      warnings=warnings,
+      root_config=root_cfg,
+    )
+
+  if is_seq2seq_decoder:
+    max_src = _scalar_int(getattr(traced_cfg, "max_source_positions", 1500), 1500)
+    nb_frames = _positive_int_from_dict(preprocessor_config, "nb_max_frames")
+    enc_len = max(1, nb_frames // 2) if nb_frames is not None else max_src
+    d_model = _scalar_int(
+      getattr(traced_cfg, "d_model", getattr(traced_cfg, "hidden_size", 512)), 512
+    )
+    dec_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
+    enc_states = torch.empty(
+      (batch_size, enc_len, d_model), dtype=target_dtype, device="meta"
+    )
+    return PreparedModel(
+      wrapper=Seq2SeqDecoderWrapper(model),
+      example_inputs=(dec_ids, enc_states),
+      input_names=["decoder_input_ids", "encoder_hidden_states"],
+      output_names=["logits"],
+      metadata=metadata,
+      folding=folding,
+      traced_param_count=traced_count,
+      traced_param_bytes=traced_bytes,
+      full_param_count=full_count,
+      full_param_bytes=full_bytes,
+      estimated_quantized_param_bytes=estimated_quant_bytes,
+      warnings=warnings,
+      root_config=root_cfg,
+    )
+
+  if resolved_component == "decoder":
+    num_codebooks = _scalar_int(getattr(traced_cfg, "num_codebooks", 1), 1)
+    hidden_size = _scalar_int(getattr(traced_cfg, "hidden_size", 1024), 1024)
+    dec_ids = torch.empty(
+      (batch_size * num_codebooks, seq_len), dtype=torch.long, device="meta"
+    )
+    enc_states = torch.empty(
+      (batch_size, seq_len, hidden_size), dtype=target_dtype, device="meta"
+    )
+    return PreparedModel(
+      wrapper=MusicgenDecoderWrapper(model),
+      example_inputs=(dec_ids, enc_states),
+      input_names=["input_ids", "encoder_hidden_states"],
+      output_names=["logits"],
       metadata=metadata,
       folding=folding,
       traced_param_count=traced_count,

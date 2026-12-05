@@ -10,10 +10,17 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from huggingface_hub.errors import HfHubHTTPError
 from torch import fx
 from transformers import PretrainedConfig
 
 from llm_dag_tracer.meta_loader import ComponentKind, PreparedModel, prepare_meta_model
+from llm_dag_tracer.repo_probe import (
+  RepoProbeResult,
+  enrich_graph_ir,
+  format_unsupported_repo_error,
+  probe_repository,
+)
 from llm_dag_tracer.schema import (
   Edge,
   ExportStrategy,
@@ -806,6 +813,16 @@ def _extract_graph_ir(
 _TRACE_LOCK = threading.Lock()
 
 
+def _should_probe_source(model_source: str | Path | dict[str, Any] | PretrainedConfig) -> bool:
+  """Returns True when model_source refers to a repo dir, config.json inside a dir, or HF repo ID."""
+  if not isinstance(model_source, (str, Path)):
+    return False
+  path = Path(str(model_source)).expanduser()
+  if path.is_file():
+    return path.name == "config.json"
+  return True
+
+
 def trace_model(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
@@ -819,9 +836,23 @@ def trace_model(
   dtype: str | None = None,
   attn_implementation: str = "sdpa",
   trust_remote_code: bool = False,
+  enrich: bool = True,
+  all_shards: bool = False,
 ) -> GraphIR:
   """Traces a Hugging Face model config on meta device into a lossless GraphIR."""
   with _TRACE_LOCK:
+    probe: RepoProbeResult | None = None
+    probe_warnings: list[str] = []
+    should_probe = enrich and _should_probe_source(model_source)
+    if should_probe and isinstance(model_source, (str, Path)):
+      try:
+        probe = probe_repository(model_source)
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        probe_warnings.append(f"Skipped repository enrichment ({exc}).")
+      else:
+        if probe.repo_kind in ("diffusers", "gguf", "peft_adapter"):
+          raise ValueError(format_unsupported_repo_error(probe))
+
     prepared = prepare_meta_model(
       model_source,
       mode=mode,
@@ -835,7 +866,7 @@ def trace_model(
       trust_remote_code=trust_remote_code,
     )
     ep, strategy, warnings = _export_program(prepared)
-    return _extract_graph_ir(
+    ir = _extract_graph_ir(
       ep,
       prepared,
       mode=mode,
@@ -845,5 +876,15 @@ def trace_model(
       cache_len=cache_len,
       fold_layers=fold_layers,
       export_strategy=strategy,
-      warnings=warnings,
+      warnings=[*warnings, *probe_warnings],
     )
+    if should_probe and probe is not None and isinstance(model_source, (str, Path)):
+      _, enrich_warnings = enrich_graph_ir(
+        ir,
+        model_source,
+        root_config=prepared.root_config,
+        probe=probe,
+        all_shards=all_shards,
+      )
+      ir.trace.warnings.extend(enrich_warnings)
+    return ir

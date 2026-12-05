@@ -7,7 +7,16 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from llm_dag_tracer.schema import Edge, GraphIR, OpNode, QuantizationInfo
+from llm_dag_tracer.schema import (
+  Edge,
+  GenerationInfo,
+  GraphIR,
+  OpNode,
+  PreprocessorInfo,
+  QuantizationInfo,
+  SafetensorsAudit,
+  TokenizerInfo,
+)
 
 NodeDataMetric = Literal["flops", "activation_bytes"]
 
@@ -128,6 +137,84 @@ def format_quantization_summary(q: QuantizationInfo) -> str:
   return q.quant_method
 
 
+def format_safetensors_summary(audit: SafetensorsAudit) -> str:
+  """Formats SafetensorsAudit into a concise summary with exact disk size and dtypes."""
+  shard_desc = (
+    f"{audit.parsed_shards}/{audit.num_shards} shards"
+    if audit.sharded
+    else "1 file"
+  )
+  parts = [f"{_format_bytes(audit.total_bytes)} ({shard_desc}, {audit.total_tensors} tensors)"]
+  if audit.dtype_breakdown:
+    dt_str = ", ".join(
+      f"{d.dtype}:{_format_bytes(d.bytes)}" for d in audit.dtype_breakdown[:4]
+    )
+    parts.append(dt_str)
+  audit_bits = [f"matched={audit.matched_traced_weights}"]
+  if audit.fused_or_packed_traced_weights:
+    audit_bits.append(f"packed/moe={audit.fused_or_packed_traced_weights}")
+  if audit.tied_traced_weights:
+    audit_bits.append(f"tied={audit.tied_traced_weights}")
+  if audit.missing_traced_weights:
+    audit_bits.append(f"missing={len(audit.missing_traced_weights)}")
+  parts.append(" ".join(audit_bits))
+  return " | ".join(parts)
+
+
+def format_preprocessor_summary(pre: PreprocessorInfo) -> str:
+  """Formats PreprocessorInfo into a compact human-readable label."""
+  parts: list[str] = []
+  kind = pre.image_processor_type or pre.feature_extractor_type or pre.processor_class
+  if kind:
+    parts.append(kind)
+  if pre.min_pixels is not None or pre.max_pixels is not None:
+    parts.append(f"pixels={pre.min_pixels or '?'}..{pre.max_pixels or '?'}")
+  elif pre.size:
+    size_str = "x".join(str(v) for v in pre.size.values())
+    parts.append(f"size={size_str}")
+  if pre.patch_size is not None:
+    parts.append(f"patch={pre.patch_size}")
+  if pre.merge_size is not None:
+    parts.append(f"merge={pre.merge_size}")
+  if pre.sampling_rate is not None:
+    parts.append(f"sr={pre.sampling_rate}Hz")
+  if pre.feature_size is not None:
+    parts.append(f"feats={pre.feature_size}")
+  return ", ".join(parts) if parts else pre.source_file
+
+
+def format_generation_summary(gen: GenerationInfo) -> str:
+  """Formats GenerationInfo into a compact sampling/EOS summary."""
+  parts: list[str] = []
+  if gen.do_sample is not None:
+    parts.append(f"sample={gen.do_sample}")
+  if gen.temperature is not None:
+    parts.append(f"temp={gen.temperature}")
+  if gen.top_p is not None:
+    parts.append(f"top_p={gen.top_p}")
+  if gen.top_k is not None:
+    parts.append(f"top_k={gen.top_k}")
+  if gen.eos_token_id:
+    parts.append(f"eos={gen.eos_token_id}")
+  return ", ".join(parts)
+
+
+def format_tokenizer_summary(tok: TokenizerInfo) -> str:
+  """Formats TokenizerInfo distinguishing added vs special token counts."""
+  parts: list[str] = []
+  if tok.tokenizer_class:
+    parts.append(tok.tokenizer_class)
+  if tok.added_tokens_count or tok.special_tokens_count:
+    parts.append(
+      f"added={tok.added_tokens_count}, special={tok.special_tokens_count}"
+    )
+  if tok.model_max_length is not None:
+    parts.append(f"max_len={tok.model_max_length}")
+  if tok.has_chat_template:
+    parts.append("chat_template=yes")
+  return ", ".join(parts)
+
+
 def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
   """Builds Model Explorer groupNodeAttributes for root graph info and folded layers."""
   root_attrs: dict[str, str] = {
@@ -162,6 +249,34 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
       root_attrs["estimated_quantized_size"] = _format_bytes(
         ir.summary.estimated_quantized_param_bytes
       )
+  if ir.enrichment is not None:
+    enr = ir.enrichment
+    root_attrs["repo_kind"] = enr.repo_kind
+    if enr.files_loaded:
+      root_attrs["files_loaded"] = ", ".join(enr.files_loaded[:8])
+    if enr.safetensors is not None:
+      root_attrs["checkpoint"] = format_safetensors_summary(enr.safetensors)
+      if enr.safetensors.extra_key_prefixes:
+        extra_str = ", ".join(
+          f"{k} ({v})" for k, v in list(enr.safetensors.extra_key_prefixes.items())[:6]
+        )
+        root_attrs["checkpoint_extra_layers"] = extra_str
+      if enr.safetensors.lm_head_tied is not None:
+        root_attrs["lm_head_tied"] = str(enr.safetensors.lm_head_tied)
+    if enr.preprocessor is not None:
+      root_attrs["preprocessor"] = format_preprocessor_summary(enr.preprocessor)
+    if enr.video_preprocessor is not None:
+      root_attrs["video_preprocessor"] = format_preprocessor_summary(
+        enr.video_preprocessor
+      )
+    if enr.tokenizer is not None:
+      tok_summary = format_tokenizer_summary(enr.tokenizer)
+      if tok_summary:
+        root_attrs["tokenizer"] = tok_summary
+    if enr.generation is not None:
+      gen_summary = format_generation_summary(enr.generation)
+      if gen_summary:
+        root_attrs["generation"] = gen_summary
   group_attrs: dict[str, dict[str, str]] = {"": root_attrs}
 
   # Match actual layer group prefix present in node namespaces (e.g. "model/layers.0").
@@ -197,6 +312,7 @@ def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict
   for edge in ir.edges:
     incoming_by_dst[edge.dst_node].append(edge)
 
+  weights_by_id = {w.id: w for w in ir.weights}
   me_nodes: list[dict[str, Any]] = []
   for node in ir.nodes:
     attrs: list[dict[str, str]] = [
@@ -229,9 +345,13 @@ def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict
     for inp in node.inputs:
       if inp.role != "activation":
         short_name = inp.name.rsplit(".", 1)[-1]
+        val = f"{inp.name} {inp.dtype}{inp.shape}"
+        w_spec = weights_by_id.get(inp.weight_id) if inp.weight_id else None
+        if w_spec is not None and w_spec.checkpoint_dtype:
+          val += f" [ckpt:{w_spec.checkpoint_dtype}]"
         attrs.append({
           "key": f"{inp.role}:{short_name}",
-          "value": f"{inp.name} {inp.dtype}{inp.shape}",
+          "value": val,
         })
 
     inputs_meta = [

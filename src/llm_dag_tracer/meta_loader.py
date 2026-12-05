@@ -886,6 +886,7 @@ class PreparedModel:
   full_param_bytes: int
   estimated_quantized_param_bytes: int | None
   warnings: list[str]
+  root_config: PretrainedConfig | None = None
 
 
 def _resolve_kv_head_dims(config: PretrainedConfig) -> tuple[int, int, int, bool]:
@@ -1201,6 +1202,7 @@ def prepare_meta_model(
         full_param_bytes=full_bytes,
         estimated_quantized_param_bytes=estimated_quant_bytes,
         warnings=warnings,
+        root_config=root_cfg,
       )
 
     image_size = getattr(traced_cfg, "image_size", 224)
@@ -1225,6 +1227,7 @@ def prepare_meta_model(
       full_param_bytes=full_bytes,
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
+      root_config=root_cfg,
     )
 
   if mode == "decode":
@@ -1259,6 +1262,7 @@ def prepare_meta_model(
       full_param_bytes=full_bytes,
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
+      root_config=root_cfg,
     )
 
   input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
@@ -1278,4 +1282,5 @@ def prepare_meta_model(
     full_param_bytes=full_bytes,
     estimated_quantized_param_bytes=estimated_quant_bytes,
     warnings=warnings,
+    root_config=root_cfg,
   )

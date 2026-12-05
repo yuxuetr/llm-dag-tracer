@@ -12,7 +12,11 @@ from llm_dag_tracer.exporter import (
   _format_bytes,
   _format_count,
   _format_flops,
+  format_generation_summary,
+  format_preprocessor_summary,
   format_quantization_summary,
+  format_safetensors_summary,
+  format_tokenizer_summary,
   write_graph_ir,
   write_model_explorer,
   write_model_explorer_node_data,
@@ -120,6 +124,16 @@ def _build_parser() -> argparse.ArgumentParser:
     action="store_true",
     help="Also export Model Explorer NodeData heatmap overlays (FLOPs and activation bytes).",
   )
+  extract_cmd.add_argument(
+    "--no-enrich",
+    action="store_true",
+    help="Skip zero-weight auxiliary repo probing (safetensors headers, preprocessor/tokenizer/generation configs).",
+  )
+  extract_cmd.add_argument(
+    "--all-shards",
+    action="store_true",
+    help="When falling back to per-shard HTTP Range reads, parse all shards instead of only traced representative shards.",
+  )
 
   schema_cmd = sub.add_parser(
     "schema",
@@ -179,6 +193,26 @@ def _print_summary(ir: GraphIR) -> None:
       f"{mp.archetype} x{mp.repeat_count}" for mp in f.mappings
     )
     print(f"  blocks: {arch_desc}")
+  if ir.enrichment is not None:
+    enr = ir.enrichment
+    if enr.safetensors is not None:
+      print(f"  ckpt  : {format_safetensors_summary(enr.safetensors)}")
+      if enr.safetensors.extra_key_prefixes:
+        extra_str = ", ".join(
+          f"{k} ({v} tensors)"
+          for k, v in list(enr.safetensors.extra_key_prefixes.items())[:6]
+        )
+        print(f"  extra : {extra_str}")
+    if enr.preprocessor is not None:
+      print(f"  prep  : {format_preprocessor_summary(enr.preprocessor)}")
+    if enr.tokenizer is not None:
+      tok_str = format_tokenizer_summary(enr.tokenizer)
+      if tok_str:
+        print(f"  tok   : {tok_str}")
+    if enr.generation is not None:
+      gen_str = format_generation_summary(enr.generation)
+      if gen_str:
+        print(f"  gen   : {gen_str}")
   for warn in ir.trace.warnings:
     print(f"  warning: {warn}", file=sys.stderr)
 
@@ -205,6 +239,8 @@ def _run_extract(args: argparse.Namespace) -> int:
       dtype=args.dtype,
       attn_implementation=args.attn_impl,
       trust_remote_code=args.trust_remote_code,
+      enrich=not args.no_enrich,
+      all_shards=args.all_shards,
     )
     traced_irs.append(ir)
     _print_summary(ir)

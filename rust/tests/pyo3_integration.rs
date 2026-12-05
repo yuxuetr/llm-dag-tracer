@@ -945,3 +945,75 @@ fn lerobot_act_policy_over_pyo3() {
   assert_eq!(enr.repo_kind, RepoKind::Lerobot);
   assert_eq!(enr.pipeline_class.as_deref(), Some("lerobot.act"));
 }
+
+#[test]
+fn discover_components_and_extract_bundle_over_pyo3() {
+  use llm_dag_tracer_rs::{
+    BundleOptions, discover_components, extract_bundle_from_config_json, set_preferred_venv,
+  };
+
+  let missing_venv = std::env::temp_dir().join("llm_dag_tracer_missing_venv_probe_404");
+  assert!(set_preferred_venv(&missing_venv).is_err());
+
+  let root = std::env::temp_dir().join(format!("llm_dag_tracer_rs_bundle_{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&root);
+  std::fs::create_dir_all(&root).expect("create bundle fixture dir");
+  std::fs::write(
+    root.join("model_index.json"),
+    r#"{
+      "_class_name": "FluxPipeline",
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"],
+      "text_encoder": ["transformers", "CLIPTextModel"]
+    }"#,
+  )
+  .expect("write model_index.json");
+
+  let info = discover_components(root.to_str().expect("utf-8 root"), None, false, true)
+    .expect("discover diffusers components over PyO3");
+  let _ = std::fs::remove_dir_all(&root);
+  assert_eq!(info.repo_kind, RepoKind::Diffusers);
+  assert_eq!(info.pipeline_class.as_deref(), Some("FluxPipeline"));
+  assert_eq!(
+    info.components,
+    vec!["text_encoder", "transformer", "vae_encoder", "vae_decoder"]
+  );
+
+  let qwen_cfg = r#"{
+    "model_type": "qwen2",
+    "architectures": ["Qwen2ForCausalLM"],
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 512,
+    "torch_dtype": "bfloat16"
+  }"#;
+  let opts = BundleOptions {
+    modes: vec![TraceMode::Prefill, TraceMode::Decode],
+    component: "text".to_owned(),
+    trace: TraceOptions {
+      seq_len: 8,
+      cache_len: 16,
+      ..TraceOptions::default()
+    },
+    model_id: Some("ffi/qwen-bundle".to_owned()),
+    include_ir: true,
+    include_model_explorer: true,
+    include_node_data: true,
+    compact: true,
+    redirect_stdout_to_stderr: true,
+  };
+  let bundle = extract_bundle_from_config_json(qwen_cfg, &opts).expect("extract bundle over PyO3");
+  assert_eq!(bundle.irs.len(), 2);
+  assert_eq!(bundle.irs_json.len(), 2);
+  assert_eq!(bundle.irs[0].trace.mode, TraceMode::Prefill);
+  assert_eq!(bundle.irs[1].trace.mode, TraceMode::Decode);
+  assert_eq!(bundle.irs[0].model.model_id, "ffi/qwen-bundle");
+  let me_val: serde_json::Value =
+    serde_json::from_str(bundle.model_explorer_json.as_deref().expect("me json")).expect("json");
+  assert_eq!(me_val["graphs"].as_array().expect("graphs").len(), 2);
+  assert!(bundle.node_data_flops_json.is_some());
+  assert!(bundle.node_data_activation_bytes_json.is_some());
+}

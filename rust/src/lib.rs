@@ -5,6 +5,8 @@
 //! - With `default-features = false`, this crate compiles as pure Rust (including `wasm32`)
 //!   with zero Python dependency so downstream viewers or auditors can deserialize `graph_ir.json`.
 
+use serde::{Deserialize, Serialize};
+
 pub mod schema;
 
 #[cfg(feature = "pyo3")]
@@ -20,10 +22,65 @@ pub use schema::{
 
 #[cfg(feature = "pyo3")]
 pub use ffi::{
-  ensure_venv_site_packages, extract_components_model_explorer_json, extract_from_config_json,
-  extract_from_config_json_raw, extract_graph, extract_model_explorer_from_config_json,
-  extract_model_explorer_json, graph_ir_json_schema,
+  discover_components, ensure_venv_site_packages, extract_bundle, extract_bundle_from_config_json,
+  extract_components_model_explorer_json, extract_from_config_json, extract_from_config_json_raw,
+  extract_graph, extract_model_explorer_from_config_json, extract_model_explorer_json,
+  graph_ir_json_schema, set_preferred_venv,
 };
+
+/// Lightweight repository classification and traceable sub-component listing
+/// returned by [`discover_components`] (without running `torch.export`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentDiscovery {
+  pub source: String,
+  pub repo_kind: RepoKind,
+  pub pipeline_class: Option<String>,
+  pub lerobot_policy_type: Option<String>,
+  pub base_model: Option<String>,
+  pub components: Vec<String>,
+}
+
+/// Options controlling a single-pass multi-mode / multi-format extraction bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleOptions {
+  pub modes: Vec<TraceMode>,
+  pub component: String,
+  pub trace: TraceOptions,
+  pub model_id: Option<String>,
+  pub include_ir: bool,
+  pub include_model_explorer: bool,
+  pub include_node_data: bool,
+  pub compact: bool,
+  pub redirect_stdout_to_stderr: bool,
+}
+
+impl Default for BundleOptions {
+  fn default() -> Self {
+    Self {
+      modes: vec![TraceMode::Prefill],
+      component: "text".to_owned(),
+      trace: TraceOptions::default(),
+      model_id: None,
+      include_ir: true,
+      include_model_explorer: true,
+      include_node_data: false,
+      compact: false,
+      redirect_stdout_to_stderr: false,
+    }
+  }
+}
+
+/// Validated single-pass extraction output pairing deserialized [`GraphIr`] values
+/// with serialized JSON strings ready for file or stdout output.
+#[derive(Debug, Clone)]
+pub struct ExtractedBundle {
+  pub irs: Vec<GraphIr>,
+  pub irs_json: Vec<String>,
+  pub model_explorer_json: Option<String>,
+  pub node_data_flops_json: Option<String>,
+  pub node_data_activation_bytes_json: Option<String>,
+}
 
 /// Tracing parameters passed across the PyO3 boundary to `llm_dag_tracer`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -9,9 +9,11 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::schema::GraphIr;
-use crate::{TraceOptions, TracerError};
+use crate::{BundleOptions, ComponentDiscovery, ExtractedBundle, TraceOptions, TracerError};
 
 static PYTHON_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+// Explicit caller override (e.g. CLI `--venv`) checked before env vars and build-time `.venv`.
+static PREFERRED_VENV: Mutex<Option<PathBuf>> = Mutex::new(None);
 // Serialize PyTorch meta-tracing across Rust threads before acquiring the GIL so
 // concurrent callers never interleave `torch.export` global FakeTensorMode stacks.
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
@@ -104,6 +106,30 @@ where
   Python::attach(f)
 }
 
+/// Temporarily routes Python `sys.stdout` to `sys.stderr` so upstream library logs
+/// cannot corrupt machine-readable JSON written to process stdout.
+fn with_optional_stdout_redirect<'py, F, R>(
+  py: Python<'py>,
+  redirect: bool,
+  f: F,
+) -> Result<R, TracerError>
+where
+  F: FnOnce(Python<'py>) -> Result<R, TracerError>,
+{
+  if !redirect {
+    return f(py);
+  }
+  let sys = py.import("sys").map_err(|e| map_py_err(py, e))?;
+  let orig_stdout = sys.getattr("stdout").map_err(|e| map_py_err(py, e))?;
+  let stderr = sys.getattr("stderr").map_err(|e| map_py_err(py, e))?;
+  sys
+    .setattr("stdout", stderr)
+    .map_err(|e| map_py_err(py, e))?;
+  let outcome = f(py);
+  let _ = sys.setattr("stdout", orig_stdout);
+  outcome
+}
+
 fn map_py_err(py: Python<'_>, err: PyErr) -> TracerError {
   let ty = err
     .get_type(py)
@@ -176,12 +202,25 @@ fn add_site_packages(py: Python<'_>, site_packages: &Path) -> Result<(), TracerE
 }
 
 fn candidate_venv_dirs() -> Vec<PathBuf> {
+  if let Some(explicit) = PREFERRED_VENV
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+    .clone()
+  {
+    // Do not silently fall back when the caller explicitly requested a virtualenv.
+    return vec![explicit];
+  }
   let mut candidates = Vec::new();
   if let Some(path) = std::env::var_os("LLM_DAG_TRACER_VENV") {
     candidates.push(PathBuf::from(path));
   }
   if let Some(path) = std::env::var_os("VIRTUAL_ENV") {
     candidates.push(PathBuf::from(path));
+  }
+  if let Some(build_venv) = option_env!("LLM_DAG_TRACER_BUILD_VENV")
+    && !build_venv.is_empty()
+  {
+    candidates.push(PathBuf::from(build_venv));
   }
   if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
     candidates.push(repo_root.join(".venv"));
@@ -281,6 +320,27 @@ fn build_common_kwargs<'py>(
     }
   }
   Ok(kwargs)
+}
+
+/// Pins the preferred Python virtualenv directory *before* CPython initializes so
+/// `PyConfig.executable` resolves its `pyvenv.cfg` cleanly. If CPython is already
+/// initialized, registers its `site-packages` immediately.
+pub fn set_preferred_venv(venv_dir: &Path) -> Result<(), TracerError> {
+  if find_site_packages(venv_dir, None).is_none() {
+    return Err(TracerError::VenvNotFound(venv_dir.display().to_string()));
+  }
+  let resolved = venv_dir
+    .canonicalize()
+    .unwrap_or_else(|_| venv_dir.to_path_buf());
+  {
+    let mut slot = PREFERRED_VENV.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(resolved.clone());
+  }
+  // SAFETY: `Py_IsInitialized` is thread-safe to inspect before deciding whether to attach.
+  if unsafe { pyo3::ffi::Py_IsInitialized() } != 0 {
+    ensure_venv_site_packages(&resolved)?;
+  }
+  Ok(())
 }
 
 /// Explicitly registers a virtualenv's `site-packages` (including editable `.pth` files)
@@ -441,19 +501,150 @@ pub fn extract_components_model_explorer_json(
   Ok(serde_json::from_str(&raw)?)
 }
 
+/// Discovers repository classification and traceable sub-component names without
+/// invoking `torch.export`.
+pub fn discover_components(
+  model_source: &str,
+  base_model: Option<&str>,
+  trust_remote_code: bool,
+  redirect_stdout_to_stderr: bool,
+) -> Result<ComponentDiscovery, TracerError> {
+  let raw = with_python(|py| {
+    with_optional_stdout_redirect(py, redirect_stdout_to_stderr, |py| {
+      let tracer = import_tracer(py)?;
+      let kwargs = PyDict::new(py);
+      let set_err = |err: PyErr| map_py_err(py, err);
+      if let Some(base) = base_model {
+        kwargs.set_item("base_model", base).map_err(set_err)?;
+      }
+      kwargs
+        .set_item("trust_remote_code", trust_remote_code)
+        .map_err(set_err)?;
+      let func = tracer
+        .getattr("discover_components_json")
+        .map_err(set_err)?;
+      let json_str: String = func
+        .call((model_source,), Some(&kwargs))
+        .map_err(set_err)?
+        .extract()
+        .map_err(set_err)?;
+      Ok(json_str)
+    })
+  })?;
+  Ok(serde_json::from_str(&raw)?)
+}
+
+fn run_extract_bundle(
+  model_source: Option<&str>,
+  config_json: Option<&str>,
+  options: &BundleOptions,
+) -> Result<ExtractedBundle, TracerError> {
+  let (irs_json, model_explorer_json, node_data_flops_json, node_data_activation_bytes_json) =
+    with_python(|py| {
+      with_optional_stdout_redirect(py, options.redirect_stdout_to_stderr, |py| {
+        let tracer = import_tracer(py)?;
+        let kwargs = build_common_kwargs(py, &options.trace, true)?;
+        let set_err = |err: PyErr| map_py_err(py, err);
+        let _ = kwargs.del_item("mode");
+        let mode_strs: Vec<&str> = options.modes.iter().map(|m| m.as_str()).collect();
+        kwargs.set_item("modes", mode_strs).map_err(set_err)?;
+        kwargs
+          .set_item("component", options.component.as_str())
+          .map_err(set_err)?;
+        if let Some(src) = model_source {
+          kwargs.set_item("model_source", src).map_err(set_err)?;
+        }
+        if let Some(cfg) = config_json {
+          kwargs.set_item("config_json", cfg).map_err(set_err)?;
+        }
+        if let Some(id) = &options.model_id {
+          kwargs.set_item("model_id", id.as_str()).map_err(set_err)?;
+        }
+        kwargs
+          .set_item("include_model_explorer", options.include_model_explorer)
+          .map_err(set_err)?;
+        kwargs
+          .set_item("include_node_data", options.include_node_data)
+          .map_err(set_err)?;
+        let indent: Option<usize> = if options.compact { None } else { Some(2) };
+        let ir_indent: Option<usize> = if options.include_ir { indent } else { None };
+        kwargs.set_item("ir_indent", ir_indent).map_err(set_err)?;
+        kwargs.set_item("indent", indent).map_err(set_err)?;
+
+        let func = tracer.getattr("extract_bundle").map_err(set_err)?;
+        let out = func.call((), Some(&kwargs)).map_err(set_err)?;
+        let dict = out.cast::<PyDict>().map_err(|e| {
+          TracerError::Python(format!("extract_bundle returned non-dict payload: {e}"))
+        })?;
+        let get_field = |key: &str| {
+          dict
+            .get_item(key)
+            .map_err(set_err)?
+            .ok_or_else(|| TracerError::Python(format!("extract_bundle missing field '{key}'")))
+        };
+        let irs_json: Vec<String> = get_field("irs_json")?.extract().map_err(set_err)?;
+        let me_json: Option<String> = get_field("model_explorer_json")?
+          .extract()
+          .map_err(set_err)?;
+        let flops_json: Option<String> = get_field("node_data_flops_json")?
+          .extract()
+          .map_err(set_err)?;
+        let act_json: Option<String> = get_field("node_data_activation_bytes_json")?
+          .extract()
+          .map_err(set_err)?;
+        Ok((irs_json, me_json, flops_json, act_json))
+      })
+    })?;
+
+  let mut irs = Vec::with_capacity(irs_json.len());
+  for raw in &irs_json {
+    let ir = GraphIr::from_json_str(raw)?;
+    ir.validate_invariants()?;
+    irs.push(ir);
+  }
+
+  Ok(ExtractedBundle {
+    irs,
+    irs_json,
+    model_explorer_json,
+    node_data_flops_json,
+    node_data_activation_bytes_json,
+  })
+}
+
+/// Traces a Hugging Face repo ID or local path in a single pass, returning validated
+/// [`GraphIr`] values alongside serialized JSON outputs.
+pub fn extract_bundle(
+  model_source: &str,
+  options: &BundleOptions,
+) -> Result<ExtractedBundle, TracerError> {
+  run_extract_bundle(Some(model_source), None, options)
+}
+
+/// Traces raw inline `config.json` text in a single pass, returning validated
+/// [`GraphIr`] values alongside serialized JSON outputs.
+pub fn extract_bundle_from_config_json(
+  config_json: &str,
+  options: &BundleOptions,
+) -> Result<ExtractedBundle, TracerError> {
+  run_extract_bundle(None, Some(config_json), options)
+}
+
 /// Calls `llm_dag_tracer.graph_ir_json_schema` and parses the JSON Schema document.
 pub fn graph_ir_json_schema() -> Result<serde_json::Value, TracerError> {
   let raw = with_python(|py| {
-    let tracer = import_tracer(py)?;
-    let func = tracer
-      .getattr("graph_ir_json_schema")
-      .map_err(|e| map_py_err(py, e))?;
-    let json_str: String = func
-      .call0()
-      .map_err(|e| map_py_err(py, e))?
-      .extract()
-      .map_err(|e| map_py_err(py, e))?;
-    Ok::<String, TracerError>(json_str)
+    with_optional_stdout_redirect(py, true, |py| {
+      let tracer = import_tracer(py)?;
+      let func = tracer
+        .getattr("graph_ir_json_schema")
+        .map_err(|e| map_py_err(py, e))?;
+      let json_str: String = func
+        .call0()
+        .map_err(|e| map_py_err(py, e))?
+        .extract()
+        .map_err(|e| map_py_err(py, e))?;
+      Ok(json_str)
+    })
   })?;
   Ok(serde_json::from_str(&raw)?)
 }

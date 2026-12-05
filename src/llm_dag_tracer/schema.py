@@ -310,6 +310,31 @@ class TokenizerInfo(BaseModel):
   has_chat_template: bool = False
 
 
+class AdapterInfo(BaseModel):
+  """PEFT adapter metadata parsed from adapter_config.json (LoRA / DoRA / etc.)."""
+
+  peft_type: str
+  base_model_name_or_path: str | None = None
+  task_type: str | None = None
+  r: int | None = None
+  lora_alpha: float | None = None
+  lora_dropout: float | None = None
+  bias: str | None = None
+  use_rslora: bool = False
+  use_dora: bool = False
+  target_modules: list[str] = Field(default_factory=list)
+  exclude_modules: list[str] = Field(default_factory=list)
+  modules_to_save: list[str] = Field(default_factory=list)
+  rank_pattern: dict[str, int] = Field(default_factory=dict)
+  alpha_pattern: dict[str, float] = Field(default_factory=dict)
+  matched_traced_nodes: int = 0
+  matched_full_modules: int = 0
+  estimated_trainable_params: int = 0
+  estimated_trainable_bytes: int = 0
+  adapter_safetensors_bytes: int | None = None
+  adapter_safetensors_tensors: int | None = None
+
+
 class RepoEnrichment(BaseModel):
   """Auxiliary repository metadata collected without downloading weight payloads."""
 
@@ -322,6 +347,7 @@ class RepoEnrichment(BaseModel):
   video_preprocessor: PreprocessorInfo | None = None
   generation: GenerationInfo | None = None
   tokenizer: TokenizerInfo | None = None
+  adapter: AdapterInfo | None = None
 
 
 class GraphSummary(BaseModel):

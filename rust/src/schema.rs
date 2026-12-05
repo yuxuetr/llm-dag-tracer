@@ -481,6 +481,51 @@ pub struct TokenizerInfo {
   pub has_chat_template: bool,
 }
 
+/// PEFT adapter metadata parsed from `adapter_config.json` (LoRA / DoRA / etc.).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterInfo {
+  pub peft_type: String,
+  #[serde(default)]
+  pub base_model_name_or_path: Option<String>,
+  #[serde(default)]
+  pub task_type: Option<String>,
+  #[serde(default)]
+  pub r: Option<u64>,
+  #[serde(default)]
+  pub lora_alpha: Option<f64>,
+  #[serde(default)]
+  pub lora_dropout: Option<f64>,
+  #[serde(default)]
+  pub bias: Option<String>,
+  #[serde(default)]
+  pub use_rslora: bool,
+  #[serde(default)]
+  pub use_dora: bool,
+  #[serde(default)]
+  pub target_modules: Vec<String>,
+  #[serde(default)]
+  pub exclude_modules: Vec<String>,
+  #[serde(default)]
+  pub modules_to_save: Vec<String>,
+  #[serde(default)]
+  pub rank_pattern: BTreeMap<String, u64>,
+  #[serde(default)]
+  pub alpha_pattern: BTreeMap<String, f64>,
+  #[serde(default)]
+  pub matched_traced_nodes: usize,
+  #[serde(default)]
+  pub matched_full_modules: usize,
+  #[serde(default)]
+  pub estimated_trainable_params: u64,
+  #[serde(default)]
+  pub estimated_trainable_bytes: u64,
+  #[serde(default)]
+  pub adapter_safetensors_bytes: Option<u64>,
+  #[serde(default)]
+  pub adapter_safetensors_tensors: Option<usize>,
+}
+
 /// Auxiliary repository metadata collected without downloading weight payloads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -501,6 +546,8 @@ pub struct RepoEnrichment {
   pub generation: Option<GenerationInfo>,
   #[serde(default)]
   pub tokenizer: Option<TokenizerInfo>,
+  #[serde(default)]
+  pub adapter: Option<AdapterInfo>,
 }
 
 /// Aggregate graph, parameter, and operator statistics.

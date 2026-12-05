@@ -28,6 +28,7 @@ from llm_dag_tracer.meta_loader import ComponentKind, load_config_json
 from llm_dag_tracer.repo_probe import RepoProbeResult, probe_repository
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
+  AdapterInfo,
   CheckpointWeightStatus,
   Edge,
   GenerationInfo,
@@ -56,6 +57,7 @@ __version__ = "0.2.0"
 
 __all__ = [
   "SCHEMA_VERSION",
+  "AdapterInfo",
   "CheckpointWeightStatus",
   "Edge",
   "GenerationInfo",
@@ -112,6 +114,7 @@ def extract_graph(
   trust_remote_code: bool = False,
   enrich: bool = True,
   all_shards: bool = False,
+  base_model: str | Path | None = None,
 ) -> GraphIR:
   """Extracts a lossless GraphIR with exact per-op input/output shapes."""
   return trace_model(
@@ -128,6 +131,7 @@ def extract_graph(
     trust_remote_code=trust_remote_code,
     enrich=enrich,
     all_shards=all_shards,
+    base_model=base_model,
   )
 
 
@@ -146,6 +150,7 @@ def extract_graph_json(
   trust_remote_code: bool = False,
   enrich: bool = True,
   all_shards: bool = False,
+  base_model: str | Path | None = None,
   indent: int | None = None,
 ) -> str:
   """Pure string-out API for PyO3 / FFI callers returning GraphIR JSON."""
@@ -163,6 +168,7 @@ def extract_graph_json(
     trust_remote_code=trust_remote_code,
     enrich=enrich,
     all_shards=all_shards,
+    base_model=base_model,
   )
   return to_graph_ir_json(ir, indent=indent)
 
@@ -182,6 +188,7 @@ def extract_model_explorer_json(
   trust_remote_code: bool = False,
   enrich: bool = True,
   all_shards: bool = False,
+  base_model: str | Path | None = None,
   indent: int | None = None,
 ) -> str:
   """Pure string-out API returning Model Explorer GraphCollection JSON."""
@@ -199,6 +206,7 @@ def extract_model_explorer_json(
     trust_remote_code=trust_remote_code,
     enrich=enrich,
     all_shards=all_shards,
+    base_model=base_model,
   )
   return to_model_explorer_json(ir, indent=indent)
 

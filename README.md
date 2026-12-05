@@ -9,6 +9,7 @@ Zero-weight Hugging Face LLM architecture DAG and per-operator tensor shape/dtyp
 - **Exact Per-Operator I/O Shapes**: Extracts every op's `inputs[]` and `outputs[]` with exact `shape`, `dtype`, and `role` (`activation` / `weight` / `buffer`), module `namespace`, and source `file:line`.
 - **Dual Granularity**: Defaults to `module` (collapses leaf `Linear` / `Embedding` / `Conv1d` / `Conv2d` / `Conv3d` ops), or `--granularity aten` for raw ATen ops.
 - **Broad Architecture Coverage**: Supports GQA/MQA, MoE (`batched_mm`), MLA compressed-latent Decode cache (DeepSeek-V2/V3), hybrid Linear-Attention/SSM Decode states (Qwen3.5 GatedDeltaNet), dynamic-resolution NaViT Vision towers (Qwen2.5-VL / Qwen3-VL / Qwen3.5), and `quantization_config` metadata/storage estimation (FP8 / AWQ / GPTQ / BnB).
+- **Zero-Weight Repository Classification & Enrichment**: Automatically classifies repositories (`transformers` / `peft_adapter` / `diffusers` / `gguf`), audits local and Hugging Face single/sharded `safetensors` headers (via single-request `get_sharded_safetensors_metadata` + HTTP Range fallback — true `data_offsets` disk byte size, per-dtype breakdown, packed/MoE/tied checks, and extra layer detection such as DeepSeek-V3 MTP layers), loads modality-matched `preprocessor_config.json` / `video_preprocessor_config.json` / `generation_config.json` / `tokenizer_config.json` (skipping multi-MB `tokenizer.json`), and chains PEFT/LoRA/DoRA `adapter_config.json` repos onto their base model with per-node LoRA rank/scale/param annotations (disable with `--no-enrich`).
 - **Dual Output Formats**:
   - `graph_ir.json`: Clean, versioned, PyO3/Rust `serde`-friendly JSON contract (with `llm-dag-tracer schema` JSON Schema export).
   - `model_explorer.json`: Directly openable in Google AI Edge Model Explorer (with both `inputsMetadata` and `outputsMetadata`), plus optional `--with-node-data` FLOPs & activation-byte heatmap overlays (`node_data_flops.json`, `node_data_activation_bytes.json`).
@@ -30,6 +31,12 @@ uv run llm-dag-tracer extract deepseek-ai/DeepSeek-V3 -o out/dsv3_decode --mode 
 
 # Trace dynamic-resolution NaViT vision tower
 uv run llm-dag-tracer extract Qwen/Qwen2.5-VL-7B-Instruct --component vision -o out/qwen25vl_vision
+
+# Trace a PEFT / LoRA adapter repo (auto-chains base_model_name_or_path, or override via --base-model)
+uv run llm-dag-tracer extract ./my-lora-adapter --base-model Qwen/Qwen2.5-7B-Instruct -o out/lora
+
+# Skip auxiliary repo probing (config.json only)
+uv run llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct --no-enrich -o out/qwen25_7b_plain
 
 # Export versioned GraphIR JSON Schema for Rust/TypeScript consumers
 uv run llm-dag-tracer schema -o graph_ir.schema.json

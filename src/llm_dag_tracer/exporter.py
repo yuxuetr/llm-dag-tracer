@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from llm_dag_tracer.schema import (
+  AdapterInfo,
   Edge,
   GenerationInfo,
   GraphIR,
@@ -215,6 +216,36 @@ def format_tokenizer_summary(tok: TokenizerInfo) -> str:
   return ", ".join(parts)
 
 
+def format_adapter_summary(adapter: AdapterInfo) -> str:
+  """Formats AdapterInfo into a concise PEFT / LoRA summary."""
+  kind = "DoRA" if adapter.use_dora else adapter.peft_type
+  details: list[str] = []
+  if adapter.r is not None:
+    details.append(f"r={adapter.r}")
+  if adapter.lora_alpha is not None:
+    a_str = (
+      f"{int(adapter.lora_alpha)}"
+      if adapter.lora_alpha.is_integer()
+      else f"{adapter.lora_alpha:g}"
+    )
+    details.append(f"alpha={a_str}")
+  if adapter.use_rslora:
+    details.append("rslora")
+  header = f"{kind} ({', '.join(details)})" if details else kind
+  parts = [header]
+  if adapter.base_model_name_or_path:
+    parts.append(f"base={adapter.base_model_name_or_path}")
+  if adapter.matched_full_modules > 0:
+    parts.append(
+      f"{adapter.matched_full_modules} modules, "
+      f"+{_format_count(adapter.estimated_trainable_params)} "
+      f"({_format_bytes(adapter.estimated_trainable_bytes)})"
+    )
+  if adapter.adapter_safetensors_bytes is not None:
+    parts.append(f"file={_format_bytes(adapter.adapter_safetensors_bytes)}")
+  return " | ".join(parts)
+
+
 def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
   """Builds Model Explorer groupNodeAttributes for root graph info and folded layers."""
   root_attrs: dict[str, str] = {
@@ -277,6 +308,10 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
       gen_summary = format_generation_summary(enr.generation)
       if gen_summary:
         root_attrs["generation"] = gen_summary
+    if enr.adapter is not None:
+      root_attrs["adapter"] = format_adapter_summary(enr.adapter)
+      if enr.adapter.target_modules:
+        root_attrs["adapter_targets"] = ", ".join(enr.adapter.target_modules[:12])
   group_attrs: dict[str, dict[str, str]] = {"": root_attrs}
 
   # Match actual layer group prefix present in node namespaces (e.g. "model/layers.0").
@@ -395,9 +430,14 @@ def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict
       "inputsMetadata": inputs_meta,
       "outputsMetadata": outputs_meta,
     }
+    style: dict[str, str] = {}
     bg = _node_bg_color(node)
     if bg is not None:
-      me_node["style"] = {"backgroundColor": bg}
+      style["backgroundColor"] = bg
+    if "adapter" in node.attrs:
+      style["borderColor"] = "#6a1b9a"
+    if style:
+      me_node["style"] = style
     me_nodes.append(me_node)
 
   return {

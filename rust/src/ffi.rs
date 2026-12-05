@@ -265,6 +265,11 @@ fn build_common_kwargs<'py>(
     kwargs
       .set_item("all_shards", options.all_shards)
       .map_err(set_err)?;
+    if let Some(base_model) = &options.base_model {
+      kwargs
+        .set_item("base_model", base_model.as_str())
+        .map_err(set_err)?;
+    }
   }
   Ok(kwargs)
 }

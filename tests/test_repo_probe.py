@@ -295,3 +295,103 @@ def test_enrich_graph_ir_local_dir_and_corrupt_file_warning_fallback(
   assert enrichment.preprocessor.size == {"height": 384, "width": 384}
   assert enrichment.tokenizer is None
   assert any("tokenizer_config.json" in w for w in warns)
+
+
+def test_peft_lora_adapter_chaining_node_annotations_and_dora(
+  tmp_path: Path,
+) -> None:
+  import pytest
+
+  from llm_dag_tracer.exporter import ir_to_model_explorer_graph
+
+  base_dir = tmp_path / "base_qwen"
+  base_dir.mkdir()
+  cfg = Qwen2Config(
+    hidden_size=128,
+    intermediate_size=256,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=512,
+    dtype="bfloat16",
+  )
+  (base_dir / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+
+  adapter_dir = tmp_path / "lora_qwen"
+  adapter_dir.mkdir()
+  (adapter_dir / "adapter_config.json").write_text(
+    json.dumps({
+      "peft_type": "LORA",
+      "base_model_name_or_path": str(base_dir),
+      "task_type": "CAUSAL_LM",
+      "r": 8,
+      "lora_alpha": 16,
+      "lora_dropout": 0.05,
+      "target_modules": ["q_proj", "v_proj"],
+      "rank_pattern": {"v_proj": 4},
+      "use_dora": True,
+    }),
+    encoding="utf-8",
+  )
+  _write_fake_safetensors(
+    adapter_dir / "adapter_model.safetensors",
+    {
+      "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight": ("BF16", [8, 128], 2048),
+      "base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight": ("BF16", [128, 8], 2048),
+    },
+  )
+
+  ir = trace_model(adapter_dir, mode="prefill", seq_len=8, fold_layers=True)
+  assert ir.model.model_id == "lora_qwen"
+  assert ir.enrichment is not None
+  assert ir.enrichment.repo_kind == "peft_adapter"
+  assert "adapter_config.json" in ir.enrichment.files_loaded
+  assert "adapter_model.safetensors" in ir.enrichment.files_loaded
+
+  ad = ir.enrichment.adapter
+  assert ad is not None
+  assert ad.peft_type == "LORA"
+  assert ad.use_dora is True
+  assert ad.matched_traced_nodes == 2
+  # 4 folded layers * 2 modules per layer = 8 full adapted modules.
+  assert ad.matched_full_modules == 8
+  # q_proj: [128, 128] r=8 + DoRA out(128) = 8*(128+128)+128 = 2176
+  # v_proj: [64, 128]  r=4 + DoRA out(64)  = 4*(128+64)+64   = 832
+  expected_per_layer = (8 * (128 + 128) + 128) + (4 * (128 + 64) + 64)
+  assert ad.estimated_trainable_params == expected_per_layer * 4
+  assert ad.estimated_trainable_bytes == expected_per_layer * 4 * 2
+  assert ad.adapter_safetensors_bytes == 4096
+  assert ad.adapter_safetensors_tensors == 2
+
+  q_node = next(n for n in ir.nodes if n.label == "q_proj")
+  assert q_node.attrs["adapter"] == "DoRA"
+  assert q_node.attrs["lora_rank"] == "8"
+  assert q_node.attrs["lora_scale"] == "2"
+
+  me = ir_to_model_explorer_graph(ir)
+  assert "adapter" in me["groupNodeAttributes"][""]
+  me_q = next(n for n in me["nodes"] if n["label"] == "q_proj")
+  assert me_q["style"]["borderColor"] == "#6a1b9a"
+
+  # all-linear + missing base_model_name_or_path requires --base-model override.
+  orphan_dir = tmp_path / "lora_orphan"
+  orphan_dir.mkdir()
+  (orphan_dir / "adapter_config.json").write_text(
+    json.dumps({
+      "peft_type": "LORA",
+      "r": 16,
+      "lora_alpha": 16,
+      "target_modules": "all-linear",
+      "exclude_modules": ["down_proj"],
+    }),
+    encoding="utf-8",
+  )
+  with pytest.raises(ValueError, match="base_model_name_or_path"):
+    trace_model(orphan_dir, mode="prefill", seq_len=8)
+
+  ir_override = trace_model(orphan_dir, mode="prefill", seq_len=8, base_model=base_dir)
+  assert ir_override.enrichment is not None
+  assert ir_override.enrichment.adapter is not None
+  # 7 linear projections per layer (q/k/v/o/gate/up/down) minus down_proj = 6 (lm_head excluded).
+  assert ir_override.enrichment.adapter.matched_traced_nodes == 6
+  assert ir_override.enrichment.adapter.matched_full_modules == 24

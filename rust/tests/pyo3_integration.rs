@@ -52,6 +52,31 @@ fn json_schema_matches_rust_contract_exactly() {
     .expect("GraphIR JSON schema must include $defs");
   let expected_defs: BTreeMap<&str, &[&str]> = BTreeMap::from([
     (
+      "AdapterInfo",
+      &[
+        "peft_type",
+        "base_model_name_or_path",
+        "task_type",
+        "r",
+        "lora_alpha",
+        "lora_dropout",
+        "bias",
+        "use_rslora",
+        "use_dora",
+        "target_modules",
+        "exclude_modules",
+        "modules_to_save",
+        "rank_pattern",
+        "alpha_pattern",
+        "matched_traced_nodes",
+        "matched_full_modules",
+        "estimated_trainable_params",
+        "estimated_trainable_bytes",
+        "adapter_safetensors_bytes",
+        "adapter_safetensors_tensors",
+      ][..],
+    ),
+    (
       "Edge",
       &[
         "src_node", "src_port", "dst_node", "dst_port", "shape", "dtype", "name",
@@ -194,6 +219,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "video_preprocessor",
         "generation",
         "tokenizer",
+        "adapter",
       ][..],
     ),
     (
@@ -682,4 +708,63 @@ fn enriched_local_repo_dir_over_pyo3() {
   assert_eq!(pre.min_pixels, Some(3136));
   let generation = enr.generation.as_ref().expect("generation info");
   assert_eq!(generation.eos_token_id, vec![1, 2]);
+}
+
+#[test]
+fn peft_lora_adapter_repo_chaining_over_pyo3() {
+  let root = std::env::temp_dir().join(format!("llm_dag_tracer_rs_lora_{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&root);
+  let base_dir = root.join("base");
+  let adapter_dir = root.join("adapter");
+  std::fs::create_dir_all(&base_dir).expect("create base dir");
+  std::fs::create_dir_all(&adapter_dir).expect("create adapter dir");
+
+  std::fs::write(
+    base_dir.join("config.json"),
+    r#"{
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_hidden_layers": 4,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 512,
+      "torch_dtype": "bfloat16"
+    }"#,
+  )
+  .expect("write base config.json");
+  std::fs::write(
+    adapter_dir.join("adapter_config.json"),
+    r#"{
+      "peft_type": "LORA",
+      "r": 8,
+      "lora_alpha": 16,
+      "target_modules": ["q_proj", "v_proj"]
+    }"#,
+  )
+  .expect("write adapter_config.json");
+
+  let opts = TraceOptions {
+    base_model: Some(base_dir.to_string_lossy().into_owned()),
+    ..TraceOptions::default()
+  };
+  let ir = extract_graph(adapter_dir.to_str().expect("utf-8 adapter path"), &opts)
+    .expect("trace PEFT LoRA adapter repo over PyO3");
+  let _ = std::fs::remove_dir_all(&root);
+
+  let enr = ir.enrichment.as_ref().expect("enrichment present");
+  assert_eq!(enr.repo_kind, RepoKind::PeftAdapter);
+  let adapter = enr.adapter.as_ref().expect("adapter metadata present");
+  assert_eq!(adapter.peft_type, "LORA");
+  assert_eq!(adapter.r, Some(8));
+  assert_eq!(adapter.matched_traced_nodes, 2);
+  assert_eq!(adapter.matched_full_modules, 8);
+  assert!(adapter.estimated_trainable_params > 0);
+  let q_node = ir
+    .nodes
+    .iter()
+    .find(|n| n.label == "q_proj")
+    .expect("q_proj node");
+  assert_eq!(q_node.attrs.get("lora_rank").map(String::as_str), Some("8"));
 }

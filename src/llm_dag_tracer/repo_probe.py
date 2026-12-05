@@ -17,6 +17,7 @@ from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import HfHubHTTPError, SafetensorsParsingError
 
 from llm_dag_tracer.schema import (
+  AdapterInfo,
   GenerationInfo,
   GraphIR,
   PreprocessorInfo,
@@ -27,6 +28,7 @@ from llm_dag_tracer.schema import (
   TokenizerInfo,
   WeightSpec,
   normalize_safetensors_dtype,
+  tensor_bytes,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -1188,3 +1190,198 @@ def enrich_graph_ir(
   )
   ir.enrichment = enrichment
   return enrichment, warnings
+
+
+def _str_list(val: Any) -> list[str]:
+  if isinstance(val, str) and val:
+    return [val]
+  if isinstance(val, list):
+    return [str(x) for x in val if isinstance(x, str) and x]
+  return []
+
+
+def parse_adapter_info(data: dict[str, Any]) -> AdapterInfo:
+  """Parses a PEFT adapter_config.json dictionary into AdapterInfo."""
+  raw_rank_pat = data.get("rank_pattern")
+  rank_pattern: dict[str, int] = {}
+  if isinstance(raw_rank_pat, dict):
+    for k, v in sorted(raw_rank_pat.items()):
+      iv = _opt_int(v)
+      if iv is not None and iv > 0:
+        rank_pattern[str(k)] = iv
+
+  raw_alpha_pat = data.get("alpha_pattern")
+  alpha_pattern: dict[str, float] = {}
+  if isinstance(raw_alpha_pat, dict):
+    for k, v in sorted(raw_alpha_pat.items()):
+      fv = _opt_float(v)
+      if fv is not None:
+        alpha_pattern[str(k)] = fv
+
+  return AdapterInfo(
+    peft_type=str(data.get("peft_type") or "LORA"),
+    base_model_name_or_path=_opt_str(data.get("base_model_name_or_path")),
+    task_type=_opt_str(data.get("task_type")),
+    r=_opt_int(data.get("r")),
+    lora_alpha=_opt_float(data.get("lora_alpha")),
+    lora_dropout=_opt_float(data.get("lora_dropout")),
+    bias=_opt_str(data.get("bias")),
+    use_rslora=bool(data.get("use_rslora", False)),
+    use_dora=bool(data.get("use_dora", False)),
+    target_modules=_str_list(data.get("target_modules")),
+    exclude_modules=_str_list(data.get("exclude_modules")),
+    modules_to_save=_str_list(data.get("modules_to_save")),
+    rank_pattern=rank_pattern,
+    alpha_pattern=alpha_pattern,
+  )
+
+
+def load_adapter_info(
+  probe: RepoProbeResult,
+  *,
+  timeout: float = 20.0,
+) -> tuple[AdapterInfo | None, list[str], list[str]]:
+  """Loads adapter_config.json and optional adapter_model.safetensors header stats."""
+  warnings: list[str] = []
+  files_loaded: list[str] = []
+  raw = read_repo_json(probe, "adapter_config.json", timeout=timeout)
+  if raw is None:
+    return None, files_loaded, warnings
+
+  adapter = parse_adapter_info(raw)
+  files_loaded.append("adapter_config.json")
+
+  if "adapter_model.safetensors" in probe.files:
+    try:
+      if probe.local_dir is not None:
+        tensors, _ = read_local_safetensors_header(
+          probe.local_dir / "adapter_model.safetensors"
+        )
+      else:
+        api = HfApi()
+        fm = api.parse_safetensors_file_metadata(
+          probe.source, "adapter_model.safetensors", timeout=timeout
+        )
+        tensors, _ = _convert_hf_file_metadata("adapter_model.safetensors", fm)
+      adapter.adapter_safetensors_tensors = len(tensors)
+      adapter.adapter_safetensors_bytes = sum(t.nbytes for t in tensors.values())
+      files_loaded.append("adapter_model.safetensors")
+    except (HfHubHTTPError, SafetensorsParsingError, OSError, TypeError, ValueError) as exc:
+      warnings.append(f"Failed to read adapter_model.safetensors header ({exc}).")
+
+  return adapter, files_loaded, warnings
+
+
+def _module_matches_pattern(label: str, module_path: str, pattern: str) -> bool:
+  if label == pattern or module_path == pattern or module_path.endswith(f".{pattern}"):
+    return True
+  try:
+    return re.search(pattern, module_path) is not None
+  except re.error:
+    return False
+
+
+def _node_repeat_scale(namespace: str, repeat_by_layer: dict[int, int]) -> int:
+  if not namespace or not repeat_by_layer:
+    return 1
+  for seg in namespace.split("/"):
+    if "." not in seg:
+      continue
+    prefix, suffix = seg.rsplit(".", 1)
+    if prefix in ("layers", "h", "blocks", "decoder_layers") and suffix.isdigit():
+      return repeat_by_layer.get(int(suffix), 1)
+  return 1
+
+
+def annotate_lora_on_ir(ir: GraphIR, adapter: AdapterInfo) -> None:
+  """Annotates base-model OpNodes matched by PEFT target_modules and tallies LoRA params."""
+  repeat_by_layer = (
+    {m.traced_layer_idx: m.repeat_count for m in ir.layer_folding.mappings}
+    if ir.layer_folding.folded
+    else {}
+  )
+  all_linear = adapter.target_modules == ["all-linear"]
+
+  matched_traced = 0
+  matched_full = 0
+  total_trainable_params = 0
+
+  for node in ir.nodes:
+    if node.kind != "op" or node.op not in (
+      "nn.Linear",
+      "nn.Conv1d",
+      "nn.Conv2d",
+      "nn.Conv3d",
+      "nn.Embedding",
+    ):
+      continue
+    ns_dot = node.namespace.replace("/", ".")
+    module_path = f"{ns_dot}.{node.label}" if ns_dot else node.label
+
+    if any(
+      _module_matches_pattern(node.label, module_path, ex)
+      for ex in adapter.exclude_modules
+    ):
+      continue
+
+    if all_linear:
+      if node.op != "nn.Linear" or node.label in ("lm_head", "embed_out"):
+        continue
+    elif not any(
+      _module_matches_pattern(node.label, module_path, pat)
+      for pat in adapter.target_modules
+    ):
+      continue
+
+    weight_inp = next(
+      (inp for inp in node.inputs if inp.role == "weight" and len(inp.shape) >= 2),
+      None,
+    )
+    if weight_inp is None:
+      continue
+
+    r_eff = adapter.r
+    for pat, pat_r in adapter.rank_pattern.items():
+      if _module_matches_pattern(node.label, module_path, pat):
+        r_eff = pat_r
+        break
+    if r_eff is None or r_eff <= 0:
+      continue
+
+    alpha_eff = adapter.lora_alpha
+    for pat, pat_a in adapter.alpha_pattern.items():
+      if _module_matches_pattern(node.label, module_path, pat):
+        alpha_eff = pat_a
+        break
+
+    out_dim = weight_inp.shape[0]
+    in_dim = math.prod(weight_inp.shape[1:])
+    if out_dim <= 0 or in_dim <= 0:
+      continue
+
+    node_params = r_eff * (in_dim + out_dim)
+    if adapter.use_dora and node.op == "nn.Linear":
+      node_params += out_dim
+
+    scale = _node_repeat_scale(node.namespace, repeat_by_layer)
+    matched_traced += 1
+    matched_full += scale
+    total_trainable_params += node_params * scale
+
+    node.attrs["adapter"] = "DoRA" if adapter.use_dora else adapter.peft_type
+    node.attrs["lora_rank"] = str(r_eff)
+    if alpha_eff is not None:
+      alpha_str = f"{int(alpha_eff)}" if alpha_eff.is_integer() else f"{alpha_eff:g}"
+      node.attrs["lora_alpha"] = alpha_str
+      denom = math.sqrt(r_eff) if adapter.use_rslora else float(r_eff)
+      node.attrs["lora_scale"] = f"{alpha_eff / denom:.4g}"
+    node.attrs["lora_params"] = str(node_params)
+
+  adapter.matched_traced_nodes = matched_traced
+  adapter.matched_full_modules = matched_full
+  adapter.estimated_trainable_params = total_trainable_params
+  adapter.estimated_trainable_bytes = (
+    tensor_bytes([total_trainable_params], ir.model.dtype)
+    if total_trainable_params > 0
+    else 0
+  )

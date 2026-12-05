@@ -12,6 +12,7 @@ from llm_dag_tracer.exporter import (
   _format_bytes,
   _format_count,
   _format_flops,
+  format_adapter_summary,
   format_generation_summary,
   format_preprocessor_summary,
   format_quantization_summary,
@@ -134,6 +135,11 @@ def _build_parser() -> argparse.ArgumentParser:
     action="store_true",
     help="When falling back to per-shard HTTP Range reads, parse all shards instead of only traced representative shards.",
   )
+  extract_cmd.add_argument(
+    "--base-model",
+    default=None,
+    help="Override base model repo ID or local dir when tracing a PEFT/LoRA adapter repo.",
+  )
 
   schema_cmd = sub.add_parser(
     "schema",
@@ -213,6 +219,8 @@ def _print_summary(ir: GraphIR) -> None:
       gen_str = format_generation_summary(enr.generation)
       if gen_str:
         print(f"  gen   : {gen_str}")
+    if enr.adapter is not None:
+      print(f"  lora  : {format_adapter_summary(enr.adapter)}")
   for warn in ir.trace.warnings:
     print(f"  warning: {warn}", file=sys.stderr)
 
@@ -241,6 +249,7 @@ def _run_extract(args: argparse.Namespace) -> int:
       trust_remote_code=args.trust_remote_code,
       enrich=not args.no_enrich,
       all_shards=args.all_shards,
+      base_model=args.base_model,
     )
     traced_irs.append(ir)
     _print_summary(ir)

@@ -11,11 +11,11 @@ pub mod schema;
 pub mod ffi;
 
 pub use schema::{
-  CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, GenerationInfo, Granularity,
-  GraphIr, GraphSummary, LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind, OpNode,
-  PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION, SafetensorsAudit,
-  SafetensorsDtypeStat, TensorRole, TensorSpec, TokenizerInfo, TraceConfig, TraceMode, WeightKind,
-  WeightSpec,
+  AdapterInfo, CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, GenerationInfo,
+  Granularity, GraphIr, GraphSummary, LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind,
+  OpNode, PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION,
+  SafetensorsAudit, SafetensorsDtypeStat, TensorRole, TensorSpec, TokenizerInfo, TraceConfig,
+  TraceMode, WeightKind, WeightSpec,
 };
 
 #[cfg(feature = "pyo3")]
@@ -39,6 +39,7 @@ pub struct TraceOptions {
   pub trust_remote_code: bool,
   pub enrich: bool,
   pub all_shards: bool,
+  pub base_model: Option<String>,
 }
 
 impl Default for TraceOptions {
@@ -56,6 +57,7 @@ impl Default for TraceOptions {
       trust_remote_code: false,
       enrich: true,
       all_shards: false,
+      base_model: None,
     }
   }
 }

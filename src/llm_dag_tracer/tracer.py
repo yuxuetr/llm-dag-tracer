@@ -17,17 +17,21 @@ from transformers import PretrainedConfig
 from llm_dag_tracer.meta_loader import ComponentKind, PreparedModel, prepare_meta_model
 from llm_dag_tracer.repo_probe import (
   RepoProbeResult,
+  annotate_lora_on_ir,
   enrich_graph_ir,
   format_unsupported_repo_error,
+  load_adapter_info,
   probe_repository,
 )
 from llm_dag_tracer.schema import (
+  AdapterInfo,
   Edge,
   ExportStrategy,
   Granularity,
   GraphIR,
   GraphSummary,
   OpNode,
+  RepoEnrichment,
   TensorRole,
   TensorSpec,
   TraceConfig,
@@ -814,12 +818,12 @@ _TRACE_LOCK = threading.Lock()
 
 
 def _should_probe_source(model_source: str | Path | dict[str, Any] | PretrainedConfig) -> bool:
-  """Returns True when model_source refers to a repo dir, config.json inside a dir, or HF repo ID."""
+  """Returns True when model_source refers to a repo dir, config/adapter manifest, or HF repo ID."""
   if not isinstance(model_source, (str, Path)):
     return False
   path = Path(str(model_source)).expanduser()
   if path.is_file():
-    return path.name == "config.json"
+    return path.name in ("config.json", "adapter_config.json")
   return True
 
 
@@ -838,11 +842,18 @@ def trace_model(
   trust_remote_code: bool = False,
   enrich: bool = True,
   all_shards: bool = False,
+  base_model: str | Path | None = None,
 ) -> GraphIR:
-  """Traces a Hugging Face model config on meta device into a lossless GraphIR."""
+  """Traces a Hugging Face model config (or PEFT adapter repo) on meta device into GraphIR."""
   with _TRACE_LOCK:
     probe: RepoProbeResult | None = None
     probe_warnings: list[str] = []
+    adapter_info: AdapterInfo | None = None
+    adapter_files: list[str] = []
+    adapter_source_label: str | None = None
+    effective_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
+    base_probe: RepoProbeResult | None = None
+
     should_probe = enrich and _should_probe_source(model_source)
     if should_probe and isinstance(model_source, (str, Path)):
       try:
@@ -850,11 +861,39 @@ def trace_model(
       except (HfHubHTTPError, OSError, ValueError) as exc:
         probe_warnings.append(f"Skipped repository enrichment ({exc}).")
       else:
-        if probe.repo_kind in ("diffusers", "gguf", "peft_adapter"):
+        if probe.repo_kind in ("diffusers", "gguf"):
           raise ValueError(format_unsupported_repo_error(probe))
+        if "adapter_config.json" in probe.files:
+          adapter_info, adapter_files, adapter_warns = load_adapter_info(probe)
+          probe_warnings.extend(adapter_warns)
+          if probe.repo_kind == "peft_adapter":
+            resolved_base = (
+              base_model
+              if base_model is not None
+              else (adapter_info.base_model_name_or_path if adapter_info else None)
+            )
+            if not resolved_base:
+              raise ValueError(
+                f"PEFT adapter '{probe.source}' does not declare 'base_model_name_or_path'; "
+                "pass base_model / --base-model to trace the base architecture."
+              )
+            if adapter_info is not None and base_model is not None:
+              adapter_info.base_model_name_or_path = str(base_model)
+            adapter_source_label = (
+              probe.local_dir.name if probe.local_dir is not None else probe.source
+            )
+            effective_source = resolved_base
+            try:
+              base_probe = probe_repository(resolved_base)
+            except (HfHubHTTPError, OSError, ValueError) as exc:
+              probe_warnings.append(f"Skipped base model enrichment ({exc}).")
+          else:
+            base_probe = probe
+        else:
+          base_probe = probe
 
     prepared = prepare_meta_model(
-      model_source,
+      effective_source,
       mode=mode,
       component=component,
       batch_size=batch_size,
@@ -878,13 +917,34 @@ def trace_model(
       export_strategy=strategy,
       warnings=[*warnings, *probe_warnings],
     )
-    if should_probe and probe is not None and isinstance(model_source, (str, Path)):
+    if adapter_source_label is not None:
+      ir.model.model_id = adapter_source_label
+
+    if should_probe and base_probe is not None and isinstance(effective_source, (str, Path)):
       _, enrich_warnings = enrich_graph_ir(
         ir,
-        model_source,
+        effective_source,
         root_config=prepared.root_config,
-        probe=probe,
+        probe=base_probe,
         all_shards=all_shards,
       )
       ir.trace.warnings.extend(enrich_warnings)
+
+    if adapter_info is not None:
+      annotate_lora_on_ir(ir, adapter_info)
+      if ir.enrichment is None:
+        ir.enrichment = RepoEnrichment(
+          repo_kind=probe.repo_kind if probe is not None else "peft_adapter",
+          source=probe.source if probe is not None else str(model_source),
+          files_loaded=list(adapter_files),
+          adapter=adapter_info,
+        )
+      else:
+        if probe is not None and probe.repo_kind == "peft_adapter":
+          ir.enrichment.repo_kind = "peft_adapter"
+          ir.enrichment.source = probe.source
+        ir.enrichment.files_loaded = list(
+          dict.fromkeys([*adapter_files, *ir.enrichment.files_loaded])
+        )
+        ir.enrichment.adapter = adapter_info
     return ir

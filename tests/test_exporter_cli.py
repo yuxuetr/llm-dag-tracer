@@ -14,6 +14,7 @@ from llm_dag_tracer import (
   extract_model_explorer_json,
   graph_ir_json_schema,
   to_model_explorer_collection,
+  to_model_explorer_node_data,
 )
 from llm_dag_tracer.cli import main as cli_main
 
@@ -164,3 +165,58 @@ def test_cli_schema_stdout_and_file(
   file_text = out_file.read_text(encoding="utf-8")
   assert "\n" not in file_text.strip()
   assert json.loads(file_text) == schema_direct
+
+
+def test_model_explorer_node_data_heatmap_export(tmp_path: Path) -> None:
+  cfg = _sample_qwen_cfg()
+  prefill = extract_graph(cfg, mode="prefill", seq_len=8)
+  decode = extract_graph(cfg, mode="decode", cache_len=32)
+
+  flops_nd = to_model_explorer_node_data([prefill, decode], metric="flops")
+  assert "prefill_seq8_module" in flops_nd
+  assert "decode_cache32_module" in flops_nd
+  pre_graph_nd = flops_nd["prefill_seq8_module"]
+  assert pre_graph_nd["name"] == "FLOPs"
+  assert pre_graph_nd["gradient"][0]["stop"] == 0
+  assert pre_graph_nd["gradient"][-1]["stop"] == 1
+  assert len(pre_graph_nd["results"]) > 0
+  assert all(
+    isinstance(entry["value"], int) and entry["value"] > 0
+    for entry in pre_graph_nd["results"].values()
+  )
+
+  cfg_path = tmp_path / "config.json"
+  cfg_path.write_text(
+    json.dumps({
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 256,
+      "intermediate_size": 512,
+      "num_hidden_layers": 4,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 1024,
+      "dtype": "bfloat16",
+    }),
+    encoding="utf-8",
+  )
+  out_dir = tmp_path / "out_nd"
+  rc = cli_main([
+    "extract",
+    str(cfg_path),
+    "-o",
+    str(out_dir),
+    "--seq-len",
+    "8",
+    "--with-node-data",
+  ])
+  assert rc == 0
+  flops_file = out_dir / "node_data_flops.json"
+  act_file = out_dir / "node_data_activation_bytes.json"
+  assert flops_file.is_file()
+  assert act_file.is_file()
+  flops_payload = json.loads(flops_file.read_text(encoding="utf-8"))
+  act_payload = json.loads(act_file.read_text(encoding="utf-8"))
+  assert "prefill_seq8_module" in flops_payload
+  assert "prefill_seq8_module" in act_payload
+  assert act_payload["prefill_seq8_module"]["name"] == "Activation Bytes"

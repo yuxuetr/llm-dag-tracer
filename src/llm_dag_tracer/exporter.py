@@ -5,9 +5,17 @@ from __future__ import annotations
 import collections
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from llm_dag_tracer.schema import Edge, GraphIR, OpNode, QuantizationInfo
+
+NodeDataMetric = Literal["flops", "activation_bytes"]
+
+_HEATMAP_GRADIENT: list[dict[str, Any]] = [
+  {"stop": 0, "bgColor": "#f1f8e9", "textColor": "#1b5e20"},
+  {"stop": 0.5, "bgColor": "#fff3e0", "textColor": "#e65100"},
+  {"stop": 1, "bgColor": "#ffebee", "textColor": "#b71c1c"},
+]
 
 _OP_BG_COLORS: dict[str, str] = {
   "nn.Linear": "#e3f2fd",
@@ -75,6 +83,18 @@ def _format_bytes(nbytes: int) -> str:
   return f"{nbytes} B"
 
 
+def _format_flops(flops: int) -> str:
+  if flops >= 1_000_000_000_000:
+    return f"{flops / 1_000_000_000_000:.2f} TFLOPs"
+  if flops >= 1_000_000_000:
+    return f"{flops / 1_000_000_000:.2f} GFLOPs"
+  if flops >= 1_000_000:
+    return f"{flops / 1_000_000:.2f} MFLOPs"
+  if flops >= 1_000:
+    return f"{flops / 1_000:.2f} KFLOPs"
+  return f"{flops} FLOPs"
+
+
 def _node_bg_color(node: OpNode) -> str | None:
   if node.op in _OP_BG_COLORS:
     return _OP_BG_COLORS[node.op]
@@ -129,6 +149,13 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
       f"({_format_bytes(ir.summary.full_param_bytes)})"
     ),
   }
+  if ir.summary.full_flops > 0:
+    root_attrs["full_flops"] = _format_flops(ir.summary.full_flops)
+    root_attrs["traced_flops"] = _format_flops(ir.summary.traced_flops)
+  if ir.summary.traced_activation_bytes > 0:
+    root_attrs["traced_activation_bytes"] = _format_bytes(
+      ir.summary.traced_activation_bytes
+    )
   if ir.model.quantization is not None:
     root_attrs["quantization"] = format_quantization_summary(ir.model.quantization)
     if ir.summary.estimated_quantized_param_bytes is not None:
@@ -187,6 +214,16 @@ def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict
       attrs.append({"key": "source", "value": src_val})
     for k, v in node.attrs.items():
       attrs.append({"key": k, "value": v})
+    if node.flops > 0:
+      attrs.append({
+        "key": "flops",
+        "value": f"{node.flops:,} ({_format_flops(node.flops)})",
+      })
+    if node.activation_bytes > 0:
+      attrs.append({
+        "key": "activation_bytes",
+        "value": f"{node.activation_bytes:,} ({_format_bytes(node.activation_bytes)})",
+      })
 
     # Attach non-activation weight/buffer summary entries as quick-view attrs too.
     for inp in node.inputs:
@@ -302,6 +339,70 @@ def write_model_explorer(
   out.parent.mkdir(parents=True, exist_ok=True)
   out.write_text(
     to_model_explorer_json(irs, label=label, indent=indent),
+    encoding="utf-8",
+  )
+  return out
+
+
+def to_model_explorer_node_data(
+  irs: GraphIR | list[GraphIR],
+  *,
+  metric: NodeDataMetric = "flops",
+  name: str | None = None,
+) -> dict[str, Any]:
+  """Builds a Model Explorer ModelNodeData dict indexed by graph_id for heatmap overlays."""
+  ir_list = [irs] if isinstance(irs, GraphIR) else list(irs)
+  if not ir_list:
+    raise ValueError("At least one GraphIR is required to build NodeData.")
+  if metric == "flops":
+    display_name = name or "FLOPs"
+  elif metric == "activation_bytes":
+    display_name = name or "Activation Bytes"
+  else:
+    raise ValueError(f"Unsupported NodeData metric: {metric}")
+
+  graphs_data: dict[str, Any] = {}
+  for ir in ir_list:
+    results: dict[str, dict[str, int]] = {}
+    for node in ir.nodes:
+      if node.kind != "op":
+        continue
+      val = node.flops if metric == "flops" else node.activation_bytes
+      if val > 0:
+        results[node.id] = {"value": val}
+    graphs_data[_graph_id(ir)] = {
+      "name": display_name,
+      "results": results,
+      "gradient": list(_HEATMAP_GRADIENT),
+    }
+  return graphs_data
+
+
+def to_model_explorer_node_data_json(
+  irs: GraphIR | list[GraphIR],
+  *,
+  metric: NodeDataMetric = "flops",
+  name: str | None = None,
+  indent: int | None = 2,
+) -> str:
+  """Serializes Model Explorer NodeData heatmap overlay JSON."""
+  payload = to_model_explorer_node_data(irs, metric=metric, name=name)
+  return json.dumps(payload, indent=indent, ensure_ascii=False)
+
+
+def write_model_explorer_node_data(
+  irs: GraphIR | list[GraphIR],
+  path: str | Path,
+  *,
+  metric: NodeDataMetric = "flops",
+  name: str | None = None,
+  indent: int | None = 2,
+) -> Path:
+  """Writes Model Explorer NodeData JSON to disk."""
+  out = Path(path)
+  out.parent.mkdir(parents=True, exist_ok=True)
+  out.write_text(
+    to_model_explorer_node_data_json(irs, metric=metric, name=name, indent=indent),
     encoding="utf-8",
   )
   return out

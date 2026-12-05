@@ -14,11 +14,15 @@ from typing import Any, Literal
 from transformers import PretrainedConfig
 
 from llm_dag_tracer.exporter import (
+  NodeDataMetric,
   to_graph_ir_json,
   to_model_explorer_collection,
   to_model_explorer_json,
+  to_model_explorer_node_data,
+  to_model_explorer_node_data_json,
   write_graph_ir,
   write_model_explorer,
+  write_model_explorer_node_data,
 )
 from llm_dag_tracer.meta_loader import ComponentKind, load_config_json
 from llm_dag_tracer.schema import (
@@ -50,6 +54,7 @@ __all__ = [
   "LayerFoldingInfo",
   "LayerGroupMapping",
   "ModelMetadata",
+  "NodeDataMetric",
   "OpNode",
   "QuantizationInfo",
   "TensorSpec",
@@ -64,9 +69,12 @@ __all__ = [
   "to_graph_ir_json",
   "to_model_explorer_collection",
   "to_model_explorer_json",
+  "to_model_explorer_node_data",
+  "to_model_explorer_node_data_json",
   "trace_model",
   "write_graph_ir",
   "write_model_explorer",
+  "write_model_explorer_node_data",
 ]
 
 

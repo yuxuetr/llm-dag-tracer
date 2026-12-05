@@ -11,7 +11,7 @@ Zero-weight Hugging Face LLM architecture DAG and per-operator tensor shape/dtyp
 - **Broad Architecture Coverage**: Supports GQA/MQA, MoE (`batched_mm`), MLA compressed-latent Decode cache (DeepSeek-V2/V3), hybrid Linear-Attention/SSM Decode states (Qwen3.5 GatedDeltaNet), dynamic-resolution NaViT Vision towers (Qwen2.5-VL / Qwen3-VL / Qwen3.5), and `quantization_config` metadata/storage estimation (FP8 / AWQ / GPTQ / BnB).
 - **Dual Output Formats**:
   - `graph_ir.json`: Clean, versioned, PyO3/Rust `serde`-friendly JSON contract (with `llm-dag-tracer schema` JSON Schema export).
-  - `model_explorer.json`: Directly openable in Google AI Edge Model Explorer (with both `inputsMetadata` and `outputsMetadata`).
+  - `model_explorer.json`: Directly openable in Google AI Edge Model Explorer (with both `inputsMetadata` and `outputsMetadata`), plus optional `--with-node-data` FLOPs & activation-byte heatmap overlays (`node_data_flops.json`, `node_data_activation_bytes.json`).
 
 ## Quick Start
 

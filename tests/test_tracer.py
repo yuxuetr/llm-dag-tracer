@@ -381,3 +381,36 @@ def test_qwen3_5_navit_vision_tower_trace() -> None:
   assert ir.inputs[0].shape == [256, 1536]
   assert ir.outputs[0].shape == [64, 512]
   assert any(n.op == "nn.Conv3d" for n in ir.nodes)
+
+
+def test_static_flops_and_activation_bytes_accounting() -> None:
+  cfg = Qwen2Config(
+    hidden_size=256,
+    intermediate_size=512,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=1024,
+    dtype="bfloat16",
+  )
+  ir_folded = trace_model(cfg, mode="prefill", seq_len=16, fold_layers=True)
+  ir_full = trace_model(cfg, mode="prefill", seq_len=16, fold_layers=False)
+  _assert_dag_invariants(ir_folded)
+
+  q_proj = next(n for n in ir_folded.nodes if n.label == "q_proj")
+  # [1, 16, 256] x [256, 256]^T -> 2 * 1 * 16 * 256 * 256
+  assert q_proj.flops == 2 * 16 * 256 * 256
+  # bfloat16 output [1, 16, 256] -> 16 * 256 * 2 bytes
+  assert q_proj.activation_bytes == 16 * 256 * 2
+
+  sdpa = next(
+    n for n in ir_folded.nodes if "scaled_dot_product_attention" in n.op
+  )
+  # 2 * B(1) * H_q(4) * L_q(16) * L_kv(16) * (D_qk(64) + D_v(64))
+  assert sdpa.flops == 2 * 1 * 4 * 16 * 16 * (64 + 64)
+
+  # Folded full_flops must match unfolded traced_flops exactly!
+  assert ir_folded.summary.traced_flops < ir_folded.summary.full_flops
+  assert ir_folded.summary.full_flops == ir_full.summary.traced_flops
+  assert ir_folded.summary.traced_activation_bytes > 0
+  assert ir_folded.summary.full_activation_bytes >= ir_folded.summary.traced_activation_bytes

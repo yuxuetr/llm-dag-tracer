@@ -113,6 +113,8 @@ class OpNode(BaseModel):
   inputs: list[TensorSpec] = Field(default_factory=list)
   outputs: list[TensorSpec] = Field(default_factory=list)
   attrs: dict[str, str] = Field(default_factory=dict)
+  flops: int = 0
+  activation_bytes: int = 0
 
 
 class Edge(BaseModel):
@@ -203,6 +205,10 @@ class GraphSummary(BaseModel):
   full_param_count: int
   full_param_bytes: int
   estimated_quantized_param_bytes: int | None = None
+  traced_flops: int = 0
+  full_flops: int = 0
+  traced_activation_bytes: int = 0
+  full_activation_bytes: int = 0
   op_counts: dict[str, int] = Field(default_factory=dict)
 
 

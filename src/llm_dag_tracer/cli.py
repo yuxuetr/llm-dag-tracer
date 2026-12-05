@@ -11,9 +11,11 @@ from typing import Literal
 from llm_dag_tracer.exporter import (
   _format_bytes,
   _format_count,
+  _format_flops,
   format_quantization_summary,
   write_graph_ir,
   write_model_explorer,
+  write_model_explorer_node_data,
 )
 from llm_dag_tracer.schema import GraphIR, TraceMode
 from llm_dag_tracer.tracer import trace_model
@@ -113,6 +115,11 @@ def _build_parser() -> argparse.ArgumentParser:
     action="store_true",
     help="Write minified JSON without indentation.",
   )
+  extract_cmd.add_argument(
+    "--with-node-data",
+    action="store_true",
+    help="Also export Model Explorer NodeData heatmap overlays (FLOPs and activation bytes).",
+  )
 
   schema_cmd = sub.add_parser(
     "schema",
@@ -161,6 +168,12 @@ def _print_summary(ir: GraphIR) -> None:
     f"  graph : {s.num_ops} ops, {s.num_nodes} nodes, {s.num_edges} edges, "
     f"{len(ir.weights)} weights [{ir.trace.export_strategy}]"
   )
+  if s.full_flops > 0:
+    print(
+      f"  flops : {_format_flops(s.full_flops)} full | "
+      f"{_format_flops(s.traced_flops)} traced | "
+      f"act {_format_bytes(s.traced_activation_bytes)} traced"
+    )
   if f.mappings:
     arch_desc = ", ".join(
       f"{mp.archetype} x{mp.repeat_count}" for mp in f.mappings
@@ -210,6 +223,22 @@ def _run_extract(args: argparse.Namespace) -> int:
       indent=indent,
     )
     print(f"  wrote : {me_path}")
+
+  if args.with_node_data:
+    flops_path = write_model_explorer_node_data(
+      traced_irs,
+      out_dir / "node_data_flops.json",
+      metric="flops",
+      indent=indent,
+    )
+    act_path = write_model_explorer_node_data(
+      traced_irs,
+      out_dir / "node_data_activation_bytes.json",
+      metric="activation_bytes",
+      indent=indent,
+    )
+    print(f"  wrote : {flops_path}")
+    print(f"  wrote : {act_path}")
 
   return 0
 

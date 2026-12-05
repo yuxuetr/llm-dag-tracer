@@ -58,6 +58,103 @@ _SKIP_FRAME_MARKERS = (
 )
 
 _MAX_ATTR_LEN = 120
+_LAYER_NS_RE = re.compile(r"(?:^|/)(?:layers|h|blocks|decoder_layers)\.(\d+)(?:/|$)")
+
+
+def _estimate_op_flops(
+  op: str, inputs: list[TensorSpec], outputs: list[TensorSpec]
+) -> int:
+  """Computes exact static FLOPs (2 * MACs) from tensor shapes for core compute ops."""
+  if not outputs or not inputs:
+    return 0
+  out_shape = outputs[0].shape
+  out_numel = tensor_numel(out_shape)
+  if out_numel <= 0:
+    return 0
+
+  if op == "nn.Linear" or op.startswith("aten.linear."):
+    # Prefer the 2D weight matrix [N, K] to handle any bias/activation ordering.
+    weight_2d = next(
+      (inp for inp in inputs if inp.role == "weight" and len(inp.shape) == 2),
+      None,
+    )
+    if weight_2d is not None and weight_2d.shape[1] > 0:
+      return 2 * out_numel * weight_2d.shape[1]
+    act = next((inp for inp in inputs if inp.role == "activation" and inp.shape), None)
+    if act is not None and act.shape[-1] > 0:
+      return 2 * out_numel * act.shape[-1]
+    return 0
+
+  if op.startswith("aten.addmm."):
+    if len(inputs) >= 3 and len(inputs[1].shape) == 2 and inputs[1].shape[1] > 0:
+      return 2 * out_numel * inputs[1].shape[1]
+    return 0
+
+  if op.startswith(("aten.mm.", "aten.bmm.")):
+    if len(inputs) >= 2 and inputs[0].shape and inputs[0].shape[-1] > 0:
+      return 2 * out_numel * inputs[0].shape[-1]
+    return 0
+
+  if op.startswith("aten.matmul."):
+    if len(inputs) >= 2 and inputs[0].shape and inputs[1].shape:
+      a_shape = inputs[0].shape
+      b_shape = inputs[1].shape
+      if len(a_shape) >= 2 and len(b_shape) >= 2 and a_shape[-1] > 0:
+        return 2 * out_numel * a_shape[-1]
+      if len(a_shape) == 1 and len(b_shape) == 1 and a_shape[0] > 0:
+        return 2 * a_shape[0]
+      if len(b_shape) == 1 and a_shape[-1] > 0:
+        return 2 * tensor_numel(a_shape)
+    return 0
+
+  if "scaled_dot_product_attention" in op or "scaled_dot_product_flash_attention" in op:
+    if (
+      len(inputs) >= 3
+      and len(inputs[0].shape) >= 3
+      and len(inputs[1].shape) >= 3
+      and len(inputs[2].shape) >= 3
+    ):
+      q_shape = inputs[0].shape
+      k_shape = inputs[1].shape
+      v_shape = inputs[2].shape
+      batch_prod = tensor_numel(q_shape[:-3])
+      h_q = q_shape[-3]
+      l_q = q_shape[-2]
+      d_qk = q_shape[-1]
+      l_kv = k_shape[-2]
+      d_v = v_shape[-1]
+      if min(batch_prod, h_q, l_q, l_kv, d_qk, d_v) > 0:
+        return 2 * batch_prod * h_q * l_q * l_kv * (d_qk + d_v)
+    return 0
+
+  if op in ("nn.Conv1d", "nn.Conv2d", "nn.Conv3d") or op.startswith((
+    "aten.conv1d.",
+    "aten.conv2d.",
+    "aten.conv3d.",
+    "aten.convolution.",
+  )):
+    weight_nd = next(
+      (inp for inp in inputs if inp.role == "weight" and len(inp.shape) >= 3),
+      None,
+    )
+    if weight_nd is None and len(inputs) >= 2 and len(inputs[1].shape) >= 3:
+      weight_nd = inputs[1]
+    if weight_nd is not None:
+      macs_per_out = tensor_numel(weight_nd.shape[1:])
+      if macs_per_out > 0:
+        return 2 * out_numel * macs_per_out
+    return 0
+
+  return 0
+
+
+def _node_layer_scale(namespace: str, repeat_by_layer: dict[int, int]) -> int:
+  if not namespace or not repeat_by_layer:
+    return 1
+  match = _LAYER_NS_RE.search(namespace)
+  if match:
+    return repeat_by_layer.get(int(match.group(1)), 1)
+  return 1
 
 
 def _strip_wrapper_prefix(path: str) -> str:
@@ -541,6 +638,11 @@ def _extract_graph_ir(
           )
         )
 
+      node_flops = _estimate_op_flops(op_type, node_inputs, node_outputs)
+      node_act_bytes = sum(
+        tensor_bytes(t.shape, t.dtype) for t in node_outputs
+      )
+
       nodes.append(
         OpNode(
           id=node_id,
@@ -555,6 +657,8 @@ def _extract_graph_ir(
           inputs=node_inputs,
           outputs=node_outputs,
           attrs=attrs,
+          flops=node_flops,
+          activation_bytes=node_act_bytes,
         )
       )
       op_counts[op_type] += 1
@@ -638,6 +742,24 @@ def _extract_graph_ir(
             )
           )
 
+  repeat_by_layer = (
+    {m.traced_layer_idx: m.repeat_count for m in prepared.folding.mappings}
+    if prepared.folding.folded
+    else {}
+  )
+  traced_flops = 0
+  full_flops = 0
+  traced_act_bytes = 0
+  full_act_bytes = 0
+  for node in nodes:
+    if node.kind != "op":
+      continue
+    scale = _node_layer_scale(node.namespace, repeat_by_layer)
+    traced_flops += node.flops
+    full_flops += node.flops * scale
+    traced_act_bytes += node.activation_bytes
+    full_act_bytes += node.activation_bytes * scale
+
   summary = GraphSummary(
     num_nodes=len(nodes),
     num_ops=op_counter,
@@ -647,6 +769,10 @@ def _extract_graph_ir(
     full_param_count=prepared.full_param_count,
     full_param_bytes=prepared.full_param_bytes,
     estimated_quantized_param_bytes=prepared.estimated_quantized_param_bytes,
+    traced_flops=traced_flops,
+    full_flops=full_flops,
+    traced_activation_bytes=traced_act_bytes,
+    full_activation_bytes=full_act_bytes,
     op_counts=dict(sorted(op_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
   )
 

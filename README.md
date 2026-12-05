@@ -7,9 +7,10 @@ Zero-weight Hugging Face LLM architecture DAG and per-operator tensor shape/dtyp
 - **Zero Weight Download**: Instantiates models from `config.json` only using `init_params_on_meta()` (parameters on `meta`, small buffers like RoPE `inv_freq` initialized cleanly) and preserves native `dtype` and full model widths.
 - **Representative Layer Folding**: Keeps real `hidden_size` / `num_heads` / `intermediate_size` / `num_experts` while folding repeated homogeneous or periodic layer patterns for fast tracing, recording exact `layer_folding` maps and full-model parameter counts (or `--no-fold-layers` to trace every layer).
 - **Exact Per-Operator I/O Shapes**: Extracts every op's `inputs[]` and `outputs[]` with exact `shape`, `dtype`, and `role` (`activation` / `weight` / `buffer`), module `namespace`, and source `file:line`.
-- **Dual Granularity**: Defaults to `module` (collapses leaf `Linear` / `Embedding` / `Conv1d` ops), or `--granularity aten` for raw ATen ops.
+- **Dual Granularity**: Defaults to `module` (collapses leaf `Linear` / `Embedding` / `Conv1d` / `Conv2d` / `Conv3d` ops), or `--granularity aten` for raw ATen ops.
+- **Broad Architecture Coverage**: Supports GQA/MQA, MoE (`batched_mm`), MLA compressed-latent Decode cache (DeepSeek-V2/V3), hybrid Linear-Attention/SSM Decode states (Qwen3.5 GatedDeltaNet), dynamic-resolution NaViT Vision towers (Qwen2.5-VL / Qwen3-VL / Qwen3.5), and `quantization_config` metadata/storage estimation (FP8 / AWQ / GPTQ / BnB).
 - **Dual Output Formats**:
-  - `graph_ir.json`: Clean, versioned, PyO3/Rust `serde`-friendly JSON contract.
+  - `graph_ir.json`: Clean, versioned, PyO3/Rust `serde`-friendly JSON contract (with `llm-dag-tracer schema` JSON Schema export).
   - `model_explorer.json`: Directly openable in Google AI Edge Model Explorer (with both `inputsMetadata` and `outputsMetadata`).
 
 ## Quick Start
@@ -23,16 +24,56 @@ uv run llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct -o out/qwen25_7b
 # Trace from a local config.json (offline, zero network)
 uv run llm-dag-tracer extract ./config.json -o out/local_model --mode prefill --seq-len 16
 
-# Trace decode step with meta KV cache & raw ATen granularity
-uv run llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct -o out/qwen_decode \
-  --mode decode --cache-len 128 --granularity aten
+# Trace decode step with meta KV / MLA / linear-attention cache
+uv run llm-dag-tracer extract Qwen/Qwen3.5-2B -o out/qwen35_decode --mode decode --cache-len 64
+uv run llm-dag-tracer extract deepseek-ai/DeepSeek-V3 -o out/dsv3_decode --mode decode --cache-len 64
+
+# Trace dynamic-resolution NaViT vision tower
+uv run llm-dag-tracer extract Qwen/Qwen2.5-VL-7B-Instruct --component vision -o out/qwen25vl_vision
+
+# Export versioned GraphIR JSON Schema for Rust/TypeScript consumers
+uv run llm-dag-tracer schema -o graph_ir.schema.json
 ```
 
-## PyO3 / Python API
+## PyO3 / Rust Consumer Contract
+
+All top-level JSON APIs are pure string-in / string-out with zero global state:
 
 ```python
-from llm_dag_tracer import extract_graph, extract_graph_json
+from llm_dag_tracer import (
+  extract_from_config_json,
+  extract_graph_json,
+  graph_ir_json_schema,
+)
 
-# Pure string-out interface for Rust/PyO3 FFI callers
+# 1. From Hugging Face repo ID or local path
 ir_json: str = extract_graph_json("Qwen/Qwen2.5-7B-Instruct", mode="prefill", seq_len=16)
+
+# 2. Directly from raw config.json text in memory (no temp files needed)
+raw_config = open("config.json", encoding="utf-8").read()
+ir_json = extract_from_config_json(
+  raw_config, model_id="my-org/my-model", mode="decode", cache_len=128
+)
+```
+
+Calling from Rust via `pyo3` + `serde_json`:
+
+```rust
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+fn trace_config_json(config_json: &str, model_id: &str) -> PyResult<String> {
+  Python::with_gil(|py| {
+    let tracer = py.import("llm_dag_tracer")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("model_id", model_id)?;
+    kwargs.set_item("mode", "prefill")?;
+    kwargs.set_item("seq_len", 16)?;
+    let out: String = tracer
+      .getattr("extract_from_config_json")?
+      .call((config_json,), Some(&kwargs))?
+      .extract()?;
+    Ok(out)
+  })
+}
 ```

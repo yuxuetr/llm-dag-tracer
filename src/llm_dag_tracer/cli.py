@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Literal
@@ -112,6 +113,23 @@ def _build_parser() -> argparse.ArgumentParser:
     action="store_true",
     help="Write minified JSON without indentation.",
   )
+
+  schema_cmd = sub.add_parser(
+    "schema",
+    help="Export the versioned GraphIR JSON Schema (for Rust serde / consumer validation).",
+  )
+  schema_cmd.add_argument(
+    "-o",
+    "--output",
+    type=Path,
+    default=None,
+    help="Optional file path to write the JSON Schema (prints to stdout if omitted).",
+  )
+  schema_cmd.add_argument(
+    "--compact",
+    action="store_true",
+    help="Write minified JSON without indentation.",
+  )
   return parser
 
 
@@ -196,12 +214,28 @@ def _run_extract(args: argparse.Namespace) -> int:
   return 0
 
 
+def _run_schema(args: argparse.Namespace) -> int:
+  indent = None if args.compact else 2
+  schema_text = json.dumps(
+    GraphIR.model_json_schema(), indent=indent, ensure_ascii=False
+  )
+  if args.output is not None:
+    out_path: Path = args.output
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(schema_text + "\n", encoding="utf-8")
+  else:
+    print(schema_text)
+  return 0
+
+
 def main(argv: list[str] | None = None) -> int:
   """CLI entrypoint returning exit status code."""
   parser = _build_parser()
   args = parser.parse_args(argv)
   if args.command == "extract":
     return _run_extract(args)
+  if args.command == "schema":
+    return _run_schema(args)
   parser.error(f"Unknown command: {args.command}")
   return 2
 

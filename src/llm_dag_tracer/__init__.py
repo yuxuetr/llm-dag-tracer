@@ -7,8 +7,9 @@ state so Rust/PyO3 callers can invoke them directly and deserialize via serde.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from transformers import PretrainedConfig
 
@@ -19,7 +20,7 @@ from llm_dag_tracer.exporter import (
   write_graph_ir,
   write_model_explorer,
 )
-from llm_dag_tracer.meta_loader import ComponentKind
+from llm_dag_tracer.meta_loader import ComponentKind, load_config_json
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
   Edge,
@@ -55,9 +56,11 @@ __all__ = [
   "TraceConfig",
   "TraceMode",
   "WeightSpec",
+  "extract_from_config_json",
   "extract_graph",
   "extract_graph_json",
   "extract_model_explorer_json",
+  "graph_ir_json_schema",
   "to_graph_ir_json",
   "to_model_explorer_collection",
   "to_model_explorer_json",
@@ -159,3 +162,45 @@ def extract_model_explorer_json(
     trust_remote_code=trust_remote_code,
   )
   return to_model_explorer_json(ir, indent=indent)
+
+
+def extract_from_config_json(
+  config_json: str,
+  *,
+  model_id: str | None = None,
+  mode: TraceMode = "prefill",
+  component: ComponentKind = "text",
+  granularity: Granularity = "module",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 128,
+  fold_layers: bool = True,
+  dtype: str | None = None,
+  attn_implementation: str = "sdpa",
+  output_format: Literal["ir", "model_explorer"] = "ir",
+  indent: int | None = None,
+) -> str:
+  """Pure string-in / string-out API for PyO3 callers passing raw config.json text."""
+  cfg, _ = load_config_json(config_json, model_id=model_id)
+  ir = extract_graph(
+    cfg,
+    mode=mode,
+    component=component,
+    granularity=granularity,
+    batch_size=batch_size,
+    seq_len=seq_len,
+    cache_len=cache_len,
+    fold_layers=fold_layers,
+    dtype=dtype,
+    attn_implementation=attn_implementation,
+  )
+  if output_format == "model_explorer":
+    return to_model_explorer_json(ir, indent=indent)
+  if output_format == "ir":
+    return to_graph_ir_json(ir, indent=indent)
+  raise ValueError(f"Unsupported output_format: {output_format}")
+
+
+def graph_ir_json_schema(indent: int | None = 2) -> str:
+  """Returns the JSON Schema string for GraphIR (for Rust/TypeScript codegen & validation)."""
+  return json.dumps(GraphIR.model_json_schema(), indent=indent, ensure_ascii=False)

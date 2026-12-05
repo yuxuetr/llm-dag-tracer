@@ -113,6 +113,26 @@ def resolve_config_dtype(
   return torch.float32
 
 
+def load_config_json(
+  config_json: str,
+  *,
+  model_id: str | None = None,
+) -> tuple[PretrainedConfig, str]:
+  """Parses a raw Hugging Face config.json string in memory without temp files."""
+  data = json.loads(config_json)
+  if not isinstance(data, dict):
+    raise TypeError("Config JSON root must be a JSON object.")
+  model_type = data.get("model_type")
+  if not isinstance(model_type, str) or not model_type:
+    raise ValueError("Config JSON must include a non-empty 'model_type' string.")
+  resolved_id = model_id or str(data.get("_name_or_path") or model_type)
+  cfg = AutoConfig.for_model(
+    model_type, **{k: v for k, v in data.items() if k != "model_type"}
+  )
+  cfg._name_or_path = resolved_id
+  return cfg, resolved_id
+
+
 def load_config(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   trust_remote_code: bool = False,

@@ -3,13 +3,16 @@
 import json
 from pathlib import Path
 
+import pytest
 from transformers import Qwen2Config
 
 from llm_dag_tracer import (
   GraphIR,
+  extract_from_config_json,
   extract_graph,
   extract_graph_json,
   extract_model_explorer_json,
+  graph_ir_json_schema,
   to_model_explorer_collection,
 )
 from llm_dag_tracer.cli import main as cli_main
@@ -105,3 +108,59 @@ def test_cli_extract_both_modes_and_formats(tmp_path: Path) -> None:
 
   me = json.loads((out_dir / "model_explorer.json").read_text(encoding="utf-8"))
   assert len(me["graphs"]) == 2
+
+
+def test_extract_from_config_json_in_memory() -> None:
+  raw_cfg = json.dumps({
+    "model_type": "qwen2",
+    "architectures": ["Qwen2ForCausalLM"],
+    "hidden_size": 256,
+    "intermediate_size": 512,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 1024,
+    "dtype": "bfloat16",
+  })
+  ir_raw = extract_from_config_json(
+    raw_cfg, model_id="custom/qwen-in-memory", mode="prefill", seq_len=8
+  )
+  ir = GraphIR.model_validate_json(ir_raw)
+  assert ir.model.model_id == "custom/qwen-in-memory"
+  assert ir.layer_folding.original_num_layers == 4
+  assert ir.outputs[0].shape == [1, 8, 1024]
+
+  me_raw = extract_from_config_json(
+    raw_cfg,
+    model_id="custom/qwen-in-memory",
+    mode="decode",
+    cache_len=32,
+    output_format="model_explorer",
+  )
+  me = json.loads(me_raw)
+  assert me["label"] == "custom_qwen-in-memory"
+  assert me["graphs"][0]["id"] == "decode_cache32_module"
+
+  with pytest.raises(ValueError, match="model_type"):
+    extract_from_config_json(json.dumps({"hidden_size": 256}))
+
+
+def test_cli_schema_stdout_and_file(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+  schema_direct = json.loads(graph_ir_json_schema())
+  assert schema_direct["title"] == "GraphIR"
+  assert "schema_version" in schema_direct["properties"]
+  assert "QuantizationInfo" in schema_direct["$defs"]
+
+  rc_stdout = cli_main(["schema"])
+  assert rc_stdout == 0
+  stdout_schema = json.loads(capsys.readouterr().out)
+  assert stdout_schema == schema_direct
+
+  out_file = tmp_path / "schemas" / "graph_ir.schema.json"
+  rc_file = cli_main(["schema", "-o", str(out_file), "--compact"])
+  assert rc_file == 0
+  file_text = out_file.read_text(encoding="utf-8")
+  assert "\n" not in file_text.strip()
+  assert json.loads(file_text) == schema_direct

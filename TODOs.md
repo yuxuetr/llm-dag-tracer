@@ -1,6 +1,6 @@
 # TODOs
 
-- [ ] **T1**: Initialize repository scaffold, `pyproject.toml`, and `uv` Python 3.12 environment (`torch`, `transformers`, `pydantic`, `pytest`)
+- [x] **T1**: Initialize repository scaffold, `pyproject.toml`, and `uv` Python 3.12 environment (`torch`, `transformers`, `pydantic`, `pytest`) — DONE (`torch 2.15.0`, `transformers 5.26.0`, `pydantic 2.14.4`)
 - [ ] **T2**: Implement versioned `GraphIR` Pydantic schema (`schema.py`) and schema validation tests
 - [ ] **T3**: Implement zero-weight config loader, `init_params_on_meta`, representative layer folding, and Prefill/Decode/Multimodal wrappers (`meta_loader.py`)
 - [ ] **T4**: Implement FX tracer (`torch.export` + `draft_export` fallback) with exact per-op `inputs[]`/`outputs[]` shape extraction and `module`/`aten` granularity (`tracer.py`)

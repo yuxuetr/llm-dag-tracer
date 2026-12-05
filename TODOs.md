@@ -1,8 +1,27 @@
-# TODOs
+# TODOs: llm-dag-tracer
 
-- [x] **T1**: Initialize repository scaffold, `pyproject.toml`, and `uv` Python 3.12 environment (`torch`, `transformers`, `pydantic`, `pytest`) — DONE (`torch 2.15.0`, `transformers 5.26.0`, `pydantic 2.14.4`)
-- [x] **T2**: Implement versioned `GraphIR` Pydantic schema (`schema.py`) and schema validation tests — DONE (2/2 tests passed, ruff clean)
-- [x] **T3**: Implement zero-weight config loader, `init_params_on_meta`, representative layer folding, and Prefill/Decode/Multimodal wrappers (`meta_loader.py`) — DONE (5/5 tests passed, verified exact param counts on Qwen2/Gemma3/DeepSeek-V3/SigLIP)
-- [x] **T4**: Implement FX tracer (`torch.export` + `draft_export` fallback) with exact per-op `inputs[]`/`outputs[]` shape extraction and `module`/`aten` granularity (`tracer.py`) — DONE (6/6 multi-architecture tests passed, ruff clean)
-- [x] **T5**: Implement `GraphIR` JSON + `Model Explorer` `GraphCollection` JSON exporters, PyO3-friendly public API, and CLI (`exporter.py`, `__init__.py`, `cli.py`) — DONE (16/16 tests passed, ruff clean)
-- [x] **T6**: Run comprehensive unit tests (GQA, MoE, Hybrid Sliding/Full, Decode KV Cache, Multimodal) and real Hugging Face config end-to-end verification — DONE (16/16 offline tests + 6 live HF repos verified: Qwen2.5-7B, Qwen3-30B-A3B, Qwen3.5-2B, Qwen2.5-VL-7B, DeepSeek-V3 671B, SigLIP-SO400M)
+## v0.1: Core Meta-Tracer, Graph IR & Model Explorer Export (Completed)
+
+- [x] **T1** *(DONE)*: Initialize repository scaffold, `pyproject.toml`, and `uv` Python 3.12 environment (`torch`, `transformers`, `pydantic`, `pytest`) — `torch 2.15.0`, `transformers 5.26.0`, `pydantic 2.14.4`
+- [x] **T2** *(DONE)*: Implement versioned `GraphIR` Pydantic schema (`schema.py`) and schema validation tests — 2/2 tests passed, ruff clean
+- [x] **T3** *(DONE)*: Implement zero-weight config loader, `init_params_on_meta`, representative layer folding, and Prefill/Decode/Multimodal wrappers (`meta_loader.py`) — 5/5 tests passed, exact param parity on Qwen2/Gemma3/DeepSeek-V3/SigLIP
+- [x] **T4** *(DONE)*: Implement FX tracer (`torch.export` + `draft_export` fallback) with exact per-op `inputs[]`/`outputs[]` shape extraction and `module`/`aten` granularity (`tracer.py`) — 6/6 multi-architecture tests passed, ruff clean
+- [x] **T5** *(DONE)*: Implement `GraphIR` JSON + `Model Explorer` `GraphCollection` JSON exporters, PyO3-friendly public API, and CLI (`exporter.py`, `__init__.py`, `cli.py`) — 16/16 tests passed, ruff clean
+- [x] **T6** *(DONE)*: Run comprehensive unit tests (GQA, MoE, Hybrid Sliding/Full, Decode KV Cache, Multimodal) and real Hugging Face config end-to-end verification — 16/16 offline tests + 6 live HF repos verified (`Qwen2.5-7B`, `Qwen3-30B-A3B`, `Qwen3.5-2B`, `Qwen2.5-VL-7B`, `DeepSeek-V3 671B`, `SigLIP-SO400M`)
+
+## v0.2: Edge-Case Hardening & PyO3 Contract Readiness
+
+- [ ] **T7**: Support hybrid linear-attention / SSM Decode cache (`Qwen3.5` GatedDeltaNet) — update `meta_loader.py` to build `DynamicCache(config=traced_cfg)` and bind KV + conv/recurrent states explicitly; verify on offline config and live `Qwen/Qwen3.5-2B --mode decode`
+  - Fixes `ValueError: Cannot get recurrent state for non linear attention layer 0 of type DynamicLayer`
+- [ ] **T8**: Support DeepSeek-V3 MLA compressed-latent Decode cache — fix MLA cache shape `[B, 1, cache_len, kv_lora_rank + qk_rope_head_dim]` in `meta_loader.py`; verify on offline config and live `deepseek-ai/DeepSeek-V3 --mode decode`
+  - Fixes `RuntimeError: Expected 128 in dimension 1 but got 1`
+- [ ] **T9**: Support dynamic-resolution NaViT Vision towers (`Qwen2.5-VL` / `Qwen3-VL` / `Qwen3.5`) — dispatch `(hidden_states, grid_thw)` vs `pixel_values` in `meta_loader.py` by inspecting vision `forward` signature; verify on offline config and live `Qwen/Qwen2.5-VL-7B-Instruct --component vision`
+  - Fixes `TypeError: missing 2 required positional arguments: 'hidden_states' and 'grid_thw'`
+- [ ] **T10**: Capture `quantization_config` metadata and quantized storage size estimate — preserve `quantization_config` (FP8/AWQ/GPTQ/BnB) in `ModelMetadata` (`schema.py`, `meta_loader.py`, `exporter.py`, `cli.py`) and verify against `deepseek-ai/DeepSeek-V3` (`fp8 e4m3`, block `[128, 128]`)
+- [ ] **T11**: Add PyO3 / Rust consumer contract APIs (`extract_from_config_json` & `schema` CLI) — accept raw JSON string in-memory without temp files (`__init__.py`, `meta_loader.py`) and add `llm-dag-tracer schema` exporting `GraphIR.model_json_schema()` (`cli.py`, `README.md`)
+- [ ] **T12**: Add per-op static FLOPs / activation memory accounting and Model Explorer `NodeData` heatmap export — compute FLOPs (`nn.Linear`, `matmul`/`bmm`, `sdpa`, `nn.Conv*`) and activation bytes from exact tensor shapes, with optional `--with-node-data` output in `exporter.py` and `cli.py`
+
+## v0.3: Quality Gate, Release & Downstream Integration
+
+- [ ] **T13**: Pass full quality gate (`pytest`, `ruff check`, live HF smoke suite covering GQA/MoE/MLA/GDN/VLM Prefill+Decode+Vision), merge `feat/v1-meta-dag-tracer` into `main`, and tag `v0.2.0`
+- [ ] **T14**: Validate Rust/PyO3 FFI consumer integration against exported `GraphIR` JSON Schema (in `rust-tensor-lens` or `parse-litertlm` once consumer side is ready)

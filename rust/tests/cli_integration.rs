@@ -1,10 +1,10 @@
 #![cfg(feature = "cli")]
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use llm_dag_tracer_rs::{ComponentDiscovery, GraphIr, RepoKind, TraceMode};
+use llm_dag_tracer_rs::{ComponentDiscovery, ExportStrategy, GraphIr, RepoKind, TraceMode};
 
 const MINI_QWEN_CONFIG: &str = r#"{
   "model_type": "qwen2",
@@ -415,6 +415,532 @@ fn cli_components_schema_and_exit_codes() {
       bad_args,
       res.status.code(),
       String::from_utf8_lossy(&res.stderr)
+    );
+  }
+
+  let _ = std::fs::remove_dir_all(&root);
+}
+
+fn write_stub_safetensors(path: &Path, header_json: &str) {
+  let raw = header_json.as_bytes();
+  let mut buf = Vec::with_capacity(8 + raw.len());
+  buf.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+  buf.extend_from_slice(raw);
+  std::fs::write(path, buf).expect("write stub safetensors");
+}
+
+fn run_extract_from_stdin(config_json: &str, extra_args: &[&str]) -> GraphIr {
+  let mut args = vec![
+    "extract",
+    "--from-config",
+    "-",
+    "--format",
+    "ir",
+    "--stdout",
+    "--compact",
+    "--quiet",
+  ];
+  args.extend_from_slice(extra_args);
+  let mut child = isolated_cli_cmd()
+    .args(&args)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn extract stdin");
+  child
+    .stdin
+    .as_mut()
+    .expect("stdin pipe")
+    .write_all(config_json.as_bytes())
+    .expect("write config json");
+  let out = child.wait_with_output().expect("wait extract stdin");
+  assert!(
+    out.status.success(),
+    "extract {:?} failed (code={:?}): {}",
+    args,
+    out.status.code(),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let ir = GraphIr::from_json_str(std::str::from_utf8(&out.stdout).expect("utf-8 stdout"))
+    .expect("parse GraphIr from stdout");
+  ir.validate_invariants().expect("GraphIr invariants");
+  ir
+}
+
+fn assert_validate_strict_static(path: &Path) {
+  let out = isolated_cli_cmd()
+    .args([
+      "validate",
+      path.to_str().expect("utf-8 path"),
+      "--strict-static",
+      "--json",
+    ])
+    .output()
+    .expect("run validate");
+  assert!(
+    out.status.success(),
+    "validate {} failed: stdout={} stderr={}",
+    path.display(),
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let val: serde_json::Value = serde_json::from_slice(&out.stdout).expect("validate json");
+  assert_eq!(val["valid"], true);
+  assert_eq!(val["has_dynamic_dims"], false);
+}
+
+#[test]
+fn cli_extract_multimodality_offline_matrix() {
+  let root = temp_test_dir("multimodality_matrix");
+
+  // 1a. LLM MoE + MLA + FP8 quantization (DeepSeek-V3 decode).
+  let ds_cfg = r#"{
+    "model_type": "deepseek_v3",
+    "architectures": ["DeepseekV3ForCausalLM"],
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "moe_intermediate_size": 64,
+    "num_hidden_layers": 5,
+    "first_k_dense_replace": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 4,
+    "kv_lora_rank": 32,
+    "q_lora_rank": 48,
+    "qk_rope_head_dim": 16,
+    "v_head_dim": 32,
+    "qk_nope_head_dim": 16,
+    "n_routed_experts": 4,
+    "n_group": 2,
+    "topk_group": 1,
+    "num_experts_per_tok": 2,
+    "n_shared_experts": 1,
+    "vocab_size": 512,
+    "torch_dtype": "bfloat16",
+    "quantization_config": {
+      "quant_method": "fp8",
+      "fmt": "e4m3",
+      "activation_scheme": "dynamic",
+      "weight_block_size": [128, 128]
+    }
+  }"#;
+  let ds_ir = run_extract_from_stdin(
+    ds_cfg,
+    &[
+      "--model-id",
+      "matrix/deepseek-v3-fp8",
+      "--mode",
+      "decode",
+      "--cache-len",
+      "16",
+    ],
+  );
+  assert_eq!(ds_ir.trace.export_strategy, ExportStrategy::ExportNonStrict);
+  assert!(!ds_ir.has_dynamic_dims());
+  assert_eq!(ds_ir.layer_folding.original_num_layers, 5);
+  assert_eq!(ds_ir.layer_folding.traced_num_layers, 2);
+  let quant = ds_ir.model.quantization.as_ref().expect("fp8 quantization");
+  assert_eq!(quant.quant_method, "fp8");
+  assert!(
+    ds_ir
+      .summary
+      .estimated_quantized_param_bytes
+      .is_some_and(|b| b > 0 && b < ds_ir.summary.full_param_bytes)
+  );
+  assert!(ds_ir.inputs.iter().any(|t| t.name == "past_kv_latent_0"));
+  assert!(ds_ir.inputs.iter().any(|t| t.name == "past_k_rope_0"));
+
+  // 1b. LLM sparse MoE (Qwen3-MoE prefill).
+  let moe_cfg = r#"{
+    "model_type": "qwen3_moe",
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "moe_intermediate_size": 64,
+    "num_hidden_layers": 3,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "num_experts": 4,
+    "num_experts_per_tok": 2,
+    "vocab_size": 512,
+    "torch_dtype": "bfloat16"
+  }"#;
+  let moe_ir = run_extract_from_stdin(
+    moe_cfg,
+    &["--model-id", "matrix/qwen3-moe", "--seq-len", "8"],
+  );
+  assert_eq!(moe_ir.model.model_type, "qwen3_moe");
+  assert_eq!(moe_ir.model.num_experts, Some(4));
+  assert_eq!(moe_ir.layer_folding.original_num_layers, 3);
+  assert_eq!(moe_ir.layer_folding.traced_num_layers, 1);
+  assert!(!moe_ir.has_dynamic_dims());
+  assert!(moe_ir.summary.full_flops > moe_ir.summary.traced_flops);
+
+  // 2. VLM NaViT vision tower (Qwen2.5-VL).
+  let navit_cfg = r#"{
+    "model_type": "qwen2_5_vl",
+    "torch_dtype": "bfloat16",
+    "vision_config": {
+      "depth": 8,
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_heads": 4,
+      "in_channels": 3,
+      "patch_size": 14,
+      "temporal_patch_size": 2,
+      "spatial_merge_size": 2,
+      "window_size": 112,
+      "fullatt_block_indexes": [3, 7],
+      "out_hidden_size": 256
+    }
+  }"#;
+  let vis_ir = run_extract_from_stdin(
+    navit_cfg,
+    &[
+      "--model-id",
+      "matrix/qwen25vl-vision",
+      "--component",
+      "vision",
+    ],
+  );
+  assert_eq!(vis_ir.model.component, "vision");
+  assert_eq!(vis_ir.layer_folding.original_num_layers, 8);
+  assert_eq!(vis_ir.layer_folding.traced_num_layers, 2);
+  assert_eq!(vis_ir.inputs[0].shape, vec![256, 1176]);
+  assert_eq!(vis_ir.outputs[0].shape, vec![64, 256]);
+  assert!(vis_ir.nodes.iter().any(|n| n.op == "nn.Conv3d"));
+  assert!(!vis_ir.has_dynamic_dims());
+
+  // 3. PEFT/LoRA adapter repo with --base-model and adapter_model.safetensors stub.
+  let lora_base = root.join("lora_base");
+  let lora_adapter = root.join("lora_adapter");
+  std::fs::create_dir_all(&lora_base).expect("create lora_base");
+  std::fs::create_dir_all(&lora_adapter).expect("create lora_adapter");
+  std::fs::write(
+    lora_base.join("config.json"),
+    r#"{
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_hidden_layers": 4,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 512,
+      "torch_dtype": "bfloat16"
+    }"#,
+  )
+  .expect("write lora base config");
+  std::fs::write(
+    lora_adapter.join("adapter_config.json"),
+    r#"{
+      "peft_type": "LORA",
+      "r": 8,
+      "lora_alpha": 16,
+      "target_modules": ["q_proj", "v_proj"]
+    }"#,
+  )
+  .expect("write adapter_config.json");
+  write_stub_safetensors(
+    &lora_adapter.join("adapter_model.safetensors"),
+    r#"{"__metadata__":{"format":"pt"},"base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight":{"dtype":"BF16","shape":[8,128],"data_offsets":[0,2048]},"base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight":{"dtype":"BF16","shape":[128,8],"data_offsets":[2048,4096]}}"#,
+  );
+  let lora_out = isolated_cli_cmd()
+    .args([
+      "extract",
+      lora_adapter.to_str().expect("utf-8 adapter"),
+      "--base-model",
+      lora_base.to_str().expect("utf-8 base"),
+      "--format",
+      "ir",
+      "--stdout",
+      "--compact",
+      "--quiet",
+      "--seq-len",
+      "8",
+    ])
+    .output()
+    .expect("run lora extract");
+  assert!(
+    lora_out.status.success(),
+    "lora extract failed: {}",
+    String::from_utf8_lossy(&lora_out.stderr)
+  );
+  let lora_ir = GraphIr::from_json_str(std::str::from_utf8(&lora_out.stdout).expect("utf-8"))
+    .expect("parse lora GraphIr");
+  lora_ir.validate_invariants().expect("lora invariants");
+  let lora_enr = lora_ir.enrichment.as_ref().expect("lora enrichment");
+  assert_eq!(lora_enr.repo_kind, RepoKind::PeftAdapter);
+  let adapter = lora_enr.adapter.as_ref().expect("adapter info");
+  assert_eq!(adapter.r, Some(8));
+  assert_eq!(adapter.matched_traced_nodes, 2);
+  assert_eq!(adapter.matched_full_modules, 8);
+  assert_eq!(
+    adapter.estimated_trainable_params,
+    4 * 8 * ((128 + 128) + (128 + 64))
+  );
+  assert_eq!(adapter.adapter_safetensors_bytes, Some(4096));
+
+  // 4. Audio Whisper --component all.
+  let whisper_repo = root.join("whisper_repo");
+  let whisper_out_dir = root.join("whisper_out");
+  std::fs::create_dir_all(&whisper_repo).expect("create whisper repo");
+  std::fs::write(
+    whisper_repo.join("config.json"),
+    r#"{
+      "model_type": "whisper",
+      "architectures": ["WhisperForConditionalGeneration"],
+      "d_model": 64,
+      "encoder_layers": 4,
+      "decoder_layers": 6,
+      "encoder_attention_heads": 4,
+      "decoder_attention_heads": 8,
+      "encoder_ffn_dim": 128,
+      "decoder_ffn_dim": 192,
+      "num_mel_bins": 80,
+      "max_source_positions": 50,
+      "vocab_size": 256,
+      "pad_token_id": 0,
+      "bos_token_id": 1,
+      "eos_token_id": 2,
+      "decoder_start_token_id": 1
+    }"#,
+  )
+  .expect("write whisper config");
+  let whisper_res = isolated_cli_cmd()
+    .args([
+      "extract",
+      whisper_repo.to_str().expect("utf-8 whisper"),
+      "-o",
+      whisper_out_dir.to_str().expect("utf-8 whisper out"),
+      "--component",
+      "all",
+      "--json-summary",
+      "--compact",
+      "--seq-len",
+      "8",
+    ])
+    .output()
+    .expect("run whisper extract");
+  assert!(
+    whisper_res.status.success(),
+    "whisper extract failed: {}",
+    String::from_utf8_lossy(&whisper_res.stderr)
+  );
+  let whisper_manifest: serde_json::Value =
+    serde_json::from_slice(&whisper_res.stdout).expect("whisper manifest json");
+  let whisper_graphs = whisper_manifest["graphs"]
+    .as_array()
+    .expect("whisper graphs");
+  assert_eq!(whisper_graphs.len(), 2);
+  assert_eq!(whisper_graphs[0]["component"], "encoder");
+  assert_eq!(whisper_graphs[1]["component"], "decoder");
+  assert_validate_strict_static(&whisper_out_dir.join("graph_ir_encoder.json"));
+  assert_validate_strict_static(&whisper_out_dir.join("graph_ir_decoder.json"));
+  assert!(whisper_out_dir.join("model_explorer.json").is_file());
+
+  // 5. Diffusers FLUX --component all --height 128 --width 128 + subdir safetensors stubs.
+  let flux_repo = root.join("flux_repo");
+  let flux_out_dir = root.join("flux_out");
+  std::fs::create_dir_all(flux_repo.join("transformer")).expect("create flux transformer");
+  std::fs::create_dir_all(flux_repo.join("vae")).expect("create flux vae");
+  std::fs::write(
+    flux_repo.join("model_index.json"),
+    r#"{
+      "_class_name": "FluxPipeline",
+      "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"]
+    }"#,
+  )
+  .expect("write flux model_index");
+  std::fs::write(
+    flux_repo.join("transformer/config.json"),
+    r#"{
+      "patch_size": 1,
+      "in_channels": 64,
+      "out_channels": 64,
+      "num_layers": 2,
+      "num_single_layers": 3,
+      "attention_head_dim": 16,
+      "num_attention_heads": 4,
+      "joint_attention_dim": 64,
+      "pooled_projection_dim": 64,
+      "guidance_embeds": true,
+      "axes_dims_rope": [4, 6, 6]
+    }"#,
+  )
+  .expect("write flux transformer config");
+  write_stub_safetensors(
+    &flux_repo.join("transformer/diffusion_pytorch_model.safetensors"),
+    r#"{"__metadata__":{"format":"pt"},"x_embedder.weight":{"dtype":"BF16","shape":[64,64],"data_offsets":[0,8192]}}"#,
+  );
+  std::fs::write(
+    flux_repo.join("vae/config.json"),
+    r#"{
+      "in_channels": 3,
+      "out_channels": 3,
+      "down_block_types": ["DownEncoderBlock2D", "DownEncoderBlock2D"],
+      "up_block_types": ["UpDecoderBlock2D", "UpDecoderBlock2D"],
+      "block_out_channels": [16, 32],
+      "layers_per_block": 1,
+      "latent_channels": 4,
+      "norm_num_groups": 8,
+      "sample_size": 64
+    }"#,
+  )
+  .expect("write flux vae config");
+  write_stub_safetensors(
+    &flux_repo.join("vae/diffusion_pytorch_model.safetensors"),
+    r#"{"__metadata__":{"format":"pt"},"encoder.conv_in.weight":{"dtype":"F32","shape":[16,3,3,3],"data_offsets":[0,1728]}}"#,
+  );
+  let flux_res = isolated_cli_cmd()
+    .args([
+      "extract",
+      flux_repo.to_str().expect("utf-8 flux"),
+      "-o",
+      flux_out_dir.to_str().expect("utf-8 flux out"),
+      "--component",
+      "all",
+      "--height",
+      "128",
+      "--width",
+      "128",
+      "--seq-len",
+      "8",
+      "--json-summary",
+      "--compact",
+    ])
+    .output()
+    .expect("run flux extract");
+  assert!(
+    flux_res.status.success(),
+    "flux extract failed: {}",
+    String::from_utf8_lossy(&flux_res.stderr)
+  );
+  let flux_manifest: serde_json::Value =
+    serde_json::from_slice(&flux_res.stdout).expect("flux manifest json");
+  let flux_graphs = flux_manifest["graphs"].as_array().expect("flux graphs");
+  assert_eq!(flux_graphs.len(), 3);
+  assert_eq!(flux_graphs[0]["component"], "transformer");
+  assert_eq!(flux_graphs[0]["pipeline_class"], "FluxPipeline");
+  assert_eq!(flux_graphs[0]["safetensors"]["total_bytes"], 8192u64);
+  assert_eq!(
+    flux_graphs[0]["safetensors"]["matched_traced_weights"],
+    1u64
+  );
+  assert_eq!(flux_graphs[1]["component"], "vae_encoder");
+  assert_eq!(flux_graphs[1]["safetensors"]["total_bytes"], 1728u64);
+  assert_eq!(flux_graphs[2]["component"], "vae_decoder");
+  assert_eq!(flux_graphs[2]["safetensors"]["total_bytes"], 1728u64);
+  assert_validate_strict_static(&flux_out_dir.join("graph_ir_transformer.json"));
+  assert_validate_strict_static(&flux_out_dir.join("graph_ir_vae_encoder.json"));
+  assert_validate_strict_static(&flux_out_dir.join("graph_ir_vae_decoder.json"));
+
+  // 6. LeRobot ACT policy.
+  let act_repo = root.join("lerobot_act");
+  std::fs::create_dir_all(&act_repo).expect("create lerobot dir");
+  std::fs::write(
+    act_repo.join("config.json"),
+    r#"{
+      "type": "act",
+      "chunk_size": 10,
+      "n_action_steps": 10,
+      "n_obs_steps": 1,
+      "vision_backbone": "resnet18",
+      "pretrained_backbone_weights": null,
+      "dim_model": 64,
+      "n_heads": 4,
+      "dim_feedforward": 128,
+      "n_encoder_layers": 2,
+      "n_decoder_layers": 2,
+      "n_vae_encoder_layers": 1,
+      "input_features": {
+        "observation.images.top": {"type": "VISUAL", "shape": [3, 96, 96]},
+        "observation.state": {"type": "STATE", "shape": [14]}
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [14]}
+      }
+    }"#,
+  )
+  .expect("write act config");
+  let act_out = isolated_cli_cmd()
+    .args([
+      "extract",
+      act_repo.to_str().expect("utf-8 act"),
+      "--format",
+      "ir",
+      "--stdout",
+      "--compact",
+      "--quiet",
+    ])
+    .output()
+    .expect("run act extract");
+  assert!(
+    act_out.status.success(),
+    "act extract failed: {}",
+    String::from_utf8_lossy(&act_out.stderr)
+  );
+  let act_ir = GraphIr::from_json_str(std::str::from_utf8(&act_out.stdout).expect("utf-8"))
+    .expect("parse act GraphIr");
+  act_ir.validate_invariants().expect("act invariants");
+  assert_eq!(act_ir.model.model_type, "lerobot_act");
+  assert_eq!(act_ir.model.component, "policy");
+  assert_eq!(act_ir.inputs[0].shape, vec![1, 3, 96, 96]);
+  assert_eq!(act_ir.outputs[0].shape, vec![1, 10, 14]);
+  assert!(!act_ir.has_dynamic_dims());
+  assert!(act_ir.summary.full_flops > 0);
+  assert_eq!(
+    act_ir.enrichment.as_ref().map(|e| e.repo_kind),
+    Some(RepoKind::Lerobot)
+  );
+
+  let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_rejects_unsupported_gguf_and_jax_repos() {
+  let root = temp_test_dir("unsupported_repos");
+
+  let gguf_dir = root.join("gguf_only");
+  std::fs::create_dir_all(&gguf_dir).expect("create gguf dir");
+  std::fs::write(gguf_dir.join("model-q4_k_m.gguf"), b"GGUF").expect("write stub gguf");
+
+  for sub in ["extract", "components"] {
+    let mut args = vec![sub, gguf_dir.to_str().expect("utf-8 gguf")];
+    if sub == "extract" {
+      args.extend(["--format", "ir", "--stdout"]);
+    }
+    let res = isolated_cli_cmd().args(&args).output().expect("run gguf");
+    assert_eq!(res.status.code(), Some(1), "expected exit 1 for gguf {sub}");
+    let stderr = String::from_utf8_lossy(&res.stderr).to_lowercase();
+    assert!(
+      stderr.contains("gguf"),
+      "expected actionable gguf diagnostic for {sub}, got: {stderr}"
+    );
+  }
+
+  let jax_dir = root.join("jax_octo");
+  std::fs::create_dir_all(&jax_dir).expect("create jax dir");
+  std::fs::write(jax_dir.join("flax_model.msgpack"), b"").expect("write stub msgpack");
+  std::fs::write(
+    jax_dir.join("config.json"),
+    r#"{"model": {"observation_tokenizers": {}, "heads": {}}}"#,
+  )
+  .expect("write stub octo config");
+
+  for sub in ["extract", "components"] {
+    let mut args = vec![sub, jax_dir.to_str().expect("utf-8 jax")];
+    if sub == "extract" {
+      args.extend(["--format", "ir", "--stdout"]);
+    }
+    let res = isolated_cli_cmd().args(&args).output().expect("run jax");
+    assert_eq!(res.status.code(), Some(1), "expected exit 1 for jax {sub}");
+    let stderr = String::from_utf8_lossy(&res.stderr).to_lowercase();
+    assert!(
+      stderr.contains("jax") || stderr.contains("flax") || stderr.contains("orbax"),
+      "expected actionable JAX diagnostic for {sub}, got: {stderr}"
     );
   }
 

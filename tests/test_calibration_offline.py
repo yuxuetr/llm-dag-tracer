@@ -1,0 +1,618 @@
+"""Offline independent calibration tests for FLOPs, parameter counts, and CLI parity."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+from diffusers import AutoencoderKL, FluxTransformer2DModel
+from torch.utils.flop_counter import FlopCounterMode
+from transformers import (
+  AutoConfig,
+  AutoModelForCausalLM,
+  EncodecConfig,
+  EncodecModel,
+  WhisperForConditionalGeneration,
+)
+from transformers.cache_utils import DynamicCache
+
+from llm_dag_tracer.cli import main as py_cli_main
+from llm_dag_tracer.tracer import trace_model
+
+
+def _cpu_flop_count(fn: Any, *args: Any, **kwargs: Any) -> int:
+  with torch.no_grad(), FlopCounterMode(display=False) as counter:
+    fn(*args, **kwargs)
+  return int(counter.get_total_flops())
+
+
+def _unique_param_count(module: torch.nn.Module) -> int:
+  seen: set[int] = set()
+  total = 0
+  for param in module.parameters():
+    pid = id(param)
+    if pid in seen:
+      continue
+    seen.add(pid)
+    total += int(param.numel())
+  return total
+
+
+def _write_stub_safetensors(
+  path: Path,
+  tensors: dict[str, tuple[str, list[int], int]],
+) -> None:
+  header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
+  offset = 0
+  for name, (dtype, shape, nbytes) in tensors.items():
+    header[name] = {
+      "dtype": dtype,
+      "shape": shape,
+      "data_offsets": [offset, offset + nbytes],
+    }
+    offset += nbytes
+  raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+  with path.open("wb") as fh:
+    fh.write(struct.pack("<Q", len(raw)))
+    fh.write(raw)
+
+
+def _find_rust_cli_binary() -> Path | None:
+  candidates = [
+    Path("/Users/hal/.target/debug/llm-dag-tracer"),
+    Path("/Users/hal/.target/release/llm-dag-tracer"),
+    Path(__file__).resolve().parents[1] / "rust" / "target" / "debug" / "llm-dag-tracer",
+    Path(__file__).resolve().parents[1] / "rust" / "target" / "release" / "llm-dag-tracer",
+  ]
+  for cand in candidates:
+    if cand.is_file() and os.access(cand, os.X_OK):
+      return cand
+  on_path = shutil.which("llm-dag-tracer")
+  if on_path:
+    resolved = Path(on_path)
+    # Exclude the Python venv console script so parity truly compares Rust vs Python.
+    if ".venv" not in resolved.parts:
+      return resolved
+  return None
+
+
+def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
+  # 1. Dense GQA LLM (Qwen2) prefill & decode: check module + aten + FlopCounterMode + analytic.
+  batch, seq_len, cache_len = 1, 16, 32
+  hidden, inter, n_layers, n_heads, n_kv, vocab = 128, 256, 4, 4, 2, 512
+  head_dim = hidden // n_heads
+  qwen_dict = {
+    "model_type": "qwen2",
+    "architectures": ["Qwen2ForCausalLM"],
+    "hidden_size": hidden,
+    "intermediate_size": inter,
+    "num_hidden_layers": n_layers,
+    "num_attention_heads": n_heads,
+    "num_key_value_heads": n_kv,
+    "vocab_size": vocab,
+    "dtype": "float32",
+    "tie_word_embeddings": False,
+  }
+  q_cfg = AutoConfig.for_model(**{k: v for k, v in qwen_dict.items() if k != "architectures"})
+  q_mod = AutoModelForCausalLM.from_config(q_cfg, attn_implementation="sdpa").eval()
+
+  fm_prefill = _cpu_flop_count(
+    q_mod,
+    input_ids=torch.zeros(batch, seq_len, dtype=torch.long),
+    use_cache=False,
+  )
+  ir_prefill_mod = trace_model(
+    qwen_dict, mode="prefill", seq_len=seq_len, fold_layers=True, dtype="float32"
+  )
+  ir_prefill_aten = trace_model(
+    qwen_dict,
+    mode="prefill",
+    seq_len=seq_len,
+    fold_layers=True,
+    granularity="aten",
+    dtype="float32",
+  )
+  per_layer_proj = 2 * batch * seq_len * (
+    hidden * (n_heads * head_dim)
+    + 2 * hidden * (n_kv * head_dim)
+    + (n_heads * head_dim) * hidden
+    + 3 * hidden * inter
+  )
+  per_layer_sdpa = 2 * batch * n_heads * seq_len * seq_len * (2 * head_dim)
+  lm_head_flops = 2 * batch * seq_len * hidden * vocab
+  analytic_prefill = n_layers * (per_layer_proj + per_layer_sdpa) + lm_head_flops
+
+  assert ir_prefill_mod.summary.full_flops == analytic_prefill
+  assert ir_prefill_mod.summary.full_flops == fm_prefill
+  assert ir_prefill_aten.summary.full_flops == fm_prefill
+
+  # Decode with KV cache length = 32 -> attending over 33 tokens.
+  cache = DynamicCache(config=q_cfg)
+  for layer_idx in range(n_layers):
+    cache.update(
+      torch.zeros(batch, n_kv, cache_len, head_dim),
+      torch.zeros(batch, n_kv, cache_len, head_dim),
+      layer_idx,
+    )
+  fm_decode = _cpu_flop_count(
+    q_mod,
+    input_ids=torch.zeros(batch, 1, dtype=torch.long),
+    cache=cache,
+    cache_position=torch.tensor([cache_len]),
+    use_cache=True,
+  )
+  ir_decode = trace_model(
+    qwen_dict, mode="decode", cache_len=cache_len, fold_layers=True, dtype="float32"
+  )
+  assert ir_decode.summary.full_flops == fm_decode
+
+  # 2. Whisper encoder (Conv1d + self-attention) and decoder (self + cross-attention + proj_out).
+  whisper_dict = {
+    "model_type": "whisper",
+    "architectures": ["WhisperForConditionalGeneration"],
+    "d_model": 64,
+    "encoder_layers": 4,
+    "decoder_layers": 4,
+    "encoder_attention_heads": 4,
+    "decoder_attention_heads": 4,
+    "encoder_ffn_dim": 128,
+    "decoder_ffn_dim": 128,
+    "num_mel_bins": 80,
+    "max_source_positions": 50,
+    "vocab_size": 256,
+    "pad_token_id": 0,
+    "bos_token_id": 1,
+    "eos_token_id": 2,
+    "decoder_start_token_id": 1,
+  }
+  w_cfg = AutoConfig.for_model(
+    **{k: v for k, v in whisper_dict.items() if k != "architectures"}
+  )
+  w_mod = WhisperForConditionalGeneration(w_cfg).eval()
+  fm_w_enc = _cpu_flop_count(w_mod.model.encoder, input_features=torch.zeros(1, 80, 100))
+  ir_w_enc = trace_model(whisper_dict, component="encoder", fold_layers=True, dtype="float32")
+  assert ir_w_enc.summary.full_flops == fm_w_enc
+
+  dec_ids = torch.zeros(1, 8, dtype=torch.long)
+  enc_states = torch.zeros(1, 50, 64)
+  fm_w_dec = _cpu_flop_count(
+    lambda: w_mod.proj_out(
+      w_mod.model.decoder(
+        input_ids=dec_ids, encoder_hidden_states=enc_states, use_cache=False
+      ).last_hidden_state
+    )
+  )
+  ir_w_dec = trace_model(
+    whisper_dict, component="decoder", seq_len=8, fold_layers=True, dtype="float32"
+  )
+  assert ir_w_dec.summary.full_flops == fm_w_dec
+
+  # 3. EnCodec decoder: exact Conv1d + ConvTranspose1d parity against FlopCounterMode
+  # (fused aten.lstm.input is decomposed to mm/addmm in CPU eager mode, so compare convolution FLOPs).
+  ec_cfg = EncodecConfig(
+    audio_channels=1,
+    hidden_size=16,
+    num_filters=8,
+    num_residual_layers=1,
+    upsampling_ratios=[8, 5, 4, 2],
+    num_lstm_layers=1,
+    sampling_rate=24000,
+  )
+  ec_mod = EncodecModel(ec_cfg).eval()
+  ir_ec_dec = trace_model(ec_cfg, component="decoder", dtype="float32")
+  assert any(n.op == "nn.ConvTranspose1d" for n in ir_ec_dec.nodes)
+  ec_codes = torch.zeros(*ir_ec_dec.inputs[0].shape, dtype=torch.long)
+  ec_scales = torch.ones(*ir_ec_dec.inputs[1].shape)
+  with torch.no_grad(), FlopCounterMode(display=False) as ec_counter:
+    ec_mod.decode(audio_codes=ec_codes, audio_scales=ec_scales)
+  fm_ec_conv = int(ec_counter.get_flop_counts()["Global"][torch.ops.aten.convolution])
+  assert ir_ec_dec.summary.full_flops == fm_ec_conv
+
+  # 4. Diffusers AutoencoderKL encoder/decoder (Conv2d) + FluxTransformer2DModel folding parity.
+  pipe_dir = tmp_path / "flux_pipe"
+  (pipe_dir / "vae").mkdir(parents=True)
+  (pipe_dir / "transformer").mkdir(parents=True)
+  (pipe_dir / "model_index.json").write_text(
+    json.dumps({
+      "_class_name": "FluxPipeline",
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"],
+    }),
+    encoding="utf-8",
+  )
+  vae_cfg = {
+    "in_channels": 3,
+    "out_channels": 3,
+    "down_block_types": ["DownEncoderBlock2D", "DownEncoderBlock2D"],
+    "up_block_types": ["UpDecoderBlock2D", "UpDecoderBlock2D"],
+    "block_out_channels": [16, 32],
+    "layers_per_block": 1,
+    "latent_channels": 4,
+    "norm_num_groups": 8,
+    "sample_size": 64,
+  }
+  tx_cfg = {
+    "patch_size": 1,
+    "in_channels": 64,
+    "out_channels": 64,
+    "num_layers": 2,
+    "num_single_layers": 3,
+    "attention_head_dim": 16,
+    "num_attention_heads": 4,
+    "joint_attention_dim": 64,
+    "pooled_projection_dim": 64,
+    "guidance_embeds": True,
+    "axes_dims_rope": [4, 6, 6],
+  }
+  (pipe_dir / "vae" / "config.json").write_text(json.dumps(vae_cfg), encoding="utf-8")
+  (pipe_dir / "transformer" / "config.json").write_text(json.dumps(tx_cfg), encoding="utf-8")
+
+  vae = AutoencoderKL.from_config(vae_cfg).eval()
+  ir_ve = trace_model(pipe_dir, component="vae_encoder", height=64, width=64, dtype="float32")
+  fm_ve = _cpu_flop_count(
+    lambda x: vae.encode(x).latent_dist.parameters, torch.zeros(1, 3, 64, 64)
+  )
+  assert ir_ve.summary.full_flops == fm_ve
+
+  ir_vd = trace_model(pipe_dir, component="vae_decoder", height=64, width=64, dtype="float32")
+  fm_vd = _cpu_flop_count(lambda z: vae.decode(z).sample, torch.zeros(1, 4, 32, 32))
+  assert ir_vd.summary.full_flops == fm_vd
+
+  ir_tx_folded = trace_model(
+    pipe_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=True, dtype="float32"
+  )
+  ir_tx_unfolded = trace_model(
+    pipe_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=False, dtype="float32"
+  )
+  assert ir_tx_folded.summary.full_flops == ir_tx_unfolded.summary.full_flops
+
+  # 5. Qwen2.5-VL NaViT Conv3d patch embed exact analytic FLOPs check.
+  navit_cfg = {
+    "model_type": "qwen2_5_vl",
+    "torch_dtype": "float32",
+    "vision_config": {
+      "depth": 4,
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_heads": 4,
+      "in_channels": 3,
+      "patch_size": 14,
+      "temporal_patch_size": 2,
+      "spatial_merge_size": 2,
+      "window_size": 112,
+      "fullatt_block_indexes": [1, 3],
+      "out_hidden_size": 256,
+    },
+  }
+  ir_vis_f = trace_model(navit_cfg, component="vision", fold_layers=True, dtype="float32")
+  ir_vis_u = trace_model(navit_cfg, component="vision", fold_layers=False, dtype="float32")
+  assert ir_vis_f.summary.full_flops == ir_vis_u.summary.full_flops
+  conv3d_node = next(n for n in ir_vis_f.nodes if n.op == "nn.Conv3d")
+  # 256 tokens * out_c=128 * (in_c=3 * t=2 * p=14 * p=14) * 2 MACs
+  assert conv3d_node.flops == 2 * 256 * 128 * (3 * 2 * 14 * 14)
+
+
+def test_moe_batched_mm_vs_sparse_active_flops_calibration() -> None:
+  # Static torch.export uses experts_implementation="batched_mm", evaluating all E experts
+  # uniformly to avoid data-dependent dispatch. Verify exact equality with FlopCounterMode
+  # under batched_mm AND the exact analytic delta over sparse top-k execution.
+  seq_len = 8
+  hidden, moe_inter, n_layers, n_experts, top_k = 128, 64, 2, 4, 2
+  moe_dict = {
+    "model_type": "qwen3_moe",
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "hidden_size": hidden,
+    "intermediate_size": 256,
+    "moe_intermediate_size": moe_inter,
+    "num_hidden_layers": n_layers,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "num_experts": n_experts,
+    "num_experts_per_tok": top_k,
+    "vocab_size": 512,
+    "dtype": "float32",
+  }
+  moe_kwargs = {k: v for k, v in moe_dict.items() if k != "architectures"}
+  batched_mod = AutoModelForCausalLM.from_config(
+    AutoConfig.for_model(**moe_kwargs),
+    attn_implementation="sdpa",
+    experts_implementation="batched_mm",
+  ).eval()
+  sparse_mod = AutoModelForCausalLM.from_config(
+    AutoConfig.for_model(**moe_kwargs),
+    attn_implementation="sdpa",
+    experts_implementation="grouped_mm",
+  ).eval()
+
+  ids = torch.zeros(1, seq_len, dtype=torch.long)
+  fm_batched = _cpu_flop_count(batched_mod, input_ids=ids, use_cache=False)
+  fm_sparse = _cpu_flop_count(sparse_mod, input_ids=ids, use_cache=False)
+
+  ir_mod = trace_model(
+    moe_dict, mode="prefill", seq_len=seq_len, fold_layers=True, dtype="float32"
+  )
+  ir_aten = trace_model(
+    moe_dict,
+    mode="prefill",
+    seq_len=seq_len,
+    fold_layers=True,
+    granularity="aten",
+    dtype="float32",
+  )
+  assert ir_mod.summary.full_flops == fm_batched
+  assert ir_aten.summary.full_flops == fm_batched
+
+  expected_inactive_expert_flops = (
+    n_layers * (n_experts - top_k) * 3 * 2 * seq_len * hidden * moe_inter
+  )
+  assert ir_mod.summary.full_flops - fm_sparse == expected_inactive_expert_flops
+
+  # DeepSeek-V3 hybrid dense + routed/shared MoE + MLA prefill.
+  ds_dict = {
+    "model_type": "deepseek_v3",
+    "architectures": ["DeepseekV3ForCausalLM"],
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "moe_intermediate_size": 64,
+    "num_hidden_layers": 3,
+    "first_k_dense_replace": 1,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 4,
+    "kv_lora_rank": 32,
+    "q_lora_rank": 48,
+    "qk_rope_head_dim": 16,
+    "v_head_dim": 32,
+    "qk_nope_head_dim": 16,
+    "n_routed_experts": 4,
+    "n_group": 2,
+    "topk_group": 1,
+    "num_experts_per_tok": 2,
+    "n_shared_experts": 1,
+    "vocab_size": 512,
+    "dtype": "float32",
+  }
+  ds_cfg = AutoConfig.for_model(**{k: v for k, v in ds_dict.items() if k != "architectures"})
+  ds_mod = AutoModelForCausalLM.from_config(
+    ds_cfg, attn_implementation="sdpa", experts_implementation="batched_mm"
+  ).eval()
+  fm_ds = _cpu_flop_count(ds_mod, input_ids=ids, use_cache=False)
+  ir_ds = trace_model(
+    ds_dict, mode="prefill", seq_len=seq_len, fold_layers=True, dtype="float32"
+  )
+  assert ir_ds.summary.full_flops == fm_ds
+
+
+def test_unfolded_full_param_count_tied_weights_and_lora(tmp_path: Path) -> None:
+  base_fields = {
+    "model_type": "qwen2",
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 512,
+    "dtype": "bfloat16",
+  }
+  untied_cfg = AutoConfig.for_model(**base_fields, tie_word_embeddings=False)
+  tied_cfg = AutoConfig.for_model(**base_fields, tie_word_embeddings=True)
+
+  with torch.device("meta"):
+    untied_mod = AutoModelForCausalLM.from_config(untied_cfg)
+    tied_mod = AutoModelForCausalLM.from_config(tied_cfg)
+
+  ir_untied = trace_model(untied_cfg, fold_layers=True)
+  ir_tied = trace_model(tied_cfg, fold_layers=True)
+
+  expected_untied = _unique_param_count(untied_mod)
+  expected_tied = _unique_param_count(tied_mod)
+  assert ir_untied.summary.full_param_count == expected_untied
+  assert ir_tied.summary.full_param_count == expected_tied
+  assert ir_untied.summary.full_param_count - ir_tied.summary.full_param_count == 512 * 128
+
+  # DeepSeek-V3 hybrid dense/MoE unfolded param parity.
+  ds_cfg = AutoConfig.for_model(
+    model_type="deepseek_v3",
+    hidden_size=128,
+    intermediate_size=256,
+    moe_intermediate_size=64,
+    num_hidden_layers=5,
+    first_k_dense_replace=2,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    kv_lora_rank=32,
+    q_lora_rank=48,
+    qk_rope_head_dim=16,
+    v_head_dim=32,
+    qk_nope_head_dim=16,
+    n_routed_experts=4,
+    n_group=2,
+    topk_group=1,
+    num_experts_per_tok=2,
+    n_shared_experts=1,
+    vocab_size=512,
+    dtype="bfloat16",
+  )
+  with torch.device("meta"):
+    ds_mod = AutoModelForCausalLM.from_config(ds_cfg)
+  ir_ds = trace_model(ds_cfg, fold_layers=True)
+  assert ir_ds.summary.full_param_count == _unique_param_count(ds_mod)
+
+  # FluxTransformer2DModel unfolded param parity across dual + single MMDiT stacks.
+  flux_dir = tmp_path / "flux_params"
+  (flux_dir / "transformer").mkdir(parents=True)
+  (flux_dir / "model_index.json").write_text(
+    json.dumps({
+      "_class_name": "FluxPipeline",
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+    }),
+    encoding="utf-8",
+  )
+  tx_cfg = {
+    "patch_size": 1,
+    "in_channels": 64,
+    "out_channels": 64,
+    "num_layers": 2,
+    "num_single_layers": 3,
+    "attention_head_dim": 16,
+    "num_attention_heads": 4,
+    "joint_attention_dim": 64,
+    "pooled_projection_dim": 64,
+    "guidance_embeds": True,
+    "axes_dims_rope": [4, 6, 6],
+  }
+  (flux_dir / "transformer" / "config.json").write_text(json.dumps(tx_cfg), encoding="utf-8")
+  with torch.device("meta"):
+    tx_mod = FluxTransformer2DModel.from_config(tx_cfg)
+  ir_tx = trace_model(flux_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=True)
+  assert ir_tx.summary.full_param_count == _unique_param_count(tx_mod)
+
+  # PEFT/LoRA trainable parameter formula parity (with rank_pattern + DoRA magnitude vector).
+  base_dir = tmp_path / "lora_base"
+  adapter_dir = tmp_path / "lora_adapter"
+  base_dir.mkdir()
+  adapter_dir.mkdir()
+  (base_dir / "config.json").write_text(untied_cfg.to_json_string(), encoding="utf-8")
+  (adapter_dir / "adapter_config.json").write_text(
+    json.dumps({
+      "peft_type": "LORA",
+      "r": 8,
+      "lora_alpha": 16,
+      "use_dora": True,
+      "target_modules": ["q_proj", "v_proj"],
+      "rank_pattern": {"v_proj": 4},
+    }),
+    encoding="utf-8",
+  )
+  ir_lora = trace_model(adapter_dir, base_model=base_dir, fold_layers=True)
+  assert ir_lora.enrichment is not None and ir_lora.enrichment.adapter is not None
+  adapter = ir_lora.enrichment.adapter
+  # q_proj: [128 -> 128], r=8, DoRA +128; v_proj: [128 -> 64], r=4, DoRA +64; 4 layers.
+  expected_trainable = 4 * ((8 * (128 + 128) + 128) + (4 * (128 + 64) + 64))
+  assert adapter.matched_traced_nodes == 2
+  assert adapter.matched_full_modules == 8
+  assert adapter.estimated_trainable_params == expected_trainable
+  assert ir_lora.summary.full_param_count == expected_untied
+
+
+def test_rust_cli_matches_python_cli_output_parity(tmp_path: Path) -> None:
+  rust_bin = _find_rust_cli_binary()
+  if rust_bin is None:
+    pytest.skip("compiled Rust llm-dag-tracer binary not found")
+
+  def run_rust(args: list[str]) -> subprocess.CompletedProcess[str]:
+    clean_env = {
+      k: v
+      for k, v in os.environ.items()
+      if k
+      not in {
+        "VIRTUAL_ENV",
+        "LLM_DAG_TRACER_VENV",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "LD_LIBRARY_PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+      }
+    }
+    return subprocess.run(
+      [str(rust_bin), *args],
+      cwd=tmp_path,
+      env=clean_env,
+      capture_output=True,
+      text=True,
+      check=False,
+    )
+
+  # Case 1: Qwen2 repo with stub safetensors header, --mode both --with-node-data.
+  qwen_repo = tmp_path / "qwen_repo"
+  qwen_repo.mkdir()
+  (qwen_repo / "config.json").write_text(
+    json.dumps({
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 512,
+      "torch_dtype": "bfloat16",
+    }),
+    encoding="utf-8",
+  )
+  _write_stub_safetensors(
+    qwen_repo / "model.safetensors",
+    {"model.embed_tokens.weight": ("BF16", [512, 128], 512 * 128 * 2)},
+  )
+
+  py_out = tmp_path / "py_qwen"
+  rs_out = tmp_path / "rs_qwen"
+  common_qwen = [
+    "extract",
+    str(qwen_repo),
+    "--mode",
+    "both",
+    "--with-node-data",
+    "--compact",
+    "--seq-len",
+    "8",
+    "--cache-len",
+    "16",
+  ]
+  assert py_cli_main([*common_qwen, "-o", str(py_out)]) == 0
+  rs_res = run_rust([*common_qwen, "-o", str(rs_out), "--quiet"])
+  assert rs_res.returncode == 0, f"rust cli failed: {rs_res.stderr}"
+
+  for fname in (
+    "graph_ir_prefill.json",
+    "graph_ir_decode.json",
+    "model_explorer.json",
+    "node_data_flops.json",
+    "node_data_activation_bytes.json",
+  ):
+    py_data = json.loads((py_out / fname).read_text(encoding="utf-8"))
+    rs_data = json.loads((rs_out / fname).read_text(encoding="utf-8"))
+    assert rs_data == py_data, f"output mismatch in {fname}"
+
+  # Case 2: Whisper multi-component (--component all).
+  whisper_repo = tmp_path / "whisper_repo"
+  whisper_repo.mkdir()
+  (whisper_repo / "config.json").write_text(
+    json.dumps({
+      "model_type": "whisper",
+      "architectures": ["WhisperForConditionalGeneration"],
+      "d_model": 64,
+      "encoder_layers": 2,
+      "decoder_layers": 2,
+      "encoder_attention_heads": 4,
+      "decoder_attention_heads": 4,
+      "encoder_ffn_dim": 128,
+      "decoder_ffn_dim": 128,
+      "num_mel_bins": 80,
+      "max_source_positions": 50,
+      "vocab_size": 256,
+      "pad_token_id": 0,
+      "bos_token_id": 1,
+      "eos_token_id": 2,
+      "decoder_start_token_id": 1,
+    }),
+    encoding="utf-8",
+  )
+  py_w = tmp_path / "py_whisper"
+  rs_w = tmp_path / "rs_whisper"
+  common_w = ["extract", str(whisper_repo), "--component", "all", "--compact", "--seq-len", "8"]
+  assert py_cli_main([*common_w, "-o", str(py_w)]) == 0
+  rs_w_res = run_rust([*common_w, "-o", str(rs_w), "--quiet"])
+  assert rs_w_res.returncode == 0, f"rust whisper failed: {rs_w_res.stderr}"
+
+  for fname in ("graph_ir_encoder.json", "graph_ir_decoder.json", "model_explorer.json"):
+    assert json.loads((rs_w / fname).read_text(encoding="utf-8")) == json.loads(
+      (py_w / fname).read_text(encoding="utf-8")
+    ), f"whisper mismatch in {fname}"

@@ -116,4 +116,41 @@ cargo test --manifest-path rust/Cargo.toml --no-default-features
 
 # End-to-end Rust -> PyO3 -> Python tests (schema parity + LLM/VLM/LoRA/Audio/Diffusers/LeRobot)
 uv run -- cargo test --manifest-path rust/Cargo.toml
+
+# End-to-end Rust CLI binary integration tests (standalone execution outside repo)
+uv run -- cargo test --manifest-path rust/Cargo.toml --features cli
 ```
+
+## Native Rust CLI Binary (`--features cli`)
+
+For direct command-line invocation by scripts, editors, or external tools, build or install the native `llm-dag-tracer` binary (embedded CPython via PyO3 with `build.rs`-embedded Unix `libpython` `rpath` and default `.venv` resolution):
+
+```bash
+# Build release binary (inside `uv run --` so PyO3 links against `.venv`'s Python)
+uv run -- cargo build --manifest-path rust/Cargo.toml --release --features cli --bin llm-dag-tracer
+
+# Or install directly into ~/.cargo/bin/llm-dag-tracer
+uv run -- cargo install --path rust --features cli
+```
+
+Once installed, `llm-dag-tracer` runs from any directory without `uv run` or `DYLD_LIBRARY_PATH` (override the virtualenv via `--venv <DIR>`, `LLM_DAG_TRACER_VENV`, or `VIRTUAL_ENV`):
+
+```bash
+# Discover traceable sub-components without running torch.export
+llm-dag-tracer components Wan-AI/Wan2.1-T2V-1.3B-Diffusers --json
+
+# Stream GraphIR JSON directly to stdout (human summary & warnings routed to stderr)
+llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct --format ir --stdout --compact | llm-dag-tracer validate - --strict-static --json
+
+# Trace raw config.json from stdin
+cat config.json | llm-dag-tracer extract --from-config - --model-id my/model --format ir --stdout --quiet
+
+# Write files to out/ and print a machine-readable JSON manifest to stdout
+llm-dag-tracer extract deepseek-ai/DeepSeek-V3 --mode both --with-node-data --json-summary -o out/dsv3
+
+# Pure-Rust zero-Python inspection & validation (completes in milliseconds)
+llm-dag-tracer validate out/dsv3/graph_ir_prefill.json --strict-static
+llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json --json
+```
+
+Exit codes: `0` success, `1` runtime / trace / validation error (written to `stderr`), `2` CLI usage error.

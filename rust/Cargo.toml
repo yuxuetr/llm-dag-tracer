@@ -15,6 +15,11 @@ name = "llm-dag-tracer"
 path = "src/bin/llm-dag-tracer.rs"
 required-features = ["cli"]
 
+[[test]]
+name = "cli_integration"
+path = "tests/cli_integration.rs"
+required-features = ["cli"]
+
 [dependencies]
 clap = { version = "4.5", features = ["derive"], optional = true }
 pyo3 = { version = "0.27", features = ["auto-initialize"], optional = true }

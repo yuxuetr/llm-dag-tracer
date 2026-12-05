@@ -43,7 +43,7 @@ from llm_dag_tracer.schema import (
 )
 from llm_dag_tracer.tracer import trace_model
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
   "SCHEMA_VERSION",

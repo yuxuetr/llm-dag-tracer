@@ -20,5 +20,5 @@
 
 ## v0.3: Quality Gate, Release & Downstream Integration
 
-- [ ] **T13**: Pass full quality gate (`pytest`, `ruff check`, live HF smoke suite covering GQA/MoE/MLA/GDN/VLM Prefill+Decode+Vision), merge `feat/v1-meta-dag-tracer` into `main`, and tag `v0.2.0`
+- [x] **T13** *(DONE)*: Pass full quality gate (`pytest` 25/25, `ruff check` 0 errors, 12/12 live HF smoke cases covering GQA/MoE/MLA/GDN/VLM Prefill+Decode+Vision all passing via `export_non_strict` with 0 `-1` dims), bump version to `0.2.0`, merge `feat/v1-meta-dag-tracer` into `main`, and tag `v0.2.0`
 - [ ] **T14**: Validate Rust/PyO3 FFI consumer integration against exported `GraphIR` JSON Schema (in `rust-tensor-lens` or `parse-litertlm` once consumer side is ready)

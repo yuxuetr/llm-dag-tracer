@@ -1,0 +1,203 @@
+"""Unit tests for repository classification and zero-weight safetensors header auditing."""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+from transformers import DeepseekV3Config, Qwen2Config
+
+from llm_dag_tracer.repo_probe import (
+  classify_repo_files,
+  format_unsupported_repo_error,
+  load_safetensors_audit,
+  probe_repository,
+  read_local_safetensors_header,
+)
+from llm_dag_tracer.tracer import trace_model
+
+
+def _write_fake_safetensors(
+  path: Path,
+  tensor_specs: dict[str, tuple[str, list[int], int]],
+  metadata: dict[str, str] | None = None,
+) -> None:
+  """Writes a valid minimal .safetensors header + zero-filled stub payload (tiny size)."""
+  header: dict[str, object] = {}
+  if metadata is not None:
+    header["__metadata__"] = metadata
+  offset = 0
+  for name, (dtype, shape, nbytes) in tensor_specs.items():
+    header[name] = {
+      "dtype": dtype,
+      "shape": shape,
+      "data_offsets": [offset, offset + nbytes],
+    }
+    offset += nbytes
+  header_bytes = json.dumps(header).encode("utf-8")
+  # Only header bytes are inspected by read_local_safetensors_header; write header cleanly.
+  with path.open("wb") as fh:
+    fh.write(struct.pack("<Q", len(header_bytes)))
+    fh.write(header_bytes)
+
+
+def test_classify_repo_kinds_and_diffusers_components(tmp_path: Path) -> None:
+  assert classify_repo_files({"config.json", "model.safetensors"}) == "transformers"
+  assert classify_repo_files({"adapter_config.json", "adapter_model.safetensors"}) == "peft_adapter"
+  assert classify_repo_files({"model_index.json"}) == "diffusers"
+  assert classify_repo_files({"qwen-q4_k_m.gguf"}) == "gguf"
+  assert classify_repo_files({"README.md"}) == "unknown"
+
+  diff_dir = tmp_path / "flux_mock"
+  diff_dir.mkdir()
+  (diff_dir / "model_index.json").write_text(
+    json.dumps({
+      "_class_name": "FluxPipeline",
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"],
+    }),
+    encoding="utf-8",
+  )
+  probe = probe_repository(diff_dir)
+  assert probe.repo_kind == "diffusers"
+  assert probe.diffusers_components == {
+    "transformer": "diffusers.FluxTransformer2DModel",
+    "vae": "diffusers.AutoencoderKL",
+  }
+  msg = format_unsupported_repo_error(probe)
+  assert "FluxTransformer2DModel" in msg
+
+
+def test_single_file_safetensors_audit_tied_lm_head_and_mixed_dtype(tmp_path: Path) -> None:
+  cfg = Qwen2Config(
+    hidden_size=128,
+    intermediate_size=256,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=512,
+    tie_word_embeddings=True,
+    dtype="bfloat16",
+  )
+  (tmp_path / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  ir = trace_model(cfg, mode="prefill", seq_len=8, fold_layers=True)
+
+  specs: dict[str, tuple[str, list[int], int]] = {}
+  for w in ir.weights:
+    if w.kind != "param" or w.fqn == "lm_head.weight":
+      continue
+    if w.fqn.endswith("q_proj.weight"):
+      specs[w.fqn] = ("F8_E4M3", w.shape, w.numel)
+      specs[f"{w.fqn}_scale_inv"] = ("F32", [1, 1], 4)
+    else:
+      specs[w.fqn] = ("BF16", w.shape, w.numel * 2)
+
+  sf_path = tmp_path / "model.safetensors"
+  _write_fake_safetensors(sf_path, specs, metadata={"format": "pt"})
+  headers, meta = read_local_safetensors_header(sf_path)
+  assert meta == {"format": "pt"}
+  assert headers["model.layers.0.self_attn.q_proj.weight"].dtype == "float8_e4m3fn"
+
+  probe = probe_repository(tmp_path)
+  assert probe.repo_kind == "transformers"
+  audit, loaded = load_safetensors_audit(probe, ir)
+  assert audit is not None
+  assert loaded == ["model.safetensors"]
+  assert audit.sharded is False
+  assert audit.all_shards_parsed is True
+  assert audit.quant_aux_tensor_count == 1
+  assert audit.missing_traced_weights == []
+  assert audit.tied_traced_weights == 1
+  assert audit.lm_head_tied is True
+  assert audit.total_bytes == sum(v[2] for v in specs.values())
+
+  q_w = next(w for w in ir.weights if w.fqn.endswith("q_proj.weight"))
+  assert q_w.checkpoint_status == "matched"
+  assert q_w.checkpoint_dtype == "float8_e4m3fn"
+  assert q_w.checkpoint_bytes == q_w.numel
+
+  dtypes = {d.dtype for d in audit.dtype_breakdown}
+  assert {"bfloat16", "float8_e4m3fn", "float32"} == dtypes
+
+
+def test_sharded_safetensors_folded_layer_remap_moe_unstacked_and_mtp_extra(
+  tmp_path: Path,
+) -> None:
+  cfg = DeepseekV3Config(
+    hidden_size=128,
+    intermediate_size=256,
+    moe_intermediate_size=64,
+    num_hidden_layers=5,
+    first_k_dense_replace=2,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    kv_lora_rank=32,
+    q_lora_rank=48,
+    qk_rope_head_dim=16,
+    v_head_dim=32,
+    qk_nope_head_dim=16,
+    n_routed_experts=4,
+    n_group=2,
+    topk_group=1,
+    num_experts_per_tok=2,
+    n_shared_experts=1,
+    vocab_size=256,
+    dtype="bfloat16",
+  )
+  (tmp_path / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  ir = trace_model(cfg, mode="prefill", seq_len=4, fold_layers=True)
+  # Folded layer 0 -> original [0, 1] (dense); folded layer 1 -> original [2, 3, 4] (moe).
+  shard1: dict[str, tuple[str, list[int], int]] = {}
+  shard2: dict[str, tuple[str, list[int], int]] = {}
+
+  for w in ir.weights:
+    if w.kind != "param":
+      continue
+    mapped = w.fqn.replace("model.layers.1.", "model.layers.2.")
+    if mapped.endswith(".experts.gate_up_proj"):
+      stem = mapped.removesuffix(".gate_up_proj")
+      for e in range(4):
+        shard2[f"{stem}.{e}.gate_proj.weight"] = ("F8_E4M3", [64, 128], 64 * 128)
+        shard2[f"{stem}.{e}.up_proj.weight"] = ("F8_E4M3", [64, 128], 64 * 128)
+        shard2[f"{stem}.{e}.gate_proj.weight_scale_inv"] = ("F32", [1, 1], 4)
+    elif mapped.endswith(".experts.down_proj"):
+      stem = mapped.removesuffix(".down_proj")
+      for e in range(4):
+        shard2[f"{stem}.{e}.down_proj.weight"] = ("F8_E4M3", [128, 64], 128 * 64)
+    else:
+      shard1[mapped] = ("BF16", w.shape, w.numel * 2)
+
+  # Add extra MTP layer index 5 (>= num_hidden_layers=5).
+  shard2["model.layers.5.eh_proj.weight"] = ("BF16", [128, 256], 128 * 256 * 2)
+  shard2["model.layers.5.enorm.weight"] = ("BF16", [128], 256)
+
+  _write_fake_safetensors(tmp_path / "model-00001-of-00002.safetensors", shard1)
+  _write_fake_safetensors(tmp_path / "model-00002-of-00002.safetensors", shard2)
+  weight_map = {k: "model-00001-of-00002.safetensors" for k in shard1}
+  weight_map.update({k: "model-00002-of-00002.safetensors" for k in shard2})
+  (tmp_path / "model.safetensors.index.json").write_text(
+    json.dumps({
+      # Intentionally inflated like real DeepSeek-V3 index.json to verify we prefer data_offsets.
+      "metadata": {"total_size": 999_999_999},
+      "weight_map": weight_map,
+    }),
+    encoding="utf-8",
+  )
+
+  probe = probe_repository(tmp_path)
+  audit, _ = load_safetensors_audit(probe, ir)
+  assert audit is not None
+  assert audit.sharded is True
+  assert audit.num_shards == 2
+  assert audit.parsed_shards == 2
+  assert audit.all_shards_parsed is True
+  assert audit.index_total_size == 999_999_999
+  expected_bytes = sum(v[2] for v in shard1.values()) + sum(v[2] for v in shard2.values())
+  assert audit.total_bytes == expected_bytes
+  assert audit.fused_or_packed_traced_weights >= 2
+  assert audit.missing_traced_weights == []
+  assert audit.extra_layer_indices == [5]
+  assert audit.extra_key_prefixes == {"model.layers.5": 2}
+  assert audit.quant_aux_tensor_count == 4
+  assert audit.lm_head_tied is False

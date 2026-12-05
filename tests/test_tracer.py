@@ -95,6 +95,8 @@ def test_qwen2_7b_prefill_module_and_aten_granularities() -> None:
   )
   q_proj = next(n for n in linear_nodes if n.label == "q_proj")
   assert q_proj.namespace == "model/layers.0/self_attn"
+  assert "modeling_qwen2.py" in q_proj.source_file
+  assert q_proj.source_line > 0
   assert q_proj.inputs[0].shape == [1, 16, 3584]
   assert q_proj.inputs[1].shape == [3584, 3584]
   assert q_proj.inputs[1].role == "weight"

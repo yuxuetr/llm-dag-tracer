@@ -97,7 +97,7 @@ def resolve_config_dtype(
   if raw is None:
     raw = getattr(config, "dtype", None)
   if raw is None:
-    raw = getattr(config, "torch_dtype", None)
+    raw = config.__dict__.get("torch_dtype")
   if isinstance(raw, torch.dtype):
     return raw
   if isinstance(raw, str):
@@ -172,11 +172,11 @@ def select_component_config(
       if isinstance(sub, PretrainedConfig):
         # Preserve top-level dtype when sub-config leaves dtype unset.
         copied = copy.deepcopy(sub)
-        if getattr(copied, "dtype", None) is None and getattr(
-          copied, "torch_dtype", None
+        if getattr(copied, "dtype", None) is None and copied.__dict__.get(
+          "torch_dtype"
         ) is None:
-          top_dtype = getattr(root_config, "dtype", None) or getattr(
-            root_config, "torch_dtype", None
+          top_dtype = getattr(root_config, "dtype", None) or root_config.__dict__.get(
+            "torch_dtype"
           )
           if top_dtype is not None:
             copied.dtype = top_dtype

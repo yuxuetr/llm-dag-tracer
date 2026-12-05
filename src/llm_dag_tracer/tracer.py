@@ -52,6 +52,7 @@ _SKIP_FRAME_MARKERS = (
   "torch/export",
   "torch/_functorch",
   "torch/utils/_pytree",
+  "torch/nn/modules/",
   "llm_dag_tracer/meta_loader.py",
 )
 

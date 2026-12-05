@@ -18,6 +18,28 @@ NodeKind = Literal["input", "op", "output"]
 Granularity = Literal["module", "aten"]
 TraceMode = Literal["prefill", "decode"]
 ExportStrategy = Literal["export_non_strict", "export_strict", "draft_export"]
+RepoKind = Literal["transformers", "peft_adapter", "diffusers", "gguf", "unknown"]
+CheckpointWeightStatus = Literal["matched", "fused_or_packed", "tied", "missing"]
+
+_SAFETENSORS_DTYPE_MAP: dict[str, str] = {
+  "F64": "float64",
+  "F32": "float32",
+  "F16": "float16",
+  "BF16": "bfloat16",
+  "F8_E4M3": "float8_e4m3fn",
+  "F8_E5M2": "float8_e5m2",
+  "F4": "fp4",
+  "I64": "int64",
+  "I32": "int32",
+  "I16": "int16",
+  "I8": "int8",
+  "U64": "uint64",
+  "U32": "uint32",
+  "U16": "uint16",
+  "U8": "uint8",
+  "BOOL": "bool",
+  "C64": "complex64",
+}
 
 _DTYPE_BYTES: dict[str, float] = {
   "float64": 8,
@@ -53,6 +75,12 @@ _DTYPE_BYTES: dict[str, float] = {
 def normalize_dtype(dtype: Any) -> str:
   """Normalizes a torch.dtype or string into a compact dtype label."""
   return str(dtype).removeprefix("torch.")
+
+
+def normalize_safetensors_dtype(dtype: str) -> str:
+  """Normalizes a safetensors header dtype code (e.g. 'F8_E4M3', 'BF16') to GraphIR form."""
+  upper = str(dtype).upper()
+  return _SAFETENSORS_DTYPE_MAP.get(upper, normalize_dtype(dtype).lower())
 
 
 def tensor_numel(shape: list[int]) -> int:
@@ -96,6 +124,10 @@ class WeightSpec(BaseModel):
   dtype: str
   numel: int
   bytes: int
+  checkpoint_dtype: str | None = None
+  checkpoint_shape: list[int] | None = None
+  checkpoint_bytes: int | None = None
+  checkpoint_status: CheckpointWeightStatus | None = None
 
 
 class OpNode(BaseModel):
@@ -194,6 +226,104 @@ class TraceConfig(BaseModel):
   warnings: list[str] = Field(default_factory=list)
 
 
+class SafetensorsDtypeStat(BaseModel):
+  """Exact tensor, element, and byte totals grouped by safetensors storage dtype."""
+
+  dtype: str
+  tensor_count: int
+  param_count: int
+  bytes: int
+
+
+class SafetensorsAudit(BaseModel):
+  """Zero-weight safetensors header audit cross-checked against traced GraphIR weights."""
+
+  sharded: bool
+  num_shards: int
+  parsed_shards: int
+  all_shards_parsed: bool
+  total_tensors: int
+  total_params: int
+  total_bytes: int
+  index_total_size: int | None = None
+  dtype_breakdown: list[SafetensorsDtypeStat] = Field(default_factory=list)
+  matched_traced_weights: int = 0
+  fused_or_packed_traced_weights: int = 0
+  tied_traced_weights: int = 0
+  missing_traced_weights: list[str] = Field(default_factory=list)
+  quant_aux_tensor_count: int = 0
+  extra_layer_indices: list[int] = Field(default_factory=list)
+  extra_key_prefixes: dict[str, int] = Field(default_factory=dict)
+  sample_extra_keys: list[str] = Field(default_factory=list)
+  checkpoint_prefix: str = ""
+  lm_head_tied: bool | None = None
+  format_metadata: dict[str, str] = Field(default_factory=dict)
+
+
+class PreprocessorInfo(BaseModel):
+  """Summary of vision/audio/video preprocessing metadata from preprocessor_config.json."""
+
+  source_file: str
+  processor_class: str | None = None
+  image_processor_type: str | None = None
+  feature_extractor_type: str | None = None
+  size: dict[str, int] = Field(default_factory=dict)
+  min_pixels: int | None = None
+  max_pixels: int | None = None
+  patch_size: int | None = None
+  temporal_patch_size: int | None = None
+  merge_size: int | None = None
+  do_normalize: bool | None = None
+  image_mean: list[float] = Field(default_factory=list)
+  image_std: list[float] = Field(default_factory=list)
+  sampling_rate: int | None = None
+  feature_size: int | None = None
+
+
+class GenerationInfo(BaseModel):
+  """Default decoding and sampling parameters from generation_config.json."""
+
+  do_sample: bool | None = None
+  temperature: float | None = None
+  top_p: float | None = None
+  top_k: int | None = None
+  repetition_penalty: float | None = None
+  max_new_tokens: int | None = None
+  max_length: int | None = None
+  bos_token_id: list[int] = Field(default_factory=list)
+  eos_token_id: list[int] = Field(default_factory=list)
+  pad_token_id: int | None = None
+
+
+class TokenizerInfo(BaseModel):
+  """Lightweight tokenizer summary from tokenizer_config.json (without tokenizer.json)."""
+
+  tokenizer_class: str | None = None
+  model_max_length: int | None = None
+  bos_token: str | None = None
+  eos_token: str | None = None
+  pad_token: str | None = None
+  unk_token: str | None = None
+  added_tokens_count: int = 0
+  special_tokens_count: int = 0
+  special_tokens: list[str] = Field(default_factory=list)
+  has_chat_template: bool = False
+
+
+class RepoEnrichment(BaseModel):
+  """Auxiliary repository metadata collected without downloading weight payloads."""
+
+  repo_kind: RepoKind
+  source: str
+  files_loaded: list[str] = Field(default_factory=list)
+  diffusers_components: dict[str, str] = Field(default_factory=dict)
+  safetensors: SafetensorsAudit | None = None
+  preprocessor: PreprocessorInfo | None = None
+  video_preprocessor: PreprocessorInfo | None = None
+  generation: GenerationInfo | None = None
+  tokenizer: TokenizerInfo | None = None
+
+
 class GraphSummary(BaseModel):
   """Aggregate graph, parameter, and operator statistics."""
 
@@ -205,6 +335,7 @@ class GraphSummary(BaseModel):
   full_param_count: int
   full_param_bytes: int
   estimated_quantized_param_bytes: int | None = None
+  actual_checkpoint_bytes: int | None = None
   traced_flops: int = 0
   full_flops: int = 0
   traced_activation_bytes: int = 0
@@ -220,6 +351,7 @@ class GraphIR(BaseModel):
   trace: TraceConfig
   layer_folding: LayerFoldingInfo
   summary: GraphSummary
+  enrichment: RepoEnrichment | None = None
   inputs: list[TensorSpec] = Field(default_factory=list)
   outputs: list[TensorSpec] = Field(default_factory=list)
   weights: list[WeightSpec] = Field(default_factory=list)

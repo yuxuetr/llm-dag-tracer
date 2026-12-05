@@ -5,16 +5,23 @@ import json
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
   Edge,
+  GenerationInfo,
   GraphIR,
   GraphSummary,
   LayerFoldingInfo,
   LayerGroupMapping,
   ModelMetadata,
   OpNode,
+  PreprocessorInfo,
+  RepoEnrichment,
+  SafetensorsAudit,
+  SafetensorsDtypeStat,
   TensorSpec,
+  TokenizerInfo,
   TraceConfig,
   WeightSpec,
   normalize_dtype,
+  normalize_safetensors_dtype,
   tensor_bytes,
   tensor_numel,
 )
@@ -156,3 +163,50 @@ def test_graph_ir_json_roundtrip() -> None:
   assert parsed["schema_version"] == SCHEMA_VERSION
   restored = GraphIR.model_validate_json(raw)
   assert restored == ir
+
+
+def test_enrichment_models_and_safetensors_dtype_normalization() -> None:
+  assert normalize_safetensors_dtype("BF16") == "bfloat16"
+  assert normalize_safetensors_dtype("F8_E4M3") == "float8_e4m3fn"
+  assert normalize_safetensors_dtype("F32") == "float32"
+  assert normalize_safetensors_dtype("I32") == "int32"
+
+  enrichment = RepoEnrichment(
+    repo_kind="transformers",
+    source="deepseek-ai/DeepSeek-V3",
+    files_loaded=["model.safetensors.index.json", "generation_config.json"],
+    safetensors=SafetensorsAudit(
+      sharded=True,
+      num_shards=163,
+      parsed_shards=163,
+      all_shards_parsed=True,
+      total_tensors=91991,
+      total_params=684_531_386_000,
+      total_bytes=688_574_839_360,
+      index_total_size=1_369_062_772_000,
+      dtype_breakdown=[
+        SafetensorsDtypeStat(
+          dtype="float8_e4m3fn",
+          tensor_count=45808,
+          param_count=680_571_043_840,
+          bytes=680_571_043_840,
+        )
+      ],
+      extra_layer_indices=[61],
+      extra_key_prefixes={"model.layers.61": 1564},
+    ),
+    preprocessor=PreprocessorInfo(
+      source_file="preprocessor_config.json",
+      min_pixels=3136,
+      max_pixels=12845056,
+    ),
+    generation=GenerationInfo(temperature=0.6, top_p=0.95, eos_token_id=[1, 2]),
+    tokenizer=TokenizerInfo(
+      tokenizer_class="LlamaTokenizerFast",
+      added_tokens_count=33,
+      special_tokens_count=27,
+      has_chat_template=True,
+    ),
+  )
+  encoded = enrichment.model_dump_json()
+  assert RepoEnrichment.model_validate_json(encoded) == enrichment

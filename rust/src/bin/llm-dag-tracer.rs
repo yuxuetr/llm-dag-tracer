@@ -1,0 +1,1135 @@
+//! Native Rust CLI for `llm-dag-tracer` (Scheme A: embedded CPython via PyO3).
+//!
+//! Pure-Rust commands (`validate`, `inspect`) never initialize CPython or PyTorch,
+//! completing in milliseconds. Tracing commands (`extract`, `components`, `schema`)
+//! lazily initialize the linked CPython interpreter against the configured virtualenv.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde::Serialize;
+
+use llm_dag_tracer_rs::{
+  BundleOptions, ExportStrategy, Granularity, GraphIr, GraphSummary, RepoKind, TraceMode,
+  TraceOptions, discover_components, extract_bundle, extract_bundle_from_config_json,
+  graph_ir_json_schema, set_preferred_venv,
+};
+
+#[derive(Debug, Parser)]
+#[command(
+  name = "llm-dag-tracer",
+  version,
+  about = "Zero-weight Hugging Face multi-modality architecture DAG & per-op shape extractor."
+)]
+struct Cli {
+  /// Override Python virtualenv directory containing `llm_dag_tracer` and `torch`
+  /// (also respects `LLM_DAG_TRACER_VENV` and `VIRTUAL_ENV`).
+  #[arg(long, global = true, value_name = "DIR")]
+  venv: Option<PathBuf>,
+
+  #[command(subcommand)]
+  command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+  /// Trace a Hugging Face repo ID, local directory, or raw config.json into GraphIR / Model Explorer JSON.
+  Extract(Box<ExtractArgs>),
+  /// List traceable sub-components for a repository without running `torch.export`.
+  Components(ComponentsArgs),
+  /// Export the versioned GraphIR JSON Schema (for serde / TypeScript codegen & validation).
+  Schema(SchemaArgs),
+  /// Validate a GraphIR JSON file (or `-` for stdin) in pure Rust without starting Python.
+  Validate(ValidateArgs),
+  /// Print a human or JSON summary of a GraphIR JSON file (or `-` for stdin) without starting Python.
+  Inspect(InspectArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliMode {
+  Prefill,
+  Decode,
+  Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliGranularity {
+  Module,
+  Aten,
+}
+
+impl From<CliGranularity> for Granularity {
+  fn from(value: CliGranularity) -> Self {
+    match value {
+      CliGranularity::Module => Self::Module,
+      CliGranularity::Aten => Self::Aten,
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliAttnImpl {
+  Sdpa,
+  Eager,
+}
+
+impl CliAttnImpl {
+  fn as_str(self) -> &'static str {
+    match self {
+      Self::Sdpa => "sdpa",
+      Self::Eager => "eager",
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OutputFormat {
+  Both,
+  Ir,
+  #[value(name = "model-explorer")]
+  ModelExplorer,
+}
+
+#[derive(Debug, Args)]
+struct ExtractArgs {
+  /// Hugging Face repo ID (e.g. Qwen/Qwen2.5-7B-Instruct), local dir, or config.json path.
+  #[arg(
+    required_unless_present = "from_config",
+    conflicts_with = "from_config"
+  )]
+  model: Option<String>,
+
+  /// Read raw inline `config.json` from a file path or `-` (stdin) instead of a repo ID.
+  #[arg(long, value_name = "PATH|-", conflicts_with = "model")]
+  from_config: Option<String>,
+
+  /// Model identifier label to attach when using `--from-config`.
+  #[arg(long, requires = "from_config")]
+  model_id: Option<String>,
+
+  /// Output directory for generated JSON files (ignored with `--stdout`).
+  #[arg(short = 'o', long, default_value = "out")]
+  out_dir: PathBuf,
+
+  /// Execution mode to trace.
+  #[arg(long, value_enum, default_value_t = CliMode::Prefill)]
+  mode: CliMode,
+
+  /// Sub-model component to trace (e.g. text, vision, audio, encoder, decoder,
+  /// transformer, unet, vae, vae_encoder, vae_decoder, text_encoder_2, auto, or `all`).
+  #[arg(long, default_value = "text")]
+  component: String,
+
+  /// Operator granularity: collapse leaf modules or emit raw ATen ops.
+  #[arg(long, value_enum, default_value_t = CliGranularity::Module)]
+  granularity: CliGranularity,
+
+  /// Batch size for symbolic tracing.
+  #[arg(long, default_value_t = 1)]
+  batch_size: usize,
+
+  /// Sequence length for prefill mode.
+  #[arg(long, default_value_t = 16)]
+  seq_len: usize,
+
+  /// Past KV cache length for decode mode.
+  #[arg(long, default_value_t = 128)]
+  cache_len: usize,
+
+  /// Trace all layers without representative-layer folding.
+  #[arg(long)]
+  no_fold_layers: bool,
+
+  /// Override model dtype (e.g. bfloat16, float16, float32).
+  #[arg(long)]
+  dtype: Option<String>,
+
+  /// Attention implementation for tracing.
+  #[arg(long, value_enum, default_value_t = CliAttnImpl::Sdpa)]
+  attn_impl: CliAttnImpl,
+
+  /// Allow custom modeling code from Hugging Face repos.
+  #[arg(long)]
+  trust_remote_code: bool,
+
+  /// Which JSON outputs to emit.
+  #[arg(long, value_enum, default_value_t = OutputFormat::Both)]
+  format: OutputFormat,
+
+  /// Write minified JSON without indentation.
+  #[arg(long)]
+  compact: bool,
+
+  /// Also export Model Explorer NodeData heatmap overlays (FLOPs and activation bytes).
+  #[arg(long)]
+  with_node_data: bool,
+
+  /// Skip zero-weight auxiliary repo probing (safetensors headers, preprocessor/tokenizer/generation configs).
+  #[arg(long)]
+  no_enrich: bool,
+
+  /// When falling back to per-shard HTTP Range reads, parse all shards instead of only representative shards.
+  #[arg(long)]
+  all_shards: bool,
+
+  /// Override base model repo ID or local dir when tracing a PEFT/LoRA adapter repo.
+  #[arg(long)]
+  base_model: Option<String>,
+
+  /// Target image/video pixel height for Diffusers latent sizing.
+  #[arg(long)]
+  height: Option<usize>,
+
+  /// Target image/video pixel width for Diffusers latent sizing.
+  #[arg(long)]
+  width: Option<usize>,
+
+  /// Target video frame count or audio diffusion latent length.
+  #[arg(long)]
+  num_frames: Option<usize>,
+
+  /// Emit raw JSON directly to stdout without writing files (requires `--format ir` or `--format model-explorer`).
+  #[arg(long)]
+  stdout: bool,
+
+  /// Emit a machine-readable JSON manifest (metrics + written file paths) to stdout.
+  #[arg(long)]
+  json_summary: bool,
+
+  /// Suppress human-readable summary lines.
+  #[arg(short = 'q', long)]
+  quiet: bool,
+}
+
+#[derive(Debug, Args)]
+struct ComponentsArgs {
+  /// Hugging Face repo ID or local model directory.
+  model: String,
+
+  /// Override base model repo ID or local dir for a PEFT/LoRA adapter repo.
+  #[arg(long)]
+  base_model: Option<String>,
+
+  /// Allow custom modeling code when inspecting config.json.
+  #[arg(long)]
+  trust_remote_code: bool,
+
+  /// Output full discovery metadata (`repo_kind`, `pipeline_class`, `components`) as JSON.
+  #[arg(long)]
+  json: bool,
+
+  /// Write minified JSON (with `--json`).
+  #[arg(long, requires = "json")]
+  compact: bool,
+}
+
+#[derive(Debug, Args)]
+struct SchemaArgs {
+  /// Optional file path to write the JSON Schema (prints to stdout if omitted).
+  #[arg(short = 'o', long)]
+  output: Option<PathBuf>,
+
+  /// Write minified JSON without indentation.
+  #[arg(long)]
+  compact: bool,
+}
+
+#[derive(Debug, Args)]
+struct ValidateArgs {
+  /// Path to `graph_ir.json`, or `-` to read from stdin.
+  path: String,
+
+  /// Fail if any traced node output contains a dynamic (`-1`) dimension.
+  #[arg(long)]
+  strict_static: bool,
+
+  /// Emit structured validation result as JSON to stdout.
+  #[arg(long)]
+  json: bool,
+}
+
+#[derive(Debug, Args)]
+struct InspectArgs {
+  /// Path to `graph_ir.json`, or `-` to read from stdin.
+  path: String,
+
+  /// Emit structured metrics summary as JSON to stdout.
+  #[arg(long)]
+  json: bool,
+
+  /// Write minified JSON (with `--json`).
+  #[arg(long, requires = "json")]
+  compact: bool,
+}
+
+enum CliError {
+  Usage(String),
+  Runtime(String),
+  /// Exit with code 1 without emitting an extra stderr message (already reported via `--json`).
+  SilentFailure,
+  BrokenPipe,
+}
+
+impl From<llm_dag_tracer_rs::TracerError> for CliError {
+  fn from(err: llm_dag_tracer_rs::TracerError) -> Self {
+    Self::Runtime(err.to_string())
+  }
+}
+
+impl From<serde_json::Error> for CliError {
+  fn from(err: serde_json::Error) -> Self {
+    Self::Runtime(format!("JSON error: {err}"))
+  }
+}
+
+#[derive(Debug, Serialize)]
+struct SafetensorsBrief {
+  sharded: bool,
+  num_shards: usize,
+  parsed_shards: usize,
+  total_tensors: usize,
+  total_bytes: u64,
+  matched_traced_weights: usize,
+  fused_or_packed_traced_weights: usize,
+  tied_traced_weights: usize,
+  missing_traced_weights_count: usize,
+  checkpoint_prefix: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AdapterBrief {
+  peft_type: String,
+  base_model_name_or_path: Option<String>,
+  r: Option<u64>,
+  lora_alpha: Option<f64>,
+  matched_traced_nodes: usize,
+  matched_full_modules: usize,
+  estimated_trainable_params: u64,
+  adapter_safetensors_bytes: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct GraphBrief {
+  schema_version: u32,
+  model_id: String,
+  model_type: String,
+  architectures: Vec<String>,
+  component: String,
+  dtype: String,
+  mode: TraceMode,
+  granularity: Granularity,
+  export_strategy: ExportStrategy,
+  folded: bool,
+  original_num_layers: usize,
+  traced_num_layers: usize,
+  weights_count: usize,
+  has_dynamic_dims: bool,
+  summary: GraphSummary,
+  repo_kind: Option<RepoKind>,
+  pipeline_class: Option<String>,
+  safetensors: Option<SafetensorsBrief>,
+  adapter: Option<AdapterBrief>,
+  warnings: Vec<String>,
+}
+
+impl GraphBrief {
+  fn from_ir(ir: &GraphIr) -> Self {
+    let repo_kind = ir.enrichment.as_ref().map(|e| e.repo_kind);
+    let pipeline_class = ir
+      .enrichment
+      .as_ref()
+      .and_then(|e| e.pipeline_class.clone());
+    let safetensors = ir
+      .enrichment
+      .as_ref()
+      .and_then(|e| e.safetensors.as_ref())
+      .map(|s| SafetensorsBrief {
+        sharded: s.sharded,
+        num_shards: s.num_shards,
+        parsed_shards: s.parsed_shards,
+        total_tensors: s.total_tensors,
+        total_bytes: s.total_bytes,
+        matched_traced_weights: s.matched_traced_weights,
+        fused_or_packed_traced_weights: s.fused_or_packed_traced_weights,
+        tied_traced_weights: s.tied_traced_weights,
+        missing_traced_weights_count: s.missing_traced_weights.len(),
+        checkpoint_prefix: s.checkpoint_prefix.clone(),
+      });
+    let adapter = ir
+      .enrichment
+      .as_ref()
+      .and_then(|e| e.adapter.as_ref())
+      .map(|a| AdapterBrief {
+        peft_type: a.peft_type.clone(),
+        base_model_name_or_path: a.base_model_name_or_path.clone(),
+        r: a.r,
+        lora_alpha: a.lora_alpha,
+        matched_traced_nodes: a.matched_traced_nodes,
+        matched_full_modules: a.matched_full_modules,
+        estimated_trainable_params: a.estimated_trainable_params,
+        adapter_safetensors_bytes: a.adapter_safetensors_bytes,
+      });
+    Self {
+      schema_version: ir.schema_version,
+      model_id: ir.model.model_id.clone(),
+      model_type: ir.model.model_type.clone(),
+      architectures: ir.model.architectures.clone(),
+      component: ir.model.component.clone(),
+      dtype: ir.model.dtype.clone(),
+      mode: ir.trace.mode,
+      granularity: ir.trace.granularity,
+      export_strategy: ir.trace.export_strategy,
+      folded: ir.layer_folding.folded,
+      original_num_layers: ir.layer_folding.original_num_layers,
+      traced_num_layers: ir.layer_folding.traced_num_layers,
+      weights_count: ir.weights.len(),
+      has_dynamic_dims: ir.has_dynamic_dims(),
+      summary: ir.summary.clone(),
+      repo_kind,
+      pipeline_class,
+      safetensors,
+      adapter,
+      warnings: ir.trace.warnings.clone(),
+    }
+  }
+}
+
+#[derive(Debug, Serialize)]
+struct WrittenFiles {
+  ir: Vec<String>,
+  model_explorer: Option<String>,
+  node_data_flops: Option<String>,
+  node_data_activation_bytes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ExtractManifest {
+  graphs: Vec<GraphBrief>,
+  files: WrittenFiles,
+}
+
+#[derive(Debug, Serialize)]
+struct ValidationReport {
+  valid: bool,
+  path: String,
+  schema_version: Option<u32>,
+  model_id: Option<String>,
+  component: Option<String>,
+  mode: Option<TraceMode>,
+  num_ops: Option<usize>,
+  num_edges: Option<usize>,
+  weights_count: Option<usize>,
+  has_dynamic_dims: Option<bool>,
+  error: Option<String>,
+}
+
+fn write_stdout_line(text: &str) -> Result<(), CliError> {
+  let mut out = io::stdout().lock();
+  let res = writeln!(out, "{text}").and_then(|()| out.flush());
+  match res {
+    Ok(()) => Ok(()),
+    Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Err(CliError::BrokenPipe),
+    Err(err) => Err(CliError::Runtime(format!(
+      "failed writing to stdout: {err}"
+    ))),
+  }
+}
+
+fn write_json_file(path: &Path, content: &str) -> Result<(), CliError> {
+  if let Some(parent) = path.parent()
+    && !parent.as_os_str().is_empty()
+  {
+    fs::create_dir_all(parent).map_err(|err| {
+      CliError::Runtime(format!(
+        "failed creating directory '{}': {err}",
+        parent.display()
+      ))
+    })?;
+  }
+  let mut file = fs::File::create(path)
+    .map_err(|err| CliError::Runtime(format!("failed creating '{}': {err}", path.display())))?;
+  file
+    .write_all(content.as_bytes())
+    .and_then(|()| {
+      if content.ends_with('\n') {
+        Ok(())
+      } else {
+        file.write_all(b"\n")
+      }
+    })
+    .map_err(|err| CliError::Runtime(format!("failed writing '{}': {err}", path.display())))
+}
+
+fn read_text_or_stdin(path: &str) -> Result<String, CliError> {
+  if path == "-" {
+    let mut buf = String::new();
+    io::stdin()
+      .read_to_string(&mut buf)
+      .map_err(|err| CliError::Runtime(format!("failed reading stdin: {err}")))?;
+    return Ok(buf);
+  }
+  fs::read_to_string(path)
+    .map_err(|err| CliError::Runtime(format!("failed reading '{path}': {err}")))
+}
+
+fn format_count(count: u64) -> String {
+  if count >= 1_000_000_000 {
+    format!("{:.2}B", count as f64 / 1_000_000_000.0)
+  } else if count >= 1_000_000 {
+    format!("{:.2}M", count as f64 / 1_000_000.0)
+  } else if count >= 1_000 {
+    format!("{:.2}K", count as f64 / 1_000.0)
+  } else {
+    count.to_string()
+  }
+}
+
+fn format_bytes(nbytes: u64) -> String {
+  const KIB: f64 = 1024.0;
+  const MIB: f64 = 1024.0 * 1024.0;
+  const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+  let val = nbytes as f64;
+  if val >= GIB {
+    format!("{:.2} GiB", val / GIB)
+  } else if val >= MIB {
+    format!("{:.2} MiB", val / MIB)
+  } else if val >= KIB {
+    format!("{:.2} KiB", val / KIB)
+  } else {
+    format!("{nbytes} B")
+  }
+}
+
+fn format_flops(flops: u64) -> String {
+  if flops >= 1_000_000_000_000 {
+    format!("{:.2} TFLOPs", flops as f64 / 1_000_000_000_000.0)
+  } else if flops >= 1_000_000_000 {
+    format!("{:.2} GFLOPs", flops as f64 / 1_000_000_000.0)
+  } else if flops >= 1_000_000 {
+    format!("{:.2} MFLOPs", flops as f64 / 1_000_000.0)
+  } else if flops >= 1_000 {
+    format!("{:.2} KFLOPs", flops as f64 / 1_000.0)
+  } else {
+    format!("{flops} FLOPs")
+  }
+}
+
+fn export_strategy_label(strategy: ExportStrategy) -> &'static str {
+  match strategy {
+    ExportStrategy::ExportNonStrict => "export_non_strict",
+    ExportStrategy::ExportStrict => "export_strict",
+    ExportStrategy::DraftExport => "draft_export",
+  }
+}
+
+fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
+  let m = &ir.model;
+  let s = &ir.summary;
+  let f = &ir.layer_folding;
+  writeln!(
+    w,
+    "[{}/{}] {} ({}, {}, {})",
+    ir.trace.mode.as_str(),
+    ir.trace.granularity.as_str(),
+    m.model_id,
+    m.model_type,
+    m.component,
+    m.dtype
+  )?;
+  writeln!(
+    w,
+    "  layers: {} traced / {} total (folded={})",
+    f.traced_num_layers, f.original_num_layers, f.folded
+  )?;
+  writeln!(
+    w,
+    "  params: {} ({}) full | {} traced",
+    format_count(s.full_param_count),
+    format_bytes(s.full_param_bytes),
+    format_count(s.traced_param_count)
+  )?;
+  if let Some(q) = &m.quantization {
+    let mut details = Vec::new();
+    if let Some(fmt) = &q.fmt {
+      details.push(fmt.clone());
+    }
+    if let Some(bits) = q.bits {
+      details.push(format!("{bits}-bit"));
+    }
+    if let Some(gs) = q.group_size {
+      details.push(format!("group={gs}"));
+    }
+    if let Some(block) = &q.weight_block_size {
+      let joined = block
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+      details.push(format!("block=[{joined}]"));
+    }
+    if let Some(act) = &q.activation_scheme {
+      details.push(format!("act={act}"));
+    }
+    let desc = if details.is_empty() {
+      q.quant_method.clone()
+    } else {
+      format!("{} ({})", q.quant_method, details.join(", "))
+    };
+    if let Some(est) = s.estimated_quantized_param_bytes {
+      writeln!(w, "  quant : {desc} | est. {}", format_bytes(est))?;
+    } else {
+      writeln!(w, "  quant : {desc}")?;
+    }
+  }
+  writeln!(
+    w,
+    "  graph : {} ops, {} nodes, {} edges, {} weights [{}]",
+    s.num_ops,
+    s.num_nodes,
+    s.num_edges,
+    ir.weights.len(),
+    export_strategy_label(ir.trace.export_strategy)
+  )?;
+  if s.full_flops > 0 {
+    writeln!(
+      w,
+      "  flops : {} full | {} traced | act {} traced",
+      format_flops(s.full_flops),
+      format_flops(s.traced_flops),
+      format_bytes(s.traced_activation_bytes)
+    )?;
+  }
+  if !f.mappings.is_empty() {
+    let arch_desc = f
+      .mappings
+      .iter()
+      .map(|mp| format!("{} x{}", mp.archetype, mp.repeat_count))
+      .collect::<Vec<_>>()
+      .join(", ");
+    writeln!(w, "  blocks: {arch_desc}")?;
+  }
+  if let Some(enr) = &ir.enrichment {
+    if let Some(pipe) = &enr.pipeline_class {
+      writeln!(
+        w,
+        "  pipe  : {} ({} pipeline entries)",
+        pipe,
+        enr.diffusers_components.len()
+      )?;
+    }
+    if let Some(sf) = &enr.safetensors {
+      let shard_label = if sf.sharded {
+        format!("{}/{} shards", sf.parsed_shards, sf.num_shards)
+      } else {
+        "single-file".to_owned()
+      };
+      writeln!(
+        w,
+        "  ckpt  : {} ({}, {} tensors | matched={} packed={} tied={} missing={})",
+        format_bytes(sf.total_bytes),
+        shard_label,
+        sf.total_tensors,
+        sf.matched_traced_weights,
+        sf.fused_or_packed_traced_weights,
+        sf.tied_traced_weights,
+        sf.missing_traced_weights.len()
+      )?;
+      if !sf.extra_key_prefixes.is_empty() {
+        let extra = sf
+          .extra_key_prefixes
+          .iter()
+          .take(6)
+          .map(|(k, v)| format!("{k} ({v} tensors)"))
+          .collect::<Vec<_>>()
+          .join(", ");
+        writeln!(w, "  extra : {extra}")?;
+      }
+    }
+    if let Some(tok) = &enr.tokenizer {
+      let mut parts = Vec::new();
+      if let Some(cls) = &tok.tokenizer_class {
+        parts.push(cls.clone());
+      }
+      if let Some(max_len) = tok.model_max_length {
+        parts.push(format!("max_len={max_len}"));
+      }
+      if tok.added_tokens_count > 0 {
+        parts.push(format!("added={}", tok.added_tokens_count));
+      }
+      if tok.has_chat_template {
+        parts.push("chat_template".to_owned());
+      }
+      if !parts.is_empty() {
+        writeln!(w, "  tok   : {}", parts.join(", "))?;
+      }
+    }
+    if let Some(ad) = &enr.adapter {
+      let mut parts = vec![ad.peft_type.clone()];
+      if let Some(r) = ad.r {
+        parts.push(format!("r={r}"));
+      }
+      if let Some(alpha) = ad.lora_alpha {
+        parts.push(format!("alpha={alpha}"));
+      }
+      parts.push(format!(
+        "matched={}/{} (+{} params)",
+        ad.matched_traced_nodes,
+        ad.matched_full_modules,
+        format_count(ad.estimated_trainable_params)
+      ));
+      if let Some(bytes) = ad.adapter_safetensors_bytes {
+        parts.push(format_bytes(bytes));
+      }
+      writeln!(w, "  lora  : {}", parts.join(", "))?;
+    }
+  }
+  Ok(())
+}
+
+fn ir_output_filename(ir: &GraphIr, is_all: bool, multi_mode: bool) -> String {
+  let mode = ir.trace.mode.as_str();
+  if is_all && multi_mode {
+    format!("graph_ir_{}_{mode}.json", ir.model.component)
+  } else if is_all {
+    format!("graph_ir_{}.json", ir.model.component)
+  } else if multi_mode {
+    format!("graph_ir_{mode}.json")
+  } else {
+    "graph_ir.json".to_owned()
+  }
+}
+
+fn format_json_array(items: &[String], compact: bool) -> String {
+  if compact {
+    format!("[{}]", items.join(","))
+  } else {
+    let indented = items
+      .iter()
+      .map(|item| {
+        item
+          .lines()
+          .map(|line| format!("  {line}"))
+          .collect::<Vec<_>>()
+          .join("\n")
+      })
+      .collect::<Vec<_>>()
+      .join(",\n");
+    format!("[\n{indented}\n]")
+  }
+}
+
+fn apply_venv(venv: Option<&Path>) -> Result<(), CliError> {
+  if let Some(dir) = venv {
+    set_preferred_venv(dir)?;
+  }
+  Ok(())
+}
+
+fn run_extract(venv: Option<&Path>, args: ExtractArgs) -> Result<(), CliError> {
+  if args.stdout {
+    if args.format == OutputFormat::Both {
+      return Err(CliError::Usage(
+        "--stdout requires --format ir or --format model-explorer (cannot stream both to stdout)"
+          .to_owned(),
+      ));
+    }
+    if args.with_node_data {
+      return Err(CliError::Usage(
+        "--stdout cannot be combined with --with-node-data (write to --out-dir instead)".to_owned(),
+      ));
+    }
+    if args.json_summary {
+      return Err(CliError::Usage(
+        "--stdout cannot be combined with --json-summary".to_owned(),
+      ));
+    }
+  }
+
+  let modes = match args.mode {
+    CliMode::Prefill => vec![TraceMode::Prefill],
+    CliMode::Decode => vec![TraceMode::Decode],
+    CliMode::Both => vec![TraceMode::Prefill, TraceMode::Decode],
+  };
+
+  let include_ir = matches!(args.format, OutputFormat::Both | OutputFormat::Ir);
+  let include_model_explorer = matches!(
+    args.format,
+    OutputFormat::Both | OutputFormat::ModelExplorer
+  );
+  let machine_stdout = args.stdout || args.json_summary;
+
+  let bundle_opts = BundleOptions {
+    modes: modes.clone(),
+    component: args.component.clone(),
+    trace: TraceOptions {
+      mode: modes[0],
+      granularity: args.granularity.into(),
+      batch_size: args.batch_size,
+      seq_len: args.seq_len,
+      cache_len: args.cache_len,
+      fold_layers: !args.no_fold_layers,
+      dtype: args.dtype.clone(),
+      attn_implementation: args.attn_impl.as_str().to_owned(),
+      trust_remote_code: args.trust_remote_code,
+      enrich: !args.no_enrich,
+      all_shards: args.all_shards,
+      base_model: args.base_model.clone(),
+      height: args.height,
+      width: args.width,
+      num_frames: args.num_frames,
+      ..TraceOptions::default()
+    },
+    model_id: args.model_id.clone(),
+    include_ir,
+    include_model_explorer,
+    include_node_data: args.with_node_data,
+    compact: args.compact,
+    redirect_stdout_to_stderr: machine_stdout,
+  };
+
+  apply_venv(venv)?;
+
+  let bundle = if let Some(cfg_path) = &args.from_config {
+    let raw_cfg = read_text_or_stdin(cfg_path)?;
+    extract_bundle_from_config_json(&raw_cfg, &bundle_opts)?
+  } else if let Some(model) = &args.model {
+    extract_bundle(model, &bundle_opts)?
+  } else {
+    return Err(CliError::Usage(
+      "either <MODEL> or --from-config <PATH|-> is required".to_owned(),
+    ));
+  };
+
+  let print_human_to_stderr = machine_stdout;
+  if !args.quiet && !args.json_summary {
+    for ir in &bundle.irs {
+      let mut buf = Vec::new();
+      if write_ir_summary(&mut buf, ir).is_ok() {
+        let text = String::from_utf8_lossy(&buf);
+        if print_human_to_stderr {
+          let _ = io::stderr().lock().write_all(text.as_bytes());
+        } else {
+          let mut out = io::stdout().lock();
+          if let Err(err) = out.write_all(text.as_bytes()) {
+            if err.kind() == io::ErrorKind::BrokenPipe {
+              return Err(CliError::BrokenPipe);
+            }
+            return Err(CliError::Runtime(format!(
+              "failed writing to stdout: {err}"
+            )));
+          }
+        }
+      }
+    }
+  }
+
+  for ir in &bundle.irs {
+    for warn in &ir.trace.warnings {
+      let _ = writeln!(io::stderr().lock(), "  warning: {warn}");
+    }
+  }
+
+  if args.stdout {
+    match args.format {
+      OutputFormat::Ir => {
+        if bundle.irs_json.len() == 1 {
+          write_stdout_line(&bundle.irs_json[0])?;
+        } else {
+          write_stdout_line(&format_json_array(&bundle.irs_json, args.compact))?;
+        }
+      }
+      OutputFormat::ModelExplorer => {
+        let me = bundle.model_explorer_json.as_deref().ok_or_else(|| {
+          CliError::Runtime("missing model_explorer_json in extracted bundle".to_owned())
+        })?;
+        write_stdout_line(me)?;
+      }
+      OutputFormat::Both => {
+        // Rejected above before invoking Python.
+        return Err(CliError::Usage(
+          "--stdout requires --format ir or --format model-explorer".to_owned(),
+        ));
+      }
+    }
+    return Ok(());
+  }
+
+  fs::create_dir_all(&args.out_dir).map_err(|err| {
+    CliError::Runtime(format!(
+      "failed creating output directory '{}': {err}",
+      args.out_dir.display()
+    ))
+  })?;
+
+  let is_all = args.component == "all";
+  let multi_mode = modes.len() > 1;
+  let mut written = WrittenFiles {
+    ir: Vec::new(),
+    model_explorer: None,
+    node_data_flops: None,
+    node_data_activation_bytes: None,
+  };
+
+  if include_ir {
+    for (ir, raw_ir) in bundle.irs.iter().zip(bundle.irs_json.iter()) {
+      let path = args
+        .out_dir
+        .join(ir_output_filename(ir, is_all, multi_mode));
+      write_json_file(&path, raw_ir)?;
+      let display = path.display().to_string();
+      if !args.quiet && !args.json_summary {
+        write_stdout_line(&format!("  wrote : {display}"))?;
+      }
+      written.ir.push(display);
+    }
+  }
+
+  if include_model_explorer {
+    let me = bundle.model_explorer_json.as_deref().ok_or_else(|| {
+      CliError::Runtime("missing model_explorer_json in extracted bundle".to_owned())
+    })?;
+    let path = args.out_dir.join("model_explorer.json");
+    write_json_file(&path, me)?;
+    let display = path.display().to_string();
+    if !args.quiet && !args.json_summary {
+      write_stdout_line(&format!("  wrote : {display}"))?;
+    }
+    written.model_explorer = Some(display);
+  }
+
+  if args.with_node_data {
+    let flops = bundle.node_data_flops_json.as_deref().ok_or_else(|| {
+      CliError::Runtime("missing node_data_flops_json in extracted bundle".to_owned())
+    })?;
+    let flops_path = args.out_dir.join("node_data_flops.json");
+    write_json_file(&flops_path, flops)?;
+    let flops_display = flops_path.display().to_string();
+
+    let act = bundle
+      .node_data_activation_bytes_json
+      .as_deref()
+      .ok_or_else(|| {
+        CliError::Runtime("missing node_data_activation_bytes_json in extracted bundle".to_owned())
+      })?;
+    let act_path = args.out_dir.join("node_data_activation_bytes.json");
+    write_json_file(&act_path, act)?;
+    let act_display = act_path.display().to_string();
+
+    if !args.quiet && !args.json_summary {
+      write_stdout_line(&format!("  wrote : {flops_display}"))?;
+      write_stdout_line(&format!("  wrote : {act_display}"))?;
+    }
+    written.node_data_flops = Some(flops_display);
+    written.node_data_activation_bytes = Some(act_display);
+  }
+
+  if args.json_summary {
+    let manifest = ExtractManifest {
+      graphs: bundle.irs.iter().map(GraphBrief::from_ir).collect(),
+      files: written,
+    };
+    let text = if args.compact {
+      serde_json::to_string(&manifest)?
+    } else {
+      serde_json::to_string_pretty(&manifest)?
+    };
+    write_stdout_line(&text)?;
+  }
+
+  Ok(())
+}
+
+fn run_components(venv: Option<&Path>, args: ComponentsArgs) -> Result<(), CliError> {
+  apply_venv(venv)?;
+  let info = discover_components(
+    &args.model,
+    args.base_model.as_deref(),
+    args.trust_remote_code,
+    args.json,
+  )?;
+  if args.json {
+    let text = if args.compact {
+      serde_json::to_string(&info)?
+    } else {
+      serde_json::to_string_pretty(&info)?
+    };
+    write_stdout_line(&text)?;
+  } else {
+    for comp in &info.components {
+      write_stdout_line(comp)?;
+    }
+  }
+  Ok(())
+}
+
+fn run_schema(venv: Option<&Path>, args: SchemaArgs) -> Result<(), CliError> {
+  apply_venv(venv)?;
+  let schema = graph_ir_json_schema()?;
+  let text = if args.compact {
+    serde_json::to_string(&schema)?
+  } else {
+    serde_json::to_string_pretty(&schema)?
+  };
+  if let Some(out_path) = args.output {
+    write_json_file(&out_path, &text)?;
+  } else {
+    write_stdout_line(&text)?;
+  }
+  Ok(())
+}
+
+fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
+  let raw = match read_text_or_stdin(&args.path) {
+    Ok(text) => text,
+    Err(err) => {
+      if args.json
+        && let CliError::Runtime(msg) = err
+      {
+        let report = ValidationReport {
+          valid: false,
+          path: args.path,
+          schema_version: None,
+          model_id: None,
+          component: None,
+          mode: None,
+          num_ops: None,
+          num_edges: None,
+          weights_count: None,
+          has_dynamic_dims: None,
+          error: Some(msg),
+        };
+        write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
+        return Err(CliError::SilentFailure);
+      }
+      return Err(err);
+    }
+  };
+
+  let parsed = GraphIr::from_json_str(&raw).and_then(|ir| {
+    ir.validate_invariants()?;
+    Ok(ir)
+  });
+
+  match parsed {
+    Ok(ir) => {
+      let has_dyn = ir.has_dynamic_dims();
+      let strict_err = (args.strict_static && has_dyn)
+        .then(|| "GraphIR contains dynamic (-1) output dimensions (--strict-static)".to_owned());
+      let valid = strict_err.is_none();
+
+      if args.json {
+        let report = ValidationReport {
+          valid,
+          path: args.path,
+          schema_version: Some(ir.schema_version),
+          model_id: Some(ir.model.model_id),
+          component: Some(ir.model.component),
+          mode: Some(ir.trace.mode),
+          num_ops: Some(ir.summary.num_ops),
+          num_edges: Some(ir.summary.num_edges),
+          weights_count: Some(ir.weights.len()),
+          has_dynamic_dims: Some(has_dyn),
+          error: strict_err,
+        };
+        write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
+        if valid {
+          Ok(())
+        } else {
+          Err(CliError::SilentFailure)
+        }
+      } else if let Some(msg) = strict_err {
+        Err(CliError::Runtime(msg))
+      } else {
+        write_stdout_line(&format!(
+          "OK: {} ({}, {}, {} ops, {} edges, {} weights, dynamic_dims={})",
+          ir.model.model_id,
+          ir.model.component,
+          ir.trace.mode.as_str(),
+          ir.summary.num_ops,
+          ir.summary.num_edges,
+          ir.weights.len(),
+          has_dyn
+        ))
+      }
+    }
+    Err(err) => {
+      let msg = err.to_string();
+      if args.json {
+        let report = ValidationReport {
+          valid: false,
+          path: args.path,
+          schema_version: None,
+          model_id: None,
+          component: None,
+          mode: None,
+          num_ops: None,
+          num_edges: None,
+          weights_count: None,
+          has_dynamic_dims: None,
+          error: Some(msg),
+        };
+        write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
+        Err(CliError::SilentFailure)
+      } else {
+        Err(CliError::Runtime(msg))
+      }
+    }
+  }
+}
+
+fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
+  let raw = read_text_or_stdin(&args.path)?;
+  let ir = GraphIr::from_json_str(&raw)?;
+  ir.validate_invariants()?;
+  if args.json {
+    let brief = GraphBrief::from_ir(&ir);
+    let text = if args.compact {
+      serde_json::to_string(&brief)?
+    } else {
+      serde_json::to_string_pretty(&brief)?
+    };
+    write_stdout_line(&text)
+  } else {
+    let mut buf = Vec::new();
+    write_ir_summary(&mut buf, &ir)
+      .map_err(|err| CliError::Runtime(format!("failed formatting summary: {err}")))?;
+    let mut out = io::stdout().lock();
+    match out.write_all(&buf).and_then(|()| out.flush()) {
+      Ok(()) => Ok(()),
+      Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Err(CliError::BrokenPipe),
+      Err(err) => Err(CliError::Runtime(format!(
+        "failed writing to stdout: {err}"
+      ))),
+    }
+  }
+}
+
+fn dispatch(cli: Cli) -> Result<(), CliError> {
+  match cli.command {
+    Command::Extract(args) => run_extract(cli.venv.as_deref(), *args),
+    Command::Components(args) => run_components(cli.venv.as_deref(), args),
+    Command::Schema(args) => run_schema(cli.venv.as_deref(), args),
+    Command::Validate(args) => run_validate(args),
+    Command::Inspect(args) => run_inspect(args),
+  }
+}
+
+fn main() -> ExitCode {
+  let cli = Cli::parse();
+  match dispatch(cli) {
+    Ok(()) => ExitCode::SUCCESS,
+    Err(CliError::BrokenPipe) => ExitCode::SUCCESS,
+    Err(CliError::SilentFailure) => ExitCode::from(1),
+    Err(CliError::Runtime(msg)) => {
+      let _ = writeln!(io::stderr().lock(), "error: {msg}");
+      ExitCode::from(1)
+    }
+    Err(CliError::Usage(msg)) => {
+      let _ = writeln!(io::stderr().lock(), "error: {msg}");
+      ExitCode::from(2)
+    }
+  }
+}

@@ -360,3 +360,267 @@ def test_local_diffusers_pipeline_dir_text_encoder_and_unet(tmp_path: Path) -> N
   un_ir = _run_prepared(un_prep, seq_len=16)
   assert un_ir.outputs[0].shape == [1, 4, 16, 16]
   _assert_all_static_shapes(un_ir)
+
+
+def test_video_diffusion_transformers_and_3d_vaes_with_folding_parity() -> None:
+  # Wan 2.1 5D spacetime latent + 3D RoPE + exact folding parity.
+  wan_cfg = {
+    "patch_size": [1, 2, 2],
+    "num_attention_heads": 4,
+    "attention_head_dim": 24,
+    "in_channels": 16,
+    "out_channels": 16,
+    "text_dim": 64,
+    "freq_dim": 32,
+    "ffn_dim": 128,
+    "num_layers": 3,
+    "rope_max_seq_len": 128,
+  }
+  wan_f = _run_prepared(
+    prepare_diffusers_config_dict(
+      wan_cfg,
+      cls_name="WanTransformer3DModel",
+      num_frames=9,
+      height=64,
+      width=64,
+      seq_len=8,
+      fold_layers=True,
+    ),
+    fold_layers=True,
+  )
+  wan_u = _run_prepared(
+    prepare_diffusers_config_dict(
+      wan_cfg,
+      cls_name="WanTransformer3DModel",
+      num_frames=9,
+      height=64,
+      width=64,
+      seq_len=8,
+      fold_layers=False,
+    ),
+    fold_layers=False,
+  )
+  assert wan_f.inputs[0].shape == [1, 16, 3, 8, 8]
+  assert wan_f.outputs[0].shape == [1, 16, 3, 8, 8]
+  assert wan_f.summary.full_param_count == wan_u.summary.full_param_count
+  assert wan_f.summary.full_flops == wan_u.summary.full_flops
+  assert wan_f.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(wan_f)
+
+  # Wan 3D VAE encode/decode.
+  wvae_cfg = {
+    "base_dim": 16,
+    "z_dim": 16,
+    "dim_mult": [1, 2],
+    "num_res_blocks": 1,
+    "temperal_downsample": [True],
+  }
+  wvae_enc = _run_prepared(
+    prepare_diffusers_config_dict(
+      wvae_cfg,
+      cls_name="AutoencoderKLWan",
+      component="vae_encoder",
+      vae_role="encode",
+      num_frames=3,
+      height=16,
+      width=16,
+    )
+  )
+  wvae_dec = _run_prepared(
+    prepare_diffusers_config_dict(
+      wvae_cfg,
+      cls_name="AutoencoderKLWan",
+      component="vae_decoder",
+      vae_role="decode",
+      num_frames=3,
+      height=16,
+      width=16,
+    )
+  )
+  assert wvae_enc.inputs[0].shape == [1, 3, 3, 16, 16]
+  assert wvae_dec.inputs[0].shape == [1, 16, 2, 8, 8]
+  assert (
+    wvae_dec.summary.op_counts.get("nn.Conv3d", 0)
+    + wvae_dec.summary.op_counts.get("aten.conv3d.default", 0)
+  ) > 0
+  assert wvae_dec.summary.full_flops > 0
+  _assert_all_static_shapes(wvae_enc)
+  _assert_all_static_shapes(wvae_dec)
+
+  # CogVideoX 3D RoPE + 3D VAE.
+  cog_cfg = {
+    "num_attention_heads": 4,
+    "attention_head_dim": 16,
+    "in_channels": 16,
+    "out_channels": 16,
+    "flip_sin_to_cos": True,
+    "time_embed_dim": 32,
+    "text_embed_dim": 64,
+    "num_layers": 2,
+    "sample_width": 8,
+    "sample_height": 8,
+    "sample_frames": 9,
+    "patch_size": 2,
+    "temporal_compression_ratio": 4,
+    "max_text_seq_length": 8,
+    "use_rotary_positional_embeddings": True,
+  }
+  cog_ir = _run_prepared(
+    prepare_diffusers_config_dict(
+      cog_cfg, cls_name="CogVideoXTransformer3DModel", seq_len=8, fold_layers=True
+    )
+  )
+  assert cog_ir.inputs[0].shape == [1, 3, 16, 8, 8]
+  assert cog_ir.layer_folding.original_num_layers == 2
+  assert cog_ir.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(cog_ir)
+
+  # HunyuanVideo dual-stream + single-stream exact folding parity!
+  hy_cfg = {
+    "in_channels": 16,
+    "out_channels": 16,
+    "num_attention_heads": 4,
+    "attention_head_dim": 16,
+    "num_layers": 2,
+    "num_single_layers": 3,
+    "num_refiner_layers": 1,
+    "patch_size": 2,
+    "patch_size_t": 1,
+    "text_embed_dim": 64,
+    "pooled_projection_dim": 64,
+    "guidance_embeds": True,
+    "rope_axes_dim": [4, 6, 6],
+  }
+  hy_f = _run_prepared(
+    prepare_diffusers_config_dict(
+      hy_cfg, cls_name="HunyuanVideoTransformer3DModel", seq_len=8, fold_layers=True
+    ),
+    fold_layers=True,
+  )
+  hy_u = _run_prepared(
+    prepare_diffusers_config_dict(
+      hy_cfg, cls_name="HunyuanVideoTransformer3DModel", seq_len=8, fold_layers=False
+    ),
+    fold_layers=False,
+  )
+  assert [m.repeat_count for m in hy_f.layer_folding.mappings] == [2, 3]
+  assert hy_f.summary.full_param_count == hy_u.summary.full_param_count
+  assert hy_f.summary.full_flops == hy_u.summary.full_flops
+  _assert_all_static_shapes(hy_f)
+
+  # LTXVideo packed 3D tokens.
+  ltx_cfg = {
+    "in_channels": 16,
+    "out_channels": 16,
+    "num_attention_heads": 4,
+    "attention_head_dim": 16,
+    "cross_attention_dim": 64,
+    "num_layers": 2,
+    "caption_channels": 64,
+    "patch_size": 1,
+    "patch_size_t": 1,
+  }
+  ltx_ir = _run_prepared(
+    prepare_diffusers_config_dict(
+      ltx_cfg,
+      cls_name="LTXVideoTransformer3DModel",
+      num_frames=9,
+      height=128,
+      width=128,
+      seq_len=8,
+    )
+  )
+  assert ltx_ir.inputs[0].shape == [1, 32, 16]
+  assert ltx_ir.layer_folding.original_num_layers == 2
+  _assert_all_static_shapes(ltx_ir)
+
+
+def test_audio_diffusion_stable_audio_oobleck_and_audioldm_unet() -> None:
+  sa_cfg = {
+    "sample_size": 32,
+    "in_channels": 64,
+    "num_layers": 3,
+    "attention_head_dim": 16,
+    "num_attention_heads": 4,
+    "num_key_value_attention_heads": 4,
+    "out_channels": 64,
+    "cross_attention_dim": 64,
+    "time_proj_dim": 32,
+    "global_states_input_dim": 64,
+    "cross_attention_input_dim": 64,
+  }
+  sa_f = _run_prepared(
+    prepare_diffusers_config_dict(sa_cfg, cls_name="StableAudioDiTModel", fold_layers=True),
+    fold_layers=True,
+  )
+  sa_u = _run_prepared(
+    prepare_diffusers_config_dict(sa_cfg, cls_name="StableAudioDiTModel", fold_layers=False),
+    fold_layers=False,
+  )
+  assert sa_f.inputs[0].shape == [1, 64, 32]
+  assert sa_f.summary.full_param_count == sa_u.summary.full_param_count
+  assert sa_f.summary.full_flops == sa_u.summary.full_flops
+  _assert_all_static_shapes(sa_f)
+
+  proj_cfg = {"text_encoder_dim": 64, "conditioning_dim": 64, "min_value": 0, "max_value": 512}
+  proj_ir = _run_prepared(
+    prepare_diffusers_config_dict(
+      proj_cfg,
+      cls_name="StableAudioProjectionModel",
+      component="projection_model",
+      seq_len=8,
+    )
+  )
+  assert proj_ir.outputs[0].shape == [1, 8, 64]
+  _assert_all_static_shapes(proj_ir)
+
+  oob_cfg = {
+    "encoder_hidden_size": 16,
+    "downsampling_ratios": [2, 4],
+    "channel_multiples": [1, 2],
+    "decoder_channels": 16,
+    "decoder_input_channels": 16,
+    "audio_channels": 2,
+  }
+  oob_enc = _run_prepared(
+    prepare_diffusers_config_dict(
+      oob_cfg,
+      cls_name="AutoencoderOobleck",
+      component="vae_encoder",
+      vae_role="encode",
+      num_frames=16,
+    )
+  )
+  oob_dec = _run_prepared(
+    prepare_diffusers_config_dict(
+      oob_cfg,
+      cls_name="AutoencoderOobleck",
+      component="vae_decoder",
+      vae_role="decode",
+      num_frames=16,
+    )
+  )
+  assert oob_enc.inputs[0].shape == [1, 2, 128]
+  assert oob_dec.outputs[0].shape == [1, 2, 128]
+  _assert_all_static_shapes(oob_enc)
+  _assert_all_static_shapes(oob_dec)
+
+  # AudioLDM-style UNet with class_embed_type="projection".
+  aldm_cfg = {
+    "sample_size": 16,
+    "in_channels": 8,
+    "out_channels": 8,
+    "block_out_channels": [32, 64],
+    "down_block_types": ["CrossAttnDownBlock2D", "DownBlock2D"],
+    "up_block_types": ["UpBlock2D", "CrossAttnUpBlock2D"],
+    "layers_per_block": 1,
+    "cross_attention_dim": 64,
+    "attention_head_dim": 8,
+    "class_embed_type": "projection",
+    "projection_class_embeddings_input_dim": 64,
+  }
+  aldm_ir = _run_prepared(
+    prepare_diffusers_config_dict(aldm_cfg, cls_name="UNet2DConditionModel", component="unet")
+  )
+  assert aldm_ir.outputs[0].shape == [1, 8, 16, 16]
+  _assert_all_static_shapes(aldm_ir)

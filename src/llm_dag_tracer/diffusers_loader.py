@@ -688,6 +688,10 @@ def _unwrap_diffusers_output(out: Any) -> torch.Tensor:
     return out
   if hasattr(out, "sample") and isinstance(out.sample, torch.Tensor):
     return out.sample
+  if hasattr(out, "text_hidden_states") and isinstance(
+    out.text_hidden_states, torch.Tensor
+  ):
+    return out.text_hidden_states
   if hasattr(out, "latent_dist") and hasattr(out.latent_dist, "parameters"):
     return out.latent_dist.parameters
   if isinstance(out, (tuple, list)) and out:
@@ -1092,6 +1096,426 @@ def _build_image_dit_wrapper(
   return None
 
 
+_VIDEO_VAE_CLASSES: frozenset[str] = frozenset({
+  "AutoencoderKLWan",
+  "AutoencoderKLCogVideoX",
+  "AutoencoderKLHunyuanVideo",
+  "AutoencoderKLLTXVideo",
+  "AutoencoderKLMochi",
+  "AutoencoderKLAllegro",
+  "AutoencoderKLCosmos",
+})
+
+
+def _resolve_video_latent_thw(
+  cfg_dict: dict[str, Any],
+  *,
+  num_frames: int | None,
+  height: int | None,
+  width: int | None,
+  spatial_scale: int = _DEFAULT_VAE_SCALE_FACTOR,
+  temporal_scale: int = 4,
+  patch_t: int = 1,
+  patch_h: int = 1,
+  patch_w: int = 1,
+  default_lat_t: int = 2,
+  default_lat_hw: int = 16,
+) -> tuple[int, int, int]:
+  if num_frames is not None and num_frames > 0:
+    lat_t = max(patch_t, (num_frames - 1) // temporal_scale + 1)
+  else:
+    raw_frames = cfg_dict.get("sample_frames")
+    if isinstance(raw_frames, int) and raw_frames > 0:
+      lat_t = max(patch_t, (raw_frames - 1) // temporal_scale + 1)
+    else:
+      lat_t = max(patch_t, default_lat_t)
+  if patch_t > 1:
+    lat_t = max(patch_t, (lat_t // patch_t) * patch_t)
+
+  if height is not None or width is not None:
+    px_h = height if height is not None else (width or default_lat_hw * spatial_scale)
+    px_w = width if width is not None else (height or default_lat_hw * spatial_scale)
+    lat_h = max(patch_h, math.ceil(px_h / spatial_scale))
+    lat_w = max(patch_w, math.ceil(px_w / spatial_scale))
+  else:
+    raw_h = cfg_dict.get("sample_height")
+    raw_w = cfg_dict.get("sample_width")
+    lat_h = _int_val(raw_h, default_lat_hw)
+    lat_w = _int_val(raw_w, default_lat_hw)
+  if patch_h > 1:
+    lat_h = max(patch_h, (lat_h // patch_h) * patch_h)
+  if patch_w > 1:
+    lat_w = max(patch_w, (lat_w // patch_w) * patch_w)
+  return lat_t, lat_h, lat_w
+
+
+def _build_video_vae_wrapper(
+  model: nn.Module,
+  cfg_dict: dict[str, Any],
+  cls_name: str,
+  *,
+  vae_role: Literal["encode", "decode"],
+  batch_size: int,
+  height: int | None,
+  width: int | None,
+  num_frames: int | None,
+  target_dtype: torch.dtype,
+) -> tuple[nn.Module, tuple[torch.Tensor, ...], list[str], list[str]]:
+  if cls_name == "AutoencoderKLWan":
+    dim_mult = cfg_dict.get("dim_mult")
+    s_scale = (
+      1 << max(1, len(dim_mult) - 1)
+      if isinstance(dim_mult, (list, tuple)) and dim_mult
+      else 8
+    )
+    t_flags = cfg_dict.get("temperal_downsample")
+    t_scale = (
+      1 << sum(1 for x in t_flags if x)
+      if isinstance(t_flags, (list, tuple))
+      else 4
+    )
+    lat_ch = _int_val(cfg_dict.get("z_dim"), 16)
+    in_ch = 3
+  elif cls_name == "AutoencoderKLLTXVideo":
+    s_scale = _int_val(cfg_dict.get("spatial_compression_ratio"), 32)
+    t_scale = _int_val(cfg_dict.get("temporal_compression_ratio"), 8)
+    lat_ch = _int_val(cfg_dict.get("latent_channels"), 128)
+    in_ch = _int_val(cfg_dict.get("in_channels"), 3)
+  else:
+    s_scale = _vae_spatial_scale(cfg_dict)
+    t_scale = _int_val(cfg_dict.get("temporal_compression_ratio"), 4)
+    lat_ch = _int_val(cfg_dict.get("latent_channels"), 16)
+    in_ch = _int_val(cfg_dict.get("in_channels"), 3)
+
+  lat_t, lat_h, lat_w = _resolve_video_latent_thw(
+    cfg_dict,
+    num_frames=num_frames,
+    height=height,
+    width=width,
+    spatial_scale=s_scale,
+    temporal_scale=t_scale,
+    default_lat_t=2,
+    default_lat_hw=8,
+  )
+  if vae_role == "encode":
+    px_t = (lat_t - 1) * t_scale + 1
+    sample = torch.empty(
+      (batch_size, in_ch, px_t, lat_h * s_scale, lat_w * s_scale),
+      dtype=target_dtype,
+      device="meta",
+    )
+    return (
+      _KwargsForwardWrapper(
+        model, ["x"], static_kwargs={"return_dict": False}, method="encode"
+      ),
+      (sample,),
+      ["sample"],
+      ["latent_dist_params"],
+    )
+
+  latents = torch.empty(
+    (batch_size, lat_ch, lat_t, lat_h, lat_w), dtype=target_dtype, device="meta"
+  )
+  arg_names = ["z"]
+  in_tensors: list[torch.Tensor] = [latents]
+  if cls_name == "AutoencoderKLLTXVideo" and cfg_dict.get("timestep_conditioning", False):
+    arg_names.append("temb")
+    in_tensors.append(torch.empty((batch_size,), dtype=target_dtype, device="meta"))
+  return (
+    _KwargsForwardWrapper(
+      model, arg_names, static_kwargs={"return_dict": False}, method="decode"
+    ),
+    tuple(in_tensors),
+    ["latent_sample", *arg_names[1:]],
+    ["sample"],
+  )
+
+
+def _build_oobleck_vae_wrapper(
+  model: nn.Module,
+  cfg_dict: dict[str, Any],
+  *,
+  vae_role: Literal["encode", "decode"],
+  batch_size: int,
+  num_frames: int | None,
+  target_dtype: torch.dtype,
+) -> tuple[nn.Module, tuple[torch.Tensor, ...], list[str], list[str]]:
+  ratios = cfg_dict.get("downsampling_ratios")
+  hop = (
+    max(1, math.prod(int(r) for r in ratios if isinstance(r, int) and r > 0))
+    if isinstance(ratios, (list, tuple)) and ratios
+    else 2048
+  )
+  lat_len = num_frames if isinstance(num_frames, int) and num_frames > 0 else 32
+  if vae_role == "encode":
+    audio_ch = _int_val(cfg_dict.get("audio_channels"), 2)
+    sample = torch.empty(
+      (batch_size, audio_ch, lat_len * hop), dtype=target_dtype, device="meta"
+    )
+    return (
+      _KwargsForwardWrapper(
+        model, ["x"], static_kwargs={"return_dict": False}, method="encode"
+      ),
+      (sample,),
+      ["sample"],
+      ["latent_dist_params"],
+    )
+  lat_ch = _int_val(cfg_dict.get("decoder_input_channels"), 64)
+  latents = torch.empty(
+    (batch_size, lat_ch, lat_len), dtype=target_dtype, device="meta"
+  )
+  return (
+    _KwargsForwardWrapper(
+      model, ["z"], static_kwargs={"return_dict": False}, method="decode"
+    ),
+    (latents,),
+    ["latent_sample"],
+    ["sample"],
+  )
+
+
+def _build_video_and_audio_dit_wrapper(
+  model: nn.Module,
+  cfg_dict: dict[str, Any],
+  cls_name: str,
+  *,
+  batch_size: int,
+  seq_len: int,
+  height: int | None,
+  width: int | None,
+  num_frames: int | None,
+  target_dtype: torch.dtype,
+) -> tuple[nn.Module, tuple[torch.Tensor, ...], list[str], list[str]] | None:
+  if cls_name == "WanTransformer3DModel":
+    raw_patch = cfg_dict.get("patch_size", (1, 2, 2))
+    if isinstance(raw_patch, (list, tuple)) and len(raw_patch) == 3:
+      pt, ph, pw = int(raw_patch[0]), int(raw_patch[1]), int(raw_patch[2])
+    else:
+      pt, ph, pw = 1, _int_val(raw_patch, 2), _int_val(raw_patch, 2)
+    in_ch = _int_val(cfg_dict.get("in_channels"), 16)
+    text_dim = _int_val(cfg_dict.get("text_dim"), 4096)
+    lat_t, lat_h, lat_w = _resolve_video_latent_thw(
+      cfg_dict,
+      num_frames=num_frames,
+      height=height,
+      width=width,
+      patch_t=pt,
+      patch_h=ph,
+      patch_w=pw,
+      default_lat_t=2,
+      default_lat_hw=16,
+    )
+    arg_names = ["hidden_states", "timestep", "encoder_hidden_states"]
+    inputs_list: list[torch.Tensor] = [
+      torch.empty(
+        (batch_size, in_ch, lat_t, lat_h, lat_w), dtype=target_dtype, device="meta"
+      ),
+      torch.empty((batch_size,), dtype=torch.long, device="meta"),
+      torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta"),
+    ]
+    image_dim = cfg_dict.get("image_dim")
+    if isinstance(image_dim, int) and image_dim > 0:
+      arg_names.append("encoder_hidden_states_image")
+      inputs_list.append(
+        torch.empty((batch_size, 16, image_dim), dtype=target_dtype, device="meta")
+      )
+    return (
+      _KwargsForwardWrapper(model, arg_names, static_kwargs={"return_dict": False}),
+      tuple(inputs_list),
+      arg_names,
+      ["sample"],
+    )
+
+  if cls_name == "CogVideoXTransformer3DModel":
+    ph = pw = _int_val(cfg_dict.get("patch_size"), 2)
+    pt = _int_val(cfg_dict.get("patch_size_t"), 1)
+    in_ch = _int_val(cfg_dict.get("in_channels"), 16)
+    text_dim = _int_val(cfg_dict.get("text_embed_dim"), 4096)
+    head_dim = _int_val(cfg_dict.get("attention_head_dim"), 64)
+    t_ratio = _int_val(cfg_dict.get("temporal_compression_ratio"), 4)
+    lat_t, lat_h, lat_w = _resolve_video_latent_thw(
+      cfg_dict,
+      num_frames=num_frames,
+      height=height,
+      width=width,
+      temporal_scale=t_ratio,
+      patch_t=pt,
+      patch_h=ph,
+      patch_w=pw,
+      default_lat_t=2,
+      default_lat_hw=8,
+    )
+    max_txt = cfg_dict.get("max_text_seq_length")
+    eff_seq = min(seq_len, int(max_txt)) if isinstance(max_txt, int) and max_txt > 0 else seq_len
+    # CogVideoX expects [B, T, C, H, W].
+    arg_names = ["hidden_states", "encoder_hidden_states", "timestep"]
+    inputs_cog: list[torch.Tensor] = [
+      torch.empty(
+        (batch_size, lat_t, in_ch, lat_h, lat_w), dtype=target_dtype, device="meta"
+      ),
+      torch.empty((batch_size, eff_seq, text_dim), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size,), dtype=torch.long, device="meta"),
+    ]
+    if isinstance(cfg_dict.get("ofs_embed_dim"), int) and cfg_dict["ofs_embed_dim"] > 0:
+      arg_names.append("ofs")
+      inputs_cog.append(torch.empty((batch_size,), dtype=target_dtype, device="meta"))
+    tuple_outputs: dict[str, tuple[str, str]] = {}
+    if cfg_dict.get("use_rotary_positional_embeddings", False):
+      vid_tokens = (lat_t // pt) * (lat_h // ph) * (lat_w // pw)
+      arg_names.extend(["rope_cos", "rope_sin"])
+      inputs_cog.append(
+        torch.empty((vid_tokens, head_dim), dtype=target_dtype, device="meta")
+      )
+      inputs_cog.append(
+        torch.empty((vid_tokens, head_dim), dtype=target_dtype, device="meta")
+      )
+      tuple_outputs["image_rotary_emb"] = ("rope_cos", "rope_sin")
+    return (
+      _KwargsForwardWrapper(
+        model,
+        arg_names,
+        static_kwargs={"return_dict": False},
+        tuple_outputs=tuple_outputs,
+      ),
+      tuple(inputs_cog),
+      arg_names,
+      ["sample"],
+    )
+
+  if cls_name == "HunyuanVideoTransformer3DModel":
+    ph = pw = _int_val(cfg_dict.get("patch_size"), 2)
+    pt = _int_val(cfg_dict.get("patch_size_t"), 1)
+    in_ch = _int_val(cfg_dict.get("in_channels"), 16)
+    text_dim = _int_val(cfg_dict.get("text_embed_dim"), 4096)
+    pooled_dim = _int_val(cfg_dict.get("pooled_projection_dim"), 768)
+    lat_t, lat_h, lat_w = _resolve_video_latent_thw(
+      cfg_dict,
+      num_frames=num_frames,
+      height=height,
+      width=width,
+      patch_t=pt,
+      patch_h=ph,
+      patch_w=pw,
+      default_lat_t=2,
+      default_lat_hw=8,
+    )
+    arg_names = [
+      "hidden_states",
+      "timestep",
+      "encoder_hidden_states",
+      "encoder_attention_mask",
+      "pooled_projections",
+    ]
+    inputs_hy: list[torch.Tensor] = [
+      torch.empty(
+        (batch_size, in_ch, lat_t, lat_h, lat_w), dtype=target_dtype, device="meta"
+      ),
+      torch.empty((batch_size,), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size, seq_len), dtype=torch.long, device="meta"),
+      torch.empty((batch_size, pooled_dim), dtype=target_dtype, device="meta"),
+    ]
+    if cfg_dict.get("guidance_embeds", False):
+      arg_names.append("guidance")
+      inputs_hy.append(torch.empty((batch_size,), dtype=target_dtype, device="meta"))
+    return (
+      _KwargsForwardWrapper(model, arg_names, static_kwargs={"return_dict": False}),
+      tuple(inputs_hy),
+      arg_names,
+      ["sample"],
+    )
+
+  if cls_name == "LTXVideoTransformer3DModel":
+    in_ch = _int_val(cfg_dict.get("in_channels"), 128)
+    cap_ch = _int_val(cfg_dict.get("caption_channels"), 4096)
+    lat_t, lat_h, lat_w = _resolve_video_latent_thw(
+      cfg_dict,
+      num_frames=num_frames,
+      height=height,
+      width=width,
+      spatial_scale=32,
+      temporal_scale=8,
+      default_lat_t=2,
+      default_lat_hw=4,
+    )
+    packed_seq = lat_t * lat_h * lat_w
+    arg_names = [
+      "hidden_states",
+      "encoder_hidden_states",
+      "timestep",
+      "encoder_attention_mask",
+    ]
+    inputs_ltx = (
+      torch.empty((batch_size, packed_seq, in_ch), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size, seq_len, cap_ch), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size,), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size, seq_len), dtype=torch.long, device="meta"),
+    )
+    return (
+      _KwargsForwardWrapper(
+        model,
+        arg_names,
+        static_kwargs={
+          "return_dict": False,
+          "num_frames": lat_t,
+          "height": lat_h,
+          "width": lat_w,
+        },
+      ),
+      inputs_ltx,
+      arg_names,
+      ["sample"],
+    )
+
+  if cls_name == "StableAudioDiTModel":
+    in_ch = _int_val(cfg_dict.get("in_channels"), 64)
+    cross_in = _int_val(
+      cfg_dict.get("cross_attention_input_dim", cfg_dict.get("cross_attention_dim")),
+      768,
+    )
+    global_in = _int_val(cfg_dict.get("global_states_input_dim"), 1536)
+    audio_len = (
+      num_frames
+      if isinstance(num_frames, int) and num_frames > 0
+      else _int_val(cfg_dict.get("sample_size"), 64)
+    )
+    arg_names = [
+      "hidden_states",
+      "timestep",
+      "encoder_hidden_states",
+      "global_hidden_states",
+    ]
+    inputs_sa = (
+      torch.empty((batch_size, in_ch, audio_len), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size,), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size, seq_len, cross_in), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size, 1, global_in), dtype=target_dtype, device="meta"),
+    )
+    return (
+      _KwargsForwardWrapper(model, arg_names, static_kwargs={"return_dict": False}),
+      inputs_sa,
+      arg_names,
+      ["sample"],
+    )
+
+  if cls_name == "StableAudioProjectionModel":
+    text_dim = _int_val(cfg_dict.get("text_encoder_dim"), 768)
+    arg_names = ["text_hidden_states", "start_seconds", "end_seconds"]
+    inputs_sp = (
+      torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size,), dtype=target_dtype, device="meta"),
+      torch.empty((batch_size,), dtype=target_dtype, device="meta"),
+    )
+    return (
+      _KwargsForwardWrapper(model, arg_names),
+      inputs_sp,
+      arg_names,
+      ["text_hidden_states"],
+    )
+
+  return None
+
+
 def _build_diffusers_wrapper_and_inputs(
   model: nn.Module,
   cfg_dict: dict[str, Any],
@@ -1105,7 +1529,6 @@ def _build_diffusers_wrapper_and_inputs(
   num_frames: int | None,
   target_dtype: torch.dtype,
 ) -> tuple[nn.Module, tuple[torch.Tensor, ...], list[str], list[str]]:
-  _ = num_frames
   if cls_name == "UNet2DConditionModel":
     return _build_unet2d_wrapper(
       model,
@@ -1126,6 +1549,33 @@ def _build_diffusers_wrapper_and_inputs(
       width=width,
       target_dtype=target_dtype,
     )
+  if cls_name == "AutoencoderOobleck":
+    role_oob: Literal["encode", "decode"] = (
+      "encode" if vae_role == "encode" else "decode"
+    )
+    return _build_oobleck_vae_wrapper(
+      model,
+      cfg_dict,
+      vae_role=role_oob,
+      batch_size=batch_size,
+      num_frames=num_frames,
+      target_dtype=target_dtype,
+    )
+  if cls_name in _VIDEO_VAE_CLASSES:
+    role_v: Literal["encode", "decode"] = (
+      "encode" if vae_role == "encode" else "decode"
+    )
+    return _build_video_vae_wrapper(
+      model,
+      cfg_dict,
+      cls_name,
+      vae_role=role_v,
+      batch_size=batch_size,
+      height=height,
+      width=width,
+      num_frames=num_frames,
+      target_dtype=target_dtype,
+    )
   if vae_role in ("encode", "decode") or is_vae_class_name(cls_name):
     role: Literal["encode", "decode"] = "encode" if vae_role == "encode" else "decode"
     return _build_image_vae_wrapper(
@@ -1138,7 +1588,21 @@ def _build_diffusers_wrapper_and_inputs(
       target_dtype=target_dtype,
     )
 
-  dit_result = _build_image_dit_wrapper(
+  for builder in (_build_image_dit_wrapper,):
+    dit_result = builder(
+      model,
+      cfg_dict,
+      cls_name,
+      batch_size=batch_size,
+      seq_len=seq_len,
+      height=height,
+      width=width,
+      target_dtype=target_dtype,
+    )
+    if dit_result is not None:
+      return dit_result
+
+  vid_aud = _build_video_and_audio_dit_wrapper(
     model,
     cfg_dict,
     cls_name,
@@ -1146,10 +1610,11 @@ def _build_diffusers_wrapper_and_inputs(
     seq_len=seq_len,
     height=height,
     width=width,
+    num_frames=num_frames,
     target_dtype=target_dtype,
   )
-  if dit_result is not None:
-    return dit_result
+  if vid_aud is not None:
+    return vid_aud
 
   raise ValueError(
     f"Unsupported Diffusers component class '{cls_name}' (role={vae_role})."

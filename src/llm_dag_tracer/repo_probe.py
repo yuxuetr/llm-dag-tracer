@@ -830,6 +830,7 @@ _LEGACY_SUBMODULE_RENAMES: tuple[tuple[str, str], ...] = (
   ("decoder.decoder_seanet.", "decoder."),
   ("decoder.decoder_transformer.", "decoder_transformer."),
   ("decoder.upsample.", "upsample."),
+  (".vision_tower.", ".vision_tower.vision_model."),
 )
 
 
@@ -972,6 +973,18 @@ def _match_single_weight(
     ("lm_head.weight", "embed_out.weight", "proj_out.weight", "encoder.embed_tokens.weight")
   ):
     return "tied", None, None, None
+
+  # Reverse tie: some checkpoints (e.g. safetensors deduplication on lerobot/pi0_base & pi05_base)
+  # keep `*.lm_head.weight` and drop the tied `*.model.language_model.embed_tokens.weight`.
+  for cand in _expand_lookup_forms(remapped_fqn, prefix):
+    for emb_tail in (
+      ".model.language_model.embed_tokens.weight",
+      ".model.embed_tokens.weight",
+    ):
+      if cand.endswith(emb_tail):
+        sibling_head = cand.removesuffix(emb_tail) + ".lm_head.weight"
+        if sibling_head in all_ckpt_keys:
+          return "tied", None, None, None
 
   return "missing", None, None, None
 

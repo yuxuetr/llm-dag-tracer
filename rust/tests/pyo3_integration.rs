@@ -895,3 +895,53 @@ fn diffusers_flux_pipeline_and_multi_graph_collection_over_pyo3() {
   let graphs = coll["graphs"].as_array().expect("graphs array");
   assert_eq!(graphs.len(), 3);
 }
+
+#[test]
+fn lerobot_act_policy_over_pyo3() {
+  let root = std::env::temp_dir().join(format!("llm_dag_tracer_rs_lerobot_{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&root);
+  std::fs::create_dir_all(&root).expect("create lerobot dir");
+
+  std::fs::write(
+    root.join("config.json"),
+    r#"{
+      "type": "act",
+      "chunk_size": 10,
+      "n_action_steps": 10,
+      "n_obs_steps": 1,
+      "vision_backbone": "resnet18",
+      "pretrained_backbone_weights": null,
+      "dim_model": 64,
+      "n_heads": 4,
+      "dim_feedforward": 128,
+      "n_encoder_layers": 2,
+      "n_decoder_layers": 2,
+      "n_vae_encoder_layers": 1,
+      "input_features": {
+        "observation.images.top": {"type": "VISUAL", "shape": [3, 96, 96]},
+        "observation.state": {"type": "STATE", "shape": [14]}
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [14]}
+      }
+    }"#,
+  )
+  .expect("write lerobot config.json");
+
+  let ir = extract_graph(
+    root.to_str().expect("utf-8 lerobot path"),
+    &TraceOptions::default(),
+  )
+  .expect("trace LeRobot ACT policy over PyO3");
+  let _ = std::fs::remove_dir_all(&root);
+
+  assert_eq!(ir.model.model_type, "lerobot_act");
+  assert_eq!(ir.model.component, "policy");
+  assert_eq!(ir.inputs[0].shape, vec![1, 3, 96, 96]);
+  assert_eq!(ir.outputs[0].shape, vec![1, 10, 14]);
+  assert!(!ir.has_dynamic_dims());
+  assert!(ir.summary.full_flops > 0);
+  let enr = ir.enrichment.as_ref().expect("enrichment present");
+  assert_eq!(enr.repo_kind, RepoKind::Lerobot);
+  assert_eq!(enr.pipeline_class.as_deref(), Some("lerobot.act"));
+}

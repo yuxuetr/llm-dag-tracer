@@ -1,0 +1,21 @@
+{
+  "type": "act",
+  "chunk_size": 10,
+  "n_action_steps": 10,
+  "n_obs_steps": 1,
+  "vision_backbone": "resnet18",
+  "pretrained_backbone_weights": null,
+  "dim_model": 64,
+  "n_heads": 4,
+  "dim_feedforward": 128,
+  "n_encoder_layers": 2,
+  "n_decoder_layers": 2,
+  "n_vae_encoder_layers": 1,
+  "input_features": {
+    "observation.images.top": {"type": "VISUAL", "shape": [3, 96, 96]},
+    "observation.state": {"type": "STATE", "shape": [14]}
+  },
+  "output_features": {
+    "action": {"type": "ACTION", "shape": [14]}
+  }
+}

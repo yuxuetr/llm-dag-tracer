@@ -1,0 +1,17 @@
+{
+  "model_type": "qwen2_5_vl",
+  "torch_dtype": "bfloat16",
+  "vision_config": {
+    "depth": 8,
+    "hidden_size": 128,
+    "intermediate_size": 256,
+    "num_heads": 4,
+    "in_channels": 3,
+    "patch_size": 14,
+    "temporal_patch_size": 2,
+    "spatial_merge_size": 2,
+    "window_size": 112,
+    "fullatt_block_indexes": [3, 7],
+    "out_hidden_size": 256
+  }
+}

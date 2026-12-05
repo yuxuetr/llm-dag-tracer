@@ -1,0 +1,18 @@
+{
+  "model_type": "whisper",
+  "architectures": ["WhisperForConditionalGeneration"],
+  "d_model": 64,
+  "encoder_layers": 4,
+  "decoder_layers": 6,
+  "encoder_attention_heads": 4,
+  "decoder_attention_heads": 8,
+  "encoder_ffn_dim": 128,
+  "decoder_ffn_dim": 192,
+  "num_mel_bins": 80,
+  "max_source_positions": 50,
+  "vocab_size": 256,
+  "pad_token_id": 0,
+  "bos_token_id": 1,
+  "eos_token_id": 2,
+  "decoder_start_token_id": 1
+}

@@ -1,0 +1,13 @@
+{
+  "patch_size": 1,
+  "in_channels": 64,
+  "out_channels": 64,
+  "num_layers": 2,
+  "num_single_layers": 3,
+  "attention_head_dim": 16,
+  "num_attention_heads": 4,
+  "joint_attention_dim": 64,
+  "pooled_projection_dim": 64,
+  "guidance_embeds": true,
+  "axes_dims_rope": [4, 6, 6]
+}

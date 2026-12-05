@@ -828,20 +828,34 @@ def _build_unet2d_wrapper(
   timestep = torch.empty((batch_size,), dtype=torch.long, device="meta")
 
   raw_cross = cfg_dict.get("cross_attention_dim")
-  cross_dim = _int_val(raw_cross, 768)
-  enc_states = torch.empty(
-    (batch_size, seq_len, cross_dim), dtype=target_dtype, device="meta"
+  # AudioLDM passes a heterogeneous per-block cross_attention_dim list matching block_out_channels
+  # and runs pure self-attention with encoder_hidden_states=None (conditioned via class_labels).
+  per_block_self_attn = (
+    isinstance(raw_cross, (list, tuple))
+    and len({int(x) for x in raw_cross if isinstance(x, int)}) > 1
   )
-
-  arg_names = ["sample", "timestep", "encoder_hidden_states"]
-  inputs: list[torch.Tensor] = [sample, timestep, enc_states]
+  static_kw: dict[str, Any] = {"return_dict": False}
+  if raw_cross is None or per_block_self_attn:
+    arg_names = ["sample", "timestep"]
+    inputs: list[torch.Tensor] = [sample, timestep]
+    static_kw["encoder_hidden_states"] = None
+  else:
+    cross_dim = _int_val(raw_cross, 768)
+    enc_states = torch.empty(
+      (batch_size, seq_len, cross_dim), dtype=target_dtype, device="meta"
+    )
+    arg_names = ["sample", "timestep", "encoder_hidden_states"]
+    inputs = [sample, timestep, enc_states]
   added_cond_keys: list[str] = []
 
-  if cfg_dict.get("class_embed_type") == "projection":
+  class_embed = cfg_dict.get("class_embed_type")
+  if class_embed in ("projection", "simple_projection"):
     proj_dim = _int_val(cfg_dict.get("projection_class_embeddings_input_dim"), 512)
     arg_names.append("class_labels")
     inputs.append(torch.empty((batch_size, proj_dim), dtype=target_dtype, device="meta"))
-  elif cfg_dict.get("class_embed_type") == "timestep":
+  elif class_embed == "timestep" or (
+    isinstance(cfg_dict.get("num_class_embeds"), int) and cfg_dict["num_class_embeds"] > 0
+  ):
     arg_names.append("class_labels")
     inputs.append(torch.empty((batch_size,), dtype=torch.long, device="meta"))
 
@@ -868,7 +882,7 @@ def _build_unet2d_wrapper(
     _KwargsForwardWrapper(
       model,
       arg_names,
-      static_kwargs={"return_dict": False},
+      static_kwargs=static_kw,
       added_cond_keys=added_cond_keys,
     ),
     tuple(inputs),
@@ -1702,11 +1716,23 @@ def prepare_diffusers_config_dict(
   probe: RepoProbeResult | None = None,
 ) -> PreparedModel:
   """Prepares a standalone Diffusers `ModelMixin` config dict on `meta` without weights."""
+  # Prefer the concrete `_class_name` from config.json when model_index.json uses a legacy alias
+  # (e.g. PixArt-Sigma lists `Transformer2DModel` in model_index.json -> `PixArtTransformer2DModel`).
+  resolved_cls = cls_name
+  cfg_cls = cfg_dict.get("_class_name")
+  if (
+    cls_name == "Transformer2DModel"
+    and isinstance(cfg_cls, str)
+    and cfg_cls
+    and cfg_cls != cls_name
+  ):
+    resolved_cls = cfg_cls
   target_dtype = _resolve_diffusers_dtype(cfg_dict, dtype_override)
   traced_cfg, folding = plan_diffusers_layer_folding(
-    cfg_dict, cls_name, fold_layers=fold_layers
+    cfg_dict, resolved_cls, fold_layers=fold_layers
   )
-  model = instantiate_diffusers_model(cls_name, traced_cfg, probe=probe)
+  model = instantiate_diffusers_model(resolved_cls, traced_cfg, probe=probe)
+  resolved_cls = type(model).__name__
   _cast_floating_params_inplace(model, target_dtype)
 
   param_targets: nn.Module | Sequence[nn.Module] = (
@@ -1720,9 +1746,9 @@ def prepare_diffusers_config_dict(
   move_buffers_to_meta(model)
 
   metadata = build_diffusers_metadata(
-    model_id=model_id or cls_name,
+    model_id=model_id or resolved_cls,
     cfg_dict=cfg_dict,
-    cls_name=cls_name,
+    cls_name=resolved_cls,
     component=component,
     resolved_dtype=target_dtype,
     folding=folding,
@@ -1730,7 +1756,7 @@ def prepare_diffusers_config_dict(
   wrapper, example_inputs, in_names, out_names = _build_diffusers_wrapper_and_inputs(
     model,
     cfg_dict,
-    cls_name,
+    resolved_cls,
     vae_role=vae_role,
     batch_size=batch_size,
     seq_len=seq_len,

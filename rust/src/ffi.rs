@@ -270,6 +270,15 @@ fn build_common_kwargs<'py>(
         .set_item("base_model", base_model.as_str())
         .map_err(set_err)?;
     }
+    if let Some(height) = options.height {
+      kwargs.set_item("height", height).map_err(set_err)?;
+    }
+    if let Some(width) = options.width {
+      kwargs.set_item("width", width).map_err(set_err)?;
+    }
+    if let Some(num_frames) = options.num_frames {
+      kwargs.set_item("num_frames", num_frames).map_err(set_err)?;
+    }
   }
   Ok(kwargs)
 }
@@ -391,6 +400,36 @@ pub fn extract_model_explorer_json(
     let kwargs = build_common_kwargs(py, options, true)?;
     let func = tracer
       .getattr("extract_model_explorer_json")
+      .map_err(|e| map_py_err(py, e))?;
+    let json_str: String = func
+      .call((model_source,), Some(&kwargs))
+      .map_err(|e| map_py_err(py, e))?
+      .extract()
+      .map_err(|e| map_py_err(py, e))?;
+    Ok::<String, TracerError>(json_str)
+  })?;
+  Ok(serde_json::from_str(&raw)?)
+}
+
+/// Calls `llm_dag_tracer.extract_components_model_explorer_json` to export all (or selected)
+/// sub-components of a composite or Diffusers pipeline repo as one GraphCollection JSON.
+pub fn extract_components_model_explorer_json(
+  model_source: &str,
+  components: Option<&[&str]>,
+  options: &TraceOptions,
+) -> Result<serde_json::Value, TracerError> {
+  let raw = with_python(|py| {
+    let tracer = import_tracer(py)?;
+    let kwargs = build_common_kwargs(py, options, true)?;
+    let _ = kwargs.del_item("component");
+    if let Some(comps) = components {
+      let list: Vec<&str> = comps.to_vec();
+      kwargs
+        .set_item("components", list)
+        .map_err(|e| map_py_err(py, e))?;
+    }
+    let func = tracer
+      .getattr("extract_components_model_explorer_json")
       .map_err(|e| map_py_err(py, e))?;
     let json_str: String = func
       .call((model_source,), Some(&kwargs))

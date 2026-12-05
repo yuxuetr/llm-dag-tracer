@@ -76,6 +76,7 @@ _COMPONENT_PREFIX_CANDIDATES = (
   "thinker.audio_tower.",
   "audio_encoder.",
   "text_encoder.",
+  "text_model.",
   "model.encoder.",
   "model.decoder.",
   "encoder.",
@@ -128,7 +129,7 @@ def classify_repo_files(files: set[str] | frozenset[str]) -> RepoKind:
   """Classifies a Hugging Face repository or local model directory by manifest files."""
   if "adapter_config.json" in files and "config.json" not in files:
     return "peft_adapter"
-  if "model_index.json" in files and "config.json" not in files:
+  if "model_index.json" in files:
     return "diffusers"
   if "config.json" in files:
     return "transformers"

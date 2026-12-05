@@ -20,8 +20,9 @@ pub use schema::{
 
 #[cfg(feature = "pyo3")]
 pub use ffi::{
-  ensure_venv_site_packages, extract_from_config_json, extract_from_config_json_raw, extract_graph,
-  extract_model_explorer_from_config_json, extract_model_explorer_json, graph_ir_json_schema,
+  ensure_venv_site_packages, extract_components_model_explorer_json, extract_from_config_json,
+  extract_from_config_json_raw, extract_graph, extract_model_explorer_from_config_json,
+  extract_model_explorer_json, graph_ir_json_schema,
 };
 
 /// Tracing parameters passed across the PyO3 boundary to `llm_dag_tracer`.
@@ -40,6 +41,9 @@ pub struct TraceOptions {
   pub enrich: bool,
   pub all_shards: bool,
   pub base_model: Option<String>,
+  pub height: Option<usize>,
+  pub width: Option<usize>,
+  pub num_frames: Option<usize>,
 }
 
 impl Default for TraceOptions {
@@ -58,6 +62,9 @@ impl Default for TraceOptions {
       enrich: true,
       all_shards: false,
       base_model: None,
+      height: None,
+      width: None,
+      num_frames: None,
     }
   }
 }

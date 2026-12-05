@@ -74,7 +74,7 @@ impl TraceMode {
   }
 }
 
-/// Sub-model component selector for multimodal checkpoints.
+/// Sub-model component selector for multimodal and Diffusers checkpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentKind {
@@ -84,8 +84,17 @@ pub enum ComponentKind {
   Encoder,
   Decoder,
   TextEncoder,
+  TextEncoder2,
+  TextEncoder3,
   AudioEncoder,
   AudioDecoder,
+  Transformer,
+  Unet,
+  Vae,
+  VaeEncoder,
+  VaeDecoder,
+  Controlnet,
+  ProjectionModel,
   Auto,
 }
 
@@ -98,8 +107,17 @@ impl ComponentKind {
       Self::Encoder => "encoder",
       Self::Decoder => "decoder",
       Self::TextEncoder => "text_encoder",
+      Self::TextEncoder2 => "text_encoder_2",
+      Self::TextEncoder3 => "text_encoder_3",
       Self::AudioEncoder => "audio_encoder",
       Self::AudioDecoder => "audio_decoder",
+      Self::Transformer => "transformer",
+      Self::Unet => "unet",
+      Self::Vae => "vae",
+      Self::VaeEncoder => "vae_encoder",
+      Self::VaeDecoder => "vae_decoder",
+      Self::Controlnet => "controlnet",
+      Self::ProjectionModel => "projection_model",
       Self::Auto => "auto",
     }
   }

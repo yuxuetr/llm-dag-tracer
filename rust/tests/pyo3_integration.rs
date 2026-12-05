@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use llm_dag_tracer_rs::{
   CheckpointWeightStatus, ComponentKind, ExportStrategy, Granularity, RepoKind, SCHEMA_VERSION,
-  TraceMode, TraceOptions, TracerError, extract_from_config_json, extract_graph,
-  extract_model_explorer_from_config_json, extract_model_explorer_json, graph_ir_json_schema,
+  TraceMode, TraceOptions, TracerError, extract_components_model_explorer_json,
+  extract_from_config_json, extract_graph, extract_model_explorer_from_config_json,
+  extract_model_explorer_json, graph_ir_json_schema,
 };
 
 fn schema_property_keys(obj: &serde_json::Value) -> BTreeSet<String> {
@@ -818,4 +819,79 @@ fn whisper_audio_encoder_and_decoder_over_pyo3() {
   assert_eq!(dec.inputs[1].shape, vec![1, 100, 64]);
   assert_eq!(dec.outputs[0].shape, vec![1, 16, 256]);
   assert!(!dec.has_dynamic_dims());
+}
+
+#[test]
+fn diffusers_flux_pipeline_and_multi_graph_collection_over_pyo3() {
+  let root = std::env::temp_dir().join(format!("llm_dag_tracer_rs_flux_{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&root);
+  std::fs::create_dir_all(root.join("transformer")).expect("create transformer dir");
+  std::fs::create_dir_all(root.join("vae")).expect("create vae dir");
+
+  std::fs::write(
+    root.join("model_index.json"),
+    r#"{
+      "_class_name": "FluxPipeline",
+      "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"]
+    }"#,
+  )
+  .expect("write model_index.json");
+  std::fs::write(
+    root.join("transformer/config.json"),
+    r#"{
+      "patch_size": 1,
+      "in_channels": 64,
+      "out_channels": 64,
+      "num_layers": 2,
+      "num_single_layers": 3,
+      "attention_head_dim": 16,
+      "num_attention_heads": 4,
+      "joint_attention_dim": 64,
+      "pooled_projection_dim": 64,
+      "guidance_embeds": true,
+      "axes_dims_rope": [4, 6, 6]
+    }"#,
+  )
+  .expect("write transformer config");
+  std::fs::write(
+    root.join("vae/config.json"),
+    r#"{
+      "in_channels": 3,
+      "out_channels": 3,
+      "down_block_types": ["DownEncoderBlock2D", "DownEncoderBlock2D"],
+      "up_block_types": ["UpDecoderBlock2D", "UpDecoderBlock2D"],
+      "block_out_channels": [16, 32],
+      "layers_per_block": 1,
+      "latent_channels": 4,
+      "norm_num_groups": 8,
+      "sample_size": 64
+    }"#,
+  )
+  .expect("write vae config");
+
+  let path_str = root.to_str().expect("utf-8 flux path");
+  let opts = TraceOptions {
+    component: ComponentKind::Transformer,
+    seq_len: 8,
+    height: Some(128),
+    width: Some(128),
+    ..TraceOptions::default()
+  };
+  let tx = extract_graph(path_str, &opts).expect("trace FluxTransformer2DModel over PyO3");
+  assert_eq!(tx.model.component, "transformer");
+  assert_eq!(tx.layer_folding.original_num_layers, 5);
+  assert_eq!(tx.layer_folding.traced_num_layers, 2);
+  assert_eq!(tx.inputs[0].shape, vec![1, 64, 64]);
+  assert!(!tx.has_dynamic_dims());
+  let enr = tx.enrichment.as_ref().expect("enrichment present");
+  assert_eq!(enr.repo_kind, RepoKind::Diffusers);
+  assert_eq!(enr.pipeline_class.as_deref(), Some("FluxPipeline"));
+
+  let coll = extract_components_model_explorer_json(path_str, None, &opts)
+    .expect("trace full Diffusers pipeline GraphCollection over PyO3");
+  let _ = std::fs::remove_dir_all(&root);
+  let graphs = coll["graphs"].as_array().expect("graphs array");
+  assert_eq!(graphs.len(), 3);
 }

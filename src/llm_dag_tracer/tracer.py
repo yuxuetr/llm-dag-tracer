@@ -888,7 +888,7 @@ def _is_local_diffusers_source(model_source: str | Path) -> bool:
   path = Path(str(model_source)).expanduser()
   if path.is_file() and path.name == "model_index.json":
     return True
-  return path.is_dir() and (path / "model_index.json").is_file() and not (path / "config.json").is_file()
+  return path.is_dir() and (path / "model_index.json").is_file()
 
 
 def trace_model(

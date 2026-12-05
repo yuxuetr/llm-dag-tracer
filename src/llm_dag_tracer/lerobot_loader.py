@@ -1,0 +1,849 @@
+"""Zero-weight LeRobot PyTorch robot policy loader and meta-device wrappers."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib
+import importlib.util
+import json
+import tempfile
+import types
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import torch
+from huggingface_hub import hf_hub_download
+from torch import nn
+
+from llm_dag_tracer.meta_loader import (
+  PreparedModel,
+  _cast_floating_params_inplace,
+  init_params_on_meta,
+  move_buffers_to_meta,
+)
+from llm_dag_tracer.repo_probe import (
+  RepoProbeResult,
+  format_missing_lerobot_error,
+)
+from llm_dag_tracer.schema import (
+  LayerFoldingInfo,
+  LayerGroupMapping,
+  ModelMetadata,
+  normalize_dtype,
+  tensor_bytes,
+  tensor_numel,
+)
+
+SUPPORTED_LEROBOT_POLICIES: frozenset[str] = frozenset({
+  "act",
+  "diffusion",
+  "vqbet",
+  "smolvla",
+  "pi0",
+  "pi05",
+})
+
+_DTYPE_MAP: dict[str, torch.dtype] = {
+  "float32": torch.float32,
+  "float": torch.float32,
+  "float16": torch.float16,
+  "half": torch.float16,
+  "bfloat16": torch.bfloat16,
+  "float64": torch.float64,
+}
+
+
+def is_lerobot_available() -> bool:
+  """Returns True when the optional `lerobot` package is importable."""
+  return importlib.util.find_spec("lerobot") is not None
+
+
+def _require_lerobot(probe: RepoProbeResult | None = None) -> None:
+  if not is_lerobot_available():
+    if probe is not None:
+      raise ImportError(format_missing_lerobot_error(probe))
+    raise ImportError(
+      "Tracing LeRobot robot policies requires the optional `lerobot` dependency. "
+      "Install it with `uv pip install 'llm-dag-tracer[lerobot]'` "
+      "(or `pip install 'llm-dag-tracer[lerobot]'`)."
+    )
+
+
+def _move_all_tensors_to_meta(module: nn.Module) -> None:
+  """Moves registered buffers and plain tensor attributes (e.g. SpatialSoftmax.pos_grid) to meta."""
+  move_buffers_to_meta(module)
+  for sub in module.modules():
+    for attr, val in list(sub.__dict__.items()):
+      if isinstance(val, torch.Tensor) and val.device.type != "meta":
+        setattr(sub, attr, val.to("meta"))
+
+
+def _count_unique_params(module: nn.Module) -> tuple[int, int]:
+  seen: set[int] = set()
+  count = 0
+  nbytes = 0
+  for param in module.parameters():
+    pid = id(param)
+    if pid in seen:
+      continue
+    seen.add(pid)
+    shape = list(param.shape)
+    dtype = normalize_dtype(param.dtype)
+    count += tensor_numel(shape)
+    nbytes += tensor_bytes(shape, dtype)
+  return count, nbytes
+
+
+def _read_lerobot_config_dict(probe: RepoProbeResult) -> dict[str, Any]:
+  if probe.local_dir is not None:
+    cfg_path = probe.local_dir / "config.json"
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+  else:
+    local_path = hf_hub_download(repo_id=probe.source, filename="config.json")
+    data = json.loads(Path(local_path).read_text(encoding="utf-8"))
+  if not isinstance(data, dict):
+    raise TypeError(f"LeRobot config.json in '{probe.source}' must be a JSON object.")
+  return data
+
+
+def _sanitize_zero_weight_config(raw: dict[str, Any]) -> dict[str, Any]:
+  """Strips weight-downloading / GPU / torch.compile flags before constructing a policy config."""
+  cleaned = dict(raw)
+  cleaned["device"] = "cpu"
+  cleaned.pop("pretrained_path", None)
+  cleaned.pop("pretrained_revision", None)
+  if "pretrained_backbone_weights" in cleaned:
+    cleaned["pretrained_backbone_weights"] = None
+  if "load_vlm_weights" in cleaned:
+    cleaned["load_vlm_weights"] = False
+  if "compile_model" in cleaned:
+    cleaned["compile_model"] = False
+  return cleaned
+
+
+def _parse_lerobot_config(raw: dict[str, Any], policy_type: str) -> Any:
+  """Deserializes a LeRobot policy config dict via `PreTrainedConfig.from_pretrained`."""
+  from lerobot.configs.policies import PreTrainedConfig
+
+  sanitized = _sanitize_zero_weight_config(raw)
+  sanitized["type"] = policy_type
+
+  # Ensure the policy module is imported so draccus registers its choice subclass.
+  from lerobot.policies.factory import get_policy_class
+
+  get_policy_class(policy_type)
+
+  # Write sanitized JSON to a tiny temp directory so PreTrainedConfig never triggers weight pulls
+  # or fails on unavailable CUDA devices.
+  with tempfile.TemporaryDirectory(prefix="llm_dag_tracer_lerobot_") as tmpdir:
+    cfg_file = Path(tmpdir) / "config.json"
+    cfg_file.write_text(json.dumps(sanitized), encoding="utf-8")
+    cfg = PreTrainedConfig.from_pretrained(tmpdir)
+
+  # Force zero-weight flags even when the original JSON omitted those keys (dataclass defaults).
+  if hasattr(cfg, "pretrained_backbone_weights"):
+    cfg.pretrained_backbone_weights = None
+  if hasattr(cfg, "load_vlm_weights"):
+    cfg.load_vlm_weights = False
+  if hasattr(cfg, "compile_model"):
+    cfg.compile_model = False
+  if hasattr(cfg, "pretrained_path"):
+    cfg.pretrained_path = None
+  return cfg
+
+
+class _StubTokenizer:
+  """Minimal tokenizer stand-in avoiding multi-MB tokenizer downloads or num2words in SmolVLA."""
+
+  def __getattr__(self, _name: str) -> int:
+    return 0
+
+  def convert_tokens_to_ids(self, _token: Any) -> int:
+    return 0
+
+
+@contextlib.contextmanager
+def _stub_smolvla_processor() -> Iterator[None]:
+  mod = importlib.import_module("lerobot.policies.smolvla.smolvlm_with_expert")
+  orig = mod.AutoProcessor.from_pretrained
+  stub = types.SimpleNamespace(tokenizer=_StubTokenizer(), image_processor=None)
+  mod.AutoProcessor.from_pretrained = staticmethod(lambda *a, **k: stub)
+  try:
+    yield
+  finally:
+    mod.AutoProcessor.from_pretrained = orig
+
+
+def _extract_feature_groups(
+  cfg: Any,
+) -> tuple[list[tuple[str, tuple[int, ...]]], list[tuple[str, tuple[int, ...]]], list[tuple[str, tuple[int, ...]]], tuple[int, ...]]:
+  """Returns (visual_feats, state_feats, env_feats, action_shape) from policy config."""
+  from lerobot.configs.types import FeatureType
+
+  visuals: list[tuple[str, tuple[int, ...]]] = []
+  states: list[tuple[str, tuple[int, ...]]] = []
+  envs: list[tuple[str, tuple[int, ...]]] = []
+  for key, feat in (getattr(cfg, "input_features", None) or {}).items():
+    shape = tuple(int(d) for d in feat.shape)
+    if feat.type == FeatureType.VISUAL:
+      visuals.append((str(key), shape))
+    elif feat.type == FeatureType.STATE:
+      states.append((str(key), shape))
+    elif feat.type == FeatureType.ENV:
+      envs.append((str(key), shape))
+
+  action_shape: tuple[int, ...] = (1,)
+  for feat in (getattr(cfg, "output_features", None) or {}).values():
+    if feat.type == FeatureType.ACTION:
+      action_shape = tuple(int(d) for d in feat.shape)
+      break
+  return visuals, states, envs, action_shape
+
+
+def _find_vision_encoder_layers_owner(vision_tower: nn.Module) -> nn.Module | None:
+  if hasattr(vision_tower, "vision_model") and hasattr(
+    vision_tower.vision_model, "encoder"
+  ):
+    return vision_tower.vision_model.encoder
+  if hasattr(vision_tower, "encoder") and hasattr(vision_tower.encoder, "layers"):
+    return vision_tower.encoder
+  return None
+
+
+def _fold_lerobot_policy_inplace(
+  policy: nn.Module,
+  policy_type: str,
+  *,
+  fold_layers: bool,
+) -> LayerFoldingInfo:
+  """Folds repeated Transformer layers in place AFTER exact full param stats are computed."""
+  if not fold_layers:
+    return LayerFoldingInfo(
+      folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+    )
+
+  if policy_type == "act":
+    model = getattr(policy, "model", None)
+    enc = getattr(model, "encoder", None)
+    dec = getattr(model, "decoder", None)
+    enc_layers = getattr(enc, "layers", None)
+    dec_layers = getattr(dec, "layers", None)
+    if not isinstance(enc_layers, nn.ModuleList) and not isinstance(
+      dec_layers, nn.ModuleList
+    ):
+      return LayerFoldingInfo(
+        folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+      )
+    orig_enc = len(enc_layers) if isinstance(enc_layers, nn.ModuleList) else 0
+    orig_dec = len(dec_layers) if isinstance(dec_layers, nn.ModuleList) else 0
+    if orig_enc <= 1 and orig_dec <= 1:
+      return LayerFoldingInfo(
+        folded=False,
+        original_num_layers=orig_enc + orig_dec,
+        traced_num_layers=orig_enc + orig_dec,
+        mappings=[],
+      )
+    mappings: list[LayerGroupMapping] = []
+    if isinstance(enc_layers, nn.ModuleList) and orig_enc > 0:
+      enc.layers = enc_layers[:1]
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="act_encoder",
+          original_layer_indices=list(range(orig_enc)),
+          repeat_count=orig_enc,
+        )
+      )
+    if isinstance(dec_layers, nn.ModuleList) and orig_dec > 0:
+      dec.layers = dec_layers[:1]
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="act_decoder",
+          original_layer_indices=list(range(orig_dec)),
+          repeat_count=orig_dec,
+        )
+      )
+    return LayerFoldingInfo(
+      folded=True,
+      original_num_layers=orig_enc + orig_dec,
+      traced_num_layers=len(mappings),
+      mappings=mappings,
+    )
+
+  if policy_type == "vqbet":
+    vqbet = getattr(policy, "vqbet", None)
+    policy_head = getattr(vqbet, "policy", None)
+    gpt_blocks = getattr(getattr(policy_head, "transformer", None), "h", None)
+    if isinstance(gpt_blocks, nn.ModuleList) and len(gpt_blocks) > 1:
+      orig = len(gpt_blocks)
+      policy_head.transformer.h = gpt_blocks[:1]
+      return LayerFoldingInfo(
+        folded=True,
+        original_num_layers=orig,
+        traced_num_layers=1,
+        mappings=[
+          LayerGroupMapping(
+            traced_layer_idx=0,
+            archetype="h|gpt_block",
+            original_layer_indices=list(range(orig)),
+            repeat_count=orig,
+          )
+        ],
+      )
+    return LayerFoldingInfo(
+      folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+    )
+
+  if policy_type == "smolvla":
+    vwe = getattr(getattr(policy, "model", None), "vlm_with_expert", None)
+    if vwe is None:
+      return LayerFoldingInfo(
+        folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+      )
+    mappings = []
+    orig_total = 0
+    traced_total = 0
+
+    vlm_model = getattr(getattr(vwe, "vlm", None), "model", None)
+    vis_mod = getattr(vlm_model, "vision_model", None)
+    vis_enc = getattr(vis_mod, "encoder", None)
+    if isinstance(getattr(vis_enc, "layers", None), nn.ModuleList) and len(vis_enc.layers) > 1:
+      nv = len(vis_enc.layers)
+      vis_enc.layers = vis_enc.layers[:1]
+      orig_total += nv
+      traced_total += 1
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="vision_encoder",
+          original_layer_indices=list(range(nv)),
+          repeat_count=nv,
+        )
+      )
+
+    lm = getattr(vlm_model, "text_model", None)
+    exp = getattr(vwe, "lm_expert", None)
+    lm_layers = getattr(lm, "layers", None)
+    exp_layers = getattr(exp, "layers", None)
+    every_n = int(getattr(vwe, "self_attn_every_n_layers", 1) or 1)
+    keep_n = 2 if every_n > 1 else 1
+    if (
+      isinstance(lm_layers, nn.ModuleList)
+      and isinstance(exp_layers, nn.ModuleList)
+      and len(lm_layers) > keep_n
+      and len(exp_layers) > keep_n
+    ):
+      nl = len(lm_layers)
+      ne = len(exp_layers)
+      lm.layers = lm_layers[:keep_n]
+      exp.layers = exp_layers[:keep_n]
+      if hasattr(vwe, "num_vlm_layers"):
+        vwe.num_vlm_layers = keep_n
+      if hasattr(vwe, "num_expert_layers"):
+        vwe.num_expert_layers = keep_n
+      vlm_cfg = getattr(getattr(vwe, "vlm", None), "config", None)
+      if vlm_cfg is not None and hasattr(vlm_cfg, "text_config"):
+        vlm_cfg.text_config.num_hidden_layers = keep_n
+      if hasattr(exp, "config"):
+        exp.config.num_hidden_layers = keep_n
+      orig_total += nl + ne
+      traced_total += keep_n * 2
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="vlm_text_layers",
+          original_layer_indices=list(range(nl)),
+          repeat_count=nl,
+        )
+      )
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="action_expert_layers",
+          original_layer_indices=list(range(ne)),
+          repeat_count=ne,
+        )
+      )
+    return LayerFoldingInfo(
+      folded=bool(mappings),
+      original_num_layers=orig_total,
+      traced_num_layers=traced_total,
+      mappings=mappings,
+    )
+
+  if policy_type in ("pi0", "pi05"):
+    pwe = getattr(getattr(policy, "model", None), "paligemma_with_expert", None)
+    if pwe is None:
+      return LayerFoldingInfo(
+        folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+      )
+    pg_model = pwe.paligemma.model
+    vis_enc = _find_vision_encoder_layers_owner(pg_model.vision_tower)
+    lm = pg_model.language_model
+    exp = pwe.gemma_expert.model
+    nv = len(vis_enc.layers) if vis_enc is not None else 0
+    nl = len(lm.layers) if isinstance(getattr(lm, "layers", None), nn.ModuleList) else 0
+    ne = len(exp.layers) if isinstance(getattr(exp, "layers", None), nn.ModuleList) else 0
+    if nv <= 1 and nl <= 1 and ne <= 1:
+      return LayerFoldingInfo(
+        folded=False,
+        original_num_layers=nv + nl + ne,
+        traced_num_layers=nv + nl + ne,
+        mappings=[],
+      )
+    mappings = []
+    if vis_enc is not None and nv > 0:
+      vis_enc.layers = vis_enc.layers[:1]
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="vision_encoder",
+          original_layer_indices=list(range(nv)),
+          repeat_count=nv,
+        )
+      )
+    if nl > 0:
+      lm.layers = lm.layers[:1]
+      pwe.paligemma.config.text_config.num_hidden_layers = 1
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="vlm_language_model",
+          original_layer_indices=list(range(nl)),
+          repeat_count=nl,
+        )
+      )
+    if ne > 0:
+      exp.layers = exp.layers[:1]
+      pwe.gemma_expert.config.num_hidden_layers = 1
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="action_expert",
+          original_layer_indices=list(range(ne)),
+          repeat_count=ne,
+        )
+      )
+    return LayerFoldingInfo(
+      folded=True,
+      original_num_layers=nv + nl + ne,
+      traced_num_layers=len(mappings),
+      mappings=mappings,
+    )
+
+  return LayerFoldingInfo(
+    folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+  )
+
+
+class _ActWrapper(nn.Module):
+  """Calls `policy.model(batch)` directly to bypass `@torch.no_grad()` higher-order op wrapping."""
+
+  def __init__(
+    self, policy: nn.Module, keys: list[str], image_keys: list[str]
+  ) -> None:
+    super().__init__()
+    self.m = policy
+    self._keys = tuple(keys)
+    self._image_keys = tuple(image_keys)
+
+  def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+    batch: dict[str, Any] = dict(zip(self._keys, tensors, strict=True))
+    if self._image_keys:
+      batch["observation.images"] = [batch[k] for k in self._image_keys]
+    actions, _ = self.m.model(batch)
+    return actions
+
+
+class _DiffusionPolicyWrapper(nn.Module):
+  """Traces one denoising step of Diffusion Policy (RGB encoder(s) + 1D Conditional U-Net)."""
+
+  def __init__(self, policy: nn.Module, cond_keys: list[str]) -> None:
+    super().__init__()
+    self.m = policy
+    self._cond_keys = tuple(cond_keys)
+
+  def forward(
+    self, noisy_actions: torch.Tensor, timestep: torch.Tensor, *cond_tensors: torch.Tensor
+  ) -> torch.Tensor:
+    batch = dict(zip(self._cond_keys, cond_tensors, strict=True))
+    global_cond = self.m.diffusion._prepare_global_conditioning(batch)
+    return self.m.diffusion.unet(noisy_actions, timestep, global_cond=global_cond)
+
+
+class _VqBetWrapper(nn.Module):
+  def __init__(self, policy: nn.Module, keys: list[str]) -> None:
+    super().__init__()
+    self.m = policy
+    self._keys = tuple(keys)
+
+  def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+    batch = dict(zip(self._keys, tensors, strict=True))
+    return self.m.vqbet(batch, rollout=True)
+
+
+class _VlaFlowWrapper(nn.Module):
+  """Single flow-matching forward pass for SmolVLA, Pi0, and Pi0.5."""
+
+  def __init__(
+    self,
+    policy: nn.Module,
+    *,
+    num_cameras: int,
+    has_state: bool,
+    use_kw_noise: bool,
+  ) -> None:
+    super().__init__()
+    self.m = policy
+    self._num_cameras = num_cameras
+    self._has_state = has_state
+    self._use_kw_noise = use_kw_noise
+
+  def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+    n_cam = self._num_cameras
+    images = list(tensors[:n_cam])
+    img_masks = list(tensors[n_cam : 2 * n_cam])
+    cursor = 2 * n_cam
+    lang_tokens = tensors[cursor]
+    lang_masks = tensors[cursor + 1]
+    cursor += 2
+    if self._has_state:
+      state = tensors[cursor]
+      cursor += 1
+    else:
+      state = None
+    actions = tensors[cursor]
+    noise = tensors[cursor + 1]
+    timestep = tensors[cursor + 2]
+    if self._has_state:
+      if self._use_kw_noise:
+        return self.m.model.forward(
+          images,
+          img_masks,
+          lang_tokens,
+          lang_masks,
+          state,
+          actions,
+          noise=noise,
+          time=timestep,
+        )
+      return self.m.model.forward(
+        images, img_masks, lang_tokens, lang_masks, state, actions, noise, timestep
+      )
+    return self.m.model.forward(
+      images, img_masks, lang_tokens, lang_masks, actions, noise, timestep
+    )
+
+
+def _resolve_camera_hw(
+  policy_type: str,
+  cfg: Any,
+  feat_shape: tuple[int, ...],
+  height: int | None,
+  width: int | None,
+) -> tuple[int, int, int]:
+  """Returns (C, H, W) for a camera feature respecting policy resize constraints."""
+  c = feat_shape[0] if len(feat_shape) == 3 else 3
+  h = feat_shape[1] if len(feat_shape) == 3 else 224
+  w = feat_shape[2] if len(feat_shape) == 3 else 224
+  if height is not None and width is not None:
+    return c, height, width
+  if policy_type == "smolvla":
+    resize = getattr(cfg, "resize_imgs_with_padding", None)
+    if isinstance(resize, (list, tuple)) and len(resize) == 2:
+      return c, int(resize[0]), int(resize[1])
+  if policy_type in ("pi0", "pi05"):
+    res = getattr(cfg, "image_resolution", None)
+    if isinstance(res, (list, tuple)) and len(res) == 2:
+      return c, int(res[0]), int(res[1])
+  return c, h, w
+
+
+def _build_lerobot_metadata(
+  model_id: str,
+  policy_type: str,
+  policy_cls_name: str,
+  cfg: Any,
+  resolved_dtype: torch.dtype,
+  folding: LayerFoldingInfo,
+) -> ModelMetadata:
+  hidden_size = (
+    getattr(cfg, "dim_model", None)
+    or getattr(cfg, "gpt_hidden_dim", None)
+    or (cfg.down_dims[-1] if isinstance(getattr(cfg, "down_dims", None), (list, tuple)) and cfg.down_dims else None)
+  )
+  num_heads = getattr(cfg, "n_heads", None) or getattr(cfg, "gpt_n_head", None)
+  ffn_dim = getattr(cfg, "dim_feedforward", None)
+  head_dim = (
+    hidden_size // num_heads
+    if isinstance(hidden_size, int) and isinstance(num_heads, int) and num_heads > 0
+    else None
+  )
+  return ModelMetadata(
+    model_id=model_id,
+    model_type=f"lerobot_{policy_type}",
+    architectures=[policy_cls_name],
+    component="policy",
+    dtype=normalize_dtype(resolved_dtype),
+    hidden_size=int(hidden_size) if isinstance(hidden_size, int) else None,
+    num_hidden_layers=folding.original_num_layers or None,
+    num_attention_heads=int(num_heads) if isinstance(num_heads, int) else None,
+    num_key_value_heads=int(num_heads) if isinstance(num_heads, int) else None,
+    head_dim=head_dim,
+    intermediate_size=int(ffn_dim) if isinstance(ffn_dim, int) else None,
+  )
+
+
+def prepare_lerobot_model(
+  probe: RepoProbeResult,
+  *,
+  batch_size: int = 1,
+  seq_len: int = 16,
+  fold_layers: bool = True,
+  dtype_override: str | None = None,
+  height: int | None = None,
+  width: int | None = None,
+) -> PreparedModel:
+  """Loads a LeRobot robot policy config zero-weight on `meta` and builds meta inputs."""
+  _require_lerobot(probe)
+  raw_cfg = _read_lerobot_config_dict(probe)
+  policy_type = (
+    probe.lerobot_policy_type or str(raw_cfg.get("type") or "").lower()
+  )
+  if policy_type not in SUPPORTED_LEROBOT_POLICIES:
+    supported = ", ".join(sorted(SUPPORTED_LEROBOT_POLICIES))
+    raise ValueError(
+      f"LeRobot policy type '{policy_type}' in '{probe.source}' is not yet supported. "
+      f"Supported types: {supported}."
+    )
+  model_id = probe.local_dir.name if probe.local_dir is not None else probe.source
+  return prepare_lerobot_config_dict(
+    raw_cfg,
+    policy_type=policy_type,
+    model_id=model_id,
+    batch_size=batch_size,
+    seq_len=seq_len,
+    fold_layers=fold_layers,
+    dtype_override=dtype_override,
+    height=height,
+    width=width,
+  )
+
+
+def prepare_lerobot_config_dict(
+  raw_cfg: dict[str, Any],
+  *,
+  policy_type: str | None = None,
+  model_id: str | None = None,
+  batch_size: int = 1,
+  seq_len: int = 16,
+  fold_layers: bool = True,
+  dtype_override: str | None = None,
+  height: int | None = None,
+  width: int | None = None,
+) -> PreparedModel:
+  """Prepares a LeRobot policy config dict zero-weight on `meta` without downloading weights."""
+  _require_lerobot()
+  pol_type = (policy_type or str(raw_cfg.get("type") or "")).lower()
+  if pol_type not in SUPPORTED_LEROBOT_POLICIES:
+    supported = ", ".join(sorted(SUPPORTED_LEROBOT_POLICIES))
+    raise ValueError(
+      f"Unsupported LeRobot policy type '{pol_type}'. Supported types: {supported}."
+    )
+
+  from lerobot.policies.factory import get_policy_class
+
+  cfg = _parse_lerobot_config(raw_cfg, pol_type)
+  policy_cls = get_policy_class(pol_type)
+
+  raw_dtype = dtype_override or raw_cfg.get("dtype")
+  if isinstance(raw_dtype, str) and normalize_dtype(raw_dtype).lower() in _DTYPE_MAP:
+    target_dtype = _DTYPE_MAP[normalize_dtype(raw_dtype).lower()]
+  else:
+    target_dtype = torch.float32
+
+  if pol_type in ("diffusion", "vqbet"):
+    with torch.device("meta"):
+      policy = policy_cls(cfg).eval()
+  elif pol_type == "smolvla":
+    with _stub_smolvla_processor(), init_params_on_meta():
+      policy = policy_cls(cfg).eval()
+  elif pol_type in ("pi0", "pi05"):
+    cfg.device = "meta"
+    with init_params_on_meta():
+      policy = policy_cls(cfg).eval()
+  else:
+    with init_params_on_meta():
+      policy = policy_cls(cfg).eval()
+
+  if dtype_override is not None:
+    _cast_floating_params_inplace(policy, target_dtype)
+  else:
+    first_float = next(
+      (p.dtype for p in policy.parameters() if p.is_floating_point()),
+      torch.float32,
+    )
+    target_dtype = first_float
+  _move_all_tensors_to_meta(policy)
+
+  # Measure exact unfolded full_param_count / full_param_bytes BEFORE layer slicing.
+  full_count, full_bytes = _count_unique_params(policy)
+  folding = _fold_lerobot_policy_inplace(policy, pol_type, fold_layers=fold_layers)
+  traced_count, traced_bytes = _count_unique_params(policy)
+
+  visuals, states, envs, action_shape = _extract_feature_groups(cfg)
+  action_dim = action_shape[-1] if action_shape else 1
+  n_obs = max(1, int(getattr(cfg, "n_obs_steps", 1) or 1))
+  chunk_size = max(1, int(getattr(cfg, "chunk_size", getattr(cfg, "horizon", 1)) or 1))
+
+  wrapper: nn.Module
+  example_inputs: tuple[torch.Tensor, ...]
+  input_names: list[str]
+  output_names: list[str]
+
+  if pol_type == "act":
+    keys: list[str] = []
+    tensors: list[torch.Tensor] = []
+    for k, shape in visuals:
+      c, h, w = _resolve_camera_hw(pol_type, cfg, shape, height, width)
+      keys.append(k)
+      tensors.append(torch.empty((batch_size, c, h, w), dtype=target_dtype, device="meta"))
+    for k, shape in states:
+      keys.append(k)
+      tensors.append(torch.empty((batch_size, *shape), dtype=target_dtype, device="meta"))
+    for k, shape in envs:
+      keys.append(k)
+      tensors.append(torch.empty((batch_size, *shape), dtype=target_dtype, device="meta"))
+    image_keys = [k for k, _ in visuals]
+    wrapper = _ActWrapper(policy, keys, image_keys)
+    example_inputs = tuple(tensors)
+    input_names = keys
+    output_names = ["action_chunk"]
+
+  elif pol_type == "diffusion":
+    horizon = max(1, int(getattr(cfg, "horizon", chunk_size) or 16))
+    noisy_act = torch.empty(
+      (batch_size, horizon, action_dim), dtype=target_dtype, device="meta"
+    )
+    timestep = torch.empty((batch_size,), dtype=torch.long, device="meta")
+    cond_keys: list[str] = []
+    cond_tensors: list[torch.Tensor] = []
+    if visuals:
+      _, first_shape = visuals[0]
+      c, h, w = _resolve_camera_hw(pol_type, cfg, first_shape, height, width)
+      cond_keys.append("observation.images")
+      cond_tensors.append(
+        torch.empty(
+          (batch_size, n_obs, len(visuals), c, h, w),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+    for k, shape in states:
+      cond_keys.append(k)
+      cond_tensors.append(
+        torch.empty((batch_size, n_obs, *shape), dtype=target_dtype, device="meta")
+      )
+    for k, shape in envs:
+      cond_keys.append(k)
+      cond_tensors.append(
+        torch.empty((batch_size, n_obs, *shape), dtype=target_dtype, device="meta")
+      )
+    wrapper = _DiffusionPolicyWrapper(policy, cond_keys)
+    example_inputs = (noisy_act, timestep, *cond_tensors)
+    input_names = ["noisy_actions", "timestep", *cond_keys]
+    output_names = ["noise_pred"]
+
+  elif pol_type == "vqbet":
+    keys = []
+    tensors = []
+    if visuals:
+      _, first_shape = visuals[0]
+      c, h, w = _resolve_camera_hw(pol_type, cfg, first_shape, height, width)
+      keys.append("observation.images")
+      tensors.append(
+        torch.empty(
+          (batch_size, n_obs, len(visuals), c, h, w),
+          dtype=target_dtype,
+          device="meta",
+        )
+      )
+    for k, shape in states:
+      keys.append(k)
+      tensors.append(
+        torch.empty((batch_size, n_obs, *shape), dtype=target_dtype, device="meta")
+      )
+    wrapper = _VqBetWrapper(policy, keys)
+    example_inputs = tuple(tensors)
+    input_names = keys
+    output_names = ["predicted_action"]
+
+  else:
+    # SmolVLA, Pi0, and Pi0.5 share multi-camera + language + action-chunk flow matching.
+    cam_list = visuals or [("observation.images.camera0", (3, 224, 224))]
+    max_state = int(getattr(cfg, "max_state_dim", 32) or 32)
+    max_action = int(getattr(cfg, "max_action_dim", 32) or 32)
+    has_state = pol_type in ("smolvla", "pi0")
+    use_kw_noise = pol_type == "smolvla"
+    # Note: PI0/PI05 project state/action in float32 internally when dtype is float32.
+    act_dtype = torch.float32 if pol_type in ("pi0", "pi05") and dtype_override is None else target_dtype
+    img_tensors: list[torch.Tensor] = []
+    img_names: list[str] = []
+    mask_tensors: list[torch.Tensor] = []
+    mask_names: list[str] = []
+    for k, shape in cam_list:
+      c, h, w = _resolve_camera_hw(pol_type, cfg, shape, height, width)
+      img_tensors.append(torch.empty((batch_size, c, h, w), dtype=act_dtype, device="meta"))
+      img_names.append(k)
+      mask_tensors.append(torch.empty((batch_size,), dtype=torch.bool, device="meta"))
+      mask_names.append(f"{k}_mask")
+    lang_tokens = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
+    lang_masks = torch.empty((batch_size, seq_len), dtype=torch.bool, device="meta")
+    tail_tensors: list[torch.Tensor] = [lang_tokens, lang_masks]
+    tail_names: list[str] = ["lang_tokens", "lang_masks"]
+    if has_state:
+      tail_tensors.append(
+        torch.empty((batch_size, max_state), dtype=act_dtype, device="meta")
+      )
+      tail_names.append("observation.state")
+    tail_tensors.extend([
+      torch.empty((batch_size, chunk_size, max_action), dtype=act_dtype, device="meta"),
+      torch.empty((batch_size, chunk_size, max_action), dtype=act_dtype, device="meta"),
+      torch.empty((batch_size,), dtype=act_dtype, device="meta"),
+    ])
+    tail_names.extend(["actions", "noise", "timestep"])
+    wrapper = _VlaFlowWrapper(
+      policy,
+      num_cameras=len(cam_list),
+      has_state=has_state,
+      use_kw_noise=use_kw_noise,
+    )
+    example_inputs = (*img_tensors, *mask_tensors, *tail_tensors)
+    input_names = [*img_names, *mask_names, *tail_names]
+    output_names = ["flow_matching_loss"]
+
+  metadata = _build_lerobot_metadata(
+    model_id=model_id or f"lerobot_{pol_type}",
+    policy_type=pol_type,
+    policy_cls_name=policy_cls.__name__,
+    cfg=cfg,
+    resolved_dtype=target_dtype,
+    folding=folding,
+  )
+  return PreparedModel(
+    wrapper=wrapper,
+    example_inputs=example_inputs,
+    input_names=input_names,
+    output_names=output_names,
+    metadata=metadata,
+    folding=folding,
+    traced_param_count=traced_count,
+    traced_param_bytes=traced_bytes,
+    full_param_count=full_count,
+    full_param_bytes=full_bytes,
+    estimated_quantized_param_bytes=None,
+    warnings=[],
+    root_config=None,
+  )

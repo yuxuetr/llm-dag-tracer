@@ -1,0 +1,356 @@
+"""Tests for zero-weight embodied AI / VLA and LeRobot PyTorch robot policy tracing."""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+import pytest
+from transformers import GemmaConfig, PaliGemmaConfig, SiglipVisionConfig, SmolVLMConfig
+from transformers.models.pi0.configuration_pi0 import PI0Config
+
+from llm_dag_tracer import (
+  extract_components,
+  extract_graph,
+  lerobot_loader,
+  probe_repository,
+)
+from llm_dag_tracer.schema import GraphIR
+
+
+def _assert_all_static_shapes(ir: GraphIR) -> None:
+  for node in ir.nodes:
+    for t in (*node.inputs, *node.outputs):
+      assert all(d >= 0 for d in t.shape), f"Dynamic dim in {node.label}: {t}"
+
+
+def _write_fake_safetensors(
+  path: Path, tensors: dict[str, tuple[str, list[int], int]]
+) -> None:
+  header: dict[str, object] = {"__metadata__": {"format": "pt"}}
+  cursor = 0
+  for name, (dtype, shape, nbytes) in tensors.items():
+    header[name] = {
+      "dtype": dtype,
+      "shape": shape,
+      "data_offsets": [cursor, cursor + nbytes],
+    }
+    cursor += nbytes
+  hb = json.dumps(header).encode("utf-8")
+  with path.open("wb") as fh:
+    fh.write(struct.pack("<Q", len(hb)))
+    fh.write(hb)
+
+
+def test_transformers_paligemma_and_pi0_vla_components() -> None:
+  pg = PaliGemmaConfig(
+    vision_config=SiglipVisionConfig(
+      hidden_size=64,
+      intermediate_size=128,
+      num_hidden_layers=2,
+      num_attention_heads=4,
+      image_size=64,
+      patch_size=16,
+    ).to_dict(),
+    text_config=GemmaConfig(
+      vocab_size=256,
+      hidden_size=64,
+      intermediate_size=128,
+      num_hidden_layers=2,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      head_dim=16,
+    ).to_dict(),
+  )
+  pg_irs = extract_components(pg)
+  assert [ir.model.component for ir in pg_irs] == ["text", "vision"]
+  for ir in pg_irs:
+    assert ir.trace.export_strategy == "export_non_strict"
+    _assert_all_static_shapes(ir)
+
+  pi0_cfg = PI0Config(
+    vlm_config=pg.to_dict(),
+    dit_config=GemmaConfig(
+      vocab_size=256,
+      hidden_size=48,
+      intermediate_size=96,
+      num_hidden_layers=3,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      head_dim=12,
+    ).to_dict(),
+  )
+  pi0_irs = extract_components(pi0_cfg)
+  assert [ir.model.component for ir in pi0_irs] == ["text", "vision", "action_expert"]
+  assert pi0_irs[2].layer_folding.original_num_layers == 3
+  assert pi0_irs[2].layer_folding.traced_num_layers == 1
+  for ir in pi0_irs:
+    assert ir.trace.export_strategy == "export_non_strict"
+    _assert_all_static_shapes(ir)
+
+
+def test_inline_custom_vla_fallback_and_jax_only_diagnostics(tmp_path: Path) -> None:
+  vla_dir = tmp_path / "custom_vla"
+  vla_dir.mkdir()
+  (vla_dir / "config.json").write_text(
+    json.dumps({
+      "model_type": "mock_custom_prismatic_vla",
+      "architectures": ["MockVLAForActionPrediction"],
+      "torch_dtype": "bfloat16",
+      "text_config": {
+        "model_type": "gemma",
+        "vocab_size": 256,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 16,
+      },
+      "vision_config": {
+        "model_type": "siglip_vision_model",
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "image_size": 64,
+        "patch_size": 16,
+      },
+    }),
+    encoding="utf-8",
+  )
+  irs = extract_components(vla_dir, enrich=False)
+  assert [ir.model.component for ir in irs] == ["text", "vision"]
+  assert any("auto_map" in w for w in irs[0].trace.warnings)
+  _assert_all_static_shapes(irs[0])
+  _assert_all_static_shapes(irs[1])
+
+  jax_dir = tmp_path / "octo_jax"
+  jax_dir.mkdir()
+  (jax_dir / "config.json").write_text(
+    json.dumps({
+      "model": {"observation_tokenizers": {}, "heads": {"action": {}}},
+    }),
+    encoding="utf-8",
+  )
+  (jax_dir / "example_batch.msgpack").write_bytes(b"stub")
+  jax_probe = probe_repository(jax_dir)
+  assert jax_probe.repo_kind == "unknown"
+  assert jax_probe.is_jax_only is True
+  with pytest.raises(ValueError, match="JAX/Flax/Orbax-only"):
+    extract_graph(jax_dir)
+
+
+def test_lerobot_act_diffusion_vqbet_and_missing_extra_hint(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  # 1. ACT policy with exact unfolded param count + safetensors audit.
+  act_dir = tmp_path / "act_policy"
+  act_dir.mkdir()
+  (act_dir / "config.json").write_text(
+    json.dumps({
+      "type": "act",
+      "chunk_size": 10,
+      "n_action_steps": 10,
+      "n_obs_steps": 1,
+      "vision_backbone": "resnet18",
+      "pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1",
+      "dim_model": 64,
+      "n_heads": 4,
+      "dim_feedforward": 128,
+      "n_encoder_layers": 3,
+      "n_decoder_layers": 2,
+      "n_vae_encoder_layers": 1,
+      "input_features": {
+        "observation.images.top": {"type": "VISUAL", "shape": [3, 96, 96]},
+        "observation.state": {"type": "STATE", "shape": [14]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [14]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  probe = probe_repository(act_dir)
+  assert probe.repo_kind == "lerobot"
+  assert probe.lerobot_policy_type == "act"
+
+  act_f = extract_graph(act_dir, fold_layers=True, enrich=False)
+  act_u = extract_graph(act_dir, fold_layers=False, enrich=False)
+  assert act_f.model.model_type == "lerobot_act"
+  assert act_f.model.component == "policy"
+  assert act_f.inputs[0].shape == [1, 3, 96, 96]
+  assert act_f.inputs[1].shape == [1, 14]
+  assert act_f.outputs[0].shape == [1, 10, 14]
+  assert act_f.layer_folding.original_num_layers == 5
+  assert act_f.layer_folding.traced_num_layers == 2
+  assert act_f.summary.full_param_count == act_u.summary.full_param_count
+  assert act_f.summary.full_flops > 0
+  assert act_f.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(act_f)
+
+  fake_sf = {
+    w.fqn: ("F32", list(w.shape), w.bytes)
+    for w in act_f.weights
+    if w.kind == "param"
+  }
+  _write_fake_safetensors(act_dir / "model.safetensors", fake_sf)
+  act_audited = extract_graph(act_dir, fold_layers=True, enrich=True)
+  assert act_audited.enrichment is not None
+  assert act_audited.enrichment.repo_kind == "lerobot"
+  assert act_audited.enrichment.pipeline_class == "lerobot.act"
+  assert act_audited.enrichment.safetensors is not None
+  assert act_audited.enrichment.safetensors.missing_traced_weights == []
+
+  # 2. Diffusion Policy (single denoising step of RGB encoder + 1D Conditional U-Net).
+  diff_dir = tmp_path / "diff_policy"
+  diff_dir.mkdir()
+  (diff_dir / "config.json").write_text(
+    json.dumps({
+      "type": "diffusion",
+      "horizon": 16,
+      "n_obs_steps": 2,
+      "n_action_steps": 8,
+      "crop_shape": [84, 84],
+      "down_dims": [64, 128],
+      "pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1",
+      "input_features": {
+        "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
+        "observation.state": {"type": "STATE", "shape": [2]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [2]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  diff_ir = extract_graph(diff_dir, enrich=False)
+  assert diff_ir.inputs[0].shape == [1, 16, 2]
+  assert diff_ir.outputs[0].shape == [1, 16, 2]
+  assert diff_ir.trace.export_strategy == "export_non_strict"
+  assert diff_ir.summary.full_flops > 0
+  _assert_all_static_shapes(diff_ir)
+
+  # 3. VQ-BeT policy with GPT layer folding.
+  vq_dir = tmp_path / "vqbet_policy"
+  vq_dir.mkdir()
+  (vq_dir / "config.json").write_text(
+    json.dumps({
+      "type": "vqbet",
+      "n_obs_steps": 5,
+      "crop_shape": [84, 84],
+      "gpt_n_layer": 3,
+      "gpt_n_head": 4,
+      "gpt_hidden_dim": 64,
+      "gpt_input_dim": 64,
+      "gpt_output_dim": 64,
+      "vqvae_enc_hidden_dim": 64,
+      "vqvae_embedding_dim": 32,
+      "input_features": {
+        "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
+        "observation.state": {"type": "STATE", "shape": [2]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [2]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  vq_f = extract_graph(vq_dir, fold_layers=True, enrich=False)
+  vq_u = extract_graph(vq_dir, fold_layers=False, enrich=False)
+  assert vq_f.layer_folding.original_num_layers == 3
+  assert vq_f.layer_folding.traced_num_layers == 1
+  assert vq_f.summary.full_param_count == vq_u.summary.full_param_count
+  assert vq_f.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(vq_f)
+
+  # Verify install hint when optional lerobot extra is unavailable.
+  monkeypatch.setattr(lerobot_loader, "is_lerobot_available", lambda: False)
+  with pytest.raises(ImportError, match=r"llm-dag-tracer\[lerobot\]"):
+    extract_graph(act_dir)
+
+
+def test_lerobot_smolvla_pi0_and_pi05_offline(tmp_path: Path) -> None:
+  # Local tiny SmolVLM config so SmolVLA runs 100% offline with zero network calls.
+  vlm_dir = tmp_path / "tiny_smolvlm"
+  vlm_cfg = SmolVLMConfig(
+    vision_config={
+      "hidden_size": 64,
+      "intermediate_size": 128,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "image_size": 64,
+      "patch_size": 16,
+    },
+    text_config={
+      "vocab_size": 256,
+      "hidden_size": 64,
+      "intermediate_size": 128,
+      "num_hidden_layers": 4,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "head_dim": 16,
+    },
+    scale_factor=2,
+  )
+  vlm_cfg.save_pretrained(vlm_dir)
+
+  smol_dir = tmp_path / "smolvla"
+  smol_dir.mkdir()
+  (smol_dir / "config.json").write_text(
+    json.dumps({
+      "type": "smolvla",
+      "vlm_model_name": str(vlm_dir),
+      "load_vlm_weights": True,
+      "num_vlm_layers": 4,
+      "num_expert_layers": 4,
+      "chunk_size": 10,
+      "n_action_steps": 10,
+      "resize_imgs_with_padding": [64, 64],
+      "max_state_dim": 16,
+      "max_action_dim": 16,
+      "input_features": {
+        "observation.images.camera1": {"type": "VISUAL", "shape": [3, 64, 64]},
+        "observation.state": {"type": "STATE", "shape": [6]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [6]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  smol_ir = extract_graph(smol_dir, seq_len=8, fold_layers=True, enrich=False)
+  assert smol_ir.model.model_type == "lerobot_smolvla"
+  assert smol_ir.outputs[0].shape == [1, 10, 16]
+  assert smol_ir.layer_folding.folded is True
+  assert smol_ir.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(smol_ir)
+
+  # Pi0 and Pi0.5 zero-weight offline meta tracing with layer folding.
+  for pol_type in ("pi0", "pi05"):
+    p_dir = tmp_path / pol_type
+    p_dir.mkdir()
+    (p_dir / "config.json").write_text(
+      json.dumps({
+        "type": pol_type,
+        "chunk_size": 10,
+        "n_action_steps": 10,
+        "compile_model": True,
+        "input_features": {
+          "observation.images.base_0_rgb": {"type": "VISUAL", "shape": [3, 224, 224]},
+          "observation.state": {"type": "STATE", "shape": [14]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [14]},
+        },
+      }),
+      encoding="utf-8",
+    )
+    ir = extract_graph(p_dir, seq_len=8, fold_layers=True, enrich=False)
+    assert ir.model.model_type == f"lerobot_{pol_type}"
+    assert ir.outputs[0].shape == [1, 10, 32]
+    assert ir.layer_folding.folded is True
+    assert ir.summary.full_param_count > 3_000_000_000
+    assert ir.trace.export_strategy == "export_non_strict"
+    _assert_all_static_shapes(ir)

@@ -884,11 +884,28 @@ def _should_probe_source(model_source: str | Path | dict[str, Any] | PretrainedC
   return True
 
 
-def _is_local_diffusers_source(model_source: str | Path) -> bool:
+def _is_local_special_repo_source(model_source: str | Path) -> bool:
+  """Returns True for local Diffusers (`model_index.json`) or LeRobot policy directories."""
   path = Path(str(model_source)).expanduser()
   if path.is_file() and path.name == "model_index.json":
     return True
-  return path.is_dir() and (path / "model_index.json").is_file()
+  local_dir = path if path.is_dir() else (path.parent if path.is_file() else None)
+  if local_dir is None:
+    return False
+  if (local_dir / "model_index.json").is_file():
+    return True
+  cfg_path = local_dir / "config.json"
+  if cfg_path.is_file():
+    import json
+
+    from llm_dag_tracer.repo_probe import is_lerobot_config_dict
+
+    try:
+      data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+      return False
+    return isinstance(data, dict) and is_lerobot_config_dict(data) is not None
+  return False
 
 
 def trace_model(
@@ -925,7 +942,7 @@ def trace_model(
     can_probe = _should_probe_source(model_source) and isinstance(model_source, (str, Path))
     should_probe = enrich and can_probe
     need_dispatch_probe = can_probe and (
-      should_probe or _is_local_diffusers_source(model_source)
+      should_probe or _is_local_special_repo_source(model_source)
     )
     if need_dispatch_probe and isinstance(model_source, (str, Path)):
       try:
@@ -935,9 +952,7 @@ def trace_model(
       else:
         if probe.repo_kind == "gguf" or probe.is_jax_only:
           raise ValueError(format_unsupported_repo_error(probe))
-        if probe.repo_kind == "lerobot":
-          raise ImportError(format_unsupported_repo_error(probe))
-        if probe.repo_kind == "diffusers":
+        if probe.repo_kind in ("diffusers", "lerobot"):
           base_probe = probe
         elif "adapter_config.json" in probe.files:
           adapter_info, adapter_files, adapter_warns = load_adapter_info(probe)
@@ -983,6 +998,18 @@ def trace_model(
         height=height,
         width=width,
         num_frames=num_frames,
+      )
+    elif base_probe is not None and base_probe.repo_kind == "lerobot":
+      from llm_dag_tracer.lerobot_loader import prepare_lerobot_model
+
+      prepared = prepare_lerobot_model(
+        base_probe,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        fold_layers=fold_layers,
+        dtype_override=dtype,
+        height=height,
+        width=width,
       )
     else:
       raw_preprocessor: dict[str, Any] | None = None
@@ -1087,8 +1114,11 @@ def trace_components(
       if probe.repo_kind == "gguf" or probe.is_jax_only:
         raise ValueError(format_unsupported_repo_error(probe))
       if probe.repo_kind == "lerobot":
-        raise ImportError(format_unsupported_repo_error(probe))
-      if probe.repo_kind == "diffusers":
+        from llm_dag_tracer.lerobot_loader import _require_lerobot
+
+        _require_lerobot(probe)
+        target_components = ["policy"]
+      elif probe.repo_kind == "diffusers":
         from llm_dag_tracer.diffusers_loader import (
           _require_diffusers,
           list_diffusers_traceable_components,

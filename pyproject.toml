@@ -18,6 +18,13 @@ dependencies = [
 diffusers = [
   "diffusers>=0.32",
 ]
+lerobot = [
+  "lerobot>=0.4",
+]
+all = [
+  "diffusers>=0.32",
+  "lerobot>=0.4",
+]
 dev = [
   "pytest>=8.0",
   "ruff>=0.8",

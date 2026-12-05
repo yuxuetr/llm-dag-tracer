@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import operator
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -798,6 +799,13 @@ def _extract_graph_ir(
   )
 
 
+# `init_params_on_meta()` patches `nn.Module.register_parameter` and `torch.export`
+# pushes/pops process-global PyTorch FakeTensorMode dispatch stacks while C++ ops
+# release the GIL; serialize tracing so multi-threaded callers (Python or Rust/PyO3)
+# never corrupt each other's mode stack.
+_TRACE_LOCK = threading.Lock()
+
+
 def trace_model(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
@@ -813,28 +821,29 @@ def trace_model(
   trust_remote_code: bool = False,
 ) -> GraphIR:
   """Traces a Hugging Face model config on meta device into a lossless GraphIR."""
-  prepared = prepare_meta_model(
-    model_source,
-    mode=mode,
-    component=component,
-    batch_size=batch_size,
-    seq_len=seq_len,
-    cache_len=cache_len,
-    fold_layers=fold_layers,
-    dtype_override=dtype,
-    attn_implementation=attn_implementation,
-    trust_remote_code=trust_remote_code,
-  )
-  ep, strategy, warnings = _export_program(prepared)
-  return _extract_graph_ir(
-    ep,
-    prepared,
-    mode=mode,
-    granularity=granularity,
-    batch_size=batch_size,
-    seq_len=seq_len,
-    cache_len=cache_len,
-    fold_layers=fold_layers,
-    export_strategy=strategy,
-    warnings=warnings,
-  )
+  with _TRACE_LOCK:
+    prepared = prepare_meta_model(
+      model_source,
+      mode=mode,
+      component=component,
+      batch_size=batch_size,
+      seq_len=seq_len,
+      cache_len=cache_len,
+      fold_layers=fold_layers,
+      dtype_override=dtype,
+      attn_implementation=attn_implementation,
+      trust_remote_code=trust_remote_code,
+    )
+    ep, strategy, warnings = _export_program(prepared)
+    return _extract_graph_ir(
+      ep,
+      prepared,
+      mode=mode,
+      granularity=granularity,
+      batch_size=batch_size,
+      seq_len=seq_len,
+      cache_len=cache_len,
+      fold_layers=fold_layers,
+      export_strategy=strategy,
+      warnings=warnings,
+    )

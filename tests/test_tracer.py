@@ -1,5 +1,7 @@
 """End-to-end tracer tests across GQA, Decode KV Cache, Hybrid, MoE, MLA, and Vision."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 from transformers import (
   DeepseekV3Config,
   Gemma3TextConfig,
@@ -414,3 +416,27 @@ def test_static_flops_and_activation_bytes_accounting() -> None:
   assert ir_folded.summary.full_flops == ir_full.summary.traced_flops
   assert ir_folded.summary.traced_activation_bytes > 0
   assert ir_folded.summary.full_activation_bytes >= ir_folded.summary.traced_activation_bytes
+
+
+def test_trace_model_is_thread_safe_under_concurrent_calls() -> None:
+  cfg = Qwen2Config(
+    hidden_size=128,
+    intermediate_size=256,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=512,
+    dtype="bfloat16",
+  )
+
+  def _run(mode: str) -> GraphIR:
+    return trace_model(cfg, mode=mode, seq_len=8, cache_len=16, fold_layers=True)
+
+  modes = ["prefill", "decode", "prefill", "decode"]
+  with ThreadPoolExecutor(max_workers=4) as pool:
+    results = list(pool.map(_run, modes))
+
+  assert len(results) == 4
+  for mode, ir in zip(modes, results, strict=True):
+    _assert_dag_invariants(ir)
+    assert ir.trace.mode == mode

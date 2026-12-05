@@ -151,6 +151,27 @@ llm-dag-tracer extract deepseek-ai/DeepSeek-V3 --mode both --with-node-data --js
 # Pure-Rust zero-Python inspection & validation (completes in milliseconds)
 llm-dag-tracer validate out/dsv3/graph_ir_prefill.json --strict-static
 llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json --json
+
+# List built-in transformers architectures and trace base operators directly (no HF repo needed)
+llm-dag-tracer archs --family causal-lm --filter Llama
+llm-dag-tracer extract --arch LlamaForCausalLM --granularity aten --mode both --format ir --stdout --compact
+
+# Custom unbuilt modeling_*.py repos (auto_map) — opt-in only, off by default
+llm-dag-tracer extract <local-or-hf-repo> --trust-remote-code -o out/custom
 ```
 
 Exit codes: `0` success, `1` runtime / trace / validation error (written to `stderr`), `2` CLI usage error.
+
+## Calibration, Sweep & Examples
+
+- **Lightweight offline CLI showcase**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir).
+- **Live Hugging Face golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`31` public repos / `57` graphs across LLM, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and all 6 LeRobot policies, plus `2` live GGUF/JAX negative checks and `3` optional `HF_TOKEN` gated entries):
+  ```bash
+  python3 scripts/calibrate.py --suite smoke     # fast cross-modality gate
+  python3 scripts/calibrate.py --suite full      # full 33-case ungated calibration
+  HF_TOKEN=... python3 scripts/calibrate.py --suite gated
+  ```
+- **Built-in `transformers` `CausalLM` sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all `204` built-in `CausalLM` architectures on `meta` (`185/204` `PASS` via `export_non_strict`, `8` `NEED_CONFIG_FIELD`, `11` `UNSUPPORTED_OP`, `166` unique ATen base ops on `transformers 5.26.0`; snapshot in [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md)):
+  ```bash
+  uv run python scripts/sweep_transformers.py --family causal-lm --granularity aten --mode prefill
+  ```

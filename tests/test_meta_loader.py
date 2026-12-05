@@ -189,3 +189,150 @@ def test_quantization_metadata_and_storage_estimate() -> None:
   assert prep_awq.metadata.quantization.group_size == 128
   assert prep_awq.estimated_quantized_param_bytes is not None
   assert prep_awq.estimated_quantized_param_bytes < prep_fp8.estimated_quantized_param_bytes
+
+
+def test_folding_readonly_properties_and_heterogeneous_configs() -> None:
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer.tracer import trace_model
+
+  def unique_params(cfg: object) -> int:
+    with torch.device("meta"):
+      mod = AutoModelForCausalLM.from_config(cfg)  # type: ignore[arg-type]
+    seen: set[int] = set()
+    total = 0
+    for param in mod.parameters():
+      pid = id(param)
+      if pid not in seen:
+        seen.add(pid)
+        total += int(param.numel())
+    return total
+
+  # Homogeneous read-only @property `layer_types` (SSM/hybrid stacks) fold to 1 layer cleanly.
+  for mt, overrides in (
+    ("mamba", {"num_hidden_layers": 4, "hidden_size": 64, "state_size": 8, "vocab_size": 128}),
+    (
+      "mamba2",
+      {
+        "num_hidden_layers": 4,
+        "hidden_size": 64,
+        "num_heads": 4,
+        "head_dim": 32,
+        "state_size": 16,
+        "n_groups": 1,
+        "chunk_size": 16,
+        "vocab_size": 128,
+      },
+    ),
+    (
+      "falcon_h1",
+      {
+        "num_hidden_layers": 4,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "mamba_d_ssm": 64,
+        "mamba_n_heads": 4,
+        "mamba_d_head": 16,
+        "mamba_d_state": 16,
+        "mamba_n_groups": 1,
+        "mamba_chunk_size": 16,
+        "vocab_size": 128,
+      },
+    ),
+  ):
+    cfg = AutoConfig.for_model(mt, **overrides)
+    ir = trace_model(cfg, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+    assert ir.trace.export_strategy == "export_non_strict"
+    assert ir.layer_folding.folded is True
+    assert ir.layer_folding.original_num_layers == 4
+    assert ir.layer_folding.traced_num_layers == 1
+    assert ir.summary.full_param_count == unique_params(cfg), f"param mismatch on {mt}"
+    assert all(-1 not in t.shape for n in ir.nodes for t in n.outputs)
+
+  # Hybrid read-only @property `layer_types` / `layers_block_type`:
+  # - When shrunk layer count naturally matches the property period (`period=2, offset=1`),
+  #   folding succeeds (`4 -> 2`) with exact parameter parity.
+  # - When the property cannot represent the shrunk archetype list (`period=4, offset=2`),
+  #   folding safely falls back to `folded=False` with exact parameter parity.
+  jamba_common = {
+    "num_hidden_layers": 4,
+    "expert_layer_period": 2,
+    "expert_layer_offset": 1,
+    "num_experts": 2,
+    "num_experts_per_tok": 1,
+    "hidden_size": 64,
+    "intermediate_size": 128,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "mamba_d_state": 8,
+    "mamba_expand": 2,
+    "mamba_dt_rank": 4,
+    "vocab_size": 128,
+  }
+  jamba_foldable = AutoConfig.for_model(
+    "jamba", attn_layer_period=2, attn_layer_offset=1, **jamba_common
+  )
+  jamba_f_ir = trace_model(jamba_foldable, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+  assert jamba_f_ir.layer_folding.folded is True
+  assert jamba_f_ir.layer_folding.traced_num_layers == 2
+  assert jamba_f_ir.summary.full_param_count == unique_params(jamba_foldable)
+
+  jamba_cfg = AutoConfig.for_model(
+    "jamba", attn_layer_period=4, attn_layer_offset=2, **jamba_common
+  )
+  jamba_ir = trace_model(jamba_cfg, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+  assert jamba_ir.layer_folding.folded is False
+  assert jamba_ir.summary.full_param_count == unique_params(jamba_cfg)
+  assert all(-1 not in t.shape for n in jamba_ir.nodes for t in n.outputs)
+
+  rec_cfg = AutoConfig.for_model(
+    "recurrent_gemma",
+    num_hidden_layers=4,
+    hidden_size=64,
+    intermediate_size=128,
+    lru_width=64,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    vocab_size=128,
+  )
+  rec_ir = trace_model(rec_cfg, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+  assert rec_ir.layer_folding.folded is False
+  assert rec_ir.summary.full_param_count == unique_params(rec_cfg)
+  assert all(-1 not in t.shape for n in rec_ir.nodes for t in n.outputs)
+
+  # transformers v5 heterogeneous per-layer config (gemma4_text) avoids
+  # AmbiguousGlobalPerLayerAttributeError and keeps exact unfolded param count.
+  g4_cfg = AutoConfig.for_model(
+    "gemma4_text",
+    num_hidden_layers=4,
+    layer_types=["sliding_attention", "sliding_attention", "sliding_attention", "full_attention"],
+    hidden_size=64,
+    intermediate_size=128,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    global_head_dim=32,
+    vocab_size=128,
+    hidden_size_per_layer_input=16,
+    vocab_size_per_layer_input=128,
+  )
+  g4_ir = trace_model(g4_cfg, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+  assert g4_ir.layer_folding.folded is False
+  assert g4_ir.summary.full_param_count == unique_params(g4_cfg)
+
+  # List-valued intermediate_size (e.g. gemma3n_text) normalizes to None in ModelMetadata.
+  g3n_cfg = AutoConfig.for_model("gemma3n_text")
+  assert isinstance(g3n_cfg.intermediate_size, list)
+  prep_g3n = prepare_meta_model(g3n_cfg, fold_layers=True)
+  assert prep_g3n.metadata.intermediate_size is None
+
+  # RWKV divides by (num_hidden_layers - 1) inside _init_weights when folded to 1;
+  # verify clean unfolded tracing with exact param count.
+  rwkv_cfg = AutoConfig.for_model(
+    "rwkv", num_hidden_layers=2, hidden_size=64, intermediate_size=128, vocab_size=128
+  )
+  rwkv_ir = trace_model(rwkv_cfg, mode="prefill", seq_len=8, fold_layers=False, enrich=False)
+  assert rwkv_ir.summary.full_param_count == unique_params(rwkv_cfg)

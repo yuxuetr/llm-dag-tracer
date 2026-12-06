@@ -447,3 +447,70 @@ def test_multifamily_routing_package_fallback_and_layer_folding_parity() -> None
   bart_ir = trace_model(bart_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
   assert bart_ir.layer_folding.folded is False
   assert bart_ir.summary.full_param_count == full_params(bart_cfg)
+
+
+def test_v5_moe_folding_parity_and_seq2seq_encoder_routing() -> None:
+  """Verifies transformers v5 mlp_layer_types/indexer_types/no_rope folding parity and encoder-decoder routing."""
+  from llm_dag_tracer import resolve_builtin_arch_config, trace_model
+
+  # 1. Exact folded vs unfolded parameter parity across v5 MoE & special layer stacks.
+  parity_cases = (
+    ("causal-lm", "deepseek_v32", True),
+    ("causal-lm", "glm4_moe_lite", True),
+    ("causal-lm", "afmoe", True),
+    ("causal-lm", "ernie4_5_moe", True),
+    ("vlm", "ernie4_5_vl_moe", True),
+    ("causal-lm", "longcat_flash", True),
+    ("causal-lm", "hy_v4", True),
+    ("vlm", "mistral_large4", True),
+    ("causal-lm", "kolibri1_1", False),
+    ("causal-lm", "xlstm", True),
+    ("causal-lm", "mllama", True),
+    ("causal-lm", "git", True),
+    ("causal-lm", "hrm_text", False),
+    ("speech", "seamless_m4t", True),
+    ("seq2seq", "umt5", True),
+    ("masked-lm", "modernbert", True),
+    ("masked-lm", "xlm", True),
+    ("masked-lm", "reformer", True),
+  )
+  for fam, mt, expect_folded in parity_cases:
+    cfg, _ = resolve_builtin_arch_config(mt, family=fam)
+    pf = prepare_meta_model(cfg, component="auto", fold_layers=True)
+    pu = prepare_meta_model(cfg, component="auto", fold_layers=False)
+    assert pf.folding.folded is expect_folded, f"{fam}/{mt}: folded={pf.folding.folded}"
+    assert pf.full_param_count == pu.full_param_count, (
+      f"{fam}/{mt}: folded={pf.full_param_count} != unfolded={pu.full_param_count}"
+    )
+
+  # Confirm mlp_layer_types folding preserves both dense and sparse MoE layers in traced graph.
+  glm_lite_cfg, _ = resolve_builtin_arch_config("glm4_moe_lite", family="causal-lm")
+  glm_ir = trace_model(
+    glm_lite_cfg, component="auto", granularity="aten", seq_len=8, fold_layers=True, enrich=False
+  )
+  assert glm_ir.layer_folding.traced_num_layers == 2
+  assert "aten.topk.default" in glm_ir.summary.op_counts
+  assert glm_ir.summary.full_param_count == prepare_meta_model(
+    glm_lite_cfg, component="auto", fold_layers=False
+  ).full_param_count
+
+  # 2. Seq2Seq `.get_encoder()` extraction and composite `(encoder, decoder)` auto-routing.
+  enc_dec_cases = (
+    ("seq2seq", "m2m_100", "text"),
+    ("seq2seq", "pegasus_x", "text"),
+    ("seq2seq", "t5gemma", "text"),
+    ("seq2seq", "t5gemma2", "text"),
+    ("seq2seq", "fsmt", "text"),
+    ("seq2seq", "encoder-decoder", "text"),
+    ("vlm", "vision-encoder-decoder", "vision"),
+    ("speech", "speech-encoder-decoder", "audio"),
+  )
+  for fam, mt, expect_comp in enc_dec_cases:
+    cfg, _ = resolve_builtin_arch_config(mt, family=fam)
+    ir = trace_model(cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
+    assert ir.model.component == expect_comp, f"{fam}/{mt}: component={ir.model.component}"
+    assert ir.trace.export_strategy == "export_non_strict", f"{fam}/{mt}"
+    assert all(-1 not in t.shape for n in ir.nodes for t in n.outputs), f"{fam}/{mt}"
+    assert ir.summary.full_param_count == prepare_meta_model(
+      cfg, component="auto", fold_layers=False
+    ).full_param_count, f"{fam}/{mt} param parity"

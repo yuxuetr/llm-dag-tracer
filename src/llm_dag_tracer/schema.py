@@ -118,6 +118,10 @@ _FOLDABLE_LAYER_TOKENS: frozenset[str] = frozenset({
   "decoder_layers",
   "transformer_blocks",
   "single_transformer_blocks",
+  "attentions",
+  "ffns",
+  "layer_norm1",
+  "layer_norm2",
 })
 
 _NON_FOLDED_PARENT_MARKERS: tuple[str, ...] = (
@@ -126,6 +130,7 @@ _NON_FOLDED_PARENT_MARKERS: tuple[str, ...] = (
   "feature_extractor",
   "conv_layers",
   "subsampling",
+  "adapter",
 )
 
 

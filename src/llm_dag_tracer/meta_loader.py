@@ -28,6 +28,7 @@ from transformers import (
   PretrainedConfig,
   PreTrainedModel,
   T5EncoderModel,
+  UMT5EncoderModel,
 )
 from transformers.cache_utils import (
   CacheLayerMixin,
@@ -36,6 +37,7 @@ from transformers.cache_utils import (
 )
 
 from llm_dag_tracer.schema import (
+  _FOLDABLE_LAYER_TOKENS,
   LayerFoldingInfo,
   LayerGroupMapping,
   ModelMetadata,
@@ -761,6 +763,20 @@ def select_component_config(
         return _inherit_root_dtype(enc_sub, root_config), "audio"
     if component == "auto" and _is_standalone_audio_config(root_config):
       return copy.deepcopy(root_config), "audio"
+    if component == "auto":
+      enc_sub = getattr(root_config, "encoder", None)
+      dec_sub = getattr(root_config, "decoder", None)
+      if isinstance(enc_sub, PretrainedConfig) and isinstance(dec_sub, PretrainedConfig):
+        from transformers.models.auto.modeling_auto import MODEL_MAPPING_NAMES
+
+        enc_mt = str(getattr(enc_sub, "model_type", ""))
+        if enc_mt in MODEL_MAPPING_NAMES:
+          inherited = _inherit_root_dtype(enc_sub, root_config)
+          if _is_standalone_vision_config(inherited):
+            return inherited, "vision"
+          if _is_standalone_audio_config(inherited):
+            return inherited, "audio"
+          return inherited, "text"
     if _is_t5_family_config(root_config):
       return copy.deepcopy(root_config), "text_encoder"
     return copy.deepcopy(root_config), "text"
@@ -811,15 +827,26 @@ def _try_set_layer_sequence(
 
 
 def _get_num_layers(config: PretrainedConfig) -> int:
+  # Prefer concrete instance attributes over computed @property aliases
+  # (e.g. LongcatFlashConfig exposes num_hidden_layers = num_layers * 2 as a property).
+  for attr in ("num_hidden_layers", "num_layers", "n_layer"):
+    if attr in config.__dict__:
+      val = config.__dict__[attr]
+      if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return int(val)
+  fallback = 0
   for attr in ("num_hidden_layers", "num_layers", "n_layer"):
     val = _safe_cfg_int(config, attr)
     if val is not None and val > 0:
-      return val
-  return 0
+      if not _is_readonly_property(config, attr):
+        return val
+      if fallback == 0:
+        fallback = val
+  return fallback
 
 
 def _get_num_experts(config: PretrainedConfig) -> int | None:
-  for attr in ("num_experts", "num_local_experts", "n_routed_experts"):
+  for attr in ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts"):
     val = _safe_cfg_int(config, attr)
     if val is not None and val > 0:
       return val
@@ -827,31 +854,72 @@ def _get_num_experts(config: PretrainedConfig) -> int | None:
 
 
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
+  model_type = str(_safe_cfg_getattr(config, "model_type", ""))
   # Standard T5/mT5/LongT5 instantiate relative_attention_bias exclusively on block 0.
-  if str(_safe_cfg_getattr(config, "model_type", "")) in ("t5", "mt5", "longt5"):
+  if model_type in ("t5", "mt5", "longt5"):
     return "relative_bias_attention" if idx == 0 else "full_attention"
-  for seq_attr in ("layer_types", "layers_block_type"):
+  base_kind: str | None = None
+  for seq_attr in ("layer_types", "layers_block_type", "attn_layers"):
     seq = _safe_cfg_getattr(config, seq_attr, None)
-    if isinstance(seq, list) and idx < len(seq):
-      return str(seq[idx])
-  fullatt_indexes = _safe_cfg_getattr(config, "fullatt_block_indexes", None)
-  if isinstance(fullatt_indexes, (list, tuple, set)) and fullatt_indexes:
-    return "full_attention" if idx in fullatt_indexes else "window_attention"
-  if _safe_cfg_getattr(config, "use_sliding_window", False):
-    max_window_layers = _safe_cfg_int(config, "max_window_layers")
-    if max_window_layers is not None:
-      return "sliding_attention" if idx >= max_window_layers else "full_attention"
-    return "sliding_attention"
-  return "full_attention"
+    if isinstance(seq, (list, tuple)) and idx < len(seq):
+      base_kind = str(seq[idx])
+      break
+  if base_kind is None:
+    cross_layers = _safe_cfg_getattr(config, "cross_attention_layers", None)
+    if isinstance(cross_layers, (list, tuple, set)) and cross_layers:
+      base_kind = "cross_attention" if idx in cross_layers else "self_attention"
+  if base_kind is None:
+    fullatt_indexes = _safe_cfg_getattr(config, "fullatt_block_indexes", None)
+    if isinstance(fullatt_indexes, (list, tuple, set)) and fullatt_indexes:
+      base_kind = "full_attention" if idx in fullatt_indexes else "window_attention"
+  if base_kind is None:
+    if _safe_cfg_getattr(config, "use_sliding_window", False):
+      max_window_layers = _safe_cfg_int(config, "max_window_layers")
+      if max_window_layers is not None:
+        base_kind = "sliding_attention" if idx >= max_window_layers else "full_attention"
+      else:
+        base_kind = "sliding_attention"
+    else:
+      base_kind = "full_attention"
+  indexer_types = _safe_cfg_getattr(config, "indexer_types", None)
+  if (
+    isinstance(indexer_types, (list, tuple))
+    and idx < len(indexer_types)
+    and len({str(x) for x in indexer_types}) > 1
+  ):
+    base_kind = f"{base_kind}:idx={indexer_types[idx]}"
+  no_rope_layers = _safe_cfg_getattr(config, "no_rope_layers", None)
+  if (
+    isinstance(no_rope_layers, (list, tuple))
+    and idx < len(no_rope_layers)
+    and len({int(bool(x)) for x in no_rope_layers}) > 1
+  ):
+    base_kind = f"{base_kind}:rope={int(bool(no_rope_layers[idx]))}"
+  # ModernBERT omits attn_norm exclusively on layer 0.
+  if idx == 0 and model_type in ("modernbert", "modernvbert", "modernbert-decoder"):
+    return f"{base_kind}_layer0"
+  return base_kind
 
 
 def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
+  mlp_layer_types = _safe_cfg_getattr(config, "mlp_layer_types", None)
+  if isinstance(mlp_layer_types, (list, tuple)) and idx < len(mlp_layer_types):
+    return str(mlp_layer_types[idx])
   num_experts = _get_num_experts(config)
   if not num_experts or num_experts <= 1:
     return "dense"
-  first_k_dense = _safe_cfg_int(config, "first_k_dense_replace")
-  if first_k_dense is not None and idx < first_k_dense:
-    return "dense"
+  for dense_prefix_attr in ("first_k_dense_replace", "num_dense_layers"):
+    first_k_dense = _safe_cfg_int(config, dense_prefix_attr)
+    if first_k_dense is not None and idx < first_k_dense:
+      return "dense"
+  moe_start = _safe_cfg_int(config, "moe_layer_start_index")
+  if moe_start is not None:
+    moe_end = _safe_cfg_int(config, "moe_layer_end_index")
+    moe_interval = _safe_cfg_int(config, "moe_layer_interval") or 1
+    in_range = idx >= moe_start and (moe_end is None or idx <= moe_end)
+    if not in_range or (moe_interval > 1 and (idx - moe_start) % moe_interval != 0):
+      return "dense"
+    return "moe"
   mlp_only = _safe_cfg_getattr(config, "mlp_only_layers", None)
   if isinstance(mlp_only, (list, tuple, set)) and idx in mlp_only:
     return "dense"
@@ -863,7 +931,12 @@ def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
 
 def _has_kv_sharing(config: PretrainedConfig) -> bool:
   val = _safe_cfg_int(config, "num_kv_shared_layers")
-  return val is not None and val > 0
+  if val is not None and val > 0:
+    return True
+  kv_sources = _safe_cfg_getattr(config, "kv_source_layers", None)
+  if isinstance(kv_sources, (list, tuple)) and kv_sources:
+    return any(isinstance(src, int) and src != idx for idx, src in enumerate(kv_sources))
+  return False
 
 
 def _is_non_uniform_layer_stack(
@@ -881,6 +954,9 @@ def _is_non_uniform_layer_stack(
   if isinstance(depths, (list, tuple)) and len(depths) > 1:
     return True
   if _safe_cfg_getattr(config, "width_coefficient", None) is not None:
+    return True
+  # Hierarchical recurrent stack configs (e.g. hrm_text) repeat sub-stacks independent of num_hidden_layers.
+  if _safe_cfg_int(config, "num_layers_per_stack") is not None:
     return True
   if layer_attr is None:
     for enc_attr, dec_attr in (
@@ -993,11 +1069,25 @@ def plan_layer_folding(
     if layer_attr is not None:
       setattr(traced_cfg, layer_attr, traced_num)
     else:
-      for attr in ("num_hidden_layers", "num_layers", "n_layer"):
-        if _safe_cfg_int(traced_cfg, attr) is not None and not _is_readonly_property(
-          traced_cfg, attr
-        ):
-          setattr(traced_cfg, attr, traced_num)
+      dict_attrs = [
+        attr
+        for attr in ("num_hidden_layers", "num_layers", "n_layer")
+        if attr in traced_cfg.__dict__
+        and isinstance(traced_cfg.__dict__[attr], int)
+        and not isinstance(traced_cfg.__dict__[attr], bool)
+      ]
+      target_attrs = dict_attrs or [
+        attr
+        for attr in ("num_hidden_layers", "num_layers", "n_layer")
+        if _safe_cfg_int(traced_cfg, attr) is not None
+        and not _is_readonly_property(traced_cfg, attr)
+      ]
+      for attr in target_attrs:
+        setattr(traced_cfg, attr, traced_num)
+      if _safe_cfg_int(traced_cfg, "num_blocks") == num_layers and not _is_readonly_property(
+        traced_cfg, "num_blocks"
+      ):
+        traced_cfg.num_blocks = traced_num
   except (AttributeError, NotImplementedError, TypeError, ValueError):
     return _unfolded_result()
 
@@ -1012,6 +1102,40 @@ def plan_layer_folding(
     expected_lbt = [str(orig_block_types[groups[k][0]]) for k in order]
     if not _try_set_layer_sequence(traced_cfg, "layers_block_type", expected_lbt):
       return _unfolded_result()
+
+  orig_attn_layers = _safe_cfg_getattr(config, "attn_layers", None)
+  if (
+    isinstance(orig_attn_layers, (list, tuple))
+    and len(orig_attn_layers) == num_layers
+    and not _is_readonly_property(traced_cfg, "attn_layers")
+  ):
+    expected_al = [str(orig_attn_layers[groups[k][0]]) for k in order]
+    traced_cfg.attn_layers = (
+      tuple(expected_al) if isinstance(orig_attn_layers, tuple) else expected_al
+    )
+
+  orig_mlp_types = _safe_cfg_getattr(config, "mlp_layer_types", None)
+  if isinstance(orig_mlp_types, list) and len(orig_mlp_types) == num_layers:
+    expected_mlt = [str(orig_mlp_types[groups[k][0]]) for k in order]
+    if not _try_set_layer_sequence(traced_cfg, "mlp_layer_types", expected_mlt):
+      return _unfolded_result()
+
+  orig_indexer_types = _safe_cfg_getattr(config, "indexer_types", None)
+  if isinstance(orig_indexer_types, list) and len(orig_indexer_types) == num_layers:
+    expected_it = [str(orig_indexer_types[groups[k][0]]) for k in order]
+    if not _try_set_layer_sequence(traced_cfg, "indexer_types", expected_it):
+      return _unfolded_result()
+
+  orig_no_rope = _safe_cfg_getattr(config, "no_rope_layers", None)
+  if (
+    isinstance(orig_no_rope, (list, tuple))
+    and len(orig_no_rope) == num_layers
+    and not _is_readonly_property(traced_cfg, "no_rope_layers")
+  ):
+    expected_nr = [orig_no_rope[groups[k][0]] for k in order]
+    traced_cfg.no_rope_layers = (
+      tuple(expected_nr) if isinstance(orig_no_rope, tuple) else expected_nr
+    )
 
   orig_hybrid_ids = _safe_cfg_getattr(config, "hybrid_layer_ids", None)
   if (
@@ -1029,10 +1153,21 @@ def plan_layer_folding(
       i for i, k in enumerate(order) if attn_by_key[k] == "full_attention"
     ]
 
+  if isinstance(_safe_cfg_getattr(traced_cfg, "cross_attention_layers", None), list):
+    traced_cfg.cross_attention_layers = [
+      i for i, k in enumerate(order) if attn_by_key[k] == "cross_attention"
+    ]
+
   # Align MoE vs dense layer assignment flags to the folded representative indices.
   dense_indices = [i for i, k in enumerate(order) if ffn_by_key[k] == "dense"]
-  moe_indices = [i for i, k in enumerate(order) if ffn_by_key[k] == "moe"]
+  moe_indices = [i for i, k in enumerate(order) if ffn_by_key[k] != "dense"]
   if moe_indices:
+    leading_dense = 0
+    for i, k in enumerate(order):
+      if ffn_by_key[k] == "dense":
+        leading_dense = i + 1
+      else:
+        break
     if _safe_cfg_getattr(traced_cfg, "decoder_sparse_step", None) is not None and not _is_readonly_property(
       traced_cfg, "decoder_sparse_step"
     ):
@@ -1041,17 +1176,23 @@ def plan_layer_folding(
       traced_cfg, "mlp_only_layers"
     ):
       traced_cfg.mlp_only_layers = dense_indices
-    if _safe_cfg_getattr(traced_cfg, "first_k_dense_replace", None) is not None and not _is_readonly_property(
-      traced_cfg, "first_k_dense_replace"
+    for dense_prefix_attr in ("first_k_dense_replace", "num_dense_layers"):
+      if _safe_cfg_getattr(traced_cfg, dense_prefix_attr, None) is not None and not _is_readonly_property(
+        traced_cfg, dense_prefix_attr
+      ):
+        setattr(traced_cfg, dense_prefix_attr, leading_dense)
+    if _safe_cfg_int(traced_cfg, "moe_layer_start_index") is not None and not _is_readonly_property(
+      traced_cfg, "moe_layer_start_index"
     ):
-      # Use contiguous leading dense prefix if dense layers come first.
-      leading_dense = 0
-      for i, k in enumerate(order):
-        if ffn_by_key[k] == "dense":
-          leading_dense = i + 1
-        else:
-          break
-      traced_cfg.first_k_dense_replace = leading_dense
+      traced_cfg.moe_layer_start_index = moe_indices[0]
+      if _safe_cfg_int(traced_cfg, "moe_layer_end_index") is not None and not _is_readonly_property(
+        traced_cfg, "moe_layer_end_index"
+      ):
+        traced_cfg.moe_layer_end_index = moe_indices[-1]
+      if _safe_cfg_int(traced_cfg, "moe_layer_interval") is not None and not _is_readonly_property(
+        traced_cfg, "moe_layer_interval"
+      ):
+        traced_cfg.moe_layer_interval = 1
 
   return traced_cfg, LayerFoldingInfo(
     folded=True,
@@ -1182,6 +1323,28 @@ def compute_param_stats(
   quant_bytes_acc = 0
   quant_bits = quantization.bits if quantization is not None else None
 
+  # Skip embedded auxiliary layer stacks that were not shrunk during folding
+  # (e.g. image_encoder / audio_embed / protein_encoder kept inside a text model).
+  unfolded_prefixes: set[str] = set()
+  if folding.folded:
+    traced_per_token: dict[str | None, int] = {}
+    for m in folding.mappings:
+      tok = m.archetype.split("|", 1)[0] if "|" in m.archetype else None
+      if tok not in _FOLDABLE_LAYER_TOKENS:
+        tok = None
+      traced_per_token[tok] = traced_per_token.get(tok, 0) + 1
+    for mod in modules:
+      for fqn, _ in mod.named_parameters():
+        seg = find_folded_layer_segment(fqn)
+        if seg is None:
+          continue
+        prefix, layer_idx, token, _ = seg
+        expected = traced_per_token.get(
+          token, traced_per_token.get(None, folding.traced_num_layers)
+        )
+        if layer_idx >= expected:
+          unfolded_prefixes.add(prefix)
+
   for mod in modules:
     for fqn, param in mod.named_parameters():
       pid = id(param)
@@ -1198,7 +1361,7 @@ def compute_param_stats(
       scale = 1
       if folding.folded:
         seg = find_folded_layer_segment(fqn)
-        if seg is not None:
+        if seg is not None and seg[0] not in unfolded_prefixes:
           scale = lookup_folded_repeat(folding, seg[2], seg[1])
       full_count += numel * scale
       full_bytes += nbytes * scale
@@ -2466,7 +2629,10 @@ def prepare_meta_model(
   if is_seq2seq_decoder:
     layer_attr = "decoder_layers"
   elif is_seq2seq_encoder:
-    layer_attr = "encoder_layers"
+    if _safe_cfg_int(comp_cfg, "speech_encoder_layers") is not None:
+      layer_attr = "speech_encoder_layers"
+    else:
+      layer_attr = "encoder_layers"
 
   traced_cfg, folding = plan_layer_folding(
     comp_cfg, fold_layers=fold_layers, layer_attr=layer_attr
@@ -2504,12 +2670,14 @@ def prepare_meta_model(
         else (AutoModelForCausalLM, AutoModel)
       )
       model_opt: nn.Module | None = None
+      used_auto_cls: Any = None
       last_exc: ValueError | None = None
       for auto_cls in auto_order:
         try:
           model_opt = _call_from_config_with_attn_fallback(
             auto_cls, traced_cfg, trust_remote_code=trust_remote_code
           )
+          used_auto_cls = auto_cls
           break
         except ValueError as exc:
           if "Unrecognized configuration class" not in str(exc):
@@ -2520,12 +2688,23 @@ def prepare_meta_model(
       if model_opt is None:
         assert last_exc is not None
         raise last_exc
+      if (
+        used_auto_cls is AutoModel
+        and getattr(traced_cfg, "is_encoder_decoder", False)
+        and hasattr(model_opt, "get_encoder")
+      ):
+        enc_sub = model_opt.get_encoder()
+        if isinstance(enc_sub, nn.Module):
+          model_opt = enc_sub.eval()
       model = model_opt
       param_targets = model
     elif resolved_component == "text_encoder":
       if _is_t5_family_config(traced_cfg):
         traced_cfg._attn_implementation = "eager"
-        model = T5EncoderModel(traced_cfg).eval()
+        if str(getattr(traced_cfg, "model_type", "")) == "umt5":
+          model = UMT5EncoderModel(traced_cfg).eval()
+        else:
+          model = T5EncoderModel(traced_cfg).eval()
       else:
         model = _call_from_config_with_attn_fallback(
           AutoModel, traced_cfg, trust_remote_code=trust_remote_code

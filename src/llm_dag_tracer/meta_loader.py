@@ -940,9 +940,9 @@ def _has_kv_sharing(config: PretrainedConfig) -> bool:
 
 
 def _is_non_uniform_layer_stack(
-  config: PretrainedConfig, *, layer_attr: str | None
+  config: PretrainedConfig, *, layer_attr: str | None, num_layers: int = 0
 ) -> bool:
-  """Returns True for hierarchical multi-stage backbones or unsplit dual encoder/decoder stacks."""
+  """Returns True for hierarchical, weight-shared, looped, or dual unsplit stacks."""
   hidden_sizes = _safe_cfg_getattr(config, "hidden_sizes", None)
   if (
     isinstance(hidden_sizes, (list, tuple))
@@ -957,6 +957,19 @@ def _is_non_uniform_layer_stack(
     return True
   # Hierarchical recurrent stack configs (e.g. hrm_text) repeat sub-stacks independent of num_hidden_layers.
   if _safe_cfg_int(config, "num_layers_per_stack") is not None:
+    return True
+  # Cross-layer weight sharing (e.g. ALBERT: num_hidden_groups < num_hidden_layers)
+  # loops over shared layer groups, so shrinking num_hidden_layers drops forward FLOPs.
+  num_hidden_groups = _safe_cfg_int(config, "num_hidden_groups")
+  if num_hidden_groups is not None and 0 < num_hidden_groups < num_layers:
+    return True
+  # Looped transformer stacks (e.g. inkling2_loop) repeat an inner layer span with extra loop gates.
+  loop_passes = _safe_cfg_int(config, "loop_num_passes")
+  if loop_passes is not None and loop_passes > 1:
+    return True
+  # Periodic extra cross-attention aligner blocks (e.g. evolla) break uniform layer folding.
+  aligner_layers = _safe_cfg_int(config, "aligner_num_add_layers")
+  if aligner_layers is not None and aligner_layers > 0:
     return True
   if layer_attr is None:
     for enc_attr, dec_attr in (
@@ -1018,7 +1031,7 @@ def plan_layer_folding(
     or num_layers == 1
     or _has_kv_sharing(config)
     or bool(_safe_cfg_getattr(config, "is_heterogeneous", False))
-    or _is_non_uniform_layer_stack(config, layer_attr=layer_attr)
+    or _is_non_uniform_layer_stack(config, layer_attr=layer_attr, num_layers=num_layers)
   ):
     return _unfolded_result()
 

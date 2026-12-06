@@ -514,3 +514,39 @@ def test_v5_moe_folding_parity_and_seq2seq_encoder_routing() -> None:
     assert ir.summary.full_param_count == prepare_meta_model(
       cfg, component="auto", fold_layers=False
     ).full_param_count, f"{fam}/{mt} param parity"
+
+
+def test_shared_looped_and_aligner_stacks_skip_folding() -> None:
+  """Verifies cross-layer shared (ALBERT), looped (inkling2_loop), and aligner (evolla) stacks."""
+  from llm_dag_tracer import resolve_builtin_arch_config, trace_model
+
+  # 1. ALBERT shares 1 albert_layer_group across 12 forward passes; skipping folding preserves FLOPs.
+  albert_cfg, _ = resolve_builtin_arch_config("albert", family="masked-lm")
+  albert_cfg.num_hidden_layers = 4
+  albert_cfg.hidden_size = 64
+  albert_cfg.intermediate_size = 128
+  albert_cfg.num_attention_heads = 4
+  albert_cfg.embedding_size = 32
+  albert_cfg.vocab_size = 128
+  albert_f = trace_model(
+    albert_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False
+  )
+  albert_u = trace_model(
+    albert_cfg, component="auto", seq_len=8, fold_layers=False, enrich=False
+  )
+  assert albert_f.layer_folding.folded is False
+  assert albert_f.layer_folding.traced_num_layers == 4
+  assert albert_f.summary.full_flops == albert_u.summary.full_flops
+  assert albert_f.summary.full_param_count == albert_u.summary.full_param_count
+
+  # 2. Looped inner span (`loop_num_passes > 1`) & periodic aligner (`aligner_num_add_layers > 0`).
+  for fam, mt in (
+    ("causal-lm", "inkling2_loop_text"),
+    ("vlm", "inkling2_loop"),
+    ("vlm", "evolla"),
+  ):
+    cfg, _ = resolve_builtin_arch_config(mt, family=fam)
+    pf = prepare_meta_model(cfg, component="auto", fold_layers=True)
+    pu = prepare_meta_model(cfg, component="auto", fold_layers=False)
+    assert pf.folding.folded is False, mt
+    assert pf.full_param_count == pu.full_param_count, mt

@@ -1647,6 +1647,37 @@ class VisionWrapper(nn.Module):
     return out[0]
 
 
+class PatchifiedVisionWrapper(nn.Module):
+  """Wrapper for patchified NaFlex vision towers (e.g. SigLIP2) requiring mask & spatial shapes."""
+
+  def __init__(self, model: nn.Module, grid_h: int, grid_w: int) -> None:
+    super().__init__()
+    self.m = model
+    self._grid_h = grid_h
+    self._grid_w = grid_w
+
+  def forward(
+    self,
+    pixel_values: torch.Tensor,
+    pixel_attention_mask: torch.Tensor,
+  ) -> torch.Tensor:
+    spatial_shapes = torch.tensor(
+      [[self._grid_h, self._grid_w]] * pixel_values.shape[0],
+      dtype=torch.long,
+      device=pixel_values.device,
+    )
+    out = self.m(
+      pixel_values=pixel_values,
+      pixel_attention_mask=pixel_attention_mask,
+      spatial_shapes=spatial_shapes,
+    )
+    for attr in ("last_hidden_state", "pooler_output", "logits"):
+      val = getattr(out, attr, None)
+      if isinstance(val, torch.Tensor):
+        return val
+    return out if isinstance(out, torch.Tensor) else out[0]
+
+
 def _scalar_int(val: Any, default: int) -> int:
   if isinstance(val, (list, tuple)) and val:
     return int(val[0])
@@ -2966,6 +2997,38 @@ def prepare_meta_model(
         example_inputs=(hidden_states,),
         input_names=["hidden_states"],
         output_names=["pooler_output"],
+        metadata=metadata,
+        folding=folding,
+        traced_param_count=traced_count,
+        traced_param_bytes=traced_bytes,
+        full_param_count=full_count,
+        full_param_bytes=full_bytes,
+        estimated_quantized_param_bytes=estimated_quant_bytes,
+        warnings=warnings,
+        root_config=root_cfg,
+      )
+
+    if "pixel_attention_mask" in sig_params and "spatial_shapes" in sig_params:
+      patch_size = _scalar_int(getattr(traced_cfg, "patch_size", 16), 16)
+      channels = _scalar_int(
+        getattr(traced_cfg, "num_channels", getattr(traced_cfg, "in_channels", 3)), 3
+      )
+      num_patches = _scalar_int(getattr(traced_cfg, "num_patches", 256), 256)
+      grid_side = max(1, math.isqrt(num_patches))
+      if grid_side * grid_side != num_patches:
+        num_patches = grid_side * grid_side
+      patch_dim = channels * patch_size * patch_size
+      pixel_values = torch.empty(
+        (batch_size, num_patches, patch_dim), dtype=target_dtype, device="meta"
+      )
+      pixel_attention_mask = torch.empty(
+        (batch_size, num_patches), dtype=torch.long, device="meta"
+      )
+      return PreparedModel(
+        wrapper=PatchifiedVisionWrapper(model, grid_side, grid_side),
+        example_inputs=(pixel_values, pixel_attention_mask),
+        input_names=["pixel_values", "pixel_attention_mask"],
+        output_names=["last_hidden_state"],
         metadata=metadata,
         folding=folding,
         traced_param_count=traced_count,

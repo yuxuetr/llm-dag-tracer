@@ -550,3 +550,46 @@ def test_shared_looped_and_aligner_stacks_skip_folding() -> None:
     pu = prepare_meta_model(cfg, component="auto", fold_layers=False)
     assert pf.folding.folded is False, mt
     assert pf.full_param_count == pu.full_param_count, mt
+
+
+def test_siglip2_patchified_vision_wrapper() -> None:
+  """Verifies NaFlex patchified vision tracing (`pixel_attention_mask` + `spatial_shapes`)."""
+  from transformers import Siglip2Config, Siglip2VisionConfig
+
+  from llm_dag_tracer import resolve_builtin_arch_config, trace_model
+
+  tiny_vis = Siglip2VisionConfig(
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=3,
+    num_attention_heads=4,
+    num_channels=3,
+    patch_size=8,
+    num_patches=16,
+  )
+  builtin_cfg, _ = resolve_builtin_arch_config("siglip2", family="vision")
+  builtin_cfg.vision_config.num_hidden_layers = 3
+  builtin_cfg.vision_config.hidden_size = 64
+  builtin_cfg.vision_config.intermediate_size = 128
+  builtin_cfg.vision_config.num_attention_heads = 4
+  builtin_cfg.vision_config.num_patches = 16
+  builtin_cfg.vision_config.patch_size = 8
+
+  for cfg, comp in (
+    (builtin_cfg, "auto"),
+    (tiny_vis, "auto"),
+    (Siglip2Config(vision_config=tiny_vis.to_dict()), "vision"),
+  ):
+    ir_f = trace_model(cfg, component=comp, fold_layers=True, enrich=False)
+    ir_u = trace_model(cfg, component=comp, fold_layers=False, enrich=False)
+    assert ir_f.model.component == "vision"
+    assert ir_f.trace.export_strategy == "export_non_strict"
+    assert ir_f.layer_folding.folded is True
+    assert ir_f.layer_folding.traced_num_layers == 1
+    assert ir_f.layer_folding.original_num_layers == 3
+    assert [inp.name for inp in ir_f.inputs] == ["pixel_values", "pixel_attention_mask"]
+    assert ir_f.inputs[0].shape == [1, 16, 3 * 8 * 8]
+    assert ir_f.inputs[1].shape == [1, 16]
+    assert all(-1 not in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs))
+    assert ir_f.summary.full_param_count == ir_u.summary.full_param_count
+    assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0

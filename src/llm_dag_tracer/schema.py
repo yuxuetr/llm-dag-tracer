@@ -111,6 +111,7 @@ def tensor_bytes(shape: list[int], dtype: str) -> int:
 
 _FOLDABLE_LAYER_TOKENS: frozenset[str] = frozenset({
   "layers",
+  "layer",
   "h",
   "blocks",
   "block",
@@ -124,6 +125,7 @@ _NON_FOLDED_PARENT_MARKERS: tuple[str, ...] = (
   "quantizer",
   "feature_extractor",
   "conv_layers",
+  "subsampling",
 )
 
 
@@ -141,7 +143,7 @@ def find_folded_layer_segment(fqn: str) -> tuple[str, int, str, int] | None:
     nxt = parts[i + 1]
     parent = parts[i - 1].lower() if i > 0 else ""
     if token in _FOLDABLE_LAYER_TOKENS and nxt.isdigit():
-      if token == "block" and saw_layers:
+      if token in ("block", "layer") and saw_layers:
         pos += len(token) + 1
         continue
       if any(marker in parent for marker in _NON_FOLDED_PARENT_MARKERS):
@@ -168,7 +170,7 @@ def match_folded_layer_namespace(namespace: str) -> tuple[int, str, str] | None:
     token, suffix = seg.rsplit(".", 1)
     if token not in _FOLDABLE_LAYER_TOKENS or not suffix.isdigit():
       continue
-    if token == "block" and saw_layers:
+    if token in ("block", "layer") and saw_layers:
       continue
     parent = parts[pos - 1].lower() if pos > 0 else ""
     if any(marker in parent for marker in _NON_FOLDED_PARENT_MARKERS):

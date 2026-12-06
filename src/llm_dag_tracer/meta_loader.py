@@ -21,9 +21,12 @@ from transformers import (
   AutoConfig,
   AutoModel,
   AutoModelForCausalLM,
+  AutoModelForImageClassification,
+  AutoModelForMaskedLM,
   AutoModelForSpeechSeq2Seq,
   MusicgenForCausalLM,
   PretrainedConfig,
+  PreTrainedModel,
   T5EncoderModel,
 )
 from transformers.cache_utils import (
@@ -143,6 +146,7 @@ def resolve_builtin_arch_config(
   name: str,
   *,
   model_id: str | None = None,
+  family: BuiltinArchFamily | None = None,
 ) -> tuple[PretrainedConfig, str]:
   """Instantiates a default built-in `transformers` config from `model_type` or class name."""
   from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
@@ -155,7 +159,16 @@ def resolve_builtin_arch_config(
 
   mappings = _builtin_family_mappings()
   base_map = dict(MODEL_MAPPING_NAMES)
-  search_maps: list[dict[str, Any]] = [mappings[f] for f in _BUILTIN_FAMILY_ORDER]
+  if family is not None and family != "all":
+    if family not in mappings:
+      valid = ", ".join((*_BUILTIN_FAMILY_ORDER, "all"))
+      raise ValueError(f"Unsupported architecture family {family!r}. Choose from: {valid}.")
+    search_maps: list[dict[str, Any]] = [
+      mappings[family],
+      *(mappings[f] for f in _BUILTIN_FAMILY_ORDER if f != family),
+    ]
+  else:
+    search_maps = [mappings[f] for f in _BUILTIN_FAMILY_ORDER]
   search_maps.append(base_map)
 
   matched_model_type: str | None = None
@@ -435,10 +448,39 @@ def load_config(
     raise
 
 
-def _is_standalone_vision_config(cfg: PretrainedConfig) -> bool:
-  return (hasattr(cfg, "image_size") or hasattr(cfg, "patch_size")) and not hasattr(
-    cfg, "vocab_size"
+_IMAGE_CLS_NON_PIXEL_MODEL_TYPES: frozenset[str] = frozenset({
+  "imagegpt",
+  "perceiver",
+})
+
+
+def _is_image_classification_arch(cfg: PretrainedConfig) -> bool:
+  model_type = str(getattr(cfg, "model_type", ""))
+  if model_type in _IMAGE_CLS_NON_PIXEL_MODEL_TYPES:
+    return False
+  archs = getattr(cfg, "architectures", None)
+  return isinstance(archs, (list, tuple)) and any(
+    isinstance(a, str) and a.endswith("ForImageClassification") for a in archs
   )
+
+
+def _is_masked_lm_arch(cfg: PretrainedConfig) -> bool:
+  archs = getattr(cfg, "architectures", None)
+  return isinstance(archs, (list, tuple)) and any(
+    isinstance(a, str) and a.endswith("ForMaskedLM") for a in archs
+  )
+
+
+def _is_standalone_vision_config(cfg: PretrainedConfig) -> bool:
+  if _is_standalone_audio_config(cfg):
+    return False
+  if _is_image_classification_arch(cfg):
+    return _find_nested_subconfig(cfg, "vision_config") is None
+  return (
+    hasattr(cfg, "image_size")
+    or hasattr(cfg, "patch_size")
+    or hasattr(cfg, "num_channels")
+  ) and not hasattr(cfg, "vocab_size")
 
 
 _MEL_AUDIO_MODEL_TYPES: frozenset[str] = frozenset({
@@ -499,11 +541,25 @@ def _is_waveform_codec_config(cfg: PretrainedConfig) -> bool:
 
 
 def _is_waveform_encoder_config(cfg: PretrainedConfig) -> bool:
+  if str(getattr(cfg, "model_type", "")) == "moonshine":
+    return True
   return (
     hasattr(cfg, "conv_dim")
     and hasattr(cfg, "conv_kernel")
     and hasattr(cfg, "conv_stride")
   )
+
+
+def _find_audio_subconfig(root_config: PretrainedConfig) -> PretrainedConfig | None:
+  for attr in ("audio_config", "audio_encoder"):
+    sub = _find_nested_subconfig(root_config, attr)
+    if sub is not None:
+      return sub
+  if not _is_waveform_codec_config(root_config):
+    enc = getattr(root_config, "encoder_config", None)
+    if isinstance(enc, PretrainedConfig) and _is_standalone_audio_config(enc):
+      return enc
+  return None
 
 
 def _is_standalone_audio_config(cfg: PretrainedConfig) -> bool:
@@ -593,7 +649,7 @@ def list_traceable_components(root_config: PretrainedConfig) -> list[str]:
       break
   if _find_nested_subconfig(root_config, "vision_config") is not None:
     multi.append("vision")
-  if _find_nested_subconfig(root_config, "audio_config") is not None:
+  if _find_audio_subconfig(root_config) is not None:
     multi.append("audio")
   if isinstance(getattr(root_config, "dit_config", None), PretrainedConfig):
     multi.append("action_expert")
@@ -618,10 +674,9 @@ def select_component_config(
     )
 
   if component in ("audio", "audio_encoder"):
-    for attr in ("audio_config", "audio_encoder"):
-      sub = _find_nested_subconfig(root_config, attr)
-      if sub is not None:
-        return _inherit_root_dtype(sub, root_config), component
+    sub = _find_audio_subconfig(root_config)
+    if sub is not None:
+      return _inherit_root_dtype(sub, root_config), component
     if _is_standalone_audio_config(root_config):
       return copy.deepcopy(root_config), component
     raise ValueError(
@@ -643,10 +698,9 @@ def select_component_config(
       return copy.deepcopy(root_config), "encoder"
     if _is_t5_family_config(root_config):
       return copy.deepcopy(root_config), "text_encoder"
-    for attr in ("audio_config", "audio_encoder"):
-      sub = _find_nested_subconfig(root_config, attr)
-      if sub is not None:
-        return _inherit_root_dtype(sub, root_config), "encoder"
+    audio_sub = _find_audio_subconfig(root_config)
+    if audio_sub is not None:
+      return _inherit_root_dtype(audio_sub, root_config), "encoder"
     if isinstance(getattr(root_config, "text_encoder", None), PretrainedConfig):
       return _inherit_root_dtype(root_config.text_encoder, root_config), "text_encoder"
     raise ValueError(
@@ -689,6 +743,10 @@ def select_component_config(
       ):
         return _inherit_root_dtype(root_config.text_encoder, root_config), "text_encoder"
       return _inherit_root_dtype(root_config.decoder, root_config), "decoder"
+    if component == "auto" and _is_image_classification_arch(root_config):
+      vis_sub = _find_nested_subconfig(root_config, "vision_config")
+      if vis_sub is not None:
+        return _inherit_root_dtype(vis_sub, root_config), "vision"
     for attr in ("text_config", "language_config", "llm_config"):
       sub = _find_nested_subconfig(root_config, attr)
       if sub is not None:
@@ -697,6 +755,10 @@ def select_component_config(
       return copy.deepcopy(root_config), "decoder"
     if component == "auto" and _is_standalone_vision_config(root_config):
       return copy.deepcopy(root_config), "vision"
+    if component == "auto" and not _is_waveform_codec_config(root_config):
+      enc_sub = getattr(root_config, "encoder_config", None)
+      if isinstance(enc_sub, PretrainedConfig) and _is_standalone_audio_config(enc_sub):
+        return _inherit_root_dtype(enc_sub, root_config), "audio"
     if component == "auto" and _is_standalone_audio_config(root_config):
       return copy.deepcopy(root_config), "audio"
     if _is_t5_family_config(root_config):
@@ -804,6 +866,36 @@ def _has_kv_sharing(config: PretrainedConfig) -> bool:
   return val is not None and val > 0
 
 
+def _is_non_uniform_layer_stack(
+  config: PretrainedConfig, *, layer_attr: str | None
+) -> bool:
+  """Returns True for hierarchical multi-stage backbones or unsplit dual encoder/decoder stacks."""
+  hidden_sizes = _safe_cfg_getattr(config, "hidden_sizes", None)
+  if (
+    isinstance(hidden_sizes, (list, tuple))
+    and len(hidden_sizes) > 1
+    and len(set(hidden_sizes)) > 1
+  ):
+    return True
+  depths = _safe_cfg_getattr(config, "depths", None)
+  if isinstance(depths, (list, tuple)) and len(depths) > 1:
+    return True
+  if _safe_cfg_getattr(config, "width_coefficient", None) is not None:
+    return True
+  if layer_attr is None:
+    for enc_attr, dec_attr in (
+      ("encoder_layers", "decoder_layers"),
+      ("encoder_num_hidden_layers", "decoder_num_hidden_layers"),
+    ):
+      enc_l = _safe_cfg_int(config, enc_attr)
+      dec_l = _safe_cfg_int(config, dec_attr)
+      if enc_l is not None and enc_l > 0 and dec_l is not None and dec_l > 0:
+        return True
+    if _safe_cfg_int(config, "speech_encoder_layers") is not None:
+      return True
+  return False
+
+
 def plan_layer_folding(
   config: PretrainedConfig,
   fold_layers: bool = True,
@@ -850,6 +942,7 @@ def plan_layer_folding(
     or num_layers == 1
     or _has_kv_sharing(config)
     or bool(_safe_cfg_getattr(config, "is_heterogeneous", False))
+    or _is_non_uniform_layer_stack(config, layer_attr=layer_attr)
   ):
     return _unfolded_result()
 
@@ -1202,24 +1295,33 @@ def build_model_metadata(
 
 
 class PrefillWrapper(nn.Module):
-  """Explicit tensor-in, tensor-out prefill wrapper for CausalLM tracing."""
+  """Explicit tensor-in, tensor-out prefill wrapper for CausalLM / MaskedLM tracing."""
 
   def __init__(self, model: nn.Module) -> None:
     super().__init__()
     self.m = model
+    sig_params = inspect.signature(model.forward).parameters
+    has_var_kw = any(
+      p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+    )
+    self._accepts_attention_mask = "attention_mask" in sig_params or has_var_kw
+    self._accepts_use_cache = "use_cache" in sig_params or has_var_kw
 
   def forward(
     self, input_ids: torch.Tensor, attention_mask: torch.Tensor
   ) -> torch.Tensor:
-    out = self.m(
-      input_ids=input_ids,
-      attention_mask=attention_mask,
-      use_cache=False,
-    )
-    if hasattr(out, "logits"):
-      return out.logits
-    if hasattr(out, "last_hidden_state"):
-      return out.last_hidden_state
+    kwargs: dict[str, Any] = {"input_ids": input_ids}
+    if self._accepts_attention_mask:
+      kwargs["attention_mask"] = attention_mask
+    if self._accepts_use_cache:
+      kwargs["use_cache"] = False
+    out = self.m(**kwargs)
+    for attr in ("logits", "last_hidden_state"):
+      val = getattr(out, attr, None)
+      if isinstance(val, torch.Tensor):
+        return val
+    if isinstance(out, torch.Tensor):
+      return out
     return out[0]
 
 
@@ -1355,10 +1457,17 @@ class VisionWrapper(nn.Module):
 
   def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
     out = self.m(pixel_values=pixel_values)
-    if hasattr(out, "last_hidden_state"):
-      return out.last_hidden_state
-    if hasattr(out, "pooler_output"):
-      return out.pooler_output
+    for attr in ("last_hidden_state", "pooler_output", "logits"):
+      val = getattr(out, attr, None)
+      if isinstance(val, torch.Tensor):
+        return val
+    feature_maps = getattr(out, "feature_maps", None)
+    if isinstance(feature_maps, (tuple, list)) and feature_maps:
+      last_fm = feature_maps[-1]
+      if isinstance(last_fm, torch.Tensor):
+        return last_fm
+    if isinstance(out, torch.Tensor):
+      return out
     return out[0]
 
 
@@ -1565,6 +1674,91 @@ def _call_from_config_with_attn_fallback(
     raise
 
 
+_ROLE_CLASS_SUFFIXES: dict[str, tuple[str, ...]] = {
+  "text": (
+    "ForCausalLM",
+    "LMHeadModel",
+    "ForMaskedLM",
+    "TextModel",
+    "Model",
+    "ForConditionalGeneration",
+  ),
+  "vision": (
+    "ForImageClassification",
+    "VisionModel",
+    "Backbone",
+    "Model",
+  ),
+  "audio": (
+    "ForSpeechSeq2Seq",
+    "AudioEncoder",
+    "Encoder",
+    "Model",
+    "ForConditionalGeneration",
+  ),
+}
+
+
+def _instantiate_cls_with_attn_fallback(
+  model_cls: type[PreTrainedModel],
+  traced_cfg: PretrainedConfig,
+) -> nn.Module:
+  try:
+    return model_cls(traced_cfg).eval()
+  except ValueError as exc:
+    if (
+      "does not support an attention implementation" in str(exc)
+      and getattr(traced_cfg, "_attn_implementation", None) != "eager"
+    ):
+      traced_cfg._attn_implementation = "eager"
+      return model_cls(traced_cfg).eval()
+    raise
+
+
+def _instantiate_from_config_package(
+  traced_cfg: PretrainedConfig,
+  *,
+  role: Literal["text", "vision", "audio"],
+) -> nn.Module | None:
+  """Resolves a built-in `PreTrainedModel` from the config's own `transformers.models.*` package.
+
+  Handles nested sub-configs (e.g. `BlipTextConfig`, `MllamaTextConfig`, `PaddleOCRTextConfig`,
+  `Qwen2_5OmniTextConfig`, `PPLCNetConfig`) that are not registered in `AutoModel`.
+  """
+  cfg_cls = traced_cfg.__class__
+  mod_name = cfg_cls.__module__
+  if not mod_name.startswith("transformers.models.") or "." not in mod_name:
+    return None
+  pkg_name = mod_name.rsplit(".", 1)[0]
+  try:
+    pkg = importlib.import_module(pkg_name)
+  except ImportError:
+    return None
+
+  suffixes = _ROLE_CLASS_SUFFIXES[role]
+  candidates: list[tuple[int, str, type[PreTrainedModel]]] = []
+  for attr in dir(pkg):
+    if attr.startswith("_") or attr.endswith("PreTrainedModel"):
+      continue
+    rank = next((i for i, suf in enumerate(suffixes) if attr.endswith(suf)), None)
+    if rank is None:
+      continue
+    obj = getattr(pkg, attr, None)
+    if (
+      isinstance(obj, type)
+      and issubclass(obj, PreTrainedModel)
+      and not inspect.isabstract(obj)
+      and getattr(obj, "config_class", None) is cfg_cls
+    ):
+      candidates.append((rank, attr, obj))
+
+  if not candidates:
+    return None
+  candidates.sort(key=lambda item: (item[0], item[1]))
+  _, _, best_cls = candidates[0]
+  return _instantiate_cls_with_attn_fallback(best_cls, traced_cfg)
+
+
 def _instantiate_audio_model(
   traced_cfg: PretrainedConfig,
   *,
@@ -1586,7 +1780,11 @@ def _instantiate_audio_model(
     mod_path, cls_name = direct
     mod = importlib.import_module(mod_path)
     cls = getattr(mod, cls_name)
-    return cls(traced_cfg).eval()
+    return _instantiate_cls_with_attn_fallback(cls, traced_cfg)
+
+  pkg_model = _instantiate_from_config_package(traced_cfg, role="audio")
+  if pkg_model is not None:
+    return pkg_model
 
   raise ValueError(
     f"Unsupported audio config '{type(traced_cfg).__name__}' (model_type='{model_type}')."
@@ -1772,10 +1970,21 @@ def _build_audio_wrapper_and_inputs(
       ["last_hidden_state"],
     )
 
-  # Mel spectrogram audio encoders (Whisper, Qwen2-Audio, Voxtral, Speech2Text, AST, etc.).
+  # Mel spectrogram audio encoders (Whisper, Qwen2-Audio, Voxtral, Speech2Text, SeamlessM4T, AST).
   feature_size = (
     _positive_int_from_dict(preprocessor_config, "feature_size")
-    or _scalar_int(getattr(traced_cfg, "num_mel_bins", 80), 80)
+    or _scalar_int(
+      getattr(
+        traced_cfg,
+        "feature_projection_input_dim",
+        getattr(
+          traced_cfg,
+          "num_mel_bins",
+          getattr(traced_cfg, "input_feat_per_channel", 80),
+        ),
+      ),
+      80,
+    )
   )
   max_src = getattr(traced_cfg, "max_source_positions", None)
   default_frames = int(max_src) * 2 if isinstance(max_src, int) and max_src > 0 else 3000
@@ -1783,9 +1992,19 @@ def _build_audio_wrapper_and_inputs(
     _positive_int_from_dict(preprocessor_config, "nb_max_frames") or default_frames
   )
   if "input_features" in sig_params:
-    input_features = torch.empty(
-      (batch_size, feature_size, nb_frames), dtype=target_dtype, device="meta"
+    # Conformer/Parakeet (2D conv), Speech2Text, and SeamlessM4T take [B, T, feature_size];
+    # Whisper / Qwen2-Audio (1D conv) take [B, feature_size, T].
+    time_first = (
+      hasattr(traced_cfg, "subsampling_conv_channels")
+      or hasattr(traced_cfg, "input_feat_per_channel")
+      or hasattr(traced_cfg, "feature_projection_input_dim")
     )
+    feat_shape = (
+      (batch_size, nb_frames, feature_size)
+      if time_first
+      else (batch_size, feature_size, nb_frames)
+    )
+    input_features = torch.empty(feat_shape, dtype=target_dtype, device="meta")
     return (
       AudioWrapper(model, input_kwarg="input_features"),
       (input_features,),
@@ -2263,19 +2482,45 @@ def prepare_meta_model(
     traced_cfg._experts_implementation = "batched_mm"
   traced_cfg.dtype = target_dtype
 
+  # Some transformers v5 configs declare `head_dim = None` explicitly and then compute
+  # `self.head_dim**-0.5` without checking `None` (e.g. hunyuan_v1_*, hunyuan_vl, ministral).
+  if (
+    "head_dim" in traced_cfg.__dict__
+    and traced_cfg.__dict__["head_dim"] is None
+    and not _is_readonly_property(traced_cfg, "head_dim")
+    and _safe_cfg_int(traced_cfg, "kv_lora_rank") is None
+  ):
+    h_size = _safe_cfg_int(traced_cfg, "hidden_size")
+    n_heads = _safe_cfg_int(traced_cfg, "num_attention_heads")
+    if h_size is not None and n_heads is not None and n_heads > 0 and h_size % n_heads == 0:
+      traced_cfg.head_dim = h_size // n_heads
+
   param_targets: nn.Module | Sequence[nn.Module]
   with init_params_on_meta():
     if resolved_component in ("text", "action_expert"):
-      try:
-        model = _call_from_config_with_attn_fallback(
-          AutoModelForCausalLM, traced_cfg, trust_remote_code=trust_remote_code
-        )
-      except ValueError as exc:
-        if "Unrecognized configuration class" not in str(exc):
-          raise
-        model = _call_from_config_with_attn_fallback(
-          AutoModel, traced_cfg, trust_remote_code=trust_remote_code
-        )
+      auto_order = (
+        (AutoModelForMaskedLM, AutoModel)
+        if _is_masked_lm_arch(traced_cfg)
+        else (AutoModelForCausalLM, AutoModel)
+      )
+      model_opt: nn.Module | None = None
+      last_exc: ValueError | None = None
+      for auto_cls in auto_order:
+        try:
+          model_opt = _call_from_config_with_attn_fallback(
+            auto_cls, traced_cfg, trust_remote_code=trust_remote_code
+          )
+          break
+        except ValueError as exc:
+          if "Unrecognized configuration class" not in str(exc):
+            raise
+          last_exc = exc
+      if model_opt is None:
+        model_opt = _instantiate_from_config_package(traced_cfg, role="text")
+      if model_opt is None:
+        assert last_exc is not None
+        raise last_exc
+      model = model_opt
       param_targets = model
     elif resolved_component == "text_encoder":
       if _is_t5_family_config(traced_cfg):
@@ -2299,15 +2544,29 @@ def prepare_meta_model(
       if str(getattr(traced_cfg, "model_type", "")) == "musicgen_decoder":
         model = MusicgenForCausalLM(traced_cfg).eval()
       else:
-        model = _call_from_config_with_attn_fallback(
-          AutoModelForCausalLM, traced_cfg, trust_remote_code=trust_remote_code
-        )
+        try:
+          model = _call_from_config_with_attn_fallback(
+            AutoModelForCausalLM, traced_cfg, trust_remote_code=trust_remote_code
+          )
+        except ValueError as exc:
+          if "Unrecognized configuration class" not in str(exc):
+            raise
+          pkg_dec = _instantiate_from_config_package(traced_cfg, role="text")
+          if pkg_dec is None:
+            raise
+          model = pkg_dec
       param_targets = model
     elif resolved_component in ("audio", "audio_encoder", "audio_decoder", "encoder"):
       model = _instantiate_audio_model(
         traced_cfg, trust_remote_code=trust_remote_code
       )
-      if is_seq2seq_encoder and hasattr(model, "get_encoder"):
+      speech_enc = getattr(model, "speech_encoder", None)
+      if isinstance(speech_enc, nn.Module):
+        model = speech_enc.eval()
+        param_targets = model
+      elif (
+        is_seq2seq_encoder or getattr(traced_cfg, "is_encoder_decoder", False)
+      ) and hasattr(model, "get_encoder"):
         enc = model.get_encoder()
         if isinstance(enc, nn.Module):
           model = enc.eval()
@@ -2320,9 +2579,24 @@ def prepare_meta_model(
       else:
         param_targets = model
     else:
-      model = _call_from_config_with_attn_fallback(
-        AutoModel, traced_cfg, trust_remote_code=trust_remote_code
-      )
+      vis_model_opt: nn.Module | None = None
+      vis_last_exc: ValueError | None = None
+      for auto_cls in (AutoModel, AutoModelForImageClassification):
+        try:
+          vis_model_opt = _call_from_config_with_attn_fallback(
+            auto_cls, traced_cfg, trust_remote_code=trust_remote_code
+          )
+          break
+        except ValueError as exc:
+          if "Unrecognized configuration class" not in str(exc):
+            raise
+          vis_last_exc = exc
+      if vis_model_opt is None:
+        vis_model_opt = _instantiate_from_config_package(traced_cfg, role="vision")
+      if vis_model_opt is None:
+        assert vis_last_exc is not None
+        raise vis_last_exc
+      model = vis_model_opt
       param_targets = model
 
   _cast_floating_params_inplace(model, target_dtype)
@@ -2511,12 +2785,19 @@ def prepare_meta_model(
         root_config=root_cfg,
       )
 
-    image_size = getattr(traced_cfg, "image_size", 224)
-    if isinstance(image_size, (list, tuple)):
+    image_size = getattr(traced_cfg, "image_size", None)
+    if isinstance(image_size, dict):
+      h = _scalar_int(image_size.get("height"), 224)
+      w = _scalar_int(image_size.get("width"), 224)
+    elif isinstance(image_size, (list, tuple)) and len(image_size) >= 2:
       h, w = int(image_size[0]), int(image_size[1])
-    else:
+    elif isinstance(image_size, int) and image_size > 0:
       h = w = int(image_size)
-    channels = int(getattr(traced_cfg, "num_channels", 3))
+    else:
+      h = w = 224
+    channels = _scalar_int(
+      getattr(traced_cfg, "num_channels", getattr(traced_cfg, "in_channels", 3)), 3
+    )
     pixel_values = torch.empty(
       (batch_size, channels, h, w), dtype=target_dtype, device="meta"
     )

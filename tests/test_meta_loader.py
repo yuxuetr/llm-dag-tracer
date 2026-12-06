@@ -336,3 +336,114 @@ def test_folding_readonly_properties_and_heterogeneous_configs() -> None:
   )
   rwkv_ir = trace_model(rwkv_cfg, mode="prefill", seq_len=8, fold_layers=False, enrich=False)
   assert rwkv_ir.summary.full_param_count == unique_params(rwkv_cfg)
+
+
+def test_multifamily_routing_package_fallback_and_layer_folding_parity() -> None:
+  """Covers package fallback, vision/masked-lm/audio auto-routing, head_dim backfill, and singular `layer` folding."""
+  from transformers import AutoConfig
+
+  from llm_dag_tracer import resolve_builtin_arch_config, trace_model
+  from llm_dag_tracer.meta_loader import select_component_config
+
+  def full_params(cfg, *, component: str = "auto") -> int:
+    return prepare_meta_model(cfg, component=component, fold_layers=False).full_param_count
+
+  # 1. Singular `.layer.<idx>.` folding parity on MaskedLM (`BertForMaskedLM`) and Vision (`Dinov2`).
+  bert_cfg, _ = resolve_builtin_arch_config("bert", family="masked-lm")
+  assert bert_cfg.architectures == ["BertForMaskedLM"]
+  bert_cfg.num_hidden_layers = 4
+  bert_cfg.hidden_size = 64
+  bert_cfg.intermediate_size = 128
+  bert_cfg.num_attention_heads = 4
+  bert_cfg.vocab_size = 128
+  bert_ir = trace_model(bert_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
+  assert bert_ir.layer_folding.folded is True
+  assert bert_ir.layer_folding.original_num_layers == 4
+  assert bert_ir.layer_folding.traced_num_layers == 1
+  assert bert_ir.summary.full_param_count == full_params(bert_cfg)
+
+  dino_cfg, _ = resolve_builtin_arch_config("dinov2", family="vision")
+  dino_cfg.num_hidden_layers = 4
+  dino_cfg.hidden_size = 64
+  dino_cfg.num_attention_heads = 4
+  dino_cfg.image_size = 56
+  dino_cfg.patch_size = 14
+  dino_ir = trace_model(dino_cfg, component="auto", fold_layers=True, enrich=False)
+  assert dino_ir.model.component == "vision"
+  assert dino_ir.layer_folding.folded is True
+  assert dino_ir.summary.full_param_count == full_params(dino_cfg)
+
+  # 2. Standalone CNN (num_channels without image_size), hierarchical stage guard (convnext),
+  #    *ForImageClassification auto-routing (siglip, beit), BackboneOutput (hgnet_v2), and
+  #    package fallback (pp_lcnet).
+  for mt, expect_folded in (
+    ("resnet", False),
+    ("convnext", False),
+    ("hgnet_v2", False),
+    ("pp_lcnet", False),
+    ("beit", True),
+    ("siglip", True),
+  ):
+    v_cfg, _ = resolve_builtin_arch_config(mt, family="vision")
+    v_ir = trace_model(v_cfg, component="auto", fold_layers=True, enrich=False)
+    assert v_ir.model.component == "vision", mt
+    assert v_ir.layer_folding.folded is expect_folded, mt
+    assert v_ir.summary.full_param_count == full_params(v_cfg), mt
+    assert all(-1 not in t.shape for n in v_ir.nodes for t in n.outputs), mt
+
+  # 3. Package fallback for nested sub-configs missing from AutoModel (blip, emu3).
+  for mt, fam in (("blip", "vlm"), ("emu3", "causal-lm")):
+    p_cfg, _ = resolve_builtin_arch_config(mt, family=fam)
+    p_ir = trace_model(p_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
+    assert p_ir.model.component == "text", mt
+    assert p_ir.summary.full_param_count == full_params(p_cfg), mt
+
+  # 4. Explicit `head_dim=None` backfill (transformers v5 ministral / hunyuan_v1_*).
+  min_cfg = AutoConfig.for_model(
+    "ministral",
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+  )
+  assert min_cfg.__dict__.get("head_dim") is None
+  min_ir = trace_model(min_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
+  assert min_ir.layer_folding.folded is True
+  assert min_ir.summary.full_param_count == full_params(min_cfg)
+
+  # 5. Audio `encoder_config` routing + `subsampling.layers` exclusion (canary),
+  #    waveform encoder extraction (moonshine), and text CausalLM with audio_config (phi4_multimodal).
+  canary_cfg, _ = resolve_builtin_arch_config("canary", family="speech")
+  canary_cfg.encoder_config.num_hidden_layers = 4
+  canary_ir = trace_model(canary_cfg, component="auto", fold_layers=True, enrich=False)
+  assert canary_ir.model.component == "audio"
+  assert canary_ir.layer_folding.folded is True
+  assert canary_ir.summary.full_param_count == full_params(canary_cfg)
+
+  moon_cfg, _ = resolve_builtin_arch_config("moonshine", family="speech")
+  moon_cfg.encoder_num_hidden_layers = 2
+  moon_cfg.decoder_num_hidden_layers = 2
+  moon_ir = trace_model(moon_cfg, component="auto", fold_layers=True, enrich=False)
+  assert moon_ir.model.component == "audio"
+  assert moon_ir.layer_folding.folded is False
+  assert moon_ir.summary.full_param_count == full_params(moon_cfg)
+
+  phi4_cfg, _ = resolve_builtin_arch_config("phi4_multimodal", family="causal-lm")
+  _, phi4_comp = select_component_config(phi4_cfg, "auto")
+  assert phi4_comp == "text"
+
+  # 6. Dual-stack encoder-decoder (bart) stays unfolded when layer_attr is unspecified.
+  bart_cfg, _ = resolve_builtin_arch_config("bart", family="masked-lm")
+  bart_cfg.encoder_layers = 2
+  bart_cfg.decoder_layers = 2
+  bart_cfg.d_model = 64
+  bart_cfg.encoder_ffn_dim = 128
+  bart_cfg.decoder_ffn_dim = 128
+  bart_cfg.encoder_attention_heads = 4
+  bart_cfg.decoder_attention_heads = 4
+  bart_cfg.vocab_size = 128
+  bart_ir = trace_model(bart_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
+  assert bart_ir.layer_folding.folded is False
+  assert bart_ir.summary.full_param_count == full_params(bart_cfg)

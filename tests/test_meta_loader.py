@@ -593,3 +593,30 @@ def test_siglip2_patchified_vision_wrapper() -> None:
     assert all(-1 not in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs))
     assert ir_f.summary.full_param_count == ir_u.summary.full_param_count
     assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0
+
+
+def test_per_layer_decode_cache_and_vlm_vision_package_fallback() -> None:
+  """Covers T56 shared clusters: heterogeneous `per_layer_config` decode + VLM vision fallback."""
+  from llm_dag_tracer import resolve_builtin_arch_config, trace_model
+  from llm_dag_tracer.meta_loader import _resolve_kv_head_dims
+
+  # 1. Heterogeneous per-layer decode KV cache resolution (`_PerLayerConfigView` on gemma4_text).
+  g4_cfg, _ = resolve_builtin_arch_config("gemma4_text", family="causal-lm")
+  kv0 = _resolve_kv_head_dims(g4_cfg, layer_idx=0)
+  kv5 = _resolve_kv_head_dims(g4_cfg, layer_idx=5)
+  assert kv0[1] == 256 and kv5[1] > 0
+  # Shrink layer list check via full default decode trace on a tiny 2-layer heterogeneous config
+  # isn't needed since gemma4_text default decode checks both sliding & full head dims in <3s.
+  g4_ir = trace_model(
+    g4_cfg, mode="decode", component="auto", cache_len=16, fold_layers=True, enrich=False
+  )
+  assert g4_ir.trace.export_strategy == "export_non_strict"
+  assert all(-1 not in t.shape for n in g4_ir.nodes for t in (*n.inputs, *n.outputs))
+
+  # 2. VLM vision `modeling_*` + extended suffix fallback (e.g. Qwen2-VL, GOT-OCR2, Idefics2, Ovis2).
+  for mt in ("qwen2_vl", "got_ocr2", "idefics2", "ovis2"):
+    vlm_cfg, _ = resolve_builtin_arch_config(mt, family="vlm")
+    ir = trace_model(vlm_cfg, component="vision", fold_layers=True, enrich=False)
+    assert ir.model.component == "vision", mt
+    assert ir.trace.export_strategy == "export_non_strict", mt
+    assert ir.summary.full_flops > 0, mt

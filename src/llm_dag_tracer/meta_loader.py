@@ -1721,6 +1721,12 @@ class NaViTVisionWrapper(nn.Module):
     super().__init__()
     self.m = model
     self._grid_thw_cpu = grid_thw_cpu
+    sig_params = inspect.signature(model.forward).parameters
+    self._input_kwarg = (
+      "pixel_values"
+      if ("pixel_values" in sig_params and "hidden_states" not in sig_params)
+      else "hidden_states"
+    )
 
     from transformers.vision_utils import (
       get_vision_attention_seqlens,
@@ -1789,7 +1795,11 @@ class NaViTVisionWrapper(nn.Module):
       kwargs["interp_indices"] = self._interp_indices
       kwargs["interp_weights"] = self._interp_weights
 
-    out = self.m(hidden_states=hidden_states, grid_thw=self._grid_thw_cpu, **kwargs)
+    out = self.m(
+      **{self._input_kwarg: hidden_states},
+      grid_thw=self._grid_thw_cpu,
+      **kwargs,
+    )
     if getattr(out, "pooler_output", None) is not None:
       return out.pooler_output
     if hasattr(out, "last_hidden_state"):
@@ -1893,6 +1903,10 @@ _ROLE_CLASS_SUFFIXES: dict[str, tuple[str, ...]] = {
   "vision": (
     "ForImageClassification",
     "VisionModel",
+    "VisionTransformer",
+    "VisionTransformerPretrainedModel",
+    "VisionEncoder",
+    "VisionBackbone",
     "Backbone",
     "Model",
   ),
@@ -1943,21 +1957,37 @@ def _instantiate_from_config_package(
     return None
 
   suffixes = _ROLE_CLASS_SUFFIXES[role]
+  search_modules = [pkg]
+  if ".configuration_" in mod_name:
+    modeling_name = mod_name.replace(".configuration_", ".modeling_", 1)
+    try:
+      modeling_mod = importlib.import_module(modeling_name)
+    except ImportError:
+      modeling_mod = None
+    if modeling_mod is not None:
+      search_modules.append(modeling_mod)
+
   candidates: list[tuple[int, str, type[PreTrainedModel]]] = []
-  for attr in dir(pkg):
-    if attr.startswith("_") or attr.endswith("PreTrainedModel"):
-      continue
-    rank = next((i for i, suf in enumerate(suffixes) if attr.endswith(suf)), None)
-    if rank is None:
-      continue
-    obj = getattr(pkg, attr, None)
-    if (
-      isinstance(obj, type)
-      and issubclass(obj, PreTrainedModel)
-      and not inspect.isabstract(obj)
-      and getattr(obj, "config_class", None) is cfg_cls
-    ):
-      candidates.append((rank, attr, obj))
+  seen_classes: set[type] = set()
+  for mod in search_modules:
+    for attr in dir(mod):
+      if attr.startswith("_") or attr.endswith("PreTrainedModel"):
+        continue
+      rank = next((i for i, suf in enumerate(suffixes) if attr.endswith(suf)), None)
+      if rank is None:
+        continue
+      obj = getattr(mod, attr, None)
+      if (
+        isinstance(obj, type)
+        and obj not in seen_classes
+        and issubclass(obj, PreTrainedModel)
+        and not inspect.isabstract(obj)
+        and getattr(obj, "config_class", None) is cfg_cls
+      ):
+        seen_classes.add(obj)
+        candidates.append((rank, attr, obj))
+    if candidates:
+      break
 
   if not candidates:
     return None
@@ -2427,24 +2457,43 @@ class PreparedModel:
   root_config: PretrainedConfig | None = None
 
 
-def _resolve_kv_head_dims(config: PretrainedConfig) -> tuple[int, int, int, bool]:
+def _resolve_kv_head_dims(
+  config: PretrainedConfig, layer_idx: int | None = None
+) -> tuple[int, int, int, bool]:
   """Returns (num_kv_heads, k_head_dim, v_head_dim, is_mla_compressed) for decode KV cache."""
-  num_heads = getattr(config, "num_attention_heads", 1)
-  num_kv_heads = getattr(config, "num_key_value_heads", None) or num_heads
-  hidden_size = getattr(config, "hidden_size", num_heads * 64)
-  head_dim = getattr(config, "head_dim", None) or (hidden_size // num_heads)
+  per_layer = _safe_cfg_getattr(config, "per_layer_config", None)
+  layer_cfg: Any = config
+  if layer_idx is not None and per_layer is not None and hasattr(per_layer, "__getitem__"):
+    try:
+      cand = per_layer[layer_idx]
+    except (IndexError, KeyError, AttributeError, TypeError):
+      cand = None
+    if cand is not None:
+      layer_cfg = cand
+
+  def _cfg_int(attr: str) -> int | None:
+    if layer_cfg is not config:
+      val = _safe_cfg_int(layer_cfg, attr)
+      if val is not None:
+        return val
+    return _safe_cfg_int(config, attr)
+
+  num_heads = _cfg_int("num_attention_heads") or 1
+  num_kv_heads = _cfg_int("num_key_value_heads") or num_heads
+  hidden_size = _cfg_int("hidden_size") or (num_heads * 64)
+  head_dim = _cfg_int("head_dim") or max(1, hidden_size // num_heads)
 
   # DeepSeek-V2/V3 & MLA variants cache compressed latents before kv_b_proj expansion:
   # keys = [B, 1, cache_len, kv_lora_rank], values = [B, 1, cache_len, qk_rope_head_dim].
-  kv_lora_rank = getattr(config, "kv_lora_rank", None)
-  qk_rope = getattr(config, "qk_rope_head_dim", None)
-  if isinstance(kv_lora_rank, int) and isinstance(qk_rope, int):
+  kv_lora_rank = _cfg_int("kv_lora_rank")
+  qk_rope = _cfg_int("qk_rope_head_dim")
+  if kv_lora_rank is not None and qk_rope is not None:
     return 1, kv_lora_rank, qk_rope, True
 
   # Non-compressed decoupled K/V head dims fallback.
-  qk_nope = getattr(config, "qk_nope_head_dim", None)
-  v_dim = getattr(config, "v_head_dim", None)
-  if isinstance(qk_nope, int) and isinstance(qk_rope, int) and isinstance(v_dim, int):
+  qk_nope = _cfg_int("qk_nope_head_dim")
+  v_dim = _cfg_int("v_head_dim")
+  if qk_nope is not None and qk_rope is not None and v_dim is not None:
     return num_heads, qk_nope + qk_rope, v_dim, False
 
   return num_kv_heads, head_dim, head_dim, False
@@ -2547,9 +2596,6 @@ def _build_decode_cache_plan(
   target_dtype: torch.dtype,
 ) -> tuple[list[_DecodeCacheSlot], list[torch.Tensor], list[str], list[str]]:
   """Builds per-layer decode cache slots, meta tensors, and input/output names."""
-  num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(traced_cfg)
-  k_prefix = "kv_latent" if is_mla_compressed else "key"
-  v_prefix = "k_rope" if is_mla_compressed else "value"
   slots: list[_DecodeCacheSlot] = []
   state_tensors: list[torch.Tensor] = []
   in_names: list[str] = []
@@ -2558,6 +2604,11 @@ def _build_decode_cache_plan(
   template = DynamicCache(config=traced_cfg)
   if len(template.layers) != traced_layers:
     for i in range(traced_layers):
+      num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(
+        traced_cfg, layer_idx=i
+      )
+      k_prefix = "kv_latent" if is_mla_compressed else "key"
+      v_prefix = "k_rope" if is_mla_compressed else "value"
       slots.append(_DecodeCacheSlot(layer_idx=i, kind="kv"))
       state_tensors.append(
         torch.empty(
@@ -2579,6 +2630,11 @@ def _build_decode_cache_plan(
 
   for i, layer in enumerate(template.layers):
     if isinstance(layer, CacheLayerMixin):
+      num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(
+        traced_cfg, layer_idx=i
+      )
+      k_prefix = "kv_latent" if is_mla_compressed else "key"
+      v_prefix = "k_rope" if is_mla_compressed else "value"
       sliding_win = getattr(layer, "sliding_window", None)
       if (
         getattr(layer, "is_sliding", False)

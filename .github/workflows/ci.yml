@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  python:
+    name: Python (lint & offline tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync virtualenv (frozen lockfile + all extras)
+        run: uv sync --frozen --all-extras
+      - name: Check style (no tabs)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          bad = [
+            str(p)
+            for root in ("src", "tests", "scripts", "rust/src", "rust/tests")
+            for p in Path(root).rglob("*")
+            if p.suffix in (".py", ".rs") and "\t" in p.read_text(encoding="utf-8")
+          ]
+          assert not bad, f"Tabs found in: {bad}"
+          PY
+      - name: Ruff lint
+        run: uv run --no-sync ruff check src tests scripts
+      - name: Pytest (offline)
+        run: uv run --no-sync pytest -q
+
+  rust:
+    name: Rust (fmt, wasm32, clippy & PyO3/CLI tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync virtualenv for PyO3 link & integration tests
+        run: uv sync --frozen --all-extras
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Format check
+        run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+      - name: Pure-Rust wasm32 check
+        run: cargo check --manifest-path rust/Cargo.toml --no-default-features --target wasm32-unknown-unknown
+      - name: Clippy (no-default-features)
+        run: cargo clippy --manifest-path rust/Cargo.toml --no-default-features --all-targets -- -D warnings
+      - name: Clippy (default pyo3)
+        run: uv run --no-sync -- cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+      - name: Clippy (cli)
+        run: uv run --no-sync -- cargo clippy --manifest-path rust/Cargo.toml --features cli --all-targets -- -D warnings
+      - name: Test (unit, PyO3 & isolated CLI rpath check)
+        run: uv run --no-sync -- cargo test --manifest-path rust/Cargo.toml --features cli
+      - name: Verify zero non-test unwrap/expect in rust/src
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          pat = re.compile(r"\.(?:unwrap|expect)\(")
+          hits = []
+          for p in sorted(Path("rust/src").rglob("*.rs")):
+            text = p.read_text(encoding="utf-8")
+            prod = text.split("#[cfg(test)]", 1)[0]
+            for lineno, line in enumerate(prod.splitlines(), 1):
+              if pat.search(line):
+                hits.append(f"{p}:{lineno}: {line.strip()}")
+          assert not hits, "unwrap/expect in production Rust:\n" + "\n".join(hits)
+          PY

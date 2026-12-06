@@ -8,10 +8,10 @@ version = "0.9.1"
 description = "Zero-weight Hugging Face multi-modality architecture DAG and per-operator shape/dtype/FLOPs tracer"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.12,<3.14"
 dependencies = [
   "torch>=2.8",
-  "transformers>=4.50",
+  "transformers>=5.0",
   "pydantic>=2.0",
 ]
 
@@ -20,11 +20,11 @@ diffusers = [
   "diffusers>=0.32",
 ]
 lerobot = [
-  "lerobot>=0.4",
+  "lerobot>=0.5",
 ]
 all = [
   "diffusers>=0.32",
-  "lerobot>=0.4",
+  "lerobot>=0.5",
 ]
 dev = [
   "pytest>=8.0",

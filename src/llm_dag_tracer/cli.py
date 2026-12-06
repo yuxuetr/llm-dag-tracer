@@ -71,11 +71,11 @@ def _build_parser() -> argparse.ArgumentParser:
   )
   extract_cmd.add_argument(
     "--component",
-    default="text",
+    default="auto",
     help=(
-      "Sub-model component to trace (e.g. text, vision, audio, encoder, decoder, "
-      "transformer, unet, vae, vae_encoder, vae_decoder, text_encoder_2, auto, or "
-      "'all' for a multi-graph GraphCollection; default: text)."
+      "Sub-model component to trace (e.g. auto, text, vision, audio, encoder, decoder, "
+      "transformer, unet, vae, vae_encoder, vae_decoder, text_encoder_2, or "
+      "'all' for a multi-graph GraphCollection; default: auto)."
     ),
   )
   extract_cmd.add_argument(

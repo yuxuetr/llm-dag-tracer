@@ -2716,7 +2716,12 @@ def prepare_meta_model(
       "sub-configs without executing auto_map remote code (projector layers omitted; pass "
       "--trust-remote-code if needed)."
     )
-  comp_cfg, resolved_component = select_component_config(root_cfg, component)
+  effective_component: ComponentKind = (
+    "decoder"
+    if component == "auto" and mode == "decode" and _is_audio_seq2seq_config(root_cfg)
+    else component
+  )
+  comp_cfg, resolved_component = select_component_config(root_cfg, effective_component)
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
 
   is_seq2seq_decoder = resolved_component == "decoder" and _is_audio_seq2seq_config(

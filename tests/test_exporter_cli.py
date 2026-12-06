@@ -590,3 +590,28 @@ def test_offline_mock_auto_map_modeling_py_trust_remote_code(tmp_path: Path) -> 
   assert ir.outputs[0].shape == [1, 8, 128]
   assert all(-1 not in t.shape for n in ir.nodes for t in n.outputs)
   assert any("modeling_mock_decoder.py" in n.source_file for n in ir.nodes)
+
+
+def test_cli_default_auto_component_resolves_concrete_display_labels(tmp_path: Path) -> None:
+  """Verifies CLI default `--component auto` renders concrete resolved labels across modalities."""
+  repo_root = Path(__file__).resolve().parents[1]
+  examples = repo_root / "examples" / "configs"
+  checks: list[tuple[str, list[str], str]] = [
+    ("vit_arch", ["--arch", "ViTForImageClassification"], "vision"),
+    ("siglip2_arch", ["--arch", "Siglip2ForImageClassification"], "vision"),
+    ("wav2vec2_arch", ["--arch", "wav2vec2"], "audio"),
+    ("whisper_prefill", ["--arch", "whisper", "--mode", "prefill"], "audio"),
+    ("whisper_decode", ["--arch", "whisper", "--mode", "decode"], "decoder"),
+    ("musicgen_arch", ["--arch", "musicgen"], "decoder"),
+    ("flux_pipe", [str(examples / "flux_mini")], "transformer"),
+    ("lerobot_act", [str(examples / "lerobot_act_mini")], "policy"),
+  ]
+  for name, cli_args, expected_comp in checks:
+    out_dir = tmp_path / name
+    rc = cli_main(["extract", *cli_args, "-o", str(out_dir), "--seq-len", "8", "--compact"])
+    assert rc == 0, name
+    ir_data = json.loads((out_dir / "graph_ir.json").read_text(encoding="utf-8"))
+    me_data = json.loads((out_dir / "model_explorer.json").read_text(encoding="utf-8"))
+    assert ir_data["model"]["component"] == expected_comp, name
+    assert "auto" not in me_data["graphs"][0]["id"], (name, me_data["graphs"][0]["id"])
+    assert ir_data["summary"]["num_ops"] > 0, name

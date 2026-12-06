@@ -126,9 +126,9 @@ struct ExtractArgs {
   #[arg(long, value_enum, default_value_t = CliMode::Prefill)]
   mode: CliMode,
 
-  /// Sub-model component to trace (e.g. text, vision, audio, encoder, decoder,
-  /// transformer, unet, vae, vae_encoder, vae_decoder, text_encoder_2, auto, or `all`).
-  #[arg(long, default_value = "text")]
+  /// Sub-model component to trace (e.g. auto, text, vision, audio, encoder, decoder,
+  /// transformer, unet, vae, vae_encoder, vae_decoder, text_encoder_2, or `all`).
+  #[arg(long, default_value = "auto")]
   component: String,
 
   /// Operator granularity: collapse leaf modules or emit raw ATen ops.

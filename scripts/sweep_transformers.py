@@ -330,6 +330,418 @@ def _sweep_family(
   }
 
 
+_LOCAL_PATH_RE = re.compile(r"/(?:Users|home)/[^'\s]+")
+
+
+def _md_esc(text: str) -> str:
+  cleaned = text.replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+  return _LOCAL_PATH_RE.sub("<local-path>", cleaned)
+
+
+def _md_code_span(text: str) -> str:
+  cleaned = _md_esc(text)
+  if "`" not in cleaned:
+    return f"`{cleaned}`"
+  fence = "``"
+  while fence in cleaned:
+    fence += "`"
+  if cleaned.startswith("`") or cleaned.endswith("`"):
+    return f"{fence} {cleaned} {fence}"
+  return f"{fence}{cleaned}{fence}"
+
+
+def _fmt_params(n: int | None) -> str:
+  if not isinstance(n, int) or n <= 0:
+    return "-"
+  if n >= 1_000_000_000:
+    return f"{n / 1_000_000_000:.2f}B"
+  if n >= 1_000_000:
+    return f"{n / 1_000_000:.1f}M"
+  if n >= 1_000:
+    return f"{n / 1_000:.1f}K"
+  return str(n)
+
+
+def _fmt_flops(n: int | None) -> str:
+  if not isinstance(n, int) or n < 0:
+    return "-"
+  if n == 0:
+    return "0"
+  if n >= 1_000_000_000_000:
+    return f"{n / 1_000_000_000_000:.2f}T"
+  if n >= 1_000_000_000:
+    return f"{n / 1_000_000_000:.2f}G"
+  if n >= 1_000_000:
+    return f"{n / 1_000_000:.1f}M"
+  if n >= 1_000:
+    return f"{n / 1_000:.1f}K"
+  return str(n)
+
+
+def _classify_op(op: str) -> str:
+  if op in {
+    "aten.linear.default",
+    "aten.matmul.default",
+    "aten.mm.default",
+    "aten.bmm.default",
+    "aten.addmm.default",
+    "aten.baddbmm.default",
+    "aten.einsum.default",
+    "torch._ops.transformers.grouped_mm_fallback.default",
+  }:
+    return "MatMul / Linear / MoE"
+  if "scaled_dot_product_attention" in op or "scaled_dot_product_flash_attention" in op:
+    return "Attention (SDPA)"
+  if any(k in op for k in ("conv1d", "conv2d", "conv3d", "convolution", "pool", "upsample", "im2col", "col2im")):
+    return "Conv / Pool / Upsample"
+  if any(k in op for k in ("layer_norm", "batch_norm", "group_norm", "rms_norm", "linalg_vector_norm", "_weight_norm")):
+    return "Normalization"
+  if any(
+    k in op
+    for k in (
+      "silu", "gelu", "relu", "sigmoid", "tanh", "softplus", "glu",
+      "hardtanh", "hardswish", "hardsigmoid", "dropout", "softmax", "logsumexp",
+    )
+  ):
+    return "Activation / Softmax / Dropout"
+  if any(
+    k in op
+    for k in (
+      "embedding", "index", "gather", "scatter", "topk",
+      "sort", "searchsorted", "histc", "where", "masked_fill",
+    )
+  ):
+    return "Embedding / Index / Scatter / TopK"
+  if any(k in op for k in ("view_as_complex", "view_as_real", "polar", "fft_", "real.default")):
+    return "Complex / FFT"
+  if any(
+    k in op
+    for k in (
+      "view", "reshape", "transpose", "permute", "unsqueeze", "squeeze",
+      "expand", "repeat", "contiguous", "slice", "select", "chunk", "split",
+      "cat", "concat", "stack", "unbind", "flatten", "unflatten", "pad",
+      "roll", "flip", "unfold", "numpy_T", "atleast_2d", "aten.t.default",
+      "tril", "triu",
+    )
+  ):
+    return "Shape / Slice / Concat / Pad"
+  if any(
+    k in op
+    for k in (
+      "add.", "add_.", "sub.", "sub_.", "rsub.", "mul.", "mul_.", "multiply",
+      "div.", "div_.", "floor_divide", "remainder", "fmod", "neg.", "abs.",
+      "pow.", "square", "sqrt", "rsqrt", "reciprocal", "exp.", "expm1",
+      "log.", "log1p", "cos.", "sin.", "acos", "clamp", "floor.", "ceil.",
+      "round.", "copysign", "sign.", "diff.",
+    )
+  ):
+    return "Elementwise / Trig / RoPE"
+  if any(
+    k in op
+    for k in (
+      "mean.", "sum.", "prod.", "cumsum", "cummax", "max.", "maximum",
+      "amax", "min.", "minimum", "amin", "std.", "var.", "all.dim",
+      "any.dim", "_is_all_true",
+    )
+  ):
+    return "Reduction / Cumsum / Extrema"
+  if any(
+    k in op
+    for k in (
+      "__and__", "__or__", "__xor__", "bitwise_", "logical_",
+      ".eq.", ".ne.", ".lt.", ".le.", ".gt.", ".ge.",
+    )
+  ):
+    return "Compare / Logic / Bitwise"
+  if any(
+    k in op
+    for k in (
+      "arange", "linspace", "zeros", "ones", "empty", "full", "eye",
+      "scalar_tensor", "uniform_", "normal_", "bernoulli", "aten.to.",
+      "type_as", "copy_", "detach_", "clone", "lift_fresh",
+    )
+  ):
+    return "Creation / Cast / Copy"
+  if op.startswith("torch."):
+    return "Higher-Order / Functorch"
+  return "Other"
+
+
+def _has_analytic_flops(op: str) -> str:
+  if op.startswith((
+    "aten.linear.",
+    "aten.addmm.",
+    "aten.baddbmm.",
+    "aten.mm.",
+    "aten.bmm.",
+    "aten.matmul.",
+    "aten.einsum.",
+    "aten.conv1d.",
+    "aten.conv2d.",
+    "aten.conv3d.",
+    "aten.convolution.",
+    "aten.conv_transpose1d.",
+    "aten.conv_transpose2d.",
+    "aten.conv_transpose3d.",
+  )):
+    return "Yes"
+  if "scaled_dot_product_attention" in op or "scaled_dot_product_flash_attention" in op:
+    return "Yes"
+  return "No (0)"
+
+
+def _count_unescaped_pipes(line: str) -> int:
+  count = 0
+  escaped = False
+  for ch in line:
+    if escaped:
+      escaped = False
+      continue
+    if ch == "\\":
+      escaped = True
+      continue
+    if ch == "|":
+      count += 1
+  return count
+
+
+def _assert_uniform_markdown_tables(content: str) -> None:
+  expected: int | None = None
+  for lineno, line in enumerate(content.splitlines(), 1):
+    if line.startswith("|") and line.endswith("|"):
+      cols = _count_unescaped_pipes(line)
+      if expected is None:
+        expected = cols
+      elif cols != expected:
+        raise ValueError(
+          f"Non-uniform Markdown table column count at line {lineno}: got {cols}, expected {expected}"
+        )
+    else:
+      expected = None
+
+
+def render_inventory_markdown(bundle: dict[str, Any]) -> str:
+  """Renders a sanitized, repo-relative operator & architecture inventory from an all-families bundle."""
+  meta = bundle["meta"]
+  families = bundle["families"]
+  op_dist = bundle["op_distribution"]
+
+  by_mt: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+  raw_total = raw_pass = raw_fail = 0
+  for fam in _ALL_FAMILIES:
+    for r in families[fam]["results"]:
+      raw_total += 1
+      if r["status"] == "PASS":
+        raw_pass += 1
+      else:
+        raw_fail += 1
+      by_mt.setdefault(r["model_type"], []).append((fam, r))
+
+  pass_mts = sorted(
+    mt for mt, items in by_mt.items() if any(r["status"] == "PASS" for _, r in items)
+  )
+  fail_mts = sorted(
+    mt for mt, items in by_mt.items() if all(r["status"] != "PASS" for _, r in items)
+  )
+  partial_mts = sorted(
+    mt
+    for mt, items in by_mt.items()
+    if any(r["status"] == "PASS" for _, r in items)
+    and any(r["status"] != "PASS" for _, r in items)
+  )
+
+  op_families: dict[str, list[str]] = {}
+  for fam in _ALL_FAMILIES:
+    for row in families[fam]["op_distribution"]:
+      op_families.setdefault(row["op"], []).append(fam)
+
+  partial_note = (
+    f"（其中 `{len(partial_mts)}` 个在部分家族通过、另一家族未通过："
+    + "、".join(f"`{m}`" for m in partial_mts)
+    + "）"
+    if partial_mts
+    else ""
+  )
+  total_draft = sum(int(families[f]["summary"]["draft_export"]) for f in _ALL_FAMILIES)
+  lines: list[str] = [
+    "# `llm-dag-tracer` 基础算子与架构全量清单",
+    "",
+    (f"- **扫描配置**：`mode={meta['mode']}` / `component={meta['component']}` / "
+    f"`granularity={meta['granularity']}` / `fold_layers={meta['fold_layers']}` / "
+    f"`seq_len={meta['seq_len']}`"),
+    (f"- **依赖版本**：`transformers {meta['transformers_version']}`、`torch {meta['torch_version']}`"
+    f"（总耗时 `{meta['elapsed_s']:.1f}s`）"),
+    (f"- **内置 `transformers` 6 家族汇总**：去重 **`{len(pass_mts)} / {len(by_mt)}` "
+    f"({len(pass_mts) * 100 / max(1, len(by_mt)):.1f}%)** 唯一 `model_type` 通过"
+    f"{partial_note}，**`{len(fail_mts)}`** 个在所有所属家族均未通过；"
+    f"原始 `(family, model_type)` 条目 `{raw_pass} PASS + {raw_fail} FAIL = {raw_total}`，"
+    f"`{total_draft}` 次 `draft_export`。"),
+    (f"- **实测唯一基础算子**：**`{len(op_dist)}`** 个 ATen / PyTorch 高阶算子"
+    "（不含 `diffusers` 3D VAE / 音频 Codec 动态导出的 `conv3d`、`conv_transpose1d..3d`）。"),
+    ("- **数据来源**：`scripts/sweep_transformers.py --all-families --granularity aten --mode prefill`、"
+    "[transformers_sweep.md](transformers_sweep.md)、[causal_lm_sweep.md](causal_lm_sweep.md)、"
+    "[multimode_sweep.md](multimode_sweep.md)、"
+    "[tracer.py](../src/llm_dag_tracer/tracer.py)、"
+    "[meta_loader.py](../src/llm_dag_tracer/meta_loader.py)、"
+    "[diffusers_loader.py](../src/llm_dag_tracer/diffusers_loader.py)、"
+    "[lerobot_loader.py](../src/llm_dag_tracer/lerobot_loader.py)"),
+    "",
+    "## 1. 家族总览",
+    "",
+    "| 家族 | 总数 | PASS | 通过率 | `non_strict` | `draft` | `dyn` | `NEED_CONFIG_FIELD` | `UNSUPPORTED_OP` | 唯一算子 | 耗时 |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ]
+  for fam in _ALL_FAMILIES:
+    s = families[fam]["summary"]
+    rate = s["pass"] * 100 / max(1, s["total"])
+    lines.append(
+      f"| `{fam}` | {s['total']} | **{s['pass']}** | {rate:.1f}% | "
+      f"{s['export_non_strict']} | {s['draft_export']} | {s['dynamic_dims']} | "
+      f"{s['need_config_field']} | {s['unsupported_op']} | {s['unique_ops']} | {s['elapsed_s']:.1f}s |"
+    )
+
+  lines.extend([
+    "",
+    "## 2. 显式算子规则与非 `transformers` 模态架构",
+    "",
+    ("- **叶子模块折叠（`--granularity module`，[tracer.py](../src/llm_dag_tracer/tracer.py)）**："
+    "`nn.Linear`、`nn.Embedding`、`nn.Conv1d`（含 `ParametrizedConv1d`）、`nn.Conv2d`、`nn.Conv3d`、"
+    "`nn.ConvTranspose1d`（含 `ParametrizedConvTranspose1d`）、`nn.ConvTranspose2d`、`nn.ConvTranspose3d`。"),
+    ("- **透传消除与高阶子图内联（[tracer.py](../src/llm_dag_tracer/tracer.py)）**："
+    "`aten.detach.default`、`aten.alias.default`、`aten.lift_fresh_copy.default`、`aten.clone.default`；"
+    "递归展开 `torch.ops.higher_order.wrap_with_set_grad_enabled` 纯推理子图。"),
+    ("- **解析 FLOPs（`2 * MACs`，[tracer.py](../src/llm_dag_tracer/tracer.py)）**："
+    "`nn.Linear` / `aten.linear.*`、`aten.addmm.*`、`aten.baddbmm.*`、`aten.mm.*`、`aten.bmm.*`、"
+    "`aten.matmul.*`、`aten.einsum.*`（双操作数收缩）、"
+    "`scaled_dot_product_attention` / `scaled_dot_product_flash_attention`、"
+    "`Conv1d..3d` / `aten.convolution.*`、`ConvTranspose1d..3d`。"),
+    ("- **神经音频 Codec（[meta_loader.py](../src/llm_dag_tracer/meta_loader.py)）**："
+    "`dac`、`encodec`、`mimi`（含 `mimi_encoder`、`mimi_decoder`）、`xcodec`、`xcodec2`。"),
+    ("- **`diffusers` 显式支持类（[diffusers_loader.py](../src/llm_dag_tracer/diffusers_loader.py)）**："
+    "`UNet2DConditionModel`、`ControlNetModel`、`SD3Transformer2DModel`、`FluxTransformer2DModel`、`Flux2Transformer2DModel`、"
+    "`SanaTransformer2DModel`、`PixArtTransformer2DModel`（含旧别名 `Transformer2DModel`）、`QwenImageTransformer2DModel`、"
+    "`WanTransformer3DModel`、`CogVideoXTransformer3DModel`、`HunyuanVideoTransformer3DModel`、`LTXVideoTransformer3DModel`、"
+    "`StableAudioDiTModel`、`StableAudioProjectionModel`；2D VAE（`Autoencoder*`、`ConsistencyDecoderVAE`、`AsymmetricAutoencoderKL`、`TinyAutoencoderKL`）；"
+    "3D 视频 VAE（`AutoencoderKLWan`、`AutoencoderKLCogVideoX`、`AutoencoderKLHunyuanVideo`、`AutoencoderKLLTXVideo`、`AutoencoderKLMochi`、`AutoencoderKLAllegro`、`AutoencoderKLCosmos`）；"
+    "1D 音频 VAE（`AutoencoderOobleck`）；内嵌 `transformers` 文本编码器。"),
+    ("- **`lerobot` 策略（[lerobot_loader.py#L38-L45](../src/llm_dag_tracer/lerobot_loader.py#L38-L45)）**："
+    "`act`、`diffusion`、`vqbet`、`smolvla`、`pi0`、`pi05`。"),
+    "- **扩展路径**：`auto_map` 自定义 `modeling_*.py`（`--trust-remote-code`）、自定义 VLA 零代码内联子配置回退（`OpenVLA` / `SpatialVLA`）、PEFT/LoRA/DoRA 适配器挂载。",
+    "",
+    f"## 3. 全量通过的 `model_type` 名单（共 {len(pass_mts)} 个，去重）",
+    "",
+    "> 说明：若同一 `model_type` 在多个家族中均通过，默认展示其按 "
+    "`causal-lm → vlm → seq2seq → speech → masked-lm → vision` 顺序的首个通过条目指标，并在「通过家族」列列出全部通过家族。"
+    + (
+      "带 `*` 标记的 "
+      + "、".join(f"`{m}`" for m in partial_mts)
+      + " 在另一家族失败（详见第 4 节附表）。"
+      if partial_mts
+      else ""
+    ),
+    "",
+    "| # | `model_type` | 代表类名 | 通过家族 | 组件 | 层折叠 (`traced/orig`) | ATen 节点 | 全量参数 | 全量 FLOPs | 动态维 |",
+    "| ---: | --- | --- | --- | --- | :---: | ---: | ---: | ---: | :---: |",
+  ])
+  for idx, mt in enumerate(pass_mts, 1):
+    items = by_mt[mt]
+    pass_items = [(f, r) for f, r in items if r["status"] == "PASS"]
+    fail_items = [(f, r) for f, r in items if r["status"] != "PASS"]
+    _, rep = pass_items[0]
+    fams_str = ", ".join(f"`{f}`" for f, _ in pass_items)
+    mt_label = f"`{mt}`*" if fail_items else f"`{mt}`"
+    orig_l = rep.get("original_num_layers")
+    tr_l = rep.get("traced_num_layers")
+    if rep.get("folded"):
+      fold_str = f"Y ({tr_l}/{orig_l})"
+    else:
+      fold_str = f"N ({tr_l}/{orig_l})" if orig_l else "N"
+    dyn_str = "Y" if rep.get("has_dynamic_dims") else "N"
+    lines.append(
+      f"| {idx} | {mt_label} | `{_md_esc(rep['class_name'])}` | {fams_str} | `{rep['component']}` | "
+      f"{fold_str} | {rep['num_ops']} | {_fmt_params(rep.get('full_param_count'))} | "
+      f"{_fmt_flops(rep.get('full_flops'))} | {dyn_str} |"
+    )
+
+  lines.extend([
+    "",
+    f"## 4. 未通过的 `model_type` 及原因（共 {len(fail_mts)} 个去重项）",
+    "",
+    "| # | `model_type` | 所属家族 | 类名 | 状态 | 错误信息 |",
+    "| ---: | --- | --- | --- | --- | --- |",
+  ])
+  for idx, mt in enumerate(fail_mts, 1):
+    items = by_mt[mt]
+    fams_str = ", ".join(f"`{f}`" for f, _ in items)
+    cls_str = ", ".join(f"`{_md_esc(c)}`" for c in dict.fromkeys(r["class_name"] for _, r in items))
+    status_str = ", ".join(f"`{s}`" for s in dict.fromkeys(r["status"] for _, r in items))
+    unique_errs = list(dict.fromkeys(r.get("error", "").strip() for _, r in items))
+    err_joined = " ; ".join(
+      (f"[{f}] {r.get('error', '').strip()}" for f, r in items)
+      if len(unique_errs) > 1
+      else unique_errs
+    )
+    lines.append(
+      f"| {idx} | `{mt}` | {fams_str} | {cls_str} | {status_str} | {_md_code_span(err_joined)} |"
+    )
+
+  lines.extend([
+    "",
+    f"### 4.1 跨家族部分失败附表（{len(partial_mts)} 个，已计入 {len(pass_mts)} 通过）",
+    "",
+    "| `model_type` | 通过家族 | 失败家族 | 失败类名 | 状态 | 错误信息 |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ])
+  for mt in partial_mts:
+    items = by_mt[mt]
+    ok_fams = ", ".join(f"`{f}`" for f, r in items if r["status"] == "PASS")
+    for f, r in items:
+      if r["status"] != "PASS":
+        lines.append(
+          f"| `{mt}` | {ok_fams} | `{f}` | `{_md_esc(r['class_name'])}` | "
+          f"`{r['status']}` | {_md_code_span(r.get('error', ''))} |"
+        )
+
+  cat_counts: dict[str, int] = {}
+  cat_nodes: dict[str, int] = {}
+  for row in op_dist:
+    c = _classify_op(row["op"])
+    cat_counts[c] = cat_counts.get(c, 0) + 1
+    cat_nodes[c] = cat_nodes.get(c, 0) + int(row["total_nodes"])
+
+  lines.extend([
+    "",
+    f"## 5. 全量 {len(op_dist)} 个 ATen 基础算子逐条频次表",
+    "",
+    "### 5.1 类别汇总",
+    "",
+    "| 类别 | 唯一算子数 | 总节点数 |",
+    "| --- | ---: | ---: |",
+  ])
+  for cat, cnt in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+    lines.append(f"| {cat} | {cnt} | {cat_nodes[cat]:,} |")
+  lines.extend([
+    f"| **合计** | **{sum(cat_counts.values())}** | **{sum(cat_nodes.values()):,}** |",
+    "",
+    "### 5.2 逐条明细（按覆盖唯一架构数降序）",
+    "",
+    "| # | 算子 | 类别 | 解析 FLOPs | 覆盖唯一架构 | 总节点数 | 出现家族 |",
+    "| ---: | --- | --- | :---: | ---: | ---: | --- |",
+  ])
+  for idx, row in enumerate(op_dist, 1):
+    op = row["op"]
+    fams = ", ".join(f"`{f}`" for f in op_families.get(op, []))
+    lines.append(
+      f"| {idx} | `{_md_esc(op)}` | {_classify_op(op)} | {_has_analytic_flops(op)} | "
+      f"{row['arch_count']} | {row['total_nodes']:,} | {fams} |"
+    )
+  lines.append("")
+
+  content = "\n".join(lines)
+  _assert_uniform_markdown_tables(content)
+  return content
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   parser = argparse.ArgumentParser(
     description="Sweep built-in transformers architectures on meta device."
@@ -360,14 +772,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     default=None,
     help="When --all-families is set, also write the standalone causal-lm markdown snapshot here.",
   )
+  parser.add_argument(
+    "--inventory-md",
+    type=Path,
+    default=None,
+    help="When --all-families (or --from-json) is set, write the full sanitized operator/architecture inventory here.",
+  )
+  parser.add_argument(
+    "--from-json",
+    type=Path,
+    default=None,
+    help="Render --report-md / --causal-lm-md / --inventory-md directly from an existing all-families JSON bundle.",
+  )
   return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
+  args = parse_args(argv)
+  if args.from_json is not None:
+    bundle = json.loads(args.from_json.read_text(encoding="utf-8"))
+    if args.report_md is not None:
+      args.report_md.parent.mkdir(parents=True, exist_ok=True)
+      args.report_md.write_text(render_multi_family_markdown(bundle), encoding="utf-8")
+    if args.causal_lm_md is not None and "causal-lm" in bundle.get("families", {}):
+      args.causal_lm_md.parent.mkdir(parents=True, exist_ok=True)
+      args.causal_lm_md.write_text(
+        render_markdown(bundle["families"]["causal-lm"]), encoding="utf-8"
+      )
+    if args.inventory_md is not None:
+      args.inventory_md.parent.mkdir(parents=True, exist_ok=True)
+      args.inventory_md.write_text(render_inventory_markdown(bundle), encoding="utf-8")
+    return 0
+
   import torch
   import transformers
 
-  args = parse_args(argv)
   fold_layers = not args.no_fold_layers
 
   if args.all_families:
@@ -448,6 +887,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.causal_lm_md is not None and "causal-lm" in families_out:
       args.causal_lm_md.parent.mkdir(parents=True, exist_ok=True)
       args.causal_lm_md.write_text(render_markdown(families_out["causal-lm"]), encoding="utf-8")
+    if args.inventory_md is not None:
+      args.inventory_md.parent.mkdir(parents=True, exist_ok=True)
+      args.inventory_md.write_text(render_inventory_markdown(bundle), encoding="utf-8")
 
     print(
       f"\nDeduplicated total: {len(passed_mts)}/{len(all_mts)} "

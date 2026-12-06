@@ -442,7 +442,7 @@
 | 40 | `xmod` | `causal-lm`, `masked-lm` | `XmodForCausalLM`, `XmodForMaskedLM` | `UNSUPPORTED_OP` | `` ValueError: Input language unknown. Please call `XmodPreTrainedModel.set_default_language()` `` |
 | 41 | `zamba` | `causal-lm` | `ZambaForCausalLM` | `UNSUPPORTED_OP` | ``ValueError: There is an issue with your definition of `tie_weights_keys` for ^layers.1.shared_transf:^layers.(?!1\.)\d+.shared_transf. We found ['layers`` |
 
-### 4.1 跨家族部分失败附表（2 个，已计入 354 通过）
+### 4.1 跨家族部分失败附表（2 个，已计入 362 通过）
 
 | `model_type` | 通过家族 | 失败家族 | 失败类名 | 状态 | 错误信息 |
 | --- | --- | --- | --- | --- | --- |

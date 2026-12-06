@@ -65,12 +65,18 @@ def _write_stub_safetensors(
 
 
 def _find_rust_cli_binary() -> Path | None:
-  candidates = [
-    Path("/Users/hal/.target/debug/llm-dag-tracer"),
-    Path("/Users/hal/.target/release/llm-dag-tracer"),
+  candidates: list[Path] = []
+  cargo_target_dir = os.environ.get("CARGO_TARGET_DIR")
+  if cargo_target_dir:
+    base = Path(cargo_target_dir).expanduser()
+    candidates.extend([base / "debug" / "llm-dag-tracer", base / "release" / "llm-dag-tracer"])
+  home_target = Path.home() / ".target"
+  candidates.extend([
+    home_target / "debug" / "llm-dag-tracer",
+    home_target / "release" / "llm-dag-tracer",
     Path(__file__).resolve().parents[1] / "rust" / "target" / "debug" / "llm-dag-tracer",
     Path(__file__).resolve().parents[1] / "rust" / "target" / "release" / "llm-dag-tracer",
-  ]
+  ])
   for cand in candidates:
     if cand.is_file() and os.access(cand, os.X_OK):
       return cand

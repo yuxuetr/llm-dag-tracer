@@ -49,13 +49,18 @@ def find_rust_binary(explicit: str | None) -> Path:
     if not path.is_file() or not os.access(path, os.X_OK):
       raise FileNotFoundError(f"Rust CLI binary not executable: {path}")
     return path
-  candidates = [
-    Path.home() / ".cargo" / "bin" / "llm-dag-tracer",
-    Path("/Users/hal/.target/release/llm-dag-tracer"),
-    Path("/Users/hal/.target/debug/llm-dag-tracer"),
+  candidates: list[Path] = [Path.home() / ".cargo" / "bin" / "llm-dag-tracer"]
+  cargo_target_dir = os.environ.get("CARGO_TARGET_DIR")
+  if cargo_target_dir:
+    base = Path(cargo_target_dir).expanduser()
+    candidates.extend([base / "release" / "llm-dag-tracer", base / "debug" / "llm-dag-tracer"])
+  home_target = Path.home() / ".target"
+  candidates.extend([
+    home_target / "release" / "llm-dag-tracer",
+    home_target / "debug" / "llm-dag-tracer",
     REPO_ROOT / "rust" / "target" / "release" / "llm-dag-tracer",
     REPO_ROOT / "rust" / "target" / "debug" / "llm-dag-tracer",
-  ]
+  ])
   for cand in candidates:
     if cand.is_file() and os.access(cand, os.X_OK):
       return cand

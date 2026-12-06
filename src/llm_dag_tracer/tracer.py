@@ -460,6 +460,89 @@ def _find_collapsible_leaf_groups(
   return exit_to_group, internal_nodes
 
 
+_GRAD_MODE_HOP = "torch.ops.higher_order.wrap_with_set_grad_enabled"
+
+
+def _inline_grad_mode_subgraphs(
+  graph_module: fx.GraphModule,
+  *,
+  _depth: int = 0,
+) -> None:
+  """Inlines pure-inference `wrap_with_set_grad_enabled` subgraphs into `graph_module`.
+
+  During `torch.export(strict=False)`, blocks wrapped in `torch.no_grad()` or
+  `torch.enable_grad()` (e.g. DeepSeek-V3.2 Lightning Indexer, Reformer reversible
+  blocks, HRM reasoning loops) are emitted as opaque higher-order calls referencing
+  `submod_*` attributes. Since DAG tracing is inference-only, flattening those
+  subgraphs preserves every inner op, weight edge, module stack, and FLOP count.
+  """
+  if _depth >= 8:
+    return
+  graph = graph_module.graph
+  for node in list(graph.nodes):
+    if node.op != "call_function" or _op_name(node.target) != _GRAD_MODE_HOP:
+      continue
+    if node.kwargs or len(node.args) < 2:
+      continue
+    sub_attr_node = node.args[1]
+    if not isinstance(sub_attr_node, fx.Node) or sub_attr_node.op != "get_attr":
+      continue
+    submod = getattr(graph_module, str(sub_attr_node.target), None)
+    if not isinstance(submod, fx.GraphModule):
+      continue
+
+    _inline_grad_mode_subgraphs(submod, _depth=_depth + 1)
+
+    sub_nodes = list(submod.graph.nodes)
+    placeholders = [sn for sn in sub_nodes if sn.op == "placeholder"]
+    call_args = list(node.args[2:])
+    if len(placeholders) != len(call_args):
+      continue
+    if any(sn.op == "get_attr" for sn in sub_nodes):
+      continue
+    output_node = next((sn for sn in reversed(sub_nodes) if sn.op == "output"), None)
+    if output_node is None or len(output_node.args) != 1:
+      continue
+    sub_out = output_node.args[0]
+
+    users = list(node.users)
+    if isinstance(sub_out, (tuple, list)):
+      if not all(
+        u.op == "call_function"
+        and u.target is operator.getitem
+        and len(u.args) == 2
+        and u.args[0] is node
+        and isinstance(u.args[1], int)
+        and 0 <= u.args[1] < len(sub_out)
+        for u in users
+      ):
+        continue
+    elif not isinstance(sub_out, fx.Node):
+      continue
+
+    val_map: dict[fx.Node, Any] = dict(zip(placeholders, call_args, strict=True))
+    with graph.inserting_before(node):
+      for sn in sub_nodes:
+        if sn.op in ("placeholder", "output"):
+          continue
+        val_map[sn] = graph.node_copy(sn, arg_transform=lambda a, _m=val_map: _m.get(a, a))
+
+    def _remap(val: Any, _m: dict[fx.Node, Any] = val_map) -> Any:
+      return _m.get(val, val) if isinstance(val, fx.Node) else val
+
+    if isinstance(sub_out, (tuple, list)):
+      for user in users:
+        idx = int(user.args[1])  # type: ignore[arg-type]
+        user.replace_all_uses_with(_remap(sub_out[idx]))
+        graph.erase_node(user)
+    else:
+      node.replace_all_uses_with(_remap(sub_out))
+
+    graph.erase_node(node)
+    if not sub_attr_node.users:
+      graph.erase_node(sub_attr_node)
+
+
 def _extract_graph_ir(
   ep: torch.export.ExportedProgram,
   prepared: PreparedModel,
@@ -474,6 +557,7 @@ def _extract_graph_ir(
   warnings: list[str],
 ) -> GraphIR:
   """Converts an ExportedProgram into a lossless GraphIR with exact per-op shapes."""
+  _inline_grad_mode_subgraphs(ep.graph_module)
   sig = ep.graph_signature
   param_map = dict(sig.inputs_to_parameters)
   buffer_map = dict(sig.inputs_to_buffers)

@@ -440,3 +440,114 @@ def test_trace_model_is_thread_safe_under_concurrent_calls() -> None:
   for mode, ir in zip(modes, results, strict=True):
     _assert_dag_invariants(ir)
     assert ir.trace.mode == mode
+
+
+def test_inlines_wrap_with_set_grad_enabled_subgraphs() -> None:
+  import torch
+  from torch import nn
+  from torch.utils.flop_counter import FlopCounterMode
+  from transformers import DeepseekV32Config, ReformerConfig
+
+  from llm_dag_tracer.meta_loader import PreparedModel
+  from llm_dag_tracer.schema import LayerFoldingInfo, ModelMetadata
+  from llm_dag_tracer.tracer import _export_program, _extract_graph_ir
+
+  # 1. Custom module with nested torch.no_grad() + torch.enable_grad() blocks.
+  class _NestedGradBlock(nn.Module):
+    def __init__(self) -> None:
+      super().__init__()
+      self.outer_proj = nn.Linear(16, 16, bias=False)
+      self.inner_proj = nn.Linear(16, 8, bias=False)
+      self.out_proj = nn.Linear(8, 4, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+      with torch.no_grad():
+        h = self.outer_proj(x)
+        with torch.enable_grad():
+          h = self.inner_proj(h)
+      return self.out_proj(h)
+
+  mod = _NestedGradBlock()
+  x_cpu = torch.randn(2, 4, 16)
+  with FlopCounterMode(display=False) as counter:
+    mod(x_cpu)
+  expected_flops = int(counter.get_total_flops())
+
+  mod_meta = _NestedGradBlock().to("meta")
+  prep = PreparedModel(
+    wrapper=mod_meta,
+    root_config=None,
+    example_inputs=(torch.empty(2, 4, 16, device="meta"),),
+    input_names=["x"],
+    output_names=["y"],
+    metadata=ModelMetadata(
+      model_id="nested-grad",
+      model_type="custom",
+      architectures=["_NestedGradBlock"],
+      component="text",
+      dtype="float32",
+    ),
+    folding=LayerFoldingInfo(
+      folded=False,
+      original_num_layers=1,
+      traced_num_layers=1,
+      mappings=[],
+    ),
+    full_param_count=sum(p.numel() for p in mod_meta.parameters()),
+    full_param_bytes=sum(p.numel() * 4 for p in mod_meta.parameters()),
+    traced_param_count=sum(p.numel() for p in mod_meta.parameters()),
+    traced_param_bytes=sum(p.numel() * 4 for p in mod_meta.parameters()),
+    estimated_quantized_param_bytes=None,
+    warnings=[],
+  )
+
+  # Confirm torch.export actually emits wrap_with_set_grad_enabled before inlining
+  # (reverse-validating the test cannot pass vacuously).
+  ep_raw, _, _ = _export_program(prep)
+  assert any(
+    "wrap_with_set_grad_enabled" in str(n.target)
+    for n in ep_raw.graph.nodes
+    if n.op == "call_function"
+  )
+
+  for gran in ("module", "aten"):
+    ep, strategy, warns = _export_program(prep)
+    ir = _extract_graph_ir(
+      ep,
+      prep,
+      mode="prefill",
+      granularity=gran,
+      batch_size=2,
+      seq_len=4,
+      cache_len=0,
+      fold_layers=False,
+      export_strategy=strategy,
+      warnings=warns,
+    )
+    _assert_dag_invariants(ir)
+    assert not any("wrap_with_set_grad_enabled" in n.op for n in ir.nodes)
+    assert ir.summary.full_flops == expected_flops
+    if gran == "module":
+      labels = {n.label for n in ir.nodes if n.op == "nn.Linear"}
+      assert {"outer_proj", "inner_proj", "out_proj"} == labels
+
+  # 2. ReformerForMaskedLM previously produced 23 ops and full_flops=0.
+  ref_cfg = ReformerConfig(architectures=["ReformerForMaskedLM"])
+  ref_mod = trace_model(ref_cfg, component="auto", granularity="module", seq_len=8, enrich=False)
+  ref_aten = trace_model(ref_cfg, component="auto", granularity="aten", seq_len=8, enrich=False)
+  _assert_dag_invariants(ref_mod)
+  _assert_dag_invariants(ref_aten)
+  assert not any("wrap_with_set_grad_enabled" in n.op for n in ref_mod.nodes)
+  assert not any("wrap_with_set_grad_enabled" in n.op for n in ref_aten.nodes)
+  assert ref_mod.summary.full_flops > 0
+  assert ref_mod.summary.full_flops == ref_aten.summary.full_flops
+
+  # 3. DeepSeek-V3.2 Lightning Indexer (wrapped in torch.no_grad) is now exposed.
+  ds_cfg = DeepseekV32Config(architectures=["DeepseekV32ForCausalLM"])
+  ds_mod = trace_model(ds_cfg, component="auto", granularity="module", seq_len=8, enrich=False)
+  ds_aten = trace_model(ds_cfg, component="auto", granularity="aten", seq_len=8, enrich=False)
+  _assert_dag_invariants(ds_mod)
+  _assert_dag_invariants(ds_aten)
+  assert not any("wrap_with_set_grad_enabled" in n.op for n in ds_mod.nodes)
+  assert any("indexer" in n.namespace and n.op == "nn.Linear" for n in ds_mod.nodes)
+  assert ds_mod.summary.full_flops == ds_aten.summary.full_flops

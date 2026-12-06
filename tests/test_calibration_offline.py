@@ -616,3 +616,115 @@ def test_rust_cli_matches_python_cli_output_parity(tmp_path: Path) -> None:
     assert json.loads((rs_w / fname).read_text(encoding="utf-8")) == json.loads(
       (py_w / fname).read_text(encoding="utf-8")
     ), f"whisper mismatch in {fname}"
+
+
+def test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode() -> None:
+  from transformers import BloomConfig, BloomForCausalLM, Mamba2Config, Mamba2ForCausalLM
+
+  from llm_dag_tracer.schema import TensorSpec
+  from llm_dag_tracer.tracer import _estimate_op_flops
+
+  # 1. Exact 0-diff parity against FlopCounterMode across real einsum patterns.
+  cases: list[tuple[str, tuple[int, ...], tuple[int, ...]]] = [
+    ("bclhn,bcshn->bclsh", (1, 1, 16, 4, 8), (1, 1, 16, 4, 8)),  # mamba2 / bamba SSD
+    ("bclsh,bcshp->bclhp", (1, 1, 16, 16, 4), (1, 1, 16, 4, 8)),  # mamba2 output
+    ("bzch,bzhpn->bchpn", (1, 2, 2, 4), (1, 2, 4, 8, 6)),  # mamba2 state passing
+    ("BHGF,BHXF->BHGX", (1, 4, 8, 16), (1, 4, 12, 16)),  # pegasus_x uppercase
+    ("bhld,lrd->bhlr", (1, 4, 10, 8), (10, 10, 8)),  # seamless_m4t_v2 rel pos
+    ("ibnd,hnd->ibh", (4, 2, 4, 8), (16, 4, 8)),  # xlnet multi-axis contract
+    ("...ik,...kj->...ij", (2, 1, 4, 6), (2, 3, 6, 5)),  # ellipsis + broadcast
+    ("ij,jk", (5, 7), (7, 3)),  # implicit rhs
+  ]
+  for eq, sa, sb in cases:
+    a = torch.zeros(sa)
+    b = torch.zeros(sb)
+    out = torch.einsum(eq, a, b)
+    fm_flops = _cpu_flop_count(torch.einsum, eq, a, b)
+    est = _estimate_op_flops(
+      "aten.einsum.default",
+      [
+        TensorSpec(name="a", shape=list(sa), dtype="float32", role="activation"),
+        TensorSpec(name="b", shape=list(sb), dtype="float32", role="activation"),
+      ],
+      [TensorSpec(name="out", shape=list(out.shape), dtype="float32", role="activation")],
+      einsum_equation=eq,
+    )
+    assert est == fm_flops and est > 0, f"mismatch for {eq}: est={est} vs fm={fm_flops}"
+
+  # Non-contraction / single-operand transpose / dynamic / malformed return 0 safely.
+  assert (
+    _estimate_op_flops(
+      "aten.einsum.default",
+      [TensorSpec(name="a", shape=[4, 4, 1, 1], dtype="float32", role="activation")],
+      [TensorSpec(name="o", shape=[1, 1, 4, 4], dtype="float32", role="activation")],
+      einsum_equation="ijbn->bnij",
+    )
+    == 0
+  )
+  assert (
+    _estimate_op_flops(
+      "aten.einsum.default",
+      [
+        TensorSpec(name="a", shape=[-1, 4], dtype="float32", role="activation"),
+        TensorSpec(name="b", shape=[4, 8], dtype="float32", role="activation"),
+      ],
+      [TensorSpec(name="o", shape=[-1, 8], dtype="float32", role="activation")],
+      einsum_equation="ij,jk->ik",
+    )
+    == 0
+  )
+  assert (
+    _estimate_op_flops(
+      "aten.einsum.default",
+      [
+        TensorSpec(name="a", shape=[4, 4], dtype="float32", role="activation"),
+        TensorSpec(name="b", shape=[4, 4], dtype="float32", role="activation"),
+      ],
+      [TensorSpec(name="o", shape=[4, 4], dtype="float32", role="activation")],
+      einsum_equation="bad->eq->syntax",
+    )
+    == 0
+  )
+
+  # 2. Exact end-to-end model parity on Bloom (aten.baddbmm) & Mamba2 (aten.einsum).
+  bloom_cfg = BloomConfig(
+    hidden_size=64,
+    n_layer=2,
+    n_head=4,
+    vocab_size=256,
+    dtype="float32",
+  )
+  bloom_mod = BloomForCausalLM(bloom_cfg).eval()
+  bloom_ir = trace_model(bloom_cfg, seq_len=8, granularity="aten", dtype="float32", enrich=False)
+  assert any(n.op == "aten.baddbmm.default" and n.flops > 0 for n in bloom_ir.nodes)
+  bloom_fm = _cpu_flop_count(
+    lambda x: bloom_mod(input_ids=x, use_cache=False).logits,
+    torch.zeros((1, 8), dtype=torch.long),
+  )
+  assert bloom_ir.summary.full_flops == bloom_fm
+
+  mamba2_cfg = Mamba2Config(
+    hidden_size=64,
+    num_heads=4,
+    head_dim=32,
+    state_size=16,
+    n_groups=1,
+    num_hidden_layers=2,
+    chunk_size=16,
+    vocab_size=256,
+    dtype="float32",
+  )
+  mamba2_mod = Mamba2ForCausalLM(mamba2_cfg).eval().requires_grad_(False)
+  mamba2_ir = trace_model(
+    mamba2_cfg, seq_len=8, granularity="aten", dtype="float32", enrich=False
+  )
+  mamba2_ir_mod = trace_model(
+    mamba2_cfg, seq_len=8, granularity="module", dtype="float32", enrich=False
+  )
+  assert any(n.op == "aten.einsum.default" and n.flops > 0 for n in mamba2_ir.nodes)
+  mamba2_fm = _cpu_flop_count(
+    lambda x: mamba2_mod(input_ids=x, use_cache=False).logits,
+    torch.zeros((1, 8), dtype=torch.long),
+  )
+  assert mamba2_ir.summary.full_flops == mamba2_fm
+  assert mamba2_ir_mod.summary.full_flops == mamba2_fm

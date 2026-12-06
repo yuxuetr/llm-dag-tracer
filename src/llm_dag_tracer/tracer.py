@@ -91,8 +91,118 @@ _SKIP_FRAME_MARKERS = (
 _MAX_ATTR_LEN = 120
 
 
+def _expand_einsum_subscripts(spec: str, rank: int) -> list[str] | None:
+  """Expands an einsum subscript term (handling optional `...`) into per-axis tokens."""
+  spec = spec.replace(" ", "")
+  if "..." in spec:
+    if spec.count("...") > 1:
+      return None
+    left, right = spec.split("...", 1)
+    if not (left.isascii() and right.isascii()):
+      return None
+    if not all(c.isalpha() for c in left + right):
+      return None
+    n_ell = rank - len(left) - len(right)
+    if n_ell < 0:
+      return None
+    return [*left, *(f"*{i}" for i in range(n_ell)), *right]
+  if len(spec) != rank or not spec.isascii() or not all(c.isalpha() for c in spec):
+    return None
+  return list(spec)
+
+
+def _estimate_einsum_flops(
+  equation: str | None,
+  inputs: list[TensorSpec],
+  out_shape: list[int],
+) -> int:
+  """Computes exact 2 * MACs for standard 2-operand `aten.einsum` tensor contractions."""
+  if not equation or len(inputs) != 2:
+    return 0
+  cleaned = equation.replace(" ", "")
+  if "->" in cleaned:
+    if cleaned.count("->") > 1:
+      return 0
+    lhs_str, rhs_str = cleaned.split("->", 1)
+    explicit_rhs = True
+  else:
+    lhs_str, rhs_str = cleaned, ""
+    explicit_rhs = False
+
+  lhs_terms = lhs_str.split(",")
+  if len(lhs_terms) != 2:
+    return 0
+  shape_a, shape_b = inputs[0].shape, inputs[1].shape
+  if any(d <= 0 for d in (*shape_a, *shape_b, *out_shape)):
+    return 0
+
+  axes_a = _expand_einsum_subscripts(lhs_terms[0], len(shape_a))
+  axes_b = _expand_einsum_subscripts(lhs_terms[1], len(shape_b))
+  if axes_a is None or axes_b is None:
+    return 0
+  # Right-align ellipsis axes so broadcast ranks match cleanly.
+  ell_a = sum(1 for ax in axes_a if ax.startswith("*"))
+  ell_b = sum(1 for ax in axes_b if ax.startswith("*"))
+  max_ell = max(ell_a, ell_b)
+  if ell_a < max_ell:
+    shift = max_ell - ell_a
+    axes_a = [f"*{int(ax[1:]) + shift}" if ax.startswith("*") else ax for ax in axes_a]
+  if ell_b < max_ell:
+    shift = max_ell - ell_b
+    axes_b = [f"*{int(ax[1:]) + shift}" if ax.startswith("*") else ax for ax in axes_b]
+
+  # Bail out on intra-operand diagonal/trace repeated subscripts.
+  if len(set(axes_a)) != len(axes_a) or len(set(axes_b)) != len(axes_b):
+    return 0
+
+  if explicit_rhs:
+    axes_out = _expand_einsum_subscripts(rhs_str, len(out_shape))
+    if axes_out is None or len(set(axes_out)) != len(axes_out):
+      return 0
+    ell_out = sum(1 for ax in axes_out if ax.startswith("*"))
+    if ell_out < max_ell:
+      shift = max_ell - ell_out
+      axes_out = [f"*{int(ax[1:]) + shift}" if ax.startswith("*") else ax for ax in axes_out]
+  else:
+    counts = collections.Counter([*axes_a, *axes_b])
+    ell_axes = [f"*{i}" for i in range(max_ell)]
+    letter_axes = sorted(ax for ax, c in counts.items() if not ax.startswith("*") and c == 1)
+    axes_out = [*ell_axes, *letter_axes]
+    if len(axes_out) != len(out_shape):
+      return 0
+
+  dims: dict[str, int] = {}
+  for ax, dim in (*zip(axes_a, shape_a, strict=True), *zip(axes_b, shape_b, strict=True)):
+    prev = dims.get(ax)
+    if prev is None:
+      dims[ax] = dim
+    elif prev != dim:
+      if prev == 1:
+        dims[ax] = dim
+      elif dim != 1:
+        return 0
+
+  set_a, set_b, set_out = set(axes_a), set(axes_b), set(axes_out)
+  if not set_out.issubset(set_a | set_b):
+    return 0
+  contract = (set_a & set_b) - set_out
+  if not contract:
+    return 0
+
+  # Single-operand axes missing from output are reduced prior to contraction (0 MACs).
+  active = set_out | contract
+  macs = 1
+  for ax in active:
+    macs *= dims[ax]
+  return 2 * macs
+
+
 def _estimate_op_flops(
-  op: str, inputs: list[TensorSpec], outputs: list[TensorSpec]
+  op: str,
+  inputs: list[TensorSpec],
+  outputs: list[TensorSpec],
+  *,
+  einsum_equation: str | None = None,
 ) -> int:
   """Computes exact static FLOPs (2 * MACs) from tensor shapes for core compute ops."""
   if not outputs or not inputs:
@@ -119,6 +229,19 @@ def _estimate_op_flops(
     if len(inputs) >= 3 and len(inputs[1].shape) == 2 and inputs[1].shape[1] > 0:
       return 2 * out_numel * inputs[1].shape[1]
     return 0
+
+  if op.startswith("aten.baddbmm."):
+    if (
+      len(inputs) >= 3
+      and len(inputs[1].shape) == 3
+      and len(inputs[2].shape) == 3
+      and inputs[1].shape[2] > 0
+    ):
+      return 2 * out_numel * inputs[1].shape[2]
+    return 0
+
+  if op.startswith("aten.einsum."):
+    return _estimate_einsum_flops(einsum_equation, inputs, out_shape)
 
   if op.startswith(("aten.mm.", "aten.bmm.")):
     if len(inputs) >= 2 and inputs[0].shape and inputs[0].shape[-1] > 0:
@@ -796,7 +919,16 @@ def _extract_graph_ir(
           )
         )
 
-      node_flops = _estimate_op_flops(op_type, node_inputs, node_outputs)
+      einsum_eq = (
+        fx_node.args[0]
+        if op_type.startswith("aten.einsum.")
+        and fx_node.args
+        and isinstance(fx_node.args[0], str)
+        else None
+      )
+      node_flops = _estimate_op_flops(
+        op_type, node_inputs, node_outputs, einsum_equation=einsum_eq
+      )
       node_act_bytes = sum(
         tensor_bytes(t.shape, t.dtype) for t in node_outputs
       )

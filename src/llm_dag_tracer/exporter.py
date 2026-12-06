@@ -34,6 +34,8 @@ _OP_BG_COLORS: dict[str, str] = {
   "matmul": "#e3f2fd",
   "bmm": "#e3f2fd",
   "addmm": "#e3f2fd",
+  "baddbmm": "#e3f2fd",
+  "einsum": "#e3f2fd",
   "nn.Embedding": "#f3e5f5",
   "embedding": "#f3e5f5",
   "nn.Conv1d": "#e8f5e9",

@@ -171,8 +171,8 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
   python3 scripts/calibrate.py --suite full      # full 33-case ungated calibration
   HF_TOKEN=... python3 scripts/calibrate.py --suite gated
   ```
-- **Built-in `transformers` multi-family sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all 6 built-in `transformers` families on `meta` (`--component auto`, `--granularity aten`, `--mode prefill`, `transformers 5.26.0`, `torch 2.15.0` — **354/403 (87.8%)** deduplicated `model_type`s `PASS`, `0` `draft_export`, `194` unique ATen base ops; snapshots in [`calibration/transformers_sweep.md`](calibration/transformers_sweep.md), [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md), and full inventory in [`calibration/supported_ops_and_architectures.md`](calibration/supported_ops_and_architectures.md)):
-  - `causal-lm`: `190/204` (`93.1%`) | `vlm`: `88/106` (`83.0%`) | `seq2seq`: `28/38` (`73.7%`) | `speech`: `16/22` (`72.7%`) | `masked-lm`: `48/51` (`94.1%`) | `vision`: `38/42` (`90.5%`)
+- **Built-in `transformers` multi-family sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all 6 built-in `transformers` families on `meta` (`--component auto`, `--granularity aten`, `--mode prefill`, `transformers 5.26.0`, `torch 2.15.0` — **362/403 (89.8%)** deduplicated `model_type`s `PASS`, `0` `draft_export`, `192` unique ATen base ops; snapshots in [`calibration/transformers_sweep.md`](calibration/transformers_sweep.md), [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md), and full inventory in [`calibration/supported_ops_and_architectures.md`](calibration/supported_ops_and_architectures.md)):
+  - `causal-lm`: `190/204` (`93.1%`) | `vlm`: `90/106` (`84.9%`) | `seq2seq`: `34/38` (`89.5%`) | `speech`: `17/22` (`77.3%`) | `masked-lm`: `48/51` (`94.1%`) | `vision`: `38/42` (`90.5%`)
   ```bash
   uv run python scripts/sweep_transformers.py --all-families --granularity aten --mode prefill
   uv run python scripts/sweep_transformers.py --family causal-lm --granularity aten --mode prefill

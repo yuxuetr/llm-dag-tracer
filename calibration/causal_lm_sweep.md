@@ -2,7 +2,7 @@
 
 - Mode / Component / Granularity: `prefill` / `auto` / `aten` (`fold_layers=True`, `seq_len=8`)
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total unique `model_type`s: **204** (`117.1s`)
+- Total unique `model_type`s: **204** (`122.9s`)
 - `PASS`: **190** (`93.1%`, `export_non_strict=190`, `draft_export=0`, `dynamic_dims=2`)
 - `NEED_CONFIG_FIELD`: **5**
 - `UNSUPPORTED_OP`: **9**
@@ -28,46 +28,46 @@
 
 | Operator | Archs Using | Total Nodes |
 | --- | ---: | ---: |
-| `aten.add.Tensor` | 190 | 11373 |
-| `aten.linear.default` | 190 | 7391 |
+| `aten.add.Tensor` | 190 | 10902 |
+| `aten.linear.default` | 190 | 7596 |
 | `aten.embedding.default` | 190 | 261 |
-| `aten.unsqueeze.default` | 189 | 10015 |
-| `aten.transpose.int` | 189 | 3994 |
-| `aten.view.default` | 186 | 3995 |
-| `aten.arange.default` | 185 | 1079 |
-| `aten.contiguous.default` | 183 | 1194 |
-| `aten.expand.default` | 183 | 676 |
-| `aten.to.dtype_layout` | 180 | 709 |
-| `aten.__and__.Tensor` | 180 | 546 |
-| `aten.to.device` | 180 | 389 |
-| `aten.reshape.default` | 178 | 3095 |
-| `aten.mul.Tensor` | 176 | 16138 |
-| `aten.index.Tensor` | 174 | 580 |
+| `aten.unsqueeze.default` | 189 | 8220 |
+| `aten.transpose.int` | 189 | 4063 |
+| `aten.view.default` | 186 | 4476 |
+| `aten.arange.default` | 185 | 1084 |
+| `aten.contiguous.default` | 183 | 1108 |
+| `aten.expand.default` | 183 | 702 |
+| `aten.to.dtype_layout` | 180 | 707 |
+| `aten.__and__.Tensor` | 180 | 558 |
+| `aten.to.device` | 180 | 390 |
+| `aten.reshape.default` | 178 | 3273 |
+| `aten.index.Tensor` | 178 | 712 |
+| `aten.mul.Tensor` | 176 | 15880 |
 | `aten.new_ones.default` | 170 | 251 |
-| `aten.to.dtype` | 162 | 14089 |
-| `aten.slice.Tensor` | 160 | 7089 |
+| `aten.to.dtype` | 162 | 12259 |
+| `aten.slice.Tensor` | 160 | 7601 |
 | `aten.le.Tensor` | 158 | 198 |
-| `aten.scaled_dot_product_attention.default` | 155 | 697 |
-| `aten.cat.default` | 145 | 1662 |
-| `aten.pow.Tensor_Scalar` | 141 | 5165 |
-| `aten.mean.dim` | 131 | 3589 |
-| `aten.neg.default` | 131 | 1335 |
-| `aten.cos.default` | 131 | 161 |
-| `aten.sin.default` | 131 | 161 |
-| `aten.rsqrt.default` | 126 | 1956 |
-| `aten.silu.default` | 113 | 795 |
-| `aten.sub.Tensor` | 80 | 1097 |
-| `aten.dropout.default` | 72 | 631 |
-| `aten.chunk.default` | 69 | 295 |
-| `aten.repeat_interleave.self_int` | 66 | 348 |
-| `aten.sum.dim_IntList` | 63 | 1552 |
-| `aten.squeeze.dim` | 62 | 995 |
-| `aten.layer_norm.default` | 57 | 421 |
-| `aten.gelu.default` | 54 | 542 |
-| `aten.bmm.default` | 54 | 385 |
-| `aten.zeros.default` | 54 | 246 |
-| `aten.softmax.int` | 54 | 159 |
-| `aten.topk.default` | 52 | 382 |
+| `aten.scaled_dot_product_attention.default` | 155 | 756 |
+| `aten.cat.default` | 145 | 1784 |
+| `aten.pow.Tensor_Scalar` | 141 | 5432 |
+| `aten.mean.dim` | 131 | 3832 |
+| `aten.neg.default` | 131 | 1188 |
+| `aten.cos.default` | 131 | 162 |
+| `aten.sin.default` | 131 | 162 |
+| `aten.rsqrt.default` | 126 | 2199 |
+| `aten.silu.default` | 113 | 890 |
+| `aten.sub.Tensor` | 80 | 609 |
+| `aten.chunk.default` | 79 | 362 |
+| `aten.repeat_interleave.self_int` | 77 | 418 |
+| `aten.squeeze.dim` | 74 | 634 |
+| `aten.sum.dim_IntList` | 73 | 1800 |
+| `aten.dropout.default` | 72 | 637 |
+| `aten.bmm.default` | 66 | 518 |
+| `aten.topk.default` | 63 | 472 |
+| `aten.sigmoid.default` | 57 | 543 |
+| `aten.layer_norm.default` | 57 | 423 |
+| `aten.softmax.int` | 55 | 167 |
+| `aten.gelu.default` | 54 | 543 |
 
 ## Failed Architectures
 

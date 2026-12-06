@@ -2,65 +2,65 @@
 
 - Mode / Component / Granularity: `prefill` / `auto` / `aten` (`fold_layers=True`, `seq_len=8`)
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total sweep wall time: `216.7s`
+- Total sweep wall time: `209.2s`
 
 ## Family Summary
 
 | Family | Total | PASS | Pass Rate | `non_strict` | `draft` | `dyn` | `NEED_CONFIG_FIELD` | `UNSUPPORTED_OP` | Unique Ops | Time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `causal-lm` | 204 | **190** | 93.1% | 190 | 0 | 2 | 5 | 9 | 166 | 117.1s |
-| `vlm` | 106 | **88** | 83.0% | 88 | 0 | 0 | 5 | 13 | 135 | 42.5s |
-| `seq2seq` | 38 | **28** | 73.7% | 28 | 0 | 0 | 0 | 10 | 96 | 28.4s |
-| `speech` | 22 | **16** | 72.7% | 16 | 0 | 0 | 0 | 6 | 66 | 6.9s |
-| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 104 | 8.3s |
-| `vision` | 42 | **38** | 90.5% | 38 | 0 | 0 | 1 | 3 | 80 | 13.3s |
+| `causal-lm` | 204 | **190** | 93.1% | 190 | 0 | 2 | 5 | 9 | 163 | 122.9s |
+| `vlm` | 106 | **90** | 84.9% | 90 | 0 | 0 | 5 | 11 | 134 | 43.0s |
+| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 17.6s |
+| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 65 | 3.1s |
+| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 104 | 8.6s |
+| `vision` | 42 | **38** | 90.5% | 38 | 0 | 0 | 1 | 3 | 80 | 13.9s |
 
-- Deduplicated across all 6 families: **354/403 (87.8%)** unique `model_type`s pass in at least one family.
+- Deduplicated across all 6 families: **362/403 (89.8%)** unique `model_type`s pass in at least one family.
 
 ## Top Base Operators Across All Families (`aten` granularity)
 
 | Operator | Unique Archs | Total Nodes |
 | --- | ---: | ---: |
-| `aten.add.Tensor` | 350 | 15162 |
-| `aten.linear.default` | 342 | 10673 |
-| `aten.view.default` | 334 | 6271 |
-| `aten.transpose.int` | 334 | 6042 |
-| `aten.unsqueeze.default` | 328 | 13317 |
-| `aten.contiguous.default` | 327 | 1763 |
-| `aten.expand.default` | 321 | 1013 |
-| `aten.mul.Tensor` | 318 | 19802 |
-| `aten.reshape.default` | 317 | 4128 |
-| `aten.embedding.default` | 316 | 470 |
-| `aten.arange.default` | 313 | 1900 |
-| `aten.to.device` | 296 | 634 |
-| `aten.__and__.Tensor` | 294 | 897 |
-| `aten.to.dtype_layout` | 293 | 1072 |
-| `aten.index.Tensor` | 289 | 802 |
-| `aten.to.dtype` | 286 | 16268 |
-| `aten.new_ones.default` | 281 | 426 |
-| `aten.slice.Tensor` | 279 | 9198 |
-| `aten.scaled_dot_product_attention.default` | 270 | 989 |
-| `aten.cat.default` | 256 | 2222 |
-| `aten.le.Tensor` | 242 | 294 |
-| `aten.pow.Tensor_Scalar` | 237 | 5882 |
-| `aten.mean.dim` | 231 | 4268 |
-| `aten.cos.default` | 220 | 261 |
-| `aten.sin.default` | 220 | 261 |
-| `aten.neg.default` | 218 | 1632 |
-| `aten.rsqrt.default` | 214 | 2484 |
-| `aten.silu.default` | 196 | 1304 |
-| `aten.dropout.default` | 137 | 1683 |
-| `aten.sub.Tensor` | 127 | 1280 |
-| `aten.layer_norm.default` | 117 | 1335 |
-| `aten.gelu.default` | 104 | 865 |
-| `aten.softmax.int` | 92 | 357 |
-| `aten.ge.Scalar` | 91 | 202 |
-| `aten.chunk.default` | 89 | 351 |
-| `aten.repeat_interleave.self_int` | 87 | 393 |
-| `aten.zeros.default` | 86 | 290 |
-| `aten.sum.dim_IntList` | 85 | 2049 |
-| `aten.matmul.default` | 84 | 1720 |
-| `aten.squeeze.dim` | 81 | 1055 |
+| `aten.add.Tensor` | 358 | 15482 |
+| `aten.linear.default` | 350 | 11101 |
+| `aten.view.default` | 342 | 6927 |
+| `aten.transpose.int` | 342 | 6131 |
+| `aten.unsqueeze.default` | 336 | 11848 |
+| `aten.contiguous.default` | 335 | 1828 |
+| `aten.expand.default` | 328 | 1112 |
+| `aten.reshape.default` | 324 | 4370 |
+| `aten.mul.Tensor` | 323 | 20344 |
+| `aten.embedding.default` | 322 | 456 |
+| `aten.arange.default` | 320 | 1885 |
+| `aten.to.device` | 300 | 642 |
+| `aten.to.dtype_layout` | 299 | 1086 |
+| `aten.index.Tensor` | 299 | 953 |
+| `aten.__and__.Tensor` | 298 | 928 |
+| `aten.to.dtype` | 290 | 15029 |
+| `aten.new_ones.default` | 285 | 433 |
+| `aten.slice.Tensor` | 284 | 10135 |
+| `aten.scaled_dot_product_attention.default` | 275 | 1012 |
+| `aten.cat.default` | 260 | 2480 |
+| `aten.le.Tensor` | 241 | 293 |
+| `aten.pow.Tensor_Scalar` | 239 | 6374 |
+| `aten.mean.dim` | 233 | 4742 |
+| `aten.cos.default` | 223 | 265 |
+| `aten.sin.default` | 223 | 265 |
+| `aten.neg.default` | 220 | 1563 |
+| `aten.rsqrt.default` | 216 | 2958 |
+| `aten.silu.default` | 196 | 1257 |
+| `aten.dropout.default` | 145 | 1829 |
+| `aten.sub.Tensor` | 129 | 780 |
+| `aten.layer_norm.default` | 123 | 1213 |
+| `aten.gelu.default` | 110 | 964 |
+| `aten.chunk.default` | 103 | 409 |
+| `aten.repeat_interleave.self_int` | 102 | 471 |
+| `aten.softmax.int` | 98 | 442 |
+| `aten.squeeze.dim` | 97 | 711 |
+| `aten.ge.Scalar` | 97 | 225 |
+| `aten.sum.dim_IntList` | 96 | 2465 |
+| `aten.zeros.default` | 88 | 217 |
+| `aten.div.Tensor` | 87 | 1019 |
 
 ## Per-Family Remaining Failure Clusters
 
@@ -81,7 +81,7 @@
 | 1 | `UNSUPPORTED_OP` | `ValueError: There is an issue with your definition of `tie_weights_keys` for ^layers.1.shared_transf:^layers.(?!1\.)\d+.shared_trans` | `zamba` |
 | 1 | `UNSUPPORTED_OP` | `ZeroDivisionError: division by zero` | `rwkv` |
 
-### `vlm` (88/106 PASS, 18 failed)
+### `vlm` (90/106 PASS, 16 failed)
 
 | Count | Status | Pattern | Sample `model_type`s |
 | ---: | --- | --- | --- |
@@ -98,20 +98,16 @@
 | 1 | `UNSUPPORTED_OP` | `ValueError: Could not find a `sliding_window` argument in the config, or it is not set` | `step3p7` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: Exactly 1 of pixel_values, image_encoder_embeddings or perceiver_embeddings has to be not-None.` | `idefics` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: Split sizes add up to 32 but got the tensor's size of 11` | `glm4v_moe` |
-| 1 | `UNSUPPORTED_OP` | `ValueError: You have to specify pixel_values` | `vision-encoder-decoder` |
-| 1 | `UNSUPPORTED_OP` | `ValueError: You must specify exactly one of input_ids or inputs_embeds` | `t5gemma2` |
 
-### `seq2seq` (28/38 PASS, 10 failed)
+### `seq2seq` (34/38 PASS, 4 failed)
 
 | Count | Status | Pattern | Sample `model_type`s |
 | ---: | --- | --- | --- |
-| 3 | `UNSUPPORTED_OP` | `ValueError: You must specify exactly one of input_ids or inputs_embeds` | `encoder-decoder`, `t5gemma`, `t5gemma2` |
-| 2 | `UNSUPPORTED_OP` | `RuntimeError: Cannot cast tensor(False) to number` | `fsmt`, `led` |
 | 2 | `UNSUPPORTED_OP` | `RuntimeError: _apply(): Couldn't swap Linear.weight` | `nllb-moe`, `switch_transformers` |
-| 2 | `UNSUPPORTED_OP` | `ValueError: You cannot specify both decoder_input_ids and decoder_inputs_embeds at the same time` | `m2m_100`, `pegasus_x` |
+| 1 | `UNSUPPORTED_OP` | `RuntimeError: Cannot cast tensor(False) to number` | `led` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: Could not find VoxtralRealtimeTextModel neither in <module '<X>' from '<X>'> nor in <module '<X>' from '<X>'>!` | `voxtral_realtime` |
 
-### `speech` (16/22 PASS, 6 failed)
+### `speech` (17/22 PASS, 5 failed)
 
 | Count | Status | Pattern | Sample `model_type`s |
 | ---: | --- | --- | --- |
@@ -120,7 +116,6 @@
 | 1 | `UNSUPPORTED_OP` | `RuntimeError: Given normalized_shape=[768], expected input with shape [768], but got input of size torch.Size([1, 16000])` | `speecht5` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: Could not find VoxtralRealtimeTextModel neither in <module '<X>' from '<X>'> nor in <module '<X>' from '<X>'>!` | `voxtral_realtime` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: You have to specify either decoder_input_ids or decoder_inputs_embeds` | `pop2piano` |
-| 1 | `UNSUPPORTED_OP` | `ValueError: You have to specify either input_values or input_features` | `speech-encoder-decoder` |
 
 ### `masked-lm` (48/51 PASS, 3 failed)
 

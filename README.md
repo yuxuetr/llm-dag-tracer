@@ -7,9 +7,9 @@ Zero-weight Hugging Face multi-modality architecture DAG and per-operator tensor
 - **Zero Weight Download**: Instantiates models from `config.json` / `model_index.json` only using `init_params_on_meta()` (parameters on `meta`, small buffers like RoPE `inv_freq` initialized cleanly) and preserves native `dtype` and full model widths.
 - **Representative Layer Folding**: Keeps real `hidden_size` / `num_heads` / `intermediate_size` / `num_experts` while folding repeated homogeneous, periodic, T5 layer-0 relative-bias, Whisper `encoder_layers`/`decoder_layers`, dual-stream MMDiT (`num_layers` + `num_single_layers` on FLUX/HunyuanVideo), and SD3 `dual_attention_layers` + final `context_pre_only` blocks with exact full-model parameter and FLOPs restoration (or `--no-fold-layers` to trace every layer).
 - **Exact Per-Operator I/O Shapes**: Extracts every op's `inputs[]` and `outputs[]` with exact `shape`, `dtype`, and `role` (`activation` / `weight` / `buffer`), module `namespace`, and source `file:line`.
-- **Dual Granularity**: Defaults to `module` (collapses leaf `Linear` / `Embedding` / `Conv1d` / `Conv2d` / `Conv3d` / `ConvTranspose1d..3d` / `ParametrizedConv1d` ops), or `--granularity aten` for raw ATen ops.
+- **Dual Granularity & Higher-Order Inlining**: Defaults to `module` (collapses leaf `Linear` / `Embedding` / `Conv1d` / `Conv2d` / `Conv3d` / `ConvTranspose1d..3d` / `ParametrizedConv1d` ops), or `--granularity aten` for raw ATen ops; recursively inlines pure-inference `wrap_with_set_grad_enabled` subgraphs and computes exact analytic `2 * MACs` FLOPs across `Linear`/`mm`/`addmm`/`baddbmm`/`bmm`/`matmul`/`einsum`, SDPA, `Conv1d..3d`, and `ConvTranspose1d..3d`.
 - **Broad Multi-Modality Coverage**:
-  - **LLM & VLM (`transformers`)**: GQA/MQA, MoE (`batched_mm`), DeepSeek-V2/V3 MLA compressed-latent Decode cache, Qwen3.5 hybrid GatedDeltaNet linear-attention Decode cache, dynamic-resolution NaViT Vision towers (`Qwen2.5-VL` / `Qwen3-VL` / `Qwen3.5`), fixed-res ViT (`SigLIP`), and `quantization_config` metadata/storage estimation (FP8 / AWQ / GPTQ / BnB).
+  - **LLM & VLM (`transformers`)**: GQA/MQA, MoE (`batched_mm`), DeepSeek-V2/V3/V3.2 MLA compressed-latent Decode cache & Lightning Indexer, heterogeneous per-layer KV cache (`Gemma4`, `Dots3Note`), Qwen3.5 hybrid GatedDeltaNet linear-attention Decode cache, dynamic-resolution NaViT Vision towers (`Qwen2.5-VL` / `Qwen3-VL` / `Qwen3.5`), patchified NaFlex (`SigLIP2`), fixed-res ViT (`SigLIP`), and `quantization_config` metadata/storage estimation (FP8 / AWQ / GPTQ / BnB).
   - **Audio (`transformers`, zero new deps)**: Mel spectrogram encoders & seq2seq (`Whisper` encoder+decoder, `Qwen2-Audio`, `Qwen2.5-Omni` packed `audio_tower`), raw waveform encoders (`Wav2Vec2`, `HuBERT`), neural audio codecs (`EnCodec`, `Mimi` encode+decode with static conv padding), and multi-component audio generation (`MusicGen`: T5 + 4-codebook decoder + EnCodec).
   - **Image / Video / Audio Diffusion (`[diffusers]` optional extra)**: `model_index.json` pipelines covering `UNet2DConditionModel` (SD1.5 / SDXL / AudioLDM), `SD3Transformer2DModel` (SD3.5), `FluxTransformer2DModel` / `Flux2Transformer2DModel`, `Sana`, `PixArt` (incl. legacy `Transformer2DModel` alias), `QwenImage`, `ControlNet`, `WanTransformer3DModel`, `CogVideoXTransformer3DModel` (3D RoPE), `HunyuanVideoTransformer3DModel`, `LTXVideoTransformer3DModel`, `StableAudioDiTModel` / `StableAudioProjectionModel`, and 2D/3D/1D VAEs (`AutoencoderKL`, `AutoencoderKLWan`, `AutoencoderKLCogVideoX`, `AutoencoderKLLTXVideo`, `AutoencoderOobleck`).
   - **Embodied AI / VLA & Robot Policies (`transformers` + `[lerobot]` optional extra)**: Native `transformers` VLAs (`PaliGemma`, `PI0` / `PI05` with `text` + `vision` + `action_expert`), safe inline sub-config fallback for custom `auto_map` VLAs (`OpenVLA`, `SpatialVLA`), and LeRobot PyTorch policies (`ACT`, `Diffusion Policy`, `VQ-BeT`, `SmolVLA`, `Pi0`, `Pi0.5`). Actionable diagnostics for unsupported JAX/Flax/Orbax-only repos (e.g. Octo, native OpenPI JAX).
@@ -19,6 +19,8 @@ Zero-weight Hugging Face multi-modality architecture DAG and per-operator tensor
   - `model_explorer.json`: Directly openable in Google AI Edge Model Explorer (single or multi-graph `GraphCollection`), plus optional `--with-node-data` FLOPs & activation-byte heatmap overlays (`node_data_flops.json`, `node_data_activation_bytes.json`).
 
 ## Installation
+
+Requires `Python >= 3.12 (< 3.14)`, `torch >= 2.8`, and `transformers >= 5.0` (verified on `Python 3.12.9`, `torch 2.15.0`, `transformers 5.26.0`, `diffusers 0.43.0`, `lerobot 0.7.0`).
 
 ```bash
 # Core (LLM, VLM, PEFT/LoRA, Audio, transformers VLA — zero extra deps)
@@ -152,9 +154,11 @@ llm-dag-tracer extract deepseek-ai/DeepSeek-V3 --mode both --with-node-data --js
 llm-dag-tracer validate out/dsv3/graph_ir_prefill.json --strict-static
 llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json --json
 
-# List built-in transformers architectures and trace base operators directly (no HF repo needed)
+# List built-in transformers architectures and trace base operators directly (no HF repo needed;
+# `--component` defaults to `auto`, resolving concrete modality labels & audio-seq2seq decode -> decoder)
 llm-dag-tracer archs --family causal-lm --filter Llama
 llm-dag-tracer extract --arch LlamaForCausalLM --granularity aten --mode both --format ir --stdout --compact
+llm-dag-tracer extract --arch Siglip2ForImageClassification --format ir --stdout --compact
 
 # Custom unbuilt modeling_*.py repos (auto_map) — opt-in only, off by default
 llm-dag-tracer extract <local-or-hf-repo> --trust-remote-code -o out/custom
@@ -171,10 +175,18 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
   python3 scripts/calibrate.py --suite full      # full 33-case ungated calibration
   HF_TOKEN=... python3 scripts/calibrate.py --suite gated
   ```
-- **Built-in `transformers` multi-family sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all 6 built-in `transformers` families on `meta` (`--component auto`, `--granularity aten`, `--mode prefill`, `transformers 5.26.0`, `torch 2.15.0` — **362/403 (89.8%)** deduplicated `model_type`s `PASS`, `0` `draft_export`, `192` unique ATen base ops; snapshots in [`calibration/transformers_sweep.md`](calibration/transformers_sweep.md), [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md), and full inventory in [`calibration/supported_ops_and_architectures.md`](calibration/supported_ops_and_architectures.md)):
-  - `causal-lm`: `190/204` (`93.1%`) | `vlm`: `90/106` (`84.9%`) | `seq2seq`: `34/38` (`89.5%`) | `speech`: `17/22` (`77.3%`) | `masked-lm`: `48/51` (`94.1%`) | `vision`: `38/42` (`90.5%`)
+- **Built-in `transformers` multi-family sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all 6 built-in `transformers` families on `meta` (`--component auto`, `--granularity aten`, `--mode prefill`, `transformers 5.26.0`, `torch 2.15.0` — **365/403 (90.6%)** deduplicated `model_type`s `PASS`, `0` `draft_export`, `196` unique ATen base ops; snapshots in [`calibration/transformers_sweep.md`](calibration/transformers_sweep.md), [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md), [`calibration/multimode_sweep.md`](calibration/multimode_sweep.md), and full inventory in [`calibration/supported_ops_and_architectures.md`](calibration/supported_ops_and_architectures.md)):
+  - `causal-lm`: `190/204` (`93.1%`) | `vlm`: `92/106` (`86.8%`) | `seq2seq`: `34/38` (`89.5%`) | `speech`: `17/22` (`77.3%`) | `masked-lm`: `48/51` (`94.1%`) | `vision`: `39/42` (`92.9%`)
+  - Non-default mode/component sweeps ([`calibration/multimode_sweep.md`](calibration/multimode_sweep.md)): `causal-lm:decode` `176/204` (`86.3%`), `vlm:vision` `58/106` (`54.7%`; `58/97 = 59.8%` with `vision_config`), `seq2seq:all` `27/38` (`71.1%`), `speech:all` `11/22` (`50.0%`).
   ```bash
-  uv run python scripts/sweep_transformers.py --all-families --granularity aten --mode prefill
+  uv run python scripts/sweep_transformers.py --all-families --granularity aten --mode prefill \
+    --report-md calibration/transformers_sweep.md \
+    --causal-lm-md calibration/causal_lm_sweep.md \
+    --inventory-md calibration/supported_ops_and_architectures.md
   uv run python scripts/sweep_transformers.py --family causal-lm --granularity aten --mode prefill
   ```
 - **Gated HF calibration note**: the 3 gated entries in `calibration/hf_matrix.json` (`FLUX.1-schnell`, `SD3.5-large`, `stable-audio-open-1.0`) skip cleanly when `HF_TOKEN` is unset; supply `HF_TOKEN=... python3 scripts/calibrate.py --suite gated --update-baseline` to capture live baselines once access is granted.
+
+## License
+
+Licensed under the [MIT License](LICENSE).

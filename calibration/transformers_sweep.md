@@ -2,65 +2,65 @@
 
 - Mode / Component / Granularity: `prefill` / `auto` / `aten` (`fold_layers=True`, `seq_len=8`)
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total sweep wall time: `209.2s`
+- Total sweep wall time: `233.4s`
 
 ## Family Summary
 
 | Family | Total | PASS | Pass Rate | `non_strict` | `draft` | `dyn` | `NEED_CONFIG_FIELD` | `UNSUPPORTED_OP` | Unique Ops | Time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `causal-lm` | 204 | **190** | 93.1% | 190 | 0 | 2 | 5 | 9 | 163 | 122.9s |
-| `vlm` | 106 | **90** | 84.9% | 90 | 0 | 0 | 5 | 11 | 134 | 43.0s |
-| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 17.6s |
-| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 65 | 3.1s |
-| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 104 | 8.6s |
-| `vision` | 42 | **38** | 90.5% | 38 | 0 | 0 | 1 | 3 | 80 | 13.9s |
+| `causal-lm` | 204 | **190** | 93.1% | 190 | 0 | 2 | 5 | 9 | 164 | 132.5s |
+| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 57.8s |
+| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 17.4s |
+| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 3.2s |
+| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 8.9s |
+| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.5s |
 
-- Deduplicated across all 6 families: **362/403 (89.8%)** unique `model_type`s pass in at least one family.
+- Deduplicated across all 6 families: **365/403 (90.6%)** unique `model_type`s pass in at least one family.
 
 ## Top Base Operators Across All Families (`aten` granularity)
 
 | Operator | Unique Archs | Total Nodes |
 | --- | ---: | ---: |
-| `aten.add.Tensor` | 358 | 15482 |
-| `aten.linear.default` | 350 | 11101 |
-| `aten.view.default` | 342 | 6927 |
-| `aten.transpose.int` | 342 | 6131 |
-| `aten.unsqueeze.default` | 336 | 11848 |
-| `aten.contiguous.default` | 335 | 1828 |
-| `aten.expand.default` | 328 | 1112 |
-| `aten.reshape.default` | 324 | 4370 |
-| `aten.mul.Tensor` | 323 | 20344 |
-| `aten.embedding.default` | 322 | 456 |
-| `aten.arange.default` | 320 | 1885 |
-| `aten.to.device` | 300 | 642 |
-| `aten.to.dtype_layout` | 299 | 1086 |
-| `aten.index.Tensor` | 299 | 953 |
-| `aten.__and__.Tensor` | 298 | 928 |
-| `aten.to.dtype` | 290 | 15029 |
-| `aten.new_ones.default` | 285 | 433 |
-| `aten.slice.Tensor` | 284 | 10135 |
-| `aten.scaled_dot_product_attention.default` | 275 | 1012 |
-| `aten.cat.default` | 260 | 2480 |
-| `aten.le.Tensor` | 241 | 293 |
-| `aten.pow.Tensor_Scalar` | 239 | 6374 |
-| `aten.mean.dim` | 233 | 4742 |
+| `aten.add.Tensor` | 361 | 18643 |
+| `aten.linear.default` | 354 | 13267 |
+| `aten.transpose.int` | 346 | 8635 |
+| `aten.view.default` | 346 | 8204 |
+| `aten.unsqueeze.default` | 339 | 13983 |
+| `aten.contiguous.default` | 338 | 2076 |
+| `aten.expand.default` | 331 | 1637 |
+| `aten.mul.Tensor` | 327 | 25287 |
+| `aten.reshape.default` | 327 | 5262 |
+| `aten.arange.default` | 324 | 1958 |
+| `aten.embedding.default` | 324 | 459 |
+| `aten.to.dtype_layout` | 304 | 1117 |
+| `aten.to.device` | 302 | 644 |
+| `aten.index.Tensor` | 301 | 1140 |
+| `aten.__and__.Tensor` | 300 | 932 |
+| `aten.to.dtype` | 296 | 23429 |
+| `aten.new_ones.default` | 287 | 435 |
+| `aten.slice.Tensor` | 285 | 11366 |
+| `aten.scaled_dot_product_attention.default` | 278 | 1105 |
+| `aten.cat.default` | 261 | 3344 |
+| `aten.le.Tensor` | 242 | 294 |
+| `aten.pow.Tensor_Scalar` | 240 | 6839 |
+| `aten.mean.dim` | 235 | 5905 |
 | `aten.cos.default` | 223 | 265 |
 | `aten.sin.default` | 223 | 265 |
-| `aten.neg.default` | 220 | 1563 |
-| `aten.rsqrt.default` | 216 | 2958 |
-| `aten.silu.default` | 196 | 1257 |
-| `aten.dropout.default` | 145 | 1829 |
-| `aten.sub.Tensor` | 129 | 780 |
-| `aten.layer_norm.default` | 123 | 1213 |
-| `aten.gelu.default` | 110 | 964 |
-| `aten.chunk.default` | 103 | 409 |
-| `aten.repeat_interleave.self_int` | 102 | 471 |
-| `aten.softmax.int` | 98 | 442 |
-| `aten.squeeze.dim` | 97 | 711 |
-| `aten.ge.Scalar` | 97 | 225 |
-| `aten.sum.dim_IntList` | 96 | 2465 |
-| `aten.zeros.default` | 88 | 217 |
-| `aten.div.Tensor` | 87 | 1019 |
+| `aten.neg.default` | 222 | 1729 |
+| `aten.rsqrt.default` | 217 | 4120 |
+| `aten.silu.default` | 196 | 1336 |
+| `aten.dropout.default` | 147 | 2183 |
+| `aten.layer_norm.default` | 136 | 1296 |
+| `aten.sub.Tensor` | 133 | 1027 |
+| `aten.gelu.default` | 113 | 968 |
+| `aten.chunk.default` | 103 | 501 |
+| `aten.repeat_interleave.self_int` | 102 | 563 |
+| `aten.softmax.int` | 99 | 768 |
+| `aten.squeeze.dim` | 98 | 1316 |
+| `aten.ge.Scalar` | 98 | 318 |
+| `aten.sum.dim_IntList` | 97 | 2685 |
+| `aten.matmul.default` | 93 | 1858 |
+| `aten.div.Tensor` | 89 | 1698 |
 
 ## Per-Family Remaining Failure Clusters
 
@@ -81,12 +81,11 @@
 | 1 | `UNSUPPORTED_OP` | `ValueError: There is an issue with your definition of `tie_weights_keys` for ^layers.1.shared_transf:^layers.(?!1\.)\d+.shared_trans` | `zamba` |
 | 1 | `UNSUPPORTED_OP` | `ZeroDivisionError: division by zero` | `rwkv` |
 
-### `vlm` (90/106 PASS, 16 failed)
+### `vlm` (92/106 PASS, 14 failed)
 
 | Count | Status | Pattern | Sample `model_type`s |
 | ---: | --- | --- | --- |
 | 3 | `UNSUPPORTED_OP` | `ValueError: Split sizes add up to 32 but got the tensor's size of 64` | `glm46v`, `glm4v`, `glmga` |
-| 2 | `UNSUPPORTED_OP` | `ValueError: Unrecognized configuration class <class '<X>'> for this kind of AutoModel: AutoModel.` | `kosmos-2`, `kosmos-2.5` |
 | 1 | `NEED_CONFIG_FIELD` | `TypeError: '<X>' object is not subscriptable` | `deepseek_ocr2` |
 | 1 | `NEED_CONFIG_FIELD` | `TypeError: empty(): argument '<X>' (position 1) must be tuple of ints, but found element of type NoneType at pos 0` | `diffusion_gemma` |
 | 1 | `NEED_CONFIG_FIELD` | `TypeError: object of type '<X>' has no len()` | `hunyuan_vl` |
@@ -125,12 +124,11 @@
 | 1 | `UNSUPPORTED_OP` | `RuntimeError: Cannot cast tensor(False) to number` | `longformer` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: Input language unknown. Please call `XmodPreTrainedModel.set_default_language()`` | `xmod` |
 
-### `vision` (38/42 PASS, 4 failed)
+### `vision` (39/42 PASS, 3 failed)
 
 | Count | Status | Pattern | Sample `model_type`s |
 | ---: | --- | --- | --- |
 | 1 | `NEED_CONFIG_FIELD` | `TypeError: PerceiverModel.forward() missing 1 required positional argument: '<X>'` | `perceiver` |
 | 1 | `UNSUPPORTED_OP` | `ImportError: DinatModel requires the natten library but it was not found in your environment. You can install it by referring to:` | `dinat` |
 | 1 | `UNSUPPORTED_OP` | `ImportError: TimmWrapperModel requires the timm library but it was not found in your environment. You can install it with pip:` | `timm_wrapper` |
-| 1 | `UNSUPPORTED_OP` | `TypeError: Siglip2VisionModel.forward() missing 2 required positional arguments: '<X>' and '<X>'` | `siglip2` |
 

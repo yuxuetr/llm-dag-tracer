@@ -429,7 +429,7 @@ def _classify_op(op: str) -> str:
     k in op
     for k in (
       "add.", "add_.", "sub.", "sub_.", "rsub.", "mul.", "mul_.", "multiply",
-      "div.", "div_.", "floor_divide", "remainder", "fmod", "neg.", "abs.",
+      "div.", "div_.", "floor_divide", "remainder", "fmod", "neg.", "abs.", "abs_.",
       "pow.", "square", "sqrt", "rsqrt", "reciprocal", "exp.", "expm1",
       "log.", "log1p", "cos.", "sin.", "acos", "clamp", "floor.", "ceil.",
       "round.", "copysign", "sign.", "diff.",
@@ -440,7 +440,7 @@ def _classify_op(op: str) -> str:
     k in op
     for k in (
       "mean.", "sum.", "prod.", "cumsum", "cummax", "max.", "maximum",
-      "amax", "min.", "minimum", "amin", "std.", "var.", "all.dim",
+      "amax", "min.", "minimum", "amin", "std.", "var.", "all.dim", "all.default",
       "any.dim", "_is_all_true",
     )
   ):

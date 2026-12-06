@@ -171,7 +171,10 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
   python3 scripts/calibrate.py --suite full      # full 33-case ungated calibration
   HF_TOKEN=... python3 scripts/calibrate.py --suite gated
   ```
-- **Built-in `transformers` `CausalLM` sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all `204` built-in `CausalLM` architectures on `meta` (`185/204` `PASS` via `export_non_strict`, `8` `NEED_CONFIG_FIELD`, `11` `UNSUPPORTED_OP`, `166` unique ATen base ops on `transformers 5.26.0`; snapshot in [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md)):
+- **Built-in `transformers` multi-family sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all 6 built-in `transformers` families on `meta` (`--component auto`, `--granularity aten`, `--mode prefill`, `transformers 5.26.0`, `torch 2.15.0` — **354/403 (87.8%)** deduplicated `model_type`s `PASS`, `0` `draft_export`, `194` unique ATen base ops; snapshots in [`calibration/transformers_sweep.md`](calibration/transformers_sweep.md) and [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md)):
+  - `causal-lm`: `190/204` (`93.1%`) | `vlm`: `88/106` (`83.0%`) | `seq2seq`: `28/38` (`73.7%`) | `speech`: `16/22` (`72.7%`) | `masked-lm`: `48/51` (`94.1%`) | `vision`: `38/42` (`90.5%`)
   ```bash
+  uv run python scripts/sweep_transformers.py --all-families --granularity aten --mode prefill
   uv run python scripts/sweep_transformers.py --family causal-lm --granularity aten --mode prefill
   ```
+- **Gated HF calibration note**: the 3 gated entries in `calibration/hf_matrix.json` (`FLUX.1-schnell`, `SD3.5-large`, `stable-audio-open-1.0`) skip cleanly when `HF_TOKEN` is unset; supply `HF_TOKEN=... python3 scripts/calibrate.py --suite gated --update-baseline` to capture live baselines once access is granted.

@@ -965,10 +965,17 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     and len({int(bool(x)) for x in no_rope_layers}) > 1
   ):
     base_kind = f"{base_kind}:rope={int(bool(no_rope_layers[idx]))}"
+  attn_win = _safe_cfg_getattr(config, "attention_window", None)
+  if (
+    isinstance(attn_win, (list, tuple))
+    and idx < len(attn_win)
+    and len({int(x) for x in attn_win if isinstance(x, int)}) > 1
+  ):
+    base_kind = f"{base_kind}:win={attn_win[idx]}"
   if bool(_safe_cfg_getattr(config, "stagger_local_blocks", False)) and idx % 2 == 1:
     base_kind = f"{base_kind}:staggered"
-  # ModernBERT omits attn_norm exclusively on layer 0.
-  if idx == 0 and model_type in ("modernbert", "modernvbert", "modernbert-decoder"):
+  # ModernBERT omits attn_norm on layer 0; RWKV adds pre_ln on layer 0 (and avoids 1-layer fold).
+  if idx == 0 and model_type in ("modernbert", "modernvbert", "modernbert-decoder", "rwkv"):
     return f"{base_kind}_layer0"
   return base_kind
 
@@ -1042,6 +1049,14 @@ def _is_non_uniform_layer_stack(
   # Periodic extra cross-attention aligner blocks (e.g. evolla) break uniform layer folding.
   aligner_layers = _safe_cfg_int(config, "aligner_num_add_layers")
   if aligner_layers is not None and aligner_layers > 0:
+    return True
+  # Shared-transformer hybrid blocks (e.g. Zamba) tie one transformer across all `hybrid` layers.
+  block_types = _safe_cfg_getattr(config, "layers_block_type", None)
+  if (
+    isinstance(block_types, (list, tuple))
+    and _safe_cfg_int(config, "attn_layer_period") is not None
+    and sum(1 for x in block_types if x == "hybrid") > 1
+  ):
     return True
   if layer_attr is None:
     for enc_attr, dec_attr in (
@@ -1176,6 +1191,14 @@ def plan_layer_folding(
   except (AttributeError, NotImplementedError, TypeError, ValueError):
     return _unfolded_result()
 
+  orig_attn_indices = _safe_cfg_getattr(config, "attn_layer_indices", None)
+  if isinstance(orig_attn_indices, list) and not _is_readonly_property(
+    traced_cfg, "attn_layer_indices"
+  ):
+    traced_cfg.attn_layer_indices = [
+      i for i, k in enumerate(order) if groups[k][0] in orig_attn_indices
+    ]
+
   orig_layer_types = _safe_cfg_getattr(config, "layer_types", None)
   if isinstance(orig_layer_types, list) and len(orig_layer_types) == num_layers:
     expected_lt = [str(orig_layer_types[groups[k][0]]) for k in order]
@@ -1220,6 +1243,17 @@ def plan_layer_folding(
     expected_nr = [orig_no_rope[groups[k][0]] for k in order]
     traced_cfg.no_rope_layers = (
       tuple(expected_nr) if isinstance(orig_no_rope, tuple) else expected_nr
+    )
+
+  orig_attn_win = _safe_cfg_getattr(config, "attention_window", None)
+  if (
+    isinstance(orig_attn_win, (list, tuple))
+    and len(orig_attn_win) == num_layers
+    and not _is_readonly_property(traced_cfg, "attention_window")
+  ):
+    expected_aw = [orig_attn_win[groups[k][0]] for k in order]
+    traced_cfg.attention_window = (
+      tuple(expected_aw) if isinstance(orig_attn_win, tuple) else expected_aw
     )
 
   orig_hybrid_ids = _safe_cfg_getattr(config, "hybrid_layer_ids", None)

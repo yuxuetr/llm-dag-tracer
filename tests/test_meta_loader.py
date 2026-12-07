@@ -714,3 +714,80 @@ def test_generic_seq2seq_decoder_and_encoder_folding_parity() -> None:
   q2a_cfg, _ = resolve_builtin_arch_config("qwen2_audio", family="seq2seq")
   with pytest.raises(ValueError, match="has no decoder component"):
     prepare_meta_model(q2a_cfg, component="decoder")
+
+
+def test_longformer_rwkv_zamba_and_bamba_folding_edge_cases() -> None:
+  """Covers T65 real-HF folding bounds: attention_window, RWKV layer-0, Zamba tie_weights, Bamba."""
+  from transformers import BambaConfig, LongformerConfig, RwkvConfig, ZambaConfig
+
+  from llm_dag_tracer import trace_model
+
+  # 1. Longformer with uniform & mixed list-valued attention_window: folding slices cleanly
+  # (full torch.export still hits upstream `is_global_attn.any().item()` in modeling_longformer.py).
+  for windows, expected_traced, expected_win in (
+    ([32, 32, 32, 32], 1, [32]),
+    ([32, 64, 32, 64], 2, [32, 64]),
+  ):
+    lf_cfg = LongformerConfig(
+      architectures=["LongformerForMaskedLM"],
+      hidden_size=64,
+      intermediate_size=128,
+      num_hidden_layers=4,
+      num_attention_heads=4,
+      vocab_size=128,
+      max_position_embeddings=256,
+      attention_window=windows,
+    )
+    traced_lf, lf_fold = plan_layer_folding(lf_cfg, fold_layers=True)
+    assert lf_fold.folded is True
+    assert lf_fold.traced_num_layers == expected_traced
+    assert traced_lf.attention_window == expected_win
+    pf_lf = prepare_meta_model(lf_cfg, component="auto", fold_layers=True)
+    pu_lf = prepare_meta_model(lf_cfg, component="auto", fold_layers=False)
+    assert pf_lf.full_param_count == pu_lf.full_param_count
+
+  # 2. RWKV isolates layer 0 (pre_ln) -> exact param/FLOPs parity and never shrinks to 1 layer.
+  rwkv_cfg = RwkvConfig(num_hidden_layers=4, hidden_size=64, vocab_size=128)
+  rw_f = trace_model(rwkv_cfg, seq_len=8, fold_layers=True, enrich=False)
+  rw_u = trace_model(rwkv_cfg, seq_len=8, fold_layers=False, enrich=False)
+  assert rw_f.layer_folding.folded is True
+  assert rw_f.layer_folding.traced_num_layers == 2
+  assert rw_f.summary.full_param_count == rw_u.summary.full_param_count
+  assert rw_f.summary.full_flops == rw_u.summary.full_flops > 0
+
+  # 3. Zamba shares one transformer across >1 hybrid blocks -> safely skips folding.
+  z_cfg = ZambaConfig(
+    num_hidden_layers=10,
+    hidden_size=64,
+    intermediate_size=128,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    attn_layer_period=4,
+    attn_layer_offset=2,
+    vocab_size=128,
+  )
+  z_f = trace_model(z_cfg, seq_len=8, fold_layers=True, enrich=False)
+  assert z_f.layer_folding.folded is False
+  assert z_f.layer_folding.traced_num_layers == 10
+  assert z_f.summary.full_flops > 0
+
+  # 4. Bamba with hybrid attn_layer_indices remaps indices cleanly -> folds 6 -> 2 in decode.
+  b_cfg = BambaConfig(
+    num_hidden_layers=6,
+    hidden_size=64,
+    intermediate_size=128,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    mamba_n_heads=8,
+    mamba_d_head=16,
+    mamba_n_groups=1,
+    mamba_expand=2,
+    vocab_size=128,
+    attn_layer_indices=[2, 5],
+  )
+  b_f = trace_model(b_cfg, mode="decode", cache_len=16, fold_layers=True, enrich=False)
+  b_u = trace_model(b_cfg, mode="decode", cache_len=16, fold_layers=False, enrich=False)
+  assert b_f.layer_folding.folded is True
+  assert b_f.layer_folding.traced_num_layers == 2
+  assert b_f.summary.full_param_count == b_u.summary.full_param_count
+  assert b_f.summary.full_flops == b_u.summary.full_flops > 0

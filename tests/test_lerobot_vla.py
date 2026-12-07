@@ -354,3 +354,133 @@ def test_lerobot_smolvla_pi0_and_pi05_offline(tmp_path: Path) -> None:
     assert ir.summary.full_param_count > 3_000_000_000
     assert ir.trace.export_strategy == "export_non_strict"
     _assert_all_static_shapes(ir)
+
+
+def test_lerobot_tdmpc_xvla_and_v07_policy_diagnostics(tmp_path: Path) -> None:
+  """Covers T66 registered lerobot 0.7.0 zero-weight loaders (tdmpc, xvla) & diagnostics."""
+  # 1. TD-MPC TOLD world model & policy heads + safetensors header audit.
+  td_dir = tmp_path / "tdmpc_policy"
+  td_dir.mkdir()
+  (td_dir / "config.json").write_text(
+    json.dumps({
+      "type": "tdmpc",
+      "n_obs_steps": 1,
+      "horizon": 5,
+      "n_action_steps": 1,
+      "image_encoder_hidden_dim": 16,
+      "state_encoder_hidden_dim": 32,
+      "latent_dim": 32,
+      "q_ensemble_size": 3,
+      "mlp_dim": 64,
+      "use_mpc": False,
+      "input_features": {
+        "observation.image": {"type": "VISUAL", "shape": [3, 64, 64]},
+        "observation.state": {"type": "STATE", "shape": [8]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [4]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  td_ir = extract_graph(td_dir, enrich=False)
+  assert td_ir.model.model_type == "lerobot_tdmpc"
+  assert td_ir.model.component == "policy"
+  assert td_ir.trace.export_strategy == "export_non_strict"
+  assert [o.name for o in td_ir.outputs] == [
+    "action",
+    "next_latent",
+    "reward",
+    "q_values",
+    "value",
+  ]
+  assert td_ir.outputs[0].shape == [1, 4]
+  assert td_ir.outputs[3].shape == [3, 1]
+  assert td_ir.summary.full_flops > 0
+  _assert_all_static_shapes(td_ir)
+
+  # 2. X-VLA (native Florence-2 + SoftPromptedTransformer) with exact unfolded param count.
+  xvla_dir = tmp_path / "xvla_policy"
+  xvla_dir.mkdir()
+  (xvla_dir / "config.json").write_text(
+    json.dumps({
+      "type": "xvla",
+      "chunk_size": 6,
+      "n_action_steps": 6,
+      "hidden_size": 64,
+      "depth": 3,
+      "num_heads": 4,
+      "num_domains": 4,
+      "len_soft_prompts": 4,
+      "max_len_seq": 256,
+      "max_state_dim": 20,
+      "max_action_dim": 20,
+      "action_mode": "ee6d",
+      "num_image_views": 2,
+      "resize_imgs_with_padding": [64, 64],
+      "florence_config": {
+        "vision_config": {
+          "model_type": "davit",
+          "in_chans": 3,
+          "embed_dim": [16, 32],
+          "num_heads": [2, 4],
+          "num_groups": [2, 4],
+          "depths": [1, 1],
+          "patch_size": [7, 3],
+          "patch_stride": [4, 2],
+          "patch_padding": [3, 1],
+          "patch_prenorm": [False, True],
+          "window_size": 4,
+          "projection_dim": 64,
+          "image_feature_source": ["spatial_avg_pool", "temporal_avg_pool"],
+        },
+        "text_config": {
+          "model_type": "bart",
+          "vocab_size": 128,
+          "d_model": 64,
+          "encoder_layers": 2,
+          "decoder_layers": 1,
+          "encoder_attention_heads": 4,
+          "decoder_attention_heads": 4,
+          "encoder_ffn_dim": 128,
+          "decoder_ffn_dim": 128,
+          "max_position_embeddings": 128,
+        },
+      },
+      "input_features": {
+        "observation.images.cam0": {"type": "VISUAL", "shape": [3, 64, 64]},
+        "observation.images.cam1": {"type": "VISUAL", "shape": [3, 64, 64]},
+        "observation.state": {"type": "STATE", "shape": [8]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [8]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  xv_f = extract_graph(xvla_dir, seq_len=8, fold_layers=True, enrich=False)
+  xv_u = extract_graph(xvla_dir, seq_len=8, fold_layers=False, enrich=False)
+  assert xv_f.model.model_type == "lerobot_xvla"
+  assert xv_f.model.component == "policy"
+  assert xv_f.layer_folding.folded is True
+  assert xv_f.layer_folding.original_num_layers == 5
+  assert xv_f.layer_folding.traced_num_layers == 2
+  assert xv_f.summary.full_param_count == xv_u.summary.full_param_count
+  assert xv_f.summary.full_flops > 0
+  assert xv_f.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(xv_f)
+
+  # 3. Newly classified lerobot 0.7.0 policies + actionable diagnostics for groot / wall_x.
+  for pol, expected_msg in (
+    ("groot", "trust_remote_code"),
+    ("wall_x", r"lerobot\[wallx\]"),
+    ("pi0_fast", "not yet supported"),
+  ):
+    d = tmp_path / f"diag_{pol}"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({"type": pol}), encoding="utf-8")
+    p = probe_repository(d)
+    assert p.repo_kind == "lerobot"
+    assert p.lerobot_policy_type == pol
+    with pytest.raises(ValueError, match=expected_msg):
+      extract_graph(d, enrich=False)

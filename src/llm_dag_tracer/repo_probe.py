@@ -98,19 +98,41 @@ _EMBEDDING_SUFFIXES = (
 
 
 LEROBOT_POLICY_TYPES: frozenset[str] = frozenset({
+  # Supported zero-weight loaders:
   "act",
   "diffusion",
   "vqbet",
   "smolvla",
   "pi0",
   "pi05",
-  "groot",
   "tdmpc",
+  "xvla",
+  # Additional lerobot 0.7.0 registered policies (classified, loader deferred):
+  "cosmos3_edge",
+  "cosmos3_nano",
+  "dm05",
+  "eo1",
+  "evo1",
+  "fastwam",
+  "fineart_vla",
+  "flux3",
+  "g05",
+  "gaussian_actor",
+  "groot",
+  "lawam",
+  "lingbot_va",
+  "lingbot_vla_v2",
+  "longwam",
+  "molmoact2",
+  "multi_task_dit",
+  "pi0_fast",
+  "vla_jepa",
+  "wall_oss_05",
+  "wall_x",
+  # Legacy lerobot <=0.4 identifiers retained for older repo classification:
   "sac",
   "reward_classifier",
   "sarm",
-  "xvla",
-  "wall_x",
   "rtc",
 })
 

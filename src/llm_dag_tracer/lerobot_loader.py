@@ -42,7 +42,32 @@ SUPPORTED_LEROBOT_POLICIES: frozenset[str] = frozenset({
   "smolvla",
   "pi0",
   "pi05",
+  "tdmpc",
+  "xvla",
 })
+
+_UNSUPPORTED_POLICY_REASONS: dict[str, str] = {
+  "groot": (
+    "GR00T-N1.7 (`groot`) initializes via `GR00TN17.from_pretrained(base_model_path)` with "
+    "`trust_remote_code=True` and cannot be instantiated zero-weight offline without executing "
+    "remote backbone code."
+  ),
+  "wall_x": (
+    "Wall-X (`wall_x`) requires optional `lerobot[wallx]` dependencies (`peft`, `qwen-vl-utils`) "
+    "and `Qwen2_5_VLMoEForAction.from_pretrained(...)`."
+  ),
+}
+
+
+def _format_unsupported_policy_error(policy_type: str, source: str | None = None) -> str:
+  supported = ", ".join(sorted(SUPPORTED_LEROBOT_POLICIES))
+  where = f" in '{source}'" if source else ""
+  reason = _UNSUPPORTED_POLICY_REASONS.get(policy_type)
+  extra = f" {reason}" if reason else ""
+  return (
+    f"LeRobot policy type '{policy_type}'{where} is not yet supported for zero-weight tracing."
+    f"{extra} Supported types: {supported}."
+  )
 
 _DTYPE_MAP: dict[str, torch.dtype] = {
   "float32": torch.float32,
@@ -433,6 +458,47 @@ def _fold_lerobot_policy_inplace(
       mappings=mappings,
     )
 
+  if policy_type == "xvla":
+    xvla = policy.model
+    mappings = []
+    enc = getattr(getattr(xvla.vlm, "language_model", None), "encoder", None)
+    nl = len(enc.layers) if enc is not None and hasattr(enc, "layers") else 0
+    blocks = getattr(getattr(xvla, "transformer", None), "blocks", None)
+    nt = len(blocks) if blocks is not None else 0
+    if not fold_layers or (nl <= 1 and nt <= 1):
+      return LayerFoldingInfo(
+        folded=False,
+        original_num_layers=nl + nt,
+        traced_num_layers=nl + nt,
+        mappings=[],
+      )
+    if nl > 0 and enc is not None:
+      enc.layers = enc.layers[:1]
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="vlm_encoder",
+          original_layer_indices=list(range(nl)),
+          repeat_count=nl,
+        )
+      )
+    if nt > 0 and blocks is not None:
+      xvla.transformer.blocks = blocks[:1]
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="action_transformer",
+          original_layer_indices=list(range(nt)),
+          repeat_count=nt,
+        )
+      )
+    return LayerFoldingInfo(
+      folded=True,
+      original_num_layers=nl + nt,
+      traced_num_layers=len(mappings),
+      mappings=mappings,
+    )
+
   return LayerFoldingInfo(
     folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
   )
@@ -482,6 +548,69 @@ class _VqBetWrapper(nn.Module):
   def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
     batch = dict(zip(self._keys, tensors, strict=True))
     return self.m.vqbet(batch, rollout=True)
+
+
+class _TdmpcWrapper(nn.Module):
+  """Traces the TD-MPC TOLD world model & policy heads (encoder, pi, dynamics, reward, Qs, V)."""
+
+  def __init__(self, policy: nn.Module, keys: list[str]) -> None:
+    super().__init__()
+    self.m = policy
+    self._keys = tuple(keys)
+
+  def forward(
+    self, *tensors: torch.Tensor
+  ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    obs = dict(zip(self._keys, tensors, strict=True))
+    told = self.m.model
+    z = told.encode(obs)
+    action = told.pi(z, std=0.0)
+    next_z, reward = told.latent_dynamics_and_reward(z, action)
+    qs = told.Qs(z, action, return_min=False)
+    value = told.V(z)
+    return action, next_z, reward, qs, value
+
+
+class _XvlaWrapper(nn.Module):
+  """Traces one static X-VLA denoising step assuming all provided camera views are valid."""
+
+  def __init__(self, policy: nn.Module) -> None:
+    super().__init__()
+    self.m = policy
+
+  def forward(
+    self,
+    input_ids: torch.Tensor,
+    pixel_values: torch.Tensor,
+    domain_id: torch.Tensor,
+    proprio: torch.Tensor,
+    action_with_noise: torch.Tensor,
+    timestep: torch.Tensor,
+  ) -> torch.Tensor:
+    xvla = self.m.model
+    batch_size, num_views = pixel_values.shape[:2]
+    flat_images = pixel_values.flatten(0, 1)
+    valid_feats = xvla.vlm.get_image_features(flat_images).pooler_output
+    tokens_per_view, hidden_dim = valid_feats.shape[1:]
+    image_features = valid_feats.view(batch_size, num_views, tokens_per_view, hidden_dim)
+    inputs_embeds = xvla.vlm.get_input_embeddings()(input_ids)
+    merged_embeds = torch.cat([image_features[:, 0], inputs_embeds], dim=1)
+    attention_mask = torch.ones(
+      merged_embeds.shape[:2], dtype=torch.long, device=merged_embeds.device
+    )
+    vlm_features = xvla.vlm.language_model.encoder(
+      attention_mask=attention_mask,
+      inputs_embeds=merged_embeds,
+    )[0]
+    aux_visual_inputs = image_features[:, 1:].reshape(batch_size, -1, hidden_dim)
+    return xvla.transformer(
+      domain_id=domain_id,
+      action_with_noise=action_with_noise,
+      t=timestep,
+      proprio=proprio,
+      vlm_features=vlm_features,
+      aux_visual_inputs=aux_visual_inputs,
+    )
 
 
 class _VlaFlowWrapper(nn.Module):
@@ -550,7 +679,7 @@ def _resolve_camera_hw(
   w = feat_shape[2] if len(feat_shape) == 3 else 224
   if height is not None and width is not None:
     return c, height, width
-  if policy_type == "smolvla":
+  if policy_type in ("smolvla", "xvla"):
     resize = getattr(cfg, "resize_imgs_with_padding", None)
     if isinstance(resize, (list, tuple)) and len(resize) == 2:
       return c, int(resize[0]), int(resize[1])
@@ -572,10 +701,16 @@ def _build_lerobot_metadata(
   hidden_size = (
     getattr(cfg, "dim_model", None)
     or getattr(cfg, "gpt_hidden_dim", None)
+    or getattr(cfg, "hidden_size", None)
+    or getattr(cfg, "latent_dim", None)
     or (cfg.down_dims[-1] if isinstance(getattr(cfg, "down_dims", None), (list, tuple)) and cfg.down_dims else None)
   )
-  num_heads = getattr(cfg, "n_heads", None) or getattr(cfg, "gpt_n_head", None)
-  ffn_dim = getattr(cfg, "dim_feedforward", None)
+  num_heads = (
+    getattr(cfg, "n_heads", None)
+    or getattr(cfg, "gpt_n_head", None)
+    or getattr(cfg, "num_heads", None)
+  )
+  ffn_dim = getattr(cfg, "dim_feedforward", None) or getattr(cfg, "mlp_dim", None)
   head_dim = (
     hidden_size // num_heads
     if isinstance(hidden_size, int) and isinstance(num_heads, int) and num_heads > 0
@@ -613,11 +748,7 @@ def prepare_lerobot_model(
     probe.lerobot_policy_type or str(raw_cfg.get("type") or "").lower()
   )
   if policy_type not in SUPPORTED_LEROBOT_POLICIES:
-    supported = ", ".join(sorted(SUPPORTED_LEROBOT_POLICIES))
-    raise ValueError(
-      f"LeRobot policy type '{policy_type}' in '{probe.source}' is not yet supported. "
-      f"Supported types: {supported}."
-    )
+    raise ValueError(_format_unsupported_policy_error(policy_type, probe.source))
   model_id = probe.local_dir.name if probe.local_dir is not None else probe.source
   return prepare_lerobot_config_dict(
     raw_cfg,
@@ -648,10 +779,7 @@ def prepare_lerobot_config_dict(
   _require_lerobot()
   pol_type = (policy_type or str(raw_cfg.get("type") or "")).lower()
   if pol_type not in SUPPORTED_LEROBOT_POLICIES:
-    supported = ", ".join(sorted(SUPPORTED_LEROBOT_POLICIES))
-    raise ValueError(
-      f"Unsupported LeRobot policy type '{pol_type}'. Supported types: {supported}."
-    )
+    raise ValueError(_format_unsupported_policy_error(pol_type))
 
   from lerobot.policies.factory import get_policy_class
 
@@ -778,6 +906,58 @@ def prepare_lerobot_config_dict(
     wrapper = _VqBetWrapper(policy, keys)
     example_inputs = tuple(tensors)
     input_names = keys
+    output_names = ["predicted_action"]
+
+  elif pol_type == "tdmpc":
+    keys = []
+    tensors = []
+    if visuals:
+      cam_key, cam_shape = visuals[0]
+      c, h, w = _resolve_camera_hw(pol_type, cfg, cam_shape, height, width)
+      keys.append(cam_key)
+      tensors.append(torch.empty((batch_size, c, h, w), dtype=target_dtype, device="meta"))
+    for k, shape in envs:
+      keys.append(k)
+      tensors.append(torch.empty((batch_size, *shape), dtype=target_dtype, device="meta"))
+    for k, shape in states:
+      keys.append(k)
+      tensors.append(torch.empty((batch_size, *shape), dtype=target_dtype, device="meta"))
+    wrapper = _TdmpcWrapper(policy, keys)
+    example_inputs = tuple(tensors)
+    input_names = keys
+    output_names = ["action", "next_latent", "reward", "q_values", "value"]
+
+  elif pol_type == "xvla":
+    cam_list = visuals or [("observation.images.camera0", (3, 224, 224))]
+    _, first_shape = cam_list[0]
+    c, h, w = _resolve_camera_hw(pol_type, cfg, first_shape, height, width)
+    num_views = max(1, int(getattr(cfg, "num_image_views", len(cam_list)) or len(cam_list)))
+    dim_action = int(getattr(policy.model, "dim_action", action_dim) or action_dim)
+    dim_proprio = (
+      int(getattr(cfg, "max_state_dim", 20) or 20)
+      if bool(getattr(cfg, "use_proprio", True))
+      else 0
+    )
+    input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
+    pixel_values = torch.empty(
+      (batch_size, num_views, c, h, w), dtype=target_dtype, device="meta"
+    )
+    domain_id = torch.empty((batch_size,), dtype=torch.long, device="meta")
+    proprio = torch.empty((batch_size, dim_proprio), dtype=target_dtype, device="meta")
+    action_with_noise = torch.empty(
+      (batch_size, chunk_size, dim_action), dtype=target_dtype, device="meta"
+    )
+    timestep = torch.empty((batch_size,), dtype=target_dtype, device="meta")
+    wrapper = _XvlaWrapper(policy)
+    example_inputs = (input_ids, pixel_values, domain_id, proprio, action_with_noise, timestep)
+    input_names = [
+      "input_ids",
+      "pixel_values",
+      "domain_id",
+      "proprio",
+      "action_with_noise",
+      "timestep",
+    ]
     output_names = ["predicted_action"]
 
   else:

@@ -661,3 +661,56 @@ def test_init_params_on_meta_avoids_large_cpu_allocations() -> None:
     prepared = prepare_meta_model(cfg, component="auto", fold_layers=True)
   assert max_cpu_bytes <= limit_bytes
   assert all(p.device.type == "meta" for p in prepared.wrapper.parameters())
+
+
+def test_generic_seq2seq_decoder_and_encoder_folding_parity() -> None:
+  """Verifies generic is_encoder_decoder & composite (encoder, decoder) tracing and folding parity."""
+  import pytest
+
+  from llm_dag_tracer import (
+    resolve_builtin_arch_config,
+    trace_components,
+    trace_model,
+  )
+
+  # 1. Exact folded vs unfolded param and FLOPs parity across flat & composite seq2seq models.
+  cases = (
+    ("seq2seq", "t5", "decoder"),
+    ("seq2seq", "t5", "encoder"),
+    ("seq2seq", "bart", "decoder"),
+    ("seq2seq", "bart", "encoder"),
+    ("seq2seq", "pegasus_x", "encoder"),
+    ("seq2seq", "t5gemma", "decoder"),
+    ("seq2seq", "t5gemma", "encoder"),
+    ("seq2seq", "encoder-decoder", "decoder"),
+    ("speech", "pop2piano", "decoder"),
+    ("speech", "pop2piano", "encoder"),
+    ("speech", "cohere_asr", "decoder"),
+    ("speech", "moonshine", "decoder"),
+  )
+  for fam, mt, comp in cases:
+    cfg, _ = resolve_builtin_arch_config(mt, family=fam)
+    ir_f = trace_model(cfg, component=comp, seq_len=8, fold_layers=True, enrich=False)
+    ir_u = trace_model(cfg, component=comp, seq_len=8, fold_layers=False, enrich=False)
+    expected_comp = "decoder" if comp == "decoder" else "text_encoder"
+    assert ir_f.model.component == expected_comp, (mt, comp)
+    assert ir_f.trace.export_strategy == "export_non_strict", (mt, comp)
+    assert ir_f.summary.full_param_count == ir_u.summary.full_param_count, (mt, comp)
+    assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0, (mt, comp)
+    assert all(-1 not in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs)), (mt, comp)
+
+  # 2. `--component all` emits both encoder and decoder graphs for generic seq2seq models.
+  t5_cfg, _ = resolve_builtin_arch_config("t5", family="seq2seq")
+  t5_irs = trace_components(t5_cfg, seq_len=8, fold_layers=True, enrich=False)
+  assert [ir.model.component for ir in t5_irs] == ["text_encoder", "decoder"]
+
+  # 3. Encoder-only checkpoints (e.g. T5EncoderModel) must not expose a decoder component.
+  enc_only_cfg, _ = resolve_builtin_arch_config("t5", family="seq2seq")
+  enc_only_cfg.architectures = ["T5EncoderModel"]
+  with pytest.raises(ValueError, match="has no decoder component"):
+    prepare_meta_model(enc_only_cfg, component="decoder")
+
+  # 4. Non-seq2seq audio-LLM / VLM configs must still reject `--component decoder`.
+  q2a_cfg, _ = resolve_builtin_arch_config("qwen2_audio", family="seq2seq")
+  with pytest.raises(ValueError, match="has no decoder component"):
+    prepare_meta_model(q2a_cfg, component="decoder")

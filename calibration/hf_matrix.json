@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-07T12:23:13+00:00",
+  "updated_at": "2026-12-07T15:19:56+00:00",
   "binary_version": "llm-dag-tracer 0.12.0",
   "notes": "Zero-weight live Hugging Face golden calibration matrix executed via the compiled Rust llm-dag-tracer CLI binary. Run scripts/calibrate.py --suite smoke|full|gated.",
   "cases": [
@@ -172,6 +172,50 @@
       }
     },
     {
+      "id": "t5_small",
+      "repo": "google-t5/t5-small",
+      "modality": "seq2seq",
+      "suite": "full",
+      "args": [
+        "--component",
+        "all",
+        "--seq-len",
+        "16"
+      ],
+      "baseline": {
+        "text_encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 6,
+          "traced_num_layers": 2,
+          "num_ops": 151,
+          "full_param_count": 35330816,
+          "full_flops": 607125504,
+          "safetensors_total_bytes": 242027520,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        },
+        "decoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 6,
+          "traced_num_layers": 2,
+          "num_ops": 226,
+          "full_param_count": 41625344,
+          "full_flops": 1337982976,
+          "safetensors_total_bytes": 242027520,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
       "id": "siglip_so400m",
       "repo": "google/siglip-so400m-patch14-384",
       "modality": "vlm",
@@ -274,6 +318,33 @@
           "full_param_count": 331416576,
           "full_flops": 165087805440,
           "safetensors_total_bytes": 4548144832,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "glm4_1v_9b_vision",
+      "repo": "zai-org/GLM-4.1V-9B-Thinking",
+      "modality": "vlm",
+      "suite": "full",
+      "args": [
+        "--component",
+        "vision"
+      ],
+      "baseline": {
+        "vision:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 24,
+          "traced_num_layers": 1,
+          "num_ops": 147,
+          "full_param_count": 892498432,
+          "full_flops": 385391525888,
+          "safetensors_total_bytes": 20585554944,
           "missing_traced_weights_count": 0,
           "repo_kind": "transformers",
           "pipeline_class": null,
@@ -559,6 +630,60 @@
           "full_param_count": 28442690,
           "full_flops": 6097305600,
           "safetensors_total_bytes": 2364348696,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": null
+        }
+      }
+    },
+    {
+      "id": "granite_speech_3_3_2b_enc",
+      "repo": "ibm-granite/granite-speech-3.3-2b",
+      "modality": "audio",
+      "suite": "full",
+      "args": [
+        "--component",
+        "encoder"
+      ],
+      "baseline": {
+        "encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 16,
+          "traced_num_layers": 2,
+          "num_ops": 101,
+          "full_param_count": 439980288,
+          "full_flops": 2683305984000,
+          "safetensors_total_bytes": 6018570880,
+          "missing_traced_weights_count": 0,
+          "repo_kind": "transformers",
+          "pipeline_class": null,
+          "adapter_trainable_params": 0
+        }
+      }
+    },
+    {
+      "id": "audio_flamingo_3_enc",
+      "repo": "nvidia/audio-flamingo-3-hf",
+      "modality": "audio",
+      "suite": "full",
+      "args": [
+        "--component",
+        "encoder"
+      ],
+      "baseline": {
+        "encoder:prefill": {
+          "export_strategy": "export_non_strict",
+          "has_dynamic_dims": false,
+          "folded": true,
+          "original_num_layers": 32,
+          "traced_num_layers": 1,
+          "num_ops": 74,
+          "full_param_count": 636968960,
+          "full_flops": 2273771520000,
+          "safetensors_total_bytes": 16534430720,
           "missing_traced_weights_count": 0,
           "repo_kind": "transformers",
           "pipeline_class": null,
@@ -1165,9 +1290,9 @@
           "folded": true,
           "original_num_layers": 8,
           "traced_num_layers": 1,
-          "num_ops": 156,
+          "num_ops": 175,
           "full_param_count": 37515530,
-          "full_flops": 3843157120,
+          "full_flops": 3843863168,
           "safetensors_total_bytes": 158128146,
           "missing_traced_weights_count": 0,
           "repo_kind": "lerobot",

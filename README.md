@@ -169,10 +169,10 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 ## Calibration, Sweep & Examples
 
 - **Lightweight offline CLI showcase**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir).
-- **Live Hugging Face golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`31` public repos / `57` graphs across LLM, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and all 6 LeRobot policies, plus `2` live GGUF/JAX negative checks and `3` optional `HF_TOKEN` gated entries):
+- **Live Hugging Face golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`35` public cases / `62` graphs across LLM, Seq2Seq, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and 6 LeRobot policies, plus `2` live GGUF/JAX negative checks and `3` optional `HF_TOKEN` gated entries):
   ```bash
   python3 scripts/calibrate.py --suite smoke     # fast cross-modality gate
-  python3 scripts/calibrate.py --suite full      # full 33-case ungated calibration
+  python3 scripts/calibrate.py --suite full      # full 37-case ungated calibration
   HF_TOKEN=... python3 scripts/calibrate.py --suite gated
   ```
 - **Built-in `transformers` multi-family sweep**: [`scripts/sweep_transformers.py`](scripts/sweep_transformers.py) sweeps all 6 built-in `transformers` families on `meta` (`--component auto`, `--granularity aten`, `--mode prefill`, `transformers 5.26.0`, `torch 2.15.0` — **367/403 (91.1%)** deduplicated `model_type`s `PASS`, `0` `draft_export`, `196` unique ATen base ops; snapshots in [`calibration/transformers_sweep.md`](calibration/transformers_sweep.md), [`calibration/causal_lm_sweep.md`](calibration/causal_lm_sweep.md), [`calibration/multimode_sweep.md`](calibration/multimode_sweep.md), and full inventory in [`calibration/supported_ops_and_architectures.md`](calibration/supported_ops_and_architectures.md)):

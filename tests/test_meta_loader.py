@@ -620,3 +620,44 @@ def test_per_layer_decode_cache_and_vlm_vision_package_fallback() -> None:
     assert ir.model.component == "vision", mt
     assert ir.trace.export_strategy == "export_non_strict", mt
     assert ir.summary.full_flops > 0, mt
+
+
+def test_init_params_on_meta_avoids_large_cpu_allocations() -> None:
+  """Guards against Linux ENOMEM when constructing huge weights (e.g. 28 GiB DeepSeek-V3.2 MoE)."""
+  import math
+
+  import torch
+  from torch.overrides import TorchFunctionMode
+
+  from llm_dag_tracer import resolve_builtin_arch_config
+
+  factory_ops = frozenset({
+    torch.empty,
+    torch.zeros,
+    torch.ones,
+    torch.full,
+    torch.randn,
+    torch.rand,
+    torch.randint,
+    torch.normal,
+  })
+  max_cpu_bytes = 0
+  limit_bytes = 1 * 1024 * 1024  # 1 MiB
+
+  class _CpuAllocGuard(TorchFunctionMode):
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      nonlocal max_cpu_bytes
+      kw = kwargs or {}
+      out = func(*args, **kw)
+      if func in factory_ops and isinstance(out, torch.Tensor) and out.device.type != "meta":
+        nbytes = math.prod(out.shape) * out.element_size()
+        max_cpu_bytes = max(max_cpu_bytes, nbytes)
+        if nbytes > limit_bytes:
+          raise MemoryError(f"Large non-meta allocation during init: {func.__name__}{tuple(out.shape)}")
+      return out
+
+  cfg, _ = resolve_builtin_arch_config("deepseek_v32", family="causal-lm")
+  with _CpuAllocGuard():
+    prepared = prepare_meta_model(cfg, component="auto", fold_layers=True)
+  assert max_cpu_bytes <= limit_bytes
+  assert all(p.device.type == "meta" for p in prepared.wrapper.parameters())

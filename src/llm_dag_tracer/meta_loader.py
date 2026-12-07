@@ -251,11 +251,12 @@ _DTYPE_MAP: dict[str, torch.dtype] = {
 
 @contextlib.contextmanager
 def init_params_on_meta() -> Iterator[None]:
-  """Places nn.Parameters on the meta device while leaving buffers on CPU.
+  """Constructs module parameters and buffers directly on the meta device.
 
-  Non-persistent buffers (e.g. RoPE inv_freq, causal mask tables) often execute
-  small tensor ops during __init__, so keeping buffers on CPU during model
-  construction avoids meta-device init failures while allocating zero weight RAM.
+  `torch.device("meta")` intercepts default-device tensor constructors before CPU
+  allocation (avoiding Linux `ENOMEM` on huge weights such as DeepSeek-V3.2's
+  28 GiB `gate_up_proj`), while the `register_parameter` hook still moves any
+  parameter constructed with an explicit non-meta `device` onto `meta`.
   """
   original_register_parameter = nn.Module.register_parameter
 
@@ -270,7 +271,8 @@ def init_params_on_meta() -> Iterator[None]:
 
   nn.Module.register_parameter = register_meta_parameter
   try:
-    yield
+    with torch.device("meta"):
+      yield
   finally:
     nn.Module.register_parameter = original_register_parameter
 
@@ -1829,20 +1831,48 @@ def _freeze_static_conv_padding(model: nn.Module) -> None:
       raw_padding = getattr(sub, "padding_total", None)
       if raw_stride is None or raw_kernel is None or raw_padding is None:
         continue
-      stride_val = (
-        int(raw_stride.item()) if isinstance(raw_stride, torch.Tensor) else int(raw_stride)
-      )
-      kernel_val = (
-        int(raw_kernel.item()) if isinstance(raw_kernel, torch.Tensor) else int(raw_kernel)
-      )
-      padding_val = (
-        int(raw_padding.item()) if isinstance(raw_padding, torch.Tensor) else int(raw_padding)
-      )
+      conv = getattr(sub, "conv", None)
+      if (
+        isinstance(raw_stride, torch.Tensor)
+        and raw_stride.device.type == "meta"
+        and isinstance(conv, nn.Conv1d)
+      ):
+        stride_val = int(conv.stride[0])
+        kernel_val = (int(conv.kernel_size[0]) - 1) * int(conv.dilation[0]) + 1
+        padding_val = kernel_val - stride_val
+      else:
+        stride_val = (
+          int(raw_stride.item()) if isinstance(raw_stride, torch.Tensor) else int(raw_stride)
+        )
+        kernel_val = (
+          int(raw_kernel.item()) if isinstance(raw_kernel, torch.Tensor) else int(raw_kernel)
+        )
+        padding_val = (
+          int(raw_padding.item()) if isinstance(raw_padding, torch.Tensor) else int(raw_padding)
+        )
+      pad_right = padding_val // 2
+      derived = {
+        "stride": stride_val,
+        "kernel_size": kernel_val,
+        "padding_total": padding_val,
+        "padding_left": padding_val - pad_right,
+        "padding_right": pad_right,
+      }
       for attr in padding_attrs:
         buf = sub._buffers.get(attr)
         if buf is not None and buf.ndim == 0 and not buf.is_floating_point():
           sub._buffers.pop(attr)
-          setattr(sub, attr, int(buf.item()))
+          setattr(sub, attr, derived[attr] if buf.device.type == "meta" else int(buf.item()))
+          continue
+        raw_attr = getattr(sub, attr, None)
+        if (
+          isinstance(raw_attr, torch.Tensor)
+          and raw_attr.ndim == 0
+          and not raw_attr.is_floating_point()
+        ):
+          setattr(
+            sub, attr, derived[attr] if raw_attr.device.type == "meta" else int(raw_attr.item())
+          )
 
       def _static_extra_padding(
         _self: nn.Module,
@@ -1860,11 +1890,31 @@ def _freeze_static_conv_padding(model: nn.Module) -> None:
         _static_extra_padding, sub
       )
     elif type(sub).__name__.endswith("ConvTranspose1d"):
+      conv = getattr(sub, "conv", None)
+      derived_t: dict[str, int] = {}
+      if isinstance(conv, nn.ConvTranspose1d):
+        s_t = int(conv.stride[0])
+        k_t = int(conv.kernel_size[0])
+        p_t = k_t - s_t
+        pr_t = (
+          math.ceil(p_t * float(getattr(sub, "trim_right_ratio", 1.0)))
+          if getattr(sub, "causal", False)
+          else p_t // 2
+        )
+        derived_t = {
+          "stride": s_t,
+          "kernel_size": k_t,
+          "padding_total": p_t,
+          "padding_left": p_t - pr_t,
+          "padding_right": pr_t,
+        }
       for attr in padding_attrs:
         buf = sub._buffers.get(attr)
         if buf is not None and buf.ndim == 0 and not buf.is_floating_point():
+          if buf.device.type == "meta" and attr not in derived_t:
+            continue
           sub._buffers.pop(attr)
-          setattr(sub, attr, int(buf.item()))
+          setattr(sub, attr, derived_t[attr] if buf.device.type == "meta" else int(buf.item()))
 
 
 def _call_from_config_with_attn_fallback(

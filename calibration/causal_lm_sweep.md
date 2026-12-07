@@ -2,10 +2,10 @@
 
 - Mode / Component / Granularity: `prefill` / `auto` / `aten` (`fold_layers=True`, `seq_len=8`)
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total unique `model_type`s: **204** (`132.5s`)
-- `PASS`: **190** (`93.1%`, `export_non_strict=190`, `draft_export=0`, `dynamic_dims=2`)
+- Total unique `model_type`s: **204** (`142.7s`)
+- `PASS`: **192** (`94.1%`, `export_non_strict=192`, `draft_export=0`, `dynamic_dims=2`)
 - `NEED_CONFIG_FIELD`: **5**
-- `UNSUPPORTED_OP`: **9**
+- `UNSUPPORTED_OP`: **7**
 
 ## Failure Clusters (count desc)
 
@@ -21,53 +21,51 @@
 | 1 | `UNSUPPORTED_OP` | `StrictDataclassClassValidationError: Class validation error for validator '<X>':` | `gemma4_assistant` |
 | 1 | `UNSUPPORTED_OP` | `TypeError: empty() takes 1 positional argument but 3 were given` | `dots1` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: Input language unknown. Please call `XmodPreTrainedModel.set_default_language()`` | `xmod` |
-| 1 | `UNSUPPORTED_OP` | `ValueError: There is an issue with your definition of `tie_weights_keys` for ^layers.1.shared_transf:^layers.(?!1\.)\d+.shared_trans` | `zamba` |
-| 1 | `UNSUPPORTED_OP` | `ZeroDivisionError: division by zero` | `rwkv` |
 
-## Top Base Operators (`aten` granularity, across 190 PASS archs)
+## Top Base Operators (`aten` granularity, across 192 PASS archs)
 
 | Operator | Archs Using | Total Nodes |
 | --- | ---: | ---: |
-| `aten.add.Tensor` | 190 | 12551 |
-| `aten.linear.default` | 190 | 8752 |
-| `aten.embedding.default` | 190 | 261 |
-| `aten.unsqueeze.default` | 189 | 9401 |
-| `aten.transpose.int` | 189 | 5327 |
-| `aten.view.default` | 186 | 5149 |
-| `aten.arange.default` | 185 | 1136 |
-| `aten.contiguous.default` | 183 | 1233 |
-| `aten.expand.default` | 183 | 966 |
-| `aten.to.dtype_layout` | 180 | 717 |
-| `aten.__and__.Tensor` | 180 | 558 |
-| `aten.to.device` | 180 | 390 |
-| `aten.reshape.default` | 178 | 3719 |
-| `aten.index.Tensor` | 178 | 804 |
-| `aten.mul.Tensor` | 176 | 18516 |
-| `aten.new_ones.default` | 170 | 251 |
-| `aten.to.dtype` | 162 | 16395 |
-| `aten.slice.Tensor` | 160 | 8419 |
-| `aten.le.Tensor` | 158 | 198 |
-| `aten.scaled_dot_product_attention.default` | 155 | 804 |
-| `aten.cat.default` | 145 | 2294 |
-| `aten.pow.Tensor_Scalar` | 141 | 5677 |
-| `aten.neg.default` | 133 | 1292 |
-| `aten.mean.dim` | 131 | 4431 |
+| `aten.add.Tensor` | 192 | 14408 |
+| `aten.linear.default` | 192 | 9024 |
+| `aten.embedding.default` | 192 | 263 |
+| `aten.unsqueeze.default` | 190 | 12378 |
+| `aten.transpose.int` | 190 | 6595 |
+| `aten.view.default` | 187 | 5264 |
+| `aten.arange.default` | 186 | 1141 |
+| `aten.contiguous.default` | 184 | 1322 |
+| `aten.expand.default` | 184 | 967 |
+| `aten.to.dtype_layout` | 181 | 719 |
+| `aten.__and__.Tensor` | 181 | 560 |
+| `aten.to.device` | 181 | 391 |
+| `aten.reshape.default` | 179 | 3897 |
+| `aten.index.Tensor` | 179 | 805 |
+| `aten.mul.Tensor` | 178 | 20983 |
+| `aten.new_ones.default` | 171 | 252 |
+| `aten.to.dtype` | 164 | 18989 |
+| `aten.slice.Tensor` | 161 | 8496 |
+| `aten.le.Tensor` | 159 | 199 |
+| `aten.scaled_dot_product_attention.default` | 156 | 817 |
+| `aten.cat.default` | 146 | 2370 |
+| `aten.pow.Tensor_Scalar` | 142 | 5780 |
+| `aten.neg.default` | 135 | 1370 |
+| `aten.mean.dim` | 132 | 4534 |
 | `aten.cos.default` | 131 | 162 |
 | `aten.sin.default` | 131 | 162 |
-| `aten.rsqrt.default` | 126 | 2798 |
-| `aten.silu.default` | 113 | 938 |
-| `aten.sub.Tensor` | 82 | 818 |
-| `aten.chunk.default` | 79 | 408 |
+| `aten.rsqrt.default` | 127 | 2901 |
+| `aten.silu.default` | 114 | 1166 |
+| `aten.sub.Tensor` | 83 | 884 |
+| `aten.chunk.default` | 80 | 484 |
 | `aten.repeat_interleave.self_int` | 77 | 464 |
-| `aten.squeeze.dim` | 74 | 964 |
+| `aten.squeeze.dim` | 75 | 1116 |
 | `aten.sum.dim_IntList` | 73 | 1912 |
 | `aten.dropout.default` | 72 | 799 |
 | `aten.bmm.default` | 66 | 610 |
 | `aten.topk.default` | 64 | 553 |
-| `aten.layer_norm.default` | 63 | 457 |
-| `aten.sigmoid.default` | 57 | 729 |
+| `aten.layer_norm.default` | 64 | 463 |
+| `aten.sigmoid.default` | 58 | 733 |
+| `aten.gelu.default` | 55 | 556 |
 | `aten.softmax.int` | 55 | 329 |
-| `aten.gelu.default` | 54 | 543 |
 
 ## Failed Architectures
 
@@ -84,6 +82,4 @@
 | `qwen4_exp` | `Qwen4ExpForCausalLM` | `NEED_CONFIG_FIELD` | `TypeError: unsupported operand type(s) for +: 'NoneType' and 'NoneType'` |
 | `qwen4_exp_text` | `Qwen4ExpForCausalLM` | `NEED_CONFIG_FIELD` | `TypeError: unsupported operand type(s) for +: 'NoneType' and 'NoneType'` |
 | `reformer` | `ReformerModelWithLMHead` | `UNSUPPORTED_OP` | `AssertionError: If you want to use `ReformerModelWithLMHead` make sure that `is_decoder=True`.` |
-| `rwkv` | `RwkvForCausalLM` | `UNSUPPORTED_OP` | `ZeroDivisionError: division by zero` |
 | `xmod` | `XmodForCausalLM` | `UNSUPPORTED_OP` | `ValueError: Input language unknown. Please call `XmodPreTrainedModel.set_default_language()`` |
-| `zamba` | `ZambaForCausalLM` | `UNSUPPORTED_OP` | `ValueError: There is an issue with your definition of `tie_weights_keys` for ^layers.1.shared_transf:^layers.(?!1\.)\d+.shared_transf. We found ['layers` |

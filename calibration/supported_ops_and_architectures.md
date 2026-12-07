@@ -1,8 +1,8 @@
 # `llm-dag-tracer` 基础算子与架构全量清单
 
 - **扫描配置**：`mode=prefill` / `component=auto` / `granularity=aten` / `fold_layers=True` / `seq_len=8`
-- **依赖版本**：`transformers 5.26.0`、`torch 2.15.0`（总耗时 `233.4s`）
-- **内置 `transformers` 6 家族汇总**：去重 **`365 / 403` (90.6%)** 唯一 `model_type` 通过（其中 `2` 个在部分家族通过、另一家族未通过：`perceiver`、`reformer`），**`38`** 个在所有所属家族均未通过；原始 `(family, model_type)` 条目 `420 PASS + 43 FAIL = 463`，`0` 次 `draft_export`。
+- **依赖版本**：`transformers 5.26.0`、`torch 2.15.0`（总耗时 `242.3s`）
+- **内置 `transformers` 6 家族汇总**：去重 **`367 / 403` (91.1%)** 唯一 `model_type` 通过（其中 `2` 个在部分家族通过、另一家族未通过：`perceiver`、`reformer`），**`36`** 个在所有所属家族均未通过；原始 `(family, model_type)` 条目 `422 PASS + 41 FAIL = 463`，`0` 次 `draft_export`。
 - **实测唯一基础算子**：**`196`** 个 ATen / PyTorch 高阶算子（不含 `diffusers` 3D VAE / 音频 Codec 动态导出的 `conv3d`、`conv_transpose1d..3d`）。
 - **数据来源**：`scripts/sweep_transformers.py --all-families --granularity aten --mode prefill`、[transformers_sweep.md](transformers_sweep.md)、[causal_lm_sweep.md](causal_lm_sweep.md)、[multimode_sweep.md](multimode_sweep.md)、[tracer.py](../src/llm_dag_tracer/tracer.py)、[meta_loader.py](../src/llm_dag_tracer/meta_loader.py)、[diffusers_loader.py](../src/llm_dag_tracer/diffusers_loader.py)、[lerobot_loader.py](../src/llm_dag_tracer/lerobot_loader.py)
 
@@ -10,12 +10,12 @@
 
 | 家族 | 总数 | PASS | 通过率 | `non_strict` | `draft` | `dyn` | `NEED_CONFIG_FIELD` | `UNSUPPORTED_OP` | 唯一算子 | 耗时 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `causal-lm` | 204 | **190** | 93.1% | 190 | 0 | 2 | 5 | 9 | 164 | 132.5s |
-| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 57.8s |
-| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 17.4s |
-| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 3.2s |
-| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 8.9s |
-| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.5s |
+| `causal-lm` | 204 | **192** | 94.1% | 192 | 0 | 2 | 5 | 7 | 164 | 142.7s |
+| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 57.5s |
+| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 15.7s |
+| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 3.1s |
+| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 9.3s |
+| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.9s |
 
 ## 2. 显式算子规则与非 `transformers` 模态架构
 
@@ -27,7 +27,7 @@
 - **`lerobot` 策略（[lerobot_loader.py#L38-L45](../src/llm_dag_tracer/lerobot_loader.py#L38-L45)）**：`act`、`diffusion`、`vqbet`、`smolvla`、`pi0`、`pi05`。
 - **扩展路径**：`auto_map` 自定义 `modeling_*.py`（`--trust-remote-code`）、自定义 VLA 零代码内联子配置回退（`OpenVLA` / `SpatialVLA`）、PEFT/LoRA/DoRA 适配器挂载。
 
-## 3. 全量通过的 `model_type` 名单（共 365 个，去重）
+## 3. 全量通过的 `model_type` 名单（共 367 个，去重）
 
 > 说明：若同一 `model_type` 在多个家族中均通过，默认展示其按 `causal-lm → vlm → seq2seq → speech → masked-lm → vision` 顺序的首个通过条目指标，并在「通过家族」列列出全部通过家族。带 `*` 标记的 `perceiver`、`reformer` 在另一家族失败（详见第 4 节附表）。
 
@@ -264,7 +264,7 @@
 | 229 | `modernvbert` | `ModernVBertForMaskedLM` | `masked-lm` | `text` | Y (3/22) | 221 | 149.0M | 1.77G | N |
 | 230 | `molmo2` | `Molmo2ForConditionalGeneration` | `vlm` | `text` | Y (1/36) | 131 | 7.57B | 111.17G | N |
 | 231 | `molmo3` | `Molmo3ForConditionalGeneration` | `vlm` | `text` | Y (1/36) | 120 | 4.02B | 58.17G | N |
-| 232 | `moonshine` | `MoonshineForConditionalGeneration` | `speech` | `audio` | N (6/6) | 343 | 7.7M | 735.0M | N |
+| 232 | `moonshine` | `MoonshineForConditionalGeneration` | `speech` | `audio` | Y (1/6) | 93 | 7.7M | 735.0M | N |
 | 233 | `moshi` | `MoshiForCausalLM` | `causal-lm` | `text` | Y (1/32) | 110 | 6.84B | 107.36G | N |
 | 234 | `moss_transcribe_diarize` | `MossTranscribeDiarizeForConditionalGeneration` | `causal-lm`, `seq2seq` | `text` | Y (1/28) | 121 | 751.6M | 9.55G | N |
 | 235 | `mpnet` | `MPNetForMaskedLM` | `masked-lm` | `text` | Y (1/12) | 103 | 109.5M | 1.75G | N |
@@ -347,59 +347,61 @@
 | 312 | `roberta-prelayernorm` | `RobertaPreLayerNormForCausalLM` | `causal-lm`, `masked-lm` | `text` | Y (1/12) | 75 | 124.7M | 1.99G | N |
 | 313 | `roc_bert` | `RoCBertForCausalLM` | `causal-lm`, `masked-lm` | `text` | Y (1/12) | 73 | 124.5M | 1.77G | N |
 | 314 | `roformer` | `RoFormerForCausalLM` | `causal-lm`, `masked-lm` | `text` | Y (1/12) | 93 | 124.2M | 1.99G | N |
-| 315 | `sarvam_mla` | `DeepseekV3ForCausalLM` | `causal-lm` | `text` | Y (2/32) | 255 | 106.03B | 181.54G | N |
-| 316 | `sarvam_moe` | `Glm4MoeForCausalLM` | `causal-lm` | `text` | Y (2/19) | 247 | 32.15B | 55.17G | N |
-| 317 | `seamless_m4t` | `SeamlessM4TForTextToText` | `seq2seq`, `speech` | `audio` | Y (1/24) | 163 | 660.1M | 23.75T | N |
-| 318 | `seamless_m4t_v2` | `SeamlessM4Tv2ForTextToText` | `seq2seq`, `speech` | `audio` | Y (1/24) | 132 | 635.0M | 4.89T | N |
-| 319 | `seed_oss` | `SeedOssForCausalLM` | `causal-lm` | `text` | Y (1/64) | 107 | 28.92B | 452.72G | N |
-| 320 | `segformer` | `SegformerForImageClassification` | `vision` | `vision` | N (4/4) | 306 | 3.3M | 904.4M | N |
-| 321 | `shieldgemma2` | `Gemma3ForConditionalGeneration` | `vlm`, `vision` | `text` | Y (2/26) | 296 | 2.63B | 42.07G | N |
-| 322 | `siglip` | `SiglipForImageClassification` | `vision` | `vision` | Y (1/12) | 67 | 92.9M | 35.42G | N |
-| 323 | `siglip2` | `Siglip2ForImageClassification` | `vision` | `vision` | Y (1/12) | 148 | 92.9M | 46.92G | N |
-| 324 | `smollm3` | `SmolLM3ForCausalLM` | `causal-lm` | `text` | Y (2/36) | 143 | 3.08B | 49.22G | N |
-| 325 | `smolvlm` | `SmolVLMForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 6.74B | 105.75G | N |
-| 326 | `solar_open` | `SolarOpenForCausalLM` | `causal-lm` | `text` | Y (1/48) | 153 | 102.65B | 180.09G | N |
-| 327 | `speech-encoder-decoder` | `SpeechEncoderDecoderModel` | `speech` | `audio` | Y (1/12) | 75 | 94.4M | 13.82G | N |
-| 328 | `speech_to_text` | `Speech2TextForConditionalGeneration` | `speech` | `audio` | Y (1/12) | 77 | 17.5M | 217.74G | N |
-| 329 | `squeezebert` | `SqueezeBertForMaskedLM` | `masked-lm` | `text` | Y (1/12) | 78 | 51.7M | 812.7M | N |
-| 330 | `stablelm` | `StableLmForCausalLM` | `causal-lm` | `text` | Y (1/32) | 91 | 2.80B | 42.68G | N |
-| 331 | `starcoder2` | `Starcoder2ForCausalLM` | `causal-lm` | `text` | Y (1/30) | 85 | 3.03B | 48.49G | N |
-| 332 | `swiftformer` | `SwiftFormerForImageClassification` | `vision` | `vision` | N | 276 | 3.0M | 1.20G | N |
-| 333 | `swin` | `SwinForImageClassification` | `vision` | `vision` | N (4/4) | 760 | 27.5M | 8.98G | N |
-| 334 | `swinv2` | `Swinv2ForImageClassification` | `vision` | `vision` | N (4/4) | 1027 | 27.6M | 9.01G | N |
-| 335 | `t5` | `T5ForConditionalGeneration` | `seq2seq` | `text_encoder` | Y (2/6) | 151 | 35.3M | 302.8M | N |
-| 336 | `t5gemma` | `T5GemmaForConditionalGeneration` | `seq2seq` | `text` | N | 2590 | 2.61B | 32.40G | N |
-| 337 | `t5gemma2` | `T5Gemma2ForConditionalGeneration` | `vlm`, `seq2seq` | `text` | N | 2733 | 2.72B | 32.40G | N |
-| 338 | `tapas` | `TapasForMaskedLM` | `masked-lm` | `text` | Y (1/12) | 124 | 110.7M | 1.75G | N |
-| 339 | `textnet` | `TextNetForImageClassification` | `vision` | `vision` | N | 143 | 10.7M | 38.42G | N |
-| 340 | `trocr` | `TrOCRForCausalLM` | `causal-lm` | `text` | Y (1/12) | 76 | 253.6M | 3.24G | N |
-| 341 | `ultrabert` | `UltrabertForMaskedLM` | `masked-lm` | `text` | Y (2/32) | 208 | 6.74B | 105.85G | N |
-| 342 | `ultravbert` | `UltraVBertForMaskedLM` | `masked-lm` | `text` | Y (2/32) | 203 | 6.61B | 103.65G | N |
-| 343 | `umt5` | `UMT5ForConditionalGeneration` | `seq2seq` | `text_encoder` | Y (1/8) | 117 | 146.9M | 302.8M | N |
-| 344 | `unlimited_ocr` | `UnlimitedOcrForConditionalGeneration` | `vlm` | `text` | Y (2/12) | 233 | 2.77B | 6.54G | N |
-| 345 | `vaultgemma` | `VaultGemmaForCausalLM` | `causal-lm` | `text` | Y (2/26) | 242 | 2.61B | 41.84G | N |
-| 346 | `vibevoice` | `VibeVoiceForConditionalGeneration` | `speech` | `text` | Y (1/32) | 105 | 12.05B | 182.86G | N |
-| 347 | `vibevoice_asr` | `VibeVoiceAsrForConditionalGeneration` | `seq2seq`, `speech` | `text` | Y (1/32) | 105 | 12.05B | 182.86G | N |
-| 348 | `video_llama_3` | `VideoLlama3ForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 12.05B | 182.86G | N |
-| 349 | `video_llava` | `VideoLlavaForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 6.74B | 105.75G | N |
-| 350 | `vipllava` | `VipLlavaForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 6.74B | 105.75G | N |
-| 351 | `vision-encoder-decoder` | `VisionEncoderDecoderModel` | `vlm` | `vision` | Y (1/12) | 55 | 86.4M | 35.13G | N |
-| 352 | `vit` | `ViTForImageClassification` | `vision` | `vision` | Y (1/12) | 55 | 86.4M | 35.13G | N |
-| 353 | `vit_msn` | `ViTMSNForImageClassification` | `vision` | `vision` | Y (1/12) | 52 | 85.8M | 35.13G | N |
-| 354 | `voxtral` | `VoxtralForConditionalGeneration` | `seq2seq`, `speech` | `text` | Y (1/30) | 105 | 4.01B | 57.81G | N |
-| 355 | `whisper` | `WhisperForCausalLM` | `causal-lm`, `speech` | `audio` | Y (1/4) | 39 | 8.2M | 36.94G | N |
-| 356 | `xglm` | `XGLMForCausalLM` | `causal-lm` | `text` | Y (1/24) | 81 | 564.5M | 9.03G | N |
-| 357 | `xlm` | `XLMWithLMHeadModel` | `causal-lm`, `masked-lm` | `text` | Y (1/12) | 61 | 667.1M | 10.66G | N |
-| 358 | `xlm-roberta` | `XLMRobertaForCausalLM` | `causal-lm`, `masked-lm` | `text` | Y (1/12) | 74 | 109.5M | 1.75G | N |
-| 359 | `xlm-roberta-xl` | `XLMRobertaXLForCausalLM` | `causal-lm`, `masked-lm` | `text` | Y (1/36) | 72 | 3.48B | 55.70G | N |
-| 360 | `xlnet` | `XLNetLMHeadModel` | `causal-lm` | `text` | Y (1/24) | 70 | 360.3M | 6.17G | N |
-| 361 | `xlstm` | `xLSTMForCausalLM` | `causal-lm` | `text` | Y (1/32) | 494 | 6.87B | 107.62G | N |
-| 362 | `yoso` | `YosoForMaskedLM` | `masked-lm` | `text` | Y (1/12) | 69 | 127.4M | 1.99G | N |
-| 363 | `youtu` | `YoutuForCausalLM` | `causal-lm` | `text` | Y (1/32) | 138 | 1.96B | 31.40G | N |
-| 364 | `zamba2` | `Zamba2ForCausalLM` | `causal-lm` | `text` | N (54/54) | 7925 | 2.48B | 119.65G | N |
-| 365 | `zaya` | `ZayaForCausalLM` | `causal-lm` | `text` | Y (1/40) | 214 | 8.84B | 20.67G | N |
+| 315 | `rwkv` | `RwkvForCausalLM` | `causal-lm` | `text` | Y (2/32) | 602 | 7.39B | 114.96G | N |
+| 316 | `sarvam_mla` | `DeepseekV3ForCausalLM` | `causal-lm` | `text` | Y (2/32) | 255 | 106.03B | 181.54G | N |
+| 317 | `sarvam_moe` | `Glm4MoeForCausalLM` | `causal-lm` | `text` | Y (2/19) | 247 | 32.15B | 55.17G | N |
+| 318 | `seamless_m4t` | `SeamlessM4TForTextToText` | `seq2seq`, `speech` | `audio` | Y (1/24) | 163 | 660.1M | 23.75T | N |
+| 319 | `seamless_m4t_v2` | `SeamlessM4Tv2ForTextToText` | `seq2seq`, `speech` | `audio` | Y (1/24) | 132 | 635.0M | 4.89T | N |
+| 320 | `seed_oss` | `SeedOssForCausalLM` | `causal-lm` | `text` | Y (1/64) | 107 | 28.92B | 452.72G | N |
+| 321 | `segformer` | `SegformerForImageClassification` | `vision` | `vision` | N (4/4) | 306 | 3.3M | 904.4M | N |
+| 322 | `shieldgemma2` | `Gemma3ForConditionalGeneration` | `vlm`, `vision` | `text` | Y (2/26) | 296 | 2.63B | 42.07G | N |
+| 323 | `siglip` | `SiglipForImageClassification` | `vision` | `vision` | Y (1/12) | 67 | 92.9M | 35.42G | N |
+| 324 | `siglip2` | `Siglip2ForImageClassification` | `vision` | `vision` | Y (1/12) | 148 | 92.9M | 46.92G | N |
+| 325 | `smollm3` | `SmolLM3ForCausalLM` | `causal-lm` | `text` | Y (2/36) | 143 | 3.08B | 49.22G | N |
+| 326 | `smolvlm` | `SmolVLMForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 6.74B | 105.75G | N |
+| 327 | `solar_open` | `SolarOpenForCausalLM` | `causal-lm` | `text` | Y (1/48) | 153 | 102.65B | 180.09G | N |
+| 328 | `speech-encoder-decoder` | `SpeechEncoderDecoderModel` | `speech` | `audio` | Y (1/12) | 75 | 94.4M | 13.82G | N |
+| 329 | `speech_to_text` | `Speech2TextForConditionalGeneration` | `speech` | `audio` | Y (1/12) | 77 | 17.5M | 217.74G | N |
+| 330 | `squeezebert` | `SqueezeBertForMaskedLM` | `masked-lm` | `text` | Y (1/12) | 78 | 51.7M | 812.7M | N |
+| 331 | `stablelm` | `StableLmForCausalLM` | `causal-lm` | `text` | Y (1/32) | 91 | 2.80B | 42.68G | N |
+| 332 | `starcoder2` | `Starcoder2ForCausalLM` | `causal-lm` | `text` | Y (1/30) | 85 | 3.03B | 48.49G | N |
+| 333 | `swiftformer` | `SwiftFormerForImageClassification` | `vision` | `vision` | N | 276 | 3.0M | 1.20G | N |
+| 334 | `swin` | `SwinForImageClassification` | `vision` | `vision` | N (4/4) | 760 | 27.5M | 8.98G | N |
+| 335 | `swinv2` | `Swinv2ForImageClassification` | `vision` | `vision` | N (4/4) | 1027 | 27.6M | 9.01G | N |
+| 336 | `t5` | `T5ForConditionalGeneration` | `seq2seq` | `text_encoder` | Y (2/6) | 151 | 35.3M | 302.8M | N |
+| 337 | `t5gemma` | `T5GemmaForConditionalGeneration` | `seq2seq` | `text` | N | 2590 | 2.61B | 32.40G | N |
+| 338 | `t5gemma2` | `T5Gemma2ForConditionalGeneration` | `vlm`, `seq2seq` | `text` | N | 2733 | 2.72B | 32.40G | N |
+| 339 | `tapas` | `TapasForMaskedLM` | `masked-lm` | `text` | Y (1/12) | 124 | 110.7M | 1.75G | N |
+| 340 | `textnet` | `TextNetForImageClassification` | `vision` | `vision` | N | 143 | 10.7M | 38.42G | N |
+| 341 | `trocr` | `TrOCRForCausalLM` | `causal-lm` | `text` | Y (1/12) | 76 | 253.6M | 3.24G | N |
+| 342 | `ultrabert` | `UltrabertForMaskedLM` | `masked-lm` | `text` | Y (2/32) | 208 | 6.74B | 105.85G | N |
+| 343 | `ultravbert` | `UltraVBertForMaskedLM` | `masked-lm` | `text` | Y (2/32) | 203 | 6.61B | 103.65G | N |
+| 344 | `umt5` | `UMT5ForConditionalGeneration` | `seq2seq` | `text_encoder` | Y (1/8) | 117 | 146.9M | 302.8M | N |
+| 345 | `unlimited_ocr` | `UnlimitedOcrForConditionalGeneration` | `vlm` | `text` | Y (2/12) | 233 | 2.77B | 6.54G | N |
+| 346 | `vaultgemma` | `VaultGemmaForCausalLM` | `causal-lm` | `text` | Y (2/26) | 242 | 2.61B | 41.84G | N |
+| 347 | `vibevoice` | `VibeVoiceForConditionalGeneration` | `speech` | `text` | Y (1/32) | 105 | 12.05B | 182.86G | N |
+| 348 | `vibevoice_asr` | `VibeVoiceAsrForConditionalGeneration` | `seq2seq`, `speech` | `text` | Y (1/32) | 105 | 12.05B | 182.86G | N |
+| 349 | `video_llama_3` | `VideoLlama3ForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 12.05B | 182.86G | N |
+| 350 | `video_llava` | `VideoLlavaForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 6.74B | 105.75G | N |
+| 351 | `vipllava` | `VipLlavaForConditionalGeneration` | `vlm` | `text` | Y (1/32) | 105 | 6.74B | 105.75G | N |
+| 352 | `vision-encoder-decoder` | `VisionEncoderDecoderModel` | `vlm` | `vision` | Y (1/12) | 55 | 86.4M | 35.13G | N |
+| 353 | `vit` | `ViTForImageClassification` | `vision` | `vision` | Y (1/12) | 55 | 86.4M | 35.13G | N |
+| 354 | `vit_msn` | `ViTMSNForImageClassification` | `vision` | `vision` | Y (1/12) | 52 | 85.8M | 35.13G | N |
+| 355 | `voxtral` | `VoxtralForConditionalGeneration` | `seq2seq`, `speech` | `text` | Y (1/30) | 105 | 4.01B | 57.81G | N |
+| 356 | `whisper` | `WhisperForCausalLM` | `causal-lm`, `speech` | `audio` | Y (1/4) | 39 | 8.2M | 36.94G | N |
+| 357 | `xglm` | `XGLMForCausalLM` | `causal-lm` | `text` | Y (1/24) | 81 | 564.5M | 9.03G | N |
+| 358 | `xlm` | `XLMWithLMHeadModel` | `causal-lm`, `masked-lm` | `text` | Y (1/12) | 61 | 667.1M | 10.66G | N |
+| 359 | `xlm-roberta` | `XLMRobertaForCausalLM` | `causal-lm`, `masked-lm` | `text` | Y (1/12) | 74 | 109.5M | 1.75G | N |
+| 360 | `xlm-roberta-xl` | `XLMRobertaXLForCausalLM` | `causal-lm`, `masked-lm` | `text` | Y (1/36) | 72 | 3.48B | 55.70G | N |
+| 361 | `xlnet` | `XLNetLMHeadModel` | `causal-lm` | `text` | Y (1/24) | 70 | 360.3M | 6.17G | N |
+| 362 | `xlstm` | `xLSTMForCausalLM` | `causal-lm` | `text` | Y (1/32) | 494 | 6.87B | 107.62G | N |
+| 363 | `yoso` | `YosoForMaskedLM` | `masked-lm` | `text` | Y (1/12) | 69 | 127.4M | 1.99G | N |
+| 364 | `youtu` | `YoutuForCausalLM` | `causal-lm` | `text` | Y (1/32) | 138 | 1.96B | 31.40G | N |
+| 365 | `zamba` | `ZambaForCausalLM` | `causal-lm` | `text` | N (76/76) | 20840 | 7.23B | 184.51G | N |
+| 366 | `zamba2` | `Zamba2ForCausalLM` | `causal-lm` | `text` | N (54/54) | 7925 | 2.48B | 119.65G | N |
+| 367 | `zaya` | `ZayaForCausalLM` | `causal-lm` | `text` | Y (1/40) | 214 | 8.84B | 20.67G | N |
 
-## 4. 未通过的 `model_type` 及原因（共 38 个去重项）
+## 4. 未通过的 `model_type` 及原因（共 36 个去重项）
 
 | # | `model_type` | 所属家族 | 类名 | 状态 | 错误信息 |
 | ---: | --- | --- | --- | --- | --- |
@@ -432,17 +434,15 @@
 | 27 | `qwen3_omni_moe_thinker` | `vlm` | `Qwen3OmniMoeThinkerForConditionalGeneration` | `UNSUPPORTED_OP` | `RuntimeError: Attempting to broadcast a dimension of length 74 at -1! Mismatching argument at index 1 had torch.Size([1, 1, 8, 74]); but expected shape sh` |
 | 28 | `qwen4_exp` | `causal-lm`, `vlm` | `Qwen4ExpForCausalLM`, `Qwen4ExpForConditionalGeneration` | `NEED_CONFIG_FIELD` | `TypeError: unsupported operand type(s) for +: 'NoneType' and 'NoneType'` |
 | 29 | `qwen4_exp_text` | `causal-lm` | `Qwen4ExpForCausalLM` | `NEED_CONFIG_FIELD` | `TypeError: unsupported operand type(s) for +: 'NoneType' and 'NoneType'` |
-| 30 | `rwkv` | `causal-lm` | `RwkvForCausalLM` | `UNSUPPORTED_OP` | `ZeroDivisionError: division by zero` |
-| 31 | `speecht5` | `speech` | `SpeechT5ForSpeechToText` | `UNSUPPORTED_OP` | `RuntimeError: Given normalized_shape=[768], expected input with shape [768], but got input of size torch.Size([1, 16000])` |
-| 32 | `step3p7` | `vlm` | `Step3p7ForConditionalGeneration` | `UNSUPPORTED_OP` | ``ValueError: Could not find a `sliding_window` argument in the config, or it is not set`` |
-| 33 | `switch_transformers` | `seq2seq` | `SwitchTransformersForConditionalGeneration` | `UNSUPPORTED_OP` | `RuntimeError: _apply(): Couldn't swap Linear.weight` |
-| 34 | `timm_wrapper` | `vision` | `TimmWrapperForImageClassification` | `UNSUPPORTED_OP` | `ImportError: TimmWrapperModel requires the timm library but it was not found in your environment. You can install it with pip:` |
-| 35 | `udop` | `vlm` | `UdopForConditionalGeneration` | `NEED_CONFIG_FIELD` | `ValueError: Bbox is required for horizontal relative position bias` |
-| 36 | `voxtral_realtime` | `seq2seq`, `speech` | `VoxtralRealtimeForConditionalGeneration` | `UNSUPPORTED_OP` | `ValueError: Could not find VoxtralRealtimeTextModel neither in <module 'transformers.models.voxtral_realtime' from '<local-path>` |
-| 37 | `xmod` | `causal-lm`, `masked-lm` | `XmodForCausalLM`, `XmodForMaskedLM` | `UNSUPPORTED_OP` | `` ValueError: Input language unknown. Please call `XmodPreTrainedModel.set_default_language()` `` |
-| 38 | `zamba` | `causal-lm` | `ZambaForCausalLM` | `UNSUPPORTED_OP` | ``ValueError: There is an issue with your definition of `tie_weights_keys` for ^layers.1.shared_transf:^layers.(?!1\.)\d+.shared_transf. We found ['layers`` |
+| 30 | `speecht5` | `speech` | `SpeechT5ForSpeechToText` | `UNSUPPORTED_OP` | `RuntimeError: Given normalized_shape=[768], expected input with shape [768], but got input of size torch.Size([1, 16000])` |
+| 31 | `step3p7` | `vlm` | `Step3p7ForConditionalGeneration` | `UNSUPPORTED_OP` | ``ValueError: Could not find a `sliding_window` argument in the config, or it is not set`` |
+| 32 | `switch_transformers` | `seq2seq` | `SwitchTransformersForConditionalGeneration` | `UNSUPPORTED_OP` | `RuntimeError: _apply(): Couldn't swap Linear.weight` |
+| 33 | `timm_wrapper` | `vision` | `TimmWrapperForImageClassification` | `UNSUPPORTED_OP` | `ImportError: TimmWrapperModel requires the timm library but it was not found in your environment. You can install it with pip:` |
+| 34 | `udop` | `vlm` | `UdopForConditionalGeneration` | `NEED_CONFIG_FIELD` | `ValueError: Bbox is required for horizontal relative position bias` |
+| 35 | `voxtral_realtime` | `seq2seq`, `speech` | `VoxtralRealtimeForConditionalGeneration` | `UNSUPPORTED_OP` | `ValueError: Could not find VoxtralRealtimeTextModel neither in <module 'transformers.models.voxtral_realtime' from '<local-path>` |
+| 36 | `xmod` | `causal-lm`, `masked-lm` | `XmodForCausalLM`, `XmodForMaskedLM` | `UNSUPPORTED_OP` | `` ValueError: Input language unknown. Please call `XmodPreTrainedModel.set_default_language()` `` |
 
-### 4.1 跨家族部分失败附表（2 个，已计入 365 通过）
+### 4.1 跨家族部分失败附表（2 个，已计入 367 通过）
 
 | `model_type` | 通过家族 | 失败家族 | 失败类名 | 状态 | 错误信息 |
 | --- | --- | --- | --- | --- | --- |
@@ -455,97 +455,97 @@
 
 | 类别 | 唯一算子数 | 总节点数 |
 | --- | ---: | ---: |
-| Elementwise / Trig / RoPE | 37 | 63,746 |
-| Shape / Slice / Concat / Pad | 36 | 67,278 |
-| Creation / Cast / Copy | 22 | 33,557 |
-| Embedding / Index / Scatter / TopK | 21 | 3,999 |
-| Compare / Logic / Bitwise | 17 | 2,938 |
-| Reduction / Cumsum / Extrema | 16 | 8,986 |
-| Activation / Softmax / Dropout | 15 | 7,908 |
-| Conv / Pool / Upsample | 11 | 1,790 |
-| MatMul / Linear / MoE | 6 | 16,518 |
-| Normalization | 6 | 2,552 |
+| Elementwise / Trig / RoPE | 37 | 68,696 |
+| Shape / Slice / Concat / Pad | 36 | 78,516 |
+| Creation / Cast / Copy | 22 | 36,336 |
+| Embedding / Index / Scatter / TopK | 21 | 4,002 |
+| Compare / Logic / Bitwise | 17 | 2,941 |
+| Reduction / Cumsum / Extrema | 16 | 9,121 |
+| Activation / Softmax / Dropout | 15 | 8,302 |
+| Conv / Pool / Upsample | 11 | 1,866 |
+| MatMul / Linear / MoE | 6 | 18,128 |
+| Normalization | 6 | 2,548 |
 | Complex / FFT | 5 | 12 |
 | Higher-Order / Functorch | 3 | 18 |
-| Attention (SDPA) | 1 | 1,105 |
-| **合计** | **196** | **210,407** |
+| Attention (SDPA) | 1 | 1,113 |
+| **合计** | **196** | **231,599** |
 
 ### 5.2 逐条明细（按覆盖唯一架构数降序）
 
 | # | 算子 | 类别 | 解析 FLOPs | 覆盖唯一架构 | 总节点数 | 出现家族 |
 | ---: | --- | --- | :---: | ---: | ---: | --- |
-| 1 | `aten.add.Tensor` | Elementwise / Trig / RoPE | No (0) | 361 | 18,643 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 2 | `aten.linear.default` | MatMul / Linear / MoE | Yes | 354 | 13,267 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 3 | `aten.transpose.int` | Shape / Slice / Concat / Pad | No (0) | 346 | 8,635 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 4 | `aten.view.default` | Shape / Slice / Concat / Pad | No (0) | 346 | 8,204 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 5 | `aten.unsqueeze.default` | Shape / Slice / Concat / Pad | No (0) | 339 | 13,983 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 6 | `aten.contiguous.default` | Shape / Slice / Concat / Pad | No (0) | 338 | 2,076 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 7 | `aten.expand.default` | Shape / Slice / Concat / Pad | No (0) | 331 | 1,637 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 8 | `aten.mul.Tensor` | Elementwise / Trig / RoPE | No (0) | 327 | 25,287 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 9 | `aten.reshape.default` | Shape / Slice / Concat / Pad | No (0) | 327 | 5,262 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 10 | `aten.arange.default` | Creation / Cast / Copy | No (0) | 324 | 1,958 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 11 | `aten.embedding.default` | Embedding / Index / Scatter / TopK | No (0) | 324 | 459 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 12 | `aten.to.dtype_layout` | Creation / Cast / Copy | No (0) | 304 | 1,117 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 13 | `aten.to.device` | Creation / Cast / Copy | No (0) | 302 | 644 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 14 | `aten.index.Tensor` | Embedding / Index / Scatter / TopK | No (0) | 301 | 1,140 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 15 | `aten.__and__.Tensor` | Compare / Logic / Bitwise | No (0) | 300 | 932 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 16 | `aten.to.dtype` | Creation / Cast / Copy | No (0) | 296 | 23,429 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 17 | `aten.new_ones.default` | Creation / Cast / Copy | No (0) | 287 | 435 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 18 | `aten.slice.Tensor` | Shape / Slice / Concat / Pad | No (0) | 285 | 11,366 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 19 | `aten.scaled_dot_product_attention.default` | Attention (SDPA) | Yes | 278 | 1,105 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 20 | `aten.cat.default` | Shape / Slice / Concat / Pad | No (0) | 261 | 3,344 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 21 | `aten.le.Tensor` | Compare / Logic / Bitwise | No (0) | 242 | 294 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 22 | `aten.pow.Tensor_Scalar` | Elementwise / Trig / RoPE | No (0) | 240 | 6,839 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 23 | `aten.mean.dim` | Reduction / Cumsum / Extrema | No (0) | 235 | 5,905 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 24 | `aten.cos.default` | Elementwise / Trig / RoPE | No (0) | 223 | 265 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 25 | `aten.sin.default` | Elementwise / Trig / RoPE | No (0) | 223 | 265 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 26 | `aten.neg.default` | Elementwise / Trig / RoPE | No (0) | 222 | 1,729 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 27 | `aten.rsqrt.default` | Elementwise / Trig / RoPE | No (0) | 217 | 4,120 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 28 | `aten.silu.default` | Activation / Softmax / Dropout | No (0) | 196 | 1,336 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 1 | `aten.add.Tensor` | Elementwise / Trig / RoPE | No (0) | 363 | 20,480 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 2 | `aten.linear.default` | MatMul / Linear / MoE | Yes | 356 | 13,509 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 3 | `aten.transpose.int` | Shape / Slice / Concat / Pad | No (0) | 347 | 9,883 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 4 | `aten.view.default` | Shape / Slice / Concat / Pad | No (0) | 347 | 8,304 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 5 | `aten.unsqueeze.default` | Shape / Slice / Concat / Pad | No (0) | 340 | 16,950 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 6 | `aten.contiguous.default` | Shape / Slice / Concat / Pad | No (0) | 339 | 2,160 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 7 | `aten.expand.default` | Shape / Slice / Concat / Pad | No (0) | 332 | 1,638 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 8 | `aten.mul.Tensor` | Elementwise / Trig / RoPE | No (0) | 329 | 27,734 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 9 | `aten.reshape.default` | Shape / Slice / Concat / Pad | No (0) | 328 | 5,430 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 10 | `aten.embedding.default` | Embedding / Index / Scatter / TopK | No (0) | 326 | 461 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 11 | `aten.arange.default` | Creation / Cast / Copy | No (0) | 325 | 1,963 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 12 | `aten.to.dtype_layout` | Creation / Cast / Copy | No (0) | 305 | 1,119 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 13 | `aten.to.device` | Creation / Cast / Copy | No (0) | 303 | 645 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 14 | `aten.index.Tensor` | Embedding / Index / Scatter / TopK | No (0) | 302 | 1,141 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 15 | `aten.__and__.Tensor` | Compare / Logic / Bitwise | No (0) | 301 | 934 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 16 | `aten.to.dtype` | Creation / Cast / Copy | No (0) | 298 | 26,023 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 17 | `aten.new_ones.default` | Creation / Cast / Copy | No (0) | 288 | 436 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 18 | `aten.slice.Tensor` | Shape / Slice / Concat / Pad | No (0) | 286 | 11,393 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 19 | `aten.scaled_dot_product_attention.default` | Attention (SDPA) | Yes | 279 | 1,113 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 20 | `aten.cat.default` | Shape / Slice / Concat / Pad | No (0) | 262 | 3,410 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 21 | `aten.le.Tensor` | Compare / Logic / Bitwise | No (0) | 243 | 295 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 22 | `aten.pow.Tensor_Scalar` | Elementwise / Trig / RoPE | No (0) | 241 | 6,942 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 23 | `aten.mean.dim` | Reduction / Cumsum / Extrema | No (0) | 236 | 6,008 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 24 | `aten.neg.default` | Elementwise / Trig / RoPE | No (0) | 224 | 1,797 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 25 | `aten.cos.default` | Elementwise / Trig / RoPE | No (0) | 223 | 265 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 26 | `aten.sin.default` | Elementwise / Trig / RoPE | No (0) | 223 | 265 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 27 | `aten.rsqrt.default` | Elementwise / Trig / RoPE | No (0) | 218 | 4,223 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 28 | `aten.silu.default` | Activation / Softmax / Dropout | No (0) | 197 | 1,564 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
 | 29 | `aten.dropout.default` | Activation / Softmax / Dropout | No (0) | 147 | 2,183 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 30 | `aten.layer_norm.default` | Normalization | No (0) | 136 | 1,296 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 31 | `aten.sub.Tensor` | Elementwise / Trig / RoPE | No (0) | 133 | 1,027 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 32 | `aten.gelu.default` | Activation / Softmax / Dropout | No (0) | 113 | 968 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 33 | `aten.chunk.default` | Shape / Slice / Concat / Pad | No (0) | 103 | 501 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 34 | `aten.repeat_interleave.self_int` | Shape / Slice / Concat / Pad | No (0) | 102 | 563 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 35 | `aten.softmax.int` | Activation / Softmax / Dropout | No (0) | 99 | 768 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 36 | `aten.squeeze.dim` | Shape / Slice / Concat / Pad | No (0) | 98 | 1,316 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 30 | `aten.layer_norm.default` | Normalization | No (0) | 137 | 1,292 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 31 | `aten.sub.Tensor` | Elementwise / Trig / RoPE | No (0) | 134 | 1,093 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 32 | `aten.gelu.default` | Activation / Softmax / Dropout | No (0) | 114 | 976 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 33 | `aten.chunk.default` | Shape / Slice / Concat / Pad | No (0) | 104 | 577 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 34 | `aten.repeat_interleave.self_int` | Shape / Slice / Concat / Pad | No (0) | 102 | 553 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 35 | `aten.squeeze.dim` | Shape / Slice / Concat / Pad | No (0) | 99 | 1,468 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 36 | `aten.softmax.int` | Activation / Softmax / Dropout | No (0) | 99 | 768 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
 | 37 | `aten.ge.Scalar` | Compare / Logic / Bitwise | No (0) | 98 | 318 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
 | 38 | `aten.sum.dim_IntList` | Reduction / Cumsum / Extrema | No (0) | 97 | 2,685 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
-| 39 | `aten.matmul.default` | MatMul / Linear / MoE | Yes | 93 | 1,858 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 40 | `aten.div.Tensor` | Elementwise / Trig / RoPE | No (0) | 89 | 1,698 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 41 | `aten.zeros.default` | Creation / Cast / Copy | No (0) | 89 | 224 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 39 | `aten.matmul.default` | MatMul / Linear / MoE | Yes | 94 | 3,226 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 40 | `aten.div.Tensor` | Elementwise / Trig / RoPE | No (0) | 90 | 1,714 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 41 | `aten.zeros.default` | Creation / Cast / Copy | No (0) | 90 | 376 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
 | 42 | `aten.bmm.default` | MatMul / Linear / MoE | Yes | 86 | 783 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
-| 43 | `aten.select.int` | Shape / Slice / Concat / Pad | No (0) | 81 | 5,100 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
-| 44 | `aten.topk.default` | Embedding / Index / Scatter / TopK | No (0) | 80 | 648 | `causal-lm`, `vlm`, `seq2seq` |
-| 45 | `aten.sigmoid.default` | Activation / Softmax / Dropout | No (0) | 79 | 1,056 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 43 | `aten.select.int` | Shape / Slice / Concat / Pad | No (0) | 83 | 11,234 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 44 | `aten.sigmoid.default` | Activation / Softmax / Dropout | No (0) | 80 | 1,060 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 45 | `aten.topk.default` | Embedding / Index / Scatter / TopK | No (0) | 80 | 648 | `causal-lm`, `vlm`, `seq2seq` |
 | 46 | `aten.masked_fill.Scalar` | Embedding / Index / Scatter / TopK | No (0) | 69 | 765 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
 | 47 | `aten.type_as.default` | Creation / Cast / Copy | No (0) | 66 | 3,010 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
 | 48 | `aten.permute.default` | Shape / Slice / Concat / Pad | No (0) | 66 | 1,276 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
 | 49 | `aten.gather.default` | Embedding / Index / Scatter / TopK | No (0) | 65 | 450 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm` |
-| 50 | `aten.split_with_sizes.default` | Shape / Slice / Concat / Pad | No (0) | 62 | 742 | `causal-lm`, `vlm`, `seq2seq`, `vision` |
+| 50 | `aten.split_with_sizes.default` | Shape / Slice / Concat / Pad | No (0) | 63 | 818 | `causal-lm`, `vlm`, `seq2seq`, `vision` |
 | 51 | `aten.where.ScalarOther` | Embedding / Index / Scatter / TopK | No (0) | 62 | 125 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 52 | `aten.flatten.using_ints` | Shape / Slice / Concat / Pad | No (0) | 61 | 418 | `causal-lm`, `vlm`, `speech`, `masked-lm`, `vision` |
+| 52 | `aten.flatten.using_ints` | Shape / Slice / Concat / Pad | No (0) | 61 | 408 | `causal-lm`, `vlm`, `speech`, `masked-lm`, `vision` |
 | 53 | `aten.cumsum.default` | Reduction / Cumsum / Extrema | No (0) | 58 | 243 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 54 | `aten.pad.default` | Shape / Slice / Concat / Pad | No (0) | 55 | 744 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 55 | `aten.zeros_like.default` | Creation / Cast / Copy | No (0) | 55 | 235 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
-| 56 | `aten.gt.Tensor` | Compare / Logic / Bitwise | No (0) | 53 | 54 | `causal-lm`, `vlm` |
-| 57 | `aten.relu.default` | Activation / Softmax / Dropout | No (0) | 52 | 422 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 58 | `aten.conv1d.default` | Conv / Pool / Upsample | Yes | 48 | 551 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 54 | `aten.pad.default` | Shape / Slice / Concat / Pad | No (0) | 56 | 748 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 55 | `aten.zeros_like.default` | Creation / Cast / Copy | No (0) | 56 | 243 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 56 | `aten.relu.default` | Activation / Softmax / Dropout | No (0) | 53 | 424 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 57 | `aten.gt.Tensor` | Compare / Logic / Bitwise | No (0) | 53 | 54 | `causal-lm`, `vlm` |
+| 58 | `aten.conv1d.default` | Conv / Pool / Upsample | Yes | 49 | 627 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
 | 59 | `aten.bitwise_not.default` | Compare / Logic / Bitwise | No (0) | 45 | 461 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
-| 60 | `aten.copy_.default` | Creation / Cast / Copy | No (0) | 43 | 1,814 | `causal-lm`, `vlm`, `seq2seq`, `speech` |
-| 61 | `aten.clamp.default` | Elementwise / Trig / RoPE | No (0) | 42 | 674 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `vision` |
-| 62 | `aten.exp.default` | Elementwise / Trig / RoPE | No (0) | 42 | 641 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 63 | `aten.div_.Tensor` | Elementwise / Trig / RoPE | No (0) | 42 | 145 | `causal-lm`, `vlm`, `seq2seq`, `vision` |
+| 60 | `aten.copy_.default` | Creation / Cast / Copy | No (0) | 44 | 1,830 | `causal-lm`, `vlm`, `seq2seq`, `speech` |
+| 61 | `aten.exp.default` | Elementwise / Trig / RoPE | No (0) | 44 | 935 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
+| 62 | `aten.div_.Tensor` | Elementwise / Trig / RoPE | No (0) | 43 | 149 | `causal-lm`, `vlm`, `seq2seq`, `vision` |
+| 63 | `aten.clamp.default` | Elementwise / Trig / RoPE | No (0) | 42 | 674 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `vision` |
 | 64 | `aten.tanh.default` | Activation / Softmax / Dropout | No (0) | 38 | 866 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
 | 65 | `aten.conv2d.default` | Conv / Pool / Upsample | Yes | 38 | 842 | `vlm`, `speech`, `masked-lm`, `vision` |
 | 66 | `aten.ne.Scalar` | Compare / Logic / Bitwise | No (0) | 38 | 93 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 67 | `aten.lt.Scalar` | Compare / Logic / Bitwise | No (0) | 33 | 232 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm` |
-| 68 | `aten.softplus.default` | Activation / Softmax / Dropout | No (0) | 33 | 141 | `causal-lm`, `vlm`, `seq2seq` |
-| 69 | `aten.new_zeros.default` | Creation / Cast / Copy | No (0) | 32 | 146 | `causal-lm`, `vlm`, `seq2seq` |
-| 70 | `aten.where.self` | Embedding / Index / Scatter / TopK | No (0) | 32 | 52 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
-| 71 | `aten.arange.start` | Creation / Cast / Copy | No (0) | 32 | 34 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 72 | `aten.stack.default` | Shape / Slice / Concat / Pad | No (0) | 31 | 245 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 67 | `aten.softplus.default` | Activation / Softmax / Dropout | No (0) | 34 | 293 | `causal-lm`, `vlm`, `seq2seq` |
+| 68 | `aten.lt.Scalar` | Compare / Logic / Bitwise | No (0) | 33 | 232 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm` |
+| 69 | `aten.stack.default` | Shape / Slice / Concat / Pad | No (0) | 32 | 387 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
+| 70 | `aten.new_zeros.default` | Creation / Cast / Copy | No (0) | 32 | 146 | `causal-lm`, `vlm`, `seq2seq` |
+| 71 | `aten.where.self` | Embedding / Index / Scatter / TopK | No (0) | 32 | 52 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 72 | `aten.arange.start` | Creation / Cast / Copy | No (0) | 32 | 34 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
 | 73 | `aten.add_.Tensor` | Elementwise / Trig / RoPE | No (0) | 29 | 292 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
 | 74 | `aten.tensor_split.indices` | Shape / Slice / Concat / Pad | No (0) | 28 | 494 | `causal-lm`, `vlm`, `seq2seq` |
 | 75 | `aten.ones.default` | Creation / Cast / Copy | No (0) | 27 | 278 | `causal-lm`, `vlm`, `seq2seq` |
@@ -554,8 +554,8 @@
 | 78 | `aten.eq.Scalar` | Compare / Logic / Bitwise | No (0) | 26 | 136 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
 | 79 | `aten.__or__.Tensor` | Compare / Logic / Bitwise | No (0) | 24 | 158 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm` |
 | 80 | `aten.index_select.default` | Embedding / Index / Scatter / TopK | No (0) | 24 | 24 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm` |
-| 81 | `aten.expand_as.default` | Shape / Slice / Concat / Pad | No (0) | 23 | 115 | `causal-lm`, `vlm`, `masked-lm`, `vision` |
-| 82 | `aten.square.default` | Elementwise / Trig / RoPE | No (0) | 22 | 810 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 81 | `aten.square.default` | Elementwise / Trig / RoPE | No (0) | 23 | 812 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 82 | `aten.expand_as.default` | Shape / Slice / Concat / Pad | No (0) | 23 | 115 | `causal-lm`, `vlm`, `masked-lm`, `vision` |
 | 83 | `aten.tril.default` | Shape / Slice / Concat / Pad | No (0) | 22 | 258 | `causal-lm`, `vlm`, `seq2seq` |
 | 84 | `aten.repeat.default` | Shape / Slice / Concat / Pad | No (0) | 20 | 129 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
 | 85 | `aten.new_empty.default` | Creation / Cast / Copy | No (0) | 20 | 125 | `causal-lm`, `vlm` |
@@ -571,7 +571,7 @@
 | 95 | `aten.scatter_add_.default` | Embedding / Index / Scatter / TopK | No (0) | 15 | 105 | `causal-lm`, `vlm` |
 | 96 | `aten.diff.default` | Elementwise / Trig / RoPE | No (0) | 15 | 96 | `causal-lm`, `vlm` |
 | 97 | `aten.einsum.default` | MatMul / Linear / MoE | Yes | 14 | 555 | `causal-lm`, `vlm`, `seq2seq`, `speech`, `masked-lm`, `vision` |
-| 98 | `aten.rsub.Scalar` | Elementwise / Trig / RoPE | No (0) | 13 | 236 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
+| 98 | `aten.rsub.Scalar` | Elementwise / Trig / RoPE | No (0) | 14 | 246 | `causal-lm`, `vlm`, `seq2seq`, `masked-lm`, `vision` |
 | 99 | `aten.atleast_2d.default` | Shape / Slice / Concat / Pad | No (0) | 13 | 88 | `causal-lm`, `vlm` |
 | 100 | `aten.sqrt.default` | Elementwise / Trig / RoPE | No (0) | 13 | 66 | `causal-lm`, `vlm`, `masked-lm`, `vision` |
 | 101 | `aten.cummax.default` | Reduction / Cumsum / Extrema | No (0) | 13 | 44 | `causal-lm`, `vlm` |
@@ -608,42 +608,42 @@
 | 132 | `aten.masked_fill_.Scalar` | Embedding / Index / Scatter / TopK | No (0) | 4 | 4 | `causal-lm`, `vlm`, `masked-lm`, `vision` |
 | 133 | `aten.multiply.Tensor` | Elementwise / Trig / RoPE | No (0) | 3 | 71 | `causal-lm`, `vlm`, `masked-lm` |
 | 134 | `aten.roll.default` | Shape / Slice / Concat / Pad | No (0) | 3 | 30 | `vision` |
-| 135 | `aten.where.Scalar` | Embedding / Index / Scatter / TopK | No (0) | 3 | 22 | `causal-lm`, `vlm` |
-| 136 | `aten.avg_pool2d.default` | Conv / Pool / Upsample | No (0) | 3 | 15 | `masked-lm`, `vision` |
-| 137 | `aten.log_sigmoid.default` | Activation / Softmax / Dropout | No (0) | 3 | 12 | `causal-lm`, `vlm` |
-| 138 | `aten.max.other` | Reduction / Cumsum / Extrema | No (0) | 3 | 11 | `causal-lm`, `seq2seq` |
-| 139 | `aten.ones_like.default` | Creation / Cast / Copy | No (0) | 3 | 4 | `causal-lm`, `vlm`, `seq2seq` |
-| 140 | `aten.expm1.default` | Elementwise / Trig / RoPE | No (0) | 3 | 3 | `causal-lm`, `vlm` |
-| 141 | `aten.log1p.default` | Elementwise / Trig / RoPE | No (0) | 3 | 3 | `causal-lm`, `vlm` |
-| 142 | `aten.squeeze.default` | Shape / Slice / Concat / Pad | No (0) | 3 | 3 | `causal-lm`, `vlm`, `masked-lm` |
-| 143 | `aten.conv2d.padding` | Conv / Pool / Upsample | Yes | 2 | 274 | `vision` |
-| 144 | `aten.hardtanh.default` | Activation / Softmax / Dropout | No (0) | 2 | 62 | `vision` |
-| 145 | `aten.hardswish.default` | Activation / Softmax / Dropout | No (0) | 2 | 59 | `vision` |
-| 146 | `aten.rms_norm.default` | Normalization | No (0) | 2 | 24 | `causal-lm` |
-| 147 | `aten.std.dim` | Reduction / Cumsum / Extrema | No (0) | 2 | 20 | `causal-lm`, `vlm` |
-| 148 | `aten.concatenate.default` | Shape / Slice / Concat / Pad | No (0) | 2 | 10 | `causal-lm` |
-| 149 | `torch._functorch.predispatch._add_batch_dim` | Higher-Order / Functorch | No (0) | 2 | 8 | `vlm`, `seq2seq` |
-| 150 | `torch._functorch.predispatch._remove_batch_dim` | Higher-Order / Functorch | No (0) | 2 | 8 | `vlm`, `seq2seq` |
-| 151 | `aten.pow.Tensor_Tensor` | Elementwise / Trig / RoPE | No (0) | 2 | 7 | `causal-lm` |
-| 152 | `aten.im2col.default` | Conv / Pool / Upsample | No (0) | 2 | 4 | `masked-lm`, `vision` |
-| 153 | `aten.scatter_.src` | Embedding / Index / Scatter / TopK | No (0) | 2 | 4 | `causal-lm`, `vlm` |
-| 154 | `aten.view_as_complex.default` | Complex / FFT | No (0) | 2 | 4 | `causal-lm`, `vlm` |
-| 155 | `aten.view_as_real.default` | Complex / FFT | No (0) | 2 | 4 | `causal-lm`, `vlm` |
-| 156 | `aten._is_all_true.default` | Reduction / Cumsum / Extrema | No (0) | 2 | 3 | `causal-lm`, `vision` |
-| 157 | `aten.clamp_.default` | Elementwise / Trig / RoPE | No (0) | 2 | 3 | `seq2seq`, `speech`, `vision` |
-| 158 | `aten.div.Tensor_mode` | Elementwise / Trig / RoPE | No (0) | 2 | 3 | `causal-lm`, `vision` |
-| 159 | `aten.scatter.value` | Embedding / Index / Scatter / TopK | No (0) | 2 | 3 | `causal-lm` |
-| 160 | `aten.logical_and.default` | Compare / Logic / Bitwise | No (0) | 2 | 2 | `causal-lm`, `vlm` |
-| 161 | `aten.ne.Tensor` | Compare / Logic / Bitwise | No (0) | 2 | 2 | `causal-lm`, `seq2seq`, `masked-lm` |
-| 162 | `aten.polar.default` | Complex / FFT | No (0) | 2 | 2 | `causal-lm`, `vlm` |
-| 163 | `aten.scatter_reduce.two` | Embedding / Index / Scatter / TopK | No (0) | 2 | 2 | `causal-lm`, `masked-lm` |
-| 164 | `torch.ops.higher_order.flat_apply` | Higher-Order / Functorch | No (0) | 2 | 2 | `vlm`, `seq2seq` |
-| 165 | `aten.amax.default` | Reduction / Cumsum / Extrema | No (0) | 1 | 20 | `causal-lm` |
-| 166 | `aten.copysign.Tensor` | Elementwise / Trig / RoPE | No (0) | 1 | 20 | `causal-lm` |
-| 167 | `aten.round.default` | Elementwise / Trig / RoPE | No (0) | 1 | 20 | `causal-lm` |
-| 168 | `aten.where.ScalarSelf` | Embedding / Index / Scatter / TopK | No (0) | 1 | 20 | `causal-lm` |
-| 169 | `aten.relu_.default` | Activation / Softmax / Dropout | No (0) | 1 | 12 | `vision` |
-| 170 | `aten.maximum.default` | Reduction / Cumsum / Extrema | No (0) | 1 | 8 | `causal-lm` |
+| 135 | `aten.concatenate.default` | Shape / Slice / Concat / Pad | No (0) | 3 | 23 | `causal-lm` |
+| 136 | `aten.where.Scalar` | Embedding / Index / Scatter / TopK | No (0) | 3 | 22 | `causal-lm`, `vlm` |
+| 137 | `aten.avg_pool2d.default` | Conv / Pool / Upsample | No (0) | 3 | 15 | `masked-lm`, `vision` |
+| 138 | `aten.log_sigmoid.default` | Activation / Softmax / Dropout | No (0) | 3 | 12 | `causal-lm`, `vlm` |
+| 139 | `aten.max.other` | Reduction / Cumsum / Extrema | No (0) | 3 | 11 | `causal-lm`, `seq2seq` |
+| 140 | `aten.ones_like.default` | Creation / Cast / Copy | No (0) | 3 | 4 | `causal-lm`, `vlm`, `seq2seq` |
+| 141 | `aten.expm1.default` | Elementwise / Trig / RoPE | No (0) | 3 | 3 | `causal-lm`, `vlm` |
+| 142 | `aten.log1p.default` | Elementwise / Trig / RoPE | No (0) | 3 | 3 | `causal-lm`, `vlm` |
+| 143 | `aten.squeeze.default` | Shape / Slice / Concat / Pad | No (0) | 3 | 3 | `causal-lm`, `vlm`, `masked-lm` |
+| 144 | `aten.conv2d.padding` | Conv / Pool / Upsample | Yes | 2 | 274 | `vision` |
+| 145 | `aten.hardtanh.default` | Activation / Softmax / Dropout | No (0) | 2 | 62 | `vision` |
+| 146 | `aten.hardswish.default` | Activation / Softmax / Dropout | No (0) | 2 | 59 | `vision` |
+| 147 | `aten.maximum.default` | Reduction / Cumsum / Extrema | No (0) | 2 | 40 | `causal-lm` |
+| 148 | `aten.rms_norm.default` | Normalization | No (0) | 2 | 24 | `causal-lm` |
+| 149 | `aten.std.dim` | Reduction / Cumsum / Extrema | No (0) | 2 | 20 | `causal-lm`, `vlm` |
+| 150 | `torch._functorch.predispatch._add_batch_dim` | Higher-Order / Functorch | No (0) | 2 | 8 | `vlm`, `seq2seq` |
+| 151 | `torch._functorch.predispatch._remove_batch_dim` | Higher-Order / Functorch | No (0) | 2 | 8 | `vlm`, `seq2seq` |
+| 152 | `aten.pow.Tensor_Tensor` | Elementwise / Trig / RoPE | No (0) | 2 | 7 | `causal-lm` |
+| 153 | `aten.im2col.default` | Conv / Pool / Upsample | No (0) | 2 | 4 | `masked-lm`, `vision` |
+| 154 | `aten.scatter_.src` | Embedding / Index / Scatter / TopK | No (0) | 2 | 4 | `causal-lm`, `vlm` |
+| 155 | `aten.view_as_complex.default` | Complex / FFT | No (0) | 2 | 4 | `causal-lm`, `vlm` |
+| 156 | `aten.view_as_real.default` | Complex / FFT | No (0) | 2 | 4 | `causal-lm`, `vlm` |
+| 157 | `aten._is_all_true.default` | Reduction / Cumsum / Extrema | No (0) | 2 | 3 | `causal-lm`, `vision` |
+| 158 | `aten.clamp_.default` | Elementwise / Trig / RoPE | No (0) | 2 | 3 | `seq2seq`, `speech`, `vision` |
+| 159 | `aten.div.Tensor_mode` | Elementwise / Trig / RoPE | No (0) | 2 | 3 | `causal-lm`, `vision` |
+| 160 | `aten.scatter.value` | Embedding / Index / Scatter / TopK | No (0) | 2 | 3 | `causal-lm` |
+| 161 | `aten.logical_and.default` | Compare / Logic / Bitwise | No (0) | 2 | 2 | `causal-lm`, `vlm` |
+| 162 | `aten.ne.Tensor` | Compare / Logic / Bitwise | No (0) | 2 | 2 | `causal-lm`, `seq2seq`, `masked-lm` |
+| 163 | `aten.polar.default` | Complex / FFT | No (0) | 2 | 2 | `causal-lm`, `vlm` |
+| 164 | `aten.scatter_reduce.two` | Embedding / Index / Scatter / TopK | No (0) | 2 | 2 | `causal-lm`, `masked-lm` |
+| 165 | `torch.ops.higher_order.flat_apply` | Higher-Order / Functorch | No (0) | 2 | 2 | `vlm`, `seq2seq` |
+| 166 | `aten.amax.default` | Reduction / Cumsum / Extrema | No (0) | 1 | 20 | `causal-lm` |
+| 167 | `aten.copysign.Tensor` | Elementwise / Trig / RoPE | No (0) | 1 | 20 | `causal-lm` |
+| 168 | `aten.round.default` | Elementwise / Trig / RoPE | No (0) | 1 | 20 | `causal-lm` |
+| 169 | `aten.where.ScalarSelf` | Embedding / Index / Scatter / TopK | No (0) | 1 | 20 | `causal-lm` |
+| 170 | `aten.relu_.default` | Activation / Softmax / Dropout | No (0) | 1 | 12 | `vision` |
 | 171 | `aten.empty.memory_format` | Creation / Cast / Copy | No (0) | 1 | 6 | `causal-lm`, `masked-lm` |
 | 172 | `aten.remainder.Scalar` | Elementwise / Trig / RoPE | No (0) | 1 | 6 | `causal-lm` |
 | 173 | `aten.uniform_.default` | Creation / Cast / Copy | No (0) | 1 | 6 | `causal-lm`, `masked-lm` |

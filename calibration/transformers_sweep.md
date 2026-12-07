@@ -2,69 +2,69 @@
 
 - Mode / Component / Granularity: `prefill` / `auto` / `aten` (`fold_layers=True`, `seq_len=8`)
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total sweep wall time: `233.4s`
+- Total sweep wall time: `242.3s`
 
 ## Family Summary
 
 | Family | Total | PASS | Pass Rate | `non_strict` | `draft` | `dyn` | `NEED_CONFIG_FIELD` | `UNSUPPORTED_OP` | Unique Ops | Time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `causal-lm` | 204 | **190** | 93.1% | 190 | 0 | 2 | 5 | 9 | 164 | 132.5s |
-| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 57.8s |
-| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 17.4s |
-| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 3.2s |
-| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 8.9s |
-| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.5s |
+| `causal-lm` | 204 | **192** | 94.1% | 192 | 0 | 2 | 5 | 7 | 164 | 142.7s |
+| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 57.5s |
+| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 15.7s |
+| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 3.1s |
+| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 9.3s |
+| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.9s |
 
-- Deduplicated across all 6 families: **365/403 (90.6%)** unique `model_type`s pass in at least one family.
+- Deduplicated across all 6 families: **367/403 (91.1%)** unique `model_type`s pass in at least one family.
 
 ## Top Base Operators Across All Families (`aten` granularity)
 
 | Operator | Unique Archs | Total Nodes |
 | --- | ---: | ---: |
-| `aten.add.Tensor` | 361 | 18643 |
-| `aten.linear.default` | 354 | 13267 |
-| `aten.transpose.int` | 346 | 8635 |
-| `aten.view.default` | 346 | 8204 |
-| `aten.unsqueeze.default` | 339 | 13983 |
-| `aten.contiguous.default` | 338 | 2076 |
-| `aten.expand.default` | 331 | 1637 |
-| `aten.mul.Tensor` | 327 | 25287 |
-| `aten.reshape.default` | 327 | 5262 |
-| `aten.arange.default` | 324 | 1958 |
-| `aten.embedding.default` | 324 | 459 |
-| `aten.to.dtype_layout` | 304 | 1117 |
-| `aten.to.device` | 302 | 644 |
-| `aten.index.Tensor` | 301 | 1140 |
-| `aten.__and__.Tensor` | 300 | 932 |
-| `aten.to.dtype` | 296 | 23429 |
-| `aten.new_ones.default` | 287 | 435 |
-| `aten.slice.Tensor` | 285 | 11366 |
-| `aten.scaled_dot_product_attention.default` | 278 | 1105 |
-| `aten.cat.default` | 261 | 3344 |
-| `aten.le.Tensor` | 242 | 294 |
-| `aten.pow.Tensor_Scalar` | 240 | 6839 |
-| `aten.mean.dim` | 235 | 5905 |
+| `aten.add.Tensor` | 363 | 20480 |
+| `aten.linear.default` | 356 | 13509 |
+| `aten.transpose.int` | 347 | 9883 |
+| `aten.view.default` | 347 | 8304 |
+| `aten.unsqueeze.default` | 340 | 16950 |
+| `aten.contiguous.default` | 339 | 2160 |
+| `aten.expand.default` | 332 | 1638 |
+| `aten.mul.Tensor` | 329 | 27734 |
+| `aten.reshape.default` | 328 | 5430 |
+| `aten.embedding.default` | 326 | 461 |
+| `aten.arange.default` | 325 | 1963 |
+| `aten.to.dtype_layout` | 305 | 1119 |
+| `aten.to.device` | 303 | 645 |
+| `aten.index.Tensor` | 302 | 1141 |
+| `aten.__and__.Tensor` | 301 | 934 |
+| `aten.to.dtype` | 298 | 26023 |
+| `aten.new_ones.default` | 288 | 436 |
+| `aten.slice.Tensor` | 286 | 11393 |
+| `aten.scaled_dot_product_attention.default` | 279 | 1113 |
+| `aten.cat.default` | 262 | 3410 |
+| `aten.le.Tensor` | 243 | 295 |
+| `aten.pow.Tensor_Scalar` | 241 | 6942 |
+| `aten.mean.dim` | 236 | 6008 |
+| `aten.neg.default` | 224 | 1797 |
 | `aten.cos.default` | 223 | 265 |
 | `aten.sin.default` | 223 | 265 |
-| `aten.neg.default` | 222 | 1729 |
-| `aten.rsqrt.default` | 217 | 4120 |
-| `aten.silu.default` | 196 | 1336 |
+| `aten.rsqrt.default` | 218 | 4223 |
+| `aten.silu.default` | 197 | 1564 |
 | `aten.dropout.default` | 147 | 2183 |
-| `aten.layer_norm.default` | 136 | 1296 |
-| `aten.sub.Tensor` | 133 | 1027 |
-| `aten.gelu.default` | 113 | 968 |
-| `aten.chunk.default` | 103 | 501 |
-| `aten.repeat_interleave.self_int` | 102 | 563 |
+| `aten.layer_norm.default` | 137 | 1292 |
+| `aten.sub.Tensor` | 134 | 1093 |
+| `aten.gelu.default` | 114 | 976 |
+| `aten.chunk.default` | 104 | 577 |
+| `aten.repeat_interleave.self_int` | 102 | 553 |
+| `aten.squeeze.dim` | 99 | 1468 |
 | `aten.softmax.int` | 99 | 768 |
-| `aten.squeeze.dim` | 98 | 1316 |
 | `aten.ge.Scalar` | 98 | 318 |
 | `aten.sum.dim_IntList` | 97 | 2685 |
-| `aten.matmul.default` | 93 | 1858 |
-| `aten.div.Tensor` | 89 | 1698 |
+| `aten.matmul.default` | 94 | 3226 |
+| `aten.div.Tensor` | 90 | 1714 |
 
 ## Per-Family Remaining Failure Clusters
 
-### `causal-lm` (190/204 PASS, 14 failed)
+### `causal-lm` (192/204 PASS, 12 failed)
 
 | Count | Status | Pattern | Sample `model_type`s |
 | ---: | --- | --- | --- |
@@ -78,8 +78,6 @@
 | 1 | `UNSUPPORTED_OP` | `StrictDataclassClassValidationError: Class validation error for validator '<X>':` | `gemma4_assistant` |
 | 1 | `UNSUPPORTED_OP` | `TypeError: empty() takes 1 positional argument but 3 were given` | `dots1` |
 | 1 | `UNSUPPORTED_OP` | `ValueError: Input language unknown. Please call `XmodPreTrainedModel.set_default_language()`` | `xmod` |
-| 1 | `UNSUPPORTED_OP` | `ValueError: There is an issue with your definition of `tie_weights_keys` for ^layers.1.shared_transf:^layers.(?!1\.)\d+.shared_trans` | `zamba` |
-| 1 | `UNSUPPORTED_OP` | `ZeroDivisionError: division by zero` | `rwkv` |
 
 ### `vlm` (92/106 PASS, 14 failed)
 

@@ -47,6 +47,22 @@ fn temp_test_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn cli_extract_stdin_stdout_validate_and_inspect_without_env() {
+  // On macOS, Mach-O embeds libpython's absolute install name via LC_LOAD_DYLIB, which can mask a
+  // broken build.rs rpath that only fails at load time on Linux ELF; verify LC_RPATH explicitly.
+  #[cfg(target_os = "macos")]
+  {
+    let otool = Command::new("otool")
+      .args(["-l", env!("CARGO_BIN_EXE_llm-dag-tracer")])
+      .output()
+      .expect("run otool -l on compiled cli binary");
+    assert!(otool.status.success(), "otool -l failed");
+    let load_cmds = String::from_utf8_lossy(&otool.stdout);
+    assert!(
+      load_cmds.contains("cmd LC_RPATH"),
+      "expected build.rs to embed LC_RPATH in llm-dag-tracer binary"
+    );
+  }
+
   let mut child = isolated_cli_cmd()
     .args([
       "extract",

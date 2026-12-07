@@ -50,6 +50,8 @@ jobs:
           enable-cache: true
       - name: Sync virtualenv for PyO3 link & integration tests
         run: uv sync --frozen --all-extras
+      - name: Record Python base prefix for Cargo cache key
+        run: .venv/bin/python -c 'import os, sys; print(f"PYTHON_BASE_PREFIX={os.path.realpath(sys.base_prefix)}")' >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -57,6 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          env-vars: UV_PYTHON_INSTALL_DIR PYTHON_BASE_PREFIX
       - name: Format check
         run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
       - name: Pure-Rust wasm32 check

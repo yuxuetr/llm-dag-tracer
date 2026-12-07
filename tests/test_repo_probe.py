@@ -395,3 +395,53 @@ def test_peft_lora_adapter_chaining_node_annotations_and_dora(
   # 7 linear projections per layer (q/k/v/o/gate/up/down) minus down_proj = 6 (lm_head excluded).
   assert ir_override.enrichment.adapter.matched_traced_nodes == 6
   assert ir_override.enrichment.adapter.matched_full_modules == 24
+
+
+def test_seq2seq_shared_decoder_embed_tokens_tied_audit(tmp_path: Path) -> None:
+  from transformers import T5Config
+
+  cfg = T5Config(
+    vocab_size=128,
+    d_model=32,
+    d_kv=8,
+    d_ff=64,
+    num_layers=3,
+    num_decoder_layers=3,
+    num_heads=4,
+    tie_word_embeddings=True,
+  )
+  tied_fqns = {
+    "encoder.embed_tokens.weight",
+    "decoder.embed_tokens.weight",
+    "lm_head.weight",
+  }
+
+  ir = trace_model(cfg, component="decoder", mode="prefill", seq_len=8, fold_layers=True)
+  base_specs: dict[str, tuple[str, list[int], int]] = {
+    w.fqn: ("F32", w.shape, w.numel * 4)
+    for w in ir.weights
+    if w.kind == "param" and w.fqn not in tied_fqns and w.fqn != "shared.weight"
+  }
+
+  # Checkpoint deduplicates tied encoder/decoder embeddings + lm_head into `shared.weight`.
+  shared_dir = tmp_path / "with_shared"
+  shared_dir.mkdir()
+  (shared_dir / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  with_shared = dict(base_specs)
+  with_shared["shared.weight"] = ("F32", [128, 32], 128 * 32 * 4)
+  _write_fake_safetensors(shared_dir / "model.safetensors", with_shared)
+  audit_shared, _ = load_safetensors_audit(probe_repository(shared_dir), ir)
+  assert audit_shared is not None
+  assert audit_shared.missing_traced_weights == []
+  assert audit_shared.tied_traced_weights == 3
+  statuses = {w.fqn: w.checkpoint_status for w in ir.weights if w.fqn in tied_fqns}
+  assert statuses == dict.fromkeys(tied_fqns, "tied")
+
+  # Negative check: without any embedding tensor in checkpoint, decoder embedding stays missing.
+  no_emb_dir = tmp_path / "without_shared"
+  no_emb_dir.mkdir()
+  (no_emb_dir / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  _write_fake_safetensors(no_emb_dir / "model.safetensors", base_specs)
+  audit_missing, _ = load_safetensors_audit(probe_repository(no_emb_dir), ir)
+  assert audit_missing is not None
+  assert "decoder.embed_tokens.weight" in audit_missing.missing_traced_weights

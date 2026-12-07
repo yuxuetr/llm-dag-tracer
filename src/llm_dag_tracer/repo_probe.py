@@ -991,9 +991,13 @@ def _match_single_weight(
           dtype = tensors[moe_key].dtype
         return "fused_or_packed", dtype, None, total_b
 
-  if has_embedding and w.fqn.endswith(
-    ("lm_head.weight", "embed_out.weight", "proj_out.weight", "encoder.embed_tokens.weight")
-  ):
+  if has_embedding and w.fqn.endswith((
+    "lm_head.weight",
+    "embed_out.weight",
+    "proj_out.weight",
+    "encoder.embed_tokens.weight",
+    "decoder.embed_tokens.weight",
+  )):
     return "tied", None, None, None
 
   # Reverse tie: some checkpoints (e.g. safetensors deduplication on lerobot/pi0_base & pi05_base)

@@ -451,3 +451,33 @@ def test_musicgen_all_subcomponents_and_t5_exact_folding() -> None:
   assert len(coll["graphs"]) == 4
   nd = to_model_explorer_node_data(irs, metric="flops")
   assert len(nd) == 4
+
+
+def test_audio_encoder_shared_input_signatures_and_folding_parity() -> None:
+  """T69: shared AudioWrapper input signatures and folding archetypes keep exact 0-diff parity."""
+  from transformers import AutoConfig
+
+  cases: list[tuple[str, bool, int | None]] = [
+    # (model_type, expect_folded, expect_traced_layers)
+    ("audioflamingo3", True, 1),
+    ("musicflamingo", True, 1),
+    ("fun_asr_nano", True, 3),
+    ("granite_speech", True, 2),
+    ("granite_speech_plus", True, 2),
+    ("omniasr", True, 1),
+    ("vibevoice", False, None),
+    ("nemo_speechlm", False, None),
+  ]
+  for mt, expect_folded, expect_traced in cases:
+    cfg = AutoConfig.for_model(mt)
+    ir_f = extract_graph(cfg, component="encoder", seq_len=8, fold_layers=True)
+    assert ir_f.trace.export_strategy == "export_non_strict", mt
+    _assert_all_static_shapes(ir_f)
+    assert ir_f.layer_folding.folded is expect_folded, mt
+    if expect_traced is not None:
+      assert ir_f.layer_folding.traced_num_layers == expect_traced, mt
+    if expect_folded:
+      ir_u = extract_graph(cfg, component="encoder", seq_len=8, fold_layers=False)
+      assert ir_f.summary.full_param_count == ir_u.summary.full_param_count, mt
+      assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0, mt
+

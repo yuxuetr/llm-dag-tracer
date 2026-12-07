@@ -981,9 +981,30 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     base_kind = f"{base_kind}:win={attn_win[idx]}"
   if bool(_safe_cfg_getattr(config, "stagger_local_blocks", False)) and idx % 2 == 1:
     base_kind = f"{base_kind}:staggered"
-  # ModernBERT omits attn_norm on layer 0; RWKV adds pre_ln on layer 0 (and avoids 1-layer fold).
-  if idx == 0 and model_type in ("modernbert", "modernvbert", "modernbert-decoder", "rwkv"):
+  # ModernBERT omits attn_norm on layer 0; RWKV adds pre_ln on layer 0; stacked-frame ASR expands layer-0 input dim;
+  # GraniteSpeech runs a mid-stack CTC auxiliary head at `idx == num_layers // 2` (skipped if folded to 1 layer).
+  if idx == 0 and (
+    model_type
+    in (
+      "modernbert",
+      "modernvbert",
+      "modernbert-decoder",
+      "rwkv",
+      "granite_speech_encoder",
+      "granite_speech_plus_encoder",
+    )
+    or (_safe_cfg_int(config, "num_stacked_frames") or 1) > 1
+  ):
     return f"{base_kind}_layer0"
+  # Fun-ASR-Nano adds final_layernorm only on the last transcription layer and final encoder layer.
+  ts_layers = _safe_cfg_int(config, "num_timestamp_prediction_layers")
+  total_layers = _safe_cfg_int(config, "num_hidden_layers")
+  if (
+    ts_layers is not None
+    and total_layers is not None
+    and idx in (total_layers - ts_layers - 1, total_layers - 1)
+  ):
+    return f"{base_kind}_final_norm"
   return base_kind
 
 
@@ -1195,6 +1216,10 @@ def plan_layer_folding(
         traced_cfg, "num_blocks"
       ):
         traced_cfg.num_blocks = traced_num
+    if _safe_cfg_int(config, "num_timestamp_prediction_layers") is not None and not _is_readonly_property(
+      traced_cfg, "num_timestamp_prediction_layers"
+    ):
+      traced_cfg.num_timestamp_prediction_layers = 0
   except (AttributeError, NotImplementedError, TypeError, ValueError):
     return _unfolded_result()
 
@@ -2378,18 +2403,31 @@ class AudioWrapper(nn.Module):
     self,
     model: nn.Module,
     *,
-    input_kwarg: Literal["input_features", "input_values"],
+    input_kwarg: Literal["input_features", "input_values", "hidden_states"],
     call_method: Literal["forward", "encode"] = "forward",
+    mask_kwarg: str | None = None,
   ) -> None:
     super().__init__()
     self.m = model
     self._input_kwarg = input_kwarg
     self._call_method = call_method
+    self._mask_kwarg = mask_kwarg
 
-  def forward(self, audio_input: torch.Tensor) -> torch.Tensor:
+  def forward(
+    self, audio_input: torch.Tensor, audio_mask: torch.Tensor | None = None
+  ) -> torch.Tensor:
     target = self.m.encode if self._call_method == "encode" else self.m
-    out = target(**{self._input_kwarg: audio_input})
-    for attr in ("last_hidden_state", "audio_codes", "audio_values", "pooler_output"):
+    call_kwargs: dict[str, Any] = {self._input_kwarg: audio_input}
+    if self._mask_kwarg is not None and audio_mask is not None:
+      call_kwargs[self._mask_kwarg] = audio_mask
+    out = target(**call_kwargs)
+    for attr in (
+      "last_hidden_state",
+      "audio_codes",
+      "latents",
+      "audio_values",
+      "pooler_output",
+    ):
       val = getattr(out, attr, None)
       if isinstance(val, torch.Tensor):
         return val
@@ -2508,12 +2546,20 @@ def _build_audio_wrapper_and_inputs(
     )
     return wrapper, (input_features,), ["input_features"], ["last_hidden_state"]
 
-  if _is_waveform_codec_config(traced_cfg) and hasattr(model, "encode"):
+  if (
+    _is_waveform_codec_config(traced_cfg)
+    or (
+      hasattr(traced_cfg, "downsampling_ratios")
+      and _safe_cfg_int(traced_cfg, "channels") is not None
+    )
+  ) and hasattr(model, "encode"):
     sampling_rate = (
       _positive_int_from_dict(preprocessor_config, "sampling_rate")
       or _scalar_int(getattr(traced_cfg, "sampling_rate", 24000), 24000)
     )
-    channels = _scalar_int(getattr(traced_cfg, "audio_channels", 1), 1)
+    channels = _scalar_int(
+      getattr(traced_cfg, "audio_channels", getattr(traced_cfg, "channels", 1)), 1
+    )
     input_values = torch.empty(
       (batch_size, channels, sampling_rate), dtype=target_dtype, device="meta"
     )
@@ -2529,9 +2575,14 @@ def _build_audio_wrapper_and_inputs(
       _positive_int_from_dict(preprocessor_config, "sampling_rate")
       or _scalar_int(getattr(traced_cfg, "sampling_rate", 16000), 16000)
     )
-    input_values = torch.empty(
-      (batch_size, sampling_rate), dtype=target_dtype, device="meta"
+    # Direct Conv1d subsampling encoders (e.g. OmniASR) take [B, C, T] without internal unsqueeze.
+    expects_3d = isinstance(getattr(model, "subsampling", None), nn.Module) and (
+      "padding_mask" in sig_params
     )
+    wave_shape = (
+      (batch_size, 1, sampling_rate) if expects_3d else (batch_size, sampling_rate)
+    )
+    input_values = torch.empty(wave_shape, dtype=target_dtype, device="meta")
     return (
       AudioWrapper(model, input_kwarg="input_values"),
       (input_values,),
@@ -2540,33 +2591,49 @@ def _build_audio_wrapper_and_inputs(
     )
 
   # Mel spectrogram audio encoders (Whisper, Qwen2-Audio, Voxtral, Speech2Text, SeamlessM4T, AST).
+  stacked_frames = _safe_cfg_int(traced_cfg, "num_stacked_frames")
+  stacked_input_size = (
+    _safe_cfg_int(traced_cfg, "input_size")
+    if stacked_frames is not None and stacked_frames > 1
+    else None
+  )
+  asr_sub_cfg = getattr(traced_cfg, "asr_config", None)
+  asr_mel_bins = (
+    _safe_cfg_int(asr_sub_cfg, "num_mel_bins")
+    if isinstance(asr_sub_cfg, PretrainedConfig)
+    else None
+  )
   feature_size = (
     _positive_int_from_dict(preprocessor_config, "feature_size")
-    or _scalar_int(
-      getattr(
-        traced_cfg,
-        "feature_projection_input_dim",
-        getattr(
-          traced_cfg,
-          "num_mel_bins",
-          getattr(traced_cfg, "input_feat_per_channel", 80),
-        ),
-      ),
-      80,
-    )
+    or stacked_input_size
+    or _safe_cfg_int(traced_cfg, "feature_projection_input_dim")
+    or _safe_cfg_int(traced_cfg, "num_mel_bins")
+    or asr_mel_bins
+    or _safe_cfg_int(traced_cfg, "input_feat_per_channel")
+    or _safe_cfg_int(traced_cfg, "input_dim")
+    or 80
   )
   max_src = getattr(traced_cfg, "max_source_positions", None)
   default_frames = int(max_src) * 2 if isinstance(max_src, int) and max_src > 0 else 3000
+  if stacked_frames is not None and stacked_frames > 1:
+    max_pos = _safe_cfg_int(traced_cfg, "max_position_embeddings")
+    if max_pos is not None and max_pos > 1:
+      default_frames = min(default_frames, max_pos - 1)
   nb_frames = (
     _positive_int_from_dict(preprocessor_config, "nb_max_frames") or default_frames
   )
+  subsample_factor = _safe_cfg_int(traced_cfg, "subsampling_factor")
+  if subsample_factor is not None and subsample_factor > 1:
+    nb_frames = max(subsample_factor, (nb_frames // subsample_factor) * subsample_factor)
   if "input_features" in sig_params:
-    # Conformer/Parakeet (2D conv), Speech2Text, and SeamlessM4T take [B, T, feature_size];
-    # Whisper / Qwen2-Audio (1D conv) take [B, feature_size, T].
+    # Conformer/Parakeet (2D conv), Speech2Text, SeamlessM4T, stacked-frame and subsampling encoders
+    # take [B, T, feature_size]; Whisper / Qwen2-Audio (1D conv) take [B, feature_size, T].
     time_first = (
       hasattr(traced_cfg, "subsampling_conv_channels")
       or hasattr(traced_cfg, "input_feat_per_channel")
       or hasattr(traced_cfg, "feature_projection_input_dim")
+      or hasattr(traced_cfg, "subsampling_factor")
+      or (stacked_frames is not None and stacked_frames > 1)
     )
     feat_shape = (
       (batch_size, nb_frames, feature_size)
@@ -2574,6 +2641,20 @@ def _build_audio_wrapper_and_inputs(
       else (batch_size, feature_size, nb_frames)
     )
     input_features = torch.empty(feat_shape, dtype=target_dtype, device="meta")
+    if "input_features_mask" in sig_params:
+      input_features_mask = torch.empty(
+        (batch_size, nb_frames), dtype=torch.long, device="meta"
+      )
+      return (
+        AudioWrapper(
+          model,
+          input_kwarg="input_features",
+          mask_kwarg="input_features_mask",
+        ),
+        (input_features, input_features_mask),
+        ["input_features", "input_features_mask"],
+        ["last_hidden_state"],
+      )
     return (
       AudioWrapper(model, input_kwarg="input_features"),
       (input_features,),
@@ -2581,14 +2662,19 @@ def _build_audio_wrapper_and_inputs(
       ["last_hidden_state"],
     )
 
-  # Fallback for spectrogram encoders taking `input_values` in [B, T, feature_size] (e.g. AST).
+  # Fallback for spectrogram encoders taking `hidden_states` (e.g. GraniteSpeech) or `input_values` (e.g. AST).
+  fallback_kwarg: Literal["hidden_states", "input_values"] = (
+    "hidden_states"
+    if ("hidden_states" in sig_params and "input_values" not in sig_params)
+    else "input_values"
+  )
   input_values = torch.empty(
     (batch_size, nb_frames, feature_size), dtype=target_dtype, device="meta"
   )
   return (
-    AudioWrapper(model, input_kwarg="input_values"),
+    AudioWrapper(model, input_kwarg=fallback_kwarg),
     (input_values,),
-    ["input_values"],
+    [fallback_kwarg],
     ["last_hidden_state"],
   )
 

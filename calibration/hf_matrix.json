@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-06T16:04:00+00:00",
-  "binary_version": "llm-dag-tracer 0.10.0",
+  "updated_at": "2026-12-07T06:34:00+00:00",
+  "binary_version": "llm-dag-tracer 0.10.1",
   "notes": "Zero-weight live Hugging Face golden calibration matrix executed via the compiled Rust llm-dag-tracer CLI binary. Run scripts/calibrate.py --suite smoke|full|gated.",
   "cases": [
     {

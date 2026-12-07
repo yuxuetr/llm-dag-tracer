@@ -2,7 +2,7 @@
 
 - Mode / Component / Granularity: `prefill` / `auto` / `aten` (`fold_layers=True`, `seq_len=8`)
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total unique `model_type`s: **204** (`142.7s`)
+- Total unique `model_type`s: **204** (`152.5s`)
 - `PASS`: **192** (`94.1%`, `export_non_strict=192`, `draft_export=0`, `dynamic_dims=2`)
 - `NEED_CONFIG_FIELD`: **5**
 - `UNSUPPORTED_OP`: **7**

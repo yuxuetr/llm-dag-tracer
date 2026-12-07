@@ -2,18 +2,18 @@
 
 - Mode / Component / Granularity: `prefill` / `auto` / `aten` (`fold_layers=True`, `seq_len=8`)
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total sweep wall time: `242.3s`
+- Total sweep wall time: `249.8s`
 
 ## Family Summary
 
 | Family | Total | PASS | Pass Rate | `non_strict` | `draft` | `dyn` | `NEED_CONFIG_FIELD` | `UNSUPPORTED_OP` | Unique Ops | Time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `causal-lm` | 204 | **192** | 94.1% | 192 | 0 | 2 | 5 | 7 | 164 | 142.7s |
-| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 57.5s |
-| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 15.7s |
-| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 3.1s |
-| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 9.3s |
-| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.9s |
+| `causal-lm` | 204 | **192** | 94.1% | 192 | 0 | 2 | 5 | 7 | 164 | 152.5s |
+| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 56.5s |
+| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 15.1s |
+| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 2.9s |
+| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 9.1s |
+| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.7s |
 
 - Deduplicated across all 6 families: **367/403 (91.1%)** unique `model_type`s pass in at least one family.
 

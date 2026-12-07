@@ -1,7 +1,7 @@
 # `llm-dag-tracer` 基础算子与架构全量清单
 
 - **扫描配置**：`mode=prefill` / `component=auto` / `granularity=aten` / `fold_layers=True` / `seq_len=8`
-- **依赖版本**：`transformers 5.26.0`、`torch 2.15.0`（总耗时 `242.3s`）
+- **依赖版本**：`transformers 5.26.0`、`torch 2.15.0`（总耗时 `249.8s`）
 - **内置 `transformers` 6 家族汇总**：去重 **`367 / 403` (91.1%)** 唯一 `model_type` 通过（其中 `2` 个在部分家族通过、另一家族未通过：`perceiver`、`reformer`），**`36`** 个在所有所属家族均未通过；原始 `(family, model_type)` 条目 `422 PASS + 41 FAIL = 463`，`0` 次 `draft_export`。
 - **实测唯一基础算子**：**`196`** 个 ATen / PyTorch 高阶算子（不含 `diffusers` 3D VAE / 音频 Codec 动态导出的 `conv3d`、`conv_transpose1d..3d`）。
 - **数据来源**：`scripts/sweep_transformers.py --all-families --granularity aten --mode prefill`、[transformers_sweep.md](transformers_sweep.md)、[causal_lm_sweep.md](causal_lm_sweep.md)、[multimode_sweep.md](multimode_sweep.md)、[tracer.py](../src/llm_dag_tracer/tracer.py)、[meta_loader.py](../src/llm_dag_tracer/meta_loader.py)、[diffusers_loader.py](../src/llm_dag_tracer/diffusers_loader.py)、[lerobot_loader.py](../src/llm_dag_tracer/lerobot_loader.py)
@@ -10,12 +10,12 @@
 
 | 家族 | 总数 | PASS | 通过率 | `non_strict` | `draft` | `dyn` | `NEED_CONFIG_FIELD` | `UNSUPPORTED_OP` | 唯一算子 | 耗时 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `causal-lm` | 204 | **192** | 94.1% | 192 | 0 | 2 | 5 | 7 | 164 | 142.7s |
-| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 57.5s |
-| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 15.7s |
-| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 3.1s |
-| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 9.3s |
-| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.9s |
+| `causal-lm` | 204 | **192** | 94.1% | 192 | 0 | 2 | 5 | 7 | 164 | 152.5s |
+| `vlm` | 106 | **92** | 86.8% | 92 | 0 | 0 | 5 | 9 | 135 | 56.5s |
+| `seq2seq` | 38 | **34** | 89.5% | 34 | 0 | 0 | 0 | 4 | 105 | 15.1s |
+| `speech` | 22 | **17** | 77.3% | 17 | 0 | 0 | 0 | 5 | 68 | 2.9s |
+| `masked-lm` | 51 | **48** | 94.1% | 48 | 0 | 1 | 1 | 2 | 106 | 9.1s |
+| `vision` | 42 | **39** | 92.9% | 39 | 0 | 0 | 1 | 2 | 96 | 13.7s |
 
 ## 2. 显式算子规则与非 `transformers` 模态架构
 

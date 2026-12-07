@@ -725,6 +725,13 @@ def select_component_config(
     sub = _find_nested_subconfig(root_config, "vision_config")
     if sub is not None:
       return _inherit_root_dtype(sub, root_config), "vision"
+    enc = getattr(root_config, "encoder", None)
+    if isinstance(enc, PretrainedConfig):
+      enc_vis = getattr(enc, "vision_config", None)
+      if isinstance(enc_vis, PretrainedConfig):
+        return _inherit_root_dtype(enc_vis, root_config), "vision"
+      if _is_standalone_vision_config(enc):
+        return _inherit_root_dtype(enc, root_config), "vision"
     if _is_standalone_vision_config(root_config):
       return copy.deepcopy(root_config), "vision"
     raise ValueError(
@@ -1735,14 +1742,30 @@ class DecodeWrapper(nn.Module):
 
 
 class VisionWrapper(nn.Module):
-  """Explicit tensor-in, tensor-out wrapper for fixed-resolution vision encoder towers."""
+  """Explicit tensor-in, tensor-out wrapper for fixed-resolution and patchified vision towers."""
 
-  def __init__(self, model: nn.Module) -> None:
+  def __init__(
+    self,
+    model: nn.Module,
+    *,
+    input_kwarg: str = "pixel_values",
+    extra_buffers: dict[str, torch.Tensor] | None = None,
+  ) -> None:
     super().__init__()
     self.m = model
+    self._input_kwarg = input_kwarg
+    self._buffer_keys: list[str] = []
+    if extra_buffers:
+      for key, tensor in extra_buffers.items():
+        buf_name = f"_vis_buf_{key}"
+        self.register_buffer(buf_name, tensor.to("meta"), persistent=False)
+        self._buffer_keys.append(key)
 
   def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
-    out = self.m(pixel_values=pixel_values)
+    call_kwargs: dict[str, Any] = {self._input_kwarg: pixel_values}
+    for key in self._buffer_keys:
+      call_kwargs[key] = getattr(self, f"_vis_buf_{key}")
+    out = self.m(**call_kwargs)
     for attr in ("last_hidden_state", "pooler_output", "logits"):
       val = getattr(out, attr, None)
       if isinstance(val, torch.Tensor):
@@ -1799,44 +1822,149 @@ def _scalar_int(val: Any, default: int) -> int:
 class _StaticCuSeqlens:
   """Constant int sequence for packed vision cu_seqlens so torch.export stays 100% static."""
 
-  def __init__(self, values: list[int]) -> None:
+  def __init__(
+    self, values: list[int], *, device: torch.device | None = None
+  ) -> None:
     self._values = values
+    self._device = device or torch.device("meta")
+
+  @property
+  def shape(self) -> tuple[int, ...]:
+    return (len(self._values),)
+
+  @property
+  def dtype(self) -> torch.dtype:
+    return torch.int32
+
+  @property
+  def device(self) -> torch.device:
+    return self._device
 
   def __len__(self) -> int:
     return len(self._values)
 
   def __getitem__(self, idx: slice | int) -> Any:
     if isinstance(idx, slice):
-      return _StaticCuSeqlens(self._values[idx])
+      return _StaticCuSeqlens(self._values[idx], device=self._device)
     return self._values[idx]
 
   def __sub__(self, other: _StaticCuSeqlens) -> _StaticCuSeqlens:
-    return _StaticCuSeqlens([
-      a - b for a, b in zip(self._values, other._values, strict=True)
-    ])
+    return _StaticCuSeqlens(
+      [a - b for a, b in zip(self._values, other._values, strict=True)],
+      device=self._device,
+    )
+
+  def __add__(self, other: Any) -> Any:
+    if isinstance(other, int):
+      return _StaticCuSeqlens(
+        [a + other for a in self._values], device=self._device
+      )
+    if isinstance(other, _StaticCuSeqlens):
+      return _StaticCuSeqlens(
+        [a + b for a, b in zip(self._values, other._values, strict=True)],
+        device=self._device,
+      )
+    if isinstance(other, torch.Tensor):
+      return torch.tensor(
+        self._values, dtype=other.dtype, device=other.device
+      ) + other
+    return NotImplemented
+
+  def cumsum(self, dim: int = 0) -> torch.Tensor:
+    _ = dim
+    acc: list[int] = []
+    running = 0
+    for v in self._values:
+      running += int(v)
+      acc.append(running)
+    return torch.tensor(acc, dtype=torch.long, device=self._device)
 
   def tolist(self) -> list[int]:
     return list(self._values)
 
 
+def _infer_navit_temporal_patch_size(
+  model: nn.Module, traced_cfg: PretrainedConfig
+) -> int:
+  """Infers temporal patch size without wrongly assuming 2 for 2D image-only NaViT models."""
+  for attr in ("temporal_patch_size", "patch_temporal"):
+    val = _safe_cfg_int(traced_cfg, attr)
+    if val is not None and val > 0:
+      return val
+  for sub_attr in ("patch_embed", "patch_embedder", "embeddings"):
+    sub = getattr(model, sub_attr, None)
+    if isinstance(sub, nn.Module):
+      for mod in sub.modules():
+        if isinstance(mod, nn.Conv3d):
+          return int(mod.kernel_size[0])
+  return 1
+
+
+def _find_vision_interp_owner(model: nn.Module) -> nn.Module | None:
+  """Finds the module holding `num_grid_per_side` (root or patch-embedding submodule)."""
+  for cand in (
+    model,
+    getattr(model, "embeddings", None),
+    getattr(model, "patch_embedder", None),
+    getattr(model, "patch_embed", None),
+  ):
+    if cand is not None:
+      ng = getattr(cand, "num_grid_per_side", None)
+      if isinstance(ng, int) and ng > 0:
+        return cand
+  return None
+
+
+def _build_pixel_shuffle_index(
+  grid_thw_cpu: torch.Tensor, merge_size: int
+) -> torch.Tensor:
+  """Precomputes raster-to-block gather indices for `pixel_shuffle` (e.g. MuseGlimmer)."""
+  indices: list[torch.Tensor] = []
+  offset = 0
+  for frames, height, width in grid_thw_cpu.tolist():
+    f_i, h_i, w_i = int(frames), int(height), int(width)
+    perm = torch.arange(h_i * w_i, dtype=torch.long)
+    perm = (
+      perm.view(h_i // merge_size, merge_size, w_i // merge_size, merge_size)
+      .permute(0, 2, 1, 3)
+      .reshape(-1)
+    )
+    if f_i > 1:
+      frame_offsets = (torch.arange(f_i, dtype=torch.long) * (h_i * w_i)).view(f_i, 1)
+      perm = (perm.unsqueeze(0) + frame_offsets).reshape(-1)
+    indices.append(perm + offset)
+    offset += f_i * h_i * w_i
+  return torch.cat(indices, dim=0)
+
+
 class NaViTVisionWrapper(nn.Module):
-  """Explicit wrapper for dynamic-resolution NaViT vision towers (Qwen2.5-VL/3-VL/3.5/4)."""
+  """Explicit wrapper for dynamic-resolution NaViT vision towers (Qwen2.5-VL/3-VL/3.5/GLM4V/Ovis2.5)."""
 
   def __init__(
     self,
     model: nn.Module,
     traced_cfg: PretrainedConfig,
     grid_thw_cpu: torch.Tensor,
+    *,
+    grid_kwarg: str = "grid_thw",
+    patch_grid_thw_cpu: torch.Tensor | None = None,
   ) -> None:
     super().__init__()
     self.m = model
+    self._grid_kwarg = grid_kwarg
+    self._grid_on_meta = hasattr(
+      getattr(model, "embeddings", None), "interpolated_method"
+    )
     self._grid_thw_cpu = grid_thw_cpu
+    self.register_buffer("_grid_thw_meta", grid_thw_cpu.to("meta"), persistent=False)
+    eff_grid = patch_grid_thw_cpu if patch_grid_thw_cpu is not None else grid_thw_cpu
     sig_params = inspect.signature(model.forward).parameters
     self._input_kwarg = (
       "pixel_values"
       if ("pixel_values" in sig_params and "hidden_states" not in sig_params)
       else "hidden_states"
     )
+    self._wants_merge_sizes = "merge_sizes" in sig_params
 
     from transformers.vision_utils import (
       get_vision_attention_seqlens,
@@ -1845,21 +1973,38 @@ class NaViTVisionWrapper(nn.Module):
       get_vision_window_index,
     )
 
-    spatial_merge_size = _scalar_int(
-      getattr(traced_cfg, "spatial_merge_size", 2), 2
+    mod_merge = getattr(model, "spatial_merge_size", None)
+    spatial_merge_size = (
+      int(mod_merge)
+      if isinstance(mod_merge, int) and mod_merge > 0
+      else _scalar_int(getattr(traced_cfg, "spatial_merge_size", 2), 2)
     )
     patch_size = _scalar_int(getattr(traced_cfg, "patch_size", 14), 14)
+    self._merge_sizes_cpu = (
+      torch.full((grid_thw_cpu.shape[0],), spatial_merge_size, dtype=torch.long)
+      if self._wants_merge_sizes
+      else None
+    )
 
-    pos_ids = get_vision_position_ids(grid_thw_cpu, spatial_merge_size)
+    pos_ids = get_vision_position_ids(eff_grid, spatial_merge_size)
     self.register_buffer("_pos_ids", pos_ids.to("meta"), persistent=False)
 
-    cu_seqlens, _ = get_vision_attention_seqlens(grid_thw_cpu, traced_cfg)
+    cu_seqlens, _ = get_vision_attention_seqlens(eff_grid, traced_cfg)
     self._cu_seqlens = _StaticCuSeqlens([int(x) for x in cu_seqlens.tolist()])
+
+    if hasattr(model, "cls_embeddings"):
+      self._frame_lengths: list[int] | None = [
+        int(h * w)
+        for t, h, w in eff_grid.tolist()
+        for _ in range(int(t))
+      ]
+    else:
+      self._frame_lengths = None
 
     window_size = getattr(model, "window_size", None)
     if isinstance(window_size, int) and window_size > 0:
       win_idx, cu_win_seqlens = get_vision_window_index(
-        grid_thw_cpu,
+        eff_grid,
         spatial_merge_size=spatial_merge_size,
         window_size=window_size,
         patch_size=patch_size,
@@ -1872,15 +2017,22 @@ class NaViTVisionWrapper(nn.Module):
       self._window_index = None
       self._cu_window_seqlens = None
 
-    num_grid_per_side = getattr(model, "num_grid_per_side", None)
-    if isinstance(num_grid_per_side, int) and num_grid_per_side > 0:
+    interp_owner = _find_vision_interp_owner(model)
+    if interp_owner is not None:
+      owner_merge = getattr(interp_owner, "spatial_merge_size", None)
+      interp_merge = (
+        int(owner_merge)
+        if isinstance(owner_merge, int) and owner_merge > 0
+        else spatial_merge_size
+      )
       interp_indices, interp_weights = (
         get_vision_interpolation_indices_and_weights(
-          grid_thw_cpu,
-          num_grid_per_side=num_grid_per_side,
-          mode=str(getattr(model, "interpolation_mode", "bilinear")),
-          align_corners=bool(getattr(model, "interpolation_align_corners", True)),
-          spatial_merge_size=spatial_merge_size,
+          eff_grid,
+          num_grid_per_side=int(interp_owner.num_grid_per_side),
+          mode=str(getattr(interp_owner, "interpolation_mode", "bilinear")),
+          align_corners=bool(getattr(interp_owner, "interpolation_align_corners", True)),
+          spatial_merge_size=interp_merge,
+          padding=str(getattr(interp_owner, "interpolation_padding", "border")),
         )
       )
       self.register_buffer(
@@ -1893,27 +2045,49 @@ class NaViTVisionWrapper(nn.Module):
       self._interp_indices = None
       self._interp_weights = None
 
+    shuffle_factor = getattr(model, "merge_size", None)
+    if (
+      hasattr(model, "pixel_shuffle")
+      and isinstance(shuffle_factor, int)
+      and shuffle_factor > 1
+    ):
+      shuffle_idx = _build_pixel_shuffle_index(eff_grid, shuffle_factor)
+      self.register_buffer("_pixel_shuffle_index", shuffle_idx.to("meta"), persistent=False)
+    else:
+      self._pixel_shuffle_index = None
+
   def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
     kwargs: dict[str, Any] = {
       "position_ids": self._pos_ids,
       "cu_seqlens": self._cu_seqlens,
     }
+    if self._frame_lengths is not None:
+      kwargs["frame_lengths"] = self._frame_lengths
     if self._window_index is not None and self._cu_window_seqlens is not None:
       kwargs["window_index"] = self._window_index
       kwargs["cu_window_seqlens"] = self._cu_window_seqlens
     if self._interp_indices is not None and self._interp_weights is not None:
       kwargs["interp_indices"] = self._interp_indices
       kwargs["interp_weights"] = self._interp_weights
+    if self._pixel_shuffle_index is not None:
+      kwargs["pixel_shuffle_index"] = self._pixel_shuffle_index
+    if self._merge_sizes_cpu is not None:
+      kwargs["merge_sizes"] = self._merge_sizes_cpu
 
+    grid_arg = self._grid_thw_meta if self._grid_on_meta else self._grid_thw_cpu
     out = self.m(
-      **{self._input_kwarg: hidden_states},
-      grid_thw=self._grid_thw_cpu,
+      **{
+        self._input_kwarg: hidden_states,
+        self._grid_kwarg: grid_arg,
+      },
       **kwargs,
     )
     if getattr(out, "pooler_output", None) is not None:
       return out.pooler_output
     if hasattr(out, "last_hidden_state"):
       return out.last_hidden_state
+    if isinstance(out, torch.Tensor):
+      return out
     return out[0]
 
 
@@ -3310,19 +3484,64 @@ def prepare_meta_model(
 
   if resolved_component == "vision":
     sig_params = inspect.signature(model.forward).parameters
-    if "grid_thw" in sig_params:
-      spatial_merge_size = _scalar_int(
-        getattr(traced_cfg, "spatial_merge_size", 2), 2
+    if "grid_thw" in sig_params or "image_grid_thw" in sig_params:
+      cfg_merge = _scalar_int(
+        getattr(
+          traced_cfg,
+          "spatial_merge_size",
+          getattr(traced_cfg, "merge_size", 2),
+        ),
+        2,
       )
       patch_size = _scalar_int(getattr(traced_cfg, "patch_size", 14), 14)
-      temporal_patch_size = _scalar_int(
-        getattr(traced_cfg, "temporal_patch_size", 2), 2
-      )
+      temporal_patch_size = _infer_navit_temporal_patch_size(model, traced_cfg)
       in_channels = _scalar_int(
         getattr(traced_cfg, "in_channels", getattr(traced_cfg, "num_channels", 3)),
         3,
       )
-      grid_side = 16 if 16 % spatial_merge_size == 0 else spatial_merge_size * 8
+      grid_side = 16 if 16 % cfg_merge == 0 else cfg_merge * 8
+      if "image_grid_thw" in sig_params and "grid_thw" not in sig_params:
+        tok_side = max(1, grid_side // cfg_merge)
+        img_grid_cpu = torch.tensor(
+          [[1, tok_side, tok_side]] * batch_size, dtype=torch.long
+        )
+        patch_grid_cpu = torch.tensor(
+          [[1, tok_side * cfg_merge, tok_side * cfg_merge]] * batch_size,
+          dtype=torch.long,
+        )
+        num_img_tokens = batch_size * tok_side * tok_side
+        tok_pixels = patch_size * cfg_merge
+        pixel_values = torch.empty(
+          (num_img_tokens, tok_pixels, tok_pixels, in_channels),
+          dtype=target_dtype,
+          device="meta",
+        )
+        # Inkling2-style vision encoders prepend 1 CLS token per image to cu_seqlens.
+        wrapper = NaViTVisionWrapper(
+          model,
+          traced_cfg,
+          img_grid_cpu,
+          grid_kwarg="image_grid_thw",
+          patch_grid_thw_cpu=patch_grid_cpu,
+        )
+        per_img = tok_side * tok_side * cfg_merge * cfg_merge + 1
+        wrapper._cu_seqlens = _StaticCuSeqlens([i * per_img for i in range(batch_size + 1)])
+        return PreparedModel(
+          wrapper=wrapper,
+          example_inputs=(pixel_values,),
+          input_names=["pixel_values"],
+          output_names=["pooler_output"],
+          metadata=metadata,
+          folding=folding,
+          traced_param_count=traced_count,
+          traced_param_bytes=traced_bytes,
+          full_param_count=full_count,
+          full_param_bytes=full_bytes,
+          estimated_quantized_param_bytes=estimated_quant_bytes,
+          warnings=warnings,
+          root_config=root_cfg,
+        )
+
       grid_thw_cpu = torch.tensor(
         [[1, grid_side, grid_side]] * batch_size, dtype=torch.long
       )
@@ -3331,7 +3550,7 @@ def prepare_meta_model(
       hidden_states = torch.empty(
         (num_patches, patch_dim), dtype=target_dtype, device="meta"
       )
-      wrapper: nn.Module = NaViTVisionWrapper(model, traced_cfg, grid_thw_cpu)
+      wrapper = NaViTVisionWrapper(model, traced_cfg, grid_thw_cpu)
       return PreparedModel(
         wrapper=wrapper,
         example_inputs=(hidden_states,),
@@ -3380,6 +3599,42 @@ def prepare_meta_model(
         root_config=root_cfg,
       )
 
+    if "flattened_patches" in sig_params and "pixel_values" not in sig_params:
+      patch_proj = getattr(getattr(model, "embeddings", model), "patch_projection", None)
+      if isinstance(patch_proj, nn.Linear):
+        patch_dim = int(patch_proj.in_features)
+      else:
+        patch_size = _scalar_int(getattr(traced_cfg, "patch_size", 16), 16)
+        channels = _scalar_int(
+          getattr(traced_cfg, "num_channels", getattr(traced_cfg, "in_channels", 3)), 3
+        )
+        patch_dim = _scalar_int(
+          getattr(traced_cfg, "patch_embed_hidden_size", channels * patch_size * patch_size),
+          channels * patch_size * patch_size,
+        )
+      max_patches = _safe_cfg_int(traced_cfg, "seq_len") or _safe_cfg_int(
+        traced_cfg, "max_patches"
+      ) or 256
+      num_patches = max(1, min(max_patches, 256))
+      flattened_patches = torch.empty(
+        (batch_size, num_patches, patch_dim + 2), dtype=target_dtype, device="meta"
+      )
+      return PreparedModel(
+        wrapper=VisionWrapper(model, input_kwarg="flattened_patches"),
+        example_inputs=(flattened_patches,),
+        input_names=["flattened_patches"],
+        output_names=["last_hidden_state"],
+        metadata=metadata,
+        folding=folding,
+        traced_param_count=traced_count,
+        traced_param_bytes=traced_bytes,
+        full_param_count=full_count,
+        full_param_bytes=full_bytes,
+        estimated_quantized_param_bytes=estimated_quant_bytes,
+        warnings=warnings,
+        root_config=root_cfg,
+      )
+
     image_size = getattr(traced_cfg, "image_size", None)
     if isinstance(image_size, dict):
       h = _scalar_int(image_size.get("height"), 224)
@@ -3393,13 +3648,51 @@ def prepare_meta_model(
     channels = _scalar_int(
       getattr(traced_cfg, "num_channels", getattr(traced_cfg, "in_channels", 3)), 3
     )
-    pixel_values = torch.empty(
-      (batch_size, channels, h, w), dtype=target_dtype, device="meta"
+    patch_size = _scalar_int(getattr(traced_cfg, "patch_size", 16), 16)
+    linear_patch = getattr(model, "patch_embedding", None)
+    vis_extra_buffers: dict[str, torch.Tensor] = {}
+    vis_input_kwarg = (
+      "hidden_states"
+      if ("hidden_states" in sig_params and "pixel_values" not in sig_params)
+      else "pixel_values"
     )
+    if isinstance(linear_patch, nn.Linear):
+      pos_emb = getattr(model, "positional_embedding", None)
+      num_patches = (
+        int(pos_emb.shape[0])
+        if isinstance(pos_emb, torch.Tensor) and pos_emb.ndim >= 2
+        else max(1, (h // patch_size) * (w // patch_size))
+      )
+      pixel_values = torch.empty(
+        (batch_size, num_patches, int(linear_patch.in_features)),
+        dtype=target_dtype,
+        device="meta",
+      )
+    elif "pixel_position_ids" in sig_params:
+      pool_k = max(1, _scalar_int(getattr(traced_cfg, "pooling_kernel_size", 3), 3))
+      grid_side = pool_k * 4
+      num_patches = grid_side * grid_side
+      pixel_values = torch.empty(
+        (batch_size, num_patches, channels * patch_size * patch_size),
+        dtype=target_dtype,
+        device="meta",
+      )
+      ys = torch.arange(grid_side, dtype=torch.long).repeat_interleave(grid_side)
+      xs = torch.arange(grid_side, dtype=torch.long).repeat(grid_side)
+      coords = torch.stack((xs, ys), dim=-1).unsqueeze(0).expand(batch_size, -1, -1).contiguous()
+      vis_extra_buffers["pixel_position_ids"] = coords
+    else:
+      pixel_values = torch.empty(
+        (batch_size, channels, h, w), dtype=target_dtype, device="meta"
+      )
     return PreparedModel(
-      wrapper=VisionWrapper(model),
+      wrapper=VisionWrapper(
+        model,
+        input_kwarg=vis_input_kwarg,
+        extra_buffers=vis_extra_buffers or None,
+      ),
       example_inputs=(pixel_values,),
-      input_names=["pixel_values"],
+      input_names=[vis_input_kwarg],
       output_names=["last_hidden_state"],
       metadata=metadata,
       folding=folding,

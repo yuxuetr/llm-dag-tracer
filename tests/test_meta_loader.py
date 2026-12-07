@@ -794,3 +794,59 @@ def test_longformer_rwkv_zamba_and_bamba_folding_edge_cases() -> None:
   assert b_f.layer_folding.traced_num_layers == 2
   assert b_f.summary.full_param_count == b_u.summary.full_param_count
   assert b_f.summary.full_flops == b_u.summary.full_flops > 0
+
+
+def test_vlm_vision_shared_wrappers_and_folding_parity() -> None:
+  """T68: shared VLM vision wrapper gaps pass export_non_strict with exact folding parity."""
+  from transformers import AutoConfig
+
+  from llm_dag_tracer import trace_model
+
+  cases: list[tuple[str, bool, bool]] = [
+    # (model_type, expect_folded, expect_static)
+    ("glm4v", True, True),
+    ("llava_onevision1_5", True, True),
+    ("cosmos3_edge", True, True),
+    ("ovis2_5", True, True),
+    ("muse_glimmer", True, True),
+    ("inkling2", True, False),
+    ("pix2struct", True, True),
+    ("kosmos-2.5", True, True),
+    ("molmo2", True, True),
+    ("florence2", False, True),
+    ("diffusion_gemma", True, False),
+    ("t5gemma2", True, True),
+    ("vision-encoder-decoder", True, True),
+  ]
+  for mt, expect_folded, expect_static in cases:
+    cfg = AutoConfig.for_model(mt)
+    ir_f = trace_model(
+      cfg,
+      mode="prefill",
+      component="vision",
+      granularity="module",
+      seq_len=8,
+      fold_layers=True,
+      enrich=False,
+    )
+    assert ir_f.model.component == "vision", mt
+    assert ir_f.trace.export_strategy == "export_non_strict", mt
+    assert ir_f.layer_folding.folded is expect_folded, mt
+    if expect_static:
+      has_dyn = any(
+        -1 in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs)
+      )
+      assert not has_dyn, f"{mt} had unexpected dynamic dims"
+    if expect_folded:
+      ir_u = trace_model(
+        cfg,
+        mode="prefill",
+        component="vision",
+        granularity="module",
+        seq_len=8,
+        fold_layers=False,
+        enrich=False,
+      )
+      assert ir_f.summary.full_param_count == ir_u.summary.full_param_count, mt
+      assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0, mt
+

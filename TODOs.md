@@ -108,7 +108,7 @@
 
 ## v0.11: Generic Seq2Seq Decoders, Folding Bounds, LeRobot 0.7 & CI Hygiene
 
-- [ ] **T63**: Upgrade `.github/workflows/ci.yml` actions (`actions/checkout@v7`, `astral-sh/setup-uv@v10.4.2`) to native Node.js 24 runtimes to clear runner deprecation annotations
+- [x] **T63** *(DONE)*: Upgrade `.github/workflows/ci.yml` actions (`actions/checkout@v7`, `astral-sh/setup-uv@v10.4.2`) to native Node.js 24 runtimes to clear runner deprecation annotations — verified both `action.yml` manifests declare `using: node24`, `enable-cache: true` intact, YAML & no-tab check passed
 - [ ] **T64**: Extend `--component decoder` and `--component encoder` in `meta_loader.py` to support generic `is_encoder_decoder` text/speech models and composite `(encoder, decoder)` configs with representative layer folding parity tests
 - [ ] **T65**: Fix real-HF folding edge cases (`longformer` `attention_window`, `rwkv` single-layer div-by-zero, `zamba` `tie_weights_keys`) and diagnose/fix shared hybrid `causal-lm:decode` cache errors (`bamba`, `granitemoehybrid`) without fragile single-model hacks
 - [ ] **T66**: Probe & add zero-weight loaders for registered `lerobot 0.7.0` classified policies (`tdmpc`, `xvla`, `groot`, `wall_x`) where feasible without weight downloads, and sync `repo_probe.py` `LEROBOT_POLICY_TYPES` with `lerobot 0.7.0`

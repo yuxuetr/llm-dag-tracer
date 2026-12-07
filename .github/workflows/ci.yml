@@ -17,8 +17,8 @@ jobs:
     name: Python (lint & offline tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - name: Sync virtualenv (frozen lockfile + all extras)
@@ -44,8 +44,8 @@ jobs:
     name: Rust (fmt, wasm32, clippy & PyO3/CLI tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - name: Sync virtualenv for PyO3 link & integration tests

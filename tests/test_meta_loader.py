@@ -426,9 +426,12 @@ def test_multifamily_routing_package_fallback_and_layer_folding_parity() -> None
   moon_cfg.encoder_num_hidden_layers = 2
   moon_cfg.decoder_num_hidden_layers = 2
   moon_ir = trace_model(moon_cfg, component="auto", fold_layers=True, enrich=False)
+  moon_u = trace_model(moon_cfg, component="auto", fold_layers=False, enrich=False)
   assert moon_ir.model.component == "audio"
-  assert moon_ir.layer_folding.folded is False
-  assert moon_ir.summary.full_param_count == full_params(moon_cfg)
+  assert moon_ir.layer_folding.folded is True
+  assert moon_ir.layer_folding.traced_num_layers == 1
+  assert moon_ir.summary.full_param_count == moon_u.summary.full_param_count
+  assert moon_ir.summary.full_flops == moon_u.summary.full_flops > 0
 
   phi4_cfg, _ = resolve_builtin_arch_config("phi4_multimodal", family="causal-lm")
   _, phi4_comp = select_component_config(phi4_cfg, "auto")

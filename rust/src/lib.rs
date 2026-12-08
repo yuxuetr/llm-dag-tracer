@@ -13,11 +13,12 @@ pub mod schema;
 pub mod ffi;
 
 pub use schema::{
-  AdapterInfo, CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, GenerationInfo,
-  Granularity, GraphIr, GraphSummary, LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind,
-  OpNode, PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION,
-  SafetensorsAudit, SafetensorsDtypeStat, TensorRole, TensorSpec, TokenizerInfo, TraceConfig,
-  TraceMode, WeightKind, WeightSpec,
+  AdapterInfo, CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, ExtraLayerStat,
+  GenerationInfo, Granularity, GraphIr, GraphSummary, KvCacheKind, KvCacheSummary,
+  LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind, OpNode, ParamBreakdown,
+  PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION, SafetensorsAudit,
+  SafetensorsDtypeStat, TensorRole, TensorSpec, TokenizerInfo, TraceConfig, TraceMode, WeightKind,
+  WeightSpec,
 };
 
 #[cfg(feature = "pyo3")]

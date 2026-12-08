@@ -1171,3 +1171,260 @@ fn cli_archs_discovery_extract_by_arch_and_auto_map() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_validate_strict_export_and_inspect_v013_summaries() {
+  let root = temp_test_dir("v013_strict_export");
+  let repo_dir = root.join("repo");
+  std::fs::create_dir_all(&repo_dir).expect("create repo dir");
+  let cfg = r#"{
+    "model_type": "qwen3_moe",
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "hidden_size": 64,
+    "intermediate_size": 128,
+    "moe_intermediate_size": 32,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "head_dim": 16,
+    "num_experts": 4,
+    "num_experts_per_tok": 2,
+    "decoder_sparse_step": 1,
+    "max_position_embeddings": 32768,
+    "rope_scaling": {"type": "yarn", "factor": 4.0, "mscale": 1.0, "original_max_position_embeddings": 8192},
+    "vocab_size": 128,
+    "dtype": "bfloat16"
+  }"#;
+  std::fs::write(repo_dir.join("config.json"), cfg).expect("write config.json");
+
+  // Sharded stub safetensors with an extra layer `model.layers.2` and 2x inflated index total_size.
+  let s0 =
+    r#"{"model.embed_tokens.weight":{"dtype":"BF16","shape":[128,64],"data_offsets":[0,16384]}}"#;
+  let s1 = r#"{"model.layers.2.self_attn.q_proj.weight":{"dtype":"F8_E4M3","shape":[64,64],"data_offsets":[0,4096]}}"#;
+  write_stub_safetensors(&repo_dir.join("model-00001-of-00002.safetensors"), s0);
+  write_stub_safetensors(&repo_dir.join("model-00002-of-00002.safetensors"), s1);
+  std::fs::write(
+    repo_dir.join("model.safetensors.index.json"),
+    r#"{
+      "metadata": {"total_size": 40960},
+      "weight_map": {
+        "model.embed_tokens.weight": "model-00001-of-00002.safetensors",
+        "model.layers.2.self_attn.q_proj.weight": "model-00002-of-00002.safetensors"
+      }
+    }"#,
+  )
+  .expect("write index.json");
+
+  let ir_out = isolated_cli_cmd()
+    .args([
+      "extract",
+      repo_dir.to_str().expect("utf-8 repo"),
+      "--mode",
+      "decode",
+      "--cache-len",
+      "16",
+      "--all-shards",
+      "--format",
+      "ir",
+      "--stdout",
+      "--compact",
+      "--quiet",
+    ])
+    .output()
+    .expect("extract qwen3_moe decode");
+  assert!(
+    ir_out.status.success(),
+    "extract failed: stderr={}",
+    String::from_utf8_lossy(&ir_out.stderr)
+  );
+  let ir_raw = String::from_utf8(ir_out.stdout).expect("utf-8 ir");
+  let ir = GraphIr::from_json_str(&ir_raw).expect("parse GraphIr");
+  ir.validate_invariants().expect("invariants pass");
+
+  // 1. --strict-export passes on export_non_strict.
+  let mut ok_child = isolated_cli_cmd()
+    .args([
+      "validate",
+      "-",
+      "--strict-export",
+      "--strict-static",
+      "--json",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn validate ok");
+  ok_child
+    .stdin
+    .as_mut()
+    .expect("stdin")
+    .write_all(ir_raw.as_bytes())
+    .expect("write ir");
+  let ok_out = ok_child.wait_with_output().expect("wait validate ok");
+  assert!(ok_out.status.success());
+  let ok_json: serde_json::Value =
+    serde_json::from_slice(&ok_out.stdout).expect("parse validate ok json");
+  assert_eq!(ok_json["valid"], true);
+  assert_eq!(ok_json["export_strategy"], "export_non_strict");
+
+  // 2. Reverse validation: draft_export MUST fail with exit code 1 under --strict-export.
+  let mut draft_ir = ir.clone();
+  draft_ir.trace.export_strategy = ExportStrategy::DraftExport;
+  let draft_raw = serde_json::to_string(&draft_ir).expect("serialize draft ir");
+
+  let mut draft_json_child = isolated_cli_cmd()
+    .args(["validate", "-", "--strict-export", "--json"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn draft validate json");
+  draft_json_child
+    .stdin
+    .as_mut()
+    .expect("stdin")
+    .write_all(draft_raw.as_bytes())
+    .expect("write draft ir");
+  let draft_json_out = draft_json_child
+    .wait_with_output()
+    .expect("wait draft validate json");
+  assert_eq!(draft_json_out.status.code(), Some(1));
+  let dj: serde_json::Value =
+    serde_json::from_slice(&draft_json_out.stdout).expect("parse draft json");
+  assert_eq!(dj["valid"], false);
+  assert_eq!(dj["export_strategy"], "draft_export");
+  assert!(
+    dj["error"]
+      .as_str()
+      .is_some_and(|s| s.contains("draft_export"))
+  );
+
+  let mut draft_human_child = isolated_cli_cmd()
+    .args(["validate", "-", "--strict-export"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn draft validate human");
+  draft_human_child
+    .stdin
+    .as_mut()
+    .expect("stdin")
+    .write_all(draft_raw.as_bytes())
+    .expect("write draft ir");
+  let draft_human_out = draft_human_child
+    .wait_with_output()
+    .expect("wait draft validate human");
+  assert_eq!(draft_human_out.status.code(), Some(1));
+  assert!(String::from_utf8_lossy(&draft_human_out.stderr).contains("draft_export"));
+
+  // Without --strict-export, draft_export still passes structural validation.
+  let mut draft_lax_child = isolated_cli_cmd()
+    .args(["validate", "-"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn draft validate lax");
+  draft_lax_child
+    .stdin
+    .as_mut()
+    .expect("stdin")
+    .write_all(draft_raw.as_bytes())
+    .expect("write draft ir");
+  assert!(
+    draft_lax_child
+      .wait_with_output()
+      .expect("wait draft lax")
+      .status
+      .success()
+  );
+
+  // 3. inspect --json & human output surface v0.13 summary fields.
+  let mut insp_json_child = isolated_cli_cmd()
+    .args(["inspect", "-", "--json", "--compact"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn inspect json");
+  insp_json_child
+    .stdin
+    .as_mut()
+    .expect("stdin")
+    .write_all(ir_raw.as_bytes())
+    .expect("write ir");
+  let insp_json_out = insp_json_child
+    .wait_with_output()
+    .expect("wait inspect json");
+  assert!(insp_json_out.status.success());
+  let ij: serde_json::Value =
+    serde_json::from_slice(&insp_json_out.stdout).expect("parse inspect json");
+  assert_eq!(ij["max_position_embeddings"], 32768);
+  assert_eq!(ij["rope_scaling"]["rope_type"], "yarn");
+  assert!(
+    ij["summary"]["active_param_count_excl_embedding"]
+      .as_u64()
+      .is_some()
+  );
+  assert!(
+    ij["summary"]["active_param_count_incl_embedding"]
+      .as_u64()
+      .expect("active_incl")
+      < ij["summary"]["full_param_count"].as_u64().expect("full")
+  );
+  assert!(
+    ij["summary"]["param_breakdown"]["moe_routed"]
+      .as_u64()
+      .expect("moe")
+      > 0
+  );
+  assert_eq!(ij["summary"]["kv_cache"]["cache_kind"], "standard_kv");
+  assert_eq!(ij["summary"]["kv_cache"]["total_elems_per_token"], 128);
+  assert_eq!(ij["safetensors"]["index_total_size"], 40960);
+  assert_eq!(ij["safetensors"]["index_size_mismatch_ratio"], 2.0);
+  assert_eq!(ij["safetensors"]["extra_layer_stats"][0]["layer_index"], 2);
+  assert_eq!(
+    ij["safetensors"]["extra_layer_stats"][0]["non_aux_param_count"],
+    4096
+  );
+
+  let mut insp_human_child = isolated_cli_cmd()
+    .args(["inspect", "-"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn inspect human");
+  insp_human_child
+    .stdin
+    .as_mut()
+    .expect("stdin")
+    .write_all(ir_raw.as_bytes())
+    .expect("write ir");
+  let insp_human_out = insp_human_child
+    .wait_with_output()
+    .expect("wait inspect human");
+  assert!(insp_human_out.status.success());
+  let human = String::from_utf8_lossy(&insp_human_out.stdout);
+  assert!(human.contains("active "), "missing active line: {human}");
+  assert!(
+    human.contains("ctx   : max_pos=32768"),
+    "missing ctx line: {human}"
+  );
+  assert!(
+    human.contains("kv    : standard_kv"),
+    "missing kv line: {human}"
+  );
+  assert!(
+    human.contains("[index mismatch 2.000x]"),
+    "missing mismatch note: {human}"
+  );
+  assert!(
+    human.contains("model.layers.2 (1 tensors, 4.10K params"),
+    "missing extra stat: {human}"
+  );
+
+  let _ = std::fs::remove_dir_all(&root);
+}

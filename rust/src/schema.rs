@@ -156,6 +156,27 @@ pub enum CheckpointWeightStatus {
   Missing,
 }
 
+/// Kind of per-token or fixed-size state cache present in a decode-mode graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvCacheKind {
+  StandardKv,
+  MlaCompressed,
+  LinearState,
+  Hybrid,
+}
+
+impl KvCacheKind {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::StandardKv => "standard_kv",
+      Self::MlaCompressed => "mla_compressed",
+      Self::LinearState => "linear_state",
+      Self::Hybrid => "hybrid",
+    }
+  }
+}
+
 fn default_tensor_role() -> TensorRole {
   TensorRole::Activation
 }
@@ -351,6 +372,12 @@ pub struct ModelMetadata {
   #[serde(default)]
   pub num_experts_per_tok: Option<usize>,
   #[serde(default)]
+  pub max_position_embeddings: Option<usize>,
+  #[serde(default)]
+  pub rope_theta: Option<f64>,
+  #[serde(default)]
+  pub rope_scaling: Option<BTreeMap<String, serde_json::Value>>,
+  #[serde(default)]
   pub layer_types: Vec<String>,
   #[serde(default)]
   pub quantization: Option<QuantizationInfo>,
@@ -388,8 +415,23 @@ pub struct SafetensorsDtypeStat {
   pub bytes: u64,
 }
 
-/// Zero-weight safetensors header audit cross-checked against traced GraphIR weights.
+/// Per-extra-layer tensor, parameter, byte, and dtype totals for non-auxiliary weights.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraLayerStat {
+  pub layer_index: usize,
+  pub prefix: String,
+  pub tensor_count: usize,
+  #[serde(default)]
+  pub non_aux_param_count: u64,
+  #[serde(default)]
+  pub bytes: u64,
+  #[serde(default)]
+  pub dtype_breakdown: Vec<SafetensorsDtypeStat>,
+}
+
+/// Zero-weight safetensors header audit cross-checked against traced GraphIR weights.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafetensorsAudit {
   pub sharded: bool,
@@ -401,6 +443,8 @@ pub struct SafetensorsAudit {
   pub total_bytes: u64,
   #[serde(default)]
   pub index_total_size: Option<u64>,
+  #[serde(default)]
+  pub index_size_mismatch_ratio: Option<f64>,
   #[serde(default)]
   pub dtype_breakdown: Vec<SafetensorsDtypeStat>,
   #[serde(default)]
@@ -415,6 +459,8 @@ pub struct SafetensorsAudit {
   pub quant_aux_tensor_count: usize,
   #[serde(default)]
   pub extra_layer_indices: Vec<usize>,
+  #[serde(default)]
+  pub extra_layer_stats: Vec<ExtraLayerStat>,
   #[serde(default)]
   pub extra_key_prefixes: BTreeMap<String, usize>,
   #[serde(default)]
@@ -585,6 +631,61 @@ pub struct RepoEnrichment {
   pub adapter: Option<AdapterInfo>,
 }
 
+/// Exact functional breakdown of `full_param_count` (`total() == full_param_count`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParamBreakdown {
+  #[serde(default)]
+  pub embedding: u64,
+  #[serde(default)]
+  pub attention_or_ssm: u64,
+  #[serde(default)]
+  pub dense_ffn: u64,
+  #[serde(default)]
+  pub moe_routed: u64,
+  #[serde(default)]
+  pub moe_shared: u64,
+  #[serde(default)]
+  pub router: u64,
+  #[serde(default)]
+  pub norm: u64,
+  #[serde(default)]
+  pub output_head: u64,
+  #[serde(default)]
+  pub other: u64,
+}
+
+impl ParamBreakdown {
+  /// Returns the exact sum across all functional parameter buckets (saturating on overflow).
+  pub fn total(&self) -> u64 {
+    self
+      .embedding
+      .saturating_add(self.attention_or_ssm)
+      .saturating_add(self.dense_ffn)
+      .saturating_add(self.moe_routed)
+      .saturating_add(self.moe_shared)
+      .saturating_add(self.router)
+      .saturating_add(self.norm)
+      .saturating_add(self.output_head)
+      .saturating_add(self.other)
+  }
+}
+
+/// Per-sequence (`batch_size=1`) decode cache geometry derived from traced `past_*` inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KvCacheSummary {
+  pub cache_kind: KvCacheKind,
+  #[serde(default)]
+  pub total_elems_per_token: u64,
+  #[serde(default)]
+  pub total_bytes_per_token: u64,
+  #[serde(default)]
+  pub per_layer_elems_per_token: Vec<u64>,
+  #[serde(default)]
+  pub fixed_state_bytes: u64,
+}
+
 /// Aggregate graph, parameter, and operator statistics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -596,6 +697,14 @@ pub struct GraphSummary {
   pub traced_param_bytes: u64,
   pub full_param_count: u64,
   pub full_param_bytes: u64,
+  #[serde(default)]
+  pub active_param_count_excl_embedding: Option<u64>,
+  #[serde(default)]
+  pub active_param_count_incl_embedding: Option<u64>,
+  #[serde(default)]
+  pub param_breakdown: Option<ParamBreakdown>,
+  #[serde(default)]
+  pub kv_cache: Option<KvCacheSummary>,
   #[serde(default)]
   pub estimated_quantized_param_bytes: Option<u64>,
   #[serde(default)]
@@ -695,6 +804,15 @@ impl GraphIr {
         "summary.num_edges ({}) != edges.len() ({})",
         self.summary.num_edges,
         self.edges.len()
+      )));
+    }
+    if let Some(pb) = &self.summary.param_breakdown
+      && pb.total() != self.summary.full_param_count
+    {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.param_breakdown.total() ({}) != summary.full_param_count ({})",
+        pb.total(),
+        self.summary.full_param_count
       )));
     }
 
@@ -824,6 +942,9 @@ mod tests {
         intermediate_size: Some(128),
         num_experts: None,
         num_experts_per_tok: None,
+        max_position_embeddings: None,
+        rope_theta: None,
+        rope_scaling: None,
         layer_types: vec!["full_attention".to_owned(); 2],
         quantization: None,
       },
@@ -856,6 +977,10 @@ mod tests {
         traced_param_bytes: 131072,
         full_param_count: 65536,
         full_param_bytes: 131072,
+        active_param_count_excl_embedding: None,
+        active_param_count_incl_embedding: None,
+        param_breakdown: None,
+        kv_cache: None,
         estimated_quantized_param_bytes: None,
         actual_checkpoint_bytes: None,
         traced_flops: 0,
@@ -1014,5 +1139,63 @@ mod tests {
       .validate_invariants()
       .expect_err("missing weight_id must fail");
     assert!(matches!(err, TracerError::IntegrityViolation(_)));
+  }
+
+  #[test]
+  fn deserializes_legacy_v1_json_without_v013_fields_and_checks_breakdown_sum() {
+    let encoded = sample_ir().to_json_string().expect("serialize");
+    let mut raw: serde_json::Value = serde_json::from_str(&encoded).expect("parse value");
+    let model_obj = raw["model"].as_object_mut().expect("model object");
+    model_obj.remove("max_position_embeddings");
+    model_obj.remove("rope_theta");
+    model_obj.remove("rope_scaling");
+    let sum_obj = raw["summary"].as_object_mut().expect("summary object");
+    sum_obj.remove("active_param_count_excl_embedding");
+    sum_obj.remove("active_param_count_incl_embedding");
+    sum_obj.remove("param_breakdown");
+    sum_obj.remove("kv_cache");
+    raw["enrichment"] = serde_json::json!({
+      "repo_kind": "transformers",
+      "source": "legacy/repo",
+      "safetensors": {
+        "sharded": false,
+        "num_shards": 1,
+        "parsed_shards": 1,
+        "all_shards_parsed": true,
+        "total_tensors": 1,
+        "total_params": 65536,
+        "total_bytes": 131072
+      }
+    });
+    let legacy = serde_json::to_string(&raw).expect("re-encode legacy json");
+    let decoded = GraphIr::from_json_str(&legacy).expect("legacy v1 json must parse");
+    decoded
+      .validate_invariants()
+      .expect("legacy v1 invariants pass");
+    assert_eq!(decoded.model.max_position_embeddings, None);
+    assert_eq!(decoded.model.rope_theta, None);
+    assert_eq!(decoded.model.rope_scaling, None);
+    assert_eq!(decoded.summary.active_param_count_excl_embedding, None);
+    assert_eq!(decoded.summary.active_param_count_incl_embedding, None);
+    assert_eq!(decoded.summary.param_breakdown, None);
+    assert_eq!(decoded.summary.kv_cache, None);
+    let sf = decoded
+      .enrichment
+      .expect("enrichment")
+      .safetensors
+      .expect("safetensors");
+    assert_eq!(sf.index_size_mismatch_ratio, None);
+    assert!(sf.extra_layer_stats.is_empty());
+
+    let mut bad_pb = sample_ir();
+    bad_pb.summary.param_breakdown = Some(ParamBreakdown {
+      embedding: 100,
+      ..ParamBreakdown::default()
+    });
+    let err = bad_pb
+      .validate_invariants()
+      .expect_err("non-conserving param_breakdown must fail");
+    assert!(matches!(err, TracerError::IntegrityViolation(_)));
+    assert!(err.to_string().contains("param_breakdown"));
   }
 }

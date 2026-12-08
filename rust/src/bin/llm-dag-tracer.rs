@@ -4,6 +4,7 @@
 //! completing in milliseconds. Tracing commands (`extract`, `components`, `schema`)
 //! lazily initialize the linked CPython interpreter against the configured virtualenv.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,8 +14,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use llm_dag_tracer_rs::{
-  BundleOptions, ExportStrategy, Granularity, GraphIr, GraphSummary, RepoKind, TraceMode,
-  TraceOptions, discover_components, extract_bundle, extract_bundle_from_arch,
+  BundleOptions, ExportStrategy, ExtraLayerStat, Granularity, GraphIr, GraphSummary, RepoKind,
+  TraceMode, TraceOptions, discover_components, extract_bundle, extract_bundle_from_arch,
   extract_bundle_from_config_json, graph_ir_json_schema, list_builtin_architectures,
   set_preferred_venv,
 };
@@ -300,6 +301,10 @@ struct ValidateArgs {
   #[arg(long)]
   strict_static: bool,
 
+  /// Fail if `trace.export_strategy` fell back to `draft_export`.
+  #[arg(long)]
+  strict_export: bool,
+
   /// Emit structured validation result as JSON to stdout.
   #[arg(long)]
   json: bool,
@@ -346,10 +351,13 @@ struct SafetensorsBrief {
   parsed_shards: usize,
   total_tensors: usize,
   total_bytes: u64,
+  index_total_size: Option<u64>,
+  index_size_mismatch_ratio: Option<f64>,
   matched_traced_weights: usize,
   fused_or_packed_traced_weights: usize,
   tied_traced_weights: usize,
   missing_traced_weights_count: usize,
+  extra_layer_stats: Vec<ExtraLayerStat>,
   checkpoint_prefix: String,
 }
 
@@ -373,6 +381,9 @@ struct GraphBrief {
   architectures: Vec<String>,
   component: String,
   dtype: String,
+  max_position_embeddings: Option<usize>,
+  rope_theta: Option<f64>,
+  rope_scaling: Option<BTreeMap<String, serde_json::Value>>,
   mode: TraceMode,
   granularity: Granularity,
   export_strategy: ExportStrategy,
@@ -406,10 +417,13 @@ impl GraphBrief {
         parsed_shards: s.parsed_shards,
         total_tensors: s.total_tensors,
         total_bytes: s.total_bytes,
+        index_total_size: s.index_total_size,
+        index_size_mismatch_ratio: s.index_size_mismatch_ratio,
         matched_traced_weights: s.matched_traced_weights,
         fused_or_packed_traced_weights: s.fused_or_packed_traced_weights,
         tied_traced_weights: s.tied_traced_weights,
         missing_traced_weights_count: s.missing_traced_weights.len(),
+        extra_layer_stats: s.extra_layer_stats.clone(),
         checkpoint_prefix: s.checkpoint_prefix.clone(),
       });
     let adapter = ir
@@ -433,6 +447,9 @@ impl GraphBrief {
       architectures: ir.model.architectures.clone(),
       component: ir.model.component.clone(),
       dtype: ir.model.dtype.clone(),
+      max_position_embeddings: ir.model.max_position_embeddings,
+      rope_theta: ir.model.rope_theta,
+      rope_scaling: ir.model.rope_scaling.clone(),
       mode: ir.trace.mode,
       granularity: ir.trace.granularity,
       export_strategy: ir.trace.export_strategy,
@@ -473,6 +490,7 @@ struct ValidationReport {
   model_id: Option<String>,
   component: Option<String>,
   mode: Option<TraceMode>,
+  export_strategy: Option<ExportStrategy>,
   num_ops: Option<usize>,
   num_edges: Option<usize>,
   weights_count: Option<usize>,
@@ -571,6 +589,36 @@ fn format_flops(flops: u64) -> String {
   }
 }
 
+fn format_theta(theta: f64) -> String {
+  if theta.is_finite() && theta.fract() == 0.0 {
+    format!("{theta:.0}")
+  } else {
+    format!("{theta}")
+  }
+}
+
+fn format_rope_scaling_brief(rs: &BTreeMap<String, serde_json::Value>) -> String {
+  if !rs.is_empty() && rs.values().all(serde_json::Value::is_object) {
+    let keys: Vec<&str> = rs.keys().map(String::as_str).collect();
+    return format!("per-layer({})", keys.join(","));
+  }
+  let mut parts = Vec::new();
+  if let Some(rt) = rs.get("rope_type").and_then(serde_json::Value::as_str) {
+    parts.push(rt.to_owned());
+  }
+  if let Some(factor) = rs.get("factor") {
+    parts.push(format!("factor={factor}"));
+  }
+  if let Some(prf) = rs.get("partial_rotary_factor") {
+    parts.push(format!("partial={prf}"));
+  }
+  if parts.is_empty() {
+    "custom".to_owned()
+  } else {
+    parts.join(" ")
+  }
+}
+
 fn export_strategy_label(strategy: ExportStrategy) -> &'static str {
   match strategy {
     ExportStrategy::ExportNonStrict => "export_non_strict",
@@ -598,13 +646,62 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
     "  layers: {} traced / {} total (folded={})",
     f.traced_num_layers, f.original_num_layers, f.folded
   )?;
-  writeln!(
-    w,
-    "  params: {} ({}) full | {} traced",
-    format_count(s.full_param_count),
-    format_bytes(s.full_param_bytes),
-    format_count(s.traced_param_count)
-  )?;
+  if let (Some(act_excl), Some(act_incl)) = (
+    s.active_param_count_excl_embedding,
+    s.active_param_count_incl_embedding,
+  ) && act_incl < s.full_param_count
+  {
+    writeln!(
+      w,
+      "  params: {} ({}) full | {} traced | active {} excl-emb / {} incl-emb",
+      format_count(s.full_param_count),
+      format_bytes(s.full_param_bytes),
+      format_count(s.traced_param_count),
+      format_count(act_excl),
+      format_count(act_incl)
+    )?;
+  } else {
+    writeln!(
+      w,
+      "  params: {} ({}) full | {} traced",
+      format_count(s.full_param_count),
+      format_bytes(s.full_param_bytes),
+      format_count(s.traced_param_count)
+    )?;
+  }
+  let mut ctx_parts = Vec::new();
+  if let Some(max_pos) = m.max_position_embeddings {
+    ctx_parts.push(format!("max_pos={max_pos}"));
+  }
+  if let Some(theta) = m.rope_theta {
+    ctx_parts.push(format!("rope_theta={}", format_theta(theta)));
+  }
+  if let Some(rs) = &m.rope_scaling {
+    ctx_parts.push(format!("rope={}", format_rope_scaling_brief(rs)));
+  }
+  if !ctx_parts.is_empty() {
+    writeln!(w, "  ctx   : {}", ctx_parts.join(" | "))?;
+  }
+  if let Some(kv) = &s.kv_cache {
+    if kv.fixed_state_bytes > 0 {
+      writeln!(
+        w,
+        "  kv    : {} | {} elems/tok ({}/tok) | fixed {}",
+        kv.cache_kind.as_str(),
+        kv.total_elems_per_token,
+        format_bytes(kv.total_bytes_per_token),
+        format_bytes(kv.fixed_state_bytes)
+      )?;
+    } else {
+      writeln!(
+        w,
+        "  kv    : {} | {} elems/tok ({}/tok)",
+        kv.cache_kind.as_str(),
+        kv.total_elems_per_token,
+        format_bytes(kv.total_bytes_per_token)
+      )?;
+    }
+  }
   if let Some(q) = &m.quantization {
     let mut details = Vec::new();
     if let Some(fmt) = &q.fmt {
@@ -680,9 +777,13 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
       } else {
         "single-file".to_owned()
       };
+      let mismatch_note = sf
+        .index_size_mismatch_ratio
+        .map(|r| format!(" [index mismatch {r:.3}x]"))
+        .unwrap_or_default();
       writeln!(
         w,
-        "  ckpt  : {} ({}, {} tensors | matched={} packed={} tied={} missing={})",
+        "  ckpt  : {} ({}, {} tensors | matched={} packed={} tied={} missing={}){mismatch_note}",
         format_bytes(sf.total_bytes),
         shard_label,
         sf.total_tensors,
@@ -691,7 +792,28 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
         sf.tied_traced_weights,
         sf.missing_traced_weights.len()
       )?;
-      if !sf.extra_key_prefixes.is_empty() {
+      if !sf.extra_layer_stats.is_empty() {
+        let extra = sf
+          .extra_layer_stats
+          .iter()
+          .take(6)
+          .map(|el| {
+            if el.non_aux_param_count > 0 || el.bytes > 0 {
+              format!(
+                "{} ({} tensors, {} params, {})",
+                el.prefix,
+                el.tensor_count,
+                format_count(el.non_aux_param_count),
+                format_bytes(el.bytes)
+              )
+            } else {
+              format!("{} ({} tensors)", el.prefix, el.tensor_count)
+            }
+          })
+          .collect::<Vec<_>>()
+          .join(", ");
+        writeln!(w, "  extra : {extra}")?;
+      } else if !sf.extra_key_prefixes.is_empty() {
         let extra = sf
           .extra_key_prefixes
           .iter()
@@ -1086,6 +1208,7 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
           model_id: None,
           component: None,
           mode: None,
+          export_strategy: None,
           num_ops: None,
           num_edges: None,
           weights_count: None,
@@ -1107,8 +1230,16 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
   match parsed {
     Ok(ir) => {
       let has_dyn = ir.has_dynamic_dims();
-      let strict_err = (args.strict_static && has_dyn)
-        .then(|| "GraphIR contains dynamic (-1) output dimensions (--strict-static)".to_owned());
+      let mut strict_errors = Vec::new();
+      if args.strict_static && has_dyn {
+        strict_errors
+          .push("GraphIR contains dynamic (-1) output dimensions (--strict-static)".to_owned());
+      }
+      if args.strict_export && ir.trace.export_strategy == ExportStrategy::DraftExport {
+        strict_errors
+          .push("GraphIR used draft_export fallback strategy (--strict-export)".to_owned());
+      }
+      let strict_err = (!strict_errors.is_empty()).then(|| strict_errors.join("; "));
       let valid = strict_err.is_none();
 
       if args.json {
@@ -1119,6 +1250,7 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
           model_id: Some(ir.model.model_id),
           component: Some(ir.model.component),
           mode: Some(ir.trace.mode),
+          export_strategy: Some(ir.trace.export_strategy),
           num_ops: Some(ir.summary.num_ops),
           num_edges: Some(ir.summary.num_edges),
           weights_count: Some(ir.weights.len()),
@@ -1156,6 +1288,7 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
           model_id: None,
           component: None,
           mode: None,
+          export_strategy: None,
           num_ops: None,
           num_edges: None,
           weights_count: None,

@@ -225,10 +225,49 @@ def _print_summary(ir: GraphIR) -> None:
     f"  layers: {f.traced_num_layers} traced / {f.original_num_layers} total "
     f"(folded={f.folded})"
   )
-  print(
-    f"  params: {_format_count(s.full_param_count)} ({_format_bytes(s.full_param_bytes)}) full | "
-    f"{_format_count(s.traced_param_count)} traced"
-  )
+  if (
+    s.active_param_count_excl_embedding is not None
+    and s.active_param_count_incl_embedding is not None
+    and s.active_param_count_incl_embedding < s.full_param_count
+  ):
+    print(
+      f"  params: {_format_count(s.full_param_count)} ({_format_bytes(s.full_param_bytes)}) full | "
+      f"{_format_count(s.traced_param_count)} traced | "
+      f"active {_format_count(s.active_param_count_excl_embedding)} excl-emb / "
+      f"{_format_count(s.active_param_count_incl_embedding)} incl-emb"
+    )
+  else:
+    print(
+      f"  params: {_format_count(s.full_param_count)} ({_format_bytes(s.full_param_bytes)}) full | "
+      f"{_format_count(s.traced_param_count)} traced"
+    )
+  ctx_parts: list[str] = []
+  if m.max_position_embeddings is not None:
+    ctx_parts.append(f"max_pos={m.max_position_embeddings}")
+  if m.rope_theta is not None:
+    theta_s = str(int(m.rope_theta)) if m.rope_theta.is_integer() else f"{m.rope_theta:g}"
+    ctx_parts.append(f"rope_theta={theta_s}")
+  if m.rope_scaling:
+    if all(isinstance(v, dict) for v in m.rope_scaling.values()):
+      ctx_parts.append(f"rope=per-layer({','.join(m.rope_scaling.keys())})")
+    else:
+      r_bits: list[str] = []
+      if isinstance(m.rope_scaling.get("rope_type"), str):
+        r_bits.append(str(m.rope_scaling["rope_type"]))
+      if "factor" in m.rope_scaling:
+        r_bits.append(f"factor={m.rope_scaling['factor']}")
+      if "partial_rotary_factor" in m.rope_scaling:
+        r_bits.append(f"partial={m.rope_scaling['partial_rotary_factor']}")
+      ctx_parts.append(f"rope={' '.join(r_bits) if r_bits else 'custom'}")
+  if ctx_parts:
+    print(f"  ctx   : {' | '.join(ctx_parts)}")
+  if s.kv_cache is not None:
+    kv = s.kv_cache
+    fixed_note = f" | fixed {_format_bytes(kv.fixed_state_bytes)}" if kv.fixed_state_bytes else ""
+    print(
+      f"  kv    : {kv.cache_kind} | {kv.total_elems_per_token} elems/tok "
+      f"({_format_bytes(kv.total_bytes_per_token)}/tok){fixed_note}"
+    )
   if m.quantization is not None:
     q_desc = format_quantization_summary(m.quantization)
     if s.estimated_quantized_param_bytes is not None:
@@ -260,7 +299,18 @@ def _print_summary(ir: GraphIR) -> None:
       )
     if enr.safetensors is not None:
       print(f"  ckpt  : {format_safetensors_summary(enr.safetensors)}")
-      if enr.safetensors.extra_key_prefixes:
+      if enr.safetensors.extra_layer_stats:
+        extra_items: list[str] = []
+        for el in enr.safetensors.extra_layer_stats[:6]:
+          if el.non_aux_param_count > 0 or el.bytes > 0:
+            extra_items.append(
+              f"{el.prefix} ({el.tensor_count} tensors, "
+              f"{_format_count(el.non_aux_param_count)} params, {_format_bytes(el.bytes)})"
+            )
+          else:
+            extra_items.append(f"{el.prefix} ({el.tensor_count} tensors)")
+        print(f"  extra : {', '.join(extra_items)}")
+      elif enr.safetensors.extra_key_prefixes:
         extra_str = ", ".join(
           f"{k} ({v} tensors)"
           for k, v in list(enr.safetensors.extra_key_prefixes.items())[:6]

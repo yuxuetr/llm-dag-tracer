@@ -9,9 +9,11 @@ import logging
 import math
 import re
 import struct
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import HfHubHTTPError, SafetensorsParsingError
@@ -43,6 +45,9 @@ _MAX_SAMPLE_EXTRA_KEYS = 16
 _MAX_SPECIAL_TOKENS_LIST = 64
 _MAX_REASONABLE_CONTEXT_LEN = 1_000_000_000_000
 _MAX_FALLBACK_SHARD_WORKERS = 8
+_MODELSCOPE_HOSTS = frozenset({"modelscope.cn", "www.modelscope.cn"})
+_MODELSCOPE_SAFE_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_HTTP_USER_AGENT = "llm-dag-tracer/1.0"
 
 _QUANT_AUX_SUFFIXES = (
   ".weight_scale_inv",
@@ -138,19 +143,25 @@ LEROBOT_POLICY_TYPES: frozenset[str] = frozenset({
 })
 
 
+RepoHub = Literal["local", "huggingface", "modelscope"]
+
+
 @dataclass(frozen=True)
 class RepoProbeResult:
-  """Lightweight classification result for a local directory or Hugging Face repo."""
+  """Lightweight classification result for a local directory or Hugging Face / ModelScope repo."""
 
   repo_kind: RepoKind
   source: str
   is_local: bool
   local_dir: Path | None
   files: frozenset[str]
+  hub: RepoHub = "huggingface"
+  revision: str | None = None
   pipeline_class: str | None = None
   diffusers_components: dict[str, str] = field(default_factory=dict)
   lerobot_policy_type: str | None = None
   is_jax_only: bool = False
+  missing_model_type_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -252,9 +263,169 @@ def parse_diffusers_components(model_index: dict[str, Any]) -> dict[str, str]:
   return dict(sorted(components.items()))
 
 
+def _is_safe_repo_segment(seg: str) -> bool:
+  return bool(seg) and seg not in (".", "..") and _MODELSCOPE_SAFE_SEG_RE.match(seg) is not None
+
+
+def parse_modelscope_source(model_source: str | Path) -> tuple[str, str] | None:
+  """Parses a ModelScope URL or `modelscope:<owner>/<repo>[@rev]` into `(repo_id, revision)`."""
+  raw = str(model_source).strip()
+  if not raw:
+    return None
+  if raw.lower().startswith("modelscope:"):
+    rest = raw[len("modelscope:") :].strip().strip("/")
+    repo_part, _, rev_part = rest.partition("@")
+    parts = [p for p in repo_part.split("/") if p]
+    if len(parts) != 2 or not all(_is_safe_repo_segment(p) for p in parts):
+      return None
+    revision = rev_part.strip() or "master"
+    if ".." in revision or "/" in revision or "\\" in revision:
+      return None
+    return f"{parts[0]}/{parts[1]}", revision
+
+  parsed = urllib.parse.urlparse(raw)
+  if parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in _MODELSCOPE_HOSTS:
+    return None
+  segments = [urllib.parse.unquote(seg) for seg in parsed.path.split("/") if seg]
+  if len(segments) < 3 or segments[0].lower() != "models":
+    return None
+  owner, name = segments[1], segments[2]
+  if not (_is_safe_repo_segment(owner) and _is_safe_repo_segment(name)):
+    return None
+  revision = "master"
+  if len(segments) >= 5 and segments[3] == "tree" and _is_safe_repo_segment(segments[4]):
+    revision = segments[4]
+  elif (
+    len(segments) >= 6
+    and segments[3] == "file"
+    and segments[4] == "view"
+    and _is_safe_repo_segment(segments[5])
+  ):
+    revision = segments[5]
+  return f"{owner}/{name}", revision
+
+
+def _http_get_bytes(
+  url: str,
+  *,
+  headers: dict[str, str] | None = None,
+  timeout: float = 15.0,
+) -> bytes:
+  req_headers = {"User-Agent": _HTTP_USER_AGENT}
+  if headers:
+    req_headers.update(headers)
+  req = urllib.request.Request(url, headers=req_headers)
+  with urllib.request.urlopen(req, timeout=timeout) as resp:
+    return bytes(resp.read())
+
+
+def _modelscope_file_url(repo_id: str, revision: str, filename: str) -> str:
+  rev_q = urllib.parse.quote(revision, safe="")
+  file_q = urllib.parse.quote(filename.lstrip("/"), safe="/")
+  return f"https://modelscope.cn/models/{repo_id}/resolve/{rev_q}/{file_q}"
+
+
+def _fetch_modelscope_dir(
+  repo_id: str,
+  revision: str,
+  root: str = "",
+  *,
+  timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+  params = {"Revision": revision, "Recursive": "False"}
+  if root:
+    params["Root"] = root
+  query = urllib.parse.urlencode(params)
+  url = f"https://modelscope.cn/api/v1/models/{repo_id}/repo/files?{query}"
+  payload = json.loads(_http_get_bytes(url, timeout=timeout).decode("utf-8"))
+  data = payload.get("Data") if isinstance(payload, dict) else None
+  files = data.get("Files") if isinstance(data, dict) else None
+  if not isinstance(files, list):
+    msg = payload.get("Message") if isinstance(payload, dict) else None
+    raise OSError(f"Unexpected ModelScope file list response for '{repo_id}': {msg or payload}")
+  return [entry for entry in files if isinstance(entry, dict)]
+
+
+def _list_modelscope_files(
+  repo_id: str,
+  revision: str,
+  *,
+  timeout: float = 15.0,
+) -> frozenset[str]:
+  root_entries = _fetch_modelscope_dir(repo_id, revision, timeout=timeout)
+  file_paths: list[str] = []
+  subdirs: list[str] = []
+  for entry in root_entries:
+    rel = str(entry.get("Path") or entry.get("Name") or "").lstrip("/")
+    if not rel:
+      continue
+    if entry.get("Type") == "tree":
+      subdirs.append(rel)
+    else:
+      file_paths.append(rel)
+
+  # For Diffusers pipelines, expand 1-level component subdirectories (e.g. transformer/, vae/).
+  if "model_index.json" in file_paths and subdirs:
+    workers = min(_MAX_FALLBACK_SHARD_WORKERS, len(subdirs))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+      futs = [
+        pool.submit(_fetch_modelscope_dir, repo_id, revision, sub, timeout=timeout)
+        for sub in subdirs
+      ]
+      for fut in concurrent.futures.as_completed(futs):
+        try:
+          children = fut.result()
+        except (OSError, ValueError):
+          continue
+        for child in children:
+          if child.get("Type") == "tree":
+            continue
+          rel = str(child.get("Path") or child.get("Name") or "").lstrip("/")
+          if rel:
+            file_paths.append(rel)
+  return frozenset(file_paths)
+
+
+def materialize_modelscope_config_dir(
+  probe: RepoProbeResult,
+  target_dir: Path,
+  *,
+  include_python: bool = False,
+  timeout: float = 15.0,
+) -> Path:
+  """Downloads only tiny config/code files (zero weights) from ModelScope into `target_dir`."""
+  rev = probe.revision or "master"
+  target_dir.mkdir(parents=True, exist_ok=True)
+  suffixes = (".json", ".py") if include_python else (".json",)
+  for rel in sorted(probe.files):
+    if "/" in rel or not rel.endswith(suffixes) or rel.endswith(".safetensors.index.json"):
+      continue
+    raw = _http_get_bytes(_modelscope_file_url(probe.source, rev, rel), timeout=timeout)
+    (target_dir / rel).write_bytes(raw)
+  return target_dir
+
+
+def _missing_model_type_keys(raw_cfg: dict[str, Any]) -> tuple[str, ...]:
+  """Returns sorted root config keys when config.json looks like a standalone custom non-HF config."""
+  if (
+    "model_type" in raw_cfg
+    or "auto_map" in raw_cfg
+    or "architectures" in raw_cfg
+    or any(
+      k in raw_cfg
+      for k in ("text_config", "vision_config", "audio_config", "vlm_config", "encoder", "decoder")
+    )
+  ):
+    return ()
+  return tuple(sorted(str(k) for k in raw_cfg)[:12])
+
+
 def resolve_local_dir(model_source: str | Path) -> Path | None:
   """Returns the enclosing local directory for a directory or config file path."""
-  path = Path(str(model_source)).expanduser()
+  raw = str(model_source)
+  if raw.startswith(("http://", "https://")) or raw.lower().startswith("modelscope:"):
+    return None
+  path = Path(raw).expanduser()
   if path.is_dir():
     return path
   if path.is_file():
@@ -268,11 +439,14 @@ def read_repo_json(
   *,
   timeout: float = 15.0,
 ) -> dict[str, Any] | None:
-  """Reads a small JSON manifest from a local directory or Hugging Face repo."""
+  """Reads a small JSON manifest from a local directory, Hugging Face repo, or ModelScope repo."""
   if filename not in probe.files:
     return None
   if probe.local_dir is not None:
     raw = json.loads((probe.local_dir / filename).read_text(encoding="utf-8"))
+  elif probe.hub == "modelscope":
+    url = _modelscope_file_url(probe.source, probe.revision or "master", filename)
+    raw = json.loads(_http_get_bytes(url, timeout=timeout).decode("utf-8"))
   else:
     local_path = hf_hub_download(repo_id=probe.source, filename=filename)
     _ = timeout
@@ -310,6 +484,7 @@ def probe_repository(
     files = frozenset(file_entries)
     lerobot_policy_type: str | None = None
     jax_only = False
+    missing_mt_keys: tuple[str, ...] = ()
     if kind == "transformers" and (local_dir / "config.json").is_file():
       try:
         raw_cfg = json.loads((local_dir / "config.json").read_text(encoding="utf-8"))
@@ -324,6 +499,8 @@ def probe_repository(
         elif is_jax_only_repo(files, raw_cfg):
           kind = "unknown"
           jax_only = True
+        else:
+          missing_mt_keys = _missing_model_type_keys(raw_cfg)
     elif kind == "unknown" and is_jax_only_repo(files):
       jax_only = True
     return RepoProbeResult(
@@ -332,15 +509,26 @@ def probe_repository(
       is_local=True,
       local_dir=local_dir,
       files=files,
+      hub="local",
       pipeline_class=pipeline_class,
       diffusers_components=diffusers_components,
       lerobot_policy_type=lerobot_policy_type,
       is_jax_only=jax_only,
+      missing_model_type_keys=missing_mt_keys,
     )
 
-  repo_id = str(model_source)
-  api = HfApi()
-  repo_files = frozenset(api.list_repo_files(repo_id))
+  ms_parsed = parse_modelscope_source(model_source)
+  if ms_parsed is not None:
+    repo_id, revision = ms_parsed
+    hub: RepoHub = "modelscope"
+    repo_files = _list_modelscope_files(repo_id, revision, timeout=timeout)
+  else:
+    repo_id = str(model_source)
+    revision = None
+    hub = "huggingface"
+    api = HfApi()
+    repo_files = frozenset(api.list_repo_files(repo_id))
+
   kind = classify_repo_files(repo_files)
   probe = RepoProbeResult(
     repo_kind=kind,
@@ -348,6 +536,8 @@ def probe_repository(
     is_local=False,
     local_dir=None,
     files=repo_files,
+    hub=hub,
+    revision=revision,
   )
   if kind == "diffusers":
     raw_index = read_repo_json(probe, "model_index.json", timeout=timeout)
@@ -360,6 +550,8 @@ def probe_repository(
         is_local=False,
         local_dir=None,
         files=repo_files,
+        hub=hub,
+        revision=revision,
         pipeline_class=pipeline_class,
         diffusers_components=parse_diffusers_components(raw_index),
       )
@@ -377,6 +569,8 @@ def probe_repository(
           is_local=False,
           local_dir=None,
           files=repo_files,
+          hub=hub,
+          revision=revision,
           pipeline_class=f"lerobot.{pol}",
           lerobot_policy_type=pol,
         )
@@ -387,7 +581,21 @@ def probe_repository(
           is_local=False,
           local_dir=None,
           files=repo_files,
+          hub=hub,
+          revision=revision,
           is_jax_only=True,
+        )
+      missing_mt_keys = _missing_model_type_keys(raw_cfg)
+      if missing_mt_keys:
+        return RepoProbeResult(
+          repo_kind=kind,
+          source=repo_id,
+          is_local=False,
+          local_dir=None,
+          files=repo_files,
+          hub=hub,
+          revision=revision,
+          missing_model_type_keys=missing_mt_keys,
         )
   elif kind == "unknown" and is_jax_only_repo(repo_files):
     return RepoProbeResult(
@@ -396,6 +604,8 @@ def probe_repository(
       is_local=False,
       local_dir=None,
       files=repo_files,
+      hub=hub,
+      revision=revision,
       is_jax_only=True,
     )
   return probe
@@ -441,6 +651,19 @@ def format_unsupported_repo_error(probe: RepoProbeResult) -> str:
       "unsupported for JAX-only repos (e.g. native OpenPI JAX, Octo); use a PyTorch `lerobot` "
       "or `transformers` port instead (e.g. `lerobot/pi0_base`, `lerobot/pi05_base`)."
     )
+  if probe.missing_model_type_keys:
+    keys_preview = ", ".join(probe.missing_model_type_keys[:8])
+    src_hint = (
+      f"modelscope:{probe.source}" if probe.hub == "modelscope" else probe.source
+    )
+    return (
+      f"'{probe.source}' has a standalone custom config.json without a Hugging Face "
+      f"`model_type` key (also not a Diffusers `model_index.json` pipeline or LeRobot policy; "
+      f"keys include: {keys_preview}). "
+      "If the PyTorch modeling code lives in an external repository, instantiate the `nn.Module` "
+      f"on `meta` and call `llm_dag_tracer.trace_nn_module(..., checkpoint_source='{src_hint}')` "
+      "for full FX tracing, FLOPs, and zero-weight safetensors header auditing."
+    )
   if probe.repo_kind == "gguf":
     gguf_files = sorted(f for f in probe.files if f.lower().endswith(".gguf"))
     preview = ", ".join(gguf_files[:4])
@@ -454,28 +677,15 @@ def format_unsupported_repo_error(probe: RepoProbeResult) -> str:
   return f"'{probe.source}' does not contain a recognizable Hugging Face config.json."
 
 
-def read_local_safetensors_header(
-  path: Path,
+def _parse_safetensors_header_bytes(
+  header_bytes: bytes,
+  *,
+  shard_name: str,
+  label: str,
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
-  """Reads ONLY the JSON header prefix of a local .safetensors file (never weight bytes)."""
-  file_size = path.stat().st_size
-  if file_size < 8:
-    raise ValueError(f"Safetensors file '{path}' is too small ({file_size} bytes).")
-  with path.open("rb") as fh:
-    (header_len,) = struct.unpack("<Q", fh.read(8))
-    if (
-      header_len == 0
-      or header_len > _MAX_SAFETENSORS_HEADER_BYTES
-      or 8 + header_len > file_size
-    ):
-      raise ValueError(
-        f"Invalid safetensors header length {header_len} in '{path}' (file_size={file_size})."
-      )
-    header_bytes = fh.read(header_len)
-
   parsed = json.loads(header_bytes.decode("utf-8"))
   if not isinstance(parsed, dict):
-    raise TypeError(f"Safetensors header in '{path}' must be a JSON object.")
+    raise TypeError(f"Safetensors header in '{label}' must be a JSON object.")
 
   metadata: dict[str, str] = {}
   raw_meta = parsed.get("__metadata__")
@@ -483,7 +693,6 @@ def read_local_safetensors_header(
     metadata = {str(k): str(v) for k, v in raw_meta.items()}
 
   tensors: dict[str, _RawTensorHeader] = {}
-  shard_name = path.name
   for name, info in parsed.items():
     if name == "__metadata__" or not isinstance(info, dict):
       continue
@@ -507,6 +716,64 @@ def read_local_safetensors_header(
       shard=shard_name,
     )
   return tensors, metadata
+
+
+def _read_modelscope_safetensors_header(
+  repo_id: str,
+  revision: str,
+  rel_path: str,
+  *,
+  timeout: float = 20.0,
+) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
+  """Reads ONLY the binary JSON header prefix of a ModelScope .safetensors file via HTTP Range."""
+  url = _modelscope_file_url(repo_id, revision, rel_path)
+  prefix = _http_get_bytes(url, headers={"Range": "bytes=0-7"}, timeout=timeout)
+  if len(prefix) < 8:
+    raise ValueError(
+      f"ModelScope safetensors header length prefix truncated for '{repo_id}/{rel_path}'."
+    )
+  (header_len,) = struct.unpack("<Q", prefix[:8])
+  if header_len == 0 or header_len > _MAX_SAFETENSORS_HEADER_BYTES:
+    raise ValueError(
+      f"Invalid safetensors header length {header_len} in '{repo_id}/{rel_path}'."
+    )
+  header_bytes = _http_get_bytes(
+    url,
+    headers={"Range": f"bytes=8-{8 + header_len - 1}"},
+    timeout=timeout,
+  )
+  if len(header_bytes) < header_len:
+    raise ValueError(
+      f"Truncated safetensors header in '{repo_id}/{rel_path}' "
+      f"(expected {header_len}, got {len(header_bytes)})."
+    )
+  return _parse_safetensors_header_bytes(
+    header_bytes[:header_len],
+    shard_name=Path(rel_path).name,
+    label=f"{repo_id}/{rel_path}",
+  )
+
+
+def read_local_safetensors_header(
+  path: Path,
+) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
+  """Reads ONLY the JSON header prefix of a local .safetensors file (never weight bytes)."""
+  file_size = path.stat().st_size
+  if file_size < 8:
+    raise ValueError(f"Safetensors file '{path}' is too small ({file_size} bytes).")
+  with path.open("rb") as fh:
+    (header_len,) = struct.unpack("<Q", fh.read(8))
+    if (
+      header_len == 0
+      or header_len > _MAX_SAFETENSORS_HEADER_BYTES
+      or 8 + header_len > file_size
+    ):
+      raise ValueError(
+        f"Invalid safetensors header length {header_len} in '{path}' (file_size={file_size})."
+      )
+    header_bytes = fh.read(header_len)
+
+  return _parse_safetensors_header_bytes(header_bytes, shard_name=path.name, label=str(path))
 
 
 def _parse_index_total_size(raw_meta: Any) -> int | None:
@@ -669,7 +936,9 @@ def _load_remote_safetensors(
   all_shards: bool = False,
   timeout: float = 20.0,
 ) -> _RawSafetensorsData | None:
-  api = HfApi()
+  is_ms = probe.hub == "modelscope"
+  ms_rev = probe.revision or "master"
+  api = None if is_ms else HfApi()
   clean_sub = subdir.strip("/")
   rel_prefix = f"{clean_sub}/" if clean_sub else ""
   index_name = _select_index_file(probe.files, clean_sub)
@@ -677,7 +946,7 @@ def _load_remote_safetensors(
     rel_index = f"{rel_prefix}{index_name}"
     # Fast path: single Hub API request returns every root shard header at once
     # (e.g. all 163 shards of DeepSeek-V3 in ~2s with zero weight download).
-    if not clean_sub and index_name == "model.safetensors.index.json":
+    if api is not None and not clean_sub and index_name == "model.safetensors.index.json":
       try:
         repo_meta = api.get_sharded_safetensors_metadata(
           probe.source, timeout=timeout
@@ -732,9 +1001,13 @@ def _load_remote_safetensors(
     parsed_shards = 0
 
     def _fetch_shard(shard: str) -> tuple[str, dict[str, _RawTensorHeader], dict[str, str]]:
-      fm = api.parse_safetensors_file_metadata(
-        probe.source, f"{rel_prefix}{shard}", timeout=timeout
-      )
+      rel_shard = f"{rel_prefix}{shard}"
+      if is_ms or api is None:
+        st, sm = _read_modelscope_safetensors_header(
+          probe.source, ms_rev, rel_shard, timeout=timeout
+        )
+        return shard, st, sm
+      fm = api.parse_safetensors_file_metadata(probe.source, rel_shard, timeout=timeout)
       st, sm = _convert_hf_file_metadata(shard, fm)
       return shard, st, sm
 
@@ -769,10 +1042,15 @@ def _load_remote_safetensors(
   if single is None:
     return None
   rel_single = f"{rel_prefix}{single}"
-  file_meta = api.parse_safetensors_file_metadata(
-    probe.source, rel_single, timeout=timeout
-  )
-  tensors, format_meta = _convert_hf_file_metadata(single, file_meta)
+  if is_ms or api is None:
+    tensors, format_meta = _read_modelscope_safetensors_header(
+      probe.source, ms_rev, rel_single, timeout=timeout
+    )
+  else:
+    file_meta = api.parse_safetensors_file_metadata(
+      probe.source, rel_single, timeout=timeout
+    )
+    tensors, format_meta = _convert_hf_file_metadata(single, file_meta)
   return _RawSafetensorsData(
     sharded=False,
     num_shards=1,
@@ -1619,6 +1897,13 @@ def load_adapter_info(
       if probe.local_dir is not None:
         tensors, _ = read_local_safetensors_header(
           probe.local_dir / "adapter_model.safetensors"
+        )
+      elif probe.hub == "modelscope":
+        tensors, _ = _read_modelscope_safetensors_header(
+          probe.source,
+          probe.revision or "master",
+          "adapter_model.safetensors",
+          timeout=timeout,
         )
       else:
         api = HfApi()

@@ -691,3 +691,143 @@ def test_remote_no_enrich_dispatches_non_transformers_repos(
   ir_offline = trace_model("remote-org/offline-llm", seq_len=4, enrich=False)
   assert ir_offline.enrichment is None
   assert not any("Skipped repository enrichment" in w for w in ir_offline.trace.warnings)
+
+
+def test_modelscope_source_parsing_probe_range_read_and_missing_model_type(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from llm_dag_tracer import repo_probe as rp
+
+  assert rp.parse_modelscope_source(
+    "https://www.modelscope.cn/models/GensPI/Motubrain2.0-Base"
+  ) == ("GensPI/Motubrain2.0-Base", "master")
+  assert rp.parse_modelscope_source(
+    "https://modelscope.cn/models/Qwen/Qwen3-8B/files?foo=1#bar"
+  ) == ("Qwen/Qwen3-8B", "master")
+  assert rp.parse_modelscope_source(
+    "https://www.modelscope.cn/models/org/repo/tree/v2.1"
+  ) == ("org/repo", "v2.1")
+  assert rp.parse_modelscope_source(
+    "https://www.modelscope.cn/models/org/repo/file/view/dev/config.json"
+  ) == ("org/repo", "dev")
+  assert rp.parse_modelscope_source("modelscope:LLM-Research/gemma-3-27b-it") == (
+    "LLM-Research/gemma-3-27b-it",
+    "master",
+  )
+  assert rp.parse_modelscope_source("modelscope:org/repo@main") == ("org/repo", "main")
+  assert rp.parse_modelscope_source("Qwen/Qwen3-8B") is None
+  assert rp.parse_modelscope_source("https://huggingface.co/Qwen/Qwen3-8B") is None
+  assert rp.parse_modelscope_source("modelscope:../escape") is None
+
+  # Build a tiny framed safetensors header (zero payload bytes required for Range reads).
+  sf_header = json.dumps({
+    "__metadata__": {"format": "pt"},
+    "model.embed_tokens.weight": {
+      "dtype": "BF16",
+      "shape": [128, 32],
+      "data_offsets": [0, 8192],
+    },
+    "lm_head.weight": {
+      "dtype": "BF16",
+      "shape": [128, 32],
+      "data_offsets": [8192, 16384],
+    },
+  }).encode("utf-8")
+  sf_prefix = struct.pack("<Q", len(sf_header)) + sf_header
+
+  mini_cfg = {
+    "model_type": "qwen2",
+    "architectures": ["Qwen2ForCausalLM"],
+    "hidden_size": 32,
+    "intermediate_size": 64,
+    "num_hidden_layers": 1,
+    "num_attention_heads": 2,
+    "num_key_value_heads": 2,
+    "vocab_size": 128,
+    "tie_word_embeddings": False,
+  }
+  range_calls: list[str] = []
+
+  def _fake_http_get(
+    url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0
+  ) -> bytes:
+    _ = timeout
+    if "api/v1/models/org/ms-qwen/repo/files" in url:
+      return json.dumps({
+        "Data": {
+          "Files": [
+            {"Name": "config.json", "Path": "config.json", "Type": "blob"},
+            {"Name": "tokenizer_config.json", "Path": "tokenizer_config.json", "Type": "blob"},
+            {"Name": "model.safetensors", "Path": "model.safetensors", "Type": "blob"},
+          ]
+        }
+      }).encode("utf-8")
+    if "api/v1/models/org/ms-diff/repo/files" in url:
+      if "Root=transformer" in url:
+        return json.dumps({
+          "Data": {"Files": [{"Name": "config.json", "Path": "transformer/config.json", "Type": "blob"}]}
+        }).encode("utf-8")
+      return json.dumps({
+        "Data": {
+          "Files": [
+            {"Name": "model_index.json", "Path": "model_index.json", "Type": "blob"},
+            {"Name": "transformer", "Path": "transformer", "Type": "tree"},
+          ]
+        }
+      }).encode("utf-8")
+    if url.endswith("/org/ms-diff/resolve/master/model_index.json"):
+      return json.dumps({
+        "_class_name": "FluxPipeline",
+        "transformer": ["diffusers", "FluxTransformer2DModel"],
+      }).encode("utf-8")
+    if url.endswith("/org/ms-qwen/resolve/master/config.json"):
+      return json.dumps(mini_cfg).encode("utf-8")
+    if url.endswith("/org/ms-qwen/resolve/master/tokenizer_config.json"):
+      return json.dumps({"tokenizer_class": "Qwen2TokenizerFast", "model_max_length": 4096}).encode("utf-8")
+    if url.endswith("/org/ms-qwen/resolve/master/model.safetensors"):
+      rng = (headers or {}).get("Range", "")
+      range_calls.append(rng)
+      assert rng.startswith("bytes="), f"expected Range header, got {rng!r}"
+      start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+      return sf_prefix[int(start_s) : int(end_s) + 1]
+    raise AssertionError(f"unexpected URL: {url}")
+
+  def _forbid_hf(*_args: object, **_kwargs: object) -> object:
+    raise AssertionError("Hugging Face API must not be called for ModelScope sources")
+
+  monkeypatch.setattr(rp, "_http_get_bytes", _fake_http_get)
+  monkeypatch.setattr(rp, "HfApi", _forbid_hf)
+  monkeypatch.setattr(rp, "hf_hub_download", _forbid_hf)
+
+  probe = rp.probe_repository("https://www.modelscope.cn/models/org/ms-qwen")
+  assert probe.hub == "modelscope"
+  assert probe.source == "org/ms-qwen"
+  assert probe.revision == "master"
+  assert probe.repo_kind == "transformers"
+
+  ir = trace_model("https://www.modelscope.cn/models/org/ms-qwen", seq_len=4, enrich=True)
+  assert ir.model.model_id == "org/ms-qwen"
+  assert ir.enrichment is not None
+  assert ir.enrichment.source == "org/ms-qwen"
+  assert ir.enrichment.tokenizer is not None
+  assert ir.enrichment.tokenizer.tokenizer_class == "Qwen2TokenizerFast"
+  assert ir.enrichment.safetensors is not None
+  assert ir.enrichment.safetensors.total_bytes == 16384
+  assert ir.enrichment.safetensors.total_tensors == 2
+  assert len(range_calls) == 2
+
+  diff_probe = rp.probe_repository("modelscope:org/ms-diff")
+  assert diff_probe.hub == "modelscope"
+  assert diff_probe.repo_kind == "diffusers"
+  assert diff_probe.pipeline_class == "FluxPipeline"
+  assert "transformer/config.json" in diff_probe.files
+
+  # Custom standalone config.json without model_type gives an actionable diagnostic.
+  custom_dir = tmp_path / "custom_wam"
+  custom_dir.mkdir()
+  (custom_dir / "config.json").write_text(
+    json.dumps({"video_dim": 48, "action_dim": 55, "width": 4096, "depth": 24}),
+    encoding="utf-8",
+  )
+  with pytest.raises(ValueError, match=r"model_type.*trace_nn_module"):
+    trace_model(custom_dir, seq_len=4)

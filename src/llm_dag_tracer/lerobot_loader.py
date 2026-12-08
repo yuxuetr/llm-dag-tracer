@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from huggingface_hub import hf_hub_download
 from torch import nn
 
 from llm_dag_tracer.meta_loader import (
@@ -26,6 +25,7 @@ from llm_dag_tracer.meta_loader import (
 from llm_dag_tracer.repo_probe import (
   RepoProbeResult,
   format_missing_lerobot_error,
+  read_repo_json,
 )
 from llm_dag_tracer.schema import (
   LayerFoldingInfo,
@@ -122,12 +122,7 @@ def _count_unique_params(module: nn.Module) -> tuple[int, int]:
 
 
 def _read_lerobot_config_dict(probe: RepoProbeResult) -> dict[str, Any]:
-  if probe.local_dir is not None:
-    cfg_path = probe.local_dir / "config.json"
-    data = json.loads(cfg_path.read_text(encoding="utf-8"))
-  else:
-    local_path = hf_hub_download(repo_id=probe.source, filename="config.json")
-    data = json.loads(Path(local_path).read_text(encoding="utf-8"))
+  data = read_repo_json(probe, "config.json")
   if not isinstance(data, dict):
     raise TypeError(f"LeRobot config.json in '{probe.source}' must be a JSON object.")
   return data

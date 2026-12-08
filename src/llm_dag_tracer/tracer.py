@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import operator
 import re
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ from llm_dag_tracer.repo_probe import (
   enrich_graph_ir,
   format_unsupported_repo_error,
   load_adapter_info,
+  materialize_modelscope_config_dir,
+  parse_modelscope_source,
   probe_repository,
   read_repo_json,
 )
@@ -1234,7 +1237,10 @@ def _should_probe_source(model_source: str | Path | dict[str, Any] | PretrainedC
   """Returns True when model_source refers to a repo dir, config/adapter/pipeline manifest, or HF repo ID."""
   if not isinstance(model_source, (str, Path)):
     return False
-  path = Path(str(model_source)).expanduser()
+  raw = str(model_source)
+  if raw.startswith(("http://", "https://")) or raw.lower().startswith("modelscope:"):
+    return True
+  path = Path(raw).expanduser()
   if path.is_file():
     return path.name in ("config.json", "adapter_config.json", "model_index.json")
   return True
@@ -1280,10 +1286,12 @@ def trace_model(
       try:
         probe = probe_repository(model_source)
       except (HfHubHTTPError, OSError, ValueError) as exc:
+        if parse_modelscope_source(model_source) is not None:
+          raise OSError(f"Failed to probe ModelScope repository '{model_source}': {exc}") from exc
         if should_probe:
           probe_warnings.append(f"Skipped repository enrichment ({exc}).")
       else:
-        if probe.repo_kind == "gguf" or probe.is_jax_only:
+        if probe.repo_kind == "gguf" or probe.is_jax_only or probe.missing_model_type_keys:
           raise ValueError(format_unsupported_repo_error(probe))
         if probe.repo_kind in ("diffusers", "lerobot"):
           base_probe = probe
@@ -1368,19 +1376,41 @@ def trace_model(
         except (HfHubHTTPError, OSError, ValueError):
           raw_preprocessor = None
 
-      prepared = prepare_meta_model(
-        effective_source,
-        mode=mode,
-        component=component,  # type: ignore[arg-type]
-        batch_size=batch_size,
-        seq_len=seq_len,
-        cache_len=cache_len,
-        fold_layers=fold_layers,
-        dtype_override=dtype,
-        attn_implementation=attn_implementation,
-        trust_remote_code=trust_remote_code,
-        preprocessor_config=raw_preprocessor,
-      )
+      config_source: str | Path | dict[str, Any] | PretrainedConfig = effective_source
+      resolved_model_id: str | None = None
+      ms_tmpdir: tempfile.TemporaryDirectory[str] | None = None
+      if base_probe is not None and base_probe.hub == "modelscope":
+        raw_ms_cfg = read_repo_json(base_probe, "config.json")
+        if raw_ms_cfg is None:
+          raise ValueError(format_unsupported_repo_error(base_probe))
+        resolved_model_id = base_probe.source
+        if trust_remote_code and "auto_map" in raw_ms_cfg:
+          ms_tmpdir = tempfile.TemporaryDirectory(prefix="llm_dag_ms_")
+          config_source = materialize_modelscope_config_dir(
+            base_probe, Path(ms_tmpdir.name), include_python=True
+          )
+        else:
+          config_source = raw_ms_cfg
+
+      try:
+        prepared = prepare_meta_model(
+          config_source,
+          mode=mode,
+          component=component,  # type: ignore[arg-type]
+          batch_size=batch_size,
+          seq_len=seq_len,
+          cache_len=cache_len,
+          fold_layers=fold_layers,
+          dtype_override=dtype,
+          attn_implementation=attn_implementation,
+          trust_remote_code=trust_remote_code,
+          preprocessor_config=raw_preprocessor,
+        )
+      finally:
+        if ms_tmpdir is not None:
+          ms_tmpdir.cleanup()
+      if resolved_model_id is not None:
+        prepared.metadata.model_id = resolved_model_id
     ep, strategy, warnings = _export_program(prepared)
     ir = _extract_graph_ir(
       ep,
@@ -1465,7 +1495,7 @@ def discover_components(
     repo_kind = probe.repo_kind
     pipeline_class = probe.pipeline_class
     lerobot_policy_type = probe.lerobot_policy_type
-    if probe.repo_kind == "gguf" or probe.is_jax_only:
+    if probe.repo_kind == "gguf" or probe.is_jax_only or probe.missing_model_type_keys:
       raise ValueError(format_unsupported_repo_error(probe))
     if probe.repo_kind == "lerobot":
       if require_optional_deps:
@@ -1496,7 +1526,29 @@ def discover_components(
         )
 
   if target_components is None:
-    root_cfg, _ = load_config(cfg_source, trust_remote_code=trust_remote_code)
+    ms_tmpdir_disc: tempfile.TemporaryDirectory[str] | None = None
+    disc_probe = (
+      probe_repository(cfg_source)
+      if isinstance(cfg_source, (str, Path))
+      and (str(cfg_source).startswith(("http://", "https://")) or str(cfg_source).lower().startswith("modelscope:"))
+      else None
+    )
+    if disc_probe is not None and disc_probe.hub == "modelscope":
+      raw_ms_cfg = read_repo_json(disc_probe, "config.json")
+      if raw_ms_cfg is None:
+        raise ValueError(format_unsupported_repo_error(disc_probe))
+      if trust_remote_code and "auto_map" in raw_ms_cfg:
+        ms_tmpdir_disc = tempfile.TemporaryDirectory(prefix="llm_dag_ms_disc_")
+        cfg_source = materialize_modelscope_config_dir(
+          disc_probe, Path(ms_tmpdir_disc.name), include_python=True
+        )
+      else:
+        cfg_source = raw_ms_cfg
+    try:
+      root_cfg, _ = load_config(cfg_source, trust_remote_code=trust_remote_code)
+    finally:
+      if ms_tmpdir_disc is not None:
+        ms_tmpdir_disc.cleanup()
     target_components = list_traceable_components(root_cfg)
 
   return {

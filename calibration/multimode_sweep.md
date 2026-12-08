@@ -2,13 +2,14 @@
 
 - Granularity / Folding / Sequence: `module` / `fold_layers=True` / `seq_len=8`, `cache_len=16`
 - Versions: `transformers 5.26.0`, `torch 2.15.0`
-- Total wall time (all 8 subprocess-isolated matrices): `217.0s` (`2` `draft_export` in `vlm:vision` [`hy_v4_vl`, `video_llama_3`], `0` in all other 7 matrices, `0` crashes)
+- Total wall time (all 8 original matrices): `217.0s` (`2` `draft_export` in `vlm:vision` [`hy_v4_vl`, `video_llama_3`], `0` in all other matrices, `0` crashes); `vlm:text:decode` added in `v0.14` (`75.0s`, 6-worker subprocess-isolated, `cache_len=8`, `0` crashes, `0` `dyn`, `0` `draft`).
 
 ## Summary
 
 | Matrix | Family | Mode | Component | Total | PASS | Pass Rate | Graphs | `no_comp` | `fail` | `dyn` | `draft` | Time |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `causal-lm:decode` | `causal-lm` | `decode` | `auto` | 204 | **178** | 87.3% | 178 | 0 | 26 | 1 | 0 | 120.4s |
+| `vlm:text:decode` | `vlm` | `decode` | `text` | 106 | **83** | 78.3% | 83 | 0 | 23 | 0 | 0 | 75.0s |
 | `vlm:vision` | `vlm` | `prefill` | `vision` | 106 | **81** | 76.4% | 81 | 7 | 18 | 6 | 2 | 19.3s |
 | `seq2seq:decoder` | `seq2seq` | `prefill` | `decoder` | 38 | **22** | 57.9% | 22 | 13 | 3 | 0 | 0 | 8.0s |
 | `seq2seq:encoder` | `seq2seq` | `prefill` | `encoder` | 38 | **34** | 89.5% | 34 | 1 | 3 | 0 | 0 | 10.4s |
@@ -19,8 +20,9 @@
 
 > Note: Among architectures exposing a vision config, `vlm:vision` passes **`81/99` (81.8%)** (`7` `no_comp` entries either default `vision_config=None` or use discrete VQ/protein/flat-seq2seq backbones). Among architectures exposing an encoder, `seq2seq:encoder` passes **`34/37` (91.9%)** and `speech:encoder` passes **`17/20` (85.0%)**. Among true `is_encoder_decoder` architectures, `--component decoder` passes **`22/25` (88.0%)** in `seq2seq` (the `13` `no_comp` entries are audio-LLM models exposing decoder-only `text_config` via `--component text`) and **`9/12` (75.0%)** in `speech` (`10` `no_comp` decoder-only audio-LLMs). In `--component all`, encoder+decoder / audio-LLM dual exports produce **`63` graphs** in `seq2seq:all` (`+12`) and **`31` graphs** in `speech:all` (`+10`).
 
-## Shared Fixes Applied Across `v0.10`–`v0.12`
+## Shared Fixes Applied Across `v0.10`–`v0.14`
 
+- **VLM `*TextModel` decode output extraction & 1-based `ple_layer_ids` (`T83`, `T84`)**: extracted shared `_extract_primary_output_tensor` (`logits` -> `last_hidden_state` -> `Tensor` -> `out[0]`) for both `PrefillWrapper` and `DecodeWrapper`, unlocking all **20** `BaseModelOutputWithPast` VLM architectures on `vlm:text:decode` (**`63 -> 83/106 = 78.3%`**, `0` `dyn`, `0` `draft`, `0` `no_logits`, `0` crashes: `qwen2_vl`, `qwen2_5_vl`, `qwen2_5_omni_thinker`, `qwen3_vl`, `qwen3_vl_moe`, `ernie4_5_vl_moe`, `glm5_next`, `glm_ocr`, `granite4_vision`, `granite_docling`, `hy_v4_vl`, `mistral4`, `molmo2`, `molmo3`, `cosmos3_edge`, `cosmos3_omni`, `muse_glimmer`, `muse_spark`, `paddleocr_vl`, `evolla`); isolated & remapped 1-based `ple_layer_ids` (`:ple=<pos>`, `repeat=1`), bound PLE `conv_states` `state_idx=1,2`, routed `ple_embedding`/`ngram_embedding` to `embedding`, and matched `*.shard_*.weight` split embeddings (`Qwen/Qwen4-35B-A3B`: `40 -> 3` L, `55,518,065,792` exact params, `3,323,425,920` active excl-emb, `missing=0`).
 - **Shared `vlm:vision` wrapper gaps (`T68`)**: extended `_StaticCuSeqlens` (`shape`/`dtype`/`device`, `__add__`, `cumsum`) and meta `grid_thw` buffering (`glm4v*`, `llava_onevision1_5`), inferred `temporal_patch_size` from `temporal_patch_size`/`patch_temporal`/`Conv3d.kernel_size[0]` with default `1` instead of `2` (`cosmos3_edge`, `dots3_note`, `ernie4_5_vl_moe`, `hy_v4_vl`, `llava_onevision1_5`), added submodule `num_grid_per_side` / `model.spatial_merge_size` / `pixel_shuffle_index` / `frame_lengths` / `merge_sizes` / `image_grid_thw` support (`ovis2_5`, `muse_glimmer`, `muse_spark`, `video_llama_3`, `inkling2*`), extended `VisionWrapper` for `flattened_patches` (`pix2struct`, `kosmos-2.5`), `nn.Linear` `patch_embedding` (`molmo2`, `molmo3`), `hidden_states` (`florence2`), and `pixel_position_ids` (`diffusion_gemma` / `Gemma4VisionModel`), and resolved nested `encoder.vision_config` / standalone vision `encoder` (`t5gemma2`, `vision-encoder-decoder`) — **`vlm:vision` `58 -> 81/106` (`+23`, `0` regressions, `23/23` exact `0`-diff param & FLOPs folding parity)**.
 - **Shared `AudioWrapper` encoder input signatures (`T69`)**: added `mask_kwarg` (`input_features_mask`), `hidden_states` fallback kwarg, and `latents` output lookup (`audioflamingo3`, `musicflamingo`, `fun_asr_nano`, `granite_speech*`), 3D `[B, C, T]` waveform inputs (`omniasr`, `vibevoice`), stacked-frame / `subsampling_factor` time-first spectrogram layout (`fun_asr_nano`, `nemo_speechlm`), and exact `0`-diff folding archetypes for `fun_asr_nano` (`70 -> 3` `layer0`/`final_norm`) and `granite_speech*` (`10 -> 2` preserving mid-stack CTC head) — **`seq2seq:encoder` `28 -> 34/38` (`+6`), `seq2seq:all` `26 -> 32/38` (`63` graphs), `speech:encoder` `12 -> 17/22` (`+5`), `speech:all` `11 -> 16/22` (`31` graphs), `0` regressions / `0` `draft_export` / `0` dynamic dims**.
 - **Generic `is_encoder_decoder` & composite `(encoder, decoder)` routing (`T64`)**: extended `select_component_config`, `list_traceable_components`, `Seq2SeqDecoderWrapper`, and `prepare_meta_model` (`seq2seq:decoder` **`2 -> 22/38`**, `speech:decoder` **`4 -> 9/22`**), added `encoder_config` dimension lookup (`cohere_asr`), `MODEL_MAPPING_NAMES` composite encoder fallback (`t5gemma`), `pop2piano` block-0 relative bias, and `pegasus_x` `stagger_local_blocks` alternating archetypes (all verified with exact 0-diff param/FLOPs folding parity).
@@ -37,6 +39,12 @@
 | 4 | `AttributeError: '<X>' object has no attribute '<X>'` | `blt`, `dbrx`, `gemma4_unified_assistant`, `xlstm` |
 | 2 | `TypeError: unsupported operand type(s) for +: '<X>' and '<X>'` | `qwen4_exp`, `qwen4_exp_text` |
 | 2 | ``ValueError: `get_mask_sizes` can only be called on Attention layers, and the current Cache seem to only contain LinearAttenti`` | `bamba`, `granitemoehybrid` |
+
+### `vlm:text:decode` (`83/106` PASS; `cache_len=8`, 6-worker subprocess-isolated)
+
+| Count | Pattern | Sample `model_type`s |
+| ---: | --- | --- |
+| 3 | `ValueError: Split sizes add up to 32 but got the tensor's size of 64` | `glm46v`, `glm4v`, `glmga` *(upstream default zero-arg `mrope_section` mismatch; live HF `glm4v` passed in `T51`)* |
 
 ### `vlm:vision` (`81/106` PASS; `81/99` with vision config)
 

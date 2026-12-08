@@ -850,3 +850,39 @@ def test_vlm_vision_shared_wrappers_and_folding_parity() -> None:
       assert ir_f.summary.full_param_count == ir_u.summary.full_param_count, mt
       assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0, mt
 
+
+def test_decode_wrapper_supports_base_model_output_without_logits() -> None:
+  """T83: DecodeWrapper extracts last_hidden_state when VLM *TextModel omits logits."""
+  from llm_dag_tracer import resolve_builtin_arch_config, trace_model
+
+  for mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl"):
+    cfg, _ = resolve_builtin_arch_config(mt, family="vlm")
+    ir_f = trace_model(
+      cfg,
+      component="text",
+      mode="decode",
+      seq_len=1,
+      cache_len=16,
+      fold_layers=True,
+      enrich=False,
+    )
+    ir_u = trace_model(
+      cfg,
+      component="text",
+      mode="decode",
+      seq_len=1,
+      cache_len=16,
+      fold_layers=False,
+      enrich=False,
+    )
+    assert ir_f.model.component == "text", mt
+    assert ir_f.trace.mode == "decode", mt
+    assert ir_f.trace.export_strategy == "export_non_strict", mt
+    assert all(-1 not in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs)), mt
+    assert ir_f.summary.kv_cache is not None, mt
+    assert ir_f.summary.kv_cache.total_elems_per_token > 0, mt
+    assert ir_f.summary.full_param_count == ir_u.summary.full_param_count, mt
+    assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0, mt
+    assert ir_f.outputs[0].shape[-1] == cfg.text_config.hidden_size, mt
+
+

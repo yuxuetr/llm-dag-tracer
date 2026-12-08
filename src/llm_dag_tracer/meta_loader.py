@@ -1941,6 +1941,17 @@ def build_model_metadata(
   )
 
 
+def _extract_primary_output_tensor(out: Any) -> torch.Tensor:
+  """Returns the primary logits or hidden-state tensor from a transformers model output."""
+  for attr in ("logits", "last_hidden_state"):
+    val = getattr(out, attr, None)
+    if isinstance(val, torch.Tensor):
+      return val
+  if isinstance(out, torch.Tensor):
+    return out
+  return out[0]
+
+
 class PrefillWrapper(nn.Module):
   """Explicit tensor-in, tensor-out prefill wrapper for CausalLM / MaskedLM tracing."""
 
@@ -1962,14 +1973,7 @@ class PrefillWrapper(nn.Module):
       kwargs["attention_mask"] = attention_mask
     if self._accepts_use_cache:
       kwargs["use_cache"] = False
-    out = self.m(**kwargs)
-    for attr in ("logits", "last_hidden_state"):
-      val = getattr(out, attr, None)
-      if isinstance(val, torch.Tensor):
-        return val
-    if isinstance(out, torch.Tensor):
-      return out
-    return out[0]
+    return _extract_primary_output_tensor(self.m(**kwargs))
 
 
 @dataclass(frozen=True)
@@ -2066,7 +2070,7 @@ class DecodeWrapper(nn.Module):
       "use_cache": True,
     }
     out = self.m(**call_kwargs)
-    outputs: list[torch.Tensor] = [out.logits]
+    outputs: list[torch.Tensor] = [_extract_primary_output_tensor(out)]
     past = getattr(out, "cache", None)
     if past is None:
       past = getattr(out, "past_key_values", None)

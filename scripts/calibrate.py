@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -34,8 +35,18 @@ BASELINE_FIELDS = (
   "traced_num_layers",
   "num_ops",
   "full_param_count",
+  "active_param_count_excl_embedding",
+  "active_param_count_incl_embedding",
   "full_flops",
+  "max_position_embeddings",
+  "rope_theta",
+  "kv_cache_kind",
+  "kv_cache_elems_per_token",
+  "kv_cache_bytes_per_token",
+  "kv_cache_fixed_state_bytes",
   "safetensors_total_bytes",
+  "index_size_mismatch_ratio",
+  "extra_layer_count",
   "missing_traced_weights_count",
   "repo_kind",
   "pipeline_class",
@@ -97,10 +108,56 @@ def run_cli(
   )
 
 
+def _opt_int(val: Any) -> int | None:
+  return int(val) if val is not None else None
+
+
+def _opt_float(val: Any) -> float | None:
+  return float(val) if val is not None else None
+
+
+def _values_equal(expected: Any, actual: Any) -> bool:
+  if isinstance(expected, bool) or isinstance(actual, bool):
+    return type(expected) is type(actual) and expected == actual
+  if isinstance(expected, float) or isinstance(actual, float):
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+      return math.isclose(float(expected), float(actual), rel_tol=1e-9, abs_tol=1e-9)
+    return False
+  return expected == actual
+
+
+def build_validate_args(ir_path: str | Path, *, allow_draft: bool) -> list[str]:
+  args = ["validate", str(ir_path), "--strict-static"]
+  if not allow_draft:
+    args.append("--strict-export")
+  args.append("--json")
+  return args
+
+
+def compare_baseline(
+  baseline: dict[str, dict[str, Any]],
+  actual_graphs: dict[str, dict[str, Any]],
+) -> list[str]:
+  if set(actual_graphs.keys()) != set(baseline.keys()):
+    return [
+      f"graph keys mismatch: expected {sorted(baseline.keys())}, got {sorted(actual_graphs.keys())}"
+    ]
+  errors: list[str] = []
+  for key in sorted(baseline.keys()):
+    exp = baseline[key]
+    got = actual_graphs[key]
+    for field in BASELINE_FIELDS:
+      if field in exp and not _values_equal(exp.get(field), got.get(field)):
+        errors.append(f"{key}.{field}: expected {exp.get(field)!r}, got {got.get(field)!r}")
+  return errors
+
+
 def extract_graph_metrics(graph: dict[str, Any]) -> dict[str, Any]:
   summary = graph["summary"]
+  kv = summary.get("kv_cache")
   sf = graph.get("safetensors")
   adapter = graph.get("adapter")
+  extra_layers = sf.get("extra_layer_stats") if sf is not None else None
   metrics: dict[str, Any] = {
     "export_strategy": graph["export_strategy"],
     "has_dynamic_dims": bool(graph["has_dynamic_dims"]),
@@ -109,8 +166,20 @@ def extract_graph_metrics(graph: dict[str, Any]) -> dict[str, Any]:
     "traced_num_layers": int(graph["traced_num_layers"]),
     "num_ops": int(summary["num_ops"]),
     "full_param_count": int(summary["full_param_count"]),
+    "active_param_count_excl_embedding": _opt_int(summary.get("active_param_count_excl_embedding")),
+    "active_param_count_incl_embedding": _opt_int(summary.get("active_param_count_incl_embedding")),
     "full_flops": int(summary["full_flops"]),
+    "max_position_embeddings": _opt_int(graph.get("max_position_embeddings")),
+    "rope_theta": _opt_float(graph.get("rope_theta")),
+    "kv_cache_kind": kv.get("cache_kind") if kv is not None else None,
+    "kv_cache_elems_per_token": _opt_int(kv.get("total_elems_per_token")) if kv is not None else None,
+    "kv_cache_bytes_per_token": _opt_int(kv.get("total_bytes_per_token")) if kv is not None else None,
+    "kv_cache_fixed_state_bytes": _opt_int(kv.get("fixed_state_bytes")) if kv is not None else None,
     "safetensors_total_bytes": int(sf["total_bytes"]) if sf is not None else None,
+    "index_size_mismatch_ratio": (
+      _opt_float(sf.get("index_size_mismatch_ratio")) if sf is not None else None
+    ),
+    "extra_layer_count": len(extra_layers) if isinstance(extra_layers, list) else (0 if sf is not None else None),
     "missing_traced_weights_count": (
       int(sf["missing_traced_weights_count"]) if sf is not None else None
     ),
@@ -247,25 +316,27 @@ def run_case(
         "errors": [f"invalid --json-summary JSON: {exc}"],
       }
 
+    max_missing = int(case.get("max_missing_weights", 0))
+    allow_draft = bool(case.get("allow_draft_export", False))
     ir_files = manifest.get("files", {}).get("ir", [])
     if not ir_files:
       errors.append("no IR files reported in manifest.files.ir")
     for ir_path in ir_files:
       val = run_cli(
         binary,
-        ["validate", str(ir_path), "--strict-static", "--json"],
+        build_validate_args(ir_path, allow_draft=allow_draft),
         cwd=tmp_dir,
         timeout=30.0,
       )
       if val.returncode != 0:
-        errors.append(f"validate --strict-static failed on {Path(ir_path).name}: {val.stdout.strip()} {val.stderr.strip()}")
+        errors.append(
+          f"validate failed on {Path(ir_path).name}: {val.stdout.strip()} {val.stderr.strip()}"
+        )
         continue
       val_json = json.loads(val.stdout)
       if not val_json.get("valid") or val_json.get("has_dynamic_dims"):
         errors.append(f"validate reported invalid/dynamic on {Path(ir_path).name}: {val_json}")
 
-    max_missing = int(case.get("max_missing_weights", 0))
-    allow_draft = bool(case.get("allow_draft_export", False))
     actual_graphs: dict[str, dict[str, Any]] = {}
     for graph in manifest.get("graphs", []):
       key = f"{graph['component']}:{graph['mode']}"
@@ -294,17 +365,7 @@ def run_case(
       if not baseline:
         errors.append("missing recorded baseline (run with --update-baseline to capture)")
       else:
-        if set(actual_graphs.keys()) != set(baseline.keys()):
-          errors.append(
-            f"graph keys mismatch: expected {sorted(baseline.keys())}, got {sorted(actual_graphs.keys())}"
-          )
-        else:
-          for key in sorted(baseline.keys()):
-            exp = baseline[key]
-            got = actual_graphs[key]
-            for field in BASELINE_FIELDS:
-              if field in exp and got.get(field) != exp.get(field):
-                errors.append(f"{key}.{field}: expected {exp.get(field)!r}, got {got.get(field)!r}")
+        errors.extend(compare_baseline(baseline, actual_graphs))
 
     return {
       "id": case_id,

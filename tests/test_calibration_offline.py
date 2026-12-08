@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -734,3 +735,76 @@ def test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode() -> None:
   )
   assert mamba2_ir.summary.full_flops == mamba2_fm
   assert mamba2_ir_mod.summary.full_flops == mamba2_fm
+
+
+def test_calibrate_script_locks_v013_metrics_and_strict_export() -> None:
+  script_path = Path(__file__).resolve().parents[1] / "scripts" / "calibrate.py"
+  spec = importlib.util.spec_from_file_location("llm_dag_tracer_calibrate", script_path)
+  assert spec is not None and spec.loader is not None
+  cal = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(cal)
+
+  sample_graph: dict[str, Any] = {
+    "component": "text",
+    "mode": "decode",
+    "export_strategy": "export_non_strict",
+    "has_dynamic_dims": False,
+    "folded": True,
+    "original_num_layers": 61,
+    "traced_num_layers": 2,
+    "max_position_embeddings": 163840,
+    "rope_theta": 10000.0,
+    "repo_kind": "transformers",
+    "pipeline_class": None,
+    "summary": {
+      "num_ops": 272,
+      "full_param_count": 671_026_404_352,
+      "active_param_count_excl_embedding": 36_625_603_584,
+      "active_param_count_incl_embedding": 37_552_282_624,
+      "full_flops": 335_890_000_000,
+      "kv_cache": {
+        "cache_kind": "mla_compressed",
+        "total_elems_per_token": 35_136,
+        "total_bytes_per_token": 70_272,
+        "fixed_state_bytes": 0,
+      },
+    },
+    "safetensors": {
+      "total_bytes": 688_574_839_360,
+      "index_size_mismatch_ratio": 1.988256,
+      "missing_traced_weights_count": 0,
+      "extra_layer_stats": [
+        {"layer_index": 61, "prefix": "model.layers.61", "tensor_count": 788},
+      ],
+    },
+    "adapter": None,
+  }
+  metrics = cal.extract_graph_metrics(sample_graph)
+  assert metrics["active_param_count_excl_embedding"] == 36_625_603_584
+  assert metrics["active_param_count_incl_embedding"] == 37_552_282_624
+  assert metrics["max_position_embeddings"] == 163840
+  assert metrics["rope_theta"] == 10000.0
+  assert metrics["kv_cache_kind"] == "mla_compressed"
+  assert metrics["kv_cache_elems_per_token"] == 35_136
+  assert metrics["kv_cache_bytes_per_token"] == 70_272
+  assert metrics["kv_cache_fixed_state_bytes"] == 0
+  assert metrics["index_size_mismatch_ratio"] == 1.988256
+  assert metrics["extra_layer_count"] == 1
+
+  baseline = {"text:decode": dict(metrics)}
+  assert cal.compare_baseline(baseline, {"text:decode": dict(metrics)}) == []
+
+  for field, bad_val in (
+    ("active_param_count_excl_embedding", 36_625_603_585),
+    ("kv_cache_elems_per_token", 35_137),
+    ("index_size_mismatch_ratio", 1.988257),
+    ("extra_layer_count", 0),
+    ("max_position_embeddings", 131072),
+  ):
+    drifted = dict(metrics)
+    drifted[field] = bad_val
+    errs = cal.compare_baseline(baseline, {"text:decode": drifted})
+    assert len(errs) == 1 and field in errs[0], f"expected drift on {field}, got {errs}"
+
+  assert "--strict-export" in cal.build_validate_args("ir.json", allow_draft=False)
+  assert "--strict-export" not in cal.build_validate_args("ir.json", allow_draft=True)

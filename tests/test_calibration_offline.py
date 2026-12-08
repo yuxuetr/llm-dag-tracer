@@ -808,3 +808,23 @@ def test_calibrate_script_locks_v013_metrics_and_strict_export() -> None:
 
   assert "--strict-export" in cal.build_validate_args("ir.json", allow_draft=False)
   assert "--strict-export" not in cal.build_validate_args("ir.json", allow_draft=True)
+
+  # T85: `--suite modelscope` isolates ModelScope cases without polluting HF `smoke`/`full`.
+  parsed_ms = cal.parse_args(["--suite", "modelscope"])
+  assert parsed_ms.suite == "modelscope"
+  sample_cases = [
+    {"id": "hf_s", "suite": "smoke", "modality": "llm"},
+    {"id": "hf_f", "suite": "full", "modality": "llm"},
+    {"id": "hf_g", "suite": "gated", "modality": "diffusion"},
+    {"id": "ms_1", "suite": "modelscope", "modality": "diffusion"},
+  ]
+  assert [c["id"] for c in cal.select_cases(sample_cases, suite="smoke", modalities=None, case_ids=None)] == ["hf_s"]
+  assert [c["id"] for c in cal.select_cases(sample_cases, suite="full", modalities=None, case_ids=None)] == ["hf_s", "hf_f"]
+  assert [c["id"] for c in cal.select_cases(sample_cases, suite="modelscope", modalities=None, case_ids=None)] == ["ms_1"]
+  assert [c["id"] for c in cal.select_cases(sample_cases, suite="all", modalities=None, case_ids=None)] == [
+    "hf_s",
+    "hf_f",
+    "hf_g",
+    "ms_1",
+  ]
+

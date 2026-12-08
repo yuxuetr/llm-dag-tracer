@@ -208,6 +208,8 @@ def select_cases(
       continue
     if suite == "gated" and case_suite != "gated":
       continue
+    if suite == "modelscope" and case_suite != "modelscope":
+      continue
     if modalities and case["modality"] not in modalities:
       continue
     if case_ids and case["id"] not in case_ids:
@@ -459,7 +461,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   )
   parser.add_argument(
     "--suite",
-    choices=("smoke", "full", "gated", "all"),
+    choices=("smoke", "full", "gated", "modelscope", "all"),
     default="smoke",
     help="Which calibration suite to execute (default: smoke; full includes smoke+full).",
   )

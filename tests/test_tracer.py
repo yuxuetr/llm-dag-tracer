@@ -551,3 +551,253 @@ def test_inlines_wrap_with_set_grad_enabled_subgraphs() -> None:
   assert not any("wrap_with_set_grad_enabled" in n.op for n in ds_mod.nodes)
   assert any("indexer" in n.namespace and n.op == "nn.Linear" for n in ds_mod.nodes)
   assert ds_mod.summary.full_flops == ds_aten.summary.full_flops
+
+
+def test_param_breakdown_and_active_param_counts() -> None:
+  """Verifies exact param_breakdown conservation, norm/router attribution, tie dedup, and folding parity."""
+  from transformers import Qwen3_5MoeTextConfig, Qwen3Config, T5Config
+
+  from llm_dag_tracer.tracer import _compute_active_param_counts
+
+  # 1. Dense untied Qwen3 (includes q_norm / k_norm deterministically in `norm`).
+  q3_cfg = Qwen3Config(
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    vocab_size=256,
+    tie_word_embeddings=False,
+    dtype="bfloat16",
+  )
+  q3_fold = trace_model(q3_cfg, seq_len=8, fold_layers=True)
+  q3_full = trace_model(q3_cfg, seq_len=8, fold_layers=False)
+  assert q3_fold.summary.param_breakdown is not None
+  assert q3_fold.summary.param_breakdown == q3_full.summary.param_breakdown
+  pb_q3 = q3_fold.summary.param_breakdown
+  assert pb_q3.total() == q3_fold.summary.full_param_count
+  assert pb_q3.embedding == 256 * 64
+  assert pb_q3.output_head == 256 * 64
+  assert pb_q3.norm == 4 * (16 + 16 + 64 + 64) + 64
+  assert pb_q3.moe_routed == 0
+  assert pb_q3.moe_shared == 0
+  assert pb_q3.router == 0
+  assert pb_q3.other == 0
+  assert q3_fold.summary.active_param_count_incl_embedding == q3_fold.summary.full_param_count
+  assert q3_fold.summary.active_param_count_excl_embedding == q3_fold.summary.full_param_count - pb_q3.embedding
+
+  # 2. Dense tied Qwen2: shared embed_tokens/lm_head counted once in `embedding`, `output_head == 0`.
+  q2_tied = trace_model(
+    Qwen2Config(
+      hidden_size=64,
+      intermediate_size=128,
+      num_hidden_layers=3,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      vocab_size=256,
+      tie_word_embeddings=True,
+      dtype="bfloat16",
+    ),
+    seq_len=8,
+    fold_layers=True,
+  )
+  pb_q2 = q2_tied.summary.param_breakdown
+  assert pb_q2 is not None
+  assert pb_q2.total() == q2_tied.summary.full_param_count
+  assert pb_q2.embedding == 256 * 64
+  assert pb_q2.output_head == 0
+  assert q2_tied.summary.active_param_count_incl_embedding == q2_tied.summary.full_param_count
+  assert q2_tied.summary.active_param_count_excl_embedding == q2_tied.summary.full_param_count - 256 * 64
+
+  # 3. Pure MoE Qwen3-MoE (folded vs unfolded exact 0-diff parity).
+  q3_moe_cfg = Qwen3MoeConfig(
+    hidden_size=64,
+    intermediate_size=128,
+    moe_intermediate_size=32,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_experts=8,
+    num_experts_per_tok=2,
+    decoder_sparse_step=1,
+    vocab_size=256,
+    dtype="bfloat16",
+  )
+  q3m_fold = trace_model(q3_moe_cfg, seq_len=8, fold_layers=True)
+  q3m_full = trace_model(q3_moe_cfg, seq_len=8, fold_layers=False)
+  assert q3m_fold.summary.param_breakdown is not None
+  assert q3m_fold.summary.param_breakdown == q3m_full.summary.param_breakdown
+  pb_q3m = q3m_fold.summary.param_breakdown
+  assert pb_q3m.total() == q3m_fold.summary.full_param_count
+  assert pb_q3m.dense_ffn == 0
+  assert pb_q3m.moe_shared == 0
+  assert pb_q3m.router == 4 * 8 * 64
+  assert pb_q3m.moe_routed == 4 * 8 * 3 * 64 * 32
+  expected_inactive = pb_q3m.moe_routed * (8 - 2) // 8
+  assert q3m_fold.summary.active_param_count_incl_embedding == q3m_fold.summary.full_param_count - expected_inactive
+  assert q3m_fold.summary.active_param_count_excl_embedding == (
+    q3m_fold.summary.full_param_count - expected_inactive - pb_q3m.embedding
+  )
+  assert q3m_fold.summary.active_param_count_incl_embedding == q3m_full.summary.active_param_count_incl_embedding
+
+  # 4. DeepSeek-V3 mini (mixed dense + MoE + shared expert + MLA sub-layer norms, folded vs unfolded).
+  ds_mini_cfg = DeepseekV3Config(
+    hidden_size=64,
+    intermediate_size=128,
+    moe_intermediate_size=32,
+    num_hidden_layers=5,
+    first_k_dense_replace=2,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    kv_lora_rank=16,
+    q_lora_rank=24,
+    qk_rope_head_dim=8,
+    v_head_dim=16,
+    qk_nope_head_dim=8,
+    n_routed_experts=8,
+    n_group=2,
+    topk_group=1,
+    num_experts_per_tok=2,
+    n_shared_experts=1,
+    vocab_size=256,
+    dtype="bfloat16",
+  )
+  ds_fold = trace_model(ds_mini_cfg, seq_len=8, fold_layers=True)
+  ds_full = trace_model(ds_mini_cfg, seq_len=8, fold_layers=False)
+  assert ds_fold.summary.param_breakdown is not None
+  assert ds_fold.summary.param_breakdown == ds_full.summary.param_breakdown
+  pb_ds = ds_fold.summary.param_breakdown
+  assert pb_ds.total() == ds_fold.summary.full_param_count
+  assert pb_ds.dense_ffn == 2 * 3 * 64 * 128
+  assert pb_ds.moe_shared == 3 * 3 * 64 * 32
+  assert pb_ds.moe_routed == 3 * 8 * 3 * 64 * 32
+  assert pb_ds.router == 3 * 8 * 64
+  assert pb_ds.norm == 5 * (24 + 16 + 64 + 64) + 64
+  assert pb_ds.other == 0
+
+  # 5. DeepSeek-V3 671B exact reference numbers.
+  ds_671b = trace_model(
+    DeepseekV3Config(
+      hidden_size=7168,
+      intermediate_size=18432,
+      moe_intermediate_size=2048,
+      num_hidden_layers=61,
+      first_k_dense_replace=3,
+      num_attention_heads=128,
+      num_key_value_heads=128,
+      kv_lora_rank=512,
+      q_lora_rank=1536,
+      qk_rope_head_dim=64,
+      v_head_dim=128,
+      qk_nope_head_dim=128,
+      n_routed_experts=256,
+      num_experts_per_tok=8,
+      n_shared_experts=1,
+      vocab_size=129280,
+      dtype="bfloat16",
+    ),
+    seq_len=8,
+    fold_layers=True,
+  )
+  assert ds_671b.summary.full_param_count == 671_026_404_352
+  assert ds_671b.summary.active_param_count_excl_embedding == 36_625_603_584
+  assert ds_671b.summary.active_param_count_incl_embedding == 37_552_282_624
+  pb_671b = ds_671b.summary.param_breakdown
+  assert pb_671b is not None
+  assert pb_671b.total() == 671_026_404_352
+  assert pb_671b.embedding == 926_679_040
+  assert pb_671b.output_head == 926_679_040
+  assert pb_671b.attention_or_ssm == 11_413_422_080
+  assert pb_671b.dense_ffn == 1_189_085_184
+  assert pb_671b.moe_routed == 653_908_770_816
+  assert pb_671b.moe_shared == 2_554_331_136
+  assert pb_671b.router == 106_430_464
+  assert pb_671b.norm == 1_006_592
+  assert pb_671b.other == 0
+
+  # 6. Hybrid GDN Qwen3.5 (dense + MoE with shared_expert_gate attributed to moe_shared).
+  q35 = trace_model(
+    Qwen3_5TextConfig(
+      hidden_size=64,
+      intermediate_size=128,
+      num_hidden_layers=4,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      head_dim=16,
+      linear_num_key_heads=2,
+      linear_num_value_heads=4,
+      linear_key_head_dim=16,
+      linear_value_head_dim=16,
+      linear_conv_kernel_dim=4,
+      layer_types=["linear_attention", "linear_attention", "linear_attention", "full_attention"],
+      vocab_size=256,
+      dtype="bfloat16",
+    ),
+    seq_len=8,
+    fold_layers=True,
+  )
+  assert q35.summary.param_breakdown is not None
+  assert q35.summary.param_breakdown.total() == q35.summary.full_param_count
+  assert q35.summary.param_breakdown.other == 0
+  assert q35.summary.param_breakdown.attention_or_ssm > 0
+
+  q35m = trace_model(
+    Qwen3_5MoeTextConfig(
+      hidden_size=64,
+      moe_intermediate_size=32,
+      shared_expert_intermediate_size=32,
+      num_hidden_layers=2,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      head_dim=16,
+      num_experts=4,
+      num_experts_per_tok=2,
+      linear_num_key_heads=2,
+      linear_num_value_heads=4,
+      linear_key_head_dim=16,
+      linear_value_head_dim=16,
+      linear_conv_kernel_dim=4,
+      layer_types=["linear_attention", "full_attention"],
+      vocab_size=256,
+      dtype="bfloat16",
+    ),
+    seq_len=8,
+    fold_layers=True,
+  )
+  pb_q35m = q35m.summary.param_breakdown
+  assert pb_q35m is not None
+  assert pb_q35m.total() == q35m.summary.full_param_count
+  assert pb_q35m.moe_shared == 2 * (3 * 64 * 32 + 64)
+  assert pb_q35m.router == 2 * 4 * 64
+  assert pb_q35m.other == 0
+
+  # 7. Untied Seq2Seq decoder classifies standalone lm_head as output_head (not other).
+  # Note: T5Config.__init__ resets tie_word_embeddings=True unless mutated on the instance.
+  t5_cfg = T5Config(
+    vocab_size=256,
+    d_model=64,
+    d_kv=16,
+    d_ff=128,
+    num_layers=2,
+    num_decoder_layers=2,
+    num_heads=4,
+  )
+  t5_cfg.tie_word_embeddings = False
+  t5_dec = trace_model(
+    t5_cfg,
+    component="decoder",
+    seq_len=8,
+    fold_layers=True,
+  )
+  pb_t5 = t5_dec.summary.param_breakdown
+  assert pb_t5 is not None
+  assert pb_t5.total() == t5_dec.summary.full_param_count
+  assert pb_t5.embedding == 256 * 64
+  assert pb_t5.output_head == 256 * 64
+  assert pb_t5.other == 0
+
+  # 8. Missing top-k on an MoE model yields None instead of guessing active params.
+  assert _compute_active_param_counts(1000, pb_q3m, 8, None) == (None, None)
+  assert _compute_active_param_counts(1000, pb_q3m, None, 2) == (None, None)
+  assert _compute_active_param_counts(1000, pb_q3m, 4, 8) == (None, None)

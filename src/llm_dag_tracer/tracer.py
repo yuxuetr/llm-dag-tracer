@@ -38,6 +38,7 @@ from llm_dag_tracer.schema import (
   GraphSummary,
   LayerFoldingInfo,
   OpNode,
+  ParamBreakdown,
   RepoEnrichment,
   TensorRole,
   TensorSpec,
@@ -666,6 +667,30 @@ def _inline_grad_mode_subgraphs(
       graph.erase_node(sub_attr_node)
 
 
+def _compute_active_param_counts(
+  full_param_count: int,
+  breakdown: ParamBreakdown | None,
+  num_experts: int | None,
+  num_experts_per_tok: int | None,
+) -> tuple[int | None, int | None]:
+  """Returns (active_excl_embedding, active_incl_embedding) from exact breakdown & MoE top-k."""
+  if breakdown is None:
+    return None, None
+  if breakdown.moe_routed == 0:
+    return full_param_count - breakdown.embedding, full_param_count
+  if (
+    num_experts is None
+    or num_experts <= 0
+    or num_experts_per_tok is None
+    or num_experts_per_tok <= 0
+    or num_experts_per_tok > num_experts
+  ):
+    return None, None
+  inactive_routed = (breakdown.moe_routed * (num_experts - num_experts_per_tok)) // num_experts
+  active_incl = full_param_count - inactive_routed
+  return active_incl - breakdown.embedding, active_incl
+
+
 def _extract_graph_ir(
   ep: torch.export.ExportedProgram,
   prepared: PreparedModel,
@@ -1045,6 +1070,12 @@ def _extract_graph_ir(
     traced_act_bytes += node.activation_bytes
     full_act_bytes += node.activation_bytes * scale
 
+  active_excl_emb, active_incl_emb = _compute_active_param_counts(
+    prepared.full_param_count,
+    prepared.param_breakdown,
+    prepared.metadata.num_experts,
+    prepared.metadata.num_experts_per_tok,
+  )
   summary = GraphSummary(
     num_nodes=len(nodes),
     num_ops=op_counter,
@@ -1053,6 +1084,9 @@ def _extract_graph_ir(
     traced_param_bytes=prepared.traced_param_bytes,
     full_param_count=prepared.full_param_count,
     full_param_bytes=prepared.full_param_bytes,
+    active_param_count_excl_embedding=active_excl_emb,
+    active_param_count_incl_embedding=active_incl_emb,
+    param_breakdown=prepared.param_breakdown,
     estimated_quantized_param_bytes=prepared.estimated_quantized_param_bytes,
     traced_flops=traced_flops,
     full_flops=full_flops,

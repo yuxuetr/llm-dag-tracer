@@ -578,8 +578,8 @@ def prepare_diffusers_transformers_component(
       )
 
   _cast_floating_params_inplace(model, target_dtype)
-  traced_count, traced_bytes, full_count, full_bytes, est_quant = compute_param_stats(
-    model, folding
+  traced_count, traced_bytes, full_count, full_bytes, est_quant, param_breakdown = (
+    compute_param_stats(model, folding)
   )
   move_buffers_to_meta(model)
 
@@ -627,6 +627,7 @@ def prepare_diffusers_transformers_component(
     estimated_quantized_param_bytes=est_quant,
     warnings=warnings,
     root_config=comp_cfg,
+    param_breakdown=param_breakdown,
   )
 
 
@@ -1752,8 +1753,8 @@ def prepare_diffusers_config_dict(
     if vae_role in ("encode", "decode")
     else model
   )
-  traced_count, traced_bytes, full_count, full_bytes, est_quant = compute_param_stats(
-    param_targets, folding
+  traced_count, traced_bytes, full_count, full_bytes, est_quant, param_breakdown = (
+    compute_param_stats(param_targets, folding)
   )
   move_buffers_to_meta(model)
 
@@ -1791,4 +1792,5 @@ def prepare_diffusers_config_dict(
     estimated_quantized_param_bytes=est_quant,
     warnings=[],
     root_config=None,
+    param_breakdown=param_breakdown,
   )

@@ -484,6 +484,40 @@ class RepoEnrichment(BaseModel):
   adapter: AdapterInfo | None = None
 
 
+class ParamBreakdown(BaseModel):
+  """Exact functional breakdown of `full_param_count` (`sum(buckets) == full_param_count`).
+
+  Shared/tied parameters (e.g. `embed_tokens` tied to `lm_head`) are deduplicated once into
+  `embedding` (`output_head` stays 0). All normalization weights (including sub-layer norms
+  such as `q_norm`/`k_norm` and MLA `q_a_layernorm`/`kv_a_layernorm`) are attributed
+  deterministically to `norm`, and MoE gating/router parameters to `router`.
+  """
+
+  embedding: int = 0
+  attention_or_ssm: int = 0
+  dense_ffn: int = 0
+  moe_routed: int = 0
+  moe_shared: int = 0
+  router: int = 0
+  norm: int = 0
+  output_head: int = 0
+  other: int = 0
+
+  def total(self) -> int:
+    """Returns the exact sum across all functional parameter buckets."""
+    return (
+      self.embedding
+      + self.attention_or_ssm
+      + self.dense_ffn
+      + self.moe_routed
+      + self.moe_shared
+      + self.router
+      + self.norm
+      + self.output_head
+      + self.other
+    )
+
+
 class GraphSummary(BaseModel):
   """Aggregate graph, parameter, and operator statistics."""
 
@@ -494,6 +528,9 @@ class GraphSummary(BaseModel):
   traced_param_bytes: int
   full_param_count: int
   full_param_bytes: int
+  active_param_count_excl_embedding: int | None = None
+  active_param_count_incl_embedding: int | None = None
+  param_breakdown: ParamBreakdown | None = None
   estimated_quantized_param_bytes: int | None = None
   actual_checkpoint_bytes: int | None = None
   traced_flops: int = 0

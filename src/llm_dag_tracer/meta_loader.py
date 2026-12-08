@@ -42,6 +42,7 @@ from llm_dag_tracer.schema import (
   LayerFoldingInfo,
   LayerGroupMapping,
   ModelMetadata,
+  ParamBreakdown,
   QuantizationInfo,
   TraceMode,
   find_folded_layer_segment,
@@ -930,6 +931,21 @@ def _get_num_experts(config: PretrainedConfig) -> int | None:
   return None
 
 
+def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
+  for attr in (
+    "num_experts_per_tok",
+    "experts_per_token",
+    "moe_topk",
+    "router_topk",
+    "num_selected_experts",
+    "moe_k",
+  ):
+    val = _safe_cfg_int(config, attr)
+    if val is not None and val > 0:
+      return val
+  return None
+
+
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
   model_type = str(_safe_cfg_getattr(config, "model_type", ""))
   # Standard T5/mT5/LongT5/Pop2Piano instantiate relative_attention_bias exclusively on block 0.
@@ -1453,20 +1469,242 @@ def _is_quantized_param(
   return not any(skip and skip in fqn for skip in quantization.modules_to_not_convert)
 
 
+_MOE_PARENT_TOKENS: frozenset[str] = frozenset({
+  "mlp",
+  "moe",
+  "block_sparse_moe",
+  "sparse_moe",
+  "feed_forward",
+  "ffn",
+  "moe_block",
+  "sparse_moe_block",
+  "experts_layer",
+})
+
+_EMBEDDING_TOKENS: frozenset[str] = frozenset({
+  "embed_tokens",
+  "embed_tokens_per_layer",
+  "embed_positions",
+  "embeddings",
+  "word_embeddings",
+  "position_embeddings",
+  "token_type_embeddings",
+  "tok_embeddings",
+  "wte",
+  "wpe",
+  "embed_in",
+  "patch_embed",
+  "patch_embedding",
+  "patch_embeddings",
+  "patch_projection",
+  "pos_embed",
+  "position_embedding",
+  "positional_embedding",
+  "shared",
+  "shared_embedding",
+  "embed_scale",
+  "embed_vision",
+  "embed_audio",
+})
+
+_EMBEDDING_LEAF_TOKENS: frozenset[str] = frozenset({
+  "position_embeddings",
+  "positional_embedding",
+  "pos_embed",
+  "cls_token",
+  "mask_token",
+  "dist_token",
+  "class_embedding",
+  "register_tokens",
+})
+
+_OUTPUT_HEAD_EXACT_TOKENS: frozenset[str] = frozenset({
+  "lm_head",
+  "embed_out",
+  "proj_out",
+  "logits_dense",
+  "classifier",
+  "ctc_head",
+})
+
+_OUTPUT_HEAD_SOFT_TOKENS: frozenset[str] = frozenset({
+  "head",
+  "score",
+  "cls",
+  "predictions",
+  "output_projection",
+  "decoder_head",
+  "action_head",
+})
+
+_ATTN_SSM_TOKENS: frozenset[str] = frozenset({
+  "self_attn",
+  "attn",
+  "attention",
+  "selfattention",
+  "encdecattention",
+  "cross_attn",
+  "encoder_attn",
+  "attn1",
+  "attn2",
+  "linear_attn",
+  "mamba",
+  "mamba2",
+  "ssm",
+  "temporal_mixer",
+  "spatial_attn",
+  "time_mix",
+  "rwkv",
+  "gated_delta_net",
+  "delta_net",
+  "gla",
+  "retnet",
+  "hyena",
+  "conv_mixer",
+  "short_conv",
+  "long_conv",
+  "recurrent",
+  "indexer",
+})
+
+_DENSE_FFN_TOKENS: frozenset[str] = frozenset({
+  "mlp",
+  "ffn",
+  "ff",
+  "feed_forward",
+  "feedforward",
+  "densereludense",
+  "densegatedactdense",
+  "intermediate",
+  "channel_mix",
+  "pwff",
+  "positionwise_feed_forward",
+  "pointwise_conv",
+  "feed_forward_1",
+  "feed_forward_2",
+  "residual_mlp",
+})
+
+_DENSE_FFN_PROJ_TOKENS: frozenset[str] = frozenset({
+  "gate_proj",
+  "up_proj",
+  "down_proj",
+  "gate_up_proj",
+  "fc1",
+  "fc2",
+  "wi",
+  "wo",
+  "wi_0",
+  "wi_1",
+  "w1",
+  "w2",
+  "w3",
+  "dense_h_to_4h",
+  "dense_4h_to_h",
+  "c_fc",
+})
+
+
+def _is_norm_segment(seg: str) -> bool:
+  if seg in ("norm", "ln", "ln_f", "ln_in", "ln_out", "ln_attn", "ln_mlp", "ln_q", "ln_k"):
+    return True
+  if (
+    "layernorm" in seg
+    or "layer_norm" in seg
+    or "rmsnorm" in seg
+    or "rms_norm" in seg
+    or "group_norm" in seg
+    or "groupnorm" in seg
+    or "batch_norm" in seg
+    or "batchnorm" in seg
+  ):
+    return True
+  if seg.endswith("_norm") or seg.startswith("norm_"):
+    return True
+  if seg.startswith("norm") and len(seg) > 4 and seg[4:].isdigit():
+    return True
+  return seg.startswith("ln") and len(seg) > 2 and (seg[2] == "_" or seg[2:].isdigit())
+
+
+def classify_param_bucket(fqn: str) -> str:
+  """Maps a parameter FQN deterministically into one of the 9 `ParamBreakdown` buckets."""
+  parts = [p.lower() for p in fqn.split(".") if p]
+  if not parts:
+    return "other"
+  mod_parts = parts[:-1]
+  leaf = parts[-1]
+  last_mod = mod_parts[-1] if mod_parts else ""
+
+  if last_mod and _is_norm_segment(last_mod):
+    return "norm"
+  if any(
+    p in ("shared_expert", "shared_experts", "shared_expert_gate", "shared_mlp", "shared_ffn")
+    or p.startswith("shared_expert")
+    for p in mod_parts
+  ):
+    return "moe_shared"
+  if any(p in ("experts", "local_experts", "routed_experts", "switch_mlp") for p in mod_parts):
+    return "moe_routed"
+  if any(p in ("router", "gate_network", "moe_gate") or p.endswith("_router") for p in mod_parts):
+    return "router"
+  if last_mod in ("gate", "wg") and any(p in _MOE_PARENT_TOKENS for p in mod_parts[:-1]):
+    return "router"
+  if any(p in _EMBEDDING_TOKENS for p in mod_parts) or leaf in _EMBEDDING_LEAF_TOKENS:
+    return "embedding"
+  if any(p in _OUTPUT_HEAD_EXACT_TOKENS for p in mod_parts):
+    return "output_head"
+  if any(
+    p in _ATTN_SSM_TOKENS
+    or p.endswith(("_attn", "_attention"))
+    or "self_attention" in p
+    or "cross_attention" in p
+    for p in mod_parts
+  ):
+    return "attention_or_ssm"
+  if "mixer" in mod_parts and last_mod not in _DENSE_FFN_PROJ_TOKENS:
+    return "attention_or_ssm"
+  if (
+    any(
+      p in _DENSE_FFN_TOKENS or p.startswith("ffn_") or p.endswith(("_mlp", "_ffn"))
+      for p in mod_parts
+    )
+    or last_mod in _DENSE_FFN_PROJ_TOKENS
+    or (len(mod_parts) >= 2 and mod_parts[-2] == "output" and last_mod == "dense")
+  ):
+    return "dense_ffn"
+  if any(p in _OUTPUT_HEAD_SOFT_TOKENS for p in mod_parts):
+    return "output_head"
+  return "other"
+
+
 def compute_param_stats(
-  model: nn.Module | Sequence[nn.Module],
+  model: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]],
   folding: LayerFoldingInfo,
   quantization: QuantizationInfo | None = None,
-) -> tuple[int, int, int, int, int | None]:
-  """Computes exact traced, full, and optional quantized (param_count, param_bytes) on meta.
+) -> tuple[int, int, int, int, int | None, ParamBreakdown]:
+  """Computes exact traced, full, optional quantized param stats, and functional breakdown.
 
-  Deduplicates shared/tied parameters (e.g. embed_tokens & lm_head) while
-  scaling each traced representative layer by its exact repeat_count.
+  Deduplicates shared/tied parameters (e.g. embed_tokens & lm_head, crediting tied pairs to
+  `embedding` regardless of module traversal order) while scaling each traced representative
+  layer by its exact repeat_count. Guarantees `breakdown.total() == full_param_count`.
   """
-  modules: Sequence[nn.Module] = (
-    [model] if isinstance(model, nn.Module) else list(model)
+  targets: list[tuple[str, nn.Module]] = (
+    [("", model)]
+    if isinstance(model, nn.Module)
+    else [item if isinstance(item, tuple) else ("", item) for item in model]
   )
-  seen_ids: set[int] = set()
+  seen_bucket: dict[int, tuple[str, int]] = {}
+  buckets: dict[str, int] = {
+    "embedding": 0,
+    "attention_or_ssm": 0,
+    "dense_ffn": 0,
+    "moe_routed": 0,
+    "moe_shared": 0,
+    "router": 0,
+    "norm": 0,
+    "output_head": 0,
+    "other": 0,
+  }
   traced_count = 0
   traced_bytes = 0
   full_count = 0
@@ -1484,8 +1722,9 @@ def compute_param_stats(
       if tok not in _FOLDABLE_LAYER_TOKENS:
         tok = None
       traced_per_token[tok] = traced_per_token.get(tok, 0) + 1
-    for mod in modules:
-      for fqn, _ in mod.named_parameters():
+    for fqn_prefix, mod in targets:
+      for raw_fqn, _ in mod.named_parameters():
+        fqn = f"{fqn_prefix}.{raw_fqn}" if fqn_prefix else raw_fqn
         seg = find_folded_layer_segment(fqn)
         if seg is None:
           continue
@@ -1496,12 +1735,18 @@ def compute_param_stats(
         if layer_idx >= expected:
           unfolded_prefixes.add(prefix)
 
-  for mod in modules:
-    for fqn, param in mod.named_parameters():
+  for fqn_prefix, mod in targets:
+    for raw_fqn, param in mod.named_parameters(remove_duplicate=False):
+      fqn = f"{fqn_prefix}.{raw_fqn}" if fqn_prefix else raw_fqn
+      bucket = classify_param_bucket(fqn)
       pid = id(param)
-      if pid in seen_ids:
+      prev = seen_bucket.get(pid)
+      if prev is not None:
+        if prev[0] == "output_head" and bucket == "embedding":
+          buckets["output_head"] -= prev[1]
+          buckets["embedding"] += prev[1]
+          seen_bucket[pid] = ("embedding", prev[1])
         continue
-      seen_ids.add(pid)
       shape = list(param.shape)
       dtype = normalize_dtype(param.dtype)
       numel = tensor_numel(shape)
@@ -1514,8 +1759,11 @@ def compute_param_stats(
         seg = find_folded_layer_segment(fqn)
         if seg is not None and seg[0] not in unfolded_prefixes:
           scale = lookup_folded_repeat(folding, seg[2], seg[1])
-      full_count += numel * scale
+      scaled_numel = numel * scale
+      full_count += scaled_numel
       full_bytes += nbytes * scale
+      buckets[bucket] += scaled_numel
+      seen_bucket[pid] = (bucket, scaled_numel)
 
       if quantization is not None and quant_bits is not None:
         if _is_quantized_param(fqn, shape, quantization):
@@ -1525,7 +1773,14 @@ def compute_param_stats(
         quant_bytes_acc += param_q_bytes * scale
 
   estimated_quant_bytes = quant_bytes_acc if quant_bits is not None else None
-  return traced_count, traced_bytes, full_count, full_bytes, estimated_quant_bytes
+  return (
+    traced_count,
+    traced_bytes,
+    full_count,
+    full_bytes,
+    estimated_quant_bytes,
+    ParamBreakdown(**buckets),
+  )
 
 
 def build_model_metadata(
@@ -1606,7 +1861,7 @@ def build_model_metadata(
     head_dim=head_dim,
     intermediate_size=intermediate_size,
     num_experts=_get_num_experts(original_config),
-    num_experts_per_tok=_safe_cfg_int(original_config, "num_experts_per_tok"),
+    num_experts_per_tok=_get_num_experts_per_tok(original_config),
     layer_types=layer_types,
     quantization=quantization,
   )
@@ -2893,6 +3148,7 @@ class PreparedModel:
   estimated_quantized_param_bytes: int | None
   warnings: list[str]
   root_config: PretrainedConfig | None = None
+  param_breakdown: ParamBreakdown | None = None
 
 
 def _resolve_kv_head_dims(
@@ -3223,7 +3479,7 @@ def prepare_meta_model(
     if h_size is not None and n_heads is not None and n_heads > 0 and h_size % n_heads == 0:
       traced_cfg.head_dim = h_size // n_heads
 
-  param_targets: nn.Module | Sequence[nn.Module]
+  param_targets: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]]
   with init_params_on_meta():
     if resolved_component in ("text", "action_expert"):
       auto_order = (
@@ -3329,14 +3585,12 @@ def prepare_meta_model(
         if hasattr(model, "get_decoder")
         else getattr(model, "decoder", model)
       )
-      dec_subs: list[nn.Module] = [dec_mod]
-      proj = (
-        getattr(model, "proj_out", None)
-        or getattr(model, "lm_head", None)
-        or getattr(model, "logits_dense", None)
-      )
-      if isinstance(proj, nn.Module):
-        dec_subs.append(proj)
+      dec_subs: list[nn.Module | tuple[str, nn.Module]] = [dec_mod]
+      for proj_attr in ("proj_out", "lm_head", "logits_dense"):
+        proj = getattr(model, proj_attr, None)
+        if isinstance(proj, nn.Module):
+          dec_subs.append((proj_attr, proj))
+          break
       param_targets = dec_subs
     elif resolved_component == "decoder":
       if str(getattr(traced_cfg, "model_type", "")) == "musicgen_decoder":
@@ -3407,6 +3661,7 @@ def prepare_meta_model(
     full_count,
     full_bytes,
     estimated_quant_bytes,
+    param_breakdown,
   ) = compute_param_stats(param_targets, folding, quantization=quantization)
   move_buffers_to_meta(model)
 
@@ -3450,6 +3705,7 @@ def prepare_meta_model(
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
       root_config=root_cfg,
+      param_breakdown=param_breakdown,
     )
 
   if resolved_component in ("audio", "audio_encoder", "encoder"):
@@ -3474,6 +3730,7 @@ def prepare_meta_model(
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
       root_config=root_cfg,
+      param_breakdown=param_breakdown,
     )
 
   if resolved_component == "text_encoder":
@@ -3495,6 +3752,7 @@ def prepare_meta_model(
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
       root_config=root_cfg,
+      param_breakdown=param_breakdown,
     )
 
   if is_seq2seq_decoder:
@@ -3541,6 +3799,7 @@ def prepare_meta_model(
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
       root_config=root_cfg,
+      param_breakdown=param_breakdown,
     )
 
   if resolved_component == "decoder":
@@ -3566,6 +3825,7 @@ def prepare_meta_model(
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
       root_config=root_cfg,
+      param_breakdown=param_breakdown,
     )
 
   if resolved_component == "vision":
@@ -3626,6 +3886,7 @@ def prepare_meta_model(
           estimated_quantized_param_bytes=estimated_quant_bytes,
           warnings=warnings,
           root_config=root_cfg,
+          param_breakdown=param_breakdown,
         )
 
       grid_thw_cpu = torch.tensor(
@@ -3651,6 +3912,7 @@ def prepare_meta_model(
         estimated_quantized_param_bytes=estimated_quant_bytes,
         warnings=warnings,
         root_config=root_cfg,
+        param_breakdown=param_breakdown,
       )
 
     if "pixel_attention_mask" in sig_params and "spatial_shapes" in sig_params:
@@ -3683,6 +3945,7 @@ def prepare_meta_model(
         estimated_quantized_param_bytes=estimated_quant_bytes,
         warnings=warnings,
         root_config=root_cfg,
+        param_breakdown=param_breakdown,
       )
 
     if "flattened_patches" in sig_params and "pixel_values" not in sig_params:
@@ -3719,6 +3982,7 @@ def prepare_meta_model(
         estimated_quantized_param_bytes=estimated_quant_bytes,
         warnings=warnings,
         root_config=root_cfg,
+        param_breakdown=param_breakdown,
       )
 
     image_size = getattr(traced_cfg, "image_size", None)
@@ -3789,6 +4053,7 @@ def prepare_meta_model(
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
       root_config=root_cfg,
+      param_breakdown=param_breakdown,
     )
 
   if mode == "decode":
@@ -3824,6 +4089,7 @@ def prepare_meta_model(
       estimated_quantized_param_bytes=estimated_quant_bytes,
       warnings=warnings,
       root_config=root_cfg,
+      param_breakdown=param_breakdown,
     )
 
   input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
@@ -3844,4 +4110,5 @@ def prepare_meta_model(
     estimated_quantized_param_bytes=estimated_quant_bytes,
     warnings=warnings,
     root_config=root_cfg,
+    param_breakdown=param_breakdown,
   )

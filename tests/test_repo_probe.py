@@ -6,6 +6,7 @@ import json
 import struct
 from pathlib import Path
 
+import pytest
 from transformers import DeepseekV3Config, Qwen2Config
 
 from llm_dag_tracer.repo_probe import (
@@ -557,3 +558,136 @@ def test_extra_layer_stats_and_index_size_mismatch_ratio(tmp_path: Path) -> None
   assert len(audit_partial.extra_layer_stats) == 1
   assert audit_partial.extra_layer_stats[0].tensor_count == 3
   assert audit_partial.extra_layer_stats[0].non_aux_param_count == 0
+
+
+def test_remote_no_enrich_dispatches_non_transformers_repos(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """Verifies --no-enrich still dispatches remote diffusers, lerobot, and peft_adapter repos."""
+  from llm_dag_tracer import diffusers_loader, lerobot_loader
+  from llm_dag_tracer import tracer as tracer_mod
+  from llm_dag_tracer.repo_probe import RepoProbeResult
+
+  # Create real minimal local base Qwen2 dir so tracing completes end-to-end offline.
+  base_cfg = Qwen2Config(
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=1,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    dtype="bfloat16",
+  )
+  base_dir = tmp_path / "base_qwen"
+  base_dir.mkdir()
+  (base_dir / "config.json").write_text(base_cfg.to_json_string(), encoding="utf-8")
+
+  def _forbid_enrich(*_args: object, **_kwargs: object) -> object:
+    raise AssertionError("enrich_graph_ir must not be called when enrich=False")
+
+  def _forbid_adapter_info(*_args: object, **_kwargs: object) -> object:
+    raise AssertionError("load_adapter_info (and safetensors header read) must not run when enrich=False")
+
+  monkeypatch.setattr(tracer_mod, "enrich_graph_ir", _forbid_enrich)
+  monkeypatch.setattr(tracer_mod, "load_adapter_info", _forbid_adapter_info)
+
+  real_probe = tracer_mod.probe_repository
+  real_read_json = tracer_mod.read_repo_json
+  dispatched: list[tuple[str, str]] = []
+  read_files: list[str] = []
+
+  def _fake_probe(source: str | Path, *, timeout: float = 15.0) -> RepoProbeResult:
+    s = str(source)
+    if s == "remote-org/mock-diffusers":
+      return RepoProbeResult(
+        repo_kind="diffusers",
+        source=s,
+        is_local=False,
+        local_dir=None,
+        files=frozenset({"model_index.json", "transformer/config.json"}),
+        pipeline_class="MockPipeline",
+        diffusers_components={"transformer": "diffusers.MockTransformer"},
+      )
+    if s == "remote-org/mock-lerobot":
+      return RepoProbeResult(
+        repo_kind="lerobot",
+        source=s,
+        is_local=False,
+        local_dir=None,
+        files=frozenset({"config.json", "model.safetensors"}),
+        pipeline_class="lerobot.vqbet",
+        lerobot_policy_type="vqbet",
+      )
+    if s == "remote-org/mock-lora":
+      return RepoProbeResult(
+        repo_kind="peft_adapter",
+        source=s,
+        is_local=False,
+        local_dir=None,
+        files=frozenset({"adapter_config.json", "adapter_model.safetensors"}),
+      )
+    if s == "remote-org/offline-llm":
+      raise OSError("network offline")
+    return real_probe(source, timeout=timeout)
+
+  def _fake_read_json(probe: RepoProbeResult, filename: str, *, timeout: float = 15.0) -> dict[str, object] | None:
+    read_files.append(f"{probe.source}:{filename}")
+    if probe.source == "remote-org/mock-lora" and filename == "adapter_config.json":
+      return {"peft_type": "LORA", "base_model_name_or_path": str(base_dir)}
+    return real_read_json(probe, filename, timeout=timeout)
+
+  def _fake_prepare_diffusers(probe: RepoProbeResult, **_kwargs: object) -> tuple[object, str]:
+    dispatched.append(("diffusers", probe.source))
+    return tracer_mod.prepare_meta_model(base_cfg, seq_len=4), "transformer"
+
+  def _fake_prepare_lerobot(probe: RepoProbeResult, **_kwargs: object) -> object:
+    dispatched.append(("lerobot", probe.source))
+    return tracer_mod.prepare_meta_model(base_cfg, seq_len=4)
+
+  monkeypatch.setattr(tracer_mod, "probe_repository", _fake_probe)
+  monkeypatch.setattr(tracer_mod, "read_repo_json", _fake_read_json)
+  monkeypatch.setattr(diffusers_loader, "prepare_diffusers_model", _fake_prepare_diffusers)
+  monkeypatch.setattr(lerobot_loader, "prepare_lerobot_model", _fake_prepare_lerobot)
+
+  # 1. Remote Diffusers with enrich=False dispatches to prepare_diffusers_model.
+  ir_diff = trace_model("remote-org/mock-diffusers", seq_len=4, enrich=False)
+  assert ir_diff.enrichment is None
+  assert ("diffusers", "remote-org/mock-diffusers") in dispatched
+
+  # 2. Remote LeRobot with enrich=False dispatches to prepare_lerobot_model.
+  ir_lr = trace_model("remote-org/mock-lerobot", seq_len=4, enrich=False)
+  assert ir_lr.enrichment is None
+  assert ("lerobot", "remote-org/mock-lerobot") in dispatched
+
+  # 3. Remote PEFT adapter with enrich=False resolves base_model via adapter_config.json without safetensors reads.
+  ir_lora = trace_model("remote-org/mock-lora", seq_len=4, enrich=False)
+  assert ir_lora.enrichment is None
+  assert ir_lora.model.model_id == "remote-org/mock-lora"
+  assert "remote-org/mock-lora:adapter_config.json" in read_files
+
+  # 4. With explicit base_model override, adapter_config.json isn't even fetched under enrich=False.
+  read_files.clear()
+  ir_lora_ovr = trace_model("remote-org/mock-lora", base_model=base_dir, seq_len=4, enrich=False)
+  assert ir_lora_ovr.enrichment is None
+  assert ir_lora_ovr.model.model_id == "remote-org/mock-lora"
+  assert read_files == []
+
+  # 5. Co-located adapter_config.json + preprocessor_config.json on transformers repo stay untouched when enrich=False.
+  (base_dir / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}), encoding="utf-8")
+  (base_dir / "preprocessor_config.json").write_text(json.dumps({"sampling_rate": 16000}), encoding="utf-8")
+  ir_coloc = trace_model(base_dir, component="auto", seq_len=4, enrich=False)
+  assert ir_coloc.enrichment is None
+  assert not any("preprocessor_config.json" in item for item in read_files)
+
+  # 6. Offline remote probe failure under enrich=False falls back silently to cached config loader.
+  real_prepare_meta = tracer_mod.prepare_meta_model
+
+  def _fake_prepare_cached(source: object, **kwargs: object) -> object:
+    if source == "remote-org/offline-llm":
+      return real_prepare_meta(base_cfg, seq_len=4)
+    return real_prepare_meta(source, **kwargs)  # type: ignore[arg-type]
+
+  monkeypatch.setattr(tracer_mod, "prepare_meta_model", _fake_prepare_cached)
+  ir_offline = trace_model("remote-org/offline-llm", seq_len=4, enrich=False)
+  assert ir_offline.enrichment is None
+  assert not any("Skipped repository enrichment" in w for w in ir_offline.trace.warnings)

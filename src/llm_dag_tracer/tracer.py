@@ -1233,30 +1233,6 @@ def _should_probe_source(model_source: str | Path | dict[str, Any] | PretrainedC
   return True
 
 
-def _is_local_special_repo_source(model_source: str | Path) -> bool:
-  """Returns True for local Diffusers (`model_index.json`) or LeRobot policy directories."""
-  path = Path(str(model_source)).expanduser()
-  if path.is_file() and path.name == "model_index.json":
-    return True
-  local_dir = path if path.is_dir() else (path.parent if path.is_file() else None)
-  if local_dir is None:
-    return False
-  if (local_dir / "model_index.json").is_file():
-    return True
-  cfg_path = local_dir / "config.json"
-  if cfg_path.is_file():
-    import json
-
-    from llm_dag_tracer.repo_probe import is_lerobot_config_dict
-
-    try:
-      data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-      return False
-    return isinstance(data, dict) and is_lerobot_config_dict(data) is not None
-  return False
-
-
 def trace_model(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   *,
@@ -1290,28 +1266,39 @@ def trace_model(
 
     can_probe = _should_probe_source(model_source) and isinstance(model_source, (str, Path))
     should_probe = enrich and can_probe
-    need_dispatch_probe = can_probe and (
-      should_probe or _is_local_special_repo_source(model_source)
-    )
-    if need_dispatch_probe and isinstance(model_source, (str, Path)):
+    # Always run lightweight file-list classification (`probe_repository`) so remote and local
+    # diffusers / lerobot / peft_adapter repos dispatch accurately even under `enrich=False`,
+    # while skipping safetensors headers and tokenizer/preprocessor/generation metadata.
+    if can_probe and isinstance(model_source, (str, Path)):
       try:
         probe = probe_repository(model_source)
       except (HfHubHTTPError, OSError, ValueError) as exc:
-        probe_warnings.append(f"Skipped repository enrichment ({exc}).")
+        if should_probe:
+          probe_warnings.append(f"Skipped repository enrichment ({exc}).")
       else:
         if probe.repo_kind == "gguf" or probe.is_jax_only:
           raise ValueError(format_unsupported_repo_error(probe))
         if probe.repo_kind in ("diffusers", "lerobot"):
           base_probe = probe
-        elif "adapter_config.json" in probe.files:
-          adapter_info, adapter_files, adapter_warns = load_adapter_info(probe)
-          probe_warnings.extend(adapter_warns)
+        elif probe.repo_kind == "peft_adapter" or (
+          should_probe and "adapter_config.json" in probe.files
+        ):
+          if should_probe:
+            adapter_info, adapter_files, adapter_warns = load_adapter_info(probe)
+            probe_warnings.extend(adapter_warns)
           if probe.repo_kind == "peft_adapter":
-            resolved_base = (
-              base_model
-              if base_model is not None
-              else (adapter_info.base_model_name_or_path if adapter_info else None)
-            )
+            resolved_base: str | Path | None = base_model
+            if resolved_base is None:
+              if adapter_info is not None:
+                resolved_base = adapter_info.base_model_name_or_path
+              else:
+                raw_adapter = read_repo_json(probe, "adapter_config.json")
+                raw_base = (
+                  raw_adapter.get("base_model_name_or_path")
+                  if isinstance(raw_adapter, dict)
+                  else None
+                )
+                resolved_base = raw_base.strip() if isinstance(raw_base, str) and raw_base.strip() else None
             if not resolved_base:
               raise ValueError(
                 f"PEFT adapter '{probe.source}' does not declare 'base_model_name_or_path'; "
@@ -1326,7 +1313,8 @@ def trace_model(
             try:
               base_probe = probe_repository(resolved_base)
             except (HfHubHTTPError, OSError, ValueError) as exc:
-              probe_warnings.append(f"Skipped base model enrichment ({exc}).")
+              if should_probe:
+                probe_warnings.append(f"Skipped base model enrichment ({exc}).")
           else:
             base_probe = probe
         else:
@@ -1363,7 +1351,8 @@ def trace_model(
     else:
       raw_preprocessor: dict[str, Any] | None = None
       if (
-        base_probe is not None
+        should_probe
+        and base_probe is not None
         and "preprocessor_config.json" in base_probe.files
         and component in ("audio", "audio_encoder", "audio_decoder", "encoder", "decoder", "auto")
       ):

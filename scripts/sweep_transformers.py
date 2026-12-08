@@ -5,17 +5,22 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import contextlib
 import io
 import json
 import re
 import signal
+import subprocess
+import sys
 import time
 import warnings
 from pathlib import Path
 from typing import Any
 
 from llm_dag_tracer import list_builtin_architectures, resolve_builtin_arch_config, trace_model
+
+_WORKER_RESULT_PREFIX = "__SWEEP_RESULT__"
 
 _CONFIG_FIELD_PATTERNS = (
   "not nonetype",
@@ -97,12 +102,23 @@ def render_markdown(report: dict[str, Any]) -> str:
     f"- `PASS`: **{s['pass']}** (`{100.0 * s['pass'] / max(1, s['total']):.1f}%`, `export_non_strict={s['export_non_strict']}`, `draft_export={s['draft_export']}`, `dynamic_dims={s['dynamic_dims']}`)",
     f"- `NEED_CONFIG_FIELD`: **{s['need_config_field']}**",
     f"- `UNSUPPORTED_OP`: **{s['unsupported_op']}**",
+  ]
+  if s.get("crashes", 0) > 0:
+    lines.append(f"- `CRASH`: **{s['crashes']}**")
+  fp = s.get("fold_parity")
+  if isinstance(fp, dict):
+    lines.append(
+      f"- Fold parity (`fold` vs `unfold`): checked=**{fp['checked']}**, "
+      f"ok=**{fp['ok']}**, mismatches=**{fp['mismatches']}**, "
+      f"errors=**{fp['errors']}**, skipped=**{fp['skipped']}**"
+    )
+  lines.extend([
     "",
     "## Failure Clusters (count desc)",
     "",
     "| Count | Status | Pattern | Sample `model_type`s |",
     "| ---: | --- | --- | --- |",
-  ]
+  ])
   for cl in report["failure_clusters"]:
     samples = ", ".join(f"`{m}`" for m in cl["models"][:8])
     extra = f" (+{len(cl['models']) - 8})" if len(cl["models"]) > 8 else ""
@@ -131,6 +147,35 @@ def render_markdown(report: dict[str, Any]) -> str:
       continue
     err = (row.get("error") or "").replace("|", "\\|")
     lines.append(f"| `{row['model_type']}` | `{row['class_name']}` | `{row['status']}` | `{err}` |")
+
+  parity_issues = [
+    row
+    for row in report["results"]
+    if row.get("fold_parity_status") in ("MISMATCH", "ERROR")
+  ]
+  if parity_issues:
+    lines.extend([
+      "",
+      "## Fold Parity Issues",
+      "",
+      "| `model_type` | `class_name` | Layers | Status | `param_diff` | `flops_diff` | Detail |",
+      "| --- | --- | :---: | --- | ---: | ---: | --- |",
+    ])
+    for row in parity_issues:
+      layers = f"{row.get('traced_num_layers', '?')}/{row.get('original_num_layers', '?')}"
+      p_status = row["fold_parity_status"]
+      if p_status == "MISMATCH":
+        p_diff = f"{int(row.get('param_diff', 0)):+d}"
+        f_diff = f"{int(row.get('flops_diff', 0)):+d}"
+        detail = "-"
+      else:
+        p_diff = "-"
+        f_diff = "-"
+        detail = f"`{(row.get('fold_parity_error') or '').replace('|', chr(92) + '|')}`"
+      lines.append(
+        f"| `{row['model_type']}` | `{row['class_name']}` | {layers} | "
+        f"`{p_status}` | {p_diff} | {f_diff} | {detail} |"
+      )
 
   return "\n".join(lines) + "\n"
 
@@ -198,6 +243,202 @@ def render_multi_family_markdown(bundle: dict[str, Any]) -> str:
   return "\n".join(lines) + "\n"
 
 
+def _trace_single_entry(
+  mt: str,
+  cls_name: str,
+  entry_family: str,
+  *,
+  mode: str,
+  component: str,
+  granularity: str,
+  seq_len: int,
+  cache_len: int,
+  fold_layers: bool,
+  timeout: int,
+  check_fold_parity: bool = False,
+  parity_max_layers: int = 0,
+) -> tuple[dict[str, Any], str | None]:
+  one_t0 = time.monotonic()
+  with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    try:
+      with (
+        _time_limit(timeout),
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+      ):
+        cfg, _ = resolve_builtin_arch_config(mt, family=entry_family)  # type: ignore[arg-type]
+        ir = trace_model(
+          cfg,
+          mode=mode,  # type: ignore[arg-type]
+          component=component,
+          granularity=granularity,  # type: ignore[arg-type]
+          seq_len=seq_len,
+          cache_len=cache_len,
+          fold_layers=fold_layers,
+          enrich=False,
+        )
+      has_dyn = any(-1 in t.shape for n in ir.nodes for t in n.outputs)
+      row: dict[str, Any] = {
+        "model_type": mt,
+        "class_name": cls_name,
+        "component": ir.model.component,
+        "status": "PASS",
+        "export_strategy": ir.trace.export_strategy,
+        "has_dynamic_dims": has_dyn,
+        "folded": ir.layer_folding.folded,
+        "original_num_layers": ir.layer_folding.original_num_layers,
+        "traced_num_layers": ir.layer_folding.traced_num_layers,
+        "num_ops": ir.summary.num_ops,
+        "full_param_count": ir.summary.full_param_count,
+        "full_flops": ir.summary.full_flops,
+        "op_counts": dict(ir.summary.op_counts),
+      }
+      if check_fold_parity and ir.layer_folding.folded:
+        if parity_max_layers > 0 and ir.layer_folding.original_num_layers > parity_max_layers:
+          row["fold_parity_status"] = "SKIPPED"
+        else:
+          try:
+            with (
+              _time_limit(timeout),
+              contextlib.redirect_stdout(io.StringIO()),
+              contextlib.redirect_stderr(io.StringIO()),
+            ):
+              cfg_unfolded, _ = resolve_builtin_arch_config(mt, family=entry_family)  # type: ignore[arg-type]
+              unfolded = trace_model(
+                cfg_unfolded,
+                mode=mode,  # type: ignore[arg-type]
+                component=component,
+                granularity=granularity,  # type: ignore[arg-type]
+                seq_len=seq_len,
+                cache_len=cache_len,
+                fold_layers=False,
+                enrich=False,
+              )
+            p_diff = ir.summary.full_param_count - unfolded.summary.full_param_count
+            f_diff = ir.summary.full_flops - unfolded.summary.full_flops
+            row["param_diff"] = p_diff
+            row["flops_diff"] = f_diff
+            row["fold_parity_status"] = "OK" if (p_diff == 0 and f_diff == 0) else "MISMATCH"
+          except Exception as pexc:  # noqa: BLE001
+            row["fold_parity_status"] = "ERROR"
+            row["fold_parity_error"] = _signature(pexc)
+      row["elapsed_s"] = round(time.monotonic() - one_t0, 3)
+      return row, None
+    except Exception as exc:  # noqa: BLE001
+      status = _classify_failure(exc)
+      row = {
+        "model_type": mt,
+        "class_name": cls_name,
+        "status": status,
+        "error": _signature(exc),
+        "elapsed_s": round(time.monotonic() - one_t0, 3),
+      }
+      return row, _normalized_cluster_key(exc)
+
+
+def _parse_worker_subprocess_result(
+  mt: str,
+  cls_name: str,
+  *,
+  returncode: int,
+  stdout: str,
+  elapsed_s: float,
+) -> tuple[dict[str, Any], str | None]:
+  if returncode != 0:
+    msg = f"SubprocessCrash: worker exited with code {returncode}"
+    return (
+      {
+        "model_type": mt,
+        "class_name": cls_name,
+        "status": "UNSUPPORTED_OP",
+        "crashed": True,
+        "error": msg,
+        "elapsed_s": round(elapsed_s, 3),
+      },
+      msg,
+    )
+  for line in reversed(stdout.splitlines()):
+    if line.startswith(_WORKER_RESULT_PREFIX):
+      payload = json.loads(line[len(_WORKER_RESULT_PREFIX) :])
+      return payload["row"], payload.get("cluster")
+  msg = "SubprocessCrash: worker emitted no result JSON"
+  return (
+    {
+      "model_type": mt,
+      "class_name": cls_name,
+      "status": "UNSUPPORTED_OP",
+      "crashed": True,
+      "error": msg,
+      "elapsed_s": round(elapsed_s, 3),
+    },
+    msg,
+  )
+
+
+def _trace_single_entry_subprocess(
+  mt: str,
+  cls_name: str,
+  entry_family: str,
+  *,
+  mode: str,
+  component: str,
+  granularity: str,
+  seq_len: int,
+  cache_len: int,
+  fold_layers: bool,
+  timeout: int,
+  check_fold_parity: bool,
+  parity_max_layers: int,
+) -> tuple[dict[str, Any], str | None]:
+  spec = {
+    "mt": mt,
+    "cls_name": cls_name,
+    "entry_family": entry_family,
+    "mode": mode,
+    "component": component,
+    "granularity": granularity,
+    "seq_len": seq_len,
+    "cache_len": cache_len,
+    "fold_layers": fold_layers,
+    "timeout": timeout,
+    "check_fold_parity": check_fold_parity,
+    "parity_max_layers": parity_max_layers,
+  }
+  # Allow generous wall headroom for interpreter startup + optional unfolded parity trace.
+  proc_timeout: float | None = None
+  if timeout > 0:
+    proc_timeout = float(timeout * (2 if check_fold_parity else 1) + 20)
+  t0 = time.monotonic()
+  try:
+    proc = subprocess.run(
+      [sys.executable, str(Path(__file__).resolve()), "--_worker-spec", json.dumps(spec)],
+      capture_output=True,
+      text=True,
+      timeout=proc_timeout,
+      check=False,
+    )
+  except subprocess.TimeoutExpired:
+    cluster = "TimeoutExpired: subprocess timed out"
+    return (
+      {
+        "model_type": mt,
+        "class_name": cls_name,
+        "status": "UNSUPPORTED_OP",
+        "error": f"{cluster} after {proc_timeout:.0f}s",
+        "elapsed_s": round(time.monotonic() - t0, 3),
+      },
+      cluster,
+    )
+  return _parse_worker_subprocess_result(
+    mt,
+    cls_name,
+    returncode=proc.returncode,
+    stdout=proc.stdout,
+    elapsed_s=time.monotonic() - t0,
+  )
+
+
 def _sweep_family(
   family: str,
   *,
@@ -211,6 +452,10 @@ def _sweep_family(
   limit: int,
   transformers_version: str,
   torch_version: str,
+  use_subprocess: bool = False,
+  workers: int = 1,
+  check_fold_parity: bool = False,
+  parity_max_layers: int = 0,
 ) -> dict[str, Any]:
   raw_entries = list_builtin_architectures(family=family)  # type: ignore[arg-type]
   seen_mt: set[str] = set()
@@ -231,67 +476,56 @@ def _sweep_family(
   counts = collections.Counter()
   strategies = collections.Counter()
   dyn_count = 0
+  crash_count = 0
+  parity_counts = collections.Counter()
 
   t0 = time.monotonic()
-  with warnings.catch_warnings():
-    warnings.simplefilter("ignore")
-    for entry in entries:
-      mt = entry["model_type"]
-      cls_name = entry["class_name"]
-      entry_family = family if family != "all" else entry["families"][0]
-      one_t0 = time.monotonic()
-      try:
-        with (
-          _time_limit(timeout),
-          contextlib.redirect_stdout(io.StringIO()),
-          contextlib.redirect_stderr(io.StringIO()),
-        ):
-          cfg, _ = resolve_builtin_arch_config(mt, family=entry_family)  # type: ignore[arg-type]
-          ir = trace_model(
-            cfg,
-            mode=mode,  # type: ignore[arg-type]
-            component=component,
-            granularity=granularity,  # type: ignore[arg-type]
-            seq_len=seq_len,
-            cache_len=cache_len,
-            fold_layers=fold_layers,
-            enrich=False,
-          )
-        has_dyn = any(-1 in t.shape for n in ir.nodes for t in n.outputs)
-        if has_dyn:
-          dyn_count += 1
-        counts["PASS"] += 1
-        strategies[ir.trace.export_strategy] += 1
-        for op_name, cnt in ir.summary.op_counts.items():
-          op_total_nodes[op_name] += cnt
-          op_arch_count[op_name] += 1
-        results.append({
-          "model_type": mt,
-          "class_name": cls_name,
-          "component": ir.model.component,
-          "status": "PASS",
-          "export_strategy": ir.trace.export_strategy,
-          "has_dynamic_dims": has_dyn,
-          "folded": ir.layer_folding.folded,
-          "original_num_layers": ir.layer_folding.original_num_layers,
-          "traced_num_layers": ir.layer_folding.traced_num_layers,
-          "num_ops": ir.summary.num_ops,
-          "full_param_count": ir.summary.full_param_count,
-          "full_flops": ir.summary.full_flops,
-          "op_counts": dict(ir.summary.op_counts),
-          "elapsed_s": round(time.monotonic() - one_t0, 3),
-        })
-      except Exception as exc:  # noqa: BLE001
-        status = _classify_failure(exc)
-        counts[status] += 1
-        cluster_models[(status, _normalized_cluster_key(exc))].append(mt)
-        results.append({
-          "model_type": mt,
-          "class_name": cls_name,
-          "status": status,
-          "error": _signature(exc),
-          "elapsed_s": round(time.monotonic() - one_t0, 3),
-        })
+
+  def _run_item(entry: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    mt = entry["model_type"]
+    cls_name = entry["class_name"]
+    entry_family = family if family != "all" else entry["families"][0]
+    runner = _trace_single_entry_subprocess if use_subprocess else _trace_single_entry
+    return runner(
+      mt,
+      cls_name,
+      entry_family,
+      mode=mode,
+      component=component,
+      granularity=granularity,
+      seq_len=seq_len,
+      cache_len=cache_len,
+      fold_layers=fold_layers,
+      timeout=timeout,
+      check_fold_parity=check_fold_parity,
+      parity_max_layers=parity_max_layers,
+    )
+
+  if use_subprocess and workers > 1 and len(entries) > 1:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+      outcomes = list(pool.map(_run_item, entries))
+  else:
+    outcomes = [_run_item(entry) for entry in entries]
+
+  for row, cluster_key in outcomes:
+    results.append(row)
+    status = row["status"]
+    counts[status] += 1
+    if status == "PASS":
+      if row.get("has_dynamic_dims"):
+        dyn_count += 1
+      strategies[row["export_strategy"]] += 1
+      for op_name, cnt in row.get("op_counts", {}).items():
+        op_total_nodes[op_name] += cnt
+        op_arch_count[op_name] += 1
+      p_status = row.get("fold_parity_status")
+      if p_status in ("OK", "MISMATCH", "ERROR", "SKIPPED"):
+        parity_counts[p_status] += 1
+    else:
+      if row.get("crashed"):
+        crash_count += 1
+      if cluster_key is not None:
+        cluster_models[(status, cluster_key)].append(row["model_type"])
 
   elapsed = time.monotonic() - t0
   clusters = [
@@ -304,26 +538,36 @@ def _sweep_family(
       op_total_nodes.items(), key=lambda kv: (-op_arch_count[kv[0]], -kv[1], kv[0])
     )
   ]
+  summary: dict[str, Any] = {
+    "family": family,
+    "mode": mode,
+    "component": component,
+    "granularity": granularity,
+    "fold_layers": fold_layers,
+    "seq_len": seq_len,
+    "transformers_version": transformers_version,
+    "torch_version": torch_version,
+    "total": len(entries),
+    "pass": counts["PASS"],
+    "export_non_strict": strategies["export_non_strict"],
+    "draft_export": strategies["draft_export"],
+    "dynamic_dims": dyn_count,
+    "need_config_field": counts["NEED_CONFIG_FIELD"],
+    "unsupported_op": counts["UNSUPPORTED_OP"],
+    "crashes": crash_count,
+    "unique_ops": len(op_dist),
+    "elapsed_s": round(elapsed, 2),
+  }
+  if check_fold_parity:
+    summary["fold_parity"] = {
+      "checked": parity_counts["OK"] + parity_counts["MISMATCH"],
+      "ok": parity_counts["OK"],
+      "mismatches": parity_counts["MISMATCH"],
+      "errors": parity_counts["ERROR"],
+      "skipped": parity_counts["SKIPPED"],
+    }
   return {
-    "summary": {
-      "family": family,
-      "mode": mode,
-      "component": component,
-      "granularity": granularity,
-      "fold_layers": fold_layers,
-      "seq_len": seq_len,
-      "transformers_version": transformers_version,
-      "torch_version": torch_version,
-      "total": len(entries),
-      "pass": counts["PASS"],
-      "export_non_strict": strategies["export_non_strict"],
-      "draft_export": strategies["draft_export"],
-      "dynamic_dims": dyn_count,
-      "need_config_field": counts["NEED_CONFIG_FIELD"],
-      "unsupported_op": counts["UNSUPPORTED_OP"],
-      "unique_ops": len(op_dist),
-      "elapsed_s": round(elapsed, 2),
-    },
+    "summary": summary,
     "failure_clusters": clusters,
     "op_distribution": op_dist,
     "results": results,
@@ -762,8 +1006,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   parser.add_argument("--seq-len", type=int, default=8)
   parser.add_argument("--cache-len", type=int, default=16)
   parser.add_argument("--no-fold-layers", action="store_true")
+  parser.add_argument(
+    "--subprocess",
+    action="store_true",
+    help="Isolate each architecture in a fresh child Python process (guards against in-process torch.export crashes).",
+  )
+  parser.add_argument(
+    "--workers",
+    type=int,
+    default=4,
+    help="Max concurrent child processes when --subprocess is enabled (default: 4).",
+  )
+  parser.add_argument(
+    "--check-fold-parity",
+    action="store_true",
+    help="For each folded PASS architecture, also trace with fold_layers=False and report param/FLOPs diffs.",
+  )
+  parser.add_argument(
+    "--parity-max-layers",
+    type=int,
+    default=0,
+    help="Skip unfolded parity checks when original_num_layers exceeds N (0 = no cap).",
+  )
   parser.add_argument("--timeout", type=int, default=20, help="Per-arch SIGALRM timeout (s).")
   parser.add_argument("--limit", type=int, default=0, help="Optional cap on number of archs.")
+  parser.add_argument("--_worker-spec", default=None, help=argparse.SUPPRESS)
   parser.add_argument("--report-json", type=Path, default=None)
   parser.add_argument("--report-md", type=Path, default=None)
   parser.add_argument(
@@ -787,8 +1054,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   return parser.parse_args(argv)
 
 
+def _format_parity_suffix(summary: dict[str, Any]) -> str:
+  parts: list[str] = []
+  if summary.get("crashes", 0) > 0:
+    parts.append(f"crashes={summary['crashes']}")
+  fp = summary.get("fold_parity")
+  if isinstance(fp, dict):
+    parts.append(
+      f"parity={fp['ok']}/{fp['checked']}(mismatch={fp['mismatches']},err={fp['errors']},skip={fp['skipped']})"
+    )
+  return (" | " + " | ".join(parts)) if parts else ""
+
+
 def main(argv: list[str] | None = None) -> int:
   args = parse_args(argv)
+  if args._worker_spec is not None:
+    spec = json.loads(args._worker_spec)
+    row, cluster = _trace_single_entry(
+      spec["mt"],
+      spec["cls_name"],
+      spec["entry_family"],
+      mode=spec["mode"],
+      component=spec["component"],
+      granularity=spec["granularity"],
+      seq_len=spec["seq_len"],
+      cache_len=spec["cache_len"],
+      fold_layers=spec["fold_layers"],
+      timeout=spec["timeout"],
+      check_fold_parity=spec["check_fold_parity"],
+      parity_max_layers=spec["parity_max_layers"],
+    )
+    print(_WORKER_RESULT_PREFIX + json.dumps({"row": row, "cluster": cluster}, ensure_ascii=False))
+    return 0
+
+  if args.workers < 1:
+    raise SystemExit("--workers must be >= 1")
   if args.from_json is not None:
     bundle = json.loads(args.from_json.read_text(encoding="utf-8"))
     if args.report_md is not None:
@@ -831,6 +1131,10 @@ def main(argv: list[str] | None = None) -> int:
         limit=args.limit,
         transformers_version=transformers.__version__,
         torch_version=torch.__version__,
+        use_subprocess=args.subprocess,
+        workers=args.workers,
+        check_fold_parity=args.check_fold_parity,
+        parity_max_layers=args.parity_max_layers,
       )
       families_out[fam] = rep
       s = rep["summary"]
@@ -839,7 +1143,7 @@ def main(argv: list[str] | None = None) -> int:
         f"PASS={s['pass']:3d}/{s['total']:<3d} ({100.0 * s['pass'] / max(1, s['total']):5.1f}%) "
         f"(non_strict={s['export_non_strict']}, draft={s['draft_export']}, dyn={s['dynamic_dims']}) | "
         f"NEED_CFG={s['need_config_field']} | UNSUP={s['unsupported_op']} | "
-        f"ops={s['unique_ops']} in {s['elapsed_s']:.1f}s"
+        f"ops={s['unique_ops']}{_format_parity_suffix(s)} in {s['elapsed_s']:.1f}s"
       )
       for row in rep["results"]:
         mt = row["model_type"]
@@ -910,6 +1214,10 @@ def main(argv: list[str] | None = None) -> int:
     limit=args.limit,
     transformers_version=transformers.__version__,
     torch_version=torch.__version__,
+    use_subprocess=args.subprocess,
+    workers=args.workers,
+    check_fold_parity=args.check_fold_parity,
+    parity_max_layers=args.parity_max_layers,
   )
 
   if args.report_json is not None:
@@ -927,7 +1235,7 @@ def main(argv: list[str] | None = None) -> int:
     f"PASS={s['pass']}/{s['total']} "
     f"(non_strict={s['export_non_strict']}, draft={s['draft_export']}, dyn={s['dynamic_dims']}) | "
     f"NEED_CONFIG_FIELD={s['need_config_field']} | UNSUPPORTED_OP={s['unsupported_op']} | "
-    f"unique_ops={s['unique_ops']} in {s['elapsed_s']:.1f}s"
+    f"unique_ops={s['unique_ops']}{_format_parity_suffix(s)} in {s['elapsed_s']:.1f}s"
   )
   print("\nTop failure clusters:")
   for cl in report["failure_clusters"][:20]:

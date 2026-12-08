@@ -973,3 +973,114 @@ def test_all_estimate_op_flops_branches_against_flop_counter_mode() -> None:
   )
 
 
+def test_sweep_transformers_subprocess_and_fold_parity(tmp_path: Path) -> None:
+  script_path = Path(__file__).resolve().parents[1] / "scripts" / "sweep_transformers.py"
+  spec = importlib.util.spec_from_file_location("llm_dag_tracer_sweep", script_path)
+  assert spec is not None and spec.loader is not None
+  sweep = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(sweep)
+
+  parsed = sweep.parse_args([
+    "--family",
+    "vision",
+    "--subprocess",
+    "--workers",
+    "2",
+    "--check-fold-parity",
+    "--parity-max-layers",
+    "16",
+    "--limit",
+    "2",
+  ])
+  assert parsed.subprocess is True
+  assert parsed.workers == 2
+  assert parsed.check_fold_parity is True
+  assert parsed.parity_max_layers == 16
+
+  # Run 2 real lightweight vision archs end-to-end in isolated child processes with fold parity.
+  out_json = tmp_path / "sweep.json"
+  out_md = tmp_path / "sweep.md"
+  rc = sweep.main([
+    "--family",
+    "vision",
+    "--granularity",
+    "module",
+    "--subprocess",
+    "--workers",
+    "2",
+    "--check-fold-parity",
+    "--parity-max-layers",
+    "12",
+    "--limit",
+    "2",
+    "--report-json",
+    str(out_json),
+    "--report-md",
+    str(out_md),
+  ])
+  assert rc == 0
+  report = json.loads(out_json.read_text(encoding="utf-8"))
+  summary = report["summary"]
+  assert summary["total"] == 2
+  assert summary["crashes"] == 0
+  assert summary["fold_parity"]["mismatches"] == 0
+  assert summary["fold_parity"]["checked"] >= 1
+  for row in report["results"]:
+    if row["status"] == "PASS" and row.get("fold_parity_status") == "OK":
+      assert row["param_diff"] == 0
+      assert row["flops_diff"] == 0
+
+  # Reverse-validate crash classification and fold-parity mismatch markdown rendering.
+  crash_row, crash_cluster = sweep._parse_worker_subprocess_result(
+    "mock_crash", "MockCrashModel", returncode=-5, stdout="", elapsed_s=0.12
+  )
+  assert crash_row["status"] == "UNSUPPORTED_OP"
+  assert crash_row["crashed"] is True
+  assert "-5" in crash_row["error"]
+  assert crash_cluster == "SubprocessCrash: worker exited with code -5"
+
+  fake_report = {
+    "summary": {
+      "family": "causal-lm",
+      "mode": "prefill",
+      "component": "auto",
+      "granularity": "module",
+      "fold_layers": True,
+      "seq_len": 8,
+      "transformers_version": "5.0",
+      "torch_version": "2.0",
+      "total": 1,
+      "pass": 1,
+      "export_non_strict": 1,
+      "draft_export": 0,
+      "dynamic_dims": 0,
+      "need_config_field": 0,
+      "unsupported_op": 0,
+      "crashes": 0,
+      "unique_ops": 1,
+      "elapsed_s": 0.5,
+      "fold_parity": {"checked": 1, "ok": 0, "mismatches": 1, "errors": 0, "skipped": 0},
+    },
+    "failure_clusters": [],
+    "op_distribution": [{"op": "nn.Linear", "arch_count": 1, "total_nodes": 4}],
+    "results": [
+      {
+        "model_type": "mock_drift",
+        "class_name": "MockDriftModel",
+        "status": "PASS",
+        "folded": True,
+        "original_num_layers": 4,
+        "traced_num_layers": 1,
+        "fold_parity_status": "MISMATCH",
+        "param_diff": 64,
+        "flops_diff": -1024,
+      }
+    ],
+  }
+  md = sweep.render_markdown(fake_report)
+  assert "Fold Parity" in md
+  assert "`mock_drift`" in md
+  assert "+64" in md and "-1024" in md
+
+
+

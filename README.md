@@ -157,6 +157,7 @@ llm-dag-tracer extract deepseek-ai/DeepSeek-V3 --mode both --with-node-data --js
 # Pure-Rust zero-Python inspection & validation (completes in milliseconds)
 llm-dag-tracer validate out/dsv3/graph_ir_prefill.json --strict-static --strict-export
 llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json --json
+llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --atlas-summary --top-ops 12 --sample-weights 16 -o out/dsv3/dag_trace.summary.json
 
 # List built-in transformers architectures and trace base operators directly (no HF repo needed;
 # `--component` defaults to `auto`, resolving concrete modality labels & audio-seq2seq decode -> decoder)

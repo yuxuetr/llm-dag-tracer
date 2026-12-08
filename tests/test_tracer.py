@@ -1,7 +1,10 @@
 """End-to-end tracer tests across GQA, Decode KV Cache, Hybrid, MoE, MLA, and Vision."""
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
+import pytest
+import torch
 from transformers import (
   DeepseekV3Config,
   Gemma3TextConfig,
@@ -1004,3 +1007,118 @@ def test_context_rope_and_kv_cache_summaries() -> None:
   assert lin_kv.total_bytes_per_token == 0
   assert lin_kv.per_layer_elems_per_token == [0]
   assert lin_kv.fixed_state_bytes == 64 * 4 * 2 + 4 * 16 * 16 * 4
+
+
+def test_trace_nn_module_with_folding_and_safetensors_audit(tmp_path: Path) -> None:
+  import json
+  import struct
+
+  from torch import nn
+
+  from llm_dag_tracer import (
+    LayerFoldingInfo,
+    LayerGroupMapping,
+    ParamBreakdown,
+    init_params_on_meta,
+    trace_nn_module,
+  )
+
+  class _ToyBlock(nn.Module):
+    def __init__(self, width: int) -> None:
+      super().__init__()
+      self.norm = nn.RMSNorm(width)
+      self.proj = nn.Linear(width, width, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+      return x + self.proj(self.norm(x))
+
+  class _ToyMultiBlock(nn.Module):
+    def __init__(self, width: int, depth: int) -> None:
+      super().__init__()
+      self.in_proj = nn.Linear(16, width)
+      self.blocks = nn.ModuleList([_ToyBlock(width) for _ in range(depth)])
+      self.out_proj = nn.Linear(width, 8)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+      h = self.in_proj(x)
+      for blk in self.blocks:
+        h = blk(h)
+      return self.out_proj(h)
+
+  with init_params_on_meta():
+    full_mod = _ToyMultiBlock(32, 4).to(torch.bfloat16)
+    folded_mod = _ToyMultiBlock(32, 1).to(torch.bfloat16)
+
+  # Build stub checkpoint matching the full 4-layer model (zero payload bytes written beyond header).
+  ckpt_dir = tmp_path / "toy_ckpt"
+  ckpt_dir.mkdir()
+  (ckpt_dir / "config.json").write_text(json.dumps({"width": 32, "depth": 4}), encoding="utf-8")
+  header: dict[str, object] = {"__metadata__": {"format": "pt"}}
+  offset = 0
+  for name, param in full_mod.named_parameters():
+    nbytes = param.numel() * 2
+    header[name] = {
+      "dtype": "BF16",
+      "shape": list(param.shape),
+      "data_offsets": [offset, offset + nbytes],
+    }
+    offset += nbytes
+  raw_hdr = json.dumps(header, separators=(",", ":")).encode("utf-8")
+  (ckpt_dir / "model.safetensors").write_bytes(struct.pack("<Q", len(raw_hdr)) + raw_hdr)
+
+  x_meta = torch.empty((1, 6, 16), dtype=torch.bfloat16, device="meta")
+  ir_full = trace_nn_module(
+    full_mod,
+    (x_meta,),
+    model_id="org/toy-custom",
+    model_type="toy_custom",
+    input_names=["x"],
+    output_names=["y"],
+    checkpoint_source=ckpt_dir,
+  )
+  folding = LayerFoldingInfo(
+    folded=True,
+    original_num_layers=4,
+    traced_num_layers=1,
+    mappings=[
+      LayerGroupMapping(
+        traced_layer_idx=0,
+        archetype="blocks|uniform",
+        original_layer_indices=[0, 1, 2, 3],
+        repeat_count=4,
+      )
+    ],
+  )
+  ir_folded = trace_nn_module(
+    folded_mod,
+    (x_meta,),
+    model_id="org/toy-custom",
+    model_type="toy_custom",
+    input_names=["x"],
+    output_names=["y"],
+    folding=folding,
+    checkpoint_source=ckpt_dir,
+  )
+  assert ir_full.trace.export_strategy == "export_non_strict"
+  assert ir_folded.trace.export_strategy == "export_non_strict"
+  assert ir_folded.summary.full_param_count == ir_full.summary.full_param_count
+  assert ir_folded.summary.full_flops == ir_full.summary.full_flops
+  assert ir_folded.summary.param_breakdown is not None
+  assert ir_folded.summary.param_breakdown.total() == ir_folded.summary.full_param_count
+  assert (
+    sum(n.flops * (n.repeat_count or 1) for n in ir_folded.nodes if n.kind == "op")
+    == ir_folded.summary.full_flops
+  )
+  assert ir_folded.enrichment is not None
+  assert ir_folded.enrichment.safetensors is not None
+  assert ir_folded.enrichment.safetensors.missing_traced_weights == []
+  assert ir_folded.enrichment.safetensors.total_bytes == offset
+
+  with pytest.raises(ValueError, match="param_breakdown"):
+    trace_nn_module(
+      folded_mod,
+      (x_meta,),
+      model_id="org/toy-custom",
+      full_param_count=999,
+      param_breakdown=ParamBreakdown(other=1),
+    )

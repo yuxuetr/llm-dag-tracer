@@ -7,17 +7,19 @@ import operator
 import re
 import tempfile
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import torch
 import transformers
 from huggingface_hub.errors import HfHubHTTPError
-from torch import fx
+from torch import fx, nn
 from transformers import PretrainedConfig
 
 from llm_dag_tracer.meta_loader import (
   PreparedModel,
+  compute_param_stats,
   list_traceable_components,
   load_config,
   prepare_meta_model,
@@ -43,6 +45,7 @@ from llm_dag_tracer.schema import (
   KvCacheKind,
   KvCacheSummary,
   LayerFoldingInfo,
+  ModelMetadata,
   OpNode,
   ParamBreakdown,
   RepoEnrichment,
@@ -1244,6 +1247,133 @@ def _should_probe_source(model_source: str | Path | dict[str, Any] | PretrainedC
   if path.is_file():
     return path.name in ("config.json", "adapter_config.json", "model_index.json")
   return True
+
+
+def trace_nn_module(
+  module: nn.Module,
+  example_inputs: tuple[torch.Tensor, ...],
+  *,
+  model_id: str,
+  model_type: str = "custom",
+  architectures: list[str] | None = None,
+  component: str = "model",
+  dtype: str | None = None,
+  mode: TraceMode = "prefill",
+  granularity: Granularity = "module",
+  batch_size: int = 1,
+  seq_len: int = 16,
+  cache_len: int = 0,
+  input_names: Sequence[str] | None = None,
+  output_names: Sequence[str] | None = None,
+  folding: LayerFoldingInfo | None = None,
+  param_module: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]] | None = None,
+  full_param_count: int | None = None,
+  full_param_bytes: int | None = None,
+  param_breakdown: ParamBreakdown | None = None,
+  metadata: ModelMetadata | None = None,
+  checkpoint_source: str | Path | None = None,
+  checkpoint_subdir: str = "",
+  all_shards: bool = False,
+) -> GraphIR:
+  """Traces an arbitrary pre-built PyTorch `nn.Module` (typically on `meta`) into `GraphIR`.
+
+  Intended for standalone custom PyTorch repositories (external GitHub models lacking a
+  Hugging Face `model_type`, Diffusers `model_index.json`, or LeRobot `type`). Optionally
+  cross-checks lifted weights against a local, Hugging Face, or ModelScope `checkpoint_source`
+  using zero-weight safetensors header reads.
+  """
+  if not example_inputs:
+    raise ValueError("trace_nn_module requires at least one tensor in example_inputs.")
+  with _TRACE_LOCK:
+    module.eval()
+    active_folding = folding or LayerFoldingInfo(
+      folded=False,
+      original_num_layers=0,
+      traced_num_layers=0,
+      mappings=[],
+    )
+    stat_target = param_module if param_module is not None else module
+    traced_pc, traced_pb, calc_full_pc, calc_full_pb, _, calc_breakdown = compute_param_stats(
+      stat_target,
+      active_folding,
+    )
+    resolved_full_pc = calc_full_pc if full_param_count is None else int(full_param_count)
+    resolved_full_pb = calc_full_pb if full_param_bytes is None else int(full_param_bytes)
+    if param_breakdown is not None:
+      if param_breakdown.total() != resolved_full_pc:
+        raise ValueError(
+          f"param_breakdown.total() ({param_breakdown.total()}) != "
+          f"full_param_count ({resolved_full_pc})."
+        )
+      resolved_breakdown: ParamBreakdown | None = param_breakdown
+    elif calc_breakdown.total() == resolved_full_pc:
+      resolved_breakdown = calc_breakdown
+    else:
+      resolved_breakdown = None
+
+    if dtype is not None:
+      inferred_dtype = normalize_dtype(dtype)
+    else:
+      first_float = next(
+        (p.dtype for p in module.parameters() if p.is_floating_point()),
+        next((t.dtype for t in example_inputs if t.is_floating_point()), torch.float32),
+      )
+      inferred_dtype = normalize_dtype(first_float)
+
+    resolved_meta = metadata or ModelMetadata(
+      model_id=model_id,
+      model_type=model_type,
+      architectures=list(architectures) if architectures is not None else [type(module).__name__],
+      component=component,
+      dtype=inferred_dtype,
+      num_hidden_layers=active_folding.original_num_layers or None,
+    )
+    resolved_in_names = (
+      list(input_names)
+      if input_names is not None
+      else [f"input_{idx}" for idx in range(len(example_inputs))]
+    )
+    resolved_out_names = list(output_names) if output_names is not None else []
+    prepared = PreparedModel(
+      wrapper=module,
+      example_inputs=tuple(example_inputs),
+      input_names=resolved_in_names,
+      output_names=resolved_out_names,
+      metadata=resolved_meta,
+      folding=active_folding,
+      traced_param_count=traced_pc,
+      traced_param_bytes=traced_pb,
+      full_param_count=resolved_full_pc,
+      full_param_bytes=resolved_full_pb,
+      estimated_quantized_param_bytes=None,
+      warnings=[],
+      root_config=None,
+      param_breakdown=resolved_breakdown,
+    )
+    ep, strategy, export_warnings = _export_program(prepared)
+    ir = _extract_graph_ir(
+      ep,
+      prepared,
+      mode=mode,
+      granularity=granularity,
+      batch_size=batch_size,
+      seq_len=seq_len,
+      cache_len=cache_len,
+      fold_layers=active_folding.folded,
+      export_strategy=strategy,
+      warnings=list(export_warnings),
+    )
+    if checkpoint_source is not None:
+      ckpt_probe = probe_repository(checkpoint_source)
+      _, enrich_warnings = enrich_graph_ir(
+        ir,
+        checkpoint_source,
+        probe=ckpt_probe,
+        subdir=checkpoint_subdir,
+        all_shards=all_shards,
+      )
+      ir.trace.warnings.extend(enrich_warnings)
+    return ir
 
 
 def trace_model(

@@ -28,12 +28,18 @@ from llm_dag_tracer.exporter import (
 from llm_dag_tracer.meta_loader import (
   BuiltinArchFamily,
   ComponentKind,
+  init_params_on_meta,
   list_builtin_architectures,
   list_traceable_components,
   load_config_json,
+  move_buffers_to_meta,
   resolve_builtin_arch_config,
 )
-from llm_dag_tracer.repo_probe import RepoProbeResult, probe_repository
+from llm_dag_tracer.repo_probe import (
+  RepoProbeResult,
+  parse_modelscope_source,
+  probe_repository,
+)
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
   AdapterInfo,
@@ -63,7 +69,12 @@ from llm_dag_tracer.schema import (
   TraceMode,
   WeightSpec,
 )
-from llm_dag_tracer.tracer import discover_components, trace_components, trace_model
+from llm_dag_tracer.tracer import (
+  discover_components,
+  trace_components,
+  trace_model,
+  trace_nn_module,
+)
 
 __version__ = "0.13.0"
 
@@ -108,9 +119,12 @@ __all__ = [
   "extract_graph_json",
   "extract_model_explorer_json",
   "graph_ir_json_schema",
+  "init_params_on_meta",
   "list_builtin_architectures",
   "list_builtin_architectures_json",
   "list_traceable_components",
+  "move_buffers_to_meta",
+  "parse_modelscope_source",
   "probe_repository",
   "resolve_builtin_arch_config",
   "to_graph_ir_json",
@@ -120,6 +134,7 @@ __all__ = [
   "to_model_explorer_node_data_json",
   "trace_components",
   "trace_model",
+  "trace_nn_module",
   "write_graph_ir",
   "write_model_explorer",
   "write_model_explorer_node_data",

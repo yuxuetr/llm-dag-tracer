@@ -167,7 +167,13 @@ llm-dag-tracer extract --arch Siglip2ForImageClassification --format ir --stdout
 
 # Custom unbuilt modeling_*.py repos (auto_map) — opt-in only, off by default
 llm-dag-tracer extract <local-or-hf-repo> --trust-remote-code -o out/custom
+
+# ModelScope repositories (URL or `modelscope:<owner>/<repo>[@rev]`, zero-weight HTTP Range headers)
+llm-dag-tracer extract https://www.modelscope.cn/models/Qwen/Qwen3-8B --mode both --format ir -o out/ms_qwen3
+llm-dag-tracer extract modelscope:LLM-Research/gemma-3-27b-it --mode both --format ir -o out/ms_gemma3
 ```
+
+For standalone custom PyTorch repositories whose `config.json` lacks a Hugging Face `model_type` (and whose modeling code lives in an external GitHub package, e.g. custom World-Action / TTS models), instantiate the `nn.Module` on `meta` with `init_params_on_meta()` and trace it directly via `trace_nn_module(..., checkpoint_source=...)` (supporting local directories, Hugging Face repo IDs, and ModelScope URLs for zero-weight `safetensors` header auditing).
 
 Exit codes: `0` success, `1` runtime / trace / validation error (written to `stderr`), `2` CLI usage error.
 

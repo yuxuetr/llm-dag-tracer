@@ -18,6 +18,7 @@ from huggingface_hub.errors import HfHubHTTPError, SafetensorsParsingError
 
 from llm_dag_tracer.schema import (
   AdapterInfo,
+  ExtraLayerStat,
   GenerationInfo,
   GraphIR,
   LayerFoldingInfo,
@@ -1100,10 +1101,26 @@ def audit_safetensors_against_ir(
     else (raw.index_total_size if raw.index_total_size is not None else parsed_total_bytes)
   )
 
+  index_size_mismatch_ratio: float | None = None
+  if raw.all_shards_parsed and raw.index_total_size is not None and total_bytes > 0:
+    ratio = raw.index_total_size / total_bytes
+    if abs(ratio - 1.0) > 0.01:
+      index_size_mismatch_ratio = round(ratio, 6)
+
   # Classify quantization auxiliary tensors and extra layers (e.g. DeepSeek-V3 MTP layers.61).
   quant_aux_count = 0
   extra_layers: set[int] = set()
   extra_prefix_counts: collections.Counter[str] = collections.Counter()
+  extra_group_tensors: collections.Counter[tuple[int, str]] = collections.Counter()
+  extra_group_dt_tensors: dict[tuple[int, str], collections.Counter[str]] = (
+    collections.defaultdict(collections.Counter)
+  )
+  extra_group_dt_params: dict[tuple[int, str], collections.Counter[str]] = (
+    collections.defaultdict(collections.Counter)
+  )
+  extra_group_dt_bytes: dict[tuple[int, str], collections.Counter[str]] = (
+    collections.defaultdict(collections.Counter)
+  )
   sample_extra: list[str] = []
   orig_layers = ir.layer_folding.original_num_layers
 
@@ -1136,9 +1153,41 @@ def audit_safetensors_against_ir(
         limit = expected_count_by_token.get(token, orig_layers)
         if layer_root in expected_layer_roots and layer_idx >= limit:
           extra_layers.add(layer_idx)
-          extra_prefix_counts[_prefix_group_label(key)] += 1
+          grp_label = _prefix_group_label(key)
+          extra_prefix_counts[grp_label] += 1
+          grp_key = (layer_idx, grp_label)
+          extra_group_tensors[grp_key] += 1
+          hdr = raw.tensors.get(key)
+          if hdr is not None:
+            numel = 1 if not hdr.shape else math.prod(hdr.shape)
+            extra_group_dt_tensors[grp_key][hdr.dtype] += 1
+            extra_group_dt_params[grp_key][hdr.dtype] += numel
+            extra_group_dt_bytes[grp_key][hdr.dtype] += hdr.nbytes
           if len(sample_extra) < _MAX_SAMPLE_EXTRA_KEYS:
             sample_extra.append(key)
+
+  extra_layer_stats = [
+    ExtraLayerStat(
+      layer_index=layer_idx,
+      prefix=grp_label,
+      tensor_count=extra_group_tensors[(layer_idx, grp_label)],
+      non_aux_param_count=sum(extra_group_dt_params[(layer_idx, grp_label)].values()),
+      bytes=sum(extra_group_dt_bytes[(layer_idx, grp_label)].values()),
+      dtype_breakdown=[
+        SafetensorsDtypeStat(
+          dtype=dt,
+          tensor_count=extra_group_dt_tensors[(layer_idx, grp_label)][dt],
+          param_count=extra_group_dt_params[(layer_idx, grp_label)][dt],
+          bytes=extra_group_dt_bytes[(layer_idx, grp_label)][dt],
+        )
+        for dt in sorted(
+          extra_group_dt_bytes[(layer_idx, grp_label)].keys(),
+          key=lambda d: (-extra_group_dt_bytes[(layer_idx, grp_label)][d], d),
+        )
+      ],
+    )
+    for layer_idx, grp_label in sorted(extra_group_tensors.keys())
+  ]
 
   return SafetensorsAudit(
     sharded=raw.sharded,
@@ -1149,6 +1198,7 @@ def audit_safetensors_against_ir(
     total_params=parsed_total_params,
     total_bytes=total_bytes,
     index_total_size=raw.index_total_size,
+    index_size_mismatch_ratio=index_size_mismatch_ratio,
     dtype_breakdown=breakdown,
     matched_traced_weights=matched_count,
     fused_or_packed_traced_weights=fused_count,
@@ -1156,6 +1206,7 @@ def audit_safetensors_against_ir(
     missing_traced_weights=missing,
     quant_aux_tensor_count=quant_aux_count,
     extra_layer_indices=sorted(extra_layers),
+    extra_layer_stats=extra_layer_stats,
     extra_key_prefixes=dict(
       sorted(extra_prefix_counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ),

@@ -445,3 +445,115 @@ def test_seq2seq_shared_decoder_embed_tokens_tied_audit(tmp_path: Path) -> None:
   audit_missing, _ = load_safetensors_audit(probe_repository(no_emb_dir), ir)
   assert audit_missing is not None
   assert "decoder.embed_tokens.weight" in audit_missing.missing_traced_weights
+
+
+def test_extra_layer_stats_and_index_size_mismatch_ratio(tmp_path: Path) -> None:
+  """Verifies per-extra-layer parameter/byte/dtype breakdown and >1% index_total_size ratio."""
+  cfg = Qwen2Config(
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    dtype="bfloat16",
+  )
+  ir = trace_model(cfg, mode="prefill", seq_len=8, fold_layers=True)
+
+  shard0_specs: dict[str, tuple[str, list[int], int]] = {}
+  for w in ir.weights:
+    if w.kind == "param":
+      shard0_specs[w.fqn] = ("BF16", w.shape, w.numel * 2)
+  # Add synthetic extra MTP layer `model.layers.2` mixing FP8, BF16, FP32 + a quant aux scale tensor.
+  shard1_specs: dict[str, tuple[str, list[int], int]] = {
+    "model.layers.2.self_attn.q_proj.weight": ("F8_E4M3", [32, 32], 1024),
+    "model.layers.2.self_attn.q_proj.weight_scale_inv": ("F32", [1, 1], 4),
+    "model.layers.2.embed_tokens.weight": ("BF16", [64, 32], 4096),
+    "model.layers.2.mlp.gate.e_score_correction_bias": ("F32", [8], 32),
+  }
+  actual_total_bytes = sum(b for _, _, b in shard0_specs.values()) + sum(
+    b for _, _, b in shard1_specs.values()
+  )
+
+  # 1. Inflated index.json (~2.0x) with all_shards=True reports mismatch ratio + exact extra_layer_stats.
+  inflated_dir = tmp_path / "inflated"
+  inflated_dir.mkdir()
+  (inflated_dir / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  _write_fake_safetensors(inflated_dir / "model-00001-of-00002.safetensors", shard0_specs)
+  _write_fake_safetensors(inflated_dir / "model-00002-of-00002.safetensors", shard1_specs)
+  weight_map = {
+    **dict.fromkeys(shard0_specs, "model-00001-of-00002.safetensors"),
+    **dict.fromkeys(shard1_specs, "model-00002-of-00002.safetensors"),
+  }
+  (inflated_dir / "model.safetensors.index.json").write_text(
+    json.dumps({"metadata": {"total_size": actual_total_bytes * 2}, "weight_map": weight_map}),
+    encoding="utf-8",
+  )
+  audit, _ = load_safetensors_audit(probe_repository(inflated_dir), ir, all_shards=True)
+  assert audit is not None
+  assert audit.all_shards_parsed is True
+  assert audit.total_bytes == actual_total_bytes
+  assert audit.index_size_mismatch_ratio == 2.0
+  assert audit.quant_aux_tensor_count == 1
+  assert audit.extra_layer_indices == [2]
+  assert len(audit.extra_layer_stats) == 1
+  stat = audit.extra_layer_stats[0]
+  assert stat.layer_index == 2
+  assert stat.prefix == "model.layers.2"
+  assert stat.tensor_count == 3  # excludes weight_scale_inv
+  assert stat.non_aux_param_count == 32 * 32 + 64 * 32 + 8
+  assert stat.bytes == 1024 + 4096 + 32
+  assert sum(d.param_count for d in stat.dtype_breakdown) == stat.non_aux_param_count
+  assert sum(d.bytes for d in stat.dtype_breakdown) == stat.bytes
+  assert [d.dtype for d in stat.dtype_breakdown] == ["bfloat16", "float8_e4m3fn", "float32"]
+
+  # 2. Exact match (and <=1% tolerance) leaves index_size_mismatch_ratio as None.
+  exact_dir = tmp_path / "exact"
+  exact_dir.mkdir()
+  (exact_dir / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  _write_fake_safetensors(exact_dir / "model-00001-of-00002.safetensors", shard0_specs)
+  _write_fake_safetensors(exact_dir / "model-00002-of-00002.safetensors", shard1_specs)
+  (exact_dir / "model.safetensors.index.json").write_text(
+    json.dumps({"metadata": {"total_size": actual_total_bytes}, "weight_map": weight_map}),
+    encoding="utf-8",
+  )
+  audit_exact, _ = load_safetensors_audit(probe_repository(exact_dir), ir, all_shards=True)
+  assert audit_exact is not None
+  assert audit_exact.index_size_mismatch_ratio is None
+
+  # Within 1% (0.5% delta) also stays None.
+  within_1pct = int(actual_total_bytes * 1.005)
+  (exact_dir / "model.safetensors.index.json").write_text(
+    json.dumps({"metadata": {"total_size": within_1pct}, "weight_map": weight_map}),
+    encoding="utf-8",
+  )
+  audit_tol, _ = load_safetensors_audit(probe_repository(exact_dir), ir, all_shards=True)
+  assert audit_tol is not None
+  assert audit_tol.index_size_mismatch_ratio is None
+
+  # 3. Single-file checkpoint (no index_total_size) leaves index_size_mismatch_ratio as None.
+  single_dir = tmp_path / "single"
+  single_dir.mkdir()
+  (single_dir / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  _write_fake_safetensors(single_dir / "model.safetensors", shard0_specs)
+  audit_single, _ = load_safetensors_audit(probe_repository(single_dir), ir)
+  assert audit_single is not None
+  assert audit_single.index_size_mismatch_ratio is None
+  assert audit_single.extra_layer_stats == []
+
+  # 4. Partial shard parsing (all_shards_parsed=False) must NOT set index_size_mismatch_ratio.
+  partial_dir = tmp_path / "partial"
+  partial_dir.mkdir()
+  (partial_dir / "config.json").write_text(cfg.to_json_string(), encoding="utf-8")
+  _write_fake_safetensors(partial_dir / "model-00001-of-00002.safetensors", shard0_specs)
+  (partial_dir / "model.safetensors.index.json").write_text(
+    json.dumps({"metadata": {"total_size": actual_total_bytes * 2}, "weight_map": weight_map}),
+    encoding="utf-8",
+  )
+  audit_partial, _ = load_safetensors_audit(probe_repository(partial_dir), ir, all_shards=True)
+  assert audit_partial is not None
+  assert audit_partial.all_shards_parsed is False
+  assert audit_partial.index_size_mismatch_ratio is None
+  assert len(audit_partial.extra_layer_stats) == 1
+  assert audit_partial.extra_layer_stats[0].tensor_count == 3
+  assert audit_partial.extra_layer_stats[0].non_aux_param_count == 0

@@ -372,6 +372,21 @@ class SafetensorsDtypeStat(BaseModel):
   bytes: int
 
 
+class ExtraLayerStat(BaseModel):
+  """Per-extra-layer tensor, parameter, byte, and dtype totals for non-auxiliary weights.
+
+  Excludes quantization auxiliary tensors (e.g. `weight_scale_inv`) to match `extra_key_prefixes`.
+  `non_aux_param_count`, `bytes`, and `dtype_breakdown` aggregate parsed safetensors headers.
+  """
+
+  layer_index: int
+  prefix: str
+  tensor_count: int
+  non_aux_param_count: int = 0
+  bytes: int = 0
+  dtype_breakdown: list[SafetensorsDtypeStat] = Field(default_factory=list)
+
+
 class SafetensorsAudit(BaseModel):
   """Zero-weight safetensors header audit cross-checked against traced GraphIR weights."""
 
@@ -383,6 +398,7 @@ class SafetensorsAudit(BaseModel):
   total_params: int
   total_bytes: int
   index_total_size: int | None = None
+  index_size_mismatch_ratio: float | None = None
   dtype_breakdown: list[SafetensorsDtypeStat] = Field(default_factory=list)
   matched_traced_weights: int = 0
   fused_or_packed_traced_weights: int = 0
@@ -390,6 +406,7 @@ class SafetensorsAudit(BaseModel):
   missing_traced_weights: list[str] = Field(default_factory=list)
   quant_aux_tensor_count: int = 0
   extra_layer_indices: list[int] = Field(default_factory=list)
+  extra_layer_stats: list[ExtraLayerStat] = Field(default_factory=list)
   extra_key_prefixes: dict[str, int] = Field(default_factory=dict)
   sample_extra_keys: list[str] = Field(default_factory=list)
   checkpoint_prefix: str = ""

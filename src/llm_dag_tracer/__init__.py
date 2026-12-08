@@ -65,7 +65,7 @@ from llm_dag_tracer.schema import (
 )
 from llm_dag_tracer.tracer import discover_components, trace_components, trace_model
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 
 __all__ = [
   "SCHEMA_VERSION",

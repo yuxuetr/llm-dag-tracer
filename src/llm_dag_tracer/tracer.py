@@ -266,9 +266,30 @@ def _estimate_op_flops(
         return 2 * out_numel * a_shape[-1]
       if len(a_shape) == 1 and len(b_shape) == 1 and a_shape[0] > 0:
         return 2 * a_shape[0]
+      if len(a_shape) == 1 and len(b_shape) >= 2 and a_shape[0] > 0:
+        return 2 * out_numel * a_shape[0]
       if len(b_shape) == 1 and a_shape[-1] > 0:
         return 2 * tensor_numel(a_shape)
     return 0
+
+  if op == "aten.lstm.input":
+    # Each 2D matrix (weight_ih, weight_hh, optional weight_hr projection) multiplies once per step.
+    x_shape = inputs[0].shape
+    if len(x_shape) < 2:
+      return 0
+    steps = tensor_numel(x_shape[:-1])
+    if steps <= 0:
+      return 0
+    weight_2d = [inp for inp in inputs[1:] if inp.role == "weight" and len(inp.shape) == 2]
+    if not weight_2d and len(inputs) > 3:
+      weight_2d = [inp for inp in inputs[3:] if len(inp.shape) == 2]
+    total_weight_elems = 0
+    for w in weight_2d:
+      w_numel = tensor_numel(w.shape)
+      if w_numel <= 0:
+        return 0
+      total_weight_elems += w_numel
+    return 2 * steps * total_weight_elems
 
   if "scaled_dot_product_attention" in op or "scaled_dot_product_flash_attention" in op:
     if (

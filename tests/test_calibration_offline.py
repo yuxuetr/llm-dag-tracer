@@ -25,7 +25,7 @@ from transformers import (
 from transformers.cache_utils import DynamicCache
 
 from llm_dag_tracer.cli import main as py_cli_main
-from llm_dag_tracer.tracer import trace_model
+from llm_dag_tracer.tracer import _estimate_op_flops, trace_model, trace_nn_module
 
 
 def _cpu_flop_count(fn: Any, *args: Any, **kwargs: Any) -> int:
@@ -201,26 +201,24 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
   )
   assert ir_w_dec.summary.full_flops == fm_w_dec
 
-  # 3. EnCodec decoder: exact Conv1d + ConvTranspose1d parity against FlopCounterMode
-  # (fused aten.lstm.input is decomposed to mm/addmm in CPU eager mode, so compare convolution FLOPs).
+  # 3. EnCodec decoder: exact full-model (Conv1d + ConvTranspose1d + LSTM) parity vs FlopCounterMode.
   ec_cfg = EncodecConfig(
     audio_channels=1,
     hidden_size=16,
     num_filters=8,
     num_residual_layers=1,
     upsampling_ratios=[8, 5, 4, 2],
-    num_lstm_layers=1,
+    num_lstm_layers=2,
     sampling_rate=24000,
   )
   ec_mod = EncodecModel(ec_cfg).eval()
   ir_ec_dec = trace_model(ec_cfg, component="decoder", dtype="float32")
   assert any(n.op == "nn.ConvTranspose1d" for n in ir_ec_dec.nodes)
+  assert any(n.op == "aten.lstm.input" and n.flops > 0 for n in ir_ec_dec.nodes)
   ec_codes = torch.zeros(*ir_ec_dec.inputs[0].shape, dtype=torch.long)
   ec_scales = torch.ones(*ir_ec_dec.inputs[1].shape)
-  with torch.no_grad(), FlopCounterMode(display=False) as ec_counter:
-    ec_mod.decode(audio_codes=ec_codes, audio_scales=ec_scales)
-  fm_ec_conv = int(ec_counter.get_flop_counts()["Global"][torch.ops.aten.convolution])
-  assert ir_ec_dec.summary.full_flops == fm_ec_conv
+  fm_ec_total = _cpu_flop_count(lambda: ec_mod.decode(audio_codes=ec_codes, audio_scales=ec_scales))
+  assert ir_ec_dec.summary.full_flops == fm_ec_total
 
   # 4. Diffusers AutoencoderKL encoder/decoder (Conv2d) + FluxTransformer2DModel folding parity.
   pipe_dir = tmp_path / "flux_pipe"
@@ -827,4 +825,151 @@ def test_calibrate_script_locks_v013_metrics_and_strict_export() -> None:
     "hf_g",
     "ms_1",
   ]
+
+
+def test_all_estimate_op_flops_branches_against_flop_counter_mode() -> None:
+  from llm_dag_tracer.schema import TensorSpec
+
+  class _FnMod(torch.nn.Module):
+    def __init__(self, fn: Any) -> None:
+      super().__init__()
+      self.fn = fn
+
+    def forward(self, *args: torch.Tensor) -> torch.Tensor:
+      return self.fn(*args)
+
+  class _LstmMod(torch.nn.Module):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+      super().__init__()
+      self.lstm = torch.nn.LSTM(*args, **kwargs)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+      return self.lstm(x)[0]
+
+  fm_cases: list[tuple[str, torch.nn.Module, tuple[torch.Tensor, ...]]] = [
+    ("linear_bias", torch.nn.Linear(16, 24, bias=True), (torch.zeros(2, 5, 16),)),
+    ("linear_nobias", torch.nn.Linear(16, 24, bias=False), (torch.zeros(2, 5, 16),)),
+    ("mm_2d", _FnMod(torch.mm), (torch.zeros(4, 16), torch.zeros(16, 8))),
+    ("addmm_2d", _FnMod(torch.addmm), (torch.zeros(8), torch.zeros(4, 16), torch.zeros(16, 8))),
+    ("bmm_3d", _FnMod(torch.bmm), (torch.zeros(3, 4, 16), torch.zeros(3, 16, 8))),
+    (
+      "baddbmm_3d",
+      _FnMod(torch.baddbmm),
+      (torch.zeros(3, 4, 8), torch.zeros(3, 4, 16), torch.zeros(3, 16, 8)),
+    ),
+    ("matmul_4d", _FnMod(torch.matmul), (torch.zeros(2, 3, 4, 16), torch.zeros(2, 1, 16, 8))),
+    ("matmul_1d_2d", _FnMod(torch.matmul), (torch.zeros(16), torch.zeros(16, 8))),
+    ("matmul_1d_3d", _FnMod(torch.matmul), (torch.zeros(16), torch.zeros(2, 16, 8))),
+    (
+      "einsum_bcast",
+      _FnMod(lambda a, b: torch.einsum("...ik,...kj->...ij", a, b)),
+      (torch.zeros(2, 1, 4, 12), torch.zeros(1, 3, 12, 6)),
+    ),
+    (
+      "sdpa_gqa_asym",
+      _FnMod(
+        lambda q, k, v: torch.nn.functional.scaled_dot_product_attention(q, k, v, enable_gqa=True)
+      ),
+      (torch.zeros(2, 4, 6, 16), torch.zeros(2, 2, 10, 16), torch.zeros(2, 2, 10, 8)),
+    ),
+    (
+      "sdpa_causal",
+      _FnMod(
+        lambda q, k, v: torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)
+      ),
+      (torch.zeros(2, 4, 6, 16), torch.zeros(2, 4, 6, 16), torch.zeros(2, 4, 6, 16)),
+    ),
+    (
+      "conv1d_grp2",
+      torch.nn.Conv1d(8, 12, kernel_size=3, stride=2, padding=1, groups=2),
+      (torch.zeros(2, 8, 15),),
+    ),
+    (
+      "conv2d_grp2",
+      torch.nn.Conv2d(8, 12, kernel_size=3, stride=2, padding=1, groups=2),
+      (torch.zeros(2, 8, 12, 10),),
+    ),
+    (
+      "conv3d_grp2",
+      torch.nn.Conv3d(4, 6, kernel_size=(2, 3, 3), stride=2, padding=(0, 1, 1), groups=2),
+      (torch.zeros(1, 4, 4, 8, 8),),
+    ),
+    (
+      "convt1d_pad_grp2",
+      torch.nn.ConvTranspose1d(8, 12, kernel_size=4, stride=2, padding=1, groups=2),
+      (torch.zeros(2, 8, 10),),
+    ),
+    (
+      "convt2d_pad_grp2",
+      torch.nn.ConvTranspose2d(
+        8, 12, kernel_size=4, stride=2, padding=1, output_padding=1, groups=2
+      ),
+      (torch.zeros(2, 8, 6, 5),),
+    ),
+    (
+      "convt3d_pad_grp2",
+      torch.nn.ConvTranspose3d(
+        4, 6, kernel_size=(2, 4, 4), stride=(1, 2, 2), padding=(0, 1, 1), groups=2
+      ),
+      (torch.zeros(1, 4, 3, 4, 4),),
+    ),
+    ("lstm_1l", _LstmMod(16, 32, num_layers=1), (torch.zeros(5, 2, 16),)),
+    ("lstm_1l_nobias", _LstmMod(16, 32, num_layers=1, bias=False), (torch.zeros(5, 2, 16),)),
+    ("lstm_2l_bf", _LstmMod(16, 32, num_layers=2, batch_first=True), (torch.zeros(2, 5, 16),)),
+    ("lstm_2l_bi", _LstmMod(16, 32, num_layers=2, bidirectional=True), (torch.zeros(5, 2, 16),)),
+    ("lstm_2l_proj", _LstmMod(16, 32, num_layers=2, proj_size=12), (torch.zeros(5, 2, 16),)),
+    ("lstm_unbatched_2d", _LstmMod(16, 32, num_layers=2), (torch.zeros(5, 16),)),
+  ]
+  for name, mod, inputs in fm_cases:
+    mod.eval()
+    expected = _cpu_flop_count(mod, *inputs)
+    assert expected > 0, f"{name}: FlopCounterMode returned 0"
+    meta_mod = mod.to("meta")
+    meta_inputs = tuple(torch.empty_like(t, device="meta") for t in inputs)
+    ir_mod = trace_nn_module(meta_mod, meta_inputs, model_id=name, granularity="module")
+    ir_aten = trace_nn_module(meta_mod, meta_inputs, model_id=name, granularity="aten")
+    assert ir_mod.summary.full_flops == expected, f"{name} (module): {ir_mod.summary.full_flops} != {expected}"
+    assert ir_aten.summary.full_flops == expected, f"{name} (aten): {ir_aten.summary.full_flops} != {expected}"
+
+  # Vector-dot / matrix-vector matmul forms are omitted by FlopCounterMode (dot/mv); verify analytic 2*MACs.
+  for name, a_shape, b_shape, expected in (
+    ("matmul_1d_1d", (16,), (16,), 2 * 16),
+    ("matmul_2d_1d", (4, 16), (16,), 2 * 4 * 16),
+    ("matmul_3d_1d", (2, 4, 16), (16,), 2 * 2 * 4 * 16),
+  ):
+    mod = _FnMod(torch.matmul).eval().to("meta")
+    meta_in = (torch.empty(a_shape, device="meta"), torch.empty(b_shape, device="meta"))
+    ir = trace_nn_module(mod, meta_in, model_id=name, granularity="aten")
+    assert ir.summary.full_flops == expected, f"{name}: {ir.summary.full_flops} != {expected}"
+
+  # Dynamic (-1) dimensions must fail safe to 0 FLOPs rather than negative products.
+  dyn_in = [
+    TensorSpec(name="x", shape=[-1, 2, 16], dtype="float32", role="activation"),
+    TensorSpec(name="hx", shape=[1, 2, 32], dtype="float32", role="activation"),
+    TensorSpec(name="cx", shape=[1, 2, 32], dtype="float32", role="activation"),
+    TensorSpec(name="w_ih", shape=[128, 16], dtype="float32", role="weight"),
+    TensorSpec(name="w_hh", shape=[128, 32], dtype="float32", role="weight"),
+  ]
+  dyn_out = [TensorSpec(name="y", shape=[-1, 2, 32], dtype="float32", role="activation")]
+  assert _estimate_op_flops("aten.lstm.input", dyn_in, dyn_out) == 0
+  dyn_w_in = [
+    TensorSpec(name="x", shape=[5, 2, 16], dtype="float32", role="activation"),
+    TensorSpec(name="hx", shape=[1, 2, 32], dtype="float32", role="activation"),
+    TensorSpec(name="cx", shape=[1, 2, 32], dtype="float32", role="activation"),
+    TensorSpec(name="w_ih", shape=[-1, 16], dtype="float32", role="weight"),
+  ]
+  static_out = [TensorSpec(name="y", shape=[5, 2, 32], dtype="float32", role="activation")]
+  assert _estimate_op_flops("aten.lstm.input", dyn_w_in, static_out) == 0
+  assert (
+    _estimate_op_flops(
+      "aten.matmul.default",
+      [
+        TensorSpec(name="a", shape=[-1], dtype="float32"),
+        TensorSpec(name="b", shape=[-1, 8], dtype="float32"),
+      ],
+      [TensorSpec(name="y", shape=[8], dtype="float32")],
+    )
+    == 0
+  )
+
 

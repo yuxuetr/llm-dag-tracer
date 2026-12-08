@@ -886,3 +886,180 @@ def test_decode_wrapper_supports_base_model_output_without_logits() -> None:
     assert ir_f.outputs[0].shape[-1] == cfg.text_config.hidden_size, mt
 
 
+def test_ple_layer_ids_folding_remapping_and_decode_cache() -> None:
+  """T84: 1-based ple_layer_ids isolates unique archetypes, remaps ids, and binds PLE cache states."""
+  from transformers.models.qwen4_moe.configuration_qwen4_moe import Qwen4MoeTextConfig
+
+  from llm_dag_tracer import trace_model
+
+  for ple_ids, expected_traced, expected_remapped in (
+    ([2], 3, [2]),
+    ([5], 3, [3]),
+    ([2, 6], 4, [2, 4]),
+  ):
+    cfg = Qwen4MoeTextConfig(
+      vocab_size=256,
+      hidden_size=64,
+      num_hidden_layers=8,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      head_dim=16,
+      linear_conv_kernel_dim=4,
+      linear_key_head_dim=16,
+      linear_value_head_dim=16,
+      linear_num_key_heads=2,
+      linear_num_value_heads=4,
+      moe_intermediate_size=32,
+      shared_expert_intermediate_size=32,
+      num_experts=4,
+      num_experts_per_tok=2,
+      hc_count=2,
+      hc_lowrank=16,
+      ple_layer_ids=ple_ids,
+      ple_embed_dim=32,
+      ple_conv_kernel_size=4,
+      ngram_size=3,
+      heads_per_ngram=2,
+      ngram_vocab_size_base=1024,
+      make_ngram_vocab_size_divisible_by=16,
+      eos_token_id=2,
+      indexer_n_heads=2,
+      indexer_kv_heads=1,
+      indexer_head_dim=16,
+      indexer_budget=16,
+      indexer_compress_ratio=4,
+    )
+    traced_cfg, folding = plan_layer_folding(cfg, fold_layers=True)
+    assert folding.folded is True, ple_ids
+    assert folding.traced_num_layers == expected_traced, ple_ids
+    assert traced_cfg.ple_layer_ids == expected_remapped, ple_ids
+
+    for mode in ("prefill", "decode"):
+      ir_f = trace_model(
+        cfg,
+        component="text",
+        mode=mode,
+        seq_len=8,
+        cache_len=16,
+        fold_layers=True,
+        enrich=False,
+      )
+      ir_u = trace_model(
+        cfg,
+        component="text",
+        mode=mode,
+        seq_len=8,
+        cache_len=16,
+        fold_layers=False,
+        enrich=False,
+      )
+      assert ir_f.trace.export_strategy == "export_non_strict", (ple_ids, mode)
+      assert all(-1 not in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs)), (
+        ple_ids,
+        mode,
+      )
+      assert ir_f.summary.full_param_count == ir_u.summary.full_param_count, (ple_ids, mode)
+      assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0, (ple_ids, mode)
+      # N-gram PLE embedding table must count under `embedding`, not `other`.
+      assert ir_f.summary.param_breakdown is not None
+      assert ir_f.summary.param_breakdown.embedding > cfg.vocab_size * cfg.hidden_size * 2, ple_ids
+      if mode == "decode":
+        assert ir_f.summary.kv_cache is not None
+        assert ir_u.summary.kv_cache is not None
+        assert ir_f.summary.kv_cache.cache_kind == "hybrid"
+        assert ir_f.summary.kv_cache.total_bytes_per_token == ir_u.summary.kv_cache.total_bytes_per_token
+        assert ir_f.summary.kv_cache.fixed_state_bytes == ir_u.summary.kv_cache.fixed_state_bytes > 0
+
+def test_sharded_weight_audit_matches_split_ngram_embedding() -> None:
+  """T84: `*.shard_*.weight` split embeddings audit as fused_or_packed with honest partial bytes."""
+  from llm_dag_tracer.repo_probe import (
+    _RawSafetensorsData,
+    _RawTensorHeader,
+    audit_safetensors_against_ir,
+  )
+  from llm_dag_tracer.schema import (
+    GraphIR,
+    GraphSummary,
+    LayerFoldingInfo,
+    ModelMetadata,
+    TraceConfig,
+    WeightSpec,
+  )
+
+  dummy_ir = GraphIR(
+    model=ModelMetadata(
+      model_id="tiny/qwen4", model_type="qwen4_moe_text", component="text", dtype="bfloat16"
+    ),
+    trace=TraceConfig(
+      mode="prefill",
+      granularity="module",
+      batch_size=1,
+      seq_len=4,
+      export_strategy="export_non_strict",
+    ),
+    layer_folding=LayerFoldingInfo(folded=False, original_num_layers=2, traced_num_layers=2),
+    summary=GraphSummary(
+      num_nodes=0,
+      num_ops=0,
+      num_edges=0,
+      traced_param_count=16,
+      traced_param_bytes=32,
+      full_param_count=16,
+      full_param_bytes=32,
+    ),
+    weights=[
+      WeightSpec(
+        id="w0",
+        fqn="model.layers.1.ple.ple_embedding.ngram_embedding.weight",
+        kind="param",
+        shape=[8, 2],
+        dtype="bfloat16",
+        numel=16,
+        bytes=32,
+      )
+    ],
+  )
+  k0 = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight"
+  k1 = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_1.weight"
+  full_raw = _RawSafetensorsData(
+    sharded=True,
+    num_shards=2,
+    parsed_shards=2,
+    all_shards_parsed=True,
+    weight_map={k0: "s0.safetensors", k1: "s1.safetensors"},
+    tensors={
+      k0: _RawTensorHeader(dtype="bfloat16", shape=[4, 2], nbytes=16, shard="s0.safetensors"),
+      k1: _RawTensorHeader(dtype="bfloat16", shape=[4, 2], nbytes=16, shard="s1.safetensors"),
+    },
+    index_total_size=32,
+    format_metadata={},
+    files_loaded=["model.safetensors.index.json"],
+  )
+  audit_full = audit_safetensors_against_ir(full_raw, dummy_ir)
+  assert audit_full.missing_traced_weights == []
+  assert audit_full.fused_or_packed_traced_weights == 1
+  assert dummy_ir.weights[0].checkpoint_status == "fused_or_packed"
+  assert dummy_ir.weights[0].checkpoint_bytes == 32
+
+  partial_raw = _RawSafetensorsData(
+    sharded=True,
+    num_shards=2,
+    parsed_shards=1,
+    all_shards_parsed=False,
+    weight_map={k0: "s0.safetensors", k1: "s1.safetensors"},
+    tensors={
+      k0: _RawTensorHeader(dtype="bfloat16", shape=[4, 2], nbytes=16, shard="s0.safetensors"),
+    },
+    index_total_size=32,
+    format_metadata={},
+    files_loaded=["model.safetensors.index.json"],
+  )
+  audit_part = audit_safetensors_against_ir(partial_raw, dummy_ir)
+  assert audit_part.missing_traced_weights == []
+  assert audit_part.fused_or_packed_traced_weights == 1
+  assert dummy_ir.weights[0].checkpoint_dtype == "bfloat16"
+  assert dummy_ir.weights[0].checkpoint_bytes is None
+
+
+
+

@@ -1180,6 +1180,7 @@ def _detect_checkpoint_prefix(
           cand in all_ckpt_keys
           or any(pk in all_ckpt_keys for pk in _candidate_packed_keys(cand))
           or any(mk in all_ckpt_keys for mk in _candidate_unstacked_moe_keys(cand))
+          or ("." in cand and f"{cand.rsplit('.', 1)[0]}.shard_0.{cand.rsplit('.', 1)[1]}" in all_ckpt_keys)
         ):
           matched = True
           break
@@ -1202,6 +1203,9 @@ def _build_candidate_key_hints(ir: GraphIR) -> set[str]:
         hints.add(cand)
         hints.update(_candidate_packed_keys(cand))
         hints.update(_candidate_unstacked_moe_keys(cand))
+        if "." in cand:
+          stem, leaf = cand.rsplit(".", 1)
+          hints.add(f"{stem}.shard_0.{leaf}")
   return hints
 
 
@@ -1269,6 +1273,25 @@ def _match_single_weight(
         if dtype is None and moe_key in tensors:
           dtype = tensors[moe_key].dtype
         return "fused_or_packed", dtype, None, total_b
+
+    if "." in cand:
+      stem, leaf = cand.rsplit(".", 1)
+      shard0_key = f"{stem}.shard_0.{leaf}"
+      if shard0_key in all_ckpt_keys:
+        shard_pat = re.compile(rf"^{re.escape(stem)}\.shard_(\d+)\.{re.escape(leaf)}$")
+        shard_keys = [k for k in all_ckpt_keys if shard_pat.match(k)]
+        dtype: str | None = None
+        total_b = 0
+        all_present = True
+        for k in shard_keys:
+          hdr = tensors.get(k)
+          if hdr is None:
+            all_present = False
+          else:
+            if dtype is None:
+              dtype = hdr.dtype
+            total_b += hdr.nbytes
+        return "fused_or_packed", dtype, None, (total_b if all_present and dtype is not None else None)
 
   if has_embedding and w.fqn.endswith((
     "lm_head.weight",

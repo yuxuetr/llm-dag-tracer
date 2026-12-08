@@ -997,6 +997,12 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     base_kind = f"{base_kind}:win={attn_win[idx]}"
   if bool(_safe_cfg_getattr(config, "stagger_local_blocks", False)) and idx % 2 == 1:
     base_kind = f"{base_kind}:staggered"
+  ple_ids = _safe_cfg_getattr(config, "ple_layer_ids", None)
+  if isinstance(ple_ids, (list, tuple)) and (idx + 1) in ple_ids:
+    # `ple_layer_ids` is 1-indexed (`layer_idx + 1`) in qwen4_moe / qwen4_exp, and each
+    # entry can instantiate a distinct hashed n-gram embedding table & multiplier seed.
+    ple_pos = list(ple_ids).index(idx + 1)
+    base_kind = f"{base_kind}:ple={ple_pos}"
   # ModernBERT omits attn_norm on layer 0; RWKV adds pre_ln on layer 0; stacked-frame ASR expands layer-0 input dim;
   # GraniteSpeech runs a mid-stack CTC auxiliary head at `idx == num_layers // 2` (skipped if folded to 1 layer).
   if idx == 0 and (
@@ -1325,6 +1331,20 @@ def plan_layer_folding(
       i for i, k in enumerate(order) if attn_by_key[k] == "cross_attention"
     ]
 
+  orig_ple_ids = _safe_cfg_getattr(config, "ple_layer_ids", None)
+  if (
+    isinstance(orig_ple_ids, (list, tuple))
+    and orig_ple_ids
+    and not _is_readonly_property(traced_cfg, "ple_layer_ids")
+  ):
+    orig_to_traced_1b = {groups[k][0] + 1: i + 1 for i, k in enumerate(order)}
+    remapped_ple = [
+      orig_to_traced_1b[lid] for lid in orig_ple_ids if lid in orig_to_traced_1b
+    ]
+    traced_cfg.ple_layer_ids = (
+      tuple(remapped_ple) if isinstance(orig_ple_ids, tuple) else remapped_ple
+    )
+
   # Align MoE vs dense layer assignment flags to the folded representative indices.
   dense_indices = [i for i, k in enumerate(order) if ffn_by_key[k] == "dense"]
   moe_indices = [i for i, k in enumerate(order) if ffn_by_key[k] != "dense"]
@@ -1505,6 +1525,8 @@ _EMBEDDING_TOKENS: frozenset[str] = frozenset({
   "embed_scale",
   "embed_vision",
   "embed_audio",
+  "ple_embedding",
+  "ngram_embedding",
 })
 
 _EMBEDDING_LEAF_TOKENS: frozenset[str] = frozenset({
@@ -2045,8 +2067,8 @@ class DecodeWrapper(nn.Module):
           layer.has_previous_state[slot.state_idx] = True
           layer.conv_kernel_size[slot.state_idx] = int(conv_t.shape[-1])
           layer.device = conv_t.device
-          layer.dtype = conv_t.dtype
           if slot.state_idx == 0:
+            layer.dtype = conv_t.dtype
             layer.cumulative_length_linear = torch.tensor(
               self.cache_len, dtype=torch.long, device=conv_t.device
             )
@@ -3290,8 +3312,8 @@ def _find_layer_conv1d(model: nn.Module, layer_idx: int) -> nn.Conv1d | None:
   layer_mod = _find_layer_module(model, layer_idx)
   if layer_mod is None:
     return None
-  for sub in layer_mod.modules():
-    if isinstance(sub, nn.Conv1d):
+  for name, sub in layer_mod.named_modules():
+    if isinstance(sub, nn.Conv1d) and not name.startswith("ple."):
       return sub
   return None
 
@@ -3438,6 +3460,43 @@ def _build_decode_cache_plan(
       conv_spec, rec_spec = _resolve_linear_state_specs(
         model, traced_cfg, i, batch_size, target_dtype
       )
+      ple_ids_cfg = _safe_cfg_getattr(traced_cfg, "ple_layer_ids", None)
+      if isinstance(ple_ids_cfg, (list, tuple)) and ple_ids_cfg:
+        # Qwen4 PLE sets `number_of_conv_states=3` across all linear layers for
+        # [0]=GatedDeltaNet conv, [1]=PLE dilated short_conv, [2]=PLE n-gram token history.
+        layer_mod = _find_layer_module(model, i)
+        ple_mod = getattr(layer_mod, "ple", None) if layer_mod is not None else None
+        extra_conv_specs: list[tuple[int, tuple[int, ...], torch.dtype]] = []
+        if isinstance(ple_mod, nn.Module):
+          ple_conv = getattr(ple_mod, "conv1d", None)
+          short_len = getattr(ple_mod, "short_conv_state_len", None)
+          if isinstance(ple_conv, nn.Conv1d) and isinstance(short_len, int) and short_len > 0:
+            extra_conv_specs.append(
+              (1, (batch_size, int(ple_conv.in_channels), int(short_len)), target_dtype)
+            )
+          ple_emb = getattr(ple_mod, "ple_embedding", None)
+          ctx_len = getattr(ple_emb, "context_len", None)
+          if isinstance(ctx_len, int) and ctx_len > 0:
+            extra_conv_specs.append((2, (batch_size, int(ctx_len)), torch.long))
+        if conv_spec is not None:
+          c_shape, c_dtype = conv_spec
+          c_suffix = "_0" if extra_conv_specs else ""
+          slots.append(_DecodeCacheSlot(layer_idx=i, kind="conv", state_idx=0))
+          state_tensors.append(torch.empty(c_shape, dtype=c_dtype, device="meta"))
+          in_names.append(f"past_conv_{i}{c_suffix}")
+          out_names.append(f"present_conv_{i}{c_suffix}")
+        for s_idx, e_shape, e_dtype in extra_conv_specs:
+          slots.append(_DecodeCacheSlot(layer_idx=i, kind="conv", state_idx=s_idx))
+          state_tensors.append(torch.empty(e_shape, dtype=e_dtype, device="meta"))
+          in_names.append(f"past_conv_{i}_{s_idx}")
+          out_names.append(f"present_conv_{i}_{s_idx}")
+        if rec_spec is not None:
+          r_shape, r_dtype = rec_spec
+          slots.append(_DecodeCacheSlot(layer_idx=i, kind="recurrent", state_idx=0))
+          state_tensors.append(torch.empty(r_shape, dtype=r_dtype, device="meta"))
+          in_names.append(f"past_recurrent_{i}")
+          out_names.append(f"present_recurrent_{i}")
+        continue
       num_states = int(getattr(layer, "number_of_states", 1))
       for s in range(num_states):
         suffix = "" if num_states == 1 else f"_{s}"

@@ -281,6 +281,7 @@ class OpNode(BaseModel):
   attrs: dict[str, str] = Field(default_factory=dict)
   flops: int = 0
   activation_bytes: int = 0
+  repeat_count: int | None = None
 
 
 class Edge(BaseModel):
@@ -360,6 +361,9 @@ class TraceConfig(BaseModel):
   cache_len: int = 0
   fold_layers: bool = True
   export_strategy: ExportStrategy = "export_non_strict"
+  tracer_version: str | None = None
+  torch_version: str | None = None
+  transformers_version: str | None = None
   warnings: list[str] = Field(default_factory=list)
 
 

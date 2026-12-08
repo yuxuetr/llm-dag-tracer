@@ -1428,3 +1428,177 @@ fn cli_validate_strict_export_and_inspect_v013_summaries() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_inspect_atlas_summary_aggregates_multi_ir_and_redacts_paths() {
+  let root = temp_test_dir("atlas_summary");
+  let model_dir = root.join("moe_repo");
+  let out_dir = root.join("out");
+  std::fs::create_dir_all(&model_dir).expect("mkdir model");
+
+  let cfg = serde_json::json!({
+    "model_type": "qwen3_moe",
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "hidden_size": 64,
+    "intermediate_size": 128,
+    "moe_intermediate_size": 32,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "num_experts": 4,
+    "num_experts_per_tok": 2,
+    "decoder_sparse_step": 2,
+    "vocab_size": 256,
+    "max_position_embeddings": 32768,
+    "rope_theta": 1000000.0,
+    "tie_word_embeddings": false
+  });
+  std::fs::write(
+    model_dir.join("config.json"),
+    serde_json::to_vec_pretty(&cfg).expect("cfg json"),
+  )
+  .expect("write config");
+  std::fs::write(
+    model_dir.join("tokenizer_config.json"),
+    r#"{"tokenizer_class":"Qwen2TokenizerFast","model_max_length":32768,"eos_token":"<|im_end|>","chat_template":"{{ messages }}"}"#,
+  )
+  .expect("write tokenizer_config");
+  std::fs::write(
+    model_dir.join("generation_config.json"),
+    r#"{"do_sample":true,"temperature":0.6,"top_p":0.95,"eos_token_id":[151645]}"#,
+  )
+  .expect("write generation_config");
+
+  let ext = isolated_cli_cmd()
+    .args([
+      "extract",
+      model_dir.to_str().expect("model path"),
+      "--mode",
+      "both",
+      "--seq-len",
+      "8",
+      "--cache-len",
+      "16",
+      "--format",
+      "ir",
+      "--compact",
+      "-o",
+      out_dir.to_str().expect("out path"),
+      "--json-summary",
+    ])
+    .output()
+    .expect("run extract");
+  assert!(
+    ext.status.success(),
+    "extract failed: {}",
+    String::from_utf8_lossy(&ext.stderr)
+  );
+  let manifest: serde_json::Value =
+    serde_json::from_slice(&ext.stdout).expect("parse extract manifest");
+  let ir_files: Vec<String> = manifest["files"]["ir"]
+    .as_array()
+    .expect("ir array")
+    .iter()
+    .map(|v| v.as_str().expect("ir path").to_owned())
+    .collect();
+  assert_eq!(ir_files.len(), 2);
+
+  // Inject an absolute local path in one op node to verify redaction.
+  let mut prefill_val: serde_json::Value =
+    serde_json::from_str(&std::fs::read_to_string(&ir_files[0]).expect("read prefill ir"))
+      .expect("parse prefill ir");
+  assert!(prefill_val["trace"]["tracer_version"].as_str().is_some());
+  assert!(prefill_val["trace"]["torch_version"].as_str().is_some());
+  assert!(
+    prefill_val["trace"]["transformers_version"]
+      .as_str()
+      .is_some()
+  );
+  let mut saw_repeat = false;
+  for node in prefill_val["nodes"].as_array_mut().expect("nodes") {
+    if node["kind"] == "op" {
+      assert!(node["repeat_count"].as_u64().is_some_and(|r| r >= 1));
+      saw_repeat = true;
+      if node["flops"].as_u64().unwrap_or(0) > 0 {
+        node["source_file"] = serde_json::json!(
+          "/Users/alice/proj/.venv/lib/python3.12/site-packages/transformers/models/qwen3_moe/modeling_qwen3_moe.py"
+        );
+      }
+    }
+  }
+  assert!(saw_repeat);
+  std::fs::write(
+    &ir_files[0],
+    serde_json::to_vec(&prefill_val).expect("rewrite prefill"),
+  )
+  .expect("write prefill");
+
+  let digest_path = root.join("dag_trace.summary.json");
+  let insp = isolated_cli_cmd()
+    .args([
+      "inspect",
+      &ir_files[0],
+      &ir_files[1],
+      "--atlas-summary",
+      "--top-ops",
+      "8",
+      "--sample-weights",
+      "6",
+      "--cli-command",
+      "llm-dag-tracer extract Qwen/mock --mode both",
+      "-o",
+      digest_path.to_str().expect("digest path"),
+    ])
+    .output()
+    .expect("run inspect --atlas-summary");
+  assert!(
+    insp.status.success(),
+    "inspect --atlas-summary failed: {}",
+    String::from_utf8_lossy(&insp.stderr)
+  );
+  let raw_digest = std::fs::read_to_string(&digest_path).expect("read digest");
+  assert!(!raw_digest.contains("/Users/alice"));
+  assert!(!raw_digest.contains("site-packages"));
+  let digest: serde_json::Value = serde_json::from_str(&raw_digest).expect("parse digest");
+  assert_eq!(digest["schema_version"], 1);
+  assert_eq!(
+    digest["cli_command"],
+    "llm-dag-tracer extract Qwen/mock --mode both"
+  );
+  assert!(digest["tracer_version"].as_str().is_some());
+  assert!(digest["torch_version"].as_str().is_some());
+  assert!(digest["transformers_version"].as_str().is_some());
+  assert_eq!(digest["tokenizer"]["tokenizer_class"], "Qwen2TokenizerFast");
+  assert_eq!(digest["tokenizer"]["has_chat_template"], true);
+  assert_eq!(digest["generation"]["temperature"], 0.6);
+
+  let graphs = digest["graphs"].as_array().expect("graphs");
+  assert_eq!(graphs.len(), 2);
+  let prefill_top = graphs[0]["top_flops_ops"].as_array().expect("top ops");
+  assert!(!prefill_top.is_empty() && prefill_top.len() <= 8);
+  assert_eq!(
+    prefill_top[0]["source_file"],
+    "transformers/models/qwen3_moe/modeling_qwen3_moe.py"
+  );
+  // Heterogeneous dense+MoE attention projections (2 + 2 = 4 layers) merge cleanly.
+  assert!(
+    prefill_top.iter().any(|row| {
+      row["namespace"]
+        .as_str()
+        .is_some_and(|s| s.contains("layers.*"))
+        && row["repeat_count"].as_u64() == Some(4)
+    }),
+    "expected folded heterogeneous layers.* repeat_count=4 aggregation: {prefill_top:?}"
+  );
+  let decode_kv = &graphs[1]["kv_cache"];
+  assert_eq!(decode_kv["cache_kind"], "standard_kv");
+
+  // Multi-path without --atlas-summary must exit with usage code 2.
+  let bad = isolated_cli_cmd()
+    .args(["inspect", &ir_files[0], &ir_files[1], "--json"])
+    .output()
+    .expect("run bad inspect");
+  assert_eq!(bad.status.code(), Some(2));
+
+  let _ = std::fs::remove_dir_all(&root);
+}

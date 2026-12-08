@@ -283,6 +283,8 @@ pub struct OpNode {
   pub flops: u64,
   #[serde(default)]
   pub activation_bytes: u64,
+  #[serde(default)]
+  pub repeat_count: Option<usize>,
 }
 
 /// Directed dataflow edge connecting a producer output port to a consumer input port.
@@ -401,6 +403,12 @@ pub struct TraceConfig {
   pub fold_layers: bool,
   #[serde(default = "default_export_strategy")]
   pub export_strategy: ExportStrategy,
+  #[serde(default)]
+  pub tracer_version: Option<String>,
+  #[serde(default)]
+  pub torch_version: Option<String>,
+  #[serde(default)]
+  pub transformers_version: Option<String>,
   #[serde(default)]
   pub warnings: Vec<String>,
 }
@@ -816,6 +824,34 @@ impl GraphIr {
       )));
     }
 
+    let mut all_ops_have_repeat = op_count > 0;
+    let mut scaled_flops_sum = 0u64;
+    for node in &self.nodes {
+      if node.kind == NodeKind::Op {
+        match node.repeat_count {
+          Some(0) => {
+            return Err(TracerError::IntegrityViolation(format!(
+              "op node '{}' has repeat_count == 0",
+              node.id
+            )));
+          }
+          Some(rep) => {
+            scaled_flops_sum =
+              scaled_flops_sum.saturating_add(node.flops.saturating_mul(rep as u64));
+          }
+          None => {
+            all_ops_have_repeat = false;
+          }
+        }
+      }
+    }
+    if all_ops_have_repeat && scaled_flops_sum != self.summary.full_flops {
+      return Err(TracerError::IntegrityViolation(format!(
+        "sum(node.flops * node.repeat_count) ({scaled_flops_sum}) != summary.full_flops ({})",
+        self.summary.full_flops
+      )));
+    }
+
     let weight_ids: HashSet<&str> = self.weights.iter().map(|w| w.id.as_str()).collect();
     for node in &self.nodes {
       for input in &node.inputs {
@@ -956,6 +992,9 @@ mod tests {
         cache_len: 0,
         fold_layers: true,
         export_strategy: ExportStrategy::ExportNonStrict,
+        tracer_version: Some("0.13.0".to_owned()),
+        torch_version: Some("2.15.0".to_owned()),
+        transformers_version: Some("5.26.0".to_owned()),
         warnings: vec![],
       },
       layer_folding: LayerFoldingInfo {
@@ -1009,6 +1048,7 @@ mod tests {
           attrs: BTreeMap::new(),
           flops: 0,
           activation_bytes: 0,
+          repeat_count: None,
         },
         OpNode {
           id: "op_0".to_owned(),
@@ -1040,6 +1080,7 @@ mod tests {
           attrs: BTreeMap::new(),
           flops: 0,
           activation_bytes: 2048,
+          repeat_count: Some(1),
         },
         OpNode {
           id: "output_0".to_owned(),
@@ -1060,6 +1101,7 @@ mod tests {
           attrs: BTreeMap::new(),
           flops: 0,
           activation_bytes: 0,
+          repeat_count: None,
         },
       ],
       edges: vec![
@@ -1154,6 +1196,17 @@ mod tests {
     sum_obj.remove("active_param_count_incl_embedding");
     sum_obj.remove("param_breakdown");
     sum_obj.remove("kv_cache");
+    let trace_obj = raw["trace"].as_object_mut().expect("trace object");
+    trace_obj.remove("tracer_version");
+    trace_obj.remove("torch_version");
+    trace_obj.remove("transformers_version");
+    if let Some(nodes) = raw["nodes"].as_array_mut() {
+      for n in nodes {
+        if let Some(obj) = n.as_object_mut() {
+          obj.remove("repeat_count");
+        }
+      }
+    }
     raw["enrichment"] = serde_json::json!({
       "repo_kind": "transformers",
       "source": "legacy/repo",
@@ -1197,5 +1250,21 @@ mod tests {
       .expect_err("non-conserving param_breakdown must fail");
     assert!(matches!(err, TracerError::IntegrityViolation(_)));
     assert!(err.to_string().contains("param_breakdown"));
+
+    let mut bad_zero_rep = sample_ir();
+    bad_zero_rep.nodes[1].repeat_count = Some(0);
+    let err = bad_zero_rep
+      .validate_invariants()
+      .expect_err("repeat_count=0 must fail");
+    assert!(err.to_string().contains("repeat_count"));
+
+    let mut bad_flops = sample_ir();
+    bad_flops.nodes[1].flops = 100;
+    bad_flops.nodes[1].repeat_count = Some(2);
+    bad_flops.summary.full_flops = 100;
+    let err = bad_flops
+      .validate_invariants()
+      .expect_err("non-conserving full_flops must fail");
+    assert!(err.to_string().contains("full_flops"));
   }
 }

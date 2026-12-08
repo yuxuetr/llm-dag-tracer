@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import transformers
 from huggingface_hub.errors import HfHubHTTPError
 from torch import fx
 from transformers import PretrainedConfig
@@ -1162,6 +1163,7 @@ def _extract_graph_ir(
     if node.kind != "op":
       continue
     scale = _node_layer_scale(node.namespace, prepared.folding)
+    node.repeat_count = scale
     traced_flops += node.flops
     full_flops += node.flops * scale
     traced_act_bytes += node.activation_bytes
@@ -1194,6 +1196,8 @@ def _extract_graph_ir(
     op_counts=dict(sorted(op_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
   )
 
+  import llm_dag_tracer
+
   return GraphIR(
     model=prepared.metadata,
     trace=TraceConfig(
@@ -1204,6 +1208,9 @@ def _extract_graph_ir(
       cache_len=cache_len if mode == "decode" else 0,
       fold_layers=fold_layers,
       export_strategy=export_strategy,
+      tracer_version=llm_dag_tracer.__version__,
+      torch_version=torch.__version__,
+      transformers_version=transformers.__version__,
       warnings=warnings,
     ),
     layer_folding=prepared.folding,

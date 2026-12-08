@@ -14,8 +14,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use llm_dag_tracer_rs::{
-  BundleOptions, ExportStrategy, ExtraLayerStat, Granularity, GraphIr, GraphSummary, RepoKind,
-  TraceMode, TraceOptions, discover_components, extract_bundle, extract_bundle_from_arch,
+  BundleOptions, CheckpointWeightStatus, ExportStrategy, ExtraLayerStat, GenerationInfo,
+  Granularity, GraphIr, GraphSummary, KvCacheKind, NodeKind, ParamBreakdown, PreprocessorInfo,
+  RepoKind, SCHEMA_VERSION, SafetensorsAudit, SafetensorsDtypeStat, TokenizerInfo, TraceMode,
+  TraceOptions, discover_components, extract_bundle, extract_bundle_from_arch,
   extract_bundle_from_config_json, graph_ir_json_schema, list_builtin_architectures,
   set_preferred_venv,
 };
@@ -312,15 +314,36 @@ struct ValidateArgs {
 
 #[derive(Debug, Args)]
 struct InspectArgs {
-  /// Path to `graph_ir.json`, or `-` to read from stdin.
-  path: String,
+  /// Path(s) to `graph_ir.json`, or `-` to read from stdin. Multiple paths require `--atlas-summary`.
+  #[arg(required = true)]
+  paths: Vec<String>,
 
   /// Emit structured metrics summary as JSON to stdout.
-  #[arg(long)]
+  #[arg(long, conflicts_with = "atlas_summary")]
   json: bool,
 
-  /// Write minified JSON (with `--json`).
-  #[arg(long, requires = "json")]
+  /// Emit a compact multi-graph L3 verification digest JSON (e.g. `dag_trace.summary.json`).
+  #[arg(long, conflicts_with = "json")]
+  atlas_summary: bool,
+
+  /// Maximum aggregated Top-FLOPs operator rows per graph (with `--atlas-summary`).
+  #[arg(long, default_value_t = 12, requires = "atlas_summary")]
+  top_ops: usize,
+
+  /// Maximum representative weight rows per graph (with `--atlas-summary`).
+  #[arg(long, default_value_t = 16, requires = "atlas_summary")]
+  sample_weights: usize,
+
+  /// Optional reproducible CLI command recorded in `--atlas-summary` provenance.
+  #[arg(long, requires = "atlas_summary")]
+  cli_command: Option<String>,
+
+  /// Optional file path to write JSON output (with `--json` or `--atlas-summary`).
+  #[arg(short = 'o', long)]
+  output: Option<PathBuf>,
+
+  /// Write minified JSON (with `--json` or `--atlas-summary`).
+  #[arg(long)]
   compact: bool,
 }
 
@@ -1304,21 +1327,586 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
   }
 }
 
+const FOLDABLE_LAYER_TOKENS: &[&str] = &[
+  "layers",
+  "layer",
+  "h",
+  "blocks",
+  "block",
+  "transformer_blocks",
+  "single_transformer_blocks",
+  "decoder_layers",
+  "encoder_layers",
+  "enc_layers",
+  "dec_layers",
+  "resblocks",
+  "stages",
+  "double_blocks",
+  "single_blocks",
+];
+
+const NON_FOLDED_PARENT_MARKERS: &[&str] = &["seanet", "quantizer", "subsampling"];
+
+#[derive(Debug, Serialize)]
+struct AtlasOpCount {
+  op: String,
+  count: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasTopFlopsOp {
+  label: String,
+  op: String,
+  namespace: String,
+  repeat_count: usize,
+  traced_flops: u64,
+  full_flops: u64,
+  share_pct: f64,
+  #[serde(skip_serializing_if = "String::is_empty")]
+  source_file: String,
+  #[serde(skip_serializing_if = "is_zero_u32")]
+  source_line: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasWeightSample {
+  fqn: String,
+  shape: Vec<i64>,
+  dtype: String,
+  numel: u64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  checkpoint_dtype: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  checkpoint_status: Option<CheckpointWeightStatus>,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasWeightAudit {
+  matched: usize,
+  fused_or_packed: usize,
+  tied: usize,
+  missing: usize,
+  sample_weights: Vec<AtlasWeightSample>,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasKvCacheBrief {
+  cache_kind: KvCacheKind,
+  total_elems_per_token: u64,
+  total_bytes_per_token: u64,
+  fixed_state_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasSafetensorsDigest {
+  sharded: bool,
+  num_shards: usize,
+  parsed_shards: usize,
+  all_shards_parsed: bool,
+  total_tensors: usize,
+  total_params: u64,
+  total_bytes: u64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  index_total_size: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  index_size_mismatch_ratio: Option<f64>,
+  quant_aux_tensor_count: usize,
+  dtype_breakdown: Vec<SafetensorsDtypeStat>,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  extra_layer_stats: Vec<ExtraLayerStat>,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasPreprocessorDigest {
+  source_file: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  processor_class: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  image_processor_type: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  feature_extractor_type: Option<String>,
+  #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+  size: BTreeMap<String, u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  min_pixels: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  max_pixels: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  patch_size: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  temporal_patch_size: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  merge_size: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  sampling_rate: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  feature_size: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasGraphDigest {
+  component: String,
+  mode: TraceMode,
+  granularity: Granularity,
+  dtype: String,
+  batch_size: usize,
+  seq_len: usize,
+  cache_len: usize,
+  export_strategy: ExportStrategy,
+  has_dynamic_dims: bool,
+  folded: bool,
+  original_num_layers: usize,
+  traced_num_layers: usize,
+  num_ops: usize,
+  num_edges: usize,
+  weights_count: usize,
+  full_param_count: u64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  active_param_count_excl_embedding: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  active_param_count_incl_embedding: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  param_breakdown: Option<ParamBreakdown>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  max_position_embeddings: Option<usize>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  rope_theta: Option<f64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  rope_scaling: Option<BTreeMap<String, serde_json::Value>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  kv_cache: Option<AtlasKvCacheBrief>,
+  traced_flops: u64,
+  full_flops: u64,
+  traced_activation_bytes: u64,
+  full_activation_bytes: u64,
+  op_counts: Vec<AtlasOpCount>,
+  top_flops_ops: Vec<AtlasTopFlopsOp>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  weight_audit: Option<AtlasWeightAudit>,
+}
+
+#[derive(Debug, Serialize)]
+struct AtlasSummary {
+  schema_version: u32,
+  model_id: String,
+  model_type: String,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  architectures: Vec<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  repo_kind: Option<RepoKind>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pipeline_class: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  tracer_version: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  torch_version: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  transformers_version: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  cli_command: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  tokenizer: Option<TokenizerInfo>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  generation: Option<GenerationInfo>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  preprocessor: Option<AtlasPreprocessorDigest>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  safetensors: Option<AtlasSafetensorsDigest>,
+  graphs: Vec<AtlasGraphDigest>,
+}
+
+fn is_zero_u32(val: &u32) -> bool {
+  *val == 0
+}
+
+fn redact_source_file(raw: &str) -> String {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return String::new();
+  }
+  let norm = trimmed.replace('\\', "/");
+  for marker in ["/site-packages/", "/dist-packages/"] {
+    if let Some((_, tail)) = norm.rsplit_once(marker)
+      && !tail.is_empty()
+    {
+      return tail.to_owned();
+    }
+  }
+  for pkg in ["/transformers/", "/diffusers/", "/lerobot/", "/torch/"] {
+    if let Some((_, tail)) = norm.rsplit_once(pkg)
+      && !tail.is_empty()
+    {
+      let prefix = pkg.trim_start_matches('/');
+      return format!("{prefix}{tail}");
+    }
+  }
+  let looks_abs = norm.starts_with('/')
+    || (norm.len() >= 3 && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/');
+  if looks_abs {
+    norm
+      .rsplit('/')
+      .find(|seg| !seg.is_empty())
+      .unwrap_or(&norm)
+      .to_owned()
+  } else {
+    norm
+  }
+}
+
+fn normalize_folded_namespace(namespace: &str) -> String {
+  if namespace.is_empty() {
+    return String::new();
+  }
+  let parts: Vec<&str> = namespace.split('/').collect();
+  let mut out: Vec<String> = Vec::with_capacity(parts.len());
+  let mut saw_layers = false;
+  for (pos, seg) in parts.iter().enumerate() {
+    if let Some((token, suffix)) = seg.rsplit_once('.')
+      && FOLDABLE_LAYER_TOKENS.contains(&token)
+      && !suffix.is_empty()
+      && suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+      let parent_low = if pos > 0 {
+        parts[pos - 1].to_ascii_lowercase()
+      } else {
+        String::new()
+      };
+      let is_nested_sub = (token == "block" || token == "layer") && saw_layers;
+      let is_non_folded = NON_FOLDED_PARENT_MARKERS
+        .iter()
+        .any(|m| parent_low.contains(m));
+      if is_non_folded && token == "layers" {
+        saw_layers = true;
+      }
+      if !is_nested_sub && !is_non_folded {
+        if token == "layers" {
+          saw_layers = true;
+        }
+        out.push(format!("{token}.*"));
+        continue;
+      }
+    }
+    out.push((*seg).to_owned());
+  }
+  out.join("/")
+}
+
+fn aggregate_top_flops_ops(ir: &GraphIr, limit: usize) -> Vec<AtlasTopFlopsOp> {
+  if limit == 0 || ir.summary.full_flops == 0 {
+    return Vec::new();
+  }
+  type GroupKey = (String, String, String, String, u32);
+  let mut grouped: BTreeMap<GroupKey, (usize, u64, u64)> = BTreeMap::new();
+  for node in &ir.nodes {
+    if node.kind != NodeKind::Op || node.flops == 0 {
+      continue;
+    }
+    let rep = node.repeat_count.unwrap_or(1);
+    let norm_ns = normalize_folded_namespace(&node.namespace);
+    let src_file = redact_source_file(&node.source_file);
+    let key = (
+      norm_ns,
+      node.label.clone(),
+      node.op.clone(),
+      src_file,
+      node.source_line,
+    );
+    let entry = grouped.entry(key).or_insert((0, 0, 0));
+    entry.0 = entry.0.saturating_add(rep);
+    entry.1 = entry.1.saturating_add(node.flops);
+    entry.2 = entry
+      .2
+      .saturating_add(node.flops.saturating_mul(rep as u64));
+  }
+  let total = ir.summary.full_flops as f64;
+  let mut rows: Vec<AtlasTopFlopsOp> = grouped
+    .into_iter()
+    .map(
+      |(
+        (namespace, label, op, source_file, source_line),
+        (repeat_count, traced_flops, full_flops),
+      )| {
+        let share_pct = ((full_flops as f64) * 10_000.0 / total).round() / 100.0;
+        AtlasTopFlopsOp {
+          label,
+          op,
+          namespace,
+          repeat_count,
+          traced_flops,
+          full_flops,
+          share_pct,
+          source_file,
+          source_line,
+        }
+      },
+    )
+    .collect();
+  rows.sort_by(|a, b| {
+    b.full_flops
+      .cmp(&a.full_flops)
+      .then_with(|| a.namespace.cmp(&b.namespace))
+      .then_with(|| a.op.cmp(&b.op))
+  });
+  rows.truncate(limit);
+  rows
+}
+
+fn weight_status_rank(status: Option<CheckpointWeightStatus>) -> u8 {
+  match status {
+    Some(CheckpointWeightStatus::Missing) => 0,
+    Some(CheckpointWeightStatus::FusedOrPacked) => 1,
+    Some(CheckpointWeightStatus::Tied) => 2,
+    Some(CheckpointWeightStatus::Matched) => 3,
+    None => 4,
+  }
+}
+
+fn build_weight_audit(ir: &GraphIr, sample_limit: usize) -> Option<AtlasWeightAudit> {
+  let sf = ir
+    .enrichment
+    .as_ref()
+    .and_then(|e| e.safetensors.as_ref())?;
+  let mut candidates: Vec<&llm_dag_tracer_rs::WeightSpec> = ir.weights.iter().collect();
+  candidates.sort_by(|a, b| {
+    weight_status_rank(a.checkpoint_status)
+      .cmp(&weight_status_rank(b.checkpoint_status))
+      .then_with(|| b.numel.cmp(&a.numel))
+      .then_with(|| a.fqn.cmp(&b.fqn))
+  });
+  let sample_weights = candidates
+    .into_iter()
+    .take(sample_limit)
+    .map(|w| AtlasWeightSample {
+      fqn: w.fqn.clone(),
+      shape: w.shape.clone(),
+      dtype: w.dtype.clone(),
+      numel: w.numel,
+      checkpoint_dtype: w.checkpoint_dtype.clone(),
+      checkpoint_status: w.checkpoint_status,
+    })
+    .collect();
+  Some(AtlasWeightAudit {
+    matched: sf.matched_traced_weights,
+    fused_or_packed: sf.fused_or_packed_traced_weights,
+    tied: sf.tied_traced_weights,
+    missing: sf.missing_traced_weights.len(),
+    sample_weights,
+  })
+}
+
+fn build_safetensors_digest(sf: &SafetensorsAudit) -> AtlasSafetensorsDigest {
+  AtlasSafetensorsDigest {
+    sharded: sf.sharded,
+    num_shards: sf.num_shards,
+    parsed_shards: sf.parsed_shards,
+    all_shards_parsed: sf.all_shards_parsed,
+    total_tensors: sf.total_tensors,
+    total_params: sf.total_params,
+    total_bytes: sf.total_bytes,
+    index_total_size: sf.index_total_size,
+    index_size_mismatch_ratio: sf.index_size_mismatch_ratio,
+    quant_aux_tensor_count: sf.quant_aux_tensor_count,
+    dtype_breakdown: sf.dtype_breakdown.clone(),
+    extra_layer_stats: sf.extra_layer_stats.clone(),
+  }
+}
+
+fn build_preprocessor_digest(pre: &PreprocessorInfo) -> AtlasPreprocessorDigest {
+  AtlasPreprocessorDigest {
+    source_file: pre.source_file.clone(),
+    processor_class: pre.processor_class.clone(),
+    image_processor_type: pre.image_processor_type.clone(),
+    feature_extractor_type: pre.feature_extractor_type.clone(),
+    size: pre.size.clone(),
+    min_pixels: pre.min_pixels,
+    max_pixels: pre.max_pixels,
+    patch_size: pre.patch_size,
+    temporal_patch_size: pre.temporal_patch_size,
+    merge_size: pre.merge_size,
+    sampling_rate: pre.sampling_rate,
+    feature_size: pre.feature_size,
+  }
+}
+
+fn build_atlas_summary(
+  irs: &[GraphIr],
+  top_ops: usize,
+  sample_weights: usize,
+  cli_command: Option<String>,
+) -> Result<AtlasSummary, CliError> {
+  let first = irs
+    .first()
+    .ok_or_else(|| CliError::Usage("at least one GraphIR path is required".to_owned()))?;
+  let repo_kind = irs
+    .iter()
+    .find_map(|ir| ir.enrichment.as_ref().map(|e| e.repo_kind));
+  let pipeline_class = irs.iter().find_map(|ir| {
+    ir.enrichment
+      .as_ref()
+      .and_then(|e| e.pipeline_class.clone())
+  });
+  let tracer_version = irs
+    .iter()
+    .find_map(|ir| ir.trace.tracer_version.clone())
+    .or_else(|| Some(env!("CARGO_PKG_VERSION").to_owned()));
+  let torch_version = irs.iter().find_map(|ir| ir.trace.torch_version.clone());
+  let transformers_version = irs
+    .iter()
+    .find_map(|ir| ir.trace.transformers_version.clone());
+  let tokenizer = irs
+    .iter()
+    .find_map(|ir| ir.enrichment.as_ref().and_then(|e| e.tokenizer.clone()))
+    .map(|mut tok| {
+      tok.special_tokens.truncate(16);
+      tok
+    });
+  let generation = irs
+    .iter()
+    .find_map(|ir| ir.enrichment.as_ref().and_then(|e| e.generation.clone()));
+  let preprocessor = irs
+    .iter()
+    .find_map(|ir| {
+      ir.enrichment
+        .as_ref()
+        .and_then(|e| e.preprocessor.as_ref().or(e.video_preprocessor.as_ref()))
+    })
+    .map(build_preprocessor_digest);
+  let safetensors = irs
+    .iter()
+    .find_map(|ir| ir.enrichment.as_ref().and_then(|e| e.safetensors.as_ref()))
+    .map(build_safetensors_digest);
+
+  let graphs = irs
+    .iter()
+    .map(|ir| {
+      let mut op_counts: Vec<AtlasOpCount> = ir
+        .summary
+        .op_counts
+        .iter()
+        .map(|(op, &count)| AtlasOpCount {
+          op: op.clone(),
+          count,
+        })
+        .collect();
+      op_counts.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.op.cmp(&b.op)));
+      let kv_cache = ir.summary.kv_cache.as_ref().map(|kv| AtlasKvCacheBrief {
+        cache_kind: kv.cache_kind,
+        total_elems_per_token: kv.total_elems_per_token,
+        total_bytes_per_token: kv.total_bytes_per_token,
+        fixed_state_bytes: kv.fixed_state_bytes,
+      });
+      AtlasGraphDigest {
+        component: ir.model.component.clone(),
+        mode: ir.trace.mode,
+        granularity: ir.trace.granularity,
+        dtype: ir.model.dtype.clone(),
+        batch_size: ir.trace.batch_size,
+        seq_len: ir.trace.seq_len,
+        cache_len: ir.trace.cache_len,
+        export_strategy: ir.trace.export_strategy,
+        has_dynamic_dims: ir.has_dynamic_dims(),
+        folded: ir.layer_folding.folded,
+        original_num_layers: ir.layer_folding.original_num_layers,
+        traced_num_layers: ir.layer_folding.traced_num_layers,
+        num_ops: ir.summary.num_ops,
+        num_edges: ir.summary.num_edges,
+        weights_count: ir.weights.len(),
+        full_param_count: ir.summary.full_param_count,
+        active_param_count_excl_embedding: ir.summary.active_param_count_excl_embedding,
+        active_param_count_incl_embedding: ir.summary.active_param_count_incl_embedding,
+        param_breakdown: ir.summary.param_breakdown.clone(),
+        max_position_embeddings: ir.model.max_position_embeddings,
+        rope_theta: ir.model.rope_theta,
+        rope_scaling: ir.model.rope_scaling.clone(),
+        kv_cache,
+        traced_flops: ir.summary.traced_flops,
+        full_flops: ir.summary.full_flops,
+        traced_activation_bytes: ir.summary.traced_activation_bytes,
+        full_activation_bytes: ir.summary.full_activation_bytes,
+        op_counts,
+        top_flops_ops: aggregate_top_flops_ops(ir, top_ops),
+        weight_audit: build_weight_audit(ir, sample_weights),
+      }
+    })
+    .collect();
+
+  Ok(AtlasSummary {
+    schema_version: SCHEMA_VERSION,
+    model_id: first.model.model_id.clone(),
+    model_type: first.model.model_type.clone(),
+    architectures: first.model.architectures.clone(),
+    repo_kind,
+    pipeline_class,
+    tracer_version,
+    torch_version,
+    transformers_version,
+    cli_command,
+    tokenizer,
+    generation,
+    preprocessor,
+    safetensors,
+    graphs,
+  })
+}
+
 fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
-  let raw = read_text_or_stdin(&args.path)?;
-  let ir = GraphIr::from_json_str(&raw)?;
-  ir.validate_invariants()?;
-  if args.json {
-    let brief = GraphBrief::from_ir(&ir);
+  if !args.atlas_summary && args.paths.len() > 1 {
+    return Err(CliError::Usage(
+      "multiple GraphIR paths require --atlas-summary".to_owned(),
+    ));
+  }
+  if args.paths.len() > 1 && args.paths.iter().any(|p| p == "-") {
+    return Err(CliError::Usage(
+      "stdin ('-') cannot be combined with multiple GraphIR paths".to_owned(),
+    ));
+  }
+  if !args.json && !args.atlas_summary && (args.output.is_some() || args.compact) {
+    return Err(CliError::Usage(
+      "--output and --compact require --json or --atlas-summary".to_owned(),
+    ));
+  }
+
+  let mut irs = Vec::with_capacity(args.paths.len());
+  for path in &args.paths {
+    let raw = read_text_or_stdin(path)?;
+    let ir = GraphIr::from_json_str(&raw)?;
+    ir.validate_invariants()?;
+    irs.push(ir);
+  }
+
+  if args.atlas_summary {
+    let summary = build_atlas_summary(&irs, args.top_ops, args.sample_weights, args.cli_command)?;
+    let text = if args.compact {
+      serde_json::to_string(&summary)?
+    } else {
+      serde_json::to_string_pretty(&summary)?
+    };
+    if let Some(out_path) = args.output {
+      write_json_file(&out_path, &text)
+    } else {
+      write_stdout_line(&text)
+    }
+  } else if args.json {
+    let first = irs
+      .first()
+      .ok_or_else(|| CliError::Usage("at least one GraphIR path is required".to_owned()))?;
+    let brief = GraphBrief::from_ir(first);
     let text = if args.compact {
       serde_json::to_string(&brief)?
     } else {
       serde_json::to_string_pretty(&brief)?
     };
-    write_stdout_line(&text)
+    if let Some(out_path) = args.output {
+      write_json_file(&out_path, &text)
+    } else {
+      write_stdout_line(&text)
+    }
   } else {
+    let first = irs
+      .first()
+      .ok_or_else(|| CliError::Usage("at least one GraphIR path is required".to_owned()))?;
     let mut buf = Vec::new();
-    write_ir_summary(&mut buf, &ir)
+    write_ir_summary(&mut buf, first)
       .map_err(|err| CliError::Runtime(format!("failed formatting summary: {err}")))?;
     let mut out = io::stdout().lock();
     match out.write_all(&buf).and_then(|()| out.flush()) {

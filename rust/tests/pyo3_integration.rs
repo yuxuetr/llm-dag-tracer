@@ -201,6 +201,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "attrs",
         "flops",
         "activation_bytes",
+        "repeat_count",
       ][..],
     ),
     (
@@ -334,6 +335,9 @@ fn json_schema_matches_rust_contract_exactly() {
         "cache_len",
         "fold_layers",
         "export_strategy",
+        "tracer_version",
+        "torch_version",
+        "transformers_version",
         "warnings",
       ][..],
     ),

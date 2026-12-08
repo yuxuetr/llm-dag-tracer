@@ -27,6 +27,7 @@ RepoKind = Literal[
   "unknown",
 ]
 CheckpointWeightStatus = Literal["matched", "fused_or_packed", "tied", "missing"]
+KvCacheKind = Literal["standard_kv", "mla_compressed", "linear_state", "hybrid"]
 
 _SAFETENSORS_DTYPE_MAP: dict[str, str] = {
   "F64": "float64",
@@ -342,6 +343,9 @@ class ModelMetadata(BaseModel):
   intermediate_size: int | None = None
   num_experts: int | None = None
   num_experts_per_tok: int | None = None
+  max_position_embeddings: int | None = None
+  rope_theta: float | None = None
+  rope_scaling: dict[str, Any] | None = None
   layer_types: list[str] = Field(default_factory=list)
   quantization: QuantizationInfo | None = None
 
@@ -518,6 +522,22 @@ class ParamBreakdown(BaseModel):
     )
 
 
+class KvCacheSummary(BaseModel):
+  """Per-sequence (`batch_size=1`) decode cache geometry derived from traced `past_*` inputs.
+
+  Token-growing KV counts (`total_elems_per_token`, `total_bytes_per_token`,
+  `per_layer_elems_per_token`) capture unclipped per-token storage across all original layers
+  expanded via `layer_folding.mappings` (`0` for linear-state-only or KV-shared layers).
+  Fixed-size recurrent/conv states (e.g. GatedDeltaNet, Mamba) are summed into `fixed_state_bytes`.
+  """
+
+  cache_kind: KvCacheKind
+  total_elems_per_token: int = 0
+  total_bytes_per_token: int = 0
+  per_layer_elems_per_token: list[int] = Field(default_factory=list)
+  fixed_state_bytes: int = 0
+
+
 class GraphSummary(BaseModel):
   """Aggregate graph, parameter, and operator statistics."""
 
@@ -531,6 +551,7 @@ class GraphSummary(BaseModel):
   active_param_count_excl_embedding: int | None = None
   active_param_count_incl_embedding: int | None = None
   param_breakdown: ParamBreakdown | None = None
+  kv_cache: KvCacheSummary | None = None
   estimated_quantized_param_bytes: int | None = None
   actual_checkpoint_bytes: int | None = None
   traced_flops: int = 0

@@ -1783,6 +1783,64 @@ def compute_param_stats(
   )
 
 
+def _to_json_primitive(val: Any) -> Any:
+  if val is None or isinstance(val, (bool, int, float, str)):
+    return val
+  if isinstance(val, dict):
+    return {str(k): _to_json_primitive(v) for k, v in val.items()}
+  if isinstance(val, (list, tuple)):
+    return [_to_json_primitive(v) for v in val]
+  return str(val)
+
+
+def _extract_numeric_float(val: Any) -> float | None:
+  if isinstance(val, bool) or not isinstance(val, (int, float)):
+    return None
+  return float(val)
+
+
+def _normalize_single_rope_dict(raw: dict[str, Any]) -> dict[str, Any]:
+  out = {str(k): _to_json_primitive(v) for k, v in raw.items() if v is not None}
+  if "rope_type" not in out and isinstance(out.get("type"), str):
+    out["rope_type"] = out["type"]
+  return out
+
+
+def _extract_rope_metadata(
+  config: PretrainedConfig,
+) -> tuple[float | None, dict[str, Any] | None]:
+  """Extracts (rope_theta, normalized rope_scaling) across transformers v4/v5 configs."""
+  top_theta = _extract_numeric_float(_safe_cfg_getattr(config, "rope_theta", None))
+  raw = _safe_cfg_getattr(config, "rope_parameters", None)
+  if not isinstance(raw, dict) or not raw:
+    raw = _safe_cfg_getattr(config, "rope_scaling", None)
+  if not isinstance(raw, dict) or not raw:
+    return top_theta, None
+
+  if all(isinstance(v, dict) for v in raw.values()):
+    nested = {str(k): _normalize_single_rope_dict(v) for k, v in raw.items()}
+    theta = top_theta
+    if theta is None:
+      full_sub = nested.get("full_attention")
+      if isinstance(full_sub, dict):
+        theta = _extract_numeric_float(full_sub.get("rope_theta"))
+    if theta is None:
+      for sub in nested.values():
+        cand = _extract_numeric_float(sub.get("rope_theta"))
+        if cand is not None:
+          theta = cand
+          break
+    return theta, nested
+
+  norm = _normalize_single_rope_dict(raw)
+  theta = top_theta if top_theta is not None else _extract_numeric_float(norm.get("rope_theta"))
+  rope_type = norm.get("rope_type")
+  extra_keys = set(norm.keys()) - {"rope_theta", "rope_type", "type"}
+  if rope_type in (None, "default") and not extra_keys:
+    return theta, None
+  return theta, norm
+
+
 def build_model_metadata(
   model_id: str,
   original_config: PretrainedConfig,
@@ -1847,6 +1905,19 @@ def build_model_metadata(
       or _safe_cfg_int(original_config, "d_ff")
     )
 
+  max_pos = (
+    _safe_cfg_int(original_config, "max_position_embeddings")
+    or _safe_cfg_int(original_config, "n_positions")
+    or _safe_cfg_int(original_config, "max_sequence_length")
+    or _safe_cfg_int(original_config, "seq_length")
+    or (
+      _safe_cfg_int(original_config, "max_target_positions")
+      if is_decoder_subcomponent
+      else None
+    )
+  )
+  rope_theta, rope_scaling = _extract_rope_metadata(original_config)
+
   return ModelMetadata(
     model_id=model_id,
     model_type=str(_safe_cfg_getattr(original_config, "model_type", "unknown")),
@@ -1862,6 +1933,9 @@ def build_model_metadata(
     intermediate_size=intermediate_size,
     num_experts=_get_num_experts(original_config),
     num_experts_per_tok=_get_num_experts_per_tok(original_config),
+    max_position_embeddings=max_pos,
+    rope_theta=rope_theta,
+    rope_scaling=rope_scaling,
     layer_types=layer_types,
     quantization=quantization,
   )

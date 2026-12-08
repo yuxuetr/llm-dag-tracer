@@ -801,3 +801,206 @@ def test_param_breakdown_and_active_param_counts() -> None:
   assert _compute_active_param_counts(1000, pb_q3m, 8, None) == (None, None)
   assert _compute_active_param_counts(1000, pb_q3m, None, 2) == (None, None)
   assert _compute_active_param_counts(1000, pb_q3m, 4, 8) == (None, None)
+
+
+def test_context_rope_and_kv_cache_summaries() -> None:
+  """Verifies max_position_embeddings, rope_theta/rope_scaling, and decode KvCacheSummary."""
+  from transformers import AutoConfig, GPT2Config, Qwen3Config
+
+  from llm_dag_tracer.schema import LayerFoldingInfo, TensorSpec
+  from llm_dag_tracer.tracer import _compute_kv_cache_summary
+
+  # 1. GQA Qwen3: unscaled default RoPE omits rope_scaling; prefill has kv_cache=None;
+  #    decode matches folded vs unfolded and stays batch-1 normalized when batch_size=2.
+  q3_cfg = Qwen3Config(
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    max_position_embeddings=32768,
+    vocab_size=256,
+    dtype="bfloat16",
+  )
+  q3_pre = trace_model(q3_cfg, mode="prefill", seq_len=8, fold_layers=True)
+  assert q3_pre.model.max_position_embeddings == 32768
+  assert q3_pre.model.rope_theta == 10000.0
+  assert q3_pre.model.rope_scaling is None
+  assert q3_pre.summary.kv_cache is None
+
+  q3_dec_fold = trace_model(q3_cfg, mode="decode", cache_len=64, fold_layers=True)
+  q3_dec_full = trace_model(q3_cfg, mode="decode", cache_len=64, fold_layers=False)
+  q3_dec_b2 = trace_model(q3_cfg, mode="decode", batch_size=2, cache_len=64, fold_layers=True)
+  kv_q3 = q3_dec_fold.summary.kv_cache
+  assert kv_q3 is not None
+  assert kv_q3 == q3_dec_full.summary.kv_cache
+  assert kv_q3 == q3_dec_b2.summary.kv_cache
+  assert kv_q3.cache_kind == "standard_kv"
+  assert kv_q3.per_layer_elems_per_token == [64, 64, 64, 64]
+  assert kv_q3.total_elems_per_token == 256
+  assert kv_q3.total_bytes_per_token == 512
+  assert kv_q3.fixed_state_bytes == 0
+
+  # 2. MLA DeepSeek-V3 (full 61 layers + YaRN scaling): 576 elems/L/tok, 8.58 GiB @ 128K.
+  ds_cfg = DeepseekV3Config(
+    hidden_size=7168,
+    intermediate_size=18432,
+    moe_intermediate_size=2048,
+    num_hidden_layers=61,
+    first_k_dense_replace=3,
+    num_attention_heads=128,
+    num_key_value_heads=128,
+    kv_lora_rank=512,
+    q_lora_rank=1536,
+    qk_rope_head_dim=64,
+    v_head_dim=128,
+    qk_nope_head_dim=128,
+    n_routed_experts=256,
+    num_experts_per_tok=8,
+    n_shared_experts=1,
+    max_position_embeddings=163840,
+    rope_scaling={
+      "type": "yarn",
+      "factor": 40,
+      "mscale": 1.0,
+      "mscale_all_dim": 1.0,
+      "original_max_position_embeddings": 4096,
+      "beta_fast": 32,
+      "beta_slow": 1,
+    },
+    vocab_size=129280,
+    dtype="bfloat16",
+  )
+  ds_dec = trace_model(ds_cfg, mode="decode", cache_len=128, fold_layers=True)
+  assert ds_dec.model.max_position_embeddings == 163840
+  assert ds_dec.model.rope_theta == 10000.0
+  assert ds_dec.model.rope_scaling is not None
+  assert ds_dec.model.rope_scaling["rope_type"] == "yarn"
+  assert ds_dec.model.rope_scaling["factor"] == 40
+  assert ds_dec.model.rope_scaling["mscale"] == 1.0
+  kv_ds = ds_dec.summary.kv_cache
+  assert kv_ds is not None
+  assert kv_ds.cache_kind == "mla_compressed"
+  assert kv_ds.per_layer_elems_per_token == [576] * 61
+  assert kv_ds.total_elems_per_token == 61 * 576
+  assert kv_ds.total_bytes_per_token == 61 * 576 * 2
+  assert kv_ds.fixed_state_bytes == 0
+  gib_128k = (kv_ds.total_bytes_per_token * 131072) / (1024**3)
+  assert abs(gib_128k - 8.578125) < 1e-9
+
+  # 3. Hybrid GDN Qwen3.5: partial_rotary_factor kept in rope_scaling, hybrid fixed + KV cache.
+  q35_cfg = Qwen3_5TextConfig(
+    hidden_size=256,
+    intermediate_size=512,
+    num_hidden_layers=8,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=64,
+    linear_num_key_heads=2,
+    linear_num_value_heads=4,
+    linear_key_head_dim=32,
+    linear_value_head_dim=32,
+    linear_conv_kernel_dim=4,
+    layer_types=[
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+    ],
+    vocab_size=1024,
+    dtype="bfloat16",
+  )
+  q35_fold = trace_model(q35_cfg, mode="decode", cache_len=64, fold_layers=True)
+  q35_full = trace_model(q35_cfg, mode="decode", cache_len=64, fold_layers=False)
+  assert q35_fold.model.rope_theta == 10000.0
+  assert q35_fold.model.rope_scaling is not None
+  assert q35_fold.model.rope_scaling["partial_rotary_factor"] == 0.25
+  kv_q35 = q35_fold.summary.kv_cache
+  assert kv_q35 is not None
+  assert kv_q35 == q35_full.summary.kv_cache
+  assert kv_q35.cache_kind == "hybrid"
+  assert kv_q35.per_layer_elems_per_token == [0, 0, 0, 256, 0, 0, 0, 256]
+  assert kv_q35.total_elems_per_token == 512
+  assert kv_q35.total_bytes_per_token == 1024
+  assert kv_q35.fixed_state_bytes == 6 * (256 * 4 * 2 + 4 * 32 * 32 * 4)
+
+  # 4. Heterogeneous Gemma4: nested rope_scaling, distinct sliding vs full head dims, and KV sharing.
+  g4_cfg = AutoConfig.for_model(
+    "gemma4_text",
+    hidden_size=128,
+    intermediate_size=256,
+    num_hidden_layers=4,
+    num_kv_shared_layers=0,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_global_key_value_heads=1,
+    head_dim=32,
+    global_head_dim=64,
+    sliding_window=32,
+    layer_types=["sliding_attention", "sliding_attention", "sliding_attention", "full_attention"],
+    vocab_size=256,
+    dtype="bfloat16",
+  )
+  g4_dec = trace_model(g4_cfg, mode="decode", cache_len=64, fold_layers=True)
+  assert g4_dec.model.max_position_embeddings == 131072
+  assert g4_dec.model.rope_theta == 1_000_000.0
+  assert g4_dec.model.rope_scaling is not None
+  assert set(g4_dec.model.rope_scaling.keys()) >= {"sliding_attention", "full_attention"}
+  assert g4_dec.model.rope_scaling["full_attention"]["rope_type"] == "proportional"
+  kv_g4 = g4_dec.summary.kv_cache
+  assert kv_g4 is not None
+  assert kv_g4.cache_kind == "standard_kv"
+  assert kv_g4.per_layer_elems_per_token == [128, 128, 128, 256]
+  assert kv_g4.total_elems_per_token == 640
+  assert kv_g4.total_bytes_per_token == 1280
+
+  g4_shared_cfg = AutoConfig.for_model(
+    "gemma4_text",
+    hidden_size=128,
+    intermediate_size=256,
+    num_hidden_layers=4,
+    num_kv_shared_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_global_key_value_heads=1,
+    head_dim=32,
+    global_head_dim=64,
+    sliding_window=32,
+    layer_types=["sliding_attention", "full_attention", "sliding_attention", "full_attention"],
+    vocab_size=256,
+    dtype="bfloat16",
+  )
+  g4_shared = trace_model(g4_shared_cfg, mode="decode", cache_len=64, fold_layers=True)
+  assert g4_shared.summary.kv_cache is not None
+  assert g4_shared.summary.kv_cache.per_layer_elems_per_token == [128, 256, 0, 0]
+  assert g4_shared.summary.kv_cache.total_elems_per_token == 384
+
+  # 5. Non-RoPE GPT-2 (`n_positions`) and pure linear-state decode helper check.
+  gpt2_pre = trace_model(
+    GPT2Config(n_embd=64, n_layer=2, n_head=4, n_positions=1024, vocab_size=256),
+    mode="prefill",
+    seq_len=8,
+  )
+  assert gpt2_pre.model.max_position_embeddings == 1024
+  assert gpt2_pre.model.rope_theta is None
+  assert gpt2_pre.model.rope_scaling is None
+
+  lin_kv = _compute_kv_cache_summary(
+    "decode",
+    [
+      TensorSpec(name="past_conv_0", shape=[2, 64, 4], dtype="bfloat16"),
+      TensorSpec(name="past_recurrent_0", shape=[2, 4, 16, 16], dtype="float32"),
+    ],
+    LayerFoldingInfo(folded=False, original_num_layers=1, traced_num_layers=1, mappings=[]),
+  )
+  assert lin_kv is not None
+  assert lin_kv.cache_kind == "linear_state"
+  assert lin_kv.total_elems_per_token == 0
+  assert lin_kv.total_bytes_per_token == 0
+  assert lin_kv.per_layer_elems_per_token == [0]
+  assert lin_kv.fixed_state_bytes == 64 * 4 * 2 + 4 * 16 * 16 * 4

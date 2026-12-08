@@ -36,6 +36,8 @@ from llm_dag_tracer.schema import (
   Granularity,
   GraphIR,
   GraphSummary,
+  KvCacheKind,
+  KvCacheSummary,
   LayerFoldingInfo,
   OpNode,
   ParamBreakdown,
@@ -691,6 +693,101 @@ def _compute_active_param_counts(
   return active_incl - breakdown.embedding, active_incl
 
 
+_PAST_KV_RE = re.compile(r"^past_(key|value|kv_latent|k_rope)_(\d+)$")
+_PAST_STATE_RE = re.compile(r"^past_(conv|recurrent)_(\d+)(?:_\d+)?$")
+
+
+def _compute_kv_cache_summary(
+  mode: TraceMode,
+  graph_inputs: list[TensorSpec],
+  folding: LayerFoldingInfo,
+) -> KvCacheSummary | None:
+  """Derives per-sequence (`batch_size=1`) decode cache geometry from traced `past_*` inputs."""
+  if mode != "decode":
+    return None
+  kv_elems_by_traced: dict[int, int] = collections.defaultdict(int)
+  kv_bytes_by_traced: dict[int, int] = collections.defaultdict(int)
+  fixed_bytes_by_traced: dict[int, int] = collections.defaultdict(int)
+  has_std_kv = False
+  has_mla_kv = False
+  has_linear = False
+  max_traced_idx = -1
+
+  for inp in graph_inputs:
+    m_kv = _PAST_KV_RE.match(inp.name)
+    if m_kv is not None:
+      kind_tok, idx = m_kv.group(1), int(m_kv.group(2))
+      max_traced_idx = max(max_traced_idx, idx)
+      if kind_tok in ("kv_latent", "k_rope"):
+        has_mla_kv = True
+      else:
+        has_std_kv = True
+      if len(inp.shape) == 4 and inp.shape[1] > 0 and inp.shape[3] > 0:
+        kv_elems_by_traced[idx] += inp.shape[1] * inp.shape[3]
+        kv_bytes_by_traced[idx] += tensor_bytes([1, inp.shape[1], 1, inp.shape[3]], inp.dtype)
+      continue
+    m_st = _PAST_STATE_RE.match(inp.name)
+    if m_st is not None:
+      idx = int(m_st.group(2))
+      max_traced_idx = max(max_traced_idx, idx)
+      has_linear = True
+      if len(inp.shape) >= 2 and all(d > 0 for d in inp.shape[1:]):
+        fixed_bytes_by_traced[idx] += tensor_bytes([1, *inp.shape[1:]], inp.dtype)
+
+  if not (has_std_kv or has_mla_kv or has_linear):
+    return None
+
+  has_kv = has_std_kv or has_mla_kv
+  cache_kind: KvCacheKind
+  if (has_kv and has_linear) or (has_std_kv and has_mla_kv):
+    cache_kind = "hybrid"
+  elif has_mla_kv:
+    cache_kind = "mla_compressed"
+  elif has_std_kv:
+    cache_kind = "standard_kv"
+  else:
+    cache_kind = "linear_state"
+
+  orig_layers = max(folding.original_num_layers, max_traced_idx + 1)
+  orig_by_traced: dict[int, list[int]] = {}
+  repeat_by_traced: dict[int, int] = {}
+  if folding.folded and folding.mappings:
+    for m in folding.mappings:
+      if m.original_layer_indices:
+        orig_by_traced[m.traced_layer_idx] = list(m.original_layer_indices)
+        orig_layers = max(orig_layers, max(m.original_layer_indices) + 1)
+      repeat_by_traced[m.traced_layer_idx] = m.repeat_count
+
+  per_layer = [0] * orig_layers
+  total_elems = 0
+  total_bytes = 0
+  fixed_bytes = 0
+  for idx in sorted(set(kv_elems_by_traced) | set(kv_bytes_by_traced) | set(fixed_bytes_by_traced)):
+    elems = kv_elems_by_traced.get(idx, 0)
+    nbytes = kv_bytes_by_traced.get(idx, 0)
+    fbytes = fixed_bytes_by_traced.get(idx, 0)
+    orig_indices = orig_by_traced.get(idx)
+    if orig_indices is not None:
+      for orig_i in orig_indices:
+        per_layer[orig_i] = elems
+      rep = len(orig_indices)
+    else:
+      rep = repeat_by_traced.get(idx, 1)
+      if idx < len(per_layer):
+        per_layer[idx] = elems
+    total_elems += elems * rep
+    total_bytes += nbytes * rep
+    fixed_bytes += fbytes * rep
+
+  return KvCacheSummary(
+    cache_kind=cache_kind,
+    total_elems_per_token=total_elems,
+    total_bytes_per_token=total_bytes,
+    per_layer_elems_per_token=per_layer,
+    fixed_state_bytes=fixed_bytes,
+  )
+
+
 def _extract_graph_ir(
   ep: torch.export.ExportedProgram,
   prepared: PreparedModel,
@@ -1076,6 +1173,7 @@ def _extract_graph_ir(
     prepared.metadata.num_experts,
     prepared.metadata.num_experts_per_tok,
   )
+  kv_cache = _compute_kv_cache_summary(mode, graph_inputs, prepared.folding)
   summary = GraphSummary(
     num_nodes=len(nodes),
     num_ops=op_counter,
@@ -1087,6 +1185,7 @@ def _extract_graph_ir(
     active_param_count_excl_embedding=active_excl_emb,
     active_param_count_incl_embedding=active_incl_emb,
     param_breakdown=prepared.param_breakdown,
+    kv_cache=kv_cache,
     estimated_quantized_param_bytes=prepared.estimated_quantized_param_bytes,
     traced_flops=traced_flops,
     full_flops=full_flops,

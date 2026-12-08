@@ -631,6 +631,7 @@ def _classify_op(op: str) -> str:
     "aten.addmm.default",
     "aten.baddbmm.default",
     "aten.einsum.default",
+    "aten.lstm.input",
     "torch._ops.transformers.grouped_mm_fallback.default",
   }:
     return "MatMul / Linear / MoE"
@@ -711,6 +712,12 @@ def _classify_op(op: str) -> str:
   return "Other"
 
 
+def _format_lerobot_policies_md() -> str:
+  from llm_dag_tracer.lerobot_loader import SUPPORTED_LEROBOT_POLICIES
+
+  return "、".join(f"`{p}`" for p in sorted(SUPPORTED_LEROBOT_POLICIES))
+
+
 def _has_analytic_flops(op: str) -> str:
   if op.startswith((
     "aten.linear.",
@@ -720,6 +727,7 @@ def _has_analytic_flops(op: str) -> str:
     "aten.bmm.",
     "aten.matmul.",
     "aten.einsum.",
+    "aten.lstm.input",
     "aten.conv1d.",
     "aten.conv2d.",
     "aten.conv3d.",
@@ -856,7 +864,7 @@ def render_inventory_markdown(bundle: dict[str, Any]) -> str:
     "递归展开 `torch.ops.higher_order.wrap_with_set_grad_enabled` 纯推理子图。"),
     ("- **解析 FLOPs（`2 * MACs`，[tracer.py](../src/llm_dag_tracer/tracer.py)）**："
     "`nn.Linear` / `aten.linear.*`、`aten.addmm.*`、`aten.baddbmm.*`、`aten.mm.*`、`aten.bmm.*`、"
-    "`aten.matmul.*`、`aten.einsum.*`（双操作数收缩）、"
+    "`aten.matmul.*`、`aten.einsum.*`（双操作数收缩）、`aten.lstm.input`、"
     "`scaled_dot_product_attention` / `scaled_dot_product_flash_attention`、"
     "`Conv1d..3d` / `aten.convolution.*`、`ConvTranspose1d..3d`。"),
     ("- **神经音频 Codec（[meta_loader.py](../src/llm_dag_tracer/meta_loader.py)）**："
@@ -868,8 +876,9 @@ def render_inventory_markdown(bundle: dict[str, Any]) -> str:
     "`StableAudioDiTModel`、`StableAudioProjectionModel`；2D VAE（`Autoencoder*`、`ConsistencyDecoderVAE`、`AsymmetricAutoencoderKL`、`TinyAutoencoderKL`）；"
     "3D 视频 VAE（`AutoencoderKLWan`、`AutoencoderKLCogVideoX`、`AutoencoderKLHunyuanVideo`、`AutoencoderKLLTXVideo`、`AutoencoderKLMochi`、`AutoencoderKLAllegro`、`AutoencoderKLCosmos`）；"
     "1D 音频 VAE（`AutoencoderOobleck`）；内嵌 `transformers` 文本编码器。"),
-    ("- **`lerobot` 策略（[lerobot_loader.py#L38-L45](../src/llm_dag_tracer/lerobot_loader.py#L38-L45)）**："
-    "`act`、`diffusion`、`vqbet`、`smolvla`、`pi0`、`pi05`。"),
+    ("- **`lerobot` 策略（[lerobot_loader.py](../src/llm_dag_tracer/lerobot_loader.py)）**："
+    + _format_lerobot_policies_md()
+    + "。"),
     "- **扩展路径**：`auto_map` 自定义 `modeling_*.py`（`--trust-remote-code`）、自定义 VLA 零代码内联子配置回退（`OpenVLA` / `SpatialVLA`）、PEFT/LoRA/DoRA 适配器挂载。",
     "",
     f"## 3. 全量通过的 `model_type` 名单（共 {len(pass_mts)} 个，去重）",

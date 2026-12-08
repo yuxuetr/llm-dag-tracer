@@ -1082,5 +1082,84 @@ def test_sweep_transformers_subprocess_and_fold_parity(tmp_path: Path) -> None:
   assert "`mock_drift`" in md
   assert "+64" in md and "-1024" in md
 
+  # T89: inventory helpers dynamically include all SUPPORTED_LEROBOT_POLICIES and aten.lstm.input.
+  from llm_dag_tracer.lerobot_loader import SUPPORTED_LEROBOT_POLICIES
+
+  lerobot_md = sweep._format_lerobot_policies_md()
+  for policy in SUPPORTED_LEROBOT_POLICIES:
+    assert f"`{policy}`" in lerobot_md
+  assert sweep._has_analytic_flops("aten.lstm.input") == "Yes"
+  assert sweep._classify_op("aten.lstm.input") != "Other"
+
+
+def test_offline_real_style_config_fixtures_fold_parity_and_invariants() -> None:
+  from llm_dag_tracer.meta_loader import resolve_builtin_arch_config
+
+  fixtures_dir = Path(__file__).resolve().parent / "fixtures" / "configs"
+  cases: list[tuple[str, str, tuple[str, ...], int]] = [
+    ("deepseek_v2.json", "causal-lm", ("prefill", "decode"), 0),
+    ("lfm2_moe.json", "causal-lm", ("prefill", "decode"), 0),
+    ("nemotron.json", "causal-lm", ("prefill", "decode"), 0),
+    ("dots1.json", "causal-lm", ("prefill", "decode"), 0),
+    # ESM's unused contact_head.regression.weight has shape [1, num_hidden_layers * num_attention_heads],
+    # shrinking by (4 - 1) * 4 = 12 params when folded to 1 layer (0 FLOPs diff).
+    ("esm.json", "masked-lm", ("prefill",), -12),
+    ("glm4v.json", "vlm", ("prefill", "decode"), 0),
+    ("glm4v_moe.json", "vlm", ("prefill", "decode"), 0),
+    ("qwen3_omni_moe_thinker.json", "vlm", ("prefill", "decode"), 0),
+  ]
+  assert {p.name for p in fixtures_dir.glob("*.json")} == {c[0] for c in cases}
+
+  for fname, family, modes, expected_param_diff in cases:
+    cfg_path = fixtures_dir / fname
+    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    mt = raw["model_type"]
+
+    # Confirm the fixture exists specifically for an upstream zero-arg Config() omission.
+    with pytest.raises(Exception):  # noqa: B017
+      default_cfg, _ = resolve_builtin_arch_config(mt, family=family)  # type: ignore[arg-type]
+      trace_model(default_cfg, component="auto", mode="prefill", seq_len=8, enrich=False)
+
+    for mode in modes:
+      ir_folded = trace_model(
+        cfg_path,
+        component="auto",
+        mode=mode,  # type: ignore[arg-type]
+        seq_len=8,
+        cache_len=8,
+        fold_layers=True,
+        enrich=False,
+      )
+      ir_unfolded = trace_model(
+        cfg_path,
+        component="auto",
+        mode=mode,  # type: ignore[arg-type]
+        seq_len=8,
+        cache_len=8,
+        fold_layers=False,
+        enrich=False,
+      )
+      assert ir_folded.trace.export_strategy == "export_non_strict", f"{fname}:{mode}"
+      assert not any(-1 in t.shape for n in ir_folded.nodes for t in n.outputs), f"{fname}:{mode}"
+      assert ir_folded.layer_folding.folded is True, f"{fname}:{mode} expected layer folding"
+      assert (
+        ir_folded.summary.full_param_count - ir_unfolded.summary.full_param_count
+        == expected_param_diff
+      ), f"{fname}:{mode} param drift"
+      assert ir_folded.summary.full_flops == ir_unfolded.summary.full_flops, (
+        f"{fname}:{mode} flops drift"
+      )
+      assert ir_folded.summary.full_flops > 0, f"{fname}:{mode} zero flops"
+      pb = ir_folded.summary.param_breakdown
+      assert pb is not None and pb.total() == ir_folded.summary.full_param_count, f"{fname}:{mode}"
+      assert all(n.repeat_count is None or n.repeat_count >= 1 for n in ir_folded.nodes)
+      assert (
+        sum(n.flops * (n.repeat_count or 1) for n in ir_folded.nodes)
+        == ir_folded.summary.full_flops
+      ), f"{fname}:{mode} repeat_count FLOPs conservation"
+      if mode == "decode":
+        assert ir_folded.summary.kv_cache is not None, f"{fname}:decode missing kv_cache"
+
+
 
 

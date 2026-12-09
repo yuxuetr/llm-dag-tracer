@@ -8,6 +8,7 @@ import os
 import shutil
 import struct
 import subprocess
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,17 @@ from llm_dag_tracer.tracer import _estimate_op_flops, trace_model, trace_nn_modu
 
 
 def _cpu_flop_count(fn: Any, *args: Any, **kwargs: Any) -> int:
-  with torch.no_grad(), FlopCounterMode(display=False) as counter:
-    fn(*args, **kwargs)
+  # Disable oneDNN/MKLDNN so fused CPU RNN kernels (lstm_mkldnn_stub) fall back
+  # to ATen linear/mm/addmm ops tracked by FlopCounterMode on Linux x86_64.
+  # Toggle .enabled directly instead of mkldnn.flags(enabled=False) to avoid
+  # mutating TF32 settings (which warns on builds without Intel GPU support).
+  prev_mkldnn = torch.backends.mkldnn.enabled
+  torch.backends.mkldnn.enabled = False
+  try:
+    with torch.no_grad(), FlopCounterMode(display=False) as counter:
+      fn(*args, **kwargs)
+  finally:
+    torch.backends.mkldnn.enabled = prev_mkldnn
   return int(counter.get_total_flops())
 
 
@@ -971,6 +981,28 @@ def test_all_estimate_op_flops_branches_against_flop_counter_mode() -> None:
     )
     == 0
   )
+
+  # Linux x86_64 routes nn.LSTM to fused oneDNN (lstm_mkldnn_stub) unless mkldnn is disabled,
+  # making FlopCounterMode return 0; guard that _cpu_flop_count disables & restores it cleanly.
+  orig_mkldnn = torch.backends.mkldnn.enabled
+  torch.backends.mkldnn.enabled = True
+  try:
+    seen_mkldnn: list[bool] = []
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      _cpu_flop_count(lambda: seen_mkldnn.append(bool(torch.backends.mkldnn.enabled)))
+    assert seen_mkldnn == [False]
+    assert torch.backends.mkldnn.enabled is True
+    assert not caught
+
+    def _boom() -> None:
+      raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+      _cpu_flop_count(_boom)
+    assert torch.backends.mkldnn.enabled is True
+  finally:
+    torch.backends.mkldnn.enabled = orig_mkldnn
 
 
 def test_sweep_transformers_subprocess_and_fold_parity(tmp_path: Path) -> None:

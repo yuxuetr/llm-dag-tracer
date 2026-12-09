@@ -1061,5 +1061,150 @@ def test_sharded_weight_audit_matches_split_ngram_embedding() -> None:
   assert dummy_ir.weights[0].checkpoint_bytes is None
 
 
+def test_fold_parity_global_attn_indexes_layer0_and_last_layer() -> None:
+  from transformers import (
+    GotOcr2Config,
+    GotOcr2VisionConfig,
+    GPTNeoXJapaneseConfig,
+    Inkling2TextConfig,
+    PPFormulaNetConfig,
+    PPFormulaNetVisionConfig,
+    ZayaConfig,
+  )
+
+  from llm_dag_tracer import trace_model
+
+  # 1. SAM-style `global_attn_indexes` (tuple/list) remapping on vision towers.
+  got_cfg = GotOcr2Config(
+    vision_config=GotOcr2VisionConfig(
+      hidden_size=64,
+      output_channels=32,
+      num_hidden_layers=6,
+      num_attention_heads=4,
+      image_size=64,
+      patch_size=16,
+      window_size=2,
+      global_attn_indexes=(2, 5),
+      mlp_dim=128,
+    )
+  )
+  got_traced_cfg, got_fold = plan_layer_folding(got_cfg.vision_config, fold_layers=True)
+  assert got_fold.folded is True
+  assert got_fold.traced_num_layers == 2
+  assert [m.repeat_count for m in got_fold.mappings] == [4, 2]
+  assert got_traced_cfg.global_attn_indexes == (1,)
+  got_f = trace_model(got_cfg, component="vision", fold_layers=True, enrich=False)
+  got_u = trace_model(got_cfg, component="vision", fold_layers=False, enrich=False)
+  assert got_f.summary.full_param_count == got_u.summary.full_param_count
+  assert got_f.summary.full_flops == got_u.summary.full_flops > 0
+
+  ppf_cfg = PPFormulaNetConfig(
+    vision_config=PPFormulaNetVisionConfig(
+      hidden_size=64,
+      output_channels=32,
+      num_hidden_layers=6,
+      num_attention_heads=4,
+      image_size=64,
+      patch_size=16,
+      window_size=2,
+      global_attn_indexes=[1, 4],
+      mlp_dim=128,
+      post_conv_in_channels=32,
+      post_conv_out_channels=64,
+      post_conv_mid_channels=48,
+      decoder_hidden_size=64,
+    )
+  )
+  ppf_traced_cfg, ppf_fold = plan_layer_folding(ppf_cfg.vision_config, fold_layers=True)
+  assert ppf_fold.traced_num_layers == 2
+  assert ppf_traced_cfg.global_attn_indexes == [1]
+  ppf_f = trace_model(ppf_cfg, component="vision", fold_layers=True, enrich=False)
+  ppf_u = trace_model(ppf_cfg, component="vision", fold_layers=False, enrich=False)
+  assert ppf_f.summary.full_param_count == ppf_u.summary.full_param_count
+  assert ppf_f.summary.full_flops == ppf_u.summary.full_flops > 0
+
+  # 2. Last-layer-only attention.dense_bias (`gpt_neox_japanese`) across prefill & decode.
+  neox_jp_cfg = GPTNeoXJapaneseConfig(
+    vocab_size=256,
+    hidden_size=64,
+    num_hidden_layers=6,
+    num_attention_heads=4,
+    intermediate_multiple_size=2,
+    max_position_embeddings=64,
+  )
+  for mode in ("prefill", "decode"):
+    nf = trace_model(neox_jp_cfg, mode=mode, seq_len=8, cache_len=8, fold_layers=True, enrich=False)
+    nu = trace_model(
+      neox_jp_cfg, mode=mode, seq_len=8, cache_len=8, fold_layers=False, enrich=False
+    )
+    assert nf.layer_folding.folded is True
+    assert nf.layer_folding.traced_num_layers == 2
+    assert [m.repeat_count for m in nf.layer_folding.mappings] == [5, 1]
+    assert nf.summary.full_param_count == nu.summary.full_param_count
+    assert nf.summary.full_flops == nu.summary.full_flops > 0
+    if mode == "decode":
+      assert nf.summary.kv_cache is not None and nu.summary.kv_cache is not None
+      assert nf.summary.kv_cache.total_bytes_per_token == nu.summary.kv_cache.total_bytes_per_token
+
+  # 3. Layer-0 structural asymmetry: `zaya` omits router_states_scale (`use_eda`) on layer 0.
+  for layer_types, sliding_window, exp_repeats in (
+    (None, None, [1, 5]),
+    (
+      ["hybrid_sliding", "hybrid_sliding", "hybrid", "hybrid_sliding", "hybrid_sliding", "hybrid"],
+      16,
+      [1, 3, 2],
+    ),
+  ):
+    zaya_cfg = ZayaConfig(
+      vocab_size=256,
+      hidden_size=64,
+      num_hidden_layers=6,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      head_dim=16,
+      moe_intermediate_size=32,
+      num_experts=4,
+      num_experts_per_tok=1,
+      router_hidden_size=16,
+      layer_types=layer_types,
+      sliding_window=sliding_window,
+      max_position_embeddings=64,
+    )
+    zf = trace_model(zaya_cfg, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+    zu = trace_model(zaya_cfg, mode="prefill", seq_len=8, fold_layers=False, enrich=False)
+    assert zf.layer_folding.folded is True
+    assert [m.repeat_count for m in zf.layer_folding.mappings] == exp_repeats
+    assert zf.summary.full_param_count == zu.summary.full_param_count
+    assert zf.summary.full_flops == zu.summary.full_flops > 0
+
+  # 4. Layer-0 structural asymmetry: `inkling2_text` omits `attention_input` on layer 0.
+  ink_cfg = Inkling2TextConfig(
+    vocab_size=128,
+    unpadded_vocab_size=120,
+    hidden_size=64,
+    num_hidden_layers=12,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    swa_num_attention_heads=4,
+    swa_num_key_value_heads=2,
+    swa_head_dim=16,
+    moe_intermediate_size=32,
+    n_routed_experts=4,
+    num_experts_per_tok=2,
+    n_layers_per_attn_res_block=6,
+    max_position_embeddings=64,
+  )
+  ink_f = trace_model(ink_cfg, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+  ink_u = trace_model(ink_cfg, mode="prefill", seq_len=8, fold_layers=False, enrich=False)
+  assert ink_f.layer_folding.folded is True
+  assert [m.repeat_count for m in ink_f.layer_folding.mappings] == [1, 9, 2]
+  assert ink_f.summary.full_param_count == ink_u.summary.full_param_count
+  assert any(w.fqn.endswith("layers.1.attention_input.query") for w in ink_f.weights)
+  # Growing `block_states` SDPA length across 6-layer blocks leaves an exact, tiny residual (-28,672).
+  assert ink_f.summary.full_flops - ink_u.summary.full_flops == -28672
+
+
+
 
 

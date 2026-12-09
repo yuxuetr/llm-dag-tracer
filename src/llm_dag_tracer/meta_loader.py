@@ -962,9 +962,11 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     if isinstance(cross_layers, (list, tuple, set)) and cross_layers:
       base_kind = "cross_attention" if idx in cross_layers else "self_attention"
   if base_kind is None:
-    fullatt_indexes = _safe_cfg_getattr(config, "fullatt_block_indexes", None)
-    if isinstance(fullatt_indexes, (list, tuple, set)) and fullatt_indexes:
-      base_kind = "full_attention" if idx in fullatt_indexes else "window_attention"
+    for fullatt_attr in ("fullatt_block_indexes", "global_attn_indexes"):
+      fullatt_indexes = _safe_cfg_getattr(config, fullatt_attr, None)
+      if isinstance(fullatt_indexes, (list, tuple, set)) and fullatt_indexes:
+        base_kind = "full_attention" if idx in fullatt_indexes else "window_attention"
+        break
   if base_kind is None:
     if _safe_cfg_getattr(config, "use_sliding_window", False):
       max_window_layers = _safe_cfg_int(config, "max_window_layers")
@@ -1004,6 +1006,7 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     ple_pos = list(ple_ids).index(idx + 1)
     base_kind = f"{base_kind}:ple={ple_pos}"
   # ModernBERT omits attn_norm on layer 0; RWKV adds pre_ln on layer 0; stacked-frame ASR expands layer-0 input dim;
+  # Zaya omits router_states_scale (`use_eda`) on layer 0; Inkling2 omits `attention_input` on layer 0;
   # GraniteSpeech runs a mid-stack CTC auxiliary head at `idx == num_layers // 2` (skipped if folded to 1 layer).
   if idx == 0 and (
     model_type
@@ -1012,6 +1015,9 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
       "modernvbert",
       "modernbert-decoder",
       "rwkv",
+      "zaya",
+      "inkling2",
+      "inkling2_text",
       "granite_speech_encoder",
       "granite_speech_plus_encoder",
     )
@@ -1027,6 +1033,9 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     and idx in (total_layers - ts_layers - 1, total_layers - 1)
   ):
     return f"{base_kind}_final_norm"
+  # GPTNeoXJapanese activates attention.dense_bias exclusively on the last layer (`layer_number == num_hidden_layers - 1`).
+  if model_type == "gpt_neox_japanese" and total_layers is not None and idx == total_layers - 1:
+    return f"{base_kind}_last_layer"
   return base_kind
 
 
@@ -1321,10 +1330,18 @@ def plan_layer_folding(
     # unless hybrid indices remain trivially consistent.
     return _unfolded_result()
 
-  if isinstance(_safe_cfg_getattr(traced_cfg, "fullatt_block_indexes", None), list):
-    traced_cfg.fullatt_block_indexes = [
-      i for i, k in enumerate(order) if attn_by_key[k] == "full_attention"
-    ]
+  for fullatt_attr in ("fullatt_block_indexes", "global_attn_indexes"):
+    orig_fullatt = _safe_cfg_getattr(config, fullatt_attr, None)
+    if (
+      isinstance(orig_fullatt, (list, tuple))
+      and not _is_readonly_property(traced_cfg, fullatt_attr)
+    ):
+      remapped_fullatt = [i for i, k in enumerate(order) if groups[k][0] in orig_fullatt]
+      setattr(
+        traced_cfg,
+        fullatt_attr,
+        tuple(remapped_fullatt) if isinstance(orig_fullatt, tuple) else remapped_fullatt,
+      )
 
   if isinstance(_safe_cfg_getattr(traced_cfg, "cross_attention_layers", None), list):
     traced_cfg.cross_attention_layers = [

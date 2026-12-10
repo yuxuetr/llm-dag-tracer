@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from llm_dag_tracer.exporter import (
   _format_bytes,
@@ -26,9 +26,16 @@ from llm_dag_tracer.meta_loader import (
   list_builtin_architectures,
   resolve_builtin_arch_config,
 )
-from llm_dag_tracer.repo_probe import repo_session_scope
-from llm_dag_tracer.schema import GraphIR, TraceMode
-from llm_dag_tracer.tracer import trace_components, trace_model
+from llm_dag_tracer.repo_probe import probe_repository_report, repo_session_scope
+from llm_dag_tracer.schema import (
+  GenerationInfo,
+  GraphIR,
+  PreprocessorInfo,
+  QuantizationInfo,
+  TokenizerInfo,
+  TraceMode,
+)
+from llm_dag_tracer.tracer import discover_components, trace_components, trace_model
 
 CliMode = Literal["prefill", "decode", "both"]
 
@@ -174,6 +181,72 @@ def _build_parser() -> argparse.ArgumentParser:
     help="Target video frame count or audio diffusion latent length (optional).",
   )
 
+  components_cmd = sub.add_parser(
+    "components",
+    help="List traceable sub-components for a repository without running `torch.export`.",
+  )
+  components_cmd.add_argument(
+    "model",
+    help="Hugging Face repo ID, ModelScope source, or local model directory.",
+  )
+  components_cmd.add_argument(
+    "--base-model",
+    default=None,
+    help="Override base model repo ID or local dir for a PEFT/LoRA adapter repo.",
+  )
+  components_cmd.add_argument(
+    "--trust-remote-code",
+    action="store_true",
+    help="Allow custom modeling code when inspecting config.json.",
+  )
+  components_cmd.add_argument(
+    "--json",
+    action="store_true",
+    help="Output full discovery metadata (repo_kind, pipeline_class, components) as JSON.",
+  )
+  components_cmd.add_argument(
+    "--compact",
+    action="store_true",
+    help="Write minified JSON (with --json).",
+  )
+
+  probe_cmd = sub.add_parser(
+    "probe",
+    help=(
+      "Inspect repository kind, components, quantization, safetensors bytes/dtypes, "
+      "and auxiliary metadata with zero weight downloads."
+    ),
+  )
+  probe_cmd.add_argument(
+    "model",
+    help="Hugging Face repo ID, ModelScope URL / `modelscope:owner/repo`, or local directory.",
+  )
+  probe_cmd.add_argument(
+    "--base-model",
+    default=None,
+    help="Explicit base model repo ID or local path when probing a PEFT adapter repo.",
+  )
+  probe_cmd.add_argument(
+    "--all-shards",
+    action="store_true",
+    help="Range-read every safetensors shard header even when a remote repo has > 8 shards.",
+  )
+  probe_cmd.add_argument(
+    "--trust-remote-code",
+    action="store_true",
+    help="Allow executing custom model config code from a repository.",
+  )
+  probe_cmd.add_argument(
+    "--json",
+    action="store_true",
+    help="Output the structured probe report as JSON.",
+  )
+  probe_cmd.add_argument(
+    "--compact",
+    action="store_true",
+    help="Write minified JSON (with --json).",
+  )
+
   archs_cmd = sub.add_parser(
     "archs",
     help="List built-in transformers architectures available for `extract --arch`.",
@@ -183,6 +256,12 @@ def _build_parser() -> argparse.ArgumentParser:
     choices=("causal-lm", "seq2seq", "masked-lm", "vlm", "speech", "vision", "all"),
     default="all",
     help="Filter by AutoModel architecture family (default: all).",
+  )
+  archs_cmd.add_argument(
+    "--filter",
+    default=None,
+    metavar="SUBSTR",
+    help="Case-insensitive substring filter on `model_type` or `class_name`.",
   )
   archs_cmd.add_argument(
     "--json",
@@ -442,8 +521,153 @@ def _run_extract(args: argparse.Namespace) -> int:
   return 0
 
 
+def _run_components(args: argparse.Namespace) -> int:
+  if args.compact and not args.json:
+    print("error: --compact requires --json.", file=sys.stderr)
+    return 2
+  info = discover_components(
+    args.model,
+    base_model=args.base_model,
+    trust_remote_code=args.trust_remote_code,
+  )
+  if args.json:
+    indent = None if args.compact else 2
+    print(json.dumps(info, indent=indent, ensure_ascii=False))
+  else:
+    for comp in info["components"]:
+      print(comp)
+  return 0
+
+
+def _print_probe_report(rep: dict[str, Any]) -> None:
+  rev_note = f"@{rep['revision']}" if rep.get("revision") else ""
+  print(
+    f"[probe] {rep['source']}{rev_note} "
+    f"(hub={rep['hub']}, kind={rep['repo_kind']}, files={rep['file_count']})"
+  )
+  if rep.get("pipeline_class"):
+    diffusers_comps = rep.get("diffusers_components") or {}
+    if diffusers_comps:
+      print(f"  pipe  : {rep['pipeline_class']} ({len(diffusers_comps)} entries)")
+    else:
+      print(f"  pipe  : {rep['pipeline_class']}")
+  if rep.get("lerobot_policy_type"):
+    print(f"  policy: {rep['lerobot_policy_type']}")
+  if rep.get("base_model"):
+    print(f"  base  : {rep['base_model']}")
+  if rep.get("traceable_components"):
+    print(f"  comps : {', '.join(rep['traceable_components'])}")
+  cfg = rep.get("config_summary")
+  if isinstance(cfg, dict):
+    parts: list[str] = []
+    if cfg.get("model_type"):
+      parts.append(f"model_type={cfg['model_type']}")
+    if cfg.get("architectures"):
+      parts.append(f"arch={'|'.join(cfg['architectures'])}")
+    if cfg.get("dtype"):
+      parts.append(f"dtype={cfg['dtype']}")
+    if cfg.get("num_hidden_layers") is not None:
+      parts.append(f"L={cfg['num_hidden_layers']}")
+    if cfg.get("hidden_size") is not None:
+      parts.append(f"H={cfg['hidden_size']}")
+    if cfg.get("vocab_size") is not None:
+      parts.append(f"V={cfg['vocab_size']}")
+    if cfg.get("max_position_embeddings") is not None:
+      parts.append(f"ctx={cfg['max_position_embeddings']}")
+    if parts:
+      print(f"  config: {', '.join(parts)}")
+    if isinstance(cfg.get("quantization"), dict):
+      q_info = QuantizationInfo.model_validate(cfg["quantization"])
+      print(f"  quant : {format_quantization_summary(q_info)}")
+  for sf in rep.get("safetensors") or []:
+    label = sf["subdir"] or "root"
+    shard_desc = (
+      f"{sf['parsed_shards']}/{sf['num_shards']} shards"
+      if sf.get("sharded")
+      else "single-file"
+    )
+    dt_items = [
+      f"{d['dtype']}:{_format_bytes(int(d['bytes']))}"
+      for d in (sf.get("dtype_breakdown") or [])[:4]
+    ]
+    dt_part = f" | {', '.join(dt_items)}" if dt_items else ""
+    ratio = sf.get("index_size_mismatch_ratio")
+    mismatch = f" [index mismatch {ratio:.3f}x]" if ratio is not None else ""
+    print(
+      f"  ckpt  : {label}: {_format_bytes(int(sf['total_bytes']))} "
+      f"({shard_desc}, {sf['total_tensors']} tensors){dt_part}{mismatch}"
+    )
+  if isinstance(rep.get("preprocessor"), dict):
+    pre = PreprocessorInfo.model_validate(rep["preprocessor"])
+    print(f"  prep  : {format_preprocessor_summary(pre)}")
+  if isinstance(rep.get("video_preprocessor"), dict):
+    vpre = PreprocessorInfo.model_validate(rep["video_preprocessor"])
+    print(f"  vprep : {format_preprocessor_summary(vpre)}")
+  if isinstance(rep.get("tokenizer"), dict):
+    tok_str = format_tokenizer_summary(TokenizerInfo.model_validate(rep["tokenizer"]))
+    if tok_str:
+      print(f"  tok   : {tok_str}")
+  if isinstance(rep.get("generation"), dict):
+    gen_str = format_generation_summary(GenerationInfo.model_validate(rep["generation"]))
+    if gen_str:
+      print(f"  gen   : {gen_str}")
+  if isinstance(rep.get("adapter"), dict):
+    ad = rep["adapter"]
+    ad_parts = [str(ad["peft_type"])]
+    if ad.get("r") is not None:
+      ad_parts.append(f"r={ad['r']}")
+    if ad.get("lora_alpha") is not None:
+      ad_parts.append(f"alpha={ad['lora_alpha']}")
+    if ad.get("adapter_safetensors_bytes") is not None:
+      ad_parts.append(_format_bytes(int(ad["adapter_safetensors_bytes"])))
+    print(f"  lora  : {', '.join(ad_parts)}")
+  gguf_files = rep.get("gguf_files") or []
+  if gguf_files:
+    preview = ", ".join(gguf_files[:6])
+    suffix = f" (+{len(gguf_files) - 6} more)" if len(gguf_files) > 6 else ""
+    print(f"  gguf  : {preview}{suffix}")
+  if rep.get("is_jax_only"):
+    print("  note  : JAX/Flax/Orbax-only repository (no PyTorch weights)")
+  missing_keys = rep.get("missing_model_type_keys") or []
+  if missing_keys:
+    print(
+      f"  note  : config.json lacks 'model_type' (keys: {', '.join(missing_keys)}); "
+      "use trace_nn_module() for custom PyTorch code"
+    )
+  for warn in rep.get("warnings") or []:
+    print(f"  warn  : {warn}")
+
+
+def _run_probe(args: argparse.Namespace) -> int:
+  if args.compact and not args.json:
+    print("error: --compact requires --json.", file=sys.stderr)
+    return 2
+  report = probe_repository_report(
+    args.model,
+    base_model=args.base_model,
+    all_shards=args.all_shards,
+    trust_remote_code=args.trust_remote_code,
+  )
+  if args.json:
+    indent = None if args.compact else 2
+    print(json.dumps(report, indent=indent, ensure_ascii=False))
+  else:
+    _print_probe_report(report)
+  return 0
+
+
 def _run_archs(args: argparse.Namespace) -> int:
+  if args.compact and not args.json:
+    print("error: --compact requires --json.", file=sys.stderr)
+    return 2
   entries = list_builtin_architectures(family=args.family)
+  if args.filter:
+    needle = args.filter.lower()
+    entries = [
+      item
+      for item in entries
+      if needle in item["model_type"].lower() or needle in item["class_name"].lower()
+    ]
   if args.json:
     indent = None if args.compact else 2
     print(json.dumps(entries, indent=indent, ensure_ascii=False))
@@ -474,6 +698,10 @@ def main(argv: list[str] | None = None) -> int:
   args = parser.parse_args(argv)
   if args.command == "extract":
     return _run_extract(args)
+  if args.command == "components":
+    return _run_components(args)
+  if args.command == "probe":
+    return _run_probe(args)
   if args.command == "archs":
     return _run_archs(args)
   if args.command == "schema":

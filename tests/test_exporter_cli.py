@@ -615,3 +615,112 @@ def test_cli_default_auto_component_resolves_concrete_display_labels(tmp_path: P
     assert ir_data["model"]["component"] == expected_comp, name
     assert "auto" not in me_data["graphs"][0]["id"], (name, me_data["graphs"][0]["id"])
     assert ir_data["summary"]["num_ops"] > 0, name
+
+
+def test_cli_components_probe_and_archs_filter(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+  import struct
+
+  # 1. Local Transformers repo with quantization, safetensors, tokenizer, generation.
+  tf_dir = tmp_path / "tf_repo"
+  tf_dir.mkdir()
+  (tf_dir / "config.json").write_text(
+    json.dumps({
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 512,
+      "max_position_embeddings": 32768,
+      "torch_dtype": "bfloat16",
+      "quantization_config": {
+        "quant_method": "fp8",
+        "fmt": "e4m3",
+        "weight_block_size": [128, 128],
+      },
+    }),
+    encoding="utf-8",
+  )
+  (tf_dir / "tokenizer_config.json").write_text(
+    json.dumps({"tokenizer_class": "Qwen2TokenizerFast", "model_max_length": 32768}),
+    encoding="utf-8",
+  )
+  (tf_dir / "generation_config.json").write_text(
+    json.dumps({"do_sample": True, "temperature": 0.6, "eos_token_id": [151645]}),
+    encoding="utf-8",
+  )
+  header = json.dumps({
+    "__metadata__": {"format": "pt"},
+    "model.embed_tokens.weight": {
+      "dtype": "BF16",
+      "shape": [512, 128],
+      "data_offsets": [0, 131072],
+    },
+  }).encode("utf-8")
+  (tf_dir / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
+
+  # 2. components human & --json + --compact guard.
+  assert cli_main(["components", str(tf_dir)]) == 0
+  assert capsys.readouterr().out.strip().splitlines() == ["auto"]
+
+  assert cli_main(["components", str(tf_dir), "--json", "--compact"]) == 0
+  comp_raw = capsys.readouterr().out
+  assert "\n" not in comp_raw.strip()
+  comp_obj = json.loads(comp_raw)
+  assert comp_obj["repo_kind"] == "transformers"
+  assert comp_obj["components"] == ["auto"]
+
+  assert cli_main(["components", str(tf_dir), "--compact"]) == 2
+  assert "--compact requires --json" in capsys.readouterr().err
+
+  # 3. probe --json & human output (incl. GGUF non-fatal report).
+  assert cli_main(["probe", str(tf_dir), "--json", "--compact"]) == 0
+  probe_obj = json.loads(capsys.readouterr().out)
+  assert probe_obj["hub"] == "local"
+  assert probe_obj["repo_kind"] == "transformers"
+  assert probe_obj["traceable_components"] == ["auto"]
+  assert probe_obj["config_summary"]["model_type"] == "qwen2"
+  assert probe_obj["config_summary"]["quantization"]["quant_method"] == "fp8"
+  assert probe_obj["safetensors"][0]["total_bytes"] == 131072
+
+  assert cli_main(["probe", str(tf_dir)]) == 0
+  probe_human = capsys.readouterr().out
+  assert "[probe]" in probe_human
+  assert "  quant : fp8" in probe_human
+  assert "  ckpt  : root:" in probe_human
+  assert "  tok   : Qwen2TokenizerFast" in probe_human
+  assert "  gen   : sample=True" in probe_human
+
+  gguf_dir = tmp_path / "gguf_repo"
+  gguf_dir.mkdir()
+  (gguf_dir / "tiny-q4.gguf").write_bytes(b"GGUF")
+  assert cli_main(["probe", str(gguf_dir)]) == 0
+  gguf_human = capsys.readouterr().out
+  assert "kind=gguf" in gguf_human
+  assert "tiny-q4.gguf" in gguf_human
+
+  assert cli_main(["probe", str(tf_dir), "--compact"]) == 2
+  assert "--compact requires --json" in capsys.readouterr().err
+
+  # 4. archs --filter (case-insensitive on model_type or class_name).
+  assert (
+    cli_main(["archs", "--family", "causal-lm", "--filter", "QWEN3", "--json", "--compact"])
+    == 0
+  )
+  filtered = json.loads(capsys.readouterr().out)
+  assert filtered
+  assert all(
+    "qwen3" in e["model_type"].lower() or "qwen3" in e["class_name"].lower()
+    for e in filtered
+  )
+
+  assert cli_main(["archs", "--filter", "LlamaForCausalLM"]) == 0
+  arch_lines = capsys.readouterr().out.strip().splitlines()
+  assert any("LlamaForCausalLM" in line for line in arch_lines)
+
+  assert cli_main(["archs", "--compact"]) == 2
+  assert "--compact requires --json" in capsys.readouterr().err

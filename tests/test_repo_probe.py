@@ -927,3 +927,102 @@ def test_hub_token_env_resolution_and_auth_headers(
   assert seen_ms_headers[2] is not None
   assert seen_ms_headers[2]["Authorization"] == "Bearer ms_api_tok"
   assert seen_ms_headers[2]["Range"].startswith("bytes=8-")
+
+
+def test_legacy_florence2_vendored_safetensors_audit_zero_missing() -> None:
+  from llm_dag_tracer.repo_probe import (
+    _RawSafetensorsData,
+    _RawTensorHeader,
+    audit_safetensors_against_ir,
+  )
+  from llm_dag_tracer.schema import (
+    GraphIR,
+    GraphSummary,
+    LayerFoldingInfo,
+    ModelMetadata,
+    TraceConfig,
+    WeightSpec,
+  )
+
+  # Native transformers Florence2Model / XVLA traced parameter FQNs across all 11 rename rules + tied shared.weight.
+  traced_fqns = [
+    "model.vlm.vision_tower.convs.0.conv.weight",
+    "model.vlm.vision_tower.convs.0.norm.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.conv1.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.norm1.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.window_attn.qkv.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.conv2.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.norm2.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.ffn.fc1.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.conv1.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.norm1.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.channel_attn.qkv.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.norm2.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.ffn.fc2.weight",
+    "model.vlm.multi_modal_projector.image_projection.weight",
+    "model.vlm.multi_modal_projector.image_proj_norm.weight",
+    "model.vlm.multi_modal_projector.image_position_embed.row_embeddings.weight",
+    "model.vlm.multi_modal_projector.visual_temporal_embed.pos_idx_to_embed",
+    "model.vlm.language_model.shared.weight",
+    "model.vlm.language_model.encoder.embed_positions.weight",
+    "model.vlm.language_model.encoder.layers.0.self_attn.q_proj.weight",
+    "model.transformer.blocks.0.norm1.weight",
+  ]
+  # Vendored Microsoft Florence-2 checkpoint layout (with shared.weight deduplicated into encoder.embed_tokens.weight).
+  ckpt_keys = [
+    "model.vlm.vision_tower.convs.0.proj.weight",
+    "model.vlm.vision_tower.convs.0.norm.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.conv1.fn.dw.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.window_attn.norm.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.window_attn.fn.qkv.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.conv2.fn.dw.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.ffn.norm.weight",
+    "model.vlm.vision_tower.blocks.0.0.spatial_block.ffn.fn.net.fc1.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.conv1.fn.dw.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.channel_attn.norm.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.channel_attn.fn.qkv.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.ffn.norm.weight",
+    "model.vlm.vision_tower.blocks.0.0.channel_block.ffn.fn.net.fc2.weight",
+    "model.vlm.image_projection",
+    "model.vlm.image_proj_norm.weight",
+    "model.vlm.image_pos_embed.row_embeddings.weight",
+    "model.vlm.visual_temporal_embed.pos_idx_to_embed",
+    "model.vlm.language_model.model.encoder.embed_tokens.weight",
+    "model.vlm.language_model.model.encoder.embed_positions.weight",
+    "model.vlm.language_model.model.encoder.layers.0.self_attn.q_proj.weight",
+    "model.transformer.blocks.0.norm1.weight",
+  ]
+  ir = GraphIR(
+    model=ModelMetadata(model_id="lerobot/xvla-demo", model_type="lerobot_xvla", component="policy", dtype="float32"),
+    trace=TraceConfig(mode="prefill", granularity="module", export_strategy="export_non_strict"),
+    layer_folding=LayerFoldingInfo(folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]),
+    weights=[
+      WeightSpec(id=f"w{i}", fqn=f, shape=[4, 4], dtype="float32", numel=16, bytes=64, kind="param")
+      for i, f in enumerate(traced_fqns)
+    ],
+    summary=GraphSummary(
+      num_nodes=0,
+      num_ops=0,
+      num_edges=0,
+      traced_param_count=len(traced_fqns) * 16,
+      traced_param_bytes=len(traced_fqns) * 64,
+      full_param_count=len(traced_fqns) * 16,
+      full_param_bytes=len(traced_fqns) * 64,
+    ),
+  )
+  tensors = {k: _RawTensorHeader(dtype="float32", shape=[4, 4], nbytes=64, shard="model.safetensors") for k in ckpt_keys}
+  raw = _RawSafetensorsData(
+    sharded=False,
+    num_shards=1,
+    parsed_shards=1,
+    all_shards_parsed=True,
+    weight_map={k: "model.safetensors" for k in ckpt_keys},
+    tensors=tensors,
+    index_total_size=None,
+    format_metadata={"format": "pt"},
+    files_loaded=["model.safetensors"],
+  )
+  audit = audit_safetensors_against_ir(raw, ir)
+  assert audit.missing_traced_weights == []
+  assert audit.matched_traced_weights == len(traced_fqns) - 1
+  assert audit.tied_traced_weights == 1

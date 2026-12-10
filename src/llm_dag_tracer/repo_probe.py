@@ -1186,6 +1186,42 @@ _LEGACY_SUBMODULE_RENAMES: tuple[tuple[str, str], ...] = (
   (".vision_tower.", ".vision_tower.vision_model."),
 )
 
+# Inverse mapping from native transformers Florence2Model keys to legacy vendored
+# Microsoft Florence-2 checkpoints (e.g. lerobot/xvla-base, microsoft/Florence-2-*).
+_LEGACY_FLORENCE2_KEY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+  (re.compile(r"(vision_tower\.convs\.\d+)\.conv\."), r"\1.proj."),
+  (
+    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block)\.(?:conv1|conv2))\."),
+    r"\1.fn.dw.",
+  ),
+  (
+    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.spatial_block)\.norm1\."),
+    r"\1.window_attn.norm.",
+  ),
+  (
+    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.channel_block)\.norm1\."),
+    r"\1.channel_attn.norm.",
+  ),
+  (
+    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block)\.(?:window_attn|channel_attn))\."),
+    r"\1.fn.",
+  ),
+  (
+    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block))\.norm2\."),
+    r"\1.ffn.norm.",
+  ),
+  (
+    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block)\.ffn)\."),
+    r"\1.fn.net.",
+  ),
+  (re.compile(r"multi_modal_projector\.image_projection\.weight$"), "image_projection"),
+  (re.compile(r"multi_modal_projector\.image_proj_norm\."), "image_proj_norm."),
+  (re.compile(r"multi_modal_projector\.image_position_embed\."), "image_pos_embed."),
+  (re.compile(r"multi_modal_projector\.visual_temporal_embed\."), "visual_temporal_embed."),
+  (re.compile(r"language_model\.(encoder|decoder)\."), r"language_model.model.\1."),
+  (re.compile(r"language_model\.shared\.weight$"), "language_model.model.shared.weight"),
+)
+
 
 def _expand_lookup_forms(fqn: str, prefix: str) -> list[str]:
   base_forms = [_apply_prefix(fqn, prefix)]
@@ -1202,6 +1238,16 @@ def _expand_lookup_forms(fqn: str, prefix: str) -> list[str]:
     for new_seg, old_seg in _LEGACY_SUBMODULE_RENAMES:
       if new_seg in form:
         expanded.append(form.replace(new_seg, old_seg, 1))
+    if (
+      "vision_tower." in form
+      or "multi_modal_projector." in form
+      or "language_model." in form
+    ):
+      for pattern, repl in _LEGACY_FLORENCE2_KEY_RULES:
+        alt, count = pattern.subn(repl, form, count=1)
+        if count:
+          expanded.append(alt)
+          break
     if ".parametrizations.weight.original0" in form:
       expanded.append(form.replace(".parametrizations.weight.original0", ".weight_g"))
     elif ".parametrizations.weight.original1" in form:
@@ -1354,8 +1400,8 @@ def _match_single_weight(
   )):
     return "tied", None, None, None
 
-  # Reverse tie: some checkpoints (e.g. safetensors deduplication on lerobot/pi0_base & pi05_base)
-  # keep `*.lm_head.weight` and drop the tied `*.model.language_model.embed_tokens.weight`.
+  # Reverse tie: some checkpoints (e.g. safetensors deduplication on lerobot/pi0_base, pi05_base,
+  # and xvla-base) drop one alias of tied embeddings/LM-head pairs.
   for cand in _expand_lookup_forms(remapped_fqn, prefix):
     for emb_tail in (
       ".model.language_model.embed_tokens.weight",
@@ -1365,6 +1411,13 @@ def _match_single_weight(
         sibling_head = cand.removesuffix(emb_tail) + ".lm_head.weight"
         if sibling_head in all_ckpt_keys:
           return "tied", None, None, None
+    if cand.endswith(".shared.weight"):
+      stem = cand.removesuffix(".shared.weight")
+      if (
+        f"{stem}.encoder.embed_tokens.weight" in all_ckpt_keys
+        or f"{stem}.decoder.embed_tokens.weight" in all_ckpt_keys
+      ):
+        return "tied", None, None, None
 
   return "missing", None, None, None
 

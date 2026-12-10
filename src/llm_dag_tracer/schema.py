@@ -246,15 +246,30 @@ def lookup_folded_repeat(
 
 
 def lookup_folded_origin(
-  folding: LayerFoldingInfo, token: str, layer_idx: int
+  folding: LayerFoldingInfo,
+  token: str,
+  layer_idx: int,
+  namespace: str = "",
 ) -> int:
   """Maps a traced (token, layer_idx) back to its first original checkpoint layer index."""
   if not folding.folded:
     return layer_idx
+  if namespace:
+    for m in folding.mappings:
+      parent_hint, prefix_tok = _mapping_path_and_token(m.archetype)
+      if (
+        parent_hint is not None
+        and prefix_tok == token
+        and m.traced_layer_idx == layer_idx
+        and parent_hint in namespace
+        and m.original_layer_indices
+      ):
+        return m.original_layer_indices[0]
   for m in folding.mappings:
-    prefix_tok = _mapping_token_prefix(m.archetype)
+    parent_hint, prefix_tok = _mapping_path_and_token(m.archetype)
     if (
-      prefix_tok is not None
+      parent_hint is None
+      and prefix_tok is not None
       and prefix_tok == token
       and m.traced_layer_idx == layer_idx
       and m.original_layer_indices

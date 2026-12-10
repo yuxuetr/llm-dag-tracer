@@ -17,6 +17,7 @@ from llm_dag_tracer.schema import (
   QuantizationInfo,
   SafetensorsAudit,
   TokenizerInfo,
+  _mapping_path_and_token,
   match_folded_layer_namespace,
 )
 
@@ -328,20 +329,30 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
   group_attrs: dict[str, dict[str, str]] = {"": root_attrs}
 
   # Match actual layer group prefix present in node namespaces (e.g. "model/layers.0").
-  layer_ns_by_key: dict[tuple[str, int], str] = {}
+  layer_ns_by_key: dict[tuple[str, int], list[str]] = collections.defaultdict(list)
   layer_ns_by_idx: dict[int, str] = {}
   for node in ir.nodes:
     matched = match_folded_layer_namespace(node.namespace)
     if matched is not None:
       idx, group_ns, token = matched
-      layer_ns_by_key.setdefault((token, idx), group_ns)
+      candidates = layer_ns_by_key[(token, idx)]
+      if group_ns not in candidates:
+        candidates.append(group_ns)
       layer_ns_by_idx.setdefault(idx, group_ns)
 
   for mapping in ir.layer_folding.mappings:
-    tok_prefix = mapping.archetype.split("|", 1)[0] if "|" in mapping.archetype else ""
-    ns = layer_ns_by_key.get((tok_prefix, mapping.traced_layer_idx)) or layer_ns_by_idx.get(
-      mapping.traced_layer_idx
-    )
+    parent_hint, prefix_tok = _mapping_path_and_token(mapping.archetype)
+    ns: str | None = None
+    if parent_hint is not None and prefix_tok is not None:
+      for cand in layer_ns_by_key.get((prefix_tok, mapping.traced_layer_idx), ()):
+        if parent_hint in cand:
+          ns = cand
+          break
+    elif prefix_tok is not None:
+      cands = layer_ns_by_key.get((prefix_tok, mapping.traced_layer_idx))
+      ns = cands[0] if cands else layer_ns_by_idx.get(mapping.traced_layer_idx)
+    else:
+      ns = layer_ns_by_idx.get(mapping.traced_layer_idx)
     if ns is None:
       continue
     group_attrs[ns] = {

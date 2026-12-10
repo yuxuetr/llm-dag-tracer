@@ -318,6 +318,8 @@ def _print_summary(ir: GraphIR) -> None:
         print(f"  extra : {extra_str}")
     if enr.preprocessor is not None:
       print(f"  prep  : {format_preprocessor_summary(enr.preprocessor)}")
+    if enr.video_preprocessor is not None:
+      print(f"  vprep : {format_preprocessor_summary(enr.video_preprocessor)}")
     if enr.tokenizer is not None:
       tok_str = format_tokenizer_summary(enr.tokenizer)
       if tok_str:

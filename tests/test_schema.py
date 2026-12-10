@@ -2,6 +2,8 @@
 
 import json
 
+from llm_dag_tracer.exporter import ir_to_model_explorer_graph
+from llm_dag_tracer.repo_probe import _remap_folded_fqn
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
   Edge,
@@ -20,6 +22,8 @@ from llm_dag_tracer.schema import (
   TokenizerInfo,
   TraceConfig,
   WeightSpec,
+  lookup_folded_origin,
+  lookup_folded_repeat,
   normalize_dtype,
   normalize_safetensors_dtype,
   tensor_bytes,
@@ -210,3 +214,148 @@ def test_enrichment_models_and_safetensors_dtype_normalization() -> None:
   )
   encoded = enrichment.model_dump_json()
   assert RepoEnrichment.model_validate_json(encoded) == enrichment
+
+
+def test_multi_stack_folded_origin_and_group_attrs() -> None:
+  """Multi-stack path-qualified folding disambiguates origin remapping and group attributes."""
+  folding = LayerFoldingInfo(
+    folded=True,
+    original_num_layers=45,
+    traced_num_layers=4,
+    mappings=[
+      LayerGroupMapping(
+        traced_layer_idx=0,
+        archetype="vision_tower/layers|vision_encoder",
+        original_layer_indices=list(range(26)),
+        repeat_count=26,
+      ),
+      LayerGroupMapping(
+        traced_layer_idx=1,
+        archetype="vision_tower/layers|vision_encoder_last",
+        original_layer_indices=[26],
+        repeat_count=1,
+      ),
+      LayerGroupMapping(
+        traced_layer_idx=0,
+        archetype="language_model/layers|vlm_language_model",
+        original_layer_indices=list(range(17)),
+        repeat_count=17,
+      ),
+      LayerGroupMapping(
+        traced_layer_idx=1,
+        archetype="language_model/layers|vlm_language_model_last",
+        original_layer_indices=[17],
+        repeat_count=1,
+      ),
+    ],
+  )
+
+  # Path-qualified lookup_folded_repeat & lookup_folded_origin must resolve distinct stacks.
+  assert (
+    lookup_folded_repeat(
+      folding, "layers", 0, namespace="model/vision_tower/encoder/layers.0"
+    )
+    == 26
+  )
+  assert (
+    lookup_folded_repeat(
+      folding, "layers", 0, namespace="model/language_model/layers.0"
+    )
+    == 17
+  )
+  assert (
+    lookup_folded_origin(
+      folding, "layers", 1, namespace="model/vision_tower/encoder/layers.1"
+    )
+    == 26
+  )
+  assert (
+    lookup_folded_origin(
+      folding, "layers", 1, namespace="model/language_model/layers.1"
+    )
+    == 17
+  )
+  assert (
+    _remap_folded_fqn(
+      "model.vision_tower.encoder.layers.1.self_attn.q_proj.weight", folding
+    )
+    == "model.vision_tower.encoder.layers.26.self_attn.q_proj.weight"
+  )
+  assert (
+    _remap_folded_fqn(
+      "model.language_model.layers.1.self_attn.q_proj.weight", folding
+    )
+    == "model.language_model.layers.17.self_attn.q_proj.weight"
+  )
+
+  # Model Explorer export must annotate BOTH stacks without overwriting layers.0.
+  ir = GraphIR(
+    model=ModelMetadata(
+      model_id="test/multi-stack",
+      model_type="lerobot_pi0_fast",
+      dtype="bfloat16",
+    ),
+    trace=TraceConfig(mode="prefill", granularity="module", seq_len=8),
+    layer_folding=folding,
+    summary=GraphSummary(
+      num_nodes=4,
+      num_ops=4,
+      num_edges=0,
+      traced_param_count=0,
+      traced_param_bytes=0,
+      full_param_count=0,
+      full_param_bytes=0,
+    ),
+    nodes=[
+      OpNode(
+        id="op_v0",
+        kind="op",
+        op="nn.Linear",
+        label="q_proj",
+        namespace="model/vision_tower/encoder/layers.0/self_attn",
+      ),
+      OpNode(
+        id="op_v1",
+        kind="op",
+        op="nn.Linear",
+        label="q_proj",
+        namespace="model/vision_tower/encoder/layers.1/self_attn",
+      ),
+      OpNode(
+        id="op_l0",
+        kind="op",
+        op="nn.Linear",
+        label="q_proj",
+        namespace="model/language_model/layers.0/self_attn",
+      ),
+      OpNode(
+        id="op_l1",
+        kind="op",
+        op="nn.Linear",
+        label="q_proj",
+        namespace="model/language_model/layers.1/self_attn",
+      ),
+    ],
+  )
+  me = ir_to_model_explorer_graph(ir)
+  grp = me["groupNodeAttributes"]
+  assert grp["model/vision_tower/encoder/layers.0"] == {
+    "archetype": "vision_tower/layers|vision_encoder",
+    "repeat_count": "26",
+    "original_layers": "0..25",
+  }
+  assert grp["model/vision_tower/encoder/layers.1"] == {
+    "archetype": "vision_tower/layers|vision_encoder_last",
+    "repeat_count": "1",
+    "original_layers": "26",
+  }
+  assert grp["model/language_model/layers.0"] == {
+    "archetype": "language_model/layers|vlm_language_model",
+    "repeat_count": "17",
+    "original_layers": "0..16",
+  }
+  assert grp["model/language_model/layers.1"] == {
+    "archetype": "language_model/layers|vlm_language_model_last",
+    "repeat_count": "1",
+    "original_layers": "17",
+  }

@@ -1602,3 +1602,199 @@ fn cli_inspect_atlas_summary_aggregates_multi_ir_and_redacts_paths() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_inspect_summary_includes_prep_gen_and_folding_token_parity() {
+  let root = temp_test_dir("prep_gen_parity");
+  let ir_path = root.join("graph_ir.json");
+  let digest_path = root.join("atlas.json");
+
+  let ir_json = serde_json::json!({
+    "schema_version": 1,
+    "model": {
+      "model_id": "test/vlm-audio-parity",
+      "model_type": "qwen2_vl",
+      "architectures": ["Qwen2VLForConditionalGeneration"],
+      "component": "vision",
+      "dtype": "bfloat16",
+      "hidden_size": 64,
+      "num_hidden_layers": 2
+    },
+    "trace": {
+      "mode": "prefill",
+      "granularity": "module",
+      "batch_size": 1,
+      "seq_len": 4,
+      "cache_len": 0,
+      "fold_layers": true,
+      "export_strategy": "export_non_strict",
+      "warnings": []
+    },
+    "layer_folding": {
+      "folded": true,
+      "original_num_layers": 2,
+      "traced_num_layers": 1,
+      "mappings": [
+        {
+          "traced_layer_idx": 0,
+          "archetype": "attentions|default",
+          "original_layer_indices": [0, 1],
+          "repeat_count": 2
+        }
+      ]
+    },
+    "summary": {
+      "num_nodes": 4,
+      "num_ops": 2,
+      "num_edges": 3,
+      "traced_param_count": 100,
+      "traced_param_bytes": 200,
+      "full_param_count": 200,
+      "full_param_bytes": 400,
+      "traced_flops": 3000,
+      "full_flops": 5000,
+      "traced_activation_bytes": 64,
+      "full_activation_bytes": 96,
+      "op_counts": {"nn.Linear": 2}
+    },
+    "inputs": [{"name": "x", "shape": [1, 4, 8], "dtype": "bfloat16"}],
+    "outputs": [{"name": "y", "shape": [1, 4, 8], "dtype": "bfloat16"}],
+    "weights": [],
+    "nodes": [
+      {
+        "id": "input_0",
+        "kind": "input",
+        "op": "Placeholder",
+        "label": "x",
+        "outputs": [{"name": "x", "shape": [1, 4, 8], "dtype": "bfloat16"}]
+      },
+      {
+        "id": "op_0",
+        "kind": "op",
+        "op": "nn.Linear",
+        "label": "proj",
+        "namespace": "model/attentions.0/q_proj",
+        "flops": 2000,
+        "activation_bytes": 32,
+        "repeat_count": 2,
+        "inputs": [{"name": "x", "shape": [1, 4, 8], "dtype": "bfloat16", "source_node_id": "input_0", "source_output_index": 0}],
+        "outputs": [{"name": "h", "shape": [1, 4, 8], "dtype": "bfloat16"}]
+      },
+      {
+        "id": "op_1",
+        "kind": "op",
+        "op": "nn.Linear",
+        "label": "conv_proj",
+        "namespace": "model/feature_extractor/layers.0/conv",
+        "flops": 1000,
+        "activation_bytes": 32,
+        "repeat_count": 1,
+        "inputs": [{"name": "h", "shape": [1, 4, 8], "dtype": "bfloat16", "source_node_id": "op_0", "source_output_index": 0}],
+        "outputs": [{"name": "y", "shape": [1, 4, 8], "dtype": "bfloat16"}]
+      },
+      {
+        "id": "output_0",
+        "kind": "output",
+        "op": "Output",
+        "label": "y",
+        "inputs": [{"name": "y", "shape": [1, 4, 8], "dtype": "bfloat16", "source_node_id": "op_1", "source_output_index": 0}],
+        "outputs": [{"name": "y", "shape": [1, 4, 8], "dtype": "bfloat16"}]
+      }
+    ],
+    "edges": [
+      {"src_node": "input_0", "src_port": 0, "dst_node": "op_0", "dst_port": 0, "shape": [1, 4, 8], "dtype": "bfloat16"},
+      {"src_node": "op_0", "src_port": 0, "dst_node": "op_1", "dst_port": 0, "shape": [1, 4, 8], "dtype": "bfloat16"},
+      {"src_node": "op_1", "src_port": 0, "dst_node": "output_0", "dst_port": 0, "shape": [1, 4, 8], "dtype": "bfloat16"}
+    ],
+    "enrichment": {
+      "repo_kind": "transformers",
+      "source": "test/vlm-audio-parity",
+      "preprocessor": {
+        "source_file": "preprocessor_config.json",
+        "image_processor_type": "Qwen2VLImageProcessor",
+        "min_pixels": 3136,
+        "max_pixels": 12845056,
+        "patch_size": 14,
+        "merge_size": 2
+      },
+      "video_preprocessor": {
+        "source_file": "video_preprocessor_config.json",
+        "image_processor_type": "Qwen2VLVideoProcessor",
+        "patch_size": 14
+      },
+      "generation": {
+        "do_sample": true,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "eos_token_id": [151645]
+      }
+    }
+  });
+  std::fs::write(
+    &ir_path,
+    serde_json::to_vec_pretty(&ir_json).expect("serialize ir"),
+  )
+  .expect("write ir");
+
+  // 1. Human inspect summary must include prep, vprep, and gen lines matching cli.py.
+  let out = isolated_cli_cmd()
+    .args(["inspect", ir_path.to_str().expect("ir path")])
+    .output()
+    .expect("run inspect");
+  assert!(
+    out.status.success(),
+    "inspect failed: {}",
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  assert!(
+    stdout.contains("  prep  : Qwen2VLImageProcessor, pixels=3136..12845056, patch=14, merge=2"),
+    "expected prep line in inspect output, got:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("  vprep : Qwen2VLVideoProcessor, patch=14"),
+    "expected vprep line in inspect output, got:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("  gen   : sample=true, temp=0.6, top_p=0.95, eos=[151645]"),
+    "expected gen line in inspect output, got:\n{stdout}"
+  );
+
+  // 2. Atlas summary namespace folding must fold attentions.0 -> attentions.* while preserving
+  //    non-folded feature_extractor/layers.0.
+  let atlas = isolated_cli_cmd()
+    .args([
+      "inspect",
+      ir_path.to_str().expect("ir path"),
+      "--atlas-summary",
+      "-o",
+      digest_path.to_str().expect("digest path"),
+    ])
+    .output()
+    .expect("run atlas inspect");
+  assert!(
+    atlas.status.success(),
+    "atlas inspect failed: {}",
+    String::from_utf8_lossy(&atlas.stderr)
+  );
+  let digest: serde_json::Value =
+    serde_json::from_str(&std::fs::read_to_string(&digest_path).expect("read atlas"))
+      .expect("parse atlas");
+  let top_ops = digest["graphs"][0]["top_flops_ops"]
+    .as_array()
+    .expect("top ops");
+  assert!(
+    top_ops
+      .iter()
+      .any(|row| row["namespace"] == "model/attentions.*/q_proj"),
+    "expected attentions.0 to normalize to attentions.*: {top_ops:?}"
+  );
+  assert!(
+    top_ops
+      .iter()
+      .any(|row| row["namespace"] == "model/feature_extractor/layers.0/conv"),
+    "expected feature_extractor/layers.0 to remain unfolded: {top_ops:?}"
+  );
+
+  let _ = std::fs::remove_dir_all(&root);
+}

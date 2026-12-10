@@ -1129,7 +1129,7 @@ def _remap_folded_fqn(fqn: str, folding: LayerFoldingInfo) -> str:
   if seg is None:
     return fqn
   prefix, idx, token, seg_end = seg
-  mapped = lookup_folded_origin(folding, token, idx)
+  mapped = lookup_folded_origin(folding, token, idx, namespace=fqn.replace(".", "/"))
   return f"{prefix}{mapped}{fqn[seg_end:]}"
 
 

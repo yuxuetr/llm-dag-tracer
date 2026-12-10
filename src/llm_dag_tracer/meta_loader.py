@@ -1803,7 +1803,9 @@ def compute_param_stats(
       if folding.folded:
         seg = find_folded_layer_segment(fqn)
         if seg is not None and seg[0] not in unfolded_prefixes:
-          scale = lookup_folded_repeat(folding, seg[2], seg[1])
+          scale = lookup_folded_repeat(
+            folding, seg[2], seg[1], namespace=fqn.replace(".", "/")
+          )
       scaled_numel = numel * scale
       full_count += scaled_numel
       full_bytes += nbytes * scale

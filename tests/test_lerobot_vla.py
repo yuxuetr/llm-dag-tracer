@@ -589,3 +589,27 @@ def test_lerobot_lingbot_va_and_pi0_fast_offline_folding_parity(tmp_path: Path) 
   }
   assert vis_repeats == {27}
   assert lm_repeats == {18}
+
+  # Model Explorer groupNodeAttributes must annotate BOTH vision_tower and language_model stacks.
+  from llm_dag_tracer.exporter import ir_to_model_explorer_graph
+
+  me_graph = ir_to_model_explorer_graph(p0f_f)
+  group_attrs = me_graph["groupNodeAttributes"]
+  vis_groups = {
+    ns: attrs
+    for ns, attrs in group_attrs.items()
+    if "vision_tower" in ns and ns.endswith("layers.0")
+  }
+  lm_groups = {
+    ns: attrs
+    for ns, attrs in group_attrs.items()
+    if "language_model" in ns and ns.endswith("layers.0")
+  }
+  assert len(vis_groups) == 1
+  assert len(lm_groups) == 1
+  vis_attr = next(iter(vis_groups.values()))
+  lm_attr = next(iter(lm_groups.values()))
+  assert vis_attr["repeat_count"] == "27"
+  assert vis_attr["original_layers"] == "0..26"
+  assert lm_attr["repeat_count"] == "18"
+  assert lm_attr["original_layers"] == "0..17"

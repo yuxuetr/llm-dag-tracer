@@ -847,6 +847,12 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
         writeln!(w, "  extra : {extra}")?;
       }
     }
+    if let Some(pre) = &enr.preprocessor {
+      writeln!(w, "  prep  : {}", format_preprocessor_summary(pre))?;
+    }
+    if let Some(vpre) = &enr.video_preprocessor {
+      writeln!(w, "  vprep : {}", format_preprocessor_summary(vpre))?;
+    }
     if let Some(tok) = &enr.tokenizer {
       let mut parts = Vec::new();
       if let Some(cls) = &tok.tokenizer_class {
@@ -863,6 +869,12 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
       }
       if !parts.is_empty() {
         writeln!(w, "  tok   : {}", parts.join(", "))?;
+      }
+    }
+    if let Some(gen_cfg) = &enr.generation {
+      let gen_str = format_generation_summary(gen_cfg);
+      if !gen_str.is_empty() {
+        writeln!(w, "  gen   : {gen_str}")?;
       }
     }
     if let Some(ad) = &enr.adapter {
@@ -886,6 +898,78 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
     }
   }
   Ok(())
+}
+
+fn format_preprocessor_summary(pre: &PreprocessorInfo) -> String {
+  let mut parts: Vec<String> = Vec::new();
+  if let Some(kind) = pre
+    .image_processor_type
+    .as_deref()
+    .or(pre.feature_extractor_type.as_deref())
+    .or(pre.processor_class.as_deref())
+  {
+    parts.push(kind.to_owned());
+  }
+  if pre.min_pixels.is_some() || pre.max_pixels.is_some() {
+    let min_s = pre
+      .min_pixels
+      .map_or_else(|| "?".to_owned(), |v| v.to_string());
+    let max_s = pre
+      .max_pixels
+      .map_or_else(|| "?".to_owned(), |v| v.to_string());
+    parts.push(format!("pixels={min_s}..{max_s}"));
+  } else if !pre.size.is_empty() {
+    let size_str = pre
+      .size
+      .values()
+      .map(u64::to_string)
+      .collect::<Vec<_>>()
+      .join("x");
+    parts.push(format!("size={size_str}"));
+  }
+  if let Some(patch) = pre.patch_size {
+    parts.push(format!("patch={patch}"));
+  }
+  if let Some(merge) = pre.merge_size {
+    parts.push(format!("merge={merge}"));
+  }
+  if let Some(sr) = pre.sampling_rate {
+    parts.push(format!("sr={sr}Hz"));
+  }
+  if let Some(feats) = pre.feature_size {
+    parts.push(format!("feats={feats}"));
+  }
+  if parts.is_empty() {
+    pre.source_file.clone()
+  } else {
+    parts.join(", ")
+  }
+}
+
+fn format_generation_summary(gen_cfg: &GenerationInfo) -> String {
+  let mut parts: Vec<String> = Vec::new();
+  if let Some(do_sample) = gen_cfg.do_sample {
+    parts.push(format!("sample={do_sample}"));
+  }
+  if let Some(temp) = gen_cfg.temperature {
+    parts.push(format!("temp={temp}"));
+  }
+  if let Some(top_p) = gen_cfg.top_p {
+    parts.push(format!("top_p={top_p}"));
+  }
+  if let Some(top_k) = gen_cfg.top_k {
+    parts.push(format!("top_k={top_k}"));
+  }
+  if !gen_cfg.eos_token_id.is_empty() {
+    let eos = gen_cfg
+      .eos_token_id
+      .iter()
+      .map(i64::to_string)
+      .collect::<Vec<_>>()
+      .join(", ");
+    parts.push(format!("eos=[{eos}]"));
+  }
+  parts.join(", ")
 }
 
 fn ir_output_filename(ir: &GraphIr, is_all: bool, multi_mode: bool) -> String {
@@ -1343,9 +1427,20 @@ const FOLDABLE_LAYER_TOKENS: &[&str] = &[
   "stages",
   "double_blocks",
   "single_blocks",
+  "attentions",
+  "ffns",
+  "layer_norm1",
+  "layer_norm2",
 ];
 
-const NON_FOLDED_PARENT_MARKERS: &[&str] = &["seanet", "quantizer", "subsampling"];
+const NON_FOLDED_PARENT_MARKERS: &[&str] = &[
+  "seanet",
+  "quantizer",
+  "feature_extractor",
+  "conv_layers",
+  "subsampling",
+  "adapter",
+];
 
 #[derive(Debug, Serialize)]
 struct AtlasOpCount {

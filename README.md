@@ -53,6 +53,7 @@ uv sync --extra all --extra dev    # All modalities + dev tools
 | **VLA (`transformers`)** | core | `uv run llm-dag-tracer extract IPEC-COMMUNITY/spatialvla-4b-224-pt --component all -o out/spatialvla` | `--component text\|vision\|action_expert\|all` |
 | **Robot Policy (`lerobot`)** | `[lerobot]` | `uv run llm-dag-tracer extract lerobot/pi05_base -o out/pi05` | `--seq-len 8 --height --width` |
 | **Offline `config.json`** | core | `uv run llm-dag-tracer extract ./config.json --no-enrich -o out/local` | `--no-enrich --no-fold-layers --with-node-data` |
+| **Repo Probe & Components** | core | `uv run llm-dag-tracer probe deepseek-ai/DeepSeek-V3` | `probe [--all-shards --json]`, `components [--json]`, `archs --filter` |
 | **JSON Schema Export** | core | `uv run llm-dag-tracer schema -o graph_ir.schema.json` | `--compact` |
 
 ## Explicit Non-Goals
@@ -107,17 +108,32 @@ println!("ops={} full_flops={}", ir.summary.num_ops, ir.summary.full_flops);
 let collection = extract_components_model_explorer_json("openai/whisper-large-v3", None, &opts)?;
 ```
 
-For pure-Rust / `wasm32` consumers that only deserialize `graph_ir.json` without linking CPython:
+For pure-Rust / `wasm32` consumers that deserialize `graph_ir.json`, build `AtlasSummary` digests, aggregate folded Top-N FLOPs, or diff single/multi-graph sets without linking CPython:
 
 ```toml
 [dependencies]
 llm-dag-tracer-rs = { path = "../llm-dag-tracer/rust", default-features = false }
 ```
 
+```rust
+use llm_dag_tracer_rs::{
+  AtlasSummaryOptions, GraphIr, aggregate_top_flops_ops, build_atlas_summary,
+  diff_graph_sets, diff_graphs,
+};
+
+let ir = GraphIr::from_json_str(&raw_json)?;
+ir.validate_invariants()?;
+let top_ops = aggregate_top_flops_ops(&ir, 12);
+let summary = build_atlas_summary(&[ir.clone()], &AtlasSummaryOptions::default())?;
+let diff = diff_graphs("left.json", &ir, "right.json", &ir);
+let dir_diff = diff_graph_sets("out/a", &[("a.json".into(), ir.clone())], "out/b", &[("b.json".into(), ir)])?;
+assert!(diff.identical && dir_diff.identical && !top_ops.is_empty() && summary.graphs.len() == 1);
+```
+
 Verify the Rust contract and end-to-end PyO3 tests locally:
 
 ```bash
-# Pure-Rust schema tests (zero Python dependency, wasm32-compatible)
+# Pure-Rust schema, atlas & diff tests (zero Python dependency, wasm32-compatible)
 cargo test --manifest-path rust/Cargo.toml --no-default-features
 
 # End-to-end Rust -> PyO3 -> Python tests (schema parity + LLM/VLM/LoRA/Audio/Diffusers/LeRobot)
@@ -160,12 +176,14 @@ cat config.json | llm-dag-tracer extract --from-config - --model-id my/model --f
 llm-dag-tracer extract deepseek-ai/DeepSeek-V3 --mode both --with-node-data --json-summary -o out/dsv3
 
 # Pure-Rust zero-Python validation, diffing & terminal inspection (completes in milliseconds;
+# accepts individual `graph_ir.json` files or whole `extract -o <dir>` directories;
 # enforces Kahn DAG acyclicity, FLOPs/activation/op_counts/param_breakdown/kv_cache/dtype_breakdown conservation)
-llm-dag-tracer validate out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --strict-static --strict-export --strict-weights --strict-warnings
+llm-dag-tracer validate out/dsv3 --strict-static --strict-export --strict-weights --strict-warnings
 llm-dag-tracer diff out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --fail-on-drift
+llm-dag-tracer diff out/flux_v1 out/flux_v2 --json --fail-on-drift    # pairs graph_ir*.json by {component}:{mode}
 llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json --breakdown --ops --top-flops --weights all --limit 15
-llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --json
-llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --atlas-summary --top-ops 12 --sample-weights 16 -o out/dsv3/dag_trace.summary.json
+llm-dag-tracer inspect out/dsv3 --json
+llm-dag-tracer inspect out/dsv3 --atlas-summary --top-ops 12 --sample-weights 16 -o out/dsv3/dag_trace.summary.json
 
 # List built-in transformers architectures and trace base operators directly (no HF repo needed;
 # `--component` defaults to `auto`, resolving concrete modality labels & audio-seq2seq decode -> decoder)

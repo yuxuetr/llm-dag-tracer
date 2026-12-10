@@ -35,23 +35,18 @@ echo "==> 2. Stream config.json via stdin -> GraphIR stdout -> pure-Rust validat
 "${BIN}" inspect "${TMP_DIR}/qwen2_ir.json" --breakdown --ops --top-flops --weights all --limit 5
 
 echo ""
-echo "==> 3. Multi-mode Prefill + Decode with NodeData heatmaps, batch validate, inspect, and pure-Rust diff"
+echo "==> 3. Multi-mode Prefill + Decode with NodeData heatmaps, directory validate/inspect, and pure-Rust diff"
 "${BIN}" extract --from-config "${CFG_DIR}/deepseek_v3_fp8_mini.json" \
   --model-id "example/deepseek-v3-fp8-mini" \
   -o "${TMP_DIR}/deepseek_out" \
   --mode both --with-node-data --json-summary --compact --seq-len 8 --cache-len 16
 ls -1 "${TMP_DIR}/deepseek_out"
-"${BIN}" validate \
-  "${TMP_DIR}/deepseek_out/graph_ir_prefill.json" \
-  "${TMP_DIR}/deepseek_out/graph_ir_decode.json" \
+"${BIN}" validate "${TMP_DIR}/deepseek_out" \
   --strict-static --strict-export --strict-weights --json
 "${BIN}" diff \
   "${TMP_DIR}/deepseek_out/graph_ir_prefill.json" \
   "${TMP_DIR}/deepseek_out/graph_ir_decode.json"
-"${BIN}" inspect \
-  "${TMP_DIR}/deepseek_out/graph_ir_prefill.json" \
-  "${TMP_DIR}/deepseek_out/graph_ir_decode.json" \
-  --json --compact >/dev/null
+"${BIN}" inspect "${TMP_DIR}/deepseek_out" --atlas-summary --compact >/dev/null
 
 echo ""
 echo "==> 4. Multi-component exports (Whisper audio enc/dec & FLUX pipeline)"
@@ -68,6 +63,8 @@ echo "==> 4. Multi-component exports (Whisper audio enc/dec & FLUX pipeline)"
   -o "${TMP_DIR}/flux_out" \
   --component all --height 128 --width 128 --seq-len 8 --json-summary --compact >/dev/null
 ls -1 "${TMP_DIR}/flux_out"
+"${BIN}" validate "${TMP_DIR}/flux_out" --strict-static --strict-export --json >/dev/null
+"${BIN}" diff "${TMP_DIR}/flux_out" "${TMP_DIR}/flux_out" --fail-on-drift
 
 echo ""
 echo "==> 5. NaViT vision tower & LeRobot ACT policy"

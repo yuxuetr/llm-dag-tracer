@@ -13,7 +13,7 @@ Zero-weight Hugging Face multi-modality architecture DAG and per-operator tensor
   - **Audio (`transformers`, zero new deps)**: Mel spectrogram encoders & seq2seq (`Whisper` encoder+decoder, `Qwen2-Audio`, `AudioFlamingo3` / `MusicFlamingo`, `Fun-ASR-Nano`, `GraniteSpeech`, `Nemotron-3.5-Transcribe`, `Qwen2.5-Omni` packed `audio_tower`), raw 2D/3D waveform encoders (`Wav2Vec2`, `HuBERT`, `OmniASR`), neural audio codecs/tokenizers (`EnCodec`, `Mimi` encode+decode with static conv padding, `VibeVoice` acoustic tokenizer), and multi-component audio generation (`MusicGen`: T5 + 4-codebook decoder + EnCodec).
   - **Image / Video / Audio Diffusion (`[diffusers]` optional extra)**: `model_index.json` pipelines covering `UNet2DConditionModel` (SD1.5 / SDXL / AudioLDM), `SD3Transformer2DModel` (SD3.5), `FluxTransformer2DModel` / `Flux2Transformer2DModel`, `Sana`, `PixArt` (incl. legacy `Transformer2DModel` alias), `QwenImage`, `ControlNet`, `WanTransformer3DModel`, `CogVideoXTransformer3DModel` (3D RoPE), `HunyuanVideoTransformer3DModel`, `LTXVideoTransformer3DModel`, `StableAudioDiTModel` / `StableAudioProjectionModel`, and 2D/3D/1D VAEs (`AutoencoderKL`, `AutoencoderKLWan`, `AutoencoderKLCogVideoX`, `AutoencoderKLLTXVideo`, `AutoencoderOobleck`).
   - **Embodied AI / VLA & Robot Policies (`transformers` + `[lerobot]` optional extra)**: Native `transformers` VLAs (`PaliGemma`, `PI0` / `PI05` with `text` + `vision` + `action_expert`), safe inline sub-config fallback for custom `auto_map` VLAs (`OpenVLA`, `SpatialVLA`), and **10** LeRobot PyTorch policies (`ACT`, `Diffusion Policy`, `VQ-BeT`, `SmolVLA`, `Pi0`, `Pi0.5`, `Pi0-FAST`, `TD-MPC`, `X-VLA`, `LingBot-VA`, plus classification for all 29 registered `lerobot 0.7.0` policy types). Actionable diagnostics for unsupported JAX/Flax/Orbax-only repos (e.g. Octo, native OpenPI JAX) and policies requiring remote code (`groot`) or extra packages (`wall_x`).
-- **Zero-Weight Repository Classification & Enrichment**: Automatically classifies remote and local repositories (`transformers` / `peft_adapter` / `diffusers` / `lerobot` / `gguf`, including under `--no-enrich`), audits root & Diffusers subdirectory single/sharded `safetensors` headers (exact `data_offsets` disk byte size, `index_size_mismatch_ratio` when `all_shards_parsed=true` and `index.json` diverges by `> 1%`, per-dtype breakdown, packed/MoE/weight-norm/legacy-rename/tied/reverse-tied checks, extra MTP layer detection with per-layer `extra_layer_stats`), loads modality-matched `preprocessor_config.json` / `video_preprocessor_config.json` / `generation_config.json` / `tokenizer_config.json` (skipping multi-MB `tokenizer.json`), and chains PEFT/LoRA/DoRA `adapter_config.json` repos onto their base model with per-node LoRA rank/scale/param annotations (`--no-enrich` skips safetensors header reads and auxiliary metadata while keeping repo dispatch).
+- **Zero-Weight Repository Classification, Probe & Request-Scoped Caching**: Automatically classifies remote and local repositories (`transformers` / `peft_adapter` / `diffusers` / `lerobot` / `gguf`, including under `--no-enrich`), audits root & Diffusers subdirectory single/sharded `safetensors` headers (exact `data_offsets` disk byte size, `index_size_mismatch_ratio` when `all_shards_parsed=true` and `index.json` diverges by `> 1%`, per-dtype breakdown, packed/MoE/weight-norm/legacy-rename/tied/reverse-tied checks, extra MTP layer detection with per-layer `extra_layer_stats`), loads modality-matched `preprocessor_config.json` / `video_preprocessor_config.json` / `generation_config.json` / `tokenizer_config.json` (skipping multi-MB `tokenizer.json`), and chains PEFT/LoRA/DoRA `adapter_config.json` repos onto their base model with per-node LoRA rank/scale/param annotations (`--no-enrich` skips safetensors header reads and auxiliary metadata while keeping repo dispatch). Multi-mode (`--mode both`) and multi-component (`--component all`) calls deduplicate file-list, manifest JSON, and safetensors header fetches via a request-scoped session cache (zero global stale state). Use `llm-dag-tracer probe <REPO_OR_DIR>` for instant zero-weight repo inspection (including GGUF, JAX, standalone `.safetensors`, and custom configs lacking `model_type`) without running `torch.export`.
 - **Ground-Truth Verification Summaries (`schema_version = 1`, additive & optional)**:
   - **Active parameters & functional `param_breakdown`** (`summary.active_param_count_excl_embedding`, `summary.active_param_count_incl_embedding`, `summary.param_breakdown`): 9-bucket conservation breakdown (`embedding`, `attention_or_ssm`, `dense_ffn`, `moe_routed`, `moe_shared`, `router`, `norm`, `output_head`, `other`) with exact invariant `sum == full_param_count` (verified by Rust `validate`), order-independent tied-embedding deduplication into `embedding`, and deterministic sub-layer normalization attribution into `norm`.
   - **Context, RoPE scaling & decode `kv_cache`**: `model.max_position_embeddings`, `model.rope_theta`, normalized `model.rope_scaling` (supporting `transformers` v5 `rope_parameters`, YaRN `factor`/`mscale`, and nested per-layer-type maps; trivial unscaled default omitted), plus decode-mode batch-1 `summary.kv_cache` (`standard_kv` | `mla_compressed` | `linear_state` | `hybrid`, `total_elems_per_token`, `total_bytes_per_token`, `per_layer_elems_per_token`, `fixed_state_bytes`) derived directly from traced `past_*` inputs expanded via `layer_folding.mappings`.
@@ -142,11 +142,16 @@ uv run -- cargo install --path rust --features cli
 Once installed, `llm-dag-tracer` runs from any directory without `uv run` or `DYLD_LIBRARY_PATH` (override the virtualenv via `--venv <DIR>`, `LLM_DAG_TRACER_VENV`, or `VIRTUAL_ENV`):
 
 ```bash
+# Zero-weight repository probe (repo kind, components, quantization, safetensors bytes/dtypes, aux metadata — no torch.export)
+llm-dag-tracer probe deepseek-ai/DeepSeek-V3
+llm-dag-tracer probe black-forest-labs/FLUX.1-schnell --json
+llm-dag-tracer probe modelscope:GensPI/Motubrain2.0-Base --all-shards
+
 # Discover traceable sub-components without running torch.export
 llm-dag-tracer components Wan-AI/Wan2.1-T2V-1.3B-Diffusers --json
 
 # Stream GraphIR JSON directly to stdout (human summary & warnings routed to stderr)
-llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct --format ir --stdout --compact | llm-dag-tracer validate - --strict-static --json
+llm-dag-tracer extract Qwen/Qwen2.5-7B-Instruct --format ir --stdout --compact | llm-dag-tracer validate - --strict-static --strict-export --strict-weights --json
 
 # Trace raw config.json from stdin
 cat config.json | llm-dag-tracer extract --from-config - --model-id my/model --format ir --stdout --quiet
@@ -154,9 +159,12 @@ cat config.json | llm-dag-tracer extract --from-config - --model-id my/model --f
 # Write files to out/ and print a machine-readable JSON manifest to stdout
 llm-dag-tracer extract deepseek-ai/DeepSeek-V3 --mode both --with-node-data --json-summary -o out/dsv3
 
-# Pure-Rust zero-Python inspection & validation (completes in milliseconds)
-llm-dag-tracer validate out/dsv3/graph_ir_prefill.json --strict-static --strict-export
-llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json --json
+# Pure-Rust zero-Python validation, diffing & terminal inspection (completes in milliseconds;
+# enforces Kahn DAG acyclicity, FLOPs/activation/op_counts/param_breakdown/kv_cache/dtype_breakdown conservation)
+llm-dag-tracer validate out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --strict-static --strict-export --strict-weights --strict-warnings
+llm-dag-tracer diff out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --fail-on-drift
+llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json --breakdown --ops --top-flops --weights all --limit 15
+llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --json
 llm-dag-tracer inspect out/dsv3/graph_ir_prefill.json out/dsv3/graph_ir_decode.json --atlas-summary --top-ops 12 --sample-weights 16 -o out/dsv3/dag_trace.summary.json
 
 # List built-in transformers architectures and trace base operators directly (no HF repo needed;
@@ -182,7 +190,7 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 ## Calibration, Sweep & Examples
 
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).
-- **Live Hugging Face & ModelScope golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static --strict-export`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`38` public HF cases / `65` graphs across LLM, Seq2Seq, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and 9 LeRobot policies, `2` live GGUF/JAX negative checks, `7` opt-in ModelScope cases / `20` positive graphs incl. `FLUX.1-schnell` & `stable-audio-open-1.0` + `1` missing-`model_type` negative check, and `4` locked HF gated cases / `17` graphs):
+- **Live Hugging Face & ModelScope golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static --strict-export --strict-weights`, with transient-network `--retries 1`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`38` public HF cases / `65` graphs across LLM, Seq2Seq, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and 9 LeRobot policies, `2` live GGUF/JAX negative checks, `7` opt-in ModelScope cases / `20` positive graphs incl. `FLUX.1-schnell` & `stable-audio-open-1.0` + `1` missing-`model_type` negative check, and `4` locked HF gated cases / `17` graphs):
   ```bash
   python3 scripts/calibrate.py --suite smoke       # fast cross-modality HF gate
   python3 scripts/calibrate.py --suite full        # full 40-case ungated HF calibration

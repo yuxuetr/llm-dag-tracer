@@ -1798,3 +1798,252 @@ fn cli_inspect_summary_includes_prep_gen_and_folding_token_parity() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_validate_multi_file_and_strict_weights_warnings() {
+  let root = temp_test_dir("validate_multi_strict");
+  let clean_path = root.join("clean.json");
+  let miss_w_path = root.join("missing_weights.json");
+  let warn_path = root.join("with_warning.json");
+
+  let base_ir = serde_json::json!({
+    "schema_version": 1,
+    "model": {
+      "model_id": "test/strict-validate",
+      "model_type": "qwen2",
+      "component": "text",
+      "dtype": "bfloat16"
+    },
+    "trace": {
+      "mode": "prefill",
+      "granularity": "module",
+      "batch_size": 1,
+      "seq_len": 4,
+      "cache_len": 0,
+      "fold_layers": false,
+      "export_strategy": "export_non_strict",
+      "warnings": []
+    },
+    "layer_folding": {
+      "folded": false,
+      "original_num_layers": 1,
+      "traced_num_layers": 1,
+      "mappings": []
+    },
+    "summary": {
+      "num_nodes": 3,
+      "num_ops": 1,
+      "num_edges": 2,
+      "traced_param_count": 16,
+      "traced_param_bytes": 32,
+      "full_param_count": 16,
+      "full_param_bytes": 32,
+      "traced_flops": 128,
+      "full_flops": 128,
+      "traced_activation_bytes": 32,
+      "full_activation_bytes": 32,
+      "op_counts": {"nn.Linear": 1}
+    },
+    "inputs": [{"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16"}],
+    "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}],
+    "weights": [
+      {
+        "id": "w_0",
+        "fqn": "proj.weight",
+        "kind": "param",
+        "shape": [4, 4],
+        "dtype": "bfloat16",
+        "numel": 16,
+        "bytes": 32
+      }
+    ],
+    "nodes": [
+      {
+        "id": "input_0",
+        "kind": "input",
+        "op": "Placeholder",
+        "label": "x",
+        "outputs": [{"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16"}]
+      },
+      {
+        "id": "op_0",
+        "kind": "op",
+        "op": "nn.Linear",
+        "label": "proj",
+        "flops": 128,
+        "activation_bytes": 32,
+        "repeat_count": 1,
+        "inputs": [
+          {"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16", "source_node_id": "input_0", "source_output_index": 0},
+          {"name": "proj.weight", "shape": [4, 4], "dtype": "bfloat16", "role": "weight", "weight_id": "w_0"}
+        ],
+        "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}]
+      },
+      {
+        "id": "output_0",
+        "kind": "output",
+        "op": "Output",
+        "label": "y",
+        "inputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16", "source_node_id": "op_0", "source_output_index": 0}],
+        "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}]
+      }
+    ],
+    "edges": [
+      {"src_node": "input_0", "src_port": 0, "dst_node": "op_0", "dst_port": 0, "shape": [1, 4, 4], "dtype": "bfloat16"},
+      {"src_node": "op_0", "src_port": 0, "dst_node": "output_0", "dst_port": 0, "shape": [1, 4, 4], "dtype": "bfloat16"}
+    ],
+    "enrichment": {
+      "repo_kind": "transformers",
+      "source": "test/strict-validate",
+      "safetensors": {
+        "sharded": false,
+        "num_shards": 1,
+        "parsed_shards": 1,
+        "all_shards_parsed": true,
+        "total_tensors": 1,
+        "total_params": 16,
+        "total_bytes": 32,
+        "matched_traced_weights": 1,
+        "missing_traced_weights": []
+      }
+    }
+  });
+  std::fs::write(
+    &clean_path,
+    serde_json::to_vec_pretty(&base_ir).expect("serialize clean"),
+  )
+  .expect("write clean");
+
+  let mut miss_ir = base_ir.clone();
+  miss_ir["enrichment"]["safetensors"]["matched_traced_weights"] = serde_json::json!(0);
+  miss_ir["enrichment"]["safetensors"]["missing_traced_weights"] =
+    serde_json::json!(["proj.weight"]);
+  std::fs::write(
+    &miss_w_path,
+    serde_json::to_vec_pretty(&miss_ir).expect("serialize miss"),
+  )
+  .expect("write miss");
+
+  let mut warn_ir = base_ir;
+  warn_ir["trace"]["warnings"] = serde_json::json!(["synthetic trace warning"]);
+  std::fs::write(
+    &warn_path,
+    serde_json::to_vec_pretty(&warn_ir).expect("serialize warn"),
+  )
+  .expect("write warn");
+
+  // 1. Single path remains a JSON object and reports missing_traced_weights_count & warnings_count.
+  let ok_single = isolated_cli_cmd()
+    .args([
+      "validate",
+      clean_path.to_str().expect("clean path"),
+      "--strict-static",
+      "--strict-export",
+      "--strict-weights",
+      "--strict-warnings",
+      "--json",
+    ])
+    .output()
+    .expect("run single strict validate");
+  assert!(
+    ok_single.status.success(),
+    "clean strict validate failed: {}",
+    String::from_utf8_lossy(&ok_single.stderr)
+  );
+  let single_json: serde_json::Value =
+    serde_json::from_slice(&ok_single.stdout).expect("parse single json");
+  assert!(single_json.is_object());
+  assert_eq!(single_json["valid"], true);
+  assert_eq!(single_json["missing_traced_weights_count"], 0);
+  assert_eq!(single_json["warnings_count"], 0);
+
+  // 2. --strict-weights rejects missing_traced_weights > 0 with exit 1.
+  let fail_w = isolated_cli_cmd()
+    .args([
+      "validate",
+      miss_w_path.to_str().expect("miss path"),
+      "--strict-weights",
+      "--json",
+    ])
+    .output()
+    .expect("run strict-weights");
+  assert_eq!(fail_w.status.code(), Some(1));
+  let fail_w_json: serde_json::Value =
+    serde_json::from_slice(&fail_w.stdout).expect("parse fail_w json");
+  assert_eq!(fail_w_json["valid"], false);
+  assert_eq!(fail_w_json["missing_traced_weights_count"], 1);
+  assert!(
+    fail_w_json["error"]
+      .as_str()
+      .is_some_and(|s| s.contains("--strict-weights"))
+  );
+
+  // 3. --strict-warnings rejects trace.warnings non-empty with exit 1.
+  let fail_warn = isolated_cli_cmd()
+    .args([
+      "validate",
+      warn_path.to_str().expect("warn path"),
+      "--strict-warnings",
+      "--json",
+    ])
+    .output()
+    .expect("run strict-warnings");
+  assert_eq!(fail_warn.status.code(), Some(1));
+  let fail_warn_json: serde_json::Value =
+    serde_json::from_slice(&fail_warn.stdout).expect("parse fail_warn json");
+  assert_eq!(fail_warn_json["valid"], false);
+  assert_eq!(fail_warn_json["warnings_count"], 1);
+  assert!(
+    fail_warn_json["error"]
+      .as_str()
+      .is_some_and(|s| s.contains("--strict-warnings"))
+  );
+
+  // 4. Multi-file --json emits a JSON array validating every path; exits 1 if any fails.
+  let multi_fail = isolated_cli_cmd()
+    .args([
+      "validate",
+      clean_path.to_str().expect("clean path"),
+      miss_w_path.to_str().expect("miss path"),
+      warn_path.to_str().expect("warn path"),
+      "--strict-weights",
+      "--strict-warnings",
+      "--json",
+    ])
+    .output()
+    .expect("run multi validate");
+  assert_eq!(multi_fail.status.code(), Some(1));
+  let multi_arr: Vec<serde_json::Value> =
+    serde_json::from_slice(&multi_fail.stdout).expect("parse multi array");
+  assert_eq!(multi_arr.len(), 3);
+  assert_eq!(multi_arr[0]["valid"], true);
+  assert_eq!(multi_arr[1]["valid"], false);
+  assert_eq!(multi_arr[2]["valid"], false);
+
+  // 5. Multi-file all-passing returns exit 0 in human mode too.
+  let multi_ok = isolated_cli_cmd()
+    .args([
+      "validate",
+      clean_path.to_str().expect("clean path"),
+      clean_path.to_str().expect("clean path"),
+      "--strict-weights",
+      "--strict-warnings",
+    ])
+    .output()
+    .expect("run multi ok validate");
+  assert!(multi_ok.status.success());
+  let ok_lines: Vec<&str> = std::str::from_utf8(&multi_ok.stdout)
+    .expect("utf8")
+    .lines()
+    .collect();
+  assert_eq!(ok_lines.len(), 2);
+
+  // 6. Stdin '-' combined with multiple paths is a usage error (exit 2).
+  let bad_stdin = isolated_cli_cmd()
+    .args(["validate", "-", clean_path.to_str().expect("clean path")])
+    .output()
+    .expect("run multi stdin");
+  assert_eq!(bad_stdin.status.code(), Some(2));
+
+  let _ = std::fs::remove_dir_all(&root);
+}

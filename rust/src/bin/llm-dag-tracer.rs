@@ -296,8 +296,9 @@ struct SchemaArgs {
 
 #[derive(Debug, Args)]
 struct ValidateArgs {
-  /// Path to `graph_ir.json`, or `-` to read from stdin.
-  path: String,
+  /// Path(s) to `graph_ir.json`, or `-` to read a single GraphIR from stdin.
+  #[arg(required = true)]
+  paths: Vec<String>,
 
   /// Fail if any traced node output contains a dynamic (`-1`) dimension.
   #[arg(long)]
@@ -307,7 +308,15 @@ struct ValidateArgs {
   #[arg(long)]
   strict_export: bool,
 
-  /// Emit structured validation result as JSON to stdout.
+  /// Fail if safetensors audit reported any `missing_traced_weights`.
+  #[arg(long)]
+  strict_weights: bool,
+
+  /// Fail if `trace.warnings` is non-empty.
+  #[arg(long)]
+  strict_warnings: bool,
+
+  /// Emit structured validation result as JSON to stdout (object for 1 path, array for >1).
   #[arg(long)]
   json: bool,
 }
@@ -518,7 +527,30 @@ struct ValidationReport {
   num_edges: Option<usize>,
   weights_count: Option<usize>,
   has_dynamic_dims: Option<bool>,
+  missing_traced_weights_count: Option<usize>,
+  warnings_count: Option<usize>,
   error: Option<String>,
+}
+
+impl ValidationReport {
+  fn failed(path: String, error: String) -> Self {
+    Self {
+      valid: false,
+      path,
+      schema_version: None,
+      model_id: None,
+      component: None,
+      mode: None,
+      export_strategy: None,
+      num_ops: None,
+      num_edges: None,
+      weights_count: None,
+      has_dynamic_dims: None,
+      missing_traced_weights_count: None,
+      warnings_count: None,
+      error: Some(error),
+    }
+  }
 }
 
 fn write_stdout_line(text: &str) -> Result<(), CliError> {
@@ -1301,32 +1333,16 @@ fn run_schema(venv: Option<&Path>, args: SchemaArgs) -> Result<(), CliError> {
   Ok(())
 }
 
-fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
-  let raw = match read_text_or_stdin(&args.path) {
+fn validate_single_path(
+  path: &str,
+  args: &ValidateArgs,
+) -> Result<(ValidationReport, Option<String>), CliError> {
+  let raw = match read_text_or_stdin(path) {
     Ok(text) => text,
-    Err(err) => {
-      if args.json
-        && let CliError::Runtime(msg) = err
-      {
-        let report = ValidationReport {
-          valid: false,
-          path: args.path,
-          schema_version: None,
-          model_id: None,
-          component: None,
-          mode: None,
-          export_strategy: None,
-          num_ops: None,
-          num_edges: None,
-          weights_count: None,
-          has_dynamic_dims: None,
-          error: Some(msg),
-        };
-        write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
-        return Err(CliError::SilentFailure);
-      }
-      return Err(err);
+    Err(CliError::Runtime(msg)) => {
+      return Ok((ValidationReport::failed(path.to_owned(), msg), None));
     }
+    Err(other) => return Err(other),
   };
 
   let parsed = GraphIr::from_json_str(&raw).and_then(|ir| {
@@ -1337,6 +1353,13 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
   match parsed {
     Ok(ir) => {
       let has_dyn = ir.has_dynamic_dims();
+      let missing_weights = ir
+        .enrichment
+        .as_ref()
+        .and_then(|e| e.safetensors.as_ref())
+        .map(|s| s.missing_traced_weights.len());
+      let warnings_count = ir.trace.warnings.len();
+
       let mut strict_errors = Vec::new();
       if args.strict_static && has_dyn {
         strict_errors
@@ -1346,34 +1369,24 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
         strict_errors
           .push("GraphIR used draft_export fallback strategy (--strict-export)".to_owned());
       }
+      if args.strict_weights
+        && let Some(miss) = missing_weights
+        && miss > 0
+      {
+        strict_errors.push(format!(
+          "safetensors audit reported {miss} missing_traced_weights (--strict-weights)"
+        ));
+      }
+      if args.strict_warnings && warnings_count > 0 {
+        strict_errors.push(format!(
+          "GraphIR contains {warnings_count} trace warning(s) (--strict-warnings)"
+        ));
+      }
+
       let strict_err = (!strict_errors.is_empty()).then(|| strict_errors.join("; "));
       let valid = strict_err.is_none();
-
-      if args.json {
-        let report = ValidationReport {
-          valid,
-          path: args.path,
-          schema_version: Some(ir.schema_version),
-          model_id: Some(ir.model.model_id),
-          component: Some(ir.model.component),
-          mode: Some(ir.trace.mode),
-          export_strategy: Some(ir.trace.export_strategy),
-          num_ops: Some(ir.summary.num_ops),
-          num_edges: Some(ir.summary.num_edges),
-          weights_count: Some(ir.weights.len()),
-          has_dynamic_dims: Some(has_dyn),
-          error: strict_err,
-        };
-        write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
-        if valid {
-          Ok(())
-        } else {
-          Err(CliError::SilentFailure)
-        }
-      } else if let Some(msg) = strict_err {
-        Err(CliError::Runtime(msg))
-      } else {
-        write_stdout_line(&format!(
+      let ok_line = valid.then(|| {
+        format!(
           "OK: {} ({}, {}, {} ops, {} edges, {} weights, dynamic_dims={})",
           ir.model.model_id,
           ir.model.component,
@@ -1382,32 +1395,88 @@ fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
           ir.summary.num_edges,
           ir.weights.len(),
           has_dyn
-        ))
-      }
+        )
+      });
+      let report = ValidationReport {
+        valid,
+        path: path.to_owned(),
+        schema_version: Some(ir.schema_version),
+        model_id: Some(ir.model.model_id),
+        component: Some(ir.model.component),
+        mode: Some(ir.trace.mode),
+        export_strategy: Some(ir.trace.export_strategy),
+        num_ops: Some(ir.summary.num_ops),
+        num_edges: Some(ir.summary.num_edges),
+        weights_count: Some(ir.weights.len()),
+        has_dynamic_dims: Some(has_dyn),
+        missing_traced_weights_count: missing_weights,
+        warnings_count: Some(warnings_count),
+        error: strict_err,
+      };
+      Ok((report, ok_line))
     }
-    Err(err) => {
-      let msg = err.to_string();
-      if args.json {
-        let report = ValidationReport {
-          valid: false,
-          path: args.path,
-          schema_version: None,
-          model_id: None,
-          component: None,
-          mode: None,
-          export_strategy: None,
-          num_ops: None,
-          num_edges: None,
-          weights_count: None,
-          has_dynamic_dims: None,
-          error: Some(msg),
-        };
-        write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
-        Err(CliError::SilentFailure)
-      } else {
-        Err(CliError::Runtime(msg))
-      }
+    Err(err) => Ok((
+      ValidationReport::failed(path.to_owned(), err.to_string()),
+      None,
+    )),
+  }
+}
+
+fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
+  if args.paths.len() > 1 && args.paths.iter().any(|p| p == "-") {
+    return Err(CliError::Usage(
+      "stdin ('-') can only be used when validating a single path".to_owned(),
+    ));
+  }
+
+  let mut reports = Vec::with_capacity(args.paths.len());
+  let mut ok_lines = Vec::with_capacity(args.paths.len());
+  for path in &args.paths {
+    let (report, ok_line) = validate_single_path(path, &args)?;
+    reports.push(report);
+    ok_lines.push(ok_line);
+  }
+
+  let all_valid = reports.iter().all(|r| r.valid);
+
+  if args.json {
+    let text = if reports.len() == 1 {
+      serde_json::to_string_pretty(&reports[0])?
+    } else {
+      serde_json::to_string_pretty(&reports)?
+    };
+    write_stdout_line(&text)?;
+    return if all_valid {
+      Ok(())
+    } else {
+      Err(CliError::SilentFailure)
+    };
+  }
+
+  if reports.len() == 1 {
+    if let Some(line) = &ok_lines[0] {
+      write_stdout_line(line)?;
+      return Ok(());
     }
+    let msg = reports[0]
+      .error
+      .clone()
+      .unwrap_or_else(|| "validation failed".to_owned());
+    return Err(CliError::Runtime(msg));
+  }
+
+  for (report, ok_line) in reports.iter().zip(ok_lines.iter()) {
+    if let Some(line) = ok_line {
+      write_stdout_line(line)?;
+    } else {
+      let msg = report.error.as_deref().unwrap_or("validation failed");
+      let _ = writeln!(io::stderr().lock(), "FAIL: {}: {msg}", report.path);
+    }
+  }
+  if all_valid {
+    Ok(())
+  } else {
+    Err(CliError::SilentFailure)
   }
 }
 

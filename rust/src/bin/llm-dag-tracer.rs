@@ -1,8 +1,9 @@
 //! Native Rust CLI for `llm-dag-tracer` (Scheme A: embedded CPython via PyO3).
 //!
-//! Pure-Rust commands (`validate`, `inspect`) never initialize CPython or PyTorch,
-//! completing in milliseconds. Tracing commands (`extract`, `components`, `schema`)
-//! lazily initialize the linked CPython interpreter against the configured virtualenv.
+//! Pure-Rust commands (`validate`, `inspect`, `diff`) never initialize CPython or PyTorch,
+//! completing in milliseconds. Tracing and inspection commands (`extract`, `components`,
+//! `probe`, `archs`, `schema`) lazily initialize the linked CPython interpreter against the
+//! configured virtualenv.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,12 +15,13 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use llm_dag_tracer_rs::{
-  AtlasSummaryOptions, BundleOptions, CheckpointWeightStatus, DiffReport, ExportStrategy,
-  ExtraLayerStat, GenerationInfo, Granularity, GraphIr, GraphSummary, NumericDelta, OpChangeStatus,
-  PreprocessorInfo, QuantizationInfo, RepoKind, RepoProbeReport, TokenizerInfo, TraceMode,
-  TraceOptions, aggregate_top_flops_ops, build_atlas_summary, diff_graphs, discover_components,
-  extract_bundle, extract_bundle_from_arch, extract_bundle_from_config_json, graph_ir_json_schema,
-  list_builtin_architectures, probe_repository_report, set_preferred_venv,
+  AtlasSummaryOptions, BundleOptions, CheckpointWeightStatus, DiffReport, DirectoryDiffReport,
+  ExportStrategy, ExtraLayerStat, GenerationInfo, Granularity, GraphIr, GraphSummary, NumericDelta,
+  OpChangeStatus, PreprocessorInfo, QuantizationInfo, RepoKind, RepoProbeReport, TokenizerInfo,
+  TraceMode, TraceOptions, aggregate_top_flops_ops, build_atlas_summary, diff_graph_sets,
+  diff_graphs, discover_components, extract_bundle, extract_bundle_from_arch,
+  extract_bundle_from_config_json, graph_ir_json_schema, list_builtin_architectures,
+  probe_repository_report, set_preferred_venv,
 };
 
 #[derive(Debug, Parser)]
@@ -50,11 +52,11 @@ enum Command {
   Archs(ArchsArgs),
   /// Export the versioned GraphIR JSON Schema (for serde / TypeScript codegen & validation).
   Schema(SchemaArgs),
-  /// Validate GraphIR JSON file(s) (or `-` for stdin) in pure Rust without starting Python.
+  /// Validate GraphIR JSON file(s) or directories (or `-` for stdin) in pure Rust without starting Python.
   Validate(ValidateArgs),
-  /// Print a human or JSON summary of GraphIR JSON file(s) (or `-` for stdin) without starting Python.
+  /// Print a human or JSON summary of GraphIR JSON file(s) or directories (or `-` for stdin) without starting Python.
   Inspect(InspectArgs),
-  /// Compare two GraphIR JSON files (architecture, params, FLOPs, ops, KV cache, checkpoints) in pure Rust.
+  /// Compare two GraphIR JSON files or two output directories in pure Rust without starting Python.
   Diff(DiffArgs),
 }
 
@@ -326,7 +328,7 @@ struct SchemaArgs {
 
 #[derive(Debug, Args)]
 struct ValidateArgs {
-  /// Path(s) to `graph_ir.json`, or `-` to read a single GraphIR from stdin.
+  /// Path(s) to `graph_ir.json` file(s) or output directories containing `graph_ir*.json`, or `-` for stdin.
   #[arg(required = true)]
   paths: Vec<String>,
 
@@ -361,7 +363,7 @@ enum WeightFilter {
 
 #[derive(Debug, Args)]
 struct InspectArgs {
-  /// Path(s) to `graph_ir.json`, or `-` to read a single GraphIR from stdin.
+  /// Path(s) to `graph_ir.json` file(s) or output directories containing `graph_ir*.json`, or `-` for stdin.
   #[arg(required = true)]
   paths: Vec<String>,
 
@@ -422,10 +424,10 @@ struct InspectArgs {
 
 #[derive(Debug, Args)]
 struct DiffArgs {
-  /// Left (baseline) `graph_ir.json` path (or `-` for stdin).
+  /// Left (baseline) `graph_ir.json` path, output directory containing `graph_ir*.json`, or `-` for stdin.
   left: String,
 
-  /// Right (candidate) `graph_ir.json` path (or `-` for stdin).
+  /// Right (candidate) `graph_ir.json` path, output directory containing `graph_ir*.json`, or `-` for stdin.
   right: String,
 
   /// Emit structured diff report as JSON to stdout.
@@ -1499,16 +1501,91 @@ fn validate_single_path(
   }
 }
 
+fn is_graph_ir_filename(name: &str) -> bool {
+  name.starts_with("graph_ir") && name.ends_with(".json")
+}
+
+fn discover_graph_ir_files(dir: &Path) -> Result<Vec<PathBuf>, CliError> {
+  let entries = fs::read_dir(dir).map_err(|err| {
+    CliError::Runtime(format!(
+      "failed reading directory '{}': {err}",
+      dir.display()
+    ))
+  })?;
+  let mut files = Vec::new();
+  for entry in entries {
+    let entry = entry.map_err(|err| {
+      CliError::Runtime(format!(
+        "failed reading entry in directory '{}': {err}",
+        dir.display()
+      ))
+    })?;
+    let path = entry.path();
+    if !path.is_file() {
+      continue;
+    }
+    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+      && is_graph_ir_filename(name)
+    {
+      files.push(path);
+    }
+  }
+  files.sort();
+  if files.is_empty() {
+    return Err(CliError::Runtime(format!(
+      "no graph_ir*.json files found in directory '{}'",
+      dir.display()
+    )));
+  }
+  Ok(files)
+}
+
+fn expand_graph_ir_paths(paths: &[String]) -> Result<Vec<String>, CliError> {
+  let mut expanded = Vec::with_capacity(paths.len());
+  for raw in paths {
+    if raw == "-" {
+      expanded.push("-".to_owned());
+      continue;
+    }
+    let path = Path::new(raw);
+    if path.is_dir() {
+      for file in discover_graph_ir_files(path)? {
+        expanded.push(file.to_string_lossy().into_owned());
+      }
+    } else {
+      expanded.push(raw.clone());
+    }
+  }
+  Ok(expanded)
+}
+
+fn load_graph_ir_dir(dir: &Path) -> Result<Vec<(String, GraphIr)>, CliError> {
+  let files = discover_graph_ir_files(dir)?;
+  let mut entries = Vec::with_capacity(files.len());
+  for path in files {
+    let path_str = path.to_string_lossy().into_owned();
+    let raw = fs::read_to_string(&path)
+      .map_err(|err| CliError::Runtime(format!("failed reading '{path_str}': {err}")))?;
+    let ir = GraphIr::from_json_str(&raw)
+      .map_err(|err| CliError::Runtime(format!("failed parsing '{path_str}': {err}")))?;
+    ir.validate_invariants()
+      .map_err(|err| CliError::Runtime(format!("validation failed for '{path_str}': {err}")))?;
+    entries.push((path_str, ir));
+  }
+  Ok(entries)
+}
+
 fn run_validate(args: ValidateArgs) -> Result<(), CliError> {
   if args.paths.len() > 1 && args.paths.iter().any(|p| p == "-") {
     return Err(CliError::Usage(
       "stdin ('-') can only be used when validating a single path".to_owned(),
     ));
   }
+  let expanded_paths = expand_graph_ir_paths(&args.paths)?;
 
-  let mut reports = Vec::with_capacity(args.paths.len());
-  let mut ok_lines = Vec::with_capacity(args.paths.len());
-  for path in &args.paths {
+  let mut reports = Vec::with_capacity(expanded_paths.len());
+  let mut ok_lines = Vec::with_capacity(expanded_paths.len());
+  for path in &expanded_paths {
     let (report, ok_line) = validate_single_path(path, &args)?;
     reports.push(report);
     ok_lines.push(ok_line);
@@ -1736,8 +1813,10 @@ fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
     ));
   }
 
-  let mut irs = Vec::with_capacity(args.paths.len());
-  for path in &args.paths {
+  let expanded_paths = expand_graph_ir_paths(&args.paths)?;
+
+  let mut irs = Vec::with_capacity(expanded_paths.len());
+  for path in &expanded_paths {
     let raw = read_text_or_stdin(path)?;
     let ir = GraphIr::from_json_str(&raw)?;
     ir.validate_invariants()?;
@@ -1917,12 +1996,125 @@ fn write_diff_report<W: Write>(w: &mut W, report: &DiffReport) -> io::Result<()>
   Ok(())
 }
 
+fn write_directory_diff_report<W: Write>(
+  w: &mut W,
+  report: &DirectoryDiffReport,
+) -> io::Result<()> {
+  writeln!(
+    w,
+    "Diff directories: {} -> {}",
+    report.left_dir, report.right_dir
+  )?;
+  if report.identical {
+    writeln!(
+      w,
+      "Status: IDENTICAL (matched={}, drifted=0, left_only=0, right_only=0)",
+      report.matched_count
+    )?;
+    return Ok(());
+  }
+  writeln!(
+    w,
+    "Status: DRIFT DETECTED (matched={}, drifted={}, left_only={}, right_only={})",
+    report.matched_count,
+    report.drifted_count,
+    report.left_only.len(),
+    report.right_only.len()
+  )?;
+
+  if !report.left_only.is_empty() {
+    writeln!(w, "  left_only :")?;
+    for entry in &report.left_only {
+      writeln!(
+        w,
+        "    - {} ({}, {})",
+        entry.key, entry.path, entry.model_id
+      )?;
+    }
+  }
+  if !report.right_only.is_empty() {
+    writeln!(w, "  right_only:")?;
+    for entry in &report.right_only {
+      writeln!(
+        w,
+        "    + {} ({}, {})",
+        entry.key, entry.path, entry.model_id
+      )?;
+    }
+  }
+
+  let identical_keys: Vec<&str> = report
+    .diffs
+    .iter()
+    .filter(|d| d.report.identical)
+    .map(|d| d.key.as_str())
+    .collect();
+  if !identical_keys.is_empty() {
+    writeln!(w, "  identical : {}", identical_keys.join(", "))?;
+  }
+
+  for item in &report.diffs {
+    if item.report.identical {
+      continue;
+    }
+    writeln!(w)?;
+    writeln!(w, "=== [{}] ===", item.key)?;
+    write_diff_report(w, &item.report)?;
+  }
+  Ok(())
+}
+
+fn write_stdout_bytes(buf: &[u8]) -> Result<(), CliError> {
+  let mut out = io::stdout().lock();
+  match out.write_all(buf).and_then(|()| out.flush()) {
+    Ok(()) => Ok(()),
+    Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Err(CliError::BrokenPipe),
+    Err(err) => Err(CliError::Runtime(format!(
+      "failed writing to stdout: {err}"
+    ))),
+  }
+}
+
 fn run_diff(args: DiffArgs) -> Result<(), CliError> {
   if args.left == "-" && args.right == "-" {
     return Err(CliError::Usage(
       "stdin ('-') can only be used for one side of `diff`".to_owned(),
     ));
   }
+
+  let left_is_dir = args.left != "-" && Path::new(&args.left).is_dir();
+  let right_is_dir = args.right != "-" && Path::new(&args.right).is_dir();
+  if left_is_dir != right_is_dir {
+    return Err(CliError::Usage(format!(
+      "cannot diff a directory against a file or stdin ('{}' vs '{}'); pass two GraphIR files or two directories",
+      args.left, args.right
+    )));
+  }
+
+  if left_is_dir && right_is_dir {
+    let left_entries = load_graph_ir_dir(Path::new(&args.left))?;
+    let right_entries = load_graph_ir_dir(Path::new(&args.right))?;
+    let report = diff_graph_sets(&args.left, &left_entries, &args.right, &right_entries)?;
+    if args.json {
+      let text = if args.compact {
+        serde_json::to_string(&report)?
+      } else {
+        serde_json::to_string_pretty(&report)?
+      };
+      write_stdout_line(&text)?;
+    } else {
+      let mut buf = Vec::new();
+      write_directory_diff_report(&mut buf, &report)
+        .map_err(|err| CliError::Runtime(format!("failed formatting directory diff: {err}")))?;
+      write_stdout_bytes(&buf)?;
+    }
+    return if args.fail_on_drift && !report.identical {
+      Err(CliError::SilentFailure)
+    } else {
+      Ok(())
+    };
+  }
+
   let left_raw = read_text_or_stdin(&args.left)?;
   let right_raw = read_text_or_stdin(&args.right)?;
   let left_ir = GraphIr::from_json_str(&left_raw)?;
@@ -1942,16 +2134,7 @@ fn run_diff(args: DiffArgs) -> Result<(), CliError> {
     let mut buf = Vec::new();
     write_diff_report(&mut buf, &report)
       .map_err(|err| CliError::Runtime(format!("failed formatting diff: {err}")))?;
-    let mut out = io::stdout().lock();
-    match out.write_all(&buf).and_then(|()| out.flush()) {
-      Ok(()) => {}
-      Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Err(CliError::BrokenPipe),
-      Err(err) => {
-        return Err(CliError::Runtime(format!(
-          "failed writing to stdout: {err}"
-        )));
-      }
-    }
+    write_stdout_bytes(&buf)?;
   }
 
   if args.fail_on_drift && !report.identical {

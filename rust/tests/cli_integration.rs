@@ -2606,3 +2606,422 @@ fn cli_inspect_terminal_views_and_multi_file_human() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+fn synthetic_valid_graph_ir(
+  model_id: &str,
+  component: &str,
+  mode: &str,
+  flops: u64,
+  missing_weights: &[&str],
+) -> serde_json::Value {
+  serde_json::json!({
+    "schema_version": 1,
+    "model": {
+      "model_id": model_id,
+      "model_type": "qwen2",
+      "component": component,
+      "dtype": "bfloat16"
+    },
+    "trace": {
+      "mode": mode,
+      "granularity": "module",
+      "batch_size": 1,
+      "seq_len": 4,
+      "cache_len": if mode == "decode" { 16 } else { 0 },
+      "fold_layers": true,
+      "export_strategy": "export_non_strict",
+      "warnings": []
+    },
+    "layer_folding": {
+      "folded": true,
+      "original_num_layers": 2,
+      "traced_num_layers": 1,
+      "mappings": [
+        {
+          "traced_layer_idx": 0,
+          "archetype": "full_attention",
+          "original_layer_indices": [0, 1],
+          "repeat_count": 2
+        }
+      ]
+    },
+    "summary": {
+      "num_nodes": 3,
+      "num_ops": 1,
+      "num_edges": 2,
+      "traced_param_count": 16,
+      "traced_param_bytes": 32,
+      "full_param_count": 32,
+      "full_param_bytes": 64,
+      "traced_flops": flops,
+      "full_flops": flops * 2,
+      "traced_activation_bytes": 32,
+      "full_activation_bytes": 64,
+      "op_counts": {"nn.Linear": 1}
+    },
+    "inputs": [{"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16"}],
+    "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}],
+    "weights": [
+      {
+        "id": "w_0",
+        "fqn": "model.layers.0.proj.weight",
+        "kind": "param",
+        "shape": [4, 4],
+        "dtype": "bfloat16",
+        "numel": 16,
+        "bytes": 32,
+        "checkpoint_dtype": "BF16",
+        "checkpoint_status": if missing_weights.is_empty() { "matched" } else { "missing" }
+      }
+    ],
+    "nodes": [
+      {"id": "input_0", "kind": "input", "op": "Placeholder", "label": "x", "outputs": [{"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16"}]},
+      {
+        "id": "op_0", "kind": "op", "op": "nn.Linear", "label": "proj", "namespace": "model/layers.0",
+        "flops": flops, "activation_bytes": 32, "repeat_count": 2,
+        "inputs": [
+          {"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16", "source_node_id": "input_0", "source_output_index": 0},
+          {"name": "model.layers.0.proj.weight", "shape": [4, 4], "dtype": "bfloat16", "role": "weight", "weight_id": "w_0"}
+        ],
+        "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}]
+      },
+      {"id": "output_0", "kind": "output", "op": "Output", "label": "y", "inputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16", "source_node_id": "op_0", "source_output_index": 0}], "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}]}
+    ],
+    "edges": [
+      {"src_node": "input_0", "src_port": 0, "dst_node": "op_0", "dst_port": 0, "shape": [1, 4, 4], "dtype": "bfloat16"},
+      {"src_node": "op_0", "src_port": 0, "dst_node": "output_0", "dst_port": 0, "shape": [1, 4, 4], "dtype": "bfloat16"}
+    ],
+    "enrichment": {
+      "repo_kind": "transformers",
+      "source": model_id,
+      "safetensors": {
+        "sharded": false,
+        "num_shards": 1,
+        "parsed_shards": 1,
+        "all_shards_parsed": true,
+        "total_tensors": 1,
+        "total_params": 16,
+        "total_bytes": 32,
+        "dtype_breakdown": [{"dtype": "BF16", "tensor_count": 1, "param_count": 16, "bytes": 32}],
+        "matched_traced_weights": if missing_weights.is_empty() { 1 } else { 0 },
+        "fused_or_packed_traced_weights": 0,
+        "tied_traced_weights": 0,
+        "missing_traced_weights": missing_weights
+      }
+    }
+  })
+}
+
+#[test]
+fn cli_diff_directories_and_error_cases() {
+  let root = temp_test_dir("dir_diff");
+  let left_dir = root.join("left");
+  let right_dir = root.join("right");
+  let empty_dir = root.join("empty");
+  let dup_dir = root.join("dup");
+  for d in [&left_dir, &right_dir, &empty_dir, &dup_dir] {
+    std::fs::create_dir_all(d).expect("mkdir");
+  }
+
+  let prefill = synthetic_valid_graph_ir("demo/m", "text", "prefill", 128, &[]);
+  let decode = synthetic_valid_graph_ir("demo/m", "text", "decode", 64, &[]);
+  std::fs::write(
+    left_dir.join("graph_ir_prefill.json"),
+    serde_json::to_vec(&prefill).expect("ser"),
+  )
+  .expect("write left prefill");
+  std::fs::write(
+    left_dir.join("graph_ir_decode.json"),
+    serde_json::to_vec(&decode).expect("ser"),
+  )
+  .expect("write left decode");
+  // Non-IR companion files must be ignored by directory scan.
+  std::fs::write(left_dir.join("model_explorer.json"), r#"{"graphs":[]}"#).expect("write noise");
+  std::fs::write(left_dir.join("node_data_flops.json"), r#"{"results":{}}"#).expect("write noise");
+
+  std::fs::write(
+    right_dir.join("graph_ir_text_prefill.json"),
+    serde_json::to_vec(&prefill).expect("ser"),
+  )
+  .expect("write right prefill");
+  std::fs::write(
+    right_dir.join("graph_ir_text_decode.json"),
+    serde_json::to_vec(&decode).expect("ser"),
+  )
+  .expect("write right decode");
+  std::fs::write(right_dir.join("model_explorer.json"), r#"{"graphs":[]}"#).expect("write noise");
+
+  // 1. Identical directories (even with different filenames) pair by {component}:{mode} in pure Rust.
+  let same = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_diff",
+      "diff",
+      left_dir.to_str().expect("left"),
+      right_dir.to_str().expect("right"),
+      "--json",
+      "--fail-on-drift",
+    ])
+    .output()
+    .expect("run identical dir diff");
+  assert!(
+    same.status.success(),
+    "identical dir diff failed: {}",
+    String::from_utf8_lossy(&same.stderr)
+  );
+  let same_rep: llm_dag_tracer_rs::DirectoryDiffReport =
+    serde_json::from_slice(&same.stdout).expect("parse DirectoryDiffReport");
+  assert!(same_rep.identical);
+  assert_eq!(same_rep.matched_count, 2);
+  assert_eq!(same_rep.drifted_count, 0);
+  assert!(same_rep.left_only.is_empty());
+  assert!(same_rep.right_only.is_empty());
+
+  // 2. Drift decode + add left_only (vision:prefill) & right_only (audio:prefill).
+  let decode_v2 = synthetic_valid_graph_ir("demo/m-v2", "text", "decode", 96, &[]);
+  let vision = synthetic_valid_graph_ir("demo/m", "vision", "prefill", 256, &[]);
+  let audio = synthetic_valid_graph_ir("demo/m-v2", "audio", "prefill", 160, &[]);
+  std::fs::write(
+    right_dir.join("graph_ir_text_decode.json"),
+    serde_json::to_vec(&decode_v2).expect("ser"),
+  )
+  .expect("write drifted decode");
+  std::fs::write(
+    left_dir.join("graph_ir_vision.json"),
+    serde_json::to_vec(&vision).expect("ser"),
+  )
+  .expect("write vision");
+  std::fs::write(
+    right_dir.join("graph_ir_audio.json"),
+    serde_json::to_vec(&audio).expect("ser"),
+  )
+  .expect("write audio");
+
+  let drifted = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_diff",
+      "diff",
+      left_dir.to_str().expect("left"),
+      right_dir.to_str().expect("right"),
+      "--json",
+      "--compact",
+      "--fail-on-drift",
+    ])
+    .output()
+    .expect("run drifted dir diff");
+  assert_eq!(drifted.status.code(), Some(1));
+  let dr: llm_dag_tracer_rs::DirectoryDiffReport =
+    serde_json::from_slice(&drifted.stdout).expect("parse drifted DirectoryDiffReport");
+  assert!(!dr.identical);
+  assert_eq!(dr.matched_count, 2);
+  assert_eq!(dr.drifted_count, 1);
+  assert_eq!(dr.left_only.len(), 1);
+  assert_eq!(dr.left_only[0].key, "vision:prefill");
+  assert_eq!(dr.right_only.len(), 1);
+  assert_eq!(dr.right_only[0].key, "audio:prefill");
+
+  // 3. Human output exits 0 without --fail-on-drift and prints clear sections.
+  let human = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_diff",
+      "diff",
+      left_dir.to_str().expect("left"),
+      right_dir.to_str().expect("right"),
+    ])
+    .output()
+    .expect("run human dir diff");
+  assert!(human.status.success());
+  let hs = String::from_utf8_lossy(&human.stdout);
+  assert!(hs.contains("DRIFT DETECTED"), "got:\n{hs}");
+  assert!(hs.contains("vision:prefill"), "got:\n{hs}");
+  assert!(hs.contains("audio:prefill"), "got:\n{hs}");
+  assert!(hs.contains("=== [text:decode] ==="), "got:\n{hs}");
+  assert!(hs.contains("identical : text:prefill"), "got:\n{hs}");
+
+  // 4. Mixed file-vs-directory -> exit code 2 (Usage).
+  let mixed = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_diff",
+      "diff",
+      left_dir.to_str().expect("left"),
+      right_dir
+        .join("graph_ir_text_prefill.json")
+        .to_str()
+        .expect("file"),
+    ])
+    .output()
+    .expect("run mixed diff");
+  assert_eq!(mixed.status.code(), Some(2));
+  assert!(
+    String::from_utf8_lossy(&mixed.stderr).contains("cannot diff a directory against a file")
+  );
+
+  // 5. Empty directory -> exit code 1.
+  let empty = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_diff",
+      "diff",
+      empty_dir.to_str().expect("empty"),
+      right_dir.to_str().expect("right"),
+    ])
+    .output()
+    .expect("run empty dir diff");
+  assert_eq!(empty.status.code(), Some(1));
+  assert!(String::from_utf8_lossy(&empty.stderr).contains("no graph_ir*.json files found"));
+
+  // 6. Duplicate {component}:{mode} in one directory -> explicit error exit code 1.
+  std::fs::write(
+    dup_dir.join("graph_ir_a.json"),
+    serde_json::to_vec(&prefill).expect("ser"),
+  )
+  .expect("write dup a");
+  std::fs::write(
+    dup_dir.join("graph_ir_b.json"),
+    serde_json::to_vec(&prefill).expect("ser"),
+  )
+  .expect("write dup b");
+  let dup = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_diff",
+      "diff",
+      dup_dir.to_str().expect("dup"),
+      right_dir.to_str().expect("right"),
+    ])
+    .output()
+    .expect("run dup dir diff");
+  assert_eq!(dup.status.code(), Some(1));
+  assert!(String::from_utf8_lossy(&dup.stderr).contains("duplicate graph key 'text:prefill'"));
+
+  let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_validate_and_inspect_expand_directories() {
+  let root = temp_test_dir("dir_expand");
+  let out_dir = root.join("bundle");
+  let empty_dir = root.join("empty");
+  std::fs::create_dir_all(&out_dir).expect("mkdir out");
+  std::fs::create_dir_all(&empty_dir).expect("mkdir empty");
+
+  let prefill = synthetic_valid_graph_ir("demo/bundle", "text", "prefill", 128, &[]);
+  let decode = synthetic_valid_graph_ir("demo/bundle", "text", "decode", 64, &[]);
+  std::fs::write(
+    out_dir.join("graph_ir_prefill.json"),
+    serde_json::to_vec(&prefill).expect("ser"),
+  )
+  .expect("write prefill");
+  std::fs::write(
+    out_dir.join("graph_ir_decode.json"),
+    serde_json::to_vec(&decode).expect("ser"),
+  )
+  .expect("write decode");
+  std::fs::write(out_dir.join("model_explorer.json"), r#"{"graphs":[]}"#).expect("write me");
+
+  // 1. validate expands directory into sorted graph_ir*.json files in pure Rust.
+  let val = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_expand",
+      "validate",
+      out_dir.to_str().expect("out"),
+      "--strict-static",
+      "--strict-export",
+      "--strict-weights",
+      "--strict-warnings",
+      "--json",
+    ])
+    .output()
+    .expect("run validate dir");
+  assert!(
+    val.status.success(),
+    "validate dir failed: {}",
+    String::from_utf8_lossy(&val.stderr)
+  );
+  let val_arr: Vec<serde_json::Value> =
+    serde_json::from_slice(&val.stdout).expect("parse validate array");
+  assert_eq!(val_arr.len(), 2);
+  assert!(val_arr.iter().all(|r| r["valid"] == true));
+
+  // 2. inspect --atlas-summary on a directory emits valid AtlasSummary across all graphs.
+  let atlas = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_expand",
+      "inspect",
+      out_dir.to_str().expect("out"),
+      "--atlas-summary",
+      "--compact",
+    ])
+    .output()
+    .expect("run inspect dir atlas");
+  assert!(
+    atlas.status.success(),
+    "inspect dir atlas failed: {}",
+    String::from_utf8_lossy(&atlas.stderr)
+  );
+  let summary: llm_dag_tracer_rs::AtlasSummary =
+    serde_json::from_slice(&atlas.stdout).expect("parse AtlasSummary");
+  assert_eq!(summary.graphs.len(), 2);
+
+  // 3. inspect human & --json on directory cover both graphs.
+  let insp_json = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_expand",
+      "inspect",
+      out_dir.to_str().expect("out"),
+      "--json",
+    ])
+    .output()
+    .expect("run inspect dir json");
+  assert!(insp_json.status.success());
+  let briefs: Vec<serde_json::Value> =
+    serde_json::from_slice(&insp_json.stdout).expect("parse inspect array");
+  assert_eq!(briefs.len(), 2);
+
+  // 4. Reverse validation: missing weight in one graph causes validate <dir> --strict-weights to fail.
+  let broken_decode = synthetic_valid_graph_ir(
+    "demo/bundle",
+    "text",
+    "decode",
+    64,
+    &["model.layers.0.proj.weight"],
+  );
+  std::fs::write(
+    out_dir.join("graph_ir_decode.json"),
+    serde_json::to_vec(&broken_decode).expect("ser"),
+  )
+  .expect("write broken decode");
+  let val_fail = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_expand",
+      "validate",
+      out_dir.to_str().expect("out"),
+      "--strict-weights",
+      "--json",
+    ])
+    .output()
+    .expect("run validate dir fail");
+  assert_eq!(val_fail.status.code(), Some(1));
+
+  // 5. Empty directory fails cleanly.
+  let empty_val = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_dir_expand",
+      "validate",
+      empty_dir.to_str().expect("empty"),
+    ])
+    .output()
+    .expect("run validate empty dir");
+  assert_eq!(empty_val.status.code(), Some(1));
+  assert!(String::from_utf8_lossy(&empty_val.stderr).contains("no graph_ir*.json files found"));
+
+  let _ = std::fs::remove_dir_all(&root);
+}

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub mod atlas;
+pub mod diff;
 pub mod schema;
 
 #[cfg(feature = "pyo3")]
@@ -20,6 +21,11 @@ pub use atlas::{
   AtlasSafetensorsDigest, AtlasSummary, AtlasSummaryOptions, AtlasTopFlopsOp, AtlasWeightAudit,
   AtlasWeightSample, FOLDABLE_LAYER_TOKENS, NON_FOLDED_PARENT_MARKERS, aggregate_top_flops_ops,
   build_atlas_summary, normalize_folded_namespace, redact_source_file,
+};
+pub use diff::{
+  DiffReport, DiffSideHeader, DirectoryDiffReport, DirectoryGraphEntry, DtypeBytesDelta,
+  FieldChange, KeyedGraphDiff, NumericDelta, OpChangeStatus, OpCountDelta, diff_graph_sets,
+  diff_graphs, graph_pair_key,
 };
 pub use schema::{
   AdapterInfo, CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, ExtraLayerStat,

@@ -1593,12 +1593,21 @@ fn cli_inspect_atlas_summary_aggregates_multi_ir_and_redacts_paths() {
   let decode_kv = &graphs[1]["kv_cache"];
   assert_eq!(decode_kv["cache_kind"], "standard_kv");
 
-  // Multi-path without --atlas-summary must exit with usage code 2.
-  let bad = isolated_cli_cmd()
-    .args(["inspect", &ir_files[0], &ir_files[1], "--json"])
+  // Multi-path --json emits a JSON array of GraphBrief entries.
+  let multi_json = isolated_cli_cmd()
+    .args(["inspect", &ir_files[0], &ir_files[1], "--json", "--compact"])
     .output()
-    .expect("run bad inspect");
-  assert_eq!(bad.status.code(), Some(2));
+    .expect("run multi-path inspect json");
+  assert!(
+    multi_json.status.success(),
+    "multi-path inspect --json failed: {}",
+    String::from_utf8_lossy(&multi_json.stderr)
+  );
+  let briefs: Vec<serde_json::Value> =
+    serde_json::from_slice(&multi_json.stdout).expect("parse multi-path briefs array");
+  assert_eq!(briefs.len(), 2);
+  assert_eq!(briefs[0]["mode"], "prefill");
+  assert_eq!(briefs[1]["mode"], "decode");
 
   let _ = std::fs::remove_dir_all(&root);
 }
@@ -2406,6 +2415,194 @@ fn cli_probe_json_and_human_reports() {
   assert_eq!(sf_rep.repo_kind, RepoKind::Unknown);
   assert_eq!(sf_rep.safetensors.len(), 1);
   assert_eq!(sf_rep.safetensors[0].total_bytes, 131072);
+
+  let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_inspect_terminal_views_and_multi_file_human() {
+  let root = temp_test_dir("inspect_views");
+  let ir1_path = root.join("ir1.json");
+  let ir2_path = root.join("ir2.json");
+
+  let ir1 = serde_json::json!({
+    "schema_version": 1,
+    "model": {
+      "model_id": "test/inspect-views",
+      "model_type": "qwen2",
+      "component": "text",
+      "dtype": "bfloat16"
+    },
+    "trace": {
+      "mode": "prefill",
+      "granularity": "module",
+      "batch_size": 1,
+      "seq_len": 4,
+      "cache_len": 0,
+      "fold_layers": true,
+      "export_strategy": "export_non_strict",
+      "warnings": []
+    },
+    "layer_folding": {
+      "folded": true,
+      "original_num_layers": 2,
+      "traced_num_layers": 1,
+      "mappings": [
+        {
+          "traced_layer_idx": 0,
+          "archetype": "full_attention",
+          "original_layer_indices": [0, 1],
+          "repeat_count": 2
+        }
+      ]
+    },
+    "summary": {
+      "num_nodes": 4,
+      "num_ops": 2,
+      "num_edges": 3,
+      "traced_param_count": 48,
+      "traced_param_bytes": 96,
+      "full_param_count": 80,
+      "full_param_bytes": 160,
+      "param_breakdown": {
+        "embedding": 16,
+        "attention_or_ssm": 32,
+        "dense_ffn": 32,
+        "moe_routed": 0,
+        "moe_shared": 0,
+        "router": 0,
+        "norm": 0,
+        "output_head": 0,
+        "other": 0
+      },
+      "traced_flops": 300,
+      "full_flops": 600,
+      "traced_activation_bytes": 64,
+      "full_activation_bytes": 128,
+      "op_counts": {"nn.Linear": 1, "aten.silu.default": 1}
+    },
+    "inputs": [{"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16"}],
+    "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}],
+    "weights": [
+      {"id": "w_0", "fqn": "model.embed_tokens.weight", "kind": "param", "shape": [4, 4], "dtype": "bfloat16", "numel": 16, "bytes": 32, "checkpoint_dtype": "bfloat16", "checkpoint_status": "matched"},
+      {"id": "w_1", "fqn": "model.layers.0.mlp.experts.gate_up_proj", "kind": "param", "shape": [4, 4], "dtype": "bfloat16", "numel": 16, "bytes": 32, "checkpoint_dtype": "float8_e4m3fn", "checkpoint_status": "fused_or_packed"},
+      {"id": "w_2", "fqn": "lm_head.weight", "kind": "param", "shape": [4, 4], "dtype": "bfloat16", "numel": 16, "bytes": 32, "checkpoint_status": "tied"},
+      {"id": "w_3", "fqn": "model.missing_proj.weight", "kind": "param", "shape": [4, 4], "dtype": "bfloat16", "numel": 16, "bytes": 32, "checkpoint_status": "missing"}
+    ],
+    "nodes": [
+      {"id": "input_0", "kind": "input", "op": "Placeholder", "label": "x", "outputs": [{"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16"}]},
+      {
+        "id": "op_0", "kind": "op", "op": "nn.Linear", "label": "q_proj", "namespace": "model/layers.0/self_attn",
+        "source_file": "transformers/models/qwen2/modeling_qwen2.py", "source_line": 42,
+        "flops": 300, "activation_bytes": 32, "repeat_count": 2,
+        "inputs": [
+          {"name": "x", "shape": [1, 4, 4], "dtype": "bfloat16", "source_node_id": "input_0", "source_output_index": 0},
+          {"name": "model.embed_tokens.weight", "shape": [4, 4], "dtype": "bfloat16", "role": "weight", "weight_id": "w_0"}
+        ],
+        "outputs": [{"name": "h", "shape": [1, 4, 4], "dtype": "bfloat16"}]
+      },
+      {
+        "id": "op_1", "kind": "op", "op": "aten.silu.default", "label": "act_fn", "namespace": "model/layers.0/mlp",
+        "flops": 0, "activation_bytes": 32, "repeat_count": 2,
+        "inputs": [{"name": "h", "shape": [1, 4, 4], "dtype": "bfloat16", "source_node_id": "op_0", "source_output_index": 0}],
+        "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}]
+      },
+      {"id": "output_0", "kind": "output", "op": "Output", "label": "y", "inputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16", "source_node_id": "op_1", "source_output_index": 0}], "outputs": [{"name": "y", "shape": [1, 4, 4], "dtype": "bfloat16"}]}
+    ],
+    "edges": [
+      {"src_node": "input_0", "src_port": 0, "dst_node": "op_0", "dst_port": 0, "shape": [1, 4, 4], "dtype": "bfloat16"},
+      {"src_node": "op_0", "src_port": 0, "dst_node": "op_1", "dst_port": 0, "shape": [1, 4, 4], "dtype": "bfloat16"},
+      {"src_node": "op_1", "src_port": 0, "dst_node": "output_0", "dst_port": 0, "shape": [1, 4, 4], "dtype": "bfloat16"}
+    ]
+  });
+  let mut ir2 = ir1.clone();
+  ir2["trace"]["mode"] = serde_json::json!("decode");
+  std::fs::write(&ir1_path, serde_json::to_vec_pretty(&ir1).expect("ser ir1")).expect("write ir1");
+  std::fs::write(&ir2_path, serde_json::to_vec_pretty(&ir2).expect("ser ir2")).expect("write ir2");
+
+  // 1. All 4 terminal detail tables render cleanly in pure Rust (bogus --venv proves zero Python).
+  let views = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_inspect_views",
+      "inspect",
+      ir1_path.to_str().expect("ir1"),
+      "--breakdown",
+      "--ops",
+      "--top-flops",
+      "--weights",
+      "missing",
+      "--limit",
+      "10",
+    ])
+    .output()
+    .expect("run inspect views");
+  assert!(
+    views.status.success(),
+    "inspect views failed: {}",
+    String::from_utf8_lossy(&views.stderr)
+  );
+  let out = String::from_utf8_lossy(&views.stdout);
+  assert!(out.contains("param_breakdown"), "got:\n{out}");
+  assert!(out.contains("attention_or_ssm"), "got:\n{out}");
+  assert!(out.contains("op_counts"), "got:\n{out}");
+  assert!(out.contains("aten.silu.default"), "got:\n{out}");
+  assert!(out.contains("top_flops"), "got:\n{out}");
+  assert!(out.contains("q_proj"), "got:\n{out}");
+  assert!(out.contains("model.missing_proj.weight"), "got:\n{out}");
+  assert!(
+    !out.contains("model.embed_tokens.weight"),
+    "missing filter leaked matched weight:\n{out}"
+  );
+
+  // 2. --weights packed and --weights tied filter accurately.
+  let packed = isolated_cli_cmd()
+    .args([
+      "inspect",
+      ir1_path.to_str().expect("ir1"),
+      "--weights",
+      "packed",
+    ])
+    .output()
+    .expect("run inspect packed");
+  assert!(packed.status.success());
+  let packed_out = String::from_utf8_lossy(&packed.stdout);
+  assert!(
+    packed_out.contains("experts.gate_up_proj"),
+    "got:\n{packed_out}"
+  );
+  assert!(!packed_out.contains("lm_head.weight"), "got:\n{packed_out}");
+
+  let tied = isolated_cli_cmd()
+    .args([
+      "inspect",
+      ir1_path.to_str().expect("ir1"),
+      "--weights",
+      "tied",
+    ])
+    .output()
+    .expect("run inspect tied");
+  assert!(tied.status.success());
+  let tied_out = String::from_utf8_lossy(&tied.stdout);
+  assert!(tied_out.contains("lm_head.weight"), "got:\n{tied_out}");
+  assert!(
+    !tied_out.contains("experts.gate_up_proj"),
+    "got:\n{tied_out}"
+  );
+
+  // 3. Multi-file human mode renders both summaries cleanly.
+  let multi_human = isolated_cli_cmd()
+    .args([
+      "inspect",
+      ir1_path.to_str().expect("ir1"),
+      ir2_path.to_str().expect("ir2"),
+    ])
+    .output()
+    .expect("run multi human inspect");
+  assert!(multi_human.status.success());
+  let mh_out = String::from_utf8_lossy(&multi_human.stdout);
+  assert!(mh_out.contains("[prefill/module]"), "got:\n{mh_out}");
+  assert!(mh_out.contains("[decode/module]"), "got:\n{mh_out}");
 
   let _ = std::fs::remove_dir_all(&root);
 }

@@ -351,19 +351,53 @@ struct ValidateArgs {
   json: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum WeightFilter {
+  All,
+  Missing,
+  Packed,
+  Tied,
+}
+
 #[derive(Debug, Args)]
 struct InspectArgs {
-  /// Path(s) to `graph_ir.json`, or `-` to read from stdin. Multiple paths require `--atlas-summary`.
+  /// Path(s) to `graph_ir.json`, or `-` to read a single GraphIR from stdin.
   #[arg(required = true)]
   paths: Vec<String>,
 
-  /// Emit structured metrics summary as JSON to stdout.
+  /// Emit structured metrics summary as JSON to stdout (object for 1 path, array for >1).
   #[arg(long, conflicts_with = "atlas_summary")]
   json: bool,
 
   /// Emit a compact multi-graph L3 verification digest JSON (e.g. `dag_trace.summary.json`).
   #[arg(long, conflicts_with = "json")]
   atlas_summary: bool,
+
+  /// Print the 9-bucket functional `param_breakdown` table (human mode).
+  #[arg(long, conflicts_with_all = ["json", "atlas_summary"])]
+  breakdown: bool,
+
+  /// Print operator frequency table sorted by count (human mode, capped by `--limit`).
+  #[arg(long, conflicts_with_all = ["json", "atlas_summary"])]
+  ops: bool,
+
+  /// Print Top-N FLOPs operators aggregated across folded layers (human mode, capped by `--limit`).
+  #[arg(long, conflicts_with_all = ["json", "atlas_summary"])]
+  top_flops: bool,
+
+  /// Print traced weights filtered by checkpoint audit status (human mode, capped by `--limit`).
+  #[arg(
+    long,
+    value_enum,
+    num_args = 0..=1,
+    default_missing_value = "all",
+    conflicts_with_all = ["json", "atlas_summary"]
+  )]
+  weights: Option<WeightFilter>,
+
+  /// Maximum rows printed by `--ops`, `--top-flops`, and `--weights` (default: 15).
+  #[arg(long, default_value_t = 15)]
+  limit: usize,
 
   /// Maximum aggregated Top-FLOPs operator rows per graph (with `--atlas-summary`).
   #[arg(long, default_value_t = 12, requires = "atlas_summary")]
@@ -2064,12 +2098,174 @@ fn build_atlas_summary(
   })
 }
 
-fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
-  if !args.atlas_summary && args.paths.len() > 1 {
-    return Err(CliError::Usage(
-      "multiple GraphIR paths require --atlas-summary".to_owned(),
-    ));
+fn weight_status_label(status: Option<CheckpointWeightStatus>) -> &'static str {
+  match status {
+    Some(CheckpointWeightStatus::Matched) => "matched",
+    Some(CheckpointWeightStatus::FusedOrPacked) => "packed",
+    Some(CheckpointWeightStatus::Tied) => "tied",
+    Some(CheckpointWeightStatus::Missing) => "missing",
+    None => "-",
   }
+}
+
+fn write_inspect_details<W: Write>(w: &mut W, ir: &GraphIr, args: &InspectArgs) -> io::Result<()> {
+  if args.breakdown {
+    writeln!(w, "  param_breakdown:")?;
+    if let Some(pb) = &ir.summary.param_breakdown {
+      let total = pb.total().max(1) as f64;
+      let mut buckets = [
+        ("embedding", pb.embedding),
+        ("attention_or_ssm", pb.attention_or_ssm),
+        ("dense_ffn", pb.dense_ffn),
+        ("moe_routed", pb.moe_routed),
+        ("moe_shared", pb.moe_shared),
+        ("router", pb.router),
+        ("norm", pb.norm),
+        ("output_head", pb.output_head),
+        ("other", pb.other),
+      ];
+      buckets.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+      for (name, count) in buckets {
+        if count == 0 {
+          continue;
+        }
+        let pct = (count as f64) * 100.0 / total;
+        writeln!(
+          w,
+          "    {:<18} {:>10} ({:>6.2}%) [{}]",
+          name,
+          format_count(count),
+          pct,
+          count
+        )?;
+      }
+      writeln!(
+        w,
+        "    {:<18} {:>10} (100.00%) [{}]",
+        "total",
+        format_count(pb.total()),
+        pb.total()
+      )?;
+    } else {
+      writeln!(w, "    (unavailable)")?;
+    }
+  }
+
+  if args.ops {
+    let mut rows: Vec<(&str, usize)> = ir
+      .summary
+      .op_counts
+      .iter()
+      .map(|(op, &cnt)| (op.as_str(), cnt))
+      .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    writeln!(
+      w,
+      "  op_counts ({} unique, {} total ops):",
+      rows.len(),
+      ir.summary.num_ops
+    )?;
+    for (op, cnt) in rows.iter().take(args.limit) {
+      writeln!(w, "    {:<42} {:>6}", op, cnt)?;
+    }
+    if rows.len() > args.limit {
+      writeln!(w, "    ... (+{} more ops)", rows.len() - args.limit)?;
+    }
+  }
+
+  if args.top_flops {
+    let top = aggregate_top_flops_ops(ir, args.limit);
+    writeln!(
+      w,
+      "  top_flops (full {}):",
+      format_flops(ir.summary.full_flops)
+    )?;
+    if top.is_empty() {
+      writeln!(w, "    (no FLOPs recorded)")?;
+    } else {
+      for (idx, row) in top.iter().enumerate() {
+        let loc = if row.source_file.is_empty() {
+          String::new()
+        } else if row.source_line > 0 {
+          format!(" [{}:{}]", row.source_file, row.source_line)
+        } else {
+          format!(" [{}]", row.source_file)
+        };
+        let ns = if row.namespace.is_empty() {
+          String::new()
+        } else {
+          format!(" @ {}", row.namespace)
+        };
+        writeln!(
+          w,
+          "    {:>2}. {:>12} ({:>5.2}%) x{:<3} {} ({}){ns}{loc}",
+          idx + 1,
+          format_flops(row.full_flops),
+          row.share_pct,
+          row.repeat_count,
+          row.label,
+          row.op
+        )?;
+      }
+    }
+  }
+
+  if let Some(filter) = args.weights {
+    let filter_name = match filter {
+      WeightFilter::All => "all",
+      WeightFilter::Missing => "missing",
+      WeightFilter::Packed => "packed",
+      WeightFilter::Tied => "tied",
+    };
+    let filtered: Vec<_> = ir
+      .weights
+      .iter()
+      .filter(|wt| match filter {
+        WeightFilter::All => true,
+        WeightFilter::Missing => wt.checkpoint_status == Some(CheckpointWeightStatus::Missing),
+        WeightFilter::Packed => wt.checkpoint_status == Some(CheckpointWeightStatus::FusedOrPacked),
+        WeightFilter::Tied => wt.checkpoint_status == Some(CheckpointWeightStatus::Tied),
+      })
+      .collect();
+    writeln!(
+      w,
+      "  weights [{filter_name}] ({} / {} traced):",
+      filtered.len(),
+      ir.weights.len()
+    )?;
+    if filtered.is_empty() {
+      writeln!(w, "    (none)")?;
+    } else {
+      for wt in filtered.iter().take(args.limit) {
+        let shp = wt
+          .shape
+          .iter()
+          .map(i64::to_string)
+          .collect::<Vec<_>>()
+          .join("x");
+        let ckpt_dt = wt
+          .checkpoint_dtype
+          .as_deref()
+          .map(|dt| format!(" ckpt:{dt}"))
+          .unwrap_or_default();
+        writeln!(
+          w,
+          "    {:<56} {}[{}] [{}]{ckpt_dt}",
+          wt.fqn,
+          wt.dtype,
+          shp,
+          weight_status_label(wt.checkpoint_status)
+        )?;
+      }
+      if filtered.len() > args.limit {
+        writeln!(w, "    ... (+{} more weights)", filtered.len() - args.limit)?;
+      }
+    }
+  }
+  Ok(())
+}
+
+fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
   if args.paths.len() > 1 && args.paths.iter().any(|p| p == "-") {
     return Err(CliError::Usage(
       "stdin ('-') cannot be combined with multiple GraphIR paths".to_owned(),
@@ -2102,14 +2298,20 @@ fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
       write_stdout_line(&text)
     }
   } else if args.json {
-    let first = irs
-      .first()
-      .ok_or_else(|| CliError::Usage("at least one GraphIR path is required".to_owned()))?;
-    let brief = GraphBrief::from_ir(first);
-    let text = if args.compact {
-      serde_json::to_string(&brief)?
+    let text = if irs.len() == 1 {
+      let brief = GraphBrief::from_ir(&irs[0]);
+      if args.compact {
+        serde_json::to_string(&brief)?
+      } else {
+        serde_json::to_string_pretty(&brief)?
+      }
     } else {
-      serde_json::to_string_pretty(&brief)?
+      let briefs: Vec<GraphBrief> = irs.iter().map(GraphBrief::from_ir).collect();
+      if args.compact {
+        serde_json::to_string(&briefs)?
+      } else {
+        serde_json::to_string_pretty(&briefs)?
+      }
     };
     if let Some(out_path) = args.output {
       write_json_file(&out_path, &text)
@@ -2117,12 +2319,17 @@ fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
       write_stdout_line(&text)
     }
   } else {
-    let first = irs
-      .first()
-      .ok_or_else(|| CliError::Usage("at least one GraphIR path is required".to_owned()))?;
     let mut buf = Vec::new();
-    write_ir_summary(&mut buf, first)
-      .map_err(|err| CliError::Runtime(format!("failed formatting summary: {err}")))?;
+    for (idx, ir) in irs.iter().enumerate() {
+      if idx > 0 {
+        writeln!(&mut buf)
+          .map_err(|err| CliError::Runtime(format!("failed formatting summary: {err}")))?;
+      }
+      write_ir_summary(&mut buf, ir)
+        .map_err(|err| CliError::Runtime(format!("failed formatting summary: {err}")))?;
+      write_inspect_details(&mut buf, ir, &args)
+        .map_err(|err| CliError::Runtime(format!("failed formatting details: {err}")))?;
+    }
     let mut out = io::stdout().lock();
     match out.write_all(&buf).and_then(|()| out.flush()) {
       Ok(()) => Ok(()),

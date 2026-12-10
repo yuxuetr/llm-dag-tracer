@@ -2047,3 +2047,251 @@ fn cli_validate_multi_file_and_strict_weights_warnings() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_diff_identical_and_drifted_graphs() {
+  let root = temp_test_dir("diff_subcommand");
+  let left_path = root.join("left.json");
+  let right_path = root.join("right.json");
+
+  let left_ir = serde_json::json!({
+    "schema_version": 1,
+    "model": {
+      "model_id": "test/model-v1",
+      "model_type": "qwen2",
+      "component": "text",
+      "dtype": "bfloat16",
+      "max_position_embeddings": 32768
+    },
+    "trace": {
+      "mode": "decode",
+      "granularity": "module",
+      "batch_size": 1,
+      "seq_len": 1,
+      "cache_len": 16,
+      "fold_layers": true,
+      "export_strategy": "export_non_strict",
+      "warnings": []
+    },
+    "layer_folding": {
+      "folded": true,
+      "original_num_layers": 2,
+      "traced_num_layers": 1,
+      "mappings": [
+        {
+          "traced_layer_idx": 0,
+          "archetype": "full_attention",
+          "original_layer_indices": [0, 1],
+          "repeat_count": 2
+        }
+      ]
+    },
+    "summary": {
+      "num_nodes": 3,
+      "num_ops": 1,
+      "num_edges": 2,
+      "traced_param_count": 16,
+      "traced_param_bytes": 32,
+      "full_param_count": 32,
+      "full_param_bytes": 64,
+      "active_param_count_excl_embedding": 32,
+      "active_param_count_incl_embedding": 32,
+      "param_breakdown": {
+        "embedding": 0,
+        "attention_or_ssm": 0,
+        "dense_ffn": 32,
+        "moe_routed": 0,
+        "moe_shared": 0,
+        "router": 0,
+        "norm": 0,
+        "output_head": 0,
+        "other": 0
+      },
+      "kv_cache": {
+        "cache_kind": "standard_kv",
+        "total_elems_per_token": 256,
+        "total_bytes_per_token": 512,
+        "per_layer_elems_per_token": [128, 128],
+        "fixed_state_bytes": 0
+      },
+      "traced_flops": 128,
+      "full_flops": 256,
+      "traced_activation_bytes": 32,
+      "full_activation_bytes": 64,
+      "op_counts": {"nn.Linear": 1}
+    },
+    "inputs": [{"name": "x", "shape": [1, 1, 4], "dtype": "bfloat16"}],
+    "outputs": [{"name": "y", "shape": [1, 1, 4], "dtype": "bfloat16"}],
+    "weights": [
+      {"id": "w_0", "fqn": "layers.0.proj.weight", "kind": "param", "shape": [4, 4], "dtype": "bfloat16", "numel": 16, "bytes": 32}
+    ],
+    "nodes": [
+      {"id": "input_0", "kind": "input", "op": "Placeholder", "label": "x", "outputs": [{"name": "x", "shape": [1, 1, 4], "dtype": "bfloat16"}]},
+      {
+        "id": "op_0", "kind": "op", "op": "nn.Linear", "label": "proj", "flops": 128, "activation_bytes": 32, "repeat_count": 2,
+        "inputs": [
+          {"name": "x", "shape": [1, 1, 4], "dtype": "bfloat16", "source_node_id": "input_0", "source_output_index": 0},
+          {"name": "layers.0.proj.weight", "shape": [4, 4], "dtype": "bfloat16", "role": "weight", "weight_id": "w_0"}
+        ],
+        "outputs": [{"name": "y", "shape": [1, 1, 4], "dtype": "bfloat16"}]
+      },
+      {"id": "output_0", "kind": "output", "op": "Output", "label": "y", "inputs": [{"name": "y", "shape": [1, 1, 4], "dtype": "bfloat16", "source_node_id": "op_0", "source_output_index": 0}], "outputs": [{"name": "y", "shape": [1, 1, 4], "dtype": "bfloat16"}]}
+    ],
+    "edges": [
+      {"src_node": "input_0", "src_port": 0, "dst_node": "op_0", "dst_port": 0, "shape": [1, 1, 4], "dtype": "bfloat16"},
+      {"src_node": "op_0", "src_port": 0, "dst_node": "output_0", "dst_port": 0, "shape": [1, 1, 4], "dtype": "bfloat16"}
+    ],
+    "enrichment": {
+      "repo_kind": "transformers",
+      "source": "test/model-v1",
+      "safetensors": {
+        "sharded": false, "num_shards": 1, "parsed_shards": 1, "all_shards_parsed": true,
+        "total_tensors": 1, "total_params": 16, "total_bytes": 32,
+        "dtype_breakdown": [{"dtype": "bfloat16", "tensor_count": 1, "param_count": 16, "bytes": 32}],
+        "matched_traced_weights": 1, "missing_traced_weights": []
+      }
+    }
+  });
+  std::fs::write(
+    &left_path,
+    serde_json::to_vec_pretty(&left_ir).expect("serialize left"),
+  )
+  .expect("write left");
+
+  // 1. Identical files with --fail-on-drift exit 0 in pure Rust (bogus --venv proves zero Python).
+  let same = isolated_cli_cmd()
+    .args([
+      "--venv",
+      "/tmp/bogus_venv_diff_pure_rust",
+      "diff",
+      left_path.to_str().expect("left"),
+      left_path.to_str().expect("left"),
+      "--json",
+      "--compact",
+      "--fail-on-drift",
+    ])
+    .output()
+    .expect("run identical diff");
+  assert!(
+    same.status.success(),
+    "identical diff failed: {}",
+    String::from_utf8_lossy(&same.stderr)
+  );
+  let same_json: serde_json::Value =
+    serde_json::from_slice(&same.stdout).expect("parse identical diff");
+  assert_eq!(same_json["identical"], true);
+  assert!(
+    same_json["op_changes"]
+      .as_array()
+      .is_some_and(Vec::is_empty)
+  );
+
+  // 2. Drifted graph (extra op, changed params/FLOPs/KV/FP8 dtype) reports exact deltas & exits 1 under --fail-on-drift.
+  let mut right_ir = left_ir;
+  right_ir["model"]["model_id"] = serde_json::json!("test/model-v2");
+  right_ir["model"]["max_position_embeddings"] = serde_json::json!(131072);
+  right_ir["summary"]["num_nodes"] = serde_json::json!(4);
+  right_ir["summary"]["num_ops"] = serde_json::json!(2);
+  right_ir["summary"]["num_edges"] = serde_json::json!(3);
+  right_ir["summary"]["full_param_count"] = serde_json::json!(64);
+  right_ir["summary"]["full_param_bytes"] = serde_json::json!(128);
+  right_ir["summary"]["active_param_count_excl_embedding"] = serde_json::json!(64);
+  right_ir["summary"]["active_param_count_incl_embedding"] = serde_json::json!(64);
+  right_ir["summary"]["param_breakdown"]["dense_ffn"] = serde_json::json!(64);
+  right_ir["summary"]["kv_cache"]["total_elems_per_token"] = serde_json::json!(512);
+  right_ir["summary"]["kv_cache"]["total_bytes_per_token"] = serde_json::json!(1024);
+  right_ir["summary"]["kv_cache"]["per_layer_elems_per_token"] = serde_json::json!([256, 256]);
+  right_ir["summary"]["traced_flops"] = serde_json::json!(256);
+  right_ir["summary"]["full_flops"] = serde_json::json!(512);
+  right_ir["summary"]["traced_activation_bytes"] = serde_json::json!(64);
+  right_ir["summary"]["full_activation_bytes"] = serde_json::json!(128);
+  right_ir["summary"]["op_counts"] = serde_json::json!({"nn.Linear": 1, "aten.silu.default": 1});
+  right_ir["nodes"] = serde_json::json!([
+    {"id": "input_0", "kind": "input", "op": "Placeholder", "label": "x", "outputs": [{"name": "x", "shape": [1, 1, 4], "dtype": "bfloat16"}]},
+    {
+      "id": "op_0", "kind": "op", "op": "nn.Linear", "label": "proj", "flops": 256, "activation_bytes": 32, "repeat_count": 2,
+      "inputs": [
+        {"name": "x", "shape": [1, 1, 4], "dtype": "bfloat16", "source_node_id": "input_0", "source_output_index": 0},
+        {"name": "layers.0.proj.weight", "shape": [4, 4], "dtype": "bfloat16", "role": "weight", "weight_id": "w_0"}
+      ],
+      "outputs": [{"name": "h", "shape": [1, 1, 4], "dtype": "bfloat16"}]
+    },
+    {
+      "id": "op_1", "kind": "op", "op": "aten.silu.default", "label": "silu", "flops": 0, "activation_bytes": 32, "repeat_count": 2,
+      "inputs": [{"name": "h", "shape": [1, 1, 4], "dtype": "bfloat16", "source_node_id": "op_0", "source_output_index": 0}],
+      "outputs": [{"name": "y", "shape": [1, 1, 4], "dtype": "bfloat16"}]
+    },
+    {"id": "output_0", "kind": "output", "op": "Output", "label": "y", "inputs": [{"name": "y", "shape": [1, 1, 4], "dtype": "bfloat16", "source_node_id": "op_1", "source_output_index": 0}], "outputs": [{"name": "y", "shape": [1, 1, 4], "dtype": "bfloat16"}]}
+  ]);
+  right_ir["edges"] = serde_json::json!([
+    {"src_node": "input_0", "src_port": 0, "dst_node": "op_0", "dst_port": 0, "shape": [1, 1, 4], "dtype": "bfloat16"},
+    {"src_node": "op_0", "src_port": 0, "dst_node": "op_1", "dst_port": 0, "shape": [1, 1, 4], "dtype": "bfloat16"},
+    {"src_node": "op_1", "src_port": 0, "dst_node": "output_0", "dst_port": 0, "shape": [1, 1, 4], "dtype": "bfloat16"}
+  ]);
+  right_ir["enrichment"]["safetensors"]["total_bytes"] = serde_json::json!(16);
+  right_ir["enrichment"]["safetensors"]["dtype_breakdown"] = serde_json::json!([{"dtype": "float8_e4m3fn", "tensor_count": 1, "param_count": 16, "bytes": 16}]);
+  std::fs::write(
+    &right_path,
+    serde_json::to_vec_pretty(&right_ir).expect("serialize right"),
+  )
+  .expect("write right");
+
+  let drifted = isolated_cli_cmd()
+    .args([
+      "diff",
+      left_path.to_str().expect("left"),
+      right_path.to_str().expect("right"),
+      "--json",
+      "--fail-on-drift",
+    ])
+    .output()
+    .expect("run drifted diff");
+  assert_eq!(drifted.status.code(), Some(1));
+  let diff_json: serde_json::Value =
+    serde_json::from_slice(&drifted.stdout).expect("parse drifted diff");
+  assert_eq!(diff_json["identical"], false);
+  assert!(
+    diff_json["metadata_changes"]
+      .as_array()
+      .is_some_and(|arr| arr.iter().any(|c| c["field"] == "max_position_embeddings"))
+  );
+  assert!(
+    diff_json["param_breakdown_changes"]
+      .as_array()
+      .is_some_and(|arr| arr
+        .iter()
+        .any(|c| c["metric"] == "dense_ffn" && c["delta"] == 32))
+  );
+  assert!(diff_json["op_changes"].as_array().is_some_and(|arr| {
+    arr
+      .iter()
+      .any(|c| c["op"] == "aten.silu.default" && c["status"] == "added")
+  }));
+  assert!(
+    diff_json["kv_cache_changes"]
+      .as_array()
+      .is_some_and(|arr| !arr.is_empty())
+  );
+  assert!(
+    diff_json["safetensors_dtype_changes"]
+      .as_array()
+      .is_some_and(|arr| arr.iter().any(|c| c["dtype"] == "float8_e4m3fn"))
+  );
+
+  // 3. Human mode without --fail-on-drift exits 0 and prints readable sections.
+  let human = isolated_cli_cmd()
+    .args([
+      "diff",
+      left_path.to_str().expect("left"),
+      right_path.to_str().expect("right"),
+    ])
+    .output()
+    .expect("run human diff");
+  assert!(human.status.success());
+  let human_out = String::from_utf8_lossy(&human.stdout);
+  assert!(human_out.contains("DRIFT DETECTED"), "got:\n{human_out}");
+  assert!(human_out.contains("aten.silu.default"), "got:\n{human_out}");
+  assert!(human_out.contains("dense_ffn"), "got:\n{human_out}");
+
+  let _ = std::fs::remove_dir_all(&root);
+}

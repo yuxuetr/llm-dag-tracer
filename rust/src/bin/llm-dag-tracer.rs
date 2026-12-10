@@ -4,7 +4,7 @@
 //! completing in milliseconds. Tracing commands (`extract`, `components`, `schema`)
 //! lazily initialize the linked CPython interpreter against the configured virtualenv.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -48,10 +48,12 @@ enum Command {
   Archs(ArchsArgs),
   /// Export the versioned GraphIR JSON Schema (for serde / TypeScript codegen & validation).
   Schema(SchemaArgs),
-  /// Validate a GraphIR JSON file (or `-` for stdin) in pure Rust without starting Python.
+  /// Validate GraphIR JSON file(s) (or `-` for stdin) in pure Rust without starting Python.
   Validate(ValidateArgs),
-  /// Print a human or JSON summary of a GraphIR JSON file (or `-` for stdin) without starting Python.
+  /// Print a human or JSON summary of GraphIR JSON file(s) (or `-` for stdin) without starting Python.
   Inspect(InspectArgs),
+  /// Compare two GraphIR JSON files (architecture, params, FLOPs, ops, KV cache, checkpoints) in pure Rust.
+  Diff(DiffArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -354,6 +356,27 @@ struct InspectArgs {
   /// Write minified JSON (with `--json` or `--atlas-summary`).
   #[arg(long)]
   compact: bool,
+}
+
+#[derive(Debug, Args)]
+struct DiffArgs {
+  /// Left (baseline) `graph_ir.json` path (or `-` for stdin).
+  left: String,
+
+  /// Right (candidate) `graph_ir.json` path (or `-` for stdin).
+  right: String,
+
+  /// Emit structured diff report as JSON to stdout.
+  #[arg(long)]
+  json: bool,
+
+  /// Write minified JSON (with `--json`).
+  #[arg(long, requires = "json")]
+  compact: bool,
+
+  /// Exit with code 1 when any architectural, numeric, operator, or checkpoint drift is detected.
+  #[arg(long)]
+  fail_on_drift: bool,
 }
 
 enum CliError {
@@ -2083,6 +2106,637 @@ fn run_inspect(args: InspectArgs) -> Result<(), CliError> {
   }
 }
 
+#[derive(Debug, Serialize)]
+struct DiffSideHeader {
+  path: String,
+  model_id: String,
+  model_type: String,
+  component: String,
+  mode: TraceMode,
+  granularity: Granularity,
+  dtype: String,
+  export_strategy: ExportStrategy,
+  folded: bool,
+  original_num_layers: usize,
+  traced_num_layers: usize,
+}
+
+impl DiffSideHeader {
+  fn from_ir(path: &str, ir: &GraphIr) -> Self {
+    Self {
+      path: path.to_owned(),
+      model_id: ir.model.model_id.clone(),
+      model_type: ir.model.model_type.clone(),
+      component: ir.model.component.clone(),
+      mode: ir.trace.mode,
+      granularity: ir.trace.granularity,
+      dtype: ir.model.dtype.clone(),
+      export_strategy: ir.trace.export_strategy,
+      folded: ir.layer_folding.folded,
+      original_num_layers: ir.layer_folding.original_num_layers,
+      traced_num_layers: ir.layer_folding.traced_num_layers,
+    }
+  }
+}
+
+#[derive(Debug, Serialize)]
+struct FieldChange {
+  field: String,
+  left: String,
+  right: String,
+}
+
+#[derive(Debug, Serialize)]
+struct NumericDelta {
+  metric: String,
+  left: i128,
+  right: i128,
+  delta: i128,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pct: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+struct OpCountDelta {
+  op: String,
+  left: usize,
+  right: usize,
+  delta: isize,
+  status: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct DtypeBytesDelta {
+  dtype: String,
+  left_bytes: u64,
+  right_bytes: u64,
+  delta_bytes: i128,
+  left_tensors: usize,
+  right_tensors: usize,
+  delta_tensors: isize,
+}
+
+#[derive(Debug, Serialize)]
+struct DiffReport {
+  identical: bool,
+  left: DiffSideHeader,
+  right: DiffSideHeader,
+  metadata_changes: Vec<FieldChange>,
+  metrics: Vec<NumericDelta>,
+  param_breakdown_changes: Vec<NumericDelta>,
+  kv_cache_changes: Vec<FieldChange>,
+  op_changes: Vec<OpCountDelta>,
+  safetensors_changes: Vec<FieldChange>,
+  safetensors_dtype_changes: Vec<DtypeBytesDelta>,
+}
+
+fn push_field_change(out: &mut Vec<FieldChange>, field: &str, left: String, right: String) {
+  if left != right {
+    out.push(FieldChange {
+      field: field.to_owned(),
+      left,
+      right,
+    });
+  }
+}
+
+fn opt_display<T: std::fmt::Display>(val: Option<T>) -> String {
+  val.map_or_else(|| "none".to_owned(), |v| v.to_string())
+}
+
+fn make_numeric_delta(metric: &str, left: u64, right: u64) -> NumericDelta {
+  let l = i128::from(left);
+  let r = i128::from(right);
+  let delta = r - l;
+  let pct = if l == 0 {
+    None
+  } else {
+    Some(((delta as f64) * 100.0 / (l as f64) * 100.0).round() / 100.0)
+  };
+  NumericDelta {
+    metric: metric.to_owned(),
+    left: l,
+    right: r,
+    delta,
+    pct,
+  }
+}
+
+fn build_diff_report(
+  left_path: &str,
+  left: &GraphIr,
+  right_path: &str,
+  right: &GraphIr,
+) -> DiffReport {
+  let mut metadata_changes = Vec::new();
+  push_field_change(
+    &mut metadata_changes,
+    "model_type",
+    left.model.model_type.clone(),
+    right.model.model_type.clone(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "component",
+    left.model.component.clone(),
+    right.model.component.clone(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "mode",
+    left.trace.mode.as_str().to_owned(),
+    right.trace.mode.as_str().to_owned(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "granularity",
+    left.trace.granularity.as_str().to_owned(),
+    right.trace.granularity.as_str().to_owned(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "dtype",
+    left.model.dtype.clone(),
+    right.model.dtype.clone(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "export_strategy",
+    export_strategy_label(left.trace.export_strategy).to_owned(),
+    export_strategy_label(right.trace.export_strategy).to_owned(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "folded",
+    left.layer_folding.folded.to_string(),
+    right.layer_folding.folded.to_string(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "original_num_layers",
+    left.layer_folding.original_num_layers.to_string(),
+    right.layer_folding.original_num_layers.to_string(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "traced_num_layers",
+    left.layer_folding.traced_num_layers.to_string(),
+    right.layer_folding.traced_num_layers.to_string(),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "max_position_embeddings",
+    opt_display(left.model.max_position_embeddings),
+    opt_display(right.model.max_position_embeddings),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "rope_theta",
+    opt_display(left.model.rope_theta),
+    opt_display(right.model.rope_theta),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "num_experts",
+    opt_display(left.model.num_experts),
+    opt_display(right.model.num_experts),
+  );
+  push_field_change(
+    &mut metadata_changes,
+    "num_experts_per_tok",
+    opt_display(left.model.num_experts_per_tok),
+    opt_display(right.model.num_experts_per_tok),
+  );
+
+  let mut metrics = vec![
+    make_numeric_delta(
+      "num_ops",
+      left.summary.num_ops as u64,
+      right.summary.num_ops as u64,
+    ),
+    make_numeric_delta(
+      "num_nodes",
+      left.summary.num_nodes as u64,
+      right.summary.num_nodes as u64,
+    ),
+    make_numeric_delta(
+      "num_edges",
+      left.summary.num_edges as u64,
+      right.summary.num_edges as u64,
+    ),
+    make_numeric_delta(
+      "weights_count",
+      left.weights.len() as u64,
+      right.weights.len() as u64,
+    ),
+    make_numeric_delta(
+      "full_param_count",
+      left.summary.full_param_count,
+      right.summary.full_param_count,
+    ),
+    make_numeric_delta(
+      "full_param_bytes",
+      left.summary.full_param_bytes,
+      right.summary.full_param_bytes,
+    ),
+    make_numeric_delta(
+      "traced_param_count",
+      left.summary.traced_param_count,
+      right.summary.traced_param_count,
+    ),
+  ];
+  if left.summary.active_param_count_excl_embedding.is_some()
+    || right.summary.active_param_count_excl_embedding.is_some()
+  {
+    metrics.push(make_numeric_delta(
+      "active_param_count_excl_embedding",
+      left.summary.active_param_count_excl_embedding.unwrap_or(0),
+      right.summary.active_param_count_excl_embedding.unwrap_or(0),
+    ));
+  }
+  if left.summary.active_param_count_incl_embedding.is_some()
+    || right.summary.active_param_count_incl_embedding.is_some()
+  {
+    metrics.push(make_numeric_delta(
+      "active_param_count_incl_embedding",
+      left.summary.active_param_count_incl_embedding.unwrap_or(0),
+      right.summary.active_param_count_incl_embedding.unwrap_or(0),
+    ));
+  }
+  metrics.push(make_numeric_delta(
+    "full_flops",
+    left.summary.full_flops,
+    right.summary.full_flops,
+  ));
+  metrics.push(make_numeric_delta(
+    "traced_flops",
+    left.summary.traced_flops,
+    right.summary.traced_flops,
+  ));
+  metrics.push(make_numeric_delta(
+    "full_activation_bytes",
+    left.summary.full_activation_bytes,
+    right.summary.full_activation_bytes,
+  ));
+  metrics.push(make_numeric_delta(
+    "traced_activation_bytes",
+    left.summary.traced_activation_bytes,
+    right.summary.traced_activation_bytes,
+  ));
+
+  let mut param_breakdown_changes = Vec::new();
+  if left.summary.param_breakdown.is_some() || right.summary.param_breakdown.is_some() {
+    let lp = left.summary.param_breakdown.clone().unwrap_or_default();
+    let rp = right.summary.param_breakdown.clone().unwrap_or_default();
+    for (name, lv, rv) in [
+      ("embedding", lp.embedding, rp.embedding),
+      ("attention_or_ssm", lp.attention_or_ssm, rp.attention_or_ssm),
+      ("dense_ffn", lp.dense_ffn, rp.dense_ffn),
+      ("moe_routed", lp.moe_routed, rp.moe_routed),
+      ("moe_shared", lp.moe_shared, rp.moe_shared),
+      ("router", lp.router, rp.router),
+      ("norm", lp.norm, rp.norm),
+      ("output_head", lp.output_head, rp.output_head),
+      ("other", lp.other, rp.other),
+    ] {
+      if lv != rv {
+        param_breakdown_changes.push(make_numeric_delta(name, lv, rv));
+      }
+    }
+  }
+
+  let mut kv_cache_changes = Vec::new();
+  if left.summary.kv_cache.is_some() || right.summary.kv_cache.is_some() {
+    let lk = left.summary.kv_cache.as_ref();
+    let rk = right.summary.kv_cache.as_ref();
+    push_field_change(
+      &mut kv_cache_changes,
+      "cache_kind",
+      opt_display(lk.map(|k| k.cache_kind.as_str())),
+      opt_display(rk.map(|k| k.cache_kind.as_str())),
+    );
+    push_field_change(
+      &mut kv_cache_changes,
+      "total_elems_per_token",
+      opt_display(lk.map(|k| k.total_elems_per_token)),
+      opt_display(rk.map(|k| k.total_elems_per_token)),
+    );
+    push_field_change(
+      &mut kv_cache_changes,
+      "total_bytes_per_token",
+      opt_display(lk.map(|k| k.total_bytes_per_token)),
+      opt_display(rk.map(|k| k.total_bytes_per_token)),
+    );
+    push_field_change(
+      &mut kv_cache_changes,
+      "fixed_state_bytes",
+      opt_display(lk.map(|k| k.fixed_state_bytes)),
+      opt_display(rk.map(|k| k.fixed_state_bytes)),
+    );
+  }
+
+  let all_ops: BTreeSet<&str> = left
+    .summary
+    .op_counts
+    .keys()
+    .chain(right.summary.op_counts.keys())
+    .map(String::as_str)
+    .collect();
+  let mut op_changes = Vec::new();
+  for op in all_ops {
+    let lc = left.summary.op_counts.get(op).copied().unwrap_or(0);
+    let rc = right.summary.op_counts.get(op).copied().unwrap_or(0);
+    if lc != rc {
+      let status = if lc == 0 {
+        "added"
+      } else if rc == 0 {
+        "removed"
+      } else {
+        "changed"
+      };
+      op_changes.push(OpCountDelta {
+        op: op.to_owned(),
+        left: lc,
+        right: rc,
+        delta: (rc as isize) - (lc as isize),
+        status,
+      });
+    }
+  }
+
+  let mut safetensors_changes = Vec::new();
+  let mut safetensors_dtype_changes = Vec::new();
+  let lsf = left
+    .enrichment
+    .as_ref()
+    .and_then(|e| e.safetensors.as_ref());
+  let rsf = right
+    .enrichment
+    .as_ref()
+    .and_then(|e| e.safetensors.as_ref());
+  if lsf.is_some() || rsf.is_some() {
+    push_field_change(
+      &mut safetensors_changes,
+      "total_bytes",
+      opt_display(lsf.map(|s| s.total_bytes)),
+      opt_display(rsf.map(|s| s.total_bytes)),
+    );
+    push_field_change(
+      &mut safetensors_changes,
+      "total_tensors",
+      opt_display(lsf.map(|s| s.total_tensors)),
+      opt_display(rsf.map(|s| s.total_tensors)),
+    );
+    push_field_change(
+      &mut safetensors_changes,
+      "total_params",
+      opt_display(lsf.map(|s| s.total_params)),
+      opt_display(rsf.map(|s| s.total_params)),
+    );
+    push_field_change(
+      &mut safetensors_changes,
+      "matched_traced_weights",
+      opt_display(lsf.map(|s| s.matched_traced_weights)),
+      opt_display(rsf.map(|s| s.matched_traced_weights)),
+    );
+    push_field_change(
+      &mut safetensors_changes,
+      "fused_or_packed_traced_weights",
+      opt_display(lsf.map(|s| s.fused_or_packed_traced_weights)),
+      opt_display(rsf.map(|s| s.fused_or_packed_traced_weights)),
+    );
+    push_field_change(
+      &mut safetensors_changes,
+      "tied_traced_weights",
+      opt_display(lsf.map(|s| s.tied_traced_weights)),
+      opt_display(rsf.map(|s| s.tied_traced_weights)),
+    );
+    push_field_change(
+      &mut safetensors_changes,
+      "missing_traced_weights_count",
+      opt_display(lsf.map(|s| s.missing_traced_weights.len())),
+      opt_display(rsf.map(|s| s.missing_traced_weights.len())),
+    );
+    push_field_change(
+      &mut safetensors_changes,
+      "index_size_mismatch_ratio",
+      opt_display(lsf.and_then(|s| s.index_size_mismatch_ratio)),
+      opt_display(rsf.and_then(|s| s.index_size_mismatch_ratio)),
+    );
+
+    let l_dt: BTreeMap<&str, &SafetensorsDtypeStat> = lsf
+      .map(|s| {
+        s.dtype_breakdown
+          .iter()
+          .map(|d| (d.dtype.as_str(), d))
+          .collect()
+      })
+      .unwrap_or_default();
+    let r_dt: BTreeMap<&str, &SafetensorsDtypeStat> = rsf
+      .map(|s| {
+        s.dtype_breakdown
+          .iter()
+          .map(|d| (d.dtype.as_str(), d))
+          .collect()
+      })
+      .unwrap_or_default();
+    let all_dtypes: BTreeSet<&str> = l_dt.keys().chain(r_dt.keys()).copied().collect();
+    for dt in all_dtypes {
+      let lb = l_dt.get(dt).map_or(0, |d| d.bytes);
+      let rb = r_dt.get(dt).map_or(0, |d| d.bytes);
+      let lt = l_dt.get(dt).map_or(0, |d| d.tensor_count);
+      let rt = r_dt.get(dt).map_or(0, |d| d.tensor_count);
+      if lb != rb || lt != rt {
+        safetensors_dtype_changes.push(DtypeBytesDelta {
+          dtype: dt.to_owned(),
+          left_bytes: lb,
+          right_bytes: rb,
+          delta_bytes: i128::from(rb) - i128::from(lb),
+          left_tensors: lt,
+          right_tensors: rt,
+          delta_tensors: (rt as isize) - (lt as isize),
+        });
+      }
+    }
+  }
+
+  let metrics_changed = metrics.iter().any(|m| m.delta != 0);
+  let identical = metadata_changes.is_empty()
+    && !metrics_changed
+    && param_breakdown_changes.is_empty()
+    && kv_cache_changes.is_empty()
+    && op_changes.is_empty()
+    && safetensors_changes.is_empty()
+    && safetensors_dtype_changes.is_empty();
+
+  DiffReport {
+    identical,
+    left: DiffSideHeader::from_ir(left_path, left),
+    right: DiffSideHeader::from_ir(right_path, right),
+    metadata_changes,
+    metrics,
+    param_breakdown_changes,
+    kv_cache_changes,
+    op_changes,
+    safetensors_changes,
+    safetensors_dtype_changes,
+  }
+}
+
+fn format_signed_delta(delta: i128, pct: Option<f64>) -> String {
+  let sign = if delta > 0 { "+" } else { "" };
+  match pct {
+    Some(p) => format!("{sign}{delta} ({sign}{p:.2}%)"),
+    None => format!("{sign}{delta}"),
+  }
+}
+
+fn write_diff_report<W: Write>(w: &mut W, report: &DiffReport) -> io::Result<()> {
+  writeln!(
+    w,
+    "Diff: {} ({}/{}) -> {} ({}/{})",
+    report.left.model_id,
+    report.left.component,
+    report.left.mode.as_str(),
+    report.right.model_id,
+    report.right.component,
+    report.right.mode.as_str()
+  )?;
+  if report.identical {
+    writeln!(w, "Status: IDENTICAL (no architectural or metric drift)")?;
+    return Ok(());
+  }
+  writeln!(w, "Status: DRIFT DETECTED")?;
+
+  if !report.metadata_changes.is_empty() {
+    writeln!(w, "  metadata :")?;
+    for ch in &report.metadata_changes {
+      writeln!(w, "    {:<28} {} -> {}", ch.field, ch.left, ch.right)?;
+    }
+  }
+
+  let changed_metrics: Vec<&NumericDelta> =
+    report.metrics.iter().filter(|m| m.delta != 0).collect();
+  if !changed_metrics.is_empty() {
+    writeln!(w, "  metrics  :")?;
+    for m in changed_metrics {
+      writeln!(
+        w,
+        "    {:<34} {} -> {} [{}]",
+        m.metric,
+        m.left,
+        m.right,
+        format_signed_delta(m.delta, m.pct)
+      )?;
+    }
+  }
+
+  if !report.param_breakdown_changes.is_empty() {
+    writeln!(w, "  breakdown:")?;
+    for m in &report.param_breakdown_changes {
+      writeln!(
+        w,
+        "    {:<20} {} -> {} [{}]",
+        m.metric,
+        m.left,
+        m.right,
+        format_signed_delta(m.delta, m.pct)
+      )?;
+    }
+  }
+
+  if !report.kv_cache_changes.is_empty() {
+    writeln!(w, "  kv_cache :")?;
+    for ch in &report.kv_cache_changes {
+      writeln!(w, "    {:<28} {} -> {}", ch.field, ch.left, ch.right)?;
+    }
+  }
+
+  if !report.op_changes.is_empty() {
+    writeln!(w, "  ops      :")?;
+    for ch in &report.op_changes {
+      let marker = match ch.status {
+        "added" => "+",
+        "removed" => "-",
+        _ => "~",
+      };
+      let sign = if ch.delta > 0 { "+" } else { "" };
+      writeln!(
+        w,
+        "    {marker} {:<40} {} -> {} ({sign}{})",
+        ch.op, ch.left, ch.right, ch.delta
+      )?;
+    }
+  }
+
+  if !report.safetensors_changes.is_empty() || !report.safetensors_dtype_changes.is_empty() {
+    writeln!(w, "  ckpt     :")?;
+    for ch in &report.safetensors_changes {
+      writeln!(w, "    {:<32} {} -> {}", ch.field, ch.left, ch.right)?;
+    }
+    for dt in &report.safetensors_dtype_changes {
+      let b_sign = if dt.delta_bytes > 0 { "+" } else { "" };
+      let t_sign = if dt.delta_tensors > 0 { "+" } else { "" };
+      writeln!(
+        w,
+        "    dtype:{:<16} {} -> {} ({b_sign}{} B, tensors {} -> {} [{t_sign}{}])",
+        dt.dtype,
+        format_bytes(dt.left_bytes),
+        format_bytes(dt.right_bytes),
+        dt.delta_bytes,
+        dt.left_tensors,
+        dt.right_tensors,
+        dt.delta_tensors
+      )?;
+    }
+  }
+  Ok(())
+}
+
+fn run_diff(args: DiffArgs) -> Result<(), CliError> {
+  if args.left == "-" && args.right == "-" {
+    return Err(CliError::Usage(
+      "stdin ('-') can only be used for one side of `diff`".to_owned(),
+    ));
+  }
+  let left_raw = read_text_or_stdin(&args.left)?;
+  let right_raw = read_text_or_stdin(&args.right)?;
+  let left_ir = GraphIr::from_json_str(&left_raw)?;
+  left_ir.validate_invariants()?;
+  let right_ir = GraphIr::from_json_str(&right_raw)?;
+  right_ir.validate_invariants()?;
+
+  let report = build_diff_report(&args.left, &left_ir, &args.right, &right_ir);
+  if args.json {
+    let text = if args.compact {
+      serde_json::to_string(&report)?
+    } else {
+      serde_json::to_string_pretty(&report)?
+    };
+    write_stdout_line(&text)?;
+  } else {
+    let mut buf = Vec::new();
+    write_diff_report(&mut buf, &report)
+      .map_err(|err| CliError::Runtime(format!("failed formatting diff: {err}")))?;
+    let mut out = io::stdout().lock();
+    match out.write_all(&buf).and_then(|()| out.flush()) {
+      Ok(()) => {}
+      Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Err(CliError::BrokenPipe),
+      Err(err) => {
+        return Err(CliError::Runtime(format!(
+          "failed writing to stdout: {err}"
+        )));
+      }
+    }
+  }
+
+  if args.fail_on_drift && !report.identical {
+    Err(CliError::SilentFailure)
+  } else {
+    Ok(())
+  }
+}
+
 fn dispatch(cli: Cli) -> Result<(), CliError> {
   match cli.command {
     Command::Extract(args) => run_extract(cli.venv.as_deref(), *args),
@@ -2091,6 +2745,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
     Command::Schema(args) => run_schema(cli.venv.as_deref(), args),
     Command::Validate(args) => run_validate(args),
     Command::Inspect(args) => run_inspect(args),
+    Command::Diff(args) => run_diff(args),
   }
 }
 

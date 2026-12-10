@@ -76,7 +76,7 @@ from llm_dag_tracer.tracer import (
   trace_nn_module,
 )
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 
 __all__ = [
   "SCHEMA_VERSION",

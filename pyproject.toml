@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "llm-dag-tracer"
-version = "0.15.0"
+version = "0.16.0"
 description = "Zero-weight Hugging Face multi-modality architecture DAG and per-operator shape/dtype/FLOPs tracer"
 readme = "README.md"
 license = "MIT"

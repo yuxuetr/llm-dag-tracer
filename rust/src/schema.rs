@@ -134,6 +134,16 @@ pub enum ExportStrategy {
   DraftExport,
 }
 
+impl ExportStrategy {
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::ExportNonStrict => "export_non_strict",
+      Self::ExportStrict => "export_strict",
+      Self::DraftExport => "draft_export",
+    }
+  }
+}
+
 /// High-level classification of a Hugging Face repository or local model directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

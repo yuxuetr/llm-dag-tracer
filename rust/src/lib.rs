@@ -9,11 +9,18 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod atlas;
 pub mod schema;
 
 #[cfg(feature = "pyo3")]
 pub mod ffi;
 
+pub use atlas::{
+  AtlasGraphDigest, AtlasKvCacheBrief, AtlasOpCount, AtlasPreprocessorDigest,
+  AtlasSafetensorsDigest, AtlasSummary, AtlasSummaryOptions, AtlasTopFlopsOp, AtlasWeightAudit,
+  AtlasWeightSample, FOLDABLE_LAYER_TOKENS, NON_FOLDED_PARENT_MARKERS, aggregate_top_flops_ops,
+  build_atlas_summary, normalize_folded_namespace, redact_source_file,
+};
 pub use schema::{
   AdapterInfo, CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, ExtraLayerStat,
   GenerationInfo, Granularity, GraphIr, GraphSummary, KvCacheKind, KvCacheSummary,

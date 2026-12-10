@@ -16,10 +16,10 @@ use serde::Serialize;
 use llm_dag_tracer_rs::{
   BundleOptions, CheckpointWeightStatus, ExportStrategy, ExtraLayerStat, GenerationInfo,
   Granularity, GraphIr, GraphSummary, KvCacheKind, NodeKind, ParamBreakdown, PreprocessorInfo,
-  RepoKind, SCHEMA_VERSION, SafetensorsAudit, SafetensorsDtypeStat, TokenizerInfo, TraceMode,
-  TraceOptions, discover_components, extract_bundle, extract_bundle_from_arch,
-  extract_bundle_from_config_json, graph_ir_json_schema, list_builtin_architectures,
-  set_preferred_venv,
+  QuantizationInfo, RepoKind, RepoProbeReport, SCHEMA_VERSION, SafetensorsAudit,
+  SafetensorsDtypeStat, TokenizerInfo, TraceMode, TraceOptions, discover_components,
+  extract_bundle, extract_bundle_from_arch, extract_bundle_from_config_json, graph_ir_json_schema,
+  list_builtin_architectures, probe_repository_report, set_preferred_venv,
 };
 
 #[derive(Debug, Parser)]
@@ -44,6 +44,8 @@ enum Command {
   Extract(Box<ExtractArgs>),
   /// List traceable sub-components for a repository without running `torch.export`.
   Components(ComponentsArgs),
+  /// Inspect repository kind, components, quantization, safetensors bytes/dtypes, and auxiliary metadata with zero weight downloads.
+  Probe(ProbeArgs),
   /// List built-in `transformers` architectures available for `extract --arch`.
   Archs(ArchsArgs),
   /// Export the versioned GraphIR JSON Schema (for serde / TypeScript codegen & validation).
@@ -231,6 +233,32 @@ struct ComponentsArgs {
   trust_remote_code: bool,
 
   /// Output full discovery metadata (`repo_kind`, `pipeline_class`, `components`) as JSON.
+  #[arg(long)]
+  json: bool,
+
+  /// Write minified JSON (with `--json`).
+  #[arg(long, requires = "json")]
+  compact: bool,
+}
+
+#[derive(Debug, Args)]
+struct ProbeArgs {
+  /// Hugging Face repo ID, ModelScope URL / `modelscope:owner/repo`, or local directory.
+  model: String,
+
+  /// Explicit base model repo ID or local path when probing a PEFT adapter repo.
+  #[arg(long)]
+  base_model: Option<String>,
+
+  /// Range-read every safetensors shard header even when a remote repo has > 8 shards.
+  #[arg(long)]
+  all_shards: bool,
+
+  /// Allow executing custom model config code from a repository.
+  #[arg(long)]
+  trust_remote_code: bool,
+
+  /// Output the structured probe report as JSON.
   #[arg(long)]
   json: bool,
 
@@ -2737,10 +2765,246 @@ fn run_diff(args: DiffArgs) -> Result<(), CliError> {
   }
 }
 
+fn format_quantization_summary(q: &QuantizationInfo) -> String {
+  let mut details = Vec::new();
+  if let Some(fmt) = &q.fmt {
+    details.push(fmt.clone());
+  }
+  if let Some(bits) = q.bits {
+    details.push(format!("{bits}-bit"));
+  }
+  if let Some(gs) = q.group_size {
+    details.push(format!("group={gs}"));
+  }
+  if let Some(block) = &q.weight_block_size {
+    let joined = block
+      .iter()
+      .map(i64::to_string)
+      .collect::<Vec<_>>()
+      .join(", ");
+    details.push(format!("block=[{joined}]"));
+  }
+  if let Some(act) = &q.activation_scheme {
+    details.push(format!("act={act}"));
+  }
+  if details.is_empty() {
+    q.quant_method.clone()
+  } else {
+    format!("{} ({})", q.quant_method, details.join(", "))
+  }
+}
+
+fn format_tokenizer_summary(tok: &TokenizerInfo) -> String {
+  let mut parts = Vec::new();
+  if let Some(cls) = &tok.tokenizer_class {
+    parts.push(cls.clone());
+  }
+  if let Some(max_len) = tok.model_max_length {
+    parts.push(format!("max_len={max_len}"));
+  }
+  if tok.added_tokens_count > 0 {
+    parts.push(format!("added={}", tok.added_tokens_count));
+  }
+  if tok.has_chat_template {
+    parts.push("chat_template".to_owned());
+  }
+  parts.join(", ")
+}
+
+fn write_probe_report<W: Write>(w: &mut W, rep: &RepoProbeReport) -> io::Result<()> {
+  let rev_note = rep
+    .revision
+    .as_deref()
+    .map(|r| format!("@{r}"))
+    .unwrap_or_default();
+  writeln!(
+    w,
+    "[probe] {}{rev_note} (hub={}, kind={}, files={})",
+    rep.source,
+    rep.hub,
+    rep.repo_kind.as_str(),
+    rep.file_count
+  )?;
+  if let Some(pipe) = &rep.pipeline_class {
+    if !rep.diffusers_components.is_empty() {
+      writeln!(
+        w,
+        "  pipe  : {} ({} entries)",
+        pipe,
+        rep.diffusers_components.len()
+      )?;
+    } else {
+      writeln!(w, "  pipe  : {pipe}")?;
+    }
+  }
+  if let Some(pol) = &rep.lerobot_policy_type {
+    writeln!(w, "  policy: {pol}")?;
+  }
+  if let Some(base) = &rep.base_model {
+    writeln!(w, "  base  : {base}")?;
+  }
+  if !rep.traceable_components.is_empty() {
+    writeln!(w, "  comps : {}", rep.traceable_components.join(", "))?;
+  }
+  if let Some(cfg) = &rep.config_summary {
+    let mut parts = Vec::new();
+    if let Some(mt) = &cfg.model_type {
+      parts.push(format!("model_type={mt}"));
+    }
+    if !cfg.architectures.is_empty() {
+      parts.push(format!("arch={}", cfg.architectures.join("|")));
+    }
+    if let Some(dt) = &cfg.dtype {
+      parts.push(format!("dtype={dt}"));
+    }
+    if let Some(l) = cfg.num_hidden_layers {
+      parts.push(format!("L={l}"));
+    }
+    if let Some(h) = cfg.hidden_size {
+      parts.push(format!("H={h}"));
+    }
+    if let Some(v) = cfg.vocab_size {
+      parts.push(format!("V={v}"));
+    }
+    if let Some(ctx) = cfg.max_position_embeddings {
+      parts.push(format!("ctx={ctx}"));
+    }
+    if !parts.is_empty() {
+      writeln!(w, "  config: {}", parts.join(", "))?;
+    }
+    if let Some(q) = &cfg.quantization {
+      writeln!(w, "  quant : {}", format_quantization_summary(q))?;
+    }
+  }
+  for sf in &rep.safetensors {
+    let label = if sf.subdir.is_empty() {
+      "root".to_owned()
+    } else {
+      sf.subdir.clone()
+    };
+    let shard_desc = if sf.sharded {
+      format!("{}/{} shards", sf.parsed_shards, sf.num_shards)
+    } else {
+      "single-file".to_owned()
+    };
+    let dt_str = sf
+      .dtype_breakdown
+      .iter()
+      .take(4)
+      .map(|d| format!("{}:{}", d.dtype, format_bytes(d.bytes)))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let dt_part = if dt_str.is_empty() {
+      String::new()
+    } else {
+      format!(" | {dt_str}")
+    };
+    let mismatch = sf
+      .index_size_mismatch_ratio
+      .map(|r| format!(" [index mismatch {r:.3}x]"))
+      .unwrap_or_default();
+    writeln!(
+      w,
+      "  ckpt  : {label}: {} ({shard_desc}, {} tensors){dt_part}{mismatch}",
+      format_bytes(sf.total_bytes),
+      sf.total_tensors
+    )?;
+  }
+  if let Some(pre) = &rep.preprocessor {
+    writeln!(w, "  prep  : {}", format_preprocessor_summary(pre))?;
+  }
+  if let Some(vpre) = &rep.video_preprocessor {
+    writeln!(w, "  vprep : {}", format_preprocessor_summary(vpre))?;
+  }
+  if let Some(tok) = &rep.tokenizer {
+    let tok_str = format_tokenizer_summary(tok);
+    if !tok_str.is_empty() {
+      writeln!(w, "  tok   : {tok_str}")?;
+    }
+  }
+  if let Some(gen_cfg) = &rep.generation {
+    let gen_str = format_generation_summary(gen_cfg);
+    if !gen_str.is_empty() {
+      writeln!(w, "  gen   : {gen_str}")?;
+    }
+  }
+  if let Some(ad) = &rep.adapter {
+    let mut parts = vec![ad.peft_type.clone()];
+    if let Some(r) = ad.r {
+      parts.push(format!("r={r}"));
+    }
+    if let Some(alpha) = ad.lora_alpha {
+      parts.push(format!("alpha={alpha}"));
+    }
+    if let Some(bytes) = ad.adapter_safetensors_bytes {
+      parts.push(format_bytes(bytes));
+    }
+    writeln!(w, "  lora  : {}", parts.join(", "))?;
+  }
+  if !rep.gguf_files.is_empty() {
+    let preview: Vec<&str> = rep.gguf_files.iter().take(6).map(String::as_str).collect();
+    let suffix = if rep.gguf_files.len() > 6 {
+      format!(" (+{} more)", rep.gguf_files.len() - 6)
+    } else {
+      String::new()
+    };
+    writeln!(w, "  gguf  : {}{suffix}", preview.join(", "))?;
+  }
+  if rep.is_jax_only {
+    writeln!(
+      w,
+      "  note  : JAX/Flax/Orbax-only repository (no PyTorch weights)"
+    )?;
+  }
+  if !rep.missing_model_type_keys.is_empty() {
+    writeln!(
+      w,
+      "  note  : config.json lacks 'model_type' (keys: {}); use trace_nn_module() for custom PyTorch code",
+      rep.missing_model_type_keys.join(", ")
+    )?;
+  }
+  for warn in &rep.warnings {
+    writeln!(w, "  warn  : {warn}")?;
+  }
+  Ok(())
+}
+
+fn run_probe(venv: Option<&Path>, args: ProbeArgs) -> Result<(), CliError> {
+  apply_venv(venv)?;
+  let report = probe_repository_report(
+    &args.model,
+    args.base_model.as_deref(),
+    args.all_shards,
+    args.trust_remote_code,
+    args.json,
+  )?;
+  if args.json {
+    let text = if args.compact {
+      serde_json::to_string(&report)?
+    } else {
+      serde_json::to_string_pretty(&report)?
+    };
+    write_stdout_line(&text)
+  } else {
+    let mut buf = Vec::new();
+    write_probe_report(&mut buf, &report)
+      .map_err(|err| CliError::Runtime(format!("failed formatting probe report: {err}")))?;
+    let mut out = io::stdout().lock();
+    match out.write_all(&buf).and_then(|()| out.flush()) {
+      Ok(()) => Ok(()),
+      Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Err(CliError::BrokenPipe),
+      Err(err) => Err(CliError::Runtime(format!(
+        "failed writing to stdout: {err}"
+      ))),
+    }
+  }
+}
+
 fn dispatch(cli: Cli) -> Result<(), CliError> {
   match cli.command {
     Command::Extract(args) => run_extract(cli.venv.as_deref(), *args),
     Command::Components(args) => run_components(cli.venv.as_deref(), args),
+    Command::Probe(args) => run_probe(cli.venv.as_deref(), args),
     Command::Archs(args) => run_archs(cli.venv.as_deref(), args),
     Command::Schema(args) => run_schema(cli.venv.as_deref(), args),
     Command::Validate(args) => run_validate(args),

@@ -30,6 +30,7 @@ from llm_dag_tracer.schema import (
   GraphIR,
   LayerFoldingInfo,
   PreprocessorInfo,
+  QuantizationInfo,
   RepoEnrichment,
   RepoKind,
   SafetensorsAudit,
@@ -40,6 +41,7 @@ from llm_dag_tracer.schema import (
   lookup_folded_origin,
   lookup_folded_repeat,
   match_folded_layer_namespace,
+  normalize_dtype,
   normalize_safetensors_dtype,
   tensor_bytes,
 )
@@ -2332,3 +2334,369 @@ def annotate_lora_on_ir(ir: GraphIR, adapter: AdapterInfo) -> None:
     if total_trainable_params > 0
     else 0
   )
+
+
+def parse_quantization_dict(raw: dict[str, Any] | None) -> QuantizationInfo | None:
+  """Parses a raw Hugging Face `quantization_config` dict into structured QuantizationInfo."""
+  if not isinstance(raw, dict) or not raw:
+    return None
+
+  method = str(raw.get("quant_method") or "unknown").lower()
+  bits: int | None = None
+  if isinstance(raw.get("bits"), int) and not isinstance(raw.get("bits"), bool):
+    bits = int(raw["bits"])
+  elif raw.get("load_in_4bit") or any(tok in method for tok in ("fp4", "mxfp4", "int4", "4bit")):
+    bits = 4
+  elif raw.get("load_in_8bit") or any(tok in method for tok in ("fp8", "int8", "8bit")):
+    bits = 8
+  elif isinstance(raw.get("config_groups"), dict):
+    for grp in raw["config_groups"].values():
+      if isinstance(grp, dict) and isinstance(grp.get("weights"), dict):
+        num_bits = grp["weights"].get("num_bits")
+        if isinstance(num_bits, int) and not isinstance(num_bits, bool):
+          bits = num_bits
+          break
+
+  fmt_raw = raw.get("fmt") or raw.get("bnb_4bit_quant_type")
+  fmt = str(fmt_raw) if fmt_raw is not None else None
+
+  act_raw = raw.get("activation_scheme")
+  activation_scheme = str(act_raw) if act_raw is not None else None
+
+  group_raw = raw.get("group_size")
+  if group_raw is None:
+    group_raw = raw.get("q_group_size")
+  group_size = (
+    int(group_raw)
+    if isinstance(group_raw, int) and not isinstance(group_raw, bool)
+    else None
+  )
+
+  block_raw = raw.get("weight_block_size")
+  weight_block_size = (
+    [int(x) for x in block_raw]
+    if isinstance(block_raw, (list, tuple))
+    and all(isinstance(x, int) and not isinstance(x, bool) for x in block_raw)
+    else None
+  )
+
+  skip_raw = (
+    raw.get("modules_to_not_convert")
+    or raw.get("ignore")
+    or raw.get("llm_int8_skip_modules")
+    or []
+  )
+  modules_to_not_convert = (
+    [str(x) for x in skip_raw] if isinstance(skip_raw, (list, tuple)) else []
+  )
+
+  return QuantizationInfo(
+    quant_method=method,
+    bits=bits,
+    fmt=fmt,
+    activation_scheme=activation_scheme,
+    group_size=group_size,
+    weight_block_size=weight_block_size,
+    modules_to_not_convert=modules_to_not_convert,
+    raw=copy.deepcopy(raw),
+  )
+
+
+def _summarize_raw_safetensors(raw: _RawSafetensorsData, subdir: str) -> dict[str, Any]:
+  """Builds a standalone safetensors header summary without requiring a traced GraphIR."""
+  all_ckpt_keys = set(raw.weight_map.keys()) | set(raw.tensors.keys())
+  dtype_tensors: collections.Counter[str] = collections.Counter()
+  dtype_params: collections.Counter[str] = collections.Counter()
+  dtype_bytes: collections.Counter[str] = collections.Counter()
+  for hdr in raw.tensors.values():
+    numel = 1 if not hdr.shape else math.prod(hdr.shape)
+    dtype_tensors[hdr.dtype] += 1
+    dtype_params[hdr.dtype] += numel
+    dtype_bytes[hdr.dtype] += hdr.nbytes
+
+  breakdown = [
+    SafetensorsDtypeStat(
+      dtype=dt,
+      tensor_count=dtype_tensors[dt],
+      param_count=dtype_params[dt],
+      bytes=dtype_bytes[dt],
+    ).model_dump()
+    for dt in sorted(dtype_bytes.keys(), key=lambda d: (-dtype_bytes[d], d))
+  ]
+  parsed_total_bytes = sum(dtype_bytes.values())
+  parsed_total_params = sum(dtype_params.values())
+  total_bytes = (
+    parsed_total_bytes
+    if raw.all_shards_parsed
+    else (raw.index_total_size if raw.index_total_size is not None else parsed_total_bytes)
+  )
+  index_size_mismatch_ratio: float | None = None
+  if raw.all_shards_parsed and raw.index_total_size is not None and total_bytes > 0:
+    ratio = raw.index_total_size / total_bytes
+    if abs(ratio - 1.0) > 0.01:
+      index_size_mismatch_ratio = round(ratio, 6)
+  quant_aux_count = sum(1 for key in all_ckpt_keys if _is_quant_aux_key(key))
+  return {
+    "subdir": subdir,
+    "sharded": raw.sharded,
+    "num_shards": raw.num_shards,
+    "parsed_shards": raw.parsed_shards,
+    "all_shards_parsed": raw.all_shards_parsed,
+    "total_tensors": len(all_ckpt_keys),
+    "total_params": parsed_total_params,
+    "total_bytes": total_bytes,
+    "index_total_size": raw.index_total_size,
+    "index_size_mismatch_ratio": index_size_mismatch_ratio,
+    "quant_aux_tensor_count": quant_aux_count,
+    "dtype_breakdown": breakdown,
+    "format_metadata": dict(raw.format_metadata),
+  }
+
+
+def _parse_probe_config_summary(raw_cfg: dict[str, Any]) -> dict[str, Any] | None:
+  text_sub = raw_cfg.get("text_config")
+  sub = text_sub if isinstance(text_sub, dict) else {}
+
+  model_type = _opt_str(raw_cfg.get("model_type"))
+  raw_archs = raw_cfg.get("architectures")
+  architectures = (
+    [str(a) for a in raw_archs if isinstance(a, str) and a]
+    if isinstance(raw_archs, list)
+    else []
+  )
+  raw_dtype = (
+    _opt_str(raw_cfg.get("dtype"))
+    or _opt_str(raw_cfg.get("torch_dtype"))
+    or _opt_str(sub.get("dtype"))
+    or _opt_str(sub.get("torch_dtype"))
+  )
+  dtype = normalize_dtype(raw_dtype) if raw_dtype is not None else None
+  hidden_size = _opt_int(raw_cfg.get("hidden_size")) or _opt_int(sub.get("hidden_size"))
+  num_hidden_layers = (
+    _opt_int(raw_cfg.get("num_hidden_layers"))
+    or _opt_int(sub.get("num_hidden_layers"))
+    or _opt_int(raw_cfg.get("n_layer"))
+    or _opt_int(raw_cfg.get("num_layers"))
+  )
+  vocab_size = _opt_int(raw_cfg.get("vocab_size")) or _opt_int(sub.get("vocab_size"))
+  max_pos = (
+    _opt_int(raw_cfg.get("max_position_embeddings"))
+    or _opt_int(sub.get("max_position_embeddings"))
+    or _opt_int(raw_cfg.get("n_positions"))
+  )
+  raw_quant = raw_cfg.get("quantization_config") or sub.get("quantization_config")
+  quant_info = parse_quantization_dict(raw_quant if isinstance(raw_quant, dict) else None)
+
+  if (
+    model_type is None
+    and not architectures
+    and dtype is None
+    and hidden_size is None
+    and num_hidden_layers is None
+    and vocab_size is None
+    and max_pos is None
+    and quant_info is None
+  ):
+    return None
+  return {
+    "model_type": model_type,
+    "architectures": architectures,
+    "dtype": dtype,
+    "hidden_size": hidden_size,
+    "num_hidden_layers": num_hidden_layers,
+    "vocab_size": vocab_size,
+    "max_position_embeddings": max_pos,
+    "quantization": quant_info.model_dump() if quant_info is not None else None,
+  }
+
+
+def probe_repository_report(
+  model_source: str | Path,
+  *,
+  base_model: str | Path | None = None,
+  all_shards: bool = False,
+  trust_remote_code: bool = False,
+  timeout: float = 20.0,
+) -> dict[str, Any]:
+  """Zero-weight repository inspection report without running `torch.export`.
+
+  Works across Hugging Face repos, ModelScope repos, and local directories — including
+  non-traceable repos (GGUF, JAX/Flax, standalone `.safetensors`, custom `config.json`).
+  """
+  with repo_session_scope():
+    probe = probe_repository(model_source, timeout=timeout)
+    files_loaded: list[str] = []
+    warnings: list[str] = []
+
+    if "model_index.json" in probe.files:
+      files_loaded.append("model_index.json")
+
+    config_summary: dict[str, Any] | None = None
+    if "config.json" in probe.files:
+      try:
+        raw_cfg = read_repo_json(probe, "config.json", timeout=timeout)
+        if raw_cfg is not None:
+          files_loaded.append("config.json")
+          config_summary = _parse_probe_config_summary(raw_cfg)
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read config.json ({exc}).")
+
+    adapter_info: AdapterInfo | None = None
+    if "adapter_config.json" in probe.files:
+      try:
+        adapter_info, ad_files, ad_warns = load_adapter_info(probe, timeout=timeout)
+        files_loaded.extend(ad_files)
+        warnings.extend(ad_warns)
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read adapter_config.json ({exc}).")
+
+    resolved_base_model: str | None = (
+      str(base_model)
+      if base_model is not None
+      else (adapter_info.base_model_name_or_path if adapter_info is not None else None)
+    )
+
+    traceable_components: list[str] = []
+    can_discover = (
+      probe.repo_kind not in ("gguf", "unknown")
+      and not probe.is_jax_only
+      and not probe.missing_model_type_keys
+      and (probe.repo_kind != "peft_adapter" or resolved_base_model is not None)
+    )
+    if can_discover:
+      from llm_dag_tracer.tracer import discover_components
+
+      try:
+        disc = discover_components(
+          model_source,
+          base_model=base_model,
+          trust_remote_code=trust_remote_code,
+          require_optional_deps=False,
+        )
+        traceable_components = list(disc.get("components") or [])
+        if disc.get("base_model") and resolved_base_model is None:
+          resolved_base_model = str(disc["base_model"])
+      except Exception as exc:  # noqa: BLE001
+        warnings.append(f"Component discovery skipped ({exc}).")
+
+    # Inspect safetensors headers at root and (for Diffusers) each component subdir.
+    sf_subdirs: list[str] = []
+    if _select_index_file(probe.files, "") or _select_single_safetensors_file(probe.files, ""):
+      sf_subdirs.append("")
+    if probe.repo_kind == "diffusers":
+      for sub in sorted(probe.diffusers_components.keys()):
+        if _select_index_file(probe.files, sub) or _select_single_safetensors_file(probe.files, sub):
+          sf_subdirs.append(sub)
+
+    safetensors_reports: list[dict[str, Any]] = []
+    for sub in sf_subdirs:
+      try:
+        raw_sf = _load_safetensors_raw(
+          probe,
+          candidate_keys=set(),
+          subdir=sub,
+          all_shards=all_shards,
+          timeout=timeout,
+        )
+        if raw_sf is not None:
+          safetensors_reports.append(_summarize_raw_safetensors(raw_sf, sub))
+          files_loaded.extend(raw_sf.files_loaded)
+      except (HfHubHTTPError, SafetensorsParsingError, OSError, TypeError, ValueError) as exc:
+        label = f"{sub}/" if sub else "root"
+        warnings.append(f"Safetensors header probe skipped for {label} ({exc}).")
+
+    preprocessor_info: PreprocessorInfo | None = None
+    if "preprocessor_config.json" in probe.files:
+      try:
+        raw_pre = read_repo_json(probe, "preprocessor_config.json", timeout=timeout)
+        if raw_pre is not None:
+          preprocessor_info = parse_preprocessor_info(
+            raw_pre, source_file="preprocessor_config.json"
+          )
+          files_loaded.append("preprocessor_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read preprocessor_config.json ({exc}).")
+    elif "processor_config.json" in probe.files:
+      try:
+        raw_proc = read_repo_json(probe, "processor_config.json", timeout=timeout)
+        if isinstance(raw_proc, dict):
+          sub_proc = raw_proc.get("image_processor") or raw_proc
+          if isinstance(sub_proc, dict):
+            preprocessor_info = parse_preprocessor_info(
+              sub_proc, source_file="processor_config.json"
+            )
+            files_loaded.append("processor_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read processor_config.json ({exc}).")
+
+    video_preprocessor_info: PreprocessorInfo | None = None
+    if "video_preprocessor_config.json" in probe.files:
+      try:
+        raw_vpre = read_repo_json(probe, "video_preprocessor_config.json", timeout=timeout)
+        if raw_vpre is not None:
+          video_preprocessor_info = parse_preprocessor_info(
+            raw_vpre, source_file="video_preprocessor_config.json"
+          )
+          files_loaded.append("video_preprocessor_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read video_preprocessor_config.json ({exc}).")
+
+    generation_info: GenerationInfo | None = None
+    if "generation_config.json" in probe.files:
+      try:
+        raw_gen = read_repo_json(probe, "generation_config.json", timeout=timeout)
+        if raw_gen is not None:
+          generation_info = parse_generation_info(raw_gen)
+          files_loaded.append("generation_config.json")
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read generation_config.json ({exc}).")
+
+    tokenizer_info: TokenizerInfo | None = None
+    tok_file = (
+      "tokenizer_config.json"
+      if "tokenizer_config.json" in probe.files
+      else (
+        "tokenizer/tokenizer_config.json"
+        if "tokenizer/tokenizer_config.json" in probe.files
+        else None
+      )
+    )
+    if tok_file is not None:
+      try:
+        raw_tok = read_repo_json(probe, tok_file, timeout=timeout)
+        if raw_tok is not None:
+          tokenizer_info = parse_tokenizer_info(raw_tok, repo_files=probe.files)
+          files_loaded.append(tok_file)
+      except (HfHubHTTPError, OSError, ValueError) as exc:
+        warnings.append(f"Failed to read {tok_file} ({exc}).")
+
+    gguf_files = sorted(
+      name for name in probe.files if name.lower().endswith(".gguf")
+    )[:32]
+
+    return {
+      "source": probe.source,
+      "hub": probe.hub,
+      "revision": probe.revision,
+      "repo_kind": probe.repo_kind,
+      "pipeline_class": probe.pipeline_class,
+      "lerobot_policy_type": probe.lerobot_policy_type,
+      "is_jax_only": probe.is_jax_only,
+      "missing_model_type_keys": list(probe.missing_model_type_keys),
+      "file_count": len(probe.files),
+      "gguf_files": gguf_files,
+      "diffusers_components": dict(probe.diffusers_components),
+      "traceable_components": traceable_components,
+      "base_model": resolved_base_model,
+      "config_summary": config_summary,
+      "safetensors": safetensors_reports,
+      "preprocessor": preprocessor_info.model_dump() if preprocessor_info is not None else None,
+      "video_preprocessor": (
+        video_preprocessor_info.model_dump() if video_preprocessor_info is not None else None
+      ),
+      "tokenizer": tokenizer_info.model_dump() if tokenizer_info is not None else None,
+      "generation": generation_info.model_dump() if generation_info is not None else None,
+      "adapter": adapter_info.model_dump() if adapter_info is not None else None,
+      "files_loaded": list(dict.fromkeys(files_loaded)),
+      "warnings": warnings,
+    }

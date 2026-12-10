@@ -37,7 +37,11 @@ from transformers.cache_utils import (
   LinearAttentionCacheLayerMixin,
 )
 
-from llm_dag_tracer.repo_probe import _active_repo_session, resolve_hf_token
+from llm_dag_tracer.repo_probe import (
+  _active_repo_session,
+  parse_quantization_dict,
+  resolve_hf_token,
+)
 from llm_dag_tracer.schema import (
   _FOLDABLE_LAYER_TOKENS,
   LayerFoldingInfo,
@@ -1454,63 +1458,7 @@ def extract_quantization_info(
   raw = _extract_raw_quantization_dict(original_config)
   if raw is None and root_config is not None:
     raw = _extract_raw_quantization_dict(root_config)
-  if not raw:
-    return None
-
-  method = str(raw.get("quant_method") or "unknown").lower()
-  bits: int | None = None
-  if isinstance(raw.get("bits"), int):
-    bits = int(raw["bits"])
-  elif raw.get("load_in_4bit") or any(tok in method for tok in ("fp4", "mxfp4", "int4", "4bit")):
-    bits = 4
-  elif raw.get("load_in_8bit") or any(tok in method for tok in ("fp8", "int8", "8bit")):
-    bits = 8
-  elif isinstance(raw.get("config_groups"), dict):
-    for grp in raw["config_groups"].values():
-      if isinstance(grp, dict) and isinstance(grp.get("weights"), dict):
-        num_bits = grp["weights"].get("num_bits")
-        if isinstance(num_bits, int):
-          bits = num_bits
-          break
-
-  fmt_raw = raw.get("fmt") or raw.get("bnb_4bit_quant_type")
-  fmt = str(fmt_raw) if fmt_raw is not None else None
-
-  act_raw = raw.get("activation_scheme")
-  activation_scheme = str(act_raw) if act_raw is not None else None
-
-  group_raw = raw.get("group_size")
-  if group_raw is None:
-    group_raw = raw.get("q_group_size")
-  group_size = int(group_raw) if isinstance(group_raw, int) else None
-
-  block_raw = raw.get("weight_block_size")
-  weight_block_size = (
-    [int(x) for x in block_raw]
-    if isinstance(block_raw, (list, tuple)) and all(isinstance(x, int) for x in block_raw)
-    else None
-  )
-
-  skip_raw = (
-    raw.get("modules_to_not_convert")
-    or raw.get("ignore")
-    or raw.get("llm_int8_skip_modules")
-    or []
-  )
-  modules_to_not_convert = (
-    [str(x) for x in skip_raw] if isinstance(skip_raw, (list, tuple)) else []
-  )
-
-  return QuantizationInfo(
-    quant_method=method,
-    bits=bits,
-    fmt=fmt,
-    activation_scheme=activation_scheme,
-    group_size=group_size,
-    weight_block_size=weight_block_size,
-    modules_to_not_convert=modules_to_not_convert,
-    raw=raw,
-  )
+  return parse_quantization_dict(raw)
 
 
 def _is_quantized_param(

@@ -39,6 +39,7 @@ from llm_dag_tracer.repo_probe import (
   RepoProbeResult,
   parse_modelscope_source,
   probe_repository,
+  probe_repository_report,
   repo_session_scope,
 )
 from llm_dag_tracer.schema import (
@@ -127,6 +128,8 @@ __all__ = [
   "move_buffers_to_meta",
   "parse_modelscope_source",
   "probe_repository",
+  "probe_repository_report",
+  "probe_repository_report_json",
   "resolve_builtin_arch_config",
   "to_graph_ir_json",
   "to_model_explorer_collection",
@@ -410,6 +413,24 @@ def discover_components_json(
     require_optional_deps=False,
   )
   return json.dumps(info, indent=indent, ensure_ascii=False)
+
+
+def probe_repository_report_json(
+  model_source: str | Path,
+  *,
+  base_model: str | Path | None = None,
+  all_shards: bool = False,
+  trust_remote_code: bool = False,
+  indent: int | None = None,
+) -> str:
+  """Pure string-out API returning zero-weight repository inspection report JSON."""
+  report = probe_repository_report(
+    model_source,
+    base_model=base_model,
+    all_shards=all_shards,
+    trust_remote_code=trust_remote_code,
+  )
+  return json.dumps(report, indent=indent, ensure_ascii=False)
 
 
 def list_builtin_architectures_json(

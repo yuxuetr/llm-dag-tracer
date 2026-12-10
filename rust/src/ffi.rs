@@ -9,7 +9,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::schema::GraphIr;
-use crate::{BundleOptions, ComponentDiscovery, ExtractedBundle, TraceOptions, TracerError};
+use crate::{
+  BundleOptions, ComponentDiscovery, ExtractedBundle, RepoProbeReport, TraceOptions, TracerError,
+};
 
 static PYTHON_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 // Explicit caller override (e.g. CLI `--venv`) checked before env vars and build-time `.venv`.
@@ -522,6 +524,41 @@ pub fn discover_components(
         .map_err(set_err)?;
       let func = tracer
         .getattr("discover_components_json")
+        .map_err(set_err)?;
+      let json_str: String = func
+        .call((model_source,), Some(&kwargs))
+        .map_err(set_err)?
+        .extract()
+        .map_err(set_err)?;
+      Ok(json_str)
+    })
+  })?;
+  Ok(serde_json::from_str(&raw)?)
+}
+
+/// Runs a zero-weight repository inspection (repo kind, components, config quantization,
+/// safetensors disk bytes/dtypes, and auxiliary metadata) without invoking `torch.export`.
+pub fn probe_repository_report(
+  model_source: &str,
+  base_model: Option<&str>,
+  all_shards: bool,
+  trust_remote_code: bool,
+  redirect_stdout_to_stderr: bool,
+) -> Result<RepoProbeReport, TracerError> {
+  let raw = with_python(|py| {
+    with_optional_stdout_redirect(py, redirect_stdout_to_stderr, |py| {
+      let tracer = import_tracer(py)?;
+      let kwargs = PyDict::new(py);
+      let set_err = |err: PyErr| map_py_err(py, err);
+      if let Some(base) = base_model {
+        kwargs.set_item("base_model", base).map_err(set_err)?;
+      }
+      kwargs.set_item("all_shards", all_shards).map_err(set_err)?;
+      kwargs
+        .set_item("trust_remote_code", trust_remote_code)
+        .map_err(set_err)?;
+      let func = tracer
+        .getattr("probe_repository_report_json")
         .map_err(set_err)?;
       let json_str: String = func
         .call((model_source,), Some(&kwargs))

@@ -5,6 +5,8 @@
 //! - With `default-features = false`, this crate compiles as pure Rust (including `wasm32`)
 //!   with zero Python dependency so downstream viewers or auditors can deserialize `graph_ir.json`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub mod schema;
@@ -27,7 +29,7 @@ pub use ffi::{
   extract_bundle_from_config_json, extract_components_model_explorer_json,
   extract_from_config_json, extract_from_config_json_raw, extract_graph,
   extract_model_explorer_from_config_json, extract_model_explorer_json, graph_ir_json_schema,
-  list_builtin_architectures, set_preferred_venv,
+  list_builtin_architectures, probe_repository_report, set_preferred_venv,
 };
 
 /// Built-in `transformers` architecture registry entry returned by [`list_builtin_architectures`].
@@ -51,6 +53,98 @@ pub struct ComponentDiscovery {
   pub lerobot_policy_type: Option<String>,
   pub base_model: Option<String>,
   pub components: Vec<String>,
+}
+
+/// Lightweight `config.json` summary surfaced by [`RepoProbeReport`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeConfigSummary {
+  #[serde(default)]
+  pub model_type: Option<String>,
+  #[serde(default)]
+  pub architectures: Vec<String>,
+  #[serde(default)]
+  pub dtype: Option<String>,
+  #[serde(default)]
+  pub hidden_size: Option<usize>,
+  #[serde(default)]
+  pub num_hidden_layers: Option<usize>,
+  #[serde(default)]
+  pub vocab_size: Option<usize>,
+  #[serde(default)]
+  pub max_position_embeddings: Option<usize>,
+  #[serde(default)]
+  pub quantization: Option<QuantizationInfo>,
+}
+
+/// Standalone zero-weight safetensors header summary for one checkpoint root/subdir.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeSafetensorsSummary {
+  pub subdir: String,
+  pub sharded: bool,
+  pub num_shards: usize,
+  pub parsed_shards: usize,
+  pub all_shards_parsed: bool,
+  pub total_tensors: usize,
+  pub total_params: u64,
+  pub total_bytes: u64,
+  #[serde(default)]
+  pub index_total_size: Option<u64>,
+  #[serde(default)]
+  pub index_size_mismatch_ratio: Option<f64>,
+  #[serde(default)]
+  pub quant_aux_tensor_count: usize,
+  #[serde(default)]
+  pub dtype_breakdown: Vec<SafetensorsDtypeStat>,
+  #[serde(default)]
+  pub format_metadata: BTreeMap<String, String>,
+}
+
+/// Comprehensive zero-weight repository inspection report returned by `probe_repository_report`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoProbeReport {
+  pub source: String,
+  pub hub: String,
+  #[serde(default)]
+  pub revision: Option<String>,
+  pub repo_kind: RepoKind,
+  #[serde(default)]
+  pub pipeline_class: Option<String>,
+  #[serde(default)]
+  pub lerobot_policy_type: Option<String>,
+  #[serde(default)]
+  pub is_jax_only: bool,
+  #[serde(default)]
+  pub missing_model_type_keys: Vec<String>,
+  pub file_count: usize,
+  #[serde(default)]
+  pub gguf_files: Vec<String>,
+  #[serde(default)]
+  pub diffusers_components: BTreeMap<String, String>,
+  #[serde(default)]
+  pub traceable_components: Vec<String>,
+  #[serde(default)]
+  pub base_model: Option<String>,
+  #[serde(default)]
+  pub config_summary: Option<ProbeConfigSummary>,
+  #[serde(default)]
+  pub safetensors: Vec<ProbeSafetensorsSummary>,
+  #[serde(default)]
+  pub preprocessor: Option<PreprocessorInfo>,
+  #[serde(default)]
+  pub video_preprocessor: Option<PreprocessorInfo>,
+  #[serde(default)]
+  pub tokenizer: Option<TokenizerInfo>,
+  #[serde(default)]
+  pub generation: Option<GenerationInfo>,
+  #[serde(default)]
+  pub adapter: Option<AdapterInfo>,
+  #[serde(default)]
+  pub files_loaded: Vec<String>,
+  #[serde(default)]
+  pub warnings: Vec<String>,
 }
 
 /// Options controlling a single-pass multi-mode / multi-format extraction bundle.

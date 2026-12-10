@@ -2295,3 +2295,117 @@ fn cli_diff_identical_and_drifted_graphs() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_probe_json_and_human_reports() {
+  let root = temp_test_dir("probe_subcommand");
+  let tf_dir = root.join("tf_repo");
+  let gguf_dir = root.join("gguf_repo");
+  let sf_dir = root.join("sf_only");
+  std::fs::create_dir_all(&tf_dir).expect("create tf dir");
+  std::fs::create_dir_all(&gguf_dir).expect("create gguf dir");
+  std::fs::create_dir_all(&sf_dir).expect("create sf dir");
+
+  std::fs::write(
+    tf_dir.join("config.json"),
+    r#"{
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 128,
+      "intermediate_size": 256,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 512,
+      "max_position_embeddings": 32768,
+      "torch_dtype": "bfloat16",
+      "quantization_config": {"quant_method": "fp8", "fmt": "e4m3", "weight_block_size": [128, 128]}
+    }"#,
+  )
+  .expect("write config.json");
+  std::fs::write(
+    tf_dir.join("tokenizer_config.json"),
+    r#"{"tokenizer_class": "Qwen2TokenizerFast", "model_max_length": 32768}"#,
+  )
+  .expect("write tokenizer_config.json");
+  std::fs::write(
+    tf_dir.join("generation_config.json"),
+    r#"{"do_sample": true, "temperature": 0.6, "eos_token_id": [151645]}"#,
+  )
+  .expect("write generation_config.json");
+  let header = br#"{"__metadata__":{"format":"pt"},"model.embed_tokens.weight":{"dtype":"BF16","shape":[512,128],"data_offsets":[0,131072]}}"#;
+  let mut sf_bytes = Vec::with_capacity(8 + header.len());
+  sf_bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+  sf_bytes.extend_from_slice(header);
+  std::fs::write(tf_dir.join("model.safetensors"), &sf_bytes).expect("write sf");
+  std::fs::write(sf_dir.join("weights.safetensors"), &sf_bytes).expect("write standalone sf");
+  std::fs::write(gguf_dir.join("tiny-q4.gguf"), b"GGUF").expect("write gguf");
+
+  // 1. JSON mode deserializes strictly into RepoProbeReport.
+  let out = isolated_cli_cmd()
+    .args(["probe", tf_dir.to_str().expect("tf"), "--json", "--compact"])
+    .output()
+    .expect("run probe json");
+  assert!(
+    out.status.success(),
+    "probe json failed: {}",
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let rep: llm_dag_tracer_rs::RepoProbeReport =
+    serde_json::from_slice(&out.stdout).expect("strict RepoProbeReport parse");
+  assert_eq!(rep.hub, "local");
+  assert_eq!(rep.repo_kind, RepoKind::Transformers);
+  assert_eq!(rep.traceable_components, vec!["auto".to_owned()]);
+  let cfg = rep.config_summary.expect("config_summary");
+  assert_eq!(cfg.model_type.as_deref(), Some("qwen2"));
+  assert_eq!(cfg.max_position_embeddings, Some(32768));
+  assert_eq!(
+    cfg.quantization.as_ref().map(|q| q.quant_method.as_str()),
+    Some("fp8")
+  );
+  assert_eq!(rep.safetensors.len(), 1);
+  assert_eq!(rep.safetensors[0].total_bytes, 131072);
+
+  // 2. Human mode renders concise readable summary.
+  let human = isolated_cli_cmd()
+    .args(["probe", tf_dir.to_str().expect("tf")])
+    .output()
+    .expect("run probe human");
+  assert!(human.status.success());
+  let human_out = String::from_utf8_lossy(&human.stdout);
+  assert!(human_out.contains("[probe]"), "got:\n{human_out}");
+  assert!(human_out.contains("  quant : fp8"), "got:\n{human_out}");
+  assert!(human_out.contains("  ckpt  : root:"), "got:\n{human_out}");
+  assert!(
+    human_out.contains("  tok   : Qwen2TokenizerFast"),
+    "got:\n{human_out}"
+  );
+  assert!(
+    human_out.contains("  gen   : sample=true"),
+    "got:\n{human_out}"
+  );
+
+  // 3. GGUF & standalone .safetensors directories succeed with exit 0 (non-fatal).
+  let gguf_out = isolated_cli_cmd()
+    .args(["probe", gguf_dir.to_str().expect("gguf"), "--json"])
+    .output()
+    .expect("run probe gguf");
+  assert!(gguf_out.status.success());
+  let gguf_rep: llm_dag_tracer_rs::RepoProbeReport =
+    serde_json::from_slice(&gguf_out.stdout).expect("parse gguf probe");
+  assert_eq!(gguf_rep.repo_kind, RepoKind::Gguf);
+  assert_eq!(gguf_rep.gguf_files, vec!["tiny-q4.gguf".to_owned()]);
+
+  let sf_out = isolated_cli_cmd()
+    .args(["probe", sf_dir.to_str().expect("sf"), "--json"])
+    .output()
+    .expect("run probe sf");
+  assert!(sf_out.status.success());
+  let sf_rep: llm_dag_tracer_rs::RepoProbeReport =
+    serde_json::from_slice(&sf_out.stdout).expect("parse sf probe");
+  assert_eq!(sf_rep.repo_kind, RepoKind::Unknown);
+  assert_eq!(sf_rep.safetensors.len(), 1);
+  assert_eq!(sf_rep.safetensors[0].total_bytes, 131072);
+
+  let _ = std::fs::remove_dir_all(&root);
+}

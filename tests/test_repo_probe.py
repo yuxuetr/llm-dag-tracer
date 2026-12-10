@@ -1212,3 +1212,146 @@ def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
   assert ir_after.enrichment.generation.temperature == 0.9
   assert probe_uncached_calls == 2
   assert local_sf_loads == 2
+
+
+def test_probe_repository_report_covers_all_repo_kinds(tmp_path: Path) -> None:
+  """T105: zero-weight probe_repository_report inspects traceable & non-traceable repos."""
+  from llm_dag_tracer import probe_repository_report, probe_repository_report_json
+
+  # 1. Transformers repo with FP8 quantization, sharded safetensors, tokenizer, generation.
+  tf_dir = tmp_path / "tf_fp8"
+  tf_dir.mkdir()
+  cfg_dict = Qwen2Config(
+    architectures=["Qwen2ForCausalLM"],
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=256,
+    max_position_embeddings=32768,
+    dtype="bfloat16",
+  ).to_dict()
+  cfg_dict["quantization_config"] = {
+    "quant_method": "fp8",
+    "fmt": "e4m3",
+    "activation_scheme": "dynamic",
+    "weight_block_size": [128, 128],
+  }
+  (tf_dir / "config.json").write_text(json.dumps(cfg_dict), encoding="utf-8")
+  (tf_dir / "tokenizer_config.json").write_text(
+    json.dumps({"tokenizer_class": "Qwen2TokenizerFast", "model_max_length": 32768}),
+    encoding="utf-8",
+  )
+  (tf_dir / "generation_config.json").write_text(
+    json.dumps({"do_sample": True, "temperature": 0.7, "eos_token_id": [151645]}),
+    encoding="utf-8",
+  )
+  _write_fake_safetensors(
+    tf_dir / "model-00001-of-00002.safetensors",
+    {"model.embed_tokens.weight": ("BF16", [256, 64], 256 * 64 * 2)},
+  )
+  _write_fake_safetensors(
+    tf_dir / "model-00002-of-00002.safetensors",
+    {
+      "model.layers.0.self_attn.q_proj.weight": ("F8_E4M3", [64, 64], 4096),
+      "model.layers.0.self_attn.q_proj.weight_scale_inv": ("F32", [1, 1], 4),
+    },
+  )
+  (tf_dir / "model.safetensors.index.json").write_text(
+    json.dumps({
+      "metadata": {"total_size": 999_999},
+      "weight_map": {
+        "model.embed_tokens.weight": "model-00001-of-00002.safetensors",
+        "model.layers.0.self_attn.q_proj.weight": "model-00002-of-00002.safetensors",
+        "model.layers.0.self_attn.q_proj.weight_scale_inv": "model-00002-of-00002.safetensors",
+      },
+    }),
+    encoding="utf-8",
+  )
+
+  rep = probe_repository_report(tf_dir)
+  assert rep["hub"] == "local"
+  assert rep["repo_kind"] == "transformers"
+  assert rep["traceable_components"] == ["auto"]
+  assert rep["config_summary"]["model_type"] == "qwen2"
+  assert rep["config_summary"]["architectures"] == ["Qwen2ForCausalLM"]
+  assert rep["config_summary"]["max_position_embeddings"] == 32768
+  assert rep["config_summary"]["quantization"]["quant_method"] == "fp8"
+  assert len(rep["safetensors"]) == 1
+  sf0 = rep["safetensors"][0]
+  assert sf0["subdir"] == ""
+  assert sf0["total_tensors"] == 3
+  assert sf0["total_bytes"] == 256 * 64 * 2 + 4096 + 4
+  assert sf0["quant_aux_tensor_count"] == 1
+  assert sf0["index_size_mismatch_ratio"] is not None
+  assert rep["tokenizer"]["tokenizer_class"] == "Qwen2TokenizerFast"
+  assert rep["generation"]["temperature"] == 0.7
+  # Pure JSON roundtrip helper matches dict payload.
+  assert json.loads(probe_repository_report_json(tf_dir, indent=None)) == rep
+
+  # 2. Standalone .safetensors directory without config.json succeeds non-fatally.
+  sf_only = tmp_path / "sf_only"
+  sf_only.mkdir()
+  _write_fake_safetensors(
+    sf_only / "weights.safetensors",
+    {"w": ("F16", [16, 16], 512)},
+  )
+  rep_sf = probe_repository_report(sf_only)
+  assert rep_sf["repo_kind"] == "unknown"
+  assert rep_sf["traceable_components"] == []
+  assert len(rep_sf["safetensors"]) == 1
+  assert rep_sf["safetensors"][0]["total_bytes"] == 512
+
+  # 3. GGUF-only directory succeeds non-fatally and lists .gguf files.
+  gguf_dir = tmp_path / "gguf_only"
+  gguf_dir.mkdir()
+  (gguf_dir / "tiny-q4_k_m.gguf").write_bytes(b"GGUF")
+  rep_gguf = probe_repository_report(gguf_dir)
+  assert rep_gguf["repo_kind"] == "gguf"
+  assert rep_gguf["gguf_files"] == ["tiny-q4_k_m.gguf"]
+  assert rep_gguf["traceable_components"] == []
+
+  # 4. Custom standalone config.json lacking model_type (e.g. Motubrain-style) succeeds non-fatally.
+  custom_dir = tmp_path / "custom_repo"
+  custom_dir.mkdir()
+  (custom_dir / "config.json").write_text(
+    json.dumps({"world_dim": 1024, "action_dim": 14}), encoding="utf-8"
+  )
+  _write_fake_safetensors(
+    custom_dir / "model.safetensors",
+    {"world.proj.weight": ("BF16", [8, 8], 128)},
+  )
+  rep_custom = probe_repository_report(custom_dir)
+  assert rep_custom["repo_kind"] == "transformers"
+  assert rep_custom["missing_model_type_keys"] == ["action_dim", "world_dim"]
+  assert rep_custom["traceable_components"] == []
+  assert rep_custom["safetensors"][0]["total_bytes"] == 128
+
+  # 5. Diffusers multi-component pipeline inspects per-component safetensors subdirs.
+  diff_dir = tmp_path / "diff_mini"
+  (diff_dir / "transformer").mkdir(parents=True)
+  (diff_dir / "vae").mkdir(parents=True)
+  (diff_dir / "model_index.json").write_text(
+    json.dumps({
+      "_class_name": "FluxPipeline",
+      "transformer": ["diffusers", "FluxTransformer2DModel"],
+      "vae": ["diffusers", "AutoencoderKL"],
+    }),
+    encoding="utf-8",
+  )
+  _write_fake_safetensors(
+    diff_dir / "transformer" / "diffusion_pytorch_model.safetensors",
+    {"proj.weight": ("BF16", [8, 8], 128)},
+  )
+  _write_fake_safetensors(
+    diff_dir / "vae" / "diffusion_pytorch_model.safetensors",
+    {"conv.weight": ("F32", [4, 4], 64)},
+  )
+  rep_diff = probe_repository_report(diff_dir)
+  assert rep_diff["repo_kind"] == "diffusers"
+  assert rep_diff["pipeline_class"] == "FluxPipeline"
+  assert set(rep_diff["traceable_components"]) >= {"transformer", "vae_encoder", "vae_decoder"}
+  sf_by_sub = {item["subdir"]: item for item in rep_diff["safetensors"]}
+  assert sf_by_sub["transformer"]["total_bytes"] == 128
+  assert sf_by_sub["vae"]["total_bytes"] == 64

@@ -146,6 +146,19 @@ pub enum RepoKind {
   Unknown,
 }
 
+impl RepoKind {
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Transformers => "transformers",
+      Self::PeftAdapter => "peft_adapter",
+      Self::Diffusers => "diffusers",
+      Self::Lerobot => "lerobot",
+      Self::Gguf => "gguf",
+      Self::Unknown => "unknown",
+    }
+  }
+}
+
 /// Cross-check status of a traced weight tensor against safetensors checkpoint headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

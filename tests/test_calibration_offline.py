@@ -877,6 +877,163 @@ def test_calibrate_script_token_detection_and_unapproved_gated_skip(
   assert row_fail["status"] == "FAIL"
 
 
+def test_calibrate_script_retries_transient_errors_and_enforces_strict_weights(
+  monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+  """T107: calibrate.py retries transient network/timeout failures only and passes --strict-weights."""
+  script_path = Path(__file__).resolve().parents[1] / "scripts" / "calibrate.py"
+  spec = importlib.util.spec_from_file_location("llm_dag_tracer_calibrate_t107", script_path)
+  assert spec is not None and spec.loader is not None
+  cal = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(cal)
+
+  # 1. --strict-weights flag gating & --retries CLI default.
+  assert "--strict-weights" in cal.build_validate_args(
+    "ir.json", allow_draft=False, strict_weights=True
+  )
+  assert "--strict-weights" not in cal.build_validate_args(
+    "ir.json", allow_draft=False, strict_weights=False
+  )
+  assert cal.parse_args([]).retries == 1
+  assert cal.parse_args(["--retries", "3"]).retries == 3
+
+  # 2. Transient classifier distinguishes network/gateway errors from deterministic failures.
+  assert cal.is_transient_network_error("HfHubHTTPError: 503 Service Unavailable") is True
+  assert cal.is_transient_network_error("HTTPError: 429 Too Many Requests") is True
+  assert cal.is_transient_network_error("ReadTimeoutError: HTTPSConnectionPool timed out") is True
+  assert cal.is_transient_network_error("ConnectionResetError: [Errno 54]") is True
+  assert cal.is_transient_network_error("403 Client Error: restricted repo") is False
+  assert cal.is_transient_network_error("ValueError: unsupported model_type") is False
+  assert cal.is_transient_network_error("GraphIR integrity violation: cycle") is False
+
+  # 3. Transient failure retries once and passes on attempt 2; validate receives --strict-weights.
+  extract_calls = 0
+  seen_validate_args: list[list[str]] = []
+  fake_ir = tmp_path / "graph_ir.json"
+  fake_ir.write_text("{}", encoding="utf-8")
+  ok_manifest = {
+    "graphs": [
+      {
+        "component": "text",
+        "mode": "prefill",
+        "export_strategy": "export_non_strict",
+        "has_dynamic_dims": False,
+        "folded": True,
+        "original_num_layers": 2,
+        "traced_num_layers": 1,
+        "summary": {"num_ops": 10, "full_param_count": 1000, "full_flops": 2000},
+        "safetensors": {"total_bytes": 2000, "missing_traced_weights_count": 0},
+        "repo_kind": "transformers",
+      }
+    ],
+    "files": {"ir": [str(fake_ir)]},
+  }
+  expected_metrics = cal.extract_graph_metrics(ok_manifest["graphs"][0])
+
+  def _flaky_run_cli(
+    _binary: Path, args: list[str], *, cwd: Path, timeout: float
+  ) -> subprocess.CompletedProcess[str]:
+    nonlocal extract_calls
+    _ = (cwd, timeout)
+    if args[0] == "validate":
+      seen_validate_args.append(list(args))
+      return subprocess.CompletedProcess(
+        args=args,
+        returncode=0,
+        stdout=json.dumps({"valid": True, "has_dynamic_dims": False}),
+        stderr="",
+      )
+    extract_calls += 1
+    if extract_calls == 1:
+      raise subprocess.TimeoutExpired(cmd=args, timeout=timeout)
+    return subprocess.CompletedProcess(
+      args=args, returncode=0, stdout=json.dumps(ok_manifest), stderr=""
+    )
+
+  monkeypatch.setattr(cal, "run_cli", _flaky_run_cli)
+  case_ok = {
+    "id": "flaky_llm",
+    "repo": "org/flaky",
+    "modality": "llm",
+    "suite": "smoke",
+    "max_missing_weights": 0,
+    "baseline": {"text:prefill": expected_metrics},
+  }
+  row_ok = cal.run_case(
+    Path("/bin/true"),
+    case_ok,
+    update_baseline=False,
+    timeout=10.0,
+    retries=1,
+    retry_backoff_s=0.0,
+  )
+  assert row_ok["status"] == "PASS"
+  assert extract_calls == 2
+  assert row_ok["attempts"] == 2
+  assert seen_validate_args and "--strict-weights" in seen_validate_args[0]
+
+  # 4. Deterministic non-transient extract error is NEVER retried.
+  det_calls = 0
+
+  def _det_fail_cli(
+    _binary: Path, args: list[str], *, cwd: Path, timeout: float
+  ) -> subprocess.CompletedProcess[str]:
+    nonlocal det_calls
+    _ = (cwd, timeout)
+    det_calls += 1
+    return subprocess.CompletedProcess(
+      args=args, returncode=1, stdout="", stderr="ValueError: unsupported architecture"
+    )
+
+  monkeypatch.setattr(cal, "run_cli", _det_fail_cli)
+  row_det = cal.run_case(
+    Path("/bin/true"),
+    case_ok,
+    update_baseline=False,
+    timeout=10.0,
+    retries=2,
+    retry_backoff_s=0.0,
+  )
+  assert row_det["status"] == "FAIL"
+  assert det_calls == 1
+
+  # 5. Baseline drift is NEVER retried (extract succeeds once, comparison fails deterministically).
+  drift_calls = 0
+
+  def _drift_cli(
+    _binary: Path, args: list[str], *, cwd: Path, timeout: float
+  ) -> subprocess.CompletedProcess[str]:
+    nonlocal drift_calls
+    _ = (cwd, timeout)
+    if args[0] == "validate":
+      return subprocess.CompletedProcess(
+        args=args,
+        returncode=0,
+        stdout=json.dumps({"valid": True, "has_dynamic_dims": False}),
+        stderr="",
+      )
+    drift_calls += 1
+    return subprocess.CompletedProcess(
+      args=args, returncode=0, stdout=json.dumps(ok_manifest), stderr=""
+    )
+
+  monkeypatch.setattr(cal, "run_cli", _drift_cli)
+  drifted_base = dict(expected_metrics)
+  drifted_base["num_ops"] = 999
+  case_drift = dict(case_ok, baseline={"text:prefill": drifted_base})
+  row_drift = cal.run_case(
+    Path("/bin/true"),
+    case_drift,
+    update_baseline=False,
+    timeout=10.0,
+    retries=2,
+    retry_backoff_s=0.0,
+  )
+  assert row_drift["status"] == "FAIL"
+  assert drift_calls == 1
+  assert any("num_ops" in err for err in row_drift["errors"])
+
+
 def test_all_estimate_op_flops_branches_against_flop_counter_mode() -> None:
   from llm_dag_tracer.schema import TensorSpec
 

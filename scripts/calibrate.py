@@ -99,11 +99,46 @@ def has_hf_auth() -> bool:
   return (Path.home() / ".cache" / "huggingface" / "token").is_file()
 
 
+_TRANSIENT_NETWORK_MARKERS: tuple[str, ...] = (
+  "429",
+  "too many requests",
+  "500 internal server error",
+  "502 bad gateway",
+  "503 service unavailable",
+  "504 gateway timeout",
+  "bad gateway",
+  "service unavailable",
+  "gateway timeout",
+  "timed out",
+  "readtimeout",
+  "connecttimeout",
+  "connection reset",
+  "connectionreseterror",
+  "connection aborted",
+  "remotedisconnected",
+  "temporary failure in name resolution",
+  "name or service not known",
+  "broken pipe",
+  "eof occurred in violation of protocol",
+  "chunkedencodingerror",
+  "proxyerror",
+  "sslerror",
+)
+
+
 def is_gated_access_denied(stderr: str) -> bool:
   low = stderr.lower()
   if "not in the authorized list" in low:
     return True
   return "restricted" in low and ("403" in low or "ask for access" in low or "gated" in low)
+
+
+def is_transient_network_error(stderr: str) -> bool:
+  """Returns True only for transient Hub/HTTP/socket errors safe to retry."""
+  if not stderr or is_gated_access_denied(stderr):
+    return False
+  low = stderr.lower()
+  return any(marker in low for marker in _TRANSIENT_NETWORK_MARKERS)
 
 
 def run_cli(
@@ -142,10 +177,14 @@ def _values_equal(expected: Any, actual: Any) -> bool:
   return expected == actual
 
 
-def build_validate_args(ir_path: str | Path, *, allow_draft: bool) -> list[str]:
+def build_validate_args(
+  ir_path: str | Path, *, allow_draft: bool, strict_weights: bool = True
+) -> list[str]:
   args = ["validate", str(ir_path), "--strict-static"]
   if not allow_draft:
     args.append("--strict-export")
+  if strict_weights:
+    args.append("--strict-weights")
   args.append("--json")
   return args
 
@@ -234,12 +273,47 @@ def select_cases(
   return selected
 
 
+def _run_extract_with_retries(
+  binary: Path,
+  cmd_args: list[str],
+  *,
+  cwd: Path,
+  timeout: float,
+  retries: int,
+  retry_backoff_s: float,
+  allow_stderr_retry: bool = True,
+) -> tuple[subprocess.CompletedProcess[str] | None, int, str | None]:
+  max_attempts = max(1, 1 + retries)
+  for attempt in range(1, max_attempts + 1):
+    try:
+      res = run_cli(binary, cmd_args, cwd=cwd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+      if attempt < max_attempts:
+        if retry_backoff_s > 0:
+          time.sleep(retry_backoff_s * attempt)
+        continue
+      return None, attempt, f"timed out after {timeout}s"
+    if (
+      res.returncode != 0
+      and allow_stderr_retry
+      and attempt < max_attempts
+      and is_transient_network_error(res.stderr)
+    ):
+      if retry_backoff_s > 0:
+        time.sleep(retry_backoff_s * attempt)
+      continue
+    return res, attempt, None
+  return None, max_attempts, "unreachable retry exhaustion"
+
+
 def run_case(
   binary: Path,
   case: dict[str, Any],
   *,
   update_baseline: bool,
   timeout: float,
+  retries: int = 1,
+  retry_backoff_s: float = 1.0,
 ) -> dict[str, Any]:
   case_id = case["id"]
   repo = case["repo"]
@@ -251,9 +325,15 @@ def run_case(
       expect_exit = int(case.get("expect_exit", 1))
       extra_args = list(case.get("args", []))
       cmd_args = ["extract", repo, "--format", "ir", "--stdout", *extra_args]
-      try:
-        res = run_cli(binary, cmd_args, cwd=tmp_dir, timeout=timeout)
-      except subprocess.TimeoutExpired:
+      res, attempts, timeout_err = _run_extract_with_retries(
+        binary,
+        cmd_args,
+        cwd=tmp_dir,
+        timeout=timeout,
+        retries=retries,
+        retry_backoff_s=retry_backoff_s,
+      )
+      if res is None:
         return {
           "id": case_id,
           "repo": repo,
@@ -261,7 +341,8 @@ def run_case(
           "suite": case["suite"],
           "status": "FAIL",
           "elapsed_s": round(time.monotonic() - started, 2),
-          "errors": [f"timed out after {timeout}s"],
+          "attempts": attempts,
+          "errors": [timeout_err or f"timed out after {timeout}s"],
         }
       errors: list[str] = []
       if res.returncode != expect_exit:
@@ -270,7 +351,7 @@ def run_case(
       for needle in case.get("expect_stderr_contains", []):
         if needle.lower() not in stderr_low:
           errors.append(f"stderr missing substring {needle!r}: {res.stderr.strip()[:240]}")
-      return {
+      row: dict[str, Any] = {
         "id": case_id,
         "repo": repo,
         "modality": case["modality"],
@@ -281,6 +362,9 @@ def run_case(
         "elapsed_s": round(time.monotonic() - started, 2),
         "errors": errors,
       }
+      if attempts > 1:
+        row["attempts"] = attempts
+      return row
 
     out_dir = tmp_dir / "out"
     cmd_args = [
@@ -294,9 +378,15 @@ def run_case(
       "--compact",
       *case.get("args", []),
     ]
-    try:
-      res = run_cli(binary, cmd_args, cwd=tmp_dir, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    res, attempts, timeout_err = _run_extract_with_retries(
+      binary,
+      cmd_args,
+      cwd=tmp_dir,
+      timeout=timeout,
+      retries=retries,
+      retry_backoff_s=retry_backoff_s,
+    )
+    if res is None:
       return {
         "id": case_id,
         "repo": repo,
@@ -304,7 +394,8 @@ def run_case(
         "suite": case["suite"],
         "status": "FAIL",
         "elapsed_s": round(time.monotonic() - started, 2),
-        "errors": [f"timed out after {timeout}s"],
+        "attempts": attempts,
+        "errors": [timeout_err or f"timed out after {timeout}s"],
       }
 
     if res.returncode != 0:
@@ -322,7 +413,7 @@ def run_case(
           "elapsed_s": round(time.monotonic() - started, 2),
           "errors": ["gated repo access not granted for current HF token"],
         }
-      return {
+      fail_row: dict[str, Any] = {
         "id": case_id,
         "repo": repo,
         "modality": case["modality"],
@@ -333,6 +424,9 @@ def run_case(
           f"extract exited {res.returncode}: {res.stderr.strip().splitlines()[-1] if res.stderr.strip() else ''}"
         ],
       }
+      if attempts > 1:
+        fail_row["attempts"] = attempts
+      return fail_row
 
     errors = []
     try:
@@ -356,7 +450,9 @@ def run_case(
     for ir_path in ir_files:
       val = run_cli(
         binary,
-        build_validate_args(ir_path, allow_draft=allow_draft),
+        build_validate_args(
+          ir_path, allow_draft=allow_draft, strict_weights=(max_missing == 0)
+        ),
         cwd=tmp_dir,
         timeout=30.0,
       )
@@ -399,7 +495,7 @@ def run_case(
       else:
         errors.extend(compare_baseline(baseline, actual_graphs))
 
-    return {
+    row_out: dict[str, Any] = {
       "id": case_id,
       "repo": repo,
       "modality": case["modality"],
@@ -409,6 +505,9 @@ def run_case(
       "graphs": actual_graphs,
       "errors": errors,
     }
+    if attempts > 1:
+      row_out["attempts"] = attempts
+    return row_out
 
 
 def _fmt_count(n: int | None) -> str:
@@ -519,6 +618,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     help="Per-case CLI timeout in seconds (default: 120).",
   )
   parser.add_argument(
+    "--retries",
+    type=int,
+    default=1,
+    help="Retries on transient network/timeout errors per case (default: 1; 0 disables retries).",
+  )
+  parser.add_argument(
     "--report-md",
     type=Path,
     default=None,
@@ -587,6 +692,7 @@ def main(argv: list[str] | None = None) -> int:
       case,
       update_baseline=args.update_baseline,
       timeout=args.timeout,
+      retries=max(0, args.retries),
     )
     results.append(row)
     tag = row["status"]

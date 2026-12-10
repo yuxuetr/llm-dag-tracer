@@ -182,7 +182,7 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 ## Calibration, Sweep & Examples
 
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).
-- **Live Hugging Face & ModelScope golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static --strict-export`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`38` public HF cases / `65` graphs across LLM, Seq2Seq, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and 9 LeRobot policies, `2` live GGUF/JAX negative checks, `7` opt-in ModelScope cases / `20` positive graphs incl. `FLUX.1-schnell` & `stable-audio-open-1.0` + `1` missing-`model_type` negative check, and `4` optional HF gated entries):
+- **Live Hugging Face & ModelScope golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static --strict-export`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`38` public HF cases / `65` graphs across LLM, Seq2Seq, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and 9 LeRobot policies, `2` live GGUF/JAX negative checks, `7` opt-in ModelScope cases / `20` positive graphs incl. `FLUX.1-schnell` & `stable-audio-open-1.0` + `1` missing-`model_type` negative check, and `4` locked HF gated cases / `17` graphs):
   ```bash
   python3 scripts/calibrate.py --suite smoke       # fast cross-modality HF gate
   python3 scripts/calibrate.py --suite full        # full 40-case ungated HF calibration
@@ -202,7 +202,7 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
   uv run python scripts/sweep_transformers.py --family vlm --component text --mode decode --granularity module --cache-len 8 --subprocess --workers 6
   uv run python scripts/sweep_transformers.py --family vision --granularity module --subprocess --workers 6 --check-fold-parity --parity-max-layers 24
   ```
-- **Gated HF calibration note**: the 4 gated entries in `calibration/hf_matrix.json` (`SD3.5-large` and `Llama-3.1-8B-Instruct` locked; `FLUX.1-schnell` and `stable-audio-open-1.0` also locked via ModelScope mirrors) auto-detect `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_HUB_READ_TOKEN` (and `~/.cache/huggingface/token`), gracefully skipping unapproved `baseline=null` gated repos until access is granted on Hugging Face.
+- **Gated HF calibration note**: all 4 gated entries in `calibration/hf_matrix.json` (`FLUX.1-schnell`, `SD3.5-large`, `stable-audio-open-1.0`, and `Llama-3.1-8B-Instruct` — `17` graphs, verified 100% identical to their ModelScope mirrors) auto-detect `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_HUB_READ_TOKEN` (and `~/.cache/huggingface/token`), skipping cleanly when no token is configured.
 
 ## License
 

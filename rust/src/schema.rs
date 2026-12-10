@@ -3,7 +3,7 @@
 //! Every struct enforces `#[serde(deny_unknown_fields)]` so any unannounced field
 //! addition or rename on the Python side surfaces immediately as a contract error.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -780,17 +780,47 @@ impl GraphIr {
       });
     }
 
-    let mut node_by_id: HashMap<&str, &OpNode> = HashMap::with_capacity(self.nodes.len());
+    let mut node_idx_by_id: HashMap<&str, usize> = HashMap::with_capacity(self.nodes.len());
     let mut op_count = 0usize;
-    for node in &self.nodes {
-      if node_by_id.insert(node.id.as_str(), node).is_some() {
+    let mut computed_op_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut traced_flops_sum = 0u64;
+    let mut scaled_flops_sum = 0u64;
+    let mut traced_act_bytes_sum = 0u64;
+    let mut scaled_act_bytes_sum = 0u64;
+    let mut all_ops_have_repeat = false;
+
+    for (idx, node) in self.nodes.iter().enumerate() {
+      if node_idx_by_id.insert(node.id.as_str(), idx).is_some() {
         return Err(TracerError::IntegrityViolation(format!(
           "duplicate node id '{}'",
           node.id
         )));
       }
       if node.kind == NodeKind::Op {
+        if op_count == 0 {
+          all_ops_have_repeat = true;
+        }
         op_count += 1;
+        *computed_op_counts.entry(node.op.as_str()).or_insert(0) += 1;
+        traced_flops_sum = traced_flops_sum.saturating_add(node.flops);
+        traced_act_bytes_sum = traced_act_bytes_sum.saturating_add(node.activation_bytes);
+        match node.repeat_count {
+          Some(0) => {
+            return Err(TracerError::IntegrityViolation(format!(
+              "op node '{}' has repeat_count == 0",
+              node.id
+            )));
+          }
+          Some(rep) => {
+            let rep_u64 = rep as u64;
+            scaled_flops_sum = scaled_flops_sum.saturating_add(node.flops.saturating_mul(rep_u64));
+            scaled_act_bytes_sum =
+              scaled_act_bytes_sum.saturating_add(node.activation_bytes.saturating_mul(rep_u64));
+          }
+          None => {
+            all_ops_have_repeat = false;
+          }
+        }
       }
     }
 
@@ -823,27 +853,37 @@ impl GraphIr {
         self.summary.full_param_count
       )));
     }
+    if let Some(excl) = self.summary.active_param_count_excl_embedding
+      && excl > self.summary.full_param_count
+    {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.active_param_count_excl_embedding ({excl}) > summary.full_param_count ({})",
+        self.summary.full_param_count
+      )));
+    }
+    if let Some(incl) = self.summary.active_param_count_incl_embedding
+      && incl > self.summary.full_param_count
+    {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.active_param_count_incl_embedding ({incl}) > summary.full_param_count ({})",
+        self.summary.full_param_count
+      )));
+    }
+    if let (Some(excl), Some(incl)) = (
+      self.summary.active_param_count_excl_embedding,
+      self.summary.active_param_count_incl_embedding,
+    ) && excl > incl
+    {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.active_param_count_excl_embedding ({excl}) > summary.active_param_count_incl_embedding ({incl})"
+      )));
+    }
 
-    let mut all_ops_have_repeat = op_count > 0;
-    let mut scaled_flops_sum = 0u64;
-    for node in &self.nodes {
-      if node.kind == NodeKind::Op {
-        match node.repeat_count {
-          Some(0) => {
-            return Err(TracerError::IntegrityViolation(format!(
-              "op node '{}' has repeat_count == 0",
-              node.id
-            )));
-          }
-          Some(rep) => {
-            scaled_flops_sum =
-              scaled_flops_sum.saturating_add(node.flops.saturating_mul(rep as u64));
-          }
-          None => {
-            all_ops_have_repeat = false;
-          }
-        }
-      }
+    if traced_flops_sum != self.summary.traced_flops {
+      return Err(TracerError::IntegrityViolation(format!(
+        "sum(node.flops) ({traced_flops_sum}) != summary.traced_flops ({})",
+        self.summary.traced_flops
+      )));
     }
     if all_ops_have_repeat && scaled_flops_sum != self.summary.full_flops {
       return Err(TracerError::IntegrityViolation(format!(
@@ -851,8 +891,86 @@ impl GraphIr {
         self.summary.full_flops
       )));
     }
+    if traced_act_bytes_sum != self.summary.traced_activation_bytes {
+      return Err(TracerError::IntegrityViolation(format!(
+        "sum(node.activation_bytes) ({traced_act_bytes_sum}) != summary.traced_activation_bytes ({})",
+        self.summary.traced_activation_bytes
+      )));
+    }
+    if all_ops_have_repeat && scaled_act_bytes_sum != self.summary.full_activation_bytes {
+      return Err(TracerError::IntegrityViolation(format!(
+        "sum(node.activation_bytes * node.repeat_count) ({scaled_act_bytes_sum}) != summary.full_activation_bytes ({})",
+        self.summary.full_activation_bytes
+      )));
+    }
+    let op_counts_match = self.summary.op_counts.len() == computed_op_counts.len()
+      && self
+        .summary
+        .op_counts
+        .iter()
+        .all(|(op, &cnt)| computed_op_counts.get(op.as_str()).copied() == Some(cnt));
+    if !op_counts_match {
+      return Err(TracerError::IntegrityViolation(format!(
+        "summary.op_counts ({:?}) != traced op counts ({:?})",
+        self.summary.op_counts, computed_op_counts
+      )));
+    }
 
-    let weight_ids: HashSet<&str> = self.weights.iter().map(|w| w.id.as_str()).collect();
+    if let Some(kv) = &self.summary.kv_cache
+      && !kv.per_layer_elems_per_token.is_empty()
+    {
+      let per_layer_sum = kv
+        .per_layer_elems_per_token
+        .iter()
+        .copied()
+        .fold(0u64, u64::saturating_add);
+      if per_layer_sum != kv.total_elems_per_token {
+        return Err(TracerError::IntegrityViolation(format!(
+          "summary.kv_cache per_layer_elems_per_token sum ({per_layer_sum}) != total_elems_per_token ({})",
+          kv.total_elems_per_token
+        )));
+      }
+    }
+
+    for mapping in &self.layer_folding.mappings {
+      if mapping.repeat_count == 0 {
+        return Err(TracerError::IntegrityViolation(format!(
+          "layer_folding mapping '{}' has repeat_count == 0",
+          mapping.archetype
+        )));
+      }
+      if mapping.original_layer_indices.len() != mapping.repeat_count {
+        return Err(TracerError::IntegrityViolation(format!(
+          "layer_folding mapping '{}' original_layer_indices.len() ({}) != repeat_count ({})",
+          mapping.archetype,
+          mapping.original_layer_indices.len(),
+          mapping.repeat_count
+        )));
+      }
+    }
+
+    let mut weight_ids: HashSet<&str> = HashSet::with_capacity(self.weights.len());
+    for weight in &self.weights {
+      if !weight_ids.insert(weight.id.as_str()) {
+        return Err(TracerError::IntegrityViolation(format!(
+          "duplicate weight id '{}'",
+          weight.id
+        )));
+      }
+      if !weight.shape.iter().any(|&d| d < 0) {
+        let mut prod = 1u64;
+        for &dim in &weight.shape {
+          prod = prod.saturating_mul(dim as u64);
+        }
+        if prod != weight.numel {
+          return Err(TracerError::IntegrityViolation(format!(
+            "weight '{}' ({}) numel ({}) != prod(shape {:?}) ({prod})",
+            weight.id, weight.fqn, weight.numel, weight.shape
+          )));
+        }
+      }
+    }
+
     for node in &self.nodes {
       for input in &node.inputs {
         if let Some(wid) = &input.weight_id
@@ -866,19 +984,24 @@ impl GraphIr {
       }
     }
 
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
+    let mut in_degree: Vec<usize> = vec![0usize; self.nodes.len()];
+
     for edge in &self.edges {
-      let src = node_by_id.get(edge.src_node.as_str()).ok_or_else(|| {
+      let &src_idx = node_idx_by_id.get(edge.src_node.as_str()).ok_or_else(|| {
         TracerError::IntegrityViolation(format!(
           "edge references missing src_node '{}'",
           edge.src_node
         ))
       })?;
-      let dst = node_by_id.get(edge.dst_node.as_str()).ok_or_else(|| {
+      let &dst_idx = node_idx_by_id.get(edge.dst_node.as_str()).ok_or_else(|| {
         TracerError::IntegrityViolation(format!(
           "edge references missing dst_node '{}'",
           edge.dst_node
         ))
       })?;
+      let src = &self.nodes[src_idx];
+      let dst = &self.nodes[dst_idx];
 
       let src_tensor = src.outputs.get(edge.src_port).ok_or_else(|| {
         TracerError::IntegrityViolation(format!(
@@ -907,6 +1030,63 @@ impl GraphIr {
         return Err(TracerError::IntegrityViolation(format!(
           "edge {}[{}] -> {}[{}] shape/dtype mismatch with consumer",
           edge.src_node, edge.src_port, edge.dst_node, edge.dst_port
+        )));
+      }
+
+      adj[src_idx].push(dst_idx);
+      in_degree[dst_idx] = in_degree[dst_idx].saturating_add(1);
+    }
+
+    // Verify DAG acyclicity via Kahn's topological sort (O(V + E), non-recursive).
+    let mut queue: VecDeque<usize> = in_degree
+      .iter()
+      .enumerate()
+      .filter_map(|(idx, &deg)| (deg == 0).then_some(idx))
+      .collect();
+    let mut visited = 0usize;
+    while let Some(u) = queue.pop_front() {
+      visited += 1;
+      for &v in &adj[u] {
+        in_degree[v] = in_degree[v].saturating_sub(1);
+        if in_degree[v] == 0 {
+          queue.push_back(v);
+        }
+      }
+    }
+    if visited != self.nodes.len() {
+      return Err(TracerError::IntegrityViolation(format!(
+        "graph contains a cycle (visited {visited}/{} nodes; not a DAG)",
+        self.nodes.len()
+      )));
+    }
+
+    if let Some(sf) = self
+      .enrichment
+      .as_ref()
+      .and_then(|e| e.safetensors.as_ref())
+      && sf.all_shards_parsed
+      && !sf.dtype_breakdown.is_empty()
+    {
+      let dt_bytes_sum = sf
+        .dtype_breakdown
+        .iter()
+        .map(|d| d.bytes)
+        .fold(0u64, u64::saturating_add);
+      if dt_bytes_sum != sf.total_bytes {
+        return Err(TracerError::IntegrityViolation(format!(
+          "enrichment.safetensors.dtype_breakdown bytes sum ({dt_bytes_sum}) != total_bytes ({})",
+          sf.total_bytes
+        )));
+      }
+      let dt_tensors_sum = sf
+        .dtype_breakdown
+        .iter()
+        .map(|d| d.tensor_count)
+        .fold(0usize, usize::saturating_add);
+      if dt_tensors_sum != sf.total_tensors {
+        return Err(TracerError::IntegrityViolation(format!(
+          "enrichment.safetensors.dtype_breakdown tensor_count sum ({dt_tensors_sum}) != total_tensors ({})",
+          sf.total_tensors
         )));
       }
     }
@@ -1261,10 +1441,254 @@ mod tests {
     let mut bad_flops = sample_ir();
     bad_flops.nodes[1].flops = 100;
     bad_flops.nodes[1].repeat_count = Some(2);
+    bad_flops.summary.traced_flops = 100;
     bad_flops.summary.full_flops = 100;
     let err = bad_flops
       .validate_invariants()
       .expect_err("non-conserving full_flops must fail");
     assert!(err.to_string().contains("full_flops"));
+  }
+
+  #[test]
+  fn validate_invariants_enforces_dag_conservation_and_audit_rules() {
+    // 1. Cycle rejection (op_0 <-> op_1 with valid tensor port contracts).
+    let mut cyclic = sample_ir();
+    let act = TensorSpec {
+      name: "h".to_owned(),
+      shape: vec![1, 16, 64],
+      dtype: "bfloat16".to_owned(),
+      role: TensorRole::Activation,
+      weight_id: None,
+      source_node_id: None,
+      source_output_index: None,
+    };
+    cyclic.nodes[1].inputs.push(act.clone());
+    cyclic.nodes.push(OpNode {
+      id: "op_1".to_owned(),
+      kind: NodeKind::Op,
+      op: "nn.Linear".to_owned(),
+      label: "loop_proj".to_owned(),
+      namespace: String::new(),
+      module_class: Some("Linear".to_owned()),
+      fx_name: "loop_proj".to_owned(),
+      source_file: String::new(),
+      source_line: 0,
+      inputs: vec![act.clone()],
+      outputs: vec![act.clone()],
+      attrs: BTreeMap::new(),
+      flops: 0,
+      activation_bytes: 0,
+      repeat_count: Some(1),
+    });
+    cyclic.edges.push(Edge {
+      src_node: "op_0".to_owned(),
+      src_port: 0,
+      dst_node: "op_1".to_owned(),
+      dst_port: 0,
+      shape: vec![1, 16, 64],
+      dtype: "bfloat16".to_owned(),
+      name: "fwd".to_owned(),
+    });
+    cyclic.edges.push(Edge {
+      src_node: "op_1".to_owned(),
+      src_port: 0,
+      dst_node: "op_0".to_owned(),
+      dst_port: 2,
+      shape: vec![1, 16, 64],
+      dtype: "bfloat16".to_owned(),
+      name: "back".to_owned(),
+    });
+    cyclic.summary.num_nodes = cyclic.nodes.len();
+    cyclic.summary.num_ops = 2;
+    cyclic.summary.num_edges = cyclic.edges.len();
+    cyclic.summary.op_counts.insert("nn.Linear".to_owned(), 1);
+    let err = cyclic
+      .validate_invariants()
+      .expect_err("cyclic graph must fail");
+    assert!(err.to_string().contains("cycle"), "got: {err}");
+
+    // 2. traced_flops conservation.
+    let mut bad_traced_flops = sample_ir();
+    bad_traced_flops.nodes[1].flops = 500;
+    bad_traced_flops.summary.full_flops = 500;
+    bad_traced_flops.summary.traced_flops = 400;
+    let err = bad_traced_flops
+      .validate_invariants()
+      .expect_err("traced_flops mismatch must fail");
+    assert!(err.to_string().contains("traced_flops"), "got: {err}");
+
+    // 3. traced_activation_bytes & full_activation_bytes conservation.
+    let mut bad_traced_act = sample_ir();
+    bad_traced_act.summary.traced_activation_bytes = 1024;
+    let err = bad_traced_act
+      .validate_invariants()
+      .expect_err("traced_activation_bytes mismatch must fail");
+    assert!(
+      err.to_string().contains("traced_activation_bytes"),
+      "got: {err}"
+    );
+
+    let mut bad_full_act = sample_ir();
+    bad_full_act.nodes[1].repeat_count = Some(2);
+    bad_full_act.summary.full_activation_bytes = 2048;
+    let err = bad_full_act
+      .validate_invariants()
+      .expect_err("full_activation_bytes mismatch must fail");
+    assert!(
+      err.to_string().contains("full_activation_bytes"),
+      "got: {err}"
+    );
+
+    // 4. op_counts conservation.
+    let mut bad_ops = sample_ir();
+    bad_ops.summary.op_counts = BTreeMap::from([("nn.Linear".to_owned(), 1)]);
+    let err = bad_ops
+      .validate_invariants()
+      .expect_err("op_counts mismatch must fail");
+    assert!(err.to_string().contains("op_counts"), "got: {err}");
+
+    // 5. Duplicate weight id & static WeightSpec.numel == prod(shape).
+    let mut dup_w = sample_ir();
+    let cloned_w = dup_w.weights[0].clone();
+    dup_w.weights.push(cloned_w);
+    let err = dup_w
+      .validate_invariants()
+      .expect_err("duplicate weight id must fail");
+    assert!(err.to_string().contains("duplicate weight"), "got: {err}");
+
+    let mut bad_numel = sample_ir();
+    bad_numel.weights[0].numel = 100;
+    let err = bad_numel
+      .validate_invariants()
+      .expect_err("static weight numel mismatch must fail");
+    assert!(err.to_string().contains("numel"), "got: {err}");
+
+    let mut dyn_weight = sample_ir();
+    dyn_weight.weights[0].shape = vec![-1, 64];
+    dyn_weight.weights[0].numel = 0;
+    dyn_weight
+      .validate_invariants()
+      .expect("dynamic weight shape skips static product check");
+
+    // 6. active_param_count ordering.
+    let mut bad_active_order = sample_ir();
+    bad_active_order.summary.active_param_count_excl_embedding = Some(40_000);
+    bad_active_order.summary.active_param_count_incl_embedding = Some(30_000);
+    let err = bad_active_order
+      .validate_invariants()
+      .expect_err("excl > incl must fail");
+    assert!(err.to_string().contains("active_param_count"), "got: {err}");
+
+    let mut bad_active_bound = sample_ir();
+    bad_active_bound.summary.active_param_count_incl_embedding = Some(100_000);
+    let err = bad_active_bound
+      .validate_invariants()
+      .expect_err("incl > full_param_count must fail");
+    assert!(err.to_string().contains("active_param_count"), "got: {err}");
+
+    let mut good_active = sample_ir();
+    good_active.summary.active_param_count_excl_embedding = Some(10_000);
+    good_active.summary.active_param_count_incl_embedding = Some(65_536);
+    good_active
+      .validate_invariants()
+      .expect("valid active param counts pass");
+
+    // 7. kv_cache per-layer sum conservation.
+    let mut bad_kv = sample_ir();
+    bad_kv.summary.kv_cache = Some(KvCacheSummary {
+      cache_kind: KvCacheKind::StandardKv,
+      total_elems_per_token: 200,
+      total_bytes_per_token: 400,
+      per_layer_elems_per_token: vec![128, 128],
+      fixed_state_bytes: 0,
+    });
+    let err = bad_kv
+      .validate_invariants()
+      .expect_err("kv_cache per-layer sum mismatch must fail");
+    assert!(err.to_string().contains("kv_cache"), "got: {err}");
+
+    // 8. layer_folding mapping repeat_count & original_layer_indices length.
+    let mut bad_fold_zero = sample_ir();
+    bad_fold_zero.layer_folding.mappings[0].repeat_count = 0;
+    let err = bad_fold_zero
+      .validate_invariants()
+      .expect_err("repeat_count == 0 in mapping must fail");
+    assert!(err.to_string().contains("layer_folding"), "got: {err}");
+
+    let mut bad_fold_len = sample_ir();
+    bad_fold_len.layer_folding.mappings[0].repeat_count = 3;
+    let err = bad_fold_len
+      .validate_invariants()
+      .expect_err("original_layer_indices len mismatch must fail");
+    assert!(err.to_string().contains("layer_folding"), "got: {err}");
+
+    // 9. safetensors.dtype_breakdown conservation when all_shards_parsed == true.
+    let make_enr = |all_parsed: bool, dt_bytes: u64, dt_tensors: usize| RepoEnrichment {
+      repo_kind: RepoKind::Transformers,
+      source: "unit/test".to_owned(),
+      files_loaded: vec!["model.safetensors".to_owned()],
+      pipeline_class: None,
+      diffusers_components: BTreeMap::new(),
+      safetensors: Some(SafetensorsAudit {
+        sharded: !all_parsed,
+        num_shards: if all_parsed { 1 } else { 4 },
+        parsed_shards: 1,
+        all_shards_parsed: all_parsed,
+        total_tensors: 2,
+        total_params: 65536,
+        total_bytes: 131072,
+        index_total_size: None,
+        index_size_mismatch_ratio: None,
+        dtype_breakdown: vec![SafetensorsDtypeStat {
+          dtype: "bfloat16".to_owned(),
+          tensor_count: dt_tensors,
+          param_count: 65536,
+          bytes: dt_bytes,
+        }],
+        matched_traced_weights: 1,
+        fused_or_packed_traced_weights: 0,
+        tied_traced_weights: 0,
+        missing_traced_weights: vec![],
+        quant_aux_tensor_count: 0,
+        extra_layer_indices: vec![],
+        extra_layer_stats: vec![],
+        extra_key_prefixes: BTreeMap::new(),
+        sample_extra_keys: vec![],
+        checkpoint_prefix: String::new(),
+        lm_head_tied: None,
+        format_metadata: BTreeMap::new(),
+      }),
+      preprocessor: None,
+      video_preprocessor: None,
+      generation: None,
+      tokenizer: None,
+      adapter: None,
+    };
+
+    let mut bad_sf_bytes = sample_ir();
+    bad_sf_bytes.enrichment = Some(make_enr(true, 999, 2));
+    let err = bad_sf_bytes
+      .validate_invariants()
+      .expect_err("all_shards_parsed dtype_breakdown bytes mismatch must fail");
+    assert!(err.to_string().contains("dtype_breakdown"), "got: {err}");
+
+    let mut bad_sf_tensors = sample_ir();
+    bad_sf_tensors.enrichment = Some(make_enr(true, 131072, 1));
+    let err = bad_sf_tensors
+      .validate_invariants()
+      .expect_err("all_shards_parsed dtype_breakdown tensor_count mismatch must fail");
+    assert!(err.to_string().contains("dtype_breakdown"), "got: {err}");
+
+    let mut partial_sf = sample_ir();
+    partial_sf.enrichment = Some(make_enr(false, 65536, 1));
+    partial_sf
+      .validate_invariants()
+      .expect("partial-shard safetensors allows subset dtype_breakdown");
+
+    let mut good_sf = sample_ir();
+    good_sf.enrichment = Some(make_enr(true, 131072, 2));
+    good_sf
+      .validate_invariants()
+      .expect("conserving all_shards_parsed dtype_breakdown passes");
   }
 }

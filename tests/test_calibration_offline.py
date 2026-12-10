@@ -837,6 +837,46 @@ def test_calibrate_script_locks_v013_metrics_and_strict_export() -> None:
   ]
 
 
+def test_calibrate_script_token_detection_and_unapproved_gated_skip(
+  monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+  script_path = Path(__file__).resolve().parents[1] / "scripts" / "calibrate.py"
+  spec = importlib.util.spec_from_file_location("llm_dag_tracer_calibrate_t94", script_path)
+  assert spec is not None and spec.loader is not None
+  cal = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(cal)
+
+  for var in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_READ_TOKEN"):
+    monkeypatch.delenv(var, raising=False)
+  monkeypatch.setenv("HOME", str(tmp_path))
+  assert cal.has_hf_auth() is False
+
+  monkeypatch.setenv("HUGGINGFACE_HUB_READ_TOKEN", "hf_read_demo")
+  assert cal.has_hf_auth() is True
+
+  assert cal.is_gated_access_denied(
+    "Access to model black-forest-labs/FLUX.1-schnell is restricted and you are not in the authorized list."
+  )
+  assert not cal.is_gated_access_denied("error: unrelated export failure")
+
+  def _fake_403(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(
+      args=["llm-dag-tracer"],
+      returncode=1,
+      stdout="",
+      stderr="Access to model org/gated is restricted and you are not in the authorized list.",
+    )
+
+  monkeypatch.setattr(cal, "run_cli", _fake_403)
+  uncaptured = {"id": "g1", "repo": "org/gated", "modality": "diffusion", "suite": "gated", "baseline": None}
+  row_skip = cal.run_case(Path("/bin/true"), uncaptured, update_baseline=False, timeout=10.0)
+  assert row_skip["status"] == "SKIP"
+
+  locked = {"id": "g2", "repo": "org/gated", "modality": "diffusion", "suite": "gated", "baseline": {"text:prefill": {}}}
+  row_fail = cal.run_case(Path("/bin/true"), locked, update_baseline=False, timeout=10.0)
+  assert row_fail["status"] == "FAIL"
+
+
 def test_all_estimate_op_flops_branches_against_flop_counter_mode() -> None:
   from llm_dag_tracer.schema import TensorSpec
 

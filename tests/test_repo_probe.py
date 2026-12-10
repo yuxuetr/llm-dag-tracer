@@ -831,3 +831,99 @@ def test_modelscope_source_parsing_probe_range_read_and_missing_model_type(
   )
   with pytest.raises(ValueError, match=r"model_type.*trace_nn_module"):
     trace_model(custom_dir, seq_len=4)
+
+
+def test_hub_token_env_resolution_and_auth_headers(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  from llm_dag_tracer import meta_loader as ml
+  from llm_dag_tracer import repo_probe as rp
+
+  for var in (
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "HUGGINGFACE_HUB_READ_TOKEN",
+    "MODELSCOPE_API_TOKEN",
+    "MODELSCOPE_READ_TOKEN",
+  ):
+    monkeypatch.delenv(var, raising=False)
+
+  assert rp.resolve_hf_token() is None
+  assert rp.resolve_modelscope_token() is None
+
+  # HF precedence: HF_TOKEN > HUGGING_FACE_HUB_TOKEN > HUGGINGFACE_HUB_READ_TOKEN
+  monkeypatch.setenv("HUGGINGFACE_HUB_READ_TOKEN", "  hf_read_tok  ")
+  assert rp.resolve_hf_token() == "hf_read_tok"
+  monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", "hf_legacy_tok")
+  assert rp.resolve_hf_token() == "hf_legacy_tok"
+  monkeypatch.setenv("HF_TOKEN", "hf_primary_tok")
+  assert rp.resolve_hf_token() == "hf_primary_tok"
+  monkeypatch.setenv("HF_TOKEN", "   ")
+  assert rp.resolve_hf_token() == "hf_legacy_tok"
+
+  # ModelScope precedence: MODELSCOPE_API_TOKEN > MODELSCOPE_READ_TOKEN
+  monkeypatch.setenv("MODELSCOPE_READ_TOKEN", "  ms_read_tok ")
+  assert rp.resolve_modelscope_token() == "ms_read_tok"
+  monkeypatch.setenv("MODELSCOPE_API_TOKEN", "ms_api_tok")
+  assert rp.resolve_modelscope_token() == "ms_api_tok"
+
+  # Verify HF token is forwarded into HfApi, hf_hub_download, and AutoConfig.from_pretrained.
+  monkeypatch.delenv("HF_TOKEN", raising=False)
+  monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+  seen_hf_api_tokens: list[object] = []
+  seen_dl_tokens: list[object] = []
+  seen_autoconfig_tokens: list[object] = []
+
+  class _FakeApi:
+    def __init__(self, *, token: object = None) -> None:
+      seen_hf_api_tokens.append(token)
+
+    def list_repo_files(self, _repo_id: str) -> list[str]:
+      return ["config.json"]
+
+  def _fake_download(*, repo_id: str, filename: str, token: object = None) -> str:
+    _ = repo_id, filename
+    seen_dl_tokens.append(token)
+    raise OSError("stop after capturing token")
+
+  monkeypatch.setattr(rp, "HfApi", _FakeApi)
+  monkeypatch.setattr(rp, "hf_hub_download", _fake_download)
+  probe = rp.probe_repository("org/gated-demo")
+  assert probe.repo_kind == "transformers"
+  assert seen_hf_api_tokens == ["hf_read_tok"]
+  assert seen_dl_tokens == ["hf_read_tok"]
+
+  def _fake_from_pretrained(source: str, **kwargs: object) -> object:
+    _ = source
+    seen_autoconfig_tokens.append(kwargs.get("token"))
+    return Qwen2Config(hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2, vocab_size=64)
+
+  monkeypatch.setattr(ml.AutoConfig, "from_pretrained", staticmethod(_fake_from_pretrained))
+  cfg, model_id = ml.load_config("org/gated-demo")
+  assert model_id == "org/gated-demo"
+  assert cfg.model_type == "qwen2"
+  assert seen_autoconfig_tokens == ["hf_read_tok"]
+
+  # Verify ModelScope Authorization Bearer header is attached and merged with Range headers.
+  seen_ms_headers: list[dict[str, str] | None] = []
+  sf_header = json.dumps({"w": {"dtype": "BF16", "shape": [2], "data_offsets": [0, 4]}}).encode("utf-8")
+  sf_prefix = struct.pack("<Q", len(sf_header)) + sf_header
+
+  def _fake_ms_get(url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0) -> bytes:
+    _ = timeout
+    seen_ms_headers.append(headers)
+    if "repo/files" in url:
+      return json.dumps({"Data": {"Files": [{"Name": "model.safetensors", "Path": "model.safetensors", "Type": "blob"}]}}).encode("utf-8")
+    rng = (headers or {}).get("Range", "")
+    start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+    return sf_prefix[int(start_s) : int(end_s) + 1]
+
+  monkeypatch.setattr(rp, "_http_get_bytes", _fake_ms_get)
+  rp._list_modelscope_files("org/ms-private", "master")
+  rp._read_modelscope_safetensors_header("org/ms-private", "master", "model.safetensors")
+  assert len(seen_ms_headers) == 3
+  assert seen_ms_headers[0] == {"Authorization": "Bearer ms_api_tok"}
+  assert seen_ms_headers[1] == {"Authorization": "Bearer ms_api_tok", "Range": "bytes=0-7"}
+  assert seen_ms_headers[2] is not None
+  assert seen_ms_headers[2]["Authorization"] == "Bearer ms_api_tok"
+  assert seen_ms_headers[2]["Range"].startswith("bytes=8-")

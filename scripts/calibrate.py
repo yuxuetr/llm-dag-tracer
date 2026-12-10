@@ -90,6 +90,22 @@ def isolated_env() -> dict[str, str]:
   return {k: v for k, v in os.environ.items() if k not in STRIPPED_ENV_VARS}
 
 
+def has_hf_auth() -> bool:
+  """Returns True when any HF auth token env var or local cached token file is present."""
+  for var in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_READ_TOKEN"):
+    val = os.environ.get(var)
+    if val and val.strip():
+      return True
+  return (Path.home() / ".cache" / "huggingface" / "token").is_file()
+
+
+def is_gated_access_denied(stderr: str) -> bool:
+  low = stderr.lower()
+  if "not in the authorized list" in low:
+    return True
+  return "restricted" in low and ("403" in low or "ask for access" in low or "gated" in low)
+
+
 def run_cli(
   binary: Path,
   args: list[str],
@@ -292,6 +308,20 @@ def run_case(
       }
 
     if res.returncode != 0:
+      if (
+        case["suite"] == "gated"
+        and not case.get("baseline")
+        and is_gated_access_denied(res.stderr)
+      ):
+        return {
+          "id": case_id,
+          "repo": repo,
+          "modality": case["modality"],
+          "suite": case["suite"],
+          "status": "SKIP",
+          "elapsed_s": round(time.monotonic() - started, 2),
+          "errors": ["gated repo access not granted for current HF token"],
+        }
       return {
         "id": case_id,
         "repo": repo,
@@ -533,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
     print("No calibration cases matched filters.", file=sys.stderr)
     return 2
 
-  has_hf_token = bool(os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"))
+  has_hf_token = has_hf_auth()
   results: list[dict[str, Any]] = []
   t0 = time.monotonic()
 
@@ -546,10 +576,10 @@ def main(argv: list[str] | None = None) -> int:
         "suite": case["suite"],
         "status": "SKIP",
         "elapsed_s": 0.0,
-        "errors": ["HF_TOKEN not set"],
+        "errors": ["HF token not set (HF_TOKEN / HUGGINGFACE_HUB_READ_TOKEN)"],
       }
       results.append(row)
-      print(f"[{idx:02d}/{len(selected):02d}] SKIP {case['id']} ({case['repo']}) — HF_TOKEN unset")
+      print(f"[{idx:02d}/{len(selected):02d}] SKIP {case['id']} ({case['repo']}) — HF token unset")
       continue
 
     row = run_case(

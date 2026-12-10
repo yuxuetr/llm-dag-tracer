@@ -7,6 +7,7 @@ import concurrent.futures
 import json
 import logging
 import math
+import os
 import re
 import struct
 import urllib.parse
@@ -48,6 +49,15 @@ _MAX_FALLBACK_SHARD_WORKERS = 8
 _MODELSCOPE_HOSTS = frozenset({"modelscope.cn", "www.modelscope.cn"})
 _MODELSCOPE_SAFE_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _HTTP_USER_AGENT = "llm-dag-tracer/1.0"
+_HF_TOKEN_ENV_VARS: tuple[str, ...] = (
+  "HF_TOKEN",
+  "HUGGING_FACE_HUB_TOKEN",
+  "HUGGINGFACE_HUB_READ_TOKEN",
+)
+_MODELSCOPE_TOKEN_ENV_VARS: tuple[str, ...] = (
+  "MODELSCOPE_API_TOKEN",
+  "MODELSCOPE_READ_TOKEN",
+)
 
 _QUANT_AUX_SUFFIXES = (
   ".weight_scale_inv",
@@ -305,6 +315,36 @@ def parse_modelscope_source(model_source: str | Path) -> tuple[str, str] | None:
   return f"{owner}/{name}", revision
 
 
+def resolve_hf_token() -> str | None:
+  """Returns the first non-empty Hugging Face token from environment variables, or None."""
+  for name in _HF_TOKEN_ENV_VARS:
+    val = os.environ.get(name)
+    if val and val.strip():
+      return val.strip()
+  return None
+
+
+def resolve_modelscope_token() -> str | None:
+  """Returns the first non-empty ModelScope token from environment variables, or None."""
+  for name in _MODELSCOPE_TOKEN_ENV_VARS:
+    val = os.environ.get(name)
+    if val and val.strip():
+      return val.strip()
+  return None
+
+
+def _modelscope_headers(extra: dict[str, str] | None = None) -> dict[str, str] | None:
+  token = resolve_modelscope_token()
+  if not token and not extra:
+    return None
+  merged: dict[str, str] = {}
+  if token:
+    merged["Authorization"] = f"Bearer {token}"
+  if extra:
+    merged.update(extra)
+  return merged
+
+
 def _http_get_bytes(
   url: str,
   *,
@@ -337,7 +377,9 @@ def _fetch_modelscope_dir(
     params["Root"] = root
   query = urllib.parse.urlencode(params)
   url = f"https://modelscope.cn/api/v1/models/{repo_id}/repo/files?{query}"
-  payload = json.loads(_http_get_bytes(url, timeout=timeout).decode("utf-8"))
+  payload = json.loads(
+    _http_get_bytes(url, headers=_modelscope_headers(), timeout=timeout).decode("utf-8")
+  )
   data = payload.get("Data") if isinstance(payload, dict) else None
   files = data.get("Files") if isinstance(data, dict) else None
   if not isinstance(files, list):
@@ -400,7 +442,11 @@ def materialize_modelscope_config_dir(
   for rel in sorted(probe.files):
     if "/" in rel or not rel.endswith(suffixes) or rel.endswith(".safetensors.index.json"):
       continue
-    raw = _http_get_bytes(_modelscope_file_url(probe.source, rev, rel), timeout=timeout)
+    raw = _http_get_bytes(
+      _modelscope_file_url(probe.source, rev, rel),
+      headers=_modelscope_headers(),
+      timeout=timeout,
+    )
     (target_dir / rel).write_bytes(raw)
   return target_dir
 
@@ -446,9 +492,13 @@ def read_repo_json(
     raw = json.loads((probe.local_dir / filename).read_text(encoding="utf-8"))
   elif probe.hub == "modelscope":
     url = _modelscope_file_url(probe.source, probe.revision or "master", filename)
-    raw = json.loads(_http_get_bytes(url, timeout=timeout).decode("utf-8"))
+    raw = json.loads(
+      _http_get_bytes(url, headers=_modelscope_headers(), timeout=timeout).decode("utf-8")
+    )
   else:
-    local_path = hf_hub_download(repo_id=probe.source, filename=filename)
+    local_path = hf_hub_download(
+      repo_id=probe.source, filename=filename, token=resolve_hf_token()
+    )
     _ = timeout
     raw = json.loads(Path(local_path).read_text(encoding="utf-8"))
   return raw if isinstance(raw, dict) else None
@@ -526,7 +576,7 @@ def probe_repository(
     repo_id = str(model_source)
     revision = None
     hub = "huggingface"
-    api = HfApi()
+    api = HfApi(token=resolve_hf_token())
     repo_files = frozenset(api.list_repo_files(repo_id))
 
   kind = classify_repo_files(repo_files)
@@ -727,7 +777,9 @@ def _read_modelscope_safetensors_header(
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
   """Reads ONLY the binary JSON header prefix of a ModelScope .safetensors file via HTTP Range."""
   url = _modelscope_file_url(repo_id, revision, rel_path)
-  prefix = _http_get_bytes(url, headers={"Range": "bytes=0-7"}, timeout=timeout)
+  prefix = _http_get_bytes(
+    url, headers=_modelscope_headers({"Range": "bytes=0-7"}), timeout=timeout
+  )
   if len(prefix) < 8:
     raise ValueError(
       f"ModelScope safetensors header length prefix truncated for '{repo_id}/{rel_path}'."
@@ -739,7 +791,7 @@ def _read_modelscope_safetensors_header(
     )
   header_bytes = _http_get_bytes(
     url,
-    headers={"Range": f"bytes=8-{8 + header_len - 1}"},
+    headers=_modelscope_headers({"Range": f"bytes=8-{8 + header_len - 1}"}),
     timeout=timeout,
   )
   if len(header_bytes) < header_len:
@@ -938,7 +990,7 @@ def _load_remote_safetensors(
 ) -> _RawSafetensorsData | None:
   is_ms = probe.hub == "modelscope"
   ms_rev = probe.revision or "master"
-  api = None if is_ms else HfApi()
+  api = None if is_ms else HfApi(token=resolve_hf_token())
   clean_sub = subdir.strip("/")
   rel_prefix = f"{clean_sub}/" if clean_sub else ""
   index_name = _select_index_file(probe.files, clean_sub)
@@ -1929,7 +1981,7 @@ def load_adapter_info(
           timeout=timeout,
         )
       else:
-        api = HfApi()
+        api = HfApi(token=resolve_hf_token())
         fm = api.parse_safetensors_file_metadata(
           probe.source, "adapter_model.safetensors", timeout=timeout
         )

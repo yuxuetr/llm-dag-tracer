@@ -43,8 +43,10 @@ SUPPORTED_LEROBOT_POLICIES: frozenset[str] = frozenset({
   "smolvla",
   "pi0",
   "pi05",
+  "pi0_fast",
   "tdmpc",
   "xvla",
+  "lingbot_va",
 })
 
 _UNSUPPORTED_POLICY_REASONS: dict[str, str] = {
@@ -140,6 +142,10 @@ def _sanitize_zero_weight_config(raw: dict[str, Any]) -> dict[str, Any]:
     cleaned["load_vlm_weights"] = False
   if "compile_model" in cleaned:
     cleaned["compile_model"] = False
+  if "gradient_checkpointing" in cleaned:
+    cleaned["gradient_checkpointing"] = False
+  if str(cleaned.get("type") or "").lower() == "lingbot_va" and "attn_mode" in cleaned:
+    cleaned["attn_mode"] = "torch"
   return cleaned
 
 
@@ -169,6 +175,10 @@ def _parse_lerobot_config(raw: dict[str, Any], policy_type: str) -> Any:
     cfg.load_vlm_weights = False
   if hasattr(cfg, "compile_model"):
     cfg.compile_model = False
+  if hasattr(cfg, "gradient_checkpointing"):
+    cfg.gradient_checkpointing = False
+  if policy_type == "lingbot_va" and hasattr(cfg, "attn_mode"):
+    cfg.attn_mode = "torch"
   if hasattr(cfg, "pretrained_path"):
     cfg.pretrained_path = None
   return cfg
@@ -194,6 +204,14 @@ def _stub_smolvla_processor() -> Iterator[None]:
     yield
   finally:
     mod.AutoProcessor.from_pretrained = orig
+
+
+class _Pi0FastModelHolder(nn.Module):
+  """Holds `PI0FastPytorch` under `.model` so parameter FQNs match `PI0FastPolicy` checkpoints."""
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.model = model
 
 
 def _extract_feature_groups(
@@ -495,6 +513,75 @@ def _fold_lerobot_policy_inplace(
       mappings=mappings,
     )
 
+  if policy_type == "lingbot_va":
+    blocks = getattr(getattr(policy, "transformer", None), "blocks", None)
+    if isinstance(blocks, nn.ModuleList) and len(blocks) > 1:
+      orig = len(blocks)
+      policy.transformer.blocks = blocks[:1]
+      return LayerFoldingInfo(
+        folded=True,
+        original_num_layers=orig,
+        traced_num_layers=1,
+        mappings=[
+          LayerGroupMapping(
+            traced_layer_idx=0,
+            archetype="blocks|wan_block",
+            original_layer_indices=list(range(orig)),
+            repeat_count=orig,
+          )
+        ],
+      )
+    return LayerFoldingInfo(
+      folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+    )
+
+  if policy_type == "pi0_fast":
+    pwe = getattr(getattr(policy, "model", None), "paligemma_with_expert", None)
+    if pwe is None:
+      return LayerFoldingInfo(
+        folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+      )
+    pg_model = pwe.paligemma.model
+    vis_enc = _find_vision_encoder_layers_owner(pg_model.vision_tower)
+    lm = pg_model.language_model
+    nv = len(vis_enc.layers) if vis_enc is not None else 0
+    nl = len(lm.layers) if isinstance(getattr(lm, "layers", None), nn.ModuleList) else 0
+    if nv <= 1 and nl <= 1:
+      return LayerFoldingInfo(
+        folded=False,
+        original_num_layers=nv + nl,
+        traced_num_layers=nv + nl,
+        mappings=[],
+      )
+    mappings = []
+    if vis_enc is not None and nv > 0:
+      vis_enc.layers = vis_enc.layers[:1]
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="vision_tower/layers|vision_encoder",
+          original_layer_indices=list(range(nv)),
+          repeat_count=nv,
+        )
+      )
+    if nl > 0:
+      lm.layers = lm.layers[:1]
+      pwe.paligemma.config.text_config.num_hidden_layers = 1
+      mappings.append(
+        LayerGroupMapping(
+          traced_layer_idx=0,
+          archetype="language_model/layers|vlm_language_model",
+          original_layer_indices=list(range(nl)),
+          repeat_count=nl,
+        )
+      )
+    return LayerFoldingInfo(
+      folded=True,
+      original_num_layers=nv + nl,
+      traced_num_layers=len(mappings),
+      mappings=mappings,
+    )
+
   return LayerFoldingInfo(
     folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
   )
@@ -609,6 +696,74 @@ class _XvlaWrapper(nn.Module):
     )
 
 
+class _LingBotVaWrapper(nn.Module):
+  """Traces one video-latent step and one action step of LingBot-VA WanTransformer3DModel."""
+
+  def __init__(self, policy: nn.Module) -> None:
+    super().__init__()
+    self.m = policy
+
+  def forward(
+    self,
+    video_latents: torch.Tensor,
+    video_timesteps: torch.Tensor,
+    video_grid_id: torch.Tensor,
+    action_latents: torch.Tensor,
+    action_timesteps: torch.Tensor,
+    action_grid_id: torch.Tensor,
+    text_emb: torch.Tensor,
+  ) -> tuple[torch.Tensor, torch.Tensor]:
+    video_pred = self.m.transformer(
+      {
+        "noisy_latents": video_latents,
+        "timesteps": video_timesteps,
+        "grid_id": video_grid_id,
+        "text_emb": text_emb,
+      },
+      update_cache=0,
+      action_mode=False,
+    )
+    action_pred = self.m.transformer(
+      {
+        "noisy_latents": action_latents,
+        "timesteps": action_timesteps,
+        "grid_id": action_grid_id,
+        "text_emb": text_emb,
+      },
+      update_cache=0,
+      action_mode=True,
+    )
+    return video_pred, action_pred
+
+
+class _Pi0FastWrapper(nn.Module):
+  """Single forward pass of PI0-FAST (SigLIP vision + Gemma 2B FAST action token prediction)."""
+
+  def __init__(self, policy: nn.Module, *, num_cameras: int) -> None:
+    super().__init__()
+    self.m = policy
+    self._num_cameras = num_cameras
+
+  def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+    n_cam = self._num_cameras
+    images = list(tensors[:n_cam])
+    img_masks = list(tensors[n_cam : 2 * n_cam])
+    cursor = 2 * n_cam
+    lang_tokens = tensors[cursor]
+    lang_masks = tensors[cursor + 1]
+    fast_action_tokens = tensors[cursor + 2]
+    fast_action_masks = tensors[cursor + 3]
+    out = self.m.model.forward(
+      images,
+      img_masks,
+      lang_tokens,
+      lang_masks,
+      fast_action_tokens,
+      fast_action_masks,
+    )
+    return out["loss"]
+
+
 class _VlaFlowWrapper(nn.Module):
   """Single flow-matching forward pass for SmolVLA, Pi0, and Pi0.5."""
 
@@ -679,7 +834,7 @@ def _resolve_camera_hw(
     resize = getattr(cfg, "resize_imgs_with_padding", None)
     if isinstance(resize, (list, tuple)) and len(resize) == 2:
       return c, int(resize[0]), int(resize[1])
-  if policy_type in ("pi0", "pi05"):
+  if policy_type in ("pi0", "pi05", "pi0_fast"):
     res = getattr(cfg, "image_resolution", None)
     if isinstance(res, (list, tuple)) and len(res) == 2:
       return c, int(res[0]), int(res[1])
@@ -694,10 +849,18 @@ def _build_lerobot_metadata(
   resolved_dtype: torch.dtype,
   folding: LayerFoldingInfo,
 ) -> ModelMetadata:
+  attn_heads = getattr(cfg, "num_attention_heads", None)
+  attn_head_dim = getattr(cfg, "attention_head_dim", None)
+  wan_hidden = (
+    int(attn_heads) * int(attn_head_dim)
+    if isinstance(attn_heads, int) and isinstance(attn_head_dim, int)
+    else None
+  )
   hidden_size = (
     getattr(cfg, "dim_model", None)
     or getattr(cfg, "gpt_hidden_dim", None)
     or getattr(cfg, "hidden_size", None)
+    or wan_hidden
     or getattr(cfg, "latent_dim", None)
     or (cfg.down_dims[-1] if isinstance(getattr(cfg, "down_dims", None), (list, tuple)) and cfg.down_dims else None)
   )
@@ -705,8 +868,13 @@ def _build_lerobot_metadata(
     getattr(cfg, "n_heads", None)
     or getattr(cfg, "gpt_n_head", None)
     or getattr(cfg, "num_heads", None)
+    or attn_heads
   )
-  ffn_dim = getattr(cfg, "dim_feedforward", None) or getattr(cfg, "mlp_dim", None)
+  ffn_dim = (
+    getattr(cfg, "dim_feedforward", None)
+    or getattr(cfg, "mlp_dim", None)
+    or getattr(cfg, "ffn_dim", None)
+  )
   head_dim = (
     hidden_size // num_heads
     if isinstance(hidden_size, int) and isinstance(num_heads, int) and num_heads > 0
@@ -798,6 +966,12 @@ def prepare_lerobot_config_dict(
     cfg.device = "meta"
     with init_params_on_meta():
       policy = policy_cls(cfg).eval()
+  elif pol_type == "pi0_fast":
+    from lerobot.policies.pi0_fast.modeling_pi0_fast import PI0FastPytorch
+
+    cfg.device = "meta"
+    with init_params_on_meta():
+      policy = _Pi0FastModelHolder(PI0FastPytorch(cfg)).eval()
   else:
     with init_params_on_meta():
       policy = policy_cls(cfg).eval()
@@ -958,6 +1132,96 @@ def prepare_lerobot_config_dict(
       "timestep",
     ]
     output_names = ["predicted_action"]
+
+  elif pol_type == "lingbot_va":
+    patch_size = tuple(int(p) for p in getattr(cfg, "patch_size", (1, 2, 2)))
+    patch_f, patch_h, patch_w = patch_size[0], patch_size[1], patch_size[2]
+    in_channels = int(getattr(cfg, "in_channels", 48) or 48)
+    lva_action_dim = int(getattr(cfg, "action_dim", 30) or 30)
+    text_dim = int(getattr(cfg, "text_dim", 4096) or 4096)
+    num_frames = max(patch_f, int(getattr(cfg, "frame_chunk_size", 4) or 4))
+    if num_frames % patch_f != 0:
+      num_frames = ((num_frames + patch_f - 1) // patch_f) * patch_f
+    act_per_frame = max(1, int(getattr(cfg, "action_per_frame", 4) or 4))
+    raw_h = int(height or getattr(cfg, "height", 128) or 128)
+    raw_w = int(width or getattr(cfg, "width", 128) or 128)
+    lat_h = max(patch_h, (raw_h // 16 // patch_h) * patch_h)
+    lat_w = max(patch_w, (raw_w // 16 // patch_w) * patch_w)
+    num_video_tokens = (num_frames // patch_f) * (lat_h // patch_h) * (lat_w // patch_w)
+    num_action_tokens = num_frames * act_per_frame
+
+    video_latents = torch.empty(
+      (batch_size, in_channels, num_frames, lat_h, lat_w),
+      dtype=target_dtype,
+      device="meta",
+    )
+    video_timesteps = torch.empty((batch_size, num_frames), dtype=torch.float32, device="meta")
+    video_grid_id = torch.empty((batch_size, 3, num_video_tokens), dtype=torch.long, device="meta")
+    action_latents = torch.empty(
+      (batch_size, lva_action_dim, num_frames, act_per_frame, 1),
+      dtype=target_dtype,
+      device="meta",
+    )
+    action_timesteps = torch.empty((batch_size, num_frames), dtype=torch.float32, device="meta")
+    action_grid_id = torch.empty((batch_size, 3, num_action_tokens), dtype=torch.long, device="meta")
+    text_emb = torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta")
+    wrapper = _LingBotVaWrapper(policy)
+    example_inputs = (
+      video_latents,
+      video_timesteps,
+      video_grid_id,
+      action_latents,
+      action_timesteps,
+      action_grid_id,
+      text_emb,
+    )
+    input_names = [
+      "video_latents",
+      "video_timesteps",
+      "video_grid_id",
+      "action_latents",
+      "action_timesteps",
+      "action_grid_id",
+      "text_emb",
+    ]
+    output_names = ["video_velocity", "action_velocity"]
+
+  elif pol_type == "pi0_fast":
+    cam_list = visuals or [("observation.images.base_0_rgb", (3, 224, 224))]
+    img_dtype = torch.float32 if dtype_override is None else target_dtype
+    fast_len = max(2, min(seq_len, int(getattr(cfg, "max_action_tokens", 256) or 256)))
+    img_tensors = []
+    img_names = []
+    mask_tensors = []
+    mask_names = []
+    for k, shape in cam_list:
+      c, h, w = _resolve_camera_hw(pol_type, cfg, shape, height, width)
+      img_tensors.append(torch.empty((batch_size, c, h, w), dtype=img_dtype, device="meta"))
+      img_names.append(k)
+      mask_tensors.append(torch.empty((batch_size,), dtype=torch.bool, device="meta"))
+      mask_names.append(f"{k}_mask")
+    lang_tokens = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
+    lang_masks = torch.empty((batch_size, seq_len), dtype=torch.bool, device="meta")
+    fast_action_tokens = torch.empty((batch_size, fast_len), dtype=torch.long, device="meta")
+    fast_action_masks = torch.empty((batch_size, fast_len), dtype=torch.bool, device="meta")
+    wrapper = _Pi0FastWrapper(policy, num_cameras=len(cam_list))
+    example_inputs = (
+      *img_tensors,
+      *mask_tensors,
+      lang_tokens,
+      lang_masks,
+      fast_action_tokens,
+      fast_action_masks,
+    )
+    input_names = [
+      *img_names,
+      *mask_names,
+      "lang_tokens",
+      "lang_masks",
+      "fast_action_tokens",
+      "fast_action_masks",
+    ]
+    output_names = ["fast_ce_loss"]
 
   else:
     # SmolVLA, Pi0, and Pi0.5 share multi-camera + language + action-chunk flow matching.

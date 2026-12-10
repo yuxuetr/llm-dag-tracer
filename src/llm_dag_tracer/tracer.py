@@ -363,7 +363,7 @@ def _node_layer_scale(namespace: str, folding: LayerFoldingInfo) -> int:
     return 1
   matched = match_folded_layer_namespace(namespace)
   if matched is not None:
-    return lookup_folded_repeat(folding, matched[2], matched[0])
+    return lookup_folded_repeat(folding, matched[2], matched[0], namespace=namespace)
   return 1
 
 

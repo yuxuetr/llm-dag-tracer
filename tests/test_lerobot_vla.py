@@ -470,11 +470,11 @@ def test_lerobot_tdmpc_xvla_and_v07_policy_diagnostics(tmp_path: Path) -> None:
   assert xv_f.trace.export_strategy == "export_non_strict"
   _assert_all_static_shapes(xv_f)
 
-  # 3. Newly classified lerobot 0.7.0 policies + actionable diagnostics for groot / wall_x.
+  # 3. Newly classified lerobot 0.7.0 policies + actionable diagnostics for groot / wall_x / deferred.
   for pol, expected_msg in (
     ("groot", "trust_remote_code"),
     ("wall_x", r"lerobot\[wallx\]"),
-    ("pi0_fast", "not yet supported"),
+    ("molmoact2", "not yet supported"),
   ):
     d = tmp_path / f"diag_{pol}"
     d.mkdir()
@@ -484,3 +484,108 @@ def test_lerobot_tdmpc_xvla_and_v07_policy_diagnostics(tmp_path: Path) -> None:
     assert p.lerobot_policy_type == pol
     with pytest.raises(ValueError, match=expected_msg):
       extract_graph(d, enrich=False)
+
+
+def test_lerobot_lingbot_va_and_pi0_fast_offline_folding_parity(tmp_path: Path) -> None:
+  """Covers T96 zero-weight loaders & exact param/FLOPs folding parity for lingbot_va and pi0_fast."""
+  # 1. LingBot-VA (dual-stream WanTransformer3DModel: video + action) with exact 0-diff parity.
+  lva_dir = tmp_path / "lingbot_va_policy"
+  lva_dir.mkdir()
+  (lva_dir / "config.json").write_text(
+    json.dumps({
+      "type": "lingbot_va",
+      "patch_size": [1, 2, 2],
+      "num_attention_heads": 4,
+      "attention_head_dim": 36,
+      "in_channels": 8,
+      "out_channels": 8,
+      "action_dim": 12,
+      "text_dim": 64,
+      "freq_dim": 32,
+      "ffn_dim": 128,
+      "num_layers": 3,
+      "cross_attn_norm": True,
+      "attn_mode": "flex",
+      "dtype": "bfloat16",
+      "height": 64,
+      "width": 64,
+      "frame_chunk_size": 2,
+      "action_per_frame": 2,
+      "input_features": {
+        "observation.images.image": {"type": "VISUAL", "shape": [3, 64, 64]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [7]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  lva_probe = probe_repository(lva_dir)
+  assert lva_probe.repo_kind == "lerobot"
+  assert lva_probe.lerobot_policy_type == "lingbot_va"
+
+  lva_f = extract_graph(lva_dir, seq_len=8, fold_layers=True, enrich=False)
+  lva_u = extract_graph(lva_dir, seq_len=8, fold_layers=False, enrich=False)
+  assert lva_f.model.model_type == "lerobot_lingbot_va"
+  assert lva_f.model.component == "policy"
+  assert lva_f.layer_folding.folded is True
+  assert lva_f.layer_folding.original_num_layers == 3
+  assert lva_f.layer_folding.traced_num_layers == 1
+  assert lva_f.summary.full_param_count == lva_u.summary.full_param_count
+  assert lva_f.summary.full_flops == lva_u.summary.full_flops
+  assert lva_f.summary.full_flops > 0
+  assert [o.name for o in lva_f.outputs] == ["video_velocity", "action_velocity"]
+  assert lva_f.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(lva_f)
+
+  # 2. PI0-FAST (PaliGemma SigLIP + Gemma 2B autoregressive FAST action tokens) with zero downloads.
+  p0f_dir = tmp_path / "pi0_fast_policy"
+  p0f_dir.mkdir()
+  (p0f_dir / "config.json").write_text(
+    json.dumps({
+      "type": "pi0_fast",
+      "paligemma_variant": "gemma_2b",
+      "dtype": "bfloat16",
+      "chunk_size": 10,
+      "n_action_steps": 10,
+      "max_action_tokens": 16,
+      "image_resolution": [224, 224],
+      "gradient_checkpointing": True,
+      "compile_model": True,
+      "input_features": {
+        "observation.images.base_0_rgb": {"type": "VISUAL", "shape": [3, 224, 224]},
+        "observation.state": {"type": "STATE", "shape": [14]},
+      },
+      "output_features": {
+        "action": {"type": "ACTION", "shape": [14]},
+      },
+    }),
+    encoding="utf-8",
+  )
+  p0f_probe = probe_repository(p0f_dir)
+  assert p0f_probe.repo_kind == "lerobot"
+  assert p0f_probe.lerobot_policy_type == "pi0_fast"
+
+  p0f_f = extract_graph(p0f_dir, seq_len=8, fold_layers=True, enrich=False)
+  assert p0f_f.model.model_type == "lerobot_pi0_fast"
+  assert p0f_f.model.component == "policy"
+  assert p0f_f.layer_folding.folded is True
+  assert p0f_f.layer_folding.original_num_layers == 45  # 27 SigLIP + 18 Gemma
+  assert p0f_f.layer_folding.traced_num_layers == 2
+  assert p0f_f.summary.full_param_count > 2_500_000_000
+  assert p0f_f.summary.full_flops > 0
+  assert p0f_f.trace.export_strategy == "export_non_strict"
+  _assert_all_static_shapes(p0f_f)
+  # Verify vision_tower nodes get repeat_count=27 while language_model nodes get repeat_count=18.
+  vis_repeats = {
+    n.repeat_count
+    for n in p0f_f.nodes
+    if n.kind == "op" and "vision_tower" in n.namespace and "layers.0" in n.namespace
+  }
+  lm_repeats = {
+    n.repeat_count
+    for n in p0f_f.nodes
+    if n.kind == "op" and "language_model" in n.namespace and "layers.0" in n.namespace
+  }
+  assert vis_repeats == {27}
+  assert lm_repeats == {18}

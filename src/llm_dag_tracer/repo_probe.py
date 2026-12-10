@@ -121,8 +121,10 @@ LEROBOT_POLICY_TYPES: frozenset[str] = frozenset({
   "smolvla",
   "pi0",
   "pi05",
+  "pi0_fast",
   "tdmpc",
   "xvla",
+  "lingbot_va",
   # Additional lerobot 0.7.0 registered policies (classified, loader deferred):
   "cosmos3_edge",
   "cosmos3_nano",
@@ -136,12 +138,10 @@ LEROBOT_POLICY_TYPES: frozenset[str] = frozenset({
   "gaussian_actor",
   "groot",
   "lawam",
-  "lingbot_va",
   "lingbot_vla_v2",
   "longwam",
   "molmoact2",
   "multi_task_dit",
-  "pi0_fast",
   "vla_jepa",
   "wall_oss_05",
   "wall_x",
@@ -1542,7 +1542,7 @@ def audit_safetensors_against_ir(
   expected_count_by_token: dict[str, int] = {}
   for mapping in ir.layer_folding.mappings:
     if "|" in mapping.archetype and mapping.original_layer_indices:
-      tok = mapping.archetype.split("|", 1)[0]
+      tok = mapping.archetype.split("|", 1)[0].rsplit("/", 1)[-1]
       expected_count_by_token[tok] = max(
         expected_count_by_token.get(tok, 0),
         max(mapping.original_layer_indices) + 1,
@@ -2062,7 +2062,7 @@ def _node_repeat_scale(namespace: str, folding: LayerFoldingInfo) -> int:
     return 1
   matched = match_folded_layer_namespace(namespace)
   if matched is not None:
-    return lookup_folded_repeat(folding, matched[2], matched[0])
+    return lookup_folded_repeat(folding, matched[2], matched[0], namespace=namespace)
   return 1
 
 

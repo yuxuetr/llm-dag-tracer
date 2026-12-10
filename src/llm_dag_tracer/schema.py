@@ -192,18 +192,52 @@ def _mapping_token_prefix(archetype: str) -> str | None:
   if "|" not in archetype:
     return None
   head = archetype.split("|", 1)[0]
-  return head if head in _FOLDABLE_LAYER_TOKENS else None
+  tok = head.rsplit("/", 1)[-1]
+  return tok if tok in _FOLDABLE_LAYER_TOKENS else None
+
+
+def _mapping_path_and_token(archetype: str) -> tuple[str | None, str | None]:
+  """Extracts optional `(parent_hint, token)` from `'parent/token|...'` or `'token|...'`."""
+  if "|" not in archetype:
+    return None, None
+  head = archetype.split("|", 1)[0]
+  if "/" in head:
+    parent_hint, tok = head.rsplit("/", 1)
+    if tok in _FOLDABLE_LAYER_TOKENS:
+      return parent_hint, tok
+    return None, None
+  if head in _FOLDABLE_LAYER_TOKENS:
+    return None, head
+  return None, None
 
 
 def lookup_folded_repeat(
-  folding: LayerFoldingInfo, token: str, layer_idx: int
+  folding: LayerFoldingInfo,
+  token: str,
+  layer_idx: int,
+  namespace: str = "",
 ) -> int:
-  """Resolves exact repeat_count for (token, layer_idx), supporting multi-stack MMDiTs."""
+  """Resolves exact repeat_count for (token, layer_idx), supporting multi-stack models."""
   if not folding.folded:
     return 1
+  if namespace:
+    for m in folding.mappings:
+      parent_hint, prefix_tok = _mapping_path_and_token(m.archetype)
+      if (
+        parent_hint is not None
+        and prefix_tok == token
+        and m.traced_layer_idx == layer_idx
+        and parent_hint in namespace
+      ):
+        return m.repeat_count
   for m in folding.mappings:
-    prefix_tok = _mapping_token_prefix(m.archetype)
-    if prefix_tok is not None and prefix_tok == token and m.traced_layer_idx == layer_idx:
+    parent_hint, prefix_tok = _mapping_path_and_token(m.archetype)
+    if (
+      parent_hint is None
+      and prefix_tok is not None
+      and prefix_tok == token
+      and m.traced_layer_idx == layer_idx
+    ):
       return m.repeat_count
   for m in folding.mappings:
     if _mapping_token_prefix(m.archetype) is None and m.traced_layer_idx == layer_idx:

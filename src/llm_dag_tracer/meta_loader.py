@@ -37,7 +37,7 @@ from transformers.cache_utils import (
   LinearAttentionCacheLayerMixin,
 )
 
-from llm_dag_tracer.repo_probe import resolve_hf_token
+from llm_dag_tracer.repo_probe import _active_repo_session, resolve_hf_token
 from llm_dag_tracer.schema import (
   _FOLDABLE_LAYER_TOKENS,
   LayerFoldingInfo,
@@ -408,6 +408,17 @@ def load_config(
       raise
 
   source_str = str(model_source)
+  session = _active_repo_session()
+  cfg_cache_key = (source_str, trust_remote_code)
+  if session is not None and cfg_cache_key in session.configs:
+    cached_cfg, cached_id = session.configs[cfg_cache_key]
+    return copy.deepcopy(cached_cfg), cached_id
+
+  def _store_cfg(cfg_obj: PretrainedConfig, res_id: str) -> tuple[PretrainedConfig, str]:
+    if session is not None:
+      session.configs[cfg_cache_key] = (copy.deepcopy(cfg_obj), res_id)
+    return cfg_obj, res_id
+
   path = Path(source_str).expanduser()
   if path.is_file() and path.suffix == ".json":
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -418,12 +429,12 @@ def load_config(
       cfg = AutoConfig.from_pretrained(
         str(path), trust_remote_code=trust_remote_code
       )
-      return cfg, resolved_id
+      return _store_cfg(cfg, resolved_id)
     except ValueError:
       if not trust_remote_code:
         inline = _try_build_inline_vla_config(data, resolved_id)
         if inline is not None:
-          return inline, resolved_id
+          return _store_cfg(inline, resolved_id)
       raise
 
   hf_token = resolve_hf_token()
@@ -433,7 +444,7 @@ def load_config(
 
   try:
     cfg = AutoConfig.from_pretrained(source_str, **from_pretrained_kwargs)
-    return cfg, source_str
+    return _store_cfg(cfg, source_str)
   except ValueError:
     if not trust_remote_code:
       raw_data: dict[str, Any] | None = None
@@ -456,7 +467,7 @@ def load_config(
       if raw_data is not None:
         inline = _try_build_inline_vla_config(raw_data, source_str)
         if inline is not None:
-          return inline, source_str
+          return _store_cfg(inline, source_str)
     raise
 
 

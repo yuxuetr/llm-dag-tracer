@@ -39,6 +39,7 @@ from llm_dag_tracer.repo_probe import (
   RepoProbeResult,
   parse_modelscope_source,
   probe_repository,
+  repo_session_scope,
 )
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
@@ -477,32 +478,12 @@ def extract_bundle(
     effective_source = model_source
 
   traced_irs: list[GraphIR] = []
-  for mode in mode_list:
-    if component == "all":
-      batch_irs = trace_components(
-        effective_source,
-        mode=mode,
-        granularity=granularity,
-        batch_size=batch_size,
-        seq_len=seq_len,
-        cache_len=cache_len,
-        fold_layers=fold_layers,
-        dtype=dtype,
-        attn_implementation=attn_implementation,
-        trust_remote_code=trust_remote_code,
-        enrich=effective_enrich,
-        all_shards=all_shards,
-        base_model=base_model,
-        height=height,
-        width=width,
-        num_frames=num_frames,
-      )
-    else:
-      batch_irs = [
-        trace_model(
+  with repo_session_scope():
+    for mode in mode_list:
+      if component == "all":
+        batch_irs = trace_components(
           effective_source,
           mode=mode,
-          component=component,
           granularity=granularity,
           batch_size=batch_size,
           seq_len=seq_len,
@@ -518,8 +499,29 @@ def extract_bundle(
           width=width,
           num_frames=num_frames,
         )
-      ]
-    traced_irs.extend(batch_irs)
+      else:
+        batch_irs = [
+          trace_model(
+            effective_source,
+            mode=mode,
+            component=component,
+            granularity=granularity,
+            batch_size=batch_size,
+            seq_len=seq_len,
+            cache_len=cache_len,
+            fold_layers=fold_layers,
+            dtype=dtype,
+            attn_implementation=attn_implementation,
+            trust_remote_code=trust_remote_code,
+            enrich=effective_enrich,
+            all_shards=all_shards,
+            base_model=base_model,
+            height=height,
+            width=width,
+            num_frames=num_frames,
+          )
+        ]
+      traced_irs.extend(batch_irs)
 
   return {
     "irs_json": [to_graph_ir_json(ir, indent=ir_indent) for ir in traced_irs],

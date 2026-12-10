@@ -34,6 +34,7 @@ from llm_dag_tracer.repo_probe import (
   parse_modelscope_source,
   probe_repository,
   read_repo_json,
+  repo_session_scope,
 )
 from llm_dag_tracer.schema import (
   AdapterInfo,
@@ -1418,7 +1419,7 @@ def trace_model(
   num_frames: int | None = None,
 ) -> GraphIR:
   """Traces a Hugging Face model config, Diffusers pipeline, or PEFT adapter on meta into GraphIR."""
-  with _TRACE_LOCK:
+  with _TRACE_LOCK, repo_session_scope():
     probe: RepoProbeResult | None = None
     probe_warnings: list[str] = []
     adapter_info: AdapterInfo | None = None
@@ -1617,6 +1618,22 @@ def discover_components(
   require_optional_deps: bool = False,
 ) -> dict[str, Any]:
   """Discovers repo kind, pipeline metadata, and traceable sub-component names without tracing."""
+  with repo_session_scope():
+    return _discover_components_impl(
+      model_source,
+      base_model=base_model,
+      trust_remote_code=trust_remote_code,
+      require_optional_deps=require_optional_deps,
+    )
+
+
+def _discover_components_impl(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  *,
+  base_model: str | Path | None = None,
+  trust_remote_code: bool = False,
+  require_optional_deps: bool = False,
+) -> dict[str, Any]:
   cfg_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
   target_components: list[str] | None = None
   repo_kind = "transformers"
@@ -1733,36 +1750,37 @@ def trace_components(
   num_frames: int | None = None,
 ) -> list[GraphIR]:
   """Traces multiple sub-components of a transformers or Diffusers repo into GraphIRs."""
-  if components is None:
-    discovered = discover_components(
-      model_source,
-      base_model=base_model,
-      trust_remote_code=trust_remote_code,
-      require_optional_deps=True,
-    )
-    target_components: list[str] = list(discovered["components"])
-  else:
-    target_components = list(components)
+  with repo_session_scope():
+    if components is None:
+      discovered = discover_components(
+        model_source,
+        base_model=base_model,
+        trust_remote_code=trust_remote_code,
+        require_optional_deps=True,
+      )
+      target_components: list[str] = list(discovered["components"])
+    else:
+      target_components = list(components)
 
-  return [
-    trace_model(
-      model_source,
-      mode=mode,
-      component=comp,
-      granularity=granularity,
-      batch_size=batch_size,
-      seq_len=seq_len,
-      cache_len=cache_len,
-      fold_layers=fold_layers,
-      dtype=dtype,
-      attn_implementation=attn_implementation,
-      trust_remote_code=trust_remote_code,
-      enrich=enrich,
-      all_shards=all_shards,
-      base_model=base_model,
-      height=height,
-      width=width,
-      num_frames=num_frames,
-    )
-    for comp in target_components
-  ]
+    return [
+      trace_model(
+        model_source,
+        mode=mode,
+        component=comp,
+        granularity=granularity,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        cache_len=cache_len,
+        fold_layers=fold_layers,
+        dtype=dtype,
+        attn_implementation=attn_implementation,
+        trust_remote_code=trust_remote_code,
+        enrich=enrich,
+        all_shards=all_shards,
+        base_model=base_model,
+        height=height,
+        width=width,
+        num_frames=num_frames,
+      )
+      for comp in target_components
+    ]

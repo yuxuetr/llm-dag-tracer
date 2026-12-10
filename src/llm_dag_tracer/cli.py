@@ -26,6 +26,7 @@ from llm_dag_tracer.meta_loader import (
   list_builtin_architectures,
   resolve_builtin_arch_config,
 )
+from llm_dag_tracer.repo_probe import repo_session_scope
 from llm_dag_tracer.schema import GraphIR, TraceMode
 from llm_dag_tracer.tracer import trace_components, trace_model
 
@@ -354,32 +355,12 @@ def _run_extract(args: argparse.Namespace) -> int:
   out_dir.mkdir(parents=True, exist_ok=True)
 
   traced_irs: list[GraphIR] = []
-  for mode in modes:
-    if args.component == "all":
-      batch_irs = trace_components(
-        source,  # type: ignore[arg-type]
-        mode=mode,
-        granularity=args.granularity,
-        batch_size=args.batch_size,
-        seq_len=args.seq_len,
-        cache_len=args.cache_len,
-        fold_layers=not args.no_fold_layers,
-        dtype=args.dtype,
-        attn_implementation=args.attn_impl,
-        trust_remote_code=args.trust_remote_code,
-        enrich=effective_enrich,
-        all_shards=args.all_shards,
-        base_model=args.base_model,
-        height=args.height,
-        width=args.width,
-        num_frames=args.num_frames,
-      )
-    else:
-      batch_irs = [
-        trace_model(
+  with repo_session_scope():
+    for mode in modes:
+      if args.component == "all":
+        batch_irs = trace_components(
           source,  # type: ignore[arg-type]
           mode=mode,
-          component=args.component,
           granularity=args.granularity,
           batch_size=args.batch_size,
           seq_len=args.seq_len,
@@ -395,23 +376,44 @@ def _run_extract(args: argparse.Namespace) -> int:
           width=args.width,
           num_frames=args.num_frames,
         )
-      ]
-    multi_out = args.component == "all" or len(modes) > 1
-    for ir in batch_irs:
-      traced_irs.append(ir)
-      _print_summary(ir)
+      else:
+        batch_irs = [
+          trace_model(
+            source,  # type: ignore[arg-type]
+            mode=mode,
+            component=args.component,
+            granularity=args.granularity,
+            batch_size=args.batch_size,
+            seq_len=args.seq_len,
+            cache_len=args.cache_len,
+            fold_layers=not args.no_fold_layers,
+            dtype=args.dtype,
+            attn_implementation=args.attn_impl,
+            trust_remote_code=args.trust_remote_code,
+            enrich=effective_enrich,
+            all_shards=args.all_shards,
+            base_model=args.base_model,
+            height=args.height,
+            width=args.width,
+            num_frames=args.num_frames,
+          )
+        ]
+      multi_out = args.component == "all" or len(modes) > 1
+      for ir in batch_irs:
+        traced_irs.append(ir)
+        _print_summary(ir)
 
-      if args.format in ("both", "ir"):
-        if args.component == "all" and len(modes) > 1:
-          ir_name = f"graph_ir_{ir.model.component}_{mode}.json"
-        elif args.component == "all":
-          ir_name = f"graph_ir_{ir.model.component}.json"
-        elif multi_out:
-          ir_name = f"graph_ir_{mode}.json"
-        else:
-          ir_name = "graph_ir.json"
-        ir_path = write_graph_ir(ir, out_dir / ir_name, indent=indent)
-        print(f"  wrote : {ir_path}")
+        if args.format in ("both", "ir"):
+          if args.component == "all" and len(modes) > 1:
+            ir_name = f"graph_ir_{ir.model.component}_{mode}.json"
+          elif args.component == "all":
+            ir_name = f"graph_ir_{ir.model.component}.json"
+          elif multi_out:
+            ir_name = f"graph_ir_{mode}.json"
+          else:
+            ir_name = "graph_ir.json"
+          ir_path = write_graph_ir(ir, out_dir / ir_name, indent=indent)
+          print(f"  wrote : {ir_path}")
 
   if args.format in ("both", "model-explorer"):
     me_path = write_model_explorer(

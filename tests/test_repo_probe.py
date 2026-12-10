@@ -1026,3 +1026,189 @@ def test_legacy_florence2_vendored_safetensors_audit_zero_missing() -> None:
   assert audit.missing_traced_weights == []
   assert audit.matched_traced_weights == len(traced_fqns) - 1
   assert audit.tied_traced_weights == 1
+
+
+def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """T101: request-scoped _RepoSessionCache deduplicates repo I/O without global stale state."""
+  from transformers import T5Config
+
+  import llm_dag_tracer.repo_probe as rp
+  from llm_dag_tracer import extract_bundle, extract_graph
+  from llm_dag_tracer.schema import GraphIR
+  from llm_dag_tracer.tracer import trace_components
+
+  # 1. Mocked remote ModelScope multi-shard (--mode both): list_files, config, aux JSON,
+  #    index.json, and needed Range shard headers must each be fetched ONCE across both modes.
+  qwen_cfg = Qwen2Config(
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=256,
+    tie_word_embeddings=True,
+    dtype="bfloat16",
+  )
+  ref_ir = trace_model(qwen_cfg, mode="prefill", seq_len=4, fold_layers=True)
+
+  # Distribute weights across 10 shards (> 8 threshold so all_shards=False parses only needed shards).
+  shard_specs: dict[str, dict[str, tuple[str, list[int], int]]] = {
+    f"model-{i:05d}-of-00010.safetensors": {} for i in range(1, 11)
+  }
+  weight_map: dict[str, str] = {}
+  for w in ref_ir.weights:
+    if w.kind != "param" or w.fqn == "lm_head.weight":
+      continue
+    shard_name = "model-00001-of-00010.safetensors" if "embed" in w.fqn else "model-00002-of-00010.safetensors"
+    shard_specs[shard_name][w.fqn] = ("BF16", list(w.shape), w.numel * 2)
+    weight_map[w.fqn] = shard_name
+  # Put unreferenced layer 1 weights in shards 3..10 so shards 3..9 stay unparsed under all_shards=False.
+  for s_idx in range(3, 11):
+    sname = f"model-{s_idx:05d}-of-00010.safetensors"
+    k = f"model.layers.1.dummy_{s_idx}.weight"
+    shard_specs[sname][k] = ("BF16", [4, 4], 32)
+    weight_map[k] = sname
+
+  def _make_sf_header_bytes(specs: dict[str, tuple[str, list[int], int]]) -> bytes:
+    hdr: dict[str, object] = {"__metadata__": {"format": "pt"}}
+    off = 0
+    for name, (dt, shp, nb) in specs.items():
+      hdr[name] = {"dtype": dt, "shape": shp, "data_offsets": [off, off + nb]}
+      off += nb
+    raw = json.dumps(hdr).encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw
+
+  remote_blobs: dict[str, bytes] = {
+    "config.json": qwen_cfg.to_json_string().encode("utf-8"),
+    "tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2TokenizerFast"}).encode("utf-8"),
+    "generation_config.json": json.dumps({"do_sample": True, "temperature": 0.6}).encode("utf-8"),
+    "model.safetensors.index.json": json.dumps({
+      "metadata": {"total_size": 123456},
+      "weight_map": weight_map,
+    }).encode("utf-8"),
+  }
+  for sname, specs in shard_specs.items():
+    remote_blobs[sname] = _make_sf_header_bytes(specs)
+
+  list_calls = 0
+  json_fetches: dict[str, int] = {}
+  shard_range_fetches: dict[str, int] = {}
+
+  def _fake_ms_list(repo_id: str, revision: str = "master", *, timeout: float = 15.0) -> frozenset[str]:
+    nonlocal list_calls
+    _ = (repo_id, revision, timeout)
+    list_calls += 1
+    return frozenset(remote_blobs.keys())
+
+  def _fake_http_get(
+    url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0
+  ) -> bytes:
+    _ = timeout
+    import urllib.parse
+
+    parsed = urllib.parse.urlparse(url)
+    _, _, tail = parsed.path.partition("/resolve/master/")
+    fp = urllib.parse.unquote(tail)
+    blob = remote_blobs[fp]
+    if headers and "Range" in headers:
+      rng = headers["Range"].removeprefix("bytes=")
+      start_s, end_s = rng.split("-", 1)
+      start, end = int(start_s), int(end_s)
+      if start == 0 and end == 7:
+        shard_range_fetches[fp] = shard_range_fetches.get(fp, 0) + 1
+      return blob[start : end + 1]
+    json_fetches[fp] = json_fetches.get(fp, 0) + 1
+    return blob
+
+  monkeypatch.setattr(rp, "_list_modelscope_files", _fake_ms_list)
+  monkeypatch.setattr(rp, "_http_get_bytes", _fake_http_get)
+
+  bundle = extract_bundle(
+    "modelscope:DemoOrg/QwenMock",
+    modes=("prefill", "decode"),
+    seq_len=4,
+    cache_len=8,
+    include_model_explorer=False,
+    ir_indent=None,
+  )
+  irs = [GraphIR.model_validate_json(raw) for raw in bundle["irs_json"]]
+  assert [ir.trace.mode for ir in irs] == ["prefill", "decode"]
+  assert list_calls == 1
+  assert json_fetches == {
+    "config.json": 1,
+    "model.safetensors.index.json": 1,
+    "generation_config.json": 1,
+    "tokenizer_config.json": 1,
+  }
+  # Needed shards (1, 2, and last shard 10) fetched exactly once across prefill + decode.
+  assert shard_range_fetches == {
+    "model-00001-of-00010.safetensors": 1,
+    "model-00002-of-00010.safetensors": 1,
+    "model-00010-of-00010.safetensors": 1,
+  }
+  for ir in irs:
+    assert ir.enrichment is not None
+    assert ir.enrichment.safetensors is not None
+    assert ir.enrichment.safetensors.missing_traced_weights == []
+    assert ir.enrichment.tokenizer is not None
+    assert ir.enrichment.tokenizer.tokenizer_class == "Qwen2TokenizerFast"
+    assert ir.enrichment.generation is not None
+    assert ir.enrichment.generation.temperature == 0.6
+
+  # 2. Local multi-component (`trace_components` on T5 encoder+decoder): probe & safetensors load ONCE.
+  t5_dir = tmp_path / "t5_local"
+  t5_dir.mkdir()
+  t5_cfg = T5Config(
+    vocab_size=256,
+    d_model=64,
+    d_kv=16,
+    d_ff=128,
+    num_layers=2,
+    num_decoder_layers=2,
+    num_heads=4,
+  )
+  (t5_dir / "config.json").write_text(t5_cfg.to_json_string(), encoding="utf-8")
+  (t5_dir / "generation_config.json").write_text(
+    json.dumps({"temperature": 0.5}), encoding="utf-8"
+  )
+  _write_fake_safetensors(
+    t5_dir / "model.safetensors",
+    {"shared.weight": ("F32", [256, 64], 256 * 64 * 4)},
+  )
+
+  local_sf_loads = 0
+  probe_uncached_calls = 0
+  orig_read_local_sf = rp.read_local_safetensors_header
+  orig_probe_uncached = rp._probe_repository_uncached
+
+  def _counting_read_local_sf(path: Path) -> tuple[dict[str, rp._RawTensorHeader], dict[str, str]]:
+    nonlocal local_sf_loads
+    local_sf_loads += 1
+    return orig_read_local_sf(path)
+
+  def _counting_probe_uncached(
+    source: str | Path, *, timeout: float = 15.0
+  ) -> rp.RepoProbeResult:
+    nonlocal probe_uncached_calls
+    probe_uncached_calls += 1
+    return orig_probe_uncached(source, timeout=timeout)
+
+  monkeypatch.setattr(rp, "read_local_safetensors_header", _counting_read_local_sf)
+  monkeypatch.setattr(rp, "_probe_repository_uncached", _counting_probe_uncached)
+  comp_irs = trace_components(t5_dir, seq_len=4, enrich=True)
+  assert [ir.model.component for ir in comp_irs] == ["text_encoder", "decoder"]
+  assert probe_uncached_calls == 1
+  assert local_sf_loads == 1
+
+  # 3. Zero global stale state: modifying generation_config.json between standalone calls is observed.
+  (t5_dir / "generation_config.json").write_text(
+    json.dumps({"temperature": 0.9}), encoding="utf-8"
+  )
+  ir_after = extract_graph(t5_dir, component="text_encoder", seq_len=4, enrich=True)
+  assert ir_after.enrichment is not None
+  assert ir_after.enrichment.generation is not None
+  assert ir_after.enrichment.generation.temperature == 0.9
+  assert probe_uncached_calls == 2
+  assert local_sf_loads == 2

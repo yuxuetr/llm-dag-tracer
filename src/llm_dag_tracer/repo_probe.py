@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures
+import contextlib
+import contextvars
+import copy
 import json
 import logging
 import math
@@ -12,6 +15,7 @@ import re
 import struct
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -193,6 +197,48 @@ class _RawSafetensorsData:
   index_total_size: int | None
   format_metadata: dict[str, str]
   files_loaded: list[str]
+  parsed_shard_names: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _RepoSessionCache:
+  """Request-scoped cache deduplicating zero-weight repo I/O within a single CLI/API call."""
+
+  probes: dict[str, RepoProbeResult] = field(default_factory=dict)
+  json_files: dict[tuple[str, str, str | None, str], dict[str, Any] | None] = field(
+    default_factory=dict
+  )
+  safetensors: dict[tuple[str, str, str | None, str], _RawSafetensorsData | None] = field(
+    default_factory=dict
+  )
+  adapters: dict[
+    tuple[str, str, str | None], tuple[AdapterInfo | None, list[str], list[str]]
+  ] = field(default_factory=dict)
+  configs: dict[tuple[str, bool], tuple[Any, str]] = field(default_factory=dict)
+
+
+_ACTIVE_REPO_SESSION: contextvars.ContextVar[_RepoSessionCache | None] = (
+  contextvars.ContextVar("_active_repo_session", default=None)
+)
+
+
+def _active_repo_session() -> _RepoSessionCache | None:
+  return _ACTIVE_REPO_SESSION.get()
+
+
+@contextlib.contextmanager
+def repo_session_scope() -> Iterator[_RepoSessionCache]:
+  """Enters (or reuses an active) request-scoped repo I/O cache with zero global state."""
+  existing = _ACTIVE_REPO_SESSION.get()
+  if existing is not None:
+    yield existing
+    return
+  session = _RepoSessionCache()
+  token = _ACTIVE_REPO_SESSION.set(session)
+  try:
+    yield session
+  finally:
+    _ACTIVE_REPO_SESSION.reset(token)
 
 
 def is_lerobot_config_dict(data: dict[str, Any]) -> str | None:
@@ -479,6 +525,16 @@ def resolve_local_dir(model_source: str | Path) -> Path | None:
   return None
 
 
+def _probe_cache_key(model_source: str | Path) -> str:
+  local_dir = resolve_local_dir(model_source)
+  if local_dir is not None:
+    return f"local:{local_dir.resolve()}"
+  ms_parsed = parse_modelscope_source(model_source)
+  if ms_parsed is not None:
+    return f"ms:{ms_parsed[0]}@{ms_parsed[1]}"
+  return f"hf:{str(model_source).strip()}"
+
+
 def read_repo_json(
   probe: RepoProbeResult,
   filename: str,
@@ -488,6 +544,12 @@ def read_repo_json(
   """Reads a small JSON manifest from a local directory, Hugging Face repo, or ModelScope repo."""
   if filename not in probe.files:
     return None
+  session = _ACTIVE_REPO_SESSION.get()
+  cache_key = (probe.hub, probe.source, probe.revision, filename)
+  if session is not None and cache_key in session.json_files:
+    cached = session.json_files[cache_key]
+    return copy.deepcopy(cached) if cached is not None else None
+
   if probe.local_dir is not None:
     raw = json.loads((probe.local_dir / filename).read_text(encoding="utf-8"))
   elif probe.hub == "modelscope":
@@ -501,7 +563,10 @@ def read_repo_json(
     )
     _ = timeout
     raw = json.loads(Path(local_path).read_text(encoding="utf-8"))
-  return raw if isinstance(raw, dict) else None
+  result = raw if isinstance(raw, dict) else None
+  if session is not None:
+    session.json_files[cache_key] = copy.deepcopy(result) if result is not None else None
+  return result
 
 
 def probe_repository(
@@ -510,6 +575,21 @@ def probe_repository(
   timeout: float = 15.0,
 ) -> RepoProbeResult:
   """Lists repository manifest files and classifies repository kind without downloading weights."""
+  session = _ACTIVE_REPO_SESSION.get()
+  cache_key = _probe_cache_key(model_source) if session is not None else None
+  if session is not None and cache_key is not None and cache_key in session.probes:
+    return session.probes[cache_key]
+  result = _probe_repository_uncached(model_source, timeout=timeout)
+  if session is not None and cache_key is not None:
+    session.probes[cache_key] = result
+  return result
+
+
+def _probe_repository_uncached(
+  model_source: str | Path,
+  *,
+  timeout: float = 15.0,
+) -> RepoProbeResult:
   local_dir = resolve_local_dir(model_source)
   if local_dir is not None:
     root_files = [p.name for p in local_dir.iterdir() if p.is_file()]
@@ -923,6 +1003,7 @@ def _load_local_safetensors(
     tensors: dict[str, _RawTensorHeader] = {}
     format_meta: dict[str, str] = {}
     parsed_shards = 0
+    parsed_shard_names: set[str] = set()
     files_loaded = [f"{rel_prefix}{index_name}"]
     for shard in shard_names:
       shard_path = base_dir / shard
@@ -933,6 +1014,7 @@ def _load_local_safetensors(
       if not format_meta and shard_meta:
         format_meta = shard_meta
       parsed_shards += 1
+      parsed_shard_names.add(shard)
       files_loaded.append(f"{rel_prefix}{shard}")
     return _RawSafetensorsData(
       sharded=True,
@@ -944,6 +1026,7 @@ def _load_local_safetensors(
       index_total_size=_parse_index_total_size(raw_index.get("metadata")),
       format_metadata=format_meta,
       files_loaded=files_loaded,
+      parsed_shard_names=parsed_shard_names,
     )
 
   single = _select_single_safetensors_file(probe.files, clean_sub)
@@ -960,6 +1043,7 @@ def _load_local_safetensors(
     index_total_size=None,
     format_metadata=format_meta,
     files_loaded=[f"{rel_prefix}{single}"],
+    parsed_shard_names={single},
   )
 
 
@@ -978,6 +1062,51 @@ def _convert_hf_file_metadata(
     )
   meta = {str(k): str(v) for k, v in (file_meta.metadata or {}).items()}
   return tensors, meta
+
+
+def _fetch_remote_shards(
+  probe: RepoProbeResult,
+  target_shards: list[str],
+  *,
+  clean_sub: str = "",
+  timeout: float = 20.0,
+) -> tuple[dict[str, _RawTensorHeader], dict[str, str], set[str]]:
+  is_ms = probe.hub == "modelscope"
+  ms_rev = probe.revision or "master"
+  api = None if is_ms else HfApi(token=resolve_hf_token())
+  rel_prefix = f"{clean_sub}/" if clean_sub else ""
+
+  def _fetch_shard(shard: str) -> tuple[str, dict[str, _RawTensorHeader], dict[str, str]]:
+    rel_shard = f"{rel_prefix}{shard}"
+    if is_ms or api is None:
+      st, sm = _read_modelscope_safetensors_header(
+        probe.source, ms_rev, rel_shard, timeout=timeout
+      )
+      return shard, st, sm
+    fm = api.parse_safetensors_file_metadata(probe.source, rel_shard, timeout=timeout)
+    st, sm = _convert_hf_file_metadata(shard, fm)
+    return shard, st, sm
+
+  tensors: dict[str, _RawTensorHeader] = {}
+  format_meta: dict[str, str] = {}
+  parsed_names: set[str] = set()
+  if not target_shards:
+    return tensors, format_meta, parsed_names
+
+  workers = min(_MAX_FALLBACK_SHARD_WORKERS, max(1, len(target_shards)))
+  with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    futures = [pool.submit(_fetch_shard, shard) for shard in target_shards]
+    for fut in concurrent.futures.as_completed(futures):
+      try:
+        shard_name, shard_tensors, shard_meta = fut.result()
+      except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
+        _LOG.debug("Skipping shard header fetch failure for %s: %s", probe.source, exc)
+        continue
+      tensors.update(shard_tensors)
+      if not format_meta and shard_meta:
+        format_meta = shard_meta
+      parsed_names.add(shard_name)
+  return tensors, format_meta, parsed_names
 
 
 def _load_remote_safetensors(
@@ -1023,6 +1152,7 @@ def _load_remote_safetensors(
           index_total_size=_parse_index_total_size(repo_meta.metadata),
           format_metadata=format_meta,
           files_loaded=[rel_index],
+          parsed_shard_names=set(shard_names),
         )
       except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
         _LOG.debug(
@@ -1048,46 +1178,21 @@ def _load_remote_safetensors(
         needed.add(all_shard_names[-1])
       target_shards = sorted(needed)
 
-    tensors = {}
-    format_meta = {}
-    parsed_shards = 0
-
-    def _fetch_shard(shard: str) -> tuple[str, dict[str, _RawTensorHeader], dict[str, str]]:
-      rel_shard = f"{rel_prefix}{shard}"
-      if is_ms or api is None:
-        st, sm = _read_modelscope_safetensors_header(
-          probe.source, ms_rev, rel_shard, timeout=timeout
-        )
-        return shard, st, sm
-      fm = api.parse_safetensors_file_metadata(probe.source, rel_shard, timeout=timeout)
-      st, sm = _convert_hf_file_metadata(shard, fm)
-      return shard, st, sm
-
-    workers = min(_MAX_FALLBACK_SHARD_WORKERS, max(1, len(target_shards)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-      futures = [pool.submit(_fetch_shard, shard) for shard in target_shards]
-      for fut in concurrent.futures.as_completed(futures):
-        try:
-          _, shard_tensors, shard_meta = fut.result()
-        except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
-          _LOG.debug("Skipping shard header fetch failure for %s: %s", probe.source, exc)
-          continue
-        tensors.update(shard_tensors)
-        if not format_meta and shard_meta:
-          format_meta = shard_meta
-        parsed_shards += 1
-
+    tensors, format_meta, parsed_names = _fetch_remote_shards(
+      probe, target_shards, clean_sub=clean_sub, timeout=timeout
+    )
     return _RawSafetensorsData(
       sharded=True,
       num_shards=len(all_shard_names),
-      parsed_shards=parsed_shards,
+      parsed_shards=len(parsed_names),
       all_shards_parsed=bool(all_shard_names)
-      and parsed_shards == len(all_shard_names),
+      and len(parsed_names) == len(all_shard_names),
       weight_map=weight_map,
       tensors=tensors,
       index_total_size=_parse_index_total_size(raw_index.get("metadata")),
       format_metadata=format_meta,
       files_loaded=[rel_index],
+      parsed_shard_names=parsed_names,
     )
 
   single = _select_single_safetensors_file(probe.files, clean_sub)
@@ -1113,6 +1218,7 @@ def _load_remote_safetensors(
     index_total_size=None,
     format_metadata=format_meta,
     files_loaded=[rel_single],
+    parsed_shard_names={single},
   )
 
 
@@ -1623,6 +1729,64 @@ def audit_safetensors_against_ir(
   )
 
 
+def _load_safetensors_raw(
+  probe: RepoProbeResult,
+  *,
+  candidate_keys: set[str],
+  subdir: str = "",
+  all_shards: bool = False,
+  timeout: float = 20.0,
+) -> _RawSafetensorsData | None:
+  clean_sub = subdir.strip("/")
+  session = _ACTIVE_REPO_SESSION.get()
+  cache_key = (probe.hub, probe.source, probe.revision, clean_sub)
+  if session is not None and cache_key in session.safetensors:
+    cached = session.safetensors[cache_key]
+    if cached is None or cached.all_shards_parsed or probe.is_local:
+      return cached
+    all_shard_names = sorted(set(cached.weight_map.values()))
+    already_parsed = cached.parsed_shard_names or {
+      hdr.shard for hdr in cached.tensors.values()
+    }
+    if all_shards:
+      needed_shards = set(all_shard_names)
+    else:
+      needed_shards = {
+        cached.weight_map[k] for k in candidate_keys if k in cached.weight_map
+      }
+      if all_shard_names:
+        needed_shards.add(all_shard_names[0])
+        needed_shards.add(all_shard_names[-1])
+    missing_shards = sorted(needed_shards - already_parsed)
+    if missing_shards:
+      new_tensors, new_meta, new_names = _fetch_remote_shards(
+        probe, missing_shards, clean_sub=clean_sub, timeout=timeout
+      )
+      cached.tensors.update(new_tensors)
+      if not cached.format_metadata and new_meta:
+        cached.format_metadata = new_meta
+      cached.parsed_shard_names = already_parsed | new_names
+      cached.parsed_shards = len(cached.parsed_shard_names)
+      cached.all_shards_parsed = bool(all_shard_names) and (
+        cached.parsed_shards == len(all_shard_names)
+      )
+    return cached
+
+  if probe.is_local:
+    raw = _load_local_safetensors(probe, subdir=clean_sub)
+  else:
+    raw = _load_remote_safetensors(
+      probe,
+      candidate_keys=candidate_keys,
+      subdir=clean_sub,
+      all_shards=all_shards,
+      timeout=timeout,
+    )
+  if session is not None:
+    session.safetensors[cache_key] = raw
+  return raw
+
+
 def load_safetensors_audit(
   probe: RepoProbeResult,
   ir: GraphIR,
@@ -1632,16 +1796,13 @@ def load_safetensors_audit(
   timeout: float = 20.0,
 ) -> tuple[SafetensorsAudit | None, list[str]]:
   """Loads safetensors header(s) with zero weight download and audits against GraphIR."""
-  if probe.is_local:
-    raw = _load_local_safetensors(probe, subdir=subdir)
-  else:
-    raw = _load_remote_safetensors(
-      probe,
-      candidate_keys=_build_candidate_key_hints(ir),
-      subdir=subdir,
-      all_shards=all_shards,
-      timeout=timeout,
-    )
+  raw = _load_safetensors_raw(
+    probe,
+    candidate_keys=_build_candidate_key_hints(ir),
+    subdir=subdir,
+    all_shards=all_shards,
+    timeout=timeout,
+  )
   if raw is None:
     return None, []
   audit = audit_safetensors_against_ir(raw, ir)
@@ -2011,10 +2172,22 @@ def load_adapter_info(
   timeout: float = 20.0,
 ) -> tuple[AdapterInfo | None, list[str], list[str]]:
   """Loads adapter_config.json and optional adapter_model.safetensors header stats."""
+  session = _ACTIVE_REPO_SESSION.get()
+  cache_key = (probe.hub, probe.source, probe.revision)
+  if session is not None and cache_key in session.adapters:
+    cached_ad, cached_files, cached_warns = session.adapters[cache_key]
+    return (
+      cached_ad.model_copy(deep=True) if cached_ad is not None else None,
+      list(cached_files),
+      list(cached_warns),
+    )
+
   warnings: list[str] = []
   files_loaded: list[str] = []
   raw = read_repo_json(probe, "adapter_config.json", timeout=timeout)
   if raw is None:
+    if session is not None:
+      session.adapters[cache_key] = (None, [], [])
     return None, files_loaded, warnings
 
   adapter = parse_adapter_info(raw)
@@ -2045,6 +2218,12 @@ def load_adapter_info(
     except (HfHubHTTPError, SafetensorsParsingError, OSError, TypeError, ValueError) as exc:
       warnings.append(f"Failed to read adapter_model.safetensors header ({exc}).")
 
+  if session is not None:
+    session.adapters[cache_key] = (
+      adapter.model_copy(deep=True),
+      list(files_loaded),
+      list(warnings),
+    )
   return adapter, files_loaded, warnings
 
 

@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **1/20 engine tasks complete** (T180–T199), **0/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **1/20 engine tasks complete** (T180–T199), **1/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -420,7 +420,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
-| A13 | TODO | T180. Reproduce all three silent losses through `atlas_evidence.py --extended --strict` before changing `strict_checks`. Require applicable fields by task and architecture. Each loss must exit 1 on the exact card and field. Keep all 15 originals green, including legitimate gaps, and preserve default report behavior. |
+| A13 | DONE | T180. Reproduce all three silent losses through `atlas_evidence.py --extended --strict` before changing `strict_checks`. Require applicable fields by task and architecture. Each loss must exit 1 on the exact card and field. Keep all 15 originals green, including legitimate gaps, and preserve default report behavior. — All three Qwen3-8B losses now exit 1 on the exact field, previously 0. Unchanged default output. 15/15 strict, 309/421 groups or 328/440 with paths. 48 tests passed. |
 | A14 | TODO | T182, A13. Pin reviewed field and path obligations separately for each run mode. Catch a missing row, repeated row, missing model and a gain masking a loss. Show a reviewable lock diff with reason and prior digest. A replay must never accept its own output as the baseline. |
 | A15 | TODO | P16, A14. Compare base and candidate captures from `module-ai`. Select changed cards and account for additions, renames and removals. Keep the base digest check intact, bind the candidate separately and flag source changes for review. Shared exporter or mapping changes trigger full replay. Verify incremental results against the full run. |
 | A16 | TODO | A15. Produce deterministic JSON and Markdown from the same comparison. Show revisions, prior and current values, units, status, pointers, lost coverage and skipped checks. Test one changed card, unchanged inputs and malformed evidence. Retain diagnostics on failure. |

@@ -151,3 +151,93 @@ fn complete_header_digests_must_agree_within_a_component() {
   b["enrichment"]["safetensors"]["header_sha256"] = json!("c".repeat(64));
   assert!(export_evidence(&[a, b]).is_err());
 }
+
+#[test]
+fn aliases_sources_and_zero_are_preserved() {
+  let mut g = graph("text", "prefill");
+  g["model"]["model_type"] = json!("gpt2");
+  g["model"]["hidden_size"] = json!(768);
+  g["model"]["head_dim"] = json!(64);
+  g["model"]["dtype"] = json!("float32");
+  g["model"]["resolved_class"] = json!("GPT2LMHeadModel");
+  g["trace"]["cache_len"] = json!(0);
+  for (origin, kind, key) in [
+    ("declared:n_embd", "config", "n_embd"),
+    (
+      "declared:vision_config.hidden_size",
+      "config",
+      "vision_config.hidden_size",
+    ),
+    ("default", "framework_default", "hidden_size"),
+    ("config", "effective_config", "hidden_size"),
+  ] {
+    g["model"]["config_sources"] = json!({"hidden_size":origin,"head_dim":"derived","dtype":"override","resolved_class":"inferred"});
+    let doc = export_evidence(&[g.clone()]).unwrap();
+    assert_valid(&schema(), &doc);
+    let e = &doc["evidence"];
+    for k in e.as_object().unwrap().keys() {
+      assert!(doc.pointer(k).is_some(), "{k}");
+    }
+    let src = &e["/components/0/architecture/hidden_size"]["sources"][0];
+    assert_eq!(src["locator"], key);
+    assert_eq!(src["kind"], kind);
+    assert_eq!(
+      e["/components/0/architecture/head_dim"]["sources"][0]["kind"],
+      "derived"
+    );
+    assert_eq!(
+      e["/components/0/resolved_class"]["sources"][0]["kind"],
+      "inferred"
+    );
+    assert_eq!(
+      e["/components/0/traces/0/dtype"]["sources"][0]["kind"],
+      "override"
+    );
+    assert_eq!(doc["components"][0]["traces"][0]["cache_len"], 0);
+  }
+  g["trace"].as_object_mut().unwrap().remove("cache_len");
+  g["model"]["config_sources"]["dtype"] = json!("fallback");
+  let doc = export_evidence(&[g]).unwrap();
+  assert_eq!(
+    doc["evidence"]["/components/0/traces/0/cache_len"]["state"],
+    "unknown"
+  );
+  assert_eq!(
+    doc["evidence"]["/components/0/traces/0/dtype"]["sources"][0]["kind"],
+    "fallback"
+  );
+}
+
+#[test]
+fn conflicting_widths_survive_without_private_metadata() {
+  let mut a = graph("vision", "prefill");
+  a["model"]["model_id"] = json!("/Users/private/model");
+  a["model"]["source_revision"] = json!("hf_private");
+  a["model"]["hidden_size"] = json!(768);
+  a["model"]["config_sources"]["hidden_size"] = json!("declared:vision_config.hidden_size");
+  a["model"]["resolved_class"] = json!("sk-private");
+  a["trace"]["warnings"] = json!(["/Users/private bearer secret"]);
+  a["trace"]["torch_version"] = json!("2.15+hf_private");
+  let mut b = a.clone();
+  b["trace"]["mode"] = json!("decode");
+  b["model"]["hidden_size"] = json!(512);
+  b["model"]["config_sources"]["hidden_size"] = json!("declared:/tmp/private/key");
+  let doc = export_evidence(&[a, b]).unwrap();
+  assert_valid(&schema(), &doc);
+  assert!(!doc.to_string().contains("private"));
+  assert!(!doc.to_string().contains("secret"));
+  let p = "/components/0/architecture/hidden_size";
+  assert!(doc.pointer(p).unwrap().is_null());
+  let entry = &doc["evidence"][p];
+  assert_eq!(entry["state"], "conflict");
+  assert_eq!(entry["sources"][0]["value"], 512);
+  assert_eq!(entry["sources"][1]["value"], 768);
+  assert_eq!(entry["sources"][1]["mode"], "prefill");
+  assert!(
+    doc["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|d| d["pointer"] == p)
+  );
+}

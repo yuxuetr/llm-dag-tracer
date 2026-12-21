@@ -453,8 +453,49 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
+def task_status(config: dict, item: dict, task: str) -> str:
+  """Check an explicit task against the resolved class and observed outputs."""
+  cls = item.get("resolved_class")
+  traces = [t for t in item["traces"] if t["mode"] == "prefill"]
+  if not cls or not traces:
+    return "unknown"
+  width = config.get("hidden_size", config.get("dim"))
+  contracts = {
+    "encoder": ("Model", "last_hidden_state", 3, width),
+    "embedding": ("Model", "sentence_embedding", 2, width),
+    "masked_lm": ("ForMaskedLM", "logits", 3, config.get("vocab_size")),
+    "classifier": (
+      "ForSequenceClassification",
+      "logits",
+      2,
+      config.get("num_labels", len(config.get("id2label") or {}) or None),
+    ),
+    "reranker": ("ForSequenceClassification", "logits", 2, 1),
+  }
+  if task not in contracts:
+    raise ValueError("unknown task")
+  suffix, role, rank, width = contracts[task]
+  if not cls.endswith(suffix):
+    return "mismatch"
+  for trace in traces:
+    if not trace.get("outputs"):
+      return "unknown"
+    output = trace["outputs"][0]
+    shape = output["shape"]
+    if output["name"] != role or len(shape) != rank or (width and shape[-1] != width):
+      return "mismatch"
+  if task == "embedding" and not item.get("pooling"):
+    return "unknown"
+  return "match" if width else "unknown"
+
+
 def verify_sources(
-  raw: bytes, doc: dict, component: str, lock: dict | None = None, header: bytes | None = None
+  raw: bytes,
+  doc: dict,
+  component: str,
+  lock: dict | None = None,
+  header: bytes | None = None,
+  task: str | None = None,
 ) -> dict:
   """Reconcile an already validated document with a config and optional header-only archive."""
   cfg, identity = bind_source(raw, doc, lock)
@@ -493,6 +534,7 @@ def verify_sources(
       )
   return {
     "component": component,
+    "task": {"requested": task, "status": task_status(cfg, item, task)} if task else None,
     "multimodal": qwen_vl_inventory(cfg, doc) if cfg.get("model_type") == "qwen2_5_vl" else None,
     "identity": identity,
     "pinned": lock is not None,
@@ -531,6 +573,8 @@ def evaluate(
     statuses.setdefault(row["field"], set()).add(row["status"])
     if row["status"] in {"mismatch", "conflict"}:
       failures.add("field:" + row["field"])
+  if result.get("task") and result["task"]["status"] != "match":
+    failures.add("task:" + result["task"]["requested"])
   if (result.get("multimodal") or {}).get("status") == "mismatch":
     failures.add("component_inventory")
   if result["checkpoint"]["status"] in {"conflict", "mismatch"}:
@@ -594,6 +638,9 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("config", type=Path)
   parser.add_argument("--tracer", required=True, type=Path, help="Native llm-dag-tracer executable")
   parser.add_argument("--component", required=True)
+  parser.add_argument(
+    "--task", choices=("encoder", "masked_lm", "embedding", "classifier", "reranker")
+  )
   parser.add_argument("--lock", type=Path)
   parser.add_argument("--header", type=Path)
   parser.add_argument("--strict", action="store_true")
@@ -620,6 +667,7 @@ def main(argv: list[str] | None = None) -> int:
       args.component,
       lock,
       args.header.read_bytes() if args.header else None,
+      args.task,
     )
     report = evaluate(
       result,

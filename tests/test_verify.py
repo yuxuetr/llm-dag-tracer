@@ -440,3 +440,32 @@ def test_qwen_vl_merger_is_in_vision_count():
   assert verify.qwen_vl_inventory(cfg, doc)["status"] == "mismatch"
   components.pop()
   assert verify.qwen_vl_inventory(cfg, doc)["status"] == "unknown"
+
+
+@pytest.mark.parametrize(
+  "task,cls,role,shape",
+  [
+    ("encoder", "BertModel", "last_hidden_state", [1, 8, 4096]),
+    ("masked_lm", "BertForMaskedLM", "logits", [1, 8, 151936]),
+    ("classifier", "BertForSequenceClassification", "logits", [1, 3]),
+    ("reranker", "XLMRobertaForSequenceClassification", "logits", [1, 1]),
+    ("embedding", "XLMRobertaModel", "sentence_embedding", [1, 4096]),
+  ],
+)
+def test_task_shape_and_role(pair, task, cls, role, shape):
+  cfg, doc = pair
+  cfg["id2label"] = {str(i): str(i) for i in range(shape[-1] if task == "classifier" else 1)}
+  c = doc["components"][0]
+  c["resolved_class"] = cls
+  if task == "embedding":
+    c["pooling"] = "cls_token"
+  out = {"name": role, "shape": shape}
+  c["traces"] = [{"mode": "prefill", "outputs": [out]}]
+  assert verify.task_status(cfg, c, task) == "match"
+  out["name"] = "wrong"
+  assert verify.task_status(cfg, c, task) == "mismatch"
+  out["name"] = role
+  out["shape"] = [1, 2, 3, 4]
+  assert verify.task_status(cfg, c, task) == "mismatch"
+  c["traces"] = []
+  assert verify.task_status(cfg, c, task) == "unknown"

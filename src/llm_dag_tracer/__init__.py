@@ -46,6 +46,7 @@ from llm_dag_tracer.repo_probe import (
 from llm_dag_tracer.schema import (
   SCHEMA_VERSION,
   AdapterInfo,
+  BufferStats,
   CheckpointWeightStatus,
   Edge,
   ExtraLayerStat,
@@ -84,6 +85,7 @@ __version__ = "0.18.0"
 __all__ = [
   "SCHEMA_VERSION",
   "AdapterInfo",
+  "BufferStats",
   "BuiltinArchFamily",
   "CheckpointWeightStatus",
   "Edge",

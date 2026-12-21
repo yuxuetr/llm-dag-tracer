@@ -19,6 +19,7 @@ from transformers import PretrainedConfig
 
 from llm_dag_tracer.meta_loader import (
   PreparedModel,
+  compute_buffer_stats,
   compute_param_stats,
   list_traceable_components,
   load_config,
@@ -1216,6 +1217,7 @@ def _extract_graph_ir(
     active_param_count_excl_embedding=active_excl_emb,
     active_param_count_incl_embedding=active_incl_emb,
     param_breakdown=prepared.param_breakdown,
+    buffers=prepared.buffers,
     kv_cache=kv_cache,
     estimated_quantized_param_bytes=prepared.estimated_quantized_param_bytes,
     traced_flops=traced_flops,
@@ -1372,6 +1374,7 @@ def trace_nn_module(
       warnings=[],
       root_config=None,
       param_breakdown=resolved_breakdown,
+      buffers=compute_buffer_stats(stat_target, active_folding),
     )
     ep, strategy, export_warnings = _export_program(prepared)
     ir = _extract_graph_ir(

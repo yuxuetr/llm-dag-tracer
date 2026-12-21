@@ -497,6 +497,10 @@ pub struct SafetensorsAudit {
   #[serde(default)]
   pub quant_aux_tensor_count: usize,
   #[serde(default)]
+  pub quant_aux_elements: Option<u64>,
+  #[serde(default)]
+  pub quant_aux_bytes: Option<u64>,
+  #[serde(default)]
   pub extra_layer_indices: Vec<usize>,
   #[serde(default)]
   pub extra_layer_stats: Vec<ExtraLayerStat>,
@@ -725,6 +729,16 @@ pub struct KvCacheSummary {
   pub fixed_state_bytes: u64,
 }
 
+/// Registered buffers in the same full component scope as the parameter counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BufferStats {
+  pub persistent_elements: u64,
+  pub persistent_bytes: u64,
+  pub non_persistent_elements: u64,
+  pub non_persistent_bytes: u64,
+}
+
 /// Aggregate graph, parameter, and operator statistics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -742,6 +756,8 @@ pub struct GraphSummary {
   pub active_param_count_incl_embedding: Option<u64>,
   #[serde(default)]
   pub param_breakdown: Option<ParamBreakdown>,
+  #[serde(default)]
+  pub buffers: Option<BufferStats>,
   #[serde(default)]
   pub kv_cache: Option<KvCacheSummary>,
   #[serde(default)]
@@ -1091,10 +1107,29 @@ impl GraphIr {
       )));
     }
 
-    if let Some(sf) = self
+    let checkpoint = self
       .enrichment
       .as_ref()
-      .and_then(|e| e.safetensors.as_ref())
+      .and_then(|e| e.safetensors.as_ref());
+    if let Some(sf) = checkpoint {
+      let storage_valid = match (sf.quant_aux_elements, sf.quant_aux_bytes) {
+        (None, None) => true,
+        (Some(elements), Some(bytes)) => {
+          sf.all_shards_parsed
+            && elements <= sf.total_params
+            && bytes <= sf.total_bytes
+            && (sf.quant_aux_tensor_count > 0 || (elements == 0 && bytes == 0))
+        }
+        _ => false,
+      };
+      if !storage_valid || sf.quant_aux_tensor_count > sf.total_tensors {
+        return Err(TracerError::IntegrityViolation(
+          "quantization auxiliary counts require complete headers and must fit checkpoint totals"
+            .to_owned(),
+        ));
+      }
+    }
+    if let Some(sf) = checkpoint
       && sf.all_shards_parsed
       && !sf.dtype_breakdown.is_empty()
     {
@@ -1231,6 +1266,7 @@ mod tests {
         traced_param_bytes: 131072,
         full_param_count: 65536,
         full_param_bytes: 131072,
+        buffers: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
         param_breakdown: None,
@@ -1410,6 +1446,7 @@ mod tests {
     sum_obj.remove("active_param_count_excl_embedding");
     sum_obj.remove("active_param_count_incl_embedding");
     sum_obj.remove("param_breakdown");
+    sum_obj.remove("buffers");
     sum_obj.remove("kv_cache");
     let trace_obj = raw["trace"].as_object_mut().expect("trace object");
     trace_obj.remove("tracer_version");
@@ -1446,6 +1483,7 @@ mod tests {
     assert_eq!(decoded.summary.active_param_count_excl_embedding, None);
     assert_eq!(decoded.summary.active_param_count_incl_embedding, None);
     assert_eq!(decoded.summary.param_breakdown, None);
+    assert_eq!(decoded.summary.buffers, None);
     assert_eq!(decoded.summary.kv_cache, None);
     let sf = decoded
       .enrichment
@@ -1685,6 +1723,8 @@ mod tests {
         tied_traced_weights: 0,
         missing_traced_weights: vec![],
         quant_aux_tensor_count: 0,
+        quant_aux_elements: None,
+        quant_aux_bytes: None,
         extra_layer_indices: vec![],
         extra_layer_stats: vec![],
         extra_key_prefixes: BTreeMap::new(),
@@ -1699,6 +1739,22 @@ mod tests {
       tokenizer: None,
       adapter: None,
     };
+
+    for (parsed, elements, bytes, valid) in [
+      (true, 1, 4, true),
+      (false, 1, 4, false),
+      (true, 65537, 4, false),
+      (true, 1, 131073, false),
+    ] {
+      let mut ir = sample_ir();
+      let mut enrichment = make_enr(parsed, 131072, 2);
+      let sf = enrichment.safetensors.as_mut().expect("checkpoint");
+      sf.quant_aux_tensor_count = 1;
+      sf.quant_aux_elements = Some(elements);
+      sf.quant_aux_bytes = Some(bytes);
+      ir.enrichment = Some(enrichment);
+      assert_eq!(ir.validate_invariants().is_ok(), valid);
+    }
 
     let mut bad_sf_bytes = sample_ir();
     bad_sf_bytes.enrichment = Some(make_enr(true, 999, 2));

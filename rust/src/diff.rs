@@ -722,6 +722,7 @@ mod tests {
         traced_param_bytes: 2000,
         full_param_count: 2000,
         full_param_bytes: 4000,
+        buffers: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
         param_breakdown: Some(ParamBreakdown {
@@ -766,6 +767,8 @@ mod tests {
           tied_traced_weights: 0,
           missing_traced_weights: vec![],
           quant_aux_tensor_count: 0,
+          quant_aux_elements: None,
+          quant_aux_bytes: None,
           extra_layer_indices: vec![],
           extra_layer_stats: vec![],
           extra_key_prefixes: BTreeMap::new(),

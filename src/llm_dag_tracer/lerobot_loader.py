@@ -18,6 +18,7 @@ from torch import nn
 from llm_dag_tracer.meta_loader import (
   PreparedModel,
   _cast_floating_params_inplace,
+  compute_buffer_stats,
   compute_param_stats,
   init_params_on_meta,
   move_buffers_to_meta,
@@ -991,6 +992,7 @@ def prepare_lerobot_config_dict(
     folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
   )
   _, _, full_count, full_bytes, _, param_breakdown = compute_param_stats(policy, unfolded)
+  buffers = compute_buffer_stats(policy, unfolded)
   folding = _fold_lerobot_policy_inplace(policy, pol_type, fold_layers=fold_layers)
   traced_count, traced_bytes = _count_unique_params(policy)
 
@@ -1290,4 +1292,5 @@ def prepare_lerobot_config_dict(
     warnings=[],
     root_config=None,
     param_breakdown=param_breakdown,
+    buffers=buffers,
   )

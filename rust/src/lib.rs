@@ -28,8 +28,8 @@ pub use diff::{
   diff_graphs, graph_pair_key,
 };
 pub use schema::{
-  AdapterInfo, CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy, ExtraLayerStat,
-  GenerationInfo, Granularity, GraphIr, GraphSummary, KvCacheKind, KvCacheSummary,
+  AdapterInfo, BufferStats, CheckpointWeightStatus, ComponentKind, Edge, ExportStrategy,
+  ExtraLayerStat, GenerationInfo, Granularity, GraphIr, GraphSummary, KvCacheKind, KvCacheSummary,
   LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind, OpNode, ParamBreakdown,
   PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION, SafetensorsAudit,
   SafetensorsDtypeStat, TensorRole, TensorSpec, TokenizerInfo, TraceConfig, TraceMode, WeightKind,
@@ -110,6 +110,10 @@ pub struct ProbeSafetensorsSummary {
   pub index_size_mismatch_ratio: Option<f64>,
   #[serde(default)]
   pub quant_aux_tensor_count: usize,
+  #[serde(default)]
+  pub quant_aux_elements: Option<u64>,
+  #[serde(default)]
+  pub quant_aux_bytes: Option<u64>,
   #[serde(default)]
   pub dtype_breakdown: Vec<SafetensorsDtypeStat>,
   #[serde(default)]

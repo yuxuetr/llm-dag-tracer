@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::TracerError;
 use crate::schema::{
-  CheckpointWeightStatus, ExportStrategy, ExtraLayerStat, GenerationInfo, Granularity, GraphIr,
-  KvCacheKind, NodeKind, ParamBreakdown, PreprocessorInfo, RepoKind, SCHEMA_VERSION,
+  BufferStats, CheckpointWeightStatus, ExportStrategy, ExtraLayerStat, GenerationInfo, Granularity,
+  GraphIr, KvCacheKind, NodeKind, ParamBreakdown, PreprocessorInfo, RepoKind, SCHEMA_VERSION,
   SafetensorsAudit, SafetensorsDtypeStat, TokenizerInfo, TraceMode, WeightSpec,
 };
 
@@ -125,6 +125,10 @@ pub struct AtlasSafetensorsDigest {
   #[serde(default)]
   pub quant_aux_tensor_count: usize,
   #[serde(default)]
+  pub quant_aux_elements: Option<u64>,
+  #[serde(default)]
+  pub quant_aux_bytes: Option<u64>,
+  #[serde(default)]
   pub dtype_breakdown: Vec<SafetensorsDtypeStat>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub extra_layer_stats: Vec<ExtraLayerStat>,
@@ -183,6 +187,8 @@ pub struct AtlasGraphDigest {
   pub active_param_count_incl_embedding: Option<u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub param_breakdown: Option<ParamBreakdown>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub buffers: Option<BufferStats>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub max_position_embeddings: Option<usize>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -453,6 +459,8 @@ fn build_safetensors_digest(sf: &SafetensorsAudit) -> AtlasSafetensorsDigest {
     index_total_size: sf.index_total_size,
     index_size_mismatch_ratio: sf.index_size_mismatch_ratio,
     quant_aux_tensor_count: sf.quant_aux_tensor_count,
+    quant_aux_elements: sf.quant_aux_elements,
+    quant_aux_bytes: sf.quant_aux_bytes,
     dtype_breakdown: sf.dtype_breakdown.clone(),
     extra_layer_stats: sf.extra_layer_stats.clone(),
   }
@@ -563,6 +571,7 @@ pub fn build_atlas_summary(
         active_param_count_excl_embedding: ir.summary.active_param_count_excl_embedding,
         active_param_count_incl_embedding: ir.summary.active_param_count_incl_embedding,
         param_breakdown: ir.summary.param_breakdown.clone(),
+        buffers: ir.summary.buffers.clone(),
         max_position_embeddings: ir.model.max_position_embeddings,
         rope_theta: ir.model.rope_theta,
         rope_scaling: ir.model.rope_scaling.clone(),
@@ -812,6 +821,7 @@ mod tests {
         traced_param_bytes: 16384,
         full_param_count: 16384,
         full_param_bytes: 32768,
+        buffers: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
         param_breakdown: None,
@@ -840,6 +850,8 @@ mod tests {
           index_total_size: None,
           index_size_mismatch_ratio: None,
           quant_aux_tensor_count: 0,
+          quant_aux_elements: None,
+          quant_aux_bytes: None,
           dtype_breakdown: vec![SafetensorsDtypeStat {
             dtype: "BF16".to_owned(),
             tensor_count: 1,

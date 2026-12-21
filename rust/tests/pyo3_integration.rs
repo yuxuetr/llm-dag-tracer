@@ -78,6 +78,15 @@ fn json_schema_matches_rust_contract_exactly() {
       ][..],
     ),
     (
+      "BufferStats",
+      &[
+        "persistent_elements",
+        "persistent_bytes",
+        "non_persistent_elements",
+        "non_persistent_bytes",
+      ][..],
+    ),
+    (
       "Edge",
       &[
         "src_node", "src_port", "dst_node", "dst_port", "shape", "dtype", "name",
@@ -122,6 +131,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "active_param_count_excl_embedding",
         "active_param_count_incl_embedding",
         "param_breakdown",
+        "buffers",
         "kv_cache",
         "estimated_quantized_param_bytes",
         "actual_checkpoint_bytes",
@@ -289,6 +299,8 @@ fn json_schema_matches_rust_contract_exactly() {
         "tied_traced_weights",
         "missing_traced_weights",
         "quant_aux_tensor_count",
+        "quant_aux_elements",
+        "quant_aux_bytes",
         "extra_layer_indices",
         "extra_layer_stats",
         "extra_key_prefixes",
@@ -493,6 +505,8 @@ fn deepseek_v3_mla_decode_and_fp8_quantization_over_pyo3() {
   };
   let ir = extract_from_config_json(config_json, Some("ffi/deepseek-v3-mini"), &opts)
     .expect("trace DeepSeek-V3 MLA decode over PyO3");
+  let buffers = ir.summary.buffers.as_ref().expect("buffer counts");
+  assert_eq!(buffers.persistent_elements, 3 * 8);
   assert_eq!(ir.trace.export_strategy, ExportStrategy::ExportNonStrict);
   assert!(!ir.has_dynamic_dims());
   assert_eq!(ir.layer_folding.traced_num_layers, 2);

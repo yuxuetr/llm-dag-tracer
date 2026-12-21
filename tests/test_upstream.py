@@ -326,3 +326,109 @@ def test_malformed_pooling_does_not_override_config(tmp_path: Path) -> None:
   ir = trace_model(tmp_path, seq_len=8)
   assert ir.outputs[0].name == "logits"
   assert any("pooling" in msg.lower() for msg in ir.trace.warnings)
+
+
+def test_deepseek_router_buffers_are_not_parameters_or_scales() -> None:
+  from llm_dag_tracer import trace_model
+
+  cfg = tf.DeepseekV3Config()
+  with torch.device("meta"):
+    model = tf.DeepseekV3ForCausalLM(cfg)
+    model.tie_weights()
+  params = dict(model.named_parameters())
+  buffers = dict(model.named_buffers())
+  state = model.state_dict()
+  persistent = {k: b for k, b in buffers.items() if k in state}
+  assert all(k.endswith("gate.e_score_correction_bias") for k in persistent)
+  assert len(persistent) == 58
+  assert sum(b.numel() for b in persistent.values()) == 58 * 256
+  ir = trace_model(cfg, seq_len=8, enrich=False)
+  summary = ir.summary
+  assert summary.full_param_count == sum(p.numel() for p in params.values()) == 671_026_404_352
+  assert summary.full_param_bytes == sum(p.nbytes for p in params.values())
+  assert summary.param_breakdown.total() == summary.full_param_count
+  # Read the upstream module tree directly, including the two low-rank attention norms.
+  layers = model.model.layers
+
+  def size(module: torch.nn.Module) -> int:
+    return sum(p.numel() for p in module.parameters())
+
+  low_rank_norms = sum(
+    size(layer.self_attn.q_a_layernorm) + size(layer.self_attn.kv_a_layernorm) for layer in layers
+  )
+  experts = [layer.mlp for layer in layers[cfg.first_k_dense_replace :]]
+  assert summary.param_breakdown.model_dump() == {
+    "embedding": size(model.model.embed_tokens),
+    "attention_or_ssm": sum(size(layer.self_attn) for layer in layers) - low_rank_norms,
+    "dense_ffn": sum(size(layer.mlp) for layer in layers[: cfg.first_k_dense_replace]),
+    "moe_routed": sum(size(mlp.experts) for mlp in experts),
+    "moe_shared": sum(size(mlp.shared_experts) for mlp in experts),
+    "router": sum(size(mlp.gate) for mlp in experts),
+    "norm": size(model.model.norm)
+    + low_rank_norms
+    + sum(size(layer.input_layernorm) + size(layer.post_attention_layernorm) for layer in layers),
+    "output_head": size(model.lm_head),
+    "other": 0,
+  }
+  assert summary.buffers.persistent_elements == 14_848
+  assert summary.buffers.persistent_bytes == sum(b.nbytes for b in persistent.values())
+  assert summary.buffers.non_persistent_elements == sum(
+    b.numel() for n, b in buffers.items() if n not in state
+  )
+  assert summary.buffers.non_persistent_bytes == sum(
+    b.nbytes for n, b in buffers.items() if n not in state
+  )
+
+
+@pytest.mark.parametrize("tied", [True, False])
+def test_equal_shape_parameters_and_buffers_use_object_identity(tied: bool) -> None:
+  from llm_dag_tracer import trace_nn_module
+
+  class SharedModel(torch.nn.Module):
+    def __init__(self) -> None:
+      super().__init__()
+      self.lm_head = torch.nn.Linear(8, 8, bias=False)
+      self.embed_tokens = torch.nn.Embedding(8, 8)
+      if tied:
+        self.lm_head.weight = self.embed_tokens.weight
+      bias = torch.zeros(8)
+      self.register_buffer("scratch", bias, persistent=False)
+      self.register_buffer("bias", bias if tied else torch.zeros(8))
+      self.register_buffer("duplicate", self.bias)
+
+    def forward(self, ids: torch.Tensor) -> torch.Tensor:
+      return self.lm_head(self.embed_tokens(ids)) + self.bias + self.scratch
+
+  with torch.device("meta"):
+    model = SharedModel()
+    ids = torch.ones(1, 2, dtype=torch.long)
+  assert model.lm_head.weight.data_ptr() == model.embed_tokens.weight.data_ptr() == 0
+  ir = trace_nn_module(model, (ids,), model_id="identity", model_type="synthetic")
+  assert (
+    ir.summary.full_param_count
+    == sum(p.numel() for p in model.parameters())
+    == (64 if tied else 128)
+  )
+  assert ir.summary.param_breakdown.embedding == 64
+  assert ir.summary.param_breakdown.output_head == (0 if tied else 64)
+  assert ir.summary.buffers.persistent_elements == 8
+  assert ir.summary.buffers.non_persistent_elements == (0 if tied else 8)
+
+
+def test_unfolded_auxiliary_buffers_are_counted_once() -> None:
+  from llm_dag_tracer.meta_loader import (
+    compute_buffer_stats,
+    compute_param_stats,
+    plan_layer_folding,
+  )
+
+  _, folding = plan_layer_folding(tf.Qwen3Config(num_hidden_layers=3))
+  with torch.device("meta"):
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([torch.nn.BatchNorm1d(2)])
+    model.aux = torch.nn.Module()
+    model.aux.layers = torch.nn.ModuleList([torch.nn.BatchNorm1d(2) for _ in range(3)])
+  assert compute_param_stats(model, folding)[2] == 6 * 4
+  stats = compute_buffer_stats(model, folding)
+  assert stats.persistent_elements == 6 * 5
+  assert stats.persistent_bytes == 6 * (4 * 4 + 8)

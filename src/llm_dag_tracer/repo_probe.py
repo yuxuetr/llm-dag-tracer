@@ -1278,6 +1278,18 @@ def _is_quant_aux_key(key: str) -> bool:
   )
 
 
+def _quant_aux_storage(
+  raw: _RawSafetensorsData, keys: set[str]
+) -> tuple[int | None, int | None]:
+  # An index can identify the scales but cannot establish their shapes or storage.
+  if not raw.all_shards_parsed or not keys.issubset(raw.tensors):
+    return None, None
+  return (
+    sum(math.prod(raw.tensors[key].shape) for key in keys),
+    sum(raw.tensors[key].nbytes for key in keys),
+  )
+
+
 def _remap_folded_fqn(fqn: str, folding: LayerFoldingInfo) -> str:
   if not folding.folded:
     return fqn
@@ -1670,7 +1682,8 @@ def audit_safetensors_against_ir(
       index_size_mismatch_ratio = round(ratio, 6)
 
   # Classify quantization auxiliary tensors and extra layers (e.g. DeepSeek-V3 MTP layers.61).
-  quant_aux_count = 0
+  aux_keys = {k for k in all_ckpt_keys if _is_quant_aux_key(k)}
+  aux_elements, aux_bytes = _quant_aux_storage(raw, aux_keys)
   extra_layers: set[int] = set()
   extra_prefix_counts: collections.Counter[str] = collections.Counter()
   extra_group_tensors: collections.Counter[tuple[int, str]] = collections.Counter()
@@ -1704,10 +1717,7 @@ def audit_safetensors_against_ir(
         max(mapping.original_layer_indices) + 1,
       )
 
-  for key in sorted(all_ckpt_keys):
-    if _is_quant_aux_key(key):
-      quant_aux_count += 1
-      continue
+  for key in sorted(all_ckpt_keys - aux_keys):
     if orig_layers > 0:
       seg = find_folded_layer_segment(key)
       if seg is not None:
@@ -1766,7 +1776,9 @@ def audit_safetensors_against_ir(
     fused_or_packed_traced_weights=fused_count,
     tied_traced_weights=tied_count,
     missing_traced_weights=missing,
-    quant_aux_tensor_count=quant_aux_count,
+    quant_aux_tensor_count=len(aux_keys),
+    quant_aux_elements=aux_elements,
+    quant_aux_bytes=aux_bytes,
     extra_layer_indices=sorted(extra_layers),
     extra_layer_stats=extra_layer_stats,
     extra_key_prefixes=dict(
@@ -2499,7 +2511,8 @@ def _summarize_raw_safetensors(raw: _RawSafetensorsData, subdir: str) -> dict[st
     ratio = raw.index_total_size / total_bytes
     if abs(ratio - 1.0) > 0.01:
       index_size_mismatch_ratio = round(ratio, 6)
-  quant_aux_count = sum(1 for key in all_ckpt_keys if _is_quant_aux_key(key))
+  aux_keys = {k for k in all_ckpt_keys if _is_quant_aux_key(k)}
+  aux_elements, aux_bytes = _quant_aux_storage(raw, aux_keys)
   return {
     "subdir": subdir,
     "sharded": raw.sharded,
@@ -2511,7 +2524,9 @@ def _summarize_raw_safetensors(raw: _RawSafetensorsData, subdir: str) -> dict[st
     "total_bytes": total_bytes,
     "index_total_size": raw.index_total_size,
     "index_size_mismatch_ratio": index_size_mismatch_ratio,
-    "quant_aux_tensor_count": quant_aux_count,
+    "quant_aux_tensor_count": len(aux_keys),
+    "quant_aux_elements": aux_elements,
+    "quant_aux_bytes": aux_bytes,
     "dtype_breakdown": breakdown,
     "format_metadata": dict(raw.format_metadata),
   }

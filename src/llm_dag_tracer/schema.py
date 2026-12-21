@@ -462,6 +462,8 @@ class SafetensorsAudit(BaseModel):
   tied_traced_weights: int = 0
   missing_traced_weights: list[str] = Field(default_factory=list)
   quant_aux_tensor_count: int = 0
+  quant_aux_elements: int | None = None
+  quant_aux_bytes: int | None = None
   extra_layer_indices: list[int] = Field(default_factory=list)
   extra_layer_stats: list[ExtraLayerStat] = Field(default_factory=list)
   extra_key_prefixes: dict[str, int] = Field(default_factory=dict)
@@ -612,6 +614,15 @@ class KvCacheSummary(BaseModel):
   fixed_state_bytes: int = 0
 
 
+class BufferStats(BaseModel):
+  """Full component buffers, deduplicated independently of parameters and file storage."""
+
+  persistent_elements: int
+  persistent_bytes: int
+  non_persistent_elements: int
+  non_persistent_bytes: int
+
+
 class GraphSummary(BaseModel):
   """Aggregate graph, parameter, and operator statistics."""
 
@@ -625,6 +636,7 @@ class GraphSummary(BaseModel):
   active_param_count_excl_embedding: int | None = None
   active_param_count_incl_embedding: int | None = None
   param_breakdown: ParamBreakdown | None = None
+  buffers: BufferStats | None = None
   kv_cache: KvCacheSummary | None = None
   estimated_quantized_param_bytes: int | None = None
   actual_checkpoint_bytes: int | None = None

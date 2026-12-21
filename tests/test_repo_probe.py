@@ -496,6 +496,8 @@ def test_extra_layer_stats_and_index_size_mismatch_ratio(tmp_path: Path) -> None
   assert audit.total_bytes == actual_total_bytes
   assert audit.index_size_mismatch_ratio == 2.0
   assert audit.quant_aux_tensor_count == 1
+  assert audit.quant_aux_elements == 1
+  assert audit.quant_aux_bytes == 4
   assert audit.extra_layer_indices == [2]
   assert len(audit.extra_layer_stats) == 1
   stat = audit.extra_layer_stats[0]
@@ -558,6 +560,9 @@ def test_extra_layer_stats_and_index_size_mismatch_ratio(tmp_path: Path) -> None
   assert len(audit_partial.extra_layer_stats) == 1
   assert audit_partial.extra_layer_stats[0].tensor_count == 3
   assert audit_partial.extra_layer_stats[0].non_aux_param_count == 0
+  assert audit_partial.quant_aux_tensor_count == 1
+  assert audit_partial.quant_aux_elements is None
+  assert audit_partial.quant_aux_bytes is None
 
 
 def test_remote_no_enrich_dispatches_non_transformers_repos(
@@ -1284,6 +1289,8 @@ def test_probe_repository_report_covers_all_repo_kinds(tmp_path: Path) -> None:
   assert sf0["total_tensors"] == 3
   assert sf0["total_bytes"] == 256 * 64 * 2 + 4096 + 4
   assert sf0["quant_aux_tensor_count"] == 1
+  assert sf0["quant_aux_elements"] == 1
+  assert sf0["quant_aux_bytes"] == 4
   assert sf0["index_size_mismatch_ratio"] is not None
   assert rep["tokenizer"]["tokenizer_class"] == "Qwen2TokenizerFast"
   assert rep["generation"]["temperature"] == 0.7

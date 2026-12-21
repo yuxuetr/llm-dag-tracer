@@ -24,6 +24,7 @@ from llm_dag_tracer.meta_loader import (
   _get_num_experts,
   _is_t5_family_config,
   build_model_metadata,
+  compute_buffer_stats,
   compute_param_stats,
   init_params_on_meta,
   move_buffers_to_meta,
@@ -628,6 +629,7 @@ def prepare_diffusers_transformers_component(
     warnings=warnings,
     root_config=comp_cfg,
     param_breakdown=param_breakdown,
+    buffers=compute_buffer_stats(model, folding),
   )
 
 
@@ -1793,4 +1795,5 @@ def prepare_diffusers_config_dict(
     warnings=[],
     root_config=None,
     param_breakdown=param_breakdown,
+    buffers=compute_buffer_stats(param_targets, folding),
   )

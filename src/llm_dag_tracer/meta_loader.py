@@ -49,6 +49,7 @@ from llm_dag_tracer.repo_probe import (
 )
 from llm_dag_tracer.schema import (
   _FOLDABLE_LAYER_TOKENS,
+  BufferStats,
   LayerFoldingInfo,
   LayerGroupMapping,
   ModelMetadata,
@@ -1772,6 +1773,79 @@ def classify_param_bucket(fqn: str) -> str:
   return "other"
 
 
+def _named_targets(
+  model: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]],
+) -> list[tuple[str, nn.Module]]:
+  return (
+    [("", model)]
+    if isinstance(model, nn.Module)
+    else [item if isinstance(item, tuple) else ("", item) for item in model]
+  )
+
+
+def _unfolded_prefixes(
+  targets: list[tuple[str, nn.Module]], folding: LayerFoldingInfo
+) -> set[str]:
+  # Skip embedded auxiliary layer stacks that were not shrunk during folding
+  # (e.g. image_encoder / audio_embed / protein_encoder kept inside a text model).
+  unfolded_prefixes: set[str] = set()
+  if folding.folded:
+    traced_per_token: dict[str | None, int] = {}
+    for m in folding.mappings:
+      tok = m.archetype.split("|", 1)[0] if "|" in m.archetype else None
+      if tok not in _FOLDABLE_LAYER_TOKENS:
+        tok = None
+      traced_per_token[tok] = traced_per_token.get(tok, 0) + 1
+    for root, mod in targets:
+      for fqn, _ in mod.named_modules(prefix=root):
+        seg = find_folded_layer_segment(fqn)
+        if seg is None:
+          continue
+        prefix, layer_idx, token, _ = seg
+        expected = traced_per_token.get(token, traced_per_token.get(None, folding.traced_num_layers))
+        if layer_idx >= expected:
+          unfolded_prefixes.add(prefix)
+  return unfolded_prefixes
+
+
+def _tensor_repeat(fqn: str, folding: LayerFoldingInfo, unfolded_prefixes: set[str]) -> int:
+  seg = find_folded_layer_segment(fqn) if folding.folded else None
+  if seg is None or seg[0] in unfolded_prefixes:
+    return 1
+  return lookup_folded_repeat(folding, seg[2], seg[1], namespace=fqn.replace(".", "/"))
+
+
+def compute_buffer_stats(
+  model: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]],
+  folding: LayerFoldingInfo,
+) -> BufferStats:
+  """Count registered buffers in the same scope as the parameters, before export."""
+  # An alias registered as persistent anywhere belongs to the persistent total once.
+  unique: dict[int, tuple[str, torch.Tensor, bool]] = {}
+  targets = _named_targets(model)
+  unfolded_prefixes = _unfolded_prefixes(targets, folding)
+  for prefix, target in targets:
+    for path, module in target.named_modules(prefix=prefix):
+      for name, buf in module.named_buffers(recurse=False, remove_duplicate=False):
+        persistent = name not in module._non_persistent_buffers_set
+        previous = unique.get(id(buf))
+        if previous is None or (persistent and not previous[2]):
+          unique[id(buf)] = (f"{path}.{name}" if path else name, buf, persistent)
+
+  elements = {True: 0, False: 0}
+  sizes = {True: 0, False: 0}
+  for fqn, buf, persistent in unique.values():
+    repeat = _tensor_repeat(fqn, folding, unfolded_prefixes)
+    elements[persistent] += buf.numel() * repeat
+    sizes[persistent] += buf.nbytes * repeat
+  return BufferStats(
+    persistent_elements=elements[True],
+    persistent_bytes=sizes[True],
+    non_persistent_elements=elements[False],
+    non_persistent_bytes=sizes[False],
+  )
+
+
 def compute_param_stats(
   model: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]],
   folding: LayerFoldingInfo,
@@ -1783,11 +1857,7 @@ def compute_param_stats(
   `embedding` regardless of module traversal order) while scaling each traced representative
   layer by its exact repeat_count. Guarantees `breakdown.total() == full_param_count`.
   """
-  targets: list[tuple[str, nn.Module]] = (
-    [("", model)]
-    if isinstance(model, nn.Module)
-    else [item if isinstance(item, tuple) else ("", item) for item in model]
-  )
+  targets = _named_targets(model)
   seen_bucket: dict[int, tuple[str, int]] = {}
   buckets: dict[str, int] = {
     "embedding": 0,
@@ -1807,29 +1877,7 @@ def compute_param_stats(
   quant_bytes_acc = 0
   quant_bits = quantization.bits if quantization is not None else None
 
-  # Skip embedded auxiliary layer stacks that were not shrunk during folding
-  # (e.g. image_encoder / audio_embed / protein_encoder kept inside a text model).
-  unfolded_prefixes: set[str] = set()
-  if folding.folded:
-    traced_per_token: dict[str | None, int] = {}
-    for m in folding.mappings:
-      tok = m.archetype.split("|", 1)[0] if "|" in m.archetype else None
-      if tok not in _FOLDABLE_LAYER_TOKENS:
-        tok = None
-      traced_per_token[tok] = traced_per_token.get(tok, 0) + 1
-    for fqn_prefix, mod in targets:
-      for raw_fqn, _ in mod.named_parameters():
-        fqn = f"{fqn_prefix}.{raw_fqn}" if fqn_prefix else raw_fqn
-        seg = find_folded_layer_segment(fqn)
-        if seg is None:
-          continue
-        prefix, layer_idx, token, _ = seg
-        expected = traced_per_token.get(
-          token, traced_per_token.get(None, folding.traced_num_layers)
-        )
-        if layer_idx >= expected:
-          unfolded_prefixes.add(prefix)
-
+  unfolded_prefixes = _unfolded_prefixes(targets, folding)
   for fqn_prefix, mod in targets:
     for raw_fqn, param in mod.named_parameters(remove_duplicate=False):
       fqn = f"{fqn_prefix}.{raw_fqn}" if fqn_prefix else raw_fqn
@@ -1849,13 +1897,7 @@ def compute_param_stats(
       traced_count += numel
       traced_bytes += nbytes
 
-      scale = 1
-      if folding.folded:
-        seg = find_folded_layer_segment(fqn)
-        if seg is not None and seg[0] not in unfolded_prefixes:
-          scale = lookup_folded_repeat(
-            folding, seg[2], seg[1], namespace=fqn.replace(".", "/")
-          )
+      scale = _tensor_repeat(fqn, folding, unfolded_prefixes)
       scaled_numel = numel * scale
       full_count += scaled_numel
       full_bytes += nbytes * scale
@@ -3472,6 +3514,7 @@ class PreparedModel:
   warnings: list[str]
   root_config: PretrainedConfig | None = None
   param_breakdown: ParamBreakdown | None = None
+  buffers: BufferStats | None = None
 
 
 def _resolve_kv_head_dims(
@@ -4041,6 +4084,7 @@ def prepare_meta_model(
     estimated_quant_bytes,
     param_breakdown,
   ) = compute_param_stats(param_targets, folding, quantization=quantization)
+  buffers = compute_buffer_stats(param_targets, folding)
   move_buffers_to_meta(model)
 
   if composite_dec_pair is not None:
@@ -4099,6 +4143,7 @@ def prepare_meta_model(
       warnings=warnings,
       root_config=root_cfg,
       param_breakdown=param_breakdown,
+      buffers=buffers,
     )
 
   if resolved_component in ("audio", "audio_encoder", "encoder"):
@@ -4124,6 +4169,7 @@ def prepare_meta_model(
       warnings=warnings,
       root_config=root_cfg,
       param_breakdown=param_breakdown,
+      buffers=buffers,
     )
 
   if resolved_component == "text_encoder":
@@ -4146,6 +4192,7 @@ def prepare_meta_model(
       warnings=warnings,
       root_config=root_cfg,
       param_breakdown=param_breakdown,
+      buffers=buffers,
     )
 
   if is_seq2seq_decoder:
@@ -4193,6 +4240,7 @@ def prepare_meta_model(
       warnings=warnings,
       root_config=root_cfg,
       param_breakdown=param_breakdown,
+      buffers=buffers,
     )
 
   if resolved_component == "decoder":
@@ -4219,6 +4267,7 @@ def prepare_meta_model(
       warnings=warnings,
       root_config=root_cfg,
       param_breakdown=param_breakdown,
+      buffers=buffers,
     )
 
   if resolved_component == "vision":
@@ -4280,6 +4329,7 @@ def prepare_meta_model(
           warnings=warnings,
           root_config=root_cfg,
           param_breakdown=param_breakdown,
+          buffers=buffers,
         )
 
       grid_thw_cpu = torch.tensor(
@@ -4306,6 +4356,7 @@ def prepare_meta_model(
         warnings=warnings,
         root_config=root_cfg,
         param_breakdown=param_breakdown,
+        buffers=buffers,
       )
 
     if "pixel_attention_mask" in sig_params and "spatial_shapes" in sig_params:
@@ -4339,6 +4390,7 @@ def prepare_meta_model(
         warnings=warnings,
         root_config=root_cfg,
         param_breakdown=param_breakdown,
+        buffers=buffers,
       )
 
     if "flattened_patches" in sig_params and "pixel_values" not in sig_params:
@@ -4376,6 +4428,7 @@ def prepare_meta_model(
         warnings=warnings,
         root_config=root_cfg,
         param_breakdown=param_breakdown,
+        buffers=buffers,
       )
 
     image_size = getattr(traced_cfg, "image_size", None)
@@ -4447,6 +4500,7 @@ def prepare_meta_model(
       warnings=warnings,
       root_config=root_cfg,
       param_breakdown=param_breakdown,
+      buffers=buffers,
     )
 
   if mode == "decode":
@@ -4483,6 +4537,7 @@ def prepare_meta_model(
       warnings=warnings,
       root_config=root_cfg,
       param_breakdown=param_breakdown,
+      buffers=buffers,
     )
 
   input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
@@ -4508,4 +4563,5 @@ def prepare_meta_model(
     warnings=warnings,
     root_config=root_cfg,
     param_breakdown=param_breakdown,
+    buffers=buffers,
   )

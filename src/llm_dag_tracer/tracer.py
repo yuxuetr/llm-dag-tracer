@@ -34,6 +34,7 @@ from llm_dag_tracer.repo_probe import (
   parse_modelscope_source,
   probe_repository,
   read_repo_json,
+  read_sentence_pooling,
   repo_session_scope,
 )
 from llm_dag_tracer.schema import (
@@ -1544,6 +1545,16 @@ def trace_model(
         else:
           config_source = raw_ms_cfg
 
+      pooling = None
+      if base_probe and "modules.json" in base_probe.files and component in ("auto", "text"):
+        if should_probe:
+          try:
+            pooling = read_sentence_pooling(base_probe)
+          except (HfHubHTTPError, OSError, ValueError) as exc:
+            probe_warnings.append(f"Only tracing the configured model. {exc}")
+        else:
+          probe_warnings.append("Enrichment disabled. Ignored modules.json and traced config only.")
+
       try:
         prepared = prepare_meta_model(
           config_source,
@@ -1557,6 +1568,7 @@ def trace_model(
           attn_implementation=attn_implementation,
           trust_remote_code=trust_remote_code,
           preprocessor_config=raw_preprocessor,
+          sentence_pooling=pooling,
         )
       finally:
         if ms_tmpdir is not None:

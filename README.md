@@ -233,6 +233,23 @@ returns one discriminator logit per token. Ambiguous or unsupported declared
 text heads fail explicitly. Without a declaration, the legacy head selection
 remains available and warns for families with masked-language heads.
 
+### Sentence embedding scope
+
+Repository tracing recognizes a declarative Sentence Transformers pipeline with
+a root Transformer, `1_Pooling` (CLS or last non-padding token), and optional
+`2_Normalize`. The graph returns `sentence_embedding` with shape
+`[batch, hidden_size]`. It records the original declaration, selected backbone,
+pooling mode and loaded manifests. Conflicting LM head keys or incomplete
+checkpoint evidence produce warnings. Use `validate --strict-warnings` to reject
+these cases. Pooling width mismatches stop tracing. Extra stages such as Dense
+are unsupported and leave a warning on the config-only graph.
+
+For Qwen3-Embedding-8B the repository pipeline selects `Qwen3Model` and outputs
+one 4096-wide vector per example. Raw config input or `--no-enrich` keeps
+`Qwen3ForCausalLM` and outputs vocabulary logits. BGE-M3 uses CLS pooling with
+1024 features. This scope excludes any separately trained sparse or multi-vector
+retrieval heads.
+
 For standalone custom PyTorch repositories whose `config.json` lacks a Hugging Face `model_type` (and whose modeling code lives in an external GitHub package, e.g. custom World-Action / TTS models), instantiate the `nn.Module` on `meta` with `init_params_on_meta()` and trace it directly via `trace_nn_module(..., checkpoint_source=...)` (supporting local directories, Hugging Face repo IDs, and ModelScope URLs for zero-weight `safetensors` header auditing).
 
 Exit codes: `0` success, `1` runtime / trace / validation error (written to `stderr`), `2` CLI usage error.

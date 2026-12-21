@@ -207,7 +207,7 @@ class _RepoSessionCache:
   """Request-scoped cache deduplicating zero-weight repo I/O within a single CLI/API call."""
 
   probes: dict[str, RepoProbeResult] = field(default_factory=dict)
-  json_files: dict[tuple[str, str, str | None, str], dict[str, Any] | None] = field(
+  json_files: dict[tuple[str, str, str | None, str], dict[str, Any] | list[Any] | None] = field(
     default_factory=dict
   )
   safetensors: dict[tuple[str, str, str | None, str], _RawSafetensorsData | None] = field(
@@ -543,7 +543,14 @@ def read_repo_json(
   *,
   timeout: float = 15.0,
 ) -> dict[str, Any] | None:
-  """Reads a small JSON manifest from a local directory, Hugging Face repo, or ModelScope repo."""
+  """Read an object-valued repository manifest."""
+  raw = _read_manifest(probe, filename, timeout=timeout)
+  return raw if isinstance(raw, dict) else None
+
+
+def _read_manifest(
+  probe: RepoProbeResult, filename: str, *, timeout: float = 15.0
+) -> dict[str, Any] | list[Any] | None:
   if filename not in probe.files:
     return None
   session = _ACTIVE_REPO_SESSION.get()
@@ -565,10 +572,49 @@ def read_repo_json(
     )
     _ = timeout
     raw = json.loads(Path(local_path).read_text(encoding="utf-8"))
-  result = raw if isinstance(raw, dict) else None
+  result = raw if isinstance(raw, (dict, list)) else None
   if session is not None:
     session.json_files[cache_key] = copy.deepcopy(result) if result is not None else None
   return result
+
+
+@dataclass(frozen=True)
+class SentencePooling:
+  mode: Literal["cls_token", "lasttoken"]
+  width: int
+  normalize: bool
+
+
+def read_sentence_pooling(probe: RepoProbeResult) -> SentencePooling:
+  """Interpret a supported declarative pipeline without importing repository modules."""
+  modules = _read_manifest(probe, "modules.json")
+  if not isinstance(modules, list) or len(modules) not in (2, 3):
+    raise ValueError("Unsupported sentence pipeline in modules.json.")
+  for idx, kind in enumerate(("Transformer", "Pooling", "Normalize")[: len(modules)]):
+    spec = modules[idx]
+    if (
+      not isinstance(spec, dict)
+      or spec.get("idx") != idx
+      or spec.get("type") != f"sentence_transformers.models.{kind}"
+      or spec.get("path") != (f"{idx}_{kind}" if idx else "")
+    ):
+      raise ValueError(f"Unsupported modules.json stage {idx}.")
+  cfg = read_repo_json(probe, "1_Pooling/config.json")
+  if cfg is None:
+    raise ValueError("Missing 1_Pooling/config.json.")
+  width = _opt_int(cfg.get("word_embedding_dimension"))
+  if width is None or width <= 0:
+    raise ValueError("Invalid pooling word_embedding_dimension.")
+  flags = []
+  for key, value in cfg.items():
+    if key.startswith("pooling_mode_"):
+      if not isinstance(value, bool):
+        raise ValueError(f"Invalid pooling flag {key}.")
+      if value:
+        flags.append(key.removeprefix("pooling_mode_"))
+  if flags not in (["cls_token"], ["lasttoken"]) or cfg.get("include_prompt", True) is not True:
+    raise ValueError("Unsupported or ambiguous pooling policy.")
+  return SentencePooling(flags[0], width, len(modules) == 3)
 
 
 def probe_repository(
@@ -597,6 +643,8 @@ def _probe_repository_uncached(
     root_files = [p.name for p in local_dir.iterdir() if p.is_file()]
     kind = classify_repo_files(frozenset(root_files))
     file_entries = list(root_files)
+    if "modules.json" in root_files and (local_dir / "1_Pooling/config.json").is_file():
+      file_entries.append("1_Pooling/config.json")
     diffusers_components: dict[str, str] = {}
     pipeline_class: str | None = None
     if kind == "diffusers":
@@ -1808,6 +1856,12 @@ def load_safetensors_audit(
   if raw is None:
     return None, []
   audit = audit_safetensors_against_ir(raw, ir)
+  if "sentence_embedding" in ir.model.config_sources:
+    keys = raw.weight_map.keys() | raw.tensors.keys()
+    if any(k == "lm_head.weight" or k.endswith(".lm_head.weight") for k in keys):
+      ir.trace.warnings.append("Checkpoint lm_head.weight conflicts with the embedding backbone.")
+    if not any(k.endswith(_EMBEDDING_SUFFIXES) for k in keys):
+      ir.trace.warnings.append("Checkpoint lacks token embedding evidence for this pipeline.")
   return audit, raw.files_loaded
 
 
@@ -2108,11 +2162,21 @@ def enrich_graph_ir(
       except (HfHubHTTPError, OSError, ValueError) as exc:
         warnings.append(f"Failed to read tokenizer_config.json ({exc}).")
 
+  sentence_pipeline = "sentence_embedding" in ir.model.config_sources
+  if sentence_pipeline:
+    files_loaded.extend(("modules.json", "1_Pooling/config.json"))
+    if safetensors_audit is None or not safetensors_audit.all_shards_parsed:
+      warnings.append("Sentence pooling traced with missing or incomplete checkpoint headers.")
+    elif safetensors_audit.missing_traced_weights:
+      warnings.append("Checkpoint is missing traced sentence backbone weights.")
+
   enrichment = RepoEnrichment(
     repo_kind=active_probe.repo_kind,
     source=active_probe.source,
     files_loaded=list(dict.fromkeys(files_loaded)),
-    pipeline_class=active_probe.pipeline_class,
+    pipeline_class="sentence_transformers.SentenceTransformer"
+    if sentence_pipeline
+    else active_probe.pipeline_class,
     diffusers_components=dict(active_probe.diffusers_components),
     safetensors=safetensors_audit,
     preprocessor=preprocessor_info,

@@ -42,6 +42,7 @@ from transformers.cache_utils import (
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer.repo_probe import (
+  SentencePooling,
   _active_repo_session,
   parse_quantization_dict,
   resolve_hf_token,
@@ -2166,12 +2167,32 @@ def _extract_primary_output_tensor(out: Any) -> torch.Tensor:
   return out[0]
 
 
+def _pool_sentence(
+  states: torch.Tensor, mask: torch.Tensor, pooling: SentencePooling
+) -> torch.Tensor:
+  if pooling.mode == "cls_token":
+    vector = states[:, 0]
+  else:
+    # The last valid token works with both left and right padding.
+    positions = torch.arange(mask.shape[1], device=mask.device)
+    last = (positions * mask.bool()).amax(dim=1)
+    index = last[:, None, None].expand(-1, 1, states.shape[-1])
+    vector = states.gather(1, index).squeeze(1)
+    vector = vector.masked_fill(~mask.bool().any(dim=1, keepdim=True), 0)
+  if not pooling.normalize:
+    return vector
+  # The default normalization epsilon underflows in float16 on empty sequences.
+  work = vector.float() if vector.dtype == torch.float16 else vector
+  return nn.functional.normalize(work, dim=-1).to(vector.dtype)
+
+
 class PrefillWrapper(nn.Module):
   """Explicit tensor-in, tensor-out prefill wrapper for upstream text models."""
 
-  def __init__(self, model: nn.Module) -> None:
+  def __init__(self, model: nn.Module, pooling: SentencePooling | None = None) -> None:
     super().__init__()
     self.m = model
+    self.pooling = pooling
     self._bert_pretraining = type(model).__name__ == "BertForPreTraining"
     sig_params = inspect.signature(model.forward).parameters
     has_var_kw = any(
@@ -2189,6 +2210,8 @@ class PrefillWrapper(nn.Module):
     if self._accepts_use_cache:
       kwargs["use_cache"] = False
     output = self.m(**kwargs)
+    if self.pooling is not None:
+      return _pool_sentence(output.last_hidden_state, attention_mask, self.pooling)
     if self._bert_pretraining:
       return output.prediction_logits, output.seq_relationship_logits
     return _extract_primary_output_tensor(output)
@@ -3735,6 +3758,7 @@ def prepare_meta_model(
   attn_implementation: str = "sdpa",
   trust_remote_code: bool = False,
   preprocessor_config: dict[str, Any] | None = None,
+  sentence_pooling: SentencePooling | None = None,
 ) -> PreparedModel:
   """Loads config, folds layers if requested, instantiates on meta, and builds sample inputs."""
   warnings: list[str] = []
@@ -3817,6 +3841,14 @@ def prepare_meta_model(
   with init_params_on_meta():
     if resolved_component in ("text", "action_expert"):
       auto_order = _text_auto_order(traced_cfg, mode, trust_remote_code, warnings)
+      if sentence_pooling is not None:
+        if mode == "decode":
+          raise ValueError("Sentence pooling does not support decode.")
+        if sentence_pooling.width != _safe_cfg_int(comp_cfg, "hidden_size"):
+          raise ValueError("Pooling word_embedding_dimension disagrees with hidden_size.")
+        if auto_order[0] not in (AutoModel, AutoModelForCausalLM):
+          raise ValueError("Sentence pooling conflicts with the declared task head.")
+        auto_order = (AutoModel,)
       model_opt: nn.Module | None = None
       used_auto_cls: Any = None
       last_exc: ValueError | None = None
@@ -3831,7 +3863,7 @@ def prepare_meta_model(
           if "Unrecognized configuration class" not in str(exc):
             raise
           last_exc = exc
-      if model_opt is None:
+      if model_opt is None and sentence_pooling is None:
         # Some published mapping names are absent from the lazy AutoModel registry.
         # A declared task can only fall back to the exact mapped class.
         exact_name = traced_cfg.architectures[0] if len(auto_order) == 1 else None
@@ -3850,8 +3882,14 @@ def prepare_meta_model(
         if isinstance(enc_sub, nn.Module):
           model_opt = enc_sub.eval()
       model = model_opt
-      if len(auto_order) == 1 and type(model).__name__ not in traced_cfg.architectures:
-        raise ValueError(f"Resolved {type(model).__name__} disagrees with {traced_cfg.architectures}.")
+      if (
+        sentence_pooling is None
+        and len(auto_order) == 1
+        and type(model).__name__ not in traced_cfg.architectures
+      ):
+        raise ValueError(
+          f"Resolved {type(model).__name__} disagrees with {traced_cfg.architectures}."
+        )
       text_output = "last_hidden_state" if used_auto_cls is AutoModel else "logits"
       if used_auto_cls is None and type(model).__name__.endswith("Model"):
         text_output = "last_hidden_state"
@@ -4024,6 +4062,17 @@ def prepare_meta_model(
   )
 
   metadata.resolved_class = type(model).__name__
+  if resolved_component == "text":
+    if sentence_pooling is not None:
+      text_output = "sentence_embedding"
+      metadata.config_sources["resolved_class"] = "declared:modules.json"
+      metadata.config_sources["sentence_embedding"] = (
+        f"1_Pooling/config.json:{sentence_pooling.mode}"
+      )
+    elif metadata.resolved_class in metadata.architectures:
+      metadata.config_sources["resolved_class"] = "declared:architectures"
+    else:
+      metadata.config_sources["resolved_class"] = "inferred"
 
   if resolved_component == "audio_decoder":
     wrapper, example_inputs, in_names, out_names = (
@@ -4441,7 +4490,7 @@ def prepare_meta_model(
     (batch_size, seq_len), dtype=torch.long, device="meta"
   )
   return PreparedModel(
-    wrapper=PrefillWrapper(model),
+    wrapper=PrefillWrapper(model, sentence_pooling),
     example_inputs=(input_ids, attention_mask),
     input_names=["input_ids", "attention_mask"],
     output_names=(

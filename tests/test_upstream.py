@@ -12,6 +12,11 @@ FIXTURES = Path(__file__).parent / "fixtures" / "upstream"
 
 # https://huggingface.co/{repo}/resolve/{revision}/config.json
 SOURCES = {
+  "bge-m3": (
+    "BAAI/bge-m3",
+    "5617a9f61b028005a4858fdac845db406aefb181",
+    "26159e7ad065073448460117eb24b7a4572f6f4e78eadff65dc0a11c052449fa",
+  ),
   "roberta-large-mnli": (
     "FacebookAI/roberta-large-mnli",
     "2a8f12d27941090092df78e4ba6f0928eb5eac98",
@@ -186,3 +191,138 @@ def test_encoder_only_backbone_rejects_decode() -> None:
 
   with pytest.raises(ValueError, match="decode"):
     prepare_meta_model(tf.BertConfig(architectures=["BertModel"]), mode="decode")
+
+
+def write_sentence_repo(root: Path, name: str, mode: str) -> None:
+  """Pinned public backbone config, minimal declarative pipeline, no executable files."""
+  data = public_config(name)
+  (root / "config.json").write_text(json.dumps(data))
+  modules = [
+    {"idx": i, "path": f"{i}_{kind}" if i else "", "type": f"sentence_transformers.models.{kind}"}
+    for i, kind in enumerate(("Transformer", "Pooling", "Normalize"))
+  ]
+  (root / "modules.json").write_text(json.dumps(modules))
+  (root / "1_Pooling").mkdir()
+  (root / "1_Pooling/config.json").write_text(
+    json.dumps(
+      {
+        "word_embedding_dimension": data["hidden_size"],
+        "pooling_mode_lasttoken": mode == "lasttoken",
+        "pooling_mode_cls_token": mode == "cls_token",
+        "pooling_mode_mean_tokens": False,
+      }
+    )
+  )
+
+
+@pytest.mark.parametrize(
+  "name,mode,cls,width",
+  [
+    ("qwen3-embedding-8b", "lasttoken", tf.Qwen3Model, 4096),
+    ("bge-m3", "cls_token", tf.XLMRobertaModel, 1024),
+  ],
+)
+def test_sentence_pipeline_and_config_only_scope(
+  tmp_path: Path,
+  name: str,
+  mode: str,
+  cls: type[tf.PreTrainedModel],
+  width: int,
+) -> None:
+  from llm_dag_tracer import trace_model
+
+  write_sentence_repo(tmp_path, name, mode)
+  with torch.device("meta"):
+    model = cls(cls.config_class.from_dict(public_config(name)))
+    model.tie_weights()
+  ir = trace_model(tmp_path, seq_len=8, batch_size=2)
+  assert ir.model.resolved_class == cls.__name__
+  assert ir.summary.full_param_count == sum(p.numel() for p in model.parameters())
+  assert [(o.name, o.shape) for o in ir.outputs] == [("sentence_embedding", [2, width])]
+  assert mode in ir.model.config_sources["sentence_embedding"]
+  assert {"modules.json", "1_Pooling/config.json"} <= set(ir.enrichment.files_loaded)
+  assert any("checkpoint" in warning.lower() for warning in ir.trace.warnings)
+  assert not any(w.fqn.endswith("lm_head.weight") for w in ir.weights)
+  assert any("linalg_vector_norm" in node.op for node in ir.nodes)
+  with pytest.raises(ValueError, match="decode"):
+    trace_model(tmp_path, mode="decode")
+
+  raw = trace_model(public_config(name), seq_len=8, enrich=False)
+  assert raw.model.config_sources["resolved_class"] == "declared:architectures"
+  assert "sentence_embedding" not in raw.model.config_sources
+  if mode == "lasttoken":
+    assert raw.outputs[0].name == "logits" and raw.outputs[0].shape == [1, 8, 151665]
+    assert raw.summary.full_param_count == 8_188_515_328
+  else:
+    assert raw.outputs[0].name == "last_hidden_state" and raw.outputs[0].shape == [1, 8, width]
+
+
+def test_embedding_conflicts_and_incomplete_evidence(tmp_path: Path) -> None:
+  from llm_dag_tracer import trace_model
+
+  write_sentence_repo(tmp_path, "qwen3-embedding-8b", "lasttoken")
+  index = tmp_path / "model.safetensors.index.json"
+  index.write_text(json.dumps({"weight_map": {"lm_head.weight": "absent.safetensors"}}))
+  ir = trace_model(tmp_path, seq_len=8)
+  assert any("lm_head.weight" in warning for warning in ir.trace.warnings)
+  ignored = trace_model(tmp_path, seq_len=8, enrich=False)
+  assert ignored.outputs[0].name == "logits"
+  assert any("modules.json" in msg for msg in ignored.trace.warnings)
+  pooling = tmp_path / "1_Pooling/config.json"
+  data = json.loads(pooling.read_text())
+  pooling.write_text(json.dumps({**data, "word_embedding_dimension": 4095}))
+  with pytest.raises(ValueError, match="word_embedding_dimension"):
+    trace_model(tmp_path)
+  pooling.write_text(json.dumps({**data, "pooling_mode_mean_tokens": True}))
+  ir = trace_model(tmp_path)
+  assert ir.outputs[0].name != "sentence_embedding"
+  assert any("pooling" in msg.lower() for msg in ir.trace.warnings)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_last_token_pooling_with_left_right_and_empty_padding(dtype: torch.dtype) -> None:
+  from llm_dag_tracer.meta_loader import _pool_sentence
+  from llm_dag_tracer.repo_probe import SentencePooling
+
+  states = torch.tensor([[[3, 4], [0, 2], [2, 0]]] * 3, dtype=dtype)
+  mask = torch.tensor([[1, 1, 0], [0, 1, 1], [0, 0, 0]])
+  assert torch.equal(
+    _pool_sentence(states, mask, SentencePooling("cls_token", 2, False)), states[:, 0]
+  )
+  result = _pool_sentence(states, mask, SentencePooling("lasttoken", 2, True))
+  assert torch.equal(result, torch.tensor([[0, 1], [1, 0], [0, 0]], dtype=dtype))
+
+
+def test_embedding_header_evidence_from_full_upstream_backbone(tmp_path: Path) -> None:
+  from llm_dag_tracer import trace_model
+
+  name = "qwen3-embedding-8b"
+  write_sentence_repo(tmp_path, name, "lasttoken")
+  with torch.device("meta"):
+    backbone = tf.Qwen3Model(tf.Qwen3Config.from_dict(public_config(name)))
+  header = {}
+  offset = 0
+  for key, param in backbone.named_parameters():
+    end = offset + 2 * param.numel()
+    header[key] = {"dtype": "BF16", "shape": list(param.shape), "data_offsets": [offset, end]}
+    offset = end
+  # Only the prefix and JSON header are needed for an offline shape inventory.
+  raw = json.dumps(header).encode()
+  (tmp_path / "model.safetensors").write_bytes(len(raw).to_bytes(8, "little") + raw)
+  ir = trace_model(tmp_path, seq_len=8)
+  assert ir.summary.full_param_count == ir.enrichment.safetensors.total_params == 7_567_295_488
+  assert not ir.enrichment.safetensors.missing_traced_weights
+  assert not ir.trace.warnings
+
+
+def test_malformed_pooling_does_not_override_config(tmp_path: Path) -> None:
+  from llm_dag_tracer import trace_model
+
+  write_sentence_repo(tmp_path, "qwen3-embedding-8b", "lasttoken")
+  path = tmp_path / "1_Pooling/config.json"
+  data = json.loads(path.read_text())
+  data["pooling_mode_mean_tokens"] = "true"
+  path.write_text(json.dumps(data))
+  ir = trace_model(tmp_path, seq_len=8)
+  assert ir.outputs[0].name == "logits"
+  assert any("pooling" in msg.lower() for msg in ir.trace.warnings)

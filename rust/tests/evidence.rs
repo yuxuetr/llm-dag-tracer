@@ -831,3 +831,32 @@ fn minor_extension_data_does_not_change_v1_counts() {
   d["components"][0]["future_metric"] = json!({"ratio":0.75,"estimate":null});
   validate_evidence(&d).unwrap();
 }
+
+#[test]
+fn parent_role_and_nested_component_diagnostics_follow_graphir_ids() {
+  let mut doc = example("multi");
+  doc["components"][1]["id"] = json!("text_encoder");
+  doc["components"][1]["parameters"] = json!({"unique":12});
+  doc["parent_parameters"] = json!({"encoder":10,"decoder":15,"shared":4,"shared_names":["emb"],"unique":21,"parent_only":0});
+  doc["evidence"]["/parent_parameters"] = doc["evidence"]["/identity"].clone();
+  reject_at(&doc, "/components/1/parameters/unique");
+  for (family, source) in [
+    ("qwen2_5_vl_text", "config"),
+    (
+      "qwen2_5_omni_text",
+      "declared:thinker_config.text_config.hidden_size",
+    ),
+  ] {
+    let mut g = graph("text", "prefill");
+    g["model"]["model_type"] = json!(family);
+    g["model"]["config_sources"]["hidden_size"] = json!(source);
+    let d = export_evidence(&[g]).unwrap();
+    assert!(
+      d["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["code"] == "component_scope")
+    );
+  }
+}

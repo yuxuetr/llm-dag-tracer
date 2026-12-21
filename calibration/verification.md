@@ -155,3 +155,85 @@ git -C "$TF_SRC" rev-parse HEAD
   python -m pytest -q -rs
 )
 ```
+
+## Model Evidence v1 conformance
+
+The 2026-12-21 public replay used Python 3.12.9 and PyTorch 2.15.0 with
+Transformers 5.26.0 and 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. In each environment above,
+build the CLI with the matching virtualenv, then run from the repository root
+with a distinct output directory per build.
+
+```sh
+python tests/evidence_conformance.py "$CARGO_TARGET_DIR/debug/llm-dag-tracer" "$CARGO_TARGET_DIR/reports"
+cargo test --offline --manifest-path rust/Cargo.toml --features cli --test evidence
+cargo test --offline --manifest-path rust/Cargo.toml --no-default-features --example read_evidence
+```
+
+The [replay](../tests/evidence_conformance.py) ran all 27 pinned public
+configs, using the text branch for the three multimodal configs, both
+components for BART and T5, synthetic pooling declarations for BGE and
+Qwen3-Embedding, and an additional Qwen3-8B decode. No private cards,
+weight payloads, remote code or live service were used. Every input was
+exported twice with reversed file order. The bytes matched within each
+environment. All 27 documents passed standalone validation per build.
+There were zero failed, unsupported or skipped inputs.
+
+| Field or scope | Observed per build | Interpretation |
+| --- | ---: | --- |
+| Component ID, resolved class, width, depth, vocabulary, unique parameters | 29/29 each | Component scope, with separate parent inventories for BART and T5 |
+| Q heads, KV heads, head dimension | 28/29 each | Missing attention metadata stays unknown |
+| Position limit, activation | 27/29, 26/29 | Configuration observations |
+| Intermediate size, normalization epsilon | 23/29 each | Absent settings stay unknown |
+| RoPE base, scaling | 12/29, 7/29 | Only recorded fields |
+| Experts, experts per token | 1/29 each | Selected MoE component |
+| Ordered positions with a type | 732/732 | Original positions, including repeated and shared layers |
+| Outputs, partial compute coverage | 30/30 each | Zero-cost operators preclude a claim of exhaustive accounting |
+| Decode increments | 1/1 decode | 29 prefill traces make no decode claim |
+| Absent header coverage | 30/30 | Header checks use separate synthetic controls |
+
+These are field availability counts. They do not certify external claims.
+Both builds emitted 1,085 known and 139 unknown evidence entries, zero
+conflicts and no explicit unsupported or inapplicable entries. All 27
+identities were weak because the offline graph inputs lacked captured
+repository revisions. Three component-scope diagnostics mark the text-only
+probes. Serialized reports passed the local-path and token marker scans.
+
+### Drift investigation
+
+The first replay exposed a lost GPT-Neo local attention schedule on 5.26.0.
+Reading its upstream `attention_layers` and projecting both schedules into
+the folded config restored all six local positions. A nonalternating
+global/global/local control also passed. The final builds agree on all
+logical layers, source tags, outputs, parameter counts, cache fields and
+both traced and expanded FLOPs. Besides the framework version, the only
+differences were the following implementation-dependent measurements.
+
+| Scope | Expanded activation bytes, 5.26.0 → source | Observed operator or buffer change |
+| --- | ---: | --- |
+| BART Base encoder | 5,186,641 → 5,186,705 | The index path uses arange plus a 64-byte addition. |
+| BLOOM 560M | 62,295,329 → 59,252,577 | SDPA replaces separate batched products and softmax. |
+| GPT-Neo 125M | 19,870,509 → 18,863,251 | SDPA and runtime masks replace explicit products and 12 nonpersistent 2,048 × 2,048 boolean masks. Buffer bytes fall from 50,331,648 to zero. |
+| Qwen4 35B-A3B text | 19,234,258,865 → 19,237,012,497 | Reshaping, scatter and cast paths changed. An einsum replaces a 163,840-FLOP matmul. |
+
+The corresponding traced activation counts also changed in these four
+graphs. No other differences remained. Preserve the version and execution
+settings when comparing memory costs.
+
+### Gates
+
+* Python passed 221 tests per build with 19 warnings and no skips. The
+  existing export and deprecation warnings remain visible.
+* The CLI feature run passed 21 library, 16 CLI, 25 evidence and 14 PyO3
+  tests. The source checkout also passed the 25 evidence tests. Pure Rust
+  passed 21 library and 18 evidence tests plus the example reader.
+* All 91 historical GraphIR files passed the original reader and individual
+  evidence export. The three valid protocol fixtures and 15 invalid
+  mutations, conflicting states, duplicate JSON keys, exact integer bounds
+  and optional minor extensions were exercised offline.
+* The Python and Rust readers agreed on the public decode report and
+  9,007,199,254,740,993. Ruff, rustfmt, three Clippy configurations,
+  wasm32, source hygiene and the existing CLI examples passed.
+
+This qualifies v1 for an offline consumer pilot. Card matching, publication
+claims and production verification flags remain outside the engine tests.

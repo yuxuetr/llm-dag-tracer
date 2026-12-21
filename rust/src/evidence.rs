@@ -396,10 +396,12 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
   }
   if (groups.contains_key("vision") || groups.contains_key("audio")) && !groups.contains_key("text")
     || graphs.iter().any(|ir| {
-      ir.model
-        .config_sources
-        .values()
-        .any(|s| s.starts_with("declared:text_config."))
+      ir.model.model_type.ends_with("_text")
+        || ir
+          .model
+          .config_sources
+          .values()
+          .any(|s| s.starts_with("declared:text_config.") || s.contains(".text_config."))
     }) && !groups.contains_key("vision")
   {
     diagnostics.push(json!({"code":"component_scope","pointer":"/components","reason":"only_traced_components_known"}));
@@ -409,11 +411,7 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
     .filter_map(|g| g.summary.seq2seq_params.as_ref());
   let parent = parents.next();
   if let Some(p) = parent {
-    if parents.any(|x| x != p)
-      || graphs
-        .iter()
-        .any(|g| g.model.component == "encoder" && g.summary.full_param_count != p.encoder)
-    {
+    if parents.any(|x| x != p) {
       return Err(invalid("parent inventory disagrees with component scopes"));
     }
     if !p.shared_names.iter().all(|n| token(n)) {

@@ -421,10 +421,12 @@ pub fn validate_evidence(doc: &Value) -> Check {
     if !ids.insert(id) {
       return fail(&format!("{path}/id"), "duplicate component");
     }
-    if matches!(id, "encoder" | "decoder")
+    // BART and T5 use text_encoder for the component but encoder for the parent bucket.
+    let role = if id == "text_encoder" { "encoder" } else { id };
+    if matches!(role, "encoder" | "decoder")
       && !parent.is_null()
       && !c["parameters"].is_null()
-      && parent[id] != c["parameters"]["unique"]
+      && parent[role] != c["parameters"]["unique"]
     {
       return fail(
         &format!("{path}/parameters/unique"),

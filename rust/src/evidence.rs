@@ -210,6 +210,79 @@ fn measurements(raw: &Value, keys: &[&str], path: &str, evidence: &mut Value) ->
   out
 }
 
+// Read only known Transformers layouts. A fused gate/up must agree with the
+// reverse projection on every sparse representative, including hybrid stacks.
+fn expert_geometry(ir: &GraphIr) -> Option<[i64; 3]> {
+  let family = ir.model.model_type.as_str();
+  let shared = match family {
+    "deepseek_v2" | "deepseek_v3" => Some("shared_experts"),
+    "qwen3_next" => Some("shared_expert"),
+    "mixtral" | "qwen3_moe" => None,
+    _ => return None,
+  };
+  let hidden = i64::try_from(ir.model.hidden_size?).ok()?;
+  let experts = i64::try_from(ir.model.num_experts?).ok()?;
+  let weights: BTreeMap<_, _> = ir
+    .weights
+    .iter()
+    .filter(|w| w.kind == crate::WeightKind::Param)
+    .map(|w| (w.fqn.as_str(), w.shape.as_slice()))
+    .collect();
+  let mut found = None;
+  for layer in &ir.layer_folding.mappings {
+    if !layer.archetype.ends_with("|moe") {
+      continue;
+    }
+    let prefix = format!("model.layers.{}.mlp", layer.traced_layer_idx);
+    let shape = |key: &str| weights.get(format!("{prefix}.{key}").as_str()).copied();
+    let &[n, h, width] = shape("experts.down_proj")? else {
+      return None;
+    };
+    if n != experts
+      || h != hidden
+      || width <= 0
+      || shape("experts.gate_up_proj")? != [n, width.checked_mul(2)?, h]
+    {
+      return None;
+    }
+    let (size, count) = if let Some(name) = shared {
+      let &[h, size] = shape(&format!("{name}.down_proj.weight"))? else {
+        return None;
+      };
+      if h != hidden
+        || size <= 0
+        || shape(&format!("{name}.gate_proj.weight"))? != [size, h]
+        || shape(&format!("{name}.up_proj.weight"))? != [size, h]
+      {
+        return None;
+      }
+      // DeepSeek concatenates equal-width experts. Next has one gated MLP
+      // whose width can differ from that of its routed experts.
+      let count = if family == "qwen3_next" {
+        if shape("shared_expert_gate.weight")? != [1, h] {
+          return None;
+        }
+        1
+      } else if size % width == 0 {
+        size / width
+      } else {
+        return None;
+      };
+      (size, count)
+    } else {
+      if ir.summary.param_breakdown.as_ref()?.moe_shared != 0 {
+        return None;
+      }
+      (0, 0)
+    };
+    let current = [width, size, count];
+    if found.replace(current).is_some_and(|old| old != current) {
+      return None;
+    }
+  }
+  found
+}
+
 fn router_bias_elements(ir: &GraphIr) -> Result<Option<u64>, TracerError> {
   let Some(experts) = ir.model.num_experts.filter(|n| *n > 0) else {
     return Ok(None);
@@ -543,6 +616,24 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         &format!("{path}/architecture/{key}"),
         &mut evidence,
       );
+    }
+    if let Some(dims) = expert_geometry(group[0].0)
+      && group[1..]
+        .iter()
+        .all(|(ir, _)| expert_geometry(ir) == Some(dims))
+    {
+      for (key, value) in [
+        "moe_intermediate_size",
+        "shared_intermediate_size",
+        "num_shared_experts",
+      ]
+      .into_iter()
+      .zip(dims)
+      {
+        component["architecture"][key] = json!(value);
+        evidence[format!("{path}/architecture/{key}")] =
+          known("derived", "weights.expert_projections");
+      }
     }
     component["parameters"] = inventory(&group, &format!("{path}/parameters"), &mut evidence)?;
     let layers = logical_layers(group[0].0)?;

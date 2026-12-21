@@ -183,6 +183,33 @@ def test_sparse_and_hybrid_mutations(pair):
     fields(pair)
 
 
+def test_expert_width_and_shared_count_are_not_dense_width(pair):
+  cfg, doc = pair
+  cfg.update(model_type="deepseek_v2", moe_intermediate_size=1408, n_shared_experts=2)
+  arch = doc["components"][0]["architecture"]
+  for key, n in {
+    "moe_intermediate_size": 1408,
+    "shared_intermediate_size": 2816,
+    "num_shared_experts": 2,
+  }.items():
+    assert fields(pair)[key]["status"] == "unknown"
+    arch[key] = n
+    doc["evidence"][f"/components/0/architecture/{key}"] = {
+      "state": "known",
+      "sources": [{"kind": "derived"}],
+    }
+    assert fields(pair)[key]["status"] == "match"
+    arch[key] = cfg["intermediate_size"] if key != "num_shared_experts" else 1
+    assert fields(pair)[key]["status"] == "mismatch"
+    arch[key] = n
+  cfg["n_shared_experts"] = 1
+  assert fields(pair)["num_shared_experts"]["status"] == "mismatch"
+  assert fields(pair)["shared_intermediate_size"]["status"] == "mismatch"
+  cfg["n_shared_experts"] = True
+  with pytest.raises(ValueError, match="n_shared_experts"):
+    fields(pair)
+
+
 def test_qwen4_declaration_and_effective_schedule(pair):
   from transformers import AutoConfig
 

@@ -120,6 +120,15 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       _row(doc, key, f"{path}/{key}", item.get(key), source, location if source else None, "class")
     )
   declarations = _DECLARATIONS.copy()
+  family = scope.get("model_type")
+  if family in {"deepseek_v2", "deepseek_v3", "qwen3_moe", "qwen3_next", "mixtral"}:
+    routed = "intermediate_size" if family == "mixtral" else "moe_intermediate_size"
+    declarations["moe_intermediate_size"] = ("channels", routed)
+    if family in {"deepseek_v2", "deepseek_v3"}:
+      declarations["num_shared_experts"] = ("experts", "n_shared_experts")
+      declarations["shared_intermediate_size"] = ("channels",)
+    elif family == "qwen3_next":
+      declarations["shared_intermediate_size"] = ("channels", "shared_expert_intermediate_size")
   if scope.get("model_type") == "distilbert":
     declarations["intermediate_size"] = ("channels", "hidden_dim")
     declarations["activation"] = ("function", "activation")
@@ -161,6 +170,11 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         expected, source = width // heads, "derived:hidden_size/num_attention_heads"
     if field == "intermediate_size" and key is None and width and scope.get("model_type") == "gpt2":
       expected, source = 4 * width, "derived:4*hidden_size"
+    if field == "shared_intermediate_size" and family in {"deepseek_v2", "deepseek_v3"}:
+      shared = dimensions.get("num_shared_experts")
+      routed_width = dimensions.get("moe_intermediate_size")
+      if shared and routed_width:
+        expected, source = shared * routed_width, "derived:n_shared_experts*moe_intermediate_size"
     row = _row(
       doc,
       field,

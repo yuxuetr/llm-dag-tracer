@@ -294,6 +294,39 @@ fn upstream(config: &str, opts: TraceOptions) -> Value {
 
 #[cfg(feature = "pyo3")]
 #[test]
+fn expert_geometry_needs_all_official_projections() {
+  for (family, width, shared, count) in [
+    ("qwen3_moe", 32, 0, 0),
+    ("deepseek_v2", 32, 64, 2),
+    ("deepseek_v3", 32, 64, 2),
+  ] {
+    let config = json!({
+      "model_type":family,"hidden_size":64,"intermediate_size":128,"vocab_size":128,
+      "num_hidden_layers":3,"num_attention_heads":4,"num_key_value_heads":4,
+      "moe_intermediate_size":32,"num_experts_per_tok":2,"num_experts":4,
+      "n_routed_experts":4,"n_shared_experts":2,"first_k_dense_replace":1,
+      "kv_lora_rank":16,"q_lora_rank":16,"qk_nope_head_dim":8,
+      "qk_rope_head_dim":8,"v_head_dim":8,"n_group":1,"topk_group":1
+    });
+    let mut g = upstream(&config.to_string(), TraceOptions::default());
+    let doc = export_evidence(&[g.clone()]).unwrap();
+    let arch = &doc["components"][0]["architecture"];
+    assert_eq!(arch["intermediate_size"], 128);
+    assert_eq!(arch["moe_intermediate_size"], width, "{family}");
+    assert_eq!(arch["shared_intermediate_size"], shared);
+    assert_eq!(arch["num_shared_experts"], count);
+    for w in g["weights"].as_array_mut().unwrap() {
+      if w["fqn"].as_str().unwrap().ends_with("experts.gate_up_proj") {
+        w["fqn"] = json!("opaque.pack");
+      }
+    }
+    let opaque = export_evidence(&[g]).unwrap();
+    assert!(opaque["components"][0]["architecture"]["moe_intermediate_size"].is_null());
+  }
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
 fn task_outputs_and_asymmetric_stacks() {
   let config = include_str!("../../examples/configs/whisper_mini.json");
   let graphs = [ComponentKind::Encoder, ComponentKind::Decoder].map(|component| {

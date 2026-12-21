@@ -109,6 +109,9 @@
       "properties": {
         "hidden_size": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
         "intermediate_size": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "moe_intermediate_size": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "shared_intermediate_size": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "num_shared_experts": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
         "head_dim": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
         "num_hidden_layers": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
         "num_attention_heads": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},

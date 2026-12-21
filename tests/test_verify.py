@@ -436,6 +436,74 @@ def test_header_scope_and_graph_inventory_are_bound_per_mode(pair):
   assert verify.verify_sources(raw, doc, "text", lock)["checkpoint"]["status"] == "absent"
 
 
+def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path):
+  import hashlib
+
+  cfg, doc = pair
+  raw = json.dumps(cfg).encode()
+  revision = "f" * 40
+  index = tmp_path / "model.safetensors.index.json"
+  parts = ["a.safetensors", "b.safetensors"]
+  spec = {"component": "text", "shards": {}, "tensors": {"a": [[2], "F32"], "b": [[2], "F32"]}}
+  lock = {
+    "model_id": doc["identity"]["model_id"],
+    "revision": revision,
+    "raw_sha256": hashlib.sha256(raw).hexdigest(),
+    "header": spec,
+  }
+  doc["components"][0]["parameters"]["unique"] = 4
+
+  def write_index(weight_map):
+    data = json.dumps({"weight_map": weight_map}).encode()
+    index.write_bytes(data)
+    spec["sha256"] = hashlib.sha256(data).hexdigest()
+
+  def write_shard(part, key, shape=None):
+    data = json.dumps(
+      {key: {"shape": shape or [2], "dtype": "F32", "data_offsets": [0, 8]}}
+    ).encode()
+    (tmp_path / part).write_bytes(len(data).to_bytes(8, "little") + data)
+    spec["shards"][part] = {"revision": revision, "sha256": hashlib.sha256(data).hexdigest()}
+
+  def check():
+    return verify.verify_sources(raw, doc, "text", lock, index)["checkpoint"]
+
+  write_index(dict(zip("ab", parts, strict=True)))
+  for part, key in zip(parts, "ab", strict=True):
+    write_shard(part, key)
+  assert check()["status"] == "matched_inventory"
+  assert check()["storage_bytes"] == 16
+  index.write_bytes(index.read_bytes() + b" ")
+  with pytest.raises(ValueError, match="index digest"):
+    check()
+  write_index(dict(zip("ab", reversed(parts), strict=True)))
+  with pytest.raises(ValueError, match="indexed shard"):
+    check()
+  write_index(dict(zip("ab", parts, strict=True)))
+  write_shard(parts[1], "a")
+  with pytest.raises(ValueError, match="indexed shard"):
+    check()
+  write_shard(parts[1], "b", [1, 2])
+  assert check()["issues"] == {"b": ["shape"]}
+  write_shard(parts[1], "b")
+  spec["shards"][parts[1]]["revision"] = "a" * 40
+  with pytest.raises(ValueError, match="revision"):
+    check()
+  write_shard(parts[1], "b")
+  spec["shards"][parts[1]]["sha256"] = "a" * 64
+  with pytest.raises(ValueError, match="shard digest"):
+    check()
+  del spec["shards"][parts[1]]
+  with pytest.raises(ValueError, match="shard set"):
+    check()
+  write_shard(parts[1], "b")
+  del spec["tensors"]["b"]
+  assert check()["issues"] == {"b": ["unexpected"]}
+  (tmp_path / parts[1]).unlink()
+  with pytest.raises(ValueError, match="missing shard"):
+    check()
+
+
 def test_required_trace_and_fields(pair):
   cfg, doc = pair
   raw = json.dumps(cfg).encode()

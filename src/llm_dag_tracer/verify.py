@@ -356,10 +356,19 @@ def compare_header(
   """Check one archived JSON header against an independent stored tensor inventory."""
   from llm_dag_tracer.repo_probe import (
     _MAX_SAFETENSORS_HEADER_BYTES,
-    _is_quant_aux_key,
     _parse_safetensors_header_bytes,
-    header_inventory_sha256,
   )
+
+  if not 0 < len(raw) <= _MAX_SAFETENSORS_HEADER_BYTES:
+    raise ValueError("invalid header length")
+  tensors, _ = _parse_safetensors_header_bytes(raw, shard_name="archive", label="archive")
+  return _compare_inventory(tensors, expected, aliases, buffers)
+
+
+def _compare_inventory(
+  tensors: dict, expected: dict, aliases: dict | None, buffers: set | None
+) -> dict:
+  from llm_dag_tracer.repo_probe import _is_quant_aux_key, header_inventory_sha256
   from llm_dag_tracer.schema import _DTYPE_BYTES, normalize_safetensors_dtype, tensor_numel
 
   if aliases is not None and not isinstance(aliases, dict):
@@ -379,9 +388,6 @@ def compare_header(
     ):
       raise ValueError("invalid parameter alias")
 
-  if not 0 < len(raw) <= _MAX_SAFETENSORS_HEADER_BYTES:
-    raise ValueError("invalid header length")
-  tensors, _ = _parse_safetensors_header_bytes(raw, shard_name="archive", label="archive")
   issues = {}
   matched = 0
   for key in sorted(expected.keys() | tensors.keys()):
@@ -494,12 +500,71 @@ def task_status(config: dict, item: dict, task: str) -> str:
   return "match" if width else "unknown"
 
 
+def _pinned_inventory(header: bytes | Path, lock: dict, component: str) -> dict:
+  """Bind the index or archived header before comparing any tensor geometry."""
+  spec = lock.get("header")
+  if not isinstance(spec, dict) or not re.fullmatch("[0-9a-f]{64}", str(spec.get("sha256"))):
+    raise ValueError("missing or wrong pinned header digest")
+  if spec.get("component") != component:
+    raise ValueError("header component mismatch")
+  for key in ("model_id", "revision"):
+    if key in spec and spec[key] != lock[key]:
+      raise ValueError(f"header {key} mismatch")
+  expected = spec.get("tensors")
+  if not isinstance(expected, dict) or not expected:
+    raise ValueError("expected stored tensor inventory")
+  for tensor in expected.values():
+    if not (
+      isinstance(tensor, list)
+      and len(tensor) == 2
+      and isinstance(tensor[0], list)
+      and all(type(i) is int and i >= 0 for i in tensor[0])
+      and isinstance(tensor[1], str)
+    ):
+      raise ValueError("invalid tensor inventory")
+  names = spec.get("buffers", [])
+  if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+    raise ValueError("invalid buffer names")
+  aliases, buffers = spec.get("aliases"), set(names)
+  if "shards" in spec:
+    from llm_dag_tracer.repo_probe import read_indexed_safetensors
+
+    if not isinstance(header, Path) or not header.name.endswith(".safetensors.index.json"):
+      raise ValueError("expected a Safetensors index path")
+    if not isinstance(spec["shards"], dict) or not spec["shards"]:
+      raise ValueError("expected a pinned shard set")
+    digests = {}
+    for name, pin in spec["shards"].items():
+      if not isinstance(pin, dict) or pin.get("revision") != lock["revision"]:
+        raise ValueError(f"wrong shard revision for {name}")
+      if pin.get("model_id", lock["model_id"]) != lock["model_id"]:
+        raise ValueError(f"wrong shard model_id for {name}")
+      if not re.fullmatch("[0-9a-f]{64}", str(pin.get("sha256"))):
+        raise ValueError(f"invalid shard digest for {name}")
+      digests[name] = pin["sha256"]
+    archive = read_indexed_safetensors(header, index_sha256=spec["sha256"], shard_digests=digests)
+    checkpoint = _compare_inventory(archive.tensors, expected, aliases, buffers)
+    checkpoint["shards"] = archive.parsed_shards
+    return checkpoint
+
+  if isinstance(header, Path):
+    from llm_dag_tracer.repo_probe import _MAX_SAFETENSORS_HEADER_BYTES
+
+    if header.suffix == ".safetensors" or header.name.endswith(".safetensors.index.json"):
+      raise ValueError("expected archived JSON header or pinned shards")
+    with header.open("rb") as file:
+      header = file.read(_MAX_SAFETENSORS_HEADER_BYTES + 1)
+  if hashlib.sha256(header).hexdigest() != spec["sha256"]:
+    raise ValueError("wrong pinned header digest")
+  return compare_header(header, expected, aliases=aliases, buffers=buffers)
+
+
 def verify_sources(
   raw: bytes,
   doc: dict,
   component: str,
   lock: dict | None = None,
-  header: bytes | None = None,
+  header: bytes | Path | None = None,
   task: str | None = None,
 ) -> dict:
   """Reconcile an already validated document with a config and optional header-only archive."""
@@ -508,29 +573,7 @@ def verify_sources(
   item = next(c for c in doc["components"] if c["id"] == component)
   checkpoint = {"status": "absent"}
   if header is not None:
-    spec = (lock or {}).get("header")
-    if not isinstance(spec, dict) or hashlib.sha256(header).hexdigest() != spec.get("sha256"):
-      raise ValueError("missing or wrong pinned header digest")
-    if spec.get("component") != component:
-      raise ValueError("header component mismatch")
-    for key in ("model_id", "revision"):
-      if key in spec and spec[key] != lock[key]:
-        raise ValueError(f"header {key} mismatch")
-    expected = spec.get("tensors")
-    if not isinstance(expected, dict) or not expected:
-      raise ValueError("expected stored tensor inventory")
-    for tensor in expected.values():
-      if not (
-        isinstance(tensor, list)
-        and len(tensor) == 2
-        and isinstance(tensor[0], list)
-        and all(type(i) is int and i >= 0 for i in tensor[0])
-        and isinstance(tensor[1], str)
-      ):
-        raise ValueError("invalid tensor inventory")
-    checkpoint = compare_header(
-      header, expected, aliases=spec.get("aliases"), buffers=set(spec.get("buffers", []))
-    )
+    checkpoint = _pinned_inventory(header, lock or {}, component)
     for trace in item["traces"]:
       weights = trace.get("weights", {})
       observed = weights.get("header_sha256")
@@ -663,7 +706,7 @@ def _verify_files(args: argparse.Namespace) -> dict:
     doc,
     args.component,
     lock,
-    args.header.read_bytes() if args.header else None,
+    args.header,
     args.task,
   )
   report = evaluate(
@@ -731,7 +774,9 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("--component")
   parser.add_argument("--task", choices=_TASKS)
   parser.add_argument("--lock", type=Path)
-  parser.add_argument("--header", type=Path)
+  parser.add_argument(
+    "--header", type=Path, help="Archived JSON header or pinned Safetensors index"
+  )
   parser.add_argument("--strict", action="store_true")
   parser.add_argument("--require-field", action="append", default=[])
   parser.add_argument("--require-mode", action="append", choices=("prefill", "decode"), default=[])

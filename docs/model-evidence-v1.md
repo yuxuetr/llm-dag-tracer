@@ -335,6 +335,23 @@ that component must agree across prefill, decode and the supplied header.
 Partial observations cannot establish this equality. Omitting the header
 keeps the independent checkpoint comparison absent.
 
+For an indexed checkpoint, pass `--header /path/to/model.safetensors.index.json`
+or a Python `Path` as the header argument. In the same `header` lock object
+set `sha256` to the exact index digest and add `shards` keyed by indexed
+basename. Each entry requires the lock's `revision` and the `sha256` of
+the original JSON header bytes including padding, excluding the eight-byte
+prefix. Keep the independent `tensors` map for the complete component.
+The index binds each name to its shard. A missing file, extra or missing pin,
+wrong digest or different revision prevents a comparison. A tensor in the
+wrong shard also fails, including a duplicate name across shards.
+
+Place each shard beside the index. Files containing only the original
+eight-byte little-endian length and JSON header suffice. The reader stops
+after the header even when a payload exists. A successful result reports
+the parsed shard count. It cannot establish the presence or contents of
+any tensor payload. Use `--strict --require-checkpoint inventory` to require
+a comparable and complete inventory.
+
 The report separates physical storage, buffer bytes, quantization auxiliaries
 and unique parameter elements. Missing tensors and extra names prevent a
 complete inventory. A matched inventory verifies only the supplied metadata

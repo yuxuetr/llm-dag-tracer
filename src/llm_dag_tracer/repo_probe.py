@@ -963,23 +963,22 @@ def _read_modelscope_safetensors_header(
 
 def read_local_safetensors_header(
   path: Path,
+  *,
+  sha256: str | None = None,
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
   """Reads ONLY the JSON header prefix of a local .safetensors file (never weight bytes)."""
   file_size = path.stat().st_size
   if file_size < 8:
     raise ValueError(f"Safetensors file '{path}' is too small ({file_size} bytes).")
-  with path.open("rb") as fh:
+  with path.open("rb", buffering=0) as fh:
     (header_len,) = struct.unpack("<Q", fh.read(8))
-    if (
-      header_len == 0
-      or header_len > _MAX_SAFETENSORS_HEADER_BYTES
-      or 8 + header_len > file_size
-    ):
+    if header_len == 0 or header_len > _MAX_SAFETENSORS_HEADER_BYTES or 8 + header_len > file_size:
       raise ValueError(
         f"Invalid safetensors header length {header_len} in '{path}' (file_size={file_size})."
       )
     header_bytes = fh.read(header_len)
-
+  if sha256 is not None and hashlib.sha256(header_bytes).hexdigest() != sha256:
+    raise ValueError(f"wrong shard digest for {path.name}")
   return _parse_safetensors_header_bytes(header_bytes, shard_name=path.name, label=str(path))
 
 
@@ -1056,6 +1055,77 @@ def _select_single_safetensors_file(
   return None
 
 
+def read_indexed_safetensors(
+  index_path: Path,
+  *,
+  rel_prefix: str = "",
+  index_sha256: str | None = None,
+  shard_digests: dict[str, str] | None = None,
+) -> _RawSafetensorsData:
+  """Allow partial local discovery, but require every independently pinned shard."""
+  with index_path.open("rb") as index:
+    data = index.read(_MAX_SAFETENSORS_HEADER_BYTES + 1)
+  if len(data) > _MAX_SAFETENSORS_HEADER_BYTES:
+    raise ValueError("oversized Safetensors index")
+  if index_sha256 is not None and hashlib.sha256(data).hexdigest() != index_sha256:
+    raise ValueError("wrong index digest")
+  raw_index = read_json_unique(data)
+  weight_map = raw_index.get("weight_map") if isinstance(raw_index, dict) else None
+  if not isinstance(weight_map, dict) or not weight_map:
+    raise ValueError("invalid weight_map")
+  for name, shard in weight_map.items():
+    if (
+      not name
+      or not isinstance(shard, str)
+      or Path(shard).name != shard
+      or not shard.endswith(".safetensors")
+      or "\\" in shard
+    ):
+      raise ValueError("invalid Safetensors shard")
+  shard_names = sorted(set(weight_map.values()))
+  if shard_digests is not None and set(shard_names) != shard_digests.keys():
+    raise ValueError("wrong pinned shard set")
+  tensors: dict[str, _RawTensorHeader] = {}
+  format_meta: dict[str, str] = {}
+  parsed_shards = 0
+  parsed_shard_names: set[str] = set()
+  files_loaded = [f"{rel_prefix}{index_path.name}"]
+  for shard in shard_names:
+    shard_path = index_path.parent / shard
+    if not shard_path.is_file():
+      if shard_digests is not None:
+        raise ValueError(f"missing shard {shard}")
+      continue
+    if shard_digests is None:
+      shard_tensors, shard_meta = read_local_safetensors_header(shard_path)
+    else:
+      shard_tensors, shard_meta = read_local_safetensors_header(
+        shard_path, sha256=shard_digests[shard]
+      )
+    if any(weight_map.get(name) != shard for name in shard_tensors):
+      raise ValueError(f"tensor outside its indexed shard {shard}")
+    tensors.update(shard_tensors)
+    if not format_meta and shard_meta:
+      format_meta = shard_meta
+    parsed_shards += 1
+    parsed_shard_names.add(shard)
+    files_loaded.append(f"{rel_prefix}{shard}")
+  if any(shard in parsed_shard_names and name not in tensors for name, shard in weight_map.items()):
+    raise ValueError("tensor missing from its indexed shard")
+  return _RawSafetensorsData(
+    sharded=True,
+    num_shards=len(shard_names),
+    parsed_shards=parsed_shards,
+    all_shards_parsed=bool(shard_names) and parsed_shards == len(shard_names),
+    weight_map=weight_map,
+    tensors=tensors,
+    index_total_size=_parse_index_total_size(raw_index.get("metadata")),
+    format_metadata=format_meta,
+    files_loaded=files_loaded,
+    parsed_shard_names=parsed_shard_names,
+  )
+
+
 def _load_local_safetensors(
   probe: RepoProbeResult, *, subdir: str = ""
 ) -> _RawSafetensorsData | None:
@@ -1070,56 +1140,7 @@ def _load_local_safetensors(
 
   index_name = _select_index_file(probe.files, clean_sub)
   if index_name is not None:
-    with (base_dir / index_name).open("rb") as index:
-      data = index.read(_MAX_SAFETENSORS_HEADER_BYTES + 1)
-    if len(data) > _MAX_SAFETENSORS_HEADER_BYTES:
-      raise ValueError("oversized Safetensors index")
-    raw_index = read_json_unique(data)
-    weight_map = raw_index.get("weight_map") if isinstance(raw_index, dict) else None
-    if not isinstance(weight_map, dict) or not weight_map:
-      raise ValueError("invalid weight_map")
-    for name, shard in weight_map.items():
-      if (
-        not name
-        or not isinstance(shard, str)
-        or Path(shard).name != shard
-        or not shard.endswith(".safetensors")
-        or "\\" in shard
-      ):
-        raise ValueError("invalid Safetensors shard")
-    shard_names = sorted(set(weight_map.values()))
-    tensors: dict[str, _RawTensorHeader] = {}
-    format_meta: dict[str, str] = {}
-    parsed_shards = 0
-    parsed_shard_names: set[str] = set()
-    files_loaded = [f"{rel_prefix}{index_name}"]
-    for shard in shard_names:
-      shard_path = base_dir / shard
-      if not shard_path.is_file():
-        continue
-      shard_tensors, shard_meta = read_local_safetensors_header(shard_path)
-      if any(weight_map.get(name) != shard for name in shard_tensors):
-        raise ValueError(f"tensor outside its indexed shard {shard}")
-      tensors.update(shard_tensors)
-      if not format_meta and shard_meta:
-        format_meta = shard_meta
-      parsed_shards += 1
-      parsed_shard_names.add(shard)
-      files_loaded.append(f"{rel_prefix}{shard}")
-    if any(shard in parsed_shard_names and name not in tensors for name, shard in weight_map.items()):
-      raise ValueError("tensor missing from its indexed shard")
-    return _RawSafetensorsData(
-      sharded=True,
-      num_shards=len(shard_names),
-      parsed_shards=parsed_shards,
-      all_shards_parsed=bool(shard_names) and parsed_shards == len(shard_names),
-      weight_map=weight_map,
-      tensors=tensors,
-      index_total_size=_parse_index_total_size(raw_index.get("metadata")),
-      format_metadata=format_meta,
-      files_loaded=files_loaded,
-      parsed_shard_names=parsed_shard_names,
-    )
+    return read_indexed_safetensors(base_dir / index_name, rel_prefix=rel_prefix)
 
   single = _select_single_safetensors_file(probe.files, clean_sub)
   if single is None:

@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **20/20 engine tasks complete** (T180–T199), **10/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **20/20 engine tasks complete** (T180–T199), **11/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -462,7 +462,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
-| A23 | TODO | A16. Revisit the 45 context, release and benchmark rows. Pin document revision, digest and exact section or table for each claim. Test advertised context versus position limit and announcement versus revision date. A generic link earns no match. |
+| A23 | DONE | A16. Revisit the 45 context, release and benchmark rows. Pin document revision, digest and exact section or table for each claim. Test advertised context versus position limit and announcement versus revision date. A generic link earns no match. — Archive 7bfe05f6, content c08180a0. 15 configured limits and 2 release months matched, 13 announcements missing and 15 empty benchmark slots. Seven of eight additional advertised windows matched, one config-only scope. 74 tests passed including stale body and update-date controls. |
 | A24 | TODO | A23. Compare benchmark value, dataset version, split, metric, units and evaluation settings. Test matched settings, a changed score, different shot counts and contradictory primary sources. Preserve missing references explicitly. |
 | A25 | TODO | A23. Inventory license, training data, token count and model lineage claims actually present. Verify each against a versioned primary source or record the gap. Test an inherited claim on a derivative model. Report citation coverage separately from architecture coverage. |
 

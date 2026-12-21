@@ -389,6 +389,10 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 
 ### Offline configuration and counting gate
 
+The [offline qualification report](calibration/verification.md) lists results
+by family, failed mutations, evidence limits and the commands for checking a
+local Transformers checkout with both CLIs.
+
 The 20 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers
 classes on the meta device. Each probe checks the class, output shape and exact

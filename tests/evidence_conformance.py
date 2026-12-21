@@ -398,6 +398,7 @@ def check_inventory(name: str, doc: dict) -> int:
       model.to(dtype=model.config.dtype)
     model.tie_weights()
   assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == tied
+  assert doc["components"][0]["parameters"]["tie_word_embeddings"] is tied
   params = dict(model.named_parameters())
   assert len(params) == (580 if tied else 399)
   stored = set(model.state_dict())

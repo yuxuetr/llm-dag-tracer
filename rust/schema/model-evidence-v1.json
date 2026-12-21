@@ -176,6 +176,7 @@
       "type": "object",
       "required": ["unique"],
       "properties": {
+        "tie_word_embeddings": {"anyOf": [{"type": "boolean"},{"type": "null"}]},
         "unique": {"$ref": "#/definitions/count"},
         "active_incl_embedding": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
         "active_excl_embedding": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},

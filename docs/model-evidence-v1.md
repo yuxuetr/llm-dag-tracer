@@ -136,6 +136,7 @@ Omitted blocks assert nothing. Structural identifiers must be unambiguous.
 | `C/layers/0/{stack,index,representative}` | layer_folding.mappings | stack, indices | original layer | B | derived from mapping | omit representative if unfolded |
 | `C/layers/0/type` | m.layer_types, mapping archetype | label | original layer | B | effective_config or graph | unknown |
 | `C/parameters/unique` | s.full_param_count | parameters | component | B | framework_model | reject missing count |
+| `C/parameters/tie_word_embeddings` | m.config_sources.tie_word_embeddings | boolean | registered input and output parameter pair | O | framework_model | omit unless both objects are observed |
 | `C/parameters/{breakdown,buffers}` | s.param_breakdown, s.buffers | parameters, elements and bytes | component | O | framework_model | omit unmeasured inventory |
 | `C/parameters/{active_incl_embedding,active_excl_embedding,sparse_ple_params}` | s.active_param_count_*, s.sparse_ple_params | parameters | component per token | O | derived | unknown routing leaves activity unknown |
 | `/parent_parameters` | s.seq2seq_params | parameters | full parent | O | framework_model | omit without inventory |
@@ -263,7 +264,7 @@ The following fields still require evidence beyond this configuration check.
 | Sliding window length | A sliding layer type establishes a schedule, not the window size. |
 | Gating and norm kind | Verify producer paths and module classes. Activation and epsilon alone cannot establish either. |
 | Shared experts | DeepSeek V2/V3 concatenate equal-width shared experts. Qwen3-Next exposes one gated shared projection. Qwen3-MoE and Mixtral require zero shared parameters for the zero-count claim. No routing policy follows from dimensions. |
-| Weight tying | A matching alias proves sharing. Missing aliases alone cannot prove separation. |
+| Weight tying | Before counting parameters, compare the official input embedding and output projection by object identity. GraphIR records `shared_parameter` or `distinct_parameters` for an observed compatible pair. A matching alias proves sharing. Missing aliases or a missing head alone cannot establish separation. |
 | Output head and MTP | Check the selected task, output roles and actual traced head. A declared architecture or MTP depth alone is insufficient. |
 
 ### Declaration matrix

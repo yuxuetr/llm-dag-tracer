@@ -303,6 +303,24 @@ def move_buffers_to_meta(module: nn.Module) -> None:
         sub._buffers[name] = buf.to("meta")
 
 
+def _embedding_identity(model: nn.Module) -> str | None:
+  """Inspect the registered parameters before casting, counting or alias removal."""
+  try:
+    head = model.get_output_embeddings()
+    if head is None:
+      return None
+    inputs = model.get_input_embeddings()
+  except (AttributeError, NotImplementedError):
+    return None
+  if not isinstance(inputs, nn.Embedding) or not isinstance(head, nn.Linear):
+    return None
+  left, right = inputs._parameters.get("weight"), head._parameters.get("weight")
+  if left is None or right is None or left.shape != right.shape:
+    return None
+  # Meta tensors have no storage address to compare.
+  return "shared_parameter" if left is right else "distinct_parameters"
+
+
 def _cast_floating_params_inplace(module: nn.Module, dtype: torch.dtype) -> None:
   """Casts floating-point meta parameters without altering buffers like inv_freq."""
   seen: dict[int, nn.Parameter] = {}
@@ -4229,6 +4247,7 @@ def prepare_meta_model(
       model = vis_model_opt
       param_targets = model
 
+  identity = _embedding_identity(model) if resolved_component in ("text", "decoder") else None
   _cast_floating_params_inplace(model, target_dtype)
   if resolved_component in ("audio", "audio_encoder", "audio_decoder", "encoder"):
     _freeze_static_conv_padding(model)
@@ -4263,6 +4282,8 @@ def prepare_meta_model(
   )
 
   metadata.resolved_class = type(model).__name__
+  if identity is not None:
+    metadata.config_sources["tie_word_embeddings"] = identity
   metadata.config_sha256 = config_sha256
   if config_sha256:
     metadata.config_sources["config_sha256"] = "declared" if raw_config is not None else "effective"

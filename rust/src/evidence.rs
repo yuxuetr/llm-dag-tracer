@@ -335,6 +335,21 @@ fn router_bias_elements(ir: &GraphIr) -> Result<Option<u64>, TracerError> {
 fn inventory(group: &Group<'_>, path: &str, evidence: &mut Value) -> Result<Value, TracerError> {
   evidence[path] = known("framework_model", "summary");
   let mut out = json!({"unique":group[0].0.summary.full_param_count});
+  let mut identities = group.iter().filter_map(|(ir, _)| {
+    match ir.model.config_sources.get("tie_word_embeddings")?.as_str() {
+      "shared_parameter" => Some(true),
+      "distinct_parameters" => Some(false),
+      _ => None,
+    }
+  });
+  if let Some(tied) = identities.next() {
+    if identities.any(|other| other != tied) {
+      return Err(invalid("conflicting embedding parameter identity"));
+    }
+    out["tie_word_embeddings"] = json!(tied);
+    evidence[format!("{path}/tie_word_embeddings")] =
+      known("framework_model", "input_output_parameter_identity");
+  }
   for (key, source) in [
     ("breakdown", "param_breakdown"),
     ("buffers", "buffers"),

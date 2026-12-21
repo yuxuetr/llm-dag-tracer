@@ -364,6 +364,27 @@ def test_encoder_only_backbone_rejects_decode() -> None:
     prepare_meta_model(tf.BertConfig(architectures=["BertModel"]), mode="decode")
 
 
+@pytest.mark.parametrize("tied", [True, False])
+def test_embedding_identity_survives_folding(tied) -> None:
+  from llm_dag_tracer.meta_loader import _embedding_identity, prepare_meta_model
+
+  raw = public_config("qwen3-8b")
+  raw["tie_word_embeddings"] = tied
+  with torch.device("meta"):
+    parent = tf.Qwen3ForCausalLM(tf.Qwen3Config.from_dict(raw.copy()))
+    parent.tie_weights()
+  assert (parent.get_input_embeddings().weight is parent.lm_head.weight) is tied
+  expected = "shared_parameter" if tied else "distinct_parameters"
+  assert _embedding_identity(parent) == expected
+  for fold in (False, True):
+    model = prepare_meta_model(raw, fold_layers=fold)
+    assert model.metadata.config_sources["tie_word_embeddings"] == expected
+    assert model.full_param_count == sum(p.numel() for p in parent.parameters())
+  assert _embedding_identity(parent.model) is None
+  parent.lm_head.register_parameter("weight", None)
+  assert _embedding_identity(parent) is None
+
+
 def test_qwen3_decode_evidence_sources() -> None:
   from llm_dag_tracer import trace_model
 

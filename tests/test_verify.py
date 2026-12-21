@@ -575,14 +575,31 @@ def test_strict_identity_and_checkpoint_requirements(pair):
     verify.evaluate(result(), strict=True, identity="bogus")
 
 
+def test_tying_requires_a_measured_pair_even_when_declared(pair):
+  cfg, doc = pair
+  params = doc["components"][0]["parameters"]
+  path = "/components/0/parameters/tie_word_embeddings"
+
+  def check():
+    result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+    return verify.evaluate(result, strict=True, fields=("tie_word_embeddings",))
+
+  assert check()["failures"] == ["field:tie_word_embeddings"]
+  params["tie_word_embeddings"] = False
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "framework_model"}]}
+  assert check()["passed"]
+  params["tie_word_embeddings"] = True
+  assert check()["failures"] == ["field:tie_word_embeddings"]
+
+
 def test_distinct_coverage(pair):
   cfg, doc = pair
   result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
   planned = {result["model_id"], "not/run"}
   counts = verify.coverage([result], planned)
   assert counts["models"] == {"compared": 1, "planned": 2}
-  assert counts["fields"]["applicable"] == 17
-  assert counts["fields"]["compared"] < 17
+  assert counts["fields"]["applicable"] == 18
+  assert counts["fields"]["compared"] < 18
   assert counts["sources"] == {"config": 1, "pinned": 0, "captured": 0, "checkpoint": 0}
   result["rows"] *= 100
   assert verify.coverage([result, result], planned) == counts

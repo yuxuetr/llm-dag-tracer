@@ -96,6 +96,14 @@ def _row(
   }
 
 
+def _config_scope(config: dict, component: str) -> tuple[dict, str]:
+  scope, prefix = config, ""
+  for key in ("thinker_config", "vlm_config", f"{component}_config"):
+    if isinstance(scope.get(key), dict):
+      scope, prefix = scope[key], f"{prefix}/{key}"
+  return scope, prefix
+
+
 def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   """Compare a selected component without promoting framework defaults to declarations."""
   found = [(i, c) for i, c in enumerate(doc["components"]) if c["id"] == component]
@@ -103,10 +111,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     raise ValueError(f"expected exactly one component {component!r}")
   index, item = found[0]
   path = f"/components/{index}"
-  scope, prefix = config, ""
-  for key in ("thinker_config", "vlm_config", f"{component}_config"):
-    if isinstance(scope.get(key), dict):
-      scope, prefix = scope[key], f"{prefix}/{key}"
+  scope, prefix = _config_scope(config, component)
   rows = []
   for key in ("model_type", "architectures"):
     source = scope.get(key)
@@ -609,6 +614,16 @@ def verify_sources(
   cfg, identity = bind_source(raw, doc, lock)
   rows = compare_config(cfg, doc, component)
   item = next(c for c in doc["components"] if c["id"] == component)
+  if component in ("text", "decoder"):
+    scope, prefix = _config_scope(cfg, component)
+    key = "tie_word_embeddings"
+    expected = scope.get(key)
+    if expected is not None and type(expected) is not bool:
+      raise ValueError("invalid tie_word_embeddings")
+    path = f"/components/{doc['components'].index(item)}/parameters/{key}"
+    observed = item.get("parameters", {}).get(key)
+    source = f"{prefix}/{key}" if expected is not None else None
+    rows.append(_row(doc, key, path, observed, expected, source, "boolean"))
   checkpoint = {"status": "absent"}
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)

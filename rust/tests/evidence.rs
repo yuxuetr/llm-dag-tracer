@@ -186,6 +186,29 @@ fn complete_header_digests_must_agree_within_a_component() {
 }
 
 #[test]
+fn parameter_identity_is_distinct_from_missing_aliases() {
+  let mut g = graph("text", "prefill");
+  let path = "/components/0/parameters/tie_word_embeddings";
+  let absent = export_evidence(&[g.clone()]).unwrap();
+  assert!(absent.pointer(path).is_none());
+  g["model"]["config_sources"]["tie_word_embeddings"] = json!("distinct_parameters");
+  let doc = export_evidence(&[g.clone()]).unwrap();
+  assert_eq!(doc.pointer(path), Some(&json!(false)));
+  assert_eq!(
+    doc["evidence"][path]["sources"][0]["kind"],
+    "framework_model"
+  );
+  let mut other = g.clone();
+  other["trace"]["mode"] = json!("decode");
+  other["model"]["config_sources"]["tie_word_embeddings"] = json!("shared_parameter");
+  assert_eq!(
+    export_evidence(&[other.clone()]).unwrap().pointer(path),
+    Some(&json!(true))
+  );
+  assert!(export_evidence(&[g, other]).is_err());
+}
+
+#[test]
 fn aliases_sources_and_zero_are_preserved() {
   let mut g = graph("text", "prefill");
   g["model"]["model_type"] = json!("gpt2");

@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **12/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
+**Progress** — **13/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -339,7 +339,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ### P11 · P0 · Strict checks and coverage
 
-- [ ] **T158** *(TODO)* Expose offline verification with explicit component, required fields and trace modes. Keep default report semantics. Missing required decode must fail strict mode and an actual decode must pass.
+- [x] **T158** *(DONE)* Expose offline verification with explicit component, required fields and trace modes. Keep default report semantics. Missing required decode must fail strict mode and an actual decode must pass. — 24 tests passed. Real Qwen3 decode succeeded, missing trace rejected by strict evaluation.
 - [ ] **T159** *(TODO)* Enforce requested identity and checkpoint strength, fail on conflicts or required unknowns, keep optional and task-inapplicable rows separate. Reject vacuous strict success.
 - [ ] **T160** *(TODO)* Report model, distinct field and source completeness with denominators independent of layer repetitions. Test duplicate rows and missing models.
 - [ ] **T161** *(TODO)* Exercise real CLI exits 0/1/2, machine-readable reasons, invalid inputs and unchanged v1 validation. Publish strict and exploratory examples.

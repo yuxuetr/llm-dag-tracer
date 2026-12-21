@@ -298,7 +298,8 @@ fn declared_head_and_selected_backbone_stay_separate() {
   g["model"]["architectures"] = json!(["Qwen3ForCausalLM"]);
   g["model"]["resolved_class"] = json!("Qwen3Model");
   g["model"]["config_sources"] = json!({"resolved_class":"declared:modules.json","sentence_embedding":"1_Pooling/config.json:lasttoken"});
-  g["model"]["rope_scaling"] = json!({"rope_type":"linear","factor":2.0,"other":"/tmp/private"});
+  g["model"]["rope_scaling"] =
+    json!({"rope_type":"linear","factor":2.0,"mrope_interleaved":true,"other":"/tmp/private"});
   g["outputs"] = json!([{"name":"sentence_embedding","shape":[2,4096],"dtype":"bfloat16"}]);
   let doc = export_evidence(&[g]).unwrap();
   assert_valid(&schema(), &doc);
@@ -306,6 +307,7 @@ fn declared_head_and_selected_backbone_stay_separate() {
   assert_eq!(c["architectures"][0], "Qwen3ForCausalLM");
   assert_eq!(c["resolved_class"], "Qwen3Model");
   assert_eq!(c["pooling"], "lasttoken");
+  assert_eq!(c["architecture"]["rope_scaling"]["mrope_interleaved"], true);
   assert_eq!(c["architecture"]["rope_scaling"]["factor"], 2.0);
   assert!(!doc.to_string().contains("private"));
   let doc = export_evidence(&[graph("vision", "prefill")]).unwrap();

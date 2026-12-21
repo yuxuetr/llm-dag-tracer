@@ -52,7 +52,12 @@ def _row(
   elif observed is None or state != "known" or not entry.get("sources"):
     status, reason = "unknown", entry.get("reason", "missing_observation")
   else:
-    equal = type(expected) is type(observed) and observed == expected
+    numeric = (
+      unit in {"epsilon", "base"}
+      and type(expected) in (float, int)
+      and type(observed) in (float, int)
+    )
+    equal = (numeric or type(expected) is type(observed)) and observed == expected
     status, reason = ("match", "exact") if equal else ("mismatch", "different_value")
   return {
     "field": field,
@@ -145,4 +150,84 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     else:
       dimensions[field] = expected
     rows.append(row)
+  rows.extend(_rope_rows(doc, scope, prefix, item["architecture"], path + "/architecture"))
+  return rows
+
+
+def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> list[dict]:
+  origins = {}
+  if scope.get("rope_theta") is not None:
+    origins[prefix + "/rope_theta"] = scope["rope_theta"]
+  groups = ("full_attention", "sliding_attention", "global", "local")
+  settings = []
+  for name in ("rope_parameters", "rope_scaling"):
+    data = scope.get(name)
+    if not data:
+      continue
+    if not isinstance(data, dict):
+      raise TypeError(f"invalid {name}")
+    location = prefix + "/" + name
+    for base, section in (
+      (location, data),
+      (location + "/full_attention", data.get("full_attention", {})),
+    ):
+      if isinstance(section, dict) and section.get("rope_theta") is not None:
+        origins[base + "/rope_theta"] = section["rope_theta"]
+    settings.append((location, data))
+  origin = next(iter(origins), None)
+  theta = _row(
+    doc,
+    "rope_theta",
+    path + "/rope_theta",
+    arch.get("rope_theta"),
+    origins.get(origin),
+    origin,
+    "base",
+  )
+  if any(value != theta["expected"] for value in origins.values()):
+    theta.update(status="conflict", reason="conflicting_bases", declarations=origins)
+
+  def project(declared: dict, actual: dict) -> tuple[dict, dict]:
+    # Framework defaults may add keys. Only compare the parameters explicitly supplied.
+    expected, observed = {}, {}
+    for k, v in declared.items():
+      if v is None:
+        continue
+      if k in groups and isinstance(v, dict):
+        child = actual.get(k)
+        expected[k], observed[k] = project(v, child if isinstance(child, dict) else {})
+      elif k in {
+        "rope_type",
+        "type",
+        "factor",
+        "partial_rotary_factor",
+        "original_max_position_embeddings",
+        "low_freq_factor",
+        "high_freq_factor",
+        "beta_fast",
+        "beta_slow",
+        "attention_factor",
+        "mscale",
+        "mscale_all_dim",
+        "long_factor",
+        "short_factor",
+        "mrope_section",
+        "mrope_interleaved",
+        "rope_theta",
+      }:
+        expected[k], observed[k] = v, actual.get(k)
+    return expected, observed
+
+  def missing(data: dict) -> bool:
+    return any(v is None or (isinstance(v, dict) and missing(v)) for v in data.values())
+
+  rows = [theta]
+  for location, data in settings or [(None, {})]:
+    exp, obs = project(data, arch.get("rope_scaling") or {})
+    scaling = _row(
+      doc, "rope_scaling", path + "/rope_scaling", obs or None, exp or None, location, "settings"
+    )
+    if scaling["status"] in {"match", "mismatch"} and missing(obs):
+      scaling.update(status="unknown", reason="missing_rope_setting")
+    rows.append(scaling)
   return rows

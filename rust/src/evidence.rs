@@ -102,6 +102,7 @@ fn rope_settings(raw: &Value) -> Value {
   if let Some(map) = raw.as_object() {
     for (k, v) in map {
       match k.as_str() {
+        "mrope_interleaved" if v.is_boolean() => out[k] = v.clone(),
         "rope_type" | "type" if v.as_str().is_some_and(token) => out[k] = v.clone(),
         "full_attention" | "sliding_attention" | "global" | "local" if v.is_object() => {
           let child = rope_settings(v);

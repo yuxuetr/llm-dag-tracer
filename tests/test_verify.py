@@ -130,3 +130,28 @@ def test_reject_invalid_dimension(pair, value):
     fields(pair)
   with pytest.raises((ValueError, TypeError), match="num_attention_heads"):
     load_config(cfg)
+
+
+def test_rope_settings(pair):
+  cfg, doc = pair
+  assert fields(pair)["rope_theta"]["status"] == "match"
+  assert fields(pair)["rope_scaling"]["status"] == "unknown"
+  path = "/components/0/architecture/rope_scaling"
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "config"}]}
+  settings = {
+    "full_attention": {"rope_theta": 1000000, "partial_rotary_factor": 0.25},
+    "sliding_attention": {"factor": 2.0},
+  }
+  cfg["rope_parameters"] = settings
+  arch = doc["components"][0]["architecture"]
+  arch["rope_scaling"] = {
+    **settings,
+    "full_attention": dict(settings["full_attention"], rope_type="default"),
+  }
+  assert fields(pair)["rope_scaling"]["status"] == "match"
+  arch["rope_scaling"]["full_attention"]["partial_rotary_factor"] = 0.5
+  assert fields(pair)["rope_scaling"]["status"] == "mismatch"
+  del arch["rope_scaling"]["full_attention"]["partial_rotary_factor"]
+  assert fields(pair)["rope_scaling"]["status"] == "unknown"
+  cfg["rope_theta"] = 2000
+  assert fields(pair)["rope_theta"]["status"] == "conflict"

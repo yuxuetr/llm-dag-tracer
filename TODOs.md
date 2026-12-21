@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **16/20 engine tasks complete** (T180–T199), **7/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **16/20 engine tasks complete** (T180–T199), **8/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -454,7 +454,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
 | A19 | DONE | P17. Replay the 81 missing VL cache rows, 8 unsupported expert widths and 14 inconclusive tying rows. Show each transition and its source. Compare parent counts and FLOPs only at the same scope. Missing proof stays visible. — Both builds agreed on 1,956 rows. 81 VL cache, 8 expert widths and 12 identities newly matched. Two headless components remain inconclusive. 19 new matches including VL parent. 366/457 groups, 1,828 matches, 66 offline tests, 706 reference and 40 candidate checks passed. Seven mutations exited 1. No comparable FLOPs. |
-| A20 | TODO | P18. Retain the original 19 path controls. Add only paths independently identifiable in both the teaching diagram and GraphIR. Mutate one edge per new role and require a localized failure. |
+| A20 | DONE | P18. Retain the original 19 path controls. Add only paths independently identifiable in both the teaching diagram and GraphIR. Mutate one edge per new role and require a localized failure. — 26 paths on 12 cards including all original 19. Isolated cross-layer swaps each failed one path on V3 or Qwen3-Next. Both builds agreed on 1,963 rows, 1,835 matches and 373/464 groups. 68 tests, 706 reference and 40 candidate checks passed. Separate VL injection unclaimed. |
 | A21 | TODO | T196–T197. Reassess each of the eight text-only candidates against its actual task. Preserve the 40 existing comparisons. Promote only after required fields and wrong-task controls pass. List remaining blockers per card. |
 | A22 | TODO | T198–T199, A21. Account for all 87 original entries plus catalog changes. Separate the 15 diagrams, 6 unqualified tasks and 43 absent configs by available official code, configuration or paper. Identify version-specific YOLO, medical imaging and classic architecture cases. Record a reproducible failure or a passing control before proposing another backend. |
 

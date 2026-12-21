@@ -118,3 +118,60 @@ def test_expert_ports_and_aggregation():
   rewire(ir, total, 0, product)
   top.op = "custom.opaque"
   assert check_paths(ir)["expert_routing"] == "unsupported"
+
+
+def test_cross_attention():
+  from transformers import WhisperConfig
+
+  cfg = WhisperConfig(
+    encoder_layers=2,
+    decoder_layers=2,
+    d_model=64,
+    encoder_attention_heads=4,
+    decoder_attention_heads=4,
+    encoder_ffn_dim=128,
+    decoder_ffn_dim=128,
+    max_source_positions=8,
+    vocab_size=256,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    decoder_start_token_id=1,
+  )
+  ir = extract_graph(cfg, component="decoder", seq_len=8, enrich=False)
+  assert check_paths(ir)["cross_attention"] == "match"
+  q, k = [find(ir, "encoder_attn." + r + "_proj.weight") for r in "qk"]
+  rewire(ir, k, 0, parent(ir, q))
+  assert check_paths(ir)["cross_attention"] == "mismatch"
+
+
+def test_observed_injection_boundary(dense):
+  from llm_dag_tracer.schema import OpNode, TensorSpec
+
+  ir = dense.model_copy(deep=True)
+
+  def add(name, op, *parents):
+    node = OpNode(
+      id=name,
+      kind="op" if parents else "input",
+      op=op,
+      label=name,
+      inputs=[
+        TensorSpec(
+          name=p, shape=[1, 8, 64], dtype="float32", source_node_id=p, source_output_index=0
+        )
+        for p in parents
+      ],
+    )
+    ir.nodes.append(node)
+    return node
+
+  for role in ("image_embeds", "inputs_embeds", "image_mask"):
+    add(role, "input")
+  assert check_paths(ir)["visual_injection"] == "unsupported"
+  join = add("join", "aten.masked_scatter.default", "inputs_embeds", "image_mask", "image_embeds")
+  assert check_paths(ir)["visual_injection"] == "unsupported"
+  find(ir, "0.self_attn.q_proj.weight").inputs[0].source_node_id = join.id
+  assert check_paths(ir)["visual_injection"] == "match"
+  join.inputs[2].source_node_id = "inputs_embeds"
+  assert check_paths(ir)["visual_injection"] == "mismatch"

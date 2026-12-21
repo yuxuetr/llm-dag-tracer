@@ -50,6 +50,23 @@ class _Paths:
     if not all(w in self.by_weight for w in weights):
       return None
     projections = [self.by_weight[w].id for w in weights]
+    cross = prefix.endswith("encoder_attn.")
+    if cross:
+      enc = {
+        n.id
+        for n in self.nodes.values()
+        if n.kind == "input" and n.label == "encoder_hidden_states"
+      }
+      if len(enc) != 1:
+        return None
+      q, k, v = (self.nodes[i] for i in projections)
+      if any({p.id for p in self.parents(n)} != enc for n in (k, v)):
+        return False
+      if not any(
+        n.kind == "input" and n.label == "decoder_input_ids" and n.id in self.ancestors(q, set())
+        for n in self.nodes.values()
+      ):
+        return False
     stops = set(projections)
     if len(attn.inputs) < 3:
       return False
@@ -60,6 +77,8 @@ class _Paths:
       branch = self.ancestors(source, stops)
       if branch & stops != {expected}:
         return False
+      if cross:
+        continue
       rotary = {self.nodes[i].op for i in branch if self.nodes[i].namespace.endswith("rotary_emb")}
       if port == 2:
         if rotary:
@@ -176,6 +195,27 @@ class _Paths:
       and any(banks <= self.ancestors(n, {top.id}) and ports(n) == {1} for n in factors)
     )
 
+  def injection(self) -> bool | None:
+    inputs = {n.label: n.id for n in self.nodes.values() if n.kind == "input"}
+    roles = ("inputs_embeds", "image_mask", "image_embeds")
+    if not all(k in inputs for k in roles):
+      return None
+    joins = [n for n in self.nodes.values() if n.op == "aten.masked_scatter.default"]
+    if len(joins) != 1:
+      return None
+    join = joins[0]
+    if not any(
+      join.id in self.ancestors(n, set())
+      for w, n in self.by_weight.items()
+      if w.endswith(".self_attn.q_proj.weight")
+    ):
+      return None
+    return len(join.inputs) == 3 and all(
+      t.source_node_id in self.nodes
+      and inputs[k] in self.ancestors(self.nodes[t.source_node_id], set())
+      for t, k in zip(join.inputs, roles, strict=True)
+    )
+
 
 def check_paths(graph: GraphIR) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
@@ -197,6 +237,12 @@ def check_paths(graph: GraphIR) -> dict[str, str]:
       for w in paths.by_weight
       if w.endswith(".mlp.gate.weight")
     ),
+    "cross_attention": _status(
+      paths.attention(w.removesuffix("q_proj.weight"))
+      for w in paths.by_weight
+      if w.endswith(".encoder_attn.q_proj.weight") and graph.model.model_type == "whisper"
+    ),
+    "visual_injection": _status([paths.injection()]),
     "qkv_rope": _status(
       paths.attention(w.removesuffix("q_proj.weight"))
       for w in paths.by_weight

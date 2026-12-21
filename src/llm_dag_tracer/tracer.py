@@ -846,6 +846,9 @@ def _extract_graph_ir(
   # sibling submodule weights (e.g. Whisper encoder layers during decoder export)
   # are pruned.
   used_state_ids: set[int] = set()
+  param_names: dict[int, set[str]] = collections.defaultdict(set)
+  for name, param in prepared.wrapper.named_parameters(remove_duplicate=False):
+    param_names[id(param)].add(_strip_wrapper_prefix(name))
   for fx_node in ep.graph.nodes:
     if fx_node.op != "placeholder" or not fx_node.users:
       continue
@@ -908,6 +911,7 @@ def _extract_graph_ir(
           if state_obj is None or id(state_obj) not in used_state_ids:
             continue
         fqn = _strip_wrapper_prefix(raw_fqn)
+        aliases = param_names.get(id(ep.state_dict.get(raw_fqn)))
         wid = f"w_{len(weights)}"
         spec = WeightSpec(
           id=wid,
@@ -917,6 +921,7 @@ def _extract_graph_ir(
           dtype=dtype,
           numel=tensor_numel(shape),
           bytes=tensor_bytes(shape, dtype),
+          tied_aliases=sorted(aliases - {fqn}) if aliases else [],
         )
         weights.append(spec)
         weight_by_fx[fx_node] = spec

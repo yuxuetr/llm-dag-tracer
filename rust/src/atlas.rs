@@ -410,7 +410,7 @@ pub fn aggregate_top_flops_ops(ir: &GraphIr, limit: usize) -> Vec<AtlasTopFlopsO
 
 fn weight_status_rank(status: Option<CheckpointWeightStatus>) -> u8 {
   match status {
-    Some(CheckpointWeightStatus::Missing) => 0,
+    Some(CheckpointWeightStatus::Missing | CheckpointWeightStatus::ShapeMismatch) => 0,
     Some(CheckpointWeightStatus::FusedOrPacked) => 1,
     Some(CheckpointWeightStatus::Tied) => 2,
     Some(CheckpointWeightStatus::Matched) => 3,
@@ -700,6 +700,7 @@ mod tests {
           checkpoint_shape: Some(vec![64, 64]),
           checkpoint_bytes: Some(8192),
           checkpoint_status: Some(CheckpointWeightStatus::Matched),
+          tied_aliases: None,
         },
         WeightSpec {
           id: "w_1".to_owned(),
@@ -713,6 +714,7 @@ mod tests {
           checkpoint_shape: None,
           checkpoint_bytes: None,
           checkpoint_status: Some(CheckpointWeightStatus::Missing),
+          tied_aliases: None,
         },
       ],
       nodes: vec![

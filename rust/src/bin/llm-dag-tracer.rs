@@ -1481,6 +1481,20 @@ fn validate_single_path(
           "safetensors audit reported {miss} missing_traced_weights (--strict-weights)"
         ));
       }
+      if args.strict_weights
+        && let Some(w) = ir.weights.iter().find(|w| match w.checkpoint_status {
+          Some(CheckpointWeightStatus::ShapeMismatch) => true,
+          Some(CheckpointWeightStatus::Tied) => {
+            w.tied_aliases.is_none() || w.checkpoint_shape.is_none()
+          }
+          _ => false,
+        })
+      {
+        strict_errors.push(format!(
+          "incompatible checkpoint shape or unproven tie for {} (--strict-weights)",
+          w.fqn
+        ));
+      }
       if args.strict_warnings && warnings_count > 0 {
         strict_errors.push(format!(
           "GraphIR contains {warnings_count} trace warning(s) (--strict-warnings)"
@@ -1665,6 +1679,7 @@ fn weight_status_label(status: Option<CheckpointWeightStatus>) -> &'static str {
     Some(CheckpointWeightStatus::FusedOrPacked) => "packed",
     Some(CheckpointWeightStatus::Tied) => "tied",
     Some(CheckpointWeightStatus::Missing) => "missing",
+    Some(CheckpointWeightStatus::ShapeMismatch) => "shape_mismatch",
     None => "-",
   }
 }
@@ -1783,7 +1798,10 @@ fn write_inspect_details<W: Write>(w: &mut W, ir: &GraphIr, args: &InspectArgs) 
       .iter()
       .filter(|wt| match filter {
         WeightFilter::All => true,
-        WeightFilter::Missing => wt.checkpoint_status == Some(CheckpointWeightStatus::Missing),
+        WeightFilter::Missing => matches!(
+          wt.checkpoint_status,
+          Some(CheckpointWeightStatus::Missing | CheckpointWeightStatus::ShapeMismatch)
+        ),
         WeightFilter::Packed => wt.checkpoint_status == Some(CheckpointWeightStatus::FusedOrPacked),
         WeightFilter::Tied => wt.checkpoint_status == Some(CheckpointWeightStatus::Tied),
       })

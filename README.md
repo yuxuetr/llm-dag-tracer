@@ -234,6 +234,22 @@ returns one discriminator logit per token. Ambiguous or unsupported declared
 text heads fail explicitly. Without a declaration, the legacy head selection
 remains available and warns for families with masked-language heads.
 
+### Checkpoint shape and sharing evidence
+
+For an ordinary weight, `matched` with a header requires the exact shape in
+axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists
+the name in `missing_traced_weights` so strict validation fails. A missing
+weight may use a surviving alias only when the model registered both names
+on the same parameter object. The tracer records those names in
+`weights[].tied_aliases`. Legacy graphs lacking that proof cannot pass a
+strict tie check. Matching dimensions alone do not prove sharing.
+
+The `fused_or_packed` status covers separate expert matrices, split lookup
+tables, packed quantization keys and bitsandbytes NF4/FP4 state. Transformers'
+Qwen3-VL MoE conversion also allows axes 1 and 2 to swap for stacked
+`mlp.experts.gate_up_proj` and `mlp.experts.down_proj` tensors. This exception
+does not apply to attention projections.
+
 ### Active parameter conventions
 
 For a uniform Top-K MoE, `active_param_count_incl_embedding` subtracts

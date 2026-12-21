@@ -177,6 +177,7 @@ pub enum CheckpointWeightStatus {
   FusedOrPacked,
   Tied,
   Missing,
+  ShapeMismatch,
 }
 
 /// Kind of per-token or fixed-size state cache present in a decode-mode graph.
@@ -276,6 +277,8 @@ pub struct WeightSpec {
   pub checkpoint_bytes: Option<u64>,
   #[serde(default)]
   pub checkpoint_status: Option<CheckpointWeightStatus>,
+  #[serde(default)]
+  pub tied_aliases: Option<Vec<String>>,
 }
 
 /// Single node in the DAG (graph input, operator/collapsed leaf module, or output).
@@ -1110,6 +1113,26 @@ impl GraphIr {
 
     let mut weight_ids: HashSet<&str> = HashSet::with_capacity(self.weights.len());
     for weight in &self.weights {
+      if matches!(
+        weight.checkpoint_status,
+        Some(CheckpointWeightStatus::Matched | CheckpointWeightStatus::Tied)
+      ) && let Some(shape) = &weight.checkpoint_shape
+        && *shape != weight.shape
+      {
+        return Err(TracerError::IntegrityViolation(format!(
+          "checkpoint_shape {shape:?} disagrees with {} {:?}",
+          weight.fqn, weight.shape
+        )));
+      }
+      if weight.checkpoint_status == Some(CheckpointWeightStatus::Tied)
+        && let Some(aliases) = &weight.tied_aliases
+        && !aliases.iter().any(|n| !n.is_empty() && n != &weight.fqn)
+      {
+        return Err(TracerError::IntegrityViolation(format!(
+          "{} has no shared parameter alias",
+          weight.fqn
+        )));
+      }
       if !weight_ids.insert(weight.id.as_str()) {
         return Err(TracerError::IntegrityViolation(format!(
           "duplicate weight id '{}'",
@@ -1308,6 +1331,7 @@ mod tests {
       checkpoint_shape: None,
       checkpoint_bytes: None,
       checkpoint_status: None,
+      tied_aliases: None,
     };
     let hidden_tensor = TensorSpec {
       name: "embed".to_owned(),
@@ -1638,6 +1662,22 @@ mod tests {
       .validate_invariants()
       .expect_err("non-conserving full_flops must fail");
     assert!(err.to_string().contains("full_flops"));
+  }
+
+  #[test]
+  fn direct_checkpoint_match_must_preserve_axis_order() {
+    let mut ir = sample_ir();
+    ir.weights[0].checkpoint_status = Some(CheckpointWeightStatus::Matched);
+    ir.weights[0].checkpoint_shape = Some(vec![1024, 64]);
+    ir.validate_invariants().expect("same shape");
+    ir.weights[0].checkpoint_shape = Some(vec![64, 1024]);
+    assert!(ir.validate_invariants().is_err());
+    ir.weights[0].checkpoint_shape = Some(vec![1024, 64]);
+    ir.weights[0].checkpoint_status = Some(CheckpointWeightStatus::Tied);
+    ir.weights[0].tied_aliases = Some(Vec::new());
+    assert!(ir.validate_invariants().is_err());
+    ir.weights[0].tied_aliases = Some(vec!["lm_head.weight".to_owned()]);
+    ir.validate_invariants().expect("proven reverse tie");
   }
 
   #[test]

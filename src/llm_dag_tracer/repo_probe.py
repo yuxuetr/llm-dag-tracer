@@ -1501,13 +1501,27 @@ def _match_single_weight(
   prefix: str,
   all_ckpt_keys: set[str],
   tensors: dict[str, _RawTensorHeader],
-  has_embedding: bool,
+  model_type: str,
 ) -> tuple[str, str | None, list[int] | None, int | None]:
   for cand in _expand_lookup_forms(remapped_fqn, prefix):
     if cand in all_ckpt_keys:
       hdr = tensors.get(cand)
       if hdr is not None:
-        return "matched", hdr.dtype, list(hdr.shape), hdr.nbytes
+        status = "matched"
+        if hdr.shape != w.shape:
+          # Transformers conversion_mapping applies Transpose(1, 2) only to these
+          # stacked experts. Equal element counts alone never justify a transpose.
+          transposed = (
+            model_type in ("qwen3_vl_moe", "qwen3_vl_moe_text")
+            and cand.endswith(("mlp.experts.gate_up_proj", "mlp.experts.down_proj"))
+            and len(w.shape) == 3
+            and hdr.shape == [w.shape[0], w.shape[2], w.shape[1]]
+          )
+          packed = any(
+            f"{cand}.quant_state.bitsandbytes__{fmt}" in all_ckpt_keys for fmt in ("nf4", "fp4")
+          )
+          status = "fused_or_packed" if transposed or packed else "shape_mismatch"
+        return status, hdr.dtype, list(hdr.shape), hdr.nbytes
       return "matched", None, None, None
 
     for packed_key in _candidate_packed_keys(cand):
@@ -1559,32 +1573,16 @@ def _match_single_weight(
             total_b += hdr.nbytes
         return "fused_or_packed", dtype, None, (total_b if all_present and dtype is not None else None)
 
-  if has_embedding and w.fqn.endswith((
-    "lm_head.weight",
-    "embed_out.weight",
-    "proj_out.weight",
-    "encoder.embed_tokens.weight",
-    "decoder.embed_tokens.weight",
-  )):
-    return "tied", None, None, None
-
-  # Reverse tie: some checkpoints (e.g. safetensors deduplication on lerobot/pi0_base, pi05_base,
-  # and xvla-base) drop one alias of tied embeddings/LM-head pairs.
-  for cand in _expand_lookup_forms(remapped_fqn, prefix):
-    for emb_tail in (
-      ".model.language_model.embed_tokens.weight",
-      ".model.embed_tokens.weight",
-    ):
-      if cand.endswith(emb_tail):
-        sibling_head = cand.removesuffix(emb_tail) + ".lm_head.weight"
-        if sibling_head in all_ckpt_keys:
-          return "tied", None, None, None
-    if cand.endswith(".shared.weight"):
-      stem = cand.removesuffix(".shared.weight")
-      if (
-        f"{stem}.encoder.embed_tokens.weight" in all_ckpt_keys
-        or f"{stem}.decoder.embed_tokens.weight" in all_ckpt_keys
-      ):
+  # A checkpoint may retain either side of the same upstream Parameter.
+  for alias in w.tied_aliases:
+    if alias == w.fqn:
+      continue
+    for cand in _expand_lookup_forms(alias, prefix):
+      hdr = tensors.get(cand)
+      if hdr is not None:
+        status = "tied" if hdr.shape == w.shape else "shape_mismatch"
+        return status, hdr.dtype, list(hdr.shape), hdr.nbytes
+      if cand in all_ckpt_keys:
         return "tied", None, None, None
 
   return "missing", None, None, None
@@ -1612,11 +1610,6 @@ def audit_safetensors_against_ir(
     [rm for _, rm in remapped_pairs], all_ckpt_keys
   )
 
-  has_embedding = any(
-    k.endswith(_EMBEDDING_SUFFIXES) and (not prefix or k.startswith(prefix))
-    for k in all_ckpt_keys
-  )
-
   matched_count = 0
   fused_count = 0
   tied_count = 0
@@ -1625,7 +1618,7 @@ def audit_safetensors_against_ir(
 
   for w, remapped in remapped_pairs:
     status, ck_dtype, ck_shape, ck_bytes = _match_single_weight(
-      w, remapped, prefix, all_ckpt_keys, raw.tensors, has_embedding
+      w, remapped, prefix, all_ckpt_keys, raw.tensors, ir.model.model_type
     )
     w.checkpoint_status = status  # type: ignore[assignment]
     w.checkpoint_dtype = ck_dtype
@@ -1635,7 +1628,7 @@ def audit_safetensors_against_ir(
     if status == "matched":
       matched_count += 1
       if w.fqn.endswith(("lm_head.weight", "embed_out.weight")):
-        lm_head_tied = False
+        lm_head_tied = any(n.endswith(_EMBEDDING_SUFFIXES) for n in w.tied_aliases)
     elif status == "fused_or_packed":
       fused_count += 1
       if w.fqn.endswith(("lm_head.weight", "embed_out.weight")):

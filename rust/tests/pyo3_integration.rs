@@ -384,6 +384,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "checkpoint_shape",
         "checkpoint_bytes",
         "checkpoint_status",
+        "tied_aliases",
       ][..],
     ),
   ]);

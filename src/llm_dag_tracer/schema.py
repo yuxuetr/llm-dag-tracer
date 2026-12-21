@@ -26,7 +26,7 @@ RepoKind = Literal[
   "gguf",
   "unknown",
 ]
-CheckpointWeightStatus = Literal["matched", "fused_or_packed", "tied", "missing"]
+CheckpointWeightStatus = Literal["matched", "fused_or_packed", "tied", "missing", "shape_mismatch"]
 KvCacheKind = Literal["standard_kv", "mla_compressed", "linear_state", "hybrid"]
 
 _SAFETENSORS_DTYPE_MAP: dict[str, str] = {
@@ -311,6 +311,7 @@ class WeightSpec(BaseModel):
   checkpoint_shape: list[int] | None = None
   checkpoint_bytes: int | None = None
   checkpoint_status: CheckpointWeightStatus | None = None
+  tied_aliases: list[str] = Field(default_factory=list)
 
 
 class OpNode(BaseModel):

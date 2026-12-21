@@ -74,6 +74,61 @@ def test_classify_repo_kinds_and_diffusers_components(tmp_path: Path) -> None:
   assert "FluxTransformer2DModel" in msg
 
 
+def test_untied_qwen3_head_and_k_projection_require_direct_evidence(tmp_path: Path) -> None:
+  cfg = Path(__file__).parent / "fixtures/upstream/qwen3-8b.json"
+  ir = trace_model(cfg, seq_len=8, enrich=False)
+  (tmp_path / "config.json").write_bytes(cfg.read_bytes())
+  k = "model.layers.0.self_attn.k_proj.weight"
+  head = "lm_head.weight"
+  params = {w.fqn: w for w in ir.weights if w.kind == "param"}
+  specs = {n: ("BF16", w.shape, w.numel * 2) for n, w in params.items()}
+  assert specs[k][1] == [1024, 4096]
+
+  def audit():
+    _write_fake_safetensors(tmp_path / "model.safetensors", specs)
+    report, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
+    assert report is not None
+    return report
+
+  assert not audit().missing_traced_weights
+  specs[k] = ("BF16", [4096, 1024], specs[k][2])
+  assert audit().missing_traced_weights == [k]
+  assert params[k].checkpoint_status == "shape_mismatch"
+  assert params[k].checkpoint_shape == [4096, 1024]
+  specs[k] = ("BF16", [1024, 4096], specs[k][2])
+  del specs[head]
+  assert audit().missing_traced_weights == [head]
+  assert params[head].checkpoint_status == "missing"
+  assert not params[head].tied_aliases
+
+
+def test_packed_and_transposed_checkpoint_layouts_are_scoped(tmp_path: Path) -> None:
+  from llm_dag_tracer.schema import WeightSpec
+
+  cfg = Qwen2Config(hidden_size=32, num_hidden_layers=1, num_attention_heads=2,
+                    num_key_value_heads=1, intermediate_size=64, vocab_size=64)
+  ir = trace_model(cfg, seq_len=8, enrich=False)
+  (tmp_path / "config.json").write_text(cfg.to_json_string())
+  ir.model.model_type = "qwen3_vl_moe_text"
+  key = "model.layers.0.mlp.experts.gate_up_proj"
+  ir.weights = [
+    WeightSpec(id="w0", fqn=key, kind="param", shape=[4, 128, 32], dtype="bfloat16",
+               numel=16384, bytes=32768),
+    WeightSpec(id="w1", fqn="q_proj.weight", kind="param", shape=[32, 32], dtype="bfloat16",
+               numel=1024, bytes=2048),
+  ]
+  _write_fake_safetensors(tmp_path / "model.safetensors", {
+    key: ("BF16", [4, 32, 128], 32768),
+    "q_proj.qweight": ("I32", [4, 32], 512),
+  })
+  audit, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
+  assert audit.fused_or_packed_traced_weights == 2
+  assert not audit.missing_traced_weights
+  ir.model.model_type = "qwen3_moe"
+  audit, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
+  assert audit.missing_traced_weights == [key]
+
+
 def test_single_file_safetensors_audit_tied_lm_head_and_mixed_dtype(tmp_path: Path) -> None:
   cfg = Qwen2Config(
     hidden_size=128,
@@ -115,6 +170,15 @@ def test_single_file_safetensors_audit_tied_lm_head_and_mixed_dtype(tmp_path: Pa
   assert audit.missing_traced_weights == []
   assert audit.tied_traced_weights == 1
   assert audit.lm_head_tied is True
+  head = next(w for w in ir.weights if w.fqn == "lm_head.weight")
+  assert head.tied_aliases == ["model.embed_tokens.weight"]
+  assert head.checkpoint_shape == [512, 128]
+  embedding = specs.pop("model.embed_tokens.weight")
+  specs["lm_head.weight"] = embedding
+  _write_fake_safetensors(sf_path, specs)
+  reverse, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
+  assert reverse.tied_traced_weights == 1
+  assert not reverse.missing_traced_weights
   assert audit.total_bytes == sum(v[2] for v in specs.values())
 
   q_w = next(w for w in ir.weights if w.fqn.endswith("q_proj.weight"))
@@ -1027,6 +1091,10 @@ def test_legacy_florence2_vendored_safetensors_audit_zero_missing() -> None:
     format_metadata={"format": "pt"},
     files_loaded=["model.safetensors"],
   )
+  audit = audit_safetensors_against_ir(raw, ir)
+  assert audit.missing_traced_weights == ["model.vlm.language_model.shared.weight"]
+  shared = next(w for w in ir.weights if w.fqn.endswith(".shared.weight"))
+  shared.tied_aliases = ["model.vlm.language_model.encoder.embed_tokens.weight"]
   audit = audit_safetensors_against_ir(raw, ir)
   assert audit.missing_traced_weights == []
   assert audit.matched_traced_weights == len(traced_fqns) - 1

@@ -88,3 +88,33 @@ def test_swiglu(dense):
   rewire(ir, product, 1, up)
   rewire(ir, down, 0, up)
   assert check_paths(ir)["swiglu"] == "mismatch"
+
+
+def test_expert_ports_and_aggregation():
+  from transformers import Qwen3MoeConfig
+
+  cfg = Qwen3MoeConfig(
+    hidden_size=64,
+    num_hidden_layers=1,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    num_experts=4,
+    num_experts_per_tok=2,
+    moe_intermediate_size=48,
+    vocab_size=256,
+  )
+  ir = extract_graph(cfg, seq_len=8, enrich=False)
+  assert check_paths(ir)["expert_routing"] == "match"
+  top = next(n for n in ir.nodes if n.op == "aten.topk.default")
+  indices = parent(ir, find(ir, "experts.down_proj"), 1)
+  rewire(ir, indices, 0, top, 0)
+  assert check_paths(ir)["expert_routing"] == "mismatch"
+  rewire(ir, indices, 0, top, 1)
+  total = next(n for n in ir.nodes if n.op == "aten.sum.dim_IntList" and "experts" in n.namespace)
+  product = parent(ir, total)
+  rewire(ir, total, 0, parent(ir, product))
+  assert check_paths(ir)["expert_routing"] == "mismatch"
+  rewire(ir, total, 0, product)
+  top.op = "custom.opaque"
+  assert check_paths(ir)["expert_routing"] == "unsupported"

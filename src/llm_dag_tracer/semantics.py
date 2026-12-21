@@ -139,6 +139,43 @@ class _Paths:
       and any(n.op == "aten.silu.default" and self.parents(n) == [gate] for n in factors)
     )
 
+  def routing(self, prefix: str) -> bool | None:
+    router = self.by_weight[prefix + "gate.weight"]
+    selected = [self.by_weight.get(prefix + "experts." + w) for w in ("gate_up_proj", "down_proj")]
+    if any(not n or n.op != "aten.index.Tensor" for n in selected):
+      return None
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".").startswith(prefix)]
+    tops = [n for n in local if n.op == "aten.topk.default"]
+    sums = [n for n in local if n.op == "aten.sum.dim_IntList"]
+    if len(tops) != 1 or len(sums) != 1:
+      return None
+    top = tops[0]
+    if router.id not in self.ancestors(top, {router.id}):
+      return False
+
+    # Top-k output 0 carries probabilities, output 1 addresses both expert banks.
+    def ports(n):
+      branch = self.ancestors(n, {top.id})
+      return {
+        t.source_output_index
+        for i in branch
+        for t in self.nodes[i].inputs
+        if t.source_node_id == top.id
+      }
+
+    if any(ports(n) != {1} for n in selected):
+      return False
+    terms = self.parents(sums[0])
+    if len(terms) != 1 or terms[0].op != "aten.mul.Tensor":
+      return False
+    factors = self.parents(terms[0])
+    banks = {n.id for n in selected}
+    return (
+      len(factors) == 2
+      and any(ports(n) == {0} for n in factors)
+      and any(banks <= self.ancestors(n, {top.id}) and ports(n) == {1} for n in factors)
+    )
+
 
 def check_paths(graph: GraphIR) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
@@ -154,6 +191,11 @@ def check_paths(graph: GraphIR) -> dict[str, str]:
       for w in paths.by_weight
       if w.endswith(".mlp.gate_proj.weight")
       and graph.model.model_type in {"qwen3", "llama", "qwen2"}
+    ),
+    "expert_routing": _status(
+      paths.routing(w.removesuffix("gate.weight"))
+      for w in paths.by_weight
+      if w.endswith(".mlp.gate.weight")
     ),
     "qkv_rope": _status(
       paths.attention(w.removesuffix("q_proj.weight"))

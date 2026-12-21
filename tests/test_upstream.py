@@ -764,6 +764,11 @@ def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
       },
     ),
     (
+      tf.MambaForCausalLM,
+      "linear_state",
+      {"state_size": 8, "expand": 2, "conv_kernel": 4},
+    ),
+    (
       tf.Qwen3_5ForCausalLM,
       "hybrid",
       {

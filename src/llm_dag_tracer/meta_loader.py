@@ -3701,7 +3701,10 @@ def _resolve_linear_state_specs(
 
   recurrent_spec: tuple[tuple[int, ...], torch.dtype] | None = None
   layer_type = _layer_attn_kind(config, layer_idx)
-  if layer_type != "conv":
+  if config.model_type == "mamba" and conv_spec is not None:
+    # The reference selective scan accumulates FP32 state even for BF16 convolutions.
+    recurrent_spec = ((batch_size, conv_spec[0][1], config.state_size), torch.float32)
+  elif layer_type != "conv":
     n_v = getattr(config, "linear_num_value_heads", None)
     k_dim = getattr(config, "linear_key_head_dim", None)
     v_dim = getattr(config, "linear_value_head_dim", None)

@@ -108,6 +108,7 @@ fn cli_extract_stdin_stdout_validate_and_inspect_without_env() {
   assert_eq!(ir.model.model_id, "pipe/qwen-mini");
   assert_eq!(ir.trace.mode, TraceMode::Prefill);
   assert!(!ir.has_dynamic_dims());
+  check_qwen_wiring_diff(&ir);
 
   // Validate piped JSON in pure Rust — even with a bogus --venv (proves zero Python init).
   let mut val_child = isolated_cli_cmd()
@@ -2059,6 +2060,110 @@ fn cli_validate_multi_file_and_strict_weights_warnings() {
   assert_eq!(bad_stdin.status.code(), Some(2));
 
   let _ = std::fs::remove_dir_all(&root);
+}
+
+fn check_qwen_wiring_diff(ir: &GraphIr) {
+  let root = temp_test_dir("wiring");
+  let left = root.join("left.json");
+  let right = root.join("right.json");
+  std::fs::write(&left, ir.to_json_string().expect("json")).expect("original");
+  let compare = |other: &GraphIr, code: i32| {
+    std::fs::write(&right, other.to_json_string().expect("json")).expect("mutation");
+    let out = isolated_cli_cmd()
+      .arg("diff")
+      .arg(&left)
+      .arg(&right)
+      .args(["--fail-on-drift", "--json"])
+      .output()
+      .expect("diff");
+    assert_eq!(
+      out.status.code(),
+      Some(code),
+      "{}",
+      String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("report");
+    assert_eq!(report["identical"], code == 0);
+    if code == 1 {
+      assert!(
+        report["wiring_changes"]
+          .as_array()
+          .is_some_and(|v| !v.is_empty())
+      );
+      assert_eq!(report["op_changes"], serde_json::json!([]));
+    }
+  };
+  let mut renamed = ir.clone();
+  for node in &mut renamed.nodes {
+    node.id.insert_str(0, "new_");
+    for input in &mut node.inputs {
+      if let Some(id) = input.source_node_id.as_mut() {
+        id.insert_str(0, "new_");
+      }
+    }
+  }
+  for edge in &mut renamed.edges {
+    edge.src_node.insert_str(0, "new_");
+    edge.dst_node.insert_str(0, "new_");
+  }
+  renamed.edges.reverse();
+  compare(&renamed, 0);
+  let projection = |label| {
+    ir.nodes
+      .iter()
+      .find(|n| n.label == label)
+      .expect("projection")
+      .id
+      .clone()
+  };
+  let gate = projection("gate_proj");
+  let up = projection("up_proj");
+  let mut rewired = ir.clone();
+  for edge in &mut rewired.edges {
+    if edge.src_node == gate || edge.src_node == up {
+      edge.src_node = if edge.src_node == gate {
+        up.clone()
+      } else {
+        gate.clone()
+      };
+      let dst = rewired
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == edge.dst_node)
+        .expect("consumer");
+      dst.inputs[edge.dst_port].source_node_id = Some(edge.src_node.clone());
+    }
+  }
+  compare(&rewired, 1);
+  rewired.edges[0].src_node = "dangling".to_owned();
+  assert!(rewired.validate_invariants().is_err());
+  let mut weight = ir.clone();
+  weight
+    .weights
+    .iter_mut()
+    .find(|w| w.fqn.ends_with("gate_proj.weight"))
+    .expect("gate")
+    .fqn = "other.weight".to_owned();
+  compare(&weight, 1);
+  let mut ports = ir.clone();
+  let mul = ir
+    .edges
+    .iter()
+    .find(|e| e.src_node == up)
+    .expect("mul")
+    .dst_node
+    .clone();
+  for e in ports.edges.iter_mut().filter(|e| e.dst_node == mul) {
+    e.dst_port = 1 - e.dst_port;
+  }
+  ports
+    .nodes
+    .iter_mut()
+    .find(|n| n.id == mul)
+    .expect("mul")
+    .inputs
+    .swap(0, 1);
+  compare(&ports, 1);
 }
 
 #[test]

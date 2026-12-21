@@ -2051,6 +2051,16 @@ fn write_diff_report<W: Write>(w: &mut W, report: &DiffReport) -> io::Result<()>
     }
   }
 
+  if !report.wiring_changes.is_empty() {
+    writeln!(
+      w,
+      "  wiring ({} changes, up to 8 shown)",
+      report.wiring_changes.len()
+    )?;
+    for ch in report.wiring_changes.iter().take(8) {
+      writeln!(w, "    {} -> {}  {}", ch.left, ch.right, ch.field)?;
+    }
+  }
   if !report.safetensors_changes.is_empty() || !report.safetensors_dtype_changes.is_empty() {
     writeln!(w, "  ckpt     :")?;
     for ch in &report.safetensors_changes {

@@ -239,6 +239,15 @@ returns one discriminator logit per token. Ambiguous or unsupported declared
 text heads fail explicitly. Without a declaration, the legacy head selection
 remains available and warns for families with masked-language heads.
 
+### Graph wiring comparisons
+
+Rust `diff --fail-on-drift` compares connections by operator role, namespace,
+label, bound weight names and source/destination ports. The JSON report lists
+changed multiplicities under `wiring_changes`. Renumbering nodes or changing
+edge order is harmless. Moving the gate projection to the other side of SiLU
+is detectable even when shapes and operator counts stay fixed. This local
+comparison does not prove equivalence of arbitrary computation graphs.
+
 ### Checkpoint shape and sharing evidence
 
 For an ordinary weight, `matched` with a header requires the exact shape in

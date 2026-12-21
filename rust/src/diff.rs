@@ -3,7 +3,7 @@
 //! Compiles with `--no-default-features` (including `wasm32`) and has zero Python or filesystem
 //! dependencies so downstream CI gates, viewers, and browsers can compare architectures directly.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -126,6 +126,8 @@ pub struct DiffReport {
   #[serde(default)]
   pub op_changes: Vec<OpCountDelta>,
   #[serde(default)]
+  pub wiring_changes: Vec<FieldChange>,
+  #[serde(default)]
   pub safetensors_changes: Vec<FieldChange>,
   #[serde(default)]
   pub safetensors_dtype_changes: Vec<DtypeBytesDelta>,
@@ -194,6 +196,44 @@ fn make_numeric_delta(metric: &str, left: u64, right: u64) -> NumericDelta {
     delta,
     pct,
   }
+}
+
+/// Match connections by endpoint roles and port numbers. Node and weight IDs
+/// are local references and can change between otherwise equivalent exports.
+fn wiring_counts(ir: &GraphIr) -> BTreeMap<String, usize> {
+  let weights: HashMap<_, _> = ir
+    .weights
+    .iter()
+    .map(|w| (w.id.as_str(), w.fqn.as_str()))
+    .collect();
+  let mut roles = HashMap::new();
+  let mut counts = BTreeMap::new();
+  for node in &ir.nodes {
+    let mut role = format!(
+      "{:?} {:?} {:?} {:?}",
+      node.kind, node.namespace, node.op, node.label
+    );
+    for (port, input) in node.inputs.iter().enumerate() {
+      if let Some(fqn) = input.weight_id.as_deref().and_then(|id| weights.get(id)) {
+        role.push_str(&format!(" [{port}]={fqn:?}"));
+      }
+    }
+    // Include bindings even for a node without incoming activation edges.
+    if node.inputs.iter().any(|t| t.weight_id.is_some()) {
+      *counts.entry(role.clone()).or_default() += 1;
+    }
+    roles.insert(node.id.as_str(), role);
+  }
+  for edge in &ir.edges {
+    if let (Some(src), Some(dst)) = (
+      roles.get(edge.src_node.as_str()),
+      roles.get(edge.dst_node.as_str()),
+    ) {
+      let key = format!("{src}[{}] -> {dst}[{}]", edge.src_port, edge.dst_port);
+      *counts.entry(key).or_default() += 1;
+    }
+  }
+  counts
 }
 
 /// Compare two validated [`GraphIr`] values across metadata, numeric metrics, 9-bucket parameter
@@ -543,12 +583,32 @@ pub fn diff_graphs(
     }
   }
 
+  let mut wiring_changes = Vec::new();
+  let mut right_wiring = wiring_counts(right);
+  for (field, count) in wiring_counts(left) {
+    let other = right_wiring.remove(&field).unwrap_or_default();
+    if count != other {
+      wiring_changes.push(FieldChange {
+        field,
+        left: count.to_string(),
+        right: other.to_string(),
+      });
+    }
+  }
+  for (field, count) in right_wiring {
+    wiring_changes.push(FieldChange {
+      field,
+      left: "0".to_owned(),
+      right: count.to_string(),
+    });
+  }
   let metrics_changed = metrics.iter().any(|m| m.delta != 0);
   let identical = metadata_changes.is_empty()
     && !metrics_changed
     && param_breakdown_changes.is_empty()
     && kv_cache_changes.is_empty()
     && op_changes.is_empty()
+    && wiring_changes.is_empty()
     && safetensors_changes.is_empty()
     && safetensors_dtype_changes.is_empty();
 
@@ -561,6 +621,7 @@ pub fn diff_graphs(
     param_breakdown_changes,
     kv_cache_changes,
     op_changes,
+    wiring_changes,
     safetensors_changes,
     safetensors_dtype_changes,
   }

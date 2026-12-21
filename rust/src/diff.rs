@@ -339,6 +339,13 @@ pub fn diff_graphs(
       right.summary.active_param_count_incl_embedding.unwrap_or(0),
     ));
   }
+  if left.summary.sparse_ple_params.is_some() || right.summary.sparse_ple_params.is_some() {
+    metrics.push(make_numeric_delta(
+      "sparse_ple_params",
+      left.summary.sparse_ple_params.unwrap_or(0),
+      right.summary.sparse_ple_params.unwrap_or(0),
+    ));
+  }
   metrics.push(make_numeric_delta(
     "full_flops",
     left.summary.full_flops,
@@ -726,6 +733,7 @@ mod tests {
         seq2seq_params: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
+        sparse_ple_params: None,
         param_breakdown: Some(ParamBreakdown {
           embedding: 500,
           attention_or_ssm: 700,

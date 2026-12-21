@@ -321,6 +321,15 @@ def _print_summary(ir: GraphIR) -> None:
       f"  params: {_format_count(s.full_param_count)} ({_format_bytes(s.full_param_bytes)}) full | "
       f"{_format_count(s.traced_param_count)} traced"
     )
+  if (
+    s.active_param_count_incl_embedding is None
+    and s.param_breakdown
+    and s.param_breakdown.moe_routed
+  ):
+    print("  active params: unknown (unresolved expert routing)")
+  if s.sparse_ple_params and s.active_param_count_incl_embedding is not None:
+    without_ple = s.active_param_count_incl_embedding - s.sparse_ple_params
+    print(f"  active incl-emb excluding PLE: {without_ple} (PLE table: {s.sparse_ple_params})")
   ctx_parts: list[str] = []
   if m.max_position_embeddings is not None:
     ctx_parts.append(f"max_pos={m.max_position_embeddings}")

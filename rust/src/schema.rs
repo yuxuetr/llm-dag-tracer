@@ -767,6 +767,8 @@ pub struct GraphSummary {
   #[serde(default)]
   pub active_param_count_incl_embedding: Option<u64>,
   #[serde(default)]
+  pub sparse_ple_params: Option<u64>,
+  #[serde(default)]
   pub param_breakdown: Option<ParamBreakdown>,
   #[serde(default)]
   pub buffers: Option<BufferStats>,
@@ -913,6 +915,52 @@ impl GraphIr {
         pb.total(),
         self.summary.full_param_count
       )));
+    }
+    if let Some(ple) = self.summary.sparse_ple_params {
+      let mut names = HashSet::new();
+      let tables = self.weights.iter().filter(|w| {
+        w.kind == WeightKind::Param
+          && w.fqn.ends_with(".ple_embedding.ngram_embedding.weight")
+          && names.insert(&w.fqn)
+      });
+      let total: u128 = tables.map(|w| u128::from(w.numel)).sum();
+      if ple == 0
+        || total != u128::from(ple)
+        || ple
+          > self
+            .summary
+            .param_breakdown
+            .as_ref()
+            .map_or(self.summary.full_param_count, |p| p.embedding)
+      {
+        return Err(TracerError::IntegrityViolation(
+          "summary.sparse_ple_params must match the PLE tables within embedding".to_owned(),
+        ));
+      }
+    }
+    if let (Some(pb), Some(excl), Some(incl)) = (
+      &self.summary.param_breakdown,
+      self.summary.active_param_count_excl_embedding,
+      self.summary.active_param_count_incl_embedding,
+    ) {
+      let inactive = match (self.model.num_experts, self.model.num_experts_per_tok) {
+        _ if pb.moe_routed == 0 => 0,
+        (Some(n), Some(k)) if k > 0 && k <= n && pb.moe_routed.is_multiple_of(n as u64) => {
+          pb.moe_routed / n as u64 * (n - k) as u64
+        }
+        _ => {
+          return Err(TracerError::IntegrityViolation(
+            "active_param_count requires valid uniform expert routing".to_owned(),
+          ));
+        }
+      };
+      if self.summary.full_param_count.checked_sub(inactive) != Some(incl)
+        || incl.checked_sub(pb.embedding) != Some(excl)
+      {
+        return Err(TracerError::IntegrityViolation(
+          "active_param_count disagrees with param_breakdown and expert routing".to_owned(),
+        ));
+      }
     }
     if let Some(p) = &self.summary.seq2seq_params {
       let components = u128::from(p.encoder) + u128::from(p.decoder) + u128::from(p.parent_only);
@@ -1334,6 +1382,7 @@ mod tests {
         seq2seq_params: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
+        sparse_ple_params: None,
         param_breakdown: None,
         kv_cache: None,
         estimated_quantized_param_bytes: None,
@@ -1510,6 +1559,7 @@ mod tests {
     let sum_obj = raw["summary"].as_object_mut().expect("summary object");
     sum_obj.remove("active_param_count_excl_embedding");
     sum_obj.remove("active_param_count_incl_embedding");
+    sum_obj.remove("sparse_ple_params");
     sum_obj.remove("param_breakdown");
     sum_obj.remove("buffers");
     sum_obj.remove("seq2seq_params");
@@ -1548,6 +1598,7 @@ mod tests {
     assert_eq!(decoded.model.rope_scaling, None);
     assert_eq!(decoded.summary.active_param_count_excl_embedding, None);
     assert_eq!(decoded.summary.active_param_count_incl_embedding, None);
+    assert_eq!(decoded.summary.sparse_ple_params, None);
     assert_eq!(decoded.summary.param_breakdown, None);
     assert_eq!(decoded.summary.buffers, None);
     assert_eq!(decoded.summary.seq2seq_params, None);
@@ -1587,6 +1638,33 @@ mod tests {
       .validate_invariants()
       .expect_err("non-conserving full_flops must fail");
     assert!(err.to_string().contains("full_flops"));
+  }
+
+  #[test]
+  fn active_counts_require_consistent_routing_and_ple_evidence() {
+    let mut ir = sample_ir();
+    ir.model.num_experts = Some(4);
+    ir.model.num_experts_per_tok = Some(2);
+    ir.summary.param_breakdown = Some(ParamBreakdown {
+      embedding: 1024,
+      moe_routed: 64000,
+      moe_shared: 512,
+      ..ParamBreakdown::default()
+    });
+    ir.summary.active_param_count_excl_embedding = Some(32512);
+    ir.summary.active_param_count_incl_embedding = Some(33536);
+    ir.validate_invariants().expect("two active and one shared");
+    ir.summary.sparse_ple_params = Some(512);
+    assert!(ir.validate_invariants().is_err());
+    ir.summary.sparse_ple_params = None;
+    ir.summary.active_param_count_incl_embedding = Some(33537);
+    assert!(ir.validate_invariants().is_err());
+    ir.summary.active_param_count_incl_embedding = Some(33536);
+    ir.model.num_experts_per_tok = None;
+    assert!(ir.validate_invariants().is_err());
+    ir.summary.active_param_count_excl_embedding = None;
+    ir.summary.active_param_count_incl_embedding = None;
+    ir.validate_invariants().expect("unknown routing");
   }
 
   #[test]

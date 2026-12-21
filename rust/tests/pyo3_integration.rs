@@ -130,6 +130,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "full_param_bytes",
         "active_param_count_excl_embedding",
         "active_param_count_incl_embedding",
+        "sparse_ple_params",
         "param_breakdown",
         "buffers",
         "seq2seq_params",

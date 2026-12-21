@@ -646,6 +646,8 @@ class GraphSummary(BaseModel):
   full_param_bytes: int
   active_param_count_excl_embedding: int | None = None
   active_param_count_incl_embedding: int | None = None
+  # Subset of the embedding bucket, present for lifted PLE n-gram tables.
+  sparse_ple_params: int | None = None
   param_breakdown: ParamBreakdown | None = None
   buffers: BufferStats | None = None
   seq2seq_params: Seq2SeqParams | None = None

@@ -717,9 +717,10 @@ def _compute_active_param_counts(
     or num_experts_per_tok is None
     or num_experts_per_tok <= 0
     or num_experts_per_tok > num_experts
+    or breakdown.moe_routed % num_experts != 0
   ):
     return None, None
-  inactive_routed = (breakdown.moe_routed * (num_experts - num_experts_per_tok)) // num_experts
+  inactive_routed = (breakdown.moe_routed // num_experts) * (num_experts - num_experts_per_tok)
   active_incl = full_param_count - inactive_routed
   return active_incl - breakdown.embedding, active_incl
 
@@ -1206,6 +1207,13 @@ def _extract_graph_ir(
     prepared.metadata.num_experts_per_tok,
   )
   kv_cache = _compute_kv_cache_summary(mode, graph_inputs, prepared.folding)
+  # Each PLE layer owns a distinct hash table and is isolated by plan_layer_folding.
+  # Count only that table, leaving projections and convolutions on the dense path.
+  ple_tables = {
+    w.fqn: w.numel
+    for w in weights
+    if w.kind == "param" and w.fqn.endswith(".ple_embedding.ngram_embedding.weight")
+  }
   summary = GraphSummary(
     num_nodes=len(nodes),
     num_ops=op_counter,
@@ -1216,6 +1224,7 @@ def _extract_graph_ir(
     full_param_bytes=prepared.full_param_bytes,
     active_param_count_excl_embedding=active_excl_emb,
     active_param_count_incl_embedding=active_incl_emb,
+    sparse_ple_params=sum(ple_tables.values()) or None,
     param_breakdown=prepared.param_breakdown,
     buffers=prepared.buffers,
     seq2seq_params=prepared.seq2seq_params,

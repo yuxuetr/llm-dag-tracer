@@ -12,6 +12,11 @@ FIXTURES = Path(__file__).parent / "fixtures" / "upstream"
 
 # https://huggingface.co/{repo}/resolve/{revision}/config.json
 SOURCES = {
+  "qwen4-35b-a3b": (
+    "Qwen/Qwen4-35B-A3B",
+    "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+    "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+  ),
   "qwen2-5-omni-7b": (
     "Qwen/Qwen2.5-Omni-7B",
     "ae9e1690543ffd5c0221dc27f79834d0294cba00",
@@ -431,8 +436,51 @@ def test_equal_shape_parameters_and_buffers_use_object_identity(tied: bool) -> N
   )
   assert ir.summary.param_breakdown.embedding == 64
   assert ir.summary.param_breakdown.output_head == (0 if tied else 64)
+  assert ir.summary.active_param_count_excl_embedding == (0 if tied else 64)
+  assert ir.summary.active_param_count_incl_embedding == (64 if tied else 128)
   assert ir.summary.buffers.persistent_elements == 8
   assert ir.summary.buffers.non_persistent_elements == (0 if tied else 8)
+
+
+def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
+  from llm_dag_tracer import trace_model
+
+  data = public_config("qwen4-35b-a3b")
+  with torch.device("meta"):
+    model = tf.Qwen4MoeForCausalLM(tf.Qwen4MoeConfig.from_dict(data).text_config)
+  layers = model.model.layers
+  lookup = layers[1].ple.ple_embedding.ngram_embedding.weight
+  assert tuple(lookup.shape) == (160_003_584, 128)
+  assert sum(layer.ple is not None for layer in layers) == 1
+  assert model.lm_head.weight is not model.model.embed_tokens.weight
+  assert model.lm_head.weight.numel() == model.model.embed_tokens.weight.numel() == 508_559_360
+  inactive = shared = 0
+  for layer in layers:
+    mlp = layer.mlp
+    assert mlp.gate.top_k == 8
+    for p in mlp.experts.parameters():
+      assert p.shape[0] == 256
+      inactive += p[mlp.gate.top_k :].numel()
+    shared += sum(p.numel() for p in mlp.shared_expert.parameters())
+    shared += mlp.shared_expert_gate.weight.numel()
+
+  ir = trace_model(data, component="text", seq_len=8, enrich=False)
+  s = ir.summary
+  assert s.full_param_count == sum(p.numel() for p in model.parameters()) == 55_518_065_792
+  assert s.param_breakdown.moe_shared == shared == 125_911_040
+  assert s.param_breakdown.embedding == lookup.numel() + model.model.embed_tokens.weight.numel()
+  assert s.active_param_count_incl_embedding == s.full_param_count - inactive == 24_312_444_032
+  assert s.active_param_count_excl_embedding == 3_323_425_920
+  assert s.sparse_ple_params == lookup.numel() == 20_480_458_752
+  assert s.active_param_count_incl_embedding - s.sparse_ple_params == 3_831_985_280
+
+
+def test_uneven_expert_inventory_has_unknown_activity() -> None:
+  from llm_dag_tracer.schema import ParamBreakdown
+  from llm_dag_tracer.tracer import _compute_active_param_counts
+
+  assert _compute_active_param_counts(9, ParamBreakdown(moe_routed=9), 4, 2) == (None, None)
+  assert _compute_active_param_counts(8, ParamBreakdown(moe_routed=8), 4, 2) == (4, 4)
 
 
 def test_unfolded_auxiliary_buffers_are_counted_once() -> None:

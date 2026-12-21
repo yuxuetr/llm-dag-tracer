@@ -234,6 +234,30 @@ returns one discriminator logit per token. Ambiguous or unsupported declared
 text heads fail explicitly. Without a declaration, the legacy head selection
 remains available and warns for families with masked-language heads.
 
+### Active parameter conventions
+
+For a uniform Top-K MoE, `active_param_count_incl_embedding` subtracts
+`moe_routed / num_experts × (num_experts - K)` from the component total.
+Shared experts and their gates, routers, dense layers and untied heads stay
+in both counts. `active_param_count_excl_embedding` additionally removes the
+whole embedding bucket, including a tied head counted once there. Both values
+are unknown for routed tensors without valid routing counts or an integral
+per-expert size. These conventions describe parameter capacity on a token's
+path. Actual rows read by a lookup and FLOPs are separate measurements.
+
+Qwen4-35B-A3B text routes 8 of 256 experts per layer. Its embedding bucket
+contains 508,559,360 token parameters and one sparse PLE n-gram table of
+160,003,584 × 128 = 20,480,458,752 parameters. The optional
+`summary.sparse_ple_params` measures just the lifted tables. Subtract it
+once from the inclusive count to keep the vocabulary and the PLE projections.
+
+| Text component scope | Parameters |
+| --- | ---: |
+| All experts, all embeddings | 55,518,065,792 |
+| Top-8 including all embeddings | 24,312,444,032 |
+| Top-8 including token embeddings, excluding PLE tables | 3,831,985,280 |
+| Top-8 excluding the entire embedding bucket | 3,323,425,920 |
+
 ### Encoder and decoder parameter totals
 
 For BART and T5 backbones and conditional generation models, read

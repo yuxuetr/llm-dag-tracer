@@ -805,6 +805,19 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
       format_count(s.traced_param_count)
     )?;
   }
+  if s.active_param_count_incl_embedding.is_none()
+    && s.param_breakdown.as_ref().is_some_and(|p| p.moe_routed > 0)
+  {
+    writeln!(w, "  active params: unknown (unresolved expert routing)")?;
+  }
+  if let (Some(ple), Some(incl)) = (s.sparse_ple_params, s.active_param_count_incl_embedding)
+    && let Some(count) = incl.checked_sub(ple)
+  {
+    writeln!(
+      w,
+      "  active incl-emb excluding PLE: {count} (PLE table: {ple})"
+    )?;
+  }
   if let Some(p) = &s.seq2seq_params {
     writeln!(
       w,

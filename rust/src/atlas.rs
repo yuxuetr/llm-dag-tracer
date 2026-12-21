@@ -186,6 +186,8 @@ pub struct AtlasGraphDigest {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub active_param_count_incl_embedding: Option<u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sparse_ple_params: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   pub param_breakdown: Option<ParamBreakdown>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub buffers: Option<BufferStats>,
@@ -572,6 +574,7 @@ pub fn build_atlas_summary(
         full_param_count: ir.summary.full_param_count,
         active_param_count_excl_embedding: ir.summary.active_param_count_excl_embedding,
         active_param_count_incl_embedding: ir.summary.active_param_count_incl_embedding,
+        sparse_ple_params: ir.summary.sparse_ple_params,
         param_breakdown: ir.summary.param_breakdown.clone(),
         buffers: ir.summary.buffers.clone(),
         seq2seq_params: ir.summary.seq2seq_params.clone(),
@@ -828,6 +831,7 @@ mod tests {
         seq2seq_params: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
+        sparse_ple_params: None,
         param_breakdown: None,
         kv_cache: None,
         estimated_quantized_param_bytes: None,

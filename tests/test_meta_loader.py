@@ -965,6 +965,11 @@ def test_ple_layer_ids_folding_remapping_and_decode_cache() -> None:
       # N-gram PLE embedding table must count under `embedding`, not `other`.
       assert ir_f.summary.param_breakdown is not None
       assert ir_f.summary.param_breakdown.embedding > cfg.vocab_size * cfg.hidden_size * 2, ple_ids
+      tables = [w for w in ir_u.weights if w.fqn.endswith("ple_embedding.ngram_embedding.weight")]
+      assert len(tables) == len(ple_ids)
+      assert ir_f.summary.sparse_ple_params == ir_u.summary.sparse_ple_params == sum(
+        w.numel for w in tables
+      )
       if mode == "decode":
         assert ir_f.summary.kv_cache is not None
         assert ir_u.summary.kv_cache is not None

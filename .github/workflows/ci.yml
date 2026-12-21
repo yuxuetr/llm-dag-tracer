@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -18,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
@@ -45,6 +52,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
@@ -95,3 +104,22 @@ jobs:
                 hits.append(f"{p}:{lineno}: {line.strip()}")
           assert not hits, "unwrap/expect in production Rust:\n" + "\n".join(hits)
           PY
+
+      - name: Check out Transformers for scheduled comparison
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v7
+        with:
+          repository: huggingface/transformers
+          path: upstream-transformers
+          persist-credentials: false
+      - name: Compare the same fixtures against upstream
+        if: github.event_name == 'schedule'
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          revision=$(git -C upstream-transformers rev-parse HEAD)
+          echo "Transformers $revision"
+          export PYTHONPATH="$PWD/upstream-transformers/src"
+          .venv/bin/python -c 'import transformers as t, pathlib as p; assert p.Path(t.__file__).resolve().is_relative_to(p.Path("upstream-transformers").resolve())'
+          .venv/bin/python tests/evidence_conformance.py rust/target/debug/llm-dag-tracer "$RUNNER_TEMP/upstream"
+          .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked" "$RUNNER_TEMP/upstream" --transformers-commit "$revision"

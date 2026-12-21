@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **19/34 engine tasks complete** (T146–T179), **3/6 consumer tasks complete** (A7–A12).
+**Progress** — **20/34 engine tasks complete** (T146–T179), **3/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -349,7 +349,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T162** *(DONE)* Resolve Qwen3-Embedding from explicit pooling metadata. Test pooled backbone 7,567,295,488 versus LM 8,188,515,328 and absent pooling. — Both builds passed four pooled and unpooled controls, including both exact counts. Rust passed 18 pure and 25 CLI evidence tests.
 - [x] **T163** *(DONE)* Identify DeepSeek router buffers by name and shape. Verify 58 × 256 elements separately from unrelated persistent buffers. — DeepSeek V3 and R1 each yielded 14,848 elements. An extra five persistent elements did not change the result.
 - [x] **T164** *(DONE)* Reconcile Qwen2.5-VL vision, projector and text inventories against the parent. A missing projector must prevent a complete claim. — Both builds passed five multimodal checks at 73,410,777,344 parent parameters. Removed merger and missing tower controls passed.
-- [ ] **T165** *(TODO)* Exercise Whisper encoder, decoder, cross-attention and decode cache. Separate fixed encoder state from token growth.
+- [x] **T165** *(DONE)* Exercise Whisper encoder, decoder, cross-attention and decode cache. Separate fixed encoder state from token growth. — 11 audio tests per build. Large v3 returned 81,920 elements per token, 245,760,000 fixed bytes and 1,543,490,560 unique parameters.
 - [ ] **T166** *(TODO)* Validate Mamba and hybrid conv/recurrent state with two cache lengths and a wrong layer order.
 - [ ] **T167** *(TODO)* Verify encoder, classifier, embedding and reranker selection for BERT/BGE controls. Reject mismatched output roles.
 - [ ] **T168** *(TODO)* Publish per-task support and cross-version results. Record untraced components, unavailable pooling and unsupported paths explicitly.

@@ -1201,6 +1201,7 @@ def test_bart_unsupported_decoder_declaration_fails() -> None:
   ],
 )
 def test_multimodal_parent_inventory(cls, source, paths, excluded, total) -> None:
+  from llm_dag_tracer import trace_model
   from llm_dag_tracer.meta_loader import prepare_meta_model
 
   raw = public_config(source) if isinstance(source, str) else source
@@ -1227,8 +1228,100 @@ def test_multimodal_parent_inventory(cls, source, paths, excluded, total) -> Non
     assert (
       full.full_param_count == folded.full_param_count == sum(s.numel() for s in tensors.values())
     )
+    if isinstance(source, dict):
+      # Gemma and Llama export a text head, but the projector stays in the parent.
+      for mode in ("prefill", "decode") if component == "text" else ("prefill",):
+        ir = trace_model(raw, component=component, mode=mode, seq_len=8, cache_len=16, enrich=False)
+        if component == "text":
+          shape = [1, 8 if mode == "prefill" else 1, parent.config.text_config.vocab_size]
+          assert ir.outputs[0].name == "logits"
+        else:
+          with torch.device("meta"), torch.no_grad():
+            shape = list(full.wrapper(*full.example_inputs).shape)
+          assert ir.outputs[0].name == "last_hidden_state"
+        assert ir.outputs[0].shape == shape
   assert actual == expected
   assert sum(s.numel() for s in actual.values()) + sum(excluded.values()) == total
+
+
+def test_scout_equal_frequency_cutoffs_on_the_observed_grid():
+  from transformers.models.llama4.modeling_llama4 import Llama4TextRotaryEmbedding
+
+  cfg = tf.Llama4TextConfig(
+    head_dim=128,
+    rope_theta=500000.0,
+    rope_scaling={
+      "rope_type": "llama3",
+      "factor": 16.0,
+      "high_freq_factor": 1.0,
+      "low_freq_factor": 1.0,
+      "original_max_position_embeddings": 8192,
+    },
+  )
+  inv = Llama4TextRotaryEmbedding(cfg).inv_freq
+  grid = 500000.0 ** (-torch.arange(0, 128, 2).float() / 128)
+  wavelength = 2 * torch.pi / grid
+  # Equal cutoffs leave no interpolation band unless a point hits the boundary.
+  assert not (wavelength == 8192).any()
+  assert torch.isfinite(inv).all()
+  torch.testing.assert_close(inv, torch.where(wavelength > 8192, grid / 16, grid))
+
+
+@pytest.mark.parametrize("component", ["vision", "audio", "audio_encoder"])
+def test_omni_static_towers_reject_decode(component):
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  with pytest.raises(ValueError, match="decode"):
+    prepare_meta_model(public_config("qwen2-5-omni-7b"), component=component, mode="decode")
+
+
+@pytest.mark.parametrize("name", ["qwen3_5_moe", "qwen4-35b-a3b", "qwen2-5-omni-7b"])
+def test_multimodal_qwen_outputs_and_decode_state(name):
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  if name == "qwen3_5_moe":
+    cfg = {
+      "model_type": name,
+      "text_config": {"num_hidden_layers": 40},
+      "vision_config": {"model_type": name, "out_hidden_size": 2048},
+    }
+  else:
+    cfg = public_config(name)
+  omni = name == "qwen2-5-omni-7b"
+  for mode in ("prefill", "decode"):
+    ir = trace_model(cfg, seq_len=8, cache_len=16, mode=mode, enrich=False)
+    assert ir.outputs[0].name == ("last_hidden_state" if omni else "logits")
+    assert ir.outputs[0].shape == [1, 8 if mode == "prefill" else 1, 3584 if omni else 248320]
+  full = prepare_meta_model(cfg, mode="decode", cache_len=16, fold_layers=False)
+  with torch.device("meta"), torch.no_grad():
+    ids, _, *state = full.example_inputs
+    # Unpadded single-step decode avoids inspecting values on meta.
+    outputs = dict(zip(full.output_names, full.wrapper(ids, None, *state), strict=True))
+  expected = {}
+  for group in ir.layer_folding.mappings:
+    for tensor in ir.outputs[1:]:
+      # Convolution states can have an extra slot index after the layer number.
+      prefix, kind, layer, *slot = tensor.name.split("_")
+      if int(layer) == group.traced_layer_idx:
+        for original in group.original_layer_indices:
+          expected["_".join([prefix, kind, str(original), *slot])] = tensor.shape
+  assert expected == {k: list(v.shape) for k, v in outputs.items() if k.startswith("present_")}
+  vision = trace_model(cfg, component="vision", enrich=False)
+  assert vision.outputs[0].shape == [64, 3584 if omni else 2048]
+  assert vision.outputs[0].name == "pooler_output"
+  if omni:
+    audio = trace_model(cfg, component="audio", enrich=False)
+    assert audio.outputs[0].shape == [100, 3584]
+    assert audio.outputs[0].name == "last_hidden_state"
+    talker = cfg["talker_config"]
+    text_vocab = cfg["thinker_config"]["text_config"]["vocab_size"]
+    for key, value in talker.items():
+      if key.endswith("_token_id"):
+        if key.startswith("tts_codec_"):
+          assert 0 <= value < talker["vocab_size"]
+        else:
+          assert talker["vocab_size"] <= value < text_vocab
 
 
 def test_gpt_neo_attention_representatives_match_the_upstream_blocks() -> None:

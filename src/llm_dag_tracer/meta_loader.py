@@ -3966,6 +3966,9 @@ def prepare_meta_model(
     else component
   )
   comp_cfg, resolved_component = select_component_config(root_cfg, effective_component)
+  if mode == "decode" and resolved_component in ("vision", "audio", "audio_encoder"):
+    # These wrappers run a complete encoder forward with no autoregressive state.
+    raise ValueError(f"{resolved_component} does not support decode. Use prefill for the encoder.")
   _check_dimensions(vars(comp_cfg), comp_cfg.attribute_map)
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
 

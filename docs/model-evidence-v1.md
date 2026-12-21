@@ -443,6 +443,40 @@ tensors only once per decoder layer, independent of decode length. For the
 32-layer Whisper Large v3 example at 1,500 encoder positions and FP16, that
 is 245,760,000 fixed bytes and 81,920 new self-attention elements per token.
 
+#### Multimodal component controls
+
+The following observations use batch 1, eight text positions and a second
+run with 16 past positions and one new token. Text entries give the output
+role and final dimension for both modes. Vision and audio entries are
+prefill shapes. Requesting decode on a static tower raises an error.
+
+| Configuration (raw SHA-256 prefix) | Text | Vision | Audio |
+| --- | --- | --- | --- |
+| Gemma 3 27B `cabd884f5` | logits 262208 | [1, 4096, 1152] | absent |
+| Llama 4 Scout `4e355708c` | logits 202048 | [1, 144, 4096] | absent |
+| Qwen3.5-35B-A3B `5e4d7f74f` | logits 248320 | [64, 2048] | absent |
+| Qwen4-35B-A3B `14f1a7430` | logits 248320 | [64, 2048] | absent |
+| Qwen2.5-Omni 7B `f85f5a078` | last_hidden_state 3584 | [64, 3584] | [100, 3584] |
+
+Both Transformers builds agreed with full-depth meta forwards on these
+16 traces, including per-layer decode state shapes. The Qwen vision inputs
+use 256 patches and the Omni audio input uses 400 frames. The older
+Qwen3.5-MoE vision declaration is preserved in `declared` alongside the
+effective type from `Qwen3_5MoeConfig.__post_init__`. The public tests use
+shape reproductions for Gemma, Llama and Qwen3.5. Static towers cannot
+verify cross-modal injection, token generation or projector execution.
+
+Two upstream warnings remain visible.
+
+- Scout specifies equal RoPE frequency factors of 1.0. No point on the
+  observed 64-frequency grid lands on the interpolation boundary. All
+  returned frequencies are finite. This check covers that grid only.
+- Omni's Talker has 8448 codec entries. The seven text and modality
+  markers exceed that range but lie within the Thinker's 152064 text
+  entries. The upstream generation path embeds text EOS and padding via
+  the Thinker. The Talker codec IDs are in range. The text trace stops
+  before the language head. Speech generation and Token2Wav remain unchecked.
+
 ### Operator path checks
 
 Use validated operator GraphIR from the exact input being compared. A summary

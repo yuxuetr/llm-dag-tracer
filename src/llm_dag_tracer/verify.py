@@ -121,9 +121,20 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     if key == "model_type" and component == "text" and not prefix and "vision_config" in config:
       # Flattened VLMs declare the parent type only.
       source = None
-    rows.append(
-      _row(doc, key, f"{path}/{key}", item.get(key), source, location if source else None, "class")
+    expected = source
+    if (
+      key == "model_type"
+      and prefix == "/vision_config"
+      and source == config.get("model_type") == "qwen3_5_moe"
+    ):
+      # Qwen3_5MoeConfig.__post_init__ corrects the parent type in older tower configs.
+      expected = "qwen3_5_moe_vision"
+    row = _row(
+      doc, key, f"{path}/{key}", item.get(key), expected, location if source else None, "class"
     )
+    if expected != source:
+      row["declared"] = source
+    rows.append(row)
   declarations = _DECLARATIONS.copy()
   family = scope.get("model_type")
   if family in {"deepseek_v2", "deepseek_v3", "qwen3_moe", "qwen3_next", "mixtral"}:

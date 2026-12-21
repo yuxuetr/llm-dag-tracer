@@ -210,6 +210,26 @@ def test_expert_width_and_shared_count_are_not_dense_width(pair):
     fields(pair)
 
 
+def test_qwen35_legacy_vision_type_is_scoped_to_the_official_parent(pair):
+  from llm_dag_tracer.meta_loader import load_config
+
+  cfg = {"model_type": "qwen3_5_moe", "vision_config": {"model_type": "qwen3_5_moe"}}
+  root, _ = load_config(cfg)
+  _, doc = pair
+  item = doc["components"][0]
+  item.update(id="vision", model_type=root.vision_config.model_type)
+  row = fields((cfg, doc), "vision")["model_type"]
+  assert row["status"] == "match"
+  assert row["expected"] == "qwen3_5_moe_vision"
+  assert row["declared"] == cfg["vision_config"]["model_type"] == "qwen3_5_moe"
+  assert row["source"] == "/vision_config/model_type"
+  cfg["model_type"] = "other"
+  assert fields((cfg, doc), "vision")["model_type"]["status"] == "mismatch"
+  cfg["model_type"] = "qwen3_5_moe"
+  item["model_type"] = "qwen3_5_moe_text"
+  assert fields((cfg, doc), "vision")["model_type"]["status"] == "mismatch"
+
+
 def test_qwen4_declaration_and_effective_schedule(pair):
   from transformers import AutoConfig
 

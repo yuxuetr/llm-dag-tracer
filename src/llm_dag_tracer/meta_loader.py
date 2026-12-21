@@ -3412,11 +3412,15 @@ class WhisperDecodeWrapper(nn.Module):
   def __init__(self, model: nn.Module) -> None:
     super().__init__()
     self.m = model
+    # Whisper's generic num_hidden_layers alias points to the encoder by default.
+    self.cache_config = copy.deepcopy(model.config)
+    self.cache_config.num_hidden_layers = model.config.decoder_layers
 
   def forward(
     self, decoder_input_ids: torch.Tensor, encoder_hidden_states: torch.Tensor, *past: torch.Tensor
   ) -> tuple[torch.Tensor, ...]:
-    self_kv, cross_kv = DynamicCache(), DynamicCache()
+    self_kv = DynamicCache(config=self.cache_config)
+    cross_kv = DynamicCache(config=self.cache_config)
     for i in range(len(past) // 4):
       k, v, cross_k, cross_v = past[4 * i : 4 * i + 4]
       self_kv.update(k, v, i)

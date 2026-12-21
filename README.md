@@ -259,6 +259,10 @@ nonportable commands. Calibration keeps evidence outside baseline metrics.
 
 ### Model Evidence v1 for offline consumers
 
+For independent config checks, follow the [strict and exploratory examples](docs/model-evidence-v1.md#strict-and-exploratory-replay).
+The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
+lists the checked roles, untraced components and missing evidence.
+
 The **native Rust CLI** exports a single [Model Evidence report](docs/model-evidence-v1.md)
 from compatible GraphIR files. Its `evidence` commands run without initializing
 Python. The Python entry point still produces GraphIR. From the repository root

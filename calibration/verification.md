@@ -237,3 +237,29 @@ settings when comparing memory costs.
 
 This qualifies v1 for an offline consumer pilot. Card matching, publication
 claims and production verification flags remain outside the engine tests.
+
+## Task and source checks after v1
+
+The public [declaration matrix](../docs/model-evidence-v1.md#declaration-matrix)
+uses the same 27 inputs and two Transformers builds as T145. The CLI first
+checks the v1 report, then compares independent declarations. Run
+`python -m pytest tests/test_verify.py tests/test_upstream.py tests/test_audio.py`
+and the conformance replay above. The two builds agree on the focused checks
+below. Inputs with no direct declaration retain an unknown result.
+
+| Task | Verified behavior | Boundary |
+| --- | --- | --- |
+| Causal LM | Decode geometry at lengths 5 and 13, including MLA and hybrid | No engine-specific kernel cost claims |
+| Embedding | Qwen3 last-token pooling yields 7,567,295,488 parameters. Config alone selects 8,188,515,328 with logits. BGE uses explicit CLS pooling. | Missing or ambiguous pooling does not establish a sentence embedding |
+| Encoder and scoring | BERT masked logits, token-level encoder output, sequence classification and one-score reranker controls | Correct shape cannot establish ranking quality |
+| MoE | Named router bias accounts for 58 × 256 elements and excludes unrelated buffers | Old graph inventories without those buffers cannot prove the correction |
+| Vision and text | Qwen2.5-VL full parent 73,410,777,344 with the merger inside vision and 1,245,708,288 untraced LM head parameters | No composed visual injection trace |
+| Speech | Whisper decoder appends one token while cross-attention storage remains fixed in folded and full-depth runs | Audio processing and generation quality are out of scope |
+| State-space | Mamba convolution and FP32 recurrent state agree with official caches at both lengths | State bytes are separate from per-token growth |
+
+The Python verifier accepts an explicit `--task` of `encoder`, `masked_lm`,
+`embedding`, `classifier` or `reranker`. Requesting an unavailable role fails
+the check. The 91 historical GraphIR exports passed native standalone validation.
+The Rust gates passed 21 library tests, 16 CLI tests, 26 evidence tests and
+14 PyO3 tests, plus 19 pure Rust evidence tests, three Clippy configurations,
+rustfmt and wasm32. No production verification status was assigned.

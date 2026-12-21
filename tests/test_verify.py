@@ -208,13 +208,34 @@ def test_declaration_replay_rejects_wrong_or_lost_field(pair):
 
   raw, doc = pair
   counts = check_declarations(raw, doc)
-  assert counts["mutations"] == counts["match"] > 0
+  assert counts["mutations"] == counts["match"] == 13
+  assert counts["loss_mutations"] == 11
+  assert counts["loss_ineligible"] == 2
+  assert counts["unknown"] == 4
   doc["components"][0]["architecture"]["vocab_size"] += 1
   with pytest.raises(AssertionError, match="vocab_size"):
     check_declarations(raw, doc)
   doc["components"][0]["architecture"]["vocab_size"] = None
   with pytest.raises(AssertionError, match="vocab_size"):
     check_declarations(raw, doc)
+
+
+@pytest.mark.parametrize("drop", [True, False])
+def test_replay_requires_declared_field_even_if_comparison_loses_it(pair, monkeypatch, drop):
+  import evidence_conformance
+
+  def broken_compare(*args):
+    rows = verify.compare_config(*args)
+    target = next(r for r in rows if r["field"] == "norm_eps")
+    if drop:
+      rows.remove(target)
+    else:
+      target.update(status="unknown", expected=None, reason="missing_declaration")
+    return rows
+
+  monkeypatch.setattr(evidence_conformance, "compare_config", broken_compare)
+  with pytest.raises(AssertionError, match="norm_eps"):
+    evidence_conformance.check_declarations(*pair)
 
 
 def test_bind_config(pair, tmp_path):

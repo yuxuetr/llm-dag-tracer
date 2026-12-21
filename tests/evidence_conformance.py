@@ -28,14 +28,63 @@ def graphs(name: str, directory: Path) -> list[GraphIR]:
   return result
 
 
-def check_declarations(config: dict, doc: dict) -> Counter[str]:
+def expected_fields(family: str) -> set[str]:
+  """Reviewed declarations and derivations for the pinned fixtures only."""
+  common = {"model_type", "architectures", "hidden_size", "num_hidden_layers", "vocab_size"}
+  width = {"num_attention_heads", "head_dim"}
+  dense = (
+    common
+    | width
+    | {
+      "intermediate_size",
+      "activation",
+      "norm_eps",
+      "max_position_embeddings",
+    }
+  )
+  if family in {"bart", "distilbert", "opt"}:
+    return dense - {"norm_eps"}
+  if family in {"bloom", "falcon"}:
+    return common | width | {"norm_eps"}
+  if family == "mamba":
+    return common | {"intermediate_size", "activation", "norm_eps"}
+  if family == "t5":
+    return dense - {"activation"}
+  if family in {"gptj", "gpt_neo"}:
+    return (dense - {"intermediate_size"}) | ({"layer_types"} if family == "gpt_neo" else set())
+  if family in {
+    "mistral",
+    "phi",
+    "phi3",
+    "qwen2",
+    "qwen3",
+    "qwen2_5_vl",
+    "qwen2_5_omni",
+    "qwen4_moe",
+  }:
+    dense.update(("num_key_value_heads", "rope_theta"))
+  if family in {"qwen2_5_vl", "qwen2_5_omni", "qwen4_moe"}:
+    dense.add("rope_scaling")
+  if family == "qwen2_5_vl":
+    dense.remove("model_type")
+  if family == "qwen4_moe":
+    dense.remove("intermediate_size")
+    dense.update(("num_experts", "num_experts_per_tok", "layer_types"))
+  return dense
+
+
+def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> Counter[str]:
   """Mutate one observation at a time, keeping the independent raw input fixed."""
   counts: Counter[str] = Counter()
+  expected = expected_fields(config["model_type"])
   for i, component in enumerate(doc["components"]):
     rows = compare_config(config, doc, component["id"])
+    declared = Counter(r["field"] for r in rows if r["expected"] is not None)
+    assert declared == Counter(expected), (expected - declared.keys(), declared - Counter(expected))
     for j, row in enumerate(rows):
       counts[row["status"]] += 1
-      if row["status"] == "unknown" and row["expected"] is None:
+      if row["expected"] is None:
+        assert row["status"] == "unknown" and row["reason"] == "missing_declaration", row
         continue
       assert row["status"] == "match", row
       candidate = deepcopy(doc)
@@ -58,6 +107,31 @@ def check_declarations(config: dict, doc: dict) -> Counter[str]:
         k for k, pair in enumerate(zip(rows, changed, strict=True)) if pair[0] != pair[1]
       ] == [j], row
       counts["mutations"] += 1
+      if field in ("model_type", "architectures"):
+        counts["loss_ineligible"] += 1
+        continue
+      missing = deepcopy(doc)
+      item = missing["components"][i]
+      path = row["pointer"]
+      if field == "layer_types":
+        item["layers"][0]["type"] = None
+        path += "/0/type"
+      else:
+        item["architecture"][field] = None
+      missing["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
+      if binary:
+        subprocess.run(
+          [binary, "evidence", "validate", "-"],
+          input=json.dumps(missing).encode(),
+          stdout=subprocess.DEVNULL,
+          check=True,
+        )
+      lost = compare_config(config, missing, component["id"])
+      assert lost[j]["status"] == "unknown", (row, lost[j])
+      for key in ("field", "pointer", "expected", "source", "unit"):
+        assert lost[j][key] == row[key], (row, lost[j])
+      assert [k for k, (a, b) in enumerate(zip(rows, lost, strict=True)) if a != b] == [j], row
+      counts["loss_mutations"] += 1
   return counts
 
 
@@ -216,7 +290,7 @@ def replay(binary: Path, output: Path) -> Counter[str]:
     report.write_bytes(raw)
     subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
     doc = json.loads(raw)
-    counts.update(check_declarations(public_config(name), doc))
+    counts.update(check_declarations(public_config(name), doc, binary))
     counts["reports"] += 1
     for c in doc["components"]:
       counts["components"] += 1
@@ -242,6 +316,12 @@ if __name__ == "__main__":
   check_cli(binary)
   check_batch(binary)
   counts = replay(binary, output)
-  if counts["reports"] != 27 or counts["mutations"] != counts["match"] or counts["match"] < 323:
+  if (
+    counts["reports"] != 27
+    or counts["mutations"] != counts["match"]
+    or counts["loss_mutations"] + counts["loss_ineligible"] != counts["match"]
+    or counts["loss_mutations"] < 266
+    or counts["match"] < 323
+  ):
     raise SystemExit(f"unexpected conformance coverage {counts}")
   print(json.dumps(counts, sort_keys=True))

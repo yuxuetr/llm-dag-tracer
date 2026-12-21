@@ -307,6 +307,81 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for incompatible definitions, `conflict` for contradictory same-scope evidence, `insufficient_evidence` for missing proof, `unsupported` for an unavailable check and `not_applicable` for a field outside the model's task. Report all seven counts. A valid evidence file alone earns no matches.
 
+## P9–P14 — Independent verification after Model Evidence v1
+
+**Progress** — **0/34 engine tasks complete** (T146–T179), **0/6 consumer tasks complete** (A7–A12).
+
+### Design and acceptance
+
+The v1 validator checks document integrity. An internally valid document can still disagree with its source. In the 15-card pilot, four independent Qwen3-8B mutations (vocabulary, position limit, activation, epsilon) escaped comparison. A prefill substitution removed 37 checks while the report still exited 0. Preserve that report mode for exploration. Require explicit evidence for a strict run.
+
+Compare the [public fields](docs/model-evidence-v1.md) against separately read declarations, framework modules and checkpoint metadata. Keep source, component, mode, units, expected/observed values, reason and JSON pointer together. Never treat a missing value as zero or an absent alias as proof of distinct weights. Model identity, usable evidence and numerical agreement are separate questions. An archived revision can pin a config without authenticating a checkpoint. Use GraphIR for wiring. Keep card names, mappings, citation decisions and release policies in the offline consumer. Leave content, verification flags, publication and the v1 reader contract unchanged.
+
+Work in order within each phase. Run A7 immediately after T146 to close the reproduced gap, A8 after P9, A9 after P11, A10 after P12 and A11–A12 after P13. For each item, run a failing mutation and an independent positive control before marking it done. Use the [offline gates](calibration/verification.md), tests/test_upstream.py, tests/evidence_conformance.py, native evidence tests and the consumer's locked replay. Use the locked build and the read-only checkout at `/Users/hal/build/google-ai/transformers` for framework-sensitive changes. Record actual revisions, failures, unsupported inputs and skips. Keep private fixtures and weight payloads out of public tests. Do not auto-refresh expected values from a candidate.
+
+### P9 · P0 · Config completeness
+
+- [ ] **T146** *(TODO)* Compare vocab_size, max_position_embeddings, activation and norm_eps against raw declarations for the selected component. Mutate each in the public Qwen3-8B report and localize one failure. Missing declarations stay unknown.
+- [ ] **T147** *(TODO)* Check model_type, architectures, width and depth. Cover GPT aliases, nested text/vision and asymmetric encoder/decoder scopes. Detect conflicting aliases without borrowing sibling values.
+- [ ] **T148** *(TODO)* Compare attention heads, KV heads, head dimensions and dense FFN width. Check explicit dimensions and justified derivations separately, including MLA and GPT-2. Reject invalid dimensions.
+- [ ] **T149** *(TODO)* Compare RoPE base, scaling and rotary factors where declared. Cover per-attention settings, nulls and partial dictionaries. Keep configured limits distinct from advertised context.
+- [ ] **T150** *(TODO)* Verify routed experts, top-k and ordered hybrid layer types. Catch a constant-total schedule swap and distinguish missing schedules. Inventory projection bias, QK norm, sliding window, gating, norm type, shared experts, tying, output head and MTP evidence gaps.
+- [ ] **T151** *(TODO)* Publish a field/source/units/unknown matrix. Replay pinned configs with a single-field mutation for every comparable field, report unsupported cases and investigate both Transformers builds.
+
+### P10 · P0 · Identity and checkpoint evidence
+
+- [ ] **T152** *(TODO)* Bind declared normalized config and raw file hashes independently. Reject changed content, duplicate keys and wrong digest origins. Exercise whitespace-only changes.
+- [ ] **T153** *(TODO)* Bind model ID and immutable revision to an independent source lock. Distinguish captured, archived and missing revisions. Reject wrong repositories, mutable labels and conflicting revisions.
+- [ ] **T154** *(TODO)* Inspect local Safetensors headers and index entries without loading payloads. Bound reads, validate shard membership and offsets, and reject truncated metadata or duplicate tensors.
+- [ ] **T155** *(TODO)* Compare names, shapes and dtype with independent expected tensors. Check real archived headers and synthetic missing, transposed and mixed precision controls.
+- [ ] **T156** *(TODO)* Reconcile storage bytes, aliases, unique parameters, buffers and quantization auxiliaries by scope. Exercise partial coverage and a wrong byte count.
+- [ ] **T157** *(TODO)* Replay config, framework and checkpoint evidence together. Preserve contradictions, report unavailable sources, and document reproducible offline verification without promoting unobserved weights.
+
+### P11 · P0 · Strict checks and coverage
+
+- [ ] **T158** *(TODO)* Expose offline verification with explicit component, required fields and trace modes. Keep default report semantics. Missing required decode must fail strict mode and an actual decode must pass.
+- [ ] **T159** *(TODO)* Enforce requested identity and checkpoint strength, fail on conflicts or required unknowns, keep optional and task-inapplicable rows separate. Reject vacuous strict success.
+- [ ] **T160** *(TODO)* Report model, distinct field and source completeness with denominators independent of layer repetitions. Test duplicate rows and missing models.
+- [ ] **T161** *(TODO)* Exercise real CLI exits 0/1/2, machine-readable reasons, invalid inputs and unchanged v1 validation. Publish strict and exploratory examples.
+
+### P12 · P1 · Task and component fidelity
+
+- [ ] **T162** *(TODO)* Resolve Qwen3-Embedding from explicit pooling metadata. Test pooled backbone 7,567,295,488 versus LM 8,188,515,328 and absent pooling.
+- [ ] **T163** *(TODO)* Identify DeepSeek router buffers by name and shape. Verify 58 × 256 elements separately from unrelated persistent buffers.
+- [ ] **T164** *(TODO)* Reconcile Qwen2.5-VL vision, projector and text inventories against the parent. A missing projector must prevent a complete claim.
+- [ ] **T165** *(TODO)* Exercise Whisper encoder, decoder, cross-attention and decode cache. Separate fixed encoder state from token growth.
+- [ ] **T166** *(TODO)* Validate Mamba and hybrid conv/recurrent state with two cache lengths and a wrong layer order.
+- [ ] **T167** *(TODO)* Verify encoder, classifier, embedding and reranker selection for BERT/BGE controls. Reject mismatched output roles.
+- [ ] **T168** *(TODO)* Publish per-task support and cross-version results. Record untraced components, unavailable pooling and unsupported paths explicitly.
+
+### P13 · P1 · Graph semantics
+
+- [ ] **T169** *(TODO)* Use GraphIR producer roles and ports to verify Q/K/V sources and RoPE placement. Reject swapped sources with equal shapes.
+- [ ] **T170** *(TODO)* Check residual branches and pre/post normalization order. Accept equivalent node renumbering.
+- [ ] **T171** *(TODO)* Verify SwiGLU gate, up, activation and down paths. Reuse T129 rewiring controls.
+- [ ] **T172** *(TODO)* Verify router, top-k, expert selection and aggregation where visible. Mark opaque operators unsupported.
+- [ ] **T173** *(TODO)* Check decoder cross-attention and multimodal injection only across observed boundaries. A disconnected tower must stay unverified.
+- [ ] **T174** *(TODO)* Qualify semantic comparisons with independent examples and document abstraction limits. Require a demonstrated consumer need before extending the public wire format.
+
+### P14 · P2 · Interoperability and release preparation
+
+- [ ] **T175** *(TODO)* Run public conformance and mutation tests in offline CI after building the CLI. Test failure propagation and independent pure Rust reads.
+- [ ] **T176** *(TODO)* Compare locked and upstream Transformers periodically with recorded commits. Separate measurement drift from unexpected architecture drift.
+- [ ] **T177** *(TODO)* Add deterministic batch verification and structured per-input failures. Test mixed valid, invalid, missing and unsupported inputs.
+- [ ] **T178** *(TODO)* Document Python and Rust entry points, schema compatibility, migration examples and per-family field coverage. Run examples against current and legacy fixtures.
+- [ ] **T179** *(TODO)* Measure large-model wall time and peak memory on named hardware. Run release checks, record unresolved gaps and review public artifacts for private paths. No release or push.
+
+### External · Offline Atlas consumer
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A7 | TODO | T146. Compare the four missed Blueprint fields. Expect 59 comparable rows and one unknown in the 15-card replay. Each isolated Qwen mutation must exit 1. |
+| A8 | TODO | P9. Compare remaining same-scope dimensions and declarations. Keep incompatible parent/component and FFN scopes separate. |
+| A9 | TODO | P11. Add opt-in strict card verification and independent coverage counts. Fail on lost required decode, preserve default report output and exclude inapplicable rows. |
+| A10 | TODO | P12. Replay task-aware controls, compare available component inventories and preserve legitimate scope differences. |
+| A11 | TODO | P13. Compare independent teaching paths only with actual graph evidence. Keep citations for context, release and benchmarks separate. |
+| A12 | TODO | A11. Triage the 29 additional archived config candidates and account for all 87 catalog entries by eligibility. Replay supported cards and prove zero content or verification-state writes. |
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

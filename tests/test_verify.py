@@ -201,3 +201,17 @@ def test_qwen4_declaration_and_effective_schedule(pair):
   assert row["expected"][3] == "indexed_attention"
   layers[3]["type"] = "full_attention"
   assert fields((cfg, doc))["layer_types"]["indices"] == [3]
+
+
+def test_declaration_replay_rejects_wrong_or_lost_field(pair):
+  from evidence_conformance import check_declarations
+
+  raw, doc = pair
+  counts = check_declarations(raw, doc)
+  assert counts["mutations"] == counts["match"] > 0
+  doc["components"][0]["architecture"]["vocab_size"] += 1
+  with pytest.raises(AssertionError, match="vocab_size"):
+    check_declarations(raw, doc)
+  doc["components"][0]["architecture"]["vocab_size"] = None
+  with pytest.raises(AssertionError, match="vocab_size"):
+    check_declarations(raw, doc)

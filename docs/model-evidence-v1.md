@@ -263,3 +263,30 @@ The following fields still require evidence beyond this configuration check.
 | Shared experts | A parameter bucket cannot prove the count or routing policy. |
 | Weight tying | A matching alias proves sharing. Missing aliases alone cannot prove separation. |
 | Output head and MTP | Check the selected task, output roles and actual traced head. A declared architecture or MTP depth alone is insufficient. |
+
+### Declaration matrix
+
+Each number counts matches out of 29 components in 27 pinned configs per build.
+The comparison requires a source value or an explicit derivation. Unspecified
+settings remain unknown even when the framework supplies an effective value.
+
+| Observation | Config or derivation | Unit | Matches |
+| --- | --- | --- | ---: |
+| Model type, architecture list | Selected type and declared class names | class | 28, 29 |
+| Width, depth | Scoped dimensions, including GPT and stack aliases | channels, layers | 29, 29 |
+| Vocabulary, position limit | vocab_size and position aliases | tokens, positions | 29, 26 |
+| Query heads, KV heads | Direct or stack-specific keys | heads | 28, 9 |
+| Head width | Explicit, MLA sum or exact width division | channels | 28 |
+| Dense FFN width | intermediate_size, stack aliases, GPT-2 default or DistilBERT hidden_dim | channels | 24 |
+| Activation, epsilon | Named activation and norm aliases | function, epsilon | 25, 23 |
+| Rotary base, settings | Top-level or scoped RoPE dictionaries | base, settings | 9, 3 |
+| Experts, top-k | Routing aliases | experts | 1, 1 |
+| Schedule | Explicit layer_types or GPT-Neo attention_layers | ordered types | 2 |
+
+The [conformance replay](../tests/evidence_conformance.py) checks each declared
+value and changes exactly one observed field at a time. With Transformers 5.26.0
+and 5.28.0.dev0 at commit `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`,
+each build yielded 323 matches, 170 unknowns and 323 detected mutations.
+Distinct from the earlier availability counts, DistilBERT now exposes FFN
+width 3072 and GELU. The Qwen4 export retains the boolean interleaving flag.
+No checkpoint payload was used.

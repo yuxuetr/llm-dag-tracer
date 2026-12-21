@@ -447,13 +447,19 @@ the gate activation before multiplication. These checks cover the observed
 representative blocks. They cannot prove rotary angles, numerical equality,
 or execution of every folded layer. Fused operators can hide these paths.
 
-Qwen3-MoE checks visible top-k output ports, indexed expert banks and
-weighted reduction. Whisper checks a decoder consuming encoder states.
-Cached K/V alone cannot prove their original source. The synthetic
-visual-injection control requires a connected masked scatter with explicit
-text, mask and image inputs. Separate vision and language graphs provide
-no such evidence. Diagram annotations, training details and benchmark
-claims need independent sources.
+| Path | Evidence required in the trace |
+| --- | --- |
+| `expert_routing` | Top-k output ports, indexed expert banks and weighted reduction for each sparse representative. DeepSeek V3 gathers uncorrected scores with the final selected indices. |
+| `shared_expert_aggregation` | The routed sum joins the shared SwiGLU output and reaches the residual. Qwen3-Next also requires a sigmoid gate. DeepSeek V2 and V3 use the shared output directly. |
+| `mla_latent_rope` | DeepSeek compressed KV splits into normalized latent and rotary branches. Check which outputs reach attention and, in decode, the cache. |
+| `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
+| `visual_injection` | A connected scatter with explicit text, mask and image inputs. For the joint Qwen2.5-VL trace pass the configured `image_token_id` to check the image mask, merger and downstream text projection. Separate towers cannot establish this path. |
+
+Node numbering has no semantic meaning. Missing labels, hidden operators
+or an absent representative can leave a path unsupported. Each result
+applies only to its named path in the supplied mode. A set of matching
+paths cannot certify the whole graph, every token position, a teaching
+diagram, training details or benchmark claims.
 
 ### Batch verification
 

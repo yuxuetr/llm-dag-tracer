@@ -437,11 +437,20 @@ def check_paths(graph: GraphIR, *, image_token_id: int | None = None) -> dict[st
     prefixes = [w.removesuffix(suffix) for w in paths.by_weight if w.endswith("." + suffix)]
     return prefixes if len(prefixes) == graph.layer_folding.traced_num_layers else []
 
+  # Dense blocks in a mixed stack have no router. Account for each sparse
+  # representative independently, even when a weight label is missing.
+  expected = {
+    str(m.traced_layer_idx) for m in graph.layer_folding.mappings if m.archetype.endswith("|moe")
+  }
+  prefixes = [
+    w.removesuffix("gate.weight") for w in paths.by_weight if w.endswith(".mlp.gate.weight")
+  ]
+  observed = {p.split(".")[-3] for p in prefixes}
   routing, aggregation = [], []
-  for weight in paths.by_weight:
-    if not weight.endswith(".mlp.gate.weight"):
-      continue
-    prefix = weight.removesuffix("gate.weight")
+  if observed != expected or len(prefixes) != len(expected):
+    routing.append(None)
+    aggregation.append(None)
+  for prefix in prefixes:
     sums = [
       n
       for n in graph.nodes

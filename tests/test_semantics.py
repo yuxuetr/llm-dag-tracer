@@ -37,6 +37,21 @@ def parent(ir, node, port=0):
   return next(n for n in ir.nodes if n.id == node.inputs[port].source_node_id)
 
 
+def assert_renumbering_preserves_paths(graph, **kwargs):
+  ir = graph.model_copy(deep=True)
+  ids = {n.id: f"node_{i}" for i, n in enumerate(reversed(ir.nodes))}
+  tensors = ir.inputs + ir.outputs
+  for node in ir.nodes:
+    node.id = ids[node.id]
+    tensors.extend(node.inputs + node.outputs)
+  for tensor in tensors:
+    if tensor.source_node_id:
+      tensor.source_node_id = ids[tensor.source_node_id]
+  for edge in ir.edges:
+    edge.src_node, edge.dst_node = ids[edge.src_node], ids[edge.dst_node]
+  assert check_paths(ir, **kwargs) == check_paths(graph, **kwargs)
+
+
 def test_qkv_and_rope(dense):
   assert check_paths(dense)["qkv_rope"] == "match"
   ir = dense.model_copy(deep=True)
@@ -56,14 +71,7 @@ def test_qkv_and_rope(dense):
 
 def test_residual_and_norm(dense):
   ir = dense.model_copy(deep=True)
-  for n in ir.nodes:
-    n.id = "renumbered_" + n.id
-    for t in n.inputs:
-      if t.source_node_id:
-        t.source_node_id = "renumbered_" + t.source_node_id
-  for e in ir.edges:
-    e.src_node = "renumbered_" + e.src_node
-    e.dst_node = "renumbered_" + e.dst_node
+  assert_renumbering_preserves_paths(ir)
   assert check_paths(ir)["pre_norm_residual"] == "match"
   out = find(ir, "0.self_attn.o_proj.weight")
   add = next(n for n in ir.nodes if any(t.source_node_id == out.id for t in n.inputs))
@@ -116,6 +124,7 @@ def test_mla_uses_normalized_latent_and_rotated_key(family, mode):
     return check_paths(ir)["mla_latent_rope"]
 
   assert status() == "match"
+  assert_renumbering_preserves_paths(ir)
   attn = next(n for n in ir.nodes if n.op == "aten.scaled_dot_product_attention.default")
   values = parent(ir, attn, 2)
   rewire(ir, attn, 2, values, 0)
@@ -149,7 +158,7 @@ def test_expert_ports_and_aggregation(normalize):
 
   cfg = Qwen3MoeConfig(
     hidden_size=64,
-    num_hidden_layers=1,
+    num_hidden_layers=2,
     num_attention_heads=4,
     num_key_value_heads=2,
     head_dim=16,
@@ -159,8 +168,11 @@ def test_expert_ports_and_aggregation(normalize):
     moe_intermediate_size=48,
     vocab_size=256,
   )
-  ir = extract_graph(cfg, seq_len=8, enrich=False)
+  ir = extract_graph(cfg, seq_len=8, fold_layers=False, enrich=False)
   assert check_paths(ir)["expert_routing"] == "match"
+  partial = ir.model_copy(deep=True)
+  find(partial, "1.mlp.gate.weight").inputs[1].weight_id = None
+  assert check_paths(partial)["expert_routing"] == "unsupported"
   top = next(n for n in ir.nodes if n.op == "aten.topk.default")
   indices = parent(ir, find(ir, "experts.down_proj"), 1)
   rewire(ir, indices, 0, top, 0)
@@ -210,6 +222,7 @@ def test_shared_expert_aggregation_and_routing_weights(family):
     return check_paths(ir)["shared_expert_aggregation"]
 
   assert status() == "match"
+  assert_renumbering_preserves_paths(ir)
   merge = next(
     n
     for n in ir.nodes
@@ -266,6 +279,7 @@ def test_cross_attention():
   )
   ir = extract_graph(cfg, component="decoder", seq_len=8, enrich=False)
   assert check_paths(ir)["cross_attention"] == "match"
+  assert_renumbering_preserves_paths(ir)
   q, k = [find(ir, "encoder_attn." + r + "_proj.weight") for r in "qk"]
   rewire(ir, k, 0, parent(ir, q))
   assert check_paths(ir)["cross_attention"] == "mismatch"
@@ -353,6 +367,7 @@ def test_official_visual_merger_reaches_text_positions():
 
   assert ir.outputs[0].shape == [1, 6, 64]
   assert status() == "match"
+  assert_renumbering_preserves_paths(ir, image_token_id=120)
   assert check_paths(ir)["visual_injection"] == "unsupported"
   assert check_paths(ir, image_token_id=121)["visual_injection"] == "mismatch"
   separate = trace_nn_module(

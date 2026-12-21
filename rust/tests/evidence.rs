@@ -241,3 +241,79 @@ fn conflicting_widths_survive_without_private_metadata() {
       .any(|d| d["pointer"] == p)
   );
 }
+
+#[cfg(feature = "pyo3")]
+use llm_dag_tracer_rs::{ComponentKind, TraceOptions, extract_from_config_json_raw};
+
+#[cfg(feature = "pyo3")]
+fn upstream(config: &str, opts: TraceOptions) -> Value {
+  let raw = extract_from_config_json_raw(
+    config,
+    None,
+    &TraceOptions {
+      enrich: false,
+      ..opts
+    },
+  )
+  .unwrap();
+  serde_json::from_str(&raw).unwrap()
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
+fn task_outputs_and_asymmetric_stacks() {
+  let config = include_str!("../../examples/configs/whisper_mini.json");
+  let graphs = [ComponentKind::Encoder, ComponentKind::Decoder].map(|component| {
+    upstream(
+      config,
+      TraceOptions {
+        component,
+        ..Default::default()
+      },
+    )
+  });
+  let doc = export_evidence(&graphs).unwrap();
+  assert_valid(&schema(), &doc);
+  for (index, layers, heads, ffn) in [(0, 6, 8, 192), (1, 4, 4, 128)] {
+    let a = &doc["components"][index]["architecture"];
+    assert_eq!(a["num_hidden_layers"], layers);
+    assert_eq!(a["num_attention_heads"], heads);
+    assert_eq!(a["intermediate_size"], ffn);
+  }
+  let raw = upstream(
+    include_str!("../../tests/fixtures/upstream/roberta-large-mnli.json"),
+    TraceOptions::default(),
+  );
+  let doc = export_evidence(&[raw]).unwrap();
+  assert_valid(&schema(), &doc);
+  let c = &doc["components"][0];
+  assert_eq!(c["resolved_class"], "RobertaForSequenceClassification");
+  assert_eq!(c["traces"][0]["outputs"][0]["name"], "logits");
+  assert_eq!(c["traces"][0]["outputs"][0]["shape"], json!([1, 3]));
+}
+
+#[test]
+fn declared_head_and_selected_backbone_stay_separate() {
+  let mut g = graph("text", "prefill");
+  g["model"]["architectures"] = json!(["Qwen3ForCausalLM"]);
+  g["model"]["resolved_class"] = json!("Qwen3Model");
+  g["model"]["config_sources"] = json!({"resolved_class":"declared:modules.json","sentence_embedding":"1_Pooling/config.json:lasttoken"});
+  g["model"]["rope_scaling"] = json!({"rope_type":"linear","factor":2.0,"other":"/tmp/private"});
+  g["outputs"] = json!([{"name":"sentence_embedding","shape":[2,4096],"dtype":"bfloat16"}]);
+  let doc = export_evidence(&[g]).unwrap();
+  assert_valid(&schema(), &doc);
+  let c = &doc["components"][0];
+  assert_eq!(c["architectures"][0], "Qwen3ForCausalLM");
+  assert_eq!(c["resolved_class"], "Qwen3Model");
+  assert_eq!(c["pooling"], "lasttoken");
+  assert_eq!(c["architecture"]["rope_scaling"]["factor"], 2.0);
+  assert!(!doc.to_string().contains("private"));
+  let doc = export_evidence(&[graph("vision", "prefill")]).unwrap();
+  assert!(
+    doc["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|d| d["code"] == "component_scope")
+  );
+}

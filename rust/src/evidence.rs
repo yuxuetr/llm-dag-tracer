@@ -63,16 +63,24 @@ fn field(group: &Group<'_>, key: &str, pointer: &str, evidence: &mut Value) -> V
     if v.is_null() || v.as_str().is_some_and(|s| !token(s)) {
       continue;
     }
-    values.push(v);
+    if key == "rope_scaling" {
+      let settings = rope_settings(v);
+      if settings.is_null() {
+        continue;
+      }
+      values.push(settings);
+    } else {
+      values.push(v.clone());
+    }
     sources.push(config_source(ir, key));
   }
-  let Some(first) = values.first().copied() else {
+  let Some(first) = values.first() else {
     evidence[pointer] = unknown("unavailable_metadata");
     return Value::Null;
   };
-  if values.iter().any(|v| *v != first) {
+  if values.iter().any(|v| v != first) {
     for (source, v) in sources.iter_mut().zip(values) {
-      source["value"] = v.clone();
+      source["value"] = v;
     }
     evidence[pointer] =
       json!({"state":"conflict","sources":sources,"reason":"different_observations"});
@@ -83,6 +91,62 @@ fn field(group: &Group<'_>, key: &str, pointer: &str, evidence: &mut Value) -> V
   }
   evidence[pointer] = json!({"state":"known","sources":sources});
   first.clone()
+}
+
+// Vendor RoPE dictionaries may also contain arbitrary private metadata.
+fn rope_settings(raw: &Value) -> Value {
+  let mut out = Value::Null;
+  if let Some(map) = raw.as_object() {
+    for (k, v) in map {
+      match k.as_str() {
+        "rope_type" | "type" if v.as_str().is_some_and(token) => out[k] = v.clone(),
+        "full_attention" | "sliding_attention" | "global" | "local" if v.is_object() => {
+          let child = rope_settings(v);
+          if !child.is_null() {
+            out[k] = child;
+          }
+        }
+        "rope_theta"
+        | "factor"
+        | "partial_rotary_factor"
+        | "original_max_position_embeddings"
+        | "low_freq_factor"
+        | "high_freq_factor"
+        | "beta_fast"
+        | "beta_slow"
+        | "attention_factor"
+        | "mscale"
+        | "mscale_all_dim"
+          if v.is_number() =>
+        {
+          out[k] = v.clone()
+        }
+        "long_factor" | "short_factor" | "mrope_section"
+          if v.as_array().is_some_and(|a| a.iter().all(Value::is_number)) =>
+        {
+          out[k] = v.clone()
+        }
+        _ => (),
+      }
+    }
+  }
+  out
+}
+
+fn tensors(specs: &[crate::TensorSpec]) -> Result<Value, TracerError> {
+  let mut items = Vec::new();
+  for (i, spec) in specs.iter().enumerate() {
+    if spec.shape.iter().any(|&d| d < -1) || !token(&spec.dtype) {
+      return Err(invalid("invalid tensor metadata"));
+    }
+    let name = if token(&spec.name) {
+      spec.name.clone()
+    } else {
+      format!("tensor_{i}")
+    };
+    items.push(json!({"name":name,"shape":spec.shape,"dtype":spec.dtype}));
+  }
+  Ok(Value::Array(items))
 }
 
 /// Validate before filtering any private metadata. Keep the original JSON beside
@@ -159,19 +223,62 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
       provenance[key] = json!(v);
     }
   }
+  if (groups.contains_key("vision") || groups.contains_key("audio")) && !groups.contains_key("text")
+    || graphs.iter().any(|ir| {
+      ir.model
+        .config_sources
+        .values()
+        .any(|s| s.starts_with("declared:text_config."))
+    }) && !groups.contains_key("vision")
+  {
+    diagnostics.push(json!({"code":"component_scope","pointer":"/components","reason":"only_traced_components_known"}));
+  }
   let mut components = Vec::new();
   for (i, (id, mut group)) in groups.into_iter().enumerate() {
     group.sort_by_key(|(ir, _)| ir.trace.mode.as_str());
     let path = format!("/components/{i}");
     let mut component = json!({"id":id,"model_type":group[0].0.model.model_type});
     evidence[&path] = known("graph", "model");
+    let model = &group[0].0.model;
+    component["architectures"] = json!(
+      model
+        .architectures
+        .iter()
+        .filter(|s| token(s))
+        .collect::<Vec<_>>()
+    );
+    if let Some(pooling) = model
+      .config_sources
+      .get("sentence_embedding")
+      .and_then(|s| s.rsplit_once(':'))
+      .map(|(_, mode)| mode)
+      && matches!(pooling, "lasttoken" | "cls_token")
+    {
+      component["pooling"] = json!(pooling);
+      evidence[format!("{path}/pooling")] = known("config", "1_Pooling/config.json");
+    }
     component["resolved_class"] = field(
       &group,
       "resolved_class",
       &format!("{path}/resolved_class"),
       &mut evidence,
     );
-    for key in ["hidden_size", "head_dim"] {
+    for key in [
+      "hidden_size",
+      "num_hidden_layers",
+      "num_attention_heads",
+      "num_key_value_heads",
+      "head_dim",
+      "intermediate_size",
+      "num_experts",
+      "num_experts_per_tok",
+      "activation",
+      "norm_eps",
+      "rope_theta",
+      "rope_scaling",
+      "vocab_size",
+      "max_position_embeddings",
+    ] {
       component["architecture"][key] = field(
         &group,
         key,
@@ -184,6 +291,12 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
       let tp = format!("{path}/traces/{j}");
       evidence[&tp] = known("graph", "trace");
       let mut trace = json!({"mode":ir.trace.mode});
+      for (key, specs) in [("inputs", &ir.inputs), ("outputs", &ir.outputs)] {
+        if !specs.is_empty() {
+          trace[key] = tensors(specs)?;
+          evidence[format!("{tp}/{key}")] = known("graph", key);
+        }
+      }
       trace["dtype"] = field(&[(ir, raw)], "dtype", &format!("{tp}/dtype"), &mut evidence);
       trace["cache_len"] = raw["trace"]["cache_len"].clone();
       if trace["cache_len"].is_null() {

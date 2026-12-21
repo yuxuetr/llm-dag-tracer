@@ -185,6 +185,78 @@
 - [x] **T112** *(DONE)*: Align Python CLI (`src/llm_dag_tracer/cli.py`) with `probe`, `components`, and `archs --filter` reusing `probe_repository_report`, `discover_components`, and `exporter.py` formatters, with offline unit tests in `tests/test_exporter_cli.py` — added `components`, `probe`, and `archs --filter` (`--compact` requires `--json` exit `2`) in `src/llm_dag_tracer/cli.py` and `test_cli_components_probe_and_archs_filter` in `tests/test_exporter_cli.py`; verified `ruff check` `0` errors and `test_exporter_cli.py` **`13/13`** (`6.14s`) PASS
 - [x] **T113** *(DONE)*: Update `README.md` & `examples/cli_usage.sh`, bump version `0.17.0 -> 0.18.0` (`pyproject.toml`, `src/llm_dag_tracer/__init__.py`, `rust/Cargo.toml`, `uv.lock`, `.venv`, `calibration/hf_matrix.json`), refresh local gitignored `rust/Cargo.lock` `serde`, reinstall `~/.cargo/bin/llm-dag-tracer`, and pass full Python, Rust, `wasm32`, hygiene, `examples/cli_usage.sh`, and live HF `--suite smoke` gates — updated `README.md` (pure-Rust `atlas`/`diff` library APIs, directory `diff`/`validate`/`inspect`, Python CLI `probe`/`components`) & `examples/cli_usage.sh`, bumped `0.17.0 -> 0.18.0` (`uv.lock` `89` pkgs offline, local `rust/Cargo.lock` `serde 1.0.229 -> 1.0.230` untracked), reinstalled `~/.cargo/bin/llm-dag-tracer` (`0.18.0`, release `16.35s`), and verified `ruff` `0` errors, full `pytest` **`102 passed`** (`165.38s`), `cargo fmt --check`, `wasm32`, 3-feature `clippy -D warnings`, Rust **`43 passed`** (`14` pure-Rust unit + `15` CLI + `14` PyO3), hygiene audit (`61` tracked files, `0` tabs, `0` prod `unwrap`/`expect`, `0` real path leaks), `examples/cli_usage.sh` PASS, and live HF `--suite smoke` **`13/13 PASS`** (`88.5s`, zero drift)
 
+## Next milestone — Verify model architecture from upstream code, zero-weight graphs and checkpoint evidence
+
+**Scope and order.** Establish configuration and parameter correctness in this repository first. Then check the graph and checkpoint evidence independently. Defer the `module-ai` comparison design until T131 passes. Work through T114–T131 in order, one tested change per task. For each fix, reproduce the failure first and keep a passing control.
+
+### Reference sources and baseline
+
+- **Locked environment** — tracer `0.18.0` at `5fa35a5`, PyTorch `2.15.0`, Transformers `5.26.0` from `uv.lock`. This is the reproducible offline baseline.
+- **Upstream source checkout** — `$HOME/build/google-ai/transformers`, inspected 2026-12-21 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8` (`5.28.0.dev0`). Read `src/transformers/configuration_utils.py`, `models/auto/{configuration_auto,auto_factory,modeling_auto}.py` and the relevant model's `configuration_*.py`, `modeling_*.py` and `modular_*.py` under `src/transformers/`. Record the actual commit on each rerun. Keep this checkout optional and read-only.
+- **Independent expectations** — use pinned public configs, explicit upstream classes on `meta`, parameter names and shapes, and original or minimal synthetic SafeTensors headers. Record model revision and input digests separately from the framework revision. Never derive expected values from the tracer output under test or from a downstream card.
+- **Limits** — distinguish declared config, effective framework defaults, observed tensors and estimates. A successful export alone proves none of the disputed fields. Identify the component, task, mode and input shape for each claim. Keep unsupported or insufficient evidence visible. No weight payloads, network, private repositories or implicit remote-code execution in offline tests.
+
+Run the two imports in separate processes from the tracer root. Check the reported import path before comparing results.
+
+```sh
+TF_SRC="$HOME/build/google-ai/transformers"
+git -C "$TF_SRC" rev-parse HEAD
+HF_HUB_OFFLINE=1 .venv/bin/python -B -I -c 'import transformers as t; print(t.__version__, t.__file__)'
+HF_HUB_OFFLINE=1 PYTHONPATH="$TF_SRC/src" .venv/bin/python -B -c 'import transformers as t; print(t.__version__, t.__file__)'
+```
+
+**Observed on both versions.** With batch 1 and sequence length 8, the current text loader produced vocabulary logits for RoBERTa MNLI. The explicit classification model has 355,362,819 parameters versus 355,412,057 traced. Qwen3-Embedding declares a causal LM but its pooling pipeline and four checkpoint headers support a 7,567,295,488-parameter backbone. Config-only tracing counted 8,188,515,328. Qwen3-8B causal LM agreed at 8,190,735,360. Upgrading Transformers alone did not resolve these differences.
+
+### A — Resolve the configuration and intended task
+
+- [ ] **T114** *(TODO)* **Establish independent reference cases.** In the existing offline tests, instantiate explicit upstream classes without tracer helpers or folding. Record the config source, class, output role, unique parameter count and selected tensor shapes. Start with the three cases above and an ELECTRA discriminator. Verify that substituting a same-family LM head breaks the comparison.
+- [ ] **T115** *(TODO)* **Align config entry points in `meta_loader.py`.** Compare raw JSON, dict, local file, directory and `PretrainedConfig` inputs against the upstream config class. Exercise missing and unknown `model_type`, malformed roots, `auto_map` and embedded VLA subconfigs. Preserve caller objects and report partial component discovery explicitly.
+- [ ] **T116** *(TODO)* **Check effective field values and their origin.** Test explicit values, aliases, defaults, overrides, nulls and invalid zeros. Cover GPT-2 dimension aliases, T5 `d_kv`, `dtype` / `torch_dtype`, RoPE variants, position limits, norm epsilon, activation and quantization metadata. A documented default must be distinguishable from a declared value. Reject invalid dimensions with the offending field.
+- [ ] **T117** *(TODO)* **Resolve component-specific dimensions.** In `build_model_metadata` and component selection, compare text, vision, audio, encoder and decoder scopes with their actual projections. Use unequal encoder/decoder widths or head counts, nested configs, explicit head dimensions, GQA, MLA and hybrid layer schedules. Detect inconsistent layer lists and invalid expert routing counts.
+- [ ] **T118** *(TODO)* **Select the intended model class and output.** Check `architectures` against upstream task mappings in `prepare_meta_model`. Assert class, output shape and head tensors for causal LM, masked LM, bare encoders, sequence classification and pretraining. Require RoBERTa MNLI logits `[1, 3]` and ELECTRA discriminator logits `[1, 8]` with 109,483,009 parameters. Surface ambiguous or unsupported heads.
+- [ ] **T119** *(TODO)* **Resolve embedding pipelines from repository evidence.** Compare `modules.json`, pooling config, checkpoint keys and the declared class. Test Qwen3-Embedding, BGE-M3 and a real causal LM control. Distinguish backbone states, pooled vectors and vocabulary logits. With only ambiguous config data, disclose the scope and avoid claiming a verified sentence encoder.
+
+### B — Reconcile parameter counts with the official model
+
+- [ ] **T120** *(TODO)* **Separate parameter, buffer and storage counts.** Compare full-model meta `named_parameters()` with the nine GraphIR buckets. Verify tied and untied aliases by parameter identity, never by equal shape or meta storage address. Account separately for the 58 × 256 DeepSeek-V3 routing bias buffer elements, MTP tensors and quantization scales.
+- [ ] **T121** *(TODO)* **Prove layer folding preserves the original model.** Compare folded, unfolded and independent meta inventories for dense, MoE, alternating attention, shared layers and non-contiguous schedules. Check every original layer index and multiplicity. Resolve the existing ESM 12-parameter exception in `test_calibration_offline.py` or mark the affected count incomplete.
+- [ ] **T122** *(TODO)* **Deduplicate shared parameters across components.** Use the parent model's ownership and aliases. Verify BART Base at 139,420,416 and T5 Small at 60,506,624 after counting shared embeddings once. Preserve component totals and never sum prefill with decode. Include an untied control.
+- [ ] **T123** *(TODO)* **Check multimodal component boundaries.** Reconcile missing and extra tensor names for Gemma 3 projectors, the Qwen2.5-VL LM head, Llama 4 Scout and Qwen2.5-Omni speech components. Include untraced modules in the inventory or state the exclusion. Do not label an incomplete component sum as a whole-model count.
+- [ ] **T124** *(TODO)* **Define active parameter accounting.** Verify routed Top-K, shared experts, tied output heads, token embeddings and sparse PLE lookups separately. Explain the Qwen4 difference of 20,480,458,752 lookup parameters with explicit inclusion rules. Report unknown when the routing policy cannot be established.
+- [ ] **T125** *(TODO)* **Pass the standalone parser and counting gate.** Reproduce the 20 public config probes from pinned upstream inputs in this repository. Run the phase A and B cases in the locked environment and against the recorded checkout. Require exact class, shape and integer agreement for supported scopes, with expected rejections tested separately. Document every upstream difference before changing a baseline or dependency.
+
+Run the focused tests offline. For the source comparison, set `TF_SRC` as above and verify the import path first. The source run is a local compatibility check, independent of portable CI.
+
+```sh
+HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_meta_loader.py tests/test_tracer.py tests/test_calibration_offline.py
+HF_HUB_OFFLINE=1 PYTHONPATH="$TF_SRC/src" .venv/bin/python -m pytest -q tests/test_meta_loader.py tests/test_tracer.py tests/test_calibration_offline.py
+```
+
+### C — Verify weights, graph semantics and evidence integrity
+
+- [ ] **T126** *(TODO)* **Enforce weight shape and tying evidence.** In `repo_probe.py` and Rust validation, reject a same-name K projection changed from `[1024, 4096]` to `[4096, 1024]` and a missing untied LM head. Require proof of sharing. Preserve documented packed, fused, transposed and quantized layouts with positive controls.
+- [ ] **T127** *(TODO)* **Check every layer against the available headers.** Expand folded weight expectations to original indices. Deleting the Qwen3-8B K projection at layer 0 or 35 must fail a full audit. Distinguish an absent audit, an index-only key, incomplete shards and complete shape coverage. Keep config-only tracing usable and require complete evidence for a full-weight verification claim.
+- [ ] **T128** *(TODO)* **Verify cache geometry.** Compare traced inputs against the upstream model's cache tensors on small unfolded GQA, MLA and hybrid cases. Vary the cache length to separate per-token KV growth from fixed recurrent state. Verify layer order as well as totals. DeepSeek-V3's 61 main layers should contribute 61 × (512 + 64) = 35,136 elements per token.
+- [ ] **T129** *(TODO)* **Detect semantic rewiring in Rust `diff`.** Swapping the gate and up projections around SiLU with unchanged shapes and counts must make `diff --fail-on-drift` exit 1. Compare producer roles, weight names and ports. A pure node renumbering must exit 0. A dangling edge must fail validation.
+- [ ] **T130** *(TODO)* **Guard graph identity and evidence scope.** In `rust/src/atlas.rs` and calibration, reject mixed models, conflicting revisions or inputs and duplicate component/mode pairs. Accept one model's distinct components and modes. Preserve source digests, versions and incomplete evidence without host paths or credentials. Test the Qwen3-8B / Qwen3-30B-A3B mix.
+- [ ] **T131** *(TODO)* **Qualify the engine independently.** Run the gates below and record per-family passes, failures, unsupported inputs and skips separately. Replay pinned config cases and the negative controls above. Confirm both a failing mutation and a passing original for every new check. Document remaining unsupported scopes and review any changes to `calibration/hf_matrix.json` against independent evidence.
+
+**Checks throughout.** Keep Python and Rust contracts, CLI output, PyO3 and old GraphIR readers in scope for every relevant change. Test old inputs without optional evidence and document any incompatible schema change. Run the matching test first, then the repository CI matrix at T131, including the existing Clippy configurations. Build the Rust CLI before Python parity tests.
+
+```sh
+uv run --frozen --all-extras -- cargo build --manifest-path rust/Cargo.toml --features cli
+uv run --frozen --all-extras ruff check src tests scripts
+HF_HUB_OFFLINE=1 uv run --frozen --all-extras pytest -q -rs
+cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+cargo test --manifest-path rust/Cargo.toml --no-default-features
+HF_HUB_OFFLINE=1 uv run --frozen --all-extras -- cargo test --manifest-path rust/Cargo.toml --features cli
+cargo check --manifest-path rust/Cargo.toml --no-default-features --target wasm32-unknown-unknown
+```
+
+### After T131 — Design the external `module-ai` comparison
+
+Keep downstream work outside the engine's completion count. Once T131 passes, design an offline comparison in the consumer's `tools/atlas-oracle`. Start with the previously checked 12 language models and 611 logical layer positions. Compare layer counts, widths and per-layer KV increments before reconciling parameter scopes and semantic paths. Keep independent sources for official context, release history, teaching diagrams and benchmark claims. No site dependency, production Python integration or automatic verification-status changes in this milestone.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

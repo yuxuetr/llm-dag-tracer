@@ -259,7 +259,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 ## Model Evidence v1 — Public protocol and offline consumers
 
-**Progress** — T131 passed. **13/14 engine tasks complete** (T132–T145). Start with T145. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
+**Progress** — T131 passed. **14/14 engine tasks complete** (T132–T145). Public conformance complete. The [v1 protocol](docs/model-evidence-v1.md) and native CLI passed [offline conformance](calibration/verification.md#model-evidence-v1-conformance). The six external tasks below have their own count.
 
 **Execution order** — Complete P1–P5 in order, one tested change per task. Start each check with a failing case and an independent passing control. Use [pinned public configs](tests/fixtures/upstream), [upstream references](tests/test_upstream.py) and small synthetic headers. Keep the public tests offline and independent of private code, cards and weight payloads. Reuse the T131 checks and the [two-environment procedure](calibration/verification.md) above. Record the actual revision for the optional read-only `$HOME/build/google-ai/transformers` checkout.
 
@@ -290,7 +290,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 ### P5 — Demonstrate interoperability and qualify v1
 
 - [x] **T144** *(DONE)* **Provide offline CLI, Python and Rust examples.** Use one public report to read a width with origin, ordered KV growth, parameter scope and missing weight coverage. Compare exact integers across readers, including a synthetic value above 2^53. Exercise the Rust reader without default features and Python without model loading. Document the supported commands and limitations in README. — Both readers matched the public report and the exact synthetic value 9,007,199,254,740,993.
-- [ ] **T145** *(TODO)* **Run the public conformance suite.** Replay the shared positive and negative fixtures, the T131 offline gates, all CI Clippy configurations, wasm32 and legacy GraphIR reads. Recheck the pinned probes in both Transformers environments. Record per-field coverage, failures, unsupported cases and skips separately. Require deterministic exports, no private inputs or leaked local identifiers and no unexplained drift before marking the contract ready for consumers.
+- [x] **T145** *(DONE)* **Run the public conformance suite.** Replay the shared positive and negative fixtures, the T131 offline gates, all CI Clippy configurations, wasm32 and legacy GraphIR reads. Recheck the pinned probes in both Transformers environments. Record per-field coverage, failures, unsupported cases and skips separately. Require deterministic exports, no private inputs or leaked local identifiers and no unexplained drift before marking the contract ready for consumers. — 27 public reports, 29 components, 732 layer positions and 221 Python tests per build. Native CLI passed 76 Rust tests.
 
 ### P6–P8 — Atlas Verification v1 in the external consumer
 

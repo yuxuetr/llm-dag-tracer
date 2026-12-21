@@ -566,3 +566,71 @@ fn bloom_compute_has_execution_context() {
   assert_eq!(trace["compute"]["full_flops"], 1867776);
   assert_eq!(trace["compute"]["coverage"], "partial");
 }
+
+fn checkpoint_graph() -> Value {
+  let mut g = graph("text", "prefill");
+  g["summary"]["full_param_count"] = json!(12);
+  g["summary"]["full_param_bytes"] = json!(24);
+  g["weights"] = json!([{"id":"w","kind":"param","fqn":"model.layers.0.k_proj.weight","shape":[2,3],
+    "dtype":"bfloat16","numel":6,"bytes":12,"checkpoint_shape":[2,3],"checkpoint_status":"matched"}]);
+  g["enrichment"] = json!({"source":"Qwen/Qwen3-8B","repo_kind":"transformers","safetensors":{
+    "header_sha256":"b".repeat(64),"sharded":false,"num_shards":1,"parsed_shards":1,"all_shards_parsed":true,
+    "quant_aux_tensor_count":1,"quant_aux_elements":1,"quant_aux_bytes":4,
+    "total_tensors":3,"total_params":13,"total_bytes":28,
+    "dtype_breakdown":[{"dtype":"BF16","tensor_count":2,"param_count":12,"bytes":24},{"dtype":"F32","tensor_count":1,"param_count":1,"bytes":4}],
+    "coverage":{"expected":2,"verified":2,"verified_params":12,"missing":[],"index_only":0,"unverified_layout":0,"shape_mismatches":[]}
+  }});
+  g
+}
+
+#[test]
+fn checkpoint_status_and_storage_are_scoped() {
+  let schema = schema();
+  let project = |g: Value| {
+    let doc = export_evidence(&[g]).unwrap();
+    assert_valid(&schema, &doc);
+    doc["components"][0]["traces"][0]["weights"].clone()
+  };
+  assert_eq!(
+    project(graph("text", "prefill")),
+    json!({"status":"absent"})
+  );
+  let mut g = checkpoint_graph();
+  let w = project(g.clone());
+  assert_eq!(w["status"], "complete");
+  assert_eq!(w["total_params"], 13);
+  assert_eq!(w["coverage"]["verified_params"], 12);
+  assert_eq!(w["quant_aux_bytes"], 4);
+  assert_eq!(w["dtype_breakdown"][0]["bytes"], 24);
+  g["enrichment"]["safetensors"]["coverage"] = Value::Null;
+  assert_eq!(project(g)["status"], "legacy");
+  for (field, status) in [
+    ("missing", "missing"),
+    ("shape_mismatches", "shape_mismatch"),
+    ("index_only", "index_only"),
+    ("unverified_layout", "unverified_layout"),
+  ] {
+    for idx in [0, 35] {
+      let mut g = checkpoint_graph();
+      let c = &mut g["enrichment"]["safetensors"]["coverage"];
+      c["verified"] = json!(1);
+      c["verified_params"] = json!(6);
+      c[field] = if c[field].is_array() {
+        json!([format!("model.layers.{idx}.k_proj.weight")])
+      } else {
+        json!(1)
+      };
+      assert_eq!(project(g)["status"], status);
+    }
+  }
+  let mut g = checkpoint_graph();
+  g["weights"][0]["checkpoint_shape"] = json!([3, 2]);
+  assert!(export_evidence(&[g]).is_err());
+  let mut g = checkpoint_graph();
+  let sf = &mut g["enrichment"]["safetensors"];
+  sf["num_shards"] = json!(2);
+  sf["all_shards_parsed"] = json!(false);
+  sf["quant_aux_bytes"] = Value::Null;
+  sf["quant_aux_elements"] = Value::Null;
+  assert_eq!(project(g)["status"], "incomplete_shards");
+}

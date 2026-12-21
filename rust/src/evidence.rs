@@ -260,6 +260,63 @@ fn inventory(group: &Group<'_>, path: &str, evidence: &mut Value) -> Result<Valu
   Ok(out)
 }
 
+fn checkpoint(
+  ir: &GraphIr,
+  raw: &Value,
+  path: &str,
+  evidence: &mut Value,
+) -> Result<Value, TracerError> {
+  let mut out = json!({"status":ir.weight_coverage_status()});
+  evidence[path] = known("graph", "enrichment.safetensors");
+  let Some(sf) = ir.enrichment.as_ref().and_then(|e| e.safetensors.as_ref()) else {
+    return Ok(out);
+  };
+  if sf.dtype_breakdown.iter().any(|d| !token(&d.dtype)) {
+    return Err(invalid("invalid header dtype"));
+  }
+  let header = &raw["enrichment"]["safetensors"];
+  for key in [
+    "num_shards",
+    "parsed_shards",
+    "all_shards_parsed",
+    "header_sha256",
+    "lm_head_tied",
+    "total_tensors",
+    "total_params",
+    "total_bytes",
+    "dtype_breakdown",
+    "quant_aux_tensor_count",
+    "quant_aux_elements",
+    "quant_aux_bytes",
+  ] {
+    if !header[key].is_null()
+      && (sf.parsed_shards > 0
+        || matches!(key, "num_shards" | "parsed_shards" | "all_shards_parsed"))
+    {
+      out[key] = header[key].clone();
+      if sf.parsed_shards > 0 {
+        evidence[format!("{path}/{key}")] =
+          known("checkpoint_header", &format!("safetensors.{key}"));
+      }
+    }
+  }
+  if let Some(c) = &sf.coverage {
+    let mut coverage = json!(c);
+    for key in ["missing", "shape_mismatches"] {
+      if let Some(names) = coverage[key].as_array_mut() {
+        for (i, name) in names.iter_mut().enumerate() {
+          if !name.as_str().is_some_and(token) {
+            *name = json!(format!("redacted_{i}"));
+          }
+        }
+      }
+    }
+    out["coverage"] = coverage;
+    evidence[format!("{path}/coverage")] = known("graph", "enrichment.safetensors.coverage");
+  }
+  Ok(out)
+}
+
 /// Validate before filtering any private metadata. Keep the original JSON beside
 /// each typed graph so a missing legacy counter stays distinct from a real zero.
 pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
@@ -508,6 +565,7 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         evidence[cp] = known("derived", "summary.kv_cache");
         trace["cache"] = cache;
       }
+      trace["weights"] = checkpoint(ir, raw, &format!("{tp}/weights"), &mut evidence)?;
       traces.push(trace);
     }
     component["traces"] = Value::Array(traces);

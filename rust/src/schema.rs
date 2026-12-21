@@ -1123,6 +1123,60 @@ impl GraphIr {
           kv.total_elems_per_token
         )));
       }
+      // A sum alone cannot detect a hybrid schedule shifted by one layer.
+      let mut traced = HashMap::<usize, u64>::new();
+      for input in &self.inputs {
+        let Some((kind, suffix)) = input.name.rsplit_once('_') else {
+          continue;
+        };
+        if !matches!(
+          kind,
+          "past_key" | "past_value" | "past_kv_latent" | "past_k_rope"
+        ) {
+          continue;
+        }
+        let (Ok(index), [_, heads, _, width]) = (suffix.parse::<usize>(), input.shape.as_slice())
+        else {
+          return Err(TracerError::IntegrityViolation(format!(
+            "invalid cache input {}",
+            input.name
+          )));
+        };
+        if *heads <= 0 || *width <= 0 {
+          return Err(TracerError::IntegrityViolation(format!(
+            "invalid cache dimensions for {}",
+            input.name
+          )));
+        }
+        let count = traced.entry(index).or_default();
+        *count = count.saturating_add((*heads as u64).saturating_mul(*width as u64));
+      }
+      if !traced.is_empty() {
+        let folding = &self.layer_folding;
+        let mut expected = vec![0; kv.per_layer_elems_per_token.len()];
+        for (index, count) in traced {
+          let mapping = folding
+            .mappings
+            .iter()
+            .find(|m| folding.folded && m.traced_layer_idx == index);
+          let origins = mapping.map_or(std::slice::from_ref(&index), |m| {
+            m.original_layer_indices.as_slice()
+          });
+          for &original in origins {
+            let item = expected.get_mut(original).ok_or_else(|| {
+              TracerError::IntegrityViolation(format!("missing kv_cache layer {original}"))
+            })?;
+            *item = count;
+          }
+        }
+        if expected != kv.per_layer_elems_per_token
+          || (folding.original_num_layers != 0 && expected.len() != folding.original_num_layers)
+        {
+          return Err(TracerError::IntegrityViolation(
+            "kv_cache layer order or geometry disagrees with decode inputs".to_owned(),
+          ));
+        }
+      }
     }
 
     let folding = &self.layer_folding;
@@ -1749,6 +1803,38 @@ mod tests {
       .validate_invariants()
       .expect_err("non-conserving full_flops must fail");
     assert!(err.to_string().contains("full_flops"));
+  }
+
+  #[test]
+  fn hybrid_cache_layer_permutation_preserves_total_but_must_fail() {
+    let mut ir = sample_ir();
+    ir.trace.mode = TraceMode::Decode;
+    ir.layer_folding.folded = false;
+    ir.layer_folding.traced_num_layers = 2;
+    ir.layer_folding.mappings.clear();
+    ir.model.layer_types[0] = "linear_attention".to_owned();
+    let mut tensor = ir.inputs[0].clone();
+    tensor.dtype = "bfloat16".to_owned();
+    tensor.shape = vec![1, 2, 16, 16];
+    for name in ["past_key_1", "past_value_1"] {
+      tensor.name = name.to_owned();
+      ir.inputs.push(tensor.clone());
+    }
+    ir.summary.kv_cache = Some(KvCacheSummary {
+      cache_kind: KvCacheKind::Hybrid,
+      total_elems_per_token: 64,
+      total_bytes_per_token: 128,
+      fixed_state_bytes: 0,
+      per_layer_elems_per_token: vec![0, 64],
+    });
+    ir.validate_invariants().expect("ordered KV inputs");
+    ir.summary
+      .kv_cache
+      .as_mut()
+      .expect("kv")
+      .per_layer_elems_per_token
+      .swap(0, 1);
+    assert!(ir.validate_invariants().is_err());
   }
 
   #[test]

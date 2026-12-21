@@ -667,6 +667,88 @@ def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
   assert s.active_param_count_incl_embedding - s.sparse_ple_params == 3_831_985_280
 
 
+@pytest.mark.parametrize(
+  "cls,kind,options",
+  [
+    (tf.Qwen3ForCausalLM, "standard_kv", {"num_key_value_heads": 2, "head_dim": 16}),
+    (
+      tf.DeepseekV3ForCausalLM,
+      "mla_compressed",
+      {
+        "num_key_value_heads": 4,
+        "first_k_dense_replace": 4,
+        "kv_lora_rank": 16,
+        "q_lora_rank": 32,
+        "qk_rope_head_dim": 8,
+        "qk_nope_head_dim": 16,
+        "v_head_dim": 16,
+      },
+    ),
+    (
+      tf.Qwen3_5ForCausalLM,
+      "hybrid",
+      {
+        "num_key_value_heads": 2,
+        "head_dim": 16,
+        "linear_num_key_heads": 2,
+        "linear_num_value_heads": 4,
+        "linear_key_head_dim": 8,
+        "linear_value_head_dim": 16,
+        "linear_conv_kernel_dim": 4,
+        "layer_types": ["linear_attention", "full_attention"] * 2,
+      },
+    ),
+  ],
+)
+def test_decode_inputs_match_upstream_cache_growth(cls, kind, options) -> None:
+  from llm_dag_tracer import trace_model
+
+  cfg = cls.config_class(
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    vocab_size=128,
+    dtype="bfloat16",
+    **options,
+  )
+  with torch.device("meta"):
+    model = cls(cfg).eval().bfloat16()
+  sizes = []
+  for length in (5, 13):
+    with torch.device("meta"), torch.no_grad():
+      cache = model(input_ids=torch.ones((1, length), dtype=torch.long), use_cache=True).cache
+    expected = {}
+    per_layer = []
+    fixed = 0
+    for i, layer in enumerate(cache.layers):
+      if hasattr(layer, "keys"):
+        k, v = ("kv_latent", "k_rope") if kind == "mla_compressed" else ("key", "value")
+        expected[f"past_{k}_{i}"] = layer.keys
+        expected[f"past_{v}_{i}"] = layer.values
+        per_layer.append((layer.keys.numel() + layer.values.numel()) // length)
+      else:
+        conv, recurrent = layer.conv_states[0], layer.recurrent_states[0]
+        expected[f"past_conv_{i}"] = conv
+        expected[f"past_recurrent_{i}"] = recurrent
+        fixed += conv.nbytes + recurrent.nbytes
+        per_layer.append(0)
+    sizes.append(sum(t.nbytes for t in expected.values()))
+    ir = trace_model(cfg, mode="decode", cache_len=length, fold_layers=False, enrich=False)
+    assert [(x.name, x.shape, x.dtype) for x in ir.inputs if x.name.startswith("past_")] == [
+      (name, list(t.shape), str(t.dtype).removeprefix("torch.")) for name, t in expected.items()
+    ]
+    summary = ir.summary.kv_cache
+    assert summary.cache_kind == kind
+    assert summary.per_layer_elems_per_token == per_layer
+    assert summary.total_elems_per_token == sum(per_layer)
+    assert summary.fixed_state_bytes == fixed
+    assert sizes[-1] == fixed + length * summary.total_bytes_per_token
+  folded = trace_model(cfg, mode="decode", cache_len=13, fold_layers=True, enrich=False)
+  assert folded.summary.kv_cache == summary
+  assert sizes[1] - sizes[0] == 8 * summary.total_bytes_per_token
+
+
 def test_uneven_expert_inventory_has_unknown_activity() -> None:
   from llm_dag_tracer.schema import ParamBreakdown
   from llm_dag_tracer.tracer import _compute_active_param_counts

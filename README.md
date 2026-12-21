@@ -225,6 +225,11 @@ Nested declarations include the component path, for example
 their own sequences. For MLA, `model.head_dim` describes the complete query
 projection per head. DeepSeek-V3 uses 128 non-rotary and 64 rotary dimensions.
 The compressed cache stores a 512-wide latent and a 64-wide rotary key per token.
+Its 61 main layers therefore add 35,136 elements per token per sequence.
+The decode tests compare each input shape and dtype with the official cache
+after 5 and 13 tokens. For hybrid models, the recurrent and convolution states
+contribute fixed bytes separately from the growing KV cache. Rust validation
+checks the layer order against the lifted cache inputs and folding map.
 
 `model.architectures` records the declaration and `model.resolved_class` records
 the instantiated class. Text tracing checks the declaration against the upstream

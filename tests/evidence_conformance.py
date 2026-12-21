@@ -7,23 +7,47 @@ import os
 import subprocess
 import sys
 from collections import Counter
+from contextlib import chdir
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from test_upstream import SOURCES, public_config, write_sentence_repo
+from test_upstream import FIXTURES, SOURCES, public_config, write_sentence_repo
 
 from llm_dag_tracer import trace_components, trace_model
 from llm_dag_tracer.schema import GraphIR
 from llm_dag_tracer.verify import bind_source, compare_config, verify_sources
 
+TASKS = {
+  "bert-large-uncased": ({"name": "masked_lm", "resolved_class": "BertForMaskedLM"}, [1, 8, 30522]),
+  "bge-m3": (
+    {"name": "embedding", "resolved_class": "XLMRobertaModel", "pooling": "cls_token"},
+    [1, 1024],
+  ),
+  "roberta-large-mnli": (
+    {"name": "classifier", "resolved_class": "RobertaForSequenceClassification"},
+    [1, 3],
+  ),
+}
+
 
 def graphs(name: str, directory: Path) -> list[GraphIR]:
   config = public_config(name)
+  if name in TASKS:
+    # Resolve a local archive under the public ID. Preserve the original bytes
+    # and exercise the pooling declaration independently of the task lock.
+    repo = SOURCES[name][0]
+    root = directory / repo
+    root.mkdir(parents=True)
+    if name == "bge-m3":
+      write_sentence_repo(root, name, "cls_token")
+    (root / "config.json").write_bytes((FIXTURES / f"{name}.json").read_bytes())
+    with chdir(directory):
+      return [trace_model(repo, seq_len=8, enrich=name == "bge-m3")]
   if name in ("t5-small", "bart-base"):
     return list(trace_components(config, seq_len=8, enrich=False))
-  if name in ("bge-m3", "qwen3-embedding-8b"):
-    write_sentence_repo(directory, name, "lasttoken" if name.startswith("qwen") else "cls_token")
+  if name == "qwen3-embedding-8b":
+    write_sentence_repo(directory, name, "lasttoken")
     return [trace_model(directory, seq_len=8)]
   if name in ("qwen3-8b", "gpt2-xl"):
     config["_name_or_path"] = SOURCES[name][0]
@@ -464,6 +488,28 @@ def check_vl_decode(binary: Path, doc: dict, prefill_only: dict) -> None:
   assert "mode:decode" in verify_decode(prefill_only)["failures"]
 
 
+def check_task(name: str, doc: dict) -> None:
+  repo, revision, digest = SOURCES[name]
+  pin, shape = TASKS[name]
+  raw = (FIXTURES / f"{name}.json").read_bytes()
+  lock = {"model_id": repo, "revision": revision, "raw_sha256": digest, "task": pin}
+
+  def status(document):
+    return verify_sources(raw, document, "text", lock)["task"]["status"]
+
+  assert doc["components"][0]["traces"][0]["outputs"][0]["shape"] == shape
+  assert status(doc) == "match"
+  wrong = deepcopy(doc)
+  component = wrong["components"][0]
+  if name == "bge-m3":
+    component["pooling"] = "lasttoken"
+  else:
+    component["resolved_class"] = (
+      "RobertaForMaskedLM" if name.startswith("bert") else "BertForSequenceClassification"
+    )
+  assert status(wrong) == "mismatch"
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -489,6 +535,9 @@ def replay(binary: Path, output: Path) -> Counter[str]:
     subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
     doc = json.loads(raw)
     counts.update(check_declarations(public_config(name), doc, binary))
+    if name in TASKS:
+      check_task(name, doc)
+      counts["verified_tasks"] += 1
     if name in ("qwen3-8b", "gpt2-xl"):
       counts["inventory_tensors"] += check_inventory(name, doc)
     counts["reports"] += 1
@@ -519,6 +568,7 @@ if __name__ == "__main__":
   counts = replay(binary, output)
   if (
     counts["reports"] != 27
+    or counts["verified_tasks"] != 3
     or counts["inventory_tensors"] != 979
     or counts["mutations"] != counts["match"]
     or counts["loss_mutations"] + counts["loss_ineligible"] != counts["match"]

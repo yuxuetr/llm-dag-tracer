@@ -318,6 +318,24 @@ specifies `model_id`, a 40-character lowercase Git `revision` and the original
 file's `raw_sha256`. Treat a matching lock without a graph revision as archived.
 It does not upgrade the graph's own provenance.
 
+To require a particular text head, add a `task` object to the source lock.
+For example, the BGE-M3 dense embedding control uses
+`{"name":"embedding","resolved_class":"XLMRobertaModel","pooling":"cls_token"}`.
+Use `{"name":"masked_lm","resolved_class":"BertForMaskedLM"}` for masked
+prediction or `{"name":"classifier","resolved_class":"RobertaForSequenceClassification"}`
+for the MNLI classifier. Embedding pins require either `cls_token` or
+`lasttoken`. Other tasks omit pooling. Choose the lock from an independent
+task description and the pooling declaration at the same revision.
+
+A locked task applies even when the CLI omits `--task`. A different request,
+an incompatible class, a different pooling mode or a wrong output fails
+verification. At batch size 1 and sequence length 8 the public controls
+expect BERT logits of shape [1, 8, 30522], a BGE vector of shape [1, 1024]
+and RoBERTa logits of shape [1, 3]. The BGE fixture uses a minimal local
+pooling declaration. The lock checks the selected mode. It cannot attest
+the bytes of a complete pipeline, normalization or retrieval quality.
+An unpinned `--task` checks the head family and output contract only.
+
 For Hugging Face repositories, the loader uses the framework's resolved
 revision when available and pins the config load to that commit. The
 conformance check exercises a local Hub cache with a pinned Qwen3-8B

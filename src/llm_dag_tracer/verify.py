@@ -634,12 +634,14 @@ def compare_flops(reference: dict, component: dict, mode: str) -> dict:
   }
 
 
-def task_status(config: dict, item: dict, task: str) -> str:
+def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None) -> str:
   """Check an explicit task against the resolved class and observed outputs."""
   cls = item.get("resolved_class")
   traces = [t for t in item["traces"] if t["mode"] == "prefill"]
   if not cls or not traces:
     return "unknown"
+  if pin and (task != pin["name"] or cls != pin["resolved_class"]):
+    return "mismatch"
   width = config.get("hidden_size", config.get("dim"))
   contracts = {
     "encoder": ("Model", "last_hidden_state", 3, width),
@@ -663,10 +665,20 @@ def task_status(config: dict, item: dict, task: str) -> str:
       return "unknown"
     output = trace["outputs"][0]
     shape = output["shape"]
-    if output["name"] != role or len(shape) != rank or (width and shape[-1] != width):
+    if (
+      len(trace["outputs"]) != 1
+      or output["name"] != role
+      or len(shape) != rank
+      or ("batch_size" in trace and shape[0] != trace["batch_size"])
+      or (rank == 3 and "seq_len" in trace and shape[1] != trace["seq_len"])
+      or (width and shape[-1] != width)
+    ):
       return "mismatch"
-  if task == "embedding" and not item.get("pooling"):
-    return "unknown"
+  if task == "embedding":
+    if not item.get("pooling"):
+      return "unknown"
+    if pin and item["pooling"] != pin["pooling"]:
+      return "mismatch"
   return "match" if width else "unknown"
 
 
@@ -739,6 +751,20 @@ def verify_sources(
 ) -> dict:
   """Reconcile an already validated document with a config and optional header-only archive."""
   cfg, identity = bind_source(raw, doc, lock)
+  pin = None
+  if lock is not None and "task" in lock:
+    pin = lock["task"]
+    if (
+      not isinstance(pin, dict)
+      or pin.get("name") not in _TASKS
+      or not isinstance(pin.get("resolved_class"), str)
+      or not pin["resolved_class"].strip()
+      or (pin["name"] == "embedding" and pin.get("pooling") not in ("lasttoken", "cls_token"))
+      or (pin["name"] != "embedding" and "pooling" in pin)
+    ):
+      raise ValueError("invalid source lock task")
+    if task is None:
+      task = pin["name"]
   rows = compare_config(cfg, doc, component)
   item = next(c for c in doc["components"] if c["id"] == component)
   if component in ("text", "decoder"):
@@ -777,7 +803,7 @@ def verify_sources(
     inventory = whisper_inventory(cfg, doc)
   return {
     "component": component,
-    "task": {"requested": task, "status": task_status(cfg, item, task)} if task else None,
+    "task": {"requested": task, "status": task_status(cfg, item, task, pin=pin)} if task else None,
     "multimodal": inventory,
     "identity": identity,
     "pinned": lock is not None,

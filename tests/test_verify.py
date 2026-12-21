@@ -775,3 +775,52 @@ def test_task_shape_and_role(pair, task, cls, role, shape):
   assert verify.task_status(cfg, c, task) == "mismatch"
   c["traces"] = []
   assert verify.task_status(cfg, c, task) == "unknown"
+
+
+def test_locked_task_cannot_be_replaced_or_silently_skipped(pair):
+  from test_upstream import FIXTURES, SOURCES
+
+  raw = (FIXTURES / "qwen3-8b.json").read_bytes()
+  repo, revision, digest = SOURCES["qwen3-8b"]
+  spec = {"name": "embedding", "resolved_class": "Qwen3Model", "pooling": "lasttoken"}
+  lock = {"model_id": repo, "revision": revision, "raw_sha256": digest, "task": spec}
+  _, doc = pair
+  c = doc["components"][0]
+  c.update(resolved_class="Qwen3Model", pooling="lasttoken")
+  output = {"name": "sentence_embedding", "shape": [2, 4096]}
+  c["traces"] = [{"mode": "prefill", "outputs": [output], "batch_size": 2, "seq_len": 8}]
+
+  def result(task=None):
+    return verify.verify_sources(raw, doc, "text", lock, task=task)
+
+  assert result()["task"] == {"requested": "embedding", "status": "match"}
+  assert result("encoder")["task"]["status"] == "mismatch"
+  c["resolved_class"] = "XLMRobertaModel"
+  assert result()["task"]["status"] == "mismatch"
+  c["resolved_class"] = "Qwen3Model"
+  output["shape"][0] = 1
+  assert result()["task"]["status"] == "mismatch"
+  output["shape"][0] = 2
+  c["pooling"] = "cls_token"
+  assert "task:embedding" in verify.evaluate(result(), strict=True)["failures"]
+  del c["pooling"]
+  assert result()["task"]["status"] == "unknown"
+  del spec["pooling"]
+  with pytest.raises(ValueError, match="task"):
+    result()
+
+
+def test_task_checks_sequence_length_and_output_count():
+  output = {"name": "logits", "shape": [2, 8, 30522]}
+  trace = {"mode": "prefill", "outputs": [output], "batch_size": 2, "seq_len": 8}
+  item = {"resolved_class": "BertForMaskedLM", "traces": [trace]}
+
+  def status():
+    return verify.task_status({"vocab_size": 30522}, item, "masked_lm")
+
+  assert status() == "match"
+  trace["seq_len"] = 9
+  assert status() == "mismatch"
+  trace["seq_len"] = 8
+  trace["outputs"].append({"name": "extra", "shape": [2, 2]})
+  assert status() == "mismatch"

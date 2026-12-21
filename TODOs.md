@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **28/34 engine tasks complete** (T146–T179), **4/6 consumer tasks complete** (A7–A12).
+**Progress** — **29/34 engine tasks complete** (T146–T179), **4/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -361,7 +361,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T171** *(DONE)* Verify SwiGLU gate, up, activation and down paths. Reuse T129 rewiring controls. — Three tests per build, including the T129 gate/up swap and a bypassed product.
 - [x] **T172** *(DONE)* Verify router, top-k, expert selection and aggregation where visible. Mark opaque operators unsupported. — Both builds passed Qwen3-MoE. Wrong port and missing weighting failed, opaque routing remained unsupported.
 - [x] **T173** *(DONE)* Check decoder cross-attention and multimodal injection only across observed boundaries. A disconnected tower must stay unverified. — Six tests per build including Whisper and synthetic injection controls. Separate towers remain unsupported.
-- [ ] **T174** *(TODO)* Qualify semantic comparisons with independent examples and document abstraction limits. Require a demonstrated consumer need before extending the public wire format.
+- [x] **T174** *(DONE)* Qualify semantic comparisons with independent examples and document abstraction limits. Require a demonstrated consumer need before extending the public wire format. — Nine tests per build. Llama, Qwen2 and Qwen3 dense paths passed. Missing blocks stayed unsupported. No v1 change.
 
 ### P14 · P2 · Interoperability and release preparation
 

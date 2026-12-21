@@ -72,6 +72,14 @@ jobs:
         run: uv run --no-sync -- cargo clippy --manifest-path rust/Cargo.toml --features cli --all-targets -- -D warnings
       - name: Test (unit, PyO3 & isolated CLI rpath check)
         run: uv run --no-sync -- cargo test --manifest-path rust/Cargo.toml --features cli
+      - name: Build native CLI and replay offline evidence
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          uv run --no-sync -- cargo build --manifest-path rust/Cargo.toml --features cli
+          uv run --no-sync python tests/evidence_conformance.py rust/target/debug/llm-dag-tracer "$RUNNER_TEMP/locked"
+          cargo test --manifest-path rust/Cargo.toml --no-default-features --test evidence
+          cargo run --manifest-path rust/Cargo.toml --no-default-features --example read_evidence -- --validate-only "$RUNNER_TEMP/locked/"*.json
       - name: Verify zero non-test unwrap/expect in rust/src
         run: |
           python3 - <<'PY'

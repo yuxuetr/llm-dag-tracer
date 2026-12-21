@@ -150,6 +150,11 @@ def replay(binary: Path, output: Path) -> Counter[str]:
 
 
 if __name__ == "__main__":
+  if not __debug__:
+    raise SystemExit("conformance requires enabled assertions")
   binary, output = map(Path, sys.argv[1:])
   check_cli(binary)
-  print(json.dumps(replay(binary, output), sort_keys=True))
+  counts = replay(binary, output)
+  if counts["reports"] != 27 or counts["mutations"] != counts["match"] or counts["match"] < 323:
+    raise SystemExit(f"unexpected conformance coverage {counts}")
+  print(json.dumps(counts, sort_keys=True))

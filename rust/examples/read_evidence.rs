@@ -36,7 +36,23 @@ fn read_decode(doc: &Value) -> Result<Value, Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-  let path = env::args_os().nth(1).ok_or("expected a report path")?;
+  let mut paths = env::args_os().skip(1);
+  let path = paths.next().ok_or("expected a report path")?;
+  if path == "--validate-only" {
+    let mut count = 0;
+    for report in paths {
+      validate_evidence(&read_json(&fs::read_to_string(report)?)?)?;
+      count += 1;
+    }
+    if count == 0 {
+      return Err("expected at least one report".into());
+    }
+    println!("validated {count} reports");
+    return Ok(());
+  }
+  if paths.next().is_some() {
+    return Err("use --validate-only to read multiple reports".into());
+  }
   let doc = read_json(&fs::read_to_string(path)?)?;
   println!("{}", read_decode(&doc)?);
   Ok(())

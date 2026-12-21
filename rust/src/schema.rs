@@ -337,6 +337,22 @@ pub struct LayerGroupMapping {
   pub repeat_count: usize,
 }
 
+impl LayerGroupMapping {
+  pub(crate) fn stack_and_kind(&self) -> (&str, &str) {
+    let (prefix, kind) = self
+      .archetype
+      .split_once('|')
+      .unwrap_or((&self.archetype, ""));
+    if !kind.is_empty()
+      && crate::FOLDABLE_LAYER_TOKENS.contains(&prefix.rsplit('/').next().unwrap_or_default())
+    {
+      (prefix, kind)
+    } else {
+      ("", prefix)
+    }
+  }
+}
+
 /// Describes whether repeated Transformer layers were folded during tracing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1204,14 +1220,7 @@ impl GraphIr {
       }
       // Named stacks have independent index spaces. Attention kinds within
       // a single Transformer stack share one, even when they alternate.
-      let stack = mapping
-        .archetype
-        .split_once('|')
-        .map(|(prefix, _)| prefix)
-        .filter(|prefix| {
-          crate::FOLDABLE_LAYER_TOKENS.contains(&prefix.rsplit('/').next().unwrap_or_default())
-        })
-        .unwrap_or_default();
+      let (stack, _) = mapping.stack_and_kind();
       let (original, traced) = stacks.entry(stack).or_default();
       original.extend_from_slice(&mapping.original_layer_indices);
       traced.push(mapping.traced_layer_idx);

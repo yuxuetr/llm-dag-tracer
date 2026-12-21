@@ -317,3 +317,80 @@ fn declared_head_and_selected_backbone_stay_separate() {
       .any(|d| d["code"] == "component_scope")
   );
 }
+
+fn alternating() -> Value {
+  let mut g = graph("text", "decode");
+  g["layer_folding"] = json!({"folded":true,"original_num_layers":4,"traced_num_layers":2,
+    "mappings":[{"traced_layer_idx":0,"archetype":"linear_attention|dense","repeat_count":2,"original_layer_indices":[0,2]},
+    {"traced_layer_idx":1,"archetype":"full_attention|dense","repeat_count":2,"original_layer_indices":[1,3]}]});
+  g
+}
+
+#[test]
+fn ordered_layers_and_independent_stacks() {
+  let mut g = alternating();
+  let doc = export_evidence(&[g.clone()]).unwrap();
+  let layers = doc["components"][0]["layers"].as_array().unwrap();
+  for (i, l) in layers.iter().enumerate() {
+    assert_eq!(l["index"], i);
+    assert_eq!(l["representative"], i % 2);
+    assert_eq!(l["type"], ["linear_attention", "full_attention"][i % 2]);
+  }
+  for indices in [json!([0, 0]), json!([0, 4])] {
+    g["layer_folding"]["mappings"][0]["original_layer_indices"] = indices;
+    assert!(export_evidence(&[g.clone()]).is_err());
+  }
+  for (i, name) in [
+    "transformer_blocks|joint_attention",
+    "single_transformer_blocks|single_attention",
+  ]
+  .iter()
+  .enumerate()
+  {
+    g["layer_folding"]["mappings"][i] = json!({"archetype":name,"traced_layer_idx":0,"original_layer_indices":[0,1],"repeat_count":2});
+  }
+  let doc = export_evidence(&[g.clone()]).unwrap();
+  let layers = &doc["components"][0]["layers"];
+  assert_eq!(layers[0]["stack"], "single_transformer_blocks");
+  assert_eq!(layers[2]["index"], 0);
+  g["layer_folding"] = json!({"folded":false,"original_num_layers":2,"traced_num_layers":2});
+  let doc = export_evidence(&[g]).unwrap();
+  assert_eq!(
+    doc["evidence"]["/components/0/layers/0/type"]["state"],
+    "unknown"
+  );
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
+fn gqa_and_shared_layers_match_unfolded_order() {
+  for config in [
+    include_str!("../../examples/configs/qwen2_mini.json"),
+    r#"{"model_type":"albert","architectures":["AlbertForMaskedLM"],"num_hidden_layers":4,"hidden_size":64,"num_attention_heads":4,"embedding_size":32,"intermediate_size":128,"vocab_size":128}"#,
+  ] {
+    let docs = [true, false].map(|fold_layers| {
+      let raw = upstream(
+        config,
+        TraceOptions {
+          fold_layers,
+          ..Default::default()
+        },
+      );
+      let doc = export_evidence(&[raw]).unwrap();
+      assert_valid(&schema(), &doc);
+      doc["components"][0]["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| json!([l["index"], l["type"]]))
+        .collect::<Vec<_>>()
+    });
+    assert_eq!(docs[0], docs[1]);
+    assert_eq!(
+      docs[0].len(),
+      serde_json::from_str::<Value>(config).unwrap()["num_hidden_layers"]
+        .as_u64()
+        .unwrap() as usize
+    );
+  }
+}

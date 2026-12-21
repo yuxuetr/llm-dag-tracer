@@ -149,6 +149,49 @@ fn tensors(specs: &[crate::TensorSpec]) -> Result<Value, TracerError> {
   Ok(Value::Array(items))
 }
 
+fn logical_layers(ir: &GraphIr) -> Result<Vec<Value>, TracerError> {
+  let f = &ir.layer_folding;
+  let types = &ir.model.layer_types;
+  if ir.model.component == "policy" {
+    return Ok(vec![]);
+  }
+  let mut ordered = BTreeMap::new();
+  for m in &f.mappings {
+    let (stack, kind) = m.stack_and_kind();
+    if !stack.is_empty() && !stack.split('/').all(token) {
+      return Err(invalid("invalid layer stack"));
+    }
+    for &i in &m.original_layer_indices {
+      let kind = types
+        .get(i)
+        .filter(|_| stack.is_empty())
+        .map_or(kind, String::as_str);
+      let mut layer = json!({"stack":if stack.is_empty(){"layers"}else{stack},"index":i,
+        "type":token(kind).then_some(kind)});
+      if f.folded {
+        layer["representative"] = json!(m.traced_layer_idx);
+      }
+      ordered.insert((stack, i), layer);
+    }
+  }
+  if ordered.is_empty() {
+    // An untrusted scalar alone must not trigger an unbounded expansion.
+    if f.original_num_layers > 100_000 {
+      return Err(invalid("excessive unmapped layer count"));
+    }
+    for i in 0..f.original_num_layers {
+      ordered.insert(
+        ("", i),
+        json!({"stack":"layers","index":i,"type":types.get(i).filter(|v|token(v))}),
+      );
+    }
+  }
+  if !types.is_empty() && ordered.len() != types.len() {
+    return Err(invalid("layer_types length disagrees with stack"));
+  }
+  Ok(ordered.into_values().collect())
+}
+
 /// Validate before filtering any private metadata. Keep the original JSON beside
 /// each typed graph so a missing legacy counter stays distinct from a real zero.
 pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
@@ -285,6 +328,24 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         &format!("{path}/architecture/{key}"),
         &mut evidence,
       );
+    }
+    let layers = logical_layers(group[0].0)?;
+    for (other, _) in &group[1..] {
+      if layers != logical_layers(other)? {
+        return Err(invalid("conflicting layer schedules"));
+      }
+    }
+    if !layers.is_empty() {
+      evidence[format!("{path}/layers")] = known("graph", "layer_folding");
+      for (k, layer) in layers.iter().enumerate() {
+        let pointer = format!("{path}/layers/{k}/type");
+        if layer["type"].is_null() {
+          evidence[pointer] = unknown("missing_layer_type");
+        } else if !model.layer_types.is_empty() {
+          evidence[pointer] = known("effective_config", "model.layer_types");
+        }
+      }
+      component["layers"] = Value::Array(layers);
     }
     let mut traces = Vec::new();
     for (j, &(ir, raw)) in group.iter().enumerate() {

@@ -165,7 +165,7 @@ class _Paths:
       return None
     local = [n for n in self.nodes.values() if n.namespace.replace("/", ".").startswith(prefix)]
     tops = [n for n in local if n.op == "aten.topk.default"]
-    sums = [n for n in local if n.op == "aten.sum.dim_IntList"]
+    sums = [n for n in local if n.op == "aten.sum.dim_IntList" and n.namespace.endswith("/experts")]
     if len(tops) != 1 or len(sums) != 1:
       return None
     top = tops[0]

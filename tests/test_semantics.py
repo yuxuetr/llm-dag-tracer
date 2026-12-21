@@ -90,7 +90,8 @@ def test_swiglu(dense):
   assert check_paths(ir)["swiglu"] == "mismatch"
 
 
-def test_expert_ports_and_aggregation():
+@pytest.mark.parametrize("normalize", [False, True])
+def test_expert_ports_and_aggregation(normalize):
   from transformers import Qwen3MoeConfig
 
   cfg = Qwen3MoeConfig(
@@ -101,6 +102,7 @@ def test_expert_ports_and_aggregation():
     head_dim=16,
     num_experts=4,
     num_experts_per_tok=2,
+    norm_topk_prob=normalize,
     moe_intermediate_size=48,
     vocab_size=256,
   )

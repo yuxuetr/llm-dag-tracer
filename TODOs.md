@@ -294,12 +294,12 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 ### P6–P8 — Atlas Verification v1 in the external consumer
 
-**Progress** — **1/6 external tasks complete**. These rows belong to `rustineverything-pro/tools/atlas-oracle` and stay outside the tracer checkbox count. Start after T145. The adapter consumes the public document offline and compares independent `module-ai` Blueprint and card values. Keep mapping rules and report versions in the consumer. No site dependency on the tracer, automatic card edits or changes to verification flags.
+**Progress** — **2/6 external tasks complete**. These rows belong to `rustineverything-pro/tools/atlas-oracle` and stay outside the tracer checkbox count. Start after T145. The adapter consumes the public document offline and compares independent `module-ai` Blueprint and card values. Keep mapping rules and report versions in the consumer. No site dependency on the tracer, automatic card edits or changes to verification flags.
 
 | ID | State | Phase and acceptance criteria |
 | --- | --- | --- |
 | A1 | DONE | **P6 · Define the comparison report.** Pin report and input schema versions, card and model revisions, config identity, task, component, mode, field paths, both values, units, evidence pointers and reasons. Test all seven outcomes below and reject incorrect model pairing. |
-| A2 | TODO | **P6 · Map fields independently.** Expand Blueprint segments to logical layers. Map widths, attention types, Q/KV heads, per-layer KV increments and fixed state with explicit units and scope. Keep missing inputs visible. A reordered hybrid schedule must produce a localized difference. |
+| A2 | DONE | **P6 · Map fields independently.** Expand Blueprint segments to logical layers. Map widths, attention types, Q/KV heads, per-layer KV increments and fixed state with explicit units and scope. Keep missing inputs visible. A reordered hybrid schedule must produce a localized difference. |
 | A3 | TODO | **P7 · Replay the initial cohort.** Pin the 12 language models and 611 logical layer positions with source digests. Compare counts, widths and per-layer KV first. Account for every expected position exactly once. Report gaps separately. Changing one layer must identify that model and index. |
 | A4 | TODO | **P7 · Compare parameters and compute.** Align parent, backbone, head, embedding, shared weights, active experts, buffers, dtype and trace inputs. Qwen3-Embedding counts 7,567,295,488 and 8,188,515,328 must yield `scope_mismatch` across tasks. A one-parameter difference within the same scope must yield `mismatch`. |
 | A5 | TODO | **P8 · Extend coverage by family.** Add MoE, multimodal, embedding and encoder-decoder controls. Include missing components and unsupported tasks. Compare semantic paths only where graph evidence exists. A summary alone cannot prove wiring. |

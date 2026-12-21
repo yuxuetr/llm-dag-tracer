@@ -15,6 +15,7 @@ def _status(results: Iterable[bool | None]) -> str:
 
 class _Paths:
   def __init__(self, graph: GraphIR):
+    self.family = graph.model.model_type
     self.nodes = {n.id: n for n in graph.nodes}
     names = {w.id: w.fqn for w in graph.weights}
     self.by_weight = {
@@ -102,6 +103,101 @@ class _Paths:
         pending.extend(self.parents(node))
     return next(iter(outside)) if len(outside) == 1 else None
 
+  def ports(self, node: OpNode, source: OpNode) -> set[int | None]:
+    return {
+      t.source_output_index
+      for i in self.ancestors(node, {source.id})
+      for t in self.nodes[i].inputs
+      if t.source_node_id == source.id
+    }
+
+  def mla(self, prefix: str, decode: bool) -> bool | None:
+    try:
+      projection, norm, expansion = [
+        self.by_weight[prefix + role + ".weight"]
+        for role in ("kv_a_proj_with_mqa", "kv_a_layernorm", "kv_b_proj")
+      ]
+    except KeyError:
+      return None
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") == prefix[:-1]]
+    splits = [
+      n
+      for n in local
+      if n.op == "aten.split_with_sizes.default" and self.parents(n) == [projection]
+    ]
+    heads = [n for n in local if n.op == "aten.scaled_dot_product_attention.default"]
+    if len(splits) != 1 or len(heads) != 1:
+      return None
+    split, attn = splits[0], heads[0]
+    if len(attn.inputs) < 3 or not self.parents(expansion):
+      return False
+    key = self.nodes.get(attn.inputs[1].source_node_id)
+    values = self.nodes.get(attn.inputs[2].source_node_id)
+    if (
+      not key
+      or key.op != "aten.new_empty.default"
+      or not values
+      or values.op != "aten.split_with_sizes.default"
+    ):
+      return None
+    if attn.inputs[2].source_output_index != 1 or expansion.id not in self.ancestors(
+      values, {projection.id}
+    ):
+      return False
+    # expand_kv writes into two slices of one allocated key. The allocation
+    # alone only describes shape and cannot prove either data dependency.
+    writes = {}
+    for node in local:
+      if node.id == attn.id:
+        break
+      if node.op != "aten.copy_.default" or len(self.parents(node)) != 2:
+        continue
+      dest, src = self.parents(node)
+      if dest.op == "aten.slice.Tensor" and self.parents(dest) == [key]:
+        start = dest.attrs.get("arg_2")
+        if start in writes or dest.attrs.get("arg_1") != "3":
+          return False
+        writes[start] = (src, node.inputs[1].source_output_index)
+    if len(writes) != 2 or len(values.outputs) != 2 or len(values.outputs[0].shape) != 4:
+      return False
+    width = str(values.outputs[0].shape[-1])
+    if writes.get("0") != (values, 0) or width not in writes:
+      return False
+    rotary = writes[width][0]
+    if rotary.op != "aten.expand.default" or not self.parents(rotary):
+      return False
+    latent = self.parents(expansion)[0]
+    rotated = self.parents(rotary)[0]
+    if decode:
+      index = prefix.split(".")[-3]
+      for node, role in ((latent, "kv_latent"), (rotated, "k_rope")):
+        pair = self.parents(node)
+        if (
+          node.op != "aten.cat.default"
+          or len(pair) != 2
+          or pair[0].kind != "input"
+          or pair[0].label != f"past_{role}_{index}"
+        ):
+          return False
+      latent, rotated = self.parents(latent)[1], self.parents(rotated)[1]
+    if norm.id not in self.ancestors(latent, {split.id}) or self.ports(latent, split) != {0}:
+      return False
+    # V2 uses complex multiplication. The second type_as input gives only
+    # a dtype and cannot stand in for a missing key data path.
+    if rotated.op == "aten.type_as.default" and self.parents(rotated):
+      rotated = self.parents(rotated)[0]
+    if self.ports(rotated, split) != {1}:
+      return False
+    branch = [self.nodes[i] for i in self.ancestors(rotated, {split.id})]
+    frequencies = {n.op for n in branch if n.namespace.endswith("rotary_emb")}
+    if self.family == "deepseek_v2":
+      return "aten.polar.default" in frequencies and {
+        "aten.view_as_complex.default",
+        "aten.view_as_real.default",
+        "aten.mul.Tensor",
+      } <= {n.op for n in branch if n.namespace.replace("/", ".") == prefix[:-1]}
+    return {"aten.sin.default", "aten.cos.default"} <= frequencies
+
   def residual(self, prefix: str) -> bool | None:
     roles = (
       "input_layernorm",
@@ -174,16 +270,7 @@ class _Paths:
       return False
 
     # Top-k output 0 carries probabilities, output 1 addresses both expert banks.
-    def ports(n):
-      branch = self.ancestors(n, {top.id})
-      return {
-        t.source_output_index
-        for i in branch
-        for t in self.nodes[i].inputs
-        if t.source_node_id == top.id
-      }
-
-    if any(ports(n) != {1} for n in selected):
+    if any(self.ports(n, top) != {1} for n in selected):
       return False
     terms = self.parents(sums[0])
     if len(terms) != 1 or terms[0].op != "aten.mul.Tensor":
@@ -192,8 +279,8 @@ class _Paths:
     banks = {n.id for n in selected}
     return (
       len(factors) == 2
-      and any(ports(n) == {0} for n in factors)
-      and any(banks <= self.ancestors(n, {top.id}) and ports(n) == {1} for n in factors)
+      and any(self.ports(n, top) == {0} for n in factors)
+      and any(banks <= self.ancestors(n, {top.id}) and self.ports(n, top) == {1} for n in factors)
     )
 
   def visual_merger(
@@ -290,6 +377,12 @@ def check_paths(graph: GraphIR, *, image_token_id: int | None = None) -> dict[st
       for p in blocks("encoder_attn.q_proj.weight", family == "whisper")
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
+    "mla_latent_rope": _status(
+      paths.mla(p + "self_attn.", graph.trace.mode == "decode")
+      for p in blocks(
+        "self_attn.kv_a_proj_with_mqa.weight", family in {"deepseek_v2", "deepseek_v3"}
+      )
+    ),
     "qkv_rope": _status(
       paths.attention(p + "self_attn.")
       for p in blocks("self_attn.q_proj.weight", dense or family == "qwen3_moe")

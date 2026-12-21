@@ -90,6 +90,59 @@ def test_swiglu(dense):
   assert check_paths(ir)["swiglu"] == "mismatch"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3"])
+def test_mla_uses_normalized_latent_and_rotated_key(family, mode):
+  from transformers import AutoConfig
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=1,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    first_k_dense_replace=1,
+    kv_lora_rank=16,
+    q_lora_rank=32,
+    qk_rope_head_dim=8,
+    qk_nope_head_dim=16,
+    v_head_dim=16,
+    vocab_size=256,
+  )
+  ir = extract_graph(cfg, seq_len=8, mode=mode, cache_len=5, fold_layers=False, enrich=False)
+
+  def status():
+    return check_paths(ir)["mla_latent_rope"]
+
+  assert status() == "match"
+  attn = next(n for n in ir.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  values = parent(ir, attn, 2)
+  rewire(ir, attn, 2, values, 0)
+  assert status() == "mismatch"
+  rewire(ir, attn, 2, values, 1)
+  projection = find(ir, "kv_a_proj_with_mqa.weight")
+  split = next(n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == projection.id)
+  raw = next(
+    n
+    for n in ir.nodes
+    if n.inputs and n.inputs[0].source_node_id == split.id and n.inputs[0].source_output_index == 1
+  )
+  expand = next(
+    n for n in ir.nodes if n.op == "aten.expand.default" and n.namespace.endswith("self_attn")
+  )
+  dst, port = (parent(ir, expand), 1) if mode == "decode" else (expand, 0)
+  rotated = parent(ir, dst, port)
+  rewire(ir, dst, port, raw)
+  assert status() == "mismatch"
+  rewire(ir, dst, port, rotated)
+  assert status() == "match"
+  norm = find(ir, "kv_a_layernorm.weight")
+  view = next(n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == norm.id)
+  rewire(ir, view, 0, split, 0)
+  assert status() == "mismatch"
+
+
 @pytest.mark.parametrize("normalize", [False, True])
 def test_expert_ports_and_aggregation(normalize):
   from transformers import Qwen3MoeConfig

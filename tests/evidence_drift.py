@@ -7,11 +7,30 @@ import re
 from pathlib import Path
 
 
+def coverage_delta(name: str, before: dict, after: dict) -> list[list]:
+  """Identify lost observations by component ID, independent of array positions."""
+  other = {c["id"]: c for c in after["components"]}
+  lost = []
+  for component in before["components"]:
+    key = component["id"]
+    if key not in other:
+      lost.append([name, key, "component"])
+      continue
+    target = other[key]
+    for field, value in sorted(component.get("architecture", {}).items()):
+      if value is not None and target.get("architecture", {}).get(field) is None:
+        lost.append([name, key, "field", field])
+    modes = {t["mode"] for t in target["traces"]}
+    for mode in sorted({t["mode"] for t in component["traces"]} - modes):
+      lost.append([name, key, "mode", mode])
+  return lost
+
+
 def compare(locked: Path, candidate: Path) -> dict:
   files = sorted({p.name for root in (locked, candidate) for p in root.glob("*.json")})
   if not files:
     raise ValueError("empty cohort")
-  result = {"measurements": [], "unexpected": []}
+  result = {"measurements": [], "unexpected": [], "lost": [], "gained": []}
   versions = [set(), set()]
 
   def diff(a, b, path):
@@ -45,6 +64,8 @@ def compare(locked: Path, candidate: Path) -> dict:
     docs = [json.loads(p.read_bytes()) for p in paths]
     for i, doc in enumerate(docs):
       versions[i].add(doc["provenance"]["transformers_version"])
+    result["lost"].extend(coverage_delta(name, *docs))
+    result["gained"].extend(coverage_delta(name, *reversed(docs)))
     diff(*docs, "")
   return {**result, "versions": [sorted(v) for v in versions], "reports": len(files)}
 
@@ -63,4 +84,4 @@ if __name__ == "__main__":
     (Path(__file__).resolve().parents[1] / "uv.lock").read_bytes()
   ).hexdigest()
   print(json.dumps(report, sort_keys=True))
-  raise SystemExit(int(bool(report["unexpected"])))
+  raise SystemExit(int(bool(report["unexpected"] or report["lost"])))

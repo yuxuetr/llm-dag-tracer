@@ -199,6 +199,37 @@ identities were weak because the offline graph inputs lacked captured
 repository revisions. Three component-scope diagnostics mark the text-only
 probes. Serialized reports passed the local-path and token marker scans.
 
+### Offline gates for missing evidence
+
+1. Native `evidence validate` checks the document and the consistency of
+   its evidence. A nullable value can be unknown with a reason. A pointer
+   to a deleted field is invalid.
+2. `python -m llm_dag_tracer.verify` compares a validated report to the
+   pinned declaration. Use `--strict` with one `--require-field` per
+   required observation. The Qwen3-8B replay requires `head_dim`,
+   `intermediate_size` and `norm_eps` together. Each wrong or unknown
+   observation returns 1, invalid input returns 2 and the original returns
+   0. Exploratory mode retains unknowns without failing on them.
+3. Compare the two independently generated directories from the replay
+   above. The drift check keeps JSON differences and lists lost or gained
+   components, modes and non-null architecture fields by component ID.
+   A gain cannot offset a loss. Integer changes to the designated activation
+   and non-persistent buffer measurements remain visible and are allowed.
+
+```sh
+python tests/evidence_drift.py "$LOCKED_REPORTS" "$SOURCE_REPORTS" \
+  --transformers-commit "$(git -C "$TF_SRC" rev-parse HEAD)"
+```
+
+On both builds above the 27 configs (SHA-256 prefix `9377127f` over
+concatenated bytes sorted by filename) yielded 323 comparable declarations.
+The replay detected 323 value changes and 266 separately validated losses,
+including the two schedules. The other 57 observations are non-nullable
+model types or class lists. The 170 undeclared rows stayed unknown.
+The two cohorts showed ten allowed measurement changes and no other drift.
+Replacing a known epsilon with an unknown while adding an expert count
+kept the total unchanged and returned 1 with both field names.
+
 ### Drift investigation
 
 The first replay exposed a lost GPT-Neo local attention schedule on 5.26.0.

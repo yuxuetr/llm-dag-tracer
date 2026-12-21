@@ -1,0 +1,338 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Model Evidence v1",
+  "type": "object",
+  "required": ["schema", "schema_version", "identity", "provenance", "components", "evidence", "diagnostics"],
+  "properties": {
+    "schema": {"const": "model-evidence"},
+    "schema_version": {"type": "string", "pattern": "^1[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"},
+    "identity": {"$ref": "#/definitions/identity"},
+    "provenance": {"$ref": "#/definitions/provenance"},
+    "components": {"type": "array", "items": {"$ref": "#/definitions/component"}, "minItems": 1},
+    "parent_parameters": {"$ref": "#/definitions/parent"},
+    "evidence": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/definitions/pointer"},
+      "additionalProperties": {"$ref": "#/definitions/observation"}
+    },
+    "diagnostics": {"type": "array", "items": {"$ref": "#/definitions/diagnostic"}}
+  },
+  "definitions": {
+    "count": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "positive": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+    "text": {"type": "string", "minLength": 1},
+    "digest": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+    "pointer": {"type": "string", "pattern": "^(/([^~/]|~[01])+)+$"},
+    "identity": {
+      "type": "object",
+      "required": ["model_id", "config_sha256"],
+      "properties": {
+        "model_id": {"anyOf": [{"$ref": "#/definitions/text"},{"type": "null"}]},
+        "source": {"$ref": "#/definitions/text"},
+        "source_revision": {"$ref": "#/definitions/text"},
+        "config_sha256": {"anyOf": [{"$ref": "#/definitions/digest"},{"type": "null"}]},
+        "config_origin": {"enum": ["declared", "effective"]},
+        "raw_config_sha256": {"$ref": "#/definitions/digest"}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["graph_ir_version"],
+      "properties": {
+        "graph_ir_version": {"const": 1},
+        "tracer_version": {"$ref": "#/definitions/text"},
+        "torch_version": {"$ref": "#/definitions/text"},
+        "transformers_version": {"$ref": "#/definitions/text"},
+        "framework_commit": {"$ref": "#/definitions/text"}
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["kind", "locator"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "config",
+            "framework_default",
+            "effective_config",
+            "override",
+            "fallback",
+            "inferred",
+            "derived",
+            "framework_model",
+            "graph",
+            "checkpoint_header",
+            "external_reference"
+          ]
+        },
+        "locator": {"$ref": "#/definitions/text"},
+        "component": {"$ref": "#/definitions/text"},
+        "mode": {"$ref": "#/definitions/mode"},
+        "value": {"not": {"type": "null"}}
+      }
+    },
+    "observation": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": {"enum": ["known", "unknown", "unsupported", "not_applicable", "conflict"]},
+        "sources": {"type": "array", "items": {"$ref": "#/definitions/source"}, "minItems": 1},
+        "reason": {"$ref": "#/definitions/text"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "known"}}},
+          "then": {"required": ["sources"]},
+          "else": {"required": ["reason"]}
+        },
+        {
+          "if": {"properties": {"state": {"const": "conflict"}}},
+          "then": {
+            "required": ["sources"],
+            "properties": {"sources": {"minItems": 2, "items": {"required": ["value"]}}}
+          }
+        }
+      ]
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["code", "pointer", "reason"],
+      "properties": {
+        "code": {"$ref": "#/definitions/text"},
+        "pointer": {"$ref": "#/definitions/pointer"},
+        "reason": {"$ref": "#/definitions/text"}
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "properties": {
+        "hidden_size": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "intermediate_size": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "head_dim": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "num_hidden_layers": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "num_attention_heads": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "num_key_value_heads": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "num_experts": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "num_experts_per_tok": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "vocab_size": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "max_position_embeddings": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "activation": {"anyOf": [{"$ref": "#/definitions/text"},{"type": "null"}]},
+        "norm_eps": {"anyOf": [{"type": "number", "exclusiveMinimum": 0},{"type": "null"}]},
+        "rope_theta": {"anyOf": [{"type": "number", "exclusiveMinimum": 0},{"type": "null"}]},
+        "rope_scaling": {"anyOf": [{"type": "object"},{"type": "null"}]}
+      }
+    },
+    "layer": {
+      "type": "object",
+      "required": ["stack", "index", "type"],
+      "properties": {
+        "stack": {"$ref": "#/definitions/text"},
+        "index": {"$ref": "#/definitions/count"},
+        "type": {"anyOf": [{"$ref": "#/definitions/text"},{"type": "null"}]},
+        "representative": {"$ref": "#/definitions/count"}
+      }
+    },
+    "buffers": {
+      "type": "object",
+      "required": ["persistent_elements", "persistent_bytes", "non_persistent_elements", "non_persistent_bytes"],
+      "properties": {
+        "persistent_elements": {"$ref": "#/definitions/count"},
+        "persistent_bytes": {"$ref": "#/definitions/count"},
+        "non_persistent_elements": {"$ref": "#/definitions/count"},
+        "non_persistent_bytes": {"$ref": "#/definitions/count"}
+      }
+    },
+    "breakdown": {
+      "type": "object",
+      "required": [
+        "embedding",
+        "attention_or_ssm",
+        "dense_ffn",
+        "moe_routed",
+        "moe_shared",
+        "router",
+        "norm",
+        "output_head",
+        "other"
+      ],
+      "properties": {
+        "embedding": {"$ref": "#/definitions/count"},
+        "attention_or_ssm": {"$ref": "#/definitions/count"},
+        "dense_ffn": {"$ref": "#/definitions/count"},
+        "moe_routed": {"$ref": "#/definitions/count"},
+        "moe_shared": {"$ref": "#/definitions/count"},
+        "router": {"$ref": "#/definitions/count"},
+        "norm": {"$ref": "#/definitions/count"},
+        "output_head": {"$ref": "#/definitions/count"},
+        "other": {"$ref": "#/definitions/count"}
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "required": ["unique"],
+      "properties": {
+        "unique": {"$ref": "#/definitions/count"},
+        "active_incl_embedding": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "active_excl_embedding": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "sparse_ple_params": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "breakdown": {"$ref": "#/definitions/breakdown"},
+        "buffers": {"$ref": "#/definitions/buffers"},
+        "aliases": {
+          "type": "array",
+          "items": {"type": "array", "items": {"$ref": "#/definitions/text"}, "minItems": 2}
+        },
+        "exclusions": {"type": "array", "items": {"$ref": "#/definitions/text"}}
+      }
+    },
+    "parent": {
+      "type": "object",
+      "required": ["encoder", "decoder", "shared", "parent_only", "unique", "shared_names"],
+      "properties": {
+        "encoder": {"$ref": "#/definitions/count"},
+        "decoder": {"$ref": "#/definitions/count"},
+        "shared": {"$ref": "#/definitions/count"},
+        "parent_only": {"$ref": "#/definitions/count"},
+        "unique": {"$ref": "#/definitions/count"},
+        "shared_names": {"type": "array", "items": {"$ref": "#/definitions/text"}}
+      }
+    },
+    "tensor": {
+      "type": "object",
+      "required": ["name", "shape", "dtype"],
+      "properties": {
+        "name": {"$ref": "#/definitions/text"},
+        "shape": {"type": "array", "items": {"anyOf": [{"$ref": "#/definitions/count"},{"const": -1}]}},
+        "dtype": {"$ref": "#/definitions/text"}
+      }
+    },
+    "mode": {"enum": ["decode", "prefill"]},
+    "cache": {
+      "type": "object",
+      "required": [
+        "cache_kind",
+        "per_layer_elems_per_token",
+        "total_elems_per_token",
+        "total_bytes_per_token",
+        "fixed_state_bytes"
+      ],
+      "properties": {
+        "cache_kind": {"enum": ["standard_kv", "mla_compressed", "linear_state", "hybrid"]},
+        "per_layer_elems_per_token": {
+          "anyOf": [{"type": "array", "items": {"$ref": "#/definitions/count"}, "minItems": 1},{"type": "null"}]
+        },
+        "total_elems_per_token": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "total_bytes_per_token": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "fixed_state_bytes": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]}
+      }
+    },
+    "compute": {
+      "type": "object",
+      "required": ["coverage"],
+      "properties": {
+        "traced_flops": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "full_flops": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "traced_activation_bytes": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "full_activation_bytes": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "coverage": {"enum": ["complete", "partial", "unknown"]}
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "expected",
+        "verified",
+        "verified_params",
+        "index_only",
+        "unverified_layout",
+        "missing",
+        "shape_mismatches"
+      ],
+      "properties": {
+        "expected": {"$ref": "#/definitions/count"},
+        "verified": {"$ref": "#/definitions/count"},
+        "verified_params": {"$ref": "#/definitions/count"},
+        "index_only": {"$ref": "#/definitions/count"},
+        "unverified_layout": {"$ref": "#/definitions/count"},
+        "missing": {"type": "array", "items": {"$ref": "#/definitions/text"}},
+        "shape_mismatches": {"type": "array", "items": {"$ref": "#/definitions/text"}}
+      }
+    },
+    "storage": {
+      "type": "object",
+      "required": ["dtype", "tensor_count", "param_count", "bytes"],
+      "properties": {
+        "dtype": {"$ref": "#/definitions/text"},
+        "tensor_count": {"$ref": "#/definitions/count"},
+        "param_count": {"$ref": "#/definitions/count"},
+        "bytes": {"$ref": "#/definitions/count"}
+      }
+    },
+    "weights": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "enum": [
+            "absent",
+            "legacy",
+            "shape_mismatch",
+            "missing",
+            "index_only",
+            "incomplete_shards",
+            "unverified_layout",
+            "incomplete_scope",
+            "complete"
+          ]
+        },
+        "header_sha256": {"$ref": "#/definitions/digest"},
+        "coverage": {"$ref": "#/definitions/coverage"},
+        "num_shards": {"$ref": "#/definitions/count"},
+        "parsed_shards": {"$ref": "#/definitions/count"},
+        "total_tensors": {"$ref": "#/definitions/count"},
+        "total_params": {"$ref": "#/definitions/count"},
+        "total_bytes": {"$ref": "#/definitions/count"},
+        "quant_aux_tensor_count": {"$ref": "#/definitions/count"},
+        "quant_aux_elements": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "quant_aux_bytes": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "all_shards_parsed": {"type": "boolean"},
+        "dtype_breakdown": {"type": "array", "items": {"$ref": "#/definitions/storage"}},
+        "lm_head_tied": {"type": "boolean"}
+      }
+    },
+    "trace": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": {"$ref": "#/definitions/mode"},
+        "batch_size": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "seq_len": {"anyOf": [{"$ref": "#/definitions/positive"},{"type": "null"}]},
+        "cache_len": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
+        "dtype": {"anyOf": [{"$ref": "#/definitions/text"},{"type": "null"}]},
+        "granularity": {"anyOf": [{"enum": ["module", "aten"]},{"type": "null"}]},
+        "export_strategy": {"anyOf": [{"enum": ["export_non_strict", "export_strict", "draft_export"]},{"type": "null"}]},
+        "folded": {"type": "boolean"},
+        "inputs": {"type": "array", "items": {"$ref": "#/definitions/tensor"}},
+        "outputs": {"type": "array", "items": {"$ref": "#/definitions/tensor"}},
+        "cache": {"$ref": "#/definitions/cache"},
+        "compute": {"$ref": "#/definitions/compute"},
+        "weights": {"$ref": "#/definitions/weights"}
+      }
+    },
+    "component": {
+      "type": "object",
+      "required": ["id", "model_type", "traces"],
+      "properties": {
+        "id": {"$ref": "#/definitions/text"},
+        "model_type": {"$ref": "#/definitions/text"},
+        "architectures": {"type": "array", "items": {"$ref": "#/definitions/text"}},
+        "resolved_class": {"anyOf": [{"$ref": "#/definitions/text"},{"type": "null"}]},
+        "pooling": {"$ref": "#/definitions/text"},
+        "architecture": {"$ref": "#/definitions/architecture"},
+        "layers": {"type": "array", "items": {"$ref": "#/definitions/layer"}},
+        "parameters": {"$ref": "#/definitions/parameters"},
+        "traces": {"type": "array", "items": {"$ref": "#/definitions/trace"}, "minItems": 1}
+      }
+    }
+  }
+}

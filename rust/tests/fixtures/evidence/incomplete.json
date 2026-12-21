@@ -1,0 +1,23 @@
+{
+  "schema": "model-evidence",
+  "schema_version": "1.0.0",
+  "identity": {"model_id": null, "config_sha256": null},
+  "provenance": {"graph_ir_version": 1},
+  "components": [
+    {
+      "id": "text",
+      "model_type": "example",
+      "traces": [{"mode": "prefill", "weights": {"status": "absent"}}],
+      "architecture": {"hidden_size": null}
+    }
+  ],
+  "evidence": {
+    "/identity": {"state": "known", "sources": [{"kind": "graph", "locator": "model"}]},
+    "/provenance": {"state": "known", "sources": [{"kind": "graph", "locator": "schema_version"}]},
+    "/components/0": {"state": "known", "sources": [{"kind": "graph", "locator": "text/prefill"}]},
+    "/identity/model_id": {"state": "unknown", "reason": "private_id"},
+    "/identity/config_sha256": {"state": "unknown", "reason": "missing_digest"},
+    "/components/0/architecture/hidden_size": {"state": "unknown", "reason": "missing_config"}
+  },
+  "diagnostics": [{"code": "weak_identity", "pointer": "/identity", "reason": "missing_digest"}]
+}

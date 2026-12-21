@@ -1,0 +1,22 @@
+{
+  "schema": "model-evidence",
+  "schema_version": "1.0.0",
+  "identity": {
+    "model_id": "demo/example",
+    "config_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "config_origin": "declared",
+    "source_revision": "demo-v1"
+  },
+  "provenance": {"graph_ir_version": 1},
+  "components": [
+    {"id": "decoder", "model_type": "example", "traces": [{"mode": "prefill"}]},
+    {"id": "encoder", "model_type": "example", "traces": [{"mode": "prefill"}]}
+  ],
+  "evidence": {
+    "/identity": {"state": "known", "sources": [{"kind": "graph", "locator": "model"}]},
+    "/provenance": {"state": "known", "sources": [{"kind": "graph", "locator": "schema_version"}]},
+    "/components/0": {"state": "known", "sources": [{"kind": "graph", "locator": "decoder/prefill"}]},
+    "/components/1": {"state": "known", "sources": [{"kind": "graph", "locator": "encoder/prefill"}]}
+  },
+  "diagnostics": []
+}

@@ -3,8 +3,8 @@
 **Design draft for T132–T145.** The proposed JSON document describes what
 one extraction established about one model. It lets a consumer compare a
 specific field with an independent expectation and inspect the evidence
-behind it. The schema and commands below are planned work in the
-[roadmap](../TODOs.md). No v1 artifact has been released.
+behind it. The schema is checked in. See the [roadmap](../TODOs.md)
+for command availability. No v1 artifact has been released.
 
 ## Boundary and ownership
 
@@ -201,7 +201,19 @@ Detecting the swap needs the original graph or an independent schedule.
 
 ## Versioning and validation
 
-Maintain one versioned JSON Schema and shared pass/fail fixtures. Version
+The [Draft 7 schema](../rust/schema/model-evidence-v1.json) is the sole
+wire-format authority. All references resolve within this file. Use the
+[offline examples](../rust/tests/fixtures/evidence) and replay the invalid
+cases by replacing the given pointer in the named base document, or deleting
+the member when the case has no value. Run
+`cargo test --manifest-path rust/Cargo.toml --no-default-features --test evidence`.
+Counts use unsigned 64-bit integers from 0 through 18446744073709551615.
+Write them as decimal integers. Tensor dimensions also allow the dynamic
+sentinel -1. Component IDs are unique within the document, modes within a
+component, (stack, index) pairs within a component and evidence pointers
+within the root map. Never use an array offset as a cross-document key.
+
+Version
 the public document independently of GraphIR and the tracer package. A
 patch preserves wire semantics. A minor version may add optional fields.
 Older readers ignore unfamiliar optional fields and decline claims they

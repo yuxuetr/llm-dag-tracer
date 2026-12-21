@@ -1,0 +1,25 @@
+[
+  {"base": "minimal", "pointer": "/schema_version", "value": "2.0.0"},
+  {"base": "minimal", "pointer": "/schema_version", "value": "1.0"},
+  {"base": "minimal", "pointer": "/schema"},
+  {"base": "minimal", "pointer": "/identity/model_id"},
+  {"base": "minimal", "pointer": "/identity/config_sha256", "value": "abc"},
+  {"base": "minimal", "pointer": "/components", "value": []},
+  {"base": "minimal", "pointer": "/components/0/id", "value": false},
+  {"base": "minimal", "pointer": "/components/0/traces/0/mode", "value": "inference"},
+  {"base": "incomplete", "pointer": "/components/0/architecture/hidden_size", "value": -1},
+  {"base": "incomplete", "pointer": "/components/0/architecture/hidden_size", "value": 1.3},
+  {"base": "incomplete", "pointer": "/components/0/architecture/hidden_size", "value": "4096"},
+  {
+    "base": "minimal",
+    "pointer": "/evidence",
+    "value": {"bad": {"state": "known", "sources": [{"kind": "graph", "locator": "model"}]}}
+  },
+  {"base": "minimal", "pointer": "/evidence", "value": {"/identity": {"state": "known"}}},
+  {
+    "base": "minimal",
+    "pointer": "/evidence",
+    "value": {"/identity": {"state": "conflict", "reason": "conflict"}}
+  },
+  {"base": "incomplete", "pointer": "/components/0/traces/0/weights/status", "value": "verified"}
+]

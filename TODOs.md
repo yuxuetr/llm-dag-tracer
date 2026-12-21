@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **33/34 engine tasks complete** (T146–T179), **6/6 consumer tasks complete** (A7–A12).
+**Progress** — **34/34 engine tasks complete** (T146–T179), **6/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -369,7 +369,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T176** *(DONE)* Compare locked and upstream Transformers periodically with recorded commits. Separate measurement drift from unexpected architecture drift. — Local 5.26.0 versus 810061e9 produced 10 measurement changes and no unexpected drift. A width mutation exited 1.
 - [x] **T177** *(DONE)* Add deterministic batch verification and structured per-input failures. Test mixed valid, invalid, missing and unsupported inputs. — Both builds returned stable results for seven mixed inputs, exited 1 on mixed results, 0 on valid and 2 on empty. 33 verifier tests passed.
 - [x] **T178** *(DONE)* Document Python and Rust entry points, schema compatibility, migration examples and per-family field coverage. Run examples against current and legacy fixtures. — Both readers agreed on current and legacy decode. 91 individual exports passed. Incompatible merging and absent source digests were rejected.
-- [ ] **T179** *(TODO)* Measure large-model wall time and peak memory on named hardware. Run release checks, record unresolved gaps and review public artifacts for private paths. No release or push.
+- [x] **T179** *(DONE)* Measure large-model wall time and peak memory on named hardware. Run release checks, record unresolved gaps and review public artifacts for private paths. No release or push. — 268 tests per build. Nine large traces reached 385.9–452.0 MiB peak RSS. Both Python packages, Rust crate and 54 reports passed the private-path scan. No publication.
 
 ### External · Offline Atlas consumer
 

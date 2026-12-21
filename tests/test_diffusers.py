@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 from pathlib import Path
@@ -313,6 +314,8 @@ def test_image_diffusion_unet_dit_vae_controlnet_and_hw_sizing() -> None:
 
 
 def test_local_diffusers_pipeline_dir_text_encoder_and_unet(tmp_path: Path) -> None:
+  from llm_dag_tracer import verify
+
   (tmp_path / "model_index.json").write_text(
     json.dumps({
       "_class_name": "StableDiffusionPipeline",
@@ -369,6 +372,40 @@ def test_local_diffusers_pipeline_dir_text_encoder_and_unet(tmp_path: Path) -> N
   un_ir = _run_prepared(un_prep, seq_len=16)
   assert un_ir.outputs[0].shape == [1, 4, 16, 16]
   _assert_all_static_shapes(un_ir)
+
+  (tmp_path / "vae").mkdir()
+  (tmp_path / "vae/config.json").write_text(
+    json.dumps(
+      {
+        "_class_name": "AutoencoderKL",
+        "block_out_channels": [32],
+        "sample_size": 32,
+      }
+    )
+  )
+  graphs = [te_ir, un_ir]
+  for role in ("vae_encoder", "vae_decoder"):
+    prep, _ = prepare_diffusers_model(probe, component=role, height=32, width=32)
+    graphs.append(_run_prepared(prep))
+  files = {
+    str(p.relative_to(tmp_path)): hashlib.sha256(p.read_bytes()).hexdigest()
+    for p in tmp_path.rglob("*.json")
+  }
+  assert un_ir.model.resolved_class == "UNet2DConditionModel"
+  assert te_ir.model.resolved_class == "CLIPTextModel"
+  assert verify.diffusers_inventory(tmp_path, graphs, files)["status"] == "match"
+  missing = verify.diffusers_inventory(tmp_path, graphs[1:], files)
+  assert missing["differences"] == ["text_encoder"]
+  un_ir.model.resolved_class = "FluxTransformer2DModel"
+  assert verify.diffusers_inventory(tmp_path, graphs, files)["differences"] == ["unet"]
+  un_ir.model.resolved_class = "UNet2DConditionModel"
+  graphs[-1].summary.full_param_count += 1
+  assert verify.diffusers_inventory(tmp_path, graphs, files)["differences"] == ["vae_decoder"]
+  with pytest.raises(ValueError, match="model_index"):
+    verify.diffusers_inventory(tmp_path / "unet", [un_ir], files)
+  (tmp_path / "unet/config.json").write_text('{"_class_name": "FluxTransformer2DModel"}')
+  with pytest.raises(ValueError, match="unet/config"):
+    verify.diffusers_inventory(tmp_path, graphs, files)
 
 
 def test_video_diffusion_transformers_and_3d_vaes_with_folding_parity() -> None:

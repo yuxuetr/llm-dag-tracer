@@ -11,7 +11,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
-from llm_dag_tracer.schema import read_json_unique
+from llm_dag_tracer.schema import GraphIR, read_json_unique
 
 # Read the source directly. A faulty export must not choose its own expected key.
 _DECLARATIONS = {
@@ -642,6 +642,73 @@ def compare_flops(reference: dict, component: dict, mode: str) -> dict:
     "expected": expected,
     "observed": observed,
     "unit": "FLOPs",
+  }
+
+
+def diffusers_inventory(snapshot: Path, graphs: list[GraphIR], files: dict[str, str]) -> dict:
+  """Compare the traced SD 1.x or FLUX model components with pinned full-depth modules."""
+  import torch
+  from diffusers import AutoencoderKL, FluxTransformer2DModel, UNet2DConditionModel
+  from transformers import CLIPTextModel, T5EncoderModel
+
+  def pinned(name):
+    path = snapshot / name
+    if not path.is_file():
+      raise ValueError(f"Missing pipeline file {name}")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != files.get(name):
+      raise ValueError(f"Unpinned or changed pipeline file {name}")
+    return read_json_unique(raw)
+
+  index = pinned("model_index.json")
+  roles = {"text_encoder": CLIPTextModel, "vae": AutoencoderKL}
+  if index.get("_class_name") == "StableDiffusionPipeline":
+    roles["unet"] = UNet2DConditionModel
+  elif index.get("_class_name") == "FluxPipeline":
+    roles.update(text_encoder_2=T5EncoderModel, transformer=FluxTransformer2DModel)
+  else:
+    raise ValueError("Unsupported model_index.json pipeline")
+  expected = {}
+  for role, cls in roles.items():
+    library = "transformers" if role.startswith("text_encoder") else "diffusers"
+    if index.get(role) != [library, cls.__name__]:
+      raise ValueError(f"Missing or incompatible {role} in model_index.json")
+    config = pinned(f"{role}/config.json")
+    with torch.device("meta"):
+      if library == "transformers":
+        model = cls(cls.config_class.from_dict(config))
+        model.tie_weights()
+      else:
+        model = cls.from_config(config)
+    counts = {role: sum(p.numel() for p in model.parameters())}
+    if role == "vae":
+      # Partition the single upstream VAE by ownership, including both quantization projections.
+      encoder = sum(
+        p.numel()
+        for name, p in model.named_parameters()
+        if name.startswith(("encoder.", "quant_conv."))
+      )
+      counts = {"vae_encoder": encoder, "vae_decoder": counts["vae"] - encoder}
+    for component, count in counts.items():
+      expected[component] = {"class": type(model).__name__, "parameters": count}
+
+  observed = {}
+  for ir in graphs:
+    component = ir.model.component
+    if component in observed:
+      raise ValueError(f"Duplicate component {component}")
+    observed[component] = {
+      "class": ir.model.resolved_class,
+      "parameters": ir.summary.full_param_count,
+    }
+  differences = sorted(
+    k for k in expected.keys() | observed.keys() if expected.get(k) != observed.get(k)
+  )
+  return {
+    "status": "mismatch" if differences else "match",
+    "differences": differences,
+    "expected": expected,
+    "observed": observed,
   }
 
 

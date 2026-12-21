@@ -5,6 +5,41 @@ and two Transformers builds. The locked build was 5.26.0. The source build was
 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. No weight payloads,
 remote model code or downstream card values were needed.
 
+## Pinned Diffusers component inventories
+
+The [Diffusers lock](diffusers-lock.json) lists the index and model config
+digests for two local Hub snapshots. Diffusers 0.43.0 and both Transformers
+builds gave the following counts from full-depth meta modules. The exported
+graphs must agree on both the resolved class and the expanded parameter count.
+
+| Snapshot | CLIP | T5 | Denoiser | VAE encoder | VAE decoder |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stable Diffusion 1.5 `451f4fe1` | 123,060,480 | absent | UNet 859,520,964 | 34,163,664 | 49,490,199 |
+| FLUX.1-schnell `169573f5` | 123,060,480 | 4,762,310,656 | Transformer 11,891,178,560 | 34,274,208 | 49,545,475 |
+
+Run this from the checkout with the listed config files already cached.
+No checkpoint payload is required.
+
+```python
+import json
+from pathlib import Path
+from huggingface_hub.constants import HF_HUB_CACHE
+from llm_dag_tracer import extract_components
+from llm_dag_tracer.verify import diffusers_inventory
+
+for repo, pin in json.loads(Path("calibration/diffusers-lock.json").read_bytes()).items():
+  root = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "snapshots" / pin["revision"]
+  graphs = extract_components(root, seq_len=8, height=128, width=128, enrich=False)
+  report = diffusers_inventory(root, graphs, pin["files"])
+  assert report["status"] == "match", report["differences"]
+```
+
+Swapping the two denoisers while keeping their role names failed only the
+denoiser check. Dropping CLIP failed only the missing encoder. A lone model
+directory without a pinned pipeline index is rejected. The VAE is counted
+once across two roles. This scope excludes tokenizers, schedulers, safety
+checkers, checkpoint identity and end-to-end generation.
+
 ## Pinned inputs
 
 [The reference tests](../tests/test_upstream.py) record upstream repository

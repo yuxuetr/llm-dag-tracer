@@ -497,6 +497,7 @@ def build_diffusers_metadata(
     model_id=model_id,
     model_type=cls_name,
     architectures=[cls_name],
+    resolved_class=cls_name,
     component=component,
     dtype=normalize_dtype(resolved_dtype),
     hidden_size=hidden_size,
@@ -592,6 +593,7 @@ def prepare_diffusers_transformers_component(
   )
   if not metadata.architectures:
     metadata.architectures = [cls_name]
+  metadata.resolved_class = type(model).__name__
 
   # Respect fixed max_position_embeddings on CLIP/SigLIP text encoders (e.g. 77).
   max_pos = getattr(traced_cfg, "max_position_embeddings", None)

@@ -1,0 +1,21 @@
+{
+  "stable-diffusion-v1-5/stable-diffusion-v1-5": {
+    "revision": "451f4fe16113bff5a5d2269ed5ad43b0592e9a14",
+    "files": {
+      "model_index.json": "e2f6f22e274374010aec30c79eb2d6e53fff4a36ac0225523a92cb2d41a83347",
+      "text_encoder/config.json": "845df614cb9327ae7bbea027316246fae917827407da6df13572e41b5f93b4cc",
+      "unet/config.json": "78f474de6bab3d893868f37be97b636ae65c0df3073ed3256ca458ff599b5f96",
+      "vae/config.json": "786a7d21647ddea6a04b9675c03d3cb45e90a2f3c6da5fbda2c54ade040036de"
+    }
+  },
+  "black-forest-labs/FLUX.1-schnell": {
+    "revision": "169573f54945f633efbe126a40a5676b4228363c",
+    "files": {
+      "model_index.json": "24946df21ff25e210486b5f6b14208983a90c9c73f8d48cfa724c0e4e03f7201",
+      "text_encoder/config.json": "d79d5c8c6ce85112a923d621a5412886ddbbb0636210fc0f72f450582e675542",
+      "text_encoder_2/config.json": "9001e5a8ae0571a362f806b87b6105dd1a15c33dca237b606d2561164109beeb",
+      "transformer/config.json": "397cfb92299488013ec3af6142a2a877366f8d2e44efbb4f3e33479e7960d3d0",
+      "vae/config.json": "bc1e208f414a315365fbecf426838f43b87c9d5c051219e0968a56e2644b2998"
+    }
+  }
+}

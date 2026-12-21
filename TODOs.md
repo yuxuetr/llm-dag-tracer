@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **15/20 engine tasks complete** (T180–T199), **7/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **16/20 engine tasks complete** (T180–T199), **7/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -440,7 +440,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 - [x] **T192** *(DONE)* Supplement the synthetic injection tests with a small official multimodal forward on meta tensors. Trace vision → merger → text positions. Reject a severed edge and keep separate towers unverified. — Both builds traced eight patches into two merged positions and a six-token text output on meta. Wrong token, video mask, severed scatter and bypassed merger rejected. Vision alone unsupported. 11 path tests each.
 - [x] **T193** *(DONE)* Check compressed MLA latent and rotary branches against the official DeepSeek path in prefill and decode. A bypassed rotary branch must fail even if output dimensions agree. — Both builds passed 15 path tests. DeepSeek V2 Lite f346286b, V3 cbf0b95d and R1 79ddea67 matched prefill and decode. Swapped split ports, bypassed normalization and unrotated keys failed.
 - [x] **T194** *(DONE)* Check shared and routed MoE contributions through aggregation. Exercise a dropped shared branch, swapped routing weights and an opaque fused operator. Require explicit unsupported results when the graph hides the operation. — 18 tests per build. V2 Lite, V3, R1 and Qwen3-Next matched prefill and decode. Detected corrected scores used as weights, dropped shared output, missing gate and bypassed merge. Opaque indexing unsupported.
-- [ ] **T195** *(TODO)* Replay named paths in `tests/test_semantics.py` across both builds. Accept equivalent node renumbering, reject equal-shape rewiring and record limits of folded or unlabeled paths. Never infer a complete graph match from a subset.
+- [x] **T195** *(DONE)* Replay named paths in `tests/test_semantics.py` across both builds. Accept equivalent node renumbering, reject equal-shape rewiring and record limits of folded or unlabeled paths. Never infer a complete graph match from a subset. — Both builds passed all 18 path tests. All eight roles survived renumbering. Same-shape substitutions failed. Removing the second router label reproduced a false match and now yields unsupported. Rust 80 CLI and 42 pure tests passed.
 
 ### P19 · P1 · Broaden coverage using official implementations
 

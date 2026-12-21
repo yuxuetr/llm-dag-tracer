@@ -394,3 +394,66 @@ fn gqa_and_shared_layers_match_unfolded_order() {
     );
   }
 }
+
+#[test]
+fn decode_cache_needs_ordered_source_evidence() {
+  let mut g = alternating();
+  g["inputs"] = json!([{"name":"past_key_1","shape":[1,2,13,16],"dtype":"bfloat16"},
+    {"name":"past_value_1","shape":[1,2,13,16],"dtype":"bfloat16"}]);
+  g["summary"]["kv_cache"] = json!({"cache_kind":"hybrid","total_elems_per_token":128,
+    "total_bytes_per_token":256,"fixed_state_bytes":5632,"per_layer_elems_per_token":[0,64,0,64]});
+  let doc = export_evidence(&[g.clone()]).unwrap();
+  assert_valid(&schema(), &doc);
+  assert_eq!(
+    doc["components"][0]["traces"][0]["cache"],
+    g["summary"]["kv_cache"]
+  );
+  g["summary"]["kv_cache"]["per_layer_elems_per_token"] = json!([64, 0, 0, 64]);
+  assert!(export_evidence(&[g]).is_err());
+  let doc = export_evidence(&[graph("text", "prefill")]).unwrap();
+  assert!(doc["components"][0]["traces"][0].get("cache").is_none());
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
+fn upstream_decode_cache_geometry() {
+  for (cfg, widths, fixed) in [
+    (
+      include_str!("../../tests/fixtures/upstream/qwen3-8b.json"),
+      vec![2048; 36],
+      0,
+    ),
+    (
+      r#"{"model_type":"deepseek_v3","architectures":["DeepseekV3ForCausalLM"],"torch_dtype":"bfloat16"}"#,
+      vec![576; 61],
+      0,
+    ),
+    (
+      r#"{"model_type":"qwen3_5_text","hidden_size":64,"intermediate_size":128,"num_hidden_layers":4,
+      "num_attention_heads":4,"vocab_size":128,"dtype":"bfloat16","num_key_value_heads":2,"head_dim":16,
+      "linear_num_key_heads":2,"linear_num_value_heads":4,"linear_key_head_dim":8,"linear_value_head_dim":16,
+      "linear_conv_kernel_dim":4,"layer_types":["linear_attention","full_attention","linear_attention","full_attention"]}"#,
+      vec![0, 64, 0, 64],
+      5632,
+    ),
+  ] {
+    for cache_len in [5, 13] {
+      let raw = upstream(
+        cfg,
+        TraceOptions {
+          cache_len,
+          mode: llm_dag_tracer_rs::TraceMode::Decode,
+          ..Default::default()
+        },
+      );
+      let doc = export_evidence(&[raw]).unwrap();
+      assert_valid(&schema(), &doc);
+      let cache = &doc["components"][0]["traces"][0]["cache"];
+      let total = widths.iter().sum::<i32>();
+      assert_eq!(cache["per_layer_elems_per_token"], json!(widths));
+      assert_eq!(cache["fixed_state_bytes"], fixed);
+      assert_eq!(cache["total_elems_per_token"], total);
+      assert_eq!(cache["total_bytes_per_token"], total * 2);
+    }
+  }
+}

@@ -192,6 +192,20 @@ fn logical_layers(ir: &GraphIr) -> Result<Vec<Value>, TracerError> {
   Ok(ordered.into_values().collect())
 }
 
+fn measurements(raw: &Value, keys: &[&str], path: &str, evidence: &mut Value) -> Value {
+  let mut out = json!({});
+  for &key in keys {
+    let v = &raw[key];
+    if v.is_null() || v.as_array().is_some_and(Vec::is_empty) {
+      out[key] = Value::Null;
+      evidence[format!("{path}/{key}")] = unknown("missing_measurement");
+    } else {
+      out[key] = v.clone();
+    }
+  }
+  out
+}
+
 /// Validate before filtering any private metadata. Keep the original JSON beside
 /// each typed graph so a missing legacy counter stays distinct from a real zero.
 pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
@@ -362,6 +376,26 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
       trace["cache_len"] = raw["trace"]["cache_len"].clone();
       if trace["cache_len"].is_null() {
         evidence[format!("{tp}/cache_len")] = unknown("missing_trace_setting");
+      }
+      if let Some(kv) = &ir.summary.kv_cache {
+        if ir.trace.mode != crate::TraceMode::Decode {
+          return Err(invalid("cache growth requires decode"));
+        }
+        let cp = format!("{tp}/cache");
+        let mut cache = measurements(
+          &raw["summary"]["kv_cache"],
+          &[
+            "per_layer_elems_per_token",
+            "total_elems_per_token",
+            "total_bytes_per_token",
+            "fixed_state_bytes",
+          ],
+          &cp,
+          &mut evidence,
+        );
+        cache["cache_kind"] = json!(kv.cache_kind);
+        evidence[cp] = known("derived", "summary.kv_cache");
+        trace["cache"] = cache;
       }
       traces.push(trace);
     }

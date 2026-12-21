@@ -649,9 +649,26 @@ fn measured_zero_and_unmeasured_compute_are_distinct() {
   let d = export_evidence(&[g]).unwrap();
   assert_valid(&schema(), &d);
   let c = d.pointer(p).unwrap();
+  assert_eq!(d["schema_version"], "1.1.0");
+  assert_eq!(c["flops_per_mac"], 2);
   assert_eq!(c["traced_flops"], 2 * 2 * 3 * 4);
   assert_eq!(c["full_flops"], 2 * 2 * 3 * 4 * 2);
   assert_eq!(c["full_activation_bytes"], 64);
+  for (key, value) in [
+    ("architecture/moe_intermediate_size", json!(0)),
+    ("architecture/shared_intermediate_size", json!(-1)),
+    ("architecture/num_shared_experts", json!(1.5)),
+    ("parameters/tie_word_embeddings", json!(0)),
+    ("traces/0/compute/flops_per_mac", json!(0)),
+  ] {
+    let (parent, name) = key.rsplit_once('/').unwrap();
+    let mut bad = d.clone();
+    bad.pointer_mut(&format!("/components/0/{parent}")).unwrap()[name] = value;
+    assert!(
+      llm_dag_tracer_rs::evidence::validate_evidence(&bad).is_err(),
+      "{key}"
+    );
+  }
 }
 
 #[cfg(feature = "pyo3")]

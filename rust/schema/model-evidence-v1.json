@@ -235,6 +235,7 @@
       "type": "object",
       "required": ["coverage"],
       "properties": {
+        "flops_per_mac": {"type": "integer", "enum": [1, 2]},
         "traced_flops": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
         "full_flops": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},
         "traced_activation_bytes": {"anyOf": [{"$ref": "#/definitions/count"},{"type": "null"}]},

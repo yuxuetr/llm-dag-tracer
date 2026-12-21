@@ -1,6 +1,6 @@
 # Model Evidence v1
 
-**Model Evidence 1.0.0.** The JSON document describes what
+**Model Evidence 1.1.0.** The JSON document describes what
 one extraction established about one model. It lets a consumer compare a
 specific field with an independent expectation and inspect the evidence
 behind it. The [offline walkthrough](../README.md#model-evidence-v1-for-offline-consumers)
@@ -24,7 +24,9 @@ it needs operator wiring.
 
 ## Document and identity
 
-The envelope carries `schema = "model-evidence"` and `schema_version = "1.0.0"`.
+The exporter writes `schema = "model-evidence"` and `schema_version = "1.1.0"`.
+The v1 reader also accepts 1.0 documents. Expert geometry, parameter identity
+and the MAC convention are optional. Leave absent claims unverified.
 Use UTF-8 JSON. The unit of exchange is one model at one compatible set of
 revisions and trace settings. Each component occurs once, each mode at most
 once within it. Sort components by ID, traces by mode and layers by stack and
@@ -149,6 +151,7 @@ Omitted blocks assert nothing. Structural identifiers must be unambiguous.
 | `K/{total_elems_per_token,total_bytes_per_token}` | s.kv_cache | elements or bytes/token/sequence | decode | B | derived | unknown without measurements |
 | `K/fixed_state_bytes` | s.kv_cache.fixed_state_bytes | bytes/sequence | decode | B | derived | unknown, preserve measured zero |
 | `T/compute/{traced_flops,full_flops}` | s.*_flops | FLOPs | trace, expanded | O | graph | unknown, mark limited coverage |
+| `T/compute/flops_per_mac` | tracer counting convention | FLOPs/MAC | trace | O | derived | omit when unmeasured |
 | `T/compute/{traced_activation_bytes,full_activation_bytes}` | s.*_activation_bytes | bytes | trace, expanded | O | graph | unknown |
 | `T/weights/status` | weight_coverage_status() | coverage | component | B | graph | absent without sf |
 | `T/weights/{header_sha256,coverage}` | sf.header_sha256, sf.coverage | SHA-256, tensor counts | checkpoint, component | O | checkpoint_header | omit missing audit fields |
@@ -266,6 +269,18 @@ The following fields still require evidence beyond this configuration check.
 | Shared experts | DeepSeek V2/V3 concatenate equal-width shared experts. Qwen3-Next exposes one gated shared projection. Qwen3-MoE and Mixtral require zero shared parameters for the zero-count claim. No routing policy follows from dimensions. |
 | Weight tying | Before counting parameters, compare the official input embedding and output projection by object identity. GraphIR records `shared_parameter` or `distinct_parameters` for an observed compatible pair. A matching alias proves sharing. Missing aliases or a missing head alone cannot establish separation. |
 | Output head and MTP | Check the selected task, output roles and actual traced head. A declared architecture or MTP depth alone is insufficient. |
+
+### Comparing compute
+
+Use `verify.compare_flops(reference, component, mode)` after pairing and
+validating the report. The independent reference is a flat dictionary with
+`component` (component ID), `resolved_class`, any applicable `pooling`,
+`mode`, `batch_size`, `seq_len`, `cache_len`, `dtype`, `granularity`,
+`inputs` and `outputs` (ordered tensor names, shapes and dtypes), `coverage`,
+`flops_per_mac` and `full_flops`. Both sides must report complete operator
+coverage. Missing conditions or dynamic dimensions yield `unknown`. Different
+execution conditions yield `scope_mismatch`. Only aligned measurements can
+match or disagree on the expanded FLOP count.
 
 ### Declaration matrix
 

@@ -572,6 +572,68 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
+def compare_flops(reference: dict, component: dict, mode: str) -> dict:
+  """Compare expanded FLOPs only for the same task and concrete trace boundaries."""
+  trace = next((t for t in component["traces"] if t["mode"] == mode), {})
+  compute = trace.get("compute", {})
+  conditions = {
+    "component": component["id"],
+    "resolved_class": component.get("resolved_class"),
+    "coverage": compute.get("coverage"),
+    "flops_per_mac": compute.get("flops_per_mac"),
+  }
+  for key in (
+    "mode",
+    "batch_size",
+    "seq_len",
+    "cache_len",
+    "dtype",
+    "granularity",
+    "inputs",
+    "outputs",
+  ):
+    conditions[key] = trace.get(key)
+  if "pooling" in component or "pooling" in reference:
+    conditions["pooling"] = component.get("pooling")
+  missing = [k for k, v in conditions.items() if v is None or reference.get(k) is None]
+  for key in ("inputs", "outputs"):
+    for boundary in (conditions[key], reference.get(key)):
+      if (
+        not isinstance(boundary, list)
+        or not boundary
+        or any(
+          not isinstance(t, dict)
+          or not t.get("name")
+          or not t.get("dtype")
+          or not isinstance(t.get("shape"), list)
+          or any(type(d) is not int or d < 0 for d in t["shape"])
+          for t in boundary
+        )
+      ):
+        missing.append(key)
+  different = [
+    k
+    for k, v in conditions.items()
+    if type(v) is not type(reference.get(k)) or reference.get(k) != v
+  ]
+  if conditions["coverage"] != "complete":
+    different.append("coverage")
+  expected, observed = reference.get("full_flops"), compute.get("full_flops")
+  if missing or type(expected) is not int or type(observed) is not int:
+    status = "unknown"
+  elif different:
+    status = "scope_mismatch"
+  else:
+    status = "match" if expected == observed else "mismatch"
+  return {
+    "status": status,
+    "conditions": sorted(set(missing or different)),
+    "expected": expected,
+    "observed": observed,
+    "unit": "FLOPs",
+  }
+
+
 def task_status(config: dict, item: dict, task: str) -> str:
   """Check an explicit task against the resolved class and observed outputs."""
   cls = item.get("resolved_class")

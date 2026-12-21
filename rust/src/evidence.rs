@@ -722,6 +722,10 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         }
       );
       evidence[compute_path] = known("graph", "summary");
+      if !compute["full_flops"].is_null() || !compute["traced_flops"].is_null() {
+        compute["flops_per_mac"] = json!(2);
+        evidence[format!("{tp}/compute/flops_per_mac")] = known("derived", "two_flops_per_mac");
+      }
       evidence[format!("{tp}/compute/coverage")] = known("derived", "nodes.flops");
       trace["compute"] = compute;
       if let Some(kv) = &ir.summary.kv_cache {
@@ -757,7 +761,7 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
       }
     }
   }
-  let mut report = json!({"schema":"model-evidence","schema_version":"1.0.0","identity":identity,
+  let mut report = json!({"schema":"model-evidence","schema_version":"1.1.0","identity":identity,
     "provenance":provenance,"components":components,"evidence":evidence,"diagnostics":diagnostics});
   if let Some(p) = parent {
     report["parent_parameters"] = json!(p);

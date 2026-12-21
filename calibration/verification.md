@@ -373,3 +373,16 @@ A repository-wide formatter check still identifies the same 19 pre-existing
 files as the baseline. Python source distributions exclude the local task
 log. Keep the distribution checks separate from the repository tests,
 which rely on fixtures outside the Rust crate. No release was published.
+
+### Model Evidence 1.1 replay
+
+The same locked and source builds produced 27 reports, 29 components and
+31 traces each, including both Qwen2.5-VL text modes. All 31 traces have
+partial operator coverage. An aligned complete-coverage control permits
+FLOP comparison. Changing the task class, pooling, tensor boundaries, mode,
+granularity, dtype, coverage, MAC convention or lengths prevents a match.
+Both builds still detected 323 value mutations and 266 nullable field losses.
+The new reader accepted all 54 earlier documents and all 54 new documents.
+Python and pure Rust returned identical Qwen3 and VL text decode summaries.
+The two framework builds showed ten expected measurement differences
+and no lost observations.

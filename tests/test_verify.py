@@ -592,6 +592,55 @@ def test_tying_requires_a_measured_pair_even_when_declared(pair):
   assert check()["failures"] == ["field:tie_word_embeddings"]
 
 
+def test_flops_requires_same_task_and_execution_contract():
+  settings = {
+    "mode": "prefill",
+    "batch_size": 1,
+    "seq_len": 8,
+    "cache_len": 0,
+    "dtype": "bfloat16",
+    "granularity": "aten",
+    "inputs": [{"name": "input_ids", "shape": [1, 8], "dtype": "int64"}],
+    "outputs": [{"name": "logits", "shape": [1, 8, 32], "dtype": "bfloat16"}],
+  }
+  compute = {"full_flops": 512, "coverage": "complete", "flops_per_mac": 2}
+  trace = {**settings, "compute": compute}
+  item = {"id": "text", "resolved_class": "Qwen3ForCausalLM", "traces": [trace]}
+  ref = dict(settings, **compute, component="text", resolved_class="Qwen3ForCausalLM")
+  assert verify.compare_flops(ref, item, "prefill")["status"] == "match"
+  assert verify.compare_flops(dict(ref, full_flops=513), item, "prefill")["status"] == "mismatch"
+  for key, value in {
+    "component": "decoder",
+    "resolved_class": "Qwen3Model",
+    "mode": "decode",
+    "seq_len": 7,
+    "batch_size": 2,
+    "cache_len": 16,
+    "dtype": "float32",
+    "granularity": "module",
+    "inputs": [dict(settings["inputs"][0], shape=[1, 7])],
+    "outputs": [dict(settings["outputs"][0], name="last_hidden_state")],
+    "coverage": "partial",
+    "flops_per_mac": 1,
+  }.items():
+    result = verify.compare_flops({**ref, key: value}, item, "prefill")
+    assert result["status"] == "scope_mismatch" and key in result["conditions"]
+  compute["coverage"] = "partial"
+  assert verify.compare_flops(ref, item, "prefill")["status"] == "scope_mismatch"
+  compute["coverage"] = "complete"
+  bad = dict(ref, inputs=[dict(settings["inputs"][0], shape=[True, 8])])
+  assert verify.compare_flops(bad, item, "prefill")["status"] == "unknown"
+  item["pooling"] = "lasttoken"
+  assert verify.compare_flops(ref, item, "prefill")["status"] == "unknown"
+  assert (
+    verify.compare_flops(dict(ref, pooling="cls_token"), item, "prefill")["status"]
+    == "scope_mismatch"
+  )
+  del item["pooling"]
+  del compute["flops_per_mac"]
+  assert verify.compare_flops(ref, item, "prefill")["status"] == "unknown"
+
+
 def test_distinct_coverage(pair):
   cfg, doc = pair
   result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")

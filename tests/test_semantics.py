@@ -175,3 +175,33 @@ def test_observed_injection_boundary(dense):
   assert check_paths(ir)["visual_injection"] == "match"
   join.inputs[2].source_node_id = "inputs_embeds"
   assert check_paths(ir)["visual_injection"] == "mismatch"
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen2"])
+def test_independent_dense_families(family):
+  from transformers import AutoConfig
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=3,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    vocab_size=256,
+  )
+  ir = extract_graph(cfg, seq_len=8, enrich=False)
+  result = check_paths(ir)
+  for role in ("pre_norm_residual", "swiglu", "qkv_rope"):
+    assert result[role] == "match", role
+  for n in ir.nodes:
+    if n.op == "aten.scaled_dot_product_attention.default":
+      n.op = "fused"
+  assert check_paths(ir)["qkv_rope"] == "unsupported"
+
+
+def test_missing_block_is_not_a_pass(dense):
+  ir = dense.model_copy(deep=True)
+  find(ir, "1.self_attn.q_proj.weight").inputs[1].weight_id = None
+  assert check_paths(ir)["qkv_rope"] == "unsupported"

@@ -363,3 +363,33 @@ to each self-attention cache. Per-sequence fixed bytes include the cross K/V
 tensors only once per decoder layer, independent of decode length. For the
 32-layer Whisper Large v3 example at 1,500 encoder positions and FP16, that
 is 245,760,000 fixed bytes and 81,920 new self-attention elements per token.
+
+### Operator path checks
+
+Use validated operator GraphIR from the exact input being compared. A summary
+or a count of operators cannot distinguish rewired inputs.
+
+```python
+from llm_dag_tracer import extract_graph
+from llm_dag_tracer.semantics import check_paths
+
+graph = extract_graph("tests/fixtures/upstream/qwen3-8b.json", seq_len=8, enrich=False)
+paths = check_paths(graph)
+assert paths["qkv_rope"] == paths["pre_norm_residual"] == paths["swiglu"] == "match"
+```
+
+The Python result is separate from the v1 document. Each entry is
+`match`, `mismatch` or `unsupported`. Require a positive match for each
+requested path. Dense Qwen2, Qwen3 and Llama controls check the first three
+SDPA inputs, rotary sine and cosine dependencies, two residual joins and
+the gate activation before multiplication. These checks cover the observed
+representative blocks. They cannot prove rotary angles, numerical equality,
+or execution of every folded layer. Fused operators can hide these paths.
+
+Qwen3-MoE checks visible top-k output ports, indexed expert banks and
+weighted reduction. Whisper checks a decoder consuming encoder states.
+Cached K/V alone cannot prove their original source. The synthetic
+visual-injection control requires a connected masked scatter with explicit
+text, mask and image inputs. Separate vision and language graphs provide
+no such evidence. Diagram annotations, training details and benchmark
+claims need independent sources.

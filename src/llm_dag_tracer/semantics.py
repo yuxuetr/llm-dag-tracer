@@ -220,33 +220,32 @@ class _Paths:
 def check_paths(graph: GraphIR) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
   paths = _Paths(graph)
+  family = graph.model.model_type
+  dense = family in {"qwen2", "qwen3", "llama"}
+
+  def blocks(suffix, supported):
+    if not supported:
+      return []
+    prefixes = [w.removesuffix(suffix) for w in paths.by_weight if w.endswith("." + suffix)]
+    return prefixes if len(prefixes) == graph.layer_folding.traced_num_layers else []
+
   return {
     "pre_norm_residual": _status(
-      paths.residual(w.removesuffix("input_layernorm.weight"))
-      for w in paths.by_weight
-      if w.endswith(".input_layernorm.weight") and graph.model.model_type in {"qwen3", "llama"}
+      paths.residual(p) for p in blocks("input_layernorm.weight", dense)
     ),
-    "swiglu": _status(
-      paths.swiglu(w.removesuffix("gate_proj.weight"))
-      for w in paths.by_weight
-      if w.endswith(".mlp.gate_proj.weight")
-      and graph.model.model_type in {"qwen3", "llama", "qwen2"}
-    ),
+    "swiglu": _status(paths.swiglu(p + "mlp.") for p in blocks("mlp.gate_proj.weight", dense)),
     "expert_routing": _status(
       paths.routing(w.removesuffix("gate.weight"))
       for w in paths.by_weight
       if w.endswith(".mlp.gate.weight")
     ),
     "cross_attention": _status(
-      paths.attention(w.removesuffix("q_proj.weight"))
-      for w in paths.by_weight
-      if w.endswith(".encoder_attn.q_proj.weight") and graph.model.model_type == "whisper"
+      paths.attention(p + "encoder_attn.")
+      for p in blocks("encoder_attn.q_proj.weight", family == "whisper")
     ),
     "visual_injection": _status([paths.injection()]),
     "qkv_rope": _status(
-      paths.attention(w.removesuffix("q_proj.weight"))
-      for w in paths.by_weight
-      if w.endswith("self_attn.q_proj.weight")
-      and graph.model.model_type in {"qwen3", "qwen3_moe", "llama"}
+      paths.attention(p + "self_attn.")
+      for p in blocks("self_attn.q_proj.weight", dense or family == "qwen3_moe")
     ),
   }

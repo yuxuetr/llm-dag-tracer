@@ -528,9 +528,26 @@ def test_config_evidence_is_content_based_and_excludes_location(tmp_path: Path) 
   del data["_name_or_path"]
   file = tmp_path / "config.json"
   file.write_text(json.dumps(data, indent=2, sort_keys=True))
-  assert prepare_meta_model(file).metadata.config_sha256 == digest
+  local = prepare_meta_model(file).metadata
+  assert local.config_sha256 == digest
+  assert local.config_sources["raw_config_sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
+  assert "raw_config_sha256" not in prepare_meta_model(data).metadata.config_sources
   data["rms_norm_eps"] *= 2
   assert prepare_meta_model(data).metadata.config_sha256 != digest
+
+
+def test_inline_revision_cannot_establish_capture(tmp_path: Path):
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  repo, revision, _ = SOURCES["qwen3-8b"]
+  data = dict(public_config("qwen3-8b"), _name_or_path=repo, _commit_hash=revision)
+  config = tf.Qwen3Config.from_dict(data.copy())
+  config._commit_hash = revision
+  path = tmp_path / "snapshots" / revision / "config.json"
+  path.parent.mkdir(parents=True)
+  path.write_text(json.dumps(data))
+  for source in (data, path, config):
+    assert prepare_meta_model(source).metadata.source_revision is None
 
 
 def test_embedding_header_evidence_from_full_upstream_backbone(tmp_path: Path) -> None:

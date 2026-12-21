@@ -251,7 +251,10 @@ individually, but their paths alone cannot establish a shared identity.
 
 `model.config_sha256` hashes sorted compact JSON without the root
 `_name_or_path` or `_commit_hash`. See `config_sources.config_sha256` for
-declared versus effective input. `model.source_revision` is optional.
+declared versus effective input. `model.config_sources.raw_config_sha256`
+records the exact input bytes when available. A Hub revision resolved for
+the configuration load is recorded in `model.source_revision`. An inline
+`_commit_hash` or a local directory name cannot establish that revision.
 `header_sha256` hashes sorted records of observed tensor names, normalized
 dtypes, shapes and byte counts. Read it alongside each graph's coverage
 and warning count. Atlas digests omit raw warnings, local model paths and

@@ -1,6 +1,7 @@
 """Replay the public cohort with a native binary. Run separately in each environment."""
 
 import json
+import os
 import subprocess
 import sys
 from collections import Counter
@@ -12,7 +13,7 @@ from test_upstream import SOURCES, public_config, write_sentence_repo
 
 from llm_dag_tracer import trace_components, trace_model
 from llm_dag_tracer.schema import GraphIR
-from llm_dag_tracer.verify import compare_config
+from llm_dag_tracer.verify import bind_source, compare_config
 
 
 def graphs(name: str, directory: Path) -> list[GraphIR]:
@@ -133,6 +134,57 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       assert [k for k, (a, b) in enumerate(zip(rows, lost, strict=True)) if a != b] == [j], row
       counts["loss_mutations"] += 1
   return counts
+
+
+def check_identity(binary: Path) -> None:
+  """Resolve a Hub cache entry offline. Only the snapshot carries a revision."""
+  repo, revision, digest = SOURCES["qwen3-8b"]
+  lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
+  raw = (Path(__file__).parent / "fixtures/upstream/qwen3-8b.json").read_bytes()
+  with TemporaryDirectory() as tmp:
+    cache = Path(tmp) / ("models--" + repo.replace("/", "--"))
+    (cache / "refs").mkdir(parents=True)
+    (cache / "refs/main").write_text(revision)
+    snapshot = cache / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_bytes(raw)
+    graph = Path(tmp) / "graph_ir.json"
+    subprocess.run(
+      [
+        sys.executable,
+        "-m",
+        "llm_dag_tracer.cli",
+        "extract",
+        repo,
+        "--mode",
+        "decode",
+        "--no-enrich",
+        "--format",
+        "ir",
+        "--out-dir",
+        tmp,
+      ],
+      env={**os.environ, "HF_HUB_OFFLINE": "1", "HF_HUB_CACHE": tmp},
+      stdout=subprocess.DEVNULL,
+      check=True,
+    )
+    model = json.loads(graph.read_bytes())["model"]
+    assert model["source_revision"] == revision, model.get("source_revision")
+    report = subprocess.check_output([binary, "evidence", "export", graph])
+    subprocess.run(
+      [binary, "evidence", "validate", "-"], input=report, check=True, capture_output=True
+    )
+    doc = json.loads(report)
+    assert (
+      model["config_sources"]["raw_config_sha256"] == doc["identity"]["raw_config_sha256"] == digest
+    )
+    for key, value in {
+      "model_id": repo,
+      "source_revision": revision,
+      "config_sha256": "fd4b10f2795e3d106d9452f6b36aba1bc573c1a3a846f8968ae209cd0e191ce9",
+    }.items():
+      assert model[key] == doc["identity"][key] == value, key
+    assert bind_source(raw, doc, lock)[1] == "captured"
 
 
 def check_cli(binary: Path) -> None:
@@ -313,6 +365,7 @@ if __name__ == "__main__":
   if not __debug__:
     raise SystemExit("conformance requires enabled assertions")
   binary, output = map(Path, sys.argv[1:])
+  check_identity(binary)
   check_cli(binary)
   check_batch(binary)
   counts = replay(binary, output)

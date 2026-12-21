@@ -1,5 +1,6 @@
 """Tests for GraphIR/Model Explorer JSON exporters, PyO3-style string API, and CLI."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -135,6 +136,10 @@ def test_extract_from_config_json_in_memory() -> None:
   )
   ir = GraphIR.model_validate_json(ir_raw)
   assert ir.model.model_id == "custom/qwen-in-memory"
+  assert (
+    ir.model.config_sources["raw_config_sha256"] == hashlib.sha256(raw_cfg.encode()).hexdigest()
+  )
+  assert ir.model.source_revision is None
   assert ir.layer_folding.original_num_layers == 4
   assert ir.outputs[0].shape == [1, 8, 1024]
 
@@ -411,6 +416,8 @@ def test_extract_bundle_single_pass_and_config_json(monkeypatch: pytest.MonkeyPa
   irs = [GraphIR.model_validate_json(raw) for raw in bundle["irs_json"]]
   assert [ir.trace.mode for ir in irs] == ["prefill", "decode"]
   assert all(ir.model.model_id == "inline/qwen-bundle" for ir in irs)
+  digest = hashlib.sha256(cfg_text.encode()).hexdigest()
+  assert all(ir.model.config_sources["raw_config_sha256"] == digest for ir in irs)
 
   me = json.loads(bundle["model_explorer_json"])
   assert len(me["graphs"]) == 2

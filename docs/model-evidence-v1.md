@@ -118,6 +118,7 @@ Omitted blocks assert nothing. Structural identifiers must be unambiguous.
 | `/identity/model_id` | m.model_id | identifier | model | R | graph | null for private path or family alone |
 | `/identity/{source,source_revision}` | enrichment.source, m.source_revision | identifier | repository | O | graph | omit unsafe values, flag weak identity |
 | `/identity/config_sha256` | m.config_sha256 | SHA-256 | normalized root | R | graph | null if unavailable |
+| `/identity/raw_config_sha256` | m.config_sources.raw_config_sha256 | SHA-256 | exact config bytes | O | graph | omit when original bytes are unavailable |
 | `/identity/config_origin` | m.config_sources.config_sha256 | declared/effective | normalized root | O | graph | omit without tag |
 | `/provenance/graph_ir_version` | schema_version | integer | graph set | R | graph | GraphIR v1 compatibility default |
 | `/provenance/{tracer_version,torch_version,transformers_version}` | trace.*_version | version | run | O | graph | omit, never substitute local install |
@@ -299,6 +300,23 @@ configuration must reproduce a declared normalized digest. An independent lock
 specifies `model_id`, a 40-character lowercase Git `revision` and the original
 file's `raw_sha256`. Treat a matching lock without a graph revision as archived.
 It does not upgrade the graph's own provenance.
+
+For Hugging Face repositories, the loader uses the framework's resolved
+revision when available and pins the config load to that commit. The
+conformance check exercises a local Hub cache with a pinned Qwen3-8B
+snapshot. This verifies propagation of the resolved cache identity. It
+does not authenticate the cache or identify separately obtained weights.
+An ordinary directory, a mapping and a preconstructed config cannot
+establish capture through a path name or an inline `_commit_hash`.
+
+The optional raw digest covers the file bytes or the UTF-8 input string
+before applying a model ID override. A mapping or an effective config
+has no original bytes. If the report supplies the raw digest, even a
+whitespace-only change fails pairing. Mixed raw digests or partial raw
+digest coverage across a graph set fail export. The normalized digest
+still excludes the root location and revision. Versioned configuration
+dispatch and custom remote code do not claim the raw root file as the
+selected config.
 
 For an optional single-component header, store its JSON bytes separately,
 without the eight-byte length or payload. Add a `header` object to the lock

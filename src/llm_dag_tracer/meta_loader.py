@@ -42,6 +42,7 @@ from transformers.cache_utils import (
   LinearAttentionCacheLayerMixin,
 )
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+from transformers.utils import hub
 
 from llm_dag_tracer.repo_probe import (
   SentencePooling,
@@ -445,22 +446,22 @@ def load_config(
   trust_remote_code: bool = False,
 ) -> tuple[PretrainedConfig, str]:
   """Loads a Hugging Face PretrainedConfig without downloading model weights."""
-  cfg, model_id, _ = _load_config_with_source(model_source, trust_remote_code)
+  cfg, model_id, *_ = _load_config_with_source(model_source, trust_remote_code)
   return cfg, model_id
 
 
 def _load_config_with_source(
   model_source: str | Path | dict[str, Any] | PretrainedConfig,
   trust_remote_code: bool,
-) -> tuple[PretrainedConfig, str, dict[str, Any] | None]:
+) -> tuple[PretrainedConfig, str, dict[str, Any] | None, str | None, str | None]:
   if isinstance(model_source, PretrainedConfig):
     model_id = getattr(model_source, "name_or_path", "") or getattr(
       model_source, "model_type", "in_memory_config"
     )
-    return copy.deepcopy(model_source), model_id, None
+    return copy.deepcopy(model_source), model_id, None, None, None
 
   if isinstance(model_source, dict):
-    return (*_config_from_dict(model_source), model_source)
+    return (*_config_from_dict(model_source), model_source, None, None)
 
   source_str = str(model_source)
   session = _active_repo_session()
@@ -469,11 +470,17 @@ def _load_config_with_source(
     return copy.deepcopy(session.configs[cfg_cache_key])
 
   def _store_cfg(
-    cfg_obj: PretrainedConfig, res_id: str, raw: dict[str, Any] | None = None
-  ) -> tuple[PretrainedConfig, str, dict[str, Any] | None]:
+    cfg_obj: PretrainedConfig,
+    res_id: str,
+    raw: dict[str, Any] | None = None,
+    content: bytes | None = None,
+    revision: str | None = None,
+  ) -> tuple[PretrainedConfig, str, dict[str, Any] | None, str | None, str | None]:
+    digest = hashlib.sha256(content).hexdigest() if content is not None else None
+    result = (cfg_obj, res_id, raw, digest, revision)
     if session is not None:
-      session.configs[cfg_cache_key] = (copy.deepcopy(cfg_obj), res_id, raw)
-    return cfg_obj, res_id, raw
+      session.configs[cfg_cache_key] = copy.deepcopy(result)
+    return result
 
   path = Path(source_str).expanduser()
   config_path = path / "config.json" if path.is_dir() else path
@@ -481,16 +488,25 @@ def _load_config_with_source(
   if config_path.is_file() and config_path.suffix == ".json":
     if path.is_file():
       resolved_id = path.parent.name or path.stem
-    data = read_json_unique(config_path.read_text(encoding="utf-8"))
+    content = config_path.read_bytes()
+    data = read_json_unique(content)
     _model_type(data)
     # Keep upstream dispatch for versioned config files and explicit remote-code opt-in.
     if not trust_remote_code and "configuration_files" not in data:
-      return _store_cfg(*_config_from_dict(data, resolved_id), data)
+      return _store_cfg(*_config_from_dict(data, resolved_id), data, content)
 
   kwargs: dict[str, Any] = {"trust_remote_code": trust_remote_code}
   hf_token = resolve_hf_token()
   if hf_token is not None and not path.exists():
     kwargs["token"] = hf_token
+  # Only bind a revision resolved by the Hub for this load. Config values,
+  # including _commit_hash on a caller-supplied object, are declarations.
+  revision = None
+  if not path.exists() and hasattr(hub, "resolve_revision"):
+    resolved = hub.resolve_revision(source_str, token=hf_token)
+    revision = getattr(resolved, "resolved", None)
+    if revision:
+      kwargs["revision"] = revision
   try:
     cfg = AutoConfig.from_pretrained(source_str, **kwargs)
   except ValueError as error:
@@ -499,14 +515,27 @@ def _load_config_with_source(
     from huggingface_hub import hf_hub_download
 
     try:
-      local_cfg = hf_hub_download(repo_id=source_str, filename="config.json", token=hf_token)
+      local_cfg = hf_hub_download(
+        repo_id=source_str, filename="config.json", token=hf_token, revision=revision
+      )
     except OSError:
       raise error from None
-    data = read_json_unique(Path(local_cfg).read_text(encoding="utf-8"))
+    content = Path(local_cfg).read_bytes()
+    data = read_json_unique(content)
     if _model_type(data) in CONFIG_MAPPING:
       raise
-    return _store_cfg(*_config_from_dict(data, resolved_id), data)
-  return _store_cfg(cfg, resolved_id)
+    return _store_cfg(*_config_from_dict(data, resolved_id), data, content, revision)
+  if revision and not trust_remote_code:
+    # Read the exact bytes from the pinned cache entry used by AutoConfig.
+    local_cfg = hub.cached_file(
+      source_str, "config.json", revision=revision, token=hf_token, local_files_only=True
+    )
+    if local_cfg:
+      content = Path(local_cfg).read_bytes()
+      data = read_json_unique(content)
+      if "configuration_files" not in data:
+        return _store_cfg(cfg, resolved_id, data, content, revision)
+  return _store_cfg(cfg, resolved_id, revision=revision)
 
 
 _IMAGE_CLS_NON_PIXEL_MODEL_TYPES: frozenset[str] = frozenset({
@@ -3897,7 +3926,7 @@ def prepare_meta_model(
 ) -> PreparedModel:
   """Loads config, folds layers if requested, instantiates on meta, and builds sample inputs."""
   warnings: list[str] = []
-  root_cfg, model_id, raw_config = _load_config_with_source(
+  root_cfg, model_id, raw_config, raw_digest, revision = _load_config_with_source(
     model_source, trust_remote_code=trust_remote_code
   )
   # Hash the root before component selection, layer folding or runtime overrides.
@@ -4237,7 +4266,9 @@ def prepare_meta_model(
   metadata.config_sha256 = config_sha256
   if config_sha256:
     metadata.config_sources["config_sha256"] = "declared" if raw_config is not None else "effective"
-  metadata.source_revision = getattr(root_cfg, "_commit_hash", None)
+  if raw_digest:
+    metadata.config_sources["raw_config_sha256"] = raw_digest
+  metadata.source_revision = revision
   if resolved_component == "text":
     if sentence_pooling is not None:
       text_output = "sentence_embedding"

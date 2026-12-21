@@ -7,6 +7,7 @@ state so Rust/PyO3 callers can invoke them directly and deserialize via serde.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -399,6 +400,7 @@ def extract_from_config_json(
     dtype=dtype,
     attn_implementation=attn_implementation,
   )
+  ir.model.config_sources["raw_config_sha256"] = hashlib.sha256(config_json.encode()).hexdigest()
   if output_format == "model_explorer":
     return to_model_explorer_json(ir, indent=indent)
   if output_format == "ir":
@@ -550,6 +552,11 @@ def extract_bundle(
           )
         ]
       traced_irs.extend(batch_irs)
+
+  if config_json is not None:
+    digest = hashlib.sha256(config_json.encode()).hexdigest()
+    for ir in traced_irs:
+      ir.model.config_sources["raw_config_sha256"] = digest
 
   return {
     "irs_json": [to_graph_ir_json(ir, indent=ir_indent) for ir in traced_irs],

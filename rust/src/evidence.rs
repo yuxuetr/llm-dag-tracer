@@ -434,6 +434,12 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
   } else if let Some(value) = origin {
     identity["config_origin"] = json!(value);
   }
+  if let Some(raw) = m.config_sources.get("raw_config_sha256") {
+    if origin != Some("declared") || m.config_sha256.is_none() {
+      return Err(invalid("raw config digest requires a declared config"));
+    }
+    identity["raw_config_sha256"] = json!(raw);
+  }
   if let Some(source) = graphs
     .iter()
     .find_map(|g| g.enrichment.as_ref())

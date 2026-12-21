@@ -971,6 +971,7 @@ def test_hub_token_env_resolution_and_auth_headers(
     return Qwen2Config(hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2, vocab_size=64)
 
   monkeypatch.setattr(ml.AutoConfig, "from_pretrained", staticmethod(_fake_from_pretrained))
+  monkeypatch.setattr(ml.hub, "resolve_revision", lambda *a, **kw: None, raising=False)
   cfg, model_id = ml.load_config("org/gated-demo")
   assert model_id == "org/gated-demo"
   assert cfg.model_type == "qwen2"

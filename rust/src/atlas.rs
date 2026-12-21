@@ -548,6 +548,7 @@ pub(crate) fn check_graph_set(irs: &[GraphIr]) -> Result<(), TracerError> {
     let sf = ir.enrichment.as_ref().and_then(|e| e.safetensors.as_ref());
     for digest in [
       m.config_sha256.as_ref(),
+      m.config_sources.get("raw_config_sha256"),
       sf.and_then(|s| s.header_sha256.as_ref()),
     ]
     .into_iter()
@@ -570,6 +571,7 @@ pub(crate) fn check_graph_set(irs: &[GraphIr]) -> Result<(), TracerError> {
       }
       if m.model_id != p.model_id
         || m.config_sha256 != p.config_sha256
+        || m.config_sources.get("raw_config_sha256") != p.config_sources.get("raw_config_sha256")
         || m.source_revision != p.source_revision
         || t.tracer_version != u.tracer_version
         || t.transformers_version != u.transformers_version

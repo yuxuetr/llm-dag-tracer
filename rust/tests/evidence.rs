@@ -84,6 +84,22 @@ fn graph(component: &str, mode: &str) -> Value {
 }
 
 #[test]
+fn exact_config_bytes_survive_export_and_cannot_be_mixed() {
+  let mut a = graph("text", "prefill");
+  let mut b = graph("text", "decode");
+  let raw = json!("f7c4eadfbbf522470667b797a3c89be2524832d2d599797248dc304fff447c30");
+  a["model"]["config_sources"]["raw_config_sha256"] = raw.clone();
+  let doc = export_evidence(&[a.clone()]).unwrap();
+  assert_eq!(doc["identity"]["raw_config_sha256"], raw);
+  assert_valid(&schema(), &doc);
+  assert!(export_evidence(&[a.clone(), b.clone()]).is_err());
+  b["model"]["config_sources"]["raw_config_sha256"] = json!("0".repeat(64));
+  assert!(export_evidence(&[a.clone(), b]).is_err());
+  a["model"]["config_sources"]["raw_config_sha256"] = json!("invalid");
+  assert!(export_evidence(&[a]).is_err());
+}
+
+#[test]
 fn identity_is_stable_across_modes_and_components() {
   let mut graphs = [
     graph("vision", "prefill"),

@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **6/20 engine tasks complete** (T180–T199), **2/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **7/20 engine tasks complete** (T180–T199), **2/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -414,7 +414,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 - [x] **T183** *(DONE)* Follow the same pinned config through loader, GraphIR, native export and both readers. Check repository, revision, raw bytes and normalized digest separately. A captured revision must survive. An archive-only pin or untrusted inline `_commit_hash` alone cannot establish capture. — Qwen3-8B cache revision b968826d survived with raw f7c4eadf and normalized fd4b10f2. Caller-supplied revisions ignored. Old and new readers passed. Both builds passed 274 tests each, Rust 78 CLI and 41 pure. All 15 regenerated raw hashes matched the archive.
 - [x] **T184** *(DONE)* Exercise mixed component and mode exports with independently pinned headers. Reject a stale revision, swapped component and substituted digest. Preserve a config-only result when checkpoint evidence is absent. — Independent equal-count text and vision headers passed. Rejected stale pins, component swaps and a substituted inventory on either mode. Config-only remained absent. 53 focused tests per build, 27 Rust evidence tests.
 - [x] **T185** *(DONE)* Extend the single-header verification path to a pinned shard set using existing index and header parsing. Require exact name, shape, dtype and shard membership. Test a missing or cross-revision shard, duplicate tensor and partial inventory without reading weight payloads. — Two header-only shards passed the CLI. Wrong shape returned 1, wrong revision 2. Missing, duplicate, reassigned or unpinned shards failed. 54 focused tests passed per build.
-- [ ] **T186** *(TODO)* Reconcile config, official meta modules and header inventories on one dense and one sparse or tied case. Inject an equal-count tensor swap and a buffer misclassification. Document source-by-source coverage, including missing evidence, and replay the P15 controls.
+- [x] **T186** *(DONE)* Reconcile config, official meta modules and header inventories on one dense and one sparse or tied case. Inject an equal-count tensor swap and a buffer misclassification. Document source-by-source coverage, including missing evidence, and replay the P15 controls. — Qwen3-8B 399 and GPT-2 XL 580 independent entries matched. Renames and buffer misclassification rejected on both builds. P15 controls clean, 276 Python tests per build. Qwen3 local geometry agreed. GPT-2 headers synthetic.
 
 ### External · P0 · Atlas checks and report-only rollout
 

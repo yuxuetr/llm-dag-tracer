@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **10/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
+**Progress** — **11/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -334,7 +334,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T153** *(DONE)* Bind model ID and immutable revision to an independent source lock. Distinguish captured, archived and missing revisions. Reject wrong repositories, mutable labels and conflicting revisions. — 20 tests passed, including wrong repo, mutable ref, stale pin and captured revision.
 - [x] **T154** *(DONE)* Inspect local Safetensors headers and index entries without loading payloads. Bound reads, validate shard membership and offsets, and reject truncated metadata or duplicate tensors. — 102 tests and nine archived headers passed. Truncation, duplicate entries, wrong shards and invalid spans rejected.
 - [x] **T155** *(DONE)* Compare names, shapes and dtype with independent expected tensors. Check real archived headers and synthetic missing, transposed and mixed precision controls. — 21 tests passed. Two archived headers matched 1,287 framework parameters, with three extra names retained separately.
-- [ ] **T156** *(TODO)* Reconcile storage bytes, aliases, unique parameters, buffers and quantization auxiliaries by scope. Exercise partial coverage and a wrong byte count.
+- [x] **T156** *(DONE)* Reconcile storage bytes, aliases, unique parameters, buffers and quantization auxiliaries by scope. Exercise partial coverage and a wrong byte count. — 22 tests passed. A one-byte error fails and partial headers leave unique counts unknown.
 - [ ] **T157** *(TODO)* Replay config, framework and checkpoint evidence together. Preserve contradictions, report unavailable sources, and document reproducible offline verification without promoting unobserved weights.
 
 ### P11 · P0 · Strict checks and coverage

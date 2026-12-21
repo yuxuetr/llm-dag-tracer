@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **7/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
+**Progress** — **8/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -331,7 +331,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 ### P10 · P0 · Identity and checkpoint evidence
 
 - [x] **T152** *(DONE)* Bind declared normalized config and raw file hashes independently. Reject changed content, duplicate keys and wrong digest origins. Exercise whitespace-only changes. — 51 tests per build including escaped duplicate keys, raw whitespace and wrong normalized digests.
-- [ ] **T153** *(TODO)* Bind model ID and immutable revision to an independent source lock. Distinguish captured, archived and missing revisions. Reject wrong repositories, mutable labels and conflicting revisions.
+- [x] **T153** *(DONE)* Bind model ID and immutable revision to an independent source lock. Distinguish captured, archived and missing revisions. Reject wrong repositories, mutable labels and conflicting revisions. — 20 tests passed, including wrong repo, mutable ref, stale pin and captured revision.
 - [ ] **T154** *(TODO)* Inspect local Safetensors headers and index entries without loading payloads. Bound reads, validate shard membership and offsets, and reject truncated metadata or duplicate tensors.
 - [ ] **T155** *(TODO)* Compare names, shapes and dtype with independent expected tensors. Check real archived headers and synthetic missing, transposed and mixed precision controls.
 - [ ] **T156** *(TODO)* Reconcile storage bytes, aliases, unique parameters, buffers and quantization auxiliaries by scope. Exercise partial coverage and a wrong byte count.

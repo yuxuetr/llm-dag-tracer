@@ -12,7 +12,7 @@ use crate::TracerError;
 use crate::schema::{
   BufferStats, CheckpointWeightStatus, ExportStrategy, ExtraLayerStat, GenerationInfo, Granularity,
   GraphIr, KvCacheKind, NodeKind, ParamBreakdown, PreprocessorInfo, RepoKind, SCHEMA_VERSION,
-  SafetensorsAudit, SafetensorsDtypeStat, TokenizerInfo, TraceMode, WeightSpec,
+  SafetensorsAudit, SafetensorsDtypeStat, Seq2SeqParams, TokenizerInfo, TraceMode, WeightSpec,
 };
 
 /// Namespace segment prefixes recognized as representative folded transformer/block layer stacks.
@@ -189,6 +189,8 @@ pub struct AtlasGraphDigest {
   pub param_breakdown: Option<ParamBreakdown>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub buffers: Option<BufferStats>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub seq2seq_params: Option<Seq2SeqParams>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub max_position_embeddings: Option<usize>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -572,6 +574,7 @@ pub fn build_atlas_summary(
         active_param_count_incl_embedding: ir.summary.active_param_count_incl_embedding,
         param_breakdown: ir.summary.param_breakdown.clone(),
         buffers: ir.summary.buffers.clone(),
+        seq2seq_params: ir.summary.seq2seq_params.clone(),
         max_position_embeddings: ir.model.max_position_embeddings,
         rope_theta: ir.model.rope_theta,
         rope_scaling: ir.model.rope_scaling.clone(),
@@ -822,6 +825,7 @@ mod tests {
         full_param_count: 16384,
         full_param_bytes: 32768,
         buffers: None,
+        seq2seq_params: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
         param_breakdown: None,

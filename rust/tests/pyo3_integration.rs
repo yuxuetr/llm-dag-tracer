@@ -132,6 +132,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "active_param_count_incl_embedding",
         "param_breakdown",
         "buffers",
+        "seq2seq_params",
         "kv_cache",
         "estimated_quantized_param_bytes",
         "actual_checkpoint_bytes",
@@ -313,6 +314,17 @@ fn json_schema_matches_rust_contract_exactly() {
     (
       "SafetensorsDtypeStat",
       &["dtype", "tensor_count", "param_count", "bytes"][..],
+    ),
+    (
+      "Seq2SeqParams",
+      &[
+        "encoder",
+        "decoder",
+        "shared",
+        "shared_names",
+        "parent_only",
+        "unique",
+      ][..],
     ),
     (
       "TensorSpec",

@@ -623,6 +623,17 @@ class BufferStats(BaseModel):
   non_persistent_bytes: int
 
 
+class Seq2SeqParams(BaseModel):
+  """Full parent inventory from one decoder trace, independent of execution mode."""
+
+  encoder: int
+  decoder: int
+  shared: int
+  shared_names: list[str]
+  parent_only: int
+  unique: int
+
+
 class GraphSummary(BaseModel):
   """Aggregate graph, parameter, and operator statistics."""
 
@@ -637,6 +648,7 @@ class GraphSummary(BaseModel):
   active_param_count_incl_embedding: int | None = None
   param_breakdown: ParamBreakdown | None = None
   buffers: BufferStats | None = None
+  seq2seq_params: Seq2SeqParams | None = None
   kv_cache: KvCacheSummary | None = None
   estimated_quantized_param_bytes: int | None = None
   actual_checkpoint_bytes: int | None = None

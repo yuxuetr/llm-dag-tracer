@@ -12,6 +12,16 @@ FIXTURES = Path(__file__).parent / "fixtures" / "upstream"
 
 # https://huggingface.co/{repo}/resolve/{revision}/config.json
 SOURCES = {
+  "bart-base": (
+    "facebook/bart-base",
+    "aadd2ab0ae0c8268c7c9693540e9904811f36177",
+    "c4022c931216afcb778991477332e5312aca8be478027ee3a8bf34b7004c44e2",
+  ),
+  "t5-small": (
+    "google-t5/t5-small",
+    "df1b051c49625cf57a3d0d8d3863ed4d13564fe4",
+    "530e25060e3a8d5f7b0fcf53bfea9f3601165161f3b1914676e98d97cf07bcf1",
+  ),
   "bge-m3": (
     "BAAI/bge-m3",
     "5617a9f61b028005a4858fdac845db406aefb181",
@@ -508,3 +518,105 @@ def test_folded_inventory_matches_every_upstream_layer(
     assert actual == expected
     assert prepared.full_param_count == sum(p.numel() for p in upstream.parameters())
     assert prepared.full_param_bytes == sum(p.nbytes for p in upstream.parameters())
+
+
+@pytest.mark.parametrize(
+  "name,cls,unique,shared,output,width",
+  [
+    ("bart-base", tf.BartModel, 139_420_416, 38_603_520, "last_hidden_state", 768),
+    ("t5-small", tf.T5ForConditionalGeneration, 60_506_624, 16_449_536, "logits", 32_128),
+  ],
+)
+def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> None:
+  from llm_dag_tracer import trace_components
+
+  raw = public_config(name)
+  with torch.device("meta"):
+    model = cls(cls.config_class.from_dict(raw.copy()))
+    model.tie_weights()
+  assert model.get_encoder().embed_tokens.weight is model.get_decoder().embed_tokens.weight
+  assert sum(p.numel() for p in model.parameters()) == unique
+  enc_count = sum(p.numel() for p in model.get_encoder().parameters())
+  dec_count = sum(p.numel() for p in model.get_decoder().parameters())
+  names = sorted(
+    n
+    for n, p in model.named_parameters(remove_duplicate=False)
+    if p is model.get_encoder().embed_tokens.weight
+  )
+  for fold in (True, False):
+    enc, dec = trace_components(raw, seq_len=8, fold_layers=fold, enrich=False)
+    assert dec.model.resolved_class == cls.__name__
+    assert {o.name: o.shape for o in dec.outputs} == {output: [1, 8, width]}
+    assert enc.summary.full_param_count == enc_count
+    assert dec.summary.full_param_count == dec_count
+    assert enc.summary.seq2seq_params is None
+    counts = dec.summary.seq2seq_params
+    assert counts.encoder == enc_count
+    assert counts.decoder == dec_count
+    assert counts.shared == shared
+    assert counts.shared_names == names
+    assert counts.parent_only == 0
+    assert counts.unique == unique == enc_count + dec_count - shared
+
+
+def test_untied_seq2seq_parent_keeps_unused_and_equal_shape_weights() -> None:
+  from llm_dag_tracer import extract_bundle
+
+  raw = public_config("bart-base")
+  raw.update(tie_word_embeddings=False, architectures=["BartForConditionalGeneration"])
+  with torch.device("meta"):
+    model = tf.BartForConditionalGeneration(tf.BartConfig.from_dict(raw.copy()))
+    model.tie_weights()
+  weights = [
+    model.model.shared.weight,
+    model.get_encoder().embed_tokens.weight,
+    model.get_decoder().embed_tokens.weight,
+    model.lm_head.weight,
+  ]
+  assert len({id(w) for w in weights}) == 4
+  assert len({w.shape for w in weights}) == 1
+  unique = sum(p.numel() for p in model.parameters())
+  bundle = extract_bundle(
+    raw,
+    modes=("prefill", "decode"),
+    component="decoder",
+    seq_len=8,
+    enrich=False,
+    include_model_explorer=False,
+  )
+  summaries = [json.loads(ir)["summary"] for ir in bundle["irs_json"]]
+  assert len(summaries) == 2
+  for summary in summaries:
+    counts = summary["seq2seq_params"]
+    assert counts["shared"] == 0 and counts["shared_names"] == []
+    assert counts["parent_only"] == model.model.shared.weight.numel()
+    assert counts["decoder"] == summary["full_param_count"]
+    assert counts["unique"] == unique == 255_230_976
+    assert summary["param_breakdown"]["output_head"] == model.lm_head.weight.numel()
+
+
+def test_untied_t5_encoder_excludes_parent_only_embedding() -> None:
+  from llm_dag_tracer import trace_components
+
+  cfg = tf.T5Config.from_dict(public_config("t5-small"))
+  # T5's config constructor interprets a raw false as a decoder scaling flag.
+  cfg.tie_word_embeddings = False
+  with torch.device("meta"):
+    parent = tf.T5ForConditionalGeneration(cfg)
+    parent.tie_weights()
+  enc, dec = trace_components(cfg, seq_len=8, enrich=False)
+  counts = dec.summary.seq2seq_params
+  assert counts.shared == 0
+  assert counts.parent_only == parent.shared.weight.numel()
+  assert counts.encoder == sum(p.numel() for p in parent.get_encoder().parameters())
+  assert enc.summary.full_param_count == counts.encoder
+  assert counts.unique == sum(p.numel() for p in parent.parameters())
+
+
+def test_bart_unsupported_decoder_declaration_fails() -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = public_config("bart-base")
+  raw["architectures"] = ["BartForSequenceClassification"]
+  with pytest.raises(ValueError, match="BartForSequenceClassification"):
+    prepare_meta_model(raw, component="decoder")

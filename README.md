@@ -234,6 +234,21 @@ returns one discriminator logit per token. Ambiguous or unsupported declared
 text heads fail explicitly. Without a declaration, the legacy head selection
 remains available and warns for families with masked-language heads.
 
+### Encoder and decoder parameter totals
+
+For BART and T5 backbones and conditional generation models, read
+`summary.seq2seq_params.unique` from a decoder graph for the complete parent count.
+The decoder trace retains the encoder, so the tracer can compare parameter
+identity and report `shared_names` on the same parent. The identity is
+`unique = encoder + decoder - shared + parent_only`. Each component keeps its
+own `summary.full_param_count`. Read the parent total once across prefill and
+decode. An absent inventory leaves the parent count unverified.
+
+For example, BART Base shares 38,603,520 parameters across its two components
+and has 139,420,416 unique parameters. Its declared `BartModel` returns decoder
+hidden states. T5 Small shares 16,449,536 parameters and has 60,506,624 unique
+parameters including its tied vocabulary projection.
+
 ### Sentence embedding scope
 
 Repository tracing recognizes a declarative Sentence Transformers pipeline with

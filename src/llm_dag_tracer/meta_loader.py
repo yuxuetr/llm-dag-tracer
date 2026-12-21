@@ -55,6 +55,7 @@ from llm_dag_tracer.schema import (
   ModelMetadata,
   ParamBreakdown,
   QuantizationInfo,
+  Seq2SeqParams,
   TraceMode,
   find_folded_layer_segment,
   lookup_folded_repeat,
@@ -1922,6 +1923,30 @@ def compute_param_stats(
   )
 
 
+def _seq2seq_params(
+  parent: nn.Module,
+  decoder_targets: Sequence[nn.Module | tuple[str, nn.Module]],
+  traced_count: int,
+  full_count: int,
+) -> Seq2SeqParams:
+  # BART and T5 keep the full encoder when only the decoder depth is reduced.
+  # Inspect aliases within that one parent. IDs from a separate trace cannot match.
+  sizes = {id(p): p.numel() for p in parent.parameters()}
+  encoder = {id(p) for p in parent.get_encoder().parameters()}
+  decoder = {id(p) for _, m in _named_targets(decoder_targets) for p in m.parameters()}
+  shared = encoder & decoder
+  return Seq2SeqParams(
+    encoder=sum(sizes[i] for i in encoder),
+    decoder=full_count,
+    shared=sum(sizes[i] for i in shared),
+    shared_names=sorted(
+      name for name, p in parent.named_parameters(remove_duplicate=False) if id(p) in shared
+    ),
+    parent_only=sum(sizes[i] for i in sizes.keys() - encoder - decoder),
+    unique=sum(sizes.values()) + full_count - traced_count,
+  )
+
+
 def _to_json_primitive(val: Any) -> Any:
   if val is None or isinstance(val, (bool, int, float, str)):
     return val
@@ -3515,6 +3540,7 @@ class PreparedModel:
   root_config: PretrainedConfig | None = None
   param_breakdown: ParamBreakdown | None = None
   buffers: BufferStats | None = None
+  seq2seq_params: Seq2SeqParams | None = None
 
 
 def _resolve_kv_head_dims(
@@ -3981,6 +4007,9 @@ def prepare_meta_model(
             enc_model_opt = enc_sub.eval()
         model = enc_model_opt
       param_targets = model
+      if isinstance(model, T5EncoderModel) and _is_generic_seq2seq_config(root_cfg):
+        # An untied wrapper also owns shared.weight outside the encoder stack.
+        param_targets = [("encoder", model.encoder)]
     elif is_seq2seq_decoder:
       if _is_t5_family_config(traced_cfg):
         traced_cfg._attn_implementation = "eager"
@@ -3994,6 +4023,17 @@ def prepare_meta_model(
         if prefer_speech
         else (AutoModelForSeq2SeqLM, AutoModelForSpeechSeq2Seq, AutoModel)
       )
+      if traced_cfg.model_type in ("bart", "t5") and traced_cfg.architectures:
+        from transformers.models.auto import modeling_auto as mappings
+
+        mt = traced_cfg.model_type
+        declared = set(_iter_mapping_class_names(traced_cfg.architectures))
+        if declared == {mappings.MODEL_MAPPING_NAMES[mt]}:
+          dec_auto_order = (AutoModel,)
+        elif declared == {mappings.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES[mt]}:
+          dec_auto_order = (AutoModelForSeq2SeqLM,)
+        else:
+          raise ValueError(f"Unsupported {mt} decoder architectures: {traced_cfg.architectures}")
       dec_model_opt: nn.Module | None = None
       dec_last_exc: ValueError | None = None
       for auto_cls in dec_auto_order:
@@ -4207,6 +4247,14 @@ def prepare_meta_model(
     )
 
   if is_seq2seq_decoder:
+    parent_counts = None
+    decoder_output = "logits"
+    if type(model).__name__ in (
+      "BartModel", "BartForConditionalGeneration", "T5Model", "T5ForConditionalGeneration"
+    ):
+      parent_counts = _seq2seq_params(model, dec_subs, traced_count, full_count)
+      if len(dec_subs) == 1:
+        decoder_output = "last_hidden_state"
     if is_audio_seq2seq_decoder:
       max_src = _scalar_int(getattr(traced_cfg, "max_source_positions", 1500), 1500)
       nb_frames = _positive_int_from_dict(preprocessor_config, "nb_max_frames")
@@ -4240,7 +4288,8 @@ def prepare_meta_model(
       wrapper=Seq2SeqDecoderWrapper(model),
       example_inputs=(dec_ids, enc_states),
       input_names=["decoder_input_ids", "encoder_hidden_states"],
-      output_names=["logits"],
+      output_names=[decoder_output],
+      seq2seq_params=parent_counts,
       metadata=metadata,
       folding=folding,
       traced_param_count=traced_count,

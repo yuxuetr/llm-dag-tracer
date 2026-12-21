@@ -1218,6 +1218,7 @@ def _extract_graph_ir(
     active_param_count_incl_embedding=active_incl_emb,
     param_breakdown=prepared.param_breakdown,
     buffers=prepared.buffers,
+    seq2seq_params=prepared.seq2seq_params,
     kv_cache=kv_cache,
     estimated_quantized_param_bytes=prepared.estimated_quantized_param_bytes,
     traced_flops=traced_flops,

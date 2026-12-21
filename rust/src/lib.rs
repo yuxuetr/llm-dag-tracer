@@ -32,8 +32,8 @@ pub use schema::{
   ExtraLayerStat, GenerationInfo, Granularity, GraphIr, GraphSummary, KvCacheKind, KvCacheSummary,
   LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind, OpNode, ParamBreakdown,
   PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION, SafetensorsAudit,
-  SafetensorsDtypeStat, TensorRole, TensorSpec, TokenizerInfo, TraceConfig, TraceMode, WeightKind,
-  WeightSpec,
+  SafetensorsDtypeStat, Seq2SeqParams, TensorRole, TensorSpec, TokenizerInfo, TraceConfig,
+  TraceMode, WeightKind, WeightSpec,
 };
 
 #[cfg(feature = "pyo3")]

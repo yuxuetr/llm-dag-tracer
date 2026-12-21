@@ -739,6 +739,18 @@ pub struct BufferStats {
   pub non_persistent_bytes: u64,
 }
 
+/// Unique full parent parameters for a supported encoder-decoder model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seq2SeqParams {
+  pub encoder: u64,
+  pub decoder: u64,
+  pub shared: u64,
+  pub shared_names: Vec<String>,
+  pub parent_only: u64,
+  pub unique: u64,
+}
+
 /// Aggregate graph, parameter, and operator statistics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -758,6 +770,8 @@ pub struct GraphSummary {
   pub param_breakdown: Option<ParamBreakdown>,
   #[serde(default)]
   pub buffers: Option<BufferStats>,
+  #[serde(default)]
+  pub seq2seq_params: Option<Seq2SeqParams>,
   #[serde(default)]
   pub kv_cache: Option<KvCacheSummary>,
   #[serde(default)]
@@ -899,6 +913,19 @@ impl GraphIr {
         pb.total(),
         self.summary.full_param_count
       )));
+    }
+    if let Some(p) = &self.summary.seq2seq_params {
+      let components = u128::from(p.encoder) + u128::from(p.decoder) + u128::from(p.parent_only);
+      if self.model.component != "decoder"
+        || p.decoder != self.summary.full_param_count
+        || p.shared > p.encoder.min(p.decoder)
+        || (p.shared == 0) != p.shared_names.is_empty()
+        || components != u128::from(p.unique) + u128::from(p.shared)
+      {
+        return Err(TracerError::IntegrityViolation(
+          "summary.seq2seq_params must count shared parameters once in the parent".to_owned(),
+        ));
+      }
     }
     if let Some(excl) = self.summary.active_param_count_excl_embedding
       && excl > self.summary.full_param_count
@@ -1304,6 +1331,7 @@ mod tests {
         full_param_count: 65536,
         full_param_bytes: 131072,
         buffers: None,
+        seq2seq_params: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
         param_breakdown: None,
@@ -1484,6 +1512,7 @@ mod tests {
     sum_obj.remove("active_param_count_incl_embedding");
     sum_obj.remove("param_breakdown");
     sum_obj.remove("buffers");
+    sum_obj.remove("seq2seq_params");
     sum_obj.remove("kv_cache");
     let trace_obj = raw["trace"].as_object_mut().expect("trace object");
     trace_obj.remove("tracer_version");
@@ -1521,6 +1550,7 @@ mod tests {
     assert_eq!(decoded.summary.active_param_count_incl_embedding, None);
     assert_eq!(decoded.summary.param_breakdown, None);
     assert_eq!(decoded.summary.buffers, None);
+    assert_eq!(decoded.summary.seq2seq_params, None);
     assert_eq!(decoded.summary.kv_cache, None);
     let sf = decoded
       .enrichment
@@ -1557,6 +1587,25 @@ mod tests {
       .validate_invariants()
       .expect_err("non-conserving full_flops must fail");
     assert!(err.to_string().contains("full_flops"));
+  }
+
+  #[test]
+  fn seq2seq_parent_count_excludes_shared_parameters_once() {
+    let mut ir = sample_ir();
+    ir.model.component = "decoder".to_owned();
+    let decoder = ir.summary.full_param_count;
+    ir.summary.seq2seq_params = Some(Seq2SeqParams {
+      encoder: 128,
+      decoder,
+      shared: 64,
+      shared_names: vec!["encoder.embedding".into(), "decoder.embedding".into()],
+      parent_only: 16,
+      unique: decoder + 80,
+    });
+    ir.validate_invariants().expect("one shared embedding");
+    let counts = ir.summary.seq2seq_params.as_mut().expect("parent");
+    counts.unique += counts.shared;
+    assert!(ir.validate_invariants().is_err());
   }
 
   #[test]

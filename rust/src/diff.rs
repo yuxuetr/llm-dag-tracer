@@ -723,6 +723,7 @@ mod tests {
         full_param_count: 2000,
         full_param_bytes: 4000,
         buffers: None,
+        seq2seq_params: None,
         active_param_count_excl_embedding: None,
         active_param_count_incl_embedding: None,
         param_breakdown: Some(ParamBreakdown {

@@ -969,8 +969,11 @@ def _get_num_layers(config: PretrainedConfig) -> int:
   return fallback
 
 
+_EXPERT_COUNTS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
+
+
 def _get_num_experts(config: PretrainedConfig) -> int | None:
-  for attr in ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts"):
+  for attr in _EXPERT_COUNTS:
     val = _safe_cfg_int(config, attr)
     if val is not None and val > 0:
       return val
@@ -987,8 +990,13 @@ def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
     "moe_k",
   ):
     val = _safe_cfg_int(config, attr)
-    if val is not None and val > 0:
-      return val
+    if val is not None:
+      for count_key in _EXPERT_COUNTS:
+        experts = _safe_cfg_int(config, count_key)
+        if experts is not None and not 1 <= val <= experts:
+          raise ValueError(f"Invalid {attr}={val} for {count_key}={experts}.")
+      if val > 0:
+        return val
   return None
 
 
@@ -1196,6 +1204,12 @@ def plan_layer_folding(
     num_layers = raw_count if isinstance(raw_count, int) and raw_count > 0 else 0
   else:
     num_layers = _get_num_layers(config)
+  # Reject inconsistent original schedules before a representative can hide the error.
+  if layer_attr is None:
+    schedule = _safe_cfg_getattr(config, "layer_types")
+    if isinstance(schedule, (list, tuple)) and num_layers and len(schedule) != num_layers:
+      raise ValueError(f"layer_types has {len(schedule)} entries for {num_layers} layers.")
+  _get_num_experts_per_tok(config)
   if num_layers <= 0:
     return traced_cfg, LayerFoldingInfo(
       folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
@@ -1881,6 +1895,7 @@ def _config_sources(
   cfg: PretrainedConfig,
   raw: dict[str, Any] | None,
   dtype_override: str | None,
+  root: PretrainedConfig | None,
 ) -> dict[str, str]:
   """Attribute only fields with an effective scalar or structured value."""
   aliases = {
@@ -1893,6 +1908,33 @@ def _config_sources(
     "quantization": ("quantization_config",),
     "rope_scaling": ("rope_parameters",),
   }
+  prefix = ""
+  parent = raw
+  if raw is not None and root is not None and type(root) is not type(cfg):
+    # Select an unambiguous nested scope. Never attribute a child default to a sibling.
+    matches = []
+    for container in ("", "thinker_config", "vlm_config"):
+      obj = getattr(root, container, None) if container else root
+      data = raw.get(container) if container else raw
+      if not isinstance(obj, PretrainedConfig) or not isinstance(data, dict):
+        continue
+      for name, sub in data.items():
+        if isinstance(sub, dict) and type(vars(obj).get(name)) is type(cfg):
+          matches.append((f"{container + '.' if container else ''}{name}.", sub))
+    prefix, raw = matches[0] if len(matches) == 1 else ("", None)
+
+  scoped: dict[str, tuple[str, ...]] = {}
+  if metadata.component == "decoder":
+    if _safe_cfg_int(cfg, "decoder_attention_heads") is not None:
+      scoped["num_attention_heads"] = ("decoder_attention_heads",)
+      scoped["num_key_value_heads"] = ("decoder_key_value_heads", "decoder_attention_heads")
+    if _safe_cfg_int(cfg, "decoder_ffn_dim") is not None:
+      scoped["intermediate_size"] = ("decoder_ffn_dim",)
+    if attr := _seq2seq_decoder_layer_attr(cfg):
+      scoped["num_hidden_layers"] = (attr,)
+  aliases["max_position_embeddings"] += (
+    "max_target_positions" if metadata.component == "decoder" else "max_source_positions",
+  )
   sources: dict[str, str] = {}
   for field in (
     *_DIMENSIONS,
@@ -1908,13 +1950,18 @@ def _config_sources(
     source = "config"
     if raw is not None:
       keys = (field, cfg.attribute_map.get(field, field), *aliases.get(field, ()))
+      keys = scoped.get(field, keys)
       key = next((k for k in keys if raw.get(k) is not None), None)
-      source = f"declared:{key}" if key else "default"
+      source = f"declared:{prefix}{key}" if key else "default"
+      if prefix and parent and not key and field in ("dtype", "quantization"):
+        inherited = next((k for k in keys if parent.get(k) is not None), None)
+        if inherited:
+          source = f"declared:{inherited}"
       if field == "rope_theta":
         for group in ("rope_parameters", "rope_scaling"):
           values = raw.get(group)
           if isinstance(values, dict) and values.get("rope_theta") == metadata.rope_theta:
-            source = f"declared:{group}.rope_theta"
+            source = f"declared:{prefix}{group}.rope_theta"
             break
     sources[field] = source
   if dtype_override is not None:
@@ -1953,12 +2000,18 @@ def build_model_metadata(
     original_config, "d_kv"
   )
   derived: set[str] = set()
+  # MLA stores only the rotary width in head_dim. Query projections span both portions.
+  nope = _safe_cfg_int(original_config, "qk_nope_head_dim")
+  rotary = _safe_cfg_int(original_config, "qk_rope_head_dim")
+  if nope is not None and rotary is not None:
+    head_dim = nope + rotary
+    derived.add("head_dim")
   if head_dim is None and hidden_size and num_heads and hidden_size % num_heads == 0:
     head_dim = hidden_size // num_heads
     derived.add("head_dim")
 
   num_kv_heads = (
-    num_heads
+    (_safe_cfg_int(original_config, "decoder_key_value_heads") or num_heads)
     if is_decoder_subcomponent and dec_heads is not None
     else _safe_cfg_int(original_config, "num_key_value_heads")
   )
@@ -1976,9 +2029,7 @@ def build_model_metadata(
   else:
     num_layers = _get_num_layers(original_config) or None
   raw_layer_types = _safe_cfg_getattr(original_config, "layer_types", None)
-  layer_types = (
-    [str(x) for x in raw_layer_types] if isinstance(raw_layer_types, list) else []
-  )
+  layer_types = [str(x) for x in raw_layer_types] if isinstance(raw_layer_types, list) else []
   if quantization is None:
     quantization = extract_quantization_info(original_config, root_config)
 
@@ -2004,7 +2055,9 @@ def build_model_metadata(
     or _safe_cfg_int(original_config, "n_positions")
     or _safe_cfg_int(original_config, "max_sequence_length")
     or _safe_cfg_int(original_config, "seq_length")
-    or (_safe_cfg_int(original_config, "max_target_positions") if is_decoder_subcomponent else None)
+    or _safe_cfg_int(
+      original_config, "max_target_positions" if is_decoder_subcomponent else "max_source_positions"
+    )
   )
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
@@ -2043,10 +2096,9 @@ def build_model_metadata(
     layer_types=layer_types,
     quantization=quantization,
   )
-  # A parent's declarations cannot establish the origin of a nested field.
-  if root_config is not None and type(root_config) is not type(original_config):
-    raw_config = None
-  metadata.config_sources = _config_sources(metadata, original_config, raw_config, dtype_override)
+  metadata.config_sources = _config_sources(
+    metadata, original_config, raw_config, dtype_override, root_config
+  )
   for key in derived:
     metadata.config_sources[key] = "derived"
   return metadata

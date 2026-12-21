@@ -227,3 +227,115 @@ def test_null_and_nested_rope_sources() -> None:
   assert m.rope_theta == 25000.0
   assert m.config_sources["rope_theta"] == "declared:rope_parameters.rope_theta"
   assert m.config_sources["dtype"] == "fallback"
+
+
+def test_asymmetric_whisper_scope_follows_actual_projections() -> None:
+  data = {
+    "model_type": "whisper",
+    "d_model": 64,
+    "encoder_layers": 2,
+    "decoder_layers": 3,
+    "encoder_ffn_dim": 128,
+    "decoder_ffn_dim": 192,
+    "encoder_attention_heads": 4,
+    "decoder_attention_heads": 8,
+    "max_source_positions": 48,
+    "max_target_positions": 96,
+  }
+  for side, heads, count, limit in [("encoder", 4, 2, 48), ("decoder", 8, 3, 96)]:
+    prep = prepare_meta_model(data, component=side)
+    m = prep.metadata
+    stack = prep.wrapper.m if side == "encoder" else prep.wrapper.m.model.decoder
+    first = stack.layers[0]
+    assert m.num_attention_heads == m.num_key_value_heads == heads
+    assert m.head_dim * heads == first.self_attn.q_proj.out_features == 64
+    assert m.intermediate_size == first.fc1.out_features == data[f"{side}_ffn_dim"]
+    assert m.num_hidden_layers == count
+    assert m.max_position_embeddings == limit
+    assert m.config_sources["num_attention_heads"] == f"declared:{side}_attention_heads"
+    assert m.config_sources["intermediate_size"] == f"declared:{side}_ffn_dim"
+    assert m.config_sources["num_hidden_layers"] == f"declared:{side}_layers"
+
+
+def test_nested_vision_audio_and_gqa_scopes() -> None:
+  cfg = {
+    "model_type": "qwen2_5_vl",
+    "torch_dtype": "bfloat16",
+    "vision_config": {"depth": 2, "hidden_size": 64, "num_heads": 4, "fullatt_block_indexes": [1]},
+    "text_config": {
+      "num_hidden_layers": 3,
+      "hidden_size": 128,
+      "num_attention_heads": 8,
+      "num_key_value_heads": 2,
+    },
+  }
+  vis = prepare_meta_model(cfg, component="vision")
+  txt = prepare_meta_model(cfg, component="text")
+  assert vis.metadata.num_hidden_layers == 2 and txt.metadata.num_hidden_layers == 3
+  assert vis.wrapper.m.blocks[0].attn.qkv.out_features == 3 * vis.metadata.hidden_size
+  assert vis.metadata.config_sources["num_hidden_layers"] == "declared:vision_config.depth"
+  attn = txt.wrapper.m.layers[0].self_attn
+  assert attn.k_proj.out_features == txt.metadata.num_key_value_heads * txt.metadata.head_dim == 32
+  assert attn.q_proj.out_features == txt.metadata.num_attention_heads * txt.metadata.head_dim == 128
+  assert txt.metadata.config_sources["dtype"] == "declared:torch_dtype"
+  audio = prepare_meta_model(
+    {
+      "model_type": "qwen2_audio",
+      "audio_config": {
+        "encoder_layers": 2,
+        "d_model": 96,
+        "encoder_attention_heads": 3,
+        "max_source_positions": 80,
+      },
+    },
+    component="audio",
+  )
+  assert audio.metadata.hidden_size == audio.wrapper.m.layers[0].self_attn.q_proj.out_features == 96
+  assert audio.metadata.max_position_embeddings == 80
+  assert audio.metadata.config_sources["hidden_size"] == "declared:audio_config.d_model"
+
+
+def test_mla_uses_full_query_width_and_preserves_compressed_cache() -> None:
+  prep = prepare_meta_model(tf.DeepseekV3Config(), mode="decode", cache_len=4)
+  attn = prep.wrapper.m.model.layers[0].self_attn
+  assert prep.metadata.head_dim == 192
+  assert prep.metadata.config_sources["head_dim"] == "derived"
+  assert attn.q_b_proj.out_features == prep.metadata.num_attention_heads * prep.metadata.head_dim
+  slots = dict(zip(prep.input_names, prep.example_inputs, strict=True))
+  assert slots["past_kv_latent_0"].shape[-1] == 512
+  assert slots["past_k_rope_0"].shape[-1] == 64
+
+
+def test_invalid_schedules_and_expert_counts_fail_before_folding() -> None:
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.Qwen3Config(num_hidden_layers=2)
+  cfg.layer_types = ["full_attention"]
+  with pytest.raises(ValueError, match="layer_types"):
+    plan_layer_folding(cfg)
+  for k in [0, -1, 5]:
+    moe = tf.Qwen3MoeConfig(num_experts=4, num_experts_per_tok=k, num_hidden_layers=2)
+    with pytest.raises(ValueError, match="num_experts_per_tok"):
+      plan_layer_folding(moe, fold_layers=False)
+  moe.num_experts_per_tok = 4
+  assert plan_layer_folding(moe)[1].folded
+
+
+def test_hybrid_schedule_with_explicit_head_dim_and_invalid_routing() -> None:
+  data = {
+    "model_type": "gemma3_text",
+    "hidden_size": 64,
+    "num_hidden_layers": 3,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "head_dim": 32,
+    "layer_types": ["sliding_attention", "sliding_attention", "full_attention"],
+  }
+  prep = prepare_meta_model(data)
+  attn = prep.wrapper.m.model.layers[0].self_attn
+  assert prep.metadata.layer_types == data["layer_types"]
+  assert prep.metadata.head_dim == 32 and attn.q_proj.out_features == 128
+  assert attn.k_proj.out_features == 64
+  assert [m.original_layer_indices for m in prep.folding.mappings] == [[0, 1], [2]]
+  with pytest.raises(ValueError, match="num_experts"):
+    prepare_meta_model(tf.Qwen3MoeConfig(num_experts=0, num_experts_per_tok=2))

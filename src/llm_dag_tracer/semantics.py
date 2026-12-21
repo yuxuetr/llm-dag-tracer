@@ -1,6 +1,7 @@
 """Conservative path checks on validated, operator-level GraphIR."""
 
 from collections.abc import Iterable
+from itertools import pairwise
 
 from .schema import GraphIR, OpNode
 
@@ -195,15 +196,60 @@ class _Paths:
       and any(banks <= self.ancestors(n, {top.id}) and ports(n) == {1} for n in factors)
     )
 
-  def injection(self) -> bool | None:
-    inputs = {n.label: n.id for n in self.nodes.values() if n.kind == "input"}
-    roles = ("inputs_embeds", "image_mask", "image_embeds")
-    if not all(k in inputs for k in roles):
+  def visual_merger(
+    self, inputs: dict[str, str], join: OpNode, image_token_id: int | None
+  ) -> bool | None:
+    if image_token_id is None or not {"input_ids", "pixel_values"} <= inputs.keys():
       return None
+    roles = []
+    for suffix in (
+      "patch_embed.proj.weight",
+      "blocks.0.attn.qkv.weight",
+      "blocks.0.attn.proj.weight",
+      "merger.ln_q.weight",
+      "merger.mlp.0.weight",
+      "merger.mlp.2.weight",
+      "language_model.embed_tokens.weight",
+      "language_model.layers.0.self_attn.q_proj.weight",
+    ):
+      matches = [n for name, n in self.by_weight.items() if name.endswith(suffix)]
+      if len(matches) != 1:
+        return None
+      roles.append(matches[0])
+    patch, qkv, out, norm, up, down, words, query = roles
+    if len(join.inputs) != 3 or len(self.parents(join)) != 3:
+      return False
+    text, mask, features = self.parents(join)
+    # An image and a video mask have identical shape. Verify the token
+    # comparison on the mask port, independently of the embedding lookup.
+    mask_branch = self.ancestors(mask, set())
+    comparisons = [self.nodes[i] for i in mask_branch if self.nodes[i].op == "aten.eq.Scalar"]
+    if len(comparisons) != 1 or "arg_1" not in comparisons[0].attrs:
+      return None
+    test = comparisons[0]
+    if test.attrs["arg_1"] != str(image_token_id) or self.parents(test) != [
+      self.nodes[inputs["input_ids"]]
+    ]:
+      return False
+    chain = [self.nodes[inputs["pixel_values"]], patch, qkv, out, norm, up, down, features]
+    return (
+      text.id == words.id
+      and inputs["input_ids"] in self.ancestors(words, set())
+      and all(a.id in self.ancestors(b, {a.id}) for a, b in pairwise(chain))
+      and join.id in self.ancestors(query, {join.id, words.id})
+    )
+
+  def injection(self, image_token_id: int | None) -> bool | None:
+    inputs = {n.label: n.id for n in self.nodes.values() if n.kind == "input"}
     joins = [n for n in self.nodes.values() if n.op == "aten.masked_scatter.default"]
     if len(joins) != 1:
       return None
     join = joins[0]
+    if "pixel_values" in inputs:
+      return self.visual_merger(inputs, join, image_token_id)
+    roles = ("inputs_embeds", "image_mask", "image_embeds")
+    if not all(k in inputs for k in roles):
+      return None
     if not any(
       join.id in self.ancestors(n, set())
       for w, n in self.by_weight.items()
@@ -217,7 +263,7 @@ class _Paths:
     )
 
 
-def check_paths(graph: GraphIR) -> dict[str, str]:
+def check_paths(graph: GraphIR, *, image_token_id: int | None = None) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
   paths = _Paths(graph)
   family = graph.model.model_type
@@ -243,7 +289,7 @@ def check_paths(graph: GraphIR) -> dict[str, str]:
       paths.attention(p + "encoder_attn.")
       for p in blocks("encoder_attn.q_proj.weight", family == "whisper")
     ),
-    "visual_injection": _status([paths.injection()]),
+    "visual_injection": _status([paths.injection(image_token_id)]),
     "qkv_rope": _status(
       paths.attention(p + "self_attn.")
       for p in blocks("self_attn.q_proj.weight", dense or family == "qwen3_moe")

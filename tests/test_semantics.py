@@ -147,6 +147,121 @@ def test_cross_attention():
   assert check_paths(ir)["cross_attention"] == "mismatch"
 
 
+def test_official_visual_merger_reaches_text_positions():
+  import torch
+  from transformers import Qwen2_5_VLConfig, Qwen2_5_VLModel
+  from transformers.modeling_outputs import BaseModelOutputWithPooling
+
+  from llm_dag_tracer.meta_loader import NaViTVisionWrapper
+  from llm_dag_tracer.tracer import trace_nn_module
+
+  class Joint(torch.nn.Module):
+    def __init__(self):
+      super().__init__()
+      cfg = Qwen2_5_VLConfig(
+        text_config={
+          "bos_token_id": 1,
+          "eos_token_id": 2,
+          "vocab_size": 128,
+          "hidden_size": 64,
+          "intermediate_size": 128,
+          "num_hidden_layers": 1,
+          "num_attention_heads": 4,
+          "num_key_value_heads": 2,
+          "rope_parameters": {
+            "rope_type": "default",
+            "rope_theta": 10000.0,
+            "mrope_section": [2, 3, 3],
+          },
+        },
+        vision_config={
+          "depth": 1,
+          "hidden_size": 32,
+          "intermediate_size": 64,
+          "num_heads": 4,
+          "out_hidden_size": 64,
+          "patch_size": 2,
+          "temporal_patch_size": 1,
+          "spatial_merge_size": 2,
+          "window_size": 8,
+          "fullatt_block_indexes": [0],
+        },
+        image_token_id=120,
+        video_token_id=121,
+        vision_start_token_id=122,
+        vision_end_token_id=123,
+      )
+      with torch.device("meta"):
+        self.m = Qwen2_5_VLModel(cfg).eval()
+      self.vision = NaViTVisionWrapper(self.m.visual, cfg.vision_config, torch.tensor([[1, 2, 4]]))
+
+    def forward(self, input_ids, pixel_values, position_ids):
+      # A static grid avoids data-dependent splits. Both the vision forward and
+      # the parent's actual placeholder mask and scatter stay in the export.
+      merged = self.vision(pixel_values)
+      image = BaseModelOutputWithPooling(pooler_output=(merged,))
+      return self.m(
+        input_ids=input_ids,
+        position_ids=position_ids,
+        mm_encoder_outputs={"image": image},
+        use_cache=False,
+      ).last_hidden_state
+
+  m = Joint()
+  with torch.device("meta"):
+    inputs = (
+      torch.empty((1, 6), dtype=torch.long),
+      torch.empty((8, 12)),
+      torch.empty((3, 1, 6), dtype=torch.long),
+    )
+  ir = trace_nn_module(
+    m,
+    inputs,
+    model_id="test/mini",
+    model_type="qwen2_5_vl",
+    input_names=["input_ids", "pixel_values", "position_ids"],
+    seq_len=6,
+    granularity="aten",
+  )
+
+  def status():
+    return check_paths(ir, image_token_id=120)["visual_injection"]
+
+  assert ir.outputs[0].shape == [1, 6, 64]
+  assert status() == "match"
+  assert check_paths(ir)["visual_injection"] == "unsupported"
+  assert check_paths(ir, image_token_id=121)["visual_injection"] == "mismatch"
+  separate = trace_nn_module(
+    m.vision, (inputs[1],), model_id="test/vision", input_names=["pixel_values"], granularity="aten"
+  )
+  assert check_paths(separate, image_token_id=120)["visual_injection"] == "unsupported"
+  scatter = next(n for n in ir.nodes if n.op == "aten.masked_scatter.default")
+  assert scatter.inputs[2].shape == [2, 64]
+  mask = parent(ir, scatter, 1)
+  other = next(
+    n
+    for n in ir.nodes
+    if n.op == mask.op and n.id != mask.id and n.outputs[0].shape == mask.outputs[0].shape
+  )
+  rewire(ir, scatter, 1, other)
+  assert status() == "mismatch"
+  rewire(ir, scatter, 1, mask)
+  text = parent(ir, scatter)
+  consumers = [
+    (n, i) for n in ir.nodes for i, t in enumerate(n.inputs) if t.source_node_id == scatter.id
+  ]
+  assert consumers
+  for node, port in consumers:
+    rewire(ir, node, port, text)
+  assert status() == "mismatch"
+  for node, port in consumers:
+    rewire(ir, node, port, scatter)
+  merger = next(n for n in ir.nodes if n.namespace.endswith("merger/mlp.2"))
+  first = next(n for n in ir.nodes if n.namespace.endswith("merger/mlp.0"))
+  rewire(ir, merger, 0, parent(ir, first))
+  assert status() == "mismatch"
+
+
 def test_observed_injection_boundary(dense):
   from llm_dag_tracer.schema import OpNode, TensorSpec
 

@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **3/20 engine tasks complete** (T180–T199), **2/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **4/20 engine tasks complete** (T180–T199), **2/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -411,7 +411,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 ### P16 · P0 · Trace source identity and checkpoint coverage
 
-- [ ] **T183** *(TODO)* Follow the same pinned config through loader, GraphIR, native export and both readers. Check repository, revision, raw bytes and normalized digest separately. A captured revision must survive. An archive-only pin or untrusted inline `_commit_hash` alone cannot establish capture.
+- [x] **T183** *(DONE)* Follow the same pinned config through loader, GraphIR, native export and both readers. Check repository, revision, raw bytes and normalized digest separately. A captured revision must survive. An archive-only pin or untrusted inline `_commit_hash` alone cannot establish capture. — Qwen3-8B cache revision b968826d survived with raw f7c4eadf and normalized fd4b10f2. Caller-supplied revisions ignored. Old and new readers passed. Both builds passed 274 tests each, Rust 78 CLI and 41 pure. All 15 regenerated raw hashes matched the archive.
 - [ ] **T184** *(TODO)* Exercise mixed component and mode exports with independently pinned headers. Reject a stale revision, swapped component and substituted digest. Preserve a config-only result when checkpoint evidence is absent.
 - [ ] **T185** *(TODO)* Extend the single-header verification path to a pinned shard set using existing index and header parsing. Require exact name, shape, dtype and shard membership. Test a missing or cross-revision shard, duplicate tensor and partial inventory without reading weight payloads.
 - [ ] **T186** *(TODO)* Reconcile config, official meta modules and header inventories on one dense and one sparse or tied case. Inject an equal-count tensor swap and a buffer misclassification. Document source-by-source coverage, including missing evidence, and replay the P15 controls.

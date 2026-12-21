@@ -1433,3 +1433,35 @@ def test_probe_repository_report_covers_all_repo_kinds(tmp_path: Path) -> None:
   sf_by_sub = {item["subdir"]: item for item in rep_diff["safetensors"]}
   assert sf_by_sub["transformer"]["total_bytes"] == 128
   assert sf_by_sub["vae"]["total_bytes"] == 64
+
+
+def test_header_offsets_and_shard_integrity(tmp_path: Path):
+  from llm_dag_tracer.repo_probe import _load_local_safetensors
+
+  f = tmp_path / "part.safetensors"
+  for offsets in [[1, 3], [-1, 1], [2, 1], [False, 2], [0]]:
+    data = json.dumps({"w": {"shape": [1], "dtype": "F16", "data_offsets": offsets}}).encode()
+    f.write_bytes(struct.pack("<Q", len(data)) + data)
+    with pytest.raises(ValueError, match="offset"):
+      read_local_safetensors_header(f)
+  f.write_bytes(struct.pack("<Q", 30) + b"{}")
+  with pytest.raises(ValueError, match="header length"):
+    read_local_safetensors_header(f)
+  _write_fake_safetensors(f, {"w": ("F16", [1], 2)})
+  (tmp_path / "config.json").write_text('{"model_type":"demo"}')
+  index = tmp_path / "model.safetensors.index.json"
+  for bad in ["../part.safetensors", "/tmp/part.safetensors"]:
+    index.write_text(json.dumps({"weight_map": {"w": bad}}))
+    with pytest.raises(ValueError, match="shard"):
+      _load_local_safetensors(probe_repository(tmp_path))
+  index.write_text(json.dumps({"weight_map": {"w": f.name, "v": "other.safetensors"}}))
+  assert not _load_local_safetensors(probe_repository(tmp_path)).all_shards_parsed
+  other = tmp_path / "other.safetensors"
+  _write_fake_safetensors(other, {"w": ("F16", [1], 2)})
+  with pytest.raises(ValueError, match="shard"):
+    _load_local_safetensors(probe_repository(tmp_path))
+  _write_fake_safetensors(other, {"v": ("F16", [1], 2)})
+  assert _load_local_safetensors(probe_repository(tmp_path)).all_shards_parsed
+  index.write_text('{"weight_map":{"w":"part.safetensors","w":"other.safetensors"}}')
+  with pytest.raises(ValueError, match="duplicate"):
+    _load_local_safetensors(probe_repository(tmp_path))

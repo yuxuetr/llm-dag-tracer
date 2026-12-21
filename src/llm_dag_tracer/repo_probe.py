@@ -45,6 +45,7 @@ from llm_dag_tracer.schema import (
   match_folded_layer_namespace,
   normalize_dtype,
   normalize_safetensors_dtype,
+  read_json_unique,
   tensor_bytes,
 )
 
@@ -865,7 +866,7 @@ def _parse_safetensors_header_bytes(
   shard_name: str,
   label: str,
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
-  parsed = json.loads(header_bytes.decode("utf-8"))
+  parsed = read_json_unique(header_bytes.decode("utf-8"))
   if not isinstance(parsed, dict):
     raise TypeError(f"Safetensors header in '{label}' must be a JSON object.")
 
@@ -875,28 +876,39 @@ def _parse_safetensors_header_bytes(
     metadata = {str(k): str(v) for k, v in raw_meta.items()}
 
   tensors: dict[str, _RawTensorHeader] = {}
+  spans = []
   for name, info in parsed.items():
-    if name == "__metadata__" or not isinstance(info, dict):
+    if name == "__metadata__":
       continue
+    if not name or not isinstance(info, dict):
+      raise ValueError("invalid tensor entry")
     offsets = info.get("data_offsets")
-    shape = info.get("shape", [])
-    dtype = str(info.get("dtype", "unknown"))
+    shape = info.get("shape")
+    dtype = info.get("dtype")
+    if not isinstance(shape, list) or any(type(d) is not int or d < 0 for d in shape):
+      raise ValueError(f"invalid shape for {name}")
+    if not isinstance(dtype, str) or not dtype:
+      raise ValueError(f"invalid dtype for {name}")
     if (
-      isinstance(offsets, list)
-      and len(offsets) == 2
-      and isinstance(offsets[0], int)
-      and isinstance(offsets[1], int)
-      and offsets[1] >= offsets[0]
+      not isinstance(offsets, list)
+      or len(offsets) != 2
+      or any(type(o) is not int for o in offsets)
+      or not 0 <= offsets[0] <= offsets[1] < 2**64
     ):
-      nbytes = offsets[1] - offsets[0]
-    else:
-      nbytes = 0
+      raise ValueError(f"invalid offsets for {name}")
+    spans.append(tuple(offsets))
+    nbytes = offsets[1] - offsets[0]
     tensors[name] = _RawTensorHeader(
       dtype=normalize_safetensors_dtype(dtype),
       shape=[int(d) for d in shape],
       nbytes=nbytes,
       shard=shard_name,
     )
+  cursor = 0
+  for start, end in sorted(spans):
+    if start != cursor:
+      raise ValueError("noncontiguous tensor offsets")
+    cursor = end
   return tensors, metadata
 
 
@@ -1047,10 +1059,23 @@ def _load_local_safetensors(
 
   index_name = _select_index_file(probe.files, clean_sub)
   if index_name is not None:
-    raw_index = json.loads((base_dir / index_name).read_text(encoding="utf-8"))
-    weight_map = {
-      str(k): str(v) for k, v in (raw_index.get("weight_map") or {}).items()
-    }
+    with (base_dir / index_name).open("rb") as index:
+      data = index.read(_MAX_SAFETENSORS_HEADER_BYTES + 1)
+    if len(data) > _MAX_SAFETENSORS_HEADER_BYTES:
+      raise ValueError("oversized Safetensors index")
+    raw_index = read_json_unique(data)
+    weight_map = raw_index.get("weight_map") if isinstance(raw_index, dict) else None
+    if not isinstance(weight_map, dict) or not weight_map:
+      raise ValueError("invalid weight_map")
+    for name, shard in weight_map.items():
+      if (
+        not name
+        or not isinstance(shard, str)
+        or Path(shard).name != shard
+        or not shard.endswith(".safetensors")
+        or "\\" in shard
+      ):
+        raise ValueError("invalid Safetensors shard")
     shard_names = sorted(set(weight_map.values()))
     tensors: dict[str, _RawTensorHeader] = {}
     format_meta: dict[str, str] = {}
@@ -1062,12 +1087,16 @@ def _load_local_safetensors(
       if not shard_path.is_file():
         continue
       shard_tensors, shard_meta = read_local_safetensors_header(shard_path)
+      if any(weight_map.get(name) != shard for name in shard_tensors):
+        raise ValueError(f"tensor outside its indexed shard {shard}")
       tensors.update(shard_tensors)
       if not format_meta and shard_meta:
         format_meta = shard_meta
       parsed_shards += 1
       parsed_shard_names.add(shard)
       files_loaded.append(f"{rel_prefix}{shard}")
+    if any(shard in parsed_shard_names and name not in tensors for name, shard in weight_map.items()):
+      raise ValueError("tensor missing from its indexed shard")
     return _RawSafetensorsData(
       sharded=True,
       num_shards=len(shard_names),

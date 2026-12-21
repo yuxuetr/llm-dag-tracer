@@ -1240,6 +1240,19 @@ def _is_non_uniform_layer_stack(
   return False
 
 
+def _gpt_neo_layer_types(config: PretrainedConfig) -> list[str]:
+  # Older GPT-Neo blocks select attention directly from attention_layers.
+  # Newer releases also use layer_types to choose the mask for each block.
+  kinds = {"global": "full_attention", "local": "sliding_attention"}
+  layers = config.attention_layers
+  if any(t not in kinds for t in layers):
+    raise ValueError("Unknown GPT-Neo attention_layers entry.")
+  expected = [kinds[t] for t in layers]
+  if getattr(config, "layer_types", expected) != expected:
+    raise ValueError("GPT-Neo layer_types disagrees with attention_layers.")
+  return expected
+
+
 def plan_layer_folding(
   config: PretrainedConfig,
   fold_layers: bool = True,
@@ -1253,6 +1266,9 @@ def plan_layer_folding(
   When `layer_attr` is provided (e.g. `"encoder_layers"` or `"decoder_layers"` on
   Whisper), only that specific stack attribute is read and folded.
   """
+  if getattr(config, "model_type", None) == "gpt_neo":
+    config = copy.copy(config)
+    config.layer_types = _gpt_neo_layer_types(config)
   traced_cfg = copy.deepcopy(config)
   if layer_attr is not None:
     raw_count = getattr(config, layer_attr, None)
@@ -1378,6 +1394,10 @@ def plan_layer_folding(
     ]
 
   orig_layer_types = _safe_cfg_getattr(config, "layer_types", None)
+  if getattr(config, "model_type", None) == "gpt_neo":
+    selected = [config.attention_layers[groups[k][0]] for k in order]
+    traced_cfg.attention_layers = selected
+    traced_cfg.attention_types = [[selected, 1]]
   if isinstance(orig_layer_types, list) and len(orig_layer_types) == num_layers:
     expected_lt = [str(orig_layer_types[groups[k][0]]) for k in order]
     if not _try_set_layer_sequence(traced_cfg, "layer_types", expected_lt):
@@ -2149,6 +2169,8 @@ def build_model_metadata(
   else:
     num_layers = _get_num_layers(original_config) or None
   raw_layer_types = _safe_cfg_getattr(original_config, "layer_types", None)
+  if original_config.model_type == "gpt_neo":
+    raw_layer_types = _gpt_neo_layer_types(original_config)
   layer_types = [str(x) for x in raw_layer_types] if isinstance(raw_layer_types, list) else []
   if quantization is None:
     quantization = extract_quantization_info(original_config, root_config)

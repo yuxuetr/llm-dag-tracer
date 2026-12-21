@@ -1151,3 +1151,28 @@ def test_multimodal_parent_inventory(cls, source, paths, excluded, total) -> Non
     )
   assert actual == expected
   assert sum(s.numel() for s in actual.values()) + sum(excluded.values()) == total
+
+
+def test_gpt_neo_attention_representatives_match_the_upstream_blocks() -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  data = public_config("gpt-neo-125m")
+  for pattern, repeats in [(["global", "local"], 6), (["global", "global", "local"], 4)]:
+    data["attention_types"] = [[pattern, repeats]]
+    data["attention_layers"] = pattern * repeats
+    with torch.device("meta"):
+      model = tf.GPTNeoForCausalLM(tf.GPTNeoConfig.from_dict(data))
+    actual = [block.attn.attention_type for block in model.transformer.h]
+    assert actual == data["attention_layers"]
+    prepared = prepare_meta_model(data)
+    assert prepared.metadata.layer_types == [
+      "sliding_attention" if t == "local" else "full_attention" for t in actual
+    ]
+    assert prepared.folding.traced_num_layers == 2
+    for group in prepared.folding.mappings:
+      block = prepared.wrapper.m.transformer.h[group.traced_layer_idx]
+      assert all(actual[i] == block.attn.attention_type for i in group.original_layer_indices)
+    assert prepared.full_param_count == sum(p.numel() for p in model.parameters())
+  data["layer_types"] = ["full_attention"] * 12
+  with pytest.raises(ValueError, match="attention_layers"):
+    prepare_meta_model(data)

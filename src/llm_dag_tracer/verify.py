@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
+
+from llm_dag_tracer.schema import read_json_unique
 
 # Read the source directly. A faulty export must not choose its own expected key.
 _DECLARATIONS = {
@@ -295,3 +299,22 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
       scaling.update(status="unknown", reason="missing_rope_setting")
     rows.append(scaling)
   return rows
+
+
+def bind_config(raw: bytes, doc: dict, raw_sha256: str | None = None) -> dict:
+  """Require the normalized declaration and any independently pinned original bytes."""
+  cfg = read_json_unique(raw)
+  if not isinstance(cfg, dict):
+    raise TypeError("config root must be an object")
+  identity = doc["identity"]
+  if identity.get("config_origin") != "declared":
+    raise ValueError("expected declared config digest")
+  original = hashlib.sha256(raw).hexdigest()
+  for expected in (raw_sha256, identity.get("raw_config_sha256")):
+    if expected is not None and original != expected:
+      raise ValueError("wrong raw config digest")
+  normalized = {k: v for k, v in cfg.items() if k not in {"_name_or_path", "_commit_hash"}}
+  data = json.dumps(normalized, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+  if hashlib.sha256(data).hexdigest() != identity.get("config_sha256"):
+    raise ValueError("wrong normalized config digest")
+  return cfg

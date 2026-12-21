@@ -61,6 +61,7 @@ from llm_dag_tracer.schema import (
   find_folded_layer_segment,
   lookup_folded_repeat,
   normalize_dtype,
+  read_json_unique,
   tensor_bytes,
   tensor_numel,
 )
@@ -337,7 +338,7 @@ def resolve_config_dtype(
 
 def config_dict_from_json(config_json: str, model_id: str | None = None) -> dict[str, Any]:
   """Keep original fields available to the raw JSON extraction APIs."""
-  data = json.loads(config_json)
+  data = read_json_unique(config_json)
   _model_type(data)
   if model_id:
     data["_name_or_path"] = model_id
@@ -479,7 +480,7 @@ def _load_config_with_source(
   if config_path.is_file() and config_path.suffix == ".json":
     if path.is_file():
       resolved_id = path.parent.name or path.stem
-    data = json.loads(config_path.read_text(encoding="utf-8"))
+    data = read_json_unique(config_path.read_text(encoding="utf-8"))
     _model_type(data)
     # Keep upstream dispatch for versioned config files and explicit remote-code opt-in.
     if not trust_remote_code and "configuration_files" not in data:
@@ -500,7 +501,7 @@ def _load_config_with_source(
       local_cfg = hf_hub_download(repo_id=source_str, filename="config.json", token=hf_token)
     except OSError:
       raise error from None
-    data = json.loads(Path(local_cfg).read_text(encoding="utf-8"))
+    data = read_json_unique(Path(local_cfg).read_text(encoding="utf-8"))
     if _model_type(data) in CONFIG_MAPPING:
       raise
     return _store_cfg(*_config_from_dict(data, resolved_id), data)

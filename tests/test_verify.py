@@ -215,3 +215,32 @@ def test_declaration_replay_rejects_wrong_or_lost_field(pair):
   doc["components"][0]["architecture"]["vocab_size"] = None
   with pytest.raises(AssertionError, match="vocab_size"):
     check_declarations(raw, doc)
+
+
+def test_bind_config(pair, tmp_path):
+  import hashlib
+
+  from llm_dag_tracer.meta_loader import load_config, load_config_json
+
+  cfg, doc = pair
+  raw = json.dumps(cfg).encode()
+  digest = hashlib.sha256(raw).hexdigest()
+  assert verify.bind_config(raw, doc, digest) == cfg
+  assert verify.bind_config(raw + b" ", doc) == cfg
+  with pytest.raises(ValueError, match="raw"):
+    verify.bind_config(raw + b" ", doc, digest)
+  with pytest.raises(ValueError, match="normalized"):
+    verify.bind_config(json.dumps(dict(cfg, hidden_size=1)).encode(), doc)
+  doc["identity"]["config_origin"] = "effective"
+  with pytest.raises(ValueError, match="declared"):
+    verify.bind_config(raw, doc)
+  duplicate = r'{"model_type":"qwen3","nested":{"a":1,"\u0061":2}}'
+  path = tmp_path / "config.json"
+  path.write_text(duplicate)
+  for call in (
+    lambda: verify.bind_config(duplicate.encode(), doc),
+    lambda: load_config(path),
+    lambda: load_config_json(duplicate),
+  ):
+    with pytest.raises(ValueError, match="duplicate"):
+      call()

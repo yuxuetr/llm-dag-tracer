@@ -6,6 +6,7 @@ directly from Python or deserialized in Rust (`serde`) via PyO3 FFI.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -78,6 +79,21 @@ _DTYPE_BYTES: dict[str, float] = {
   "int4": 0.5,
   "uint4": 0.5,
 }
+
+
+def read_json_unique(raw: bytes | str) -> Any:
+  """Do not let a later member silently overwrite a config, tensor or revision."""
+
+  def unique(items: list[tuple[str, Any]]) -> dict:
+    result = dict(items)
+    if len(result) != len(items):
+      raise ValueError("duplicate JSON key")
+    return result
+
+  def invalid(token: str) -> None:
+    raise ValueError(f"invalid JSON number {token}")
+
+  return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
 
 
 def normalize_dtype(dtype: Any) -> str:

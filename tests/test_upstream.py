@@ -364,6 +364,55 @@ def test_encoder_only_backbone_rejects_decode() -> None:
     prepare_meta_model(tf.BertConfig(architectures=["BertModel"]), mode="decode")
 
 
+def test_qwen3_decode_evidence_sources() -> None:
+  from llm_dag_tracer import trace_model
+
+  data = public_config("qwen3-8b")
+  ir = trace_model(data, mode="decode", seq_len=1, cache_len=13, enrich=False)
+  m = ir.model
+  assert m.source_revision is None and ir.enrichment is None
+  assert m.config_sources["config_sha256"] == "declared"
+  assert m.config_sha256 == "fd4b10f2795e3d106d9452f6b36aba1bc573c1a3a846f8968ae209cd0e191ce9"
+  assert m.config_sha256 != SOURCES["qwen3-8b"][2]
+  assert m.config_sources["resolved_class"] == "declared:architectures"
+  for field in (
+    "hidden_size",
+    "num_hidden_layers",
+    "vocab_size",
+    "num_attention_heads",
+    "head_dim",
+    "num_key_value_heads",
+    "intermediate_size",
+    "max_position_embeddings",
+    "rope_theta",
+    "activation",
+    "norm_eps",
+    "dtype",
+  ):
+    key = {"activation": "hidden_act", "norm_eps": "rms_norm_eps", "dtype": "torch_dtype"}.get(
+      field, field
+    )
+    assert getattr(m, field) == data[key]
+    assert m.config_sources[field] == f"declared:{key}"
+
+  with torch.device("meta"), torch.no_grad():
+    model = tf.Qwen3ForCausalLM(tf.Qwen3Config.from_dict(data)).eval().bfloat16()
+    cache = model(input_ids=torch.ones((1, 13), dtype=torch.long), use_cache=True).cache
+  assert m.resolved_class == type(model).__name__
+  assert ir.summary.full_param_count == sum(p.numel() for p in model.parameters())
+  assert (ir.outputs[0].name, ir.outputs[0].shape) == ("logits", [1, 1, data["vocab_size"]])
+  kv = ir.summary.kv_cache
+  sizes = [(layer.keys.numel() + layer.values.numel()) // 13 for layer in cache.layers]
+  assert kv.per_layer_elems_per_token == sizes == [2048] * 36
+  assert kv.total_elems_per_token == sum(sizes) == 73_728
+  assert kv.total_bytes_per_token == 147_456 and kv.fixed_state_bytes == 0
+
+  data.pop("architectures")
+  inferred = trace_model(data, seq_len=8, enrich=False).model
+  assert inferred.architectures == [] and inferred.resolved_class == m.resolved_class
+  assert inferred.config_sources["resolved_class"] == "inferred"
+
+
 def write_sentence_repo(root: Path, name: str, mode: str) -> None:
   """Pinned public backbone config, minimal declarative pipeline, no executable files."""
   data = public_config(name)
@@ -422,6 +471,11 @@ def test_sentence_pipeline_and_config_only_scope(
   assert raw.model.config_sources["resolved_class"] == "declared:architectures"
   assert "sentence_embedding" not in raw.model.config_sources
   if mode == "lasttoken":
+    assert ir.model.config_sources["resolved_class"] == "declared:modules.json"
+    assert ir.model.architectures == raw.model.architectures == ["Qwen3ForCausalLM"]
+    assert ir.model.config_sha256 == raw.model.config_sha256
+    assert ir.summary.full_param_count == 7_567_295_488
+    assert ir.enrichment.safetensors is None and raw.enrichment is None
     assert raw.outputs[0].name == "logits" and raw.outputs[0].shape == [1, 8, 151665]
     assert raw.summary.full_param_count == 8_188_515_328
   else:
@@ -519,8 +573,15 @@ def test_full_checkpoint_coverage_includes_first_and_last_k() -> None:
     for key, p in model.named_parameters()
   }
   raw = _RawSafetensorsData(
-    sharded=False, num_shards=1, parsed_shards=1, all_shards_parsed=True,
-    weight_map={}, tensors=tensors, index_total_size=None, format_metadata={}, files_loaded=[],
+    sharded=False,
+    num_shards=1,
+    parsed_shards=1,
+    all_shards_parsed=True,
+    weight_map={},
+    tensors=tensors,
+    index_total_size=None,
+    format_metadata={},
+    files_loaded=[],
   )
   ir = trace_model(public_config("qwen3-8b"), seq_len=8, enrich=False)
   assert ir.layer_folding.traced_num_layers == 1
@@ -765,6 +826,9 @@ def test_decode_inputs_match_upstream_cache_growth(cls, kind, options) -> None:
   folded = trace_model(cfg, mode="decode", cache_len=13, fold_layers=True, enrich=False)
   assert folded.summary.kv_cache == summary
   assert sizes[1] - sizes[0] == 8 * summary.total_bytes_per_token
+  if kind == "hybrid":
+    assert per_layer == [0, 64, 0, 64] and fixed == 5_632
+    assert [m.original_layer_indices for m in folded.layer_folding.mappings] == [[0, 2], [1, 3]]
 
 
 def test_uneven_expert_inventory_has_unknown_activity() -> None:
@@ -902,7 +966,9 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
   for fold in (True, False):
     enc, dec = trace_components(raw, seq_len=8, fold_layers=fold, enrich=False)
     assert enc.model.resolved_class == (
-      "T5EncoderModel" if cls is tf.T5ForConditionalGeneration else type(model.get_encoder()).__name__
+      "T5EncoderModel"
+      if cls is tf.T5ForConditionalGeneration
+      else type(model.get_encoder()).__name__
     )
     assert [(o.name, o.shape) for o in enc.outputs] == [
       ("last_hidden_state", list(result.encoder_last_hidden_state.shape))

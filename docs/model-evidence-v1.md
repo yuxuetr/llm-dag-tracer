@@ -103,6 +103,81 @@ on a different model or revision adds no evidence to this run.
   scope, each with its value and origin. Leave the resolved value null.
   Mixing unrelated models is an invalid input set and fails before this step.
 
+## Field and source matrix
+
+Expand `C` to `/components/0`, `A` to `C/architecture`, `T` to
+`C/traces/0` and `K` to `T/cache`. Replace array indices after sorting.
+Input names use GraphIR paths, with `m` for model, `s` for summary and
+`sf` for enrichment.safetensors. Braces enumerate sibling fields.
+R is required, O optional, B required inside its optional block.
+A nullable measurement marked unknown requires a reason in evidence.
+Omitted blocks assert nothing. Structural identifiers must be unambiguous.
+
+| Output pointer | GraphIR input | Unit | Scope | Need | Origin | Missing rule |
+| --- | --- | --- | --- | --- | --- | --- |
+| `/identity/model_id` | m.model_id | identifier | model | R | graph | null for private path or family alone |
+| `/identity/{source,source_revision}` | enrichment.source, m.source_revision | identifier | repository | O | graph | omit unsafe values, flag weak identity |
+| `/identity/config_sha256` | m.config_sha256 | SHA-256 | normalized root | R | graph | null if unavailable |
+| `/identity/config_origin` | m.config_sources.config_sha256 | declared/effective | normalized root | O | graph | omit without tag |
+| `/provenance/graph_ir_version` | schema_version | integer | graph set | R | graph | GraphIR v1 compatibility default |
+| `/provenance/{tracer_version,torch_version,transformers_version}` | trace.*_version | version | run | O | graph | omit, never substitute local install |
+| `C/id` | m.component | identifier | component | R | graph | v1 compatibility default text |
+| `C/model_type` | m.model_type | family | component | R | graph | reject invalid name |
+| `C/architectures` | m.architectures | class list | declaration | O | graph | empty list makes no head claim |
+| `C/resolved_class` | m.resolved_class and source tag | class | actual task | O | framework_model + selection | unknown if missing |
+| `A/{hidden_size,intermediate_size,head_dim}` | same m fields | channels | component | O | config_sources | unknown |
+| `A/{num_hidden_layers,num_attention_heads,num_key_value_heads}` | same m fields | layers or heads | component | O | config_sources | unknown, avoid copying Q to KV |
+| `A/{num_experts,num_experts_per_tok}` | same m fields | experts | router | O | config_sources | unknown unless inapplicable |
+| `A/{activation,norm_eps}` | m.activation, m.norm_eps | name, scalar | component | O | hidden_act, rms_norm_eps or aliases | unknown |
+| `A/{vocab_size,max_position_embeddings}` | same m fields | entries, positions | config | O | config_sources | unknown |
+| `A/{rope_theta,rope_scaling}` | same m fields | base, settings | config | O | config_sources | omit unavailable settings |
+| `C/layers/0/{stack,index,representative}` | layer_folding.mappings | stack, indices | original layer | B | derived from mapping | omit representative if unfolded |
+| `C/layers/0/type` | m.layer_types, mapping archetype | label | original layer | B | effective_config or graph | unknown |
+| `C/parameters/unique` | s.full_param_count | parameters | component | B | framework_model | reject missing count |
+| `C/parameters/{breakdown,buffers}` | s.param_breakdown, s.buffers | parameters, elements and bytes | component | O | framework_model | omit unmeasured inventory |
+| `C/parameters/{active_incl_embedding,active_excl_embedding,sparse_ple_params}` | s.active_param_count_*, s.sparse_ple_params | parameters | component per token | O | derived | unknown routing leaves activity unknown |
+| `/parent_parameters` | s.seq2seq_params | parameters | full parent | O | framework_model | omit without inventory |
+| `T/mode` | trace.mode | phase | trace | R | graph | v1 compatibility default prefill |
+| `T/{batch_size,seq_len,cache_len}` | trace.* | sequences, tokens, past tokens | trace | O | graph | unknown if omitted |
+| `T/{granularity,export_strategy,folded,dtype}` | trace.*, layer_folding.folded, m.dtype | settings | trace | O | graph, dtype source | unknown if omitted |
+| `T/{inputs,outputs}` | inputs, outputs | names, dimensions and dtype | trace boundary | O | graph | omit missing tensors |
+| `K/cache_kind` | s.kv_cache.cache_kind | layout | decode | B | graph | omit cache on prefill |
+| `K/per_layer_elems_per_token` | s.kv_cache and past inputs | elements/token/sequence | original layers | B | derived | unknown without ordering |
+| `K/{total_elems_per_token,total_bytes_per_token}` | s.kv_cache | elements or bytes/token/sequence | decode | B | derived | unknown without measurements |
+| `K/fixed_state_bytes` | s.kv_cache.fixed_state_bytes | bytes/sequence | decode | B | derived | unknown, preserve measured zero |
+| `T/compute/{traced_flops,full_flops}` | s.*_flops | FLOPs | trace, expanded | O | graph | unknown, mark limited coverage |
+| `T/compute/{traced_activation_bytes,full_activation_bytes}` | s.*_activation_bytes | bytes | trace, expanded | O | graph | unknown |
+| `T/weights/status` | weight_coverage_status() | coverage | component | B | graph | absent without sf |
+| `T/weights/{header_sha256,coverage}` | sf.header_sha256, sf.coverage | SHA-256, tensor counts | checkpoint, component | O | checkpoint_header | omit missing audit fields |
+| `T/weights/{total_bytes,dtype_breakdown}` | sf.total_bytes, sf.dtype_breakdown | storage bytes and counts | parsed shards | O | checkpoint_header | omit without headers |
+
+### Independent controls
+
+Run `pytest -q tests/test_upstream.py -k 'qwen3_decode_evidence or sentence_pipeline or decode_inputs_match'`.
+These [offline tests](../tests/test_upstream.py) use explicit framework classes on
+the meta device, pinned config bytes and a synthetic pooling declaration.
+
+* Qwen3-8B has width 4,096, FFN 12,288, Q/KV heads 32/8 and head dimension
+  128. The pre-folding config digest starts with `fd4b10f2`, the file hash
+  with `f7c4eadf`. Removing `architectures` selects the same class with
+  `inferred` origin. Its 8,190,735,360 parameters prove no header coverage.
+* Qwen3-Embedding-8B declares Qwen3ForCausalLM. Config alone yields
+  `logits [1, 8, 151665]` and 8,188,515,328 parameters. With
+  `declared:modules.json` and last-token pooling the same root digest yields
+  Qwen3Model, `sentence_embedding [2, 4096]` and 7,567,295,488 parameters.
+  The different batch sizes belong to these two probes.
+* The four-layer Qwen3.5 control has representatives [0, 2] and [1, 3].
+  At both 5 and 13 tokens the upstream tensors give [0, 64, 0, 64] elements
+  per token, 256 bytes/token plus 5,632 fixed bytes per sequence.
+
+GraphIR v1 alone cannot recover the original config bytes or file digest,
+a framework commit, the full pooling manifest, a complete inventory of
+untraced components, a reliable sliding-window cap for every layer, or
+unsupported operator costs. It cannot certify a published context window,
+numerical accuracy, benchmark results or release metadata. Keep external
+observations separate and leave missing claims open.
+
+
 ## Measurement rules
 
 | Field group | Comparison contract |

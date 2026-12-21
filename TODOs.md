@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **21/34 engine tasks complete** (T146–T179), **3/6 consumer tasks complete** (A7–A12).
+**Progress** — **22/34 engine tasks complete** (T146–T179), **3/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -351,7 +351,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T164** *(DONE)* Reconcile Qwen2.5-VL vision, projector and text inventories against the parent. A missing projector must prevent a complete claim. — Both builds passed five multimodal checks at 73,410,777,344 parent parameters. Removed merger and missing tower controls passed.
 - [x] **T165** *(DONE)* Exercise Whisper encoder, decoder, cross-attention and decode cache. Separate fixed encoder state from token growth. — 11 audio tests per build. Large v3 returned 81,920 elements per token, 245,760,000 fixed bytes and 1,543,490,560 unique parameters.
 - [x] **T166** *(DONE)* Validate Mamba and hybrid conv/recurrent state with two cache lengths and a wrong layer order. — Both builds matched four cache families at lengths 5 and 13. Mamba 130M uses 2,949,120 fixed bytes. Hybrid permutation rejected.
-- [ ] **T167** *(TODO)* Verify encoder, classifier, embedding and reranker selection for BERT/BGE controls. Reject mismatched output roles.
+- [x] **T167** *(DONE)* Verify encoder, classifier, embedding and reranker selection for BERT/BGE controls. Reject mismatched output roles. — 33 tests passed. Both builds reproduced BERT MLM, BGE hidden states and one-score reranker outputs.
 - [ ] **T168** *(TODO)* Publish per-task support and cross-version results. Record untraced components, unavailable pooling and unsupported paths explicitly.
 
 ### P13 · P1 · Graph semantics

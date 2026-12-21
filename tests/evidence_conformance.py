@@ -1,6 +1,8 @@
 """Replay the public cohort with a native binary. Run separately in each environment."""
 
+import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -13,7 +15,7 @@ from test_upstream import SOURCES, public_config, write_sentence_repo
 
 from llm_dag_tracer import trace_components, trace_model
 from llm_dag_tracer.schema import GraphIR
-from llm_dag_tracer.verify import bind_source, compare_config
+from llm_dag_tracer.verify import bind_source, compare_config, verify_sources
 
 
 def graphs(name: str, directory: Path) -> list[GraphIR]:
@@ -23,6 +25,8 @@ def graphs(name: str, directory: Path) -> list[GraphIR]:
   if name in ("bge-m3", "qwen3-embedding-8b"):
     write_sentence_repo(directory, name, "lasttoken" if name.startswith("qwen") else "cls_token")
     return [trace_model(directory, seq_len=8)]
+  if name in ("qwen3-8b", "gpt2-xl"):
+    config["_name_or_path"] = SOURCES[name][0]
   result = [trace_model(config, seq_len=8, enrich=False)]
   if name == "qwen3-8b":
     result.append(trace_model(config, mode="decode", cache_len=13, enrich=False))
@@ -320,6 +324,117 @@ def check_batch(binary: Path) -> None:
     assert subprocess.run(command, check=False, capture_output=True).returncode == 2
 
 
+def synthetic_header(config: dict) -> dict:
+  """Independent layouts for the two pinned fixtures. No module names from the tracer."""
+  tensors = {}
+  offset = 0
+  gpt = config["model_type"] == "gpt2"
+
+  def add(name: str, *shape: int):
+    nonlocal offset
+    end = offset + math.prod(shape) * (4 if gpt else 2)
+    tensors[name] = {
+      "dtype": "F32" if gpt else "BF16",
+      "shape": shape,
+      "data_offsets": [offset, end],
+    }
+    offset = end
+
+  if gpt:
+    w = config["n_embd"]
+    add("transformer.wte.weight", config["vocab_size"], w)
+    add("transformer.wpe.weight", config["n_positions"], w)
+    for i in range(config["n_layer"]):
+      base = f"transformer.h.{i}."
+      for norm in ("ln_1", "ln_2"):
+        add(base + norm + ".weight", w)
+        add(base + norm + ".bias", w)
+      for part, x, y in (
+        ("attn.c_attn", w, 3 * w),
+        ("attn.c_proj", w, w),
+        ("mlp.c_fc", w, 4 * w),
+        ("mlp.c_proj", 4 * w, w),
+      ):
+        add(base + part + ".weight", x, y)
+        add(base + part + ".bias", y)
+    add("transformer.ln_f.weight", w)
+    add("transformer.ln_f.bias", w)
+    return tensors
+
+  assert config["model_type"] == "qwen3" and not config["tie_word_embeddings"]
+  w, f, head = config["hidden_size"], config["intermediate_size"], config["head_dim"]
+  q, kv = head * config["num_attention_heads"], head * config["num_key_value_heads"]
+  add("model.embed_tokens.weight", config["vocab_size"], w)
+  for i in range(config["num_hidden_layers"]):
+    base = f"model.layers.{i}."
+    for part, width in (("q", q), ("k", kv), ("v", kv)):
+      add(base + f"self_attn.{part}_proj.weight", width, w)
+    add(base + "self_attn.o_proj.weight", w, q)
+    for part in ("q", "k"):
+      add(base + f"self_attn.{part}_norm.weight", head)
+    for part in ("gate", "up"):
+      add(base + f"mlp.{part}_proj.weight", f, w)
+    add(base + "mlp.down_proj.weight", w, f)
+    add(base + "input_layernorm.weight", w)
+    add(base + "post_attention_layernorm.weight", w)
+  add("model.norm.weight", w)
+  add("lm_head.weight", config["vocab_size"], w)
+  return tensors
+
+
+def check_inventory(name: str, doc: dict) -> int:
+  """Compare an independent config-derived header to the full official meta inventory."""
+  import torch
+  from transformers import GPT2LMHeadModel, Qwen3ForCausalLM
+
+  repo, revision, digest = SOURCES[name]
+  raw = (Path(__file__).parent / "fixtures/upstream" / f"{name}.json").read_bytes()
+  cfg = public_config(name)
+  tied = name == "gpt2-xl"
+  cls = GPT2LMHeadModel if tied else Qwen3ForCausalLM
+  with torch.device("meta"):
+    model = cls(cls.config_class.from_dict(cfg.copy()))
+    if model.config.dtype is not None:
+      model.to(dtype=model.config.dtype)
+    model.tie_weights()
+  assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == tied
+  params = dict(model.named_parameters())
+  assert len(params) == (580 if tied else 399)
+  stored = set(model.state_dict())
+  assert stored - params.keys() == ({"lm_head.weight"} if tied else set())
+  assert not stored.intersection(dict(model.named_buffers()))
+  expected = {k: [list(p.shape), str(p.dtype).removeprefix("torch.")] for k, p in params.items()}
+  tensors = synthetic_header(cfg)
+
+  def compare(buffers: list[str]) -> dict:
+    data = json.dumps(tensors).encode()
+    spec = {
+      "sha256": hashlib.sha256(data).hexdigest(),
+      "component": "text",
+      "tensors": expected,
+      "buffers": buffers,
+    }
+    lock = {"model_id": repo, "revision": revision, "raw_sha256": digest, "header": spec}
+    return verify_sources(raw, doc, "text", lock, data)["checkpoint"]
+
+  result = compare([])
+  assert result["status"] == "matched_inventory", result
+  assert result["matched"] == len(params)
+  assert result["framework_unique"] == sum(p.numel() for p in params.values())
+  if not tied:
+    # Previously recorded geometry of the original five Qwen3-8B shard headers.
+    assert (
+      result["header_sha256"] == "c759a42e49102959fb29cbf67b87815895a6830a2f09207c87c7235c88605fd0"
+    )
+  key = "transformer.ln_f.weight" if tied else "model.norm.weight"
+  assert compare([key])["status"] == "conflict"
+  tensors["other.weight"] = tensors.pop(key)
+  wrong = compare([])
+  assert wrong["issues"] == {key: ["missing"], "other.weight": ["unexpected"]}
+  assert wrong["status"] == "mismatch" and wrong["storage_bytes"] == result["storage_bytes"]
+  return len(params)
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -343,6 +458,8 @@ def replay(binary: Path, output: Path) -> Counter[str]:
     subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
     doc = json.loads(raw)
     counts.update(check_declarations(public_config(name), doc, binary))
+    if name in ("qwen3-8b", "gpt2-xl"):
+      counts["inventory_tensors"] += check_inventory(name, doc)
     counts["reports"] += 1
     for c in doc["components"]:
       counts["components"] += 1
@@ -371,6 +488,7 @@ if __name__ == "__main__":
   counts = replay(binary, output)
   if (
     counts["reports"] != 27
+    or counts["inventory_tensors"] != 979
     or counts["mutations"] != counts["match"]
     or counts["loss_mutations"] + counts["loss_ineligible"] != counts["match"]
     or counts["loss_mutations"] < 266

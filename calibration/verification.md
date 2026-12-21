@@ -93,6 +93,34 @@ establish full coverage. Header checks establish shape compatibility for the
 selected component. They cannot verify weight values, runtime accuracy or
 untraced branches.
 
+### Reconciliation of dense and tied inventories
+
+The offline conformance replay now includes two independent storage layouts.
+It constructs synthetic headers from the pinned config dimensions and compares
+them to all named parameters of the full-depth official model on `meta`.
+The native report supplies the folded model's unique count. The test uses
+the repository ID from each fixture manifest and leaves the measured
+revision absent. Neither a fixture revision nor a header digest authenticates
+a checkpoint.
+
+| Evidence | Qwen3-8B | GPT-2 XL |
+| --- | --- | --- |
+| Config revision | `b968826d` | `15ea56de` |
+| Official class | `Qwen3ForCausalLM` | `GPT2LMHeadModel` |
+| Embedding and output head | Distinct parameter objects | Same parameter object, stored once |
+| Unique named parameters | 399 tensors, 8,190,735,360 elements | 580 tensors, 1,557,611,200 elements |
+| Synthetic storage | 16,381,470,720 bytes at BF16 | 6,230,444,800 bytes at FP32 |
+| Normalized inventory SHA-256 prefix | `c759a42e` | `038c0225` |
+| External header evidence | Five local headers matched all 399 entries. Their independent checkpoint revision is unavailable. | No external checkpoint used. The FP32 layout is a test assumption. |
+
+Each positive case excludes non-persistent buffers. Renaming the final
+normalization weight leaves the tensor count and bytes unchanged and
+reports both the missing and unexpected names. Classifying that same
+weight as a buffer conflicts with the model's unique parameter count.
+Synthetic controls exercise the comparison logic. The 27 public reports
+continue to show absent native weight coverage, including both of these
+cases. No payload was read.
+
 ## Regression results
 
 | Run | Passed | Failed | Skipped |

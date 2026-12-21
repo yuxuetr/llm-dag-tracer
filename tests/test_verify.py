@@ -399,3 +399,18 @@ def test_strict_identity_and_checkpoint_requirements(pair):
   assert not verify.evaluate(dict(result(), rows=[]), strict=True)["passed"]
   with pytest.raises(ValueError):
     verify.evaluate(result(), strict=True, identity="bogus")
+
+
+def test_distinct_coverage(pair):
+  cfg, doc = pair
+  result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+  planned = {result["model_id"], "not/run"}
+  counts = verify.coverage([result], planned)
+  assert counts["models"] == {"compared": 1, "planned": 2}
+  assert counts["fields"]["applicable"] == 17
+  assert counts["fields"]["compared"] < 17
+  assert counts["sources"] == {"config": 1, "pinned": 0, "captured": 0, "checkpoint": 0}
+  result["rows"] *= 100
+  assert verify.coverage([result, result], planned) == counts
+  with pytest.raises(ValueError):
+    verify.coverage([result], {"other/model"})

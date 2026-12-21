@@ -455,6 +455,7 @@ def verify_sources(
     "component": component,
     "identity": identity,
     "pinned": lock is not None,
+    "config_sha256": doc["identity"]["config_sha256"],
     "conflicts": sorted(
       path for path, entry in doc["evidence"].items() if entry["state"] == "conflict"
     ),
@@ -509,6 +510,36 @@ def evaluate(
   return {**result, "strict": strict, "passed": not failures, "failures": sorted(failures)}
 
 
+def coverage(reports: list[dict], planned: set[str]) -> dict:
+  """Count distinct model/component/field combinations and model-level source availability."""
+  sources = {key: set() for key in ("config", "pinned", "captured", "checkpoint")}
+  applicable, compared = set(), set()
+  for report in reports:
+    model = report["model_id"] or report["config_sha256"]
+    if model not in planned:
+      raise ValueError("unexpected model in verification results")
+    sources["config"].add(model)
+    if report["pinned"]:
+      sources["pinned"].add(model)
+    if report["identity"] == "captured":
+      sources["captured"].add(model)
+    if report["checkpoint"]["status"] == "matched_inventory" or set(report["traces"].values()) == {
+      "complete"
+    }:
+      sources["checkpoint"].add(model)
+    for row in report["rows"]:
+      key = (model, report["component"], row["field"])
+      if row["status"] != "not_applicable":
+        applicable.add(key)
+      if row["status"] in {"match", "mismatch"}:
+        compared.add(key)
+  return {
+    "models": {"planned": len(planned), "compared": len({key[0] for key in compared})},
+    "fields": {"applicable": len(applicable), "compared": len(compared)},
+    "sources": {key: len(models) for key, models in sources.items()},
+  }
+
+
 def main(argv: list[str] | None = None) -> int:
   """Offline configuration check. Use native validation before interpreting measurements."""
   import argparse
@@ -557,6 +588,7 @@ def main(argv: list[str] | None = None) -> int:
     )
   except (TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
     parser.error(str(error))
+  report["coverage"] = coverage([report], {report["model_id"] or report["config_sha256"]})
   print(json.dumps(report, sort_keys=True, allow_nan=False))
   return 0 if report["passed"] else 1
 

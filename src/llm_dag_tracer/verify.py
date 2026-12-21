@@ -454,6 +454,10 @@ def verify_sources(
   return {
     "component": component,
     "identity": identity,
+    "pinned": lock is not None,
+    "conflicts": sorted(
+      path for path, entry in doc["evidence"].items() if entry["state"] == "conflict"
+    ),
     "model_id": doc["identity"].get("model_id"),
     "rows": rows,
     "checkpoint": checkpoint,
@@ -462,10 +466,24 @@ def verify_sources(
 
 
 def evaluate(
-  result: dict, *, strict: bool = False, fields: tuple[str, ...] = (), modes: tuple[str, ...] = ()
+  result: dict,
+  *,
+  strict: bool = False,
+  fields: tuple[str, ...] = (),
+  modes: tuple[str, ...] = (),
+  identity: str | None = None,
+  checkpoint: str | None = None,
 ) -> dict:
   """Apply caller requirements separately from document validation."""
-  failures = set()
+  if identity not in (None, "captured", "pinned") or checkpoint not in (
+    None,
+    "complete",
+    "inventory",
+  ):
+    raise ValueError("invalid verification requirement")
+  if not strict and (identity or checkpoint):
+    raise ValueError("requirements need strict mode")
+  failures = {"conflict:" + p for p in result["conflicts"]}
   statuses = {}
   for row in result["rows"]:
     statuses.setdefault(row["field"], set()).add(row["status"])
@@ -474,6 +492,16 @@ def evaluate(
   if result["checkpoint"]["status"] in {"conflict", "mismatch"}:
     failures.add("checkpoint")
   if strict:
+    if not result["traces"]:
+      failures.add("no_traces")
+    if identity == "pinned" and not result["pinned"]:
+      failures.add("identity:pinned")
+    if identity == "captured" and result["identity"] != "captured":
+      failures.add("identity:captured")
+    if checkpoint == "complete" and set(result["traces"].values()) != {"complete"}:
+      failures.add("checkpoint:complete")
+    if checkpoint == "inventory" and result["checkpoint"]["status"] != "matched_inventory":
+      failures.add("checkpoint:inventory")
     for field in fields or ("hidden_size", "num_hidden_layers"):
       if statuses.get(field) != {"match"}:
         failures.add("field:" + field)
@@ -497,8 +525,12 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("--strict", action="store_true")
   parser.add_argument("--require-field", action="append", default=[])
   parser.add_argument("--require-mode", action="append", choices=("prefill", "decode"), default=[])
+  parser.add_argument("--require-identity", choices=("pinned", "captured"))
+  parser.add_argument("--require-checkpoint", choices=("inventory", "complete"))
   args = parser.parse_args(argv)
-  if not args.strict and (args.require_field or args.require_mode):
+  if not args.strict and (
+    args.require_field or args.require_mode or args.require_identity or args.require_checkpoint
+  ):
     parser.error("requirements need --strict")
   try:
     data = args.report.read_bytes()
@@ -516,7 +548,12 @@ def main(argv: list[str] | None = None) -> int:
       args.header.read_bytes() if args.header else None,
     )
     report = evaluate(
-      result, strict=args.strict, fields=tuple(args.require_field), modes=tuple(args.require_mode)
+      result,
+      strict=args.strict,
+      fields=tuple(args.require_field),
+      modes=tuple(args.require_mode),
+      identity=args.require_identity,
+      checkpoint=args.require_checkpoint,
     )
   except (TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
     parser.error(str(error))

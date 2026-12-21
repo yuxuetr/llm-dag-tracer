@@ -373,3 +373,29 @@ def test_required_trace_and_fields(pair):
   assert set(run(True)["failures"]) == {"field:vocab_size", "mode:decode"}
   doc["components"][0]["architecture"]["vocab_size"] = 7
   assert not run(False)["passed"]
+
+
+def test_strict_identity_and_checkpoint_requirements(pair):
+  cfg, doc = pair
+
+  def result():
+    return verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+
+  def check(**opts):
+    return verify.evaluate(result(), strict=True, **opts)
+
+  assert check()["passed"]
+  assert not check(identity="pinned")["passed"]
+  assert not check(checkpoint="complete")["passed"]
+  doc["identity"]["source_revision"] = "e" * 40
+  assert check(identity="captured")["passed"]
+  doc["components"][0]["traces"][0]["weights"]["status"] = "complete"
+  assert check(checkpoint="complete")["passed"]
+  assert not check(checkpoint="inventory")["passed"]
+  doc["evidence"]["/components/0/resolved_class"] = {"state": "conflict"}
+  assert not check()["passed"]
+  del doc["evidence"]["/components/0/resolved_class"]
+  assert not verify.evaluate(dict(result(), traces={}), strict=True)["passed"]
+  assert not verify.evaluate(dict(result(), rows=[]), strict=True)["passed"]
+  with pytest.raises(ValueError):
+    verify.evaluate(result(), strict=True, identity="bogus")

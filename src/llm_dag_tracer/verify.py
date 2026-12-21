@@ -343,13 +343,35 @@ def bind_source(raw: bytes, doc: dict, lock: dict | None = None) -> tuple[dict, 
   return cfg, status
 
 
-def compare_header(raw: bytes, expected: dict[str, tuple[list[int], str]]) -> dict:
+def compare_header(
+  raw: bytes,
+  expected: dict[str, tuple[list[int], str]],
+  *,
+  aliases: dict[str, str] | None = None,
+  buffers: set[str] | None = None,
+) -> dict:
   """Check one archived JSON header against an independent stored tensor inventory."""
   from llm_dag_tracer.repo_probe import (
     _MAX_SAFETENSORS_HEADER_BYTES,
+    _is_quant_aux_key,
     _parse_safetensors_header_bytes,
   )
-  from llm_dag_tracer.schema import normalize_safetensors_dtype
+  from llm_dag_tracer.schema import _DTYPE_BYTES, normalize_safetensors_dtype, tensor_numel
+
+  aliases = aliases or {}
+  buffers = buffers or set()
+  aux = {name for name in expected if _is_quant_aux_key(name)}
+  if not buffers <= expected.keys() or aux & buffers:
+    raise ValueError("invalid buffer scope")
+  parameters = expected.keys() - buffers - aux
+  for name, target in aliases.items():
+    if (
+      name not in parameters
+      or target not in parameters
+      or target in aliases
+      or expected[name] != expected[target]
+    ):
+      raise ValueError("invalid parameter alias")
 
   if not 0 < len(raw) <= _MAX_SAFETENSORS_HEADER_BYTES:
     raise ValueError("invalid header length")
@@ -369,8 +391,23 @@ def compare_header(raw: bytes, expected: dict[str, tuple[list[int], str]]) -> di
         differences.append("shape")
       if actual.dtype != normalize_safetensors_dtype(dtype):
         differences.append("dtype")
+      width = _DTYPE_BYTES.get(actual.dtype)
+      if width is None:
+        differences.append("unknown_storage_type")
+      elif tensor_numel(actual.shape) * int(width * 8) != actual.nbytes * 8:
+        differences.append("bytes")
       if differences:
         issues[key] = differences
       else:
         matched += 1
-  return {"matched": matched, "issues": issues}
+  complete = not issues and matched > 0
+  return {
+    "matched": matched,
+    "issues": issues,
+    "storage_bytes": sum(t.nbytes for t in tensors.values()),
+    "unique_params": sum(tensor_numel(tensors[k].shape) for k in parameters - aliases.keys())
+    if complete
+    else None,
+    "buffer_bytes": sum(tensors[k].nbytes for k in buffers) if complete else None,
+    "quant_aux_bytes": sum(tensors[k].nbytes for k in aux) if complete else None,
+  }

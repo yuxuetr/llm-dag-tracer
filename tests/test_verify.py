@@ -288,3 +288,34 @@ def test_header_comparison():
   assert check()["issues"]["b"] == ["missing"]
   raw["c"] = {"shape": [], "dtype": "F32", "data_offsets": [12, 16]}
   assert check()["issues"]["c"] == ["unexpected"]
+
+
+def test_storage_accounting():
+  raw = {
+    "embed": {"shape": [2, 3], "dtype": "BF16", "data_offsets": [0, 12]},
+    "lm_head": {"shape": [2, 3], "dtype": "BF16", "data_offsets": [12, 24]},
+    "bias": {"shape": [2], "dtype": "F32", "data_offsets": [24, 32]},
+    "a.weight_scale_inv": {"shape": [1], "dtype": "F32", "data_offsets": [32, 36]},
+  }
+  specs = {
+    "embed": ([2, 3], "BF16"),
+    "lm_head": ([2, 3], "BF16"),
+    "bias": ([2], "F32"),
+    "a.weight_scale_inv": ([1], "F32"),
+  }
+
+  def check():
+    return verify.compare_header(
+      json.dumps(raw).encode(), specs, aliases={"lm_head": "embed"}, buffers={"bias"}
+    )
+
+  result = check()
+  assert result["storage_bytes"] == 36 and result["unique_params"] == 6
+  assert result["buffer_bytes"] == 8 and result["quant_aux_bytes"] == 4
+  raw["a.weight_scale_inv"]["data_offsets"][1] = 35
+  assert check()["issues"] == {"a.weight_scale_inv": ["bytes"]}
+  del raw["a.weight_scale_inv"]
+  assert check()["unique_params"] is None
+  assert check()["quant_aux_bytes"] is None
+  with pytest.raises(ValueError, match="alias"):
+    verify.compare_header(json.dumps(raw).encode(), specs, aliases={"lm_head": "bias"})

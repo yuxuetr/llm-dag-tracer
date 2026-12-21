@@ -1,0 +1,54 @@
+//! Read the text decode profile of a local v1 report without Python.
+use std::{env, error::Error, fs};
+
+use llm_dag_tracer_rs::evidence::validate_evidence;
+use serde_json::{Value, json};
+
+fn read_decode(doc: &Value) -> Result<Value, Box<dyn Error>> {
+  validate_evidence(doc)?;
+  let (index, text) = doc["components"]
+    .as_array()
+    .ok_or("missing components")?
+    .iter()
+    .enumerate()
+    .find(|(_, c)| c["id"] == "text")
+    .ok_or("missing text")?;
+  let decode = text["traces"]
+    .as_array()
+    .ok_or("missing traces")?
+    .iter()
+    .find(|t| t["mode"] == "decode")
+    .ok_or("missing decode")?;
+  let mut pointer = format!("/components/{index}/architecture/hidden_size");
+  while doc["evidence"].get(&pointer).is_none() {
+    pointer.truncate(pointer.rfind('/').ok_or("missing source")?);
+  }
+  let entry = &doc["evidence"][&pointer];
+  if entry["state"] != "known" {
+    return Err("width unavailable".into());
+  }
+  Ok(
+    json!({"component":text["id"],"hidden_size":text["architecture"]["hidden_size"],
+    "origin":entry["sources"][0]["locator"],"unique":text["parameters"]["unique"],
+    "per_layer":decode["cache"]["per_layer_elems_per_token"],"weights":decode["weights"]["status"],
+    "full_flops":decode["compute"]["full_flops"]}),
+  )
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+  let path = env::args_os().nth(1).ok_or("expected a report path")?;
+  let doc = serde_json::from_slice(&fs::read(path)?)?;
+  println!("{}", read_decode(&doc)?);
+  Ok(())
+}
+
+#[test]
+fn public_report_preserves_large_integers() {
+  let mut doc: Value =
+    serde_json::from_str(include_str!("../../examples/qwen3-8b.evidence.json")).unwrap();
+  doc["components"][0]["traces"][0]["compute"]["full_flops"] = json!(9_007_199_254_740_993u64);
+  let result = read_decode(&doc).unwrap();
+  assert_eq!(result["full_flops"], 9_007_199_254_740_993u64);
+  assert_eq!(result["unique"], 8_190_735_360u64);
+  assert_eq!(result["per_layer"], json!(vec![2048; 36]));
+}

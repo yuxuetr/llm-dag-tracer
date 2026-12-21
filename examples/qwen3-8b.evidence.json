@@ -1,0 +1,280 @@
+{
+  "components": [
+    {
+      "architecture": {
+        "activation": "silu",
+        "head_dim": 128,
+        "hidden_size": 4096,
+        "intermediate_size": 12288,
+        "max_position_embeddings": 40960,
+        "norm_eps": 1e-06,
+        "num_attention_heads": 32,
+        "num_experts": null,
+        "num_experts_per_tok": null,
+        "num_hidden_layers": 36,
+        "num_key_value_heads": 8,
+        "rope_scaling": null,
+        "rope_theta": 1000000.0,
+        "vocab_size": 151936
+      },
+      "architectures": ["Qwen3ForCausalLM"],
+      "id": "text",
+      "layers": [
+        {"index": 0, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 1, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 2, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 3, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 4, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 5, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 6, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 7, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 8, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 9, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 10, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 11, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 12, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 13, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 14, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 15, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 16, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 17, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 18, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 19, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 20, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 21, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 22, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 23, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 24, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 25, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 26, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 27, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 28, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 29, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 30, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 31, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 32, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 33, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 34, "representative": 0, "stack": "layers", "type": "full_attention"},
+        {"index": 35, "representative": 0, "stack": "layers", "type": "full_attention"}
+      ],
+      "model_type": "qwen3",
+      "parameters": {
+        "active_excl_embedding": 7568405504,
+        "active_incl_embedding": 8190735360,
+        "breakdown": {
+          "attention_or_ssm": 1509949440,
+          "dense_ffn": 5435817984,
+          "embedding": 622329856,
+          "moe_routed": 0,
+          "moe_shared": 0,
+          "norm": 308224,
+          "other": 0,
+          "output_head": 622329856,
+          "router": 0
+        },
+        "buffers": {
+          "non_persistent_bytes": 512,
+          "non_persistent_elements": 128,
+          "persistent_bytes": 0,
+          "persistent_elements": 0
+        },
+        "unique": 8190735360
+      },
+      "resolved_class": "Qwen3ForCausalLM",
+      "traces": [
+        {
+          "batch_size": 1,
+          "cache": {
+            "cache_kind": "standard_kv",
+            "fixed_state_bytes": 0,
+            "per_layer_elems_per_token": [
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048,
+              2048
+            ],
+            "total_bytes_per_token": 147456,
+            "total_elems_per_token": 73728
+          },
+          "cache_len": 13,
+          "compute": {
+            "coverage": "partial",
+            "full_activation_bytes": 37982977,
+            "full_flops": 15144452096,
+            "traced_activation_bytes": 1426457,
+            "traced_flops": 1630765056
+          },
+          "dtype": "bfloat16",
+          "export_strategy": "export_non_strict",
+          "folded": true,
+          "granularity": "module",
+          "inputs": [
+            {"dtype": "int64", "name": "input_ids", "shape": [1, 1]},
+            {"dtype": "int64", "name": "attention_mask", "shape": [1, 14]},
+            {"dtype": "int64", "name": "position_ids", "shape": [1, 1]},
+            {"dtype": "bfloat16", "name": "past_key_0", "shape": [1, 8, 13, 128]},
+            {"dtype": "bfloat16", "name": "past_value_0", "shape": [1, 8, 13, 128]}
+          ],
+          "mode": "decode",
+          "outputs": [
+            {"dtype": "bfloat16", "name": "logits", "shape": [1, 1, 151936]},
+            {"dtype": "bfloat16", "name": "present_key_0", "shape": [1, 8, 14, 128]},
+            {"dtype": "bfloat16", "name": "present_value_0", "shape": [1, 8, 14, 128]}
+          ],
+          "seq_len": 1,
+          "weights": {"status": "absent"}
+        }
+      ]
+    }
+  ],
+  "diagnostics": [{"code": "weak_identity", "pointer": "/identity", "reason": "incomplete_origin"}],
+  "evidence": {
+    "/components/0": {"sources": [{"kind": "graph", "locator": "model"}], "state": "known"},
+    "/components/0/architecture/activation": {
+      "sources": [{"component": "text", "kind": "config", "locator": "hidden_act", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/head_dim": {"sources": [{"component": "text", "kind": "config", "locator": "head_dim", "mode": "decode"}], "state": "known"},
+    "/components/0/architecture/hidden_size": {
+      "sources": [{"component": "text", "kind": "config", "locator": "hidden_size", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/intermediate_size": {
+      "sources": [{"component": "text", "kind": "config", "locator": "intermediate_size", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/max_position_embeddings": {
+      "sources": [{"component": "text", "kind": "config", "locator": "max_position_embeddings", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/norm_eps": {
+      "sources": [{"component": "text", "kind": "config", "locator": "rms_norm_eps", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/num_attention_heads": {
+      "sources": [{"component": "text", "kind": "config", "locator": "num_attention_heads", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/num_experts": {"reason": "unavailable_metadata", "state": "unknown"},
+    "/components/0/architecture/num_experts_per_tok": {"reason": "unavailable_metadata", "state": "unknown"},
+    "/components/0/architecture/num_hidden_layers": {
+      "sources": [{"component": "text", "kind": "config", "locator": "num_hidden_layers", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/num_key_value_heads": {
+      "sources": [{"component": "text", "kind": "config", "locator": "num_key_value_heads", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/rope_scaling": {"reason": "unavailable_metadata", "state": "unknown"},
+    "/components/0/architecture/rope_theta": {
+      "sources": [{"component": "text", "kind": "config", "locator": "rope_theta", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/architecture/vocab_size": {
+      "sources": [{"component": "text", "kind": "config", "locator": "vocab_size", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/layers": {"sources": [{"kind": "graph", "locator": "layer_folding"}], "state": "known"},
+    "/components/0/layers/0/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/1/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/10/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/11/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/12/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/13/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/14/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/15/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/16/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/17/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/18/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/19/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/2/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/20/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/21/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/22/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/23/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/24/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/25/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/26/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/27/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/28/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/29/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/3/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/30/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/31/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/32/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/33/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/34/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/35/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/4/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/5/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/6/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/7/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/8/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/layers/9/type": {"sources": [{"kind": "effective_config", "locator": "model.layer_types"}], "state": "known"},
+    "/components/0/parameters": {"sources": [{"kind": "framework_model", "locator": "summary"}], "state": "known"},
+    "/components/0/parameters/active_excl_embedding": {"sources": [{"kind": "derived", "locator": "summary.active_param_count_excl_embedding"}], "state": "known"},
+    "/components/0/parameters/active_incl_embedding": {"sources": [{"kind": "derived", "locator": "summary.active_param_count_incl_embedding"}], "state": "known"},
+    "/components/0/resolved_class": {
+      "sources": [
+        {"component": "text", "kind": "config", "locator": "architectures", "mode": "decode"},
+        {"kind": "framework_model", "locator": "model.resolved_class"}
+      ],
+      "state": "known"
+    },
+    "/components/0/traces/0": {"sources": [{"kind": "graph", "locator": "trace"}], "state": "known"},
+    "/components/0/traces/0/cache": {"sources": [{"kind": "derived", "locator": "summary.kv_cache"}], "state": "known"},
+    "/components/0/traces/0/compute": {"sources": [{"kind": "graph", "locator": "summary"}], "state": "known"},
+    "/components/0/traces/0/compute/coverage": {"sources": [{"kind": "derived", "locator": "nodes.flops"}], "state": "known"},
+    "/components/0/traces/0/dtype": {
+      "sources": [{"component": "text", "kind": "config", "locator": "torch_dtype", "mode": "decode"}],
+      "state": "known"
+    },
+    "/components/0/traces/0/folded": {"sources": [{"kind": "graph", "locator": "layer_folding.folded"}], "state": "known"},
+    "/components/0/traces/0/inputs": {"sources": [{"kind": "graph", "locator": "inputs"}], "state": "known"},
+    "/components/0/traces/0/outputs": {"sources": [{"kind": "graph", "locator": "outputs"}], "state": "known"},
+    "/components/0/traces/0/weights": {"sources": [{"kind": "graph", "locator": "enrichment.safetensors"}], "state": "known"},
+    "/identity": {"sources": [{"kind": "graph", "locator": "model"}], "state": "known"},
+    "/provenance": {"sources": [{"kind": "graph", "locator": "trace"}], "state": "known"},
+    "/provenance/graph_ir_version": {"sources": [{"kind": "graph", "locator": "schema_version"}], "state": "known"}
+  },
+  "identity": {
+    "config_origin": "declared",
+    "config_sha256": "fd4b10f2795e3d106d9452f6b36aba1bc573c1a3a846f8968ae209cd0e191ce9",
+    "model_id": "Qwen/Qwen3-8B"
+  },
+  "provenance": {"graph_ir_version": 1, "torch_version": "2.15.0", "tracer_version": "0.18.0", "transformers_version": "5.26.0"},
+  "schema": "model-evidence",
+  "schema_version": "1.0.0"
+}

@@ -257,6 +257,46 @@ dtypes, shapes and byte counts. Read it alongside each graph's coverage
 and warning count. Atlas digests omit raw warnings, local model paths and
 nonportable commands. Calibration keeps evidence outside baseline metrics.
 
+### Model Evidence v1 for offline consumers
+
+The **native Rust CLI** exports a single [Model Evidence report](docs/model-evidence-v1.md)
+from compatible GraphIR files. Its `evidence` commands run without initializing
+Python. The Python entry point still produces GraphIR. From the repository root
+with cached dependencies, use the public Qwen3-8B config or start directly
+with the [checked-in report](examples/qwen3-8b.evidence.json).
+
+```sh
+# Build the native executable and select it explicitly.
+export HF_HUB_OFFLINE=1
+uv run --no-sync -- cargo build --offline --manifest-path rust/Cargo.toml --features cli
+target=$(cargo metadata --offline --manifest-path rust/Cargo.toml --no-deps --format-version 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
+tracer="$target/debug/llm-dag-tracer"
+"$tracer" evidence schema -o out/model-evidence.schema.json
+"$tracer" extract --from-config tests/fixtures/upstream/qwen3-8b.json \
+  --model-id Qwen/Qwen3-8B --mode decode --cache-len 13 --format ir --no-enrich -o out/qwen3
+"$tracer" evidence export out/qwen3 -o out/model.evidence.json
+"$tracer" evidence validate out/model.evidence.json
+
+# Read the same sample with the Python standard library or pure Rust.
+python3 -I -S examples/read_evidence.py examples/qwen3-8b.evidence.json
+cargo run --offline --manifest-path rust/Cargo.toml --no-default-features \
+  --example read_evidence -- examples/qwen3-8b.evidence.json
+```
+
+The text width is 4,096 from `hidden_size`. The selected causal LM has
+8,190,735,360 unique parameters and 36 ordered increments of 2,048 KV
+elements per token per sequence. The sample has no checkpoint headers
+(`weights.status = absent`) or captured repository revision (`weak_identity`).
+Its FLOPs describe the recorded execution path. Zero-cost operations can
+leave accounting partial. Use an exact integer reader even above 2^53.
+
+Export accepts files, directories of `graph_ir*.json` or stdin (`-`).
+Validation checks the [schema](rust/schema/model-evidence-v1.json), evidence
+targets, layer order and conserved totals. Exit codes are 0 for success,
+1 for invalid data and 2 for usage or I/O errors. Verifying the model
+itself still requires independent evidence. Keep GraphIR for operator wiring.
+
+
 ### Graph wiring comparisons
 
 Rust `diff --fail-on-drift` compares connections by operator role, namespace,

@@ -1,10 +1,10 @@
 # Model Evidence v1
 
-**Design draft for T132–T145.** The proposed JSON document describes what
+**Model Evidence 1.0.0.** The JSON document describes what
 one extraction established about one model. It lets a consumer compare a
 specific field with an independent expectation and inspect the evidence
-behind it. The schema is checked in. See the [roadmap](../TODOs.md)
-for command availability. No v1 artifact has been released.
+behind it. The [offline walkthrough](../README.md#model-evidence-v1-for-offline-consumers)
+uses the native CLI and the two example readers.
 
 ## Boundary and ownership
 
@@ -213,14 +213,13 @@ sentinel -1. Component IDs are unique within the document, modes within a
 component, (stack, index) pairs within a component and evidence pointers
 within the root map. Never use an array offset as a cross-document key.
 
-Version
-the public document independently of GraphIR and the tracer package. A
+Version the public document independently of GraphIR and the tracer package. A
 patch preserves wire semantics. A minor version may add optional fields.
 Older readers ignore unfamiliar optional fields and decline claims they
 cannot interpret. Removing or retyping a field, changing scope, units or
 required states needs a new major version. Reject an unsupported major.
 
-The planned native CLI reads a file or a directory of `graph_ir*.json`.
+The native CLI reads a file or a directory of `graph_ir*.json`.
 The explicit export subcommand keeps file names separate from actions.
 
 ```sh
@@ -236,6 +235,6 @@ internally consistent report, 1 for invalid data and 2 for usage or I/O
 errors. Preserve valid reports with explicit evidence gaps. Consumers decide
 which fields must be known to pass their own checks.
 
-Python and Rust examples will read the same offline fixture. A standalone
+Python and Rust examples read the same offline fixture. A standalone
 validator can check internal consistency. Confirming a claim against its
 source requires replaying that source or comparing independent observations.

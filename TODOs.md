@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **7/20 engine tasks complete** (T180–T199), **6/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **8/20 engine tasks complete** (T180–T199), **6/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -429,7 +429,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 ### P17 · P1 · Resolve measured architecture gaps
 
-- [ ] **T187** *(TODO)* Trace Qwen2.5-VL text decode alongside prefill. Check all 80 logical layers and fixed state against official cache geometry at two past lengths. Reject a one-layer change and a prefill substitution. Keep visual injection separate.
+- [x] **T187** *(DONE)* Trace Qwen2.5-VL text decode alongside prefill. Check all 80 logical layers and fixed state against official cache geometry at two past lengths. Reject a one-layer change and a prefill substitution. Keep visual injection separate. — Pinned VL config 3e912dd3 on both builds. 80 × 2,048 BF16 elements per token, zero fixed state at lengths 5 and 13. Detected layer 47 with adjusted totals and a prefill-only replacement. 39 focused tests per build.
 - [ ] **T188** *(TODO)* Compare routed expert width, shared expert width and count against official projections in Qwen3-MoE and DeepSeek. Detect dense/expert width substitution and a wrong shared count. Preserve unknowns for opaque packing.
 - [ ] **T189** *(TODO)* Establish tied and distinct embedding/head parameters using official parameter identity before folding. Test tied, untied, headless and incomplete inventories. Missing aliases alone must stay inconclusive.
 - [ ] **T190** *(TODO)* Reconcile parent and component inventories for Qwen2.5-VL and Whisper. Account for merger, untraced heads, shared tensors and buffers exactly once. A duplicate merger or omitted head must localize the difference.

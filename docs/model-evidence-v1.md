@@ -349,3 +349,17 @@ A component's optional `parameters.buffers.router_bias_elements` counts observed
 per expert. The exporter expands representative layers and bounds the count by
 persistent elements. Missing evidence leaves this field absent. Other buffers
 cannot be substituted for the identified routing corrections.
+
+### Component and decode scope
+
+For Qwen2.5-VL, the independent meta parent check includes the visual merger
+inside vision. The LM head remains outside both component counts. A missing
+component gives an unknown comparison. Matching counts alone cannot verify
+the visual injection path.
+
+Whisper decoder prefill receives encoder hidden states. For cached decode,
+the wrapper reuses cross-attention keys and values and appends one position
+to each self-attention cache. Per-sequence fixed bytes include the cross K/V
+tensors only once per decoder layer, independent of decode length. For the
+32-layer Whisper Large v3 example at 1,500 encoder positions and FP16, that
+is 245,760,000 fixed bytes and 81,920 new self-attention elements per token.

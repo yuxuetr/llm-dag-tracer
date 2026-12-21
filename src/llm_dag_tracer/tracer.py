@@ -726,7 +726,7 @@ def _compute_active_param_counts(
 
 
 _PAST_KV_RE = re.compile(r"^past_(key|value|kv_latent|k_rope)_(\d+)$")
-_PAST_STATE_RE = re.compile(r"^past_(conv|recurrent)_(\d+)(?:_\d+)?$")
+_PAST_STATE_RE = re.compile(r"^past_(conv|recurrent|cross_key|cross_value)_(\d+)(?:_\d+)?$")
 
 
 def _compute_kv_cache_summary(
@@ -762,7 +762,7 @@ def _compute_kv_cache_summary(
     if m_st is not None:
       idx = int(m_st.group(2))
       max_traced_idx = max(max_traced_idx, idx)
-      has_linear = True
+      has_linear |= m_st.group(1) in ("conv", "recurrent")
       if len(inp.shape) >= 2 and all(d > 0 for d in inp.shape[1:]):
         fixed_bytes_by_traced[idx] += tensor_bytes([1, *inp.shape[1:]], inp.dtype)
 

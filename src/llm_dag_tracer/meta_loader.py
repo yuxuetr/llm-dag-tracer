@@ -38,6 +38,7 @@ from transformers import (
 from transformers.cache_utils import (
   CacheLayerMixin,
   DynamicCache,
+  EncoderDecoderCache,
   LinearAttentionCacheLayerMixin,
 )
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
@@ -3405,6 +3406,32 @@ class Seq2SeqDecoderWrapper(nn.Module):
     return hidden
 
 
+class WhisperDecodeWrapper(nn.Module):
+  """One decoder step with reusable cross-attention K/V from a fixed audio input."""
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.m = model
+
+  def forward(
+    self, decoder_input_ids: torch.Tensor, encoder_hidden_states: torch.Tensor, *past: torch.Tensor
+  ) -> tuple[torch.Tensor, ...]:
+    self_kv, cross_kv = DynamicCache(), DynamicCache()
+    for i in range(len(past) // 4):
+      k, v, cross_k, cross_v = past[4 * i : 4 * i + 4]
+      self_kv.update(k, v, i)
+      cross_kv.update(cross_k, cross_v, i)
+    cache = EncoderDecoderCache(self_kv, cross_kv)
+    out = self.m.get_decoder()(
+      input_ids=decoder_input_ids,
+      encoder_hidden_states=encoder_hidden_states,
+      cache=cache,
+      use_cache=True,
+    )
+    logits = self.m.proj_out(out.last_hidden_state)
+    return (logits, *(t for layer in self_kv.layers for t in (layer.keys, layer.values)))
+
+
 class AudioCodecDecoderWrapper(nn.Module):
   """Explicit wrapper for neural audio codec `.decode(...)` (EnCodec and Mimi)."""
 
@@ -4297,7 +4324,8 @@ def prepare_meta_model(
     parent_counts = None
     decoder_output = "logits"
     if type(model).__name__ in (
-      "BartModel", "BartForConditionalGeneration", "T5Model", "T5ForConditionalGeneration"
+      "BartModel", "BartForConditionalGeneration", "T5Model", "T5ForConditionalGeneration",
+      "WhisperForConditionalGeneration",
     ):
       parent_counts = _seq2seq_params(model, dec_subs, traced_count, full_count)
       if len(dec_subs) == 1:
@@ -4327,15 +4355,29 @@ def prepare_meta_model(
       d_model = enc_sub_dim or _scalar_int(
         getattr(traced_cfg, "d_model", getattr(traced_cfg, "hidden_size", 512)), 512
       )
-    dec_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
+    whisper_step = mode == "decode" and traced_cfg.model_type == "whisper"
+    dec_ids = torch.empty((batch_size, 1 if whisper_step else seq_len), dtype=torch.long, device="meta")
     enc_states = torch.empty(
       (batch_size, enc_len, d_model), dtype=target_dtype, device="meta"
     )
+    inputs = [dec_ids, enc_states]
+    names = ["decoder_input_ids", "encoder_hidden_states"]
+    outputs = [decoder_output]
+    if whisper_step:
+      heads = traced_cfg.decoder_attention_heads
+      for i in range(folding.traced_num_layers):
+        for role in ("key", "value", "cross_key", "cross_value"):
+          length = enc_len if role.startswith("cross_") else cache_len
+          inputs.append(torch.empty(
+            (batch_size, heads, length, d_model // heads), dtype=target_dtype, device="meta"
+          ))
+          names.append(f"past_{role}_{i}")
+        outputs.extend([f"present_key_{i}", f"present_value_{i}"])
     return PreparedModel(
-      wrapper=Seq2SeqDecoderWrapper(model),
-      example_inputs=(dec_ids, enc_states),
-      input_names=["decoder_input_ids", "encoder_hidden_states"],
-      output_names=[decoder_output],
+      wrapper=WhisperDecodeWrapper(model) if whisper_step else Seq2SeqDecoderWrapper(model),
+      example_inputs=tuple(inputs),
+      input_names=names,
+      output_names=outputs,
       seq2seq_params=parent_counts,
       metadata=metadata,
       folding=folding,

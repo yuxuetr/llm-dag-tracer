@@ -481,3 +481,53 @@ def test_audio_encoder_shared_input_signatures_and_folding_parity() -> None:
       assert ir_f.summary.full_param_count == ir_u.summary.full_param_count, mt
       assert ir_f.summary.full_flops == ir_u.summary.full_flops > 0, mt
 
+
+def test_whisper_decode_reuses_cross_attention_state():
+  import torch
+  from transformers import WhisperForConditionalGeneration
+
+  cfg = WhisperConfig(
+    encoder_layers=2,
+    decoder_layers=3,
+    d_model=64,
+    encoder_attention_heads=4,
+    decoder_attention_heads=8,
+    encoder_ffn_dim=128,
+    decoder_ffn_dim=192,
+    max_source_positions=20,
+    vocab_size=256,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    decoder_start_token_id=1,
+  )
+  with torch.device("meta"):
+    model = WhisperForConditionalGeneration(cfg)
+    model.tie_weights()
+    for length, fold in ((5, True), (13, False)):
+      past = model.get_decoder()(
+        input_ids=torch.empty((2, length), dtype=torch.long),
+        encoder_hidden_states=torch.empty((2, 20, 64)),
+        use_cache=True,
+      ).cache
+      cross = past.cross_attention_cache.layers
+      self_kv = past.self_attention_cache.layers
+      ir = extract_graph(
+        cfg,
+        component="decoder",
+        mode="decode",
+        cache_len=length,
+        batch_size=2,
+        fold_layers=fold,
+        enrich=False,
+      )
+      assert ir.inputs[0].shape == [2, 1] and ir.outputs[0].shape == [2, 1, 256]
+      assert ir.outputs[1].shape == [2, 8, length + 1, 8]
+      assert ir.summary.kv_cache.per_layer_elems_per_token == [
+        (l.keys.numel() + l.values.numel()) // (2 * length) for l in self_kv
+      ]
+      assert (
+        ir.summary.kv_cache.fixed_state_bytes
+        == sum(l.keys.nbytes + l.values.nbytes for l in cross) // 2
+      )
+      assert ir.summary.seq2seq_params.unique == sum(p.numel() for p in model.parameters())

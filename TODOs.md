@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **1/34 engine tasks complete** (T146–T179), **0/6 consumer tasks complete** (A7–A12).
+**Progress** — **1/34 engine tasks complete** (T146–T179), **1/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -375,7 +375,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
-| A7 | TODO | T146. Compare the four missed Blueprint fields. Expect 59 comparable rows and one unknown in the 15-card replay. Each isolated Qwen mutation must exit 1. |
+| A7 | DONE | T146. Compare the four missed Blueprint fields. Expect 59 comparable rows and one unknown in the 15-card replay. Each isolated Qwen mutation must exit 1. — 59 matches, one unknown, four mutations and a width control each exited 1 at the expected pointer. |
 | A8 | TODO | P9. Compare remaining same-scope dimensions and declarations. Keep incompatible parent/component and FFN scopes separate. |
 | A9 | TODO | P11. Add opt-in strict card verification and independent coverage counts. Fail on lost required decode, preserve default report output and exclude inapplicable rows. |
 | A10 | TODO | P12. Replay task-aware controls, compare available component inventories and preserve legitimate scope differences. |

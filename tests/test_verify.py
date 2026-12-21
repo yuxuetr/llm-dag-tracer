@@ -50,3 +50,42 @@ def test_unknown_conflict_and_missing_component(pair):
   assert fields(pair)["activation"]["status"] == "conflict"
   with pytest.raises(ValueError, match="component"):
     fields(pair, "audio")
+
+
+def test_component_scopes_and_alias_conflicts(pair):
+  cfg, doc = pair
+  text = dict(cfg, hidden_size=4096)
+  nested = {
+    "model_type": "composite",
+    "hidden_size": 1,
+    "thinker_config": {"text_config": text, "vision_config": {"hidden_size": 5}},
+  }
+  result = fields((nested, doc))
+  assert result["hidden_size"]["source"] == "/thinker_config/text_config/hidden_size"
+  assert result["model_type"]["status"] == result["architectures"]["status"] == "match"
+  text["n_embd"] = 20
+  assert fields((nested, doc))["hidden_size"]["status"] == "conflict"
+  del text["hidden_size"]
+  assert fields((nested, doc))["hidden_size"]["status"] == "mismatch"
+  doc["components"][0]["id"] = "vision"
+  vision = fields((nested, doc), "vision")
+  assert vision["hidden_size"]["expected"] == 5
+  assert vision["vocab_size"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("component,depth,limit", [("text_encoder", 4, 1500), ("decoder", 36, 448)])
+def test_asymmetric_stacks(pair, component, depth, limit):
+  _, doc = pair
+  doc["components"][0]["id"] = component
+  cfg = {
+    "d_model": 4096,
+    "encoder_layers": 4,
+    "decoder_layers": 36,
+    "num_hidden_layers": 4,
+    "max_source_positions": 1500,
+    "max_target_positions": 448,
+  }
+  result = fields((cfg, doc), component)
+  assert result["num_hidden_layers"]["expected"] == depth
+  assert result["max_position_embeddings"]["expected"] == limit
+  assert result["hidden_size"]["status"] == "match"

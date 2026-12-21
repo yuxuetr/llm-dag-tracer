@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **17/20 engine tasks complete** (T180–T199), **8/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **18/20 engine tasks complete** (T180–T199), **8/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -445,7 +445,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 ### P19 · P1 · Broaden coverage using official implementations
 
 - [x] **T196** *(DONE)* Verify BERT masked prediction, BGE pooling and RoBERTa classification with pinned task metadata and official output shapes. Reject an interchangeable-looking backbone with the wrong head or pooling mode. — Both builds passed 135 focused tests and 27 native reports. BERT masked logits [1,8,30522], BGE CLS [1,1024] and MNLI [1,3] matched. Same-suffix heads, wrong pooling and sequence length failed. Verified archived BERT Base and BGE pipeline separately.
-- [ ] **T197** *(TODO)* Qualify Gemma 3, Llama 4, Qwen3.5, Qwen4 and Qwen2.5-Omni by component and supported mode. Investigate rotary-frequency and audio-token warnings. Retain explicit gaps for missing towers, unsupported tasks or unverified outputs.
+- [x] **T197** *(DONE)* Qualify Gemma 3, Llama 4, Qwen3.5, Qwen4 and Qwen2.5-Omni by component and supported mode. Investigate rotary-frequency and audio-token warnings. Retain explicit gaps for missing towers, unsupported tasks or unverified outputs. — 16 traces across 11 components agreed with unfolded meta runs per build. 117 config matches, zero conflicts. Rejected false tower decode. Preserved Qwen3.5 legacy vision type, Scout's 64 finite frequencies and Omni's separate codec and text vocabulary scopes. No joint generation claim.
 - [ ] **T198** *(TODO)* Use existing Diffusers support to compare one pinned Stable Diffusion and one FLUX component inventory against official modules. Reject a swapped denoiser or missing encoder. Avoid inferring a pipeline from a lone checkpoint.
 - [ ] **T199** *(TODO)* Test a bounded TorchVision case with ResNet-50 and VGG-16 using official constructors without pretrained weights. Compare stage shapes and unique parameters. Reject an altered classifier. Record feasibility and dependency cost before proposing any general loader.
 

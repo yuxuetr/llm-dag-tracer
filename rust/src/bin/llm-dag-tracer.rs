@@ -787,9 +787,10 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
   {
     writeln!(
       w,
-      "  params: {} ({}) full | {} traced | active {} excl-emb / {} incl-emb",
+      "  params: {} ({}) in {} component | {} traced | active {} excl-emb / {} incl-emb",
       format_count(s.full_param_count),
       format_bytes(s.full_param_bytes),
+      m.component,
       format_count(s.traced_param_count),
       format_count(act_excl),
       format_count(act_incl)
@@ -797,10 +798,18 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
   } else {
     writeln!(
       w,
-      "  params: {} ({}) full | {} traced",
+      "  params: {} ({}) in {} component | {} traced",
       format_count(s.full_param_count),
       format_bytes(s.full_param_bytes),
+      m.component,
       format_count(s.traced_param_count)
+    )?;
+  }
+  if let Some(p) = &s.seq2seq_params {
+    writeln!(
+      w,
+      "  parent params: {} unique ({} shared)",
+      p.unique, p.shared
     )?;
   }
   let mut ctx_parts = Vec::new();

@@ -249,6 +249,27 @@ and has 139,420,416 unique parameters. Its declared `BartModel` returns decoder
 hidden states. T5 Small shares 16,449,536 parameters and has 60,506,624 unique
 parameters including its tied vocabulary projection.
 
+### Multimodal component coverage
+
+`full_param_count` expands repeated layers within the selected component.
+The components below omit entire parent modules. The parent column comes
+from independent, full-depth Transformers models on the meta device.
+The offline test compares every included parameter name and shape, then
+accounts for the following exclusions once.
+
+| Model | Traced components combined | Excluded parent parameters | Parent total |
+| --- | ---: | --- | ---: |
+| Gemma 3 27B | 27,426,212,336 | `model.multi_modal_projector` 6,194,304 | 27,432,406,640 |
+| Llama 4 Scout | 108,620,822,016 | `multi_modal_projector` 20,971,520 | 108,641,793,536 |
+| Qwen2.5-VL 72B | 72,165,069,056 | `lm_head` 1,245,708,288 | 73,410,777,344 |
+| Qwen2.5-Omni 7B | 8,386,816,512 | `thinker.lm_head` 544,997,376, `talker` 1,351,360,256, `token2wav` 449,051,264 | 10,732,225,408 |
+
+The Gemma and Scout tests reproduce the relevant dimensions. Both Qwen tests
+use pinned repository configs. The Omni config declares `Qwen2_5OmniModel`.
+The reference uses the framework's `Qwen2_5OmniForConditionalGeneration`
+with audio output enabled. These counts provide no evidence of execution
+or checkpoint coverage for the excluded modules.
+
 ### Sentence embedding scope
 
 Repository tracing recognizes a declarative Sentence Transformers pipeline with

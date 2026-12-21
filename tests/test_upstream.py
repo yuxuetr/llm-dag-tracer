@@ -12,6 +12,16 @@ FIXTURES = Path(__file__).parent / "fixtures" / "upstream"
 
 # https://huggingface.co/{repo}/resolve/{revision}/config.json
 SOURCES = {
+  "qwen2-5-omni-7b": (
+    "Qwen/Qwen2.5-Omni-7B",
+    "ae9e1690543ffd5c0221dc27f79834d0294cba00",
+    "f85f5a078951471e32d6ce5dd169acf619e3480c83daf195e5016ef3eb89b1a9",
+  ),
+  "qwen2-5-vl-72b": (
+    "Qwen/Qwen2.5-VL-72B-Instruct",
+    "89c86200743eec961a297729e7990e8f2ddbc4c5",
+    "3e912dd38a24ccec2c2b148ed391b13efbb9204c242feb69c32da8b50b0b7a45",
+  ),
   "bart-base": (
     "facebook/bart-base",
     "aadd2ab0ae0c8268c7c9693540e9904811f36177",
@@ -528,7 +538,7 @@ def test_folded_inventory_matches_every_upstream_layer(
   ],
 )
 def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> None:
-  from llm_dag_tracer import trace_components
+  from llm_dag_tracer import to_model_explorer_collection, trace_components
 
   raw = public_config(name)
   with torch.device("meta"):
@@ -557,6 +567,9 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
     assert counts.shared_names == names
     assert counts.parent_only == 0
     assert counts.unique == unique == enc_count + dec_count - shared
+    attributes = to_model_explorer_collection([enc, dec])["graphs"]
+    assert "parent_unique_params" not in attributes[0]["groupNodeAttributes"][""]
+    assert attributes[1]["groupNodeAttributes"][""]["parent_unique_params"] == str(unique)
 
 
 def test_untied_seq2seq_parent_keeps_unused_and_equal_shape_weights() -> None:
@@ -620,3 +633,103 @@ def test_bart_unsupported_decoder_declaration_fails() -> None:
   raw["architectures"] = ["BartForSequenceClassification"]
   with pytest.raises(ValueError, match="BartForSequenceClassification"):
     prepare_meta_model(raw, component="decoder")
+
+
+# Shape-only reproductions of the Gemma 3 27B and Llama 4 Scout configurations.
+# All four references use full-depth parent modules, including unexecuted branches.
+@pytest.mark.parametrize(
+  "cls,source,paths,excluded,total",
+  [
+    (
+      tf.Gemma3ForConditionalGeneration,
+      {
+        "model_type": "gemma3",
+        "text_config": {
+          "hidden_size": 5376,
+          "intermediate_size": 21504,
+          "head_dim": 128,
+          "num_hidden_layers": 62,
+          "num_attention_heads": 32,
+          "num_key_value_heads": 16,
+        },
+        "vision_config": {
+          "hidden_size": 1152,
+          "intermediate_size": 4304,
+          "image_size": 896,
+          "num_hidden_layers": 27,
+          "num_attention_heads": 16,
+          "patch_size": 14,
+          "vision_use_head": False,
+        },
+      },
+      {"text": ("model.", "model.language_model."), "vision": ("", "model.vision_tower.")},
+      {"model.multi_modal_projector": 6_194_304},
+      27_432_406_640,
+    ),
+    (
+      tf.Llama4ForConditionalGeneration,
+      {
+        "model_type": "llama4",
+        "text_config": {
+          "vocab_size": 202048,
+          "hidden_size": 5120,
+          "num_hidden_layers": 48,
+          "intermediate_size": 8192,
+          "intermediate_size_mlp": 16384,
+          "num_local_experts": 16,
+        },
+        "vision_config": {"hidden_size": 1408, "vision_output_dim": 4096, "image_size": 336},
+      },
+      {"text": ("", "language_model."), "vision": ("", "vision_model.")},
+      {"multi_modal_projector": 20_971_520},
+      108_641_793_536,
+    ),
+    (
+      tf.Qwen2_5_VLForConditionalGeneration,
+      "qwen2-5-vl-72b",
+      {"text": ("", "model.language_model."), "vision": ("", "model.visual.")},
+      {"lm_head": 1_245_708_288},
+      73_410_777_344,
+    ),
+    (
+      tf.Qwen2_5OmniForConditionalGeneration,
+      "qwen2-5-omni-7b",
+      {
+        "text": ("", "thinker.model.language_model."),
+        "vision": ("", "thinker.model.visual."),
+        "audio": ("", "thinker.model.audio_tower."),
+      },
+      {"thinker.lm_head": 544_997_376, "talker": 1_351_360_256, "token2wav": 449_051_264},
+      10_732_225_408,
+    ),
+  ],
+)
+def test_multimodal_parent_inventory(cls, source, paths, excluded, total) -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = public_config(source) if isinstance(source, str) else source
+  with torch.device("meta"):
+    parent = cls(cls.config_class.from_dict(raw.copy()))
+    parent.tie_weights()
+  expected = {name: p.shape for name, p in parent.named_parameters()}
+  assert sum(shape.numel() for shape in expected.values()) == total
+  for prefix, count in excluded.items():
+    untraced = {n: p.shape for n, p in parent.named_parameters() if n.startswith(prefix + ".")}
+    assert sum(s.numel() for s in untraced.values()) == count
+    for key in untraced:
+      del expected[key]
+  actual = {}
+  for component, (local, root) in paths.items():
+    full = prepare_meta_model(raw, component=component, fold_layers=False)
+    folded = prepare_meta_model(raw, component=component, fold_layers=True)
+    tensors = {}
+    for name, p in full.wrapper.m.named_parameters():
+      assert name.startswith(local)
+      tensors[root + name.removeprefix(local)] = p.shape
+    assert actual.keys().isdisjoint(tensors)
+    actual.update(tensors)
+    assert (
+      full.full_param_count == folded.full_param_count == sum(s.numel() for s in tensors.values())
+    )
+  assert actual == expected
+  assert sum(s.numel() for s in actual.values()) + sum(excluded.values()) == total

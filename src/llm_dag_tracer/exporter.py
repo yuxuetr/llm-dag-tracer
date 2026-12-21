@@ -276,9 +276,11 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
     ),
     "full_params": (
       f"{_format_count(ir.summary.full_param_count)} "
-      f"({_format_bytes(ir.summary.full_param_bytes)})"
+      f"({_format_bytes(ir.summary.full_param_bytes)}) in {ir.model.component} component"
     ),
   }
+  if ir.summary.seq2seq_params is not None:
+    root_attrs["parent_unique_params"] = str(ir.summary.seq2seq_params.unique)
   if ir.summary.full_flops > 0:
     root_attrs["full_flops"] = _format_flops(ir.summary.full_flops)
     root_attrs["traced_flops"] = _format_flops(ir.summary.traced_flops)

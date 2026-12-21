@@ -70,6 +70,10 @@ def test_multi_graph_model_explorer_collection() -> None:
   decode = extract_graph(cfg, mode="decode", cache_len=32)
   col = to_model_explorer_collection([prefill, decode], label="qwen_test")
   assert col["label"] == "qwen_test"
+  for graph in col["graphs"]:
+    attrs = graph["groupNodeAttributes"][""]
+    assert "text component" in attrs["full_params"]
+    assert "parent_unique_params" not in attrs
   assert [g["id"] for g in col["graphs"]] == [
     "prefill_seq8_module",
     "decode_cache32_module",

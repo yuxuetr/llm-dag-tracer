@@ -1408,6 +1408,10 @@ fn cli_validate_strict_export_and_inspect_v013_summaries() {
     .expect("wait inspect human");
   assert!(insp_human_out.status.success());
   let human = String::from_utf8_lossy(&insp_human_out.stdout);
+  assert!(
+    human.contains("text component"),
+    "missing parameter scope: {human}"
+  );
   assert!(human.contains("active "), "missing active line: {human}");
   assert!(
     human.contains("ctx   : max_pos=32768"),

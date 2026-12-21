@@ -34,6 +34,9 @@ dev = [
 [project.scripts]
 llm-dag-tracer = "llm_dag_tracer.cli:main"
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/TODOs.md"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_dag_tracer"]
 

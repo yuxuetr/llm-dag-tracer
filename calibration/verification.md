@@ -263,3 +263,53 @@ the check. The 91 historical GraphIR exports passed native standalone validation
 The Rust gates passed 21 library tests, 16 CLI tests, 26 evidence tests and
 14 PyO3 tests, plus 19 pure Rust evidence tests, three Clippy configurations,
 rustfmt and wasm32. No production verification status was assigned.
+
+## Release rehearsal after graph checks
+
+Measurements on 2026-12-21 used Apple M2 Max (Mac14,6), 64 GiB RAM,
+macOS 27.3 arm64, the locked Python environment above and the release CLI
+built from `7c42750`. Each row covers three sequential, fresh processes
+with the same local config, one sequence of eight tokens and representative
+layer folding. The timer includes Python startup, tracing and writing compact
+GraphIR to a local file. The separate evidence export and validation commands
+passed on all nine files. Every trace reported absent weights.
+
+| Pinned text component | Seconds per launch | Median seconds | Highest peak RSS (MiB) |
+| --- | --- | ---: | ---: |
+| Qwen3-8B | 2.36, 2.32, 2.40 | 2.36 | 385.9 |
+| Qwen4-35B-A3B | 4.12, 4.07, 4.09 | 4.09 | 452.0 |
+| Qwen2.5-VL-72B | 2.77, 2.76, 2.94 | 2.77 | 398.5 |
+
+Use the release executable in `BIN` with an active virtual environment.
+Repeat for each fixture and take macOS `maximum resident set size` in bytes
+divided by 1,048,576. These figures describe host tracing overhead. They
+exclude vision towers, full-depth execution and inference with weights.
+
+```sh
+export HF_HUB_OFFLINE=1
+/usr/bin/time -l "$BIN" extract --from-config tests/fixtures/upstream/qwen4-35b-a3b.json \
+  --component text --mode prefill --seq-len 8 --no-enrich --format ir \
+  --compact --stdout --quiet > graph_ir.json
+"$BIN" evidence export graph_ir.json -o report.json
+"$BIN" evidence validate report.json
+```
+
+Both 5.26.0 and the checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`
+passed 268 Python tests with 19 warnings and zero skips. Each produced
+27 reports, 29 components, 732 typed layer positions and 30 traces.
+The pure Rust reader accepted both cohorts. The verifier detected all 323
+individual declaration mutations per build. 170 observations remained
+unknown. A mixed batch preserved item order and repeated byte-for-byte.
+The scheduled comparison was exercised locally. It recorded ten measurement
+changes across four fixtures and no unexpected changes. The two activation
+counts per affected trace and two non-persistent GPT-Neo buffer counts
+are listed separately from architecture differences. A changed hidden size
+failed the comparison. The CI schedule runs on Mondays at 04:17 UTC.
+
+The release build, pure Rust package build, both Rust test configurations,
+example reader, wasm32, three Clippy modes, rustfmt and Ruff lint passed.
+The seven new verification and comparison Python files passed formatting.
+A repository-wide formatter check still identifies the same 19 pre-existing
+files as the baseline. Python source distributions exclude the local task
+log. Keep the distribution checks separate from the repository tests,
+which rely on fixtures outside the Rust crate. No release was published.

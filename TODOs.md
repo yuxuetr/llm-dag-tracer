@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **0/20 engine tasks complete** (T180–T199), **0/13 external tasks complete** (A13–A25). Planning only. P20 belongs to the consumer.
+**Progress** — **1/20 engine tasks complete** (T180–T199), **0/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -405,7 +405,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 ### P15 · P0 · Detect regressions in required evidence
 
-- [ ] **T180** *(TODO)* Exercise Qwen3-8B through native validation and `python -m llm_dag_tracer.verify --strict` with repeated `--require-field` arguments. In `tests/evidence_conformance.py`, require exit 0 on the original, 1 for each valid unknown or wrong value and 2 for malformed input. Retain the exploratory unknown case.
+- [x] **T180** *(DONE)* Exercise Qwen3-8B through native validation and `python -m llm_dag_tracer.verify --strict` with repeated `--require-field` arguments. In `tests/evidence_conformance.py`, require exit 0 on the original, 1 for each valid unknown or wrong value and 2 for malformed input. Retain the exploratory unknown case. — Native + Python 5.26.0 Transformers replay passed for Qwen3-8B (report 91dfbbd8, config f7c4eadf). Three unknowns and three wrong values returned 1, malformed inputs 2. A last-flag-only control failed. 33 verifier tests passed.
 - [ ] **T181** *(TODO)* Extend `check_declarations` with independent missing-evidence controls for every comparable nullable field. Report tested and ineligible mutations separately. Fail if an expected declaration vanishes from the comparison itself. Keep genuinely undeclared fields unknown.
 - [ ] **T182** *(TODO)* Extend `tests/test_evidence_drift.py` and the existing replay to detect a lost field, component or mode even with unchanged totals. Test a simultaneous gain and loss, an approved measurement change and identical inputs. Document the distinction between validation, comparison and drift in the [offline gates](calibration/verification.md).
 

@@ -553,6 +553,8 @@ def test_shared_looped_and_aligner_stacks_skip_folding() -> None:
     pu = prepare_meta_model(cfg, component="auto", fold_layers=False)
     assert pf.folding.folded is False, mt
     assert pf.full_param_count == pu.full_param_count, mt
+    if mt == "evolla":
+      assert pf.metadata.resolved_class == "EvollaForProteinText2Text"
 
 
 def test_siglip2_patchified_vision_wrapper() -> None:

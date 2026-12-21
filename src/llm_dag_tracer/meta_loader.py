@@ -22,6 +22,7 @@ from transformers import (
   AutoModel,
   AutoModelForCausalLM,
   AutoModelForImageClassification,
+  AutoModelForImageTextToText,
   AutoModelForMaskedLM,
   AutoModelForPreTraining,
   AutoModelForSeq2SeqLM,
@@ -546,6 +547,7 @@ def _text_auto_order(
     (AutoModelForMaskedLM, mappings.MODEL_FOR_MASKED_LM_MAPPING_NAMES),
     (AutoModelForSequenceClassification, mappings.MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES),
     (AutoModel, mappings.MODEL_MAPPING_NAMES),
+    (AutoModelForImageTextToText, mappings.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES),
     (AutoModelForPreTraining, mappings.MODEL_FOR_PRETRAINING_MAPPING_NAMES),
   ):
     if name not in _iter_mapping_class_names(mapping.get(mt)):
@@ -555,7 +557,9 @@ def _text_auto_order(
       and mt in mappings.MODEL_FOR_MASKED_LM_MAPPING_NAMES
       and not getattr(cfg, "is_decoder", False)
     )
-    if mode == "decode" and (encoder_only or auto not in (AutoModelForCausalLM, AutoModel)):
+    if mode == "decode" and (
+      encoder_only or auto not in (AutoModelForCausalLM, AutoModelForImageTextToText, AutoModel)
+    ):
       raise ValueError(f"{name} does not have a generative decode head.")
     if auto is AutoModelForPreTraining and name not in (
       "BertForPreTraining",
@@ -2844,6 +2848,7 @@ def _instantiate_from_config_package(
   traced_cfg: PretrainedConfig,
   *,
   role: Literal["text", "vision", "audio"],
+  exact_name: str | None = None,
 ) -> nn.Module | None:
   """Resolves a built-in `PreTrainedModel` from the config's own `transformers.models.*` package.
 
@@ -2877,7 +2882,10 @@ def _instantiate_from_config_package(
     for attr in dir(mod):
       if attr.startswith("_") or attr.endswith("PreTrainedModel"):
         continue
-      rank = next((i for i, suf in enumerate(suffixes) if attr.endswith(suf)), None)
+      if exact_name is not None:
+        rank = 0 if attr == exact_name else None
+      else:
+        rank = next((i for i, suf in enumerate(suffixes) if attr.endswith(suf)), None)
       if rank is None:
         continue
       obj = getattr(mod, attr, None)
@@ -3823,8 +3831,13 @@ def prepare_meta_model(
           if "Unrecognized configuration class" not in str(exc):
             raise
           last_exc = exc
-      if model_opt is None and len(auto_order) > 1:
-        model_opt = _instantiate_from_config_package(traced_cfg, role="text")
+      if model_opt is None:
+        # Some published mapping names are absent from the lazy AutoModel registry.
+        # A declared task can only fall back to the exact mapped class.
+        exact_name = traced_cfg.architectures[0] if len(auto_order) == 1 else None
+        model_opt = _instantiate_from_config_package(
+          traced_cfg, role="text", exact_name=exact_name
+        )
       if model_opt is None:
         assert last_exc is not None
         raise last_exc

@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **29/34 engine tasks complete** (T146–T179), **6/6 consumer tasks complete** (A7–A12).
+**Progress** — **30/34 engine tasks complete** (T146–T179), **6/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -365,7 +365,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ### P14 · P2 · Interoperability and release preparation
 
-- [ ] **T175** *(TODO)* Run public conformance and mutation tests in offline CI after building the CLI. Test failure propagation and independent pure Rust reads.
+- [x] **T175** *(DONE)* Run public conformance and mutation tests in offline CI after building the CLI. Test failure propagation and independent pure Rust reads. — Local CI commands passed 27 reports, 323 mutations and 19 pure Rust tests. A failing executable and malformed last input each exited 1.
 - [ ] **T176** *(TODO)* Compare locked and upstream Transformers periodically with recorded commits. Separate measurement drift from unexpected architecture drift.
 - [ ] **T177** *(TODO)* Add deterministic batch verification and structured per-input failures. Test mixed valid, invalid, missing and unsupported inputs.
 - [ ] **T178** *(TODO)* Document Python and Rust entry points, schema compatibility, migration examples and per-family field coverage. Run examples against current and legacy fixtures.

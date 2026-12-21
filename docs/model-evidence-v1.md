@@ -208,7 +208,11 @@ cases by replacing the given pointer in the named base document, or deleting
 the member when the case has no value. Run
 `cargo test --manifest-path rust/Cargo.toml --no-default-features --test evidence`.
 Counts use unsigned 64-bit integers from 0 through 18446744073709551615.
-Write them as decimal integers. Tensor dimensions also allow the dynamic
+Write them as decimal integers. The native CLI rejects duplicate JSON
+members, including escaped aliases, and floating point count encodings.
+Rust callers can use `evidence::read_json` before `validate_evidence` to
+detect duplicates before a generic JSON parser discards them.
+Tensor dimensions also allow the dynamic
 sentinel -1. Component IDs are unique within the document, modes within a
 component, (stack, index) pairs within a component and evidence pointers
 within the root map. Never use an array offset as a cross-document key.

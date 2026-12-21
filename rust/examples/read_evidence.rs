@@ -1,7 +1,7 @@
 //! Read the text decode profile of a local v1 report without Python.
 use std::{env, error::Error, fs};
 
-use llm_dag_tracer_rs::evidence::validate_evidence;
+use llm_dag_tracer_rs::evidence::{read_json, validate_evidence};
 use serde_json::{Value, json};
 
 fn read_decode(doc: &Value) -> Result<Value, Box<dyn Error>> {
@@ -37,7 +37,7 @@ fn read_decode(doc: &Value) -> Result<Value, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
   let path = env::args_os().nth(1).ok_or("expected a report path")?;
-  let doc = serde_json::from_slice(&fs::read(path)?)?;
+  let doc = read_json(&fs::read_to_string(path)?)?;
   println!("{}", read_decode(&doc)?);
   Ok(())
 }

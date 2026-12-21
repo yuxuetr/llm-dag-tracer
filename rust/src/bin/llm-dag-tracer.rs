@@ -2507,14 +2507,14 @@ fn write_evidence(path: &Path, content: &str) -> io::Result<()> {
 }
 
 fn run_evidence(command: Evidence) -> Result<(), CliError> {
-  use llm_dag_tracer_rs::evidence::{SCHEMA, export_evidence, validate_evidence};
+  use llm_dag_tracer_rs::evidence::{SCHEMA, export_evidence, read_json, validate_evidence};
   let io_error = |e| match e {
     CliError::Runtime(msg) => CliError::Usage(msg),
     other => other,
   };
   let read = |path: &str| -> Result<serde_json::Value, CliError> {
     let data = read_text_or_stdin(path).map_err(io_error)?;
-    Ok(serde_json::from_str(&data)?)
+    Ok(read_json(&data)?)
   };
   let (content, output) = match command {
     Evidence::Schema { output } => (SCHEMA.to_owned(), output),

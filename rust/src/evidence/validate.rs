@@ -3,16 +3,77 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use jsonschema::JSONSchema;
+use serde::Deserialize;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use crate::TracerError;
 
-static CONTRACT: LazyLock<Result<JSONSchema, String>> = LazyLock::new(|| {
+static CONTRACT: LazyLock<Result<(JSONSchema, Value), String>> = LazyLock::new(|| {
   let schema: Value = serde_json::from_str(super::SCHEMA).map_err(|e| e.to_string())?;
-  JSONSchema::compile(&schema).map_err(|e| e.to_string())
+  let validator = JSONSchema::compile(&schema).map_err(|e| e.to_string())?;
+  Ok((validator, schema))
 });
 
 type Check = Result<(), TracerError>;
+
+/// Read a GraphIR or evidence document before projection or validation.
+/// A regular Value parser silently keeps only the last copy of a member.
+pub fn read_json(text: &str) -> Result<Value, TracerError> {
+  let mut parser = serde_json::Deserializer::from_str(text);
+  let value = UniqueJson::deserialize(&mut parser)?.0;
+  parser.end()?;
+  Ok(value)
+}
+
+struct UniqueJson(Value);
+impl<'de> Deserialize<'de> for UniqueJson {
+  fn deserialize<D: de::Deserializer<'de>>(parser: D) -> Result<Self, D::Error> {
+    parser.deserialize_any(JsonVisitor).map(Self)
+  }
+}
+struct JsonVisitor;
+impl<'de> Visitor<'de> for JsonVisitor {
+  type Value = Value;
+  fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("JSON with unique keys")
+  }
+  fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
+    let mut out = serde_json::Map::new();
+    while let Some(key) = map.next_key::<String>()? {
+      if out.contains_key(&key) {
+        return Err(de::Error::custom("duplicate JSON member"));
+      }
+      out.insert(key, map.next_value::<UniqueJson>()?.0);
+    }
+    Ok(Value::Object(out))
+  }
+  fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Value, S::Error> {
+    let mut out = Vec::new();
+    while let Some(v) = seq.next_element::<UniqueJson>()? {
+      out.push(v.0);
+    }
+    Ok(Value::Array(out))
+  }
+  fn visit_unit<E>(self) -> Result<Value, E> {
+    Ok(Value::Null)
+  }
+  fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+    Ok(s.into())
+  }
+  fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+    Ok(v.into())
+  }
+  fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+    Ok(v.into())
+  }
+  fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+    Ok(v.into())
+  }
+  fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+    Ok(v.into())
+  }
+}
 
 fn fail(path: &str, reason: &str) -> Check {
   Err(TracerError::Evidence(format!("{path}: {reason}")))
@@ -25,7 +86,27 @@ fn count(v: &Value) -> u128 {
   u128::from(v.as_u64().unwrap_or_default())
 }
 
-fn observations(value: &Value, path: &str, map: &Value, inherited: bool) -> Check {
+fn observations(
+  value: &Value,
+  path: &str,
+  map: &Value,
+  inherited: bool,
+  schema: &Value,
+  rule: &Value,
+) -> Check {
+  // Walk only the vocabulary this reader knows. Nullable v1 fields put the
+  // value schema first and all references are local.
+  let rule = rule["anyOf"].get(0).unwrap_or(rule);
+  let rule = rule["$ref"]
+    .as_str()
+    .and_then(|r| r.strip_prefix('#'))
+    .and_then(|p| schema.pointer(p))
+    .unwrap_or(rule);
+  // Draft 7 considers 1.0 integral. On this wire a rounded f64 cannot certify
+  // an exact count, particularly for measurements above 2^53.
+  if value.is_f64() && rule["type"] == "integer" {
+    return fail(path, "expected exact integer encoding");
+  }
   let state = map[path]["state"].as_str();
   if let Some(state) = state {
     if (state == "known") == value.is_null() {
@@ -42,13 +123,21 @@ fn observations(value: &Value, path: &str, map: &Value, inherited: bool) -> Chec
   match value {
     Value::Object(obj) if !obj.is_empty() => {
       for (key, v) in obj {
-        let key = key.replace('~', "~0").replace('/', "~1");
-        observations(v, &format!("{path}/{key}"), map, covered)?;
+        if let Some(child) = rule["properties"].get(key) {
+          observations(v, &format!("{path}/{key}"), map, covered, schema, child)?;
+        }
       }
     }
     Value::Array(a) if !a.is_empty() => {
       for (i, v) in a.iter().enumerate() {
-        observations(v, &format!("{path}/{i}"), map, covered)?;
+        observations(
+          v,
+          &format!("{path}/{i}"),
+          map,
+          covered,
+          schema,
+          &rule["items"],
+        )?;
       }
     }
     _ if !covered => return fail(path, "no evidence source"),
@@ -254,7 +343,7 @@ fn component(c: &Value, path: &str) -> Check {
 
 /// Check the versioned schema and internal consistency, without loading a model.
 pub fn validate_evidence(doc: &Value) -> Check {
-  let schema = CONTRACT
+  let (schema, shape) = CONTRACT
     .as_ref()
     .map_err(|e| TracerError::Evidence(e.clone()))?;
   if let Err(mut errors) = schema.validate(doc)
@@ -301,7 +390,14 @@ pub fn validate_evidence(doc: &Value) -> Check {
   }
   for key in ["identity", "provenance", "components", "parent_parameters"] {
     if let Some(v) = doc.get(key) {
-      observations(v, &format!("/{key}"), evidence, false)?;
+      observations(
+        v,
+        &format!("/{key}"),
+        evidence,
+        false,
+        shape,
+        &shape["properties"][key],
+      )?;
     }
   }
   let parent = &doc["parent_parameters"];

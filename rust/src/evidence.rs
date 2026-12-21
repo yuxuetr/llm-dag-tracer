@@ -8,7 +8,7 @@ use crate::atlas::{check_graph_set, public_identifier};
 use crate::{GraphIr, TracerError};
 
 mod validate;
-pub use validate::validate_evidence;
+pub use validate::{read_json, validate_evidence};
 
 /// The wire contract, also available without Python or filesystem access.
 pub const SCHEMA: &str = include_str!("../schema/model-evidence-v1.json");

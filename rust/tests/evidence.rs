@@ -786,3 +786,48 @@ fn native_cli_exports_validates_and_protects_output() {
   assert_eq!(fs::read(temp.join("report.json")).unwrap(), report);
   fs::remove_dir_all(temp).unwrap();
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn reject_ambiguous_wire_values() {
+  use std::io::Write;
+  use std::process::{Command, Stdio};
+  let good = include_str!("fixtures/evidence/minimal.json");
+  for bad in [
+    good.replacen('{', r#"{"schema_version":"2.0.0","#, 1),
+    good.replace(
+      r#""mode": "prefill""#,
+      r#""mode":"decode","m\u006fde":"prefill""#,
+    ),
+    good.replace(
+      r#""mode": "prefill""#,
+      r#""mode":"decode","seq_len":9007199254740993.0"#,
+    ),
+  ] {
+    assert_ne!(good, bad);
+    let mut proc = Command::new(env!("CARGO_BIN_EXE_llm-dag-tracer"))
+      .args(["evidence", "validate", "-"])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .unwrap();
+    proc
+      .stdin
+      .take()
+      .unwrap()
+      .write_all(bad.as_bytes())
+      .unwrap();
+    let output = proc.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{bad}");
+    assert!(output.stdout.is_empty());
+  }
+}
+
+#[test]
+fn minor_extension_data_does_not_change_v1_counts() {
+  let mut d = example("minimal");
+  d["schema_version"] = json!("1.2.0");
+  d["components"][0]["future_metric"] = json!({"ratio":0.75,"estimate":null});
+  validate_evidence(&d).unwrap();
+}

@@ -33,7 +33,7 @@ pub use schema::{
   LayerFoldingInfo, LayerGroupMapping, ModelMetadata, NodeKind, OpNode, ParamBreakdown,
   PreprocessorInfo, QuantizationInfo, RepoEnrichment, RepoKind, SCHEMA_VERSION, SafetensorsAudit,
   SafetensorsDtypeStat, Seq2SeqParams, TensorRole, TensorSpec, TokenizerInfo, TraceConfig,
-  TraceMode, WeightKind, WeightSpec,
+  TraceMode, WeightCoverage, WeightKind, WeightSpec,
 };
 
 #[cfg(feature = "pyo3")]

@@ -2717,6 +2717,51 @@ fn synthetic_valid_graph_ir(
 }
 
 #[test]
+fn cli_full_weight_gate_requires_original_shapes_and_complete_headers() {
+  use serde_json::json;
+
+  let path = temp_test_dir("weight_gate").join("graph_ir.json");
+  let check = |ir: &serde_json::Value, status: &str| {
+    std::fs::write(&path, serde_json::to_vec(ir).expect("json")).expect("write");
+    let output = isolated_cli_cmd()
+      .arg("validate")
+      .arg(&path)
+      .args(["--require-full-weights", "--json"])
+      .output()
+      .expect("validate");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+    assert_eq!(report["weight_coverage"], status, "{report}");
+    assert_eq!(output.status.code(), Some(i32::from(status != "complete")));
+  };
+  let mut ir = synthetic_valid_graph_ir("demo/m", "text", "prefill", 128, &[]);
+  check(&ir, "legacy");
+  let sf = &mut ir["enrichment"]["safetensors"];
+  sf["total_params"] = json!(32);
+  sf["total_tensors"] = json!(2);
+  sf["total_bytes"] = json!(64);
+  sf["dtype_breakdown"] = json!([{"dtype":"BF16","tensor_count":2,"param_count":32,"bytes":64}]);
+  sf["coverage"] = json!({
+    "expected":2, "verified":2, "verified_params":32, "index_only":0,
+    "unverified_layout":0, "missing":[], "shape_mismatches":[]
+  });
+  ir["weights"][0]["checkpoint_shape"] = json!([4, 4]);
+  check(&ir, "complete");
+  ir["enrichment"]["safetensors"]["all_shards_parsed"] = json!(false);
+  check(&ir, "incomplete_shards");
+  let c = &mut ir["enrichment"]["safetensors"]["coverage"];
+  c["verified"] = json!(1);
+  c["verified_params"] = json!(16);
+  c["index_only"] = json!(1);
+  check(&ir, "index_only");
+  let c = &mut ir["enrichment"]["safetensors"]["coverage"];
+  c["index_only"] = json!(0);
+  c["missing"] = json!(["model.layers.1.proj.weight"]);
+  check(&ir, "missing");
+  ir["enrichment"] = json!(null);
+  check(&ir, "absent");
+}
+
+#[test]
 fn cli_diff_directories_and_error_cases() {
   let root = temp_test_dir("dir_diff");
   let left_dir = root.join("left");

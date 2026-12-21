@@ -775,6 +775,7 @@ mod tests {
           fused_or_packed_traced_weights: 0,
           tied_traced_weights: 0,
           missing_traced_weights: vec![],
+          coverage: None,
           quant_aux_tensor_count: 0,
           quant_aux_elements: None,
           quant_aux_bytes: None,

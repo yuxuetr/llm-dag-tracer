@@ -168,6 +168,8 @@ def format_safetensors_summary(audit: SafetensorsAudit) -> str:
     audit_bits.append(f"tied={audit.tied_traced_weights}")
   if audit.missing_traced_weights:
     audit_bits.append(f"missing={len(audit.missing_traced_weights)}")
+  if (c := audit.coverage) is not None:
+    audit_bits.append(f"original shapes={c.verified}/{c.expected}")
   parts.append(" ".join(audit_bits))
   if audit.index_size_mismatch_ratio is not None:
     parts.append(f"index mismatch {audit.index_size_mismatch_ratio:.3f}x")

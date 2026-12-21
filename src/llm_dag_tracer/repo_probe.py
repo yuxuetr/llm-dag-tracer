@@ -36,9 +36,10 @@ from llm_dag_tracer.schema import (
   SafetensorsAudit,
   SafetensorsDtypeStat,
   TokenizerInfo,
+  WeightCoverage,
   WeightSpec,
   find_folded_layer_segment,
-  lookup_folded_origin,
+  lookup_folded_origins,
   lookup_folded_repeat,
   match_folded_layer_namespace,
   normalize_dtype,
@@ -1290,15 +1291,19 @@ def _quant_aux_storage(
   )
 
 
-def _remap_folded_fqn(fqn: str, folding: LayerFoldingInfo) -> str:
+def _original_fqns(fqn: str, folding: LayerFoldingInfo) -> list[str]:
   if not folding.folded:
-    return fqn
+    return [fqn]
   seg = find_folded_layer_segment(fqn)
   if seg is None:
-    return fqn
+    return [fqn]
   prefix, idx, token, seg_end = seg
-  mapped = lookup_folded_origin(folding, token, idx, namespace=fqn.replace(".", "/"))
-  return f"{prefix}{mapped}{fqn[seg_end:]}"
+  indices = lookup_folded_origins(folding, token, idx, namespace=fqn.replace(".", "/"))
+  return [f"{prefix}{i}{fqn[seg_end:]}" for i in indices]
+
+
+def _remap_folded_fqn(fqn: str, folding: LayerFoldingInfo) -> str:
+  return _original_fqns(fqn, folding)[0]
 
 
 def _apply_prefix(fqn: str, prefix: str) -> str:
@@ -1603,9 +1608,18 @@ def audit_safetensors_against_ir(
   """Cross-checks parsed safetensors header metadata against traced GraphIR weights in place."""
   all_ckpt_keys = set(raw.weight_map.keys()) | set(raw.tensors.keys())
   param_weights = [w for w in ir.weights if w.kind == "param"]
-  remapped_pairs = [
-    (w, _remap_folded_fqn(w.fqn, ir.layer_folding)) for w in param_weights
-  ]
+  # A secondary tower may retain its original layers even in a folded graph.
+  unfolded = {
+    seg[0] for w in param_weights
+    if (seg := find_folded_layer_segment(w.fqn)) and seg[1] >= ir.layer_folding.traced_num_layers
+  }
+  originals = {}
+  for w in param_weights:
+    seg = find_folded_layer_segment(w.fqn)
+    originals[w.id] = (
+      [w.fqn] if seg and seg[0] in unfolded else _original_fqns(w.fqn, ir.layer_folding)
+    )
+  remapped_pairs = [(w, originals[w.id][0]) for w in param_weights]
   prefix = _detect_checkpoint_prefix(
     [rm for _, rm in remapped_pairs], all_ckpt_keys
   )
@@ -1615,6 +1629,8 @@ def audit_safetensors_against_ir(
   tied_count = 0
   missing: list[str] = []
   lm_head_tied: bool | None = None
+  coverage = WeightCoverage()
+  verified_names: set[str] = set()
 
   for w, remapped in remapped_pairs:
     status, ck_dtype, ck_shape, ck_bytes = _match_single_weight(
@@ -1624,6 +1640,30 @@ def audit_safetensors_against_ir(
     w.checkpoint_dtype = ck_dtype
     w.checkpoint_shape = ck_shape
     w.checkpoint_bytes = ck_bytes
+
+    # Keep the representative counts stable, and audit the other original
+    # positions independently. Index entries never establish tensor geometry.
+    for name in originals[w.id]:
+      state, shape = status, ck_shape
+      if name != remapped:
+        state, _, shape, _ = _match_single_weight(
+          w, name, prefix, all_ckpt_keys, raw.tensors, ir.model.model_type
+        )
+      coverage.expected += 1
+      if state == "missing":
+        coverage.missing.append(name)
+      elif state == "shape_mismatch":
+        coverage.shape_mismatches.append(name)
+      elif state == "fused_or_packed":
+        coverage.unverified_layout += 1
+      elif shape is None:
+        coverage.index_only += 1
+      else:
+        coverage.verified += 1
+        identity = min([name, *w.tied_aliases])
+        if identity not in verified_names:
+          coverage.verified_params += w.numel
+          verified_names.add(identity)
 
     if status == "matched":
       matched_count += 1
@@ -1769,6 +1809,7 @@ def audit_safetensors_against_ir(
     fused_or_packed_traced_weights=fused_count,
     tied_traced_weights=tied_count,
     missing_traced_weights=missing,
+    coverage=coverage,
     quant_aux_tensor_count=len(aux_keys),
     quant_aux_elements=aux_elements,
     quant_aux_bytes=aux_bytes,

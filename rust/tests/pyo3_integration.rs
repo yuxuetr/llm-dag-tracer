@@ -300,6 +300,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "fused_or_packed_traced_weights",
         "tied_traced_weights",
         "missing_traced_weights",
+        "coverage",
         "quant_aux_tensor_count",
         "quant_aux_elements",
         "quant_aux_bytes",
@@ -368,6 +369,18 @@ fn json_schema_matches_rust_contract_exactly() {
         "torch_version",
         "transformers_version",
         "warnings",
+      ][..],
+    ),
+    (
+      "WeightCoverage",
+      &[
+        "expected",
+        "verified",
+        "verified_params",
+        "index_only",
+        "unverified_layout",
+        "missing",
+        "shape_mismatches",
       ][..],
     ),
     (

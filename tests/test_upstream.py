@@ -483,7 +483,53 @@ def test_embedding_header_evidence_from_full_upstream_backbone(tmp_path: Path) -
   ir = trace_model(tmp_path, seq_len=8)
   assert ir.summary.full_param_count == ir.enrichment.safetensors.total_params == 7_567_295_488
   assert not ir.enrichment.safetensors.missing_traced_weights
+  coverage = ir.enrichment.safetensors.coverage
+  assert coverage.expected == coverage.verified == len(header)
+  assert coverage.verified_params == ir.summary.full_param_count
   assert not ir.trace.warnings
+
+
+def test_full_checkpoint_coverage_includes_first_and_last_k() -> None:
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.repo_probe import (
+    _RawSafetensorsData,
+    _RawTensorHeader,
+    audit_safetensors_against_ir,
+  )
+
+  with torch.device("meta"):
+    model = tf.Qwen3ForCausalLM(tf.Qwen3Config.from_dict(public_config("qwen3-8b")))
+  tensors = {
+    key: _RawTensorHeader("bfloat16", list(p.shape), 2 * p.numel(), "model.safetensors")
+    for key, p in model.named_parameters()
+  }
+  raw = _RawSafetensorsData(
+    sharded=False, num_shards=1, parsed_shards=1, all_shards_parsed=True,
+    weight_map={}, tensors=tensors, index_total_size=None, format_metadata={}, files_loaded=[],
+  )
+  ir = trace_model(public_config("qwen3-8b"), seq_len=8, enrich=False)
+  assert ir.layer_folding.traced_num_layers == 1
+  full = audit_safetensors_against_ir(raw, ir).coverage
+  assert full.expected == full.verified == len(tensors) == 399
+  assert full.verified_params == 8_190_735_360
+  for idx in (0, 35):
+    key = f"model.layers.{idx}.self_attn.k_proj.weight"
+    original = tensors.pop(key)
+    gap = audit_safetensors_against_ir(raw, ir).coverage
+    assert gap.missing == [key]
+    assert gap.verified == full.verified - 1
+    raw.weight_map[key] = "other.safetensors"
+    raw.sharded, raw.num_shards, raw.all_shards_parsed = True, 2, False
+    partial = audit_safetensors_against_ir(raw, ir).coverage
+    assert partial.index_only == 1
+    assert not partial.missing
+    assert partial.verified == gap.verified
+    raw.weight_map.clear()
+    raw.sharded, raw.num_shards, raw.all_shards_parsed = False, 1, True
+    tensors[key] = _RawTensorHeader("bfloat16", [4096, 1024], original.nbytes, original.shard)
+    assert audit_safetensors_against_ir(raw, ir).coverage.shape_mismatches == [key]
+    tensors[key] = original
+    assert audit_safetensors_against_ir(raw, ir).coverage == full
 
 
 def test_malformed_pooling_does_not_override_config(tmp_path: Path) -> None:

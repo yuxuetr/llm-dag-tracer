@@ -250,6 +250,28 @@ Qwen3-VL MoE conversion also allows axes 1 and 2 to swap for stacked
 `mlp.experts.gate_up_proj` and `mlp.experts.down_proj` tensors. This exception
 does not apply to attention projections.
 
+`enrichment.safetensors.coverage` expands each folded weight to its original
+layer positions. `expected` and `verified` count names. `verified_params`
+counts elements once per parameter identity. `missing` and `shape_mismatches`
+give the affected original names. Index entries without headers are
+`index_only`. Packed and transformed storage stays in `unverified_layout`
+when a direct shape comparison is unavailable.
+
+Use `validate --strict-weights` to reject observed missing or incompatible
+weights, including late layers. For a complete component check, request all
+shard headers and use the stronger gate below.
+
+```sh
+llm-dag-tracer extract Qwen/Qwen3-8B --all-shards --format ir --stdout --quiet |
+  llm-dag-tracer validate - --require-full-weights --json
+```
+
+Only `weight_coverage: "complete"` passes this gate. It requires all shards,
+all original shapes, matching component parameter totals and evidence for
+ties. Config-only graphs remain valid without this flag and report `absent`.
+Older audits without expanded counts report `legacy`. A header check cannot
+verify tensor contents or modules outside the selected component.
+
 ### Active parameter conventions
 
 For a uniform Top-K MoE, `active_param_count_incl_embedding` subtracts

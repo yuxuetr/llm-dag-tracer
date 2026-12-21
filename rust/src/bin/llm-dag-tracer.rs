@@ -340,9 +340,13 @@ struct ValidateArgs {
   #[arg(long)]
   strict_export: bool,
 
-  /// Fail if safetensors audit reported any `missing_traced_weights`.
+  /// Fail on missing or incompatible parameters, including expanded original layers.
   #[arg(long)]
   strict_weights: bool,
+
+  /// Require all shards, proven shapes and complete component parameter coverage.
+  #[arg(long)]
+  require_full_weights: bool,
 
   /// Fail if `trace.warnings` is non-empty.
   #[arg(long)]
@@ -465,6 +469,7 @@ impl From<serde_json::Error> for CliError {
 
 #[derive(Debug, Serialize)]
 struct SafetensorsBrief {
+  weight_coverage: &'static str,
   sharded: bool,
   num_shards: usize,
   parsed_shards: usize,
@@ -542,6 +547,7 @@ impl GraphBrief {
         fused_or_packed_traced_weights: s.fused_or_packed_traced_weights,
         tied_traced_weights: s.tied_traced_weights,
         missing_traced_weights_count: s.missing_traced_weights.len(),
+        weight_coverage: ir.weight_coverage_status(),
         extra_layer_stats: s.extra_layer_stats.clone(),
         checkpoint_prefix: s.checkpoint_prefix.clone(),
       });
@@ -603,6 +609,7 @@ struct ExtractManifest {
 
 #[derive(Debug, Serialize)]
 struct ValidationReport {
+  weight_coverage: Option<&'static str>,
   valid: bool,
   path: String,
   schema_version: Option<u32>,
@@ -623,6 +630,7 @@ impl ValidationReport {
   fn failed(path: String, error: String) -> Self {
     Self {
       valid: false,
+      weight_coverage: None,
       path,
       schema_version: None,
       model_id: None,
@@ -948,6 +956,15 @@ fn write_ir_summary<W: Write>(w: &mut W, ir: &GraphIr) -> io::Result<()> {
         sf.tied_traced_weights,
         sf.missing_traced_weights.len()
       )?;
+      if let Some(c) = &sf.coverage {
+        writeln!(
+          w,
+          "  original shapes: {}/{} ({})",
+          c.verified,
+          c.expected,
+          ir.weight_coverage_status()
+        )?;
+      }
       if !sf.extra_layer_stats.is_empty() {
         let extra = sf
           .extra_layer_stats
@@ -1465,6 +1482,24 @@ fn validate_single_path(
       let warnings_count = ir.trace.warnings.len();
 
       let mut strict_errors = Vec::new();
+      let coverage = ir.weight_coverage_status();
+      if args.require_full_weights && coverage != "complete" {
+        strict_errors.push(format!(
+          "weight coverage is {coverage} (--require-full-weights)"
+        ));
+      }
+      if args.strict_weights
+        && let Some(c) = ir
+          .enrichment
+          .as_ref()
+          .and_then(|e| e.safetensors.as_ref())
+          .and_then(|s| s.coverage.as_ref())
+        && let Some(name) = c.missing.first().or_else(|| c.shape_mismatches.first())
+      {
+        strict_errors.push(format!(
+          "original weight missing or incompatible: {name} (--strict-weights)"
+        ));
+      }
       if args.strict_static && has_dyn {
         strict_errors
           .push("GraphIR contains dynamic (-1) output dimensions (--strict-static)".to_owned());
@@ -1516,6 +1551,7 @@ fn validate_single_path(
         )
       });
       let report = ValidationReport {
+        weight_coverage: Some(coverage),
         valid,
         path: path.to_owned(),
         schema_version: Some(ir.schema_version),

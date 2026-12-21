@@ -123,6 +123,7 @@ def test_packed_and_transposed_checkpoint_layouts_are_scoped(tmp_path: Path) -> 
   })
   audit, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
   assert audit.fused_or_packed_traced_weights == 2
+  assert audit.coverage.unverified_layout == 2
   assert not audit.missing_traced_weights
   ir.model.model_type = "qwen3_moe"
   audit, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
@@ -170,6 +171,8 @@ def test_single_file_safetensors_audit_tied_lm_head_and_mixed_dtype(tmp_path: Pa
   assert audit.missing_traced_weights == []
   assert audit.tied_traced_weights == 1
   assert audit.lm_head_tied is True
+  assert audit.coverage.verified_params == ir.summary.traced_param_count
+  assert any(n.startswith("model.layers.3.") for n in audit.coverage.missing)
   head = next(w for w in ir.weights if w.fqn == "lm_head.weight")
   assert head.tied_aliases == ["model.embed_tokens.weight"]
   assert head.checkpoint_shape == [512, 128]

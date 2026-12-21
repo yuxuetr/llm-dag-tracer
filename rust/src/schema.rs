@@ -472,6 +472,19 @@ pub struct ExtraLayerStat {
   pub dtype_breakdown: Vec<SafetensorsDtypeStat>,
 }
 
+/// Checkpoint evidence across original layer positions, including folded repeats.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeightCoverage {
+  pub expected: usize,
+  pub verified: usize,
+  pub verified_params: u64,
+  pub index_only: usize,
+  pub unverified_layout: usize,
+  pub missing: Vec<String>,
+  pub shape_mismatches: Vec<String>,
+}
+
 /// Zero-weight safetensors header audit cross-checked against traced GraphIR weights.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -497,6 +510,8 @@ pub struct SafetensorsAudit {
   pub tied_traced_weights: usize,
   #[serde(default)]
   pub missing_traced_weights: Vec<String>,
+  #[serde(default)]
+  pub coverage: Option<WeightCoverage>,
   #[serde(default)]
   pub quant_aux_tensor_count: usize,
   #[serde(default)]
@@ -820,6 +835,59 @@ pub struct GraphIr {
 }
 
 impl GraphIr {
+  /// Reports header coverage for this component independently of graph validity.
+  pub fn weight_coverage_status(&self) -> &'static str {
+    let Some(sf) = self
+      .enrichment
+      .as_ref()
+      .and_then(|e| e.safetensors.as_ref())
+    else {
+      return "absent";
+    };
+    let Some(c) = &sf.coverage else {
+      return "legacy";
+    };
+    if !c.shape_mismatches.is_empty() {
+      return "shape_mismatch";
+    }
+    if !c.missing.is_empty() || !sf.missing_traced_weights.is_empty() {
+      return "missing";
+    }
+    if c.index_only != 0 {
+      return "index_only";
+    }
+    if !sf.all_shards_parsed || sf.parsed_shards != sf.num_shards || sf.num_shards == 0 {
+      return "incomplete_shards";
+    }
+    if c.unverified_layout != 0 {
+      return "unverified_layout";
+    }
+    let mut params = self
+      .weights
+      .iter()
+      .filter(|w| w.kind == WeightKind::Param)
+      .peekable();
+    if c.expected == 0
+      || c.expected != c.verified
+      || c.verified_params != self.summary.full_param_count
+      || c.verified_params > sf.total_params
+      || params.peek().is_none()
+      || !params.all(|w| {
+        w.checkpoint_shape.as_ref() == Some(&w.shape)
+          && match w.checkpoint_status {
+            Some(CheckpointWeightStatus::Matched) => true,
+            Some(CheckpointWeightStatus::Tied) => {
+              w.tied_aliases.as_ref().is_some_and(|a| !a.is_empty())
+            }
+            _ => false,
+          }
+      })
+    {
+      return "incomplete_scope";
+    }
+    "complete"
+  }
+
   /// Deserializes a `GraphIR` JSON string and verifies `schema_version == SCHEMA_VERSION`.
   pub fn from_json_str(json: &str) -> Result<Self, TracerError> {
     let ir: Self = serde_json::from_str(json)?;
@@ -1247,6 +1315,25 @@ impl GraphIr {
       .as_ref()
       .and_then(|e| e.safetensors.as_ref());
     if let Some(sf) = checkpoint {
+      if let Some(c) = &sf.coverage {
+        let accounted = c.verified as u128
+          + c.index_only as u128
+          + c.unverified_layout as u128
+          + c.missing.len() as u128
+          + c.shape_mismatches.len() as u128;
+        if accounted != c.expected as u128
+          || c.expected
+            < self
+              .weights
+              .iter()
+              .filter(|w| w.kind == WeightKind::Param)
+              .count()
+        {
+          return Err(TracerError::IntegrityViolation(
+            "safetensors.coverage does not account for all expected weights".to_owned(),
+          ));
+        }
+      }
       let storage_valid = match (sf.quant_aux_elements, sf.quant_aux_bytes) {
         (None, None) => true,
         (Some(elements), Some(bytes)) => {
@@ -1964,6 +2051,7 @@ mod tests {
         fused_or_packed_traced_weights: 0,
         tied_traced_weights: 0,
         missing_traced_weights: vec![],
+        coverage: None,
         quant_aux_tensor_count: 0,
         quant_aux_elements: None,
         quant_aux_bytes: None,

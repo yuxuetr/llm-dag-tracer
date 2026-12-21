@@ -12,7 +12,8 @@ use crate::TracerError;
 use crate::schema::{
   BufferStats, CheckpointWeightStatus, ExportStrategy, ExtraLayerStat, GenerationInfo, Granularity,
   GraphIr, KvCacheKind, NodeKind, ParamBreakdown, PreprocessorInfo, RepoKind, SCHEMA_VERSION,
-  SafetensorsAudit, SafetensorsDtypeStat, Seq2SeqParams, TokenizerInfo, TraceMode, WeightSpec,
+  SafetensorsAudit, SafetensorsDtypeStat, Seq2SeqParams, TokenizerInfo, TraceMode, WeightCoverage,
+  WeightSpec,
 };
 
 /// Namespace segment prefixes recognized as representative folded transformer/block layer stacks.
@@ -91,6 +92,8 @@ pub struct AtlasWeightSample {
 /// Checkpoint-vs-graph weight audit counts and prioritized representative samples.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtlasWeightAudit {
+  #[serde(default)]
+  pub coverage: Option<WeightCoverage>,
   pub matched: usize,
   pub fused_or_packed: usize,
   pub tied: usize,
@@ -443,6 +446,7 @@ fn build_weight_audit(ir: &GraphIr, sample_limit: usize) -> Option<AtlasWeightAu
     })
     .collect();
   Some(AtlasWeightAudit {
+    coverage: sf.coverage.clone(),
     matched: sf.matched_traced_weights,
     fused_or_packed: sf.fused_or_packed_traced_weights,
     tied: sf.tied_traced_weights,
@@ -873,6 +877,7 @@ mod tests {
           fused_or_packed_traced_weights: 0,
           tied_traced_weights: 0,
           missing_traced_weights: vec!["model.layers.1.self_attn.q_proj.weight".to_owned()],
+          coverage: None,
           extra_layer_indices: vec![],
           extra_layer_stats: vec![],
           extra_key_prefixes: BTreeMap::new(),

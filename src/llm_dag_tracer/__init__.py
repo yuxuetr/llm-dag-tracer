@@ -72,6 +72,7 @@ from llm_dag_tracer.schema import (
   TokenizerInfo,
   TraceConfig,
   TraceMode,
+  WeightCoverage,
   WeightSpec,
 )
 from llm_dag_tracer.tracer import (
@@ -115,6 +116,7 @@ __all__ = [
   "TokenizerInfo",
   "TraceConfig",
   "TraceMode",
+  "WeightCoverage",
   "WeightSpec",
   "discover_components",
   "discover_components_json",

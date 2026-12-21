@@ -245,15 +245,15 @@ def lookup_folded_repeat(
   return 1
 
 
-def lookup_folded_origin(
+def lookup_folded_origins(
   folding: LayerFoldingInfo,
   token: str,
   layer_idx: int,
   namespace: str = "",
-) -> int:
-  """Maps a traced (token, layer_idx) back to its first original checkpoint layer index."""
+) -> list[int]:
+  """Maps a traced (token, layer_idx) to its original checkpoint indices."""
   if not folding.folded:
-    return layer_idx
+    return [layer_idx]
   if namespace:
     for m in folding.mappings:
       parent_hint, prefix_tok = _mapping_path_and_token(m.archetype)
@@ -264,7 +264,7 @@ def lookup_folded_origin(
         and parent_hint in namespace
         and m.original_layer_indices
       ):
-        return m.original_layer_indices[0]
+        return m.original_layer_indices
   for m in folding.mappings:
     parent_hint, prefix_tok = _mapping_path_and_token(m.archetype)
     if (
@@ -274,15 +274,21 @@ def lookup_folded_origin(
       and m.traced_layer_idx == layer_idx
       and m.original_layer_indices
     ):
-      return m.original_layer_indices[0]
+      return m.original_layer_indices
   for m in folding.mappings:
     if (
       _mapping_token_prefix(m.archetype) is None
       and m.traced_layer_idx == layer_idx
       and m.original_layer_indices
     ):
-      return m.original_layer_indices[0]
-  return layer_idx
+      return m.original_layer_indices
+  return [layer_idx]
+
+
+def lookup_folded_origin(
+  folding: LayerFoldingInfo, token: str, layer_idx: int, namespace: str = ""
+) -> int:
+  return lookup_folded_origins(folding, token, layer_idx, namespace)[0]
 
 
 class TensorSpec(BaseModel):
@@ -445,6 +451,18 @@ class ExtraLayerStat(BaseModel):
   dtype_breakdown: list[SafetensorsDtypeStat] = Field(default_factory=list)
 
 
+class WeightCoverage(BaseModel):
+  """Original parameter names after expansion. Only verified_params deduplicates aliases."""
+
+  expected: int = 0
+  verified: int = 0
+  verified_params: int = 0
+  index_only: int = 0
+  unverified_layout: int = 0
+  missing: list[str] = Field(default_factory=list)
+  shape_mismatches: list[str] = Field(default_factory=list)
+
+
 class SafetensorsAudit(BaseModel):
   """Zero-weight safetensors header audit cross-checked against traced GraphIR weights."""
 
@@ -462,6 +480,7 @@ class SafetensorsAudit(BaseModel):
   fused_or_packed_traced_weights: int = 0
   tied_traced_weights: int = 0
   missing_traced_weights: list[str] = Field(default_factory=list)
+  coverage: WeightCoverage | None = None
   quant_aux_tensor_count: int = 0
   quant_aux_elements: int | None = None
   quant_aux_bytes: int | None = None

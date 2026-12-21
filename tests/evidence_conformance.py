@@ -61,6 +61,53 @@ def check_declarations(config: dict, doc: dict) -> Counter[str]:
   return counts
 
 
+def check_cli(binary: Path) -> None:
+  root = Path(__file__).resolve().parent
+  report = root.parent / "examples/qwen3-8b.evidence.json"
+  config = root / "fixtures/upstream/qwen3-8b.json"
+
+  def check(path: Path, code: int, *flags: str) -> dict:
+    run = subprocess.run(
+      [
+        sys.executable,
+        "-m",
+        "llm_dag_tracer.verify",
+        path,
+        config,
+        "--tracer",
+        binary,
+        "--component",
+        "text",
+        *flags,
+      ],
+      check=False,
+      capture_output=True,
+    )
+    assert run.returncode == code and b"Traceback" not in run.stderr, run.stderr
+    if code == 2:
+      assert not run.stdout
+      return {}
+    result = json.loads(run.stdout)
+    assert result["passed"] == (code == 0)
+    return result
+
+  assert check(report, 0)["identity"] == "missing"
+  assert (
+    check(report, 0, "--strict", "--require-mode", "decode")["coverage"]["models"]["compared"] == 1
+  )
+  assert check(report, 1, "--strict", "--require-mode", "prefill")["failures"] == ["mode:prefill"]
+  check(report, 2, "--require-mode", "decode")
+  with TemporaryDirectory() as tmp:
+    wrong = Path(tmp) / "wrong.json"
+    doc = json.loads(report.read_bytes())
+    doc["components"][0]["architecture"]["activation"] = "relu"
+    wrong.write_text(json.dumps(doc))
+    subprocess.run([binary, "evidence", "validate", wrong], stdout=subprocess.DEVNULL, check=True)
+    assert check(wrong, 1)["failures"] == ["field:activation"]
+    wrong.write_text("{}")
+    check(wrong, 2)
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -104,4 +151,5 @@ def replay(binary: Path, output: Path) -> Counter[str]:
 
 if __name__ == "__main__":
   binary, output = map(Path, sys.argv[1:])
+  check_cli(binary)
   print(json.dumps(replay(binary, output), sort_keys=True))

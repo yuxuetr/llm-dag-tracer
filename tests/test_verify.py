@@ -414,3 +414,10 @@ def test_distinct_coverage(pair):
   assert verify.coverage([result, result], planned) == counts
   with pytest.raises(ValueError):
     verify.coverage([result], {"other/model"})
+
+
+def test_invalid_alias_map_is_input_error():
+  with pytest.raises(TypeError, match="alias"):
+    verify.compare_header(b"{}", {"w": ([1], "F32")}, aliases=["w"])
+  with pytest.raises(ValueError, match="invalid JSON number"):
+    verify.read_json_unique(b'{"norm_eps":1e999}')

@@ -313,3 +313,33 @@ and unique parameter elements. Missing tensors and extra names prevent a
 complete inventory. A matched inventory verifies only the supplied metadata
 and count. The payload is never read. Keep native per-trace weight coverage
 separate. Do not compare an entire multi-tower header to one tower.
+
+### Strict and exploratory replay
+
+Run in the Python environment with the native CLI built with the cli feature.
+Use the same binary path as the conformance replay. The subprocess receives the
+exact report bytes on stdin and validates them before the Python comparison.
+
+```sh
+binary="$(cargo metadata --manifest-path rust/Cargo.toml --no-deps --format-version 1 | python -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')/debug/llm-dag-tracer"
+python -m llm_dag_tracer.verify examples/qwen3-8b.evidence.json tests/fixtures/upstream/qwen3-8b.json \
+  --tracer "$binary" --component text
+python -m llm_dag_tracer.verify examples/qwen3-8b.evidence.json tests/fixtures/upstream/qwen3-8b.json \
+  --tracer "$binary" --component text --strict --require-mode decode --require-field vocab_size
+```
+
+Both runs return JSON. Exit 0 means the specified comparisons passed, 1 means
+a disagreement, conflict or failed requirement, and 2 indicates bad input,
+unpaired sources or usage. The strict default requires width and depth.
+Repeat `--require-field` to supply a different required set. Repeat
+`--require-mode` to require both modes. An available mode alone says nothing about
+its cache. Use `--require-identity pinned` with `--lock` for a source lock or
+`captured` for an observed immutable revision. Use `--require-checkpoint complete`
+for complete native coverage on every selected trace or `inventory` for the
+separately pinned `--header` check. The example has no checkpoint or revision.
+It must fail either checkpoint requirement.
+
+Coverage counts distinct models, applicable component fields and source
+availability separately. Repeated rows cannot increase coverage. Supply all
+expected model IDs to the Python `coverage` function to retain missing models
+in the denominator. For anonymous configs use the normalized digest.

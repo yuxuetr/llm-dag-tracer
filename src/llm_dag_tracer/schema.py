@@ -7,6 +7,7 @@ directly from Python or deserialized in Rust (`serde`) via PyO3 FFI.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -93,7 +94,13 @@ def read_json_unique(raw: bytes | str) -> Any:
   def invalid(token: str) -> None:
     raise ValueError(f"invalid JSON number {token}")
 
-  return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+  def finite(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+      raise ValueError("invalid JSON number")
+    return value
+
+  return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid, parse_float=finite)
 
 
 def normalize_dtype(dtype: Any) -> str:

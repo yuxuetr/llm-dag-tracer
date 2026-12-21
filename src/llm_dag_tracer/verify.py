@@ -358,6 +358,8 @@ def compare_header(
   )
   from llm_dag_tracer.schema import _DTYPE_BYTES, normalize_safetensors_dtype, tensor_numel
 
+  if aliases is not None and not isinstance(aliases, dict):
+    raise TypeError("expected alias map")
   aliases = aliases or {}
   buffers = buffers or set()
   aux = {name for name in expected if _is_quant_aux_key(name)}

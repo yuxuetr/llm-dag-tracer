@@ -244,3 +244,26 @@ def test_bind_config(pair, tmp_path):
   ):
     with pytest.raises(ValueError, match="duplicate"):
       call()
+
+
+def test_revision_binding(pair):
+  from test_upstream import SOURCES
+
+  _, doc = pair
+  raw = (Path(__file__).parent / "fixtures/upstream/qwen3-8b.json").read_bytes()
+  repo, revision, digest = SOURCES["qwen3-8b"]
+  lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
+  assert verify.bind_source(raw, doc)[1] == "missing"
+  assert verify.bind_source(raw, doc, lock)[1] == "archived"
+  assert "source_revision" not in doc["identity"]
+  for key, value in [("model_id", "other/model"), ("raw_sha256", None), ("revision", "main")]:
+    with pytest.raises(ValueError):
+      verify.bind_source(raw, doc, {**lock, key: value})
+  doc["identity"]["source_revision"] = revision
+  assert verify.bind_source(raw, doc, lock)[1] == "captured"
+  with pytest.raises(ValueError, match="revision"):
+    verify.bind_source(raw, doc, dict(lock, revision="a" * 40))
+  doc["identity"]["source_revision"] = "main"
+  assert verify.bind_source(raw, doc)[1] == "mutable"
+  with pytest.raises(ValueError):
+    verify.bind_source(raw, doc, lock)

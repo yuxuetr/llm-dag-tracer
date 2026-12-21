@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from llm_dag_tracer.schema import read_json_unique
@@ -318,3 +319,25 @@ def bind_config(raw: bytes, doc: dict, raw_sha256: str | None = None) -> dict:
   if hashlib.sha256(data).hexdigest() != identity.get("config_sha256"):
     raise ValueError("wrong normalized config digest")
   return cfg
+
+
+def bind_source(raw: bytes, doc: dict, lock: dict | None = None) -> tuple[dict, str]:
+  """Pin a config independently. An archive cannot supply an observed graph revision."""
+  identity = doc["identity"]
+  revision = identity.get("source_revision")
+  model_id = identity.get("model_id")
+  if lock is not None:
+    if not model_id or model_id != lock.get("model_id"):
+      raise ValueError("source lock model_id mismatch")
+    if not re.fullmatch("[0-9a-f]{64}", str(lock.get("raw_sha256"))):
+      raise ValueError("source lock requires raw_sha256")
+    if not re.fullmatch("[0-9a-f]{40}", str(lock.get("revision"))):
+      raise ValueError("source lock requires an immutable revision")
+    if revision is not None and revision != lock["revision"]:
+      raise ValueError("source revision mismatch")
+  cfg = bind_config(raw, doc, lock["raw_sha256"] if lock else None)
+  if revision and model_id:
+    status = "captured" if re.fullmatch("[0-9a-f]{40}", revision) else "mutable"
+  else:
+    status = "archived" if lock else "missing"
+  return cfg, status

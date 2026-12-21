@@ -267,3 +267,24 @@ def test_revision_binding(pair):
   assert verify.bind_source(raw, doc)[1] == "mutable"
   with pytest.raises(ValueError):
     verify.bind_source(raw, doc, lock)
+
+
+def test_header_comparison():
+  raw = {
+    "a": {"shape": [2, 3], "dtype": "BF16", "data_offsets": [0, 12]},
+    "b": {"shape": [2], "dtype": "F32", "data_offsets": [12, 20]},
+  }
+  specs = {"a": ([2, 3], "bfloat16"), "b": ([2], "float32")}
+
+  def check():
+    return verify.compare_header(json.dumps(raw).encode(), specs)
+
+  assert check()["matched"] == 2
+  raw["a"]["shape"] = [3, 2]
+  assert check()["issues"] == {"a": ["shape"]}
+  raw["a"]["dtype"] = "F16"
+  assert check()["issues"] == {"a": ["shape", "dtype"]}
+  del raw["b"]
+  assert check()["issues"]["b"] == ["missing"]
+  raw["c"] = {"shape": [], "dtype": "F32", "data_offsets": [12, 16]}
+  assert check()["issues"]["c"] == ["unexpected"]

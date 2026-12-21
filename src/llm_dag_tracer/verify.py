@@ -341,3 +341,36 @@ def bind_source(raw: bytes, doc: dict, lock: dict | None = None) -> tuple[dict, 
   else:
     status = "archived" if lock else "missing"
   return cfg, status
+
+
+def compare_header(raw: bytes, expected: dict[str, tuple[list[int], str]]) -> dict:
+  """Check one archived JSON header against an independent stored tensor inventory."""
+  from llm_dag_tracer.repo_probe import (
+    _MAX_SAFETENSORS_HEADER_BYTES,
+    _parse_safetensors_header_bytes,
+  )
+  from llm_dag_tracer.schema import normalize_safetensors_dtype
+
+  if not 0 < len(raw) <= _MAX_SAFETENSORS_HEADER_BYTES:
+    raise ValueError("invalid header length")
+  tensors, _ = _parse_safetensors_header_bytes(raw, shard_name="archive", label="archive")
+  issues = {}
+  matched = 0
+  for key in sorted(expected.keys() | tensors.keys()):
+    if key not in expected:
+      issues[key] = ["unexpected"]
+    elif key not in tensors:
+      issues[key] = ["missing"]
+    else:
+      shape, dtype = expected[key]
+      actual = tensors[key]
+      differences = []
+      if actual.shape != shape:
+        differences.append("shape")
+      if actual.dtype != normalize_safetensors_dtype(dtype):
+        differences.append("dtype")
+      if differences:
+        issues[key] = differences
+      else:
+        matched += 1
+  return {"matched": matched, "issues": issues}

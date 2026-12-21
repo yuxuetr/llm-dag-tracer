@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **26/34 engine tasks complete** (T146–T179), **4/6 consumer tasks complete** (A7–A12).
+**Progress** — **27/34 engine tasks complete** (T146–T179), **4/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -359,7 +359,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T169** *(DONE)* Use GraphIR producer roles and ports to verify Q/K/V sources and RoPE placement. Reject swapped sources with equal shapes. — Two-layer Qwen3 passed both builds. Equal-shape K/V swaps and bypassed Q rotation failed.
 - [x] **T170** *(DONE)* Check residual branches and pre/post normalization order. Accept equivalent node renumbering. — Both builds passed renumbering and rejected a normalized skip and a bypassed FFN norm.
 - [x] **T171** *(DONE)* Verify SwiGLU gate, up, activation and down paths. Reuse T129 rewiring controls. — Three tests per build, including the T129 gate/up swap and a bypassed product.
-- [ ] **T172** *(TODO)* Verify router, top-k, expert selection and aggregation where visible. Mark opaque operators unsupported.
+- [x] **T172** *(DONE)* Verify router, top-k, expert selection and aggregation where visible. Mark opaque operators unsupported. — Both builds passed Qwen3-MoE. Wrong port and missing weighting failed, opaque routing remained unsupported.
 - [ ] **T173** *(TODO)* Check decoder cross-attention and multimodal injection only across observed boundaries. A disconnected tower must stay unverified.
 - [ ] **T174** *(TODO)* Qualify semantic comparisons with independent examples and document abstraction limits. Require a demonstrated consumer need before extending the public wire format.
 

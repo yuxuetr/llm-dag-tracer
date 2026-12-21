@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **9/20 engine tasks complete** (T180–T199), **6/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **10/20 engine tasks complete** (T180–T199), **6/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -431,7 +431,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 - [x] **T187** *(DONE)* Trace Qwen2.5-VL text decode alongside prefill. Check all 80 logical layers and fixed state against official cache geometry at two past lengths. Reject a one-layer change and a prefill substitution. Keep visual injection separate. — Pinned VL config 3e912dd3 on both builds. 80 × 2,048 BF16 elements per token, zero fixed state at lengths 5 and 13. Detected layer 47 with adjusted totals and a prefill-only replacement. 39 focused tests per build.
 - [x] **T188** *(DONE)* Compare routed expert width, shared expert width and count against official projections in Qwen3-MoE and DeepSeek. Detect dense/expert width substitution and a wrong shared count. Preserve unknowns for opaque packing. — Both builds passed 28 native evidence and 39 verifier tests. Five archived layouts passed the legacy reader. DeepSeek V2 Lite measured 1,408 routed and 2,816 shared across two experts. Wrong widths and shared count detected, opaque packing omitted.
-- [ ] **T189** *(TODO)* Establish tied and distinct embedding/head parameters using official parameter identity before folding. Test tied, untied, headless and incomplete inventories. Missing aliases alone must stay inconclusive.
+- [x] **T189** *(DONE)* Establish tied and distinct embedding/head parameters using official parameter identity before folding. Test tied, untied, headless and incomplete inventories. Missing aliases alone must stay inconclusive. — Both builds passed 44 focused and 29 native evidence tests. Full and folded Qwen3 tie controls agreed. GPT-2 XL tied, Qwen3-8B distinct, both headless exports and incomplete pairs unclaimed. Legacy reader accepted all four.
 - [ ] **T190** *(TODO)* Reconcile parent and component inventories for Qwen2.5-VL and Whisper. Account for merger, untraced heads, shared tensors and buffers exactly once. A duplicate merger or omitted head must localize the difference.
 - [ ] **T191** *(TODO)* Replay T187–T190 through Python and Rust readers. Check optional evidence against the v1 schema and legacy fixtures. For FLOPs, compare only matching task, mode, shapes, dtype, granularity, operator coverage and MAC convention. Deliberately change one condition.
 

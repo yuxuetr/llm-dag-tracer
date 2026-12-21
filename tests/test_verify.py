@@ -89,3 +89,44 @@ def test_asymmetric_stacks(pair, component, depth, limit):
   assert result["num_hidden_layers"]["expected"] == depth
   assert result["max_position_embeddings"]["expected"] == limit
   assert result["hidden_size"]["status"] == "match"
+
+
+def test_attention_and_ffn_widths(pair):
+  cfg, doc = pair
+  for key in ("head_dim", "num_attention_heads", "num_key_value_heads", "intermediate_size"):
+    assert fields(pair)[key]["status"] == "match"
+    assert fields((dict(cfg, **{key: cfg[key] + 1}), doc))[key]["status"] == "mismatch"
+  mla = {"qk_rope_head_dim": 64, "qk_nope_head_dim": 128, "head_dim": 64}
+  assert fields((mla, doc))["head_dim"]["expected"] == 192
+  gpt = {"model_type": "gpt2", "n_embd": 4096, "n_head": 32, "n_inner": None}
+  result = fields((gpt, doc))
+  assert result["head_dim"]["status"] == "match"
+  assert result["intermediate_size"]["expected"] == 16384
+  assert result["head_dim"]["source"].startswith("derived:")
+  assert (
+    fields(({"num_attention_heads": 10, "hidden_size": 4096}, doc))["head_dim"]["expected"] is None
+  )
+
+
+def test_distilbert_metadata():
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = json.loads(
+    (Path(__file__).parent / "fixtures/upstream/distilbert-base-uncased.json").read_bytes()
+  )
+  model = prepare_meta_model(raw).metadata
+  assert model.intermediate_size == raw["hidden_dim"]
+  assert model.activation == raw["activation"]
+  assert model.config_sources["intermediate_size"] == "declared:hidden_dim"
+
+
+@pytest.mark.parametrize("value", [4.5, True, "32", -1])
+def test_reject_invalid_dimension(pair, value):
+  from llm_dag_tracer.meta_loader import load_config
+
+  cfg, _ = pair
+  cfg["num_attention_heads"] = value
+  with pytest.raises(ValueError, match="num_attention_heads"):
+    fields(pair)
+  with pytest.raises((ValueError, TypeError), match="num_attention_heads"):
+    load_config(cfg)

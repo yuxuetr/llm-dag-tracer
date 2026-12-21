@@ -380,7 +380,7 @@ def _check_dimensions(data: dict[str, Any], aliases: dict[str, str]) -> None:
       if field is None:
         continue
       value = data.get(field)
-      if isinstance(value, bool) or (isinstance(value, (int, float)) and value <= 0):
+      if isinstance(value, (bool, float, str)) or (isinstance(value, int) and value <= 0):
         raise ValueError(f"Invalid {field}={value!r}. Expected a positive dimension.")
 
 
@@ -2048,6 +2048,11 @@ def _config_sources(
     "quantization": ("quantization_config",),
     "rope_scaling": ("rope_parameters",),
   }
+  if cfg.model_type == "distilbert":
+    aliases["intermediate_size"] = ("hidden_dim",)
+    aliases["activation"] = ("activation",)
+  if cfg.model_type == "bloom":
+    aliases["hidden_size"] = ("n_embed",)
   prefix = ""
   parent = raw
   if raw is not None and root is not None and type(root) is not type(cfg):
@@ -2186,6 +2191,8 @@ def build_model_metadata(
       or _safe_cfg_int(original_config, "d_ff")
     )
 
+  if original_config.model_type == "distilbert":
+    intermediate_size = _safe_cfg_int(original_config, "hidden_dim")
   if original_config.model_type == "gpt2" and hidden_size:
     intermediate_size = _safe_cfg_int(original_config, "n_inner")
     if intermediate_size is None:
@@ -2203,8 +2210,9 @@ def build_model_metadata(
   )
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
+  activation_keys = ("activation",) if original_config.model_type == "distilbert" else _ACTIVATION_KEYS
   activation = next(
-    (v for k in _ACTIVATION_KEYS if isinstance(v := _safe_cfg_getattr(original_config, k), str)),
+    (v for k in activation_keys if isinstance(v := _safe_cfg_getattr(original_config, k), str)),
     None,
   )
   norm_eps = next(

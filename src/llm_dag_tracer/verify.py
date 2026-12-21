@@ -6,7 +6,7 @@ from typing import Any
 
 # Read the source directly. A faulty export must not choose its own expected key.
 _DECLARATIONS = {
-  "hidden_size": ("channels", "hidden_size", "n_embd", "d_model", "dim"),
+  "hidden_size": ("channels", "hidden_size", "n_embd", "n_embed", "d_model", "dim"),
   "num_hidden_layers": (
     "layers",
     "num_hidden_layers",
@@ -15,6 +15,10 @@ _DECLARATIONS = {
     "n_layers",
     "depth",
   ),
+  "num_attention_heads": ("heads", "num_attention_heads", "n_head", "num_heads", "n_heads"),
+  "num_key_value_heads": ("heads", "num_key_value_heads", "num_kv_heads"),
+  "head_dim": ("channels", "head_dim", "d_kv"),
+  "intermediate_size": ("channels", "intermediate_size", "ffn_dim", "d_ff", "n_inner"),
   "vocab_size": ("tokens", "vocab_size"),
   "max_position_embeddings": (
     "positions",
@@ -86,10 +90,16 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       _row(doc, key, f"{path}/{key}", item.get(key), source, location if source else None, "class")
     )
   declarations = _DECLARATIONS.copy()
+  if scope.get("model_type") == "distilbert":
+    declarations["intermediate_size"] = ("channels", "hidden_dim")
+    declarations["activation"] = ("function", "activation")
   if component in ("encoder", "text_encoder", "decoder"):
     decoder = component == "decoder"
     side = "decoder" if decoder else "encoder"
     scoped = {
+      "num_attention_heads": (side + "_attention_heads",),
+      "num_key_value_heads": (side + "_key_value_heads",),
+      "intermediate_size": (side + "_ffn_dim",),
       "num_hidden_layers": (
         side + "_layers",
         "num_" + side + "_layers",
@@ -100,19 +110,39 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     for name, candidates in scoped.items():
       if any(scope.get(k) is not None for k in candidates):
         declarations[name] = (declarations[name][0], *candidates)
+  dimensions = {}
   for field, (unit, *keys) in declarations.items():
     supplied = {k: scope[k] for k in keys if scope.get(k) is not None}
+    if unit in {"channels", "layers", "heads", "tokens", "positions"}:
+      for name, value in supplied.items():
+        if type(value) is not int or value <= 0:
+          raise ValueError(f"invalid dimension {name}")
     key = next(iter(supplied), None)
+    expected, source = scope.get(key), f"{prefix}/{key}" if key else None
+    width, heads = dimensions.get("hidden_size"), dimensions.get("num_attention_heads")
+    if field == "head_dim":
+      if all(scope.get(k) is not None for k in ("qk_nope_head_dim", "qk_rope_head_dim")):
+        nope, rotary = scope["qk_nope_head_dim"], scope["qk_rope_head_dim"]
+        if type(nope) is not int or type(rotary) is not int or nope < 0 or rotary <= 0:
+          raise ValueError("invalid MLA head dimensions")
+        supplied = {}
+        expected, source = nope + rotary, "derived:qk_nope_head_dim+qk_rope_head_dim"
+      elif key is None and width and heads and width % heads == 0:
+        expected, source = width // heads, "derived:hidden_size/num_attention_heads"
+    if field == "intermediate_size" and key is None and width and scope.get("model_type") == "gpt2":
+      expected, source = 4 * width, "derived:4*hidden_size"
     row = _row(
       doc,
       field,
       f"{path}/architecture/{field}",
       item["architecture"].get(field),
-      scope.get(key),
-      f"{prefix}/{key}" if key else None,
+      expected,
+      source,
       unit,
     )
     if any(v != row["expected"] for v in supplied.values()):
       row.update(status="conflict", reason="conflicting_aliases", declarations=supplied)
+    else:
+      dimensions[field] = expected
     rows.append(row)
   return rows

@@ -242,3 +242,24 @@ which fields must be known to pass their own checks.
 Python and Rust examples read the same offline fixture. A standalone
 validator can check internal consistency. Confirming a claim against its
 source requires replaying that source or comparing independent observations.
+
+## Independent configuration checks
+
+The Python `compare_config(config, doc, component)` function in
+[verify.py](../src/llm_dag_tracer/verify.py) expects an already validated v1
+document. Its source pointers refer to a separate config. The observed pointers
+refer to the evidence document. Compare the two after pairing the inputs.
+For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
+the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
+attention. Changes at the same total depth are reported by logical index.
+
+The following fields still require evidence beyond this configuration check.
+
+| Claim | Required observation and remaining gap |
+| --- | --- |
+| Projection bias and QK normalization | Inspect projection biases and Q/K norm modules or complete checkpoint entries. No per-projection facts in v1. |
+| Sliding window length | A sliding layer type establishes a schedule, not the window size. |
+| Gating and norm kind | Verify producer paths and module classes. Activation and epsilon alone cannot establish either. |
+| Shared experts | A parameter bucket cannot prove the count or routing policy. |
+| Weight tying | A matching alias proves sharing. Missing aliases alone cannot prove separation. |
+| Output head and MTP | Check the selected task, output roles and actual traced head. A declared architecture or MTP depth alone is insufficient. |

@@ -155,3 +155,49 @@ def test_rope_settings(pair):
   assert fields(pair)["rope_scaling"]["status"] == "unknown"
   cfg["rope_theta"] = 2000
   assert fields(pair)["rope_theta"]["status"] == "conflict"
+
+
+def test_sparse_and_hybrid_mutations(pair):
+  config, doc = pair
+  c = doc["components"][0]
+  for key, n in (("num_experts", 32), ("num_experts_per_tok", 4)):
+    config[key] = n
+    c["architecture"][key] = n
+    doc["evidence"][f"/components/0/architecture/{key}"] = {
+      "state": "known",
+      "sources": [{"kind": "config"}],
+    }
+    assert fields(pair)[key]["status"] == "match"
+    c["architecture"][key] += 1
+    assert fields(pair)[key]["status"] == "mismatch"
+    c["architecture"][key] -= 1
+  assert fields(pair)["layer_types"]["status"] == "unknown"
+  c["layers"][0]["type"] = "linear_attention"
+  config["layer_types"] = [layer["type"] for layer in c["layers"]]
+  assert fields(pair)["layer_types"]["status"] == "match"
+  config["layer_types"][:2] = config["layer_types"][:2][::-1]
+  row = fields(pair)["layer_types"]
+  assert row["status"] == "mismatch" and row["indices"] == [0, 1]
+  config["num_experts_per_tok"] = 33
+  with pytest.raises(ValueError, match="num_experts_per_tok"):
+    fields(pair)
+
+
+def test_qwen4_declaration_and_effective_schedule(pair):
+  from transformers import AutoConfig
+
+  cfg = json.loads((Path(__file__).parent / "fixtures/upstream/qwen4-35b-a3b.json").read_bytes())
+  actual = AutoConfig.for_model(
+    "qwen4_moe", **{k: v for k, v in cfg.items() if k != "model_type"}
+  ).text_config
+  _, doc = pair
+  layers = [
+    {"type": kind, "stack": "layers", "index": i} for i, kind in enumerate(actual.layer_types)
+  ]
+  doc["components"][0]["layers"] = layers
+  row = fields((cfg, doc))["layer_types"]
+  assert row["status"] == "match"
+  assert row["declared"][3] == "full_attention"
+  assert row["expected"][3] == "indexed_attention"
+  layers[3]["type"] = "full_attention"
+  assert fields((cfg, doc))["layer_types"]["indices"] == [3]

@@ -19,6 +19,22 @@ _DECLARATIONS = {
   "num_key_value_heads": ("heads", "num_key_value_heads", "num_kv_heads"),
   "head_dim": ("channels", "head_dim", "d_kv"),
   "intermediate_size": ("channels", "intermediate_size", "ffn_dim", "d_ff", "n_inner"),
+  "num_experts": (
+    "experts",
+    "num_experts",
+    "n_routed_experts",
+    "num_local_experts",
+    "moe_num_experts",
+  ),
+  "num_experts_per_tok": (
+    "experts",
+    "num_experts_per_tok",
+    "experts_per_token",
+    "moe_topk",
+    "router_topk",
+    "num_selected_experts",
+    "moe_k",
+  ),
   "vocab_size": ("tokens", "vocab_size"),
   "max_position_embeddings": (
     "positions",
@@ -118,7 +134,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   dimensions = {}
   for field, (unit, *keys) in declarations.items():
     supplied = {k: scope[k] for k in keys if scope.get(k) is not None}
-    if unit in {"channels", "layers", "heads", "tokens", "positions"}:
+    if unit in {"channels", "layers", "heads", "tokens", "positions", "experts"}:
       for name, value in supplied.items():
         if type(value) is not int or value <= 0:
           raise ValueError(f"invalid dimension {name}")
@@ -150,6 +166,54 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     else:
       dimensions[field] = expected
     rows.append(row)
+  if (
+    dimensions.get("num_experts")
+    and (dimensions.get("num_experts_per_tok") or 0) > dimensions["num_experts"]
+  ):
+    raise ValueError("num_experts_per_tok exceeds num_experts")
+  key = (
+    "attention_layers"
+    if scope.get("model_type") == "gpt_neo" and "layer_types" not in scope
+    else "layer_types"
+  )
+  declared = scope.get(key)
+  if declared is not None:
+    if not isinstance(declared, list) or not all(isinstance(x, str) for x in declared):
+      raise ValueError(f"invalid {key}")
+    if key == "attention_layers":
+      mapping = {"global": "full_attention", "local": "sliding_attention"}
+      declared = [mapping.get(x, x) for x in declared]
+    elif scope.get("model_type") == "qwen4_moe_text":
+      # Qwen4MoeTextConfig.__post_init__ enables the indexer on these positions.
+      declared = ["indexed_attention" if x == "full_attention" else x for x in declared]
+  layers = item.get("layers", [])
+  ordered = [layer.get("type") for layer in layers]
+  row = _row(
+    doc,
+    "layer_types",
+    path + "/layers",
+    ordered or None,
+    declared,
+    f"{prefix}/{key}" if declared is not None else None,
+    "schedule",
+  )
+  if declared != scope.get(key):
+    row["declared"] = scope[key]
+  if row["status"] in ("match", "mismatch"):
+    if len({layer["stack"] for layer in layers}) != 1:
+      row.update(status="unsupported", reason="multiple_stacks")
+    else:
+      indices = [
+        i
+        for i, kind in enumerate(ordered)
+        if i >= len(declared) or (kind is not None and kind != declared[i])
+      ]
+      indices.extend(range(len(ordered), len(declared)))
+      if indices:
+        row.update(status="mismatch", reason="different_schedule", indices=indices)
+      elif None in ordered:
+        row.update(status="unknown", reason="missing_layer_type")
+  rows.append(row)
   rows.extend(_rope_rows(doc, scope, prefix, item["architecture"], path + "/architecture"))
   return rows
 

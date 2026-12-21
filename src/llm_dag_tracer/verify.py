@@ -415,6 +415,44 @@ def compare_header(
   }
 
 
+def qwen_vl_inventory(config: dict, doc: dict) -> dict:
+  """Reconcile Qwen2.5-VL components against an independent full-depth meta parent."""
+  import torch
+  from transformers import Qwen2_5_VLForConditionalGeneration as Parent
+
+  if config.get("model_type") != "qwen2_5_vl":
+    raise ValueError("expected Qwen2.5-VL")
+  with torch.device("meta"):
+    model = Parent(Parent.config_class.from_dict(config.copy()))
+    model.tie_weights()
+  sizes = {name: p.numel() for name, p in model.named_parameters()}
+
+  def size(prefix: str) -> int:
+    return sum(n for name, n in sizes.items() if name.startswith(prefix))
+
+  parent = sum(sizes.values())
+  vision = size("model.visual.")
+  projector = size("model.visual.merger.")
+  text = size("model.language_model.")
+  head = size("lm_head.")
+  observed = {c["id"]: c["parameters"]["unique"] for c in doc["components"] if c.get("parameters")}
+  status = "unknown"
+  if text and projector and vision > projector and {"text", "vision"} <= observed.keys():
+    aligned = (
+      observed["vision"] == vision and observed["text"] == text and vision + text + head == parent
+    )
+    status = "match" if aligned else "mismatch"
+  return {
+    "status": status,
+    "parent": parent,
+    "text": text,
+    "vision": vision,
+    "projector": projector,
+    "untraced_lm_head": head,
+    "observed": observed,
+  }
+
+
 def verify_sources(
   raw: bytes, doc: dict, component: str, lock: dict | None = None, header: bytes | None = None
 ) -> dict:
@@ -455,6 +493,7 @@ def verify_sources(
       )
   return {
     "component": component,
+    "multimodal": qwen_vl_inventory(cfg, doc) if cfg.get("model_type") == "qwen2_5_vl" else None,
     "identity": identity,
     "pinned": lock is not None,
     "config_sha256": doc["identity"]["config_sha256"],
@@ -492,6 +531,8 @@ def evaluate(
     statuses.setdefault(row["field"], set()).add(row["status"])
     if row["status"] in {"mismatch", "conflict"}:
       failures.add("field:" + row["field"])
+  if (result.get("multimodal") or {}).get("status") == "mismatch":
+    failures.add("component_inventory")
   if result["checkpoint"]["status"] in {"conflict", "mismatch"}:
     failures.add("checkpoint")
   if strict:

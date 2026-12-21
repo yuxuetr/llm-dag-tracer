@@ -421,3 +421,22 @@ def test_invalid_alias_map_is_input_error():
     verify.compare_header(b"{}", {"w": ([1], "F32")}, aliases=["w"])
   with pytest.raises(ValueError, match="invalid JSON number"):
     verify.read_json_unique(b'{"norm_eps":1e999}')
+
+
+def test_qwen_vl_merger_is_in_vision_count():
+  from test_upstream import public_config
+
+  cfg = public_config("qwen2-5-vl-72b")
+  components = [
+    {"id": "text", "parameters": {"unique": 71_460_495_360}},
+    {"id": "vision", "parameters": {"unique": 704_573_696}},
+  ]
+  doc = {"components": components}
+  result = verify.qwen_vl_inventory(cfg, doc)
+  assert result["parent"] == 73_410_777_344
+  assert result["untraced_lm_head"] == 1_245_708_288
+  assert result["projector"] > 0 and result["status"] == "match"
+  components[1]["parameters"]["unique"] -= result["projector"]
+  assert verify.qwen_vl_inventory(cfg, doc)["status"] == "mismatch"
+  components.pop()
+  assert verify.qwen_vl_inventory(cfg, doc)["status"] == "unknown"

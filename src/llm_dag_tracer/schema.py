@@ -396,6 +396,7 @@ class ModelMetadata(BaseModel):
   max_position_embeddings: int | None = None
   rope_theta: float | None = None
   rope_scaling: dict[str, Any] | None = None
+  resolved_class: str | None = None
   activation: str | None = None
   norm_eps: float | None = None
   config_sources: dict[str, str] = Field(default_factory=dict)

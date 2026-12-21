@@ -403,6 +403,8 @@ pub struct ModelMetadata {
   #[serde(default)]
   pub rope_scaling: Option<BTreeMap<String, serde_json::Value>>,
   #[serde(default)]
+  pub resolved_class: Option<String>,
+  #[serde(default)]
   pub activation: Option<String>,
   #[serde(default)]
   pub norm_eps: Option<f64>,
@@ -1191,6 +1193,7 @@ mod tests {
         rope_theta: None,
         rope_scaling: None,
         layer_types: vec!["full_attention".to_owned(); 2],
+        resolved_class: None,
         activation: None,
         norm_eps: None,
         config_sources: Default::default(),

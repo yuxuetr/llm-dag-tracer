@@ -225,6 +225,14 @@ their own sequences. For MLA, `model.head_dim` describes the complete query
 projection per head. DeepSeek-V3 uses 128 non-rotary and 64 rotary dimensions.
 The compressed cache stores a 512-wide latent and a 64-wide rotary key per token.
 
+`model.architectures` records the declaration and `model.resolved_class` records
+the instantiated class. Text tracing checks the declaration against the upstream
+task mappings. Check `outputs[].name` for vocabulary or classifier logits,
+backbone hidden states, or both BERT pretraining outputs. ELECTRA pretraining
+returns one discriminator logit per token. Ambiguous or unsupported declared
+text heads fail explicitly. Without a declaration, the legacy head selection
+remains available and warns for families with masked-language heads.
+
 For standalone custom PyTorch repositories whose `config.json` lacks a Hugging Face `model_type` (and whose modeling code lives in an external GitHub package, e.g. custom World-Action / TTS models), instantiate the `nn.Module` on `meta` with `init_params_on_meta()` and trace it directly via `trace_nn_module(..., checkpoint_source=...)` (supporting local directories, Hugging Face repo IDs, and ModelScope URLs for zero-weight `safetensors` header auditing).
 
 Exit codes: `0` success, `1` runtime / trace / validation error (written to `stderr`), `2` CLI usage error.

@@ -684,6 +684,7 @@ mod tests {
         rope_theta: Some(10000.0),
         rope_scaling: None,
         layer_types: vec![],
+        resolved_class: None,
         activation: None,
         norm_eps: None,
         config_sources: Default::default(),

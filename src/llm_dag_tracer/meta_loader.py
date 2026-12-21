@@ -23,7 +23,9 @@ from transformers import (
   AutoModelForCausalLM,
   AutoModelForImageClassification,
   AutoModelForMaskedLM,
+  AutoModelForPreTraining,
   AutoModelForSeq2SeqLM,
+  AutoModelForSequenceClassification,
   AutoModelForSpeechSeq2Seq,
   MusicgenForCausalLM,
   PretrainedConfig,
@@ -516,11 +518,56 @@ def _is_image_classification_arch(cfg: PretrainedConfig) -> bool:
   )
 
 
-def _is_masked_lm_arch(cfg: PretrainedConfig) -> bool:
-  archs = getattr(cfg, "architectures", None)
-  return isinstance(archs, (list, tuple)) and any(
-    isinstance(a, str) and a.endswith("ForMaskedLM") for a in archs
-  )
+def _text_auto_order(
+  cfg: PretrainedConfig, mode: TraceMode, trust_remote_code: bool, warnings: list[str]
+) -> tuple[Any, ...]:
+  """Resolve a declared text class only through the framework's own task mappings."""
+  from transformers.models.auto import modeling_auto as mappings
+
+  mt = cfg.model_type
+  declared = _iter_mapping_class_names(cfg.architectures)
+  if len(set(declared)) > 1:
+    raise ValueError(f"Ambiguous architectures for {mt}: {declared}")
+  if not declared:
+    if mt in mappings.MODEL_FOR_MASKED_LM_MAPPING_NAMES:
+      warnings.append(f"No architectures declared for {mt}. The inferred text head is unverified.")
+    return AutoModelForCausalLM, AutoModel
+
+  name = declared[0]
+  # Some seq2seq classes also appear in the pretraining table (BART and T5Gemma).
+  # Their text component uses the existing encoder extraction path.
+  if cfg.is_encoder_decoder and name in _iter_mapping_class_names(
+    mappings.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES.get(mt)
+  ):
+    return AutoModelForCausalLM, AutoModel
+
+  for auto, mapping in (
+    (AutoModelForCausalLM, mappings.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES),
+    (AutoModelForMaskedLM, mappings.MODEL_FOR_MASKED_LM_MAPPING_NAMES),
+    (AutoModelForSequenceClassification, mappings.MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES),
+    (AutoModel, mappings.MODEL_MAPPING_NAMES),
+    (AutoModelForPreTraining, mappings.MODEL_FOR_PRETRAINING_MAPPING_NAMES),
+  ):
+    if name not in _iter_mapping_class_names(mapping.get(mt)):
+      continue
+    encoder_only = (
+      auto is AutoModel
+      and mt in mappings.MODEL_FOR_MASKED_LM_MAPPING_NAMES
+      and not getattr(cfg, "is_decoder", False)
+    )
+    if mode == "decode" and (encoder_only or auto not in (AutoModelForCausalLM, AutoModel)):
+      raise ValueError(f"{name} does not have a generative decode head.")
+    if auto is AutoModelForPreTraining and name not in (
+      "BertForPreTraining",
+      "ElectraForPreTraining",
+    ):
+      raise ValueError(f"Unsupported pretraining outputs for {name}.")
+    return (auto,)
+
+  # Preserve the opt-in custom loader and the existing encoder-only component path.
+  if (trust_remote_code and getattr(cfg, "auto_map", None)) or cfg.is_encoder_decoder:
+    return AutoModelForCausalLM, AutoModel
+  raise ValueError(f"Unsupported text architecture {name!r} for model_type {mt!r}.")
 
 
 def _is_standalone_vision_config(cfg: PretrainedConfig) -> bool:
@@ -2116,11 +2163,12 @@ def _extract_primary_output_tensor(out: Any) -> torch.Tensor:
 
 
 class PrefillWrapper(nn.Module):
-  """Explicit tensor-in, tensor-out prefill wrapper for CausalLM / MaskedLM tracing."""
+  """Explicit tensor-in, tensor-out prefill wrapper for upstream text models."""
 
   def __init__(self, model: nn.Module) -> None:
     super().__init__()
     self.m = model
+    self._bert_pretraining = type(model).__name__ == "BertForPreTraining"
     sig_params = inspect.signature(model.forward).parameters
     has_var_kw = any(
       p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
@@ -2130,13 +2178,16 @@ class PrefillWrapper(nn.Module):
 
   def forward(
     self, input_ids: torch.Tensor, attention_mask: torch.Tensor
-  ) -> torch.Tensor:
+  ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     kwargs: dict[str, Any] = {"input_ids": input_ids}
     if self._accepts_attention_mask:
       kwargs["attention_mask"] = attention_mask
     if self._accepts_use_cache:
       kwargs["use_cache"] = False
-    return _extract_primary_output_tensor(self.m(**kwargs))
+    output = self.m(**kwargs)
+    if self._bert_pretraining:
+      return output.prediction_logits, output.seq_relationship_logits
+    return _extract_primary_output_tensor(output)
 
 
 @dataclass(frozen=True)
@@ -3757,11 +3808,7 @@ def prepare_meta_model(
   param_targets: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]]
   with init_params_on_meta():
     if resolved_component in ("text", "action_expert"):
-      auto_order = (
-        (AutoModelForMaskedLM, AutoModel)
-        if _is_masked_lm_arch(traced_cfg)
-        else (AutoModelForCausalLM, AutoModel)
-      )
+      auto_order = _text_auto_order(traced_cfg, mode, trust_remote_code, warnings)
       model_opt: nn.Module | None = None
       used_auto_cls: Any = None
       last_exc: ValueError | None = None
@@ -3776,7 +3823,7 @@ def prepare_meta_model(
           if "Unrecognized configuration class" not in str(exc):
             raise
           last_exc = exc
-      if model_opt is None:
+      if model_opt is None and len(auto_order) > 1:
         model_opt = _instantiate_from_config_package(traced_cfg, role="text")
       if model_opt is None:
         assert last_exc is not None
@@ -3790,6 +3837,11 @@ def prepare_meta_model(
         if isinstance(enc_sub, nn.Module):
           model_opt = enc_sub.eval()
       model = model_opt
+      if len(auto_order) == 1 and type(model).__name__ not in traced_cfg.architectures:
+        raise ValueError(f"Resolved {type(model).__name__} disagrees with {traced_cfg.architectures}.")
+      text_output = "last_hidden_state" if used_auto_cls is AutoModel else "logits"
+      if used_auto_cls is None and type(model).__name__.endswith("Model"):
+        text_output = "last_hidden_state"
       param_targets = model
     elif resolved_component == "text_encoder":
       if _is_t5_family_config(traced_cfg):
@@ -3957,6 +4009,8 @@ def prepare_meta_model(
     raw_config=raw_config,
     dtype_override=dtype_override,
   )
+
+  metadata.resolved_class = type(model).__name__
 
   if resolved_component == "audio_decoder":
     wrapper, example_inputs, in_names, out_names = (
@@ -4351,7 +4405,7 @@ def prepare_meta_model(
       )
     )
     input_names = ["input_ids", "attention_mask", "position_ids", *cache_in_names]
-    output_names = ["logits", *cache_out_names]
+    output_names = [text_output, *cache_out_names]
     return PreparedModel(
       wrapper=DecodeWrapper(model, traced_cfg, cache_slots, cache_len),
       example_inputs=(input_ids, attention_mask, position_ids, *state_tensors),
@@ -4377,7 +4431,11 @@ def prepare_meta_model(
     wrapper=PrefillWrapper(model),
     example_inputs=(input_ids, attention_mask),
     input_names=["input_ids", "attention_mask"],
-    output_names=["logits"],
+    output_names=(
+      ["prediction_logits", "seq_relationship_logits"]
+      if metadata.resolved_class == "BertForPreTraining"
+      else [text_output]
+    ),
     metadata=metadata,
     folding=folding,
     traced_param_count=traced_count,

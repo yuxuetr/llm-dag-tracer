@@ -180,6 +180,7 @@ fn json_schema_matches_rust_contract_exactly() {
         "max_position_embeddings",
         "rope_theta",
         "rope_scaling",
+        "resolved_class",
         "activation",
         "norm_eps",
         "config_sources",

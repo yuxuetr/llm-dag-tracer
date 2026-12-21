@@ -112,3 +112,77 @@ def test_same_family_lm_head_changes_the_reference() -> None:
     logits = model(input_ids=torch.ones((1, 8), dtype=torch.long)).logits
     assert tuple(logits.shape) == (1, 8, 50265)
     assert sum(p.numel() for p in model.parameters()) == 355_412_057
+
+
+@pytest.mark.parametrize(
+  "name,cls,role,shape,count,key,weight_shape",
+  [case for case in REFERENCES if case[0] != "qwen3-embedding-8b"],
+)
+def test_declared_task_matches_reference(
+  name: str,
+  cls: type[tf.PreTrainedModel],
+  role: str,
+  shape: tuple[int, ...],
+  count: int,
+  key: str,
+  weight_shape: tuple[int, ...],
+) -> None:
+  from llm_dag_tracer import trace_model
+
+  ir = trace_model(public_config(name), seq_len=8, enrich=False)
+  assert tuple(ir.outputs[0].shape) == shape
+  assert ir.outputs[0].name == role
+  assert ir.summary.full_param_count == count
+  assert ir.model.resolved_class == cls.__name__
+  assert any(w.fqn.endswith(key) and tuple(w.shape) == weight_shape for w in ir.weights)
+
+
+@pytest.mark.parametrize(
+  "cls,outputs",
+  [
+    (tf.BertModel, {"last_hidden_state": [1, 8, 32]}),
+    (tf.BertForMaskedLM, {"logits": [1, 8, 128]}),
+    (tf.BertForPreTraining, {"prediction_logits": [1, 8, 128], "seq_relationship_logits": [1, 2]}),
+  ],
+)
+def test_bert_task_selection(cls: type[tf.PreTrainedModel], outputs: dict) -> None:
+  from llm_dag_tracer import trace_model
+
+  cfg = tf.BertConfig(
+    architectures=[cls.__name__],
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    vocab_size=128,
+  )
+  with torch.device("meta"):
+    model = cls(cfg)
+    model.tie_weights()
+  ir = trace_model(cfg, seq_len=8, enrich=False)
+  assert {o.name: o.shape for o in ir.outputs} == outputs
+  assert ir.summary.full_param_count == sum(p.numel() for p in model.parameters())
+  assert ir.model.resolved_class == cls.__name__
+
+
+def test_ambiguous_unmapped_and_non_generative_heads() -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  data = public_config("roberta-large-mnli")
+  with pytest.raises(ValueError, match="decode"):
+    prepare_meta_model(data, mode="decode")
+  data["architectures"].append("RobertaForMaskedLM")
+  with pytest.raises(ValueError, match="Ambiguous"):
+    prepare_meta_model(data)
+  data["architectures"] = ["BertForSequenceClassification"]
+  with pytest.raises(ValueError, match="BertForSequenceClassification"):
+    prepare_meta_model(data)
+  data.pop("architectures")
+  assert any("architectures" in msg for msg in prepare_meta_model(data).warnings)
+
+
+def test_encoder_only_backbone_rejects_decode() -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  with pytest.raises(ValueError, match="decode"):
+    prepare_meta_model(tf.BertConfig(architectures=["BertModel"]), mode="decode")

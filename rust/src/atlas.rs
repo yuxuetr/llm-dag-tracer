@@ -629,6 +629,7 @@ mod tests {
         layer_types: vec![],
         num_experts: None,
         num_experts_per_tok: None,
+        resolved_class: None,
         activation: None,
         norm_eps: None,
         config_sources: Default::default(),

@@ -721,3 +721,68 @@ fn source_and_cache_claims_require_their_scope() {
   d["components"][0]["traces"][0]["compute"] = json!({"coverage":"complete"});
   reject_at(&d, "/components/0/traces/0/compute");
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn native_cli_exports_validates_and_protects_output() {
+  use std::process::Command;
+  let temp = std::env::temp_dir().join(format!("evidence-{}", std::process::id()));
+  fs::create_dir_all(&temp).unwrap();
+  let run = |args: &[&str]| {
+    Command::new(env!("CARGO_BIN_EXE_llm-dag-tracer"))
+      .arg("evidence")
+      .args(args)
+      .current_dir(&temp)
+      .output()
+      .unwrap()
+  };
+  let schema = run(&["schema"]);
+  assert!(schema.status.success(), "{:?}", schema.stderr);
+  assert_eq!(
+    schema.stdout,
+    include_bytes!("../schema/model-evidence-v1.json")
+  );
+  assert!(schema.stderr.is_empty());
+  let g = graph("text", "prefill");
+  fs::write(temp.join("graph_ir.json"), g.to_string()).unwrap();
+  let output = run(&["export", "graph_ir.json"]);
+  assert!(output.status.success());
+  assert!(output.stderr.is_empty());
+  assert_eq!(
+    serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+    export_evidence(&[g]).unwrap()
+  );
+  fs::write(
+    temp.join("graph_ir_decode.json"),
+    graph("text", "decode").to_string(),
+  )
+  .unwrap();
+  let output = run(&["export", ".", "-o", "report.json"]);
+  assert!(output.status.success() && output.stdout.is_empty());
+  let valid = run(&["validate", "report.json"]);
+  assert!(valid.status.success() && valid.stderr.is_empty());
+  let report = fs::read(temp.join("report.json")).unwrap();
+  assert_eq!(
+    serde_json::from_slice::<Value>(&report).unwrap()["components"][0]["traces"]
+      .as_array()
+      .unwrap()
+      .len(),
+    2
+  );
+  fs::write(temp.join("graph_ir_bad.json"), "{}").unwrap();
+  for (args, code) in [
+    (vec!["export", ".", "-o", "report.json"], 1),
+    (vec!["export", ".", "-o", "partial.json"], 1),
+    (vec!["validate", "graph_ir.json"], 1),
+    (vec!["validate", "missing.json"], 2),
+    (vec!["export"], 2),
+    (vec!["schema", "-o", "graph_ir.json/file"], 2),
+  ] {
+    let out = run(&args);
+    assert_eq!(out.status.code(), Some(code), "{args:?}");
+    assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+  }
+  assert!(!temp.join("partial.json").exists());
+  assert_eq!(fs::read(temp.join("report.json")).unwrap(), report);
+  fs::remove_dir_all(temp).unwrap();
+}

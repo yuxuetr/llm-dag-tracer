@@ -42,6 +42,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+  /// Export or validate portable Model Evidence without starting Python.
+  #[command(subcommand)]
+  Evidence(Evidence),
   /// Trace a Hugging Face repo ID, local directory, or raw config.json into GraphIR / Model Explorer JSON.
   Extract(Box<ExtractArgs>),
   /// List traceable sub-components for a repository without running `torch.export`.
@@ -58,6 +61,24 @@ enum Command {
   Inspect(InspectArgs),
   /// Compare two GraphIR JSON files or two output directories in pure Rust without starting Python.
   Diff(DiffArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum Evidence {
+  /// Export one compatible set of GraphIR files, directories or stdin (-).
+  Export {
+    #[arg(required = true)]
+    inputs: Vec<String>,
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+  },
+  /// Print the embedded Model Evidence v1 JSON Schema.
+  Schema {
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+  },
+  /// Validate a report file or stdin (-).
+  Validate { input: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -2468,8 +2489,69 @@ fn run_probe(venv: Option<&Path>, args: ProbeArgs) -> Result<(), CliError> {
   }
 }
 
+// A failed export must leave the previous successful file intact.
+fn write_evidence(path: &Path, content: &str) -> io::Result<()> {
+  if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+    fs::create_dir_all(dir)?;
+  }
+  let pending = path.with_extension(format!("{}.tmp", std::process::id()));
+  let mut file = fs::File::create_new(&pending)?;
+  let result = file
+    .write_all(content.as_bytes())
+    .and_then(|_| file.flush())
+    .and_then(|_| fs::rename(&pending, path));
+  if result.is_err() {
+    let _ = fs::remove_file(pending);
+  }
+  result
+}
+
+fn run_evidence(command: Evidence) -> Result<(), CliError> {
+  use llm_dag_tracer_rs::evidence::{SCHEMA, export_evidence, validate_evidence};
+  let io_error = |e| match e {
+    CliError::Runtime(msg) => CliError::Usage(msg),
+    other => other,
+  };
+  let read = |path: &str| -> Result<serde_json::Value, CliError> {
+    let data = read_text_or_stdin(path).map_err(io_error)?;
+    Ok(serde_json::from_str(&data)?)
+  };
+  let (content, output) = match command {
+    Evidence::Schema { output } => (SCHEMA.to_owned(), output),
+    Evidence::Export { inputs, output } => {
+      let files = expand_graph_ir_paths(&inputs).map_err(io_error)?;
+      if let Some(dest) = output.as_ref().and_then(|p| p.canonicalize().ok())
+        && files
+          .iter()
+          .any(|p| Path::new(p).canonicalize().is_ok_and(|f| f == dest))
+      {
+        return Err(CliError::Usage(
+          "output would overwrite an input graph".to_owned(),
+        ));
+      }
+      let graphs = files
+        .iter()
+        .map(|p| read(p))
+        .collect::<Result<Vec<_>, _>>()?;
+      let doc = export_evidence(&graphs)?;
+      (format!("{}\n", serde_json::to_string_pretty(&doc)?), output)
+    }
+    Evidence::Validate { input } => {
+      validate_evidence(&read(&input)?)?;
+      return write_stdout_line(r#"{"valid":true}"#).map_err(io_error);
+    }
+  };
+  if let Some(path) = output {
+    write_evidence(&path, &content)
+      .map_err(|e| CliError::Usage(format!("cannot write {}: {e}", path.display())))
+  } else {
+    write_stdout_bytes(content.as_bytes()).map_err(io_error)
+  }
+}
+
 fn dispatch(cli: Cli) -> Result<(), CliError> {
   match cli.command {
+    Command::Evidence(command) => run_evidence(command),
     Command::Extract(args) => run_extract(cli.venv.as_deref(), *args),
     Command::Components(args) => run_components(cli.venv.as_deref(), args),
     Command::Probe(args) => run_probe(cli.venv.as_deref(), args),

@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **29/34 engine tasks complete** (T146–T179), **5/6 consumer tasks complete** (A7–A12).
+**Progress** — **29/34 engine tasks complete** (T146–T179), **6/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -380,7 +380,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 | A9 | DONE | P11. Add opt-in strict card verification and independent coverage counts. Fail on lost required decode, preserve default report output and exclude inapplicable rows. — Original 15 pass. Prefill substitution failed only Qwen3-8B, default mode stayed byte-compatible. 299 of 418 applicable field groups fully compared. |
 | A10 | DONE | P12. Replay task-aware controls, compare available component inventories and preserve legitimate scope differences. — 15 strict cards passed, 1,689 comparable rows and 309 fully compared groups. Legacy controls rejected. |
 | A11 | DONE | P13. Compare independent teaching paths only with actual graph evidence. Keep citations for context, release and benchmarks separate. — 19 paths matched on eight cards. A diagram mutation failed only Qwen3-8B SwiGLU. Default output unchanged. |
-| A12 | TODO | A11. Triage the 29 additional archived config candidates and account for all 87 catalog entries by eligibility. Replay supported cards and prove zero content or verification-state writes. |
+| A12 | DONE | A11. Triage the 29 additional archived config candidates and account for all 87 catalog entries by eligibility. Replay supported cards and prove zero content or verification-state writes. — 87 accounted for. 15 pilot, 8 additional with 40 matches, 15 diagrams, 6 unqualified and 43 without archived configs. 706 baseline checks unchanged. |
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

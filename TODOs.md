@@ -259,7 +259,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 ## Model Evidence v1 — Public protocol and offline consumers
 
-**Progress** — T131 passed. **11/14 engine tasks complete** (T132–T145). Start with T143. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
+**Progress** — T131 passed. **12/14 engine tasks complete** (T132–T145). Start with T144. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
 
 **Execution order** — Complete P1–P5 in order, one tested change per task. Start each check with a failing case and an independent passing control. Use [pinned public configs](tests/fixtures/upstream), [upstream references](tests/test_upstream.py) and small synthetic headers. Keep the public tests offline and independent of private code, cards and weight payloads. Reuse the T131 checks and the [two-environment procedure](calibration/verification.md) above. Record the actual revision for the optional read-only `$HOME/build/google-ai/transformers` checkout.
 
@@ -285,7 +285,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 ### P4 — Validate the document and expose the interface
 
 - [x] **T142** *(DONE)* **Validate cross-field invariants without the source graph.** Check unique keys, pointer targets, source/state consistency, layer alignment, cache sums, parameter conservation and supported coverage claims. Mutate one fact per fixture and require the offending pointer. Accept well-formed unknowns and documented conflicts. Reserve source-dependent checks such as an equal-total swap for export or independent comparison. — 21 evidence tests, targeted mutations, Clippy and wasm32 passed.
-- [ ] **T143** *(TODO)* **Expose native CLI export, schema and validation.** Exercise `evidence export` on files and directories, `evidence schema` against the checked-in schema, and `evidence validate` on valid and broken documents. Test stdout, `-o`, clean stderr separation, exits 0/1/2 and no partial success file after failure. Existing GraphIR `schema`, `validate`, `diff` and `inspect --atlas-summary` must keep their contracts.
+- [x] **T143** *(DONE)* **Expose native CLI export, schema and validation.** Exercise `evidence export` on files and directories, `evidence schema` against the checked-in schema, and `evidence validate` on valid and broken documents. Test stdout, `-o`, clean stderr separation, exits 0/1/2 and no partial success file after failure. Existing GraphIR `schema`, `validate`, `diff` and `inspect --atlas-summary` must keep their contracts. — Native CLI, pipe replay, 16 existing CLI tests and 91 historical single-graph exports passed.
 
 ### P5 — Demonstrate interoperability and qualify v1
 

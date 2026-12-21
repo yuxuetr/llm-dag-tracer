@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **7/20 engine tasks complete** (T180–T199), **5/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **7/20 engine tasks complete** (T180–T199), **6/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -425,7 +425,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 | A15 | DONE | P16, A14. Compare base and candidate captures from `module-ai`. Select changed cards and account for additions, renames and removals. Keep the base digest check intact, bind the candidate separately and flag source changes for review. Shared exporter or mapping changes trigger full replay. Verify incremental results against the full run. — Two identical 87-card exports passed 706 checks. One changed hidden size produced identical rows and failures on incremental (1) and full (15) candidate runs. Stale base returned 2, changed source withheld and flagged. 57 tests passed. |
 | A16 | DONE | A15. Produce deterministic JSON and Markdown from the same comparison. Show revisions, prior and current values, units, status, pointers, lost coverage and skipped checks. Test one changed card, unchanged inputs and malformed evidence. Retain diagnostics on failure. — Repeated Qwen3-8B width mutation gave byte-identical JSON and Markdown with one changed row. Unchanged captures had no changes. Truncated evidence returned 2 and kept the slug and native error in both formats. 59 tests passed. |
 | A17 | DONE | A16. Keep private CI fixture tests. Exercise incremental replay on card changes and periodic full replay on a runner with both private checkouts and the archive. Include strict paths, candidate inventory and the existing 706 reference checks. Missing inputs must report an incomplete run. Keep public CI independent of private data. Verify unchanged source, content and verification state. — Private local runner, exports at 9c2d7c7 and content c08180a0. Two identical full runs passed 15 cards, 40 candidate fields and 706 checks. Incremental change failed exactly one field. Missing probes and invalid archives returned 2. Source, content, reference and flags unchanged. 62 tests passed. |
-| A18 | TODO | A17. Rehearse the publication decision offline. Expect exit 0 for matches, 1 for mismatches, conflicts or required losses and 2 for invalid input. Route first-seen gaps to review. Record each reason and demonstrate rollback to report-only behavior. Document the procedure in `model-evidence.md`. Enabling a live block is a separate decision. |
+| A18 | DONE | A17. Rehearse the publication decision offline. Expect exit 0 for matches, 1 for mismatches, conflicts or required losses and 2 for invalid input. Route first-seen gaps to review. Record each reason and demonstrate rollback to report-only behavior. Document the procedure in `model-evidence.md`. Enabling a live block is a separate decision. — 64 private tests passed. Offline pass 0, value mismatch, conflict and required loss 1, malformed 2. New unqualified card routed to review. Report-only retained verdict and reasons, changed failure exit to 0 and left invalid at 2. Full replay clean, no live policy changes. |
 
 ### P17 · P1 · Resolve measured architecture gaps
 

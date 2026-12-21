@@ -83,7 +83,13 @@ def check_cli(binary: Path) -> None:
       check=False,
       capture_output=True,
     )
-    assert run.returncode == code and b"Traceback" not in run.stderr, run.stderr
+    assert run.returncode == code and b"Traceback" not in run.stderr, (
+      path.name,
+      flags,
+      code,
+      run.returncode,
+      run.stderr,
+    )
     if code == 2:
       assert not run.stdout
       return {}
@@ -97,7 +103,29 @@ def check_cli(binary: Path) -> None:
   )
   assert check(report, 1, "--strict", "--require-mode", "prefill")["failures"] == ["mode:prefill"]
   check(report, 2, "--require-mode", "decode")
+  fields = ("head_dim", "intermediate_size", "norm_eps")
+  required = ["--strict", *(arg for field in fields for arg in ("--require-field", field))]
+  check(report, 0, *required)
   with TemporaryDirectory() as tmp:
+    for field in fields:
+      path = Path(tmp) / f"{field}.json"
+      doc = json.loads(report.read_bytes())
+      arch = doc["components"][0]["architecture"]
+      arch[field] *= 2
+      path.write_text(json.dumps(doc))
+      assert check(path, 1, *required)["failures"] == [f"field:{field}"]
+      arch[field] = None
+      doc["evidence"][f"/components/0/architecture/{field}"] = {
+        "state": "unknown",
+        "reason": "unavailable_metadata",
+      }
+      path.write_text(json.dumps(doc))
+      assert check(path, 1, *required)["failures"] == [f"field:{field}"]
+      exploratory = check(path, 0)
+      assert [r["status"] for r in exploratory["rows"] if r["field"] == field] == ["unknown"]
+      del arch[field]
+      path.write_text(json.dumps(doc))
+      check(path, 2, *required)
     wrong = Path(tmp) / "wrong.json"
     doc = json.loads(report.read_bytes())
     doc["components"][0]["architecture"]["activation"] = "relu"

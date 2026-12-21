@@ -408,6 +408,10 @@ pub struct ModelMetadata {
   #[serde(default)]
   pub resolved_class: Option<String>,
   #[serde(default)]
+  pub config_sha256: Option<String>,
+  #[serde(default)]
+  pub source_revision: Option<String>,
+  #[serde(default)]
   pub activation: Option<String>,
   #[serde(default)]
   pub norm_eps: Option<f64>,
@@ -512,6 +516,8 @@ pub struct SafetensorsAudit {
   pub missing_traced_weights: Vec<String>,
   #[serde(default)]
   pub coverage: Option<WeightCoverage>,
+  #[serde(default)]
+  pub header_sha256: Option<String>,
   #[serde(default)]
   pub quant_aux_tensor_count: usize,
   #[serde(default)]
@@ -1506,6 +1512,8 @@ mod tests {
         rope_scaling: None,
         layer_types: vec!["full_attention".to_owned(); 2],
         resolved_class: None,
+        config_sha256: None,
+        source_revision: None,
         activation: None,
         norm_eps: None,
         config_sources: Default::default(),
@@ -2138,6 +2146,7 @@ mod tests {
         tied_traced_weights: 0,
         missing_traced_weights: vec![],
         coverage: None,
+        header_sha256: None,
         quant_aux_tensor_count: 0,
         quant_aux_elements: None,
         quant_aux_bytes: None,

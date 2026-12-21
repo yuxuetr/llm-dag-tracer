@@ -404,6 +404,8 @@ class ModelMetadata(BaseModel):
   rope_theta: float | None = None
   rope_scaling: dict[str, Any] | None = None
   resolved_class: str | None = None
+  config_sha256: str | None = None
+  source_revision: str | None = None
   activation: str | None = None
   norm_eps: float | None = None
   config_sources: dict[str, str] = Field(default_factory=dict)
@@ -481,6 +483,7 @@ class SafetensorsAudit(BaseModel):
   tied_traced_weights: int = 0
   missing_traced_weights: list[str] = Field(default_factory=list)
   coverage: WeightCoverage | None = None
+  header_sha256: str | None = None
   quant_aux_tensor_count: int = 0
   quant_aux_elements: int | None = None
   quant_aux_bytes: int | None = None

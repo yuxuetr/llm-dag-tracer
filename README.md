@@ -239,6 +239,24 @@ returns one discriminator logit per token. Ambiguous or unsupported declared
 text heads fail explicitly. Without a declaration, the legacy head selection
 remains available and warns for families with masked-language heads.
 
+### Comparing evidence from multiple graphs
+
+`inspect --atlas-summary` and calibration accept distinct component/mode
+pairs for one model. They reject mixed model IDs, revisions, framework
+versions, config digests and incompatible trace inputs. Prefill and decode
+can use different sequence lengths. Complete header inventories must agree
+between modes of the same component. Use a consistent source identifier
+across runs. Legacy local graphs from different directories remain readable
+individually, but their paths alone cannot establish a shared identity.
+
+`model.config_sha256` hashes sorted compact JSON without the root
+`_name_or_path` or `_commit_hash`. See `config_sources.config_sha256` for
+declared versus effective input. `model.source_revision` is optional.
+`header_sha256` hashes sorted records of observed tensor names, normalized
+dtypes, shapes and byte counts. Read it alongside each graph's coverage
+and warning count. Atlas digests omit raw warnings, local model paths and
+nonportable commands. Calibration keeps evidence outside baseline metrics.
+
 ### Graph wiring comparisons
 
 Rust `diff --fail-on-drift` compares connections by operator role, namespace,
@@ -388,6 +406,10 @@ The locked 5.26.0 and source 5.28.0.dev0 (`810061e9`) runs agreed on all
 meta mask. The 17 vocabulary-head cases include causal and masked language
 models. ELECTRA uses discriminator logits. BART and T5 check both stacks and
 the shared parent count. These checks require no network or weight payloads.
+
+In the separate two-layer BLOOM FLOP check, 5.26.0 uses `baddbmm` and
+`bmm`, while the source checkout uses SDPA. Both match PyTorch's independent
+counter at 1,867,776 FLOPs. The operator test follows the upstream backend.
 
 ### CLI and live calibration
 

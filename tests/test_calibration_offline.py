@@ -701,7 +701,7 @@ def test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode() -> None:
     == 0
   )
 
-  # 2. Exact end-to-end model parity on Bloom (aten.baddbmm) & Mamba2 (aten.einsum).
+  # 2. Bloom 5.26 uses baddbmm + bmm, while 5.28 defaults to SDPA.
   bloom_cfg = BloomConfig(
     hidden_size=64,
     n_layer=2,
@@ -711,12 +711,16 @@ def test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode() -> None:
   )
   bloom_mod = BloomForCausalLM(bloom_cfg).eval()
   bloom_ir = trace_model(bloom_cfg, seq_len=8, granularity="aten", dtype="float32", enrich=False)
-  assert any(n.op == "aten.baddbmm.default" and n.flops > 0 for n in bloom_ir.nodes)
+  attention_ops = {
+    "eager": {"aten.baddbmm.default": 8192, "aten.bmm.default": 8192},
+    "sdpa": {"aten.scaled_dot_product_attention.default": 16384},
+  }[bloom_mod.config._attn_implementation]
+  assert {n.op: n.flops for n in bloom_ir.nodes if n.op in attention_ops} == attention_ops
   bloom_fm = _cpu_flop_count(
     lambda x: bloom_mod(input_ids=x, use_cache=False).logits,
     torch.zeros((1, 8), dtype=torch.long),
   )
-  assert bloom_ir.summary.full_flops == bloom_fm
+  assert bloom_ir.summary.full_flops == bloom_fm == 1_867_776
 
   mamba2_cfg = Mamba2Config(
     hidden_size=64,
@@ -914,6 +918,7 @@ def test_calibrate_script_retries_transient_errors_and_enforces_strict_weights(
   ok_manifest = {
     "graphs": [
       {
+        "model_id": "org/flaky",
         "component": "text",
         "mode": "prefill",
         "export_strategy": "export_non_strict",
@@ -935,12 +940,20 @@ def test_calibrate_script_retries_transient_errors_and_enforces_strict_weights(
   ) -> subprocess.CompletedProcess[str]:
     nonlocal extract_calls
     _ = (cwd, timeout)
+    if args[0] == "inspect":
+      assert "--atlas-summary" in args
+      return subprocess.CompletedProcess(
+        args=args, returncode=0, stdout=json.dumps({"graphs": ok_manifest["graphs"]}), stderr="",
+      )
     if args[0] == "validate":
       seen_validate_args.append(list(args))
       return subprocess.CompletedProcess(
         args=args,
         returncode=0,
-        stdout=json.dumps({"valid": True, "has_dynamic_dims": False}),
+        stdout=json.dumps({
+          "valid": True, "has_dynamic_dims": False, "model_id": "org/flaky",
+          "component": "text", "mode": "prefill",
+        }),
         stderr="",
       )
     extract_calls += 1
@@ -971,6 +984,17 @@ def test_calibrate_script_retries_transient_errors_and_enforces_strict_weights(
   assert extract_calls == 2
   assert row_ok["attempts"] == 2
   assert seen_validate_args and "--strict-weights" in seen_validate_args[0]
+  assert cal.report_repo("/Users/alice/private") == "local-model"
+  assert cal.report_repo("https://hf_secret@example.org/repo") == "local-model"
+  assert cal.report_repo("modelscope:org/model") == "modelscope:org/model"
+
+  # Invalid manifests must never replace a recorded baseline.
+  for model_id, mode in (("org/flaky", "prefill"), ("org/unrelated", "decode")):
+    ok_manifest["graphs"].append(dict(ok_manifest["graphs"][0], model_id=model_id, mode=mode))
+    row = cal.run_case(Path("/bin/true"), case_ok, update_baseline=True, timeout=10.0)
+    assert row["status"] == "FAIL"
+    assert case_ok["baseline"] == {"text:prefill": expected_metrics}
+    ok_manifest["graphs"].pop()
 
   # 4. Deterministic non-transient extract error is NEVER retried.
   det_calls = 0
@@ -1005,13 +1029,8 @@ def test_calibrate_script_retries_transient_errors_and_enforces_strict_weights(
   ) -> subprocess.CompletedProcess[str]:
     nonlocal drift_calls
     _ = (cwd, timeout)
-    if args[0] == "validate":
-      return subprocess.CompletedProcess(
-        args=args,
-        returncode=0,
-        stdout=json.dumps({"valid": True, "has_dynamic_dims": False}),
-        stderr="",
-      )
+    if args[0] in ("validate", "inspect"):
+      return _flaky_run_cli(_binary, args, cwd=cwd, timeout=timeout)
     drift_calls += 1
     return subprocess.CompletedProcess(
       args=args, returncode=0, stdout=json.dumps(ok_manifest), stderr=""

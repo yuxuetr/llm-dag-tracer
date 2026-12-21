@@ -464,6 +464,21 @@ def test_last_token_pooling_with_left_right_and_empty_padding(dtype: torch.dtype
   assert torch.equal(result, torch.tensor([[0, 1], [1, 0], [0, 0]], dtype=dtype))
 
 
+def test_config_evidence_is_content_based_and_excludes_location(tmp_path: Path) -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  data = public_config("qwen3-8b")
+  data["_name_or_path"] = str(tmp_path)
+  digest = prepare_meta_model(data).metadata.config_sha256
+  assert len(digest) == 64
+  del data["_name_or_path"]
+  file = tmp_path / "config.json"
+  file.write_text(json.dumps(data, indent=2, sort_keys=True))
+  assert prepare_meta_model(file).metadata.config_sha256 == digest
+  data["rms_norm_eps"] *= 2
+  assert prepare_meta_model(data).metadata.config_sha256 != digest
+
+
 def test_embedding_header_evidence_from_full_upstream_backbone(tmp_path: Path) -> None:
   from llm_dag_tracer import trace_model
 
@@ -512,6 +527,8 @@ def test_full_checkpoint_coverage_includes_first_and_last_k() -> None:
   full = audit_safetensors_against_ir(raw, ir).coverage
   assert full.expected == full.verified == len(tensors) == 399
   assert full.verified_params == 8_190_735_360
+  digest = audit_safetensors_against_ir(raw, ir).header_sha256
+  assert len(digest) == 64
   for idx in (0, 35):
     key = f"model.layers.{idx}.self_attn.k_proj.weight"
     original = tensors.pop(key)
@@ -528,6 +545,7 @@ def test_full_checkpoint_coverage_includes_first_and_last_k() -> None:
     raw.sharded, raw.num_shards, raw.all_shards_parsed = False, 1, True
     tensors[key] = _RawTensorHeader("bfloat16", [4096, 1024], original.nbytes, original.shard)
     assert audit_safetensors_against_ir(raw, ir).coverage.shape_mismatches == [key]
+    assert audit_safetensors_against_ir(raw, ir).header_sha256 != digest
     tensors[key] = original
     assert audit_safetensors_against_ir(raw, ir).coverage == full
 

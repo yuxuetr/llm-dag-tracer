@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -306,6 +307,13 @@ def _run_extract_with_retries(
   return None, max_attempts, "unreachable retry exhaustion"
 
 
+def report_repo(repo: str) -> str:
+  """Only public repository identifiers belong in persisted reports."""
+  if re.fullmatch(r"(?:modelscope:)?[\w.-]+/[\w.-]+(?:@[\w.-]+)?", repo) and "hf_" not in repo:
+    return repo
+  return "local-model"
+
+
 def run_case(
   binary: Path,
   case: dict[str, Any],
@@ -336,7 +344,7 @@ def run_case(
       if res is None:
         return {
           "id": case_id,
-          "repo": repo,
+          "repo": report_repo(repo),
           "modality": case["modality"],
           "suite": case["suite"],
           "status": "FAIL",
@@ -350,10 +358,10 @@ def run_case(
       stderr_low = res.stderr.lower()
       for needle in case.get("expect_stderr_contains", []):
         if needle.lower() not in stderr_low:
-          errors.append(f"stderr missing substring {needle!r}: {res.stderr.strip()[:240]}")
+          errors.append(f"stderr missing expected substring {needle!r}")
       row: dict[str, Any] = {
         "id": case_id,
-        "repo": repo,
+        "repo": report_repo(repo),
         "modality": case["modality"],
         "suite": case["suite"],
         "status": "PASS" if not errors else "FAIL",
@@ -389,7 +397,7 @@ def run_case(
     if res is None:
       return {
         "id": case_id,
-        "repo": repo,
+        "repo": report_repo(repo),
         "modality": case["modality"],
         "suite": case["suite"],
         "status": "FAIL",
@@ -406,7 +414,7 @@ def run_case(
       ):
         return {
           "id": case_id,
-          "repo": repo,
+          "repo": report_repo(repo),
           "modality": case["modality"],
           "suite": case["suite"],
           "status": "SKIP",
@@ -415,14 +423,12 @@ def run_case(
         }
       fail_row: dict[str, Any] = {
         "id": case_id,
-        "repo": repo,
+        "repo": report_repo(repo),
         "modality": case["modality"],
         "suite": case["suite"],
         "status": "FAIL",
         "elapsed_s": round(time.monotonic() - started, 2),
-        "errors": [
-          f"extract exited {res.returncode}: {res.stderr.strip().splitlines()[-1] if res.stderr.strip() else ''}"
-        ],
+        "errors": [f"extract exited {res.returncode}"],
       }
       if attempts > 1:
         fail_row["attempts"] = attempts
@@ -434,7 +440,7 @@ def run_case(
     except json.JSONDecodeError as exc:
       return {
         "id": case_id,
-        "repo": repo,
+        "repo": report_repo(repo),
         "modality": case["modality"],
         "suite": case["suite"],
         "status": "FAIL",
@@ -447,6 +453,12 @@ def run_case(
     ir_files = manifest.get("files", {}).get("ir", [])
     if not ir_files:
       errors.append("no IR files reported in manifest.files.ir")
+    graphs = manifest.get("graphs", [])
+    if len(graphs) != len(ir_files):
+      errors.append("manifest graph/file count mismatch")
+    if len({g.get("model_id") for g in graphs}) > 1:
+      errors.append("mixed model IDs in manifest")
+    validated = set()
     for ir_path in ir_files:
       val = run_cli(
         binary,
@@ -457,17 +469,21 @@ def run_case(
         timeout=30.0,
       )
       if val.returncode != 0:
-        errors.append(
-          f"validate failed on {Path(ir_path).name}: {val.stdout.strip()} {val.stderr.strip()}"
-        )
+        errors.append(f"validate failed on {Path(ir_path).name} with exit {val.returncode}")
         continue
       val_json = json.loads(val.stdout)
+      validated.add((val_json.get("model_id"), val_json.get("component"), val_json.get("mode")))
       if not val_json.get("valid") or val_json.get("has_dynamic_dims"):
-        errors.append(f"validate reported invalid/dynamic on {Path(ir_path).name}: {val_json}")
+        errors.append(f"validate reported invalid/dynamic on {Path(ir_path).name}")
 
     actual_graphs: dict[str, dict[str, Any]] = {}
-    for graph in manifest.get("graphs", []):
+    for graph in graphs:
       key = f"{graph['component']}:{graph['mode']}"
+      if key in actual_graphs:
+        errors.append(f"duplicate component/mode: {key}")
+        continue
+      if (graph.get("model_id"), graph["component"], graph["mode"]) not in validated:
+        errors.append(f"{key}: manifest does not match validated IR")
       metrics = extract_graph_metrics(graph)
       actual_graphs[key] = metrics
       if metrics["has_dynamic_dims"]:
@@ -485,6 +501,30 @@ def run_case(
     if not actual_graphs:
       errors.append("manifest.graphs is empty")
 
+    # Use the same pure-Rust identity check for calibration and exported digests.
+    evidence = {}
+    if not errors:
+      inspected = run_cli(
+        binary, ["inspect", *ir_files, "--atlas-summary", "--compact"], cwd=tmp_dir, timeout=30.0,
+      )
+      if inspected.returncode != 0:
+        errors.append("atlas rejected conflicting graph sources or inputs")
+      else:
+        atlas = json.loads(inspected.stdout)
+        if {f"{g['component']}:{g['mode']}" for g in atlas["graphs"]} != set(actual_graphs):
+          errors.append("atlas and manifest have different graph keys")
+        evidence = {
+          k: atlas.get(k) for k in ("tracer_version", "transformers_version", "torch_version")
+        }
+        evidence["graphs"] = {
+          f"{g['component']}:{g['mode']}": {
+            k: g.get(k) for k in (
+              "config_sha256", "source_revision", "header_sha256", "weight_coverage", "warning_count"
+            )
+          }
+          for g in atlas["graphs"]
+        }
+
     baseline = case.get("baseline")
     if update_baseline:
       if not errors:
@@ -497,12 +537,13 @@ def run_case(
 
     row_out: dict[str, Any] = {
       "id": case_id,
-      "repo": repo,
+      "repo": report_repo(repo),
       "modality": case["modality"],
       "suite": case["suite"],
       "status": "PASS" if not errors else "FAIL",
       "elapsed_s": round(time.monotonic() - started, 2),
       "graphs": actual_graphs,
+      "evidence": evidence,
       "errors": errors,
     }
     if attempts > 1:
@@ -676,7 +717,7 @@ def main(argv: list[str] | None = None) -> int:
     if case["suite"] == "gated" and not has_hf_token:
       row = {
         "id": case["id"],
-        "repo": case["repo"],
+        "repo": report_repo(case["repo"]),
         "modality": case["modality"],
         "suite": case["suite"],
         "status": "SKIP",
@@ -684,7 +725,7 @@ def main(argv: list[str] | None = None) -> int:
         "errors": ["HF token not set (HF_TOKEN / HUGGINGFACE_HUB_READ_TOKEN)"],
       }
       results.append(row)
-      print(f"[{idx:02d}/{len(selected):02d}] SKIP {case['id']} ({case['repo']}) — HF token unset")
+      print(f"[{idx:02d}/{len(selected):02d}] SKIP {case['id']} ({row['repo']}) — HF token unset")
       continue
 
     row = run_case(
@@ -714,7 +755,7 @@ def main(argv: list[str] | None = None) -> int:
   skipped = sum(1 for r in results if r["status"] == "SKIP")
   meta = {
     "suite": args.suite,
-    "binary": str(binary),
+    "binary": binary.name,
     "binary_version": binary_version,
     "total": len(results),
     "passed": passed,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import difflib
+import hashlib
 import importlib
 import inspect
 import json
@@ -3834,6 +3835,17 @@ def prepare_meta_model(
   root_cfg, model_id, raw_config = _load_config_with_source(
     model_source, trust_remote_code=trust_remote_code
   )
+  # Hash the root before component selection, layer folding or runtime overrides.
+  config_sha256 = None
+  try:
+    source = dict(raw_config) if raw_config is not None else root_cfg.to_dict()
+    source.pop("_name_or_path", None)
+    source.pop("_commit_hash", None)
+    canonical = json.dumps(source, sort_keys=True, separators=(",", ":"))
+    config_sha256 = hashlib.sha256(canonical.encode()).hexdigest()
+  except (TypeError, ValueError):
+    # Custom preconstructed configurations can contain non-JSON objects.
+    warnings.append("Could not fingerprint non-JSON model configuration.")
   if warning := getattr(root_cfg, "_inline_subconfig_warning", None):
     warnings.append(warning)
   effective_component: ComponentKind = (
@@ -4157,6 +4169,10 @@ def prepare_meta_model(
   )
 
   metadata.resolved_class = type(model).__name__
+  metadata.config_sha256 = config_sha256
+  if config_sha256:
+    metadata.config_sources["config_sha256"] = "declared" if raw_config is not None else "effective"
+  metadata.source_revision = getattr(root_cfg, "_commit_hash", None)
   if resolved_component == "text":
     if sentence_pooling is not None:
       text_output = "sentence_embedding"

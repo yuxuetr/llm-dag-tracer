@@ -7,6 +7,7 @@ import concurrent.futures
 import contextlib
 import contextvars
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -1794,7 +1795,13 @@ def audit_safetensors_against_ir(
     for layer_idx, grp_label in sorted(extra_group_tensors.keys())
   ]
 
+  # A digest of observed header geometry, independent of host paths and shard order.
+  header_digest = hashlib.sha256()
+  for name, hdr in sorted(raw.tensors.items()):
+    record = json.dumps([name, hdr.dtype, hdr.shape, hdr.nbytes], separators=(",", ":"))
+    header_digest.update((record + "\n").encode())
   return SafetensorsAudit(
+    header_sha256=header_digest.hexdigest() if raw.tensors else None,
     sharded=raw.sharded,
     num_shards=raw.num_shards,
     parsed_shards=raw.parsed_shards,

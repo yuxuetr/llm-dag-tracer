@@ -1608,6 +1608,8 @@ def trace_model(
     )
     if adapter_source_label is not None:
       ir.model.model_id = adapter_source_label
+    if base_probe is not None and base_probe.revision:
+      ir.model.source_revision = base_probe.revision
 
     if should_probe and base_probe is not None and isinstance(effective_source, (str, Path)):
       _, enrich_warnings = enrich_graph_ir(

@@ -168,6 +168,16 @@ pub struct AtlasPreprocessorDigest {
 /// Per-graph verification digest entry inside [`AtlasSummary`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AtlasGraphDigest {
+  #[serde(default)]
+  pub config_sha256: Option<String>,
+  #[serde(default)]
+  pub source_revision: Option<String>,
+  #[serde(default)]
+  pub header_sha256: Option<String>,
+  #[serde(default)]
+  pub weight_coverage: String,
+  #[serde(default)]
+  pub warning_count: usize,
   pub component: String,
   pub mode: TraceMode,
   pub granularity: Granularity,
@@ -476,7 +486,7 @@ fn build_safetensors_digest(sf: &SafetensorsAudit) -> AtlasSafetensorsDigest {
 
 fn build_preprocessor_digest(pre: &PreprocessorInfo) -> AtlasPreprocessorDigest {
   AtlasPreprocessorDigest {
-    source_file: pre.source_file.clone(),
+    source_file: redact_source_file(&pre.source_file),
     processor_class: pre.processor_class.clone(),
     image_processor_type: pre.image_processor_type.clone(),
     feature_extractor_type: pre.feature_extractor_type.clone(),
@@ -491,9 +501,124 @@ fn build_preprocessor_digest(pre: &PreprocessorInfo) -> AtlasPreprocessorDigest 
   }
 }
 
+fn public_identifier(value: &str) -> bool {
+  !value.is_empty()
+    && !value.starts_with('.')
+    && !value.starts_with('/')
+    && !value.contains("..")
+    && !value.contains("hf_")
+    && !value.contains("sk-")
+    && value.matches('/').count() <= 1
+    && value
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b"._-/+".contains(&b))
+}
+
+// Omit free-form shell commands unless all tokens describe a portable extraction.
+fn portable_command(raw: &str) -> bool {
+  let mut words = raw.split_whitespace();
+  if words.next() != Some("llm-dag-tracer")
+    || words.next() != Some("extract")
+    || !words.next().is_some_and(public_identifier)
+  {
+    return false;
+  }
+  while let Some(flag) = words.next() {
+    match flag {
+      "--no-enrich" | "--all-shards" | "--no-fold" | "--compact" | "--quiet" => (),
+      "--mode" | "--component" | "--seq-len" | "--cache-len" | "--batch-size" | "--dtype"
+      | "--granularity" | "--format" => {
+        if !words
+          .next()
+          .is_some_and(|v| public_identifier(v) && !v.contains('/'))
+        {
+          return false;
+        }
+      }
+      _ => return false,
+    }
+  }
+  true
+}
+
+fn check_graph_set(irs: &[GraphIr]) -> Result<(), TracerError> {
+  for (i, ir) in irs.iter().enumerate() {
+    let m = &ir.model;
+    let t = &ir.trace;
+    let sf = ir.enrichment.as_ref().and_then(|e| e.safetensors.as_ref());
+    for digest in [
+      m.config_sha256.as_ref(),
+      sf.and_then(|s| s.header_sha256.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+      if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(TracerError::IntegrityViolation(
+          "invalid source digest in atlas".to_owned(),
+        ));
+      }
+    }
+    for prev in &irs[..i] {
+      let p = &prev.model;
+      let u = &prev.trace;
+      let same_component = p.component == m.component;
+      if same_component && t.mode == u.mode {
+        return Err(TracerError::IntegrityViolation(
+          "duplicate component/mode in atlas".to_owned(),
+        ));
+      }
+      if m.model_id != p.model_id
+        || m.config_sha256 != p.config_sha256
+        || m.source_revision != p.source_revision
+        || t.tracer_version != u.tracer_version
+        || t.transformers_version != u.transformers_version
+        || t.torch_version != u.torch_version
+        || (same_component
+          && (m.model_type != p.model_type
+            || m.resolved_class != p.resolved_class
+            || m.dtype != p.dtype
+            || m.architectures != p.architectures
+            || ir.summary.full_param_count != prev.summary.full_param_count))
+      {
+        return Err(TracerError::IntegrityViolation(
+          "conflicting model, revision or framework version in atlas".to_owned(),
+        ));
+      }
+      if t.batch_size != u.batch_size
+        || t.granularity != u.granularity
+        || t.fold_layers != u.fold_layers
+        || (t.mode == u.mode && (t.seq_len, t.cache_len) != (u.seq_len, u.cache_len))
+      {
+        return Err(TracerError::IntegrityViolation(
+          "conflicting trace inputs in atlas".to_owned(),
+        ));
+      }
+      if let (Some(a), Some(b)) = (&ir.enrichment, &prev.enrichment) {
+        if a.source != b.source || a.repo_kind != b.repo_kind {
+          return Err(TracerError::IntegrityViolation(
+            "conflicting repository sources in atlas".to_owned(),
+          ));
+        }
+        if same_component
+          && let (Some(x), Some(y)) = (&a.safetensors, &b.safetensors)
+          && x.all_shards_parsed
+          && y.all_shards_parsed
+          && x.header_sha256 != y.header_sha256
+        {
+          return Err(TracerError::IntegrityViolation(
+            "conflicting checkpoint headers in atlas".to_owned(),
+          ));
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
 /// Build a compact multi-graph [`AtlasSummary`] from one or more validated [`GraphIr`] values.
 ///
-/// Returns [`TracerError::IntegrityViolation`] if `irs` is empty.
+/// Rejects empty, duplicated or conflicting graph sets.
 pub fn build_atlas_summary(
   irs: &[GraphIr],
   options: &AtlasSummaryOptions,
@@ -501,6 +626,7 @@ pub fn build_atlas_summary(
   let first = irs.first().ok_or_else(|| {
     TracerError::IntegrityViolation("at least one GraphIr is required".to_owned())
   })?;
+  check_graph_set(irs)?;
   let repo_kind = irs
     .iter()
     .find_map(|ir| ir.enrichment.as_ref().map(|e| e.repo_kind));
@@ -509,14 +635,9 @@ pub fn build_atlas_summary(
       .as_ref()
       .and_then(|e| e.pipeline_class.clone())
   });
-  let tracer_version = irs
-    .iter()
-    .find_map(|ir| ir.trace.tracer_version.clone())
-    .or_else(|| Some(env!("CARGO_PKG_VERSION").to_owned()));
-  let torch_version = irs.iter().find_map(|ir| ir.trace.torch_version.clone());
-  let transformers_version = irs
-    .iter()
-    .find_map(|ir| ir.trace.transformers_version.clone());
+  let tracer_version = first.trace.tracer_version.clone();
+  let torch_version = first.trace.torch_version.clone();
+  let transformers_version = first.trace.transformers_version.clone();
   let tokenizer = irs
     .iter()
     .find_map(|ir| ir.enrichment.as_ref().and_then(|e| e.tokenizer.clone()))
@@ -560,6 +681,19 @@ pub fn build_atlas_summary(
         fixed_state_bytes: kv.fixed_state_bytes,
       });
       AtlasGraphDigest {
+        config_sha256: ir.model.config_sha256.clone(),
+        source_revision: ir
+          .model
+          .source_revision
+          .clone()
+          .filter(|s| public_identifier(s)),
+        header_sha256: ir
+          .enrichment
+          .as_ref()
+          .and_then(|e| e.safetensors.as_ref())
+          .and_then(|sf| sf.header_sha256.clone()),
+        weight_coverage: ir.weight_coverage_status().to_owned(),
+        warning_count: ir.trace.warnings.len(),
         component: ir.model.component.clone(),
         mode: ir.trace.mode,
         granularity: ir.trace.granularity,
@@ -599,7 +733,11 @@ pub fn build_atlas_summary(
 
   Ok(AtlasSummary {
     schema_version: SCHEMA_VERSION,
-    model_id: first.model.model_id.clone(),
+    model_id: if public_identifier(&first.model.model_id) {
+      first.model.model_id.clone()
+    } else {
+      "local-model".into()
+    },
     model_type: first.model.model_type.clone(),
     architectures: first.model.architectures.clone(),
     repo_kind,
@@ -607,7 +745,7 @@ pub fn build_atlas_summary(
     tracer_version,
     torch_version,
     transformers_version,
-    cli_command: options.cli_command.clone(),
+    cli_command: options.cli_command.clone().filter(|s| portable_command(s)),
     tokenizer,
     generation,
     preprocessor,
@@ -649,6 +787,8 @@ mod tests {
         num_experts: None,
         num_experts_per_tok: None,
         resolved_class: None,
+        config_sha256: None,
+        source_revision: None,
         activation: None,
         norm_eps: None,
         config_sources: Default::default(),
@@ -878,6 +1018,7 @@ mod tests {
           tied_traced_weights: 0,
           missing_traced_weights: vec!["model.layers.1.self_attn.q_proj.weight".to_owned()],
           coverage: None,
+          header_sha256: None,
           extra_layer_indices: vec![],
           extra_layer_stats: vec![],
           extra_key_prefixes: BTreeMap::new(),
@@ -950,6 +1091,72 @@ mod tests {
       "transformers/models/llama/modeling_llama.py"
     );
     assert_eq!(top[0].source_line, 210);
+  }
+
+  #[test]
+  fn atlas_refuses_mixed_sources_and_duplicate_or_conflicting_inputs() {
+    let opts = AtlasSummaryOptions::default();
+    let mut a = sample_ir();
+    a.model.model_id = "Qwen/Qwen3-8B".into();
+    let mut b = a.clone();
+    b.trace.mode = TraceMode::Decode;
+    b.trace.seq_len = 1;
+    b.trace.cache_len = 16;
+    let build = |other| build_atlas_summary(&[a.clone(), other], &opts);
+    assert!(build(b.clone()).is_ok());
+    assert!(build(a.clone()).is_err());
+    let mut other = b.clone();
+    other.model.model_id = "Qwen/Qwen3-30B-A3B".into();
+    assert!(build(other).is_err());
+    let mut other = b.clone();
+    other.trace.batch_size = 2;
+    assert!(build(other).is_err());
+    let mut other = b.clone();
+    other.trace.transformers_version = Some("different".into());
+    assert!(build(other).is_err());
+    let mut vision = a.clone();
+    vision.model.component = "vision".into();
+    vision.model.model_type = "qwen3_vision".into();
+    assert!(build(vision.clone()).is_ok());
+    vision.trace.seq_len += 1;
+    assert!(build(vision).is_err());
+    a.model.source_revision = Some("a".repeat(40));
+    b.model.source_revision = Some("b".repeat(40));
+    assert!(build_atlas_summary(&[a.clone(), b.clone()], &opts).is_err());
+    b.model.source_revision = a.model.source_revision.clone();
+    let mut other = b.clone();
+    let sf = other
+      .enrichment
+      .as_mut()
+      .expect("enriched")
+      .safetensors
+      .as_mut()
+      .expect("headers");
+    sf.header_sha256 = Some("e".repeat(64));
+    assert!(build_atlas_summary(&[a.clone(), other], &opts).is_err());
+    a.model.config_sha256 = Some("a".repeat(64));
+    b.model.config_sha256 = Some("b".repeat(64));
+    assert!(build_atlas_summary(&[a, b], &opts).is_err());
+  }
+
+  #[test]
+  fn atlas_omits_private_paths_credentials_and_unknown_versions() {
+    let mut ir = sample_ir();
+    ir.model.model_id = "/Users/alice/private/input".into();
+    ir.trace.tracer_version = None;
+    ir.trace.warnings = vec!["hf_secretValue".into()];
+    let opts = AtlasSummaryOptions {
+      cli_command: Some("llm-dag-tracer extract /Users/alice/input --token hf_secretValue".into()),
+      ..Default::default()
+    };
+    let digest = build_atlas_summary(&[ir], &opts).expect("summary");
+    let text = serde_json::to_string(&digest).expect("json");
+    assert!(!text.contains("alice") && !text.contains("hf_secretValue"));
+    assert!(digest.tracer_version.is_none());
+    assert_eq!(digest.graphs[0].warning_count, 1);
+    assert!(!portable_command(
+      "llm-dag-tracer extract org/model --token hf_secretValue"
+    ));
   }
 
   #[test]

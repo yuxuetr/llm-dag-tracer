@@ -634,3 +634,90 @@ fn checkpoint_status_and_storage_are_scoped() {
   sf["quant_aux_elements"] = Value::Null;
   assert_eq!(project(g)["status"], "incomplete_shards");
 }
+
+use llm_dag_tracer_rs::evidence::validate_evidence;
+
+fn reject_at(doc: &Value, path: &str) {
+  let err = validate_evidence(doc).unwrap_err().to_string();
+  assert!(err.contains(path), "expected {path}, got {err}");
+}
+
+#[test]
+fn standalone_evidence_checks_states_pointers_and_keys() {
+  for name in ["minimal", "multi", "incomplete"] {
+    validate_evidence(&example(name)).unwrap();
+  }
+  let mut d = example("multi");
+  d["components"][1]["id"] = json!("decoder");
+  reject_at(&d, "/components/1/id");
+  let mut d = example("minimal");
+  d["components"][0]["traces"] = json!([{"mode":"decode"},{"mode":"decode"}]);
+  reject_at(&d, "/components/0/traces/1/mode");
+  let mut d = example("incomplete");
+  let p = "/components/0/architecture/hidden_size";
+  d["evidence"][p] = json!({"state":"conflict","reason":"different_observations","sources":[
+    {"kind":"config","locator":"n_embd","value":768},{"kind":"graph","locator":"model.hidden_size","value":512}]});
+  validate_evidence(&d).unwrap();
+  d["evidence"][p]["sources"][1]["value"] = json!(768);
+  reject_at(&d, p);
+  d["evidence"][p] = json!({"state":"known","sources":[{"kind":"graph","locator":"model"}]});
+  reject_at(&d, p);
+  *d.pointer_mut(p).unwrap() = json!(768);
+  d["evidence"]["/missing"] = d["evidence"][p].clone();
+  reject_at(&d, "/missing");
+  let mut d = example("minimal");
+  d["evidence"].as_object_mut().unwrap().remove("/identity");
+  reject_at(&d, "/identity");
+}
+
+#[test]
+fn standalone_conservation_and_coverage() {
+  let mut g = alternating();
+  g["summary"]["kv_cache"] = json!({"cache_kind":"hybrid","total_elems_per_token":128,"total_bytes_per_token":256,"per_layer_elems_per_token":[0,64,0,64],"fixed_state_bytes":5632});
+  let doc = export_evidence(&[g]).unwrap();
+  validate_evidence(&doc).unwrap();
+  for (p, v) in [
+    ("/components/0/layers/1/index", json!(0)),
+    (
+      "/components/0/traces/0/cache/total_elems_per_token",
+      json!(127),
+    ),
+    (
+      "/components/0/traces/0/cache/per_layer_elems_per_token",
+      json!([64, 64]),
+    ),
+    ("/components/0/traces/0/mode", json!("prefill")),
+  ] {
+    let mut d = doc.clone();
+    *d.pointer_mut(p).unwrap() = v;
+    reject_at(&d, p);
+  }
+  let doc = export_evidence(&[checkpoint_graph()]).unwrap();
+  validate_evidence(&doc).unwrap();
+  for field in ["verified", "verified_params"] {
+    let mut d = doc.clone();
+    let p = format!("/components/0/traces/0/weights/coverage/{field}");
+    *d.pointer_mut(&p).unwrap() = json!(0);
+    reject_at(&d, &p);
+  }
+  let mut d = example("multi");
+  d["parent_parameters"] = json!({"encoder":10,"decoder":15,"shared":4,"shared_names":["emb"],"unique":21,"parent_only":0});
+  d["evidence"]["/parent_parameters"] = d["evidence"]["/identity"].clone();
+  validate_evidence(&d).unwrap();
+  d["parent_parameters"]["unique"] = json!(25);
+  reject_at(&d, "/parent_parameters/unique");
+}
+
+#[test]
+fn source_and_cache_claims_require_their_scope() {
+  let mut d = example("minimal");
+  d["evidence"]["/components/0"]["sources"][0]["component"] = json!("other");
+  reject_at(&d, "/components/0");
+  let mut d = example("minimal");
+  d["components"][0]["traces"][0]["weights"] =
+    json!({"status":"absent","verified":2,"total_params":12});
+  reject_at(&d, "/components/0/traces/0/weights");
+  let mut d = example("minimal");
+  d["components"][0]["traces"][0]["compute"] = json!({"coverage":"complete"});
+  reject_at(&d, "/components/0/traces/0/compute");
+}

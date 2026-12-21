@@ -255,6 +255,9 @@ impl Default for TraceOptions {
 /// Errors produced by `GraphIR` deserialization, validation, or PyO3 invocation.
 #[derive(Debug, thiserror::Error)]
 pub enum TracerError {
+  #[error("Model Evidence validation failed at {0}")]
+  Evidence(String),
+
   #[error("JSON serialization/deserialization failed: {0}")]
   Json(#[from] serde_json::Error),
 

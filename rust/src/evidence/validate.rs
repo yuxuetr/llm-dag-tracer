@@ -1,0 +1,341 @@
+//! Standalone checks that do not assume access to the producer's graph.
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use jsonschema::JSONSchema;
+use serde_json::Value;
+
+use crate::TracerError;
+
+static CONTRACT: LazyLock<Result<JSONSchema, String>> = LazyLock::new(|| {
+  let schema: Value = serde_json::from_str(super::SCHEMA).map_err(|e| e.to_string())?;
+  JSONSchema::compile(&schema).map_err(|e| e.to_string())
+});
+
+type Check = Result<(), TracerError>;
+
+fn fail(path: &str, reason: &str) -> Check {
+  Err(TracerError::Evidence(format!("{path}: {reason}")))
+}
+
+fn array(v: &Value) -> &[Value] {
+  v.as_array().map_or(&[], Vec::as_slice)
+}
+fn count(v: &Value) -> u128 {
+  u128::from(v.as_u64().unwrap_or_default())
+}
+
+fn observations(value: &Value, path: &str, map: &Value, inherited: bool) -> Check {
+  let state = map[path]["state"].as_str();
+  if let Some(state) = state {
+    if (state == "known") == value.is_null() {
+      return fail(path, "observation state disagrees with value");
+    }
+    let sources = array(&map[path]["sources"]);
+    if state == "conflict" && sources.iter().all(|s| s["value"] == sources[0]["value"]) {
+      return fail(path, "conflict requires distinct values");
+    }
+  } else if value.is_null() {
+    return fail(path, "null measurement needs a reason");
+  }
+  let covered = inherited || state.is_some();
+  match value {
+    Value::Object(obj) if !obj.is_empty() => {
+      for (key, v) in obj {
+        let key = key.replace('~', "~0").replace('/', "~1");
+        observations(v, &format!("{path}/{key}"), map, covered)?;
+      }
+    }
+    Value::Array(a) if !a.is_empty() => {
+      for (i, v) in a.iter().enumerate() {
+        observations(v, &format!("{path}/{i}"), map, covered)?;
+      }
+    }
+    _ if !covered => return fail(path, "no evidence source"),
+    _ => (),
+  }
+  Ok(())
+}
+
+fn weights(w: &Value, params: &Value, path: &str) -> Check {
+  let status = &w["status"];
+  let c = &w["coverage"];
+  if status == "absent" {
+    if [
+      "coverage",
+      "header_sha256",
+      "num_shards",
+      "parsed_shards",
+      "total_params",
+      "total_bytes",
+      "total_tensors",
+      "dtype_breakdown",
+      "quant_aux_tensor_count",
+      "lm_head_tied",
+    ]
+    .iter()
+    .any(|&k| !w[k].is_null())
+    {
+      return fail(path, "absent checkpoint has storage claims");
+    }
+    return Ok(());
+  }
+  if count(&w["parsed_shards"]) > count(&w["num_shards"])
+    || (w["all_shards_parsed"] == true && w["parsed_shards"] != w["num_shards"])
+  {
+    return fail(&format!("{path}/parsed_shards"), "invalid shard count");
+  }
+  if !array(&w["dtype_breakdown"]).is_empty() && w["all_shards_parsed"] == true {
+    for (key, total) in [("bytes", "total_bytes"), ("tensor_count", "total_tensors")] {
+      if array(&w["dtype_breakdown"])
+        .iter()
+        .map(|row| count(&row[key]))
+        .sum::<u128>()
+        != count(&w[total])
+      {
+        return fail(&format!("{path}/{total}"), "storage sum mismatch");
+      }
+    }
+  }
+  if w["quant_aux_bytes"].is_null() != w["quant_aux_elements"].is_null()
+    || count(&w["quant_aux_bytes"]) > count(&w["total_bytes"])
+    || count(&w["quant_aux_elements"]) > count(&w["total_params"])
+    || count(&w["quant_aux_tensor_count"]) > count(&w["total_tensors"])
+  {
+    return fail(path, "invalid quantization auxiliary storage");
+  }
+  if c.is_null() {
+    return if status == "legacy" {
+      Ok(())
+    } else {
+      fail(&format!("{path}/coverage"), "missing inventory")
+    };
+  }
+  let missing = array(&c["missing"]).len();
+  let mismatches = array(&c["shape_mismatches"]).len();
+  let accounted = count(&c["verified"])
+    + count(&c["index_only"])
+    + count(&c["unverified_layout"])
+    + (missing + mismatches) as u128;
+  if accounted != count(&c["expected"]) {
+    return fail(
+      &format!("{path}/coverage/verified"),
+      "tensor counts do not balance",
+    );
+  }
+  if status == "complete"
+    && (c["verified_params"] != params["unique"]
+      || count(&c["verified_params"]) > count(&w["total_params"]))
+  {
+    return fail(
+      &format!("{path}/coverage/verified_params"),
+      "component parameter count mismatch",
+    );
+  }
+  let supported = match status.as_str() {
+    Some("complete") => {
+      w["all_shards_parsed"] == true
+        && count(&w["num_shards"]) > 0
+        && count(&c["verified"]) > 0
+        && c["verified"] == c["expected"]
+        && params["unique"].is_u64()
+    }
+    Some("shape_mismatch") => mismatches > 0,
+    Some("index_only") => count(&c["index_only"]) > 0,
+    Some("incomplete_shards") => w["all_shards_parsed"] != true || count(&w["num_shards"]) == 0,
+    Some("unverified_layout") => count(&c["unverified_layout"]) > 0,
+    // GraphIR may also flag missing traced aliases outside the expanded inventory.
+    Some("missing" | "incomplete_scope") => true,
+    _ => false,
+  };
+  if !supported {
+    return fail(&format!("{path}/status"), "unsupported checkpoint claim");
+  }
+  Ok(())
+}
+
+fn component(c: &Value, path: &str) -> Check {
+  let mut stacks = BTreeMap::new();
+  for (i, l) in array(&c["layers"]).iter().enumerate() {
+    let next = stacks.entry(l["stack"].as_str()).or_insert(0u64);
+    if l["index"] != *next {
+      return fail(
+        &format!("{path}/layers/{i}/index"),
+        "expected contiguous original indices",
+      );
+    }
+    *next += 1;
+  }
+  let n = array(&c["layers"]).len();
+  if stacks.len() == 1
+    && let Some(depth) = c["architecture"]["num_hidden_layers"].as_u64()
+    && depth != n as u64
+  {
+    return fail(
+      &format!("{path}/architecture/num_hidden_layers"),
+      "stack length mismatch",
+    );
+  }
+  let p = &c["parameters"];
+  let unique = count(&p["unique"]);
+  if let Some(b) = p["breakdown"].as_object()
+    && b.values().map(count).sum::<u128>() != unique
+  {
+    return fail(
+      &format!("{path}/parameters/breakdown"),
+      "parameter sum mismatch",
+    );
+  }
+  let incl = &p["active_incl_embedding"];
+  let excl = &p["active_excl_embedding"];
+  if count(incl) > unique
+    || count(excl) > unique
+    || (!incl.is_null()
+      && !excl.is_null()
+      && (count(excl) > count(incl)
+        || (!p["breakdown"].is_null()
+          && count(excl) + count(&p["breakdown"]["embedding"]) != count(incl))))
+  {
+    return fail(
+      &format!("{path}/parameters/active_incl_embedding"),
+      "inconsistent active counts",
+    );
+  }
+  if count(&p["sparse_ple_params"]) > unique
+    || (!p["breakdown"].is_null()
+      && count(&p["sparse_ple_params"]) > count(&p["breakdown"]["embedding"]))
+  {
+    return fail(
+      &format!("{path}/parameters/sparse_ple_params"),
+      "PLE exceeds embedding scope",
+    );
+  }
+  let mut modes = BTreeSet::new();
+  for (j, t) in array(&c["traces"]).iter().enumerate() {
+    let tp = format!("{path}/traces/{j}");
+    if !modes.insert(t["mode"].as_str()) {
+      return fail(&format!("{tp}/mode"), "duplicate mode");
+    }
+    let compute = &t["compute"];
+    if compute["coverage"] == "complete"
+      && (!compute["traced_flops"].is_u64() || !compute["full_flops"].is_u64())
+    {
+      return fail(&format!("{tp}/compute/coverage"), "missing FLOP counts");
+    }
+    let k = &t["cache"];
+    if !k.is_null() {
+      if t["mode"] != "decode" {
+        return fail(&format!("{tp}/mode"), "cache requires decode");
+      }
+      let layers = array(&k["per_layer_elems_per_token"]);
+      if !layers.is_empty() {
+        if n != 0 && layers.len() != n {
+          return fail(
+            &format!("{tp}/cache/per_layer_elems_per_token"),
+            "wrong layer count",
+          );
+        }
+        if let Some(total) = k["total_elems_per_token"].as_u64()
+          && u128::from(total) != layers.iter().map(count).sum::<u128>()
+        {
+          return fail(
+            &format!("{tp}/cache/total_elems_per_token"),
+            "cache sum mismatch",
+          );
+        }
+      }
+    }
+    if !t["weights"].is_null() {
+      weights(&t["weights"], p, &format!("{tp}/weights"))?;
+    }
+  }
+  Ok(())
+}
+
+/// Check the versioned schema and internal consistency, without loading a model.
+pub fn validate_evidence(doc: &Value) -> Check {
+  let schema = CONTRACT
+    .as_ref()
+    .map_err(|e| TracerError::Evidence(e.clone()))?;
+  if let Err(mut errors) = schema.validate(doc)
+    && let Some(e) = errors.next()
+  {
+    return fail(&e.instance_path.to_string(), "schema violation");
+  }
+  let evidence = &doc["evidence"];
+  if let Some(map) = evidence.as_object() {
+    for path in map.keys() {
+      for source in array(&map[path]["sources"]) {
+        if let Some(id) = source["component"].as_str()
+          && !array(&doc["components"]).iter().any(|c| {
+            c["id"] == id
+              && (source["mode"].is_null()
+                || array(&c["traces"])
+                  .iter()
+                  .any(|t| t["mode"] == source["mode"]))
+          })
+        {
+          return fail(path, "source component or mode was not traced");
+        }
+      }
+      if ![
+        "/identity",
+        "/provenance",
+        "/components",
+        "/parent_parameters",
+      ]
+      .iter()
+      .any(|root| path == root || path.starts_with(&format!("{root}/")))
+        || doc.pointer(path).is_none()
+      {
+        return fail(path, "invalid evidence target");
+      }
+    }
+  }
+  for d in array(&doc["diagnostics"]) {
+    if let Some(path) = d["pointer"].as_str()
+      && doc.pointer(path).is_none()
+    {
+      return fail(path, "unknown diagnostic target");
+    }
+  }
+  for key in ["identity", "provenance", "components", "parent_parameters"] {
+    if let Some(v) = doc.get(key) {
+      observations(v, &format!("/{key}"), evidence, false)?;
+    }
+  }
+  let parent = &doc["parent_parameters"];
+  if !parent.is_null() {
+    let (e, d, s) = (
+      count(&parent["encoder"]),
+      count(&parent["decoder"]),
+      count(&parent["shared"]),
+    );
+    if s > e.min(d) || e + d + count(&parent["parent_only"]) != count(&parent["unique"]) + s {
+      return fail(
+        "/parent_parameters/unique",
+        "shared parameters must be counted once",
+      );
+    }
+  }
+  let mut ids = BTreeSet::new();
+  for (i, c) in array(&doc["components"]).iter().enumerate() {
+    let path = format!("/components/{i}");
+    let id = c["id"].as_str().unwrap_or_default();
+    if !ids.insert(id) {
+      return fail(&format!("{path}/id"), "duplicate component");
+    }
+    if matches!(id, "encoder" | "decoder")
+      && !parent.is_null()
+      && !c["parameters"].is_null()
+      && parent[id] != c["parameters"]["unique"]
+    {
+      return fail(
+        &format!("{path}/parameters/unique"),
+        "parent inventory mismatch",
+      );
+    }
+    component(c, &path)?;
+  }
+  Ok(())
+}

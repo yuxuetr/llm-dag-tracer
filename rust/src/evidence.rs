@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use crate::atlas::{check_graph_set, public_identifier};
 use crate::{GraphIr, TracerError};
 
+mod validate;
+pub use validate::validate_evidence;
+
 /// The wire contract, also available without Python or filesystem access.
 pub const SCHEMA: &str = include_str!("../schema/model-evidence-v1.json");
 
@@ -583,5 +586,6 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
   if let Some(p) = parent {
     report["parent_parameters"] = json!(p);
   }
+  validate_evidence(&report)?;
   Ok(report)
 }

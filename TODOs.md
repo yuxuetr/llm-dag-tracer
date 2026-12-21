@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **4/34 engine tasks complete** (T146–T179), **1/6 consumer tasks complete** (A7–A12).
+**Progress** — **5/34 engine tasks complete** (T146–T179), **1/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -325,7 +325,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T147** *(DONE)* Check model_type, architectures, width and depth. Cover GPT aliases, nested text/vision and asymmetric encoder/decoder scopes. Detect conflicting aliases without borrowing sibling values. — Eight tests and 29 archived component checks, 216 matches and 16 unknowns.
 - [x] **T148** *(DONE)* Compare attention heads, KV heads, head dimensions and dense FFN width. Check explicit dimensions and justified derivations separately, including MLA and GPT-2. Reject invalid dimensions. — 46 focused tests per build. DistilBERT now reads hidden_dim 3072 and activation gelu.
 - [x] **T149** *(DONE)* Compare RoPE base, scaling and rotary factors where declared. Cover per-attention settings, nulls and partial dictionaries. Keep configured limits distinct from advertised context. — 15 Python and 18 pure Rust evidence tests passed, including a previously dropped interleaving flag.
-- [ ] **T150** *(TODO)* Verify routed experts, top-k and ordered hybrid layer types. Catch a constant-total schedule swap and distinguish missing schedules. Inventory projection bias, QK norm, sliding window, gating, norm type, shared experts, tying, output head and MTP evidence gaps.
+- [x] **T150** *(DONE)* Verify routed experts, top-k and ordered hybrid layer types. Catch a constant-total schedule swap and distinguish missing schedules. Inventory projection bias, QK norm, sliding window, gating, norm type, shared experts, tying, output head and MTP evidence gaps. — 49 focused tests per build and 323 source matches including 10 Qwen4 indexer positions.
 - [ ] **T151** *(TODO)* Publish a field/source/units/unknown matrix. Replay pinned configs with a single-field mutation for every comparable field, report unsupported cases and investigate both Transformers builds.
 
 ### P10 · P0 · Identity and checkpoint evidence

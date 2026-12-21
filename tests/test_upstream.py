@@ -432,3 +432,79 @@ def test_unfolded_auxiliary_buffers_are_counted_once() -> None:
   stats = compute_buffer_stats(model, folding)
   assert stats.persistent_elements == 6 * 5
   assert stats.persistent_bytes == 6 * (4 * 4 + 8)
+
+
+@pytest.mark.parametrize(
+  "cls,overrides,groups",
+  [
+    (tf.Qwen2ForCausalLM, {"num_key_value_heads": 2}, [[0, 1, 2, 3, 4, 5]]),
+    (
+      tf.Qwen3MoeForCausalLM,
+      {
+        "num_key_value_heads": 2,
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "moe_intermediate_size": 32,
+        "mlp_only_layers": [0, 2, 5],
+      },
+      [[0, 2, 5], [1, 3, 4]],
+    ),
+    (
+      tf.Gemma3ForCausalLM,
+      {
+        "num_key_value_heads": 2,
+        "head_dim": 16,
+        "layer_types": ["sliding_attention", "full_attention"] * 3,
+      },
+      [[0, 2, 4], [1, 3, 5]],
+    ),
+    (
+      tf.AlbertForMaskedLM,
+      {"num_hidden_groups": 2, "embedding_size": 32},
+      [[0], [1], [2], [3], [4], [5]],
+    ),
+    (tf.EsmForMaskedLM, {"pad_token_id": 1, "mask_token_id": 32}, [[0, 1, 2, 3, 4, 5]]),
+  ],
+)
+def test_folded_inventory_matches_every_upstream_layer(
+  cls: type[tf.PreTrainedModel], overrides: dict, groups: list[list[int]]
+) -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  cfg = cls.config_class(
+    architectures=[cls.__name__],
+    hidden_size=64,
+    intermediate_size=128,
+    vocab_size=128,
+    num_attention_heads=4,
+    num_hidden_layers=6,
+    **overrides,
+  )
+  with torch.device("meta"):
+    upstream = cls(cfg)
+    upstream.tie_weights()
+  expected = {n: (p.shape, p.dtype) for n, p in upstream.named_parameters()}
+  for fold in (False, True):
+    prepared = prepare_meta_model(cfg, fold_layers=fold)
+    mappings = prepared.folding.mappings
+    indices = groups if fold else [[i] for i in range(6)]
+    assert prepared.folding.folded == (len(indices) < 6)
+    assert [m.traced_layer_idx for m in mappings] == list(range(len(indices)))
+    assert [m.original_layer_indices for m in mappings] == indices
+    assert [m.repeat_count for m in mappings] == list(map(len, indices))
+    assert sorted(i for m in mappings for i in m.original_layer_indices) == list(range(6))
+
+    # Expand names using each upstream class's own module path, independent of tracer lookups.
+    actual = {}
+    for name, param in prepared.wrapper.m.named_parameters():
+      parts = name.split(".")
+      if parts[:2] == ["model", "layers"] or parts[:3] == ["esm", "encoder", "layer"]:
+        pos = 2 if parts[0] == "model" else 3
+        for original in indices[int(parts[pos])]:
+          parts[pos] = str(original)
+          actual[".".join(parts)] = (param.shape, param.dtype)
+      else:
+        actual[name] = (param.shape, param.dtype)
+    assert actual == expected
+    assert prepared.full_param_count == sum(p.numel() for p in upstream.parameters())
+    assert prepared.full_param_bytes == sum(p.nbytes for p in upstream.parameters())

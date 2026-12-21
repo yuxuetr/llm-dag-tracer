@@ -3883,6 +3883,11 @@ def prepare_meta_model(
   param_targets: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]]
   with init_params_on_meta():
     if resolved_component in ("text", "action_expert"):
+      # ESM sizes its contact head from the original depth. Build that head at
+      # full width on meta, then keep only the representative encoder blocks.
+      fold_esm = folding.folded and traced_cfg.model_type == "esm"
+      if fold_esm:
+        traced_cfg.num_hidden_layers = folding.original_num_layers
       auto_order = _text_auto_order(traced_cfg, mode, trust_remote_code, warnings)
       if sentence_pooling is not None:
         if mode == "decode":
@@ -3925,6 +3930,12 @@ def prepare_meta_model(
         if isinstance(enc_sub, nn.Module):
           model_opt = enc_sub.eval()
       model = model_opt
+      if fold_esm:
+        encoder = model.base_model.encoder
+        encoder.layer = nn.ModuleList(
+          encoder.layer[m.original_layer_indices[0]] for m in folding.mappings
+        )
+        model.config.num_hidden_layers = traced_cfg.num_hidden_layers = folding.traced_num_layers
       if (
         sentence_pooling is None
         and len(auto_order) == 1

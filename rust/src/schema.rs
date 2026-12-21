@@ -979,7 +979,9 @@ impl GraphIr {
       }
     }
 
-    for mapping in &self.layer_folding.mappings {
+    let folding = &self.layer_folding;
+    let mut stacks: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for mapping in &folding.mappings {
       if mapping.repeat_count == 0 {
         return Err(TracerError::IntegrityViolation(format!(
           "layer_folding mapping '{}' has repeat_count == 0",
@@ -993,6 +995,41 @@ impl GraphIr {
           mapping.original_layer_indices.len(),
           mapping.repeat_count
         )));
+      }
+      // Named stacks have independent index spaces. Attention kinds within
+      // a single Transformer stack share one, even when they alternate.
+      let stack = mapping
+        .archetype
+        .split_once('|')
+        .map(|(prefix, _)| prefix)
+        .filter(|prefix| {
+          crate::FOLDABLE_LAYER_TOKENS.contains(&prefix.rsplit('/').next().unwrap_or_default())
+        })
+        .unwrap_or_default();
+      let (original, traced) = stacks.entry(stack).or_default();
+      original.extend_from_slice(&mapping.original_layer_indices);
+      traced.push(mapping.traced_layer_idx);
+    }
+    // Legacy graphs may omit mappings. Policy mappings describe whole
+    // submodules and can retain several traced blocks per mapping.
+    if !stacks.is_empty() && self.model.component != "policy" {
+      let mut total = 0;
+      for (original, traced) in stacks.values_mut() {
+        total += original.len();
+        for indices in [original, traced] {
+          indices.sort_unstable();
+          if indices.iter().copied().ne(0..indices.len()) {
+            return Err(TracerError::IntegrityViolation(
+              "layer_folding indices must cover each layer exactly once per stack".to_owned(),
+            ));
+          }
+        }
+      }
+      if total != folding.original_num_layers || folding.mappings.len() != folding.traced_num_layers
+      {
+        return Err(TracerError::IntegrityViolation(
+          "layer_folding mappings disagree with original or traced layer count".to_owned(),
+        ));
       }
     }
 
@@ -1520,6 +1557,44 @@ mod tests {
       .validate_invariants()
       .expect_err("non-conserving full_flops must fail");
     assert!(err.to_string().contains("full_flops"));
+  }
+
+  #[test]
+  fn folding_covers_each_original_and_traced_index_once_per_stack() {
+    let mut ir = sample_ir();
+    for bad in [vec![0, 0], vec![1, 2], vec![0, 2]] {
+      ir.layer_folding.mappings[0].original_layer_indices = bad;
+      assert!(ir.validate_invariants().is_err());
+    }
+    let group = |idx, name: &str, indices: Vec<usize>| LayerGroupMapping {
+      traced_layer_idx: idx,
+      archetype: name.to_owned(),
+      repeat_count: indices.len(),
+      original_layer_indices: indices,
+    };
+    ir.layer_folding = LayerFoldingInfo {
+      folded: true,
+      original_num_layers: 4,
+      traced_num_layers: 2,
+      mappings: vec![
+        group(0, "sliding_attention|dense", vec![0, 2]),
+        group(1, "full_attention|dense", vec![1, 3]),
+      ],
+    };
+    ir.validate_invariants().expect("alternating layers");
+    ir.layer_folding.mappings[1].original_layer_indices = vec![1, 2];
+    assert!(ir.validate_invariants().is_err());
+    ir.layer_folding.mappings[1].original_layer_indices = vec![1, 3];
+    ir.layer_folding.mappings[1].traced_layer_idx = 0;
+    assert!(ir.validate_invariants().is_err());
+    ir.layer_folding.mappings = vec![
+      group(0, "transformer_blocks|joint_attention", vec![0, 1]),
+      group(0, "single_transformer_blocks|single_attention", vec![0, 1]),
+    ];
+    ir.validate_invariants()
+      .expect("two separately indexed stacks");
+    ir.layer_folding.mappings.pop();
+    assert!(ir.validate_invariants().is_err());
   }
 
   #[test]

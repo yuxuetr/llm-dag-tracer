@@ -66,3 +66,88 @@ fn v1_optional_additions_and_exact_counts() {
     serde_json::from_str("18446744073709551616").unwrap();
   assert!(!schema.is_valid(&doc));
 }
+
+use llm_dag_tracer_rs::evidence::export_evidence;
+
+fn graph(component: &str, mode: &str) -> Value {
+  json!({
+    "schema_version": 1,
+    "model": {"model_id":"Qwen/Qwen3-8B","model_type":"qwen3","component":component,
+      "config_sha256":"fd4b10f2795e3d106d9452f6b36aba1bc573c1a3a846f8968ae209cd0e191ce9",
+      "config_sources":{"config_sha256":"declared"},"source_revision":"b968826d9c46dd6066d109eabc6255188de91218"},
+    "trace":{"mode":mode,"seq_len":if mode=="prefill"{8}else{1},"batch_size":1,
+      "tracer_version":"0.18.0","torch_version":"2.15.0","transformers_version":"5.26.0"},
+    "summary":{"num_nodes":0,"num_ops":0,"num_edges":0,"traced_param_count":0,
+       "traced_param_bytes":0,"full_param_count":8190735360u64,"full_param_bytes":16381470720u64},
+    "layer_folding":{"folded":false,"original_num_layers":0,"traced_num_layers":0}
+  })
+}
+
+#[test]
+fn identity_is_stable_across_modes_and_components() {
+  let mut graphs = [
+    graph("vision", "prefill"),
+    graph("text", "prefill"),
+    graph("text", "decode"),
+  ];
+  graphs[0]["enrichment"] = json!({"source":"Qwen/Qwen3-8B","repo_kind":"transformers"});
+  let doc = export_evidence(&graphs).unwrap();
+  assert_valid(&schema(), &doc);
+  graphs.reverse();
+  assert_eq!(
+    doc.to_string(),
+    export_evidence(&graphs).unwrap().to_string()
+  );
+  let id = &doc["identity"];
+  assert_eq!(id["model_id"], "Qwen/Qwen3-8B");
+  assert_eq!(id["source"], "Qwen/Qwen3-8B");
+  assert_eq!(id["config_sha256"], graphs[0]["model"]["config_sha256"]);
+  assert_eq!(id["config_origin"], "declared");
+  assert!(id.get("raw_config_sha256").is_none() && id.get("header_sha256").is_none());
+  assert_eq!(doc["components"][0]["id"], "text");
+  assert_eq!(doc["components"][0]["traces"][0]["mode"], "decode");
+  assert_eq!(doc["provenance"]["transformers_version"], "5.26.0");
+  assert!(doc["provenance"].get("framework_commit").is_none());
+  assert!(export_evidence(&[]).is_err());
+  assert!(export_evidence(&[graphs[0].clone(), graphs[0].clone()]).is_err());
+}
+
+#[test]
+fn refuse_incompatible_or_invalid_inputs() {
+  let a = graph("text", "prefill");
+  for (key, value) in [
+    ("/model/model_id", json!("Qwen/Qwen3-30B-A3B")),
+    ("/model/source_revision", json!("main")),
+    ("/model/config_sha256", json!("a".repeat(64))),
+    ("/model/config_sources/config_sha256", json!("effective")),
+    ("/trace/tracer_version", json!("v2")),
+    ("/trace/torch_version", json!("2.13.0")),
+    ("/trace/transformers_version", json!("5.28.0")),
+    ("/trace/batch_size", json!(2)),
+    ("/summary/full_param_count", json!(100)),
+    ("/summary/num_ops", json!(1)),
+    ("/schema_version", json!(2)),
+  ] {
+    let mut b = graph("text", "decode");
+    *b.pointer_mut(key).unwrap() = value;
+    assert!(export_evidence(&[a.clone(), b]).is_err(), "{key}");
+  }
+  let mut b = graph("vision", "prefill");
+  b["trace"]["seq_len"] = json!(2);
+  assert!(export_evidence(&[a, b]).is_err());
+}
+
+#[test]
+fn complete_header_digests_must_agree_within_a_component() {
+  let mut a = graph("text", "prefill");
+  let mut b = graph("text", "decode");
+  for g in [&mut a, &mut b] {
+    g["enrichment"] = json!({"source":"Qwen/Qwen3-8B","repo_kind":"transformers","safetensors":{
+      "sharded":false,"num_shards":1,"parsed_shards":1,"all_shards_parsed":true,
+      "total_tensors":1,"total_params":42,"total_bytes":84,"header_sha256":"b".repeat(64)
+    }});
+  }
+  assert!(export_evidence(&[a.clone(), b.clone()]).is_ok());
+  b["enrichment"]["safetensors"]["header_sha256"] = json!("c".repeat(64));
+  assert!(export_evidence(&[a, b]).is_err());
+}

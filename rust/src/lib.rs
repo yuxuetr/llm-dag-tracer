@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod atlas;
 pub mod diff;
+pub mod evidence;
 pub mod schema;
 
 #[cfg(feature = "pyo3")]

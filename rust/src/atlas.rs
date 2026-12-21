@@ -501,7 +501,7 @@ fn build_preprocessor_digest(pre: &PreprocessorInfo) -> AtlasPreprocessorDigest 
   }
 }
 
-fn public_identifier(value: &str) -> bool {
+pub(crate) fn public_identifier(value: &str) -> bool {
   !value.is_empty()
     && !value.starts_with('.')
     && !value.starts_with('/')
@@ -541,7 +541,7 @@ fn portable_command(raw: &str) -> bool {
   true
 }
 
-fn check_graph_set(irs: &[GraphIr]) -> Result<(), TracerError> {
+pub(crate) fn check_graph_set(irs: &[GraphIr]) -> Result<(), TracerError> {
   for (i, ir) in irs.iter().enumerate() {
     let m = &ir.model;
     let t = &ir.trace;

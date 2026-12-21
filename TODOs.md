@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **23/34 engine tasks complete** (T146–T179), **3/6 consumer tasks complete** (A7–A12).
+**Progress** — **23/34 engine tasks complete** (T146–T179), **4/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -378,7 +378,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 | A7 | DONE | T146. Compare the four missed Blueprint fields. Expect 59 comparable rows and one unknown in the 15-card replay. Each isolated Qwen mutation must exit 1. — 59 matches, one unknown, four mutations and a width control each exited 1 at the expected pointer. |
 | A8 | DONE | P9. Compare remaining same-scope dimensions and declarations. Keep incompatible parent/component and FFN scopes separate. — 58 more matches, eight unavailable expert widths and one parent scope difference. |
 | A9 | DONE | P11. Add opt-in strict card verification and independent coverage counts. Fail on lost required decode, preserve default report output and exclude inapplicable rows. — Original 15 pass. Prefill substitution failed only Qwen3-8B, default mode stayed byte-compatible. 299 of 418 applicable field groups fully compared. |
-| A10 | TODO | P12. Replay task-aware controls, compare available component inventories and preserve legitimate scope differences. |
+| A10 | DONE | P12. Replay task-aware controls, compare available component inventories and preserve legitimate scope differences. — 15 strict cards passed, 1,689 comparable rows and 309 fully compared groups. Legacy controls rejected. |
 | A11 | TODO | P13. Compare independent teaching paths only with actual graph evidence. Keep citations for context, release and benchmarks separate. |
 | A12 | TODO | A11. Triage the 29 additional archived config candidates and account for all 87 catalog entries by eligibility. Replay supported cards and prove zero content or verification-state writes. |
 

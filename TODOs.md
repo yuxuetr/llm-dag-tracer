@@ -259,7 +259,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 ## Model Evidence v1 — Public protocol and offline consumers
 
-**Progress** — T131 passed. **1/14 engine tasks complete** (T132–T145). Start with T133. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
+**Progress** — T131 passed. **2/14 engine tasks complete** (T132–T145). Start with T134. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
 
 **Execution order** — Complete P1–P5 in order, one tested change per task. Start each check with a failing case and an independent passing control. Use [pinned public configs](tests/fixtures/upstream), [upstream references](tests/test_upstream.py) and small synthetic headers. Keep the public tests offline and independent of private code, cards and weight payloads. Reuse the T131 checks and the [two-environment procedure](calibration/verification.md) above. Record the actual revision for the optional read-only `$HOME/build/google-ai/transformers` checkout.
 
@@ -269,7 +269,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 ### P2 — Define a portable JSON contract
 
-- [ ] **T133** *(TODO)* **Check in the versioned JSON Schema and examples.** Specify one schema authority, version policy, exact integer bounds and stable component, trace, layer and evidence keys. Validate minimal, multi-component and incomplete documents offline. Reject wrong types, negative counts, missing required fields and unsupported majors. An older v1 reader must still read known fields after an optional addition.
+- [x] **T133** *(DONE)* **Check in the versioned JSON Schema and examples.** Specify one schema authority, version policy, exact integer bounds and stable component, trace, layer and evidence keys. Validate minimal, multi-component and incomplete documents offline. Reject wrong types, negative counts, missing required fields and unsupported majors. An older v1 reader must still read known fields after an optional addition. — Draft 7, 3 positive fixtures, 15 negative mutations, u64 bounds and v1 extensions passed.
 
 ### P3 — Export measurements from validated GraphIR
 

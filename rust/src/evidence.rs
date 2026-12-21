@@ -1,5 +1,5 @@
 //! Portable, offline evidence projected from one compatible GraphIR set.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -206,6 +206,60 @@ fn measurements(raw: &Value, keys: &[&str], path: &str, evidence: &mut Value) ->
   out
 }
 
+fn inventory(group: &Group<'_>, path: &str, evidence: &mut Value) -> Result<Value, TracerError> {
+  evidence[path] = known("framework_model", "summary");
+  let mut out = json!({"unique":group[0].0.summary.full_param_count});
+  for (key, source) in [
+    ("breakdown", "param_breakdown"),
+    ("buffers", "buffers"),
+    ("sparse_ple_params", "sparse_ple_params"),
+    ("active_incl_embedding", "active_param_count_incl_embedding"),
+    ("active_excl_embedding", "active_param_count_excl_embedding"),
+  ] {
+    let mut observations = group
+      .iter()
+      .map(|(_, g)| &g["summary"][source])
+      .filter(|v| !v.is_null());
+    let pointer = format!("{path}/{key}");
+    if let Some(value) = observations.next() {
+      if observations.any(|v| v != value) {
+        return Err(invalid("conflicting component inventories"));
+      }
+      // Older inputs can omit entire buckets. Do not infer a zero for each.
+      if key == "breakdown" && value.as_object().is_some_and(|v| v.len() != 9) {
+        continue;
+      }
+      out[key] = value.clone();
+      if key.starts_with("active_") {
+        evidence[pointer] = known("derived", &format!("summary.{source}"));
+      }
+    } else if key.starts_with("active_") {
+      out[key] = Value::Null;
+      evidence[pointer] = unknown("activity_unavailable");
+    }
+  }
+  let mut aliases = BTreeSet::new();
+  for w in group.iter().flat_map(|(g, _)| &g.weights) {
+    if let Some(names) = &w.tied_aliases
+      && !names.is_empty()
+    {
+      let set = names
+        .iter()
+        .chain([&w.fqn])
+        .filter(|s| token(s))
+        .collect::<BTreeSet<_>>();
+      if set.len() > 1 {
+        aliases.insert(set);
+      }
+    }
+  }
+  if !aliases.is_empty() {
+    out["aliases"] = json!(aliases);
+    evidence[format!("{path}/aliases")] = known("framework_model", "weights.tied_aliases");
+  }
+  Ok(out)
+}
+
 /// Validate before filtering any private metadata. Keep the original JSON beside
 /// each typed graph so a missing legacy counter stays distinct from a real zero.
 pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
@@ -290,6 +344,23 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
   {
     diagnostics.push(json!({"code":"component_scope","pointer":"/components","reason":"only_traced_components_known"}));
   }
+  let mut parents = graphs
+    .iter()
+    .filter_map(|g| g.summary.seq2seq_params.as_ref());
+  let parent = parents.next();
+  if let Some(p) = parent {
+    if parents.any(|x| x != p)
+      || graphs
+        .iter()
+        .any(|g| g.model.component == "encoder" && g.summary.full_param_count != p.encoder)
+    {
+      return Err(invalid("parent inventory disagrees with component scopes"));
+    }
+    if !p.shared_names.iter().all(|n| token(n)) {
+      return Err(invalid("invalid shared parameter name"));
+    }
+    evidence["/parent_parameters"] = known("framework_model", "summary.seq2seq_params");
+  }
   let mut components = Vec::new();
   for (i, (id, mut group)) in groups.into_iter().enumerate() {
     group.sort_by_key(|(ir, _)| ir.trace.mode.as_str());
@@ -343,6 +414,7 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         &mut evidence,
       );
     }
+    component["parameters"] = inventory(&group, &format!("{path}/parameters"), &mut evidence)?;
     let layers = logical_layers(group[0].0)?;
     for (other, _) in &group[1..] {
       if layers != logical_layers(other)? {
@@ -409,8 +481,10 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
       }
     }
   }
-  Ok(
-    json!({"schema":"model-evidence","schema_version":"1.0.0","identity":identity,
-    "provenance":provenance,"components":components,"evidence":evidence,"diagnostics":diagnostics}),
-  )
+  let mut report = json!({"schema":"model-evidence","schema_version":"1.0.0","identity":identity,
+    "provenance":provenance,"components":components,"evidence":evidence,"diagnostics":diagnostics});
+  if let Some(p) = parent {
+    report["parent_parameters"] = json!(p);
+  }
+  Ok(report)
 }

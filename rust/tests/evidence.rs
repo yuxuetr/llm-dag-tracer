@@ -457,3 +457,58 @@ fn upstream_decode_cache_geometry() {
     }
   }
 }
+
+#[cfg(feature = "pyo3")]
+#[test]
+fn parent_parameters_count_shared_weights_once() {
+  for (cfg, unique, shared) in [
+    (
+      include_str!("../../tests/fixtures/upstream/bart-base.json"),
+      139420416,
+      38603520,
+    ),
+    (
+      include_str!("../../tests/fixtures/upstream/t5-small.json"),
+      60506624,
+      16449536,
+    ),
+  ] {
+    let mut graphs = [ComponentKind::Encoder, ComponentKind::Decoder].map(|component| {
+      upstream(
+        cfg,
+        TraceOptions {
+          component,
+          ..Default::default()
+        },
+      )
+    });
+    let doc = export_evidence(&graphs).unwrap();
+    assert_valid(&schema(), &doc);
+    let p = &doc["parent_parameters"];
+    assert_eq!(p["unique"], unique);
+    assert_eq!(p["shared"], shared);
+    assert_eq!(doc["components"][1]["parameters"]["unique"], p["encoder"]);
+    graphs[1]["summary"]["seq2seq_params"]["unique"] = json!(unique + shared);
+    assert!(export_evidence(&graphs).is_err());
+  }
+}
+
+#[test]
+fn modes_share_one_inventory_and_missing_routing_stays_unknown() {
+  let mut g = graph("text", "prefill");
+  g["summary"]["buffers"] = json!({"persistent_elements":32,"persistent_bytes":64,"non_persistent_elements":0,"non_persistent_bytes":0});
+  let mut d = g.clone();
+  d["trace"]["mode"] = json!("decode");
+  let doc = export_evidence(&[g.clone(), d.clone()]).unwrap();
+  assert_valid(&schema(), &doc);
+  let p = &doc["components"][0]["parameters"];
+  assert_eq!(p["unique"], 8190735360u64);
+  assert_eq!(p["buffers"]["persistent_bytes"], 64);
+  assert_eq!(
+    doc["evidence"]["/components/0/parameters/active_incl_embedding"]["state"],
+    "unknown"
+  );
+  assert!(doc.get("parent_parameters").is_none());
+  d["summary"]["buffers"]["persistent_bytes"] = json!(128);
+  assert!(export_evidence(&[d, g]).is_err());
+}

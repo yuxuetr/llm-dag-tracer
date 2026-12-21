@@ -175,6 +175,77 @@ def test_expert_ports_and_aggregation(normalize):
   assert check_paths(ir)["expert_routing"] == "unsupported"
 
 
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "qwen3_next"])
+def test_shared_expert_aggregation_and_routing_weights(family):
+  from transformers import AutoConfig
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=1,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    **({"head_dim": 16} if family == "qwen3_next" else {}),
+    first_k_dense_replace=0,
+    kv_lora_rank=16,
+    q_lora_rank=32,
+    qk_rope_head_dim=8,
+    qk_nope_head_dim=16,
+    v_head_dim=16,
+    vocab_size=256,
+    num_experts=8,
+    n_routed_experts=8,
+    n_shared_experts=2,
+    num_experts_per_tok=2,
+    n_group=2,
+    topk_group=1,
+    moe_intermediate_size=32,
+    shared_expert_intermediate_size=64,
+    layer_types=["full_attention"],
+  )
+  ir = extract_graph(cfg, seq_len=8, fold_layers=False, enrich=False)
+
+  def status():
+    return check_paths(ir)["shared_expert_aggregation"]
+
+  assert status() == "match"
+  merge = next(
+    n
+    for n in ir.nodes
+    if n.op == "aten.add.Tensor"
+    and n.namespace.endswith("/mlp")
+    and len(n.outputs[0].shape) >= 2
+    and n.outputs[0].shape[-1] == 64
+  )
+  shared = parent(ir, merge, 1)
+  rewire(ir, merge, 1, parent(ir, merge))
+  assert status() == "mismatch"
+  assert check_paths(ir)["expert_routing"] == "match"
+  rewire(ir, merge, 1, shared)
+  if family == "deepseek_v3":
+    gather = next(n for n in ir.nodes if n.op == "aten.gather.default")
+    clean = parent(ir, gather)
+    biased = parent(ir, parent(ir, gather, 1))
+    rewire(ir, gather, 0, biased)
+    assert status() == check_paths(ir)["expert_routing"] == "mismatch"
+    rewire(ir, gather, 0, clean)
+  elif family == "qwen3_next":
+    gate = find(ir, "shared_expert_gate.weight")
+    sigmoid = parent(ir, shared)
+    rewire(ir, shared, 0, gate)
+    assert status() == "mismatch"
+    rewire(ir, shared, 0, sigmoid)
+  assert status() == "match"
+  residual = next(
+    n for n in reversed(ir.nodes) if n.op == "aten.add.Tensor" and n.namespace.endswith("/layers.0")
+  )
+  rewire(ir, residual, 1, parent(ir, residual))
+  assert status() == "mismatch"
+  find(ir, "experts.down_proj").op = "custom.opaque"
+  assert status() == "unsupported"
+
+
 def test_cross_attention():
   from transformers import WhisperConfig
 

@@ -255,32 +255,107 @@ class _Paths:
       and any(n.op == "aten.silu.default" and self.parents(n) == [gate] for n in factors)
     )
 
-  def routing(self, prefix: str) -> bool | None:
+  def routing(self, prefix: str, total: OpNode) -> bool | None:
     router = self.by_weight[prefix + "gate.weight"]
     selected = [self.by_weight.get(prefix + "experts." + w) for w in ("gate_up_proj", "down_proj")]
     if any(not n or n.op != "aten.index.Tensor" for n in selected):
       return None
     local = [n for n in self.nodes.values() if n.namespace.replace("/", ".").startswith(prefix)]
-    tops = [n for n in local if n.op == "aten.topk.default"]
-    sums = [n for n in local if n.op == "aten.sum.dim_IntList" and n.namespace.endswith("/experts")]
-    if len(tops) != 1 or len(sums) != 1:
-      return None
-    top = tops[0]
+    gather = None
+    if self.family == "deepseek_v3":
+      # Group selection also uses top-k. Only the final indices gather
+      # probabilities from the original scores, before the correction bias.
+      gathers = [n for n in local if n.op == "aten.gather.default"]
+      if len(gathers) != 1:
+        return None
+      gather = gathers[0]
+      if len(self.parents(gather)) != 2:
+        return False
+      scores, top = self.parents(gather)
+      if top.op != "aten.topk.default":
+        return None
+      if (
+        scores.op != "aten.sigmoid.default"
+        or router.id not in self.ancestors(scores, {router.id})
+        or scores.id not in self.ancestors(top, {scores.id})
+        or gather.inputs[1].source_output_index != 1
+      ):
+        return False
+    else:
+      tops = [n for n in local if n.op == "aten.topk.default"]
+      if len(tops) != 1:
+        return None
+      top = tops[0]
     if router.id not in self.ancestors(top, {router.id}):
       return False
 
     # Top-k output 0 carries probabilities, output 1 addresses both expert banks.
     if any(self.ports(n, top) != {1} for n in selected):
       return False
-    terms = self.parents(sums[0])
+    terms = self.parents(total)
     if len(terms) != 1 or terms[0].op != "aten.mul.Tensor":
       return False
     factors = self.parents(terms[0])
     banks = {n.id for n in selected}
-    return (
-      len(factors) == 2
-      and any(self.ports(n, top) == {0} for n in factors)
-      and any(banks <= self.ancestors(n, {top.id}) and self.ports(n, top) == {1} for n in factors)
+    if len(factors) != 2:
+      return False
+    for values, weights in (factors, factors[::-1]):
+      if self.ports(values, top) != {1} or not banks <= self.ancestors(values, {top.id}):
+        continue
+      if gather is None:
+        return self.ports(weights, top) == {0}
+      sources = banks | {gather.id}
+      return self.ancestors(weights, sources) & sources == {gather.id}
+    return False
+
+  def aggregation(self, prefix: str, total: OpNode) -> bool | None:
+    gated = self.family == "qwen3_next"
+    shared = prefix + ("shared_expert." if gated else "shared_experts.")
+    valid = self.swiglu(shared)
+    if not valid:
+      return valid
+    down = self.by_weight[shared + "down_proj.weight"]
+    mlp = prefix.rstrip(".")
+    adds = [n for n in self.nodes.values() if n.op == "aten.add.Tensor"]
+    merges = [n for n in adds if n.namespace.replace("/", ".") == mlp]
+    if len(merges) != 1:
+      return None
+    merge = merges[0]
+
+    def origin(node):
+      while node.op in {
+        "aten.reshape.default",
+        "aten.view.default",
+        "aten.to.dtype",
+        "aten.to.dtype_layout",
+      } and self.parents(node):
+        node = self.parents(node)[0]
+      return node
+
+    branches = [origin(n) for n in self.parents(merge)]
+    if len(branches) != 2 or total not in branches:
+      return False
+    branches.remove(total)
+    branch = branches[0]
+    if gated:
+      gate = self.by_weight.get(prefix + "shared_expert_gate.weight")
+      if gate is None:
+        return None
+      factors = self.parents(branch)
+      if not (
+        branch.op == "aten.mul.Tensor"
+        and len(factors) == 2
+        and down in factors
+        and any(n.op == "aten.sigmoid.default" and self.parents(n) == [gate] for n in factors)
+      ):
+        return False
+    elif branch != down:
+      return False
+    return any(
+      origin(n) == merge
+      for add in adds
+      if add.namespace.replace("/", ".") == mlp.removesuffix(".mlp")
+      for n in self.parents(add)
     )
 
   def visual_merger(
@@ -362,16 +437,28 @@ def check_paths(graph: GraphIR, *, image_token_id: int | None = None) -> dict[st
     prefixes = [w.removesuffix(suffix) for w in paths.by_weight if w.endswith("." + suffix)]
     return prefixes if len(prefixes) == graph.layer_folding.traced_num_layers else []
 
+  routing, aggregation = [], []
+  for weight in paths.by_weight:
+    if not weight.endswith(".mlp.gate.weight"):
+      continue
+    prefix = weight.removesuffix("gate.weight")
+    sums = [
+      n
+      for n in graph.nodes
+      if n.op == "aten.sum.dim_IntList" and n.namespace.replace("/", ".") == prefix + "experts"
+    ]
+    result = paths.routing(prefix, sums[0]) if len(sums) == 1 else None
+    routing.append(result)
+    if family in {"deepseek_v2", "deepseek_v3", "qwen3_next"}:
+      aggregation.append(paths.aggregation(prefix, sums[0]) if result else result)
+
   return {
     "pre_norm_residual": _status(
       paths.residual(p) for p in blocks("input_layernorm.weight", dense)
     ),
     "swiglu": _status(paths.swiglu(p + "mlp.") for p in blocks("mlp.gate_proj.weight", dense)),
-    "expert_routing": _status(
-      paths.routing(w.removesuffix("gate.weight"))
-      for w in paths.by_weight
-      if w.endswith(".mlp.gate.weight")
-    ),
+    "expert_routing": _status(routing),
+    "shared_expert_aggregation": _status(aggregation),
     "cross_attention": _status(
       paths.attention(p + "encoder_attn.")
       for p in blocks("encoder_attn.q_proj.weight", family == "whisper")

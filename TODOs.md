@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **2/34 engine tasks complete** (T146–T179), **1/6 consumer tasks complete** (A7–A12).
+**Progress** — **3/34 engine tasks complete** (T146–T179), **1/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -323,7 +323,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 - [x] **T146** *(DONE)* Compare vocab_size, max_position_embeddings, activation and norm_eps against raw declarations for the selected component. Mutate each in the public Qwen3-8B report and localize one failure. Missing declarations stay unknown. — Five tests passed, including all four isolated mutations.
 - [x] **T147** *(DONE)* Check model_type, architectures, width and depth. Cover GPT aliases, nested text/vision and asymmetric encoder/decoder scopes. Detect conflicting aliases without borrowing sibling values. — Eight tests and 29 archived component checks, 216 matches and 16 unknowns.
-- [ ] **T148** *(TODO)* Compare attention heads, KV heads, head dimensions and dense FFN width. Check explicit dimensions and justified derivations separately, including MLA and GPT-2. Reject invalid dimensions.
+- [x] **T148** *(DONE)* Compare attention heads, KV heads, head dimensions and dense FFN width. Check explicit dimensions and justified derivations separately, including MLA and GPT-2. Reject invalid dimensions. — 46 focused tests per build. DistilBERT now reads hidden_dim 3072 and activation gelu.
 - [ ] **T149** *(TODO)* Compare RoPE base, scaling and rotary factors where declared. Cover per-attention settings, nulls and partial dictionaries. Keep configured limits distinct from advertised context.
 - [ ] **T150** *(TODO)* Verify routed experts, top-k and ordered hybrid layer types. Catch a constant-total schedule swap and distinguish missing schedules. Inventory projection bias, QK norm, sliding window, gating, norm type, shared experts, tying, output head and MTP evidence gaps.
 - [ ] **T151** *(TODO)* Publish a field/source/units/unknown matrix. Replay pinned configs with a single-field mutation for every comparable field, report unsupported cases and investigate both Transformers builds.

@@ -294,7 +294,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 ### P6–P8 — Atlas Verification v1 in the external consumer
 
-**Progress** — **5/6 external tasks complete**. These rows belong to `rustineverything-pro/tools/atlas-oracle` and stay outside the tracer checkbox count. Start after T145. The adapter consumes the public document offline and compares independent `module-ai` Blueprint and card values. Keep mapping rules and report versions in the consumer. No site dependency on the tracer, automatic card edits or changes to verification flags.
+**Progress** — **6/6 external tasks complete**. These rows belong to `rustineverything-pro/tools/atlas-oracle` and stay outside the tracer checkbox count. Offline pilot complete after T145. The adapter consumes the public document offline and compares independent `module-ai` Blueprint and card values. Keep mapping rules and report versions in the consumer. No site dependency on the tracer, automatic card edits or changes to verification flags.
 
 | ID | State | Phase and acceptance criteria |
 | --- | --- | --- |
@@ -303,7 +303,7 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 | A3 | DONE | **P7 · Replay the initial cohort.** Pin the 12 language models and 611 logical layer positions with source digests. Compare counts, widths and per-layer KV first. Account for every expected position exactly once. Report gaps separately. Changing one layer must identify that model and index. |
 | A4 | DONE | **P7 · Compare parameters and compute.** Align parent, backbone, head, embedding, shared weights, active experts, buffers, dtype and trace inputs. Qwen3-Embedding counts 7,567,295,488 and 8,188,515,328 must yield `scope_mismatch` across tasks. A one-parameter difference within the same scope must yield `mismatch`. |
 | A5 | DONE | **P8 · Extend coverage by family.** Add MoE, multimodal, embedding and encoder-decoder controls. Include missing components and unsupported tasks. Compare semantic paths only where graph evidence exists. A summary alone cannot prove wiring. |
-| A6 | TODO | **P8 · Qualify card-level reporting.** Summarize outcomes per card, field and family. Keep official context claims, release history, benchmarks and teaching diagrams tied to separate sources. Test that missing citations and skipped fields cannot raise verification coverage. Verify a read-only replay leaves content and site status unchanged. |
+| A6 | DONE | **P8 · Qualify card-level reporting.** Summarize outcomes per card, field and family. Keep official context claims, release history, benchmarks and teaching diagrams tied to separate sources. Test that missing citations and skipped fields cannot raise verification coverage. Verify a read-only replay leaves content and site status unchanged. |
 
 Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for incompatible definitions, `conflict` for contradictory same-scope evidence, `insufficient_evidence` for missing proof, `unsupported` for an unavailable check and `not_applicable` for a field outside the model's task. Report all seven counts. A valid evidence file alone earns no matches.
 

@@ -393,3 +393,72 @@ visual-injection control requires a connected masked scatter with explicit
 text, mask and image inputs. Separate vision and language graphs provide
 no such evidence. Diagram annotations, training details and benchmark
 claims need independent sources.
+
+### Batch verification
+
+Run from the checkout root. The CLI must be built with the `cli` feature.
+Set `BIN` to its path. The [sample manifest](../examples/verify-batch.json)
+resolves input paths relative to its own directory.
+
+```sh
+python -m llm_dag_tracer.verify --batch examples/verify-batch.json \
+  --strict --require-mode decode --tracer "$BIN"
+```
+
+Supply a nonempty JSON array. Each object requires `report`, `config` and
+`component`. Optional keys are `task`, `lock` and `header`. Requirements
+apply to every input. Only use trusted local manifests because entries
+specify files to open. The output keeps input order and zero-based
+`index` values, including duplicates. Inspect `result.failures` for a
+failed comparison or `reason` for a missing, invalid or unsupported input.
+Exit 0 requires all entries to pass. Exit 1 includes per-entry outcomes.
+An unusable manifest, CLI invocation or validator is an execution error
+(exit 2). A successful comparison does not imply checkpoint coverage.
+
+### Migrating older graphs
+
+Keep the original GraphIR files. Validate and export each separately when
+their recorded identities differ. A common basename or parameter count
+cannot establish a shared source. For example, two historical Qwen3-8B
+graphs recorded different local model IDs for prefill and decode. Combining
+them failed. Individual exports succeeded on all 91 historical graphs.
+
+```sh
+"$BIN" evidence export graph_ir_decode_text.json -o migrated.json
+"$BIN" evidence validate migrated.json
+python examples/read_evidence.py migrated.json
+cargo run --manifest-path rust/Cargo.toml --no-default-features \
+  --example read_evidence -- migrated.json
+```
+
+The example readers require a text decode trace. They agreed on the
+historical and current Qwen3-8B fixtures, including 8,190,735,360 parameters
+and 36 per-layer cache counts. For other components, use the Rust reader's
+`--validate-only` option with one or more report paths. In Rust library
+code, call `llm_dag_tracer_rs::evidence::read_json` followed by
+`validate_evidence`. In Python, validate natively before calling
+`verify_sources`. An old graph without a declared config digest remains
+readable but cannot pass source binding. Re-extract from the original
+config to supply this observation. Preserve unknowns during migration.
+
+### Coverage by pinned family
+
+The following groups have identical gaps across both builds. Counts
+are matched declarations per component out of the 17 in the declaration
+matrix. “Routing” covers expert count and top-k. “Rotary” covers the base
+and scaling. A gap can reflect an inapplicable mechanism or a missing
+declaration. These figures apply to the pinned fixtures only.
+
+| Fixtures | Matches | Fields without an independent match |
+| --- | ---: | --- |
+| BART (both stacks), DistilBERT, OPT (3 sizes) | 10 | KV heads, routing, epsilon, schedule, rotary |
+| BERT, BGE-M3, ELECTRA, GPT-NeoX, GPT-2, Pythia, RoBERTa | 11 | KV heads, routing, schedule, rotary |
+| BLOOM, Falcon | 8 | KV heads, FFN width, routing, position limit, activation, schedule, rotary |
+| GPT-J | 10 | KV heads, FFN width, routing, schedule, rotary |
+| GPT-Neo | 11 | KV heads, FFN width, routing, rotary |
+| Mamba | 8 | Query and KV heads, head width, routing, position limit, schedule, rotary |
+| Mistral, Phi-2, Phi-3, Qwen2.5, Qwen3, Qwen3-Embedding | 13 | Routing, schedule, rotary scaling |
+| Qwen2.5-Omni text | 14 | Routing, schedule |
+| Qwen2.5-VL text | 13 | Model type, routing, schedule |
+| Qwen4 MoE text | 16 | Dense FFN width |
+| T5 (both stacks) | 10 | KV heads, routing, activation, schedule, rotary |

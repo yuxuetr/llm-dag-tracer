@@ -1,0 +1,7 @@
+[
+  {
+    "report": "qwen3-8b.evidence.json",
+    "config": "../tests/fixtures/upstream/qwen3-8b.json",
+    "component": "text"
+  }
+]

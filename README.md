@@ -259,6 +259,8 @@ nonportable commands. Calibration keeps evidence outside baseline metrics.
 
 ### Model Evidence v1 for offline consumers
 
+For multiple inputs see [batch verification](docs/model-evidence-v1.md#batch-verification), [older graphs](docs/model-evidence-v1.md#migrating-older-graphs) and [coverage by family](docs/model-evidence-v1.md#coverage-by-pinned-family).
+
 For independent config checks, follow the [strict and exploratory examples](docs/model-evidence-v1.md#strict-and-exploratory-replay).
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.

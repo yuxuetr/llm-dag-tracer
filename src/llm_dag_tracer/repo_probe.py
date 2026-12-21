@@ -216,7 +216,7 @@ class _RepoSessionCache:
   adapters: dict[
     tuple[str, str, str | None], tuple[AdapterInfo | None, list[str], list[str]]
   ] = field(default_factory=dict)
-  configs: dict[tuple[str, bool], tuple[Any, str]] = field(default_factory=dict)
+  configs: dict[tuple[str, bool], tuple[Any, str, dict[str, Any] | None]] = field(default_factory=dict)
 
 
 _ACTIVE_REPO_SESSION: contextvars.ContextVar[_RepoSessionCache | None] = (

@@ -317,13 +317,24 @@ def resolve_config_dtype(
     raw = getattr(config, "dtype", None)
   if raw is None:
     raw = config.__dict__.get("torch_dtype")
-  if isinstance(raw, torch.dtype):
+  if isinstance(raw, torch.dtype) and raw.is_floating_point:
     return raw
   if isinstance(raw, str):
     key = normalize_dtype(raw).lower()
     if key in _DTYPE_MAP:
       return _DTYPE_MAP[key]
+  if raw is not None:
+    raise ValueError(f"Unsupported dtype {raw!r}.")
   return torch.float32
+
+
+def config_dict_from_json(config_json: str, model_id: str | None = None) -> dict[str, Any]:
+  """Keep original fields available to the raw JSON extraction APIs."""
+  data = json.loads(config_json)
+  _model_type(data)
+  if model_id:
+    data["_name_or_path"] = model_id
+  return data
 
 
 def load_config_json(
@@ -332,7 +343,7 @@ def load_config_json(
   model_id: str | None = None,
 ) -> tuple[PretrainedConfig, str]:
   """Parses a raw Hugging Face config.json string in memory without temp files."""
-  return _config_from_dict(json.loads(config_json), model_id)
+  return _config_from_dict(config_dict_from_json(config_json, model_id))
 
 
 def _model_type(data: Any) -> str:
@@ -344,10 +355,34 @@ def _model_type(data: Any) -> str:
   return model_type
 
 
+_DIMENSIONS = (
+  "hidden_size",
+  "num_attention_heads",
+  "num_key_value_heads",
+  "head_dim",
+  "num_hidden_layers",
+  "intermediate_size",
+  "max_position_embeddings",
+  "vocab_size",
+)
+
+
+def _check_dimensions(data: dict[str, Any], aliases: dict[str, str]) -> None:
+  for key in (*_DIMENSIONS, "n_inner", "d_ff", "d_kv"):
+    for field in (key, aliases.get(key)):
+      if field is None:
+        continue
+      value = data.get(field)
+      if isinstance(value, bool) or (isinstance(value, (int, float)) and value <= 0):
+        raise ValueError(f"Invalid {field}={value!r}. Expected a positive dimension.")
+
+
 def _config_from_dict(
   data: dict[str, Any], model_id: str | None = None
 ) -> tuple[PretrainedConfig, str]:
   model_type = _model_type(data)
+  # Preserve the pre-normalization fields for provenance and protect caller objects.
+  data = copy.deepcopy(data)
   resolved_id = model_id or str(data.get("_name_or_path") or model_type)
   # AutoConfig.from_pretrained applies this compatibility rule before dispatch.
   if model_type == "mistral" and "layer_types" in data:
@@ -355,7 +390,9 @@ def _config_from_dict(
     data["model_type"] = model_type
   if model_type in CONFIG_MAPPING:
     # Validation failures in a registered class must never trigger partial discovery.
-    cfg = CONFIG_MAPPING[model_type].from_dict(data)
+    config_cls = CONFIG_MAPPING[model_type]
+    _check_dimensions(data, config_cls.attribute_map)
+    cfg = config_cls.from_dict(data)
   else:
     cfg = _inline_vla_config(data, model_type)
   cfg._name_or_path = resolved_id
@@ -399,27 +436,35 @@ def load_config(
   trust_remote_code: bool = False,
 ) -> tuple[PretrainedConfig, str]:
   """Loads a Hugging Face PretrainedConfig without downloading model weights."""
+  cfg, model_id, _ = _load_config_with_source(model_source, trust_remote_code)
+  return cfg, model_id
+
+
+def _load_config_with_source(
+  model_source: str | Path | dict[str, Any] | PretrainedConfig,
+  trust_remote_code: bool,
+) -> tuple[PretrainedConfig, str, dict[str, Any] | None]:
   if isinstance(model_source, PretrainedConfig):
     model_id = getattr(model_source, "name_or_path", "") or getattr(
       model_source, "model_type", "in_memory_config"
     )
-    return copy.deepcopy(model_source), model_id
+    return copy.deepcopy(model_source), model_id, None
 
   if isinstance(model_source, dict):
-    # Upstream config constructors normalize nested dictionaries in place.
-    return _config_from_dict(copy.deepcopy(model_source))
+    return (*_config_from_dict(model_source), model_source)
 
   source_str = str(model_source)
   session = _active_repo_session()
   cfg_cache_key = (source_str, trust_remote_code)
   if session is not None and cfg_cache_key in session.configs:
-    cached_cfg, cached_id = session.configs[cfg_cache_key]
-    return copy.deepcopy(cached_cfg), cached_id
+    return copy.deepcopy(session.configs[cfg_cache_key])
 
-  def _store_cfg(cfg_obj: PretrainedConfig, res_id: str) -> tuple[PretrainedConfig, str]:
+  def _store_cfg(
+    cfg_obj: PretrainedConfig, res_id: str, raw: dict[str, Any] | None = None
+  ) -> tuple[PretrainedConfig, str, dict[str, Any] | None]:
     if session is not None:
-      session.configs[cfg_cache_key] = (copy.deepcopy(cfg_obj), res_id)
-    return cfg_obj, res_id
+      session.configs[cfg_cache_key] = (copy.deepcopy(cfg_obj), res_id, raw)
+    return cfg_obj, res_id, raw
 
   path = Path(source_str).expanduser()
   config_path = path / "config.json" if path.is_dir() else path
@@ -431,7 +476,7 @@ def load_config(
     _model_type(data)
     # Keep upstream dispatch for versioned config files and explicit remote-code opt-in.
     if not trust_remote_code and "configuration_files" not in data:
-      return _store_cfg(*_config_from_dict(data, resolved_id))
+      return _store_cfg(*_config_from_dict(data, resolved_id), data)
 
   kwargs: dict[str, Any] = {"trust_remote_code": trust_remote_code}
   hf_token = resolve_hf_token()
@@ -451,7 +496,7 @@ def load_config(
     data = json.loads(Path(local_cfg).read_text(encoding="utf-8"))
     if _model_type(data) in CONFIG_MAPPING:
       raise
-    return _store_cfg(*_config_from_dict(data, resolved_id))
+    return _store_cfg(*_config_from_dict(data, resolved_id), data)
   return _store_cfg(cfg, resolved_id)
 
 
@@ -1827,6 +1872,58 @@ def _extract_rope_metadata(
   return theta, norm
 
 
+_ACTIVATION_KEYS = ("hidden_act", "activation_function", "dense_act_fn", "hidden_activation")
+_NORM_KEYS = ("rms_norm_eps", "layer_norm_eps", "layer_norm_epsilon", "norm_eps")
+
+
+def _config_sources(
+  metadata: ModelMetadata,
+  cfg: PretrainedConfig,
+  raw: dict[str, Any] | None,
+  dtype_override: str | None,
+) -> dict[str, str]:
+  """Attribute only fields with an effective scalar or structured value."""
+  aliases = {
+    "activation": (*_ACTIVATION_KEYS, "feed_forward_proj"),
+    "norm_eps": _NORM_KEYS,
+    "dtype": ("torch_dtype",),
+    "head_dim": ("d_kv",),
+    "intermediate_size": ("n_inner", "d_ff", "encoder_ffn_dim", "ffn_dim"),
+    "max_position_embeddings": ("n_positions", "max_sequence_length", "seq_length"),
+    "quantization": ("quantization_config",),
+    "rope_scaling": ("rope_parameters",),
+  }
+  sources: dict[str, str] = {}
+  for field in (
+    *_DIMENSIONS,
+    "activation",
+    "norm_eps",
+    "dtype",
+    "quantization",
+    "rope_theta",
+    "rope_scaling",
+  ):
+    if getattr(metadata, field) is None:
+      continue
+    source = "config"
+    if raw is not None:
+      keys = (field, cfg.attribute_map.get(field, field), *aliases.get(field, ()))
+      key = next((k for k in keys if raw.get(k) is not None), None)
+      source = f"declared:{key}" if key else "default"
+      if field == "rope_theta":
+        for group in ("rope_parameters", "rope_scaling"):
+          values = raw.get(group)
+          if isinstance(values, dict) and values.get("rope_theta") == metadata.rope_theta:
+            source = f"declared:{group}.rope_theta"
+            break
+    sources[field] = source
+  if dtype_override is not None:
+    sources["dtype"] = "override"
+  elif getattr(cfg, "dtype", None) is None and cfg.__dict__.get("torch_dtype") is None:
+    sources["dtype"] = "fallback"
+  return sources
+
+
 def build_model_metadata(
   model_id: str,
   original_config: PretrainedConfig,
@@ -1836,6 +1933,8 @@ def build_model_metadata(
   quantization: QuantizationInfo | None = None,
   *,
   is_decoder_subcomponent: bool = False,
+  raw_config: dict[str, Any] | None = None,
+  dtype_override: str | None = None,
 ) -> ModelMetadata:
   """Extracts structured ModelMetadata from the original unfolded config."""
   archs = list(getattr(original_config, "architectures", None) or [])
@@ -1853,8 +1952,10 @@ def build_model_metadata(
   head_dim = _safe_cfg_int(original_config, "head_dim") or _safe_cfg_int(
     original_config, "d_kv"
   )
-  if head_dim is None and hidden_size is not None and num_heads is not None and num_heads > 0:
+  derived: set[str] = set()
+  if head_dim is None and hidden_size and num_heads and hidden_size % num_heads == 0:
     head_dim = hidden_size // num_heads
+    derived.add("head_dim")
 
   num_kv_heads = (
     num_heads
@@ -1863,6 +1964,7 @@ def build_model_metadata(
   )
   if num_kv_heads is None and num_heads is not None:
     num_kv_heads = num_heads
+    derived.add("num_key_value_heads")
 
   dec_layers = (
     _safe_cfg_int(original_config, "decoder_layers")
@@ -1891,21 +1993,37 @@ def build_model_metadata(
       or _safe_cfg_int(original_config, "d_ff")
     )
 
+  if original_config.model_type == "gpt2" and hidden_size:
+    intermediate_size = _safe_cfg_int(original_config, "n_inner")
+    if intermediate_size is None:
+      intermediate_size = 4 * hidden_size
+      derived.add("intermediate_size")
+
   max_pos = (
     _safe_cfg_int(original_config, "max_position_embeddings")
     or _safe_cfg_int(original_config, "n_positions")
     or _safe_cfg_int(original_config, "max_sequence_length")
     or _safe_cfg_int(original_config, "seq_length")
-    or (
-      _safe_cfg_int(original_config, "max_target_positions")
-      if is_decoder_subcomponent
-      else None
-    )
+    or (_safe_cfg_int(original_config, "max_target_positions") if is_decoder_subcomponent else None)
   )
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
-  return ModelMetadata(
+  activation = next(
+    (v for k in _ACTIVATION_KEYS if isinstance(v := _safe_cfg_getattr(original_config, k), str)),
+    None,
+  )
+  norm_eps = next(
+    (
+      v
+      for k in _NORM_KEYS
+      if (v := _extract_numeric_float(_safe_cfg_getattr(original_config, k))) is not None
+    ),
+    None,
+  )
+  metadata = ModelMetadata(
     model_id=model_id,
+    activation=activation,
+    norm_eps=norm_eps,
     model_type=str(_safe_cfg_getattr(original_config, "model_type", "unknown")),
     architectures=archs,
     component=component,
@@ -1925,6 +2043,13 @@ def build_model_metadata(
     layer_types=layer_types,
     quantization=quantization,
   )
+  # A parent's declarations cannot establish the origin of a nested field.
+  if root_config is not None and type(root_config) is not type(original_config):
+    raw_config = None
+  metadata.config_sources = _config_sources(metadata, original_config, raw_config, dtype_override)
+  for key in derived:
+    metadata.config_sources[key] = "derived"
+  return metadata
 
 
 def _extract_primary_output_tensor(out: Any) -> torch.Tensor:
@@ -3502,7 +3627,7 @@ def prepare_meta_model(
 ) -> PreparedModel:
   """Loads config, folds layers if requested, instantiates on meta, and builds sample inputs."""
   warnings: list[str] = []
-  root_cfg, model_id = load_config(
+  root_cfg, model_id, raw_config = _load_config_with_source(
     model_source, trust_remote_code=trust_remote_code
   )
   if warning := getattr(root_cfg, "_inline_subconfig_warning", None):
@@ -3513,6 +3638,7 @@ def prepare_meta_model(
     else component
   )
   comp_cfg, resolved_component = select_component_config(root_cfg, effective_component)
+  _check_dimensions(vars(comp_cfg), comp_cfg.attribute_map)
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
 
   is_audio_seq2seq_decoder = resolved_component == "decoder" and _is_audio_seq2seq_config(
@@ -3776,6 +3902,8 @@ def prepare_meta_model(
     root_config=root_cfg,
     quantization=quantization,
     is_decoder_subcomponent=is_seq2seq_decoder,
+    raw_config=raw_config,
+    dtype_override=dtype_override,
   )
 
   if resolved_component == "audio_decoder":

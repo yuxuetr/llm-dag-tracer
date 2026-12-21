@@ -629,6 +629,9 @@ mod tests {
         layer_types: vec![],
         num_experts: None,
         num_experts_per_tok: None,
+        activation: None,
+        norm_eps: None,
+        config_sources: Default::default(),
         quantization: None,
       },
       trace: TraceConfig {

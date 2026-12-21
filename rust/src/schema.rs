@@ -403,6 +403,12 @@ pub struct ModelMetadata {
   #[serde(default)]
   pub rope_scaling: Option<BTreeMap<String, serde_json::Value>>,
   #[serde(default)]
+  pub activation: Option<String>,
+  #[serde(default)]
+  pub norm_eps: Option<f64>,
+  #[serde(default)]
+  pub config_sources: BTreeMap<String, String>,
+  #[serde(default)]
   pub layer_types: Vec<String>,
   #[serde(default)]
   pub quantization: Option<QuantizationInfo>,
@@ -1185,6 +1191,9 @@ mod tests {
         rope_theta: None,
         rope_scaling: None,
         layer_types: vec!["full_attention".to_owned(); 2],
+        activation: None,
+        norm_eps: None,
+        config_sources: Default::default(),
         quantization: None,
       },
       trace: TraceConfig {

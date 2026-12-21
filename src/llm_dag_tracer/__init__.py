@@ -28,6 +28,7 @@ from llm_dag_tracer.exporter import (
 from llm_dag_tracer.meta_loader import (
   BuiltinArchFamily,
   ComponentKind,
+  config_dict_from_json,
   init_params_on_meta,
   list_builtin_architectures,
   list_traceable_components,
@@ -125,6 +126,7 @@ __all__ = [
   "list_builtin_architectures",
   "list_builtin_architectures_json",
   "list_traceable_components",
+  "load_config_json",
   "move_buffers_to_meta",
   "parse_modelscope_source",
   "probe_repository",
@@ -378,7 +380,7 @@ def extract_from_config_json(
   indent: int | None = None,
 ) -> str:
   """Pure string-in / string-out API for PyO3 callers passing raw config.json text."""
-  cfg, _ = load_config_json(config_json, model_id=model_id)
+  cfg = config_dict_from_json(config_json, model_id=model_id)
   ir = extract_graph(
     cfg,
     mode=mode,
@@ -487,8 +489,7 @@ def extract_bundle(
   effective_source: str | Path | dict[str, Any] | PretrainedConfig
   effective_enrich = enrich
   if config_json is not None:
-    cfg, _ = load_config_json(config_json, model_id=model_id)
-    effective_source = cfg
+    effective_source = config_dict_from_json(config_json, model_id=model_id)
     effective_enrich = False
   elif arch is not None:
     cfg, _ = resolve_builtin_arch_config(arch, model_id=model_id)

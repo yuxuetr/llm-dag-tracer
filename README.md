@@ -208,6 +208,17 @@ coverage in `warnings`. Plain output sends warnings to stderr. The trace repeats
 the warning and identifies skipped sub-configs. The fallback never runs
 `auto_map` code.
 
+GraphIR reports effective `model.activation`, `model.norm_eps` and
+`model.config_sources` for supported Transformers fields. With a raw dictionary,
+JSON string or ordinary local config, `declared:n_embd` names the input key,
+`default` means the framework supplied the field, `derived` identifies tracer
+calculations, and `override` records an explicit dtype override. `fallback`
+identifies the tracer's float32 fallback. `config` means only the effective
+configuration was available, as with a preconstructed config. Missing or null
+values do not count as explicit declarations. These fields are optional when
+reading existing v1 graphs. Rebuild strict Rust readers with this schema before
+consuming newly generated graphs, since older readers reject unknown fields.
+
 For standalone custom PyTorch repositories whose `config.json` lacks a Hugging Face `model_type` (and whose modeling code lives in an external GitHub package, e.g. custom World-Action / TTS models), instantiate the `nn.Module` on `meta` with `init_params_on_meta()` and trace it directly via `trace_nn_module(..., checkpoint_source=...)` (supporting local directories, Hugging Face repo IDs, and ModelScope URLs for zero-weight `safetensors` header auditing).
 
 Exit codes: `0` success, `1` runtime / trace / validation error (written to `stderr`), `2` CLI usage error.

@@ -684,6 +684,9 @@ mod tests {
         rope_theta: Some(10000.0),
         rope_scaling: None,
         layer_types: vec![],
+        activation: None,
+        norm_eps: None,
+        config_sources: Default::default(),
         quantization: None,
       },
       trace: TraceConfig {

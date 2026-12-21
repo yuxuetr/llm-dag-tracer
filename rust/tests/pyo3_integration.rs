@@ -180,6 +180,9 @@ fn json_schema_matches_rust_contract_exactly() {
         "max_position_embeddings",
         "rope_theta",
         "rope_scaling",
+        "activation",
+        "norm_eps",
+        "config_sources",
         "layer_types",
         "quantization",
       ][..],
@@ -398,6 +401,13 @@ fn qwen2_prefill_and_decode_over_pyo3() {
   assert_eq!(prefill.schema_version, SCHEMA_VERSION);
   assert_eq!(prefill.model.model_id, "ffi/qwen2-mini");
   assert_eq!(prefill.model.model_type, "qwen2");
+  assert_eq!(prefill.model.activation.as_deref(), Some("silu"));
+  assert_eq!(prefill.model.norm_eps, Some(1e-6));
+  assert_eq!(
+    prefill.model.config_sources["dtype"],
+    "declared:torch_dtype"
+  );
+  assert_eq!(prefill.model.config_sources["activation"], "default");
   assert_eq!(
     prefill.trace.export_strategy,
     ExportStrategy::ExportNonStrict

@@ -121,6 +121,24 @@ class _Paths:
 
     return adds(self.nodes[mid], out, skip) and any(adds(n, down, mid) for n in self.nodes.values())
 
+  def swiglu(self, prefix: str) -> bool | None:
+    try:
+      gate, up, down = [
+        self.by_weight[prefix + role + "_proj.weight"] for role in ("gate", "up", "down")
+      ]
+    except KeyError:
+      return None
+    if len(self.parents(down)) != 1:
+      return False
+    product = self.parents(down)[0]
+    factors = self.parents(product)
+    return (
+      product.op == "aten.mul.Tensor"
+      and len(factors) == 2
+      and up in factors
+      and any(n.op == "aten.silu.default" and self.parents(n) == [gate] for n in factors)
+    )
+
 
 def check_paths(graph: GraphIR) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
@@ -130,6 +148,12 @@ def check_paths(graph: GraphIR) -> dict[str, str]:
       paths.residual(w.removesuffix("input_layernorm.weight"))
       for w in paths.by_weight
       if w.endswith(".input_layernorm.weight") and graph.model.model_type in {"qwen3", "llama"}
+    ),
+    "swiglu": _status(
+      paths.swiglu(w.removesuffix("gate_proj.weight"))
+      for w in paths.by_weight
+      if w.endswith(".mlp.gate_proj.weight")
+      and graph.model.model_type in {"qwen3", "llama", "qwen2"}
     ),
     "qkv_rope": _status(
       paths.attention(w.removesuffix("q_proj.weight"))

@@ -73,3 +73,18 @@ def test_residual_and_norm(dense):
   ir = dense.model_copy(deep=True)
   rewire(ir, find(ir, "0.mlp.up_proj.weight"), 0, find(ir, "0.input_layernorm.weight"))
   assert check_paths(ir)["pre_norm_residual"] == "mismatch"
+
+
+def test_swiglu(dense):
+  ir = dense.model_copy(deep=True)
+  assert check_paths(ir)["swiglu"] == "match"
+  gate, up, down = [find(ir, "1.mlp." + role + "_proj.weight") for role in ("gate", "up", "down")]
+  product = parent(ir, down)
+  silu = parent(ir, product)
+  rewire(ir, silu, 0, up)
+  rewire(ir, product, 1, gate)
+  assert check_paths(ir)["swiglu"] == "mismatch"
+  rewire(ir, silu, 0, gate)
+  rewire(ir, product, 1, up)
+  rewire(ir, down, 0, up)
+  assert check_paths(ir)["swiglu"] == "mismatch"

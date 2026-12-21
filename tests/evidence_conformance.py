@@ -108,6 +108,64 @@ def check_cli(binary: Path) -> None:
     check(wrong, 2)
 
 
+def check_batch(binary: Path) -> None:
+  root = Path(__file__).resolve().parents[1]
+  with TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    report = (root / "examples/qwen3-8b.evidence.json").read_bytes()
+    (base / "good.json").write_bytes(report)
+    (base / "config.json").write_bytes(
+      (root / "tests/fixtures/upstream/qwen3-8b.json").read_bytes()
+    )
+    (base / "bad.json").write_text("{}")
+    doc = json.loads(report)
+    doc["components"][0]["architecture"]["activation"] = "relu"
+    (base / "wrong.json").write_text(json.dumps(doc))
+    good = {"report": "good.json", "config": "config.json", "component": "text"}
+    manifest = base / "inputs.json"
+    command = [
+      sys.executable,
+      "-m",
+      "llm_dag_tracer.verify",
+      "--batch",
+      manifest,
+      "--tracer",
+      binary,
+      "--strict",
+    ]
+    manifest.write_text(
+      json.dumps(
+        [
+          good,
+          dict(good, report="bad.json"),
+          dict(good, config="gone"),
+          dict(good, component="vision"),
+          dict(good, report="wrong.json"),
+          {},
+          good,
+        ]
+      )
+    )
+    runs = [subprocess.run(command, check=False, capture_output=True) for _ in range(2)]
+    assert all(r.returncode == 1 and b"Traceback" not in r.stderr for r in runs), runs[0].stderr
+    assert runs[0].stdout == runs[1].stdout and tmp.encode() not in runs[0].stdout
+    result = json.loads(runs[0].stdout)
+    assert [r["status"] for r in result["items"]] == [
+      "passed",
+      "invalid",
+      "missing",
+      "unsupported",
+      "failed",
+      "invalid",
+      "passed",
+    ]
+    assert result["items"][4]["result"]["failures"] == ["field:activation"]
+    manifest.write_text(json.dumps([good]))
+    assert json.loads(subprocess.check_output(command))["passed"]
+    manifest.write_text("[]")
+    assert subprocess.run(command, check=False, capture_output=True).returncode == 2
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -154,6 +212,7 @@ if __name__ == "__main__":
     raise SystemExit("conformance requires enabled assertions")
   binary, output = map(Path, sys.argv[1:])
   check_cli(binary)
+  check_batch(binary)
   counts = replay(binary, output)
   if counts["reports"] != 27 or counts["mutations"] != counts["match"] or counts["match"] < 323:
     raise SystemExit(f"unexpected conformance coverage {counts}")

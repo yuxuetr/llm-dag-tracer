@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
+import subprocess
+from pathlib import Path
 from typing import Any
 
 from llm_dag_tracer.schema import read_json_unique
@@ -627,20 +630,96 @@ def coverage(reports: list[dict], planned: set[str]) -> dict:
   }
 
 
+_TASKS = ("encoder", "masked_lm", "embedding", "classifier", "reranker")
+
+
+def _verify_files(args: argparse.Namespace) -> dict:
+  data = args.report.read_bytes()
+  subprocess.run(
+    [args.tracer, "evidence", "validate", "-"],
+    input=data,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.PIPE,
+    check=True,
+  )
+  doc = read_json_unique(data)
+  if not any(c["id"] == args.component for c in doc["components"]):
+    raise LookupError("unsupported component")
+  lock = read_json_unique(args.lock.read_bytes()) if args.lock else None
+  if args.lock and not isinstance(lock, dict):
+    raise TypeError("invalid source lock")
+  result = verify_sources(
+    args.config.read_bytes(),
+    doc,
+    args.component,
+    lock,
+    args.header.read_bytes() if args.header else None,
+    args.task,
+  )
+  report = evaluate(
+    result,
+    strict=args.strict,
+    fields=tuple(args.require_field),
+    modes=tuple(args.require_mode),
+    identity=args.require_identity,
+    checkpoint=args.require_checkpoint,
+  )
+  report["coverage"] = coverage([report], {report["model_id"] or report["config_sha256"]})
+  return report
+
+
+def _batch(args: argparse.Namespace) -> dict:
+  entries = read_json_unique(args.batch.read_bytes())
+  if not isinstance(entries, list) or not entries:
+    raise ValueError("batch requires a nonempty array")
+  items = []
+  paths = {"report", "config", "lock", "header"}
+  for index, entry in enumerate(entries):
+    item = {"index": index}
+    items.append(item)
+    if (
+      not isinstance(entry, dict)
+      or not {"report", "config", "component"} <= entry.keys()
+      or entry.keys() - paths - {"task", "component"}
+      or not all(isinstance(v, str) and v.strip() for v in entry.values())
+    ):
+      item.update(status="invalid", reason="manifest_entry")
+      continue
+    if "task" in entry and entry["task"] not in _TASKS:
+      item.update(status="unsupported", reason="task")
+      continue
+    request = argparse.Namespace(**vars(args))
+    for key, value in entry.items():
+      setattr(request, key, args.batch.parent / value if key in paths else value)
+    try:
+      result = _verify_files(request)
+    except FileNotFoundError as error:
+      if error.filename == str(args.tracer) or error.filename == args.tracer:
+        raise
+      item.update(status="missing", reason="input_file")
+    except subprocess.CalledProcessError as error:
+      if error.returncode != 1:
+        raise
+      item.update(status="invalid", reason="evidence")
+    except LookupError:
+      item.update(status="unsupported", reason="component")
+    except (TypeError, ValueError, OSError):
+      item.update(status="invalid", reason="source")
+    else:
+      item.update(status="passed" if result["passed"] else "failed", result=result)
+  return {"passed": all(i["status"] == "passed" for i in items), "items": items}
+
+
 def main(argv: list[str] | None = None) -> int:
   """Offline configuration check. Use native validation before interpreting measurements."""
-  import argparse
-  import subprocess
-  from pathlib import Path
 
   parser = argparse.ArgumentParser(description=main.__doc__)
-  parser.add_argument("report", type=Path)
-  parser.add_argument("config", type=Path)
+  parser.add_argument("--batch", type=Path)
+  parser.add_argument("report", type=Path, nargs="?")
+  parser.add_argument("config", type=Path, nargs="?")
   parser.add_argument("--tracer", required=True, type=Path, help="Native llm-dag-tracer executable")
-  parser.add_argument("--component", required=True)
-  parser.add_argument(
-    "--task", choices=("encoder", "masked_lm", "embedding", "classifier", "reranker")
-  )
+  parser.add_argument("--component")
+  parser.add_argument("--task", choices=_TASKS)
   parser.add_argument("--lock", type=Path)
   parser.add_argument("--header", type=Path)
   parser.add_argument("--strict", action="store_true")
@@ -654,32 +733,19 @@ def main(argv: list[str] | None = None) -> int:
   ):
     parser.error("requirements need --strict")
   try:
-    data = args.report.read_bytes()
-    subprocess.run(
-      [args.tracer, "evidence", "validate", "-"], input=data, stdout=subprocess.DEVNULL, check=True
-    )
-    lock = read_json_unique(args.lock.read_bytes()) if args.lock else None
-    if args.lock and not isinstance(lock, dict):
-      raise TypeError("invalid source lock")
-    result = verify_sources(
-      args.config.read_bytes(),
-      read_json_unique(data),
-      args.component,
-      lock,
-      args.header.read_bytes() if args.header else None,
-      args.task,
-    )
-    report = evaluate(
-      result,
-      strict=args.strict,
-      fields=tuple(args.require_field),
-      modes=tuple(args.require_mode),
-      identity=args.require_identity,
-      checkpoint=args.require_checkpoint,
-    )
-  except (TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+    if args.batch:
+      if any(
+        x is not None
+        for x in (args.report, args.config, args.component, args.lock, args.header, args.task)
+      ):
+        parser.error("put per-input options in the batch manifest")
+      report = _batch(args)
+    else:
+      if not args.report or not args.config or not args.component:
+        parser.error("report, config and --component are required")
+      report = _verify_files(args)
+  except (TypeError, ValueError, LookupError, OSError, subprocess.CalledProcessError) as error:
     parser.error(str(error))
-  report["coverage"] = coverage([report], {report["model_id"] or report["config_sha256"]})
   print(json.dumps(report, sort_keys=True, allow_nan=False))
   return 0 if report["passed"] else 1
 

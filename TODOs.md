@@ -185,7 +185,7 @@
 - [x] **T112** *(DONE)*: Align Python CLI (`src/llm_dag_tracer/cli.py`) with `probe`, `components`, and `archs --filter` reusing `probe_repository_report`, `discover_components`, and `exporter.py` formatters, with offline unit tests in `tests/test_exporter_cli.py` — added `components`, `probe`, and `archs --filter` (`--compact` requires `--json` exit `2`) in `src/llm_dag_tracer/cli.py` and `test_cli_components_probe_and_archs_filter` in `tests/test_exporter_cli.py`; verified `ruff check` `0` errors and `test_exporter_cli.py` **`13/13`** (`6.14s`) PASS
 - [x] **T113** *(DONE)*: Update `README.md` & `examples/cli_usage.sh`, bump version `0.17.0 -> 0.18.0` (`pyproject.toml`, `src/llm_dag_tracer/__init__.py`, `rust/Cargo.toml`, `uv.lock`, `.venv`, `calibration/hf_matrix.json`), refresh local gitignored `rust/Cargo.lock` `serde`, reinstall `~/.cargo/bin/llm-dag-tracer`, and pass full Python, Rust, `wasm32`, hygiene, `examples/cli_usage.sh`, and live HF `--suite smoke` gates — updated `README.md` (pure-Rust `atlas`/`diff` library APIs, directory `diff`/`validate`/`inspect`, Python CLI `probe`/`components`) & `examples/cli_usage.sh`, bumped `0.17.0 -> 0.18.0` (`uv.lock` `89` pkgs offline, local `rust/Cargo.lock` `serde 1.0.229 -> 1.0.230` untracked), reinstalled `~/.cargo/bin/llm-dag-tracer` (`0.18.0`, release `16.35s`), and verified `ruff` `0` errors, full `pytest` **`102 passed`** (`165.38s`), `cargo fmt --check`, `wasm32`, 3-feature `clippy -D warnings`, Rust **`43 passed`** (`14` pure-Rust unit + `15` CLI + `14` PyO3), hygiene audit (`61` tracked files, `0` tabs, `0` prod `unwrap`/`expect`, `0` real path leaks), `examples/cli_usage.sh` PASS, and live HF `--suite smoke` **`13/13 PASS`** (`88.5s`, zero drift)
 
-## Next milestone — Verify model architecture from upstream code, zero-weight graphs and checkpoint evidence
+## Completed milestone — Verify model architecture from upstream code, zero-weight graphs and checkpoint evidence
 
 **Scope and order.** Establish configuration and parameter correctness in this repository first. Then check the graph and checkpoint evidence independently. Defer the `module-ai` comparison design until T131 passes. Work through T114–T131 in order, one tested change per task. For each fix, reproduce the failure first and keep a passing control.
 
@@ -256,6 +256,56 @@ cargo check --manifest-path rust/Cargo.toml --no-default-features --target wasm3
 ### After T131 — Design the external `module-ai` comparison
 
 Keep downstream work outside the engine's completion count. Once T131 passes, design an offline comparison in the consumer's `tools/atlas-oracle`. Start with the previously checked 12 language models and 611 logical layer positions. Compare layer counts, widths and per-layer KV increments before reconciling parameter scopes and semantic paths. Keep independent sources for official context, release history, teaching diagrams and benchmark claims. No site dependency, production Python integration or automatic verification-status changes in this milestone.
+
+## Model Evidence v1 — Public protocol and offline consumers
+
+**Progress** — T131 passed. **0/14 engine tasks complete** (T132–T145). Start with T132. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
+
+**Execution order** — Complete P1–P5 in order, one tested change per task. Start each check with a failing case and an independent passing control. Use [pinned public configs](tests/fixtures/upstream), [upstream references](tests/test_upstream.py) and small synthetic headers. Keep the public tests offline and independent of private code, cards and weight payloads. Reuse the T131 checks and the [two-environment procedure](calibration/verification.md) above. Record the actual revision for the optional read-only `$HOME/build/google-ai/transformers` checkout.
+
+### P1 — Fix the field meanings against real inputs
+
+- [ ] **T132** *(TODO)* **Pin an independent field and source matrix.** Extend the draft with a table of output pointer, GraphIR input, unit, scope, requiredness, origin and missing-value rule. Start with Qwen3-8B text decode, Qwen3-Embedding with and without pooling, and a hybrid cache. Check each expectation against config keys, explicit upstream classes or cache tensors. Identify facts unavailable from GraphIR. A missing header must leave weight evidence absent and an inferred class must stay distinguishable from a declaration.
+
+### P2 — Define a portable JSON contract
+
+- [ ] **T133** *(TODO)* **Check in the versioned JSON Schema and examples.** Specify one schema authority, version policy, exact integer bounds and stable component, trace, layer and evidence keys. Validate minimal, multi-component and incomplete documents offline. Reject wrong types, negative counts, missing required fields and unsupported majors. An older v1 reader must still read known fields after an optional addition.
+
+### P3 — Export measurements from validated GraphIR
+
+- [ ] **T134** *(TODO)* **Export one coherent model identity.** In the pure Rust library reuse [graph grouping](rust/src/atlas.rs) and [GraphIR invariants](rust/src/schema.rs). Produce a minimal schema-valid report with provenance. Reversed input order must give the same JSON. Accept complementary modes and components. Reject duplicate pairs, mixed Qwen3-8B and 30B-A3B inputs, conflicting revisions, versions, digests and trace settings. Keep normalized config, raw file and header digests separate.
+- [ ] **T135** *(TODO)* **Attach field sources and safe diagnostics.** Carry aliases, defaults, effective config, overrides, fallback, inferred and derived values to resolvable pointers. Preserve conflicting observations and missing evidence. Test GPT-2 aliases, nested vision keys, real zero versus omitted legacy fields and a declaration that disagrees with a same-scope observation. Scan the serialized result for injected local paths, secrets and raw warnings.
+- [ ] **T136** *(TODO)* **Project component architecture and task selection.** Include declared and resolved classes, output roles, widths, heads, FFN, routing, norm, activation, RoPE and position limits. Match asymmetric Whisper stacks and RoBERTa MNLI logits `[1, 3]`. Distinguish the embedding backbone from the LM head and flag untraced multimodal components. Keep unsupported fields explicit.
+- [ ] **T137** *(TODO)* **Restore logical layer order.** Expand folding mappings by stack and original index. Compare folded and unfolded GQA, alternating attention, shared ALBERT layers and a multi-stack case. Reject duplicate or missing indices in a claimed complete stack. Preserve unknown layer types rather than inferring them from a family label.
+- [ ] **T138** *(TODO)* **Export decode cache geometry.** Separate per-sequence KV elements and bytes per token from fixed state bytes. Compare original layer order and totals with official caches at lengths 5 and 13. Require Qwen3-8B at 73,728 elements and DeepSeek-V3 at 35,136. Detect a hybrid layer swap at constant total against the source. Prefill alone must leave decode growth unclaimed.
+- [ ] **T139** *(TODO)* **Export scoped parameter inventories.** Cover unique component and parent counts, active parameters, PLE, aliases, buffers and omitted modules. Verify BART Base at 139,420,416 and T5 Small at 60,506,624. Deliberately count a shared embedding twice and reject it. Two modes must count once. Unknown routing must leave activity unknown.
+- [ ] **T140** *(TODO)* **Bind compute to the trace.** Preserve mode, shapes, dtype, granularity, export strategy, traced and expanded FLOPs and activation bytes. Verify two FLOPs per MAC on a small independent example. Distinguish incomplete accounting from measured zero. Keep BLOOM's equivalent counts across the two recorded implementations and retain different operator paths in GraphIR.
+- [ ] **T141** *(TODO)* **Preserve checkpoint coverage.** Reuse `weight_coverage_status` with original-layer expected and verified counts, layout, dtype bytes and quantization auxiliaries. Exercise absent, legacy, index-only, partial and complete evidence. A transposed projection or missing first or last K weight must prevent complete coverage. Keep storage separate from model parameter counts.
+
+### P4 — Validate the document and expose the interface
+
+- [ ] **T142** *(TODO)* **Validate cross-field invariants without the source graph.** Check unique keys, pointer targets, source/state consistency, layer alignment, cache sums, parameter conservation and supported coverage claims. Mutate one fact per fixture and require the offending pointer. Accept well-formed unknowns and documented conflicts. Reserve source-dependent checks such as an equal-total swap for export or independent comparison.
+- [ ] **T143** *(TODO)* **Expose native CLI export, schema and validation.** Exercise `evidence export` on files and directories, `evidence schema` against the checked-in schema, and `evidence validate` on valid and broken documents. Test stdout, `-o`, clean stderr separation, exits 0/1/2 and no partial success file after failure. Existing GraphIR `schema`, `validate`, `diff` and `inspect --atlas-summary` must keep their contracts.
+
+### P5 — Demonstrate interoperability and qualify v1
+
+- [ ] **T144** *(TODO)* **Provide offline CLI, Python and Rust examples.** Use one public report to read a width with origin, ordered KV growth, parameter scope and missing weight coverage. Compare exact integers across readers, including a synthetic value above 2^53. Exercise the Rust reader without default features and Python without model loading. Document the supported commands and limitations in README.
+- [ ] **T145** *(TODO)* **Run the public conformance suite.** Replay the shared positive and negative fixtures, the T131 offline gates, all CI Clippy configurations, wasm32 and legacy GraphIR reads. Recheck the pinned probes in both Transformers environments. Record per-field coverage, failures, unsupported cases and skips separately. Require deterministic exports, no private inputs or leaked local identifiers and no unexplained drift before marking the contract ready for consumers.
+
+### P6–P8 — Atlas Verification v1 in the external consumer
+
+**Progress** — **0/6 external tasks complete**. These rows belong to `rustineverything-pro/tools/atlas-oracle` and stay outside the tracer checkbox count. Start after T145. The adapter consumes the public document offline and compares independent `module-ai` Blueprint and card values. Keep mapping rules and report versions in the consumer. No site dependency on the tracer, automatic card edits or changes to verification flags.
+
+| ID | State | Phase and acceptance criteria |
+| --- | --- | --- |
+| A1 | TODO | **P6 · Define the comparison report.** Pin report and input schema versions, card and model revisions, config identity, task, component, mode, field paths, both values, units, evidence pointers and reasons. Test all seven outcomes below and reject incorrect model pairing. |
+| A2 | TODO | **P6 · Map fields independently.** Expand Blueprint segments to logical layers. Map widths, attention types, Q/KV heads, per-layer KV increments and fixed state with explicit units and scope. Keep missing inputs visible. A reordered hybrid schedule must produce a localized difference. |
+| A3 | TODO | **P7 · Replay the initial cohort.** Pin the 12 language models and 611 logical layer positions with source digests. Compare counts, widths and per-layer KV first. Account for every expected position exactly once. Report gaps separately. Changing one layer must identify that model and index. |
+| A4 | TODO | **P7 · Compare parameters and compute.** Align parent, backbone, head, embedding, shared weights, active experts, buffers, dtype and trace inputs. Qwen3-Embedding counts 7,567,295,488 and 8,188,515,328 must yield `scope_mismatch` across tasks. A one-parameter difference within the same scope must yield `mismatch`. |
+| A5 | TODO | **P8 · Extend coverage by family.** Add MoE, multimodal, embedding and encoder-decoder controls. Include missing components and unsupported tasks. Compare semantic paths only where graph evidence exists. A summary alone cannot prove wiring. |
+| A6 | TODO | **P8 · Qualify card-level reporting.** Summarize outcomes per card, field and family. Keep official context claims, release history, benchmarks and teaching diagrams tied to separate sources. Test that missing citations and skipped fields cannot raise verification coverage. Verify a read-only replay leaves content and site status unchanged. |
+
+Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for incompatible definitions, `conflict` for contradictory same-scope evidence, `insufficient_evidence` for missing proof, `unsupported` for an unavailable check and `not_applicable` for a field outside the model's task. Report all seven counts. A valid evidence file alone earns no matches.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

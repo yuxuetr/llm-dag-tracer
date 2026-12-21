@@ -68,11 +68,69 @@ class _Paths:
         return False
     return True
 
+  def norm_input(self, norm: OpNode) -> str | None:
+    pending = [norm]
+    seen, outside = set(), set()
+    while pending:
+      node = pending.pop()
+      if node.id in seen:
+        continue
+      seen.add(node.id)
+      if node.namespace != norm.namespace:
+        outside.add(node.id)
+      else:
+        pending.extend(self.parents(node))
+    return next(iter(outside)) if len(outside) == 1 else None
+
+  def residual(self, prefix: str) -> bool | None:
+    roles = (
+      "input_layernorm",
+      "self_attn.q_proj",
+      "self_attn.k_proj",
+      "self_attn.v_proj",
+      "self_attn.o_proj",
+      "post_attention_layernorm",
+      "mlp.gate_proj",
+      "mlp.up_proj",
+      "mlp.down_proj",
+    )
+    try:
+      pre, q, k, v, out, post, gate, up, down = [
+        self.by_weight[prefix + r + ".weight"] for r in roles
+      ]
+    except KeyError:
+      return None
+    if any(self.parents(n) != [pre] for n in (q, k, v)) or any(
+      self.parents(n) != [post] for n in (gate, up)
+    ):
+      return False
+    skip = self.norm_input(pre)
+    mid = self.norm_input(post)
+    if not skip or not mid:
+      return False
+
+    def adds(n, branch, bypass):
+      if n.op != "aten.add.Tensor":
+        return False
+      ids = set()
+      for parent in self.parents(n):
+        if parent.op == "aten.to.dtype" and parent.id != bypass and self.parents(parent):
+          parent = self.parents(parent)[0]
+        ids.add(parent.id)
+      return ids == {branch.id, bypass}
+
+    return adds(self.nodes[mid], out, skip) and any(adds(n, down, mid) for n in self.nodes.values())
+
 
 def check_paths(graph: GraphIR) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
   paths = _Paths(graph)
   return {
+    "pre_norm_residual": _status(
+      paths.residual(w.removesuffix("input_layernorm.weight"))
+      for w in paths.by_weight
+      if w.endswith(".input_layernorm.weight") and graph.model.model_type in {"qwen3", "llama"}
+    ),
     "qkv_rope": _status(
       paths.attention(w.removesuffix("q_proj.weight"))
       for w in paths.by_weight

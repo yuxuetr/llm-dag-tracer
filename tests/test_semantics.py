@@ -52,3 +52,24 @@ def test_qkv_and_rope(dense):
   assert check_paths(ir)["qkv_rope"] == "mismatch"
   ir.nodes.clear()
   assert check_paths(ir)["qkv_rope"] == "unsupported"
+
+
+def test_residual_and_norm(dense):
+  ir = dense.model_copy(deep=True)
+  for n in ir.nodes:
+    n.id = "renumbered_" + n.id
+    for t in n.inputs:
+      if t.source_node_id:
+        t.source_node_id = "renumbered_" + t.source_node_id
+  for e in ir.edges:
+    e.src_node = "renumbered_" + e.src_node
+    e.dst_node = "renumbered_" + e.dst_node
+  assert check_paths(ir)["pre_norm_residual"] == "match"
+  out = find(ir, "0.self_attn.o_proj.weight")
+  add = next(n for n in ir.nodes if any(t.source_node_id == out.id for t in n.inputs))
+  norm = find(ir, "0.input_layernorm.weight")
+  rewire(ir, add, 0, norm)
+  assert check_paths(ir)["pre_norm_residual"] == "mismatch"
+  ir = dense.model_copy(deep=True)
+  rewire(ir, find(ir, "0.mlp.up_proj.weight"), 0, find(ir, "0.input_layernorm.weight"))
+  assert check_paths(ir)["pre_norm_residual"] == "mismatch"

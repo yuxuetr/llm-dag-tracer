@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **0/34 engine tasks complete** (T146–T179), **0/6 consumer tasks complete** (A7–A12).
+**Progress** — **1/34 engine tasks complete** (T146–T179), **0/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -321,7 +321,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ### P9 · P0 · Config completeness
 
-- [ ] **T146** *(TODO)* Compare vocab_size, max_position_embeddings, activation and norm_eps against raw declarations for the selected component. Mutate each in the public Qwen3-8B report and localize one failure. Missing declarations stay unknown.
+- [x] **T146** *(DONE)* Compare vocab_size, max_position_embeddings, activation and norm_eps against raw declarations for the selected component. Mutate each in the public Qwen3-8B report and localize one failure. Missing declarations stay unknown. — Five tests passed, including all four isolated mutations.
 - [ ] **T147** *(TODO)* Check model_type, architectures, width and depth. Cover GPT aliases, nested text/vision and asymmetric encoder/decoder scopes. Detect conflicting aliases without borrowing sibling values.
 - [ ] **T148** *(TODO)* Compare attention heads, KV heads, head dimensions and dense FFN width. Check explicit dimensions and justified derivations separately, including MLA and GPT-2. Reject invalid dimensions.
 - [ ] **T149** *(TODO)* Compare RoPE base, scaling and rotary factors where declared. Cover per-attention settings, nulls and partial dictionaries. Keep configured limits distinct from advertised context.

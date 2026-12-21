@@ -437,7 +437,21 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
     for (j, &(ir, raw)) in group.iter().enumerate() {
       let tp = format!("{path}/traces/{j}");
       evidence[&tp] = known("graph", "trace");
-      let mut trace = json!({"mode":ir.trace.mode});
+      let mut trace = measurements(
+        &raw["trace"],
+        &[
+          "batch_size",
+          "seq_len",
+          "cache_len",
+          "granularity",
+          "export_strategy",
+        ],
+        &tp,
+        &mut evidence,
+      );
+      trace["mode"] = json!(ir.trace.mode);
+      trace["folded"] = json!(ir.layer_folding.folded);
+      evidence[format!("{tp}/folded")] = known("graph", "layer_folding.folded");
       for (key, specs) in [("inputs", &ir.inputs), ("outputs", &ir.outputs)] {
         if !specs.is_empty() {
           trace[key] = tensors(specs)?;
@@ -445,10 +459,35 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         }
       }
       trace["dtype"] = field(&[(ir, raw)], "dtype", &format!("{tp}/dtype"), &mut evidence);
-      trace["cache_len"] = raw["trace"]["cache_len"].clone();
-      if trace["cache_len"].is_null() {
-        evidence[format!("{tp}/cache_len")] = unknown("missing_trace_setting");
-      }
+      let compute_path = format!("{tp}/compute");
+      let mut compute = measurements(
+        &raw["summary"],
+        &[
+          "traced_flops",
+          "full_flops",
+          "traced_activation_bytes",
+          "full_activation_bytes",
+        ],
+        &compute_path,
+        &mut evidence,
+      );
+      // A zero-cost node could be an unsupported operator or a view. v1 cannot
+      // distinguish them, so avoid claiming exhaustive accounting in either case.
+      compute["coverage"] = json!(
+        if ir.summary.num_ops == 0 || compute["traced_flops"].is_null() {
+          "unknown"
+        } else if ir.nodes.iter().any(|node| node.kind == crate::NodeKind::Op
+          && (node.flops == 0 || node.repeat_count.is_none()))
+          || compute["full_flops"].is_null()
+        {
+          "partial"
+        } else {
+          "complete"
+        }
+      );
+      evidence[compute_path] = known("graph", "summary");
+      evidence[format!("{tp}/compute/coverage")] = known("derived", "nodes.flops");
+      trace["compute"] = compute;
       if let Some(kv) = &ir.summary.kv_cache {
         if ir.trace.mode != crate::TraceMode::Decode {
           return Err(invalid("cache growth requires decode"));

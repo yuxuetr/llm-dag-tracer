@@ -512,3 +512,57 @@ fn modes_share_one_inventory_and_missing_routing_stays_unknown() {
   d["summary"]["buffers"]["persistent_bytes"] = json!(128);
   assert!(export_evidence(&[d, g]).is_err());
 }
+
+#[test]
+fn measured_zero_and_unmeasured_compute_are_distinct() {
+  let mut g = graph("text", "prefill");
+  let p = "/components/0/traces/0/compute";
+  let legacy = export_evidence(&[g.clone()]).unwrap();
+  assert_eq!(
+    legacy["evidence"][format!("{p}/full_flops")]["state"],
+    "unknown"
+  );
+  g["summary"]["full_flops"] = json!(0);
+  let zero = export_evidence(&[g.clone()]).unwrap();
+  assert_eq!(zero.pointer(p).unwrap()["full_flops"], 0);
+  assert_eq!(zero.pointer(p).unwrap()["coverage"], "unknown");
+  g["nodes"] = json!([{"id":"matmul","kind":"op","op":"aten.mm.default","label":"mm","repeat_count":2,"flops":48,"activation_bytes":32}]);
+  let s = &mut g["summary"];
+  s["num_ops"] = json!(1);
+  s["num_nodes"] = json!(1);
+  s["op_counts"] = json!({"aten.mm.default":1});
+  for (key, n) in [
+    ("traced_flops", 48),
+    ("full_flops", 96),
+    ("traced_activation_bytes", 32),
+    ("full_activation_bytes", 64),
+  ] {
+    s[key] = json!(n);
+  }
+  let d = export_evidence(&[g]).unwrap();
+  assert_valid(&schema(), &d);
+  let c = d.pointer(p).unwrap();
+  assert_eq!(c["traced_flops"], 2 * 2 * 3 * 4);
+  assert_eq!(c["full_flops"], 2 * 2 * 3 * 4 * 2);
+  assert_eq!(c["full_activation_bytes"], 64);
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
+fn bloom_compute_has_execution_context() {
+  let g = upstream(
+    r#"{"model_type":"bloom","architectures":["BloomForCausalLM"],"hidden_size":64,"n_layer":2,"n_head":4,"vocab_size":256,"dtype":"float32"}"#,
+    TraceOptions {
+      seq_len: 8,
+      granularity: llm_dag_tracer_rs::Granularity::Aten,
+      ..Default::default()
+    },
+  );
+  let doc = export_evidence(&[g]).unwrap();
+  assert_valid(&schema(), &doc);
+  let trace = &doc["components"][0]["traces"][0];
+  assert_eq!(trace["seq_len"], 8);
+  assert_eq!(trace["granularity"], "aten");
+  assert_eq!(trace["compute"]["full_flops"], 1867776);
+  assert_eq!(trace["compute"]["coverage"], "partial");
+}

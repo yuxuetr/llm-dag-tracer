@@ -137,6 +137,7 @@
       "type": "object",
       "required": ["persistent_elements", "persistent_bytes", "non_persistent_elements", "non_persistent_bytes"],
       "properties": {
+        "router_bias_elements": {"$ref": "#/definitions/count"},
         "persistent_elements": {"$ref": "#/definitions/count"},
         "persistent_bytes": {"$ref": "#/definitions/count"},
         "non_persistent_elements": {"$ref": "#/definitions/count"},

@@ -266,6 +266,13 @@ fn component(c: &Value, path: &str) -> Check {
     );
   }
   let p = &c["parameters"];
+  let buffers = &p["buffers"];
+  if count(&buffers["router_bias_elements"]) > count(&buffers["persistent_elements"]) {
+    return fail(
+      &format!("{path}/parameters/buffers/router_bias_elements"),
+      "router bias exceeds persistent buffers",
+    );
+  }
   let unique = count(&p["unique"]);
   if let Some(b) = p["breakdown"].as_object()
     && b.values().map(count).sum::<u128>() != unique

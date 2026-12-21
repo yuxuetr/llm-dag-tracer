@@ -343,3 +343,9 @@ Coverage counts distinct models, applicable component fields and source
 availability separately. Repeated rows cannot increase coverage. Supply all
 expected model IDs to the Python `coverage` function to retain missing models
 in the denominator. For anonymous configs use the normalized digest.
+
+A component's optional `parameters.buffers.router_bias_elements` counts observed
+`model.layers.<index>.mlp.gate.e_score_correction_bias` buffers with one element
+per expert. The exporter expands representative layers and bounds the count by
+persistent elements. Missing evidence leaves this field absent. Other buffers
+cannot be substituted for the identified routing corrections.

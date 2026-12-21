@@ -878,3 +878,24 @@ fn parent_role_and_nested_component_diagnostics_follow_graphir_ids() {
     );
   }
 }
+
+#[test]
+fn count_only_named_router_buffers() {
+  let mut g = graph("text", "prefill");
+  g["model"]["model_type"] = json!("deepseek_v3");
+  g["model"]["num_experts"] = json!(256);
+  g["layer_folding"] = json!({"folded":true,"original_num_layers":61,"traced_num_layers":2,
+    "mappings":[{"traced_layer_idx":0,"archetype":"full_attention|dense","repeat_count":3,"original_layer_indices":[0,1,2]},
+    {"traced_layer_idx":1,"archetype":"full_attention|moe","repeat_count":58,"original_layer_indices":(3..61).collect::<Vec<_>>()}]});
+  g["summary"]["buffers"] = json!({"persistent_elements":14853,"persistent_bytes":59412,"non_persistent_elements":0,"non_persistent_bytes":0});
+  g["weights"] = json!([{"id":"w0","fqn":"model.layers.1.mlp.gate.e_score_correction_bias","kind":"buffer","shape":[256],"dtype":"float32","numel":256,"bytes":1024}]);
+  let mut doc = export_evidence(&[g.clone()]).unwrap();
+  let key = "/components/0/parameters/buffers/router_bias_elements";
+  assert_eq!(doc.pointer(key), Some(&json!(14848)));
+  *doc.pointer_mut(key).unwrap() = json!(15000);
+  assert!(llm_dag_tracer_rs::evidence::validate_evidence(&doc).is_err());
+  g["weights"][0]["shape"] = json!([16, 16]);
+  assert!(export_evidence(&[g.clone()]).is_err());
+  g["weights"][0]["fqn"] = json!("aux.bias");
+  assert!(export_evidence(&[g]).unwrap().pointer(key).is_none());
+}

@@ -210,6 +210,55 @@ fn measurements(raw: &Value, keys: &[&str], path: &str, evidence: &mut Value) ->
   out
 }
 
+fn router_bias_elements(ir: &GraphIr) -> Result<Option<u64>, TracerError> {
+  let Some(experts) = ir.model.num_experts.filter(|n| *n > 0) else {
+    return Ok(None);
+  };
+  let mut indices = BTreeSet::new();
+  for w in &ir.weights {
+    let Some(index) = w
+      .fqn
+      .strip_prefix("model.layers.")
+      .and_then(|name| name.strip_suffix(".mlp.gate.e_score_correction_bias"))
+      .and_then(|i| i.parse::<usize>().ok())
+    else {
+      continue;
+    };
+    if w.kind != crate::WeightKind::Buffer {
+      continue;
+    }
+    if w.shape != [experts as i64]
+      || w.numel != experts as u64
+      || index >= ir.layer_folding.traced_num_layers
+    {
+      return Err(invalid("invalid router bias geometry"));
+    }
+    indices.insert(index);
+  }
+  if indices.is_empty() {
+    return Ok(None);
+  }
+  let layers = if ir.layer_folding.folded {
+    let mut depth = 0;
+    for i in indices {
+      let mapping = ir
+        .layer_folding
+        .mappings
+        .iter()
+        .find(|m| m.traced_layer_idx == i && m.stack_and_kind().0.is_empty())
+        .ok_or_else(|| invalid("router bias lacks a layer mapping"))?;
+      depth += mapping.repeat_count;
+    }
+    depth
+  } else {
+    indices.len()
+  };
+  let elements = (layers as u64)
+    .checked_mul(experts as u64)
+    .ok_or_else(|| invalid("router bias count overflow"))?;
+  Ok(Some(elements))
+}
+
 fn inventory(group: &Group<'_>, path: &str, evidence: &mut Value) -> Result<Value, TracerError> {
   evidence[path] = known("framework_model", "summary");
   let mut out = json!({"unique":group[0].0.summary.full_param_count});
@@ -240,6 +289,22 @@ fn inventory(group: &Group<'_>, path: &str, evidence: &mut Value) -> Result<Valu
     } else if key.starts_with("active_") {
       out[key] = Value::Null;
       evidence[pointer] = unknown("activity_unavailable");
+    }
+  }
+  if out["buffers"].is_object() {
+    let mut counts = BTreeSet::new();
+    for (ir, _) in group {
+      if let Some(n) = router_bias_elements(ir)? {
+        counts.insert(n);
+      }
+    }
+    if counts.len() > 1 {
+      return Err(invalid("conflicting router bias counts"));
+    }
+    if let Some(n) = counts.first() {
+      out["buffers"]["router_bias_elements"] = json!(n);
+      evidence[format!("{path}/buffers/router_bias_elements")] =
+        known("derived", "weights.e_score_correction_bias");
     }
   }
   let mut aliases = BTreeSet::new();

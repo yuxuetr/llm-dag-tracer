@@ -259,13 +259,13 @@ Keep downstream work outside the engine's completion count. Once T131 passes, de
 
 ## Model Evidence v1 — Public protocol and offline consumers
 
-**Progress** — T131 passed. **0/14 engine tasks complete** (T132–T145). Start with T132. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
+**Progress** — T131 passed. **1/14 engine tasks complete** (T132–T145). Start with T133. The [design draft](docs/model-evidence-v1.md) defines the boundary. The commands in the draft are proposed interfaces. The six external tasks below have their own count.
 
 **Execution order** — Complete P1–P5 in order, one tested change per task. Start each check with a failing case and an independent passing control. Use [pinned public configs](tests/fixtures/upstream), [upstream references](tests/test_upstream.py) and small synthetic headers. Keep the public tests offline and independent of private code, cards and weight payloads. Reuse the T131 checks and the [two-environment procedure](calibration/verification.md) above. Record the actual revision for the optional read-only `$HOME/build/google-ai/transformers` checkout.
 
 ### P1 — Fix the field meanings against real inputs
 
-- [ ] **T132** *(TODO)* **Pin an independent field and source matrix.** Extend the draft with a table of output pointer, GraphIR input, unit, scope, requiredness, origin and missing-value rule. Start with Qwen3-8B text decode, Qwen3-Embedding with and without pooling, and a hybrid cache. Check each expectation against config keys, explicit upstream classes or cache tensors. Identify facts unavailable from GraphIR. A missing header must leave weight evidence absent and an inferred class must stay distinguishable from a declaration.
+- [x] **T132** *(DONE)* **Pin an independent field and source matrix.** Extend the draft with a table of output pointer, GraphIR input, unit, scope, requiredness, origin and missing-value rule. Start with Qwen3-8B text decode, Qwen3-Embedding with and without pooling, and a hybrid cache. Check each expectation against config keys, explicit upstream classes or cache tensors. Identify facts unavailable from GraphIR. A missing header must leave weight evidence absent and an inferred class must stay distinguishable from a declaration. — 35 field groups and 6 upstream controls passed offline.
 
 ### P2 — Define a portable JSON contract
 

@@ -317,6 +317,28 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 
 ## Calibration, Sweep & Examples
 
+### Offline configuration and counting gate
+
+The 20 public probes in [test_upstream.py](tests/test_upstream.py) use
+[pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers
+classes on the meta device. Each probe checks the class, output shape and exact
+parameter count against a folded trace at batch 1, sequence length 8. The same
+20 inputs with a deliberately unsupported head must fail separately.
+
+```sh
+HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_upstream.py \
+  -k 'public_config_logits or shared_seq2seq_inventory or (declared_task_matches_reference and electra)'
+HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_upstream.py -k public_config_rejects_wrong_head
+```
+
+The locked 5.26.0 and source 5.28.0.dev0 (`810061e9`) runs agreed on all
+20 cases. BART's reference uses eager attention to avoid reading data from a
+meta mask. The 17 vocabulary-head cases include causal and masked language
+models. ELECTRA uses discriminator logits. BART and T5 check both stacks and
+the shared parent count. These checks require no network or weight payloads.
+
+### CLI and live calibration
+
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).
 - **Live Hugging Face & ModelScope golden calibration**: [`scripts/calibrate.py`](scripts/calibrate.py) runs the compiled Rust `llm-dag-tracer` binary (`--json-summary` + `validate --strict-static --strict-export --strict-weights`, with transient-network `--retries 1`) against versioned baselines in [`calibration/hf_matrix.json`](calibration/hf_matrix.json) (`38` public HF cases / `65` graphs across LLM, Seq2Seq, VLM, LoRA, Audio, Image/Video/Audio Diffusion, VLA, and 9 LeRobot policies, `2` live GGUF/JAX negative checks, `7` opt-in ModelScope cases / `20` positive graphs incl. `FLUX.1-schnell` & `stable-audio-open-1.0` + `1` missing-`model_type` negative check, and `4` locked HF gated cases / `17` graphs):
   ```bash

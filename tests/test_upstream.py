@@ -11,7 +11,93 @@ import transformers as tf
 FIXTURES = Path(__file__).parent / "fixtures" / "upstream"
 
 # https://huggingface.co/{repo}/resolve/{revision}/config.json
+# The Phi-3 fixture normalizes upstream CRLF to LF before hashing.
 SOURCES = {
+  "mistral-7b-v0.1": (
+    "mistralai/Mistral-7B-v0.1",
+    "27d67f1b5f57dc0953326b2601d68371d40ea8da",
+    "cf25cdf4719f181d1d1d371973285d9afe9afde0d0c6a6fd48de857555ce1e0d",
+  ),
+  "phi-3-mini-4k-instruct": (
+    "microsoft/Phi-3-mini-4k-instruct",
+    "f39ac1d28e925b323eae81227eaba4464caced4e",
+    "93b8ac65a3a142a33d492fdfc14461d86aa6e8c7701f188a0f42d8daa74346af",
+  ),
+  "qwen2.5-0.5b": (
+    "Qwen/Qwen2.5-0.5B",
+    "060db6499f32faf8b98477b0a26969ef7d8b9987",
+    "479dcf0c5286339e41ad3992cd08ae88a467c4187587936248e2b7c96283484b",
+  ),
+  "bert-large-uncased": (
+    "google-bert/bert-large-uncased",
+    "6da4b6a26a1877e173fca3225479512db81a5e5b",
+    "f9a38c9ffa369f288c3206d0bf352dfed11d7bdee93aa5b2de6d7fdc7bff7871",
+  ),
+  "bloom-560m": (
+    "bigscience/bloom-560m",
+    "ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971",
+    "5a255f97efaea3c0dabef5e743d2dd969cf1f733a9c5fd6ef41a42c1aae822e9",
+  ),
+  "distilbert-base-uncased": (
+    "distilbert/distilbert-base-uncased",
+    "12040accade4e8a0f71eabdb258fecc2e7e948be",
+    "69c94b0222d5d1f4b0ad027ca7416cdafb98378cbbb8305d0bf47c9365c60c83",
+  ),
+  "falcon-7b": (
+    "tiiuae/falcon-7b",
+    "ec89142b67d748a1865ea4451372db8313ada0d8",
+    "ef0b96fb53bf7627eb115138bdfd36edb5661891816546f41ed91fb80f19ab31",
+  ),
+  "gpt-j-6b": (
+    "EleutherAI/gpt-j-6b",
+    "47e169305d2e8376be1d31e765533382721b2cc1",
+    "9328fc6e157f344fbbcd8c605a876c1fe2f7441a40a00c3046f4e8f99ab619e6",
+  ),
+  "gpt-neo-125m": (
+    "EleutherAI/gpt-neo-125m",
+    "21def0189f5705e2521767faed922f1f15e7d7db",
+    "dace197ce91788731063527367b0a6766d7d3a4ab72c671fabf16dbbf9037e16",
+  ),
+  "gpt-neox-20b": (
+    "EleutherAI/gpt-neox-20b",
+    "c292233c833e336628618a88a648727eb3dff0a7",
+    "0c13687d6cfccbe23d0cc980a31605c180e3e93145bfc0192468f0e37cc418be",
+  ),
+  "gpt2-xl": (
+    "openai-community/gpt2-xl",
+    "15ea56dee5df4983c59b2538573817e1667135e2",
+    "be48115d52314bc27327e160bf10197760db02ea689d10adb24db4102edf7a8a",
+  ),
+  "mamba-130m-hf": (
+    "state-spaces/mamba-130m-hf",
+    "1e76775f628fbf1350fbe4dbb3d971ba64af25a1",
+    "784825b6b6cdde47a1602278db0e66d6764169af4a8e662404701bc636a2686a",
+  ),
+  "opt-1.3b": (
+    "facebook/opt-1.3b",
+    "3f5c25d0bc631cb57ac65913f76e22c2dfb61d62",
+    "f1aaceefb7d34d346e9b0400d95fdb4970567bcbe1d4aba1068c5402099b644f",
+  ),
+  "opt-125m": (
+    "facebook/opt-125m",
+    "27dcfa74d334bc871f3234de431e71c6eeba5dd6",
+    "54162c9cd0377110df1859dfabebb106fc0988c8aadb88207ce1ee0d34985df6",
+  ),
+  "opt-350m": (
+    "facebook/opt-350m",
+    "08ab08cc4b72ff5593870b5d527cf4230323703c",
+    "3ec75df0e166476e342cf95226ba775d8155449a7b1e430728b3ca26b425e4ab",
+  ),
+  "phi-2": (
+    "microsoft/phi-2",
+    "810d367871c1d460086d9f82db8696f2e0a0fcd0",
+    "fbd955b298fdbd35fb81b3350a0d68d12616da7b7e9d81397ef632038ccc1111",
+  ),
+  "pythia-70m": (
+    "EleutherAI/pythia-70m",
+    "a39f36b100fe8a5377810d56c3f4789b9c53ac42",
+    "002050231a9b1ec3ac77aa6b9b3bbdc4d923f4068a7dd33b8da72a9bd6ad9a43",
+  ),
   "qwen4-35b-a3b": (
     "Qwen/Qwen4-35B-A3B",
     "c93e56b88723044caa5fb44d752795e41f7a0cc8",
@@ -110,6 +196,66 @@ def public_config(name: str) -> dict:
   raw = (FIXTURES / f"{name}.json").read_bytes()
   assert hashlib.sha256(raw).hexdigest() == digest, f"{repo}@{revision}"
   return json.loads(raw)
+
+
+# The remaining three public probes have distinct output or component contracts.
+# ELECTRA is covered by test_declared_task_matches_reference, BART and T5 by
+# test_shared_seq2seq_inventory. All counts here come from full upstream models.
+LOGIT_PROBES = [
+  ("gpt-j-6b", tf.GPTJForCausalLM, 50_400, 6_050_882_784),
+  ("gpt-neo-125m", tf.GPTNeoForCausalLM, 50_257, 125_198_592),
+  ("gpt-neox-20b", tf.GPTNeoXForCausalLM, 50_432, 20_554_567_680),
+  ("pythia-70m", tf.GPTNeoXForCausalLM, 50_304, 70_426_624),
+  ("qwen2.5-0.5b", tf.Qwen2ForCausalLM, 151_936, 494_032_768),
+  ("bloom-560m", tf.BloomForCausalLM, 250_880, 559_214_592),
+  ("distilbert-base-uncased", tf.DistilBertForMaskedLM, 30_522, 66_985_530),
+  ("opt-1.3b", tf.OPTForCausalLM, 50_272, 1_315_758_080),
+  ("opt-125m", tf.OPTForCausalLM, 50_272, 125_239_296),
+  ("opt-350m", tf.OPTForCausalLM, 50_272, 331_196_416),
+  ("bert-large-uncased", tf.BertForMaskedLM, 30_522, 335_174_458),
+  ("phi-3-mini-4k-instruct", tf.Phi3ForCausalLM, 32_064, 3_821_079_552),
+  ("phi-2", tf.PhiForCausalLM, 51_200, 2_779_683_840),
+  ("mistral-7b-v0.1", tf.MistralForCausalLM, 32_000, 7_241_732_096),
+  ("gpt2-xl", tf.GPT2LMHeadModel, 50_257, 1_557_611_200),
+  ("mamba-130m-hf", tf.MambaForCausalLM, 50_280, 129_135_360),
+  ("falcon-7b", tf.FalconForCausalLM, 65_024, 6_921_720_704),
+]
+
+
+@pytest.mark.parametrize("name,cls,vocab,count", LOGIT_PROBES)
+def test_public_config_logits(name, cls, vocab, count) -> None:
+  from llm_dag_tracer import trace_model
+
+  cfg = cls.config_class.from_dict(public_config(name))
+  with torch.device("meta"), torch.no_grad():
+    model = cls(cfg).eval()
+    model.tie_weights()
+    logits = model(input_ids=torch.ones((1, 8), dtype=torch.long)).logits
+    assert tuple(logits.shape) == (1, 8, vocab)
+    assert sum(p.numel() for p in model.parameters()) == count
+
+  ir = trace_model(FIXTURES / f"{name}.json", seq_len=8, enrich=False)
+  assert ir.model.resolved_class == cls.__name__
+  assert ir.model.num_hidden_layers == cfg.num_hidden_layers
+  assert ir.model.hidden_size == cfg.hidden_size
+  assert ir.model.vocab_size == vocab
+  assert [(o.name, tuple(o.shape)) for o in ir.outputs] == [("logits", tuple(logits.shape))]
+  assert ir.summary.full_param_count == count
+  assert ir.summary.param_breakdown.total() == count
+
+
+@pytest.mark.parametrize(
+  "name",
+  [case[0] for case in LOGIT_PROBES] + ["electra-base-discriminator", "bart-base", "t5-small"],
+)
+def test_public_config_rejects_wrong_head(name: str) -> None:
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = public_config(name)
+  raw["architectures"] = ["WrongHead"]
+  component = "decoder" if name in ("bart-base", "t5-small") else "text"
+  with pytest.raises(ValueError, match="WrongHead"):
+    prepare_meta_model(raw, component=component)
 
 
 @pytest.mark.parametrize("name,cls,role,shape,count,key,weight_shape", REFERENCES)
@@ -589,9 +735,15 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
   from llm_dag_tracer import to_model_explorer_collection, trace_components
 
   raw = public_config(name)
-  with torch.device("meta"):
-    model = cls(cls.config_class.from_dict(raw.copy()))
+  with torch.device("meta"), torch.no_grad():
+    # BART's SDPA fast path reads mask values, unavailable on meta.
+    cfg = cls.config_class.from_dict(raw.copy())
+    cfg._attn_implementation = "eager"
+    model = cls(cfg).eval()
     model.tie_weights()
+    ids = torch.ones((1, 8), dtype=torch.long)
+    result = model(input_ids=ids, decoder_input_ids=ids)
+    assert tuple(result[output].shape) == (1, 8, width)
   assert model.get_encoder().embed_tokens.weight is model.get_decoder().embed_tokens.weight
   assert sum(p.numel() for p in model.parameters()) == unique
   enc_count = sum(p.numel() for p in model.get_encoder().parameters())
@@ -603,6 +755,12 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
   )
   for fold in (True, False):
     enc, dec = trace_components(raw, seq_len=8, fold_layers=fold, enrich=False)
+    assert enc.model.resolved_class == (
+      "T5EncoderModel" if cls is tf.T5ForConditionalGeneration else type(model.get_encoder()).__name__
+    )
+    assert [(o.name, o.shape) for o in enc.outputs] == [
+      ("last_hidden_state", list(result.encoder_last_hidden_state.shape))
+    ]
     assert dec.model.resolved_class == cls.__name__
     assert {o.name: o.shape for o in dec.outputs} == {output: [1, 8, width]}
     assert enc.summary.full_param_count == enc_count

@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import subprocess
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -453,8 +454,31 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
       observed["vision"] == vision and observed["text"] == text and vision + text + head == parent
     )
     status = "match" if aligned else "mismatch"
+  # The text tower caches uncompressed K and V. Its output says nothing
+  # about visual token placement or whether the parent LM head ran.
+  text_cache = {"status": "unknown"}
+  for component in doc["components"]:
+    if component["id"] != "text":
+      continue
+    for trace in component.get("traces", []):
+      if trace["mode"] != "decode":
+        continue
+      cache = trace.get("cache") or {}
+      ordered = cache.get("per_layer_elems_per_token")
+      expected = [
+        layer.self_attn.k_proj.out_features + layer.self_attn.v_proj.out_features
+        for layer in model.model.language_model.layers
+      ]
+      indices = []
+      if ordered is not None:
+        indices = [i for i, (e, o) in enumerate(zip_longest(expected, ordered)) if e != o]
+      fixed = cache.get("fixed_state_bytes")
+      state = "unknown" if fixed is None else "match" if fixed == 0 else "mismatch"
+      outcome = "mismatch" if indices or state == "mismatch" else state if ordered else "unknown"
+      text_cache = {"status": outcome, "indices": indices, "fixed_state": state}
   return {
     "status": status,
+    "text_cache": text_cache,
     "parent": parent,
     "text": text,
     "vision": vision,
@@ -633,6 +657,14 @@ def evaluate(
     failures.add("task:" + result["task"]["requested"])
   if (result.get("multimodal") or {}).get("status") == "mismatch":
     failures.add("component_inventory")
+  cache = (result.get("multimodal") or {}).get("text_cache")
+  if cache and (
+    cache["status"] == "mismatch"
+    or (
+      strict and "decode" in modes and result["component"] == "text" and cache["status"] != "match"
+    )
+  ):
+    failures.add("text_cache")
   if result["checkpoint"]["status"] in {"conflict", "mismatch"}:
     failures.add("checkpoint")
   if strict:

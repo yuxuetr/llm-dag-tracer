@@ -570,6 +570,27 @@ def test_invalid_alias_map_is_input_error():
     verify.read_json_unique(b'{"norm_eps":1e999}')
 
 
+def test_vl_cache_checks_each_logical_layer():
+  from test_upstream import public_config
+
+  cfg = public_config("qwen2-5-vl-72b")
+  cache = {"per_layer_elems_per_token": [2048] * 80, "fixed_state_bytes": 0}
+  trace = {"mode": "decode", "cache": cache}
+  doc = {"components": [{"id": "text", "traces": [trace]}]}
+
+  def check():
+    return verify.qwen_vl_inventory(cfg, doc)["text_cache"]
+
+  assert check()["status"] == "match"
+  cache["per_layer_elems_per_token"][47] += 1
+  assert check() == {"status": "mismatch", "indices": [47], "fixed_state": "match"}
+  cache["per_layer_elems_per_token"][47] -= 1
+  cache["fixed_state_bytes"] = 1
+  assert check()["status"] == "mismatch"
+  trace["mode"] = "prefill"
+  assert check()["status"] == "unknown"
+
+
 def test_qwen_vl_merger_is_in_vision_count():
   from test_upstream import public_config
 

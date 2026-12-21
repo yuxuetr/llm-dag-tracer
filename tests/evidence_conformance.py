@@ -28,7 +28,7 @@ def graphs(name: str, directory: Path) -> list[GraphIR]:
   if name in ("qwen3-8b", "gpt2-xl"):
     config["_name_or_path"] = SOURCES[name][0]
   result = [trace_model(config, seq_len=8, enrich=False)]
-  if name == "qwen3-8b":
+  if name in ("qwen3-8b", "qwen2-5-vl-72b"):
     result.append(trace_model(config, mode="decode", cache_len=13, enrich=False))
   return result
 
@@ -435,6 +435,34 @@ def check_inventory(name: str, doc: dict) -> int:
   return len(params)
 
 
+def check_vl_decode(binary: Path, doc: dict, prefill_only: dict) -> None:
+  from llm_dag_tracer.verify import evaluate
+
+  config = (Path(__file__).parent / "fixtures/upstream" / "qwen2-5-vl-72b.json").read_bytes()
+
+  def verify_decode(document):
+    result = verify_sources(config, document, "text")
+    return evaluate(result, strict=True, modes=("decode",))
+
+  assert verify_decode(doc)["passed"]
+  decode, prefill = doc["components"][0]["traces"]
+  assert decode["mode"] == "decode" and prefill["mode"] == "prefill"
+  assert len(doc["components"][0]["layers"]) == 80
+  changed = deepcopy(doc)
+  cache = changed["components"][0]["traces"][0]["cache"]
+  cache["per_layer_elems_per_token"][47] += 1
+  cache["total_elems_per_token"] += 1
+  cache["total_bytes_per_token"] += 2
+  subprocess.run(
+    [binary, "evidence", "validate", "-"],
+    input=json.dumps(changed).encode(),
+    check=True,
+    capture_output=True,
+  )
+  assert verify_decode(changed)["failures"] == ["text_cache"]
+  assert "mode:decode" in verify_decode(prefill_only)["failures"]
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -449,6 +477,8 @@ def replay(binary: Path, output: Path) -> Counter[str]:
         path.write_text(graph.model_dump_json())
         files.append(path)
       raw = export(files)
+      if name == "qwen2-5-vl-72b":
+        check_vl_decode(binary, json.loads(raw), json.loads(export(files[:1])))
       assert raw == export(files[::-1]), name
       assert not any(s in raw for s in (temp.encode(), b"/Users/", b"/private/", b"hf_", b"sk-")), (
         name

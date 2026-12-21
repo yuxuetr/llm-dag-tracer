@@ -413,6 +413,41 @@ def test_qwen3_decode_evidence_sources() -> None:
   assert inferred.config_sources["resolved_class"] == "inferred"
 
 
+def test_vl_text_decode_matches_full_parent_cache() -> None:
+  from llm_dag_tracer import trace_model
+
+  raw = public_config("qwen2-5-vl-72b")
+  with torch.device("meta"):
+    parent = tf.Qwen2_5_VLForConditionalGeneration(tf.Qwen2_5_VLConfig.from_dict(raw.copy()))
+    text = parent.model.language_model.eval().bfloat16()
+  for length in (5, 13):
+    with torch.device("meta"), torch.no_grad():
+      out = text(input_ids=torch.ones((1, length), dtype=torch.long), use_cache=True)
+    layers = out.cache.layers
+    assert len(layers) == 80
+    ir = trace_model(raw, component="text", mode="decode", cache_len=length, enrich=False)
+    assert ir.model.resolved_class == type(text).__name__
+    assert ir.outputs[0].name == "last_hidden_state"
+    summary = ir.summary.kv_cache
+    sizes = [(layer.keys.numel() + layer.values.numel()) // length for layer in layers]
+    assert summary.per_layer_elems_per_token == sizes == [2048] * 80
+    assert summary.total_elems_per_token == sum(sizes)
+    assert summary.fixed_state_bytes == 0
+    assert sum(layer.keys.nbytes + layer.values.nbytes for layer in layers) == (
+      summary.total_bytes_per_token * length
+    )
+    for mapping in ir.layer_folding.mappings:
+      for index in mapping.original_layer_indices:
+        for kind in ("key", "value"):
+          cache = getattr(layers[index], kind + "s")
+          name = f"{kind}_{mapping.traced_layer_idx}"
+          past = next(t for t in ir.inputs if t.name == "past_" + name)
+          present = next(t for t in ir.outputs if t.name == "present_" + name)
+          assert past.shape == list(cache.shape) == [1, 8, length, 128]
+          assert present.shape == [1, 8, length + 1, 128]
+          assert past.dtype == present.dtype == "bfloat16" and cache.dtype == torch.bfloat16
+
+
 def write_sentence_repo(root: Path, name: str, mode: str) -> None:
   """Pinned public backbone config, minimal declarative pipeline, no executable files."""
   data = public_config(name)

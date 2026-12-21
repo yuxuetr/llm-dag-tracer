@@ -309,7 +309,7 @@ Only comparable fields can yield `match` or `mismatch`. Use `scope_mismatch` for
 
 ## P9–P14 — Independent verification after Model Evidence v1
 
-**Progress** — **11/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
+**Progress** — **12/34 engine tasks complete** (T146–T179), **2/6 consumer tasks complete** (A7–A12).
 
 ### Design and acceptance
 
@@ -335,7 +335,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 - [x] **T154** *(DONE)* Inspect local Safetensors headers and index entries without loading payloads. Bound reads, validate shard membership and offsets, and reject truncated metadata or duplicate tensors. — 102 tests and nine archived headers passed. Truncation, duplicate entries, wrong shards and invalid spans rejected.
 - [x] **T155** *(DONE)* Compare names, shapes and dtype with independent expected tensors. Check real archived headers and synthetic missing, transposed and mixed precision controls. — 21 tests passed. Two archived headers matched 1,287 framework parameters, with three extra names retained separately.
 - [x] **T156** *(DONE)* Reconcile storage bytes, aliases, unique parameters, buffers and quantization auxiliaries by scope. Exercise partial coverage and a wrong byte count. — 22 tests passed. A one-byte error fails and partial headers leave unique counts unknown.
-- [ ] **T157** *(TODO)* Replay config, framework and checkpoint evidence together. Preserve contradictions, report unavailable sources, and document reproducible offline verification without promoting unobserved weights.
+- [x] **T157** *(DONE)* Replay config, framework and checkpoint evidence together. Preserve contradictions, report unavailable sources, and document reproducible offline verification without promoting unobserved weights. — 23 tests passed. All 17 pilot components bound to archived inputs, 226 matches and 63 unknowns. No promotion of absent checkpoints.
 
 ### P11 · P0 · Strict checks and coverage
 

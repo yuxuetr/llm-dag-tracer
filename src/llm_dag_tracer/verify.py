@@ -358,6 +358,7 @@ def compare_header(
     _MAX_SAFETENSORS_HEADER_BYTES,
     _is_quant_aux_key,
     _parse_safetensors_header_bytes,
+    header_inventory_sha256,
   )
   from llm_dag_tracer.schema import _DTYPE_BYTES, normalize_safetensors_dtype, tensor_numel
 
@@ -408,6 +409,7 @@ def compare_header(
   complete = not issues and matched > 0
   return {
     "matched": matched,
+    "header_sha256": header_inventory_sha256(tensors),
     "issues": issues,
     "storage_bytes": sum(t.nbytes for t in tensors.values()),
     "unique_params": sum(tensor_numel(tensors[k].shape) for k in parameters - aliases.keys())
@@ -511,6 +513,9 @@ def verify_sources(
       raise ValueError("missing or wrong pinned header digest")
     if spec.get("component") != component:
       raise ValueError("header component mismatch")
+    for key in ("model_id", "revision"):
+      if key in spec and spec[key] != lock[key]:
+        raise ValueError(f"header {key} mismatch")
     expected = spec.get("tensors")
     if not isinstance(expected, dict) or not expected:
       raise ValueError("expected stored tensor inventory")
@@ -526,6 +531,11 @@ def verify_sources(
     checkpoint = compare_header(
       header, expected, aliases=spec.get("aliases"), buffers=set(spec.get("buffers", []))
     )
+    for trace in item["traces"]:
+      weights = trace.get("weights", {})
+      observed = weights.get("header_sha256")
+      if weights.get("all_shards_parsed") and observed and observed != checkpoint["header_sha256"]:
+        raise ValueError(f"header inventory mismatch for {component}/{trace['mode']}")
     unique = item.get("parameters", {}).get("unique")
     checkpoint["framework_unique"] = unique
     checkpoint["status"] = "unknown"

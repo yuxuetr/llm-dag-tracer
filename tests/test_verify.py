@@ -378,6 +378,64 @@ def test_source_combination(pair):
     check()
 
 
+def test_header_scope_and_graph_inventory_are_bound_per_mode(pair):
+  import hashlib
+
+  cfg, doc = pair
+  raw = json.dumps(cfg).encode()
+  revision = "a" * 40
+  doc["identity"]["source_revision"] = revision
+  header = b'{"w":{"shape":[2],"dtype":"F32","data_offsets":[0,8]}}'
+  inventory = hashlib.sha256(b'["w","float32",[2],8]\n').hexdigest()
+  spec = {
+    "component": "text",
+    "sha256": hashlib.sha256(header).hexdigest(),
+    "tensors": {"w": [[2], "F32"]},
+    "revision": revision,
+  }
+  lock = {
+    "model_id": doc["identity"]["model_id"],
+    "revision": revision,
+    "raw_sha256": hashlib.sha256(raw).hexdigest(),
+    "header": spec,
+  }
+  text = doc["components"][0]
+  text["parameters"]["unique"] = 2
+  weights = {"status": "legacy", "header_sha256": inventory, "all_shards_parsed": True}
+  text["traces"] = [{"mode": m, "weights": weights.copy()} for m in ("prefill", "decode")]
+  vision_header = b'{"v":{"shape":[2],"dtype":"BF16","data_offsets":[0,4]}}'
+  vision_inventory = hashlib.sha256(b'["v","bfloat16",[2],4]\n').hexdigest()
+  vision_spec = {
+    "component": "vision",
+    "sha256": hashlib.sha256(vision_header).hexdigest(),
+    "tensors": {"v": [[2], "BF16"]},
+  }
+  doc["components"].append(
+    dict(
+      text,
+      id="vision",
+      traces=[{"mode": "prefill", "weights": dict(weights, header_sha256=vision_inventory)}],
+    )
+  )
+
+  def check(**changes):
+    return verify.verify_sources(raw, doc, "text", {**lock, "header": {**spec, **changes}}, header)
+
+  assert check()["checkpoint"]["status"] == "matched_inventory"
+  vision = verify.verify_sources(raw, doc, "vision", dict(lock, header=vision_spec), vision_header)
+  assert vision["checkpoint"]["status"] == "matched_inventory"
+  assert vision["checkpoint"]["header_sha256"] == vision_inventory
+  for key, value in [("revision", "b" * 40), ("model_id", "other/repo"), ("component", "vision")]:
+    with pytest.raises(ValueError, match=key):
+      check(**{key: value})
+  for trace in text["traces"]:
+    trace["weights"]["header_sha256"] = vision_inventory
+    with pytest.raises(ValueError, match=trace["mode"]):
+      check()
+    trace["weights"]["header_sha256"] = inventory
+  assert verify.verify_sources(raw, doc, "text", lock)["checkpoint"]["status"] == "absent"
+
+
 def test_required_trace_and_fields(pair):
   cfg, doc = pair
   raw = json.dumps(cfg).encode()

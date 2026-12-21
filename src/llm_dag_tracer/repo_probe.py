@@ -862,6 +862,15 @@ def format_unsupported_repo_error(probe: RepoProbeResult) -> str:
   return f"'{probe.source}' does not contain a recognizable Hugging Face config.json."
 
 
+def header_inventory_sha256(tensors: dict[str, _RawTensorHeader]) -> str | None:
+  """Fingerprint observed geometry independently of paths, offsets and shard order."""
+  digest = hashlib.sha256()
+  for name, hdr in sorted(tensors.items()):
+    record = json.dumps([name, hdr.dtype, hdr.shape, hdr.nbytes], separators=(",", ":"))
+    digest.update((record + "\n").encode())
+  return digest.hexdigest() if tensors else None
+
+
 def _parse_safetensors_header_bytes(
   header_bytes: bytes,
   *,
@@ -1826,13 +1835,8 @@ def audit_safetensors_against_ir(
     for layer_idx, grp_label in sorted(extra_group_tensors.keys())
   ]
 
-  # A digest of observed header geometry, independent of host paths and shard order.
-  header_digest = hashlib.sha256()
-  for name, hdr in sorted(raw.tensors.items()):
-    record = json.dumps([name, hdr.dtype, hdr.shape, hdr.nbytes], separators=(",", ":"))
-    header_digest.update((record + "\n").encode())
   return SafetensorsAudit(
-    header_sha256=header_digest.hexdigest() if raw.tensors else None,
+    header_sha256=header_inventory_sha256(raw.tensors),
     sharded=raw.sharded,
     num_shards=raw.num_shards,
     parsed_shards=raw.parsed_shards,

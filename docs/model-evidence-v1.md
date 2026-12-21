@@ -326,6 +326,15 @@ to its canonical stored name. List persistent buffer names in `buffers`.
 Build the inventory from the unfolded meta model and known storage layout.
 Do not generate expectations from the header under test.
 
+The header inherits the lock's repository and revision. If its own
+`model_id` or `revision` is present, it must agree. Verify each component
+with its own header. The raw header hash binds the supplied bytes. The
+separate `header_sha256` covers sorted tensor names, normalized dtypes,
+shapes and byte sizes. Each fully parsed inventory digest recorded for
+that component must agree across prefill, decode and the supplied header.
+Partial observations cannot establish this equality. Omitting the header
+keeps the independent checkpoint comparison absent.
+
 The report separates physical storage, buffer bytes, quantization auxiliaries
 and unique parameter elements. Missing tensors and extra names prevent a
 complete inventory. A matched inventory verifies only the supplied metadata

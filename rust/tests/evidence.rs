@@ -164,6 +164,23 @@ fn complete_header_digests_must_agree_within_a_component() {
     }});
   }
   assert!(export_evidence(&[a.clone(), b.clone()]).is_ok());
+  let mut vision = a.clone();
+  vision["model"]["component"] = json!("vision");
+  vision["enrichment"]["safetensors"]["header_sha256"] = json!("c".repeat(64));
+  let mixed = export_evidence(&[vision.clone(), a.clone(), b.clone()]).unwrap();
+  let components = mixed["components"].as_array().unwrap();
+  for component in components {
+    let expected = if component["id"] == "vision" {
+      "c"
+    } else {
+      "b"
+    };
+    for trace in component["traces"].as_array().unwrap() {
+      assert_eq!(trace["weights"]["header_sha256"], expected.repeat(64));
+    }
+  }
+  vision["model"]["source_revision"] = json!("e".repeat(40));
+  assert!(export_evidence(&[a.clone(), vision]).is_err());
   b["enrichment"]["safetensors"]["header_sha256"] = json!("c".repeat(64));
   assert!(export_evidence(&[a, b]).is_err());
 }

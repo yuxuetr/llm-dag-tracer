@@ -56,6 +56,55 @@ def _unique_param_count(module: torch.nn.Module) -> int:
   return total
 
 
+@pytest.mark.parametrize(
+  "name,stages,count,head_width",
+  [
+    ("resnet50", ("maxpool", "layer1", "layer2", "layer3", "layer4"), 25_557_032, 2048),
+    (
+      "vgg16",
+      ("features.4", "features.9", "features.16", "features.23", "features.30"),
+      138_357_544,
+      4096,
+    ),
+  ],
+)
+def test_torchvision_stages_and_classifier(name, stages, count, head_width):
+  models = pytest.importorskip("torchvision.models")
+  constructor = getattr(models, name)
+  with torch.device("meta"):
+    pixels = torch.empty(1, 3, 224, 224)
+    reference = constructor(weights=None).eval()
+  assert _unique_param_count(reference) == count
+  shapes = []
+
+  def record(module, args, output):
+    shapes.append(list(output.shape))
+
+  for stage in stages:
+    reference.get_submodule(stage).register_forward_hook(record)
+  with torch.no_grad():
+    assert reference(pixels).shape == (1, 1000)
+  assert len(shapes) == len(stages)
+
+  def trace(classes):
+    with torch.device("meta"):
+      model = constructor(weights=None, num_classes=classes)
+    assert all(p.is_meta for p in model.parameters())
+    ir = trace_nn_module(model, (pixels,), model_id=name, input_names=["pixel_values"])
+    observed = []
+    for stage in stages:
+      last = next(
+        n for n in reversed(ir.nodes) if n.namespace == stage or n.namespace.startswith(stage + ".")
+      )
+      observed.append(last.outputs[0].shape)
+    assert observed == shapes
+    return ir.outputs[0].shape, ir.summary.full_param_count
+
+  assert trace(1000) == ([1, 1000], count)
+  # Removing one class drops one row and its bias, leaving all five stages intact.
+  assert trace(999) == ([1, 999], count - head_width - 1)
+
+
 def _write_stub_safetensors(
   path: Path,
   tensors: dict[str, tuple[str, list[int], int]],

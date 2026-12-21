@@ -40,6 +40,29 @@ directory without a pinned pipeline index is rejected. The VAE is counted
 once across two roles. This scope excludes tokenizers, schedulers, safety
 checkers, checkpoint identity and end-to-end generation.
 
+## TorchVision feasibility
+
+Run `python -m pytest -q tests/test_calibration_offline.py -k torchvision_stages`
+with TorchVision installed. Both builds passed with TorchVision 0.29.2 and
+PyTorch 2.15.0. The two cases took 3.6–4.0 seconds per build on this host.
+Each uses `weights=None` on meta, a [1, 3, 224, 224] input and the existing
+`trace_nn_module`. Forward hooks on separate official instances supplied the
+reference stage shapes.
+
+| Model | Stage output channels × height × width | Unique parameters | 999-class change |
+| --- | --- | ---: | ---: |
+| ResNet-50 | 64×56×56, 256×56×56, 512×28×28, 1024×14×14, 2048×7×7 | 25,557,032 | −2,049 |
+| VGG-16 | 64×112×112, 128×56×56, 256×28×28, 512×14×14, 512×7×7 | 138,357,544 | −4,097 |
+
+Both altered classifiers changed [1, 1000] to [1, 999] while preserving
+the five earlier shapes. These controls do not establish any pretrained
+variant or preprocessing recipe. The all-extras environment already gets
+TorchVision through LeRobot. The installed distribution accounts for
+6,058,330 bytes here and requires compatible PyTorch, NumPy and Pillow.
+The test skips if TorchVision is absent. The core package has no new
+dependency. Reconsider a loader when a required official model fails this
+direct tracing control in a compatible environment.
+
 ## Pinned inputs
 
 [The reference tests](../tests/test_upstream.py) record upstream repository

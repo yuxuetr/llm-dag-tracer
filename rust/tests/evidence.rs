@@ -307,6 +307,22 @@ fn declared_head_and_selected_backbone_stay_separate() {
   assert_eq!(c["architectures"][0], "Qwen3ForCausalLM");
   assert_eq!(c["resolved_class"], "Qwen3Model");
   assert_eq!(c["pooling"], "lasttoken");
+  llm_dag_tracer_rs::evidence::validate_evidence(&doc).unwrap();
+  for (pointer, value) in [
+    ("/components/0/traces/0/outputs/0/name", json!("logits")),
+    (
+      "/components/0/traces/0/outputs/0/shape",
+      json!([2, 8, 4096]),
+    ),
+    ("/components/0/traces/0/mode", json!("decode")),
+  ] {
+    let mut bad = doc.clone();
+    *bad.pointer_mut(pointer).unwrap() = value;
+    assert!(
+      llm_dag_tracer_rs::evidence::validate_evidence(&bad).is_err(),
+      "{pointer}"
+    );
+  }
   assert_eq!(c["architecture"]["rope_scaling"]["mrope_interleaved"], true);
   assert_eq!(c["architecture"]["rope_scaling"]["factor"], 2.0);
   assert!(!doc.to_string().contains("private"));

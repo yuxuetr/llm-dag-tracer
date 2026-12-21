@@ -305,6 +305,21 @@ fn component(c: &Value, path: &str) -> Check {
     if !modes.insert(t["mode"].as_str()) {
       return fail(&format!("{tp}/mode"), "duplicate mode");
     }
+    if matches!(c["pooling"].as_str(), Some("lasttoken" | "cls_token")) {
+      if t["mode"] != "prefill" {
+        return fail(&format!("{tp}/mode"), "sentence pooling requires prefill");
+      }
+      let output = &t["outputs"][0];
+      let dims = array(&output["shape"]);
+      if output["name"] != "sentence_embedding"
+        || dims.len() != 2
+        || (c["architecture"]["hidden_size"].is_u64()
+          && dims[1].is_u64()
+          && dims[1] != c["architecture"]["hidden_size"])
+      {
+        return fail(&format!("{tp}/outputs"), "incompatible pooled embedding");
+      }
+    }
     let compute = &t["compute"];
     if compute["coverage"] == "complete"
       && (!compute["traced_flops"].is_u64() || !compute["full_flops"].is_u64())

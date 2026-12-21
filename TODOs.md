@@ -382,6 +382,92 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 | A11 | DONE | P13. Compare independent teaching paths only with actual graph evidence. Keep citations for context, release and benchmarks separate. — 19 paths matched on eight cards. A diagram mutation failed only Qwen3-8B SwiGLU. Default output unchanged. |
 | A12 | DONE | A11. Triage the 29 additional archived config candidates and account for all 87 catalog entries by eligibility. Replay supported cards and prove zero content or verification-state writes. — 87 accounted for. 15 pilot, 8 additional with 40 matches, 15 diagrams, 6 unqualified and 43 without archived configs. 706 baseline checks unchanged. |
 
+## P15–P20 — Detect lost evidence and extend Atlas verification
+
+**Progress** — **0/20 engine tasks complete** (T180–T199), **0/13 external tasks complete** (A13–A25). Planning only. P20 belongs to the consumer.
+
+### Design and starting evidence
+
+The public verifier already accepts required fields. The Atlas consumer currently checks only a subset in strict mode. On 2026-12-21, replacing one Qwen3-8B value with `null` and its evidence with `unknown` passed native validation. Each of `head_dim`, `intermediate_size` and `norm_eps` separately dropped fully compared groups from 309 to 308 of 421 while `--extended --strict` still exited 0. Losing `hidden_size` or supplying a wrong head dimension exited 1. Deleting a required JSON member exited 2. Preserve these distinct controls.
+
+| Reference replay | Observed result | What to protect |
+| --- | --- | --- |
+| Public conformance | 27 reports, 29 components, 323 detected value mutations | Add loss-of-evidence cases alongside value changes |
+| 15 cards with `--extended --strict --check-paths` | 328/440 applicable groups fully compared, 19 paths on eight cards | Compare the same inputs and enabled checks. The 112 incomplete groups remain visible |
+| 1,937 rows with paths | 1,708 matches, 0 mismatches, 0 conflicts, 154 insufficient, 23 unsupported, 15 scope differences, 37 inapplicable | Counts describe observations. They cannot certify an entire card |
+| 87 catalog entries | 15 strict, 8 text-only, 15 diagrams, 6 unqualified tasks, 43 without archived configs | Keep every entry in the inventory, including new and missing cards |
+
+**Decision rule.** Compare against reviewed requirements for each model, task, component, mode, field, unit and applicable layer or path. A wrong value, contradiction or missing required observation fails the check. Flag a newly lost optional observation separately from a documented gap. A new match cannot compensate for a lost field. Keep the seven Atlas outcomes and record regressions alongside them. Reject stale or incompatible input pairs before comparing values.
+
+**Ownership.** Keep model facts in [Model Evidence v1](docs/model-evidence-v1.md) and topology in GraphIR. Reuse `verify.py`, `semantics.py` and the native validator. Keep card rules, citations, locks and release policy in `rustineverything-pro/tools/atlas-oracle`. Use optional v1 additions only where a real comparison needs them. Require old-reader and old-document controls before accepting a schema change. No v2, site runtime dependency, automatic edits to cards or flags, or live release changes in this plan.
+
+**Order.** Start with T180 → A13. Finish T181–T182 → A14, then P16 → A15–A18. Run A18 as a dry run. Follow P17 → A19, P18 → A20, P19 → A21–A22 and P20. Work in order within each phase. Reuse the locked environment and read-only Transformers checkout described above. Record actual versions and input digests on each run.
+
+### P15 · P0 · Detect regressions in required evidence
+
+- [ ] **T180** *(TODO)* Exercise Qwen3-8B through native validation and `python -m llm_dag_tracer.verify --strict` with repeated `--require-field` arguments. In `tests/evidence_conformance.py`, require exit 0 on the original, 1 for each valid unknown or wrong value and 2 for malformed input. Retain the exploratory unknown case.
+- [ ] **T181** *(TODO)* Extend `check_declarations` with independent missing-evidence controls for every comparable nullable field. Report tested and ineligible mutations separately. Fail if an expected declaration vanishes from the comparison itself. Keep genuinely undeclared fields unknown.
+- [ ] **T182** *(TODO)* Extend `tests/test_evidence_drift.py` and the existing replay to detect a lost field, component or mode even with unchanged totals. Test a simultaneous gain and loss, an approved measurement change and identical inputs. Document the distinction between validation, comparison and drift in the [offline gates](calibration/verification.md).
+
+### P16 · P0 · Trace source identity and checkpoint coverage
+
+- [ ] **T183** *(TODO)* Follow the same pinned config through loader, GraphIR, native export and both readers. Check repository, revision, raw bytes and normalized digest separately. A captured revision must survive. An archive-only pin or untrusted inline `_commit_hash` alone cannot establish capture.
+- [ ] **T184** *(TODO)* Exercise mixed component and mode exports with independently pinned headers. Reject a stale revision, swapped component and substituted digest. Preserve a config-only result when checkpoint evidence is absent.
+- [ ] **T185** *(TODO)* Extend the single-header verification path to a pinned shard set using existing index and header parsing. Require exact name, shape, dtype and shard membership. Test a missing or cross-revision shard, duplicate tensor and partial inventory without reading weight payloads.
+- [ ] **T186** *(TODO)* Reconcile config, official meta modules and header inventories on one dense and one sparse or tied case. Inject an equal-count tensor swap and a buffer misclassification. Document source-by-source coverage, including missing evidence, and replay the P15 controls.
+
+### External · P0 · Atlas checks and report-only rollout
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A13 | TODO | T180. Reproduce all three silent losses through `atlas_evidence.py --extended --strict` before changing `strict_checks`. Require applicable fields by task and architecture. Each loss must exit 1 on the exact card and field. Keep all 15 originals green, including legitimate gaps, and preserve default report behavior. |
+| A14 | TODO | T182, A13. Pin reviewed field and path obligations separately for each run mode. Catch a missing row, repeated row, missing model and a gain masking a loss. Show a reviewable lock diff with reason and prior digest. A replay must never accept its own output as the baseline. |
+| A15 | TODO | P16, A14. Compare base and candidate captures from `module-ai`. Select changed cards and account for additions, renames and removals. Keep the base digest check intact, bind the candidate separately and flag source changes for review. Shared exporter or mapping changes trigger full replay. Verify incremental results against the full run. |
+| A16 | TODO | A15. Produce deterministic JSON and Markdown from the same comparison. Show revisions, prior and current values, units, status, pointers, lost coverage and skipped checks. Test one changed card, unchanged inputs and malformed evidence. Retain diagnostics on failure. |
+| A17 | TODO | A16. Keep private CI fixture tests. Exercise incremental replay on card changes and periodic full replay on a runner with both private checkouts and the archive. Include strict paths, candidate inventory and the existing 706 reference checks. Missing inputs must report an incomplete run. Keep public CI independent of private data. Verify unchanged source, content and verification state. |
+| A18 | TODO | A17. Rehearse the publication decision offline. Expect exit 0 for matches, 1 for mismatches, conflicts or required losses and 2 for invalid input. Route first-seen gaps to review. Record each reason and demonstrate rollback to report-only behavior. Document the procedure in `model-evidence.md`. Enabling a live block is a separate decision. |
+
+### P17 · P1 · Resolve measured architecture gaps
+
+- [ ] **T187** *(TODO)* Trace Qwen2.5-VL text decode alongside prefill. Check all 80 logical layers and fixed state against official cache geometry at two past lengths. Reject a one-layer change and a prefill substitution. Keep visual injection separate.
+- [ ] **T188** *(TODO)* Compare routed expert width, shared expert width and count against official projections in Qwen3-MoE and DeepSeek. Detect dense/expert width substitution and a wrong shared count. Preserve unknowns for opaque packing.
+- [ ] **T189** *(TODO)* Establish tied and distinct embedding/head parameters using official parameter identity before folding. Test tied, untied, headless and incomplete inventories. Missing aliases alone must stay inconclusive.
+- [ ] **T190** *(TODO)* Reconcile parent and component inventories for Qwen2.5-VL and Whisper. Account for merger, untraced heads, shared tensors and buffers exactly once. A duplicate merger or omitted head must localize the difference.
+- [ ] **T191** *(TODO)* Replay T187–T190 through Python and Rust readers. Check optional evidence against the v1 schema and legacy fixtures. For FLOPs, compare only matching task, mode, shapes, dtype, granularity, operator coverage and MAC convention. Deliberately change one condition.
+
+### P18 · P1 · Verify more graph paths
+
+- [ ] **T192** *(TODO)* Supplement the synthetic injection tests with a small official multimodal forward on meta tensors. Trace vision → merger → text positions. Reject a severed edge and keep separate towers unverified.
+- [ ] **T193** *(TODO)* Check compressed MLA latent and rotary branches against the official DeepSeek path in prefill and decode. A bypassed rotary branch must fail even if output dimensions agree.
+- [ ] **T194** *(TODO)* Check shared and routed MoE contributions through aggregation. Exercise a dropped shared branch, swapped routing weights and an opaque fused operator. Require explicit unsupported results when the graph hides the operation.
+- [ ] **T195** *(TODO)* Replay named paths in `tests/test_semantics.py` across both builds. Accept equivalent node renumbering, reject equal-shape rewiring and record limits of folded or unlabeled paths. Never infer a complete graph match from a subset.
+
+### P19 · P1 · Broaden coverage using official implementations
+
+- [ ] **T196** *(TODO)* Verify BERT masked prediction, BGE pooling and RoBERTa classification with pinned task metadata and official output shapes. Reject an interchangeable-looking backbone with the wrong head or pooling mode.
+- [ ] **T197** *(TODO)* Qualify Gemma 3, Llama 4, Qwen3.5, Qwen4 and Qwen2.5-Omni by component and supported mode. Investigate rotary-frequency and audio-token warnings. Retain explicit gaps for missing towers, unsupported tasks or unverified outputs.
+- [ ] **T198** *(TODO)* Use existing Diffusers support to compare one pinned Stable Diffusion and one FLUX component inventory against official modules. Reject a swapped denoiser or missing encoder. Avoid inferring a pipeline from a lone checkpoint.
+- [ ] **T199** *(TODO)* Test a bounded TorchVision case with ResNet-50 and VGG-16 using official constructors without pretrained weights. Compare stage shapes and unique parameters. Reject an altered classifier. Record feasibility and dependency cost before proposing any general loader.
+
+### External · P1 · Apply verified capabilities
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A19 | TODO | P17. Replay the 81 missing VL cache rows, 8 unsupported expert widths and 14 inconclusive tying rows. Show each transition and its source. Compare parent counts and FLOPs only at the same scope. Missing proof stays visible. |
+| A20 | TODO | P18. Retain the original 19 path controls. Add only paths independently identifiable in both the teaching diagram and GraphIR. Mutate one edge per new role and require a localized failure. |
+| A21 | TODO | T196–T197. Reassess each of the eight text-only candidates against its actual task. Preserve the 40 existing comparisons. Promote only after required fields and wrong-task controls pass. List remaining blockers per card. |
+| A22 | TODO | T198–T199, A21. Account for all 87 original entries plus catalog changes. Separate the 15 diagrams, 6 unqualified tasks and 43 absent configs by available official code, configuration or paper. Identify version-specific YOLO, medical imaging and classic architecture cases. Record a reproducible failure or a passing control before proposing another backend. |
+
+### P20 · P2 · External claim-level verification
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A23 | TODO | A16. Revisit the 45 context, release and benchmark rows. Pin document revision, digest and exact section or table for each claim. Test advertised context versus position limit and announcement versus revision date. A generic link earns no match. |
+| A24 | TODO | A23. Compare benchmark value, dataset version, split, metric, units and evaluation settings. Test matched settings, a changed score, different shot counts and contradictory primary sources. Preserve missing references explicitly. |
+| A25 | TODO | A23. Inventory license, training data, token count and model lineage claims actually present. Verify each against a versioned primary source or record the gap. Test an inherited claim on a derivative model. Report citation coverage separately from architecture coverage. |
+
+**Completion checks.** For each task, preserve a passing control and demonstrate the relevant failure before marking it done. Use the [CI commands](.github/workflows/ci.yml) and focused tests for changed code. Run framework-sensitive cases on both builds. For external tasks use the consumer's documented offline replay and unit tests in isolated output directories. Record revisions, before/after counts, failures and unsupported inputs with the task. Review changes to evidence semantics or accepted baselines independently of the candidate output.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

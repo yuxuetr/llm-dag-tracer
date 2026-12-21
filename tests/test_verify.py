@@ -355,3 +355,21 @@ def test_source_combination(pair):
   spec["component"] = "vision"
   with pytest.raises(ValueError, match="component"):
     check()
+
+
+def test_required_trace_and_fields(pair):
+  cfg, doc = pair
+  raw = json.dumps(cfg).encode()
+
+  def run(strict):
+    result = verify.verify_sources(raw, doc, "text")
+    return verify.evaluate(result, strict=strict, fields=["vocab_size"], modes=["decode"])
+
+  assert run(True)["passed"]
+  doc["components"][0]["traces"][0]["mode"] = "prefill"
+  assert run(False)["passed"]
+  assert run(True)["failures"] == ["mode:decode"]
+  doc["components"][0]["architecture"]["vocab_size"] = None
+  assert set(run(True)["failures"]) == {"field:vocab_size", "mode:decode"}
+  doc["components"][0]["architecture"]["vocab_size"] = 7
+  assert not run(False)["passed"]

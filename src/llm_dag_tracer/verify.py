@@ -459,3 +459,70 @@ def verify_sources(
     "checkpoint": checkpoint,
     "traces": {t["mode"]: t.get("weights", {}).get("status", "absent") for t in item["traces"]},
   }
+
+
+def evaluate(
+  result: dict, *, strict: bool = False, fields: tuple[str, ...] = (), modes: tuple[str, ...] = ()
+) -> dict:
+  """Apply caller requirements separately from document validation."""
+  failures = set()
+  statuses = {}
+  for row in result["rows"]:
+    statuses.setdefault(row["field"], set()).add(row["status"])
+    if row["status"] in {"mismatch", "conflict"}:
+      failures.add("field:" + row["field"])
+  if result["checkpoint"]["status"] in {"conflict", "mismatch"}:
+    failures.add("checkpoint")
+  if strict:
+    for field in fields or ("hidden_size", "num_hidden_layers"):
+      if statuses.get(field) != {"match"}:
+        failures.add("field:" + field)
+    failures.update("mode:" + mode for mode in modes if mode not in result["traces"])
+  return {**result, "strict": strict, "passed": not failures, "failures": sorted(failures)}
+
+
+def main(argv: list[str] | None = None) -> int:
+  """Offline configuration check. Use native validation before interpreting measurements."""
+  import argparse
+  import subprocess
+  from pathlib import Path
+
+  parser = argparse.ArgumentParser(description=main.__doc__)
+  parser.add_argument("report", type=Path)
+  parser.add_argument("config", type=Path)
+  parser.add_argument("--tracer", required=True, type=Path, help="Native llm-dag-tracer executable")
+  parser.add_argument("--component", required=True)
+  parser.add_argument("--lock", type=Path)
+  parser.add_argument("--header", type=Path)
+  parser.add_argument("--strict", action="store_true")
+  parser.add_argument("--require-field", action="append", default=[])
+  parser.add_argument("--require-mode", action="append", choices=("prefill", "decode"), default=[])
+  args = parser.parse_args(argv)
+  if not args.strict and (args.require_field or args.require_mode):
+    parser.error("requirements need --strict")
+  try:
+    data = args.report.read_bytes()
+    subprocess.run(
+      [args.tracer, "evidence", "validate", "-"], input=data, stdout=subprocess.DEVNULL, check=True
+    )
+    lock = read_json_unique(args.lock.read_bytes()) if args.lock else None
+    if args.lock and not isinstance(lock, dict):
+      raise TypeError("invalid source lock")
+    result = verify_sources(
+      args.config.read_bytes(),
+      read_json_unique(data),
+      args.component,
+      lock,
+      args.header.read_bytes() if args.header else None,
+    )
+    report = evaluate(
+      result, strict=args.strict, fields=tuple(args.require_field), modes=tuple(args.require_mode)
+    )
+  except (TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+    parser.error(str(error))
+  print(json.dumps(report, sort_keys=True, allow_nan=False))
+  return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())

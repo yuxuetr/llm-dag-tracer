@@ -411,3 +411,51 @@ def compare_header(
     "buffer_bytes": sum(tensors[k].nbytes for k in buffers) if complete else None,
     "quant_aux_bytes": sum(tensors[k].nbytes for k in aux) if complete else None,
   }
+
+
+def verify_sources(
+  raw: bytes, doc: dict, component: str, lock: dict | None = None, header: bytes | None = None
+) -> dict:
+  """Reconcile an already validated document with a config and optional header-only archive."""
+  cfg, identity = bind_source(raw, doc, lock)
+  rows = compare_config(cfg, doc, component)
+  item = next(c for c in doc["components"] if c["id"] == component)
+  checkpoint = {"status": "absent"}
+  if header is not None:
+    spec = (lock or {}).get("header")
+    if not isinstance(spec, dict) or hashlib.sha256(header).hexdigest() != spec.get("sha256"):
+      raise ValueError("missing or wrong pinned header digest")
+    if spec.get("component") != component:
+      raise ValueError("header component mismatch")
+    expected = spec.get("tensors")
+    if not isinstance(expected, dict) or not expected:
+      raise ValueError("expected stored tensor inventory")
+    for tensor in expected.values():
+      if not (
+        isinstance(tensor, list)
+        and len(tensor) == 2
+        and isinstance(tensor[0], list)
+        and all(type(i) is int and i >= 0 for i in tensor[0])
+        and isinstance(tensor[1], str)
+      ):
+        raise ValueError("invalid tensor inventory")
+    checkpoint = compare_header(
+      header, expected, aliases=spec.get("aliases"), buffers=set(spec.get("buffers", []))
+    )
+    unique = item.get("parameters", {}).get("unique")
+    checkpoint["framework_unique"] = unique
+    checkpoint["status"] = "unknown"
+    if checkpoint["issues"]:
+      checkpoint["status"] = "mismatch"
+    elif unique is not None:
+      checkpoint["status"] = (
+        "matched_inventory" if unique == checkpoint["unique_params"] else "conflict"
+      )
+  return {
+    "component": component,
+    "identity": identity,
+    "model_id": doc["identity"].get("model_id"),
+    "rows": rows,
+    "checkpoint": checkpoint,
+    "traces": {t["mode"]: t.get("weights", {}).get("status", "absent") for t in item["traces"]},
+  }

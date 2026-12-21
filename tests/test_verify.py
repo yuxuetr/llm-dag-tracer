@@ -319,3 +319,39 @@ def test_storage_accounting():
   assert check()["quant_aux_bytes"] is None
   with pytest.raises(ValueError, match="alias"):
     verify.compare_header(json.dumps(raw).encode(), specs, aliases={"lm_head": "bias"})
+
+
+def test_source_combination(pair):
+  import hashlib
+
+  cfg, doc = pair
+  raw = json.dumps(cfg).encode()
+  header = b'{"w":{"shape":[2],"dtype":"F32","data_offsets":[0,8]}}'
+  spec = {
+    "component": "text",
+    "sha256": hashlib.sha256(header).hexdigest(),
+    "tensors": {"w": [[2], "F32"]},
+  }
+  lock = {
+    "model_id": "Qwen/Qwen3-8B",
+    "revision": "a" * 40,
+    "raw_sha256": hashlib.sha256(raw).hexdigest(),
+    "header": spec,
+  }
+
+  def check():
+    return verify.verify_sources(raw, doc, "text", lock, header)
+
+  assert verify.verify_sources(raw, doc, "text")["checkpoint"]["status"] == "absent"
+  result = check()
+  assert result["checkpoint"]["status"] == "conflict"
+  assert result["checkpoint"]["unique_params"] == 2
+  doc["components"][0]["parameters"]["unique"] = 2
+  assert check()["checkpoint"]["status"] == "matched_inventory"
+  spec["tensors"]["w"][1] = "BF16"
+  assert check()["checkpoint"]["issues"] == {"w": ["dtype"]}
+  with pytest.raises(ValueError, match="header"):
+    verify.verify_sources(raw, doc, "text", lock, header + b" ")
+  spec["component"] = "vision"
+  with pytest.raises(ValueError, match="component"):
+    check()

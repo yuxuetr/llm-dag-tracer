@@ -290,3 +290,26 @@ each build yielded 323 matches, 170 unknowns and 323 detected mutations.
 Distinct from the earlier availability counts, DistilBERT now exposes FFN
 width 3072 and GELU. The Qwen4 export retains the boolean interleaving flag.
 No checkpoint payload was used.
+
+### Source binding and storage
+
+Call `verify_sources(config_bytes, validated_doc, component, lock, header_bytes)`
+from `llm_dag_tracer.verify`. The last two arguments are optional. The raw
+configuration must reproduce a declared normalized digest. An independent lock
+specifies `model_id`, a 40-character lowercase Git `revision` and the original
+file's `raw_sha256`. Treat a matching lock without a graph revision as archived.
+It does not upgrade the graph's own provenance.
+
+For an optional single-component header, store its JSON bytes separately,
+without the eight-byte length or payload. Add a `header` object to the lock
+with the same `component`, JSON byte `sha256` and an independent `tensors` map
+from stored name to `[shape, dtype]`. Optional `aliases` map a stored parameter
+to its canonical stored name. List persistent buffer names in `buffers`.
+Build the inventory from the unfolded meta model and known storage layout.
+Do not generate expectations from the header under test.
+
+The report separates physical storage, buffer bytes, quantization auxiliaries
+and unique parameter elements. Missing tensors and extra names prevent a
+complete inventory. A matched inventory verifies only the supplied metadata
+and count. The payload is never read. Keep native per-trace weight coverage
+separate. Do not compare an entire multi-tower header to one tower.

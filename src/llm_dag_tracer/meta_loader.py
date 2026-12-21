@@ -36,6 +36,7 @@ from transformers.cache_utils import (
   DynamicCache,
   LinearAttentionCacheLayerMixin,
 )
+from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer.repo_probe import (
   _active_repo_session,
@@ -331,56 +332,65 @@ def load_config_json(
   model_id: str | None = None,
 ) -> tuple[PretrainedConfig, str]:
   """Parses a raw Hugging Face config.json string in memory without temp files."""
-  data = json.loads(config_json)
+  return _config_from_dict(json.loads(config_json), model_id)
+
+
+def _model_type(data: Any) -> str:
   if not isinstance(data, dict):
     raise TypeError("Config JSON root must be a JSON object.")
   model_type = data.get("model_type")
-  if not isinstance(model_type, str) or not model_type:
+  if not isinstance(model_type, str) or not model_type.strip():
     raise ValueError("Config JSON must include a non-empty 'model_type' string.")
+  return model_type
+
+
+def _config_from_dict(
+  data: dict[str, Any], model_id: str | None = None
+) -> tuple[PretrainedConfig, str]:
+  model_type = _model_type(data)
   resolved_id = model_id or str(data.get("_name_or_path") or model_type)
-  cfg = AutoConfig.for_model(
-    model_type, **{k: v for k, v in data.items() if k != "model_type"}
-  )
+  # AutoConfig.from_pretrained applies this compatibility rule before dispatch.
+  if model_type == "mistral" and "layer_types" in data:
+    model_type = "ministral"
+    data["model_type"] = model_type
+  if model_type in CONFIG_MAPPING:
+    # Validation failures in a registered class must never trigger partial discovery.
+    cfg = CONFIG_MAPPING[model_type].from_dict(data)
+  else:
+    cfg = _inline_vla_config(data, model_type)
   cfg._name_or_path = resolved_id
   return cfg, resolved_id
 
 
-def _try_build_inline_vla_config(
-  data: dict[str, Any], resolved_id: str
-) -> PretrainedConfig | None:
-  """Builds a composite PretrainedConfig from inline sub-configs of custom VLA repos.
-
-  Custom VLA checkpoints such as OpenVLA (`openvla`) and SpatialVLA (`spatialvla`)
-  ship `auto_map` remote code (`configuration_prismatic.py` / `configuration_spatialvla.py`)
-  while embedding standard `transformers` `text_config` / `vision_config` dicts inside
-  `config.json`. Extracting those inline sub-configs lets users trace the backbone LLM
-  and vision encoder zero-weight without executing untrusted remote Python.
-  """
+def _inline_vla_config(data: dict[str, Any], model_type: str) -> PretrainedConfig:
+  """Use only recognized embedded backbones when the parent has no local class."""
   sub_objs: dict[str, PretrainedConfig] = {}
+  skipped: list[str] = []
   for key in ("text_config", "vision_config", "audio_config", "dit_config"):
-    raw_sub = data.get(key)
-    if not isinstance(raw_sub, dict):
+    if key not in data:
       continue
-    sub_mt = raw_sub.get("model_type")
-    if not isinstance(sub_mt, str) or not sub_mt:
+    sub = data[key]
+    sub_type = sub.get("model_type") if isinstance(sub, dict) else None
+    if not isinstance(sub_type, str) or sub_type not in CONFIG_MAPPING:
+      skipped.append(key)
       continue
-    try:
-      sub_objs[key] = AutoConfig.for_model(
-        sub_mt, **{k: v for k, v in raw_sub.items() if k != "model_type"}
-      )
-    except ValueError:
-      continue
+    sub_objs[key], _ = _config_from_dict(sub)
   if not sub_objs:
-    return None
+    raise ValueError(f"Unknown model_type '{model_type}' with no recognized inline components.")
   cfg = PretrainedConfig(
     architectures=data.get("architectures"),
     dtype=data.get("dtype") or data.get("torch_dtype"),
   )
-  cfg.model_type = str(data.get("model_type") or "custom_vla")
-  cfg._name_or_path = resolved_id
+  cfg.model_type = model_type
   for key, sub_cfg in sub_objs.items():
     setattr(cfg, key, sub_cfg)
-  cfg._inline_subconfig_fallback = True
+  message = (
+    f"Partial discovery for '{model_type}' using inline sub-configs without executing "
+    "auto_map code. Custom parent modules and projectors are omitted."
+  )
+  if skipped:
+    message += f" Unrecognized sub-configs omitted: {', '.join(skipped)}."
+  cfg._inline_subconfig_warning = message
   return cfg
 
 
@@ -396,20 +406,8 @@ def load_config(
     return copy.deepcopy(model_source), model_id
 
   if isinstance(model_source, dict):
-    model_type = model_source.get("model_type")
-    if not model_type:
-      raise ValueError("Inline config dict must include 'model_type'.")
-    resolved_id = str(model_source.get("_name_or_path") or model_type)
-    try:
-      cfg = AutoConfig.for_model(
-        model_type, **{k: v for k, v in model_source.items() if k != "model_type"}
-      )
-      return cfg, resolved_id
-    except ValueError:
-      inline = _try_build_inline_vla_config(model_source, resolved_id)
-      if inline is not None:
-        return inline, resolved_id
-      raise
+    # Upstream config constructors normalize nested dictionaries in place.
+    return _config_from_dict(copy.deepcopy(model_source))
 
   source_str = str(model_source)
   session = _active_repo_session()
@@ -424,55 +422,37 @@ def load_config(
     return cfg_obj, res_id
 
   path = Path(source_str).expanduser()
-  if path.is_file() and path.suffix == ".json":
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if "model_type" not in data:
-      raise ValueError(f"Config JSON {path} is missing 'model_type'.")
-    resolved_id = path.parent.name or path.stem
-    try:
-      cfg = AutoConfig.from_pretrained(
-        str(path), trust_remote_code=trust_remote_code
-      )
-      return _store_cfg(cfg, resolved_id)
-    except ValueError:
-      if not trust_remote_code:
-        inline = _try_build_inline_vla_config(data, resolved_id)
-        if inline is not None:
-          return _store_cfg(inline, resolved_id)
-      raise
+  config_path = path / "config.json" if path.is_dir() else path
+  resolved_id = source_str
+  if config_path.is_file() and config_path.suffix == ".json":
+    if path.is_file():
+      resolved_id = path.parent.name or path.stem
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    _model_type(data)
+    # Keep upstream dispatch for versioned config files and explicit remote-code opt-in.
+    if not trust_remote_code and "configuration_files" not in data:
+      return _store_cfg(*_config_from_dict(data, resolved_id))
 
+  kwargs: dict[str, Any] = {"trust_remote_code": trust_remote_code}
   hf_token = resolve_hf_token()
-  from_pretrained_kwargs: dict[str, Any] = {"trust_remote_code": trust_remote_code}
   if hf_token is not None and not path.exists():
-    from_pretrained_kwargs["token"] = hf_token
-
+    kwargs["token"] = hf_token
   try:
-    cfg = AutoConfig.from_pretrained(source_str, **from_pretrained_kwargs)
-    return _store_cfg(cfg, source_str)
-  except ValueError:
-    if not trust_remote_code:
-      raw_data: dict[str, Any] | None = None
-      if path.is_dir() and (path / "config.json").is_file():
-        loaded = json.loads((path / "config.json").read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-          raw_data = loaded
-      elif not path.exists():
-        from huggingface_hub import hf_hub_download
+    cfg = AutoConfig.from_pretrained(source_str, **kwargs)
+  except ValueError as error:
+    if trust_remote_code or path.exists():
+      raise
+    from huggingface_hub import hf_hub_download
 
-        try:
-          local_cfg = hf_hub_download(
-            repo_id=source_str, filename="config.json", token=hf_token
-          )
-          loaded = json.loads(Path(local_cfg).read_text(encoding="utf-8"))
-          if isinstance(loaded, dict):
-            raw_data = loaded
-        except OSError:
-          raw_data = None
-      if raw_data is not None:
-        inline = _try_build_inline_vla_config(raw_data, source_str)
-        if inline is not None:
-          return _store_cfg(inline, source_str)
-    raise
+    try:
+      local_cfg = hf_hub_download(repo_id=source_str, filename="config.json", token=hf_token)
+    except OSError:
+      raise error from None
+    data = json.loads(Path(local_cfg).read_text(encoding="utf-8"))
+    if _model_type(data) in CONFIG_MAPPING:
+      raise
+    return _store_cfg(*_config_from_dict(data, resolved_id))
+  return _store_cfg(cfg, resolved_id)
 
 
 _IMAGE_CLS_NON_PIXEL_MODEL_TYPES: frozenset[str] = frozenset({
@@ -3525,12 +3505,8 @@ def prepare_meta_model(
   root_cfg, model_id = load_config(
     model_source, trust_remote_code=trust_remote_code
   )
-  if getattr(root_cfg, "_inline_subconfig_fallback", False):
-    warnings.append(
-      f"Custom VLA model_type '{getattr(root_cfg, 'model_type', 'unknown')}' loaded via inline "
-      "sub-configs without executing auto_map remote code (projector layers omitted; pass "
-      "--trust-remote-code if needed)."
-    )
+  if warning := getattr(root_cfg, "_inline_subconfig_warning", None):
+    warnings.append(warning)
   effective_component: ComponentKind = (
     "decoder"
     if component == "auto" and mode == "decode" and _is_audio_seq2seq_config(root_cfg)

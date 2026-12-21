@@ -1360,6 +1360,9 @@ fn run_components(venv: Option<&Path>, args: ComponentsArgs) -> Result<(), CliEr
     };
     write_stdout_line(&text)?;
   } else {
+    for warning in &info.warnings {
+      eprintln!("warning: {warning}");
+    }
     for comp in &info.components {
       write_stdout_line(comp)?;
     }

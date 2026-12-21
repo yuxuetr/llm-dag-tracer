@@ -201,6 +201,13 @@ llm-dag-tracer extract https://www.modelscope.cn/models/Qwen/Qwen3-8B --mode bot
 llm-dag-tracer extract modelscope:LLM-Research/gemma-3-27b-it --mode both --format ir -o out/ms_gemma3
 ```
 
+JSON strings, dictionaries and ordinary local config files use the same Transformers
+config class. A registered model's validation errors propagate. For an unknown
+parent with recognized embedded configs, `components --json` reports partial
+coverage in `warnings`. Plain output sends warnings to stderr. The trace repeats
+the warning and identifies skipped sub-configs. The fallback never runs
+`auto_map` code.
+
 For standalone custom PyTorch repositories whose `config.json` lacks a Hugging Face `model_type` (and whose modeling code lives in an external GitHub package, e.g. custom World-Action / TTS models), instantiate the `nn.Module` on `meta` with `init_params_on_meta()` and trace it directly via `trace_nn_module(..., checkpoint_source=...)` (supporting local directories, Hugging Face repo IDs, and ModelScope URLs for zero-weight `safetensors` header auditing).
 
 Exit codes: `0` success, `1` runtime / trace / validation error (written to `stderr`), `2` CLI usage error.

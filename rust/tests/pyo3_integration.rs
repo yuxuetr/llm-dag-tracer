@@ -1027,6 +1027,19 @@ fn discover_components_and_extract_bundle_over_pyo3() {
     vec!["text_encoder", "transformer", "vae_encoder", "vae_decoder"]
   );
 
+  assert!(info.warnings.is_empty());
+  std::fs::create_dir_all(&root).expect("create VLA fixture dir");
+  std::fs::write(
+    root.join("config.json"),
+    r#"{"model_type":"custom_vla","text_config":{"model_type":"qwen2"},"vision_config":{}}"#,
+  )
+  .expect("write VLA fixture");
+  let info = discover_components(root.to_str().expect("utf-8 root"), None, false, true)
+    .expect("discover partial VLA components");
+  let _ = std::fs::remove_dir_all(&root);
+  assert_eq!(info.components, vec!["text"]);
+  assert!(info.warnings.iter().any(|w| w.contains("vision_config")));
+
   let qwen_cfg = r#"{
     "model_type": "qwen2",
     "architectures": ["Qwen2ForCausalLM"],

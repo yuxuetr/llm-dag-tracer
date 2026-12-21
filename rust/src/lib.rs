@@ -66,6 +66,8 @@ pub struct ComponentDiscovery {
   pub lerobot_policy_type: Option<String>,
   pub base_model: Option<String>,
   pub components: Vec<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub warnings: Vec<String>,
 }
 
 /// Lightweight `config.json` summary surfaced by [`RepoProbeReport`].

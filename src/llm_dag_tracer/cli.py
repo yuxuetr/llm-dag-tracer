@@ -534,6 +534,8 @@ def _run_components(args: argparse.Namespace) -> int:
     indent = None if args.compact else 2
     print(json.dumps(info, indent=indent, ensure_ascii=False))
   else:
+    for warning in info.get("warnings", []):
+      print(f"warning: {warning}", file=sys.stderr)
     for comp in info["components"]:
       print(comp)
   return 0

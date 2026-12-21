@@ -1636,6 +1636,7 @@ def _discover_components_impl(
 ) -> dict[str, Any]:
   cfg_source: str | Path | dict[str, Any] | PretrainedConfig = model_source
   target_components: list[str] | None = None
+  warnings: list[str] = []
   repo_kind = "transformers"
   pipeline_class: str | None = None
   lerobot_policy_type: str | None = None
@@ -1718,6 +1719,8 @@ def _discover_components_impl(
       if ms_tmpdir_disc is not None:
         ms_tmpdir_disc.cleanup()
     target_components = list_traceable_components(root_cfg)
+    if warning := getattr(root_cfg, "_inline_subconfig_warning", None):
+      warnings.append(warning)
 
   return {
     "source": source_label,
@@ -1726,6 +1729,7 @@ def _discover_components_impl(
     "lerobot_policy_type": lerobot_policy_type,
     "base_model": resolved_base_model,
     "components": target_components,
+    **({"warnings": warnings} if warnings else {}),
   }
 
 

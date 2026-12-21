@@ -648,10 +648,55 @@ def test_qwen_vl_merger_is_in_vision_count():
   assert result["parent"] == 73_410_777_344
   assert result["untraced_lm_head"] == 1_245_708_288
   assert result["projector"] > 0 and result["status"] == "match"
-  components[1]["parameters"]["unique"] -= result["projector"]
+  assert result["tie_word_embeddings"] is False
+  assert result["buffers"]["non_persistent_elements"] == 168
+  assert result["buffer_status"] == "unknown"
+  components[1]["parameters"]["unique"] += result["projector"]
+  bad = verify.qwen_vl_inventory(cfg, doc)
+  assert bad["differences"] == {"vision.unique": result["projector"]}
+  components[1]["parameters"]["unique"] -= 2 * result["projector"]
   assert verify.qwen_vl_inventory(cfg, doc)["status"] == "mismatch"
   components.pop()
   assert verify.qwen_vl_inventory(cfg, doc)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("tied", [True, False])
+def test_whisper_parent_and_head_inventory(tied):
+  from llm_dag_tracer import trace_components
+
+  root = Path(__file__).parent.parent
+  cfg = json.loads((root / "examples/configs/whisper_mini.json").read_bytes())
+  cfg["tie_word_embeddings"] = tied
+  encoder, decoder = trace_components(cfg, seq_len=8, enrich=False)
+  doc = {
+    "parent_parameters": decoder.summary.seq2seq_params.model_dump(),
+    "components": [
+      {
+        "id": g.model.component,
+        "parameters": {
+          "unique": g.summary.full_param_count,
+          "breakdown": g.summary.param_breakdown.model_dump(),
+          "buffers": g.summary.buffers.model_dump(),
+        },
+      }
+      for g in [encoder, decoder]
+    ],
+  }
+  result = verify.whisper_inventory(cfg, doc)
+  assert result["status"] == result["buffer_status"] == "match"
+  assert result["tie_word_embeddings"] is tied
+  assert result["parent"] == (560_128 if tied else 576_512)
+  assert result["output_head"] == (0 if tied else 16_384)
+  params = doc["components"][1]["parameters"]
+  params["buffers"]["persistent_elements"] += 1
+  bad = verify.whisper_inventory(cfg, doc)
+  assert bad["status"] == bad["buffer_status"] == "mismatch"
+  assert bad["differences"] == {"decoder.buffers.persistent_elements": 1}
+  params["buffers"]["persistent_elements"] -= 1
+  params["breakdown"]["output_head"] = 16_384 if tied else 0
+  bad = verify.whisper_inventory(cfg, doc)
+  assert bad["differences"] == {"decoder.output_head": 16_384 if tied else -16_384}
+  assert bad["status"] == "mismatch"
 
 
 @pytest.mark.parametrize(

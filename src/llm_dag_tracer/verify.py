@@ -446,6 +446,90 @@ def _compare_inventory(
   }
 
 
+def _parent_inventory(model, towers: dict, doc: dict) -> dict:
+  """Count one full parent, then compare each independently traced component."""
+  sizes = {id(p): p.numel() for p in model.parameters()}
+  head = model.get_output_embeddings()
+  inputs = model.get_input_embeddings()
+  groups = {key: {id(p) for p in module.parameters()} for key, module in towers.items()}
+  extra_head = {id(p) for p in head.parameters()} - set.union(*groups.values())
+  # Whisper runs the output projection in its decoder. VL traces stop at hidden states.
+  if "decoder" in groups:
+    groups["decoder"].update(extra_head)
+  covered = set.union(*groups.values())
+  shared = set.intersection(*groups.values())
+
+  def total(ids: set) -> int:
+    return sum(sizes[i] for i in ids)
+
+  def buffers(module) -> dict:
+    persistent = {id(v) for v in module.state_dict(keep_vars=True).values()}
+    values = {}
+    for kind in ("persistent", "non_persistent"):
+      selected = [v for v in module.buffers() if (id(v) in persistent) == (kind == "persistent")]
+      values[kind + "_elements"] = sum(v.numel() for v in selected)
+      values[kind + "_bytes"] = sum(v.nbytes for v in selected)
+    return values
+
+  counts = {key: total(ids) for key, ids in groups.items()}
+  params = {c["id"]: c["parameters"] for c in doc["components"] if c.get("parameters")}
+  observed = {key: p["unique"] for key, p in params.items()}
+  differences = {}
+  complete = counts.keys() <= observed.keys()
+  buffer_complete = True
+
+  def check(path, actual, expected):
+    if actual is not None and actual != expected:
+      differences[path] = actual - expected
+
+  for key, module in towers.items():
+    check(key + ".unique", observed.get(key), counts[key])
+    measured = params.get(key, {}).get("buffers", {})
+    for name, expected in buffers(module).items():
+      buffer_complete &= name in measured
+      check(f"{key}.buffers.{name}", measured.get(name), expected)
+  parent = sum(sizes.values())
+  parent_only = total(sizes.keys() - covered)
+  if "decoder" in groups:
+    breakdown = params.get("decoder", {}).get("breakdown", {})
+    check("decoder.output_head", breakdown.get("output_head"), total(extra_head))
+    measured = doc.get("parent_parameters", {})
+    expected_parent = dict(counts, unique=parent, parent_only=parent_only, shared=total(shared))
+    for key, expected in expected_parent.items():
+      check("parent." + key, measured.get(key), expected)
+    complete &= bool(measured) and "output_head" in breakdown
+  else:
+    check("parent.unassigned", parent_only, total(extra_head))
+  buffer_error = any(".buffers." in key for key in differences)
+  return {
+    **counts,
+    "parent": parent,
+    "parent_only": parent_only,
+    "shared": total(shared),
+    "output_head": total(extra_head),
+    "tie_word_embeddings": inputs.weight is head.weight,
+    "observed": observed,
+    "buffers": buffers(model),
+    "buffer_status": "mismatch" if buffer_error else "match" if buffer_complete else "unknown",
+    "status": "mismatch" if differences else "match" if complete else "unknown",
+    "differences": differences,
+  }
+
+
+def whisper_inventory(config: dict, doc: dict) -> dict:
+  import torch
+  from transformers import WhisperForConditionalGeneration as Parent
+
+  if config.get("model_type") != "whisper":
+    raise ValueError("expected Whisper")
+  with torch.device("meta"):
+    model = Parent(Parent.config_class.from_dict(config.copy()))
+    model.tie_weights()
+  return _parent_inventory(
+    model, {"encoder": model.get_encoder(), "decoder": model.get_decoder()}, doc
+  )
+
+
 def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   """Reconcile Qwen2.5-VL components against an independent full-depth meta parent."""
   import torch
@@ -456,23 +540,8 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   with torch.device("meta"):
     model = Parent(Parent.config_class.from_dict(config.copy()))
     model.tie_weights()
-  sizes = {name: p.numel() for name, p in model.named_parameters()}
-
-  def size(prefix: str) -> int:
-    return sum(n for name, n in sizes.items() if name.startswith(prefix))
-
-  parent = sum(sizes.values())
-  vision = size("model.visual.")
-  projector = size("model.visual.merger.")
-  text = size("model.language_model.")
-  head = size("lm_head.")
-  observed = {c["id"]: c["parameters"]["unique"] for c in doc["components"] if c.get("parameters")}
-  status = "unknown"
-  if text and projector and vision > projector and {"text", "vision"} <= observed.keys():
-    aligned = (
-      observed["vision"] == vision and observed["text"] == text and vision + text + head == parent
-    )
-    status = "match" if aligned else "mismatch"
+  towers = {"text": model.model.language_model, "vision": model.model.visual}
+  result = _parent_inventory(model, towers, doc)
   # The text tower caches uncompressed K and V. Its output says nothing
   # about visual token placement or whether the parent LM head ran.
   text_cache = {"status": "unknown"}
@@ -496,14 +565,10 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
       outcome = "mismatch" if indices or state == "mismatch" else state if ordered else "unknown"
       text_cache = {"status": outcome, "indices": indices, "fixed_state": state}
   return {
-    "status": status,
+    **result,
     "text_cache": text_cache,
-    "parent": parent,
-    "text": text,
-    "vision": vision,
-    "projector": projector,
-    "untraced_lm_head": head,
-    "observed": observed,
+    "projector": sum(p.numel() for p in towers["vision"].merger.parameters()),
+    "untraced_lm_head": result["output_head"],
   }
 
 
@@ -641,10 +706,17 @@ def verify_sources(
       checkpoint["status"] = (
         "matched_inventory" if unique == checkpoint["unique_params"] else "conflict"
       )
+  inventory = None
+  if cfg.get("model_type") == "qwen2_5_vl":
+    inventory = qwen_vl_inventory(cfg, doc)
+  elif cfg.get("model_type") == "whisper" and any(
+    c.get("resolved_class") == "WhisperForConditionalGeneration" for c in doc["components"]
+  ):
+    inventory = whisper_inventory(cfg, doc)
   return {
     "component": component,
     "task": {"requested": task, "status": task_status(cfg, item, task)} if task else None,
-    "multimodal": qwen_vl_inventory(cfg, doc) if cfg.get("model_type") == "qwen2_5_vl" else None,
+    "multimodal": inventory,
     "identity": identity,
     "pinned": lock is not None,
     "config_sha256": doc["identity"]["config_sha256"],

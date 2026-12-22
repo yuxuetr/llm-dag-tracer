@@ -646,6 +646,77 @@ fn modes_share_one_inventory_and_missing_routing_stays_unknown() {
 }
 
 #[test]
+fn flops_coverage_distinguishes_views_from_unmeasured_ops() {
+  let mut g = graph("text", "prefill");
+  let a = json!({"name":"a","shape":[2,3],"dtype":"float32"});
+  let b = json!({"name":"b","shape":[3,4],"dtype":"float32"});
+  let x = json!({"name":"product","shape":[2,4],"dtype":"float32"});
+  let y = json!({"name":"y","shape":[8],"dtype":"float32"});
+  g["inputs"] = json!([a, b]);
+  g["outputs"] = json!([y]);
+  g["nodes"] = json!([
+    {"id":"mm","kind":"op","op":"aten.mm.default","label":"mm","repeat_count":1,
+     "inputs":[a,b],"outputs":[x],"flops":48},
+    {"id":"flat","kind":"op","op":"aten.view.default","label":"view","repeat_count":1,
+     "inputs":[x],"outputs":[y],"flops":0}
+  ]);
+  g["edges"] = json!([{"src_node":"mm","src_port":0,"dst_node":"flat","dst_port":0,
+    "shape":[2,4],"dtype":"float32"}]);
+  for (field, count) in [
+    ("num_ops", 2),
+    ("num_nodes", 2),
+    ("num_edges", 1),
+    ("traced_flops", 48),
+    ("full_flops", 48),
+  ] {
+    g["summary"][field] = json!(count);
+  }
+  let coverage = |graph: &Value| {
+    let mut adjusted = graph.clone();
+    for op in graph["nodes"].as_array().unwrap() {
+      adjusted["summary"]["op_counts"][op["op"].as_str().unwrap()] = json!(1);
+    }
+    let doc = export_evidence(&[adjusted]).unwrap();
+    doc["components"][0]["traces"][0]["compute"]["coverage"].clone()
+  };
+  assert_eq!(coverage(&g), "complete");
+  for key in ["flops", "repeat_count", "outputs"] {
+    let mut bad = g.clone();
+    bad["nodes"][1].as_object_mut().unwrap().remove(key);
+    assert_eq!(coverage(&bad), "partial", "{key}");
+  }
+  for op in [
+    "aten.mul.Tensor",
+    "aten.sum.dim_IntList",
+    "aten.view.fake",
+    "fused",
+  ] {
+    let mut bad = g.clone();
+    bad["nodes"][1]["op"] = json!(op);
+    assert_eq!(coverage(&bad), "partial", "{op}");
+  }
+  for path in [
+    "/inputs/0",
+    "/outputs/0",
+    "/nodes/0/inputs/0",
+    "/nodes/1/outputs/0",
+  ] {
+    let mut bad = g.clone();
+    bad.pointer_mut(path).unwrap()["shape"][0] = json!(-1);
+    assert_eq!(coverage(&bad), "partial", "{path}");
+  }
+  g["nodes"].as_array_mut().unwrap().pop();
+  g["edges"] = json!([]);
+  g["summary"]["num_nodes"] = json!(1);
+  g["summary"]["num_ops"] = json!(1);
+  g["summary"]["num_edges"] = json!(0);
+  g["outputs"] = json!([x]);
+  assert_eq!(coverage(&g), "complete");
+  g["nodes"][0]["inputs"][0]["shape"][0] = json!(-1);
+  assert_eq!(coverage(&g), "partial");
+}
+
+#[test]
 fn measured_zero_and_unmeasured_compute_are_distinct() {
   let mut g = graph("text", "prefill");
   let p = "/components/0/traces/0/compute";

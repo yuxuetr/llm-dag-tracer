@@ -289,6 +289,13 @@ coverage. Missing conditions or dynamic dimensions yield `unknown`. Different
 execution conditions yield `scope_mismatch`. Only aligned measurements can
 match or disagree on the expanded FLOP count.
 
+The native exporter requires explicit operator counts, repeat counts and
+static tensor shapes. Only a reviewed set of ATen layout operations such
+as `aten.view.default`, `aten.transpose.int` and `aten.slice.Tensor` can
+contribute an explicit zero to complete coverage. An omitted measurement,
+an opaque zero, or unmeasured arithmetic such as a multiply keeps coverage
+partial. Counting arithmetic does not measure data movement or latency.
+
 ### Declaration matrix
 
 Each number counts matches out of 29 components in 27 pinned configs per build.

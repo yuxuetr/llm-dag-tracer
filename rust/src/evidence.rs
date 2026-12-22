@@ -474,6 +474,62 @@ fn checkpoint(
   Ok(out)
 }
 
+fn flops_coverage(ir: &GraphIr, raw: &Value) -> &'static str {
+  if ir.summary.num_ops == 0 || raw["summary"]["traced_flops"].is_null() {
+    return "unknown";
+  }
+  if raw["summary"]["full_flops"].is_null()
+    || ir
+      .inputs
+      .iter()
+      .chain(&ir.outputs)
+      .any(|t| t.shape.iter().any(|&d| d < 0))
+  {
+    return "partial";
+  }
+  for (i, node) in ir.nodes.iter().enumerate() {
+    if node
+      .inputs
+      .iter()
+      .chain(&node.outputs)
+      .any(|t| t.shape.iter().any(|&d| d < 0))
+    {
+      return "partial";
+    }
+    if node.kind != crate::NodeKind::Op {
+      continue;
+    }
+    // A missing legacy counter deserializes as zero. Only explicit zero
+    // measurements on known layout operations can establish zero arithmetic.
+    let layout = matches!(
+      node.op.as_str(),
+      "aten.view.default"
+        | "aten.reshape.default"
+        | "aten.transpose.int"
+        | "aten.permute.default"
+        | "aten.unsqueeze.default"
+        | "aten.squeeze.dim"
+        | "aten.squeeze.default"
+        | "aten.expand.default"
+        | "aten.select.int"
+        | "aten.slice.Tensor"
+        | "aten.flatten.using_ints"
+        | "aten.unflatten.int"
+        | "aten.split_with_sizes.default"
+        | "aten.contiguous.default"
+    );
+    if node.inputs.is_empty()
+      || node.outputs.is_empty()
+      || node.repeat_count.is_none()
+      || raw["nodes"][i]["flops"].is_null()
+      || (node.flops == 0) != layout
+    {
+      return "partial";
+    }
+  }
+  "complete"
+}
+
 /// Validate before filtering any private metadata. Keep the original JSON beside
 /// each typed graph so a missing legacy counter stays distinct from a real zero.
 pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
@@ -717,20 +773,7 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         &compute_path,
         &mut evidence,
       );
-      // A zero-cost node could be an unsupported operator or a view. v1 cannot
-      // distinguish them, so avoid claiming exhaustive accounting in either case.
-      compute["coverage"] = json!(
-        if ir.summary.num_ops == 0 || compute["traced_flops"].is_null() {
-          "unknown"
-        } else if ir.nodes.iter().any(|node| node.kind == crate::NodeKind::Op
-          && (node.flops == 0 || node.repeat_count.is_none()))
-          || compute["full_flops"].is_null()
-        {
-          "partial"
-        } else {
-          "complete"
-        }
-      );
+      compute["coverage"] = json!(flops_coverage(ir, raw));
       evidence[compute_path] = known("graph", "summary");
       if !compute["full_flops"].is_null() || !compute["traced_flops"].is_null() {
         compute["flops_per_mac"] = json!(2);

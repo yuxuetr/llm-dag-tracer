@@ -254,7 +254,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   )
   if declared != scope.get(key):
     row["declared"] = scope[key]
-  if row["status"] in ("match", "mismatch"):
+  if declared is not None and row["status"] in ("match", "mismatch"):
     if len({layer["stack"] for layer in layers}) != 1:
       row.update(status="unsupported", reason="multiple_stacks")
     else:
@@ -580,12 +580,12 @@ def _parent_inventory(model, towers: dict, doc: dict) -> dict:
 
 def whisper_inventory(config: dict, doc: dict) -> dict:
   import torch
-  from transformers import WhisperForConditionalGeneration as Parent
+  from transformers import WhisperConfig, WhisperForConditionalGeneration
 
   if config.get("model_type") != "whisper":
     raise ValueError("expected Whisper")
   with torch.device("meta"):
-    model = Parent(Parent.config_class.from_dict(config.copy()))
+    model = WhisperForConditionalGeneration(WhisperConfig.from_dict(config.copy()))
     model.tie_weights()
   return _parent_inventory(
     model, {"encoder": model.get_encoder(), "decoder": model.get_decoder()}, doc
@@ -595,12 +595,12 @@ def whisper_inventory(config: dict, doc: dict) -> dict:
 def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   """Reconcile Qwen2.5-VL components against an independent full-depth meta parent."""
   import torch
-  from transformers import Qwen2_5_VLForConditionalGeneration as Parent
+  from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 
   if config.get("model_type") != "qwen2_5_vl":
     raise ValueError("expected Qwen2.5-VL")
   with torch.device("meta"):
-    model = Parent(Parent.config_class.from_dict(config.copy()))
+    model = Qwen2_5_VLForConditionalGeneration(Qwen2_5_VLConfig.from_dict(config.copy()))
     model.tie_weights()
   towers = {"text": model.model.language_model, "vision": model.model.visual}
   result = _parent_inventory(model, towers, doc)
@@ -615,10 +615,13 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
         continue
       cache = trace.get("cache") or {}
       ordered = cache.get("per_layer_elems_per_token")
-      expected = [
-        layer.self_attn.k_proj.out_features + layer.self_attn.v_proj.out_features
-        for layer in model.model.language_model.layers
-      ]
+      expected = []
+      for layer in model.model.language_model.layers:
+        key = layer.get_submodule("self_attn.k_proj")
+        value = layer.get_submodule("self_attn.v_proj")
+        if not isinstance(key, torch.nn.Linear) or not isinstance(value, torch.nn.Linear):
+          raise TypeError("expected linear Qwen2.5-VL key and value projections")
+        expected.append(key.out_features + value.out_features)
       indices = []
       if ordered is not None:
         indices = [i for i, (e, o) in enumerate(zip_longest(expected, ordered)) if e != o]
@@ -802,7 +805,9 @@ def compare_flops(reference: dict, component: dict, mode: str) -> dict:
 def diffusers_inventory(snapshot: Path, graphs: list[GraphIR], files: dict[str, str]) -> dict:
   """Compare the traced SD 1.x or FLUX model components with pinned full-depth modules."""
   import torch
-  from diffusers import AutoencoderKL, FluxTransformer2DModel, UNet2DConditionModel
+  from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
+  from diffusers.models.transformers.transformer_flux import FluxTransformer2DModel
+  from diffusers.models.unets.unet_2d_condition import UNet2DConditionModel
   from transformers import CLIPTextModel, T5EncoderModel
 
   def pinned(name):
@@ -1207,7 +1212,7 @@ def _batch(args: argparse.Namespace) -> dict:
   items = []
   paths = {"report", "config", "lock", "header"}
   for index, entry in enumerate(entries):
-    item = {"index": index}
+    item: dict[str, Any] = {"index": index}
     items.append(item)
     if (
       not isinstance(entry, dict)

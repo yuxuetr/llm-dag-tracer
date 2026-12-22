@@ -572,6 +572,8 @@ def test_whisper_decode_reuses_cross_attention_state():
       )
       assert ir.inputs[0].shape == [2, 1] and ir.outputs[0].shape == [2, 1, 256]
       assert ir.outputs[1].shape == [2, 8, length + 1, 8]
+      assert ir.summary.kv_cache is not None
+      assert ir.summary.seq2seq_params is not None
       assert ir.summary.kv_cache.per_layer_elems_per_token == [
         (l.keys.numel() + l.values.numel()) // (2 * length) for l in self_kv
       ]

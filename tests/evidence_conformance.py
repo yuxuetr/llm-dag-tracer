@@ -417,19 +417,25 @@ def synthetic_header(config: dict) -> dict:
 def check_inventory(name: str, doc: dict) -> int:
   """Compare an independent config-derived header to the full official meta inventory."""
   import torch
-  from transformers import GPT2LMHeadModel, Qwen3ForCausalLM
+  from transformers import GPT2Config, GPT2LMHeadModel, Qwen3Config, Qwen3ForCausalLM
 
   repo, revision, digest = SOURCES[name]
   raw = (Path(__file__).parent / "fixtures/upstream" / f"{name}.json").read_bytes()
   cfg = public_config(name)
   tied = name == "gpt2-xl"
-  cls = GPT2LMHeadModel if tied else Qwen3ForCausalLM
   with torch.device("meta"):
-    model = cls(cls.config_class.from_dict(cfg.copy()))
+    model = (
+      GPT2LMHeadModel(GPT2Config.from_dict(cfg.copy()))
+      if tied
+      else Qwen3ForCausalLM(Qwen3Config.from_dict(cfg.copy()))
+    )
     if model.config.dtype is not None:
-      model.to(dtype=model.config.dtype)
+      assert isinstance(model.config.dtype, torch.dtype)
+      torch.nn.Module.to(model, dtype=model.config.dtype)
     model.tie_weights()
-  assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == tied
+  output = model.get_output_embeddings()
+  assert output is not None
+  assert (model.get_input_embeddings().weight is output.weight) == tied
   assert doc["components"][0]["parameters"]["tie_word_embeddings"] is tied
   params = dict(model.named_parameters())
   assert len(params) == (580 if tied else 399)
@@ -634,8 +640,11 @@ def check_nested_tasks(binary: Path) -> None:
       assert evaluate(verify_sources(raw, doc, "text"), strict=True)["failures"] == failures
       if width != expected:
         failures.append(f"task:{task}")
-      for options in ({"lock": lock}, {"task": task}):
-        result = evaluate(verify_sources(raw, doc, "text", **options), strict=True)
+      for checks in (
+        verify_sources(raw, doc, "text", lock=lock),
+        verify_sources(raw, doc, "text", task=task),
+      ):
+        result = evaluate(checks, strict=True)
         assert result["failures"] == failures, (task, width, result["failures"])
 
 

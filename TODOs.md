@@ -713,7 +713,7 @@ checks. Keep explicit legacy names, untyped inputs and stack rules covered.
 
 ## P39 — Make the configuration and verification paths type-clean
 
-**Progress** — **0/4 engine tasks complete** (T235–T238).
+**Progress** — **1/4 engine tasks complete** (T235–T238).
 
 ### Design for the current version
 
@@ -725,7 +725,7 @@ module names, parameter identities and cache tensor order. Keep both
 public schemas unchanged. Use the original five-file Pyright invocation
 in both environments without ignoring errors or weakening its rules.
 
-- [ ] **T235** *(TODO)* Resolve test diagnostics with typed inputs, concrete module and parameter lookups, and explicit presence checks. Keep invalid input and shape tests effective.
+- [x] **T235** *(DONE)* Resolve test diagnostics with typed inputs, concrete module and parameter lookups, and explicit presence checks. Keep invalid input and shape tests effective. — Pyright reproduced 47 errors in the two test files and now reports zero there in both environments. Both passed 180 focused tests. The 129 loader diagnostics remain.
 - [ ] **T236** *(TODO)* Narrow decode cache layers and state shapes. Exercise hybrid, sliding, recurrent, legacy and Whisper cache paths, including incompatible states.
 - [ ] **T237** *(TODO)* Resolve remaining loader diagnostics at framework mappings, model selection and wrapper boundaries. Test missing or incompatible capabilities and actual task outputs.
 - [ ] **T238** *(TODO)* Document a reproducible type gate. Run both full offline suites, compare reviewed warning origins, replay native conformance and check per-build report bytes and cross-build drift against P37.

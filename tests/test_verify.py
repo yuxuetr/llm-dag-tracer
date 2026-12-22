@@ -777,7 +777,7 @@ def test_required_trace_and_fields(pair):
 
   def run(strict):
     result = verify.verify_sources(raw, doc, "text")
-    return verify.evaluate(result, strict=strict, fields=["vocab_size"], modes=["decode"])
+    return verify.evaluate(result, strict=strict, fields=("vocab_size",), modes=("decode",))
 
   assert run(True)["passed"]
   doc["components"][0]["traces"][0]["mode"] = "prefill"
@@ -996,9 +996,10 @@ def test_distinct_coverage(pair):
     verify.coverage([result], {"other/model"})
 
 
-def test_invalid_alias_map_is_input_error():
+@pytest.mark.parametrize("aliases", [["w"], "w", 0])
+def test_invalid_alias_map_is_input_error(aliases):
   with pytest.raises(TypeError, match="alias"):
-    verify.compare_header(b"{}", {"w": ([1], "F32")}, aliases=["w"])
+    verify.compare_header(b"{}", {"w": ([1], "F32")}, aliases=aliases)
   with pytest.raises(ValueError, match="invalid JSON number"):
     verify.read_json_unique(b'{"norm_eps":1e999}')
 
@@ -1071,9 +1072,11 @@ def test_whisper_parent_and_head_inventory(tied):
   cfg = json.loads((root / "examples/configs/whisper_mini.json").read_bytes())
   cfg["tie_word_embeddings"] = tied
   encoder, decoder = trace_components(cfg, seq_len=8, enrich=False)
-  doc = {
-    "parent_parameters": decoder.summary.seq2seq_params.model_dump(),
-    "components": [
+  assert decoder.summary.seq2seq_params is not None
+  components = []
+  for g in (encoder, decoder):
+    assert g.summary.param_breakdown is not None and g.summary.buffers is not None
+    components.append(
       {
         "id": g.model.component,
         "parameters": {
@@ -1082,9 +1085,8 @@ def test_whisper_parent_and_head_inventory(tied):
           "buffers": g.summary.buffers.model_dump(),
         },
       }
-      for g in [encoder, decoder]
-    ],
-  }
+    )
+  doc = {"parent_parameters": decoder.summary.seq2seq_params.model_dump(), "components": components}
   result = verify.whisper_inventory(cfg, doc)
   assert result["status"] == result["buffer_status"] == "match"
   assert result["tie_word_embeddings"] is tied
@@ -1226,7 +1228,7 @@ def test_nested_labels_do_not_leak_between_heads():
     "resolved_class": "BertForSequenceClassification",
     "traces": [text_prefill("logits", [1, 1])],
   }
-  child = {"num_labels": 3}
+  child: dict[str, int | dict[str, str]] = {"num_labels": 3}
   parent = {"num_labels": 1, "thinker_config": {"llm_config": child}}
   assert verify.task_status(parent, item, "reranker") == "mismatch"
   child["id2label"] = {"0": "score"}
@@ -1269,14 +1271,16 @@ def test_classifier_and_reranker_respect_original_labels():
 )
 def test_classifier_width_tracks_the_official_meta_head(fields, official, declared):
   import torch
-  from transformers import RobertaForSequenceClassification
+  from transformers import RobertaConfig, RobertaForSequenceClassification
 
   from llm_dag_tracer.meta_loader import load_config
 
   cls = RobertaForSequenceClassification
   raw = {"model_type": "roberta", "architectures": [cls.__name__], **fields}
   with torch.device("meta"):
-    model = cls(load_config(raw)[0])
+    config, _ = load_config(raw)
+    assert isinstance(config, RobertaConfig)
+    model = cls(config)
   assert model.classifier.out_proj.weight.shape[0] == official
   for width in (1, 2, 3):
     item = {"resolved_class": cls.__name__, "traces": [text_prefill("logits", [1, width])]}

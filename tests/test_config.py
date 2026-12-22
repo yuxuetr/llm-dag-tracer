@@ -3,6 +3,7 @@
 import copy
 import json
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import torch
@@ -37,6 +38,7 @@ def test_config_inputs_preserve_caller_and_match_upstream(tmp_path: Path) -> Non
     actual = cfg.to_dict()
     actual["_name_or_path"] = original["_name_or_path"]
     assert actual == original
+    assert cfg.architectures is not None
     cfg.architectures.clear()
   assert json.loads(raw) == data
   assert expected.to_dict() == original
@@ -98,7 +100,7 @@ def test_inline_text_aliases_preserve_declarations(key):
   data = {"model_type": "custom_vla", key: text, "hidden_size": 77}
   assert discover_components(data)["components"] == ["text"]
   prepared = prepare_meta_model(data)
-  assert prepared.wrapper.m.classifier.weight.shape == (3, 16)
+  assert prepared.wrapper.get_parameter("m.classifier.weight").shape == (3, 16)
   assert prepared.metadata.config_sources["hidden_size"] == f"declared:{key}.hidden_size"
   primary = prepare_meta_model({**data, "text_config": {**text, "hidden_size": 32}})
   assert primary.metadata.hidden_size == 32
@@ -164,9 +166,11 @@ def test_classifier_rejects_ambiguous_label_declarations(labels, tmp_path):
   raw = json.dumps(data)
   local = tmp_path / "config.json"
   local.write_text(raw)
-  for loader, source in ((load_config_json, raw), (load_config, local), (load_config, data)):
+  with pytest.raises(ValueError, match="label"):
+    load_config_json(raw)
+  for source in (local, data):
     with pytest.raises(ValueError, match="label"):
-      loader(source)
+      load_config(source)
 
 
 def test_classifier_preserves_legacy_and_integer_label_maps():
@@ -204,7 +208,8 @@ def test_effective_gpt2_aliases_defaults_and_overrides(tmp_path: Path) -> None:
     assert (m.hidden_size, m.num_hidden_layers) == (cfg.n_embd, cfg.n_layer)
     assert (m.head_dim, m.num_attention_heads) == (16, cfg.n_head)
     assert m.max_position_embeddings == cfg.n_positions
-    assert m.intermediate_size == prep.wrapper.m.transformer.h[0].mlp.c_fc.weight.shape[1] == 256
+    weight = prep.wrapper.get_parameter("m.transformer.h.0.mlp.c_fc.weight")
+    assert m.intermediate_size == weight.shape[1] == 256
     assert (m.norm_eps, m.activation) == (cfg.layer_norm_epsilon, cfg.activation_function)
     assert m.dtype == "bfloat16"
     assert m.config_sources["hidden_size"] == "declared:n_embd"
@@ -256,10 +261,11 @@ def test_explicit_rope_dtype_precedence_and_quantization() -> None:
   }
   m = prepare_meta_model(data).metadata
   assert m.dtype == "float16" and m.config_sources["dtype"] == "declared:dtype"
+  assert m.rope_scaling is not None
   assert m.rope_scaling["rope_type"] == "linear" and m.rope_theta == 500000
   assert m.config_sources["rope_theta"] == "declared:rope_theta"
   assert m.config_sources["quantization"] == "declared:quantization_config"
-  assert m.quantization.bits == 4
+  assert m.quantization is not None and m.quantization.bits == 4
   assert m.config_sources["max_position_embeddings"] == "default"
   assert m.config_sources["activation"] == "default"
   data["max_position_embeddings"] = m.max_position_embeddings
@@ -526,14 +532,21 @@ def test_asymmetric_whisper_scope_follows_actual_projections() -> None:
     "max_source_positions": 48,
     "max_target_positions": 96,
   }
-  for side, heads, count, limit in [("encoder", 4, 2, 48), ("decoder", 8, 3, 96)]:
+  stacks: list[tuple[Literal["encoder", "decoder"], int, int, int]] = [
+    ("encoder", 4, 2, 48),
+    ("decoder", 8, 3, 96),
+  ]
+  for side, heads, count, limit in stacks:
     prep = prepare_meta_model(data, component=side)
     m = prep.metadata
-    stack = prep.wrapper.m if side == "encoder" else prep.wrapper.m.model.decoder
-    first = stack.layers[0]
+    stack = "m" if side == "encoder" else "m.model.decoder"
+    first = prep.wrapper.get_submodule(f"{stack}.layers.0")
     assert m.num_attention_heads == m.num_key_value_heads == heads
-    assert m.head_dim * heads == first.self_attn.q_proj.out_features == 64
-    assert m.intermediate_size == first.fc1.out_features == data[f"{side}_ffn_dim"]
+    assert m.head_dim is not None
+    assert m.head_dim * heads == first.get_parameter("self_attn.q_proj.weight").shape[0] == 64
+    assert (
+      m.intermediate_size == first.get_parameter("fc1.weight").shape[0] == data[f"{side}_ffn_dim"]
+    )
     assert m.num_hidden_layers == count
     assert m.max_position_embeddings == limit
     assert m.config_sources["num_attention_heads"] == f"declared:{side}_attention_heads"
@@ -556,11 +569,20 @@ def test_nested_vision_audio_and_gqa_scopes() -> None:
   vis = prepare_meta_model(cfg, component="vision")
   txt = prepare_meta_model(cfg, component="text")
   assert vis.metadata.num_hidden_layers == 2 and txt.metadata.num_hidden_layers == 3
-  assert vis.wrapper.m.blocks[0].attn.qkv.out_features == 3 * vis.metadata.hidden_size
+  assert vis.metadata.hidden_size is not None
+  assert (
+    vis.wrapper.get_parameter("m.blocks.0.attn.qkv.weight").shape[0] == 3 * vis.metadata.hidden_size
+  )
   assert vis.metadata.config_sources["num_hidden_layers"] == "declared:vision_config.depth"
-  attn = txt.wrapper.m.layers[0].self_attn
-  assert attn.k_proj.out_features == txt.metadata.num_key_value_heads * txt.metadata.head_dim == 32
-  assert attn.q_proj.out_features == txt.metadata.num_attention_heads * txt.metadata.head_dim == 128
+  attn = txt.wrapper.get_submodule("m.layers.0.self_attn")
+  m = txt.metadata
+  assert (
+    m.head_dim is not None
+    and m.num_key_value_heads is not None
+    and m.num_attention_heads is not None
+  )
+  assert attn.get_parameter("k_proj.weight").shape[0] == m.num_key_value_heads * m.head_dim == 32
+  assert attn.get_parameter("q_proj.weight").shape[0] == m.num_attention_heads * m.head_dim == 128
   assert txt.metadata.config_sources["dtype"] == "declared:torch_dtype"
   audio = prepare_meta_model(
     {
@@ -574,17 +596,19 @@ def test_nested_vision_audio_and_gqa_scopes() -> None:
     },
     component="audio",
   )
-  assert audio.metadata.hidden_size == audio.wrapper.m.layers[0].self_attn.q_proj.out_features == 96
+  query = audio.wrapper.get_parameter("m.layers.0.self_attn.q_proj.weight")
+  assert audio.metadata.hidden_size == query.shape[0] == 96
   assert audio.metadata.max_position_embeddings == 80
   assert audio.metadata.config_sources["hidden_size"] == "declared:audio_config.d_model"
 
 
 def test_mla_uses_full_query_width_and_preserves_compressed_cache() -> None:
   prep = prepare_meta_model(tf.DeepseekV3Config(), mode="decode", cache_len=4)
-  attn = prep.wrapper.m.model.layers[0].self_attn
+  query = prep.wrapper.get_parameter("m.model.layers.0.self_attn.q_b_proj.weight")
   assert prep.metadata.head_dim == 192
   assert prep.metadata.config_sources["head_dim"] == "derived"
-  assert attn.q_b_proj.out_features == prep.metadata.num_attention_heads * prep.metadata.head_dim
+  assert prep.metadata.num_attention_heads is not None
+  assert query.shape[0] == prep.metadata.num_attention_heads * prep.metadata.head_dim
   slots = dict(zip(prep.input_names, prep.example_inputs, strict=True))
   assert slots["past_kv_latent_0"].shape[-1] == 512
   assert slots["past_k_rope_0"].shape[-1] == 64
@@ -616,10 +640,10 @@ def test_hybrid_schedule_with_explicit_head_dim_and_invalid_routing() -> None:
     "layer_types": ["sliding_attention", "sliding_attention", "full_attention"],
   }
   prep = prepare_meta_model(data)
-  attn = prep.wrapper.m.model.layers[0].self_attn
+  attn = prep.wrapper.get_submodule("m.model.layers.0.self_attn")
   assert prep.metadata.layer_types == data["layer_types"]
-  assert prep.metadata.head_dim == 32 and attn.q_proj.out_features == 128
-  assert attn.k_proj.out_features == 64
+  assert prep.metadata.head_dim == 32 and attn.get_parameter("q_proj.weight").shape[0] == 128
+  assert attn.get_parameter("k_proj.weight").shape[0] == 64
   assert [m.original_layer_indices for m in prep.folding.mappings] == [[0, 1], [2]]
   with pytest.raises(ValueError, match="num_experts"):
     prepare_meta_model(tf.Qwen3MoeConfig(num_experts=0, num_experts_per_tok=2))

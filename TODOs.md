@@ -775,7 +775,7 @@ per MAC and partial coverage in Model Evidence 1.1.
 
 ## P42 — Use scoped citations in strict Atlas replay
 
-**Progress** — **0/2 external tasks complete** (A35–A36).
+**Progress** — **1/2 external tasks complete** (A35–A36).
 
 ### Design for the current version
 
@@ -796,7 +796,7 @@ changes. No card, site flag, schema or deployment changes.
 
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
-| A35 | TODO | Share source selection with the citation audit. Verify 15 position limits and three release months against authenticated inputs. Lock only the reviewed gains. Exercise missing claims, wrong sources, different values and all four replay modes. |
+| A35 | DONE | Share source selection with the citation audit. Verify 15 position limits and three release months against authenticated inputs. Lock only the reviewed gains. Exercise missing claims, wrong sources, different values and all four replay modes. — All four modes passed with 18 reviewed gains on 15 cards and 15 gains on 12 cards. The prior architecture rows and the separate audit were unchanged. All 88 consumer tests passed. |
 | A36 | TODO | A35. Account for all 91 original gaps by card, field and reason. Replay both framework builds and the 706 references. Require localized failures for changed and missing metadata and keep the dedicated citation report stable. |
 
 ## P43 — Type-check upstream reference tests

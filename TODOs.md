@@ -505,7 +505,7 @@ and capture paths out of the public repository.
 
 ## P25 — Validate text task inputs and classifier declarations
 
-**Progress** — **0/3 engine tasks complete** (T206–T208).
+**Progress** — **1/3 engine tasks complete** (T206–T208).
 
 **Design for the current version.** On the pinned RoBERTa MNLI input, the
 strict CLI accepted a one-score reranker with three declared labels. The
@@ -517,7 +517,7 @@ before relying on the normalized config. Check the graph inputs alongside the
 head in the existing task verifier. Preserve GraphIR v1, Model Evidence 1.1
 and architecture-only verification. No changes to site data or deployment.
 
-- [ ] **T206** *(TODO)* Check classifier label counts and indices against the original maps. Reject ambiguous or contradictory declarations before normalization and during verification. Keep a one-score reranker distinct from a multi-label head. Test raw JSON, mappings, local files and valid legacy configs.
+- [x] **T206** *(DONE)* Check classifier label counts and indices against the original maps. Reject ambiguous or contradictory declarations before normalization and during verification. Keep a one-score reranker distinct from a multi-label head. Test raw JSON, mappings, local files and valid legacy configs. — All ten new tests failed on the previous behavior. Both builds passed 104 config and verifier tests, including the legacy MNLI map and an incompatible one-score reranker.
 - [ ] **T207** *(TODO)* Check text prefill inputs against the declared batch and sequence axes and verify output geometry. Distinguish missing evidence from contradictory evidence. Exercise locked tasks, explicit requests and no-task controls.
 - [ ] **T208** *(TODO)* Replay the pinned text tasks with native validation and independent input mutations on both framework builds. Run the full offline suite and compare the 27 reports. Document task scope, failure behavior and remaining limits.
 

@@ -626,3 +626,15 @@ Qwen2.5-Omni encoder outputs passed in both builds. BART's official
 accepted a `Model` suffix. T5 also accepted `BartModel`. The
 [shared inventory test](../tests/test_upstream.py) independently checks
 the actual encoder class and output against each full parent.
+
+The follow-up checks the exact encoder classes for BART and T5. Both
+builds exercised 22 CLI cases using local copies of the pinned configs.
+All six architecture-only controls and four correct task requests passed.
+The 12 requests with a parent or cross-family class failed only the encoder
+task. They covered an explicit request, an independent correct lock and a
+deliberately wrong lock agreeing with the substituted class.
+
+Both final suites passed 356 tests with the same 19 warnings and zero
+skips. The updated replay checked all four public encoder controls and
+reproduced all 54 reports byte for byte within each build. All 31 traces
+per build still have partial operator coverage.

@@ -379,8 +379,10 @@ and its label declaration for classification and reranking.
 
 The `text_encoder` component supports the encoder task with the same input
 contract. It uses `text_encoder` or `text_encoder_config` when present, or
-the root for a shared configuration such as T5. A vision or audio component
-cannot satisfy a text task by matching its output shape.
+the root for a shared configuration such as T5. For the `bart` and `t5`
+families require `BartEncoder` and `T5EncoderModel` respectively. A parent
+class with the same output width cannot replace the encoder. A vision or
+audio component cannot satisfy a text task by matching its output shape.
 
 Both a locked task and an explicit `--task` check the text prefill wrapper.
 It emits `input_ids` and `attention_mask` once each as int64 tensors of shape
@@ -389,8 +391,8 @@ vector or sequence score. The single floating-point output must have the
 requested role, batch size, token axis when present and expected width.
 Missing inputs, missing dimensions and dynamic axes yield `unknown`.
 Wrong roles, repeated inputs, wrong types and incompatible sizes yield
-`mismatch`. Either status fails a requested task. Without a task lock the
-class check uses the head family. Without either request, architecture
+`mismatch`. Either status fails a requested task. Other text heads use the
+class family unless the task lock pins a class. Without either request, architecture
 verification does not require a text prefill trace.
 
 For Hugging Face repositories, the loader uses the framework's resolved

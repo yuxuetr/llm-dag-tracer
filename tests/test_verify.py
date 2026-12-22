@@ -917,6 +917,27 @@ def test_task_shape_and_role(pair, task, cls, role, shape):
   assert verify.task_status(cfg, c, task) == "unknown"
 
 
+@pytest.mark.parametrize(
+  "name,encoder,other",
+  [("bart-base", "BartEncoder", "T5EncoderModel"), ("t5-small", "T5EncoderModel", "BartEncoder")],
+)
+def test_seq2seq_encoder_class_is_component_specific(name, encoder, other):
+  from test_upstream import public_config
+
+  cfg = public_config(name)
+  item = {
+    "id": "text_encoder",
+    "traces": [text_prefill("last_hidden_state", [1, 8, cfg["d_model"]])],
+  }
+  for cls in (encoder, other, cfg["architectures"][0], "T5Model"):
+    item["resolved_class"] = cls
+    expected = "match" if cls == encoder else "mismatch"
+    assert verify.task_status(cfg, item, "encoder") == expected
+    # Even a mistaken lock agreeing with a wrong report cannot certify a parent.
+    pin = {"name": "encoder", "resolved_class": cls}
+    assert verify.task_status(cfg, item, "encoder", pin=pin) == expected
+
+
 def test_text_encoder_uses_its_own_declared_width():
   item = {
     "id": "text_encoder",

@@ -795,7 +795,13 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   if task not in contracts:
     raise ValueError("unknown task")
   suffix, role, rank, width = contracts[task]
-  if not cls.endswith(suffix):
+  # BART exposes get_encoder() while T5 uses its standalone encoder wrapper.
+  # The parent can share the output width and the generic Model suffix.
+  if component == "text_encoder" and scope.get("model_type") in ("bart", "t5"):
+    expected = "BartEncoder" if scope["model_type"] == "bart" else "T5EncoderModel"
+    if cls != expected:
+      return "mismatch"
+  elif not cls.endswith(suffix):
     return "mismatch"
   incomplete = width is None or (task == "reranker" and labels is None)
   for trace in traces:

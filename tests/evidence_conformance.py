@@ -656,6 +656,11 @@ def replay(binary: Path, output: Path) -> Counter[str]:
     subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
     doc = json.loads(raw)
     counts.update(check_declarations(public_config(name), doc, binary))
+    if name in ("bart-base", "t5-small", "qwen2-5-vl-72b", "qwen2-5-omni-7b"):
+      component = "text_encoder" if name in ("bart-base", "t5-small") else "text"
+      config = (FIXTURES / f"{name}.json").read_bytes()
+      result = verify_sources(config, doc, component, task="encoder")
+      assert evaluate(result, strict=True)["passed"], name
     if name in TASKS:
       counts["task_input_mutations"] += check_task(name, doc, binary)
       counts["verified_tasks"] += 1

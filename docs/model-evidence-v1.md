@@ -349,6 +349,15 @@ for the MNLI classifier. Embedding pins require either `cls_token` or
 `lasttoken`. Other tasks omit pooling. Choose the lock from an independent
 task description and the pooling declaration at the same revision.
 
+For sequence classifiers, the loader checks the original `num_labels`,
+legacy `_num_labels`, `id2label` and `label2id` declarations before constructing
+the selected local configuration. The verifier reconciles them independently
+when a classifier or reranker is requested. Supplied counts must agree.
+Indices cover zero through the number of labels minus one, using integers
+or their canonical decimal strings. Two maps must be inverses. A missing
+classifier width stays unknown. A reranker requires a single score and cannot
+override a declared multi-class width. Shape checks establish no ranking quality.
+
 A locked task applies even when the CLI omits `--task`. A different request,
 an incompatible class, a different pooling mode or a wrong output fails
 verification. At batch size 1 and sequence length 8 the public controls

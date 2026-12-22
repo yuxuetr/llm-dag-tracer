@@ -103,6 +103,39 @@ def read_json_unique(raw: bytes | str) -> Any:
   return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid, parse_float=finite)
 
 
+def declared_label_count(data: dict[str, Any], prefix: str = "") -> int | None:
+  """Reconcile the original classification head declarations before key coercion."""
+  count = None
+  for key in ("num_labels", "_num_labels"):
+    value = data.get(key)
+    if value is not None:
+      if type(value) is not int or value <= 0 or (count is not None and value != count):
+        raise ValueError(f"Invalid or conflicting {prefix}{key}")
+      count = value
+
+  labels = None
+  for key in ("id2label", "label2id"):
+    mapping = data.get(key)
+    if mapping is None:
+      continue
+    if not isinstance(mapping, dict) or not mapping or count not in (None, len(mapping)):
+      raise ValueError(f"Invalid {prefix}{key} or conflicting num_labels")
+    count = len(mapping)
+    # Stringifying indices permits integer keys from Python and canonical JSON
+    # keys. A collision (1 and "1") or a noncanonical "01" loses a required ID.
+    by_id = (
+      {str(i): name for i, name in mapping.items()}
+      if key == "id2label"
+      else {str(i): name for name, i in mapping.items()}
+    )
+    if any(not isinstance(by_id.get(str(i)), str) for i in range(count)):
+      raise ValueError(f"Invalid {prefix}{key} indices or labels")
+    if labels is not None and labels != by_id:
+      raise ValueError(f"{prefix}label2id does not invert id2label")
+    labels = by_id
+  return count
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 

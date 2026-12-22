@@ -876,6 +876,31 @@ def test_task_shape_and_role(pair, task, cls, role, shape):
   assert verify.task_status(cfg, c, task) == "unknown"
 
 
+def test_classifier_and_reranker_respect_original_labels():
+  config = {"id2label": {"0": "A", "1": "B"}, "label2id": {"A": "0", "B": "1"}}
+  output = {"name": "logits", "shape": [1, 1], "dtype": "float32"}
+  trace = {
+    "mode": "prefill",
+    "batch_size": 1,
+    "seq_len": 8,
+    "inputs": [
+      {"name": name, "shape": [1, 8], "dtype": "int64"} for name in ("input_ids", "attention_mask")
+    ],
+    "outputs": [output],
+  }
+  item = {"resolved_class": "RobertaForSequenceClassification", "traces": [trace]}
+  assert verify.task_status({"num_labels": 1}, item, "reranker") == "match"
+  assert verify.task_status(config, item, "reranker") == "mismatch"
+  assert verify.task_status(config, item, "classifier") == "mismatch"
+  assert verify.task_status({}, item, "classifier") == "unknown"
+  output["shape"][-1] = 2
+  assert verify.task_status(config, item, "classifier") == "match"
+  assert verify.task_status(dict(config, num_labels=None), item, "classifier") == "match"
+  for bad in ({"num_labels": True}, {"num_labels": 1}, {"label2id": {"A": 1, "B": 0}}):
+    with pytest.raises(ValueError, match="label"):
+      verify.task_status({**config, **bad}, item, "classifier")
+
+
 def test_locked_task_cannot_be_replaced_or_silently_skipped(pair):
   from test_upstream import FIXTURES, SOURCES
 

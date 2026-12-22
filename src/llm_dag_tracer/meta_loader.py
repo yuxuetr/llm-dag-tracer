@@ -61,6 +61,7 @@ from llm_dag_tracer.schema import (
   Seq2SeqParams,
   TraceMode,
   check_config_scalars,
+  declared_label_count,
   find_folded_layer_segment,
   lookup_folded_repeat,
   normalize_dtype,
@@ -413,6 +414,9 @@ def _check_dimensions(data: dict[str, Any], aliases: dict[str, str], prefix: str
 def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
   _check_dimensions(data, getattr(cls, "attribute_map", {}), prefix)
   check_config_scalars(data, prefix)
+  names = _iter_mapping_class_names(data.get("architectures"))
+  if any(name.endswith("ForSequenceClassification") for name in names):
+    declared_label_count(data, prefix)
   for key in ("thinker_config", "vlm_config", "text_config", "vision_config", "audio_config"):
     child = data.get(key)
     if isinstance(child, dict):

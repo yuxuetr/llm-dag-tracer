@@ -11,7 +11,12 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
-from llm_dag_tracer.schema import GraphIR, check_config_scalars, read_json_unique
+from llm_dag_tracer.schema import (
+  GraphIR,
+  check_config_scalars,
+  declared_label_count,
+  read_json_unique,
+)
 
 # Read the source directly. A faulty export must not choose its own expected key.
 _DECLARATIONS = {
@@ -757,16 +762,14 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   if pin and (task != pin["name"] or cls != pin["resolved_class"]):
     return "mismatch"
   width = config.get("hidden_size", config.get("dim"))
+  labels = declared_label_count(config) if task in ("classifier", "reranker") else None
+  if task == "reranker" and labels not in (None, 1):
+    return "mismatch"
   contracts = {
     "encoder": ("Model", "last_hidden_state", 3, width),
     "embedding": ("Model", "sentence_embedding", 2, width),
     "masked_lm": ("ForMaskedLM", "logits", 3, config.get("vocab_size")),
-    "classifier": (
-      "ForSequenceClassification",
-      "logits",
-      2,
-      config.get("num_labels", len(config.get("id2label") or {}) or None),
-    ),
+    "classifier": ("ForSequenceClassification", "logits", 2, labels),
     "reranker": ("ForSequenceClassification", "logits", 2, 1),
   }
   if task not in contracts:

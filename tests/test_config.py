@@ -95,6 +95,40 @@ def test_invalid_builtin_cannot_be_downgraded_to_inline_fallback() -> None:
     load_config(data)
 
 
+@pytest.mark.parametrize(
+  "labels",
+  [
+    {"num_labels": True},
+    {"num_labels": 0},
+    {"num_labels": 2, "id2label": {"0": "score"}},
+    {"_num_labels": 2, "id2label": {"0": "score"}},
+    {"id2label": {"0": "A", "2": "B"}},
+    {"id2label": {"0": "A", "1": "B", "01": "C"}},
+    {"id2label": {"0": "A", "1": "B"}, "label2id": {"A": 1, "B": 0}},
+    {"id2label": {"0": "A"}, "label2id": {"A": False}},
+  ],
+)
+def test_classifier_rejects_ambiguous_label_declarations(labels, tmp_path):
+  data = {"model_type": "roberta", "architectures": ["RobertaForSequenceClassification"], **labels}
+  raw = json.dumps(data)
+  local = tmp_path / "config.json"
+  local.write_text(raw)
+  for loader, source in ((load_config_json, raw), (load_config, local), (load_config, data)):
+    with pytest.raises(ValueError, match="label"):
+      loader(source)
+
+
+def test_classifier_preserves_legacy_and_integer_label_maps():
+  raw = (Path(__file__).parent / "fixtures/upstream/roberta-large-mnli.json").read_text()
+  data = json.loads(raw)
+  data["id2label"] = {int(i): v for i, v in data["id2label"].items()}
+  assert load_config(data)[0].id2label == load_config_json(raw)[0].id2label == data["id2label"]
+  data["id2label"][1] = "other"
+  # A label permutation at the same width is still inconsistent with the original inverse.
+  with pytest.raises(ValueError, match="label"):
+    load_config(data)
+
+
 def test_effective_gpt2_aliases_defaults_and_overrides(tmp_path: Path) -> None:
   from llm_dag_tracer import extract_from_config_json
 

@@ -470,7 +470,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 ## P21–P24 — Verify source, component and operator boundaries
 
-**Progress** — **6/6 engine tasks complete** (T200–T205), **0/5 external tasks complete** (A26–A30).
+**Progress** — **6/6 engine tasks complete** (T200–T205), **1/5 external tasks complete** (A26–A30).
 
 **Design for the current version.** Keep GraphIR v1 and Model Evidence 1.1. A local
 archive proves bytes against a lock. A separately resolved repository can also
@@ -497,7 +497,7 @@ and capture paths out of the public repository.
 
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
-| A26 | TODO | P22, T205. Compare independently resolved offline Hub inputs with the 15 locked files. Count revisions, byte agreement and unavailable or changed snapshots separately. Never substitute a local lock for an observed revision. |
+| A26 | DONE | P22, T205. Compare independently resolved offline Hub inputs with the 15 locked files. Count revisions, byte agreement and unavailable or changed snapshots separately. Never substitute a local lock for an observed revision. — On both builds 13 separately loaded config graphs matched the pinned repository, revision and both digests. 14 byte matches, 12 complete input sets. Two cross-host sources and a missing pooling pipeline retained. Archive still reports 0 revisions. |
 | A27 | TODO | P22, A26. Reconcile parent/component and router-buffer differences. Replay all reference and named path checks with one wrong scope and one bypass. Leave unmatched diagram edges and FLOPs explicit. |
 | A28 | TODO | P22, A27. Rehearse strict eligibility separately for the three task-qualified candidates. Preserve 40 original and 108 task checks. Recheck the remaining five and prioritize one diagram with an official runnable input. |
 | A29 | TODO | P23, A28. Review outstanding context, release, benchmark condition and lineage claims against versioned primary evidence. Separate R1 and R1-Zero. Record unavailable proof without modifying content. |

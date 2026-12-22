@@ -260,6 +260,7 @@ def test_public_config_logits(name, cls, vocab, count) -> None:
   assert ir.model.vocab_size == vocab
   assert [(o.name, tuple(o.shape)) for o in ir.outputs] == [("logits", tuple(logits.shape))]
   assert ir.summary.full_param_count == count
+  assert ir.summary.param_breakdown is not None
   assert ir.summary.param_breakdown.total() == count
 
 
@@ -287,6 +288,7 @@ def test_full_model_reference(
   key: str,
   weight_shape: tuple[int, ...],
 ) -> None:
+  assert cls.config_class is not None
   cfg = cls.config_class.from_dict(public_config(name))
   with torch.device("meta"), torch.no_grad():
     model = cls(cfg).eval()
@@ -442,6 +444,7 @@ def test_qwen3_decode_evidence_sources() -> None:
   assert ir.summary.full_param_count == sum(p.numel() for p in model.parameters())
   assert (ir.outputs[0].name, ir.outputs[0].shape) == ("logits", [1, 1, data["vocab_size"]])
   kv = ir.summary.kv_cache
+  assert kv is not None
   sizes = [(layer.keys.numel() + layer.values.numel()) // 13 for layer in cache.layers]
   assert kv.per_layer_elems_per_token == sizes == [2048] * 36
   assert kv.total_elems_per_token == sum(sizes) == 73_728
@@ -469,6 +472,7 @@ def test_vl_text_decode_matches_full_parent_cache() -> None:
     assert ir.model.resolved_class == type(text).__name__
     assert ir.outputs[0].name == "last_hidden_state"
     summary = ir.summary.kv_cache
+    assert summary is not None
     sizes = [(layer.keys.numel() + layer.values.numel()) // length for layer in layers]
     assert summary.per_layer_elems_per_token == sizes == [2048] * 80
     assert summary.total_elems_per_token == sum(sizes)
@@ -531,6 +535,7 @@ def test_sentence_pipeline_and_config_only_scope(
   from llm_dag_tracer import trace_model
 
   write_sentence_repo(tmp_path, name, mode)
+  assert cls.config_class is not None
   with torch.device("meta"):
     model = cls(cls.config_class.from_dict(public_config(name)))
     model.tie_weights()
@@ -539,6 +544,7 @@ def test_sentence_pipeline_and_config_only_scope(
   assert ir.summary.full_param_count == sum(p.numel() for p in model.parameters())
   assert [(o.name, o.shape) for o in ir.outputs] == [("sentence_embedding", [2, width])]
   assert mode in ir.model.config_sources["sentence_embedding"]
+  assert ir.enrichment is not None
   assert {"modules.json", "1_Pooling/config.json"} <= set(ir.enrichment.files_loaded)
   assert any("checkpoint" in warning.lower() for warning in ir.trace.warnings)
   assert not any(w.fqn.endswith("lm_head.weight") for w in ir.weights)
@@ -603,7 +609,7 @@ def test_config_evidence_is_content_based_and_excludes_location(tmp_path: Path) 
   data = public_config("qwen3-8b")
   data["_name_or_path"] = str(tmp_path)
   digest = prepare_meta_model(data).metadata.config_sha256
-  assert len(digest) == 64
+  assert digest is not None and len(digest) == 64
   del data["_name_or_path"]
   file = tmp_path / "config.json"
   file.write_text(json.dumps(data, indent=2, sort_keys=True))
@@ -646,9 +652,12 @@ def test_embedding_header_evidence_from_full_upstream_backbone(tmp_path: Path) -
   raw = json.dumps(header).encode()
   (tmp_path / "model.safetensors").write_bytes(len(raw).to_bytes(8, "little") + raw)
   ir = trace_model(tmp_path, seq_len=8)
-  assert ir.summary.full_param_count == ir.enrichment.safetensors.total_params == 7_567_295_488
-  assert not ir.enrichment.safetensors.missing_traced_weights
-  coverage = ir.enrichment.safetensors.coverage
+  assert ir.enrichment is not None and ir.enrichment.safetensors is not None
+  checkpoint = ir.enrichment.safetensors
+  assert ir.summary.full_param_count == checkpoint.total_params == 7_567_295_488
+  assert not checkpoint.missing_traced_weights
+  coverage = checkpoint.coverage
+  assert coverage is not None
   assert coverage.expected == coverage.verified == len(header)
   assert coverage.verified_params == ir.summary.full_param_count
   assert not ir.trace.warnings
@@ -681,28 +690,33 @@ def test_full_checkpoint_coverage_includes_first_and_last_k() -> None:
   )
   ir = trace_model(public_config("qwen3-8b"), seq_len=8, enrich=False)
   assert ir.layer_folding.traced_num_layers == 1
-  full = audit_safetensors_against_ir(raw, ir).coverage
+  audit = audit_safetensors_against_ir(raw, ir)
+  full = audit.coverage
+  assert full is not None
   assert full.expected == full.verified == len(tensors) == 399
   assert full.verified_params == 8_190_735_360
-  digest = audit_safetensors_against_ir(raw, ir).header_sha256
-  assert len(digest) == 64
+  digest = audit.header_sha256
+  assert digest is not None and len(digest) == 64
   for idx in (0, 35):
     key = f"model.layers.{idx}.self_attn.k_proj.weight"
     original = tensors.pop(key)
     gap = audit_safetensors_against_ir(raw, ir).coverage
+    assert gap is not None
     assert gap.missing == [key]
     assert gap.verified == full.verified - 1
     raw.weight_map[key] = "other.safetensors"
     raw.sharded, raw.num_shards, raw.all_shards_parsed = True, 2, False
     partial = audit_safetensors_against_ir(raw, ir).coverage
+    assert partial is not None
     assert partial.index_only == 1
     assert not partial.missing
     assert partial.verified == gap.verified
     raw.weight_map.clear()
     raw.sharded, raw.num_shards, raw.all_shards_parsed = False, 1, True
     tensors[key] = _RawTensorHeader("bfloat16", [4096, 1024], original.nbytes, original.shard)
-    assert audit_safetensors_against_ir(raw, ir).coverage.shape_mismatches == [key]
-    assert audit_safetensors_against_ir(raw, ir).header_sha256 != digest
+    changed = audit_safetensors_against_ir(raw, ir)
+    assert changed.coverage is not None and changed.coverage.shape_mismatches == [key]
+    assert changed.header_sha256 is not None and changed.header_sha256 != digest
     tensors[key] = original
     assert audit_safetensors_against_ir(raw, ir).coverage == full
 
@@ -738,6 +752,7 @@ def test_deepseek_router_buffers_are_not_parameters_or_scales() -> None:
   summary = ir.summary
   assert summary.full_param_count == sum(p.numel() for p in params.values()) == 671_026_404_352
   assert summary.full_param_bytes == sum(p.nbytes for p in params.values())
+  assert summary.param_breakdown is not None
   assert summary.param_breakdown.total() == summary.full_param_count
   # Read the upstream module tree directly, including the two low-rank attention norms.
   layers = model.model.layers
@@ -762,6 +777,7 @@ def test_deepseek_router_buffers_are_not_parameters_or_scales() -> None:
     "output_head": size(model.lm_head),
     "other": 0,
   }
+  assert summary.buffers is not None
   assert summary.buffers.persistent_elements == 14_848
   assert summary.buffers.persistent_bytes == sum(b.nbytes for b in persistent.values())
   assert summary.buffers.non_persistent_elements == sum(
@@ -801,10 +817,12 @@ def test_equal_shape_parameters_and_buffers_use_object_identity(tied: bool) -> N
     == sum(p.numel() for p in model.parameters())
     == (64 if tied else 128)
   )
+  assert ir.summary.param_breakdown is not None
   assert ir.summary.param_breakdown.embedding == 64
   assert ir.summary.param_breakdown.output_head == (0 if tied else 64)
   assert ir.summary.active_param_count_excl_embedding == (0 if tied else 64)
   assert ir.summary.active_param_count_incl_embedding == (64 if tied else 128)
+  assert ir.summary.buffers is not None
   assert ir.summary.buffers.persistent_elements == 8
   assert ir.summary.buffers.non_persistent_elements == (0 if tied else 8)
 
@@ -834,6 +852,7 @@ def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
   ir = trace_model(data, component="text", seq_len=8, enrich=False)
   s = ir.summary
   assert s.full_param_count == sum(p.numel() for p in model.parameters()) == 55_518_065_792
+  assert s.param_breakdown is not None
   assert s.param_breakdown.moe_shared == shared == 125_911_040
   assert s.param_breakdown.embedding == lookup.numel() + model.model.embed_tokens.weight.numel()
   assert s.active_param_count_incl_embedding == s.full_param_count - inactive == 24_312_444_032
@@ -919,6 +938,7 @@ def test_decode_inputs_match_upstream_cache_growth(cls, kind, options) -> None:
       (name, list(t.shape), str(t.dtype).removeprefix("torch.")) for name, t in expected.items()
     ]
     summary = ir.summary.kv_cache
+    assert summary is not None
     assert summary.cache_kind == kind
     assert summary.per_layer_elems_per_token == per_layer
     assert summary.total_elems_per_token == sum(per_layer)
@@ -996,6 +1016,7 @@ def test_folded_inventory_matches_every_upstream_layer(
 ) -> None:
   from llm_dag_tracer.meta_loader import prepare_meta_model
 
+  assert cls.config_class is not None
   cfg = cls.config_class(
     architectures=[cls.__name__],
     hidden_size=64,
@@ -1186,6 +1207,7 @@ def test_untied_t5_encoder_excludes_parent_only_embedding() -> None:
     parent.tie_weights()
   enc, dec = trace_components(cfg, seq_len=8, enrich=False)
   counts = dec.summary.seq2seq_params
+  assert counts is not None
   assert counts.shared == 0
   assert counts.parent_only == parent.shared.weight.numel()
   assert counts.encoder == sum(p.numel() for p in parent.get_encoder().parameters())

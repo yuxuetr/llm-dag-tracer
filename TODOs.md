@@ -730,6 +730,49 @@ in both environments without ignoring errors or weakening its rules.
 - [x] **T237** *(DONE)* Resolve remaining loader diagnostics at framework mappings, model selection and wrapper boundaries. Test missing or incompatible capabilities and actual task outputs. — All five files passed Pyright in both environments. Each passed 305 focused tests and a 19-test codec and encoder rerun. mT5 and LongT5 now use their official encoder classes. Folded and full traces agreed with the corresponding meta encoder counts.
 - [x] **T238** *(DONE)* Document a reproducible type gate. Run both full offline suites, compare reviewed warning origins, replay native conformance and check per-build report bytes and cross-build drift against P37. — Both environments passed the documented five-file type check and 447 tests with the same 19 reviewed warnings. The pure reader accepted all 54 byte-identical reports. The ten expected cross-build differences remained with zero unexpected changes. The separate Omni evidence was unchanged.
 
+## P40 — Regress real T5 variants against official meta models
+
+**Progress** — **0/3 engine tasks complete** (T239–T241).
+
+### Design for the current version
+
+The official mT5 Small and LongT5 Local Base models expose shared
+embeddings and totals of 172,119,424 and 222,903,552 parameters on meta.
+The tracer returned both stack counts but no parent inventory. The raw
+verifier missed gated-gelu and LongT5 n_positions. Six heads of width 64
+in mT5 project to 384 channels from 512. The explicit d_kv matters.
+UMT5 Small omits model_type. Reject ambiguous raw input and test the
+explicit official config separately, without inventing a declaration.
+
+Use exact archived configs and the existing identity-based inventory.
+Check both encoder and decoder classes. Retain original declarations
+when comparing normalized activation and tying with the actual module.
+Keep extra cases outside the 27-report baseline and preserve both schemas.
+
+- [ ] **T239** *(TODO)* Pin three public configs and compare folded and full traces with full-depth meta parents. Check shared parameter identities, output roles, backbone selection and incompatible decoder classes.
+- [ ] **T240** *(TODO)* Check T5-family projection dimensions, activation, legacy positions and embedding identity against scoped declarations. Exercise absent, contradictory and unrelated keys.
+- [ ] **T241** *(TODO)* Replay extra native exports in both environments. Detect field mutations, observation losses and wrong encoders. Keep raw and effective config identities distinct. Document the new coverage.
+
+## P41 — Measure additional arithmetic on exported graphs
+
+**Progress** — **0/3 engine tasks complete** (T242–T244).
+
+### Design for the current version
+
+The 31 saved graphs in each build contained six floating subtractions
+and 21 divisions. Together these represent 12,031,936 expanded scalar
+operations. The same graphs contain explicit sine, cosine, log and sqrt.
+Extend the optional operator report using validated PyTorch meta replay.
+A broadcast to [2, 3] contributes six scalar operations for subtraction
+or division. A sine on the same shape contributes six calls only. Keep
+sign changes, in-place operations and value-dependent softplus outside
+the count. Preserve the add/multiply report, SDPA analysis, two FLOPs
+per MAC and partial coverage in Model Evidence 1.1.
+
+- [ ] **T242** *(TODO)* Count explicit subtraction and true division. Check scalar and tensor promotion, broadcasts, integer and Boolean operands, invalid attributes and the narrower report.
+- [ ] **T243** *(TODO)* Count explicit sine, cosine, log and square root calls separately. Check dtype promotion, malformed observations, empty tensors, repeats and duplicate counters.
+- [ ] **T244** *(TODO)* Independently replay all new operations against both builds. Compare the unchanged report bytes, drift, warning origins and test results. Publish counting rules and measured limits in the repository.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

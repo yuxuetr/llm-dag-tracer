@@ -384,7 +384,7 @@ Work in order within each phase. Run A7 immediately after T146 to close the repr
 
 ## P15–P20 — Detect lost evidence and extend Atlas verification
 
-**Progress** — **20/20 engine tasks complete** (T180–T199), **12/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
+**Progress** — **20/20 engine tasks complete** (T180–T199), **13/13 external tasks complete** (A13–A25). P20 belongs to the consumer.
 
 ### Design and starting evidence
 
@@ -464,7 +464,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 | --- | --- | --- |
 | A23 | DONE | A16. Revisit the 45 context, release and benchmark rows. Pin document revision, digest and exact section or table for each claim. Test advertised context versus position limit and announcement versus revision date. A generic link earns no match. — Archive 7bfe05f6, content c08180a0. 15 configured limits and 2 release months matched, 13 announcements missing and 15 empty benchmark slots. Seven of eight additional advertised windows matched, one config-only scope. 74 tests passed including stale body and update-date controls. |
 | A24 | DONE | A23. Compare benchmark value, dataset version, split, metric, units and evaluation settings. Test matched settings, a changed score, different shot counts and contradictory primary sources. Preserve missing references explicitly. — Against archive 7bfe05f6, 14 mentions of four results agree numerically. All 14 lack full evaluation conditions. 76 tests passed including changed score, split, shots, missing citation and contradictory sources. |
-| A25 | TODO | A23. Inventory license, training data, token count and model lineage claims actually present. Verify each against a versioned primary source or record the gap. Test an inherited claim on a derivative model. Report citation coverage separately from architecture coverage. |
+| A25 | DONE | A23. Inventory license, training data, token count and model lineage claims actually present. Verify each against a versioned primary source or record the gap. Test an inherited claim on a derivative model. Report citation coverage separately from architecture coverage. — Reviewed content c08180a0 across 87 details, pin 3fe52e7b. 21/26 claims on 17 cards supported, four gaps and one scope difference, no training token totals asserted. 78 tests passed, changed license exited 2, paired replay passed 706 references. |
 
 **Completion checks.** For each task, preserve a passing control and demonstrate the relevant failure before marking it done. Use the [CI commands](.github/workflows/ci.yml) and focused tests for changed code. Run framework-sensitive cases on both builds. For external tasks use the consumer's documented offline replay and unit tests in isolated output directories. Record revisions, before/after counts, failures and unsupported inputs with the task. Review changes to evidence semantics or accepted baselines independently of the candidate output.
 

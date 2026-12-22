@@ -431,7 +431,9 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
     if value is not None and (type(value) is not int or value <= 0):
       raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
   declared: dict[str, str] = {}
-  for key in (*_DIMENSIONS, "n_inner", "d_ff", "d_kv"):
+  native = getattr(cls, "__dataclass_fields__", {})
+  extra = (k for k in ("n_inner", "d_ff", "d_kv", "ffn_dim") if k in native)
+  for key in (*_DIMENSIONS, *extra):
     target = aliases.get(key, key)
     for field in (key, target) if target != key else (key,):
       value = data.get(field)
@@ -2209,6 +2211,8 @@ def _config_sources(
   if cfg.model_type == "distilbert":
     scoped["intermediate_size"] = ("hidden_dim",)
     scoped["activation"] = ("activation",)
+  elif cfg.model_type == "gpt2":
+    scoped["intermediate_size"] = ("n_inner",)
   if metadata.component == "decoder":
     if _safe_cfg_int(cfg, "decoder_attention_heads") is not None:
       scoped["num_attention_heads"] = ("decoder_attention_heads",)
@@ -2281,9 +2285,9 @@ def build_model_metadata(
     num_heads: int | None = dec_heads
   else:
     num_heads = _safe_cfg_int(original_config, "num_attention_heads")
-  head_dim = _safe_cfg_int(original_config, "head_dim") or _safe_cfg_int(
-    original_config, "d_kv"
-  )
+  head_dim = _safe_cfg_int(original_config, "head_dim")
+  if head_dim is None and hasattr(type(original_config), "d_kv"):
+    head_dim = _safe_cfg_int(original_config, "d_kv")
   derived: set[str] = set()
   # MLA stores only the rotary width in head_dim. Query projections span both portions.
   nope = _safe_cfg_int(original_config, "qk_nope_head_dim")

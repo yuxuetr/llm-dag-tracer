@@ -421,6 +421,26 @@ def test_distilbert_hidden_dim_is_the_only_ffn_source():
   assert cfg.intermediate_size == 3072
 
 
+def test_bert_head_width_cannot_come_from_foreign_ffn_or_attention_keys():
+  raw = {
+    "model_type": "bert",
+    "architectures": ["BertModel"],
+    "hidden_size": 64,
+    "num_attention_heads": 4,
+    "num_hidden_layers": 1,
+    "d_kv": 7,
+    "d_ff": 0,
+    "n_inner": 0,
+  }
+  prep = prepare_meta_model(raw)
+  assert prep.metadata.head_dim == 16
+  assert prep.metadata.config_sources["head_dim"] == "derived"
+  assert prep.wrapper.get_parameter("m.encoder.layer.0.attention.self.query.weight").shape == (
+    64,
+    64,
+  )
+
+
 def test_null_and_nested_rope_sources() -> None:
   data = {
     "model_type": "qwen3",

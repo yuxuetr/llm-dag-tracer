@@ -54,7 +54,7 @@ def test_unknown_conflict_and_missing_component(pair):
 
 def test_component_scopes_and_alias_conflicts(pair):
   cfg, doc = pair
-  text = dict(cfg, hidden_size=4096)
+  text: dict = dict(cfg, hidden_size=4096)
   nested = {
     "model_type": "composite",
     "hidden_size": 1,
@@ -64,6 +64,8 @@ def test_component_scopes_and_alias_conflicts(pair):
   assert result["hidden_size"]["source"] == "/thinker_config/text_config/hidden_size"
   assert result["model_type"]["status"] == result["architectures"]["status"] == "match"
   text["n_embd"] = 20
+  assert fields((nested, doc))["hidden_size"]["status"] == "match"
+  text["model_type"] = "gpt2"
   assert fields((nested, doc))["hidden_size"]["status"] == "conflict"
   del text["hidden_size"]
   assert fields((nested, doc))["hidden_size"]["status"] == "mismatch"
@@ -71,6 +73,81 @@ def test_component_scopes_and_alias_conflicts(pair):
   vision = fields((nested, doc), "vision")
   assert vision["hidden_size"]["expected"] == 5
   assert vision["vocab_size"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("family", ["bert", "qwen3"])
+def test_foreign_dimension_names_cannot_change_declarations(pair, family):
+  _, doc = pair
+  raw = {"model_type": family, "hidden_size": 4096, "num_attention_heads": 32}
+  baseline = fields((raw, doc))
+  assert baseline["head_dim"]["expected"] == 128
+  extra = {
+    "n_embd": 96,
+    "n_embed": 12,
+    "dim": 4,
+    "n_head": 16,
+    "n_layer": 2,
+    "depth": 4,
+    "num_kv_heads": 3,
+    "d_kv": 16,
+    "n_inner": 8,
+    "d_ff": 16,
+    "n_positions": 256,
+  }
+  assert fields(({**raw, **extra}, doc)) == baseline
+  missing = fields(({"model_type": family, **extra}, doc))
+  for key in ("hidden_size", "num_hidden_layers", "num_attention_heads", "head_dim"):
+    assert missing[key]["status"] == "unknown" and missing[key]["source"] is None
+
+
+@pytest.mark.parametrize(
+  "family,key", [("gpt2", "n_embd"), ("bloom", "n_embed"), ("distilbert", "dim"), ("t5", "d_model")]
+)
+def test_real_width_aliases_control_derivations(pair, family, key):
+  _, doc = pair
+  raw = {
+    "model_type": family,
+    key: 4096,
+    "num_attention_heads": 32,
+    "n_embed" if family != "bloom" else "dim": 7,
+  }
+  result = fields((raw, doc))
+  assert result["hidden_size"]["source"] == f"/{key}"
+  assert result["hidden_size"]["status"] == result["head_dim"]["status"] == "match"
+  raw["hidden_size"] = 512
+  result = fields((raw, doc))
+  assert result["hidden_size"]["status"] == "conflict"
+  assert result["hidden_size"]["declarations"] == {"hidden_size": 512, key: 4096}
+  assert result["head_dim"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("family,component", [("qwen2_5_vl", "vision"), ("qwen2_audio", "text")])
+def test_class_metadata_resolves_aliases_of_untyped_child(pair, family, component):
+  _, doc = pair
+  doc["components"][0]["id"] = component
+  child = {"hidden_size": 4096, "n_embd": 7, "depth": 6, "num_heads": 32}
+  raw = {"model_type": family, f"{component}_config": child}
+  result = fields((raw, doc), component)
+  assert result["hidden_size"]["status"] == "match"
+  assert result["num_hidden_layers"]["source"] == (
+    "/vision_config/depth" if component == "vision" else None
+  )
+  assert result["num_attention_heads"]["source"] == (
+    "/vision_config/num_heads" if component == "vision" else None
+  )
+
+
+def test_distilbert_null_ffn_is_not_an_omitted_declaration(pair):
+  with pytest.raises(ValueError, match="hidden_dim"):
+    fields(({"model_type": "distilbert", "hidden_dim": None}, pair[1]))
+
+
+def test_gpt2_ffn_uses_n_inner_even_with_an_unrelated_intermediate_size(pair):
+  _, doc = pair
+  raw = {"model_type": "gpt2", "n_embd": 64, "intermediate_size": 8}
+  assert fields((raw, doc))["intermediate_size"]["expected"] == 256
+  raw["n_inner"] = 128
+  assert fields((raw, doc))["intermediate_size"]["source"] == "/n_inner"
 
 
 @pytest.mark.parametrize("key", ["text_config", "language_config", "llm_config"])
@@ -1110,6 +1187,25 @@ def test_seq2seq_encoder_class_is_component_specific(name, encoder, other):
     # Even a mistaken lock agreeing with a wrong report cannot certify a parent.
     pin = {"name": "encoder", "resolved_class": cls}
     assert verify.task_status(cfg, item, "encoder", pin=pin) == expected
+
+
+@pytest.mark.parametrize("task", ["encoder", "embedding"])
+def test_task_width_ignores_foreign_aliases(task):
+  role, shape = (
+    ("last_hidden_state", [1, 8, 64]) if task == "encoder" else ("sentence_embedding", [1, 64])
+  )
+  item = {
+    "id": "text",
+    "resolved_class": "BertModel",
+    "traces": [text_prefill(role, shape)],
+    "pooling": "cls_token",
+  }
+  raw = {"model_type": "bert", "n_embd": 96, "hidden_size": 64}
+  assert verify.task_status(raw, item, task) == "match"
+  assert verify.task_status(dict(raw, model_type="gpt2"), item, task) == "mismatch"
+  del raw["hidden_size"]
+  raw["n_embd"] = 64
+  assert verify.task_status({"text_config": raw}, item, task) == "unknown"
 
 
 def test_text_encoder_uses_its_own_declared_width():

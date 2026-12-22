@@ -12,6 +12,8 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
+from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConfig
+
 from llm_dag_tracer import arithmetic
 from llm_dag_tracer.schema import (
   GraphIR,
@@ -123,6 +125,43 @@ def _config_scope(config: dict, component: str) -> tuple[dict, str]:
   return config, ""
 
 
+def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
+  """Resolve names from the raw path and local class metadata, never from an export."""
+  family = config.get("model_type")
+  cls = CONFIG_MAPPING[family] if isinstance(family, str) and family in CONFIG_MAPPING else None
+  for key in prefix.split("/")[1:]:
+    config = config[key]
+    child = getattr(cls, "sub_configs", {}).get(key)
+    if child is None or child is AutoConfig:
+      family = config.get("model_type")
+      if family is None and child is AutoConfig:
+        spec = getattr(cls, "sub_configs_defaults", {}).get(key)
+        family = getattr(spec, "model_type", None)
+      child = (
+        CONFIG_MAPPING[family] if isinstance(family, str) and family in CONFIG_MAPPING else None
+      )
+    cls = child
+
+  declarations = _DECLARATIONS.copy()
+  if cls is None:
+    return declarations
+  # Apart from attribute_map, some dimensions are native fields (e.g. OPT ffn_dim).
+  # Retain the two legacy keys in the pinned BLOOM and T5 configs.
+  native = getattr(cls, "__dataclass_fields__", {})
+  legacy = {"bloom": "n_embed", "t5": "n_positions"}.get(cls.model_type)
+  for field, (unit, key, *aliases) in _DECLARATIONS.items():
+    if unit in {"channels", "layers", "heads", "positions"}:
+      target = cls.attribute_map.get(field)
+      names = (k for k in aliases if k == target or k in native or k == legacy)
+      declarations[field] = (unit, key, *names)
+  if cls.model_type == "distilbert":
+    declarations["intermediate_size"] = ("channels", "hidden_dim")
+    declarations["activation"] = ("function", "activation")
+  elif cls.model_type == "gpt2":
+    declarations["intermediate_size"] = ("channels", "n_inner")
+  return declarations
+
+
 def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   """Compare a selected component without promoting framework defaults to declarations."""
   found = [(i, c) for i, c in enumerate(doc["components"]) if c["id"] == component]
@@ -155,7 +194,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     if expected != source:
       row["declared"] = source
     rows.append(row)
-  declarations = _DECLARATIONS.copy()
+  declarations = _declarations(config, prefix)
   family = scope.get("model_type")
   if family in {"deepseek_v2", "deepseek_v3", "qwen3_moe", "qwen3_next", "mixtral"}:
     routed = "intermediate_size" if family == "mixtral" else "moe_intermediate_size"
@@ -165,9 +204,6 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       declarations["shared_intermediate_size"] = ("channels",)
     elif family == "qwen3_next":
       declarations["shared_intermediate_size"] = ("channels", "shared_expert_intermediate_size")
-  if scope.get("model_type") == "distilbert":
-    declarations["intermediate_size"] = ("channels", "hidden_dim")
-    declarations["activation"] = ("function", "activation")
   if component in ("audio", "audio_encoder", "encoder", "text_encoder", "decoder"):
     decoder = component == "decoder"
     side = "decoder" if decoder else "encoder"
@@ -199,6 +235,8 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         declarations[name] = (unit, *candidates)
   dimensions = {}
   for field, (unit, *keys) in declarations.items():
+    if keys == ["hidden_dim"] and "hidden_dim" in scope and scope["hidden_dim"] is None:
+      raise ValueError(f"invalid dimension {prefix}/hidden_dim")
     supplied = {k: scope[k] for k in keys if scope.get(k) is not None}
     if unit in {"channels", "layers", "heads", "tokens", "positions", "experts"}:
       for name, value in supplied.items():
@@ -901,7 +939,7 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   scope, prefix = _config_scope(config, component)
   width = labels = None
   if task in ("encoder", "embedding"):
-    for key in _DECLARATIONS["hidden_size"][1:]:
+    for key in _declarations(config, prefix)["hidden_size"][1:]:
       value = scope.get(key)
       if value is not None:
         if type(value) is not int or value <= 0 or width not in (None, value):

@@ -266,6 +266,17 @@ and positive. The verifier checks the supplied declarations independently
 of framework defaults. A numeric RoPE factor of `1` agrees with `1.0`.
 A boolean `true` in its place fails, including inside a factor array.
 
+For width, depth, head counts, FFN size and positions, the verifier
+resolves the scoped class from the original path and the local Transformers
+registry. It reads alias names and native fields without instantiating the
+config. The pinned BLOOM `n_embed` and T5 `n_positions` remain supported.
+If no class can be resolved, generic aliases still apply. A BERT config with
+`hidden_size=64` and `n_embd=96` declares 64 channels. Removing `hidden_size`
+leaves that width unknown for both the field and the encoder task. GPT-2
+treats the same pair as a conflict and cannot derive its head width from it.
+DistilBERT uses its own positive integer `hidden_dim` for the FFN. Omitting it
+leaves a framework default, while an explicit null or zero fails validation.
+
 The following fields still require evidence beyond this configuration check.
 
 | Claim | Required observation and remaining gap |

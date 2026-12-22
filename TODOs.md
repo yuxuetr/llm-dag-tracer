@@ -589,7 +589,7 @@ unknowns and never promote a partial graph based on a subtotal.
 
 ## P29 — Check reductions, normalization and activation work
 
-**Progress** — **0/4 engine tasks complete** (T219–T222).
+**Progress** — **1/4 engine tasks complete** (T219–T222).
 
 **Design for the current version.** Both sets of 31 traces contain 138
 sums, 71 means, nine cumulative sums and 56 LayerNorm calls with zero
@@ -608,7 +608,7 @@ single affine input unknown. Reject ambiguous axes, types and shapes.
 Preserve GraphIR, Model Evidence, the calibrated MAC totals and partial
 coverage. These formula counts do not predict hardware instructions.
 
-- [ ] **T219** *(TODO)* Check sums, means and cumulative sums on meta. Test axes, keepdim, explicit dtypes, integral output, empty groups, repeats, contradictory evidence and add/multiply compatibility.
+- [x] **T219** *(DONE)* Check sums, means and cumulative sums on meta. Test axes, keepdim, explicit dtypes, integral output, empty groups, repeats, contradictory evidence and add/multiply compatibility. — Seven targeted tests passed per build. All 218 reductions were classified per build, including seven integral scans. All 62 existing add/multiply reports retained their original bytes.
 - [ ] **T220** *(TODO)* Check LayerNorm, L2 norms, squares, cubes, reciprocal square roots, softmax and explicit activations. Separate arithmetic, comparisons and special functions. Check real exports and invalid observations.
 - [ ] **T221** *(TODO)* Expose the wider report through the Python CLI. Check default files, independent saved-graph replay and folded versus full-depth totals for both modes and multiple components.
 - [ ] **T222** *(TODO)* Cross-check the public traces against independent formulas on both builds, test a bad observation, replay all offline tests and compare native reports. Publish conventions, examples and limits.

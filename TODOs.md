@@ -732,7 +732,7 @@ in both environments without ignoring errors or weakening its rules.
 
 ## P40 — Regress real T5 variants against official meta models
 
-**Progress** — **1/3 engine tasks complete** (T239–T241).
+**Progress** — **2/3 engine tasks complete** (T239–T241).
 
 ### Design for the current version
 
@@ -750,7 +750,7 @@ when comparing normalized activation and tying with the actual module.
 Keep extra cases outside the 27-report baseline and preserve both schemas.
 
 - [x] **T239** *(DONE)* Pin three public configs and compare folded and full traces with full-depth meta parents. Check shared parameter identities, output roles, backbone selection and incompatible decoder classes. — Six failing cases now pass. Both builds passed 24 focused tests and the five-file type gate. Full and folded traces matched all three meta parents, including 175,333,376 parameters for the explicit UMT5 config.
-- [ ] **T240** *(TODO)* Check T5-family projection dimensions, activation, legacy positions and embedding identity against scoped declarations. Exercise absent, contradictory and unrelated keys.
+- [x] **T240** *(DONE)* Check T5-family projection dimensions, activation, legacy positions and embedding identity against scoped declarations. Exercise absent, contradictory and unrelated keys. — All 14 failing controls now pass. Both environments passed 294 focused tests and the five-file type check. Real projections confirmed d_ff and d_kv. Tying checks retain the raw false value and require measured sharing.
 - [ ] **T241** *(TODO)* Replay extra native exports in both environments. Detect field mutations, observation losses and wrong encoders. Keep raw and effective config identities distinct. Document the new coverage.
 
 ## P41 — Measure additional arithmetic on exported graphs

@@ -505,7 +505,7 @@ and capture paths out of the public repository.
 
 ## P25 — Validate text task inputs and classifier declarations
 
-**Progress** — **3/4 engine tasks complete** (T206–T209).
+**Progress** — **4/4 engine tasks complete** (T206–T209).
 
 **Design for the current version.** On the pinned RoBERTa MNLI input, the
 strict CLI accepted a one-score reranker with three declared labels. The
@@ -527,7 +527,7 @@ The verifier accepted widths of three and one respectively. Keep those
 fields as consistency checks. Require a direct declaration to verify a
 width and leave the framework default unverified.
 
-- [ ] **T209** *(TODO)* Distinguish direct classification widths from auxiliary label metadata. Check both tasks against the actual official meta projection with direct and auxiliary-only inputs. Retain all pinned task controls.
+- [x] **T209** *(DONE)* Distinguish direct classification widths from auxiliary label metadata. Check both tasks against the actual official meta projection with direct and auxiliary-only inputs. Retain all pinned task controls. — Both official meta heads fell back to two columns with auxiliary fields alone. Direct widths of one and three matched. Both builds passed 341 tests and retained 18 task input controls.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -589,7 +589,7 @@ unknowns and never promote a partial graph based on a subtotal.
 
 ## P29 — Check reductions, normalization and activation work
 
-**Progress** — **3/4 engine tasks complete** (T219–T222).
+**Progress** — **4/5 engine tasks complete** (T219–T223).
 
 **Design for the current version.** Both sets of 31 traces contain 138
 sums, 71 means, nine cumulative sums and 56 LayerNorm calls with zero
@@ -611,7 +611,14 @@ coverage. These formula counts do not predict hardware instructions.
 - [x] **T219** *(DONE)* Check sums, means and cumulative sums on meta. Test axes, keepdim, explicit dtypes, integral output, empty groups, repeats, contradictory evidence and add/multiply compatibility. — Seven targeted tests passed per build. All 218 reductions were classified per build, including seven integral scans. All 62 existing add/multiply reports retained their original bytes.
 - [x] **T220** *(DONE)* Check LayerNorm, L2 norms, squares, cubes, reciprocal square roots, softmax and explicit activations. Separate arithmetic, comparisons and special functions. Check real exports and invalid observations. — Both builds passed 82 tests. The replay checked 298 and 295 additional nodes respectively. Eager execution rejected an integral LayerNorm bias accepted by meta, now independently guarded.
 - [x] **T221** *(DONE)* Expose the wider report through the Python CLI. Check default files, independent saved-graph replay and folded versus full-depth totals for both modes and multiple components. — Qwen2 and Whisper passed both builds, including saved graph replay and compact output. Full-depth Qwen3-8B confirmed 36,419,912 prefill and 4,552,489 decode scalar FLOPs in scope, with separate matching special function counts.
-- [ ] **T222** *(TODO)* Cross-check the public traces against independent formulas on both builds, test a bad observation, replay all offline tests and compare native reports. Publish conventions, examples and limits.
+- [x] **T222** *(DONE)* Cross-check the public traces against independent formulas on both builds, test a bad observation, replay all offline tests and compare native reports. Publish conventions, examples and limits. — Each build passed 365 tests with the same 19 reviewed warnings. All 1,511 and 1,508 in-scope nodes agreed with independent counts. Four altered outputs failed. All 54 reports passed native validation with unchanged bytes.
+
+**Follow-up from eager checks.** The installed PyTorch meta kernel
+exported an explicitly Boolean cumulative sum. CPU execution rejected
+the same call. A Boolean mask with the default integer promotion worked.
+Retain that distinction when replaying saved observations.
+
+- [ ] **T223** *(TODO)* Leave explicit Boolean cumulative sums unknown. Test matching but unsupported output types, default integral promotion and mixed-precision LayerNorm. Recheck both public cohorts.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

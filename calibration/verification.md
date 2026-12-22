@@ -594,6 +594,22 @@ SiLU or T5 softmax failed the corresponding check. The original graphs
 passed. A separate CPU control rejected an integral LayerNorm bias that
 meta accepted, so the verifier explicitly checks affine dtypes.
 
+## Offline reader rehearsal
+
+The release CLI and the pure Rust example were built offline with the
+locked Cargo dependencies. Native validation accepted all 54 public
+reports from the two builds. The standard-library Python reader and the
+Rust reader returned identical profiles for the checked-in 1.0.0 example
+and a freshly exported 1.1.0 Qwen3-8B decode at cache length 13. Both
+reported 8,190,735,360 unique parameters, 36 cache increments of 2,048
+elements and 15,144,452,096 FLOPs with partial coverage.
+
+Both accepted an artificial 1.15.0 document with an extra optional field
+and rejected versions 2.0.0 and 1.00.1. A real prefill-only report passed
+native validation. Neither example returned a decode profile for it.
+The [consumer walkthrough](../README.md#model-evidence-v1-for-offline-consumers)
+keeps document validation separate from reading individual measurements.
+
 ## Fused attention
 
 The offline replay checks every visible ATen SDPA node against

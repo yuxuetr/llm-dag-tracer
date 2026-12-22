@@ -31,7 +31,7 @@ fn read_decode(doc: &Value) -> Result<Value, Box<dyn Error>> {
     json!({"component":text["id"],"hidden_size":text["architecture"]["hidden_size"],
     "origin":entry["sources"][0]["locator"],"unique":text["parameters"]["unique"],
     "per_layer":decode["cache"]["per_layer_elems_per_token"],"weights":decode["weights"]["status"],
-    "full_flops":decode["compute"]["full_flops"]}),
+    "full_flops":decode["compute"]["full_flops"],"compute_coverage":decode["compute"]["coverage"]}),
   )
 }
 
@@ -67,4 +67,9 @@ fn public_report_preserves_large_integers() {
   assert_eq!(result["full_flops"], 9_007_199_254_740_993u64);
   assert_eq!(result["unique"], 8_190_735_360u64);
   assert_eq!(result["per_layer"], json!(vec![2048; 36]));
+  assert_eq!(result["compute_coverage"], "partial");
+  doc["schema_version"] = json!("1.1.0");
+  assert_eq!(read_decode(&doc).unwrap(), result);
+  doc["schema_version"] = json!("2.0.0");
+  assert!(read_decode(&doc).is_err());
 }

@@ -288,10 +288,13 @@ tracer="$target/debug/llm-dag-tracer"
 "$tracer" evidence export out/qwen3 -o out/model.evidence.json
 "$tracer" evidence validate out/model.evidence.json
 
-# Read the same sample with the Python standard library or pure Rust.
+# Validate the checked-in v1.0 sample before using the standalone Python reader.
+"$tracer" evidence validate examples/qwen3-8b.evidence.json
 python3 -I -S examples/read_evidence.py examples/qwen3-8b.evidence.json
 cargo run --offline --manifest-path rust/Cargo.toml --no-default-features \
   --example read_evidence -- examples/qwen3-8b.evidence.json
+# Read the freshly exported v1.1 profile as well.
+python3 -I -S examples/read_evidence.py out/model.evidence.json
 ```
 
 The text width is 4,096 from `hidden_size`. The selected causal LM has
@@ -300,6 +303,13 @@ elements per token per sequence. The sample has no checkpoint headers
 (`weights.status = absent`) or captured repository revision (`weak_identity`).
 Its FLOPs describe the recorded execution path. A zero counter can mean
 unmeasured arithmetic. Use an exact integer reader even above 2^53.
+
+Both examples return `compute_coverage` beside `full_flops`. For this
+sample the count is partial. Treat a missing count or cache measurement
+as unknown (`null`). The examples require a text decode trace with known
+width. A valid prefill-only report cannot answer this query. The Rust
+example validates the full document. The Python example expects prior
+native validation and runs with only the standard library.
 
 Export accepts files, directories of `graph_ir*.json` or stdin (`-`).
 Validation checks the [schema](rust/schema/model-evidence-v1.json), evidence

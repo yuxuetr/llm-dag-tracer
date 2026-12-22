@@ -622,7 +622,7 @@ Retain that distinction when replaying saved observations.
 
 ## P30–P36 — Audit fused attention and extend independent checks
 
-**Progress** — **4/5 engine tasks complete** (T224–T228), **1/4 external tasks complete** (A31–A34).
+**Progress** — **4/5 engine tasks complete** (T224–T228), **2/4 external tasks complete** (A31–A34).
 
 ### Design for the current version
 
@@ -660,7 +660,7 @@ remain visible. Do not edit cards, publish, or change site verification flags.
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
 | A31 | DONE | P32. Replay the five blocked task candidates and add a repeatable independent single-score reranker check. Test wrong width and invalid inputs. Keep the 108 qualified checks separate. — Both builds matched the single logit and retained the original 108 task and 40 field checks. All five blockers remain. The private tool suite passed 83 tests. |
-| A32 | TODO | P33, A31. Break down the 91 incomplete groups by missing evidence or scope. Check one additional diagram path against a real export and a bypass. Recheck the 706 references without assuming entire-graph equivalence. |
+| A32 | DONE | P33, A31. Break down the 91 incomplete groups by missing evidence or scope. Check one additional diagram path against a real export and a bypass. Recheck the 706 references without assuming entire-graph equivalence. — Paired replay passed 706 checks. The gaps split into 61 insufficient, 15 scope-limited and 15 unsupported groups. Both builds rejected five path edits each. |
 | A33 | TODO | P34, A32. Distinguish missing and scope-limited context, release and lineage sources in the offline review. Exercise one wrong model or revision and preserve explicit gaps. |
 | A34 | TODO | P35, A33. Report missing comparison conditions across the 14 benchmark mentions. Exercise complete, incomplete and conflicting controls. Keep numeric agreement distinct from comparability. |
 

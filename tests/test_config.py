@@ -375,6 +375,52 @@ def test_dimension_aliases_are_class_local_and_allow_missing_values():
   assert cfg.hidden_size == 64
 
 
+@pytest.mark.parametrize("bad", [0, -1, True, 4.5, "32", [32], None])
+def test_distilbert_invalid_hidden_dim_before_dispatch(bad, tmp_path):
+  data = {"model_type": "distilbert", "hidden_dim": bad}
+  path = tmp_path / "config.json"
+  path.write_text(json.dumps(data))
+  for source in (data, path):
+    with pytest.raises(ValueError, match="hidden_dim"):
+      load_config(source)
+  with pytest.raises(ValueError, match="hidden_dim"):
+    load_config_json(path.read_text())
+  nested = {"model_type": "encoder-decoder", "encoder": data, "decoder": {"model_type": "bert"}}
+  with pytest.raises(ValueError, match=r"encoder\.hidden_dim"):
+    load_config(nested)
+
+
+@pytest.mark.parametrize("fold", [True, False])
+def test_distilbert_invalid_effective_hidden_dim(fold):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.DistilBertConfig()
+  cfg.hidden_dim = 0
+  with pytest.raises(ValueError, match="hidden_dim"):
+    plan_layer_folding(cfg, fold_layers=fold)
+  with pytest.raises(ValueError, match="hidden_dim"):
+    prepare_meta_model(cfg, fold_layers=fold)
+
+
+def test_distilbert_hidden_dim_is_the_only_ffn_source():
+  raw = json.loads(
+    (Path(__file__).parent / "fixtures/upstream/distilbert-base-uncased.json").read_bytes()
+  )
+  raw["intermediate_size"] = 96
+  for width, source in [(128, "declared:hidden_dim"), (None, "default")]:
+    if width is None:
+      del raw["hidden_dim"]
+    else:
+      raw["hidden_dim"] = width
+    prep = prepare_meta_model(raw)
+    weight = prep.wrapper.get_parameter("m.distilbert.transformer.layer.0.ffn.lin1.weight")
+    assert weight.is_meta and weight.shape == (width or 3072, 768)
+    assert prep.metadata.intermediate_size == weight.shape[0]
+    assert prep.metadata.config_sources["intermediate_size"] == source
+  cfg, _ = load_config({"model_type": "bert", "hidden_dim": 0})
+  assert cfg.intermediate_size == 3072
+
+
 def test_null_and_nested_rope_sources() -> None:
   data = {
     "model_type": "qwen3",

@@ -414,7 +414,17 @@ _STACK_DIMENSIONS = (
 )
 
 
-def _check_dimensions(data: dict[str, Any], aliases: dict[str, str], prefix: str = "") -> None:
+def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") -> None:
+  aliases = getattr(cls, "attribute_map", {})
+  family = getattr(cls, "model_type", None)
+  if family == "bloom":
+    # BloomConfig consumes this legacy width in __post_init__, outside attribute_map.
+    aliases = {**aliases, "hidden_size": "n_embed"}
+  if family == "distilbert" and "hidden_dim" in data:
+    # The FFN reads this scalar directly, even when intermediate_size is present.
+    width = data["hidden_dim"]
+    if type(width) is not int or width <= 0:
+      raise ValueError(f"Invalid {prefix}hidden_dim={width!r}. Expected a positive dimension.")
   # A zero decoder depth would otherwise fall through to the encoder's layer count.
   for field in _STACK_DIMENSIONS:
     value = data.get(field)
@@ -444,11 +454,7 @@ _TEXT_CONFIG_KEYS = ("text_config", "language_config", "llm_config")
 
 
 def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
-  aliases = getattr(cls, "attribute_map", {})
-  if getattr(cls, "model_type", None) == "bloom":
-    # BloomConfig consumes this legacy width in __post_init__, outside attribute_map.
-    aliases = {**aliases, "hidden_size": "n_embed"}
-  _check_dimensions(data, aliases, prefix)
+  _check_dimensions(data, cls, prefix)
   check_config_scalars(data, prefix)
   names = _iter_mapping_class_names(data.get("architectures"))
   if any(name.endswith("ForSequenceClassification") for name in names):
@@ -1393,7 +1399,7 @@ def plan_layer_folding(
   When `layer_attr` is provided (e.g. `"encoder_layers"` or `"decoder_layers"` on
   Whisper), only that specific stack attribute is read and folded.
   """
-  _check_dimensions(vars(config), config.attribute_map)
+  _check_dimensions(vars(config), type(config))
   if getattr(config, "model_type", None) == "gpt_neo":
     config = copy.copy(config)
     config.layer_types = _gpt_neo_layer_types(config)
@@ -2176,9 +2182,6 @@ def _config_sources(
     "quantization": ("quantization_config",),
     "rope_scaling": ("rope_parameters",),
   }
-  if cfg.model_type == "distilbert":
-    aliases["intermediate_size"] = ("hidden_dim",)
-    aliases["activation"] = ("activation",)
   if cfg.model_type == "bloom":
     aliases["hidden_size"] = ("n_embed",)
   prefix = ""
@@ -2203,6 +2206,9 @@ def _config_sources(
     prefix, raw = matches[0] if len(matches) == 1 else ("", None)
 
   scoped: dict[str, tuple[str, ...]] = {}
+  if cfg.model_type == "distilbert":
+    scoped["intermediate_size"] = ("hidden_dim",)
+    scoped["activation"] = ("activation",)
   if metadata.component == "decoder":
     if _safe_cfg_int(cfg, "decoder_attention_heads") is not None:
       scoped["num_attention_heads"] = ("decoder_attention_heads",)

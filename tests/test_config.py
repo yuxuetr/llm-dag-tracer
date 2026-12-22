@@ -614,6 +614,53 @@ def test_mla_uses_full_query_width_and_preserves_compressed_cache() -> None:
   assert slots["past_k_rope_0"].shape[-1] == 64
 
 
+@pytest.mark.parametrize("kind", ["kv", "conv", "recurrent"])
+def test_decode_rejects_incompatible_cache_slots(kind):
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _DecodeCacheSlot
+
+  cfg = tf.MambaConfig(num_hidden_layers=1) if kind == "kv" else tf.Qwen2Config(num_hidden_layers=1)
+  wrapper = DecodeWrapper(torch.nn.Identity(), cfg, [_DecodeCacheSlot(0, kind)], cache_len=2)
+  ids = torch.empty((1, 1), dtype=torch.long, device="meta")
+  states = [torch.empty((1, 1, 2, 8), device="meta")] * (2 if kind == "kv" else 1)
+  with pytest.raises(ValueError, match=rf"layer 0.*{kind}"):
+    wrapper(ids, ids, ids, *states)
+
+
+def test_decode_legacy_cache_requires_complete_kv_pairs():
+  from types import SimpleNamespace
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _DecodeCacheSlot
+
+  class LegacyModel(torch.nn.Module):
+    incomplete = False
+
+    def forward(self, input_ids, past_key_values, **kwargs):
+      layer = past_key_values.layers[0]
+      pair = (layer.keys, None if self.incomplete else layer.values)
+      return SimpleNamespace(logits=input_ids, past_key_values=(pair,))
+
+  cfg = tf.Qwen2Config(num_hidden_layers=1)
+  model = LegacyModel()
+  wrapper = DecodeWrapper(model, cfg, [_DecodeCacheSlot(0, "kv")], cache_len=2)
+  ids = torch.empty((1, 1), dtype=torch.long, device="meta")
+  k, v = (torch.empty((1, 1, 2, 8), device="meta") for _ in range(2))
+  assert wrapper(ids, ids, ids, k, v) == (ids, k, v)
+  with pytest.raises(ValueError, match="cache.*tensors"):
+    wrapper(ids, ids, ids, k)
+  with pytest.raises(ValueError, match="cache.*tensors"):
+    wrapper(ids, ids, ids, k, v, v)
+  model.incomplete = True
+  with pytest.raises(TypeError, match="legacy cache"):
+    wrapper(ids, ids, ids, k, v)
+
+
+def test_whisper_decode_requires_both_self_and_cross_cache():
+  path = Path(__file__).parent.parent / "examples/configs/whisper_mini.json"
+  prep = prepare_meta_model(path, component="decoder", mode="decode")
+  with pytest.raises(ValueError, match="Whisper.*cache"):
+    prep.wrapper(*prep.example_inputs[:-1])
+
+
 def test_invalid_schedules_and_expert_counts_fail_before_folding() -> None:
   from llm_dag_tracer.meta_loader import plan_layer_folding
 

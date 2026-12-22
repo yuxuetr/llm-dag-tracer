@@ -38,8 +38,11 @@ from transformers import (
 from transformers.cache_utils import (
   CacheLayerMixin,
   DynamicCache,
+  DynamicLayer,
+  DynamicSlidingWindowLayer,
   EncoderDecoderCache,
   LinearAttentionCacheLayerMixin,
+  LinearAttentionLayer,
 )
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 from transformers.utils import hub
@@ -2468,6 +2471,12 @@ class _DecodeCacheSlot:
   state_idx: int = 0
 
 
+def _present_kv(layer: object, index: int) -> tuple[torch.Tensor, torch.Tensor]:
+  if not isinstance(layer, CacheLayerMixin) or layer.keys is None or layer.values is None:
+    raise ValueError(f"Missing key/value cache for layer {index}.")
+  return layer.keys, layer.values
+
+
 class DecodeWrapper(nn.Module):
   """Explicit single-step decode wrapper supporting KV, sliding, and linear-attention caches."""
 
@@ -2482,6 +2491,7 @@ class DecodeWrapper(nn.Module):
     self.m = model
     self.traced_cfg = traced_cfg
     self.cache_slots = cache_slots
+    self._state_count = sum(2 if slot.kind == "kv" else 1 for slot in cache_slots)
     self.cache_len = cache_len
     sig_params = inspect.signature(model.forward).parameters
     self._cache_kwarg = "cache" if "cache" in sig_params else "past_key_values"
@@ -2493,12 +2503,17 @@ class DecodeWrapper(nn.Module):
     position_ids: torch.Tensor,
     *state_tensors: torch.Tensor,
   ) -> tuple[torch.Tensor, ...]:
+    if len(state_tensors) != self._state_count:
+      raise ValueError(
+        f"Expected {self._state_count} cache state tensors, got {len(state_tensors)}."
+      )
     cache = DynamicCache(config=self.traced_cfg)
     if not cache.layers:
       # Fallback for custom configs where DynamicCache(config=...) stays lazy.
+      if any(slot.kind != "kv" for slot in self.cache_slots):
+        raise ValueError("A lazy cache requires key/value pairs.")
       kv_pairs = [
-        (state_tensors[2 * i], state_tensors[2 * i + 1])
-        for i in range(len(self.cache_slots))
+        (state_tensors[2 * i], state_tensors[2 * i + 1]) for i in range(len(self.cache_slots))
       ]
       cache = DynamicCache(ddp_cache_data=kv_pairs)
     else:
@@ -2506,6 +2521,8 @@ class DecodeWrapper(nn.Module):
       for slot in self.cache_slots:
         layer = cache.layers[slot.layer_idx]
         if slot.kind == "kv":
+          if not isinstance(layer, DynamicLayer):
+            raise ValueError(f"Cache layer {slot.layer_idx} cannot bind kv tensors.")
           k = state_tensors[cursor]
           v = state_tensors[cursor + 1]
           cursor += 2
@@ -2513,12 +2530,11 @@ class DecodeWrapper(nn.Module):
           layer.values = v
           layer.is_initialized = True
           layer.device = k.device
-          if hasattr(layer, "cumulative_length"):
+          if isinstance(layer, DynamicSlidingWindowLayer):
             layer.cumulative_length = self.cache_len
-          if hasattr(layer, "_sliding_window_tensor"):
-            layer._sliding_window_tensor = layer._sliding_window_tensor.to(
-              k.device
-            )
+            layer._sliding_window_tensor = layer._sliding_window_tensor.to(k.device)
+        elif not isinstance(layer, LinearAttentionLayer):
+          raise ValueError(f"Cache layer {slot.layer_idx} cannot bind {slot.kind} tensors.")
         elif slot.kind == "conv":
           conv_t = state_tensors[cursor]
           cursor += 1
@@ -2560,25 +2576,28 @@ class DecodeWrapper(nn.Module):
     if past is None:
       past = cache
 
-    if hasattr(past, "layers") and past.layers:
+    if isinstance(past, (tuple, list)):
+      if len(past) != len(self.cache_slots) or any(slot.kind != "kv" for slot in self.cache_slots):
+        raise ValueError("Expected one legacy cache pair per key/value layer.")
+      for k, v in past:
+        if not isinstance(k, torch.Tensor) or not isinstance(v, torch.Tensor):
+          raise TypeError("Expected two tensors per legacy cache pair.")
+        outputs.extend((k, v))
+    else:
       for slot in self.cache_slots:
         layer = past.layers[slot.layer_idx]
         if slot.kind == "kv":
-          if layer.keys is not None and layer.values is not None:
-            outputs.append(layer.keys)
-            outputs.append(layer.values)
-        elif slot.kind == "conv":
-          state = layer.conv_states.get(slot.state_idx)
-          if state is not None:
-            outputs.append(state)
-        elif slot.kind == "recurrent":
-          state = layer.recurrent_states.get(slot.state_idx)
-          if state is not None:
-            outputs.append(state)
-    else:
-      for k, v in past:
-        outputs.append(k)
-        outputs.append(v)
+          outputs.extend(_present_kv(layer, slot.layer_idx))
+          continue
+        if not isinstance(layer, LinearAttentionCacheLayerMixin):
+          raise TypeError(f"Cache layer {slot.layer_idx} has no {slot.kind} state.")
+        states = layer.conv_states if slot.kind == "conv" else layer.recurrent_states
+        state = states.get(slot.state_idx)
+        if state is None:
+          raise ValueError(
+            f"Missing {slot.kind} state {slot.state_idx} for layer {slot.layer_idx}."
+          )
+        outputs.append(state)
     return tuple(outputs)
 
 
@@ -3552,7 +3571,11 @@ class WhisperDecodeWrapper(nn.Module):
   """One decoder step with reusable cross-attention K/V from a fixed audio input."""
 
   def __init__(self, model: nn.Module) -> None:
+    from transformers import WhisperForConditionalGeneration
+
     super().__init__()
+    if not isinstance(model, WhisperForConditionalGeneration):
+      raise TypeError("Whisper decode requires a conditional generation head.")
     self.m = model
     # Whisper's generic num_hidden_layers alias points to the encoder by default.
     self.cache_config = copy.deepcopy(model.config)
@@ -3563,6 +3586,8 @@ class WhisperDecodeWrapper(nn.Module):
   ) -> tuple[torch.Tensor, ...]:
     self_kv = DynamicCache(config=self.cache_config)
     cross_kv = DynamicCache(config=self.cache_config)
+    if len(past) != 4 * len(self_kv.layers):
+      raise ValueError("Whisper requires self and cross attention cache pairs for every layer.")
     for i in range(len(past) // 4):
       k, v, cross_k, cross_v = past[4 * i : 4 * i + 4]
       self_kv.update(k, v, i)
@@ -3575,7 +3600,7 @@ class WhisperDecodeWrapper(nn.Module):
       use_cache=True,
     )
     logits = self.m.proj_out(out.last_hidden_state)
-    return (logits, *(t for layer in self_kv.layers for t in (layer.keys, layer.values)))
+    return (logits, *(t for i, layer in enumerate(self_kv.layers) for t in _present_kv(layer, i)))
 
 
 class AudioCodecDecoderWrapper(nn.Module):
@@ -3826,6 +3851,9 @@ def _resolve_linear_state_specs(
   tuple[tuple[int, ...], torch.dtype] | None,
 ]:
   """Returns ((conv_shape, conv_dtype), (recurrent_shape, recurrent_dtype)) for a linear/SSM layer."""
+  n_v = _safe_cfg_int(config, "linear_num_value_heads")
+  k_dim = _safe_cfg_int(config, "linear_key_head_dim")
+  v_dim = _safe_cfg_int(config, "linear_value_head_dim")
   conv_spec: tuple[tuple[int, ...], torch.dtype] | None = None
   conv1d = _find_layer_conv1d(model, layer_idx)
   if conv1d is not None:
@@ -3836,14 +3864,11 @@ def _resolve_linear_state_specs(
     )
     conv_spec = ((batch_size, int(conv1d.in_channels), kernel_size), target_dtype)
   else:
-    n_k = getattr(config, "linear_num_key_heads", None)
-    n_v = getattr(config, "linear_num_value_heads", None)
-    k_dim = getattr(config, "linear_key_head_dim", None)
-    v_dim = getattr(config, "linear_value_head_dim", None)
-    conv_k = getattr(config, "linear_conv_kernel_dim", None)
-    if all(isinstance(x, int) for x in (n_k, n_v, k_dim, v_dim, conv_k)):
-      conv_dim = int(n_k) * int(k_dim) * 2 + int(n_v) * int(v_dim)
-      conv_spec = ((batch_size, conv_dim, int(conv_k)), target_dtype)
+    n_k = _safe_cfg_int(config, "linear_num_key_heads")
+    conv_k = _safe_cfg_int(config, "linear_conv_kernel_dim")
+    if n_k and n_v and k_dim and v_dim and conv_k:
+      conv_dim = n_k * k_dim * 2 + n_v * v_dim
+      conv_spec = ((batch_size, conv_dim, conv_k), target_dtype)
 
   recurrent_spec: tuple[tuple[int, ...], torch.dtype] | None = None
   layer_type = _layer_attn_kind(config, layer_idx)
@@ -3851,32 +3876,19 @@ def _resolve_linear_state_specs(
     # The reference selective scan accumulates FP32 state even for BF16 convolutions.
     recurrent_spec = ((batch_size, conv_spec[0][1], config.state_size), torch.float32)
   elif layer_type != "conv":
-    n_v = getattr(config, "linear_num_value_heads", None)
-    k_dim = getattr(config, "linear_key_head_dim", None)
-    v_dim = getattr(config, "linear_value_head_dim", None)
-    if all(isinstance(x, int) for x in (n_v, k_dim, v_dim)):
+    if n_v and k_dim and v_dim:
       # GatedDeltaNet recurrent state is computed and stored in float32.
-      recurrent_spec = (
-        (batch_size, int(n_v), int(k_dim), int(v_dim)),
-        torch.float32,
-      )
+      recurrent_spec = ((batch_size, n_v, k_dim, v_dim), torch.float32)
     else:
-      m_heads = getattr(config, "mamba_num_heads", None) or getattr(
-        config, "mamba_n_heads", None
-      )
-      m_head_dim = getattr(config, "mamba_head_dim", None) or getattr(
-        config, "mamba_d_head", None
-      )
+      m_heads = _safe_cfg_int(config, "mamba_num_heads") or _safe_cfg_int(config, "mamba_n_heads")
+      m_head_dim = _safe_cfg_int(config, "mamba_head_dim") or _safe_cfg_int(config, "mamba_d_head")
       m_state = (
-        getattr(config, "mamba_d_state", None)
-        or getattr(config, "ssm_state_size", None)
-        or getattr(config, "state_size", None)
+        _safe_cfg_int(config, "mamba_d_state")
+        or _safe_cfg_int(config, "ssm_state_size")
+        or _safe_cfg_int(config, "state_size")
       )
-      if all(isinstance(x, int) for x in (m_heads, m_head_dim, m_state)):
-        recurrent_spec = (
-          (batch_size, int(m_heads), int(m_head_dim), int(m_state)),
-          target_dtype,
-        )
+      if m_heads and m_head_dim and m_state:
+        recurrent_spec = ((batch_size, m_heads, m_head_dim, m_state), target_dtype)
 
   return conv_spec, recurrent_spec
 

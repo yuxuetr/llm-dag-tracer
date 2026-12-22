@@ -540,7 +540,7 @@ The original warnings remain visible. This CI check is separate from
 
 For changes to config loading or independent verification, run the focused
 type check from the repository root. Pyright 1.1.414 was used for the
-[two-build comparison](calibration/verification.md#configuration-and-encoder-regressions).
+[two-build comparison](calibration/verification.md#upstream-reference-type-checks).
 Set `PYTHON` to the Python executable of each environment in turn. The first
 command shows which Transformers checkout the interpreter actually loads.
 
@@ -550,7 +550,8 @@ PYTHON=${PYTHON:-.venv/bin/python}
 pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py \
   src/llm_dag_tracer/arithmetic.py tests/test_operator_work.py \
-  tests/test_config.py tests/test_verify.py tests/evidence_conformance.py
+  tests/test_config.py tests/test_verify.py tests/evidence_conformance.py \
+  tests/test_upstream.py
 ```
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use

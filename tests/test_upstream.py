@@ -757,24 +757,27 @@ def test_deepseek_router_buffers_are_not_parameters_or_scales() -> None:
   # Read the upstream module tree directly, including the two low-rank attention norms.
   layers = model.model.layers
 
-  def size(module: torch.nn.Module) -> int:
-    return sum(p.numel() for p in module.parameters())
+  def size(module: torch.nn.Module, path: str) -> int:
+    return sum(p.numel() for p in module.get_submodule(path).parameters())
 
   low_rank_norms = sum(
-    size(layer.self_attn.q_a_layernorm) + size(layer.self_attn.kv_a_layernorm) for layer in layers
+    size(layer, "self_attn.q_a_layernorm") + size(layer, "self_attn.kv_a_layernorm")
+    for layer in layers
   )
-  experts = [layer.mlp for layer in layers[cfg.first_k_dense_replace :]]
+  experts = layers[cfg.first_k_dense_replace :]
   assert summary.param_breakdown.model_dump() == {
-    "embedding": size(model.model.embed_tokens),
-    "attention_or_ssm": sum(size(layer.self_attn) for layer in layers) - low_rank_norms,
-    "dense_ffn": sum(size(layer.mlp) for layer in layers[: cfg.first_k_dense_replace]),
-    "moe_routed": sum(size(mlp.experts) for mlp in experts),
-    "moe_shared": sum(size(mlp.shared_experts) for mlp in experts),
-    "router": sum(size(mlp.gate) for mlp in experts),
-    "norm": size(model.model.norm)
+    "embedding": size(model, "model.embed_tokens"),
+    "attention_or_ssm": sum(size(layer, "self_attn") for layer in layers) - low_rank_norms,
+    "dense_ffn": sum(size(layer, "mlp") for layer in layers[: cfg.first_k_dense_replace]),
+    "moe_routed": sum(size(layer, "mlp.experts") for layer in experts),
+    "moe_shared": sum(size(layer, "mlp.shared_experts") for layer in experts),
+    "router": sum(size(layer, "mlp.gate") for layer in experts),
+    "norm": size(model, "model.norm")
     + low_rank_norms
-    + sum(size(layer.input_layernorm) + size(layer.post_attention_layernorm) for layer in layers),
-    "output_head": size(model.lm_head),
+    + sum(
+      size(layer, "input_layernorm") + size(layer, "post_attention_layernorm") for layer in layers
+    ),
+    "output_head": size(model, "lm_head"),
     "other": 0,
   }
   assert summary.buffers is not None
@@ -802,7 +805,7 @@ def test_equal_shape_parameters_and_buffers_use_object_identity(tied: bool) -> N
       bias = torch.zeros(8)
       self.register_buffer("scratch", bias, persistent=False)
       self.register_buffer("bias", bias if tied else torch.zeros(8))
-      self.register_buffer("duplicate", self.bias)
+      self.register_buffer("duplicate", self.get_buffer("bias"))
 
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
       return self.lm_head(self.embed_tokens(ids)) + self.bias + self.scratch
@@ -828,19 +831,25 @@ def test_equal_shape_parameters_and_buffers_use_object_identity(tied: bool) -> N
 
 
 def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
+  from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeTextDecoderLayer
+
   from llm_dag_tracer import trace_model
 
   data = public_config("qwen4-35b-a3b")
   with torch.device("meta"):
-    model = tf.Qwen4MoeForCausalLM(tf.Qwen4MoeConfig.from_dict(data).text_config)
+    text = tf.Qwen4MoeConfig.from_dict(data).text_config
+    assert isinstance(text, tf.Qwen4MoeTextConfig)
+    model = tf.Qwen4MoeForCausalLM(text)
   layers = model.model.layers
-  lookup = layers[1].ple.ple_embedding.ngram_embedding.weight
+  lookup = model.get_parameter("model.layers.1.ple.ple_embedding.ngram_embedding.weight")
   assert tuple(lookup.shape) == (160_003_584, 128)
-  assert sum(layer.ple is not None for layer in layers) == 1
-  assert model.lm_head.weight is not model.model.embed_tokens.weight
-  assert model.lm_head.weight.numel() == model.model.embed_tokens.weight.numel() == 508_559_360
+  tokens = model.get_parameter("model.embed_tokens.weight")
+  assert model.lm_head.weight is not tokens
+  assert model.lm_head.weight.numel() == tokens.numel() == 508_559_360
   inactive = shared = 0
-  for layer in layers:
+  for index, layer in enumerate(layers):
+    assert isinstance(layer, Qwen4MoeTextDecoderLayer)
+    assert (layer.ple is not None) == (index == 1)
     mlp = layer.mlp
     assert mlp.gate.top_k == 8
     for p in mlp.experts.parameters():
@@ -854,7 +863,8 @@ def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
   assert s.full_param_count == sum(p.numel() for p in model.parameters()) == 55_518_065_792
   assert s.param_breakdown is not None
   assert s.param_breakdown.moe_shared == shared == 125_911_040
-  assert s.param_breakdown.embedding == lookup.numel() + model.model.embed_tokens.weight.numel()
+  assert s.param_breakdown.embedding == lookup.numel() + tokens.numel()
+  assert s.active_param_count_incl_embedding is not None and s.sparse_ple_params is not None
   assert s.active_param_count_incl_embedding == s.full_param_count - inactive == 24_312_444_032
   assert s.active_param_count_excl_embedding == 3_323_425_920
   assert s.sparse_ple_params == lookup.numel() == 20_480_458_752
@@ -1017,15 +1027,18 @@ def test_folded_inventory_matches_every_upstream_layer(
   from llm_dag_tracer.meta_loader import prepare_meta_model
 
   assert cls.config_class is not None
-  cfg = cls.config_class(
-    architectures=[cls.__name__],
-    hidden_size=64,
-    intermediate_size=128,
-    vocab_size=128,
-    num_attention_heads=4,
-    num_hidden_layers=6,
-    **overrides,
+  cfg = cls.config_class.from_dict(
+    {
+      "architectures": [cls.__name__],
+      "hidden_size": 64,
+      "intermediate_size": 128,
+      "vocab_size": 128,
+      "num_attention_heads": 4,
+      "num_hidden_layers": 6,
+      **overrides,
+    }
   )
+  assert cfg.num_hidden_layers == 6 and cfg.hidden_size == 64
   with torch.device("meta"):
     upstream = cls(cfg)
     upstream.tie_weights()
@@ -1042,7 +1055,7 @@ def test_folded_inventory_matches_every_upstream_layer(
 
     # Expand names using each upstream class's own module path, independent of tracer lookups.
     actual = {}
-    for name, param in prepared.wrapper.m.named_parameters():
+    for name, param in prepared.wrapper.get_submodule("m").named_parameters():
       parts = name.split(".")
       if parts[:2] == ["model", "layers"] or parts[:3] == ["esm", "encoder", "layer"]:
         pos = 2 if parts[0] == "model" else 3
@@ -1168,10 +1181,11 @@ def test_untied_seq2seq_parent_keeps_unused_and_equal_shape_weights() -> None:
   with torch.device("meta"):
     model = tf.BartForConditionalGeneration(tf.BartConfig.from_dict(raw.copy()))
     model.tie_weights()
+  shared = model.get_parameter("model.shared.weight")
   weights = [
-    model.model.shared.weight,
-    model.get_encoder().embed_tokens.weight,
-    model.get_decoder().embed_tokens.weight,
+    shared,
+    model.get_encoder().get_parameter("embed_tokens.weight"),
+    model.get_decoder().get_parameter("embed_tokens.weight"),
     model.lm_head.weight,
   ]
   assert len({id(w) for w in weights}) == 4
@@ -1190,7 +1204,7 @@ def test_untied_seq2seq_parent_keeps_unused_and_equal_shape_weights() -> None:
   for summary in summaries:
     counts = summary["seq2seq_params"]
     assert counts["shared"] == 0 and counts["shared_names"] == []
-    assert counts["parent_only"] == model.model.shared.weight.numel()
+    assert counts["parent_only"] == shared.numel()
     assert counts["decoder"] == summary["full_param_count"]
     assert counts["unique"] == unique == 255_230_976
     assert summary["param_breakdown"]["output_head"] == model.lm_head.weight.numel()
@@ -1313,7 +1327,7 @@ def test_multimodal_parent_inventory(cls, source, paths, excluded, total) -> Non
     full = prepare_meta_model(raw, component=component, fold_layers=False)
     folded = prepare_meta_model(raw, component=component, fold_layers=True)
     tensors = {}
-    for name, p in full.wrapper.m.named_parameters():
+    for name, p in full.wrapper.get_submodule("m").named_parameters():
       assert name.startswith(local)
       tensors[root + name.removeprefix(local)] = p.shape
     assert actual.keys().isdisjoint(tensors)
@@ -1340,16 +1354,18 @@ def test_multimodal_parent_inventory(cls, source, paths, excluded, total) -> Non
 def test_scout_equal_frequency_cutoffs_on_the_observed_grid():
   from transformers.models.llama4.modeling_llama4 import Llama4TextRotaryEmbedding
 
-  cfg = tf.Llama4TextConfig(
-    head_dim=128,
-    rope_theta=500000.0,
-    rope_scaling={
-      "rope_type": "llama3",
-      "factor": 16.0,
-      "high_freq_factor": 1.0,
-      "low_freq_factor": 1.0,
-      "original_max_position_embeddings": 8192,
-    },
+  cfg = tf.Llama4TextConfig.from_dict(
+    {
+      "head_dim": 128,
+      "rope_theta": 500000.0,
+      "rope_scaling": {
+        "rope_type": "llama3",
+        "factor": 16.0,
+        "high_freq_factor": 1.0,
+        "low_freq_factor": 1.0,
+        "original_max_position_embeddings": 8192,
+      },
+    }
   )
   inv = Llama4TextRotaryEmbedding(cfg).inv_freq
   grid = 500000.0 ** (-torch.arange(0, 128, 2).float() / 128)
@@ -1418,6 +1434,8 @@ def test_multimodal_qwen_outputs_and_decode_state(name):
 
 
 def test_gpt_neo_attention_representatives_match_the_upstream_blocks() -> None:
+  from transformers.models.gpt_neo.modeling_gpt_neo import GPTNeoBlock
+
   from llm_dag_tracer.meta_loader import prepare_meta_model
 
   data = public_config("gpt-neo-125m")
@@ -1426,7 +1444,10 @@ def test_gpt_neo_attention_representatives_match_the_upstream_blocks() -> None:
     data["attention_layers"] = pattern * repeats
     with torch.device("meta"):
       model = tf.GPTNeoForCausalLM(tf.GPTNeoConfig.from_dict(data))
-    actual = [block.attn.attention_type for block in model.transformer.h]
+    actual = []
+    for block in model.transformer.h:
+      assert isinstance(block, GPTNeoBlock)
+      actual.append(block.attn.attention_type)
     assert actual == data["attention_layers"]
     prepared = prepare_meta_model(data)
     assert prepared.metadata.layer_types == [
@@ -1434,7 +1455,8 @@ def test_gpt_neo_attention_representatives_match_the_upstream_blocks() -> None:
     ]
     assert prepared.folding.traced_num_layers == 2
     for group in prepared.folding.mappings:
-      block = prepared.wrapper.m.transformer.h[group.traced_layer_idx]
+      block = prepared.wrapper.get_submodule(f"m.transformer.h.{group.traced_layer_idx}")
+      assert isinstance(block, GPTNeoBlock)
       assert all(actual[i] == block.attn.attention_type for i in group.original_layer_indices)
     assert prepared.full_param_count == sum(p.numel() for p in model.parameters())
   data["layer_types"] = ["full_attention"] * 12

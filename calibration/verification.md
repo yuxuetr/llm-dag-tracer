@@ -833,6 +833,15 @@ listings against all six upstream task mappings yielded 447 entries for
 403 model types in the locked build and 454 for 410 in the source build.
 The CLI-enabled Rust test suite passed 82 tests, including 14 PyO3 tests.
 The pure Rust checks passed 23 evidence tests and one reader example.
+The feature sets share tests.
+
+The pure reader accepted 54 reports. All 27 files in each build matched
+the corresponding P37 bytes. The ten expected cross-build measurements
+remained, with no unexpected changes or lost or gained observations.
+Each build detected all 323 mutations and 266 eligible losses. The separate
+Omni audio evidence also retained identical bytes. Only three source line
+numbers moved in its GraphIR, each pointing to the same operation as before.
+All 31 traces per build still report partial compute coverage.
 
 ## Archived T5 variants
 
@@ -865,13 +874,6 @@ also changed their digests. The native reports agreed after excluding that
 digest and the version field. CI validates the digest in each environment
 and compares the two byte-pinned reports across environments.
 
-The expanded [type check](../README.md#offline-configuration-and-counting-gate)
-includes `arithmetic.py` and `test_operator_work.py`. Both environments
-passed all seven files with Pyright 1.1.414. A separate check of
-`test_upstream.py` still reported 110 errors in each build, down from
-116 at `d5650d6`. No new diagnostics appeared. These results cover
-the selected files only.
-
 Each offline suite passed 471 tests with the same 19 reviewed warnings
 from eight tests. The Rust CLI suite passed 82 tests. The pure Rust
 configuration passed 23 evidence tests and one reader example.
@@ -882,12 +884,25 @@ cohort retained ten expected cross-build measurement differences and
 no unexpected changes or losses. All 31 traces per build still have
 partial operator coverage. The separate Omni audio evidence also retained
 identical bytes.
-The feature sets share tests.
 
-The pure reader accepted 54 reports. All 27 files in each build matched
-the corresponding P37 bytes. The ten expected cross-build measurements
-remained, with no unexpected changes or lost or gained observations.
-Each build detected all 323 mutations and 266 eligible losses. The separate
-Omni audio evidence also retained identical bytes. Only three source line
-numbers moved in its GraphIR, each pointing to the same operation as before.
-All 31 traces per build still report partial compute coverage.
+## Upstream reference type checks
+
+The [focused command](../README.md#offline-configuration-and-counting-gate)
+now includes `tests/test_upstream.py` alongside the seven files covering
+configuration, verification, arithmetic and conformance. With Pyright
+1.1.414, both builds reported 110 errors in the reference tests at
+`c0f9484`. Explicit checks for required values reduced that count to 51.
+Both builds then passed all eight files without suppressions.
+
+The reference tests use the official config classes to read model-specific
+fields and PyTorch's named accessors to check parameter roles. The Qwen4
+test also verifies the exact layer containing the sparse lookup. The
+GPT-Neo test checks each folded attention type against the original blocks.
+Across both builds, all six configurations switched to `from_dict`
+produced the same serialized settings as their original constructors.
+Five temporary changes failed at the intended assertions in each build.
+They removed cache or checkpoint coverage, duplicated the sparse lookup,
+aliased two BART weights or changed a GPT-Neo attention type.
+
+Run `python -m pytest -q tests/test_upstream.py` in each environment to
+exercise these runtime checks.

@@ -468,6 +468,41 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 **Completion checks.** For each task, preserve a passing control and demonstrate the relevant failure before marking it done. Use the [CI commands](.github/workflows/ci.yml) and focused tests for changed code. Run framework-sensitive cases on both builds. For external tasks use the consumer's documented offline replay and unit tests in isolated output directories. Record revisions, before/after counts, failures and unsupported inputs with the task. Review changes to evidence semantics or accepted baselines independently of the candidate output.
 
+## P21–P24 — Verify source, component and operator boundaries
+
+**Progress** — **0/6 engine tasks complete** (T200–T205), **0/5 external tasks complete** (A26–A30).
+
+**Design for the current version.** Keep GraphIR v1 and Model Evidence 1.1. A local
+archive proves bytes against a lock. A separately resolved repository can also
+prove which revision the framework loaded. Only compare them after checking
+repository, revision and both digests. Do not rewrite an archive as a Hub cache.
+The last consumer replay had 15 archive pins and zero reported revisions.
+Keep the 373/464 field groups, 26 named paths and 706 reference checks as
+controls. No broad graph equivalence, automatic card edits or blocking rollout.
+
+### P21 · P0 · Close gaps in the engine
+
+Work in order with failing and passing controls. Reuse the two framework
+builds and [CI commands](.github/workflows/ci.yml). Keep downstream locks
+and capture paths out of the public repository.
+
+- [ ] **T200** *(TODO)* Align native identity diagnostics with the verifier. Flag mutable refs and conflicting portable sources. Require agreement with the pinned repository. Exercise a real offline Hub resolution alongside a local file and a wrong revision.
+- [ ] **T201** *(TODO)* Check declared numeric and boolean types before framework coercion and during independent comparison. Cover nested rotary settings, epsilon, component dimensions and aliases. Preserve valid numeric equivalence and missing declarations.
+- [ ] **T202** *(TODO)* Reconcile token embeddings, output projection and tying against official meta parents for Qwen2.5-VL and Whisper. Detect equal-total role swaps and missing observations without counting a parent head as a traced component.
+- [ ] **T203** *(TODO)* Follow dense attention through the output projection and adjacent residual blocks. Reject same-shape bypasses and cross-layer rewiring. Preserve node-renumbering invariance and unsupported opaque paths.
+- [ ] **T204** *(TODO)* Separate known shape-only operators from unmeasured arithmetic in FLOPs coverage. Require explicit measurements, repeat counts and static dimensions. Test a complete matrix/view trace and incomplete variants. Measure real gaps before expanding counting conventions.
+- [ ] **T205** *(TODO)* Replay the 27 public reports on both builds through the native reader and independent checks. Record field mutations, identity controls, operator gaps and any framework drift. Require a nonzero exit for a deliberately broken input.
+
+### P22–P24 · External · Apply verified capabilities in order
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A26 | TODO | P22, T205. Compare independently resolved offline Hub inputs with the 15 locked files. Count revisions, byte agreement and unavailable or changed snapshots separately. Never substitute a local lock for an observed revision. |
+| A27 | TODO | P22, A26. Reconcile parent/component and router-buffer differences. Replay all reference and named path checks with one wrong scope and one bypass. Leave unmatched diagram edges and FLOPs explicit. |
+| A28 | TODO | P22, A27. Rehearse strict eligibility separately for the three task-qualified candidates. Preserve 40 original and 108 task checks. Recheck the remaining five and prioritize one diagram with an official runnable input. |
+| A29 | TODO | P23, A28. Review outstanding context, release, benchmark condition and lineage claims against versioned primary evidence. Separate R1 and R1-Zero. Record unavailable proof without modifying content. |
+| A30 | TODO | P24, A29. Rehearse a repeatable paired replay with isolated artifacts and documented prerequisites. Exercise missing inputs, a changed reference and framework drift. Keep private archives out of public CI and report-only behavior unchanged. |
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

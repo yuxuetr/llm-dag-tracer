@@ -531,7 +531,7 @@ width and leave the framework default unverified.
 
 ## P26–P27 — Check export warnings and nested text tasks
 
-**Progress** — **0/5 engine tasks complete** (T210–T214).
+**Progress** — **1/5 engine tasks complete** (T210–T214).
 
 **Design for the current version.** Both 325- and 341-test runs reported
 the same 19 warnings in eight tests per build. Repeated exports of four
@@ -547,7 +547,7 @@ unknown. Preserve standalone and architecture-only behavior.
 
 ### P26 · Export warnings
 
-- [ ] **T210** *(TODO)* Check the offline pytest warning stream in CI. Recognize the reviewed test, category and attributes, including unordered lists. Demonstrate failure for an unexpected warning and permit upstream removals without suppressing diagnostics.
+- [x] **T210** *(DONE)* Check the offline pytest warning stream in CI. Recognize the reviewed test, category and attributes, including unordered lists. Demonstrate failure for an unexpected warning and permit upstream removals without suppressing diagnostics. — The ten targeted tests passed with 19 warnings visible. Both saved logs matched all 19 entries. An extra warning in a passing subprocess returned 1 and a clean run returned 0.
 - [ ] **T211** *(TODO)* Exercise recurrent state isolation and the actual weight and buffer inputs of EnCodec, Mimi and Oobleck. Check repeated exports and demonstrate that a missing or substituted source fails the relevant control.
 
 ### P27 · Text component scope

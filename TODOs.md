@@ -842,7 +842,7 @@ offline consumer. Leave the tracer, schemas, cards and site unchanged.
 
 ## P45 — Compare benchmark conditions independently of numbers
 
-**Progress** — **0/2 external tasks complete** (A39–A40).
+**Progress** — **1/2 external tasks complete** (A39–A40).
 
 ### Design for the current version
 
@@ -856,7 +856,7 @@ partial numeric matches and ambiguous labels as invalid evidence.
 
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
-| A39 | TODO | A38. Verify score labels, headers and settings against the archived tables and bilingual mentions. Require agreement with the detailed code results. Never copy a source condition into the card. |
+| A39 | DONE | A38. Verify score labels, headers and settings against the archived tables and bilingual mentions. Require agreement with the detailed code results. Never copy a source condition into the card. — All 14 numbers agreed. Two appendix tables confirmed the English and Code means. Code v1 and nDCG@10 were verified on the paper side. All eight altered table controls failed and 99 tests passed. |
 | A40 | TODO | A39. Report per-reference differences, validate score types and ranges, and test comparable, conflicting, incomplete and unrelated evidence. Replay both framework builds and verify localized failures. |
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

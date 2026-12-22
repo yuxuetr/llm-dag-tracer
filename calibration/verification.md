@@ -495,3 +495,37 @@ integer operations. They cannot be added to FLOPs without inspecting
 the actual input types. A static 2 × 3 by 3 × 4 matrix product followed
 by a view was complete at 48 FLOPs. A missing repeat count or measurement,
 a dynamic dimension or an unmeasured multiply blocked that claim.
+
+## Text task inputs on 2026-12-22
+
+Use the [conformance commands](#model-evidence-v1-conformance) with the
+same two builds. For BERT masked language modeling, BGE-M3 pooling and
+RoBERTa MNLI classification, keep the official prefill result fixed and
+alter one input observation at a time. Each changed document must still
+pass native validation. Compare it once with the task lock and once with
+an explicit task. The two comparisons share the same document.
+
+| Change | Expected task status |
+| --- | --- |
+| Remove the input list and its evidence entry | unknown |
+| Omit the attention mask | unknown |
+| Omit the sequence length | unknown |
+| Increment the token sequence length | mismatch |
+| Increment the batch size of the mask | mismatch |
+| Change token IDs to float32 | mismatch |
+
+The CLI returned 0 for the unmodified MNLI report. It returned 1 for
+missing inputs, a missing mask, a missing sequence length, an altered
+token axis or floating-point token IDs. Replacing the three output columns
+with one and requesting a reranker also returned 1. Without a task request,
+removing the input list left the architecture-only comparison successful.
+These checks cover the tracer's named input tensors and output geometry.
+They do not exercise tokenization, label semantics, scores or weights.
+
+At engine revision `b34c5c1`, each build passed 336 Python tests with
+19 warnings. The Rust evidence targets passed 23 pure and 31 CLI tests
+with overlap. Each build detected 18 task input mutations in addition to
+323 changed configuration observations and 266 losses. All 54 regenerated
+reports matched the previous same-build bytes and passed the pure Rust
+reader. Across builds, the same ten measurement differences remained.
+No unexpected changes or lost or gained observations were found.

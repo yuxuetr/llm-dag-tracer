@@ -502,7 +502,7 @@ def check_vl_decode(binary: Path, doc: dict, prefill_only: dict) -> None:
   assert "mode:decode" in verify_decode(prefill_only)["failures"]
 
 
-def check_task(name: str, doc: dict) -> None:
+def check_task(name: str, doc: dict, binary: Path) -> int:
   repo, revision, digest = SOURCES[name]
   pin, shape = TASKS[name]
   raw = (FIXTURES / f"{name}.json").read_bytes()
@@ -522,6 +522,41 @@ def check_task(name: str, doc: dict) -> None:
       "RobertaForMaskedLM" if name.startswith("bert") else "BertForSequenceClassification"
     )
   assert status(wrong) == "mismatch"
+
+  # Keep each negative control structurally valid. Native rejection alone
+  # would leave the independent task comparison untested.
+  changes = 0
+  for key in ("inputs", "mask", "seq_len", "token_axis", "mask_batch", "token_dtype"):
+    changed = deepcopy(doc)
+    trace = changed["components"][0]["traces"][0]
+    tokens, mask = trace["inputs"]
+    expected = "unknown"
+    if key == "inputs":
+      del trace["inputs"]
+      del changed["evidence"]["/components/0/traces/0/inputs"]
+    elif key == "mask":
+      trace["inputs"].remove(mask)
+    elif key == "seq_len":
+      del trace["seq_len"]
+    else:
+      expected = "mismatch"
+      if key == "token_axis":
+        tokens["shape"][1] += 1
+      elif key == "mask_batch":
+        mask["shape"][0] += 1
+      else:
+        tokens["dtype"] = "float32"
+    subprocess.run(
+      [binary, "evidence", "validate", "-"],
+      input=json.dumps(changed).encode(),
+      stdout=subprocess.DEVNULL,
+      check=True,
+    )
+    assert status(changed) == expected, (name, key)
+    explicit = verify_sources(raw, changed, "text", task=pin["name"])
+    assert explicit["task"]["status"] == expected, (name, key)
+    changes += 1
+  return changes
 
 
 def replay(binary: Path, output: Path) -> Counter[str]:
@@ -550,7 +585,7 @@ def replay(binary: Path, output: Path) -> Counter[str]:
     doc = json.loads(raw)
     counts.update(check_declarations(public_config(name), doc, binary))
     if name in TASKS:
-      check_task(name, doc)
+      counts["task_input_mutations"] += check_task(name, doc, binary)
       counts["verified_tasks"] += 1
     if name in ("qwen3-8b", "gpt2-xl"):
       counts["inventory_tensors"] += check_inventory(name, doc)
@@ -583,6 +618,7 @@ if __name__ == "__main__":
   if (
     counts["reports"] != 27
     or counts["verified_tasks"] != 3
+    or counts["task_input_mutations"] != 18
     or counts["inventory_tensors"] != 979
     or counts["mutations"] != counts["match"]
     or counts["loss_mutations"] + counts["loss_ineligible"] != counts["match"]

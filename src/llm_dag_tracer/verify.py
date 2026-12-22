@@ -104,13 +104,17 @@ def _row(
 
 
 def _config_scope(config: dict, component: str) -> tuple[dict, str]:
-  # The loader looks for each text key at the root and then in either
+  # The loader looks for each key at the root and then in either
   # wrapper before considering the next key. A sibling never selects scope.
   keys = (f"{component}_config",)
   if component == "text":
     keys = ("text_config", "language_config", "llm_config")
   elif component == "text_encoder":
     keys = ("text_encoder", "text_encoder_config")
+  elif component in ("audio", "audio_encoder", "encoder"):
+    keys = ("audio_config", "audio_encoder")
+    if component != "audio":
+      keys += (f"{component}_config",)
   for key in keys:
     for wrapper in ("", "thinker_config", "vlm_config"):
       parent = config.get(wrapper) if wrapper else config
@@ -164,7 +168,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   if scope.get("model_type") == "distilbert":
     declarations["intermediate_size"] = ("channels", "hidden_dim")
     declarations["activation"] = ("function", "activation")
-  if component in ("encoder", "text_encoder", "decoder"):
+  if component in ("audio", "audio_encoder", "encoder", "text_encoder", "decoder"):
     decoder = component == "decoder"
     side = "decoder" if decoder else "encoder"
     scoped = {
@@ -179,8 +183,20 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       "max_position_embeddings": ("max_target_positions" if decoder else "max_source_positions",),
     }
     for name, candidates in scoped.items():
-      if any(scope.get(k) is not None for k in candidates):
-        declarations[name] = (declarations[name][0], *candidates)
+      unit = declarations[name][0]
+      if decoder and family in ("bart", "whisper"):
+        # Generic layer and head counts are encoder aliases. BART alone
+        # uses a shared position table limit for both sides.
+        if family != "bart" or name != "max_position_embeddings":
+          declarations[name] = (unit, candidates[0])
+      elif any(scope.get(k) is not None for k in candidates):
+        if not decoder and name in (
+          "num_hidden_layers",
+          "num_attention_heads",
+          "intermediate_size",
+        ):
+          candidates += (name,)
+        declarations[name] = (unit, *candidates)
   dimensions = {}
   for field, (unit, *keys) in declarations.items():
     supplied = {k: scope[k] for k in keys if scope.get(k) is not None}

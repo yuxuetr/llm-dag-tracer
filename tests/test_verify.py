@@ -111,6 +111,80 @@ def test_asymmetric_stacks(pair, component, depth, limit):
   assert result["hidden_size"]["status"] == "match"
 
 
+@pytest.mark.parametrize("component", ["audio", "audio_encoder", "encoder"])
+def test_audio_stack_uses_local_declarations_and_paths(pair, component):
+  _, doc = pair
+  item = doc["components"][0]
+  item["id"] = component
+  item["architecture"].update(
+    hidden_size=64,
+    num_hidden_layers=3,
+    num_attention_heads=4,
+    head_dim=16,
+    intermediate_size=92,
+    max_position_embeddings=40,
+  )
+  audio = {
+    "model_type": "qwen2_audio_encoder",
+    "d_model": 64,
+    "encoder_layers": 3,
+    "encoder_attention_heads": 4,
+    "encoder_ffn_dim": 92,
+    "max_source_positions": 40,
+  }
+  cfg = {
+    "encoder_layers": 7,
+    "audio_encoder": {"d_model": 120},
+    "thinker_config": {"audio_config": audio, "text_config": {"hidden_size": 42}},
+  }
+  rows = fields((cfg, doc), component)
+  for name, key in [
+    ("hidden_size", "d_model"),
+    ("num_hidden_layers", "encoder_layers"),
+    ("num_attention_heads", "encoder_attention_heads"),
+    ("intermediate_size", "encoder_ffn_dim"),
+    ("max_position_embeddings", "max_source_positions"),
+  ]:
+    assert rows[name]["status"] == "match"
+    assert rows[name]["source"] == f"/thinker_config/audio_config/{key}"
+  assert rows["head_dim"]["status"] == "match"
+  assert rows["num_key_value_heads"]["status"] == "unknown"
+  item["architecture"]["intermediate_size"] += 1
+  changed = fields((cfg, doc), component)
+  assert [k for k in rows if rows[k] != changed[k]] == ["intermediate_size"]
+  assert changed["intermediate_size"]["status"] == "mismatch"
+  audio["num_attention_heads"] = 8
+  conflict = fields((cfg, doc), component)
+  assert conflict["num_attention_heads"]["status"] == "conflict"
+  assert conflict["head_dim"]["status"] == "unknown"
+  del cfg["thinker_config"]
+  assert fields((cfg, doc), component)["hidden_size"]["source"] == "/audio_encoder/d_model"
+
+
+@pytest.mark.parametrize("family", ["bart", "whisper"])
+def test_encoder_aliases_do_not_establish_decoder_dimensions(pair, family):
+  _, doc = pair
+  doc["components"][0]["id"] = "decoder"
+  raw = {
+    "model_type": family,
+    "d_model": 4096,
+    "num_hidden_layers": 36,
+    "num_attention_heads": 32,
+    "max_position_embeddings": 40960,
+  }
+  rows = fields((raw, doc), "decoder")
+  for key in ("num_hidden_layers", "num_attention_heads", "head_dim"):
+    assert rows[key]["status"] == "unknown"
+    assert rows[key]["source"] is None
+  limit = rows["max_position_embeddings"]
+  assert limit["expected"] == (40960 if family == "bart" else None)
+  raw.update(decoder_layers=2, decoder_attention_heads=8)
+  rows = fields((raw, doc), "decoder")
+  assert rows["num_hidden_layers"]["source"] == "/decoder_layers"
+  assert rows["num_attention_heads"]["expected"] == 8
+  assert rows["head_dim"]["expected"] == 512
+
+
 def test_attention_and_ffn_widths(pair):
   cfg, doc = pair
   for key in ("head_dim", "num_attention_heads", "num_key_value_heads", "intermediate_size"):

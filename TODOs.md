@@ -755,7 +755,7 @@ Keep extra cases outside the 27-report baseline and preserve both schemas.
 
 ## P41 — Measure additional arithmetic on exported graphs
 
-**Progress** — **1/3 engine tasks complete** (T242–T244).
+**Progress** — **2/3 engine tasks complete** (T242–T244).
 
 ### Design for the current version
 
@@ -770,7 +770,7 @@ the count. Preserve the add/multiply report, SDPA analysis, two FLOPs
 per MAC and partial coverage in Model Evidence 1.1.
 
 - [x] **T242** *(DONE)* Count explicit subtraction and true division. Check scalar and tensor promotion, broadcasts, integer and Boolean operands, invalid attributes and the narrower report. — Both builds passed 144 focused tests and seven-file Pyright. Each saved cohort added 11,857,920 expanded subtractions and 174,016 divisions. The 17 and 18 integral subtractions contributed zero. Mixed Boolean subtraction failed the eager control.
-- [ ] **T243** *(TODO)* Count explicit sine, cosine, log and square root calls separately. Check dtype promotion, malformed observations, empty tensors, repeats and duplicate counters.
+- [x] **T243** *(DONE)* Count explicit sine, cosine, log and square root calls separately. Check dtype promotion, malformed observations, empty tensors, repeats and duplicate counters. — Each environment passed 146 focused tests and seven-file Pyright. The 31 saved graphs added 9,600 sin, 9,600 cos, 128 log and 32 explicit sqrt calls in each build without increasing scalar FLOPs.
 - [ ] **T244** *(TODO)* Independently replay all new operations against both builds. Compare the unchanged report bytes, drift, warning origins and test results. Publish counting rules and measured limits in the repository.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

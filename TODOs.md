@@ -817,7 +817,7 @@ of tracer internals. No type suppressions or looser comparisons.
 
 ## P44 — Check dated releases, training data and model lineage
 
-**Progress** — **1/2 external tasks complete** (A37–A38).
+**Progress** — **2/2 external tasks complete** (A37–A38).
 
 ### Design for the current version
 
@@ -838,7 +838,7 @@ offline consumer. Leave the tracer, schemas, cards and site unchanged.
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
 | A37 | DONE | Bind official release extracts to exact repositories and document digests. Verify all four modes and reject altered dates, sources and variants. — All 15 months agreed. Verified 10 originals and all four modes. The only changes were 12 release gains in the extended set and nine in the pilot. Coverage reached 403/464 and 91 tests passed. |
-| A38 | TODO | A37. Check the two BGE vocabularies and limits, GPT-2 corpus and Swin pretraining evidence. Report only what the sources establish and test altered evidence. |
+| A38 | DONE | A37. Check the two BGE vocabularies and limits, GPT-2 corpus and Swin pretraining evidence. Report only what the sources establish and test altered evidence. — Verified 13 originals. Both BGE vocabularies had 250,002 entries and limits of 8,192. GPT-2 matched the archived paper. Swin images remain distinct from cases. Direct provenance support rose to 23/26. |
 
 ## P45 — Compare benchmark conditions independently of numbers
 

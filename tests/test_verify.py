@@ -901,6 +901,10 @@ def test_task_shape_and_role(pair, task, cls, role, shape):
   c["traces"] = [trace]
   out = trace["outputs"][0]
   assert verify.task_status(cfg, c, task) == "match"
+  nested = {"vlm_config": {"language_config": cfg}}
+  assert verify.task_status(nested, c, task) == "match"
+  assert verify.task_status({**cfg, "text_config": {}}, c, task) == "unknown"
+  assert verify.task_status(cfg, {**c, "id": "vision"}, task) == "mismatch"
   trace["inputs"][1]["shape"][1] += 1
   assert verify.task_status(cfg, c, task) == "mismatch"
   trace["inputs"][1]["shape"][1] -= 1
@@ -911,6 +915,35 @@ def test_task_shape_and_role(pair, task, cls, role, shape):
   assert verify.task_status(cfg, c, task) == "mismatch"
   c["traces"] = []
   assert verify.task_status(cfg, c, task) == "unknown"
+
+
+def test_text_encoder_uses_its_own_declared_width():
+  item = {
+    "id": "text_encoder",
+    "resolved_class": "T5EncoderModel",
+    "traces": [text_prefill("last_hidden_state", [1, 8, 64])],
+  }
+  cfg = {"hidden_size": 96, "text_encoder": {"d_model": 64}}
+  assert verify.task_status(cfg, item, "encoder") == "match"
+  cfg["text_encoder"]["hidden_size"] = 96
+  assert verify.task_status(cfg, item, "encoder") == "mismatch"
+
+
+def test_nested_labels_do_not_leak_between_heads():
+  item = {
+    "id": "text",
+    "resolved_class": "BertForSequenceClassification",
+    "traces": [text_prefill("logits", [1, 1])],
+  }
+  child = {"num_labels": 3}
+  parent = {"num_labels": 1, "thinker_config": {"llm_config": child}}
+  assert verify.task_status(parent, item, "reranker") == "mismatch"
+  child["id2label"] = {"0": "score"}
+  with pytest.raises(ValueError, match="thinker_config/llm_config/id2label"):
+    verify.task_status(parent, item, "classifier")
+  del child["num_labels"]
+  parent["num_labels"] = 3
+  assert verify.task_status(parent, item, "reranker") == "match"
 
 
 def test_classifier_and_reranker_respect_original_labels():

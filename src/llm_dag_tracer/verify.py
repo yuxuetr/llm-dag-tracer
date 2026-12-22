@@ -104,11 +104,11 @@ def _row(
 def _config_scope(config: dict, component: str) -> tuple[dict, str]:
   # The loader looks for each text key at the root and then in either
   # wrapper before considering the next key. A sibling never selects scope.
-  keys = (
-    ("text_config", "language_config", "llm_config")
-    if component == "text"
-    else (f"{component}_config",)
-  )
+  keys = (f"{component}_config",)
+  if component == "text":
+    keys = ("text_config", "language_config", "llm_config")
+  elif component == "text_encoder":
+    keys = ("text_encoder", "text_encoder_config")
   for key in keys:
     for wrapper in ("", "thinker_config", "vlm_config"):
       parent = config.get(wrapper) if wrapper else config
@@ -763,20 +763,32 @@ def diffusers_inventory(snapshot: Path, graphs: list[GraphIR], files: dict[str, 
 
 def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None) -> str:
   """Check a text task against the resolved class and both sides of prefill."""
+  component = item.get("id", "text")
+  if component != "text" and (component, task) != ("text_encoder", "encoder"):
+    return "mismatch"
   cls = item.get("resolved_class")
   traces = [t for t in item["traces"] if t["mode"] == "prefill"]
   if not cls or not traces:
     return "unknown"
   if pin and (task != pin["name"] or cls != pin["resolved_class"]):
     return "mismatch"
-  width = config.get("hidden_size", config.get("dim"))
-  labels = declared_label_count(config) if task in ("classifier", "reranker") else None
+  scope, prefix = _config_scope(config, component)
+  width = labels = None
+  if task in ("encoder", "embedding"):
+    for key in _DECLARATIONS["hidden_size"][1:]:
+      value = scope.get(key)
+      if value is not None:
+        if type(value) is not int or value <= 0 or width not in (None, value):
+          return "mismatch"
+        width = value
+  elif task in ("classifier", "reranker"):
+    labels = declared_label_count(scope, prefix + "/")
   if task == "reranker" and labels not in (None, 1):
     return "mismatch"
   contracts = {
     "encoder": ("Model", "last_hidden_state", 3, width),
     "embedding": ("Model", "sentence_embedding", 2, width),
-    "masked_lm": ("ForMaskedLM", "logits", 3, config.get("vocab_size")),
+    "masked_lm": ("ForMaskedLM", "logits", 3, scope.get("vocab_size")),
     "classifier": ("ForSequenceClassification", "logits", 2, labels),
     "reranker": ("ForSequenceClassification", "logits", 2, 1),
   }

@@ -473,6 +473,10 @@ def write_sentence_repo(root: Path, name: str, mode: str) -> None:
   """Pinned public backbone config, minimal declarative pipeline, no executable files."""
   data = public_config(name)
   (root / "config.json").write_text(json.dumps(data))
+  write_pooling(root, mode, data["hidden_size"])
+
+
+def write_pooling(root: Path, mode: str, width: int) -> None:
   modules = [
     {"idx": i, "path": f"{i}_{kind}" if i else "", "type": f"sentence_transformers.models.{kind}"}
     for i, kind in enumerate(("Transformer", "Pooling", "Normalize"))
@@ -482,7 +486,7 @@ def write_sentence_repo(root: Path, name: str, mode: str) -> None:
   (root / "1_Pooling/config.json").write_text(
     json.dumps(
       {
-        "word_embedding_dimension": data["hidden_size"],
+        "word_embedding_dimension": width,
         "pooling_mode_lasttoken": mode == "lasttoken",
         "pooling_mode_cls_token": mode == "cls_token",
         "pooling_mode_mean_tokens": False,

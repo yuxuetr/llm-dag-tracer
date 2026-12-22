@@ -12,11 +12,11 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from test_upstream import FIXTURES, SOURCES, public_config, write_sentence_repo
+from test_upstream import FIXTURES, SOURCES, public_config, write_pooling, write_sentence_repo
 
 from llm_dag_tracer import trace_components, trace_model
 from llm_dag_tracer.schema import GraphIR
-from llm_dag_tracer.verify import bind_source, compare_config, verify_sources
+from llm_dag_tracer.verify import bind_source, compare_config, evaluate, verify_sources
 
 TASKS = {
   "bert-large-uncased": ({"name": "masked_lm", "resolved_class": "BertForMaskedLM"}, [1, 8, 30522]),
@@ -559,6 +559,78 @@ def check_task(name: str, doc: dict, binary: Path) -> int:
   return changes
 
 
+def check_nested_tasks(binary: Path) -> None:
+  # Synthetic local repository. Each parent width disagrees with the
+  # BERT component, including the opposite label count for a reranker.
+  for task, cls, field, expected in (
+    ("encoder", "BertModel", "hidden_size", 16),
+    ("embedding", "BertModel", "hidden_size", 16),
+    ("masked_lm", "BertForMaskedLM", "vocab_size", 47),
+    ("classifier", "BertForSequenceClassification", "num_labels", 3),
+    ("reranker", "BertForSequenceClassification", "num_labels", 1),
+  ):
+    text = {
+      "model_type": "bert",
+      "architectures": [cls],
+      "hidden_size": 16,
+      "num_hidden_layers": 1,
+      "num_attention_heads": 2,
+      "intermediate_size": 32,
+      "vocab_size": 47,
+      "num_labels": 1 if task == "reranker" else 3,
+    }
+    parent = {
+      "model_type": "llava",
+      "architectures": ["LlavaForConditionalGeneration"],
+      "hidden_size": 77,
+      "vocab_size": 87,
+      "num_labels": 3 if task == "reranker" else 1,
+      "text_config": text,
+    }
+    raw = json.dumps(parent).encode()
+    repo = "sample/nested-bert"
+    pin = {"name": task, "resolved_class": cls}
+    lock = {
+      "model_id": repo,
+      "revision": "1" * 40,
+      "raw_sha256": hashlib.sha256(raw).hexdigest(),
+      "task": pin,
+    }
+    with TemporaryDirectory() as temp, chdir(temp):
+      root = Path(repo)
+      root.mkdir(parents=True)
+      if task == "embedding":
+        pin["pooling"] = "cls_token"
+        write_pooling(root, pin["pooling"], text["hidden_size"])
+      (root / "config.json").write_bytes(raw)
+      graph = trace_model(repo, seq_len=8, enrich=task == "embedding")
+      path = Path("graph.json")
+      path.write_text(graph.model_dump_json())
+      doc = json.loads(subprocess.check_output([binary, "evidence", "export", path]))
+    shape = doc["components"][0]["traces"][0]["outputs"][0]["shape"]
+    assert shape[-1] == expected
+    for width in (expected, parent[field]):
+      shape[-1] = width
+      failures = []
+      if task == "embedding" and width != expected:
+        # Native validation requires the pooled and reported widths to agree.
+        # A coherent substitution must fail both independent comparisons.
+        doc["components"][0]["architecture"]["hidden_size"] = width
+        failures.append("field:hidden_size")
+      subprocess.run(
+        [binary, "evidence", "validate", "-"],
+        input=json.dumps(doc).encode(),
+        stdout=subprocess.DEVNULL,
+        check=True,
+      )
+      assert evaluate(verify_sources(raw, doc, "text"), strict=True)["failures"] == failures
+      if width != expected:
+        failures.append(f"task:{task}")
+      for options in ({"lock": lock}, {"task": task}):
+        result = evaluate(verify_sources(raw, doc, "text", **options), strict=True)
+        assert result["failures"] == failures, (task, width, result["failures"])
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -614,6 +686,7 @@ if __name__ == "__main__":
   check_identity(binary)
   check_cli(binary)
   check_batch(binary)
+  check_nested_tasks(binary.resolve())
   counts = replay(binary, output)
   if (
     counts["reports"] != 27

@@ -470,7 +470,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 ## P21–P24 — Verify source, component and operator boundaries
 
-**Progress** — **6/6 engine tasks complete** (T200–T205), **3/5 external tasks complete** (A26–A30).
+**Progress** — **6/6 engine tasks complete** (T200–T205), **4/5 external tasks complete** (A26–A30).
 
 **Design for the current version.** Keep GraphIR v1 and Model Evidence 1.1. A local
 archive proves bytes against a lock. A separately resolved repository can also
@@ -500,7 +500,7 @@ and capture paths out of the public repository.
 | A26 | DONE | P22, T205. Compare independently resolved offline Hub inputs with the 15 locked files. Count revisions, byte agreement and unavailable or changed snapshots separately. Never substitute a local lock for an observed revision. — On both builds 13 separately loaded config graphs matched the pinned repository, revision and both digests. 14 byte matches, 12 complete input sets. Two cross-host sources and a missing pooling pipeline retained. Archive still reports 0 revisions. |
 | A27 | DONE | P22, A26. Reconcile parent/component and router-buffer differences. Replay all reference and named path checks with one wrong scope and one bypass. Leave unmatched diagram edges and FLOPs explicit. — All 706 references, 26 paths and three component roles passed. Swapped Whisper parameters, a missing router correction and a bypassed gate failed only the affected cards. Retained 373/464 groups and explicit whole-graph gaps. |
 | A28 | DONE | P22, A27. Rehearse strict eligibility separately for the three task-qualified candidates. Preserve 40 original and 108 task checks. Recheck the remaining five and prioritize one diagram with an official runnable input. — All 667 task rows and the 40 overlapping controls agreed across builds. Three prefill tasks retained 108 checks plus input validation. Five blocked. Independent reranker diagram probe matched one score and rejected two. |
-| A29 | TODO | P23, A28. Review outstanding context, release, benchmark condition and lineage claims against versioned primary evidence. Separate R1 and R1-Zero. Record unavailable proof without modifying content. |
+| A29 | DONE | P23, A28. Review outstanding context, release, benchmark condition and lineage claims against versioned primary evidence. Separate R1 and R1-Zero. Record unavailable proof without modifying content. — 18/45 matches, including one more dated release. Rejected its same-month sibling. Seven of eight advertised contexts supported. All 14 score mentions lack comparable conditions. Separate R1 and R1-Zero citations preserve the scope gap among 26 reviewed claims. |
 | A30 | TODO | P24, A29. Rehearse a repeatable paired replay with isolated artifacts and documented prerequisites. Exercise missing inputs, a changed reference and framework drift. Keep private archives out of public CI and report-only behavior unchanged. |
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

@@ -444,3 +444,54 @@ The new reader accepted all 54 earlier documents and all 54 new documents.
 Python and pure Rust returned identical Qwen3 and VL text decode summaries.
 The two framework builds showed ten expected measurement differences
 and no lost observations.
+
+## Source, component and operator checks on 2026-12-22
+
+Replayed with PyTorch 2.15.0, the frozen Transformers 5.26.0 environment
+and Transformers 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The [conformance commands](#model-evidence-v1-conformance) use the same
+27 public configs. Both test environments passed 325 tests with 19 warnings
+each. The pure Rust and CLI configurations passed 44 and 82 tests
+respectively, including shared tests. All three Clippy configurations,
+rustfmt, wasm32 and Ruff passed.
+
+Each run produced 27 reports, 29 components and 31 traces. All 323
+value mutations and 266 nullable observation losses were detected.
+The pure Rust reader accepted all 54 documents. Comparing the builds
+found ten expected measurement differences, zero unexpected differences
+and no lost or gained observations.
+
+An independent offline Hub lookup for Qwen3-8B returned revision
+`b968826d9c46dd6066d109eabc6255188de91218`. Its config had raw digest
+prefix `f7c4eadf` and normalized prefix `fd4b10f2`. With the source lock and
+`--strict --require-identity captured`, the real lookup passed. Substituting
+another repository or commit exited 2. Changing the observed hidden size by
+one exited 1 for `field:hidden_size`. The same bytes in an ordinary local
+directory remained archive-only. These checks concern the config, with
+no claim about the origin of weights.
+
+The VL swap control moved 1,245,708,288 parameters between embedding
+and output projection while preserving the unique count. The native
+reader accepted the internally consistent document and the independent
+parent comparison failed. The Whisper controls also detected a 64-element
+transfer and an inverted identity for both tied and untied heads.
+Cross-layer attention output substitution and bypassing a residual join
+failed the respective path checks. An opaque layout step remained unsupported.
+
+For each graph yielded by `tests/evidence_conformance.py::graphs`, count
+each traced operator once before expanding representative layers. Separate
+positive counters from explicit zeros on the 14 layout operations in
+`rust/src/evidence.rs`. The remaining zeros include both data movement
+and unmeasured arithmetic.
+
+| Build | Operators | Positive | Layout zeros | Other zeros | Partial traces |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5.26.0 | 5,513 | 366 | 2,288 | 2,859 | 31/31 |
+| 5.28.0.dev0 | 5,522 | 363 | 2,298 | 2,861 | 31/31 |
+
+Both builds had 482 zero-count `aten.add.Tensor` nodes across 31 traces
+and 513 zero-count `aten.mul.Tensor` nodes across 28 traces. Counts include
+integer operations. They cannot be added to FLOPs without inspecting
+the actual input types. A static 2 × 3 by 3 × 4 matrix product followed
+by a view was complete at 48 FLOPs. A missing repeat count or measurement,
+a dynamic dimension or an unmeasured multiply blocked that claim.

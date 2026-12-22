@@ -69,6 +69,35 @@ def test_qkv_and_rope(dense):
   assert check_paths(ir)["qkv_rope"] == "unsupported"
 
 
+def test_attention_output_must_reach_its_own_projection(dense):
+  ir = dense.model_copy(deep=True)
+  out = find(ir, "1.self_attn.o_proj.weight")
+  previous = find(ir, "0.self_attn.o_proj.weight")
+  rewire(ir, out, 0, parent(ir, previous))
+  assert check_paths(ir)["qkv_rope"] == "mismatch"
+  rewire(ir, out, 0, find(ir, "1.self_attn.q_proj.weight"))
+  assert check_paths(ir)["qkv_rope"] == "mismatch"
+  ir = dense.model_copy(deep=True)
+  parent(ir, find(ir, "0.self_attn.o_proj.weight")).op = "fused"
+  assert check_paths(ir)["qkv_rope"] == "unsupported"
+
+
+@pytest.mark.parametrize("destination", ["model/layers.1/input_layernorm", "model/norm"])
+def test_residual_must_feed_the_next_norm(dense, destination):
+  ir = dense.model_copy(deep=True)
+  # Leave the original join intact. Rewire its consumers, including the
+  # second block's skip, so both local residual additions still agree.
+  incoming = next(n for n in ir.nodes if n.namespace == destination)
+  join = parent(ir, incoming)
+  assert join.op == "aten.add.Tensor"
+  for node in ir.nodes:
+    for port, tensor in enumerate(node.inputs):
+      if tensor.source_node_id == join.id:
+        rewire(ir, node, port, find(ir, "embed_tokens.weight"))
+  assert check_paths(ir)["pre_norm_residual"] == "mismatch"
+  assert_renumbering_preserves_paths(ir)
+
+
 def test_residual_and_norm(dense):
   ir = dense.model_copy(deep=True)
   assert_renumbering_preserves_paths(ir)
@@ -455,6 +484,17 @@ def test_independent_dense_families(family):
     if n.op == "aten.scaled_dot_product_attention.default":
       n.op = "fused"
   assert check_paths(ir)["qkv_rope"] == "unsupported"
+
+
+def test_tied_table_uses_the_embedding_consumer():
+  from test_upstream import public_config
+
+  ir = extract_graph(public_config("qwen2.5-0.5b"), seq_len=8, enrich=False)
+  assert check_paths(ir)["pre_norm_residual"] == "match"
+  embedding = next(n for n in ir.nodes if n.op == "nn.Embedding")
+  weight = next(t for t in embedding.inputs if t.weight_id)
+  weight.weight_id = None
+  assert check_paths(ir)["pre_norm_residual"] == "unsupported"
 
 
 def test_missing_block_is_not_a_pass(dense):

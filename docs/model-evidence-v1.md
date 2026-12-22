@@ -517,8 +517,10 @@ assert paths["qkv_rope"] == paths["pre_norm_residual"] == paths["swiglu"] == "ma
 The Python result is separate from the v1 document. Each entry is
 `match`, `mismatch` or `unsupported`. Require a positive match for each
 requested path. Dense Qwen2, Qwen3 and Llama controls check the first three
-SDPA inputs, rotary sine and cosine dependencies, two residual joins and
-the gate activation before multiplication. These checks cover the observed
+SDPA inputs, rotary sine and cosine dependencies and the layout path from
+each SDPA output to its own projection. Residual checks follow the token
+table through both joins into the next traced block or final normalization.
+The gate activation must precede multiplication. These checks cover the observed
 representative blocks. They cannot prove rotary angles, numerical equality,
 or execution of every folded layer. Fused operators can hide these paths.
 

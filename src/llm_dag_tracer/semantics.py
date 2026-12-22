@@ -16,10 +16,21 @@ def _status(results: Iterable[bool | None]) -> str:
 class _Paths:
   def __init__(self, graph: GraphIR):
     self.family = graph.model.model_type
+    self.depth = graph.layer_folding.traced_num_layers
     self.nodes = {n.id: n for n in graph.nodes}
-    names = {w.id: w.fqn for w in graph.weights}
+    weights = {w.id: w for w in graph.weights}
     self.by_weight = {
-      names[t.weight_id]: n for n in graph.nodes for t in n.inputs if t.weight_id in names
+      weights[t.weight_id].fqn: n for n in graph.nodes for t in n.inputs if t.weight_id in weights
+    }
+    # A tied LM head may supply the lifted weight for the embedding lookup.
+    # Select the lookup by operation, even when the projection uses the same ID.
+    self.tables = {
+      name: n
+      for n in graph.nodes
+      if n.op in {"nn.Embedding", "aten.embedding.default"}
+      for t in n.inputs
+      if (weight := weights.get(t.weight_id))
+      for name in (weight.fqn, *(weight.tied_aliases or ()))
     }
 
   def parents(self, node: OpNode) -> list[OpNode]:
@@ -87,7 +98,32 @@ class _Paths:
           return False
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary:
         return False
-    return True
+    if cross:
+      return True
+    out = self.by_weight.get(prefix + "o_proj.weight")
+    if out is None:
+      return None
+    # An earlier layer's SDPA is also an ancestor of this output. Follow
+    # the local context through layout changes only, stopping at the first op.
+    seen = set()
+    while out.id not in seen:
+      seen.add(out.id)
+      parents = self.parents(out)
+      if len(parents) != 1:
+        return False
+      out = parents[0]
+      if out.op == "aten.scaled_dot_product_attention.default":
+        return out.id == attn.id
+      if out.op not in {
+        "aten.reshape.default",
+        "aten.view.default",
+        "aten.transpose.int",
+        "aten.contiguous.default",
+        "aten.to.dtype",
+        "aten.clone.default",
+      }:
+        return None if attn.id in self.ancestors(out, stops) else False
+    return False
 
   def norm_input(self, norm: OpNode) -> str | None:
     pending = [norm]
@@ -235,7 +271,23 @@ class _Paths:
         ids.add(parent.id)
       return ids == {branch.id, bypass}
 
-    return adds(self.nodes[mid], out, skip) and any(adds(n, down, mid) for n in self.nodes.values())
+    root, marker, index = prefix.rstrip(".").rpartition("layers.")
+    if not marker or not index.isdecimal() or int(index) >= self.depth:
+      return None
+    if int(index) == 0:
+      table = self.tables.get(root + "embed_tokens.weight")
+      if table is None:
+        return None
+      if skip != table.id:
+        return False
+    following = int(index) + 1
+    target = f"layers.{following}.input_layernorm" if following < self.depth else "norm"
+    norm = self.by_weight.get(root + target + ".weight")
+    if norm is None:
+      return None
+    # A disconnected add anywhere in the graph cannot prove a live skip.
+    end = self.norm_input(norm)
+    return bool(end and adds(self.nodes[mid], out, skip) and adds(self.nodes[end], down, mid))
 
   def swiglu(self, prefix: str) -> bool | None:
     try:

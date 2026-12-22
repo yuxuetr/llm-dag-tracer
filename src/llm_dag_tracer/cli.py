@@ -158,6 +158,11 @@ def _build_parser() -> argparse.ArgumentParser:
     help="Write scalar FLOPs (including add/multiply), comparisons and special function counts to operator_work.json.",
   )
   extract_cmd.add_argument(
+    "--with-sdpa-work",
+    action="store_true",
+    help="Audit fused attention counters and dense reference work in sdpa_work.json.",
+  )
+  extract_cmd.add_argument(
     "--no-enrich",
     action="store_true",
     help="Skip zero-weight auxiliary repo probing (safetensors headers, preprocessor/tokenizer/generation configs).",
@@ -537,12 +542,13 @@ def _run_extract(args: argparse.Namespace) -> int:
     print(f"  wrote : {flops_path}")
     print(f"  wrote : {act_path}")
 
-  if args.with_elementwise_flops or args.with_operator_work:
-    from llm_dag_tracer.verify import elementwise_flops, operator_work
+  if args.with_elementwise_flops or args.with_operator_work or args.with_sdpa_work:
+    from llm_dag_tracer.verify import elementwise_flops, operator_work, sdpa_work
 
     for enabled, filename, audit in (
       (args.with_elementwise_flops, "elementwise_flops.json", elementwise_flops),
       (args.with_operator_work, "operator_work.json", operator_work),
+      (args.with_sdpa_work, "sdpa_work.json", sdpa_work),
     ):
       if enabled:
         path = out_dir / filename

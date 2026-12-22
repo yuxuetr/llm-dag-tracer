@@ -367,6 +367,37 @@ by its verified positive repeat count. No work is inferred inside a fused
 attention kernel. Do not combine this report with the narrower add/multiply
 report or use it to replace the original MAC measurement.
 
+### Fused attention
+
+Python `--with-sdpa-work` saves one diagnostic per graph in `sdpa_work.json`.
+The same `verify.sdpa_work(graph)` inspects only
+`aten.scaled_dot_product_attention.default`. Other kernels and decomposed
+attention have no rows. An empty report gives no evidence of a match.
+
+For batch B, query heads H, query length L and key length S, define
+G = B × H × L groups and N = G × S scores. Use the query head count
+even when grouped queries share key and value heads.
+
+| Unit | Dense reference per invocation |
+| --- | --- |
+| `matrix_flops` | 2N × (query width + value width), already in the graph counter |
+| `scalar_flops` | 3N − G for stable softmax, plus N for non-unit scale and N for a floating mask |
+| `exp` | N |
+| `comparisons` | N − G |
+
+Default scale is the reciprocal square root of query width. A Boolean mask
+or causal flag adds no floating bias. Include all scores even if masked.
+The reference excludes mask construction, dropout and kernel optimizations.
+It cannot prove numerical equivalence or the presence of an omitted optional mask.
+
+Only `match` rows contribute to `traced` and repeat-weighted `expanded` totals.
+Require static positive rank-four Q/K/V, compatible masks and dtypes, a
+matching PyTorch meta output and the recorded matrix count. Contradictions
+give `mismatch`. Missing observations, implicit batch or head broadcasting,
+unsupported layouts, nonzero dropout and ambiguous attributes give `unknown`.
+Each excluded row carries a reason. Keep this diagnostic separate from
+the explicit operator report, GraphIR counters and Model Evidence.
+
 ### Declaration matrix
 
 Each number counts matches out of 29 components in 27 pinned configs per build.

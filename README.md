@@ -363,6 +363,16 @@ comparisons have separate units. The [formulas](docs/model-evidence-v1.md#operat
 describe visible operators. They leave the original MAC counters and
 partial coverage unchanged. See the [full-depth check](calibration/verification.md#operator-work).
 
+### Audit fused attention
+
+Add `--with-sdpa-work` to the Python extraction command to save
+`sdpa_work.json`. Each report checks the two dense matrix products of
+visible SDPA calls and estimates scaling, bias and softmax separately.
+To replay a saved graph, call `llm_dag_tracer.verify.sdpa_work(graph)`.
+Inspect `counts` and `rows` before using `expanded`. Matrix FLOPs already
+contribute to the graph total. The [dense reference](docs/model-evidence-v1.md#fused-attention)
+does not measure kernel instructions or make compute coverage complete.
+
 ### Graph wiring comparisons
 
 Rust `diff --fail-on-drift` compares connections by operator role, namespace,

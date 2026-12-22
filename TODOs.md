@@ -589,7 +589,7 @@ unknowns and never promote a partial graph based on a subtotal.
 
 ## P29 — Check reductions, normalization and activation work
 
-**Progress** — **4/5 engine tasks complete** (T219–T223).
+**Progress** — **5/5 engine tasks complete** (T219–T223).
 
 **Design for the current version.** Both sets of 31 traces contain 138
 sums, 71 means, nine cumulative sums and 56 LayerNorm calls with zero
@@ -618,7 +618,7 @@ exported an explicitly Boolean cumulative sum. CPU execution rejected
 the same call. A Boolean mask with the default integer promotion worked.
 Retain that distinction when replaying saved observations.
 
-- [ ] **T223** *(TODO)* Leave explicit Boolean cumulative sums unknown. Test matching but unsupported output types, default integral promotion and mixed-precision LayerNorm. Recheck both public cohorts.
+- [x] **T223** *(DONE)* Leave explicit Boolean cumulative sums unknown. Test matching but unsupported output types, default integral promotion and mixed-precision LayerNorm. Recheck both public cohorts. — Both builds passed 367 tests with the original 19 warnings. The Boolean scan failed the old guard and now stays unknown. Both reduced-precision controls passed. All 54 reports and both conformance summaries retained identical bytes.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

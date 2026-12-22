@@ -298,8 +298,8 @@ The text width is 4,096 from `hidden_size`. The selected causal LM has
 8,190,735,360 unique parameters and 36 ordered increments of 2,048 KV
 elements per token per sequence. The sample has no checkpoint headers
 (`weights.status = absent`) or captured repository revision (`weak_identity`).
-Its FLOPs describe the recorded execution path. Zero-cost operations can
-leave accounting partial. Use an exact integer reader even above 2^53.
+Its FLOPs describe the recorded execution path. A zero counter can mean
+unmeasured arithmetic. Use an exact integer reader even above 2^53.
 
 Export accepts files, directories of `graph_ir*.json` or stdin (`-`).
 Validation checks the [schema](rust/schema/model-evidence-v1.json), evidence
@@ -307,6 +307,37 @@ targets, layer order and conserved totals. Exit codes are 0 for success,
 1 for invalid data and 2 for usage or I/O errors. Verifying the model
 itself still requires independent evidence. Keep GraphIR for operator wiring.
 
+### Inspect elementwise FLOPs
+
+The Python CLI can write a separate `elementwise_flops.json` alongside the
+usual files. Run this offline from the repository root.
+
+```sh
+HF_HUB_OFFLINE=1 python -m llm_dag_tracer.cli extract tests/fixtures/upstream/qwen3-8b.json \
+  --no-enrich --mode both --seq-len 8 --cache-len 13 --format ir \
+  --with-elementwise-flops -o out/qwen3-ops
+```
+
+Each entry covers one component and mode. For this input the expanded
+subtotals are 18,069,832 FLOPs for prefill and 2,258,729 for decode. To
+inspect a saved graph without tracing again, use the same Python API.
+
+```python
+from pathlib import Path
+from llm_dag_tracer import GraphIR
+from llm_dag_tracer.verify import elementwise_flops
+
+graph = GraphIR.model_validate_json(Path("out/qwen3-ops/graph_ir_decode.json").read_bytes())
+report = elementwise_flops(graph)
+print(report["counts"], report["traced_subtotal"], report["expanded_subtotal"])
+```
+
+Only explicit `aten.add.Tensor` and `aten.mul.Tensor` nodes are inspected.
+The subtotals exclude integer work, unknowns and operations with an existing
+positive counter. Inspect `rows` for node IDs and reasons. GraphIR and Model
+Evidence retain their original two-FLOPs-per-MAC totals and coverage.
+See the [counting rules](docs/model-evidence-v1.md#comparing-compute)
+and [two-build replay](calibration/verification.md#elementwise-flops).
 
 ### Graph wiring comparisons
 

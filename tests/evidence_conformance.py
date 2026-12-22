@@ -16,7 +16,13 @@ from test_upstream import FIXTURES, SOURCES, public_config, write_pooling, write
 
 from llm_dag_tracer import trace_components, trace_model
 from llm_dag_tracer.schema import GraphIR
-from llm_dag_tracer.verify import bind_source, compare_config, evaluate, verify_sources
+from llm_dag_tracer.verify import (
+  bind_source,
+  compare_config,
+  elementwise_flops,
+  evaluate,
+  verify_sources,
+)
 
 TASKS = {
   "bert-large-uncased": ({"name": "masked_lm", "resolved_class": "BertForMaskedLM"}, [1, 8, 30522]),
@@ -631,6 +637,34 @@ def check_nested_tasks(binary: Path) -> None:
         assert result["failures"] == failures, (task, width, result["failures"])
 
 
+def check_elementwise(graph: GraphIR) -> Counter[str]:
+  """Cross-check meta replay with the actual outputs recorded by torch.export."""
+  report = elementwise_flops(graph)
+  nodes = (n for n in graph.nodes if n.op in ("aten.add.Tensor", "aten.mul.Tensor"))
+  counts: Counter[str] = Counter()
+  for node, row in zip(nodes, report["rows"], strict=True):
+    assert node.flops == 0 and node.repeat_count and node.repeat_count > 0, node.id
+    assert (row["node_id"], row["op"]) == (node.id, node.op)
+    (out,) = node.outputs
+    assert all(d >= 0 for d in out.shape)
+    if out.dtype in ("float16", "bfloat16", "float32", "float64"):
+      status, value = "counted", math.prod(out.shape)
+    else:
+      assert out.dtype in ("bool", "int32", "int64"), out.dtype
+      status, value = "non_floating", 0
+    assert row["status"] == status and row["traced_flops"] == value, row
+    assert row["expanded_flops"] == value * node.repeat_count, row
+    op = node.op.split(".")[1]
+    counts[f"{op}_{status}"] += 1
+    counts["elementwise_traced"] += value
+    counts["elementwise_expanded"] += value * node.repeat_count
+  assert report["traced_subtotal"] == counts["elementwise_traced"]
+  assert report["expanded_subtotal"] == counts["elementwise_expanded"]
+  for key, count in report["counts"].items():
+    assert count == counts[f"add_{key}"] + counts[f"mul_{key}"], key
+  return counts
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -641,6 +675,7 @@ def replay(binary: Path, output: Path) -> Counter[str]:
     with TemporaryDirectory() as temp:
       files = []
       for i, graph in enumerate(graphs(name, Path(temp))):
+        counts.update(check_elementwise(graph))
         path = Path(temp) / f"graph_ir_{i}.json"
         path.write_text(graph.model_dump_json())
         files.append(path)
@@ -695,6 +730,13 @@ if __name__ == "__main__":
   counts = replay(binary, output)
   if (
     counts["reports"] != 27
+    or counts["traces"] != 31
+    or counts["compute_partial"] != counts["traces"]
+    or any(
+      not counts[f"{op}_{status}"]
+      for op in ("add", "mul")
+      for status in ("counted", "non_floating")
+    )
     or counts["verified_tasks"] != 3
     or counts["task_input_mutations"] != 18
     or counts["inventory_tensors"] != 979

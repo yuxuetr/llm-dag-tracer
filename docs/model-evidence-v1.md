@@ -296,6 +296,26 @@ contribute an explicit zero to complete coverage. An omitted measurement,
 an opaque zero, or unmeasured arithmetic such as a multiply keeps coverage
 partial. Counting arithmetic does not measure data movement or latency.
 
+The Python diagnostic `verify.elementwise_flops(graph)` reads the original
+GraphIR. It replays `aten.add.Tensor` with unit alpha and `aten.mul.Tensor`
+on PyTorch meta tensors. Each operand must have a known real dtype and
+static shape. A single tensor requires a finite numeric `arg_1` literal.
+Both the broadcast shape and the promoted dtype must agree with the
+recorded output. A floating output contributes one FLOP per element.
+A scalar contributes one and an empty tensor contributes zero.
+
+| Row status | Contribution to the two subtotals |
+| --- | --- |
+| `counted` | Output element count for the trace, multiplied by `repeat_count` for the expanded graph |
+| `non_floating` | Zero for an integral or Boolean output |
+| `unknown` | Excluded with a reason, including missing counters, attributes or repeats, unsupported scaling and inconsistent tensor metadata |
+| `already_counted` | Excluded because the node already has a positive counter |
+
+The diagnostic covers only these explicit operators. Fused internals and
+other operator families are outside its scope. Its JSON is optional and
+separate from Model Evidence 1.1. Neither subtotal is a valid replacement
+for `compute.full_flops` in a comparison.
+
 ### Declaration matrix
 
 Each number counts matches out of 29 components in 27 pinned configs per build.

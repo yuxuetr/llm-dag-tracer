@@ -496,6 +496,49 @@ the actual input types. A static 2 × 3 by 3 × 4 matrix product followed
 by a view was complete at 48 FLOPs. A missing repeat count or measurement,
 a dynamic dimension or an unmeasured multiply blocked that claim.
 
+## Elementwise FLOPs
+
+The 2026-12-22 [conformance replay](#model-evidence-v1-conformance)
+checked every explicit `aten.add.Tensor` and `aten.mul.Tensor` in the
+31 traces. The verifier reconstructed the operands on meta. The independent
+check used the actual output shapes and dtypes from `torch.export`.
+Changing a recorded output dimension failed the check. Each row below
+aggregates a mixed set of models and input conditions for regression
+testing. Use a single trace for model comparisons.
+
+| Transformers | Operation | Floating nodes | Integral nodes | Traced FLOPs | Expanded FLOPs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 5.26.0 | Add | 380 | 102 | 5,479,224 | 131,904,958 |
+| 5.26.0 | Multiply | 497 | 16 | 20,217,856 | 423,172,288 |
+| 5.28.0.dev0 | Add | 377 | 105 | 5,476,664 | 131,871,166 |
+| 5.28.0.dev0 | Multiply | 497 | 16 | 20,217,856 | 423,172,288 |
+
+All 995 nodes were classified per build. Seven floating products included
+an integer input. Two attention paths explain the difference of 33,792
+expanded FLOPs. On the source build, BLOOM and GPT-Neo pass a mask to
+SDPA. Their explicit additions disappeared from the graph. BLOOM previously
+added `16 × 8 × 8` elements in 24 layers and GPT-Neo added `12 × 8 × 8` in
+12 layers. The source build also added three integer additions across BART
+and GPT-Neo. These observations describe the visible operators only.
+
+The [Qwen3-8B example](../README.md#inspect-elementwise-flops) gave the
+same results in both builds. Repeating the command with `--no-fold-layers`
+in a new directory reproduced each expanded count by direct enumeration.
+
+| Mode | Traced FLOPs | Expanded FLOPs | Unfolded FLOPs |
+| --- | ---: | ---: | ---: |
+| Prefill, sequence length 8 | 568,152 | 18,069,832 | 18,069,832 |
+| Decode, cache length 13 | 71,019 | 2,258,729 | 2,258,729 |
+
+On 5.26.0, full-depth prefill checks also agreed for BLOOM-560M,
+GPT-Neo-125M, GPT-NeoX-20B, Mamba-130M and Qwen4-35B-A3B. Each retained
+its original MAC total. Both builds passed 359 tests with 19 reviewed
+warnings. All 54 Model Evidence reports passed native validation and
+matched the previous bytes within each build. Every trace retained
+`partial` compute coverage. Reductions, normalizations, nonlinear
+activations and arithmetic inside fused operators remain outside this
+additional count.
+
 ## Text task inputs on 2026-12-22
 
 Use the [conformance commands](#model-evidence-v1-conformance) with the

@@ -396,8 +396,30 @@ _DIMENSIONS = (
   "vocab_size",
 )
 
+_STACK_DIMENSIONS = (
+  "encoder_layers",
+  "decoder_layers",
+  "num_encoder_layers",
+  "num_decoder_layers",
+  "encoder_num_hidden_layers",
+  "decoder_num_hidden_layers",
+  "encoder_attention_heads",
+  "decoder_attention_heads",
+  "encoder_key_value_heads",
+  "decoder_key_value_heads",
+  "encoder_ffn_dim",
+  "decoder_ffn_dim",
+  "max_source_positions",
+  "max_target_positions",
+)
+
 
 def _check_dimensions(data: dict[str, Any], aliases: dict[str, str], prefix: str = "") -> None:
+  # A zero decoder depth would otherwise fall through to the encoder's layer count.
+  for field in _STACK_DIMENSIONS:
+    value = data.get(field)
+    if value is not None and (type(value) is not int or value <= 0):
+      raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
   for key in (*_DIMENSIONS, "n_inner", "d_ff", "d_kv"):
     for field in (key, aliases.get(key)):
       if field is None:
@@ -420,7 +442,19 @@ def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
   names = _iter_mapping_class_names(data.get("architectures"))
   if any(name.endswith("ForSequenceClassification") for name in names):
     declared_label_count(data, prefix)
-  for key in ("thinker_config", "vlm_config", *_TEXT_CONFIG_KEYS, "vision_config", "audio_config"):
+  for key in (
+    "thinker_config",
+    "vlm_config",
+    *_TEXT_CONFIG_KEYS,
+    "vision_config",
+    "audio_config",
+    "audio_encoder",
+    "text_encoder",
+    "encoder",
+    "decoder",
+    "encoder_config",
+    "decoder_config",
+  ):
     child = data.get(key)
     if isinstance(child, dict):
       family = child.get("model_type")
@@ -1344,6 +1378,7 @@ def plan_layer_folding(
   When `layer_attr` is provided (e.g. `"encoder_layers"` or `"decoder_layers"` on
   Whisper), only that specific stack attribute is read and folded.
   """
+  _check_dimensions(vars(config), config.attribute_map)
   if getattr(config, "model_type", None) == "gpt_neo":
     config = copy.copy(config)
     config.layer_types = _gpt_neo_layer_types(config)
@@ -4004,7 +4039,6 @@ def prepare_meta_model(
   if mode == "decode" and resolved_component in ("vision", "audio", "audio_encoder"):
     # These wrappers run a complete encoder forward with no autoregressive state.
     raise ValueError(f"{resolved_component} does not support decode. Use prefill for the encoder.")
-  _check_dimensions(vars(comp_cfg), comp_cfg.attribute_map)
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
 
   is_audio_seq2seq_decoder = resolved_component == "decoder" and _is_audio_seq2seq_config(

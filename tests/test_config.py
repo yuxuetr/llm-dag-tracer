@@ -335,6 +335,65 @@ def test_null_and_nested_rope_sources() -> None:
   assert m.config_sources["dtype"] == "fallback"
 
 
+@pytest.mark.parametrize(
+  "family,key,value",
+  [
+    ("bart", "decoder_layers", 0),
+    ("whisper", "decoder_layers", 0),
+    ("t5", "num_decoder_layers", 0),
+    ("bart", "decoder_attention_heads", -1),
+    ("bart", "decoder_ffn_dim", 0),
+    ("whisper", "encoder_ffn_dim", 0),
+    ("whisper", "max_target_positions", -1),
+    ("whisper", "max_source_positions", 0),
+  ],
+)
+def test_invalid_stack_dimensions_fail_before_folding(family, key, value, tmp_path):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  raw = {"model_type": family, key: value}
+  local = tmp_path / "config.json"
+  local.write_text(json.dumps(raw))
+  with pytest.raises(ValueError, match=key):
+    load_config_json(local.read_text())
+  for source in (raw, local):
+    with pytest.raises(ValueError, match=key):
+      load_config(source)
+  cfg, _ = load_config({"model_type": family})
+  setattr(cfg, key, value)
+  with pytest.raises(ValueError, match=key):
+    prepare_meta_model(cfg, component="decoder")
+  with pytest.raises(ValueError, match=key):
+    plan_layer_folding(cfg, fold_layers=False)
+
+
+@pytest.mark.parametrize("value", [0, False, 12.5, "24", [24]])
+def test_invalid_audio_stack_dimension_keeps_source_path(value):
+  data = {"model_type": "qwen2_audio", "audio_config": {"encoder_ffn_dim": value}}
+  with pytest.raises(ValueError, match=r"audio_config\.encoder_ffn_dim"):
+    load_config(data)
+
+
+def test_invalid_composite_decoder_dimension_names_the_child():
+  raw = {
+    "model_type": "encoder-decoder",
+    "encoder": {"model_type": "bert"},
+    "decoder": {"model_type": "bart", "decoder_layers": 0},
+  }
+  with pytest.raises(ValueError, match=r"decoder\.decoder_layers"):
+    load_config(raw)
+
+
+def test_t5_decoder_depth_follows_explicit_or_nullable_setting():
+  raw = {"model_type": "t5", "num_layers": 3, "d_model": 64, "num_heads": 4}
+  for depth in (None, 2):
+    prep = prepare_meta_model({**raw, "num_decoder_layers": depth}, component="decoder")
+    expected = 3 if depth is None else depth
+    assert prep.metadata.num_hidden_layers == prep.folding.original_num_layers == expected
+    origin = "default" if depth is None else "declared:num_decoder_layers"
+    assert prep.metadata.config_sources["num_hidden_layers"] == origin
+
+
 def test_asymmetric_whisper_scope_follows_actual_projections() -> None:
   data = {
     "model_type": "whisper",

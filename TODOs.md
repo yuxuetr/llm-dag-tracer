@@ -503,6 +503,24 @@ and capture paths out of the public repository.
 | A29 | DONE | P23, A28. Review outstanding context, release, benchmark condition and lineage claims against versioned primary evidence. Separate R1 and R1-Zero. Record unavailable proof without modifying content. — 18/45 matches, including one more dated release. Rejected its same-month sibling. Seven of eight advertised contexts supported. All 14 score mentions lack comparable conditions. Separate R1 and R1-Zero citations preserve the scope gap among 26 reviewed claims. |
 | A30 | DONE | P24, A29. Rehearse a repeatable paired replay with isolated artifacts and documented prerequisites. Exercise missing inputs, a changed reference and framework drift. Keep private archives out of public CI and report-only behavior unchanged. — Isolated paired replay retained 373/464 groups and passed 706 references. A changed probe alone failed one reference. Missing inputs exited 2. Width regression returned 1 or 0 with identical failure reasons. Cross-build field loss exited 1. |
 
+## P25 — Validate text task inputs and classifier declarations
+
+**Progress** — **0/3 engine tasks complete** (T206–T208).
+
+**Design for the current version.** On the pinned RoBERTa MNLI input, the
+strict CLI accepted a one-score reranker with three declared labels. The
+classifier still passed with missing inputs, a missing mask, floating-point
+token IDs, an altered token axis or no sequence length. A second experiment
+showed that the framework can replace a contradictory label map or collapse
+two distinct JSON keys onto one class index. Validate the original declarations
+before relying on the normalized config. Check the graph inputs alongside the
+head in the existing task verifier. Preserve GraphIR v1, Model Evidence 1.1
+and architecture-only verification. No changes to site data or deployment.
+
+- [ ] **T206** *(TODO)* Check classifier label counts and indices against the original maps. Reject ambiguous or contradictory declarations before normalization and during verification. Keep a one-score reranker distinct from a multi-label head. Test raw JSON, mappings, local files and valid legacy configs.
+- [ ] **T207** *(TODO)* Check text prefill inputs against the declared batch and sequence axes and verify output geometry. Distinguish missing evidence from contradictory evidence. Exercise locked tasks, explicit requests and no-task controls.
+- [ ] **T208** *(TODO)* Replay the pinned text tasks with native validation and independent input mutations on both framework builds. Run the full offline suite and compare the 27 reports. Document task scope, failure behavior and remaining limits.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

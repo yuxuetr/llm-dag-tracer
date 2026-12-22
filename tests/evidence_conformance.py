@@ -65,7 +65,7 @@ def graphs(name: str, directory: Path) -> list[GraphIR]:
   return result
 
 
-def expected_fields(family: str) -> set[str]:
+def expected_fields(family: str, component: str) -> set[str]:
   """Reviewed declarations and derivations for the pinned fixtures only."""
   common = {"model_type", "architectures", "hidden_size", "num_hidden_layers", "vocab_size"}
   width = {"num_attention_heads", "head_dim"}
@@ -79,6 +79,8 @@ def expected_fields(family: str) -> set[str]:
       "max_position_embeddings",
     }
   )
+  if family == "qwen2_5_omni" and component == "audio":
+    return dense - {"vocab_size", "norm_eps"}
   if family in {"bart", "distilbert", "opt"}:
     return dense - {"norm_eps"}
   if family in {"bloom", "falcon"}:
@@ -113,8 +115,8 @@ def expected_fields(family: str) -> set[str]:
 def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> Counter[str]:
   """Mutate one observation at a time, keeping the independent raw input fixed."""
   counts: Counter[str] = Counter()
-  expected = expected_fields(config["model_type"])
   for i, component in enumerate(doc["components"]):
+    expected = expected_fields(config["model_type"], component["id"])
     rows = compare_config(config, doc, component["id"])
     declared = Counter(r["field"] for r in rows if r["expected"] is not None)
     assert declared == Counter(expected), (expected - declared.keys(), declared - Counter(expected))
@@ -788,6 +790,29 @@ def check_sdpa(graph: GraphIR) -> Counter[str]:
   return Counter({"sdpa_nodes": len(nodes), **{f"sdpa_{k}": v for k, v in expanded.items()}})
 
 
+def check_omni_audio(binary: Path) -> Counter[str]:
+  # This extra graph exercises the audio tower independently of the pinned text report.
+  name = "qwen2-5-omni-7b"
+  config = public_config(name)
+  graph = trace_model(config, component="audio", seq_len=8, enrich=False)
+  with TemporaryDirectory() as temp:
+    path = Path(temp) / "graph_ir_audio.json"
+    path.write_text(graph.model_dump_json())
+    raw = subprocess.check_output([binary, "evidence", "export", path])
+  subprocess.run(
+    [binary, "evidence", "validate", "-"], input=raw, check=True, stdout=subprocess.DEVNULL
+  )
+  doc = json.loads(raw)
+  result = verify_sources((FIXTURES / f"{name}.json").read_bytes(), doc, "audio")
+  required = ("num_attention_heads", "head_dim", "intermediate_size", "max_position_embeddings")
+  assert evaluate(result, strict=True, fields=required)["passed"]
+  missing = evaluate(result, strict=True, fields=("num_key_value_heads",))
+  assert missing["failures"] == ["field:num_key_value_heads"]
+  counts = check_declarations(config, doc, binary)
+  assert counts["match"] == counts["mutations"] == 9 and counts["loss_mutations"] == 7
+  return Counter({f"omni_audio_{key}": n for key, n in counts.items()})
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -853,6 +878,7 @@ if __name__ == "__main__":
   check_batch(binary)
   check_nested_tasks(binary.resolve())
   counts = replay(binary, output)
+  counts.update(check_omni_audio(binary))
   if (
     counts["reports"] != 27
     or counts["traces"] != 31

@@ -211,6 +211,14 @@ the first object in `text_config`, `language_config`, `llm_config` order
 selects the tower. If that class is unsupported, a lower-priority alias
 cannot replace it. The fallback never runs `auto_map` code.
 
+Encoder and decoder depths, head counts, FFN widths and position limits
+must be positive integers when supplied. A zero decoder depth fails before
+layer folding. A null T5 decoder depth still follows the framework default.
+When two input fields set the same dimension in a Transformers config
+class, their values must agree. This includes GPT-2's `hidden_size` and
+`n_embd` and BLOOM's legacy `n_embed`. Nested errors identify the tower
+and field. Separate towers can have different dimensions.
+
 GraphIR reports effective `model.activation`, `model.norm_eps` and
 `model.config_sources` for supported Transformers fields. With a raw dictionary,
 JSON string or ordinary local config, `declared:n_embd` names the input key,

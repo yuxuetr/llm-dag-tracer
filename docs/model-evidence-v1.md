@@ -425,6 +425,25 @@ Distinct from the earlier availability counts, DistilBERT now exposes FFN
 width 3072 and GELU. The Qwen4 export retains the boolean interleaving flag.
 No checkpoint payload was used.
 
+The verifier selects `audio_config` before `audio_encoder`, checking the
+root and then the `thinker_config` and `vlm_config` wrappers for each key.
+It reads encoder depth, attention heads, FFN width and source limit in
+that scope. A conflicting head count also prevents deriving a head width.
+For BART and Whisper, the generic layer and attention head counts are
+encoder aliases. Omitted decoder counts remain unknown. BART shares
+`max_position_embeddings` across stacks. Whisper declares separate
+`max_source_positions` and `max_target_positions`.
+
+The replay checks Qwen2.5-Omni audio separately from the 27 reports.
+The pinned Thinker audio config declares 32 layers, 20 query heads,
+1,280 hidden channels, 5,120 FFN channels and 1,500 source positions.
+Dividing 1,280 by 20 gives 64 channels per head. On both builds the
+full official parent on meta confirmed these dimensions across all 32
+layers and 639,647,232 unique audio encoder parameters. The export also
+reports 20 KV heads, but the config lacks an independent KV declaration.
+Requiring that field fails strict verification. The audio check covers
+the encoder only and leaves the Talker and speech generation unverified.
+
 ### Source binding and storage
 
 Call `verify_sources(config_bytes, validated_doc, component, lock, header_bytes)`

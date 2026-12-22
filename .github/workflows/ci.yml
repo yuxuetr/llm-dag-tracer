@@ -44,8 +44,8 @@ jobs:
           PY
       - name: Ruff lint
         run: uv run --no-sync ruff check src tests scripts
-      - name: Pytest (offline)
-        run: uv run --no-sync pytest -q
+      - name: Pytest (offline, check warning origins)
+        run: uv run --no-sync python tests/check_warnings.py -q
 
   rust:
     name: Rust (fmt, wasm32, clippy & PyO3/CLI tests)

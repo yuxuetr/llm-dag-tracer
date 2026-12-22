@@ -339,6 +339,30 @@ Evidence retain their original two-FLOPs-per-MAC totals and coverage.
 See the [counting rules](docs/model-evidence-v1.md#comparing-compute)
 and [two-build replay](calibration/verification.md#elementwise-flops).
 
+### Inspect reductions, normalization and activations
+
+Use `--with-operator-work` in the command above to write
+`operator_work.json`. This wider report **already includes the add and
+multiply rows**. You can request both files, but adding their subtotals
+would count those nodes twice.
+
+```python
+from pathlib import Path
+from llm_dag_tracer import GraphIR
+from llm_dag_tracer.verify import operator_work
+
+graph = GraphIR.model_validate_json(Path("out/qwen3-ops/graph_ir_decode.json").read_bytes())
+work = operator_work(graph)
+print(work["expanded_subtotal"], work["expanded_other"])
+print([row for row in work["rows"] if row["status"] == "unknown"])
+```
+
+Qwen3-8B decode in this example gives 4,552,489 scalar FLOPs, 442,368
+exponentials and 1,513 reciprocal square roots. Special function calls and
+comparisons have separate units. The [formulas](docs/model-evidence-v1.md#operator-work)
+describe visible operators. They leave the original MAC counters and
+partial coverage unchanged. See the [full-depth check](calibration/verification.md#operator-work).
+
 ### Graph wiring comparisons
 
 Rust `diff --fail-on-drift` compares connections by operator role, namespace,

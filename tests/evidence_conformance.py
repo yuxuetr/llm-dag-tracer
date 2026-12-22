@@ -21,6 +21,7 @@ from llm_dag_tracer.verify import (
   compare_config,
   elementwise_flops,
   evaluate,
+  operator_work,
   verify_sources,
 )
 
@@ -665,6 +666,84 @@ def check_elementwise(graph: GraphIR) -> Counter[str]:
   return counts
 
 
+def check_operator_work(graph: GraphIR) -> Counter[str]:
+  """Check the pinned exports from tensor sizes independently of meta execution."""
+  report = operator_work(graph)
+  rows = iter(report["rows"])
+  counts: Counter[str] = Counter()
+  calls: Counter[str] = Counter()
+  expanded: Counter[str] = Counter()
+  for node in graph.nodes:
+    if node.kind != "op" or not node.op.startswith("aten.") or not node.inputs:
+      continue
+    op = node.op
+    shape = node.inputs[0].shape
+    n = math.prod(shape)
+    other = {}
+    if op in ("aten.add.Tensor", "aten.mul.Tensor"):
+      value = math.prod(node.outputs[0].shape)
+    elif op == "aten.sum.dim_IntList":
+      value = n - math.prod(node.outputs[0].shape)
+    elif op == "aten.mean.dim":
+      value = n
+    elif op == "aten.cumsum.default":
+      axis = int(node.attrs["arg_1"]) % len(shape)
+      value = n - math.prod(shape[:axis] + shape[axis + 1 :])
+    elif op == "aten.layer_norm.default":
+      assert len(node.inputs) == 3 and node.inputs[1].shape == shape[-1:]
+      groups = math.prod(shape[:-1])
+      value, other = groups * (7 * shape[-1] + 1), {"rsqrt": groups}
+    elif op == "aten.linalg_vector_norm.default":
+      assert node.attrs["arg_2"] == "[-1]"
+      groups = math.prod(shape[:-1])
+      value, other = groups * (2 * shape[-1] - 1), {"sqrt": groups}
+    elif op == "aten.softmax.int":
+      assert node.attrs["arg_1"] == "-1"
+      groups = math.prod(shape[:-1])
+      value = groups * (3 * shape[-1] - 1)
+      other = {"comparisons": groups * (shape[-1] - 1), "exp": n}
+    elif op == "aten.pow.Tensor_Scalar":
+      value = n * {"2": 1, "3.0": 2}[node.attrs["arg_1"]]
+    elif op == "aten.gelu.default":
+      assert not node.attrs
+      value, other = 4 * n, {"erf": n}
+    elif op in ("aten.silu.default", "aten.sigmoid.default", "aten.exp.default"):
+      value = n * {"aten.silu.default": 3, "aten.sigmoid.default": 2, "aten.exp.default": 0}[op]
+      other = {"exp": n}
+    elif op in ("aten.rsqrt.default", "aten.tanh.default", "aten.relu.default"):
+      value = 0
+      other = {"comparisons" if op == "aten.relu.default" else op.split(".")[1]: n}
+    else:
+      continue
+    row = next(rows, None)
+    assert row and (row["node_id"], row["op"]) == (node.id, op), node.id
+    repeat = node.repeat_count
+    assert repeat and repeat > 0 and node.flops == 0
+    (out,) = node.outputs
+    if out.dtype in ("int32", "int64", "bool"):
+      assert op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.cumsum.default")
+      assert row["status"] == "non_floating", row
+      value = 0
+    else:
+      assert row["status"] == "counted", row
+    scaled = {key: amount * repeat for key, amount in other.items()}
+    assert (row["traced_flops"], row["expanded_flops"]) == (value, value * repeat), row
+    assert row.get("traced_other", {}) == other and row.get("expanded_other", {}) == scaled, row
+    counts[f"work_{row['status']}"] += 1
+    counts["work_traced"] += value
+    counts["work_expanded"] += value * repeat
+    calls.update(other)
+    expanded.update(scaled)
+  assert next(rows, None) is None
+  assert report["traced_subtotal"] == counts["work_traced"]
+  assert report["expanded_subtotal"] == counts["work_expanded"]
+  assert report["traced_other"] == dict(calls) and report["expanded_other"] == dict(expanded)
+  for key, count in report["counts"].items():
+    assert count == counts[f"work_{key}"]
+  counts.update({f"work_expanded_{key}": count for key, count in expanded.items()})
+  return counts
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -676,6 +755,7 @@ def replay(binary: Path, output: Path) -> Counter[str]:
       files = []
       for i, graph in enumerate(graphs(name, Path(temp))):
         counts.update(check_elementwise(graph))
+        counts.update(check_operator_work(graph))
         path = Path(temp) / f"graph_ir_{i}.json"
         path.write_text(graph.model_dump_json())
         files.append(path)
@@ -732,6 +812,10 @@ if __name__ == "__main__":
     counts["reports"] != 27
     or counts["traces"] != 31
     or counts["compute_partial"] != counts["traces"]
+    or any(
+      not counts[f"work_expanded_{k}"]
+      for k in ("rsqrt", "sqrt", "exp", "tanh", "erf", "comparisons")
+    )
     or any(
       not counts[f"{op}_{status}"]
       for op in ("add", "mul")

@@ -316,6 +316,55 @@ other operator families are outside its scope. Its JSON is optional and
 separate from Model Evidence 1.1. Neither subtotal is a valid replacement
 for `compute.full_flops` in a comparison.
 
+### Operator work
+
+The optional `verify.operator_work(graph)` report includes the add and
+multiply rows above. It also checks explicit reductions, normalization
+and activations. Run Python extraction with `--with-operator-work` to save
+one report per trace in `operator_work.json`. Preserve the associated
+GraphIR for review. This diagnostic is separate from Model Evidence 1.1.
+
+Each counted row uses a formula evaluated on tensor shapes. A scalar
+add, subtract, multiply or divide costs one FLOP. Ignore sign changes,
+casts and constant preparation. Count special function calls and
+comparisons in their own units. For a reduction or normalization over
+`N` elements in `G` independent groups, each group has width `N/G`.
+For pointwise operations, `N` is the output element count.
+
+| Explicit operation | Scalar FLOPs | Other work |
+| --- | ---: | --- |
+| Sum or sequential inclusive cumulative sum | N − G | |
+| Mean including division | N | |
+| LayerNorm without affine parameters | 5N + G | G rsqrt |
+| LayerNorm with weight and bias | 7N + G | G rsqrt |
+| L2 vector norm | 2N − G | G sqrt |
+| Square or cube | N or 2N | |
+| Stable softmax | 3N − G | N exp, N − G comparisons |
+| Sigmoid or SiLU | 2N or 3N | N exp |
+| GELU with erf or tanh approximation | 4N or 8N | N erf or N tanh |
+| ReLU | 0 | N comparisons |
+| Explicit exp, tanh or rsqrt | 0 | N corresponding calls |
+
+LayerNorm reuses centered values for variance and scaling. It adds
+epsilon once per group. For SiLU, multiply the input by the sigmoid.
+For tanh GELU, evaluate the cube with two multiplies. These choices
+define a reproducible formula count. Optimized kernels may use different
+algorithms or collapse multiple operations.
+
+Meta execution must reproduce the recorded shape and dtype. An empty
+sum or mean domain, malformed axis, unsupported exponent or inconsistent
+affine parameters yields `unknown`. A single LayerNorm affine tensor is
+ambiguous because GraphIR omits positional `None` arguments. An integral
+sum or scan output contributes zero FLOPs. Operators outside the supported
+set have no row. An empty list of unknowns cannot establish full coverage.
+
+`traced_subtotal` and `expanded_subtotal` contain scalar FLOPs only.
+`traced_other` and `expanded_other` group the other units by name, with
+per-row details when applicable. Expansion multiplies each contribution
+by its verified positive repeat count. No work is inferred inside a fused
+attention kernel. Do not combine this report with the narrower add/multiply
+report or use it to replace the original MAC measurement.
+
 ### Declaration matrix
 
 Each number counts matches out of 29 components in 27 pinned configs per build.

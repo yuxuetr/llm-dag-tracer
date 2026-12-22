@@ -539,6 +539,61 @@ matched the previous bytes within each build. Every trace retained
 activations and arithmetic inside fused operators remain outside this
 additional count.
 
+## Operator work
+
+The wider [Python report](../README.md#inspect-reductions-normalization-and-activations)
+includes the elementwise rows above. The [counting rules](../docs/model-evidence-v1.md#operator-work)
+keep other units separate from scalar FLOPs. Use the same
+[conformance commands](#model-evidence-v1-conformance) to reproduce the
+31-trace replay. The independent checks use the exported input and output
+sizes, including group counts derived from the recorded axes.
+
+| Transformers | Counted nodes | Integral nodes | Unknown in scope | Traced scalar FLOPs | Expanded scalar FLOPs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5.26.0 | 1,386 | 125 | 0 | 47,001,862 | 992,675,820 |
+| 5.28.0.dev0 | 1,380 | 128 | 0 | 46,991,942 | 992,544,876 |
+
+These are regression totals across different models. On both builds,
+218 reductions included seven integral scans and two width-one sums.
+The 56 affine LayerNorm nodes contributed 84,401,712 expanded scalar
+FLOPs and 5,680 reciprocal square roots. The two embedding traces
+contributed two square roots for their L2 norms.
+
+| Expanded unit | 5.26.0 | 5.28.0.dev0 |
+| --- | ---: | ---: |
+| Comparisons | 2,970,688 | 2,941,120 |
+| exp | 60,786,912 | 60,753,120 |
+| tanh | 18,483,200 | 18,483,200 |
+| erf | 7,868,416 | 7,868,416 |
+| rsqrt | 62,702 | 62,702 |
+| sqrt | 2 | 2 |
+
+The source build moved one BLOOM and two GPT-Neo softmax nodes into
+SDPA. This accounts for 97,152 fewer visible expanded scalar FLOPs,
+33,792 fewer exponentials and 29,568 fewer comparisons. The remaining
+33,792 scalar FLOPs of the difference come from the explicit additions
+described above. No hardware speedup follows from that change in visibility.
+
+For Qwen3-8B, adding `--with-operator-work` to the
+[example command](../README.md#inspect-elementwise-flops) gave identical
+results across builds. With `--no-fold-layers`, direct enumeration
+reproduced the expanded arithmetic and both special function counts.
+
+| Mode | Traced scalar FLOPs | Expanded scalar FLOPs | Expanded exp | Expanded rsqrt |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill, sequence length 8 | 1,141,592 | 36,419,912 | 3,538,944 | 12,104 |
+| Decode, cache length 13 | 142,699 | 4,552,489 | 442,368 | 1,513 |
+
+On 5.26.0, full-depth prefill also agreed for BLOOM-560M, GPT-Neo-125M,
+GPT-NeoX-20B, Mamba-130M and Qwen4-35B-A3B. Each check compared the
+multiplicity of each operation, status, scalar cost and special function
+count against the unfolded graph. The original MAC totals agreed too.
+
+Changing the last output dimension of BART LayerNorm, Qwen3 mean, Qwen3
+SiLU or T5 softmax failed the corresponding check. The original graphs
+passed. A separate CPU control rejected an integral LayerNorm bias that
+meta accepted, so the verifier explicitly checks affine dtypes.
+
 ## Text task inputs on 2026-12-22
 
 Use the [conformance commands](#model-evidence-v1-conformance) with the

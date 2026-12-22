@@ -531,7 +531,7 @@ width and leave the framework default unverified.
 
 ## P26–P27 — Check export warnings and nested text tasks
 
-**Progress** — **4/5 engine tasks complete** (T210–T214).
+**Progress** — **5/6 engine tasks complete** (T210–T215).
 
 **Design for the current version.** Both 325- and 341-test runs reported
 the same 19 warnings in eight tests per build. Repeated exports of four
@@ -554,7 +554,14 @@ unknown. Preserve standalone and architecture-only behavior.
 
 - [x] **T212** *(DONE)* Align raw component lookup with the loader for direct and wrapped text towers, including language and LLM config names. Check nested declarations before normalization. Test competing parent, sibling and child declarations and source pointers. — Nine tests exposed the original selection and provenance gaps. Both builds passed 119 focused tests. The source build retained language_config and llm_config paths for Unlimited OCR and Nemotron H Omni. Unknown primary backbones cannot fall through to a second alias.
 - [x] **T213** *(DONE)* Verify all five text tasks against the selected component. Test official meta outputs, wrong parent widths, missing declarations and non-text components. Exercise explicit, locked and architecture-only comparisons. — Both builds passed 121 config and verifier tests. All five official BERT controls and five parent substitutions were structurally valid. Both task modes rejected all substitutions and a pooled substitution also failed the hidden width comparison.
-- [ ] **T214** *(TODO)* Replay the full offline suite and 27 public reports per build. Compare warning origins, mutations and framework drift. Document the CI command, upgrade review and task boundaries.
+- [x] **T214** *(DONE)* Replay the full offline suite and 27 public reports per build. Compare warning origins, mutations and framework drift. Document the CI command, upgrade review and task boundaries. — Both builds passed 354 tests. All 19 warnings matched the prior eight origins. All 54 reports retained identical same-build bytes, with 323 changes, 266 losses and 18 task mutations detected per build. Ten expected measurement differences only.
+
+**Follow-up from the public replay.** The BART encoder failed the generic
+class suffix check. Substituting its parent or the T5 encoder passed.
+Use the exact classes established by the existing full-parent controls
+for these two text encoders. Leave other head families unchanged.
+
+- [ ] **T215** *(TODO)* Check BART and T5 text encoder classes against their official components. Reject parent and cross-family substitutions in both task modes. Replay both public encoder reports and retain the multimodal text controls.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

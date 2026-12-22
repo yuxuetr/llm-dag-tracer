@@ -713,7 +713,7 @@ checks. Keep explicit legacy names, untyped inputs and stack rules covered.
 
 ## P39 — Make the configuration and verification paths type-clean
 
-**Progress** — **3/4 engine tasks complete** (T235–T238).
+**Progress** — **4/4 engine tasks complete** (T235–T238).
 
 ### Design for the current version
 
@@ -728,7 +728,7 @@ in both environments without ignoring errors or weakening its rules.
 - [x] **T235** *(DONE)* Resolve test diagnostics with typed inputs, concrete module and parameter lookups, and explicit presence checks. Keep invalid input and shape tests effective. — Pyright reproduced 47 errors in the two test files and now reports zero there in both environments. Both passed 180 focused tests. The 129 loader diagnostics remain.
 - [x] **T236** *(DONE)* Narrow decode cache layers and state shapes. Exercise hybrid, sliding, recurrent, legacy and Whisper cache paths, including incompatible states. — Five failures reproduced, including a silently truncated Whisper cache. Both builds passed the 40-test decode selection and the 35-test rerun with malformed legacy output. Loader diagnostics fell from 129 to 39.
 - [x] **T237** *(DONE)* Resolve remaining loader diagnostics at framework mappings, model selection and wrapper boundaries. Test missing or incompatible capabilities and actual task outputs. — All five files passed Pyright in both environments. Each passed 305 focused tests and a 19-test codec and encoder rerun. mT5 and LongT5 now use their official encoder classes. Folded and full traces agreed with the corresponding meta encoder counts.
-- [ ] **T238** *(TODO)* Document a reproducible type gate. Run both full offline suites, compare reviewed warning origins, replay native conformance and check per-build report bytes and cross-build drift against P37.
+- [x] **T238** *(DONE)* Document a reproducible type gate. Run both full offline suites, compare reviewed warning origins, replay native conformance and check per-build report bytes and cross-build drift against P37. — Both environments passed the documented five-file type check and 447 tests with the same 19 reviewed warnings. The pure reader accepted all 54 byte-identical reports. The ten expected cross-build differences remained with zero unexpected changes. The separate Omni evidence was unchanged.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

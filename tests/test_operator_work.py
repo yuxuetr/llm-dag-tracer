@@ -247,6 +247,68 @@ def test_reductions_require_consistent_axes_and_evidence(reductions):
 
 
 @pytest.fixture(scope="module")
+def special_functions():
+  class Functions(torch.nn.Module):
+    def forward(self, x, i, mask):
+      return x.sin(), x.cos(), i.log(), mask.sqrt(), i.exp(), i.tanh(), i.rsqrt()
+
+  args = (
+    torch.ones(2, 3, dtype=torch.bfloat16),
+    torch.ones(4, dtype=torch.int32),
+    torch.ones((), dtype=torch.bool),
+  )
+  eager = Functions()(*args)
+  with torch.device("meta"):
+    graph = trace_nn_module(Functions(), tuple(t.to("meta") for t in args), model_id="special")
+  assert [(t.shape, t.dtype) for t in graph.outputs] == [
+    (list(t.shape), str(t.dtype).removeprefix("torch.")) for t in eager
+  ]
+  return graph
+
+
+def test_explicit_special_functions_keep_separate_units(special_functions):
+  graph = special_functions.model_copy(deep=True)
+  sine = next(n for n in graph.nodes if n.op == "aten.sin.default")
+  sine.repeat_count = 3
+  before = graph.model_dump_json()
+  report = verify.operator_work(graph)
+  assert graph.model_dump_json() == before
+  assert report["counts"]["counted"] == 7
+  assert report["traced_subtotal"] == report["expanded_subtotal"] == 0
+  expected = {"sin": 6, "cos": 6, "log": 4, "sqrt": 1, "exp": 4, "tanh": 4, "rsqrt": 4}
+  assert report["traced_other"] == expected
+  assert report["expanded_other"] == dict(expected, sin=18)
+  assert verify.elementwise_flops(graph)["rows"] == []
+  sine.flops = 1
+  report = verify.operator_work(graph)
+  assert "sin" not in report["expanded_other"] and report["counts"]["already_counted"] == 1
+
+
+def test_special_functions_require_known_shapes_and_dtypes(special_functions):
+  graph = special_functions.model_copy(deep=True)
+  node = next(n for n in graph.nodes if n.op == "aten.log.default")
+  raw = node.model_dump()
+  x, y = raw["inputs"][0], raw["outputs"][0]
+  assert_unknown(
+    graph,
+    [
+      dict(raw, inputs=[x, x]),
+      dict(raw, attrs={"arg_1": "1"}),
+      dict(raw, repeat_count=0),
+      dict(raw, inputs=[dict(x, shape=[-1])]),
+      dict(raw, outputs=[dict(y, shape=[1, 4])]),
+      dict(raw, outputs=[dict(y, dtype="int32")]),
+      dict(raw, inputs=[dict(x, dtype="unknown")]),
+      {k: v for k, v in raw.items() if k != "attrs"},
+    ],
+  )
+  graph.nodes = [node]
+  node.inputs[0].shape = node.outputs[0].shape = [0, 3]
+  report = verify.operator_work(graph)
+  assert report["counts"]["counted"] == 1 and report["expanded_other"] == {"log": 0}
+
+
+@pytest.fixture(scope="module")
 def nonlinear():
   class Nonlinear(torch.nn.Module):
     def forward(self, x, weight, bias):

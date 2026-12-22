@@ -22,18 +22,25 @@ REDUCTIONS = {
   "aten.mean.default",
   "aten.cumsum.default",
 }
+SPECIAL = {
+  "aten.sin.default": torch.sin,
+  "aten.cos.default": torch.cos,
+  "aten.log.default": torch.log,
+  "aten.sqrt.default": torch.sqrt,
+  "aten.rsqrt.default": torch.rsqrt,
+  "aten.exp.default": torch.exp,
+  "aten.tanh.default": torch.tanh,
+}
 NONLINEAR = {
+  *SPECIAL,
   "aten.layer_norm.default",
   "aten.linalg_vector_norm.default",
   "aten.pow.Tensor_Scalar",
-  "aten.rsqrt.default",
   "aten.softmax.int",
   "aten.gelu.default",
   "aten.silu.default",
   "aten.sigmoid.default",
-  "aten.tanh.default",
   "aten.relu.default",
-  "aten.exp.default",
 }
 _DTYPES = {
   "float64",
@@ -142,8 +149,6 @@ def _nonlinear(
     if power not in (2, 3):
       raise ValueError("expected square or cube")
     return x.pow(power), n * (int(power) - 1), {}
-  if op == "aten.rsqrt.default":
-    return x.rsqrt(), 0, {"rsqrt": n}
   if op == "aten.softmax.int":
     axis = read_json_unique(attrs.pop("arg_1", ""))
     dtype = _dtype(attrs.pop("arg_2", None))
@@ -167,12 +172,8 @@ def _nonlinear(
     return torch.nn.functional.silu(x), 3 * n, {"exp": n}
   if op == "aten.sigmoid.default":
     return x.sigmoid(), 2 * n, {"exp": n}
-  if op == "aten.tanh.default":
-    return x.tanh(), 0, {"tanh": n}
   if op == "aten.relu.default":
     return x.relu(), 0, {"comparisons": n}
-  if op == "aten.exp.default":
-    return x.exp(), 0, {"exp": n}
   raise ValueError("unsupported nonlinear operation")
 
 
@@ -315,6 +316,10 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
       value = result.numel()
     elif node.op in REDUCTIONS:
       result, value = _reduction(node.op, operands[0], attrs)
+    elif node.op in SPECIAL:
+      # These unary kernels promote integral inputs to a floating result.
+      result = SPECIAL[node.op](operands[0])
+      value, other = 0, {node.op.split(".")[1]: result.numel()}
     elif not operands[0].is_floating_point():
       return "unsupported_dtype"
     elif node.op == "aten.layer_norm.default":

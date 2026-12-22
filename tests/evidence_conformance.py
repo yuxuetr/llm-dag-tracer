@@ -731,7 +731,15 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     elif op in ("aten.silu.default", "aten.sigmoid.default", "aten.exp.default"):
       value = n * {"aten.silu.default": 3, "aten.sigmoid.default": 2, "aten.exp.default": 0}[op]
       other = {"exp": n}
-    elif op in ("aten.rsqrt.default", "aten.tanh.default", "aten.relu.default"):
+    elif op in (
+      "aten.rsqrt.default",
+      "aten.tanh.default",
+      "aten.relu.default",
+      "aten.sin.default",
+      "aten.cos.default",
+      "aten.log.default",
+      "aten.sqrt.default",
+    ):
       value = 0
       other = {"comparisons" if op == "aten.relu.default" else op.split(".")[1]: n}
     else:

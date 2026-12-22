@@ -773,6 +773,48 @@ per MAC and partial coverage in Model Evidence 1.1.
 - [x] **T243** *(DONE)* Count explicit sine, cosine, log and square root calls separately. Check dtype promotion, malformed observations, empty tensors, repeats and duplicate counters. — Each environment passed 146 focused tests and seven-file Pyright. The 31 saved graphs added 9,600 sin, 9,600 cos, 128 log and 32 explicit sqrt calls in each build without increasing scalar FLOPs.
 - [x] **T244** *(DONE)* Independently replay all new operations against both builds. Compare the unchanged report bytes, drift, warning origins and test results. Publish counting rules and measured limits in the repository. — Both builds passed 471 tests with the same 19 warnings and 12 combined malformed-output controls. Rust validated 60 reports. All 54 original reports were byte-identical to P39. The same ten expected cross-build differences remained. All 31 traces per build retain partial coverage.
 
+## P42 — Use scoped citations in strict Atlas replay
+
+**Progress** — **0/2 external tasks complete** (A35–A36).
+
+### Design for the current version
+
+The paired replay compares 373 of 464 applicable groups. The separate
+citation audit already verifies 15 configured position limits and three
+release months. Read those pinned sources again for each candidate.
+Keep the card as expected, the source as observed and retain the exact
+revision, digest and JSON pointer or line range. A decoder limit of 448
+cannot establish an advertised window. A dated announcement must identify
+the right model. A changed card value must fail, even if the baseline
+matched. Require the 18 gains without dropping any previous check.
+
+Keep remaining gaps actionable by listing each group once per card with
+its scope and reasons. In particular a parent embedding pair cannot
+prove that a head ran in the text tower. Preserve the benchmark gaps,
+partial compute and whole-graph exclusions. Only the offline consumer
+changes. No card, site flag, schema or deployment changes.
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A35 | TODO | Share source selection with the citation audit. Verify 15 position limits and three release months against authenticated inputs. Lock only the reviewed gains. Exercise missing claims, wrong sources, different values and all four replay modes. |
+| A36 | TODO | A35. Account for all 91 original gaps by card, field and reason. Replay both framework builds and the 706 references. Require localized failures for changed and missing metadata and keep the dedicated citation report stable. |
+
+## P43 — Type-check upstream reference tests
+
+**Progress** — **0/2 engine tasks complete** (T245–T246).
+
+### Design for the current version
+
+Both Transformers environments report 110 Pyright errors in
+`tests/test_upstream.py`. Use the existing failing diagnostics and real
+meta models as controls. Check optional results before consuming them.
+Use the official configuration and named PyTorch accessors to verify
+module roles, parameters and shapes. Keep the assertions independent
+of tracer internals. No type suppressions or looser comparisons.
+
+- [ ] **T245** *(TODO)* Require optional inventories, config classes, cache summaries and checkpoint evidence at the point of use. Check the affected tests and remaining diagnostics in both environments.
+- [ ] **T246** *(TODO)* Resolve dynamic module and configuration access. Verify zero Pyright errors on all eight files, full offline tests, warning origins and unchanged native evidence in both environments.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

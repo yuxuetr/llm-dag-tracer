@@ -565,7 +565,7 @@ for these two text encoders. Leave other head families unchanged.
 
 ## P28 — Account for explicit elementwise addition and multiplication
 
-**Progress** — **1/3 engine tasks complete** (T216–T218).
+**Progress** — **2/3 engine tasks complete** (T216–T218).
 
 **Design for the current version.** In 31 public traces on Transformers
 5.26.0, 995 explicit zero counters belong to `aten.add.Tensor` and
@@ -584,7 +584,7 @@ An integer mask product with integral output contributes none. Preserve
 unknowns and never promote a partial graph based on a subtotal.
 
 - [x] **T216** *(DONE)* Replay addition and multiplication on meta tensors in the Python verifier. Test broadcasting, scalar literals, promotion, folding, missing evidence, conflicting observations and existing counters. Check a real export against independent arithmetic and the original PyTorch counter. — Both builds passed eight targeted tests. The small export retained 24 MAC-based FLOPs and accounted separately for 20 elementwise FLOPs. All 24 incomplete or conflicting cases stayed unknown. The 5.26.0 replay classified 877 floating and 118 integral nodes.
-- [ ] **T217** *(TODO)* Make the result available with Python extraction as an optional separate JSON file. Keep each component and mode distinct. Check default output stability, saved GraphIR replay and folded versus unfolded results.
+- [x] **T217** *(DONE)* Make the result available with Python extraction as an optional separate JSON file. Keep each component and mode distinct. Check default output stability, saved GraphIR replay and folded versus unfolded results. — Both builds preserved the default GraphIR and Model Explorer bytes for Qwen2 prefill and decode. Saved GraphIR reproduced the two reports. Folded Whisper encoder and decoder subtotals matched separate unfolded exports.
 - [ ] **T218** *(TODO)* Check both builds against the 31 public traces, including non-floating operations and subtotals. Replay the full offline suite, validate all reports natively and compare their bytes. Document usage, remaining gaps and the operator counting convention.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

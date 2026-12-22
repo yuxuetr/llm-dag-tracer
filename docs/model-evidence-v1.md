@@ -512,8 +512,10 @@ and its label declaration for classification and reranking.
 The `text_encoder` component supports the encoder task with the same input
 contract. It uses `text_encoder` or `text_encoder_config` when present, or
 the root for a shared configuration such as T5. For the `bart` and `t5`
-families require `BartEncoder` and `T5EncoderModel` respectively. A parent
-class with the same output width cannot replace the encoder. A vision or
+families require `BartEncoder` and `T5EncoderModel` respectively. The mT5,
+UMT5 and LongT5 variants require `MT5EncoderModel`, `UMT5EncoderModel`
+and `LongT5EncoderModel` respectively. Even when two classes produce the
+same width and parameter count, their attention paths can differ. A vision or
 audio component cannot satisfy a text task by matching its output shape.
 
 Both a locked task and an explicit `--task` check the text prefill wrapper.

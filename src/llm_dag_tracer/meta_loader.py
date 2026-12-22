@@ -29,10 +29,17 @@ from transformers import (
   AutoModelForSeq2SeqLM,
   AutoModelForSequenceClassification,
   AutoModelForSpeechSeq2Seq,
+  LongT5Config,
+  LongT5EncoderModel,
+  MT5Config,
+  MT5EncoderModel,
+  MusicgenDecoderConfig,
   MusicgenForCausalLM,
   PretrainedConfig,
   PreTrainedModel,
+  T5Config,
   T5EncoderModel,
+  UMT5Config,
   UMT5EncoderModel,
 )
 from transformers.cache_utils import (
@@ -125,12 +132,12 @@ def _builtin_family_mappings() -> dict[str, dict[str, Any]]:
   )
 
   return {
-    "causal-lm": dict(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES),
-    "vlm": dict(MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES),
-    "seq2seq": dict(MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES),
-    "speech": dict(MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES),
-    "masked-lm": dict(MODEL_FOR_MASKED_LM_MAPPING_NAMES),
-    "vision": dict(MODEL_FOR_IMAGE_CLASSIFICATION_MAPPING_NAMES),
+    "causal-lm": dict(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.items()),
+    "vlm": dict(MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES.items()),
+    "seq2seq": dict(MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES.items()),
+    "speech": dict(MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES.items()),
+    "masked-lm": dict(MODEL_FOR_MASKED_LM_MAPPING_NAMES.items()),
+    "vision": dict(MODEL_FOR_IMAGE_CLASSIFICATION_MAPPING_NAMES.items()),
   }
 
 
@@ -138,7 +145,7 @@ def list_builtin_architectures(
   family: BuiltinArchFamily = "all",
 ) -> list[dict[str, Any]]:
   """Lists built-in `transformers` architectures without importing modeling modules."""
-  from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
+  from transformers.models.auto.auto_mappings import CONFIG_MAPPING_NAMES
 
   mappings = _builtin_family_mappings()
   if family != "all" and family not in mappings:
@@ -158,6 +165,9 @@ def list_builtin_architectures(
   result: list[dict[str, Any]] = []
   for (model_type, cls_name), fams in sorted(entries.items()):
     cfg_cls = CONFIG_MAPPING_NAMES.get(model_type)
+    if cfg_cls is None and model_type in CONFIG_MAPPING:
+      # AutoConfig adds compatibility names such as gpt-sw3 to the generated table.
+      cfg_cls = CONFIG_MAPPING[model_type].__name__
     result.append({
       "model_type": model_type,
       "class_name": cls_name,
@@ -174,7 +184,6 @@ def resolve_builtin_arch_config(
   family: BuiltinArchFamily | None = None,
 ) -> tuple[PretrainedConfig, str]:
   """Instantiates a default built-in `transformers` config from `model_type` or class name."""
-  from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
   from transformers.models.auto.modeling_auto import MODEL_MAPPING_NAMES
 
   query = name.strip()
@@ -227,10 +236,10 @@ def resolve_builtin_arch_config(
 
   # 2. Match on model_type (e.g. "llama", "qwen2", "deepseek_v3").
   if matched_model_type is None:
-    if query in CONFIG_MAPPING_NAMES:
+    if query in CONFIG_MAPPING:
       matched_model_type = query
     else:
-      for mt in CONFIG_MAPPING_NAMES:
+      for mt in CONFIG_MAPPING:
         if mt.lower() == query_low:
           matched_model_type = mt
           break
@@ -243,7 +252,7 @@ def resolve_builtin_arch_config(
             break
 
   if matched_model_type is None:
-    candidates: set[str] = set(CONFIG_MAPPING_NAMES.keys())
+    candidates: set[str] = set(CONFIG_MAPPING)
     for mapping in search_maps:
       for raw_cls in mapping.values():
         candidates.update(_iter_mapping_class_names(raw_cls))
@@ -310,11 +319,15 @@ def move_buffers_to_meta(module: nn.Module) -> None:
 
 def _embedding_identity(model: nn.Module) -> str | None:
   """Inspect the registered parameters before casting, counting or alias removal."""
+  get_head = getattr(model, "get_output_embeddings", None)
+  get_inputs = getattr(model, "get_input_embeddings", None)
+  if not callable(get_head) or not callable(get_inputs):
+    return None
   try:
-    head = model.get_output_embeddings()
+    head = get_head()
     if head is None:
       return None
-    inputs = model.get_input_embeddings()
+    inputs = get_inputs()
   except (AttributeError, NotImplementedError):
     return None
   if not isinstance(inputs, nn.Embedding) or not isinstance(head, nn.Linear):
@@ -534,7 +547,7 @@ def _inline_vla_config(data: dict[str, Any], model_type: str) -> PretrainedConfi
     architectures=data.get("architectures"),
     dtype=data.get("dtype") or data.get("torch_dtype"),
   )
-  cfg.model_type = model_type
+  cfg.update({"model_type": model_type})
   for key, sub_cfg in sub_objs.items():
     setattr(cfg, key, sub_cfg)
   message = (
@@ -679,9 +692,8 @@ def _text_auto_order(
   name = declared[0]
   # Some seq2seq classes also appear in the pretraining table (BART and T5Gemma).
   # Their text component uses the existing encoder extraction path.
-  if cfg.is_encoder_decoder and name in _iter_mapping_class_names(
-    mappings.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES.get(mt)
-  ):
+  seq2seq = mappings.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
+  if cfg.is_encoder_decoder and name in _iter_mapping_class_names(dict.get(seq2seq, mt)):
     return AutoModelForCausalLM, AutoModel
 
   for auto, mapping in (
@@ -692,7 +704,7 @@ def _text_auto_order(
     (AutoModelForImageTextToText, mappings.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES),
     (AutoModelForPreTraining, mappings.MODEL_FOR_PRETRAINING_MAPPING_NAMES),
   ):
-    if name not in _iter_mapping_class_names(mapping.get(mt)):
+    if name not in _iter_mapping_class_names(dict.get(mapping, mt)):
       continue
     encoder_only = (
       auto is AutoModel
@@ -2084,7 +2096,7 @@ def compute_param_stats(
 
 
 def _seq2seq_params(
-  parent: nn.Module,
+  parent: PreTrainedModel,
   decoder_targets: Sequence[nn.Module | tuple[str, nn.Module]],
   traced_count: int,
   full_count: int,
@@ -2760,7 +2772,7 @@ def _infer_navit_temporal_patch_size(
   return 1
 
 
-def _find_vision_interp_owner(model: nn.Module) -> nn.Module | None:
+def _find_vision_interp_owner(model: nn.Module) -> tuple[nn.Module, int] | None:
   """Finds the module holding `num_grid_per_side` (root or patch-embedding submodule)."""
   for cand in (
     model,
@@ -2768,10 +2780,10 @@ def _find_vision_interp_owner(model: nn.Module) -> nn.Module | None:
     getattr(model, "patch_embedder", None),
     getattr(model, "patch_embed", None),
   ):
-    if cand is not None:
+    if isinstance(cand, nn.Module):
       ng = getattr(cand, "num_grid_per_side", None)
-      if isinstance(ng, int) and ng > 0:
-        return cand
+      if type(ng) is int and ng > 0:
+        return cand, ng
   return None
 
 
@@ -2877,23 +2889,22 @@ class NaViTVisionWrapper(nn.Module):
       self._window_index = None
       self._cu_window_seqlens = None
 
-    interp_owner = _find_vision_interp_owner(model)
-    if interp_owner is not None:
+    interpolation = _find_vision_interp_owner(model)
+    if interpolation is not None:
+      interp_owner, grid_side = interpolation
       owner_merge = getattr(interp_owner, "spatial_merge_size", None)
       interp_merge = (
         int(owner_merge)
         if isinstance(owner_merge, int) and owner_merge > 0
         else spatial_merge_size
       )
-      interp_indices, interp_weights = (
-        get_vision_interpolation_indices_and_weights(
-          eff_grid,
-          num_grid_per_side=int(interp_owner.num_grid_per_side),
-          mode=str(getattr(interp_owner, "interpolation_mode", "bilinear")),
-          align_corners=bool(getattr(interp_owner, "interpolation_align_corners", True)),
-          spatial_merge_size=interp_merge,
-          padding=str(getattr(interp_owner, "interpolation_padding", "border")),
-        )
+      interp_indices, interp_weights = get_vision_interpolation_indices_and_weights(
+        eff_grid,
+        num_grid_per_side=grid_side,
+        mode=str(getattr(interp_owner, "interpolation_mode", "bilinear")),
+        align_corners=bool(getattr(interp_owner, "interpolation_align_corners", True)),
+        spatial_merge_size=interp_merge,
+        padding=str(getattr(interp_owner, "interpolation_padding", "border")),
       )
       self.register_buffer(
         "_interp_indices", interp_indices.to("meta"), persistent=False
@@ -3249,13 +3260,15 @@ class AudioWrapper(nn.Module):
     super().__init__()
     self.m = model
     self._input_kwarg = input_kwarg
-    self._call_method = call_method
+    self._encode = getattr(model, "encode", None) if call_method == "encode" else None
+    if call_method == "encode" and not callable(self._encode):
+      raise TypeError("Audio model requires an encode method.")
     self._mask_kwarg = mask_kwarg
 
   def forward(
     self, audio_input: torch.Tensor, audio_mask: torch.Tensor | None = None
   ) -> torch.Tensor:
-    target = self.m.encode if self._call_method == "encode" else self.m
+    target = self._encode if self._encode is not None else self.m
     call_kwargs: dict[str, Any] = {self._input_kwarg: audio_input}
     if self._mask_kwarg is not None and audio_mask is not None:
       call_kwargs[self._mask_kwarg] = audio_mask
@@ -3518,13 +3531,29 @@ def _build_audio_wrapper_and_inputs(
   )
 
 
+def _encoder_module(model: nn.Module) -> nn.Module:
+  get_encoder = getattr(model, "get_encoder", None)
+  if not callable(get_encoder):
+    return model
+  encoder = get_encoder()
+  return encoder.eval() if isinstance(encoder, nn.Module) else model
+
+
+def _decoder_module(model: nn.Module) -> nn.Module:
+  get_decoder = getattr(model, "get_decoder", None)
+  decoder = get_decoder() if callable(get_decoder) else getattr(model, "decoder", model)
+  if not isinstance(decoder, nn.Module):
+    raise TypeError("Expected a decoder module.")
+  return decoder
+
+
 class Seq2SeqDecoderWrapper(nn.Module):
   """Explicit wrapper for encoder-decoder decoders (Whisper, T5, BART, composite seq2seq)."""
 
   def __init__(self, model: nn.Module) -> None:
     super().__init__()
     self.m = model
-    decoder = model.get_decoder() if hasattr(model, "get_decoder") else getattr(model, "decoder", model)
+    decoder = _decoder_module(model)
     sig_params = inspect.signature(decoder.forward).parameters
     has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
     self._accepts_use_cache = "use_cache" in sig_params or has_var_kw
@@ -3539,11 +3568,7 @@ class Seq2SeqDecoderWrapper(nn.Module):
     decoder_input_ids: torch.Tensor,
     encoder_hidden_states: torch.Tensor,
   ) -> torch.Tensor:
-    decoder = (
-      self.m.get_decoder()
-      if hasattr(self.m, "get_decoder")
-      else getattr(self.m, "decoder", self.m)
-    )
+    decoder = _decoder_module(self.m)
     kwargs: dict[str, Any] = {"input_ids": decoder_input_ids}
     if self._enc_kwarg is not None:
       kwargs[self._enc_kwarg] = encoder_hidden_states
@@ -3562,9 +3587,10 @@ class Seq2SeqDecoderWrapper(nn.Module):
       or getattr(self.m, "lm_head", None)
       or getattr(self.m, "logits_dense", None)
     )
-    if callable(proj):
-      return proj(hidden)
-    return hidden
+    output = proj(hidden) if callable(proj) else hidden
+    if not isinstance(output, torch.Tensor):
+      raise TypeError("Expected a tensor from the decoder projection.")
+    return output
 
 
 class WhisperDecodeWrapper(nn.Module):
@@ -3606,25 +3632,30 @@ class WhisperDecodeWrapper(nn.Module):
 class AudioCodecDecoderWrapper(nn.Module):
   """Explicit wrapper for neural audio codec `.decode(...)` (EnCodec and Mimi)."""
 
-  def __init__(self, model: nn.Module, *, expects_scales: bool) -> None:
+  def __init__(self, model: nn.Module) -> None:
     super().__init__()
     self.m = model
-    self._expects_scales = expects_scales
+    decode = getattr(model, "decode", None)
+    if not callable(decode):
+      raise TypeError("Audio codec requires a decode method.")
+    self._decode = decode
+    self.expects_scales = "audio_scales" in inspect.signature(decode).parameters
 
   def forward(
     self,
     audio_codes: torch.Tensor,
     *rest: torch.Tensor,
   ) -> torch.Tensor:
-    if self._expects_scales and rest:
-      out = self.m.decode(audio_codes=audio_codes, audio_scales=rest[0])
+    if self.expects_scales and rest:
+      out = self._decode(audio_codes=audio_codes, audio_scales=rest[0])
     else:
-      out = self.m.decode(audio_codes=audio_codes)
-    if hasattr(out, "audio_values"):
-      return out.audio_values
-    if isinstance(out, torch.Tensor):
-      return out
-    return out[0]
+      out = self._decode(audio_codes=audio_codes)
+    audio = getattr(out, "audio_values", out)
+    if isinstance(audio, (tuple, list)) and audio:
+      audio = audio[0]
+    if not isinstance(audio, torch.Tensor):
+      raise TypeError("Expected an audio tensor from the codec decoder.")
+    return audio
 
 
 class TextEncoderWrapper(nn.Module):
@@ -3690,9 +3721,8 @@ def _build_codec_decoder_wrapper_and_inputs(
     or _scalar_int(getattr(traced_cfg, "sampling_rate", 24000), 24000)
   )
   num_frames = _resolve_codec_frame_count(traced_cfg, sampling_rate)
-  decode_sig = inspect.signature(model.decode).parameters
-  expects_scales = "audio_scales" in decode_sig
-  if expects_scales:
+  wrapper = AudioCodecDecoderWrapper(model)
+  if wrapper.expects_scales:
     # EnCodec decode expects [nb_chunks, batch_size, num_codebooks, frames] + audio_scales [nb_chunks, batch_size].
     num_codebooks = 2
     quantizer = getattr(model, "quantizer", None)
@@ -3714,7 +3744,7 @@ def _build_codec_decoder_wrapper_and_inputs(
       (1, batch_size), dtype=target_dtype, device="meta"
     )
     return (
-      AudioCodecDecoderWrapper(model, expects_scales=True),
+      wrapper,
       (audio_codes, audio_scales),
       ["audio_codes", "audio_scales"],
       ["audio_values"],
@@ -3729,7 +3759,7 @@ def _build_codec_decoder_wrapper_and_inputs(
     (batch_size, num_quantizers, num_frames), dtype=torch.long, device="meta"
   )
   return (
-    AudioCodecDecoderWrapper(model, expects_scales=False),
+    wrapper,
     (audio_codes,),
     ["audio_codes"],
     ["audio_values"],
@@ -4140,6 +4170,8 @@ def prepare_meta_model(
       traced_cfg.head_dim = h_size // n_heads
 
   param_targets: nn.Module | Sequence[nn.Module | tuple[str, nn.Module]]
+  dec_subs: list[nn.Module | tuple[str, nn.Module]] | None = None
+  text_output: str | None = None
   with init_params_on_meta():
     if resolved_component in ("text", "action_expert"):
       # ESM sizes its contact head from the original depth. Build that head at
@@ -4148,6 +4180,7 @@ def prepare_meta_model(
       if fold_esm:
         traced_cfg.num_hidden_layers = folding.original_num_layers
       auto_order = _text_auto_order(traced_cfg, mode, trust_remote_code, warnings)
+      architectures = _iter_mapping_class_names(traced_cfg.architectures)
       if sentence_pooling is not None:
         if mode == "decode":
           raise ValueError("Sentence pooling does not support decode.")
@@ -4173,32 +4206,29 @@ def prepare_meta_model(
       if model_opt is None and sentence_pooling is None:
         # Some published mapping names are absent from the lazy AutoModel registry.
         # A declared task can only fall back to the exact mapped class.
-        exact_name = traced_cfg.architectures[0] if len(auto_order) == 1 else None
+        exact_name = architectures[0] if len(auto_order) == 1 and architectures else None
         model_opt = _instantiate_from_config_package(
           traced_cfg, role="text", exact_name=exact_name
         )
       if model_opt is None:
         assert last_exc is not None
         raise last_exc
-      if (
-        used_auto_cls is AutoModel
-        and getattr(traced_cfg, "is_encoder_decoder", False)
-        and hasattr(model_opt, "get_encoder")
-      ):
-        enc_sub = model_opt.get_encoder()
-        if isinstance(enc_sub, nn.Module):
-          model_opt = enc_sub.eval()
+      if used_auto_cls is AutoModel and traced_cfg.is_encoder_decoder:
+        model_opt = _encoder_module(model_opt)
       model = model_opt
       if fold_esm:
-        encoder = model.base_model.encoder
-        encoder.layer = nn.ModuleList(
-          encoder.layer[m.original_layer_indices[0]] for m in folding.mappings
-        )
+        if not isinstance(model, PreTrainedModel):
+          raise TypeError("ESM folding requires a Transformers model.")
+        encoder = model.base_model.get_submodule("encoder")
+        layers = encoder.get_submodule("layer")
+        if not isinstance(layers, nn.ModuleList):
+          raise TypeError("Expected an ESM encoder layer list.")
+        encoder.layer = nn.ModuleList(layers[m.original_layer_indices[0]] for m in folding.mappings)
         model.config.num_hidden_layers = traced_cfg.num_hidden_layers = folding.traced_num_layers
       if (
         sentence_pooling is None
         and len(auto_order) == 1
-        and type(model).__name__ not in traced_cfg.architectures
+        and type(model).__name__ not in architectures
       ):
         raise ValueError(
           f"Resolved {type(model).__name__} disagrees with {traced_cfg.architectures}."
@@ -4210,10 +4240,16 @@ def prepare_meta_model(
     elif resolved_component == "text_encoder":
       if _is_t5_family_config(traced_cfg):
         traced_cfg._attn_implementation = "eager"
-        if str(getattr(traced_cfg, "model_type", "")) == "umt5":
+        if isinstance(traced_cfg, UMT5Config):
           model = UMT5EncoderModel(traced_cfg).eval()
-        else:
+        elif isinstance(traced_cfg, MT5Config):
+          model = MT5EncoderModel(traced_cfg).eval()
+        elif isinstance(traced_cfg, LongT5Config):
+          model = LongT5EncoderModel(traced_cfg).eval()
+        elif isinstance(traced_cfg, T5Config):
           model = T5EncoderModel(traced_cfg).eval()
+        else:
+          raise TypeError(f"Unsupported T5 encoder config {type(traced_cfg).__name__}.")
       else:
         enc_model_opt: nn.Module | None = None
         enc_last_exc: ValueError | None = None
@@ -4232,17 +4268,11 @@ def prepare_meta_model(
         if enc_model_opt is None:
           assert enc_last_exc is not None
           raise enc_last_exc
-        if getattr(traced_cfg, "is_encoder_decoder", False) and hasattr(
-          enc_model_opt, "get_encoder"
-        ):
-          enc_sub = enc_model_opt.get_encoder()
-          if isinstance(enc_sub, nn.Module):
-            enc_model_opt = enc_sub.eval()
-        model = enc_model_opt
+        model = _encoder_module(enc_model_opt) if traced_cfg.is_encoder_decoder else enc_model_opt
       param_targets = model
-      if isinstance(model, T5EncoderModel) and _is_generic_seq2seq_config(root_cfg):
+      if _is_t5_family_config(traced_cfg) and _is_generic_seq2seq_config(root_cfg):
         # An untied wrapper also owns shared.weight outside the encoder stack.
-        param_targets = [("encoder", model.encoder)]
+        param_targets = [("encoder", model.get_submodule("encoder"))]
     elif is_seq2seq_decoder:
       if _is_t5_family_config(traced_cfg):
         traced_cfg._attn_implementation = "eager"
@@ -4285,12 +4315,7 @@ def prepare_meta_model(
         assert dec_last_exc is not None
         raise dec_last_exc
       model = dec_model_opt
-      dec_mod = (
-        model.get_decoder()
-        if hasattr(model, "get_decoder")
-        else getattr(model, "decoder", model)
-      )
-      dec_subs: list[nn.Module | tuple[str, nn.Module]] = [dec_mod]
+      dec_subs = [_decoder_module(model)]
       for proj_attr in ("proj_out", "lm_head", "logits_dense"):
         proj = getattr(model, proj_attr, None)
         if isinstance(proj, nn.Module):
@@ -4298,7 +4323,7 @@ def prepare_meta_model(
           break
       param_targets = dec_subs
     elif resolved_component == "decoder":
-      if str(getattr(traced_cfg, "model_type", "")) == "musicgen_decoder":
+      if isinstance(traced_cfg, MusicgenDecoderConfig):
         model = MusicgenForCausalLM(traced_cfg).eval()
       else:
         try:
@@ -4321,12 +4346,8 @@ def prepare_meta_model(
       if isinstance(speech_enc, nn.Module):
         model = speech_enc.eval()
         param_targets = model
-      elif (
-        is_seq2seq_encoder or getattr(traced_cfg, "is_encoder_decoder", False)
-      ) and hasattr(model, "get_encoder"):
-        enc = model.get_encoder()
-        if isinstance(enc, nn.Module):
-          model = enc.eval()
+      elif (is_seq2seq_encoder or traced_cfg.is_encoder_decoder) and hasattr(model, "get_encoder"):
+        model = _encoder_module(model)
         param_targets = model
       elif _is_waveform_codec_config(traced_cfg):
         role: Literal["encode", "decode"] = (
@@ -4488,11 +4509,14 @@ def prepare_meta_model(
       buffers=buffers,
     )
 
-  if is_seq2seq_decoder:
+  if dec_subs is not None:
     parent_counts = None
     decoder_output = "logits"
-    if type(model).__name__ in (
-      "BartModel", "BartForConditionalGeneration", "T5Model", "T5ForConditionalGeneration",
+    if isinstance(model, PreTrainedModel) and type(model).__name__ in (
+      "BartModel",
+      "BartForConditionalGeneration",
+      "T5Model",
+      "T5ForConditionalGeneration",
       "WhisperForConditionalGeneration",
     ):
       parent_counts = _seq2seq_params(model, dec_subs, traced_count, full_count)
@@ -4534,12 +4558,12 @@ def prepare_meta_model(
     if whisper_step:
       heads = traced_cfg.decoder_attention_heads
       for i in range(folding.traced_num_layers):
-        for role in ("key", "value", "cross_key", "cross_value"):
-          length = enc_len if role.startswith("cross_") else cache_len
+        for state_name in ("key", "value", "cross_key", "cross_value"):
+          length = enc_len if state_name.startswith("cross_") else cache_len
           inputs.append(torch.empty(
             (batch_size, heads, length, d_model // heads), dtype=target_dtype, device="meta"
           ))
-          names.append(f"past_{role}_{i}")
+          names.append(f"past_{state_name}_{i}")
         outputs.extend([f"present_key_{i}", f"present_value_{i}"])
     return PreparedModel(
       wrapper=WhisperDecodeWrapper(model) if whisper_step else Seq2SeqDecoderWrapper(model),
@@ -4820,6 +4844,8 @@ def prepare_meta_model(
       buffers=buffers,
     )
 
+  if text_output is None:
+    raise ValueError(f"Missing text output for component {resolved_component!r}.")
   if mode == "decode":
     traced_layers = folding.traced_num_layers
     input_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")

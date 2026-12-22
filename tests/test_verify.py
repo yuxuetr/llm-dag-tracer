@@ -1210,6 +1210,26 @@ def test_task_width_ignores_foreign_aliases(task):
   assert verify.task_status({"text_config": raw}, item, task) == "unknown"
 
 
+@pytest.mark.parametrize(
+  "family,cls",
+  [
+    ("mt5", "MT5EncoderModel"),
+    ("longt5", "LongT5EncoderModel"),
+    ("umt5", "UMT5EncoderModel"),
+  ],
+)
+def test_t5_variants_require_their_own_encoder(family, cls):
+  item = {
+    "id": "text_encoder",
+    "resolved_class": cls,
+    "traces": [text_prefill("last_hidden_state", [1, 8, 64])],
+  }
+  raw = {"model_type": family, "d_model": 64}
+  assert verify.task_status(raw, item, "encoder") == "match"
+  item["resolved_class"] = "T5EncoderModel"
+  assert verify.task_status(raw, item, "encoder") == "mismatch"
+
+
 def test_text_encoder_uses_its_own_declared_width():
   item = {
     "id": "text_encoder",

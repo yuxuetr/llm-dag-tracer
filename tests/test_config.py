@@ -509,6 +509,60 @@ def test_invalid_composite_decoder_dimension_names_the_child():
     load_config(raw)
 
 
+@pytest.mark.parametrize(
+  "cls", [tf.T5EncoderModel, tf.MT5EncoderModel, tf.UMT5EncoderModel, tf.LongT5EncoderModel]
+)
+def test_t5_encoder_uses_the_config_specific_class(cls):
+  from llm_dag_tracer import trace_model
+
+  cfg = cls.config_class(d_model=64, d_kv=16, d_ff=128, num_layers=3, num_heads=4, vocab_size=128)
+  with torch.device("meta"), torch.no_grad():
+    reference = cls(cfg).eval()
+    count = sum(p.numel() for p in reference.encoder.parameters())
+  for fold in (False, True):
+    graph = trace_model(cfg, component="text_encoder", seq_len=8, fold_layers=fold, enrich=False)
+    assert graph.model.resolved_class == cls.__name__
+    assert graph.summary.full_param_count == count
+    assert graph.outputs[0].shape == [1, 8, 64]
+
+
+def test_invalid_codec_and_decoder_capabilities_fail_at_selection():
+  from llm_dag_tracer.meta_loader import (
+    AudioWrapper,
+    Seq2SeqDecoderWrapper,
+    _build_codec_decoder_wrapper_and_inputs,
+  )
+
+  model = torch.nn.Identity()
+  with pytest.raises(TypeError, match="encode"):
+    AudioWrapper(model, input_kwarg="input_values", call_method="encode")
+  with pytest.raises(TypeError, match="decode"):
+    _build_codec_decoder_wrapper_and_inputs(
+      model, tf.EncodecConfig(), batch_size=1, target_dtype=torch.float32
+    )
+
+  class InvalidDecoder(torch.nn.Module):
+    def get_decoder(self):
+      return None
+
+  with pytest.raises(TypeError, match="decoder"):
+    Seq2SeqDecoderWrapper(InvalidDecoder())
+
+
+def test_codec_decoder_requires_an_audio_tensor():
+  from llm_dag_tracer.meta_loader import AudioCodecDecoderWrapper
+
+  class Codec(torch.nn.Module):
+    def decode(self, audio_codes):
+      return (audio_codes,)
+
+  wrapper = AudioCodecDecoderWrapper(Codec())
+  codes = torch.empty((1, 2, 8), device="meta")
+  assert wrapper(codes) is codes
+  with pytest.raises(TypeError, match="audio tensor"):
+    wrapper(None)
+
+
 def test_t5_decoder_depth_follows_explicit_or_nullable_setting():
   raw = {"model_type": "t5", "num_layers": 3, "d_model": 64, "num_heads": 4}
   for depth in (None, 2):

@@ -961,8 +961,15 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   suffix, role, rank, width = contracts[task]
   # BART exposes get_encoder() while T5 uses its standalone encoder wrapper.
   # The parent can share the output width and the generic Model suffix.
-  if component == "text_encoder" and scope.get("model_type") in ("bart", "t5"):
-    expected = "BartEncoder" if scope["model_type"] == "bart" else "T5EncoderModel"
+  encoders = {
+    "bart": "BartEncoder",
+    "t5": "T5EncoderModel",
+    "mt5": "MT5EncoderModel",
+    "umt5": "UMT5EncoderModel",
+    "longt5": "LongT5EncoderModel",
+  }
+  if component == "text_encoder" and scope.get("model_type") in encoders:
+    expected = encoders[scope["model_type"]]
     if cls != expected:
       return "mismatch"
   elif not cls.endswith(suffix):

@@ -206,8 +206,10 @@ JSON strings, dictionaries and ordinary local config files use the same Transfor
 config class. A registered model's validation errors propagate. For an unknown
 parent with recognized embedded configs, `components --json` reports partial
 coverage in `warnings`. Plain output sends warnings to stderr. The trace repeats
-the warning and identifies skipped sub-configs. The fallback never runs
-`auto_map` code.
+the warning and identifies skipped sub-configs. For inline text backbones,
+the first object in `text_config`, `language_config`, `llm_config` order
+selects the tower. If that class is unsupported, a lower-priority alias
+cannot replace it. The fallback never runs `auto_map` code.
 
 GraphIR reports effective `model.activation`, `model.norm_eps` and
 `model.config_sources` for supported Transformers fields. With a raw dictionary,
@@ -441,6 +443,12 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 The [offline qualification report](calibration/verification.md) lists results
 by family, failed mutations, evidence limits and the commands for checking a
 local Transformers checkout with both CLIs.
+
+Run `uv run --no-sync python tests/check_warnings.py -q` after syncing the
+locked environment with all extras. This runs the offline pytest suite and
+fails on a warning outside the [reviewed cases](calibration/verification.md#export-warning-review).
+The original warnings remain visible. This CI check is separate from
+`validate --strict-warnings`, which inspects warnings recorded in GraphIR.
 
 The 20 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers

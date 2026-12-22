@@ -223,7 +223,7 @@ uv sync --frozen --all-extras
 work=$(mktemp -d)
 export CARGO_TARGET_DIR="$work/locked-target"
 uv run --no-sync -- cargo build --offline --manifest-path rust/Cargo.toml --features cli
-uv run --no-sync pytest -q -rs
+uv run --no-sync python tests/check_warnings.py -q -rs
 cargo test --offline --manifest-path rust/Cargo.toml --no-default-features
 uv run --no-sync -- cargo test --offline --manifest-path rust/Cargo.toml --features cli
 
@@ -239,7 +239,7 @@ git -C "$TF_SRC" rev-parse HEAD
   export VIRTUAL_ENV="$LLM_DAG_TRACER_VENV" PATH="$LLM_DAG_TRACER_VENV/bin:$PATH"
   python -I -c 'import transformers as t; print(t.__version__, t.__file__)'
   cargo build --offline --manifest-path rust/Cargo.toml --features cli
-  python -m pytest -q -rs
+  python tests/check_warnings.py -q -rs
 )
 ```
 
@@ -554,3 +554,75 @@ After the follow-up, each build passed 341 Python tests with the same
 19 warnings. Rechecking the 27 documents per build preserved all 323
 configuration mutations, 266 losses and 18 task input controls. Re-exporting
 the three pinned task fixtures produced identical bytes within each build.
+
+## Export warning review
+
+Run `python tests/check_warnings.py -q -rs` inside each prepared environment.
+The [CI check](../tests/check_warnings.py) inspects warnings recorded by
+pytest after normal filtering. It preserves the pytest summary and returns
+1 for an otherwise passing suite with an unreviewed warning. Existing
+pytest failures retain their exit codes. The check covers warnings emitted
+in the pytest process. Subprocess logs and GraphIR diagnostics have
+separate checks.
+
+| Reviewed cause | Occurrences | Independent control |
+| --- | ---: | --- |
+| LSTM flat weight cache | 12 | Check EnCodec encoder and decoder parameter order and the existing operation counts against PyTorch. |
+| Mimi codebook cache | 3 | Require each codebook's usage and embedding buffers at the clamp and division inputs. |
+| Oobleck convolution weights | 2 | Check both trained weight normalization inputs on all 16 convolutions per component. |
+| Oobleck legacy weight normalization API | 1 | The same input checks cover the hook that builds the transient weight. |
+| RecurrentGemma recurrent state | 1 | Export the same instance twice. Compare programs and check that all three recurrent states are cleared. |
+
+The counts describe the observed runs. A framework upgrade can remove a
+warning or reorder a list of assigned attributes. Rerun both builds, compare
+the affected test IDs and inspect every new attribute against the exported
+inputs or state. Remove obsolete matches after confirming the supported
+builds no longer emit them. Add a match only with an independent control.
+An injected extra attribute and a warning from a new test both failed
+review. Removing a weight or buffer input in each audio family and retaining
+a recurrent state each failed the corresponding correctness test.
+
+On 2026-12-22, both builds at `dd3b723` passed 354 Python tests without
+skips. All 19 warnings matched the same eight test origins in each build
+and in the preceding Ubuntu CI log. The Rust evidence targets passed 23
+tests without default features and 31 with the CLI, including shared tests.
+
+The native reader validated all 54 public reports. Each build preserved
+the previous 27 files byte for byte and detected all 323 value changes,
+266 observation losses and 18 input mutations. The two builds retained
+the same ten measurement differences with no unexpected differences.
+Separately, Transformers logged the same seven token ID range messages
+as before for Qwen2.5-Omni's talker vocabulary (8,448). The replay traces
+the thinker's text component (152,064 tokens). It does not validate the
+talker's token mapping or audio generation.
+
+## Nested task replay
+
+The [conformance replay](../tests/evidence_conformance.py) also constructs
+a local LLaVA config with a one-layer BERT text component. The synthetic
+repo, task locks and pooling metadata exercise scope selection. They add
+no public checkpoints to the cohort.
+
+| Task | Official prefill output | Substituted parent width |
+| --- | --- | ---: |
+| Encoder | [1, 8, 16] | 77 |
+| CLS embedding | [1, 16] | 77 |
+| Masked LM | [1, 8, 47] | 87 |
+| Classifier | [1, 3] | 1 |
+| Reranker | [1, 1] | 3 |
+
+Each original and changed report passed native validation. Both explicit
+and locked requests accepted the five originals and rejected all five
+substitutions. The native reader requires the pooled width to agree with
+the reported hidden size, so the embedding control changed both together.
+That control also failed architecture verification. The four other changes
+affected only task verification.
+
+An additional `--strict --task encoder` check on the public reports
+at `dd3b723` exposed a class selection error. The T5, Qwen2.5-VL and
+Qwen2.5-Omni encoder outputs passed in both builds. BART's official
+`BartEncoder` failed despite the correct [1, 8, 768] output. Substituting
+`BartModel` or `T5EncoderModel` passed because the generic encoder check
+accepted a `Model` suffix. T5 also accepted `BartModel`. The
+[shared inventory test](../tests/test_upstream.py) independently checks
+the actual encoder class and output against each full parent.

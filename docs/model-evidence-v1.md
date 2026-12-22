@@ -369,6 +369,19 @@ and RoBERTa logits of shape [1, 3]. The BGE fixture uses a minimal local
 pooling declaration. The lock checks the selected mode. It cannot attest
 the bytes of a complete pipeline, normalization or retrieval quality.
 
+Resolve task dimensions from the selected text component in the original
+config. Look for `text_config`, `language_config`, then `llm_config`. For
+each key, try the root, `thinker_config`, then `vlm_config`. A standalone
+model uses the root. Once a child is selected, a missing width stays
+unknown even when the parent declares a matching value. Use the child’s
+hidden width for encoding and pooling, its vocabulary for masked prediction
+and its label declaration for classification and reranking.
+
+The `text_encoder` component supports the encoder task with the same input
+contract. It uses `text_encoder` or `text_encoder_config` when present, or
+the root for a shared configuration such as T5. A vision or audio component
+cannot satisfy a text task by matching its output shape.
+
 Both a locked task and an explicit `--task` check the text prefill wrapper.
 It emits `input_ids` and `attention_mask` once each as int64 tensors of shape
 `[batch_size, seq_len]`. Match both axes to the trace, including for a pooled

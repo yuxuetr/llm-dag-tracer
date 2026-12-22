@@ -89,7 +89,8 @@ jobs:
           uv run --no-sync python tests/evidence_conformance.py rust/target/debug/llm-dag-tracer "$RUNNER_TEMP/locked"
           cargo test --manifest-path rust/Cargo.toml --no-default-features --test evidence
           cargo test --manifest-path rust/Cargo.toml --no-default-features --example read_evidence
-          cargo run --manifest-path rust/Cargo.toml --no-default-features --example read_evidence -- --validate-only "$RUNNER_TEMP/locked/"*.json
+          cargo run --manifest-path rust/Cargo.toml --no-default-features --example read_evidence -- --validate-only \
+            "$RUNNER_TEMP/locked/"*.json "$RUNNER_TEMP/locked/t5-variants/"*.json "$RUNNER_TEMP/locked/t5-variants/effective/"*.json
       - name: Verify zero non-test unwrap/expect in rust/src
         run: |
           python3 - <<'PY'
@@ -124,3 +125,4 @@ jobs:
           .venv/bin/python -c 'import transformers as t, pathlib as p; assert p.Path(t.__file__).resolve().is_relative_to(p.Path("upstream-transformers").resolve())'
           .venv/bin/python tests/evidence_conformance.py rust/target/debug/llm-dag-tracer "$RUNNER_TEMP/upstream"
           .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked" "$RUNNER_TEMP/upstream" --transformers-commit "$revision"
+          .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked/t5-variants" "$RUNNER_TEMP/upstream/t5-variants" --transformers-commit "$revision"

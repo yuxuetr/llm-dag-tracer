@@ -464,7 +464,7 @@ once from the inclusive count to keep the vocabulary and the PLE projections.
 
 ### Encoder and decoder parameter totals
 
-For BART and T5 backbones and conditional generation models, read
+For BART, T5, mT5, UMT5 and LongT5 backbones and conditional generation models, read
 `summary.seq2seq_params.unique` from a decoder graph for the complete parent count.
 The decoder trace retains the encoder, so the tracer can compare parameter
 identity and report `shared_names` on the same parent. The identity is
@@ -475,7 +475,10 @@ decode. An absent inventory leaves the parent count unverified.
 For example, BART Base shares 38,603,520 parameters across its two components
 and has 139,420,416 unique parameters. Its declared `BartModel` returns decoder
 hidden states. T5 Small shares 16,449,536 parameters and has 60,506,624 unique
-parameters including its tied vocabulary projection.
+parameters including its tied vocabulary projection. The
+[three additional T5 variants](calibration/verification.md#archived-t5-variants)
+all share input and output weights in both tested builds, even though their
+archived configurations specify `tie_word_embeddings=false`.
 
 ### Multimodal component coverage
 
@@ -547,11 +550,13 @@ pyright --pythonpath "$PYTHON" \
   tests/test_config.py tests/test_verify.py tests/evidence_conformance.py
 ```
 
-The 20 public probes in [test_upstream.py](tests/test_upstream.py) use
+The 23 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers
 classes on the meta device. Each probe checks the class, output shape and exact
-parameter count against a folded trace at batch 1, sequence length 8. The same
-20 inputs with a deliberately unsupported head must fail separately.
+parameter count against a folded trace at batch 1, sequence length 8.
+The original 20 inputs also test a deliberately unsupported head. The
+three additional T5 variants test backbone selection and a wrong-family
+decoder separately on small explicit configs.
 
 ```sh
 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_upstream.py \
@@ -560,9 +565,9 @@ HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_upstream.py -k public_
 ```
 
 The locked 5.26.0 and source 5.28.0.dev0 (`810061e9`) runs agreed on all
-20 cases. BART's reference uses eager attention to avoid reading data from a
+23 cases. BART's reference uses eager attention to avoid reading data from a
 meta mask. The 17 vocabulary-head cases include causal and masked language
-models. ELECTRA uses discriminator logits. BART and T5 check both stacks and
+models. ELECTRA uses discriminator logits. BART and the T5 family check both stacks and
 the shared parent count. These checks require no network or weight payloads.
 
 In the separate two-layer BLOOM FLOP check, 5.26.0 uses `baddbmm` and

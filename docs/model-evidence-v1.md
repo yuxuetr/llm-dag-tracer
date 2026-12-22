@@ -269,13 +269,24 @@ A boolean `true` in its place fails, including inside a factor array.
 For width, depth, head counts, FFN size and positions, the verifier
 resolves the scoped class from the original path and the local Transformers
 registry. It reads alias names and native fields without instantiating the
-config. The pinned BLOOM `n_embed` and T5 `n_positions` remain supported.
+config. The pinned BLOOM `n_embed` and T5 and LongT5 `n_positions` remain supported.
 If no class can be resolved, generic aliases still apply. A BERT config with
 `hidden_size=64` and `n_embd=96` declares 64 channels. Removing `hidden_size`
 leaves that width unknown for both the field and the encoder task. GPT-2
 treats the same pair as a conflict and cannot derive its head width from it.
 DistilBERT uses its own positive integer `hidden_dim` for the FFN. Omitting it
 leaves a framework default, while an explicit null or zero fails validation.
+
+T5, mT5, UMT5 and LongT5 read FFN width from `d_ff`. An omitted `d_kv`
+leaves head width independently unknown even when the hidden width divides
+evenly by the head count. For `feed_forward_proj`, strip the `gated-` prefix
+and map the historical `gated-gelu` spelling to `gelu_new`. The comparison
+retains the original spelling in `declared`. A contradictory `dense_act_fn`
+produces a conflict. The tested framework versions force shared embeddings
+for these families. On the decoder, a raw false tying flag remains visible
+in `declared`. The expected value is true and an independent measurement
+of the embedding and head must still agree. A missing observation remains
+unknown. This check concerns the framework model only.
 
 The following fields still require evidence beyond this configuration check.
 

@@ -818,6 +818,37 @@ listings against all six upstream task mappings yielded 447 entries for
 403 model types in the locked build and 454 for 410 in the source build.
 The CLI-enabled Rust test suite passed 82 tests, including 14 PyO3 tests.
 The pure Rust checks passed 23 evidence tests and one reader example.
+
+## Archived T5 variants
+
+The [offline references](../tests/test_upstream.py) pin each public revision
+and the SHA-256 of the unmodified config. At batch one and sequence length
+eight, folded and full traces matched both official stacks and their parent
+on Transformers 5.26.0 and 5.28.0.dev0 (`810061e9`). Counts use parameter
+object identity on meta. No checkpoint tensors were downloaded.
+
+| Model | Encoder | Decoder | Shared | Unique parent |
+| --- | ---: | ---: | ---: | ---: |
+| google/mt5-small | 146,940,608 | 153,236,160 | 128,057,344 | 172,119,424 |
+| google/long-t5-local-base | 109,628,544 | 137,949,312 | 24,674,304 | 222,903,552 |
+| google/umt5-small | 150,153,216 | 156,448,768 | 131,268,608 | 175,333,376 |
+
+The first two archives yield four independently checked components in
+`t5-variants/` alongside the original 27 reports. Per build, all 42 declared
+or derived field comparisons matched, all 42 mutations failed and all 34
+eligible observation losses became unknown. Both substituted T5 encoders
+passed structural validation and failed task verification. The decoder
+check also confirmed the observed tying despite the serialized false flag.
+LongT5 declares 4,096 positions. mT5 declares no position limit and uses
+six 64-channel heads with a 512-channel model width.
+
+The UMT5 archive lacks `model_type`. Raw dispatch fails. Passing
+`UMT5Config.from_dict(raw)` explicitly produces a separate report under
+`t5-variants/effective/`. Its effective digest cannot bind the raw archive.
+The two effective configs differed only in `transformers_version`, which
+also changed their digests. The native reports agreed after excluding that
+digest and the version field. CI validates the digest in each environment
+and compares the two byte-pinned reports across environments.
 The feature sets share tests.
 
 The pure reader accepted 54 reports. All 27 files in each build matched

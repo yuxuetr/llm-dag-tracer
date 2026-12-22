@@ -550,14 +550,20 @@ sizes, including group counts derived from the recorded axes.
 
 | Transformers | Counted nodes | Integral nodes | Unknown in scope | Traced scalar FLOPs | Expanded scalar FLOPs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 5.26.0 | 1,386 | 125 | 0 | 47,001,862 | 992,675,820 |
-| 5.28.0.dev0 | 1,380 | 128 | 0 | 46,991,942 | 992,544,876 |
+| 5.26.0 | 1,444 | 142 | 0 | 47,812,342 | 1,004,707,756 |
+| 5.28.0.dev0 | 1,438 | 146 | 0 | 47,802,422 | 1,004,576,812 |
 
 These are regression totals across different models. On both builds,
 218 reductions included seven integral scans and two width-one sums.
 The 56 affine LayerNorm nodes contributed 84,401,712 expanded scalar
 FLOPs and 5,680 reciprocal square roots. The two embedding traces
-contributed two square roots for their L2 norms.
+contributed two square roots for their L2 norms. One explicit square
+root node added 32 calls. Across both versions the six floating
+subtractions and 21 divisions per build contributed 810,480 traced
+scalar FLOPs. Expansion produced 11,857,920 subtractions and 174,016
+divisions. The 17 locked and 18 source integral subtractions contributed
+zero. A mixed Boolean subtraction succeeded on meta and failed on CPU,
+so that case remains unknown in the report.
 
 | Expanded unit | 5.26.0 | 5.28.0.dev0 |
 | --- | ---: | ---: |
@@ -566,7 +572,10 @@ contributed two square roots for their L2 norms.
 | tanh | 18,483,200 | 18,483,200 |
 | erf | 7,868,416 | 7,868,416 |
 | rsqrt | 62,702 | 62,702 |
-| sqrt | 2 | 2 |
+| sqrt | 34 | 34 |
+| sin | 9,600 | 9,600 |
+| cos | 9,600 | 9,600 |
+| log | 128 | 128 |
 
 The source build moved one BLOOM and two GPT-Neo softmax nodes into
 SDPA. This accounts for 97,152 fewer visible expanded scalar FLOPs,
@@ -577,17 +586,23 @@ described above. No hardware speedup follows from that change in visibility.
 For Qwen3-8B, adding `--with-operator-work` to the
 [example command](../README.md#inspect-elementwise-flops) gave identical
 results across builds. With `--no-fold-layers`, direct enumeration
-reproduced the expanded arithmetic and both special function counts.
+reproduced the expanded arithmetic and all four special function counts.
 
-| Mode | Traced scalar FLOPs | Expanded scalar FLOPs | Expanded exp | Expanded rsqrt |
-| --- | ---: | ---: | ---: | ---: |
-| Prefill, sequence length 8 | 1,141,592 | 36,419,912 | 3,538,944 | 12,104 |
-| Decode, cache length 13 | 142,699 | 4,552,489 | 442,368 | 1,513 |
+| Mode | Traced scalar FLOPs | Expanded scalar FLOPs | Expanded exp | Expanded rsqrt | Expanded sin and cos, each |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill, sequence length 8 | 1,141,592 | 36,419,912 | 3,538,944 | 12,104 | 1,024 |
+| Decode, cache length 13 | 142,699 | 4,552,489 | 442,368 | 1,513 | 128 |
 
 On 5.26.0, full-depth prefill also agreed for BLOOM-560M, GPT-Neo-125M,
-GPT-NeoX-20B, Mamba-130M and Qwen4-35B-A3B. Each check compared the
+GPT-NeoX-20B, Mamba-130M, Qwen4-35B-A3B, the T5 Small encoder, BGE-M3
+and Falcon-7B. Each check compared the
 multiplicity of each operation, status, scalar cost and special function
 count against the unfolded graph. The original MAC totals agreed too.
+
+In both builds, appending one singleton axis to an observed output
+made the corresponding row unknown and excluded it from all subtotals.
+These controls covered BGE-M3 division, Falcon-7B sine and cosine,
+Qwen4 subtraction and square root, and T5 logarithm.
 
 Changing the last output dimension of BART LayerNorm, Qwen3 mean, Qwen3
 SiLU or T5 softmax failed the corresponding check. The original graphs
@@ -779,7 +794,7 @@ per build still have partial operator coverage.
 ## Configuration and encoder regressions
 
 The 2026-12-22 replay of engine commit `70b481a` used the two Transformers
-builds listed above. The [five-file type check](../README.md#offline-configuration-and-counting-gate)
+builds listed above. The original five-file type check
 with Pyright 1.1.414 went from 176 errors at `7f5f9c8` to zero in each
 environment. The baseline was 129 in the loader, 39 in the config tests
 and eight in the verifier tests. The verifier and replay script stayed
@@ -849,6 +864,24 @@ The two effective configs differed only in `transformers_version`, which
 also changed their digests. The native reports agreed after excluding that
 digest and the version field. CI validates the digest in each environment
 and compares the two byte-pinned reports across environments.
+
+The expanded [type check](../README.md#offline-configuration-and-counting-gate)
+includes `arithmetic.py` and `test_operator_work.py`. Both environments
+passed all seven files with Pyright 1.1.414. A separate check of
+`test_upstream.py` still reported 110 errors in each build, down from
+116 at `d5650d6`. No new diagnostics appeared. These results cover
+the selected files only.
+
+Each offline suite passed 471 tests with the same 19 reviewed warnings
+from eight tests. The Rust CLI suite passed 82 tests. The pure Rust
+configuration passed 23 evidence tests and one reader example.
+
+The pure reader accepted all 60 reports. All 54 original reports retained
+identical bytes within each build compared with `d5650d6`. The original
+cohort retained ten expected cross-build measurement differences and
+no unexpected changes or losses. All 31 traces per build still have
+partial operator coverage. The separate Omni audio evidence also retained
+identical bytes.
 The feature sets share tests.
 
 The pure reader accepted 54 reports. All 27 files in each build matched

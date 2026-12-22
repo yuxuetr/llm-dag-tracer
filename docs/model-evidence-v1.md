@@ -341,10 +341,11 @@ for `compute.full_flops` in a comparison.
 ### Operator work
 
 The optional `verify.operator_work(graph)` report includes the add and
-multiply rows above. It also checks explicit reductions, normalization
-and activations. Run Python extraction with `--with-operator-work` to save
-one report per trace in `operator_work.json`. Preserve the associated
-GraphIR for review. This diagnostic is separate from Model Evidence 1.1.
+multiply rows above. It also checks subtraction, true division, special
+functions, reductions, normalization and activations. Run Python extraction
+with `--with-operator-work` to save one report per trace in
+`operator_work.json`. Preserve the associated GraphIR for review.
+This diagnostic is separate from Model Evidence 1.1.
 
 Each counted row uses a formula evaluated on tensor shapes. A scalar
 add, subtract, multiply or divide costs one FLOP. Ignore sign changes,
@@ -355,6 +356,7 @@ For pointwise operations, `N` is the output element count.
 
 | Explicit operation | Scalar FLOPs | Other work |
 | --- | ---: | --- |
+| Floating add or subtract with unit alpha, multiply or true divide | N | |
 | Sum or sequential inclusive cumulative sum | N − G | |
 | Mean including division | N | |
 | LayerNorm without affine parameters | 5N + G | G rsqrt |
@@ -365,7 +367,16 @@ For pointwise operations, `N` is the output element count.
 | Sigmoid or SiLU | 2N or 3N | N exp |
 | GELU with erf or tanh approximation | 4N or 8N | N erf or N tanh |
 | ReLU | 0 | N comparisons |
-| Explicit exp, tanh or rsqrt | 0 | N corresponding calls |
+| Explicit sin, cos, log, sqrt, exp, tanh or rsqrt | 0 | N corresponding calls |
+
+For `aten.sub.Tensor` and `aten.div.Tensor`, count the broadcast output
+after type promotion. Integer subtraction contributes zero. True division
+of two integer tensors normally produces floating results and contributes
+one FLOP per element. Boolean subtraction stays unknown because CPU eager
+execution rejects inputs that meta can promote. Scalar literals must be
+finite. In-place variants, floor division and rounding-mode overloads are
+outside this report. One special function call per output element is a
+shape-based estimate. It makes no claim about the values of the operands.
 
 LayerNorm reuses centered values for variance and scaling. It adds
 epsilon once per group. For SiLU, multiply the input by the sigmoid.

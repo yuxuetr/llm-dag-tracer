@@ -761,6 +761,12 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     counts[f"work_{row['status']}"] += 1
     counts["work_traced"] += value
     counts["work_expanded"] += value * repeat
+    # Keep explicit sqrt distinct from calls inside vector norms.
+    name = op.split(".")[1]
+    if name in ("sub", "div"):
+      counts[f"work_explicit_{name}"] += value * repeat
+    elif name in ("sin", "cos", "log", "sqrt"):
+      counts[f"work_explicit_{name}"] += scaled[name]
     calls.update(other)
     expanded.update(scaled)
   assert next(rows, None) is None
@@ -975,6 +981,7 @@ if __name__ == "__main__":
     or counts["traces"] != 31
     or counts["compute_partial"] != counts["traces"]
     or not counts["sdpa_nodes"]
+    or any(not counts[f"work_explicit_{k}"] for k in ("sub", "div", "sin", "cos", "log", "sqrt"))
     or any(
       not counts[f"work_expanded_{k}"]
       for k in ("rsqrt", "sqrt", "exp", "tanh", "erf", "comparisons")

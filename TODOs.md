@@ -470,7 +470,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 ## P21–P24 — Verify source, component and operator boundaries
 
-**Progress** — **3/6 engine tasks complete** (T200–T205), **0/5 external tasks complete** (A26–A30).
+**Progress** — **4/6 engine tasks complete** (T200–T205), **0/5 external tasks complete** (A26–A30).
 
 **Design for the current version.** Keep GraphIR v1 and Model Evidence 1.1. A local
 archive proves bytes against a lock. A separately resolved repository can also
@@ -489,7 +489,7 @@ and capture paths out of the public repository.
 - [x] **T200** *(DONE)* Align native identity diagnostics with the verifier. Flag mutable refs and conflicting portable sources. Require agreement with the pinned repository. Exercise a real offline Hub resolution alongside a local file and a wrong revision. — Both builds resolved Qwen3-8B b968826d with matching original bytes, retained local archive status and rejected a different revision. Fixed base revision leakage into PEFT. 63 Python tests per build, 22 native tests.
 - [x] **T201** *(DONE)* Check declared numeric and boolean types before framework coercion and during independent comparison. Cover nested rotary settings, epsilon, component dimensions and aliases. Preserve valid numeric equivalence and missing declarations. — Both builds passed 191 tests. Detected boolean/number substitutions in nested RoPE arrays, invalid epsilon and tower fields. SegFormer stage counts and 1 vs 1.0 stayed valid.
 - [x] **T202** *(DONE)* Reconcile token embeddings, output projection and tying against official meta parents for Qwen2.5-VL and Whisper. Detect equal-total role swaps and missing observations without counting a parent head as a traced component. — 22 focused tests per build. A conserved 1,245,708,288-parameter VL swap passed structural validation and failed the independent inventory. Whisper tied/untied controls rejected 64 misplaced parameters and inverted identities.
-- [ ] **T203** *(TODO)* Follow dense attention through the output projection and adjacent residual blocks. Reject same-shape bypasses and cross-layer rewiring. Preserve node-renumbering invariance and unsupported opaque paths.
+- [x] **T203** *(DONE)* Follow dense attention through the output projection and adjacent residual blocks. Reject same-shape bypasses and cross-layer rewiring. Preserve node-renumbering invariance and unsupported opaque paths. — Both builds passed 22 graph tests and five real dense traces each. Detected a projection using the previous layer, a Q bypass and two disconnected joins. Tied Qwen2.5 lookup survived LM-head aliasing.
 - [ ] **T204** *(TODO)* Separate known shape-only operators from unmeasured arithmetic in FLOPs coverage. Require explicit measurements, repeat counts and static dimensions. Test a complete matrix/view trace and incomplete variants. Measure real gaps before expanding counting conventions.
 - [ ] **T205** *(TODO)* Replay the 27 public reports on both builds through the native reader and independent checks. Record field mutations, identity controls, operator gaps and any framework drift. Require a nonzero exit for a deliberately broken input.
 

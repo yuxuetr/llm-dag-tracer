@@ -904,10 +904,41 @@ def test_classifier_and_reranker_respect_original_labels():
   assert verify.task_status({}, item, "classifier") == "unknown"
   output["shape"][-1] = 2
   assert verify.task_status(config, item, "classifier") == "match"
-  assert verify.task_status(dict(config, num_labels=None), item, "classifier") == "match"
-  for bad in ({"num_labels": True}, {"num_labels": 1}, {"label2id": {"A": 1, "B": 0}}):
+  for bad in (
+    {"num_labels": True},
+    {"num_labels": None},
+    {"num_labels": 1},
+    {"label2id": {"A": 1, "B": 0}},
+  ):
     with pytest.raises(ValueError, match="label"):
       verify.task_status({**config, **bad}, item, "classifier")
+
+
+@pytest.mark.parametrize(
+  "fields,official,declared",
+  [
+    ({"_num_labels": 3}, 2, None),
+    ({"label2id": {"score": 0}}, 2, None),
+    ({"id2label": {"0": "score"}}, 1, 1),
+    ({"num_labels": 3}, 3, 3),
+  ],
+)
+def test_classifier_width_tracks_the_official_meta_head(fields, official, declared):
+  import torch
+  from transformers import RobertaForSequenceClassification
+
+  from llm_dag_tracer.meta_loader import load_config
+
+  cls = RobertaForSequenceClassification
+  raw = {"model_type": "roberta", "architectures": [cls.__name__], **fields}
+  with torch.device("meta"):
+    model = cls(load_config(raw)[0])
+  assert model.classifier.out_proj.weight.shape[0] == official
+  for width in (1, 2, 3):
+    item = {"resolved_class": cls.__name__, "traces": [text_prefill("logits", [1, width])]}
+    expected = "unknown" if declared is None else "match" if width == declared else "mismatch"
+    assert verify.task_status(raw, item, "classifier") == expected
+    assert verify.task_status(raw, item, "reranker") == (expected if width == 1 else "mismatch")
 
 
 def test_locked_task_cannot_be_replaced_or_silently_skipped(pair):

@@ -99,6 +99,7 @@ def test_invalid_builtin_cannot_be_downgraded_to_inline_fallback() -> None:
   "labels",
   [
     {"num_labels": True},
+    {"num_labels": None, "id2label": {"0": "score"}},
     {"num_labels": 0},
     {"num_labels": 2, "id2label": {"0": "score"}},
     {"_num_labels": 2, "id2label": {"0": "score"}},

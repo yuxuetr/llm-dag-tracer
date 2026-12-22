@@ -107,11 +107,12 @@ def declared_label_count(data: dict[str, Any], prefix: str = "") -> int | None:
   """Reconcile the original classification head declarations before key coercion."""
   count = None
   for key in ("num_labels", "_num_labels"):
-    value = data.get(key)
-    if value is not None:
-      if type(value) is not int or value <= 0 or (count is not None and value != count):
-        raise ValueError(f"Invalid or conflicting {prefix}{key}")
-      count = value
+    if key not in data:
+      continue
+    value = data[key]
+    if type(value) is not int or value <= 0 or (count is not None and value != count):
+      raise ValueError(f"Invalid or conflicting {prefix}{key}")
+    count = value
 
   labels = None
   for key in ("id2label", "label2id"):
@@ -133,7 +134,9 @@ def declared_label_count(data: dict[str, Any], prefix: str = "") -> int | None:
     if labels is not None and labels != by_id:
       raise ValueError(f"{prefix}label2id does not invert id2label")
     labels = by_id
-  return count
+  # PreTrainedConfig builds the head from num_labels or id2label. With
+  # only the auxiliary fields it can silently use its two-label default.
+  return count if "num_labels" in data or data.get("id2label") is not None else None
 
 
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:

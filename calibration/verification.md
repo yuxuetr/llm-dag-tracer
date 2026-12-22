@@ -529,3 +529,28 @@ with overlap. Each build detected 18 task input mutations in addition to
 reports matched the previous same-build bytes and passed the pure Rust
 reader. Across builds, the same ten measurement differences remained.
 No unexpected changes or lost or gained observations were found.
+
+### Direct class counts and auxiliary labels
+
+The follow-up `test_classifier_width_tracks_the_official_meta_head` reads
+the output projection of `RobertaForSequenceClassification` on the meta
+device. Both framework builds gave these results with each declaration
+supplied by itself.
+
+| Original declaration | Projection rows | Independently declared width |
+| --- | ---: | --- |
+| `{"num_labels": 3}` | 3 | 3 |
+| `{"id2label": {"0": "score"}}` | 1 | 1 |
+| `{"_num_labels": 3}` | 2 | unknown |
+| `{"label2id": {"score": 0}}` | 2 | unknown |
+
+Only the first two inputs established the classifier width. The last two
+used the framework default. Their auxiliary declarations can still reveal
+contradictions when paired with an explicit count or forward label map.
+The one-score reranker check requires a declared width of one and one
+actual score for each batch item.
+
+After the follow-up, each build passed 341 Python tests with the same
+19 warnings. Rechecking the 27 documents per build preserved all 323
+configuration mutations, 266 losses and 18 task input controls. Re-exporting
+the three pinned task fixtures produced identical bytes within each build.

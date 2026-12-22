@@ -777,7 +777,7 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   suffix, role, rank, width = contracts[task]
   if not cls.endswith(suffix):
     return "mismatch"
-  incomplete = width is None
+  incomplete = width is None or (task == "reranker" and labels is None)
   for trace in traces:
     # A pooled vector or classification score has no sequence axis. Validate
     # the original token and mask tensors even when the output width agrees.

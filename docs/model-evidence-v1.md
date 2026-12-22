@@ -352,11 +352,14 @@ task description and the pooling declaration at the same revision.
 For sequence classifiers, the loader checks the original `num_labels`,
 legacy `_num_labels`, `id2label` and `label2id` declarations before constructing
 the selected local configuration. The verifier reconciles them independently
-when a classifier or reranker is requested. Supplied counts must agree.
+when a classifier or reranker is requested. Supplied counts must be positive
+integers and agree. An explicit null count is invalid.
 Indices cover zero through the number of labels minus one, using integers
-or their canonical decimal strings. Two maps must be inverses. A missing
-classifier width stays unknown. A reranker requires a single score and cannot
-override a declared multi-class width. Shape checks establish no ranking quality.
+or their canonical decimal strings. Two maps must be inverses. Only
+`num_labels` and `id2label` directly specify the width. Auxiliary fields
+alone leave it unknown even when the observed size agrees with a default.
+A reranker additionally requires a single score. Shape checks establish
+no ranking quality.
 
 A locked task applies even when the CLI omits `--task`. A different request,
 an incompatible class, a different pooling mode or a wrong output fails

@@ -634,6 +634,47 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
+def _trace_conditions(graph: GraphIR) -> dict:
+  return {
+    "config_sha256": graph.model.config_sha256,
+    "component": graph.model.component,
+    "mode": graph.trace.mode,
+    "granularity": graph.trace.granularity,
+    "batch_size": graph.trace.batch_size,
+    "seq_len": graph.trace.seq_len,
+    "cache_len": graph.trace.cache_len,
+    "fold_layers": graph.trace.fold_layers,
+    "dtype": graph.model.dtype,
+  }
+
+
+def sdpa_work(graph: GraphIR) -> dict:
+  """Report matched dense attention work separately from explicit operators."""
+  counts = {"match": 0, "mismatch": 0, "unknown": 0}
+  traced: Counter[str] = Counter()
+  expanded: Counter[str] = Counter()
+  rows = []
+  for node in graph.nodes:
+    if node.kind != "op" or node.op != "aten.scaled_dot_product_attention.default":
+      continue
+    recorded = node.flops if "flops" in node.model_fields_set else None
+    row = arithmetic.sdpa(node)
+    row.update(node_id=node.id, recorded_flops=recorded)
+    counts[row["status"]] += 1
+    if row["status"] == "match" and node.repeat_count:
+      row["expanded"] = {k: v * node.repeat_count for k, v in row["traced"].items()}
+      traced.update(row["traced"])
+      expanded.update(row["expanded"])
+    rows.append(row)
+  return {
+    **_trace_conditions(graph),
+    "counts": counts,
+    "traced": dict(traced),
+    "expanded": dict(expanded),
+    "rows": rows,
+  }
+
+
 def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   operations = arithmetic.ELEMENTWISE
   if not elementwise_only:
@@ -675,15 +716,7 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
       row.update(traced_other=other, expanded_other=scaled)
     rows.append(row)
   report = {
-    "config_sha256": graph.model.config_sha256,
-    "component": graph.model.component,
-    "mode": graph.trace.mode,
-    "granularity": graph.trace.granularity,
-    "batch_size": graph.trace.batch_size,
-    "seq_len": graph.trace.seq_len,
-    "cache_len": graph.trace.cache_len,
-    "fold_layers": graph.trace.fold_layers,
-    "dtype": graph.model.dtype,
+    **_trace_conditions(graph),
     "counts": counts,
     "traced_subtotal": traced,
     "expanded_subtotal": expanded,

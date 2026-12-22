@@ -7,6 +7,96 @@ from llm_dag_tracer import GraphIR, trace_nn_module, verify
 
 
 @pytest.fixture(scope="module")
+def attention():
+  class Attention(torch.nn.Module):
+    def forward(self, q, k, v, mask):
+      sdpa = torch.nn.functional.scaled_dot_product_attention
+      return (
+        sdpa(q, k, v, mask),
+        sdpa(q, k, v, mask.bool(), scale=1.0),
+        sdpa(q, k, v, is_causal=True),
+        sdpa(q, k[:, :1], v[:, :1], enable_gqa=True),
+      )
+
+  args = (
+    torch.zeros(1, 2, 3, 4),
+    torch.zeros(1, 2, 5, 4),
+    torch.zeros(1, 2, 5, 6),
+    torch.ones(3, 5),
+  )
+  assert all(list(out.shape) == [1, 2, 3, 6] for out in Attention()(*args))
+  with torch.device("meta"):
+    return trace_nn_module(Attention(), tuple(x.to("meta") for x in args), model_id="sdpa")
+
+
+def test_sdpa_work(attention):
+  graph = attention.model_copy(deep=True)
+  nodes = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  assert len(nodes) == 4
+  nodes[0].repeat_count = 3
+  before = graph.model_dump_json()
+  report = verify.sdpa_work(graph)
+  assert graph.model_dump_json() == before
+  assert report["counts"] == {"match": 4, "mismatch": 0, "unknown": 0}
+  # 30 scores, six softmax groups. Only the first mask adds a floating bias.
+  assert [row["traced"]["scalar_flops"] for row in report["rows"]] == [144, 84, 114, 114]
+  assert report["traced"] == {
+    "matrix_flops": 2400,
+    "scalar_flops": 456,
+    "exp": 120,
+    "comparisons": 96,
+  }
+  assert report["expanded"] == {
+    "matrix_flops": 3600,
+    "scalar_flops": 744,
+    "exp": 180,
+    "comparisons": 144,
+  }
+  assert all(row["recorded_flops"] == 600 for row in report["rows"])
+  assert not any("attention" in row["op"] for row in verify.operator_work(graph)["rows"])
+
+
+def test_sdpa_work_conflicts_and_unknowns(attention):
+  raw = attention.model_dump()
+  node = next(n for n in raw["nodes"] if n["op"] == "aten.scaled_dot_product_attention.default")
+  q, k, v, mask = node["inputs"]
+  (out,) = node["outputs"]
+  for candidate in (
+    dict(node, flops=0),
+    dict(node, flops=601),
+    dict(node, outputs=[dict(out, shape=[1, 2, 3, 4])]),
+    dict(node, outputs=[dict(out, dtype="float16")]),
+    dict(node, inputs=[q, k, dict(v, shape=[1, 2, 4, 6]), mask]),
+    dict(node, inputs=[q, dict(k, dtype="float16"), v, mask]),
+    dict(node, inputs=[q, k, v, dict(mask, shape=[3, 6])]),
+    dict(node, inputs=[q, k, v, dict(mask, dtype="int32")]),
+  ):
+    report = verify.sdpa_work(GraphIR.model_validate(dict(raw, nodes=[candidate])))
+    (row,) = report["rows"]
+    assert row["status"] == "mismatch" and row["reason"]
+    assert not report["expanded"] and not report["traced"]
+  for candidate in (
+    *({key: val for key, val in node.items() if key != field} for field in ("flops", "attrs")),
+    dict(node, repeat_count=0),
+    dict(node, inputs=[q, k]),
+    dict(node, inputs=[q, k, dict(v, shape=[1, 1, 5, 6])]),
+    dict(node, inputs=[dict(q, shape=[2, 2, 3, 4]), k, v]),
+    dict(node, outputs=[]),
+    dict(node, inputs=[dict(q, shape=[1, 2, -1, 4]), k, v]),
+    dict(node, inputs=[q, k, v], attrs={"arg_4": "0.2"}),
+    dict(node, attrs={"scale": "1e999"}),
+    dict(node, attrs={"scale": "true"}),
+    dict(node, attrs={"arg_5": "True"}),
+    dict(node, attrs={"other": "1"}),
+    dict(node, attrs={"enable_gqa": "yes"}),
+  ):
+    report = verify.sdpa_work(GraphIR.model_validate(dict(raw, nodes=[candidate])))
+    (row,) = report["rows"]
+    assert row["status"] == "unknown" and row["reason"]
+    assert not report["expanded"] and not report["traced"]
+
+
+@pytest.fixture(scope="module")
 def reductions():
   class Reductions(torch.nn.Module):
     def forward(self, x, mask):

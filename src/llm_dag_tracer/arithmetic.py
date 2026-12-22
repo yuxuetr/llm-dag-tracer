@@ -170,6 +170,84 @@ def _nonlinear(
   raise ValueError("unsupported nonlinear operation")
 
 
+def sdpa(node: OpNode) -> dict:
+  """Compare a fused SDPA counter with a dense reference on static B,H,L,D tensors."""
+  if "flops" not in node.model_fields_set or "attrs" not in node.model_fields_set:
+    return {"status": "unknown", "reason": "missing_observation"}
+  if not node.repeat_count or node.repeat_count < 0:
+    return {"status": "unknown", "reason": "invalid_repeat"}
+  if len(node.inputs) not in (3, 4) or len(node.outputs) != 1:
+    return {"status": "unknown", "reason": "invalid_arity"}
+  q, k, v = node.inputs[:3]
+  mask = node.inputs[3] if len(node.inputs) == 4 else None
+  (out,) = node.outputs
+  if any(len(t.shape) != 4 for t in (q, k, v)) or any(
+    d <= 0 for t in [*node.inputs, out] for d in t.shape
+  ):
+    return {"status": "unknown", "reason": "unsupported_shape"}
+  if q.dtype not in ("float64", "float32", "float16", "bfloat16"):
+    return {"status": "unknown", "reason": "unsupported_dtype"}
+  b, heads, queries, width = q.shape
+  batch, kv_heads, keys, key_width = k.shape
+  if width != key_width or keys != v.shape[2]:
+    return {"status": "mismatch", "reason": "qkv_shape"}
+  if b != batch or k.shape[:2] != v.shape[:2]:
+    return {"status": "unknown", "reason": "implicit_broadcast"}
+  if q.dtype != k.dtype or q.dtype != v.dtype:
+    return {"status": "mismatch", "reason": "qkv_dtype"}
+  attrs = node.attrs.copy()
+  try:
+    gqa = _boolean(attrs.pop("enable_gqa", "False"))
+    causal = _boolean(attrs.pop("arg_5", "False"))
+    dropout = read_json_unique(attrs.pop("arg_4", "0"))
+    scale = read_json_unique(attrs.pop("scale")) if "scale" in attrs else None
+    if type(dropout) not in (float, int) or dropout != 0 or attrs or (causal and mask):
+      return {"status": "unknown", "reason": "unsupported_attributes"}
+    if "scale" in node.attrs and type(scale) not in (float, int):
+      return {"status": "unknown", "reason": "invalid_scale"}
+    if heads != kv_heads and not gqa:
+      return {"status": "unknown", "reason": "implicit_head_broadcast"}
+    if heads % kv_heads:
+      return {"status": "mismatch", "reason": "grouped_heads"}
+    if mask:
+      if mask.dtype not in ("bool", "float32", q.dtype):
+        return {"status": "mismatch", "reason": "mask_dtype"}
+      if not 2 <= len(mask.shape) <= 4:
+        return {"status": "unknown", "reason": "mask_rank"}
+      scores = [b, heads, queries, keys]
+      if any(d not in (1, s) for d, s in zip(reversed(mask.shape), reversed(scores))):
+        return {"status": "mismatch", "reason": "mask_shape"}
+    tensors = [torch.empty(t.shape, device="meta", dtype=_dtype(t.dtype)) for t in node.inputs]
+    result = torch.nn.functional.scaled_dot_product_attention(
+      tensors[0],
+      tensors[1],
+      tensors[2],
+      tensors[3] if mask else None,
+      is_causal=causal,
+      scale=scale,
+      enable_gqa=gqa,
+    )
+  except (RuntimeError, TypeError, ValueError, OverflowError, IndexError, RecursionError):
+    return {"status": "unknown", "reason": "unsupported_replay"}
+  if list(result.shape) != out.shape or normalize_dtype(result.dtype) != out.dtype:
+    return {"status": "mismatch", "reason": "output_mismatch"}
+  groups = b * heads * queries
+  n = groups * keys
+  matrix = 2 * n * (width + v.shape[-1])
+  if matrix != node.flops:
+    return {"status": "mismatch", "reason": "matrix_flops", "expected_flops": matrix}
+  # Count one scale per score unless it is unity, and one add for a floating mask.
+  scaled = scale != 1 if scale is not None else width != 1
+  bias = mask is not None and mask.dtype != "bool"
+  work = {
+    "matrix_flops": matrix,
+    "scalar_flops": (3 + scaled + bias) * n - groups,
+    "exp": n,
+    "comparisons": n - groups,
+  }
+  return {"status": "match", "traced": work}
+
+
 def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
   """Return scalar FLOPs and other work by unit, or a reason to omit the node."""
   # GraphIR defaults an omitted legacy counter to zero.

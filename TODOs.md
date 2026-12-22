@@ -668,6 +668,31 @@ remain visible. Do not edit cards, publish, or change site verification flags.
 
 - [x] **T228** *(DONE)* Exercise the public reader with supported and incompatible versions, absent decode evidence and partial compute coverage. Document the third-party workflow and run an offline release rehearsal without publishing. — Both release readers agreed on 1.0 and 1.1 decode profiles, including partial coverage, and rejected unsupported versions and a valid prefill-only query. Each build passed 379 tests with 19 reviewed warnings. All 54 public reports passed native validation.
 
+## P37 — Verify dimensions in the correct config scope
+
+**Progress** — **0/4 engine tasks complete** (T229–T232).
+
+### Design for the current version
+
+The locked and source Transformers builds both accepted a zero decoder
+depth for BART, Whisper and T5. Metadata then reported an encoder depth
+for that decoder. BLOOM with hidden_size 64 and n_embed 96 built a width
+of 96 attributed to the 64 declaration. In a Qwen2-Audio probe the
+verifier missed four declared encoder fields. A width of 64 and four
+attention heads should independently give 16 channels per head.
+
+Check raw values before framework normalization and effective dimensions
+before folding. Limit equivalence to aliases consumed by the selected
+config class. Preserve nullable defaults, distinct encoder and decoder
+settings, valid per-stage arrays and the existing dtype precedence.
+Use raw config paths for independent comparisons. Keep the two public
+schemas, the existing 27-report baseline and external cards unchanged.
+
+- [ ] **T229** *(TODO)* Reject invalid encoder and decoder dimensions before folding. Test raw inputs, nested audio, preconstructed configs, asymmetric stacks and nullable T5 defaults.
+- [ ] **T230** *(TODO)* Reject conflicting dimension aliases in one config scope. Exercise GPT-2, BLOOM, nested towers, equal values, unrelated fields and independent conflict diagnostics.
+- [ ] **T231** *(TODO)* Verify audio tower declarations and isolate stack-specific decoder expectations. Test missing declarations, conflicting scopes, a changed observation and exact source paths.
+- [ ] **T232** *(TODO)* Replay a pinned Omni audio export through the native reader and independent checks. Test field mutations and losses. Compare both full suites, warning origins, existing native reports and cross-build drift. Document the boundaries.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

@@ -589,7 +589,7 @@ unknowns and never promote a partial graph based on a subtotal.
 
 ## P29 — Check reductions, normalization and activation work
 
-**Progress** — **2/4 engine tasks complete** (T219–T222).
+**Progress** — **3/4 engine tasks complete** (T219–T222).
 
 **Design for the current version.** Both sets of 31 traces contain 138
 sums, 71 means, nine cumulative sums and 56 LayerNorm calls with zero
@@ -610,7 +610,7 @@ coverage. These formula counts do not predict hardware instructions.
 
 - [x] **T219** *(DONE)* Check sums, means and cumulative sums on meta. Test axes, keepdim, explicit dtypes, integral output, empty groups, repeats, contradictory evidence and add/multiply compatibility. — Seven targeted tests passed per build. All 218 reductions were classified per build, including seven integral scans. All 62 existing add/multiply reports retained their original bytes.
 - [x] **T220** *(DONE)* Check LayerNorm, L2 norms, squares, cubes, reciprocal square roots, softmax and explicit activations. Separate arithmetic, comparisons and special functions. Check real exports and invalid observations. — Both builds passed 82 tests. The replay checked 298 and 295 additional nodes respectively. Eager execution rejected an integral LayerNorm bias accepted by meta, now independently guarded.
-- [ ] **T221** *(TODO)* Expose the wider report through the Python CLI. Check default files, independent saved-graph replay and folded versus full-depth totals for both modes and multiple components.
+- [x] **T221** *(DONE)* Expose the wider report through the Python CLI. Check default files, independent saved-graph replay and folded versus full-depth totals for both modes and multiple components. — Qwen2 and Whisper passed both builds, including saved graph replay and compact output. Full-depth Qwen3-8B confirmed 36,419,912 prefill and 4,552,489 decode scalar FLOPs in scope, with separate matching special function counts.
 - [ ] **T222** *(TODO)* Cross-check the public traces against independent formulas on both builds, test a bad observation, replay all offline tests and compare native reports. Publish conventions, examples and limits.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

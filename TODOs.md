@@ -801,7 +801,7 @@ changes. No card, site flag, schema or deployment changes.
 
 ## P43 — Type-check upstream reference tests
 
-**Progress** — **0/2 engine tasks complete** (T245–T246).
+**Progress** — **1/2 engine tasks complete** (T245–T246).
 
 ### Design for the current version
 
@@ -812,7 +812,7 @@ Use the official configuration and named PyTorch accessors to verify
 module roles, parameters and shapes. Keep the assertions independent
 of tracer internals. No type suppressions or looser comparisons.
 
-- [ ] **T245** *(TODO)* Require optional inventories, config classes, cache summaries and checkpoint evidence at the point of use. Check the affected tests and remaining diagnostics in both environments.
+- [x] **T245** *(DONE)* Require optional inventories, config classes, cache summaries and checkpoint evidence at the point of use. Check the affected tests and remaining diagnostics in both environments. — Both builds passed 42 targeted tests. Pyright dropped from 110 to 51 errors, with no optional member or optional call errors left.
 - [ ] **T246** *(TODO)* Resolve dynamic module and configuration access. Verify zero Pyright errors on all eight files, full offline tests, warning origins and unchanged native evidence in both environments.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

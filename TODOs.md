@@ -470,7 +470,7 @@ The public verifier already accepts required fields. The Atlas consumer currentl
 
 ## P21–P24 — Verify source, component and operator boundaries
 
-**Progress** — **5/6 engine tasks complete** (T200–T205), **0/5 external tasks complete** (A26–A30).
+**Progress** — **6/6 engine tasks complete** (T200–T205), **0/5 external tasks complete** (A26–A30).
 
 **Design for the current version.** Keep GraphIR v1 and Model Evidence 1.1. A local
 archive proves bytes against a lock. A separately resolved repository can also
@@ -491,7 +491,7 @@ and capture paths out of the public repository.
 - [x] **T202** *(DONE)* Reconcile token embeddings, output projection and tying against official meta parents for Qwen2.5-VL and Whisper. Detect equal-total role swaps and missing observations without counting a parent head as a traced component. — 22 focused tests per build. A conserved 1,245,708,288-parameter VL swap passed structural validation and failed the independent inventory. Whisper tied/untied controls rejected 64 misplaced parameters and inverted identities.
 - [x] **T203** *(DONE)* Follow dense attention through the output projection and adjacent residual blocks. Reject same-shape bypasses and cross-layer rewiring. Preserve node-renumbering invariance and unsupported opaque paths. — Both builds passed 22 graph tests and five real dense traces each. Detected a projection using the previous layer, a Q bypass and two disconnected joins. Tied Qwen2.5 lookup survived LM-head aliasing.
 - [x] **T204** *(DONE)* Separate known shape-only operators from unmeasured arithmetic in FLOPs coverage. Require explicit measurements, repeat counts and static dimensions. Test a complete matrix/view trace and incomplete variants. Measure real gaps before expanding counting conventions. — 23 native tests passed. Matrix/view complete, absent counters, unknown op and dynamic shapes partial. Across 16 multimodal traces per build, 2,766/2,781 layout nodes were identifiable. 3,568/3,566 other zero counters keep all 16 partial.
-- [ ] **T205** *(TODO)* Replay the 27 public reports on both builds through the native reader and independent checks. Record field mutations, identity controls, operator gaps and any framework drift. Require a nonzero exit for a deliberately broken input.
+- [x] **T205** *(DONE)* Replay the 27 public reports on both builds through the native reader and independent checks. Record field mutations, identity controls, operator gaps and any framework drift. Require a nonzero exit for a deliberately broken input. — 325 Python tests per build, 44 pure and 82 CLI Rust tests. Read 54 reports and detected 323 mutations and 266 losses per build. Ten expected differences only. Wrong revision exited 2 and altered width exited 1.
 
 ### P22–P24 · External · Apply verified capabilities in order
 

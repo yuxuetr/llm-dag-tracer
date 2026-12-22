@@ -11,12 +11,11 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
+from llm_dag_tracer import arithmetic
 from llm_dag_tracer.schema import (
   GraphIR,
-  OpNode,
   check_config_scalars,
   declared_label_count,
-  normalize_dtype,
   read_json_unique,
 )
 
@@ -634,76 +633,14 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
-def _elementwise_count(node: OpNode) -> tuple[int | None, str]:
-  """Return a contribution and its classification, or a reason to omit it."""
-  import torch
-
-  # GraphIR defaults an omitted legacy counter to zero.
-  if "flops" not in node.model_fields_set or node.flops < 0:
-    return None, "missing_or_invalid_counter"
-  if node.flops:
-    return None, "already_counted"
-  if node.repeat_count is None or node.repeat_count <= 0:
-    return None, "missing_or_invalid_repeat"
-  if len(node.inputs) not in (1, 2) or len(node.outputs) != 1:
-    return None, "invalid_arity"
-  attrs = node.attrs.copy()
-  if node.op == "aten.add.Tensor" and attrs.pop("alpha", "1") not in ("1", "1.0"):
-    return None, "unsupported_attributes"
-  scalar = None
-  if len(node.inputs) == 1:
-    try:
-      scalar = read_json_unique(attrs.pop("arg_1", ""))
-    except ValueError:
-      return None, "invalid_scalar"
-    if type(scalar) not in (int, float):
-      return None, "invalid_scalar"
-  if attrs or "attrs" not in node.model_fields_set:
-    return None, "unsupported_attributes"
-
-  supported = {
-    "float64",
-    "float32",
-    "float16",
-    "bfloat16",
-    "int64",
-    "int32",
-    "int16",
-    "int8",
-    "uint8",
-    "bool",
-  }
-  tensors = [*node.inputs, *node.outputs]
-  if any(d < 0 for t in tensors for d in t.shape):
-    return None, "dynamic_shape"
-  if any(t.dtype not in supported for t in tensors):
-    return None, "unsupported_dtype"
-  # Meta execution checks broadcasting and promotion, including rank-zero tensors.
-  try:
-    operands = [
-      torch.empty(t.shape, device="meta", dtype=getattr(torch, t.dtype)) for t in node.inputs
-    ]
-    operation = torch.add if node.op == "aten.add.Tensor" else torch.mul
-    result = operation(operands[0], operands[1] if scalar is None else scalar)
-  except (RuntimeError, TypeError, ValueError, OverflowError):
-    return None, "invalid_operands"
-  output = node.outputs[0]
-  if list(result.shape) != output.shape or normalize_dtype(result.dtype) != output.dtype:
-    return None, "output_mismatch"
-  if not result.is_floating_point():
-    return 0, "non_floating"
-  return result.numel(), "counted"
-
-
-def elementwise_flops(graph: GraphIR) -> dict:
-  """Audit explicit ATen additions and products separately from the MAC counters."""
+def _operator_report(graph: GraphIR, operations: set[str]) -> dict:
   counts = {"counted": 0, "non_floating": 0, "unknown": 0, "already_counted": 0}
   rows = []
   traced = expanded = 0
   for node in graph.nodes:
-    if node.kind != "op" or node.op not in ("aten.add.Tensor", "aten.mul.Tensor"):
+    if node.kind != "op" or node.op not in operations:
       continue
-    value, reason = _elementwise_count(node)
+    value, reason = arithmetic.count(node)
     status = reason if reason in counts else "unknown"
     counts[status] += 1
     total = None
@@ -736,6 +673,16 @@ def elementwise_flops(graph: GraphIR) -> dict:
     "expanded_subtotal": expanded,
     "rows": rows,
   }
+
+
+def elementwise_flops(graph: GraphIR) -> dict:
+  """Audit explicit ATen additions and products separately from the MAC counters."""
+  return _operator_report(graph, arithmetic.ELEMENTWISE)
+
+
+def operator_work(graph: GraphIR) -> dict:
+  """Audit visible arithmetic, including explicit additions and products."""
+  return _operator_report(graph, arithmetic.ELEMENTWISE | arithmetic.REDUCTIONS)
 
 
 def compare_flops(reference: dict, component: dict, mode: str) -> dict:

@@ -681,6 +681,106 @@ def test_tying_requires_a_measured_pair_even_when_declared(pair):
   assert check()["failures"] == ["field:tie_word_embeddings"]
 
 
+@pytest.fixture(scope="module")
+def arithmetic_graph():
+  import torch
+  from torch.utils.flop_counter import FlopCounterMode
+
+  from llm_dag_tracer import trace_nn_module
+
+  class Arithmetic(torch.nn.Module):
+    def forward(self, x, y, mask):
+      s = x + y
+      return s * mask, s + 1.5, 2 * x, mask * mask, torch.add(s, x, alpha=2), s @ s.mT
+
+  args = (
+    torch.ones(2, 1),
+    torch.ones(1, 3, dtype=torch.bfloat16),
+    torch.ones(2, 1, dtype=torch.int64),
+  )
+  module = Arithmetic()
+  with FlopCounterMode(display=False) as counter:
+    module(*args)
+  graph = trace_nn_module(module, tuple(t.to("meta") for t in args), model_id="arithmetic")
+  assert graph.summary.full_flops == counter.get_total_flops() == 2 * 2 * 2 * 3
+  return graph
+
+
+def test_elementwise_flops_preserves_mac_measurements(arithmetic_graph):
+  graph = arithmetic_graph
+  before = graph.model_dump_json()
+  result = verify.elementwise_flops(graph)
+  assert graph.model_dump_json() == before
+  assert result["counts"] == {"counted": 4, "non_floating": 1, "unknown": 1, "already_counted": 0}
+  assert result["traced_subtotal"] == result["expanded_subtotal"] == 6 + 6 + 6 + 2
+  rows = result["rows"]
+  assert [row["traced_flops"] for row in rows] == [6, 6, 6, 2, 0, None]
+  assert rows[-1]["reason"] == "unsupported_attributes"
+  assert [row["node_id"] for row in rows] == [
+    n.id for n in graph.nodes if n.op in ("aten.add.Tensor", "aten.mul.Tensor")
+  ]
+  assert all(row["op"] in ("aten.add.Tensor", "aten.mul.Tensor") for row in rows)
+
+
+def test_elementwise_flops_handles_repeats_scalars_and_empty_tensors(arithmetic_graph):
+  graph = arithmetic_graph.model_copy(deep=True)
+  add = next(n for n in graph.nodes if n.op == "aten.add.Tensor")
+  graph.nodes = [add]
+  add.repeat_count = 4
+  add.attrs["alpha"] = "1.0"
+  result = verify.elementwise_flops(graph)
+  assert result["traced_subtotal"] == 6 and result["expanded_subtotal"] == 24
+  assert result["rows"][0]["expanded_flops"] == 24
+  add.inputs[0].shape = [0, 1]
+  add.outputs[0].shape = [0, 3]
+  row = verify.elementwise_flops(graph)["rows"][0]
+  assert row["status"] == "counted" and row["expanded_flops"] == 0
+  for tensor in (*add.inputs, *add.outputs):
+    tensor.shape = []
+  assert verify.elementwise_flops(graph)["expanded_subtotal"] == 4
+  add.flops = 1
+  result = verify.elementwise_flops(graph)
+  assert result["counts"]["already_counted"] == 1 and result["traced_subtotal"] == 0
+
+
+def test_elementwise_flops_fails_closed_on_incomplete_evidence(arithmetic_graph):
+  from llm_dag_tracer import GraphIR
+
+  raw = arithmetic_graph.model_dump()
+  add = next(n for n in raw["nodes"] if n["op"] == "aten.add.Tensor")
+  x, y = add["inputs"]
+  (out,) = add["outputs"]
+  candidates = [
+    {k: v for k, v in add.items() if k != "flops"},
+    {k: v for k, v in add.items() if k != "attrs"},
+    dict(add, flops=-1),
+    dict(add, repeat_count=None),
+    dict(add, repeat_count=0),
+    dict(add, inputs=[]),
+    dict(add, inputs=[x]),
+    dict(add, inputs=[x, y, y]),
+    dict(add, inputs=[dict(x, shape=[-1, 1]), y]),
+    dict(add, inputs=[dict(x, shape=[2, 2]), y]),
+    dict(add, inputs=[dict(x, dtype="complex64"), y]),
+    dict(add, inputs=[dict(x, dtype="unknown"), y]),
+    dict(add, outputs=[]),
+    dict(add, outputs=[out, out]),
+    dict(add, outputs=[dict(out, shape=[-1, 3])]),
+    dict(add, outputs=[dict(out, shape=[3, 2])]),
+    dict(add, outputs=[dict(out, dtype="bfloat16")]),
+    dict(add, attrs={"arg_1": "2"}),
+  ]
+  for literal in ("...", "NaN", "1e400", "true", "[1]", "null"):
+    candidates.append(dict(add, inputs=[x], outputs=[x], attrs={"arg_1": literal}))
+  for candidate in candidates:
+    graph = GraphIR.model_validate(dict(raw, nodes=[candidate]))
+    result = verify.elementwise_flops(graph)
+    assert result["counts"]["unknown"] == 1, candidate
+    assert result["traced_subtotal"] == result["expanded_subtotal"] == 0
+    (row,) = result["rows"]
+    assert row["reason"] and row["traced_flops"] is None and row["expanded_flops"] is None
+
+
 def test_flops_requires_same_task_and_execution_contract():
   settings = {
     "mode": "prefill",

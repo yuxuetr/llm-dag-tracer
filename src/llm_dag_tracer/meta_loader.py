@@ -411,13 +411,16 @@ def _check_dimensions(data: dict[str, Any], aliases: dict[str, str], prefix: str
         raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
 
 
+_TEXT_CONFIG_KEYS = ("text_config", "language_config", "llm_config")
+
+
 def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
   _check_dimensions(data, getattr(cls, "attribute_map", {}), prefix)
   check_config_scalars(data, prefix)
   names = _iter_mapping_class_names(data.get("architectures"))
   if any(name.endswith("ForSequenceClassification") for name in names):
     declared_label_count(data, prefix)
-  for key in ("thinker_config", "vlm_config", "text_config", "vision_config", "audio_config"):
+  for key in ("thinker_config", "vlm_config", *_TEXT_CONFIG_KEYS, "vision_config", "audio_config"):
     child = data.get(key)
     if isinstance(child, dict):
       family = child.get("model_type")
@@ -453,7 +456,10 @@ def _inline_vla_config(data: dict[str, Any], model_type: str) -> PretrainedConfi
   """Use only recognized embedded backbones when the parent has no local class."""
   sub_objs: dict[str, PretrainedConfig] = {}
   skipped: list[str] = []
-  for key in ("text_config", "vision_config", "audio_config", "dit_config"):
+  # The aliases describe one tower. Never substitute a lower-priority
+  # backbone when the declared primary class is unsupported.
+  text_key = next((k for k in _TEXT_CONFIG_KEYS if isinstance(data.get(k), dict)), "text_config")
+  for key in (text_key, "vision_config", "audio_config", "dit_config"):
     if key not in data:
       continue
     sub = data[key]
@@ -875,7 +881,7 @@ def list_traceable_components(root_config: PretrainedConfig) -> list[str]:
     return ["audio_encoder", "audio_decoder"]
 
   multi: list[str] = []
-  for attr in ("text_config", "language_config", "llm_config"):
+  for attr in _TEXT_CONFIG_KEYS:
     if _find_nested_subconfig(root_config, attr) is not None:
       multi.append("text")
       break
@@ -1000,7 +1006,7 @@ def select_component_config(
       vis_sub = _find_nested_subconfig(root_config, "vision_config")
       if vis_sub is not None:
         return _inherit_root_dtype(vis_sub, root_config), "vision"
-    for attr in ("text_config", "language_config", "llm_config"):
+    for attr in _TEXT_CONFIG_KEYS:
       sub = _find_nested_subconfig(root_config, attr)
       if sub is not None:
         return _inherit_root_dtype(sub, root_config), "text"
@@ -2130,13 +2136,19 @@ def _config_sources(
   if raw is not None and root is not None and type(root) is not type(cfg):
     # Select an unambiguous nested scope. Never attribute a child default to a sibling.
     matches = []
+    legacy = {"unlimited_ocr": "language_config", "nemotron_h_omni": "llm_config"}
     for container in ("", "thinker_config", "vlm_config"):
       obj = getattr(root, container, None) if container else root
       data = raw.get(container) if container else raw
       if not isinstance(obj, PretrainedConfig) or not isinstance(data, dict):
         continue
+      # These framework configs consume the old key in __post_init__.
+      # Keep the original source path even after the attribute is renamed.
       for name, sub in data.items():
-        if isinstance(sub, dict) and type(vars(obj).get(name)) is type(cfg):
+        attr = name
+        if name == legacy.get(obj.model_type) and data.get("text_config") is None:
+          attr = "text_config"
+        if isinstance(sub, dict) and type(vars(obj).get(attr)) is type(cfg):
           matches.append((f"{container + '.' if container else ''}{name}.", sub))
     prefix, raw = matches[0] if len(matches) == 1 else ("", None)
 

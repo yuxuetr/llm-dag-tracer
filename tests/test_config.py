@@ -84,6 +84,56 @@ def test_inline_components_partial_discovery_without_remote_code(tmp_path: Path)
   assert original == data
 
 
+@pytest.mark.parametrize("key", ["language_config", "llm_config"])
+def test_inline_text_aliases_preserve_declarations(key):
+  text = {
+    "model_type": "bert",
+    "architectures": ["BertForSequenceClassification"],
+    "hidden_size": 16,
+    "num_attention_heads": 2,
+    "intermediate_size": 32,
+    "num_hidden_layers": 1,
+    "num_labels": 3,
+  }
+  data = {"model_type": "custom_vla", key: text, "hidden_size": 77}
+  assert discover_components(data)["components"] == ["text"]
+  prepared = prepare_meta_model(data)
+  assert prepared.wrapper.m.classifier.weight.shape == (3, 16)
+  assert prepared.metadata.config_sources["hidden_size"] == f"declared:{key}.hidden_size"
+  primary = prepare_meta_model({**data, "text_config": {**text, "hidden_size": 32}})
+  assert primary.metadata.hidden_size == 32
+  assert primary.metadata.config_sources["hidden_size"] == "declared:text_config.hidden_size"
+  with pytest.raises(ValueError, match="no recognized inline components"):
+    load_config({**data, "text_config": {"model_type": "unsupported_text"}})
+  text["id2label"] = {"0": "score"}
+  with pytest.raises(ValueError, match="id2label"):
+    load_config_json(json.dumps(data))
+
+
+def test_nested_text_alias_checked_before_framework_normalization():
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+  from llm_dag_tracer.meta_loader import build_model_metadata, select_component_config
+
+  for family, key in (("nemotron_h_omni", "llm_config"), ("unlimited_ocr", "language_config")):
+    raw = {"model_type": family, key: {"hidden_size": 640}}
+    if family not in CONFIG_MAPPING:
+      # Without the parent class there is no declared inline model type.
+      with pytest.raises(ValueError, match="no recognized inline components"):
+        load_config(raw)
+      continue
+    if family == "nemotron_h_omni":
+      raw[key]["model_type"] = "bert"
+    root, _ = load_config(raw)
+    text, component = select_component_config(root)
+    meta = build_model_metadata("sample", text, component, torch.float32, root, raw_config=raw)
+    assert meta.hidden_size == 640
+    assert meta.config_sources["hidden_size"] == f"declared:{key}.hidden_size"
+    raw[key]["hidden_size"] = True
+    with pytest.raises(ValueError, match=rf"{key}\.hidden_size"):
+      load_config(raw)
+
+
 def test_invalid_builtin_cannot_be_downgraded_to_inline_fallback() -> None:
   data = {
     "model_type": "qwen3",

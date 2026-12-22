@@ -73,6 +73,26 @@ def test_component_scopes_and_alias_conflicts(pair):
   assert vision["vocab_size"]["status"] == "unknown"
 
 
+@pytest.mark.parametrize("key", ["text_config", "language_config", "llm_config"])
+@pytest.mark.parametrize("wrapper", ["thinker_config", "vlm_config"])
+def test_text_scope_follows_loader_lookup_order(pair, key, wrapper):
+  text, doc = pair
+  parent = {
+    "hidden_size": 77,
+    wrapper: {key: text, "vision_config": {"hidden_size": 21}},
+  }
+  width = fields((parent, doc))["hidden_size"]
+  assert width["status"] == "match"
+  assert width["source"] == f"/{wrapper}/{key}/hidden_size"
+  parent[key] = {"hidden_size": 123}
+  width = fields((parent, doc))["hidden_size"]
+  assert width["expected"] == 123
+  assert width["source"] == f"/{key}/hidden_size"
+  parent[wrapper]["text_config"] = text
+  if key != "text_config":
+    assert fields((parent, doc))["hidden_size"]["source"] == f"/{wrapper}/text_config/hidden_size"
+
+
 @pytest.mark.parametrize("component,depth,limit", [("text_encoder", 4, 1500), ("decoder", 36, 448)])
 def test_asymmetric_stacks(pair, component, depth, limit):
   _, doc = pair

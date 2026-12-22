@@ -102,11 +102,19 @@ def _row(
 
 
 def _config_scope(config: dict, component: str) -> tuple[dict, str]:
-  scope, prefix = config, ""
-  for key in ("thinker_config", "vlm_config", f"{component}_config"):
-    if isinstance(scope.get(key), dict):
-      scope, prefix = scope[key], f"{prefix}/{key}"
-  return scope, prefix
+  # The loader looks for each text key at the root and then in either
+  # wrapper before considering the next key. A sibling never selects scope.
+  keys = (
+    ("text_config", "language_config", "llm_config")
+    if component == "text"
+    else (f"{component}_config",)
+  )
+  for key in keys:
+    for wrapper in ("", "thinker_config", "vlm_config"):
+      parent = config.get(wrapper) if wrapper else config
+      if isinstance(parent, dict) and isinstance(parent.get(key), dict):
+        return parent[key], f"/{wrapper}/{key}" if wrapper else f"/{key}"
+  return config, ""
 
 
 def compare_config(config: dict, doc: dict, component: str) -> list[dict]:

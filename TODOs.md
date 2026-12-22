@@ -622,7 +622,7 @@ Retain that distinction when replaying saved observations.
 
 ## P30–P36 — Audit fused attention and extend independent checks
 
-**Progress** — **3/5 engine tasks complete** (T224–T228), **0/4 external tasks complete** (A31–A34).
+**Progress** — **4/5 engine tasks complete** (T224–T228), **0/4 external tasks complete** (A31–A34).
 
 ### Design for the current version
 
@@ -653,7 +653,7 @@ remain visible. Do not edit cards, publish, or change site verification flags.
 
 ### P31 · P0 · Static checking
 
-- [ ] **T227** *(TODO)* Clear the 29 verifier, eight conformance and three audio test Pyright errors without suppressions. Recheck the touched files, both offline suites, warning origins, native conformance and cross-build drift.
+- [x] **T227** *(DONE)* Clear the 29 verifier, eight conformance and three audio test Pyright errors without suppressions. Recheck the touched files, both offline suites, warning origins, native conformance and cross-build drift. — Pyright 1.1.414 reported zero errors on all seven files in both environments. Each passed 369 tests with the original 19 warnings. Both conformance summaries and all 54 reports stayed byte-identical.
 
 ### P32–P35 · External · Offline Atlas checks after P31
 

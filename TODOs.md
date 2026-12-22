@@ -505,7 +505,7 @@ and capture paths out of the public repository.
 
 ## P25 — Validate text task inputs and classifier declarations
 
-**Progress** — **2/3 engine tasks complete** (T206–T208).
+**Progress** — **3/3 engine tasks complete** (T206–T208).
 
 **Design for the current version.** On the pinned RoBERTa MNLI input, the
 strict CLI accepted a one-score reranker with three declared labels. The
@@ -519,7 +519,7 @@ and architecture-only verification. No changes to site data or deployment.
 
 - [x] **T206** *(DONE)* Check classifier label counts and indices against the original maps. Reject ambiguous or contradictory declarations before normalization and during verification. Keep a one-score reranker distinct from a multi-label head. Test raw JSON, mappings, local files and valid legacy configs. — All ten new tests failed on the previous behavior. Both builds passed 104 config and verifier tests, including the legacy MNLI map and an incompatible one-score reranker.
 - [x] **T207** *(DONE)* Check text prefill inputs against the declared batch and sequence axes and verify output geometry. Distinguish missing evidence from contradictory evidence. Exercise locked tasks, explicit requests and no-task controls. — 202 tests passed per build. In both CLIs, the original MNLI and architecture-only controls returned 0. All six altered task reports returned 1 with the affected task alone.
-- [ ] **T208** *(TODO)* Replay the pinned text tasks with native validation and independent input mutations on both framework builds. Run the full offline suite and compare the 27 reports. Document task scope, failure behavior and remaining limits.
+- [x] **T208** *(DONE)* Replay the pinned text tasks with native validation and independent input mutations on both framework builds. Run the full offline suite and compare the 27 reports. Document task scope, failure behavior and remaining limits. — 336 tests and 18 task mutations per build. Native validation accepted 54 reports with unchanged same-build bytes. Ten expected measurement differences only.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -4286,7 +4286,10 @@ def prepare_meta_model(
         if prefer_speech
         else (AutoModelForSeq2SeqLM, AutoModelForSpeechSeq2Seq, AutoModel)
       )
-      if traced_cfg.model_type in ("bart", "t5") and traced_cfg.architectures:
+      if (
+        traced_cfg.model_type in ("bart", "t5", "mt5", "umt5", "longt5")
+        and traced_cfg.architectures
+      ):
         from transformers.models.auto import modeling_auto as mappings
 
         mt = traced_cfg.model_type
@@ -4517,6 +4520,12 @@ def prepare_meta_model(
       "BartForConditionalGeneration",
       "T5Model",
       "T5ForConditionalGeneration",
+      "MT5Model",
+      "MT5ForConditionalGeneration",
+      "LongT5Model",
+      "LongT5ForConditionalGeneration",
+      "UMT5Model",
+      "UMT5ForConditionalGeneration",
       "WhisperForConditionalGeneration",
     ):
       parent_counts = _seq2seq_params(model, dec_subs, traced_count, full_count)

@@ -150,6 +150,25 @@ SOURCES = {
   ),
 }
 
+# Replayed separately to retain the original 27-report drift comparison.
+T5_VARIANTS = {
+  "mt5-small": (
+    "google/mt5-small",
+    "73fb5dbe4756edadc8fbe8c769b0a109493acf7a",
+    "b25aaf4603a85d703b28eec4e72ca8c768fca30d987b4a544f4f1d158ae4e1b5",
+  ),
+  "long-t5-local-base": (
+    "google/long-t5-local-base",
+    "495147576566a61d910384ed880fcefa6ec40b49",
+    "9a919649afe6e317ecc27f78af739f5883ccafdf6cb9342f9168de94b02f8b4f",
+  ),
+  "umt5-small": (
+    "google/umt5-small",
+    "8c63c2b77efbf8e41206a2c8d994846cc9392360",
+    "c7baef5f48de62da2b413477120bffafe9a248627a1a07c8e26f19f989386c27",
+  ),
+}
+
 # The embedding case covers the backbone only. Pooling is a separate pipeline stage.
 REFERENCES = [
   (
@@ -192,7 +211,7 @@ REFERENCES = [
 
 
 def public_config(name: str) -> dict:
-  repo, revision, digest = SOURCES[name]
+  repo, revision, digest = T5_VARIANTS[name] if name in T5_VARIANTS else SOURCES[name]
   raw = (FIXTURES / f"{name}.json").read_bytes()
   assert hashlib.sha256(raw).hexdigest() == digest, f"{repo}@{revision}"
   return json.loads(raw)
@@ -1021,6 +1040,16 @@ def test_folded_inventory_matches_every_upstream_layer(
   [
     ("bart-base", tf.BartModel, 139_420_416, 38_603_520, "last_hidden_state", 768),
     ("t5-small", tf.T5ForConditionalGeneration, 60_506_624, 16_449_536, "logits", 32_128),
+    ("mt5-small", tf.MT5ForConditionalGeneration, 172_119_424, 128_057_344, "logits", 250_112),
+    (
+      "long-t5-local-base",
+      tf.LongT5ForConditionalGeneration,
+      222_903_552,
+      24_674_304,
+      "logits",
+      32_128,
+    ),
+    ("umt5-small", tf.UMT5ForConditionalGeneration, 175_333_376, 131_268_608, "logits", 256_384),
   ],
 )
 def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> None:
@@ -1045,11 +1074,21 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
     for n, p in model.named_parameters(remove_duplicate=False)
     if p is model.get_encoder().embed_tokens.weight
   )
+  source = raw
+  if name == "umt5-small":
+    # This revision lacks a model_type. Only an explicit class resolves it.
+    assert "model_type" not in raw
+    with pytest.raises(ValueError, match="model_type"):
+      trace_components(raw, seq_len=8, enrich=False)
+    source = tf.UMT5Config.from_dict(raw.copy())
+  if name in T5_VARIANTS:
+    assert raw["tie_word_embeddings"] is False
+    assert model.lm_head.weight is model.get_encoder().embed_tokens.weight
   for fold in (True, False):
-    enc, dec = trace_components(raw, seq_len=8, fold_layers=fold, enrich=False)
+    enc, dec = trace_components(source, seq_len=8, fold_layers=fold, enrich=False)
     assert enc.model.resolved_class == (
-      "T5EncoderModel"
-      if cls is tf.T5ForConditionalGeneration
+      cls.__name__.replace("ForConditionalGeneration", "EncoderModel")
+      if cls is not tf.BartModel
       else type(model.get_encoder()).__name__
     )
     assert [(o.name, o.shape) for o in enc.outputs] == [
@@ -1061,6 +1100,7 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
     assert dec.summary.full_param_count == dec_count
     assert enc.summary.seq2seq_params is None
     counts = dec.summary.seq2seq_params
+    assert counts is not None
     assert counts.encoder == enc_count
     assert counts.decoder == dec_count
     assert counts.shared == shared
@@ -1070,6 +1110,33 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
     attributes = to_model_explorer_collection([enc, dec])["graphs"]
     assert "parent_unique_params" not in attributes[0]["groupNodeAttributes"][""]
     assert attributes[1]["groupNodeAttributes"][""]["parent_unique_params"] == str(unique)
+
+
+@pytest.mark.parametrize("cls", [tf.MT5Model, tf.LongT5Model, tf.UMT5Model])
+def test_t5_variant_decoder_requires_the_declared_parent(cls):
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  cfg = cls.config_class(
+    architectures=[cls.__name__],
+    d_model=32,
+    d_kv=8,
+    d_ff=64,
+    num_layers=3,
+    num_decoder_layers=2,
+    num_heads=4,
+    vocab_size=96,
+  )
+  with torch.device("meta"):
+    parent = cls(cfg)
+  graph = trace_model(cfg, component="decoder", seq_len=8, enrich=False)
+  assert graph.model.resolved_class == cls.__name__
+  assert [(t.name, t.shape) for t in graph.outputs] == [("last_hidden_state", [1, 8, 32])]
+  assert graph.summary.seq2seq_params is not None
+  assert graph.summary.seq2seq_params.unique == sum(p.numel() for p in parent.parameters())
+  cfg.architectures = ["T5ForConditionalGeneration"]
+  with pytest.raises(ValueError, match="T5ForConditionalGeneration"):
+    prepare_meta_model(cfg, component="decoder")
 
 
 def test_untied_seq2seq_parent_keeps_unused_and_equal_shape_weights() -> None:

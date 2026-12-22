@@ -769,6 +769,20 @@ def test_qwen_vl_merger_is_in_vision_count():
   assert result["tie_word_embeddings"] is False
   assert result["buffers"]["non_persistent_elements"] == 168
   assert result["buffer_status"] == "unknown"
+  assert result["role_status"] == "unknown"
+  text = components[0]["parameters"]
+  size = 1_245_708_288
+  assert result["token_embedding"] == size
+  text["breakdown"] = {"embedding": size, "output_head": 0}
+  assert verify.qwen_vl_inventory(cfg, doc)["role_status"] == "match"
+  text["breakdown"] = {"embedding": 0, "output_head": size}
+  swapped = verify.qwen_vl_inventory(cfg, doc)
+  assert swapped["role_status"] == swapped["status"] == "mismatch"
+  assert swapped["differences"] == {"text.embedding": -size, "text.output_head": size}
+  text["breakdown"] = {"embedding": size, "output_head": 0}
+  text["tie_word_embeddings"] = False
+  assert verify.qwen_vl_inventory(cfg, doc)["role_status"] == "mismatch"
+  del text["tie_word_embeddings"]
   components[1]["parameters"]["unique"] += result["projector"]
   bad = verify.qwen_vl_inventory(cfg, doc)
   assert bad["differences"] == {"vision.unique": result["projector"]}
@@ -806,6 +820,22 @@ def test_whisper_parent_and_head_inventory(tied):
   assert result["parent"] == (560_128 if tied else 576_512)
   assert result["output_head"] == (0 if tied else 16_384)
   params = doc["components"][1]["parameters"]
+  assert result["token_embedding"] == 16_384
+  assert result["role_status"] == "unknown"
+  params["tie_word_embeddings"] = tied
+  assert verify.whisper_inventory(cfg, doc)["role_status"] == "match"
+  params["tie_word_embeddings"] = not tied
+  wrong = verify.whisper_inventory(cfg, doc)
+  assert wrong["role_status"] == wrong["status"] == "mismatch"
+  params["tie_word_embeddings"] = tied
+  breakdown = params["breakdown"]
+  assert breakdown["embedding"] == result["token_embedding"] + 448 * 64
+  breakdown["embedding"] -= 64
+  breakdown["output_head"] += 64
+  wrong = verify.whisper_inventory(cfg, doc)
+  assert wrong["differences"] == {"decoder.embedding": -64, "decoder.output_head": 64}
+  breakdown["embedding"] += 64
+  breakdown["output_head"] -= 64
   params["buffers"]["persistent_elements"] += 1
   bad = verify.whisper_inventory(cfg, doc)
   assert bad["status"] == bad["buffer_status"] == "mismatch"

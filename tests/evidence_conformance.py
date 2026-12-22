@@ -470,6 +470,20 @@ def check_vl_decode(binary: Path, doc: dict, prefill_only: dict) -> None:
     return evaluate(result, strict=True, modes=("decode",))
 
   assert verify_decode(doc)["passed"]
+  # Preserve unique parameters and move the token table into
+  # an untraced projection. Conservation alone cannot reject this report.
+  swapped = deepcopy(doc)
+  params = swapped["components"][0]["parameters"]
+  parts = params["breakdown"]
+  parts["embedding"], parts["output_head"] = parts["output_head"], parts["embedding"]
+  params["active_excl_embedding"] = params["active_incl_embedding"] - parts["embedding"]
+  subprocess.run(
+    [binary, "evidence", "validate", "-"],
+    input=json.dumps(swapped).encode(),
+    check=True,
+    capture_output=True,
+  )
+  assert verify_decode(swapped)["failures"] == ["component_inventory"]
   decode, prefill = doc["components"][0]["traces"]
   assert decode["mode"] == "decode" and prefill["mode"] == "prefill"
   assert len(doc["components"][0]["layers"]) == 80

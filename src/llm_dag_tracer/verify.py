@@ -514,14 +514,35 @@ def _parent_inventory(model, towers: dict, doc: dict) -> dict:
       check(f"{key}.buffers.{name}", measured.get(name), expected)
   parent = sum(sizes.values())
   parent_only = total(sizes.keys() - covered)
+  # Both models' token tables belong to the language tower. Whisper also
+  # registers learned positions there. Count only distinct projection weights.
+  language = "decoder" if "decoder" in groups else "text"
+  embedding = inputs.weight.numel()
+  tied = inputs.weight is head.weight
+  measured_roles = params.get(language, {})
+  breakdown = measured_roles.get("breakdown", {})
+  expected_roles = {"embedding": embedding, "output_head": 0}
+  observed_tie = measured_roles.get("tie_word_embeddings")
+  role_complete = expected_roles.keys() <= breakdown.keys()
+  if language == "decoder":
+    expected_roles["embedding"] += towers[language].embed_positions.weight.numel()
+    expected_roles["output_head"] = total(extra_head)
+    role_complete &= observed_tie is not None
+    if observed_tie is not None and observed_tie is not tied:
+      differences["decoder.tie_word_embeddings"] = "different_identity"
+  elif observed_tie is not None:
+    differences["text.tie_word_embeddings"] = "head_not_traced"
+  for role, count in expected_roles.items():
+    check(f"{language}.{role}", breakdown.get(role), count)
+  role_error = any(
+    f"{language}.{role}" in differences for role in (*expected_roles, "tie_word_embeddings")
+  )
   if "decoder" in groups:
-    breakdown = params.get("decoder", {}).get("breakdown", {})
-    check("decoder.output_head", breakdown.get("output_head"), total(extra_head))
     measured = doc.get("parent_parameters", {})
     expected_parent = dict(counts, unique=parent, parent_only=parent_only, shared=total(shared))
     for key, expected in expected_parent.items():
       check("parent." + key, measured.get(key), expected)
-    complete &= bool(measured) and "output_head" in breakdown
+    complete &= expected_parent.keys() <= measured.keys() and "output_head" in breakdown
   else:
     check("parent.unassigned", parent_only, total(extra_head))
   buffer_error = any(".buffers." in key for key in differences)
@@ -531,7 +552,9 @@ def _parent_inventory(model, towers: dict, doc: dict) -> dict:
     "parent_only": parent_only,
     "shared": total(shared),
     "output_head": total(extra_head),
-    "tie_word_embeddings": inputs.weight is head.weight,
+    "token_embedding": embedding,
+    "tie_word_embeddings": tied,
+    "role_status": "mismatch" if role_error else "match" if role_complete else "unknown",
     "observed": observed,
     "buffers": buffers(model),
     "buffer_status": "mismatch" if buffer_error else "match" if buffer_complete else "unknown",

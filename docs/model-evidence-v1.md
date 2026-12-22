@@ -451,6 +451,14 @@ inside vision. The LM head remains outside both component counts. A missing
 component gives an unknown comparison. Matching counts alone cannot verify
 the visual injection path.
 
+The independent inventory reports the parent's `token_embedding` count and
+checks the language component's `role_status` separately from its total.
+Whisper decoder embedding counts include learned positions. Its output head
+adds only untied parameters, and a missing observed tie leaves the role
+check unknown. Qwen2.5-VL text has no traced output projection. Attributing
+the parent head or its tying status to this tower fails verification, even
+when the total stays constant.
+
 Whisper decoder prefill receives encoder hidden states. For cached decode,
 the wrapper reuses cross-attention keys and values and appends one position
 to each self-attention cache. Per-sequence fixed bytes include the cross K/V

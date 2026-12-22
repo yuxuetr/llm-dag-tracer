@@ -21,6 +21,7 @@ from llm_dag_tracer import (
   to_model_explorer_node_data,
 )
 from llm_dag_tracer.cli import main as cli_main
+from llm_dag_tracer.verify import elementwise_flops
 
 
 def _sample_qwen_cfg() -> Qwen2Config:
@@ -98,25 +99,31 @@ def test_cli_extract_both_modes_and_formats(tmp_path: Path) -> None:
     encoding="utf-8",
   )
   out_dir = tmp_path / "out"
-  rc = cli_main([
-    "extract",
-    str(cfg_path),
-    "-o",
-    str(out_dir),
-    "--mode",
-    "both",
-    "--seq-len",
-    "8",
-    "--cache-len",
-    "32",
-  ])
-  assert rc == 0
+  args = ["extract", str(cfg_path), "--mode", "both", "--seq-len", "8", "--cache-len", "32"]
+  assert cli_main([*args, "-o", str(out_dir)]) == 0
   assert (out_dir / "graph_ir_prefill.json").is_file()
   assert (out_dir / "graph_ir_decode.json").is_file()
   assert (out_dir / "model_explorer.json").is_file()
 
   me = json.loads((out_dir / "model_explorer.json").read_text(encoding="utf-8"))
   assert len(me["graphs"]) == 2
+  assert not (out_dir / "elementwise_flops.json").exists()
+
+  extra = tmp_path / "extra"
+  assert cli_main([*args, "-o", str(extra), "--with-elementwise-flops"]) == 0
+  for path in out_dir.glob("*.json"):
+    assert path.read_bytes() == (extra / path.name).read_bytes()
+  reports = json.loads((extra / "elementwise_flops.json").read_bytes())
+  assert [(r["mode"], r["seq_len"], r["cache_len"]) for r in reports] == [
+    ("prefill", 8, 0),
+    ("decode", 1, 32),
+  ]
+  for report in reports:
+    graph = GraphIR.model_validate_json((extra / f"graph_ir_{report['mode']}.json").read_bytes())
+    assert report == elementwise_flops(graph)
+    assert report["config_sha256"] == graph.model.config_sha256
+    assert report["counts"]["unknown"] == 0
+    assert report["expanded_subtotal"] > report["traced_subtotal"] > 0
 
 
 def test_extract_from_config_json_in_memory() -> None:

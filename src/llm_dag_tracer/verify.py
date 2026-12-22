@@ -722,8 +722,15 @@ def elementwise_flops(graph: GraphIR) -> dict:
       row["reason"] = reason
     rows.append(row)
   return {
+    "config_sha256": graph.model.config_sha256,
     "component": graph.model.component,
     "mode": graph.trace.mode,
+    "granularity": graph.trace.granularity,
+    "batch_size": graph.trace.batch_size,
+    "seq_len": graph.trace.seq_len,
+    "cache_len": graph.trace.cache_len,
+    "fold_layers": graph.trace.fold_layers,
+    "dtype": graph.model.dtype,
     "counts": counts,
     "traced_subtotal": traced,
     "expanded_subtotal": expanded,

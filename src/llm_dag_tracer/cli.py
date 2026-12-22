@@ -148,6 +148,11 @@ def _build_parser() -> argparse.ArgumentParser:
     help="Also export Model Explorer NodeData heatmap overlays (FLOPs and activation bytes).",
   )
   extract_cmd.add_argument(
+    "--with-elementwise-flops",
+    action="store_true",
+    help="Write separate add/multiply subtotals to elementwise_flops.json.",
+  )
+  extract_cmd.add_argument(
     "--no-enrich",
     action="store_true",
     help="Skip zero-weight auxiliary repo probing (safetensors headers, preprocessor/tokenizer/generation configs).",
@@ -526,6 +531,14 @@ def _run_extract(args: argparse.Namespace) -> int:
     )
     print(f"  wrote : {flops_path}")
     print(f"  wrote : {act_path}")
+
+  if args.with_elementwise_flops:
+    from llm_dag_tracer.verify import elementwise_flops
+
+    path = out_dir / "elementwise_flops.json"
+    reports = [elementwise_flops(ir) for ir in traced_irs]
+    path.write_text(json.dumps(reports, indent=indent) + "\n", encoding="utf-8")
+    print(f"  wrote : {path}")
 
   return 0
 

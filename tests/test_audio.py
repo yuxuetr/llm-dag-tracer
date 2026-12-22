@@ -33,6 +33,7 @@ from llm_dag_tracer import (
 )
 from llm_dag_tracer.cli import main as cli_main
 from llm_dag_tracer.meta_loader import select_component_config
+from llm_dag_tracer.verify import elementwise_flops
 
 
 def _write_fake_safetensors(
@@ -342,16 +343,20 @@ def test_whisper_asymmetric_encoder_decoder_folding_and_cli_all(tmp_path: Path) 
   _assert_all_static_shapes(enc_ir)
   _assert_all_static_shapes(dec_ir)
 
-  rc = cli_main([
-    "extract",
-    str(model_dir),
-    "-o",
-    str(out_dir),
-    "--component",
-    "all",
-    "--with-node-data",
-    "--no-enrich",
-  ])
+  rc = cli_main(
+    [
+      "extract",
+      str(model_dir),
+      "-o",
+      str(out_dir),
+      "--component",
+      "all",
+      "--with-node-data",
+      "--with-elementwise-flops",
+      "--compact",
+      "--no-enrich",
+    ]
+  )
   assert rc == 0
   assert (out_dir / "graph_ir_encoder.json").is_file()
   assert (out_dir / "graph_ir_decoder.json").is_file()
@@ -359,6 +364,14 @@ def test_whisper_asymmetric_encoder_decoder_folding_and_cli_all(tmp_path: Path) 
   assert [g["id"] for g in me["graphs"]] == ["encoder_module", "decoder_module"]
   nd = json.loads((out_dir / "node_data_flops.json").read_text(encoding="utf-8"))
   assert sorted(nd.keys()) == ["decoder_module", "encoder_module"]
+  raw = (out_dir / "elementwise_flops.json").read_text(encoding="utf-8")
+  assert "\n" not in raw.strip()
+  reports = json.loads(raw)
+  assert [r["component"] for r in reports] == ["encoder", "decoder"]
+  for report, unfolded in zip(reports, (enc_unfolded, dec_unfolded), strict=True):
+    baseline = elementwise_flops(unfolded)
+    assert report["counts"]["unknown"] == baseline["counts"]["unknown"] == 0
+    assert report["expanded_subtotal"] == baseline["traced_subtotal"] > 0
 
 
 def test_encodec_and_mimi_encode_decode_exact_folding_parity() -> None:

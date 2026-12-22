@@ -754,7 +754,7 @@ def diffusers_inventory(snapshot: Path, graphs: list[GraphIR], files: dict[str, 
 
 
 def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None) -> str:
-  """Check an explicit task against the resolved class and observed outputs."""
+  """Check a text task against the resolved class and both sides of prefill."""
   cls = item.get("resolved_class")
   traces = [t for t in item["traces"] if t["mode"] == "prefill"]
   if not cls or not traces:
@@ -777,26 +777,38 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   suffix, role, rank, width = contracts[task]
   if not cls.endswith(suffix):
     return "mismatch"
+  incomplete = width is None
   for trace in traces:
-    if not trace.get("outputs"):
-      return "unknown"
-    output = trace["outputs"][0]
-    shape = output["shape"]
-    if (
-      len(trace["outputs"]) != 1
-      or output["name"] != role
-      or len(shape) != rank
-      or ("batch_size" in trace and shape[0] != trace["batch_size"])
-      or (rank == 3 and "seq_len" in trace and shape[1] != trace["seq_len"])
-      or (width and shape[-1] != width)
-    ):
+    # A pooled vector or classification score has no sequence axis. Validate
+    # the original token and mask tensors even when the output width agrees.
+    axes = [trace.get("batch_size"), trace.get("seq_len")]
+    inputs = trace.get("inputs", [])
+    outputs = trace.get("outputs", [])
+    names = {t["name"] for t in inputs}
+    if len(names) != len(inputs) or not names <= {"input_ids", "attention_mask"}:
       return "mismatch"
+    if len(outputs) > 1 or (outputs and outputs[0]["name"] != role):
+      return "mismatch"
+    if len(inputs) < 2 or not outputs or None in axes:
+      incomplete = True
+    for tensors, shape, dtypes in (
+      (inputs, axes, ("int64",)),
+      (outputs, [*axes[: rank - 1], width], ("float16", "bfloat16", "float32", "float64")),
+    ):
+      for tensor in tensors:
+        if tensor["dtype"] not in dtypes or len(tensor["shape"]) != len(shape):
+          return "mismatch"
+        for observed, expected in zip(tensor["shape"], shape, strict=True):
+          if observed == -1:
+            incomplete = True
+          elif expected is not None and observed != expected:
+            return "mismatch"
   if task == "embedding":
     if not item.get("pooling"):
       return "unknown"
     if pin and item["pooling"] != pin["pooling"]:
       return "mismatch"
-  return "match" if width else "unknown"
+  return "unknown" if incomplete else "match"
 
 
 def _pinned_inventory(header: bytes | Path, lock: dict, component: str) -> dict:

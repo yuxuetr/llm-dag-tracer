@@ -365,7 +365,17 @@ expect BERT logits of shape [1, 8, 30522], a BGE vector of shape [1, 1024]
 and RoBERTa logits of shape [1, 3]. The BGE fixture uses a minimal local
 pooling declaration. The lock checks the selected mode. It cannot attest
 the bytes of a complete pipeline, normalization or retrieval quality.
-An unpinned `--task` checks the head family and output contract only.
+
+Both a locked task and an explicit `--task` check the text prefill wrapper.
+It emits `input_ids` and `attention_mask` once each as int64 tensors of shape
+`[batch_size, seq_len]`. Match both axes to the trace, including for a pooled
+vector or sequence score. The single floating-point output must have the
+requested role, batch size, token axis when present and expected width.
+Missing inputs, missing dimensions and dynamic axes yield `unknown`.
+Wrong roles, repeated inputs, wrong types and incompatible sizes yield
+`mismatch`. Either status fails a requested task. Without a task lock the
+class check uses the head family. Without either request, architecture
+verification does not require a text prefill trace.
 
 For Hugging Face repositories, the loader uses the framework's resolved
 revision when available and pins the config load to that commit. The

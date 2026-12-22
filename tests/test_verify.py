@@ -847,6 +847,19 @@ def test_whisper_parent_and_head_inventory(tied):
   assert bad["status"] == "mismatch"
 
 
+def text_prefill(role, shape, seq_len=8):
+  return {
+    "mode": "prefill",
+    "batch_size": shape[0],
+    "seq_len": seq_len,
+    "inputs": [
+      {"name": name, "shape": [shape[0], seq_len], "dtype": "int64"}
+      for name in ("input_ids", "attention_mask")
+    ],
+    "outputs": [{"name": role, "shape": shape, "dtype": "float32"}],
+  }
+
+
 @pytest.mark.parametrize(
   "task,cls,role,shape",
   [
@@ -864,9 +877,13 @@ def test_task_shape_and_role(pair, task, cls, role, shape):
   c["resolved_class"] = cls
   if task == "embedding":
     c["pooling"] = "cls_token"
-  out = {"name": role, "shape": shape}
-  c["traces"] = [{"mode": "prefill", "outputs": [out]}]
+  trace = text_prefill(role, shape)
+  c["traces"] = [trace]
+  out = trace["outputs"][0]
   assert verify.task_status(cfg, c, task) == "match"
+  trace["inputs"][1]["shape"][1] += 1
+  assert verify.task_status(cfg, c, task) == "mismatch"
+  trace["inputs"][1]["shape"][1] -= 1
   out["name"] = "wrong"
   assert verify.task_status(cfg, c, task) == "mismatch"
   out["name"] = role
@@ -878,16 +895,8 @@ def test_task_shape_and_role(pair, task, cls, role, shape):
 
 def test_classifier_and_reranker_respect_original_labels():
   config = {"id2label": {"0": "A", "1": "B"}, "label2id": {"A": "0", "B": "1"}}
-  output = {"name": "logits", "shape": [1, 1], "dtype": "float32"}
-  trace = {
-    "mode": "prefill",
-    "batch_size": 1,
-    "seq_len": 8,
-    "inputs": [
-      {"name": name, "shape": [1, 8], "dtype": "int64"} for name in ("input_ids", "attention_mask")
-    ],
-    "outputs": [output],
-  }
+  trace = text_prefill("logits", [1, 1])
+  output = trace["outputs"][0]
   item = {"resolved_class": "RobertaForSequenceClassification", "traces": [trace]}
   assert verify.task_status({"num_labels": 1}, item, "reranker") == "match"
   assert verify.task_status(config, item, "reranker") == "mismatch"
@@ -911,13 +920,19 @@ def test_locked_task_cannot_be_replaced_or_silently_skipped(pair):
   _, doc = pair
   c = doc["components"][0]
   c.update(resolved_class="Qwen3Model", pooling="lasttoken")
-  output = {"name": "sentence_embedding", "shape": [2, 4096]}
-  c["traces"] = [{"mode": "prefill", "outputs": [output], "batch_size": 2, "seq_len": 8}]
+  trace = text_prefill("sentence_embedding", [2, 4096])
+  output = trace["outputs"][0]
+  c["traces"] = [trace]
 
   def result(task=None):
     return verify.verify_sources(raw, doc, "text", lock, task=task)
 
   assert result()["task"] == {"requested": "embedding", "status": "match"}
+  inputs = trace.pop("inputs")
+  assert result()["task"]["status"] == "unknown"
+  assert verify.evaluate(result(), strict=True)["failures"] == ["task:embedding"]
+  assert verify.evaluate(verify.verify_sources(raw, doc, "text"), strict=True)["passed"]
+  trace["inputs"] = inputs
   assert result("encoder")["task"]["status"] == "mismatch"
   c["resolved_class"] = "XLMRobertaModel"
   assert result()["task"]["status"] == "mismatch"
@@ -935,8 +950,7 @@ def test_locked_task_cannot_be_replaced_or_silently_skipped(pair):
 
 
 def test_task_checks_sequence_length_and_output_count():
-  output = {"name": "logits", "shape": [2, 8, 30522]}
-  trace = {"mode": "prefill", "outputs": [output], "batch_size": 2, "seq_len": 8}
+  trace = text_prefill("logits", [2, 8, 30522])
   item = {"resolved_class": "BertForMaskedLM", "traces": [trace]}
 
   def status():
@@ -946,5 +960,44 @@ def test_task_checks_sequence_length_and_output_count():
   trace["seq_len"] = 9
   assert status() == "mismatch"
   trace["seq_len"] = 8
+  trace["outputs"][0]["shape"][1] = 9
+  assert status() == "mismatch"
+  trace["outputs"][0]["shape"][1] = 8
   trace["outputs"].append({"name": "extra", "shape": [2, 2]})
+  assert status() == "mismatch"
+
+
+def test_task_checks_inputs_even_without_output_token_axis():
+  trace = text_prefill("logits", [2, 3], seq_len=13)
+  item = {"resolved_class": "RobertaForSequenceClassification", "traces": [trace]}
+
+  def status():
+    return verify.task_status({"num_labels": 3}, item, "classifier")
+
+  assert status() == "match"
+  for field in ("inputs", "outputs", "batch_size", "seq_len"):
+    saved = trace.pop(field)
+    assert status() == "unknown"
+    trace[field] = saved
+  ids, mask = trace["inputs"]
+  for inputs in ([ids], [mask], []):
+    trace["inputs"] = inputs
+    assert status() == "unknown"
+  for inputs in (
+    [ids, ids],
+    [ids, mask, mask],
+    [ids, dict(mask, name="pixel_values")],
+    [dict(ids, shape=[1, 13]), mask],
+    [ids, dict(mask, shape=[2, 12])],
+    [dict(ids, dtype="float32"), mask],
+    [ids, dict(mask, dtype="float32")],
+  ):
+    trace["inputs"] = inputs
+    assert status() == "mismatch"
+  trace["inputs"] = [ids, dict(mask, shape=[2, -1])]
+  assert status() == "unknown"
+  trace["inputs"] = [dict(ids, shape=[1, 13]), dict(mask, shape=[2, -1])]
+  assert status() == "mismatch"
+  trace["inputs"] = [ids, mask]
+  trace["outputs"][0]["dtype"] = "int64"
   assert status() == "mismatch"

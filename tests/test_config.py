@@ -205,6 +205,27 @@ def test_nonpositive_dimensions_are_not_defaults(field: str) -> None:
     prepare_meta_model(cfg)
 
 
+@pytest.mark.parametrize(
+  "key,value",
+  [("hidden_size", True), ("num_attention_heads", 0), ("rms_norm_eps", False)],
+)
+def test_validate_declared_tower_before_dispatch(key, value):
+  data = {"model_type": "qwen2_5_vl", "text_config": {key: value}}
+  with pytest.raises(ValueError, match=rf"text_config\.{key}"):
+    load_config(data)
+
+
+def test_tower_without_model_type_uses_official_dimension_aliases():
+  data = {"model_type": "qwen2_5_vl", "vision_config": {"num_heads": False}}
+  with pytest.raises(ValueError, match=r"vision_config\.num_heads"):
+    load_config(data)
+
+
+def test_valid_per_stage_head_counts():
+  config, _ = load_config({"model_type": "segformer", "num_attention_heads": [1, 2, 5, 8]})
+  assert list(config.num_attention_heads) == [1, 2, 5, 8]
+
+
 def test_invalid_dtype_override_is_not_silently_float32() -> None:
   with pytest.raises(ValueError, match="dtype"):
     prepare_meta_model(tf.GPT2Config(), dtype_override="floaat16")

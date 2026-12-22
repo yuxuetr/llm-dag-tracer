@@ -103,6 +103,58 @@ def read_json_unique(raw: bytes | str) -> Any:
   return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid, parse_float=finite)
 
 
+def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
+  """Check literal declarations before a framework can coerce or discard them."""
+
+  def number(v: Any) -> bool:
+    return type(v) is int or (type(v) is float and math.isfinite(v))
+
+  def rotary(settings: dict, path: str) -> None:
+    for key, value in settings.items():
+      if value is None:
+        continue
+      if key in ("full_attention", "sliding_attention", "global", "local"):
+        if isinstance(value, dict):
+          rotary(value, f"{path}{key}.")
+          continue
+      elif key == "mrope_interleaved":
+        if type(value) is bool:
+          continue
+      elif key in ("long_factor", "short_factor", "mrope_section"):
+        if isinstance(value, (list, tuple)) and all(number(x) for x in value):
+          continue
+      elif key in (
+        "rope_theta",
+        "factor",
+        "partial_rotary_factor",
+        "original_max_position_embeddings",
+        "low_freq_factor",
+        "high_freq_factor",
+        "beta_fast",
+        "beta_slow",
+        "attention_factor",
+        "mscale",
+        "mscale_all_dim",
+      ):
+        if number(value) and (key != "rope_theta" or value > 0):
+          continue
+      else:
+        continue
+      raise ValueError(f"Invalid {path}{key}")
+
+  for key in ("rms_norm_eps", "layer_norm_eps", "layer_norm_epsilon", "norm_eps", "rope_theta"):
+    value = data.get(key)
+    if value is not None and (not number(value) or value <= 0):
+      raise ValueError(f"Invalid {prefix}{key}: expected a positive finite number")
+  if data.get("tie_word_embeddings") is not None and type(data["tie_word_embeddings"]) is not bool:
+    raise ValueError(f"Invalid {prefix}tie_word_embeddings")
+  for key in ("rope_parameters", "rope_scaling"):
+    if data.get(key) is not None:
+      if not isinstance(data[key], dict):
+        raise ValueError(f"Invalid {prefix}{key}")
+      rotary(data[key], f"{prefix}{key}.")
+
+
 def normalize_dtype(dtype: Any) -> str:
   """Normalizes a torch.dtype or string into a compact dtype label."""
   return str(dtype).removeprefix("torch.")

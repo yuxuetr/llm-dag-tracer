@@ -11,7 +11,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
-from llm_dag_tracer.schema import GraphIR, read_json_unique
+from llm_dag_tracer.schema import GraphIR, check_config_scalars, read_json_unique
 
 # Read the source directly. A faulty export must not choose its own expected key.
 _DECLARATIONS = {
@@ -112,6 +112,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   index, item = found[0]
   path = f"/components/{index}"
   scope, prefix = _config_scope(config, component)
+  check_config_scalars(scope, prefix + "/")
   rows = []
   for key in ("model_type", "architectures"):
     source = scope.get(key)
@@ -332,6 +333,12 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
     )
     if scaling["status"] in {"match", "mismatch"} and missing(obs):
       scaling.update(status="unknown", reason="missing_rope_setting")
+    elif scaling["status"] == "match":
+      # Python dictionary equality treats True as 1, including inside arrays.
+      try:
+        check_config_scalars({"rope_scaling": obs})
+      except ValueError:
+        scaling.update(status="mismatch", reason="invalid_rope_setting")
     rows.append(scaling)
   return rows
 
@@ -855,8 +862,6 @@ def verify_sources(
     scope, prefix = _config_scope(cfg, component)
     key = "tie_word_embeddings"
     expected = scope.get(key)
-    if expected is not None and type(expected) is not bool:
-      raise ValueError("invalid tie_word_embeddings")
     path = f"/components/{doc['components'].index(item)}/parameters/{key}"
     observed = item.get("parameters", {}).get(key)
     source = f"{prefix}/{key}" if expected is not None else None

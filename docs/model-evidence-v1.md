@@ -259,6 +259,13 @@ For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
 the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
 attention. Changes at the same total depth are reported by logical index.
 
+The loader checks nested component dimensions using the official config
+class's aliases, including towers that omit their own model type. Per-stage
+arrays retain their entries. Norm epsilon and rotary bases must be finite
+and positive. The verifier checks the supplied declarations independently
+of framework defaults. A numeric RoPE factor of `1` agrees with `1.0`.
+A boolean `true` in its place fails, including inside a factor array.
+
 The following fields still require evidence beyond this configuration check.
 
 | Claim | Required observation and remaining gap |

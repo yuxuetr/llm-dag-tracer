@@ -132,6 +132,47 @@ def test_reject_invalid_dimension(pair, value):
     load_config(cfg)
 
 
+@pytest.mark.parametrize(
+  "key,value",
+  [
+    ("rms_norm_eps", True),
+    ("layer_norm_epsilon", -1.0),
+    ("norm_eps", float("inf")),
+    ("tie_word_embeddings", 1),
+    ("rope_theta", "10000"),
+    ("rope_scaling", {"type": "linear", "factor": True}),
+    ("rope_parameters", {"full_attention": {"rope_theta": 0}}),
+    ("rope_parameters", {"mrope_section": [16, False, 24]}),
+    ("rope_parameters", {"mrope_interleaved": 1}),
+    ("rope_parameters", {"long_factor": [True]}),
+  ],
+)
+def test_invalid_declarations_are_not_framework_defaults(pair, key, value):
+  from llm_dag_tracer.meta_loader import load_config
+
+  cfg, _ = pair
+  cfg[key] = value
+  for check in (lambda: fields(pair), lambda: load_config(cfg)):
+    with pytest.raises(ValueError, match=key):
+      check()
+
+
+def test_nested_rope_comparison_separates_booleans_from_numbers(pair):
+  cfg, doc = pair
+  path = "/components/0/architecture/rope_scaling"
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "config"}]}
+  cfg["rope_parameters"] = {
+    "full_attention": {"factor": 1, "mrope_interleaved": True, "short_factor": [1, 2]}
+  }
+  actual = {"factor": 1.0, "mrope_interleaved": True, "short_factor": [1.0, 2.0]}
+  arch = doc["components"][0]["architecture"]
+  arch["rope_scaling"] = {"full_attention": actual}
+  assert fields(pair)["rope_scaling"]["status"] == "match"
+  for key, wrong in [("factor", True), ("mrope_interleaved", 1), ("short_factor", [True, 2])]:
+    arch["rope_scaling"]["full_attention"] = {**actual, key: wrong}
+    assert fields(pair)["rope_scaling"]["status"] == "mismatch"
+
+
 def test_rope_settings(pair):
   cfg, doc = pair
   assert fields(pair)["rope_theta"]["status"] == "match"

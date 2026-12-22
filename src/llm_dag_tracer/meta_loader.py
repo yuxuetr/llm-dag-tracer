@@ -60,6 +60,7 @@ from llm_dag_tracer.schema import (
   QuantizationInfo,
   Seq2SeqParams,
   TraceMode,
+  check_config_scalars,
   find_folded_layer_segment,
   lookup_folded_repeat,
   normalize_dtype,
@@ -395,14 +396,31 @@ _DIMENSIONS = (
 )
 
 
-def _check_dimensions(data: dict[str, Any], aliases: dict[str, str]) -> None:
+def _check_dimensions(data: dict[str, Any], aliases: dict[str, str], prefix: str = "") -> None:
   for key in (*_DIMENSIONS, "n_inner", "d_ff", "d_kv"):
     for field in (key, aliases.get(key)):
       if field is None:
         continue
       value = data.get(field)
-      if isinstance(value, (bool, float, str)) or (isinstance(value, int) and value <= 0):
-        raise ValueError(f"Invalid {field}={value!r}. Expected a positive dimension.")
+      if value is None:
+        continue
+      # SegFormer and Gemma3n can declare per-stage or per-layer dimensions.
+      values = value if isinstance(value, (list, tuple)) else [value]
+      if not values or any(type(v) is not int or v <= 0 for v in values):
+        raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
+
+
+def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
+  _check_dimensions(data, getattr(cls, "attribute_map", {}), prefix)
+  check_config_scalars(data, prefix)
+  for key in ("thinker_config", "vlm_config", "text_config", "vision_config", "audio_config"):
+    child = data.get(key)
+    if isinstance(child, dict):
+      family = child.get("model_type")
+      child_cls = getattr(cls, "sub_configs", {}).get(key)
+      if isinstance(family, str) and family in CONFIG_MAPPING:
+        child_cls = CONFIG_MAPPING[family]
+      _check_declarations(child, child_cls, f"{prefix}{key}.")
 
 
 def _config_from_dict(
@@ -419,7 +437,7 @@ def _config_from_dict(
   if model_type in CONFIG_MAPPING:
     # Validation failures in a registered class must never trigger partial discovery.
     config_cls = CONFIG_MAPPING[model_type]
-    _check_dimensions(data, config_cls.attribute_map)
+    _check_declarations(data, config_cls)
     cfg = config_cls.from_dict(data)
   else:
     cfg = _inline_vla_config(data, model_type)
@@ -552,6 +570,7 @@ def _load_config_with_source(
       content = Path(local_cfg).read_bytes()
       data = read_json_unique(content)
       if "configuration_files" not in data:
+        _check_declarations(data, type(cfg))
         return _store_cfg(cfg, resolved_id, data, content, revision)
   return _store_cfg(cfg, resolved_id, revision=revision)
 

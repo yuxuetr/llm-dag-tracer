@@ -381,6 +381,16 @@ def test_encodec_and_mimi_encode_decode_exact_folding_parity() -> None:
   assert ec_dec.summary.full_flops > 0
   _assert_all_static_shapes(ec_enc)
   _assert_all_static_shapes(ec_dec)
+  # The LSTM refreshes its flat cache during export. The operator must still
+  # read each original parameter in the framework's layer and gate order.
+  for ir, prefix in ((ec_enc, "encoder.layers.13"), (ec_dec, "decoder.layers.1")):
+    (lstm,) = [node for node in ir.nodes if node.op == "aten.lstm.input"]
+    params = {w.id: w.fqn for w in ir.weights if w.kind == "param"}
+    assert [params[t.weight_id] for t in lstm.inputs if t.weight_id] == [
+      f"{prefix}.lstm.{field}_l{i}"
+      for i in range(ecfg.num_lstm_layers)
+      for field in ("weight_ih", "weight_hh", "bias_ih", "bias_hh")
+    ]
 
   # Mimi mixes non-folded SEANet layers + RVQ quantizer layers with folded Transformer layers.
   mcfg = MimiConfig(num_hidden_layers=3)
@@ -396,6 +406,21 @@ def test_encodec_and_mimi_encode_decode_exact_folding_parity() -> None:
   assert m_dec_f.summary.op_counts.get("nn.ConvTranspose1d", 0) >= 4
   _assert_all_static_shapes(m_enc_f)
   _assert_all_static_shapes(m_dec_f)
+  # Mimi computes a transient _embed from two buffers per codebook.
+  semantic = mcfg.num_semantic_quantizers
+  for ir in (m_enc_f, m_dec_f):
+    buffers = {w.id: w.fqn for w in ir.weights if w.kind == "buffer"}
+    assert {
+      (node.op, buffers[t.weight_id])
+      for node in ir.nodes
+      for t in node.inputs
+      if t.weight_id in buffers and ".codebook." in buffers[t.weight_id]
+    } == {
+      (op, f"quantizer.{kind}_residual_vector_quantizer.layers.{i}.codebook.{field}")
+      for kind, count in (("semantic", semantic), ("acoustic", mcfg.num_quantizers - semantic))
+      for i in range(count)
+      for op, field in (("aten.clamp.default", "cluster_usage"), ("aten.div.Tensor", "embed_sum"))
+    }
 
 
 def test_musicgen_all_subcomponents_and_t5_exact_folding() -> None:

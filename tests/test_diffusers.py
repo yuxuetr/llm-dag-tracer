@@ -650,6 +650,16 @@ def test_audio_diffusion_stable_audio_oobleck_and_audioldm_unet() -> None:
   assert oob_dec.outputs[0].shape == [1, 2, 128]
   _assert_all_static_shapes(oob_enc)
   _assert_all_static_shapes(oob_dec)
+  # Legacy weight_norm assigns a derived weight in a hook. A collapsed
+  # convolution must retain both trained inputs from its own module.
+  for ir in (oob_enc, oob_dec):
+    params = {w.id: w.fqn for w in ir.weights if w.kind == "param"}
+    convs = [n for n in ir.nodes if n.op in ("nn.Conv1d", "nn.ConvTranspose1d")]
+    assert len(convs) == 16
+    for node in convs:
+      prefix = f"{node.namespace.replace('/', '.')}.{node.label}"
+      inputs = {params[t.weight_id] for t in node.inputs if t.weight_id}
+      assert {f"{prefix}.weight_g", f"{prefix}.weight_v"} <= inputs
 
   # AudioLDM-style UNet with class_embed_type="projection".
   aldm_cfg = {

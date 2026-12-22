@@ -195,7 +195,7 @@ def test_folding_readonly_properties_and_heterogeneous_configs() -> None:
   import torch
   from transformers import AutoConfig, AutoModelForCausalLM
 
-  from llm_dag_tracer.tracer import trace_model
+  from llm_dag_tracer.tracer import _export_program, trace_model
 
   def unique_params(cfg: object) -> int:
     with torch.device("meta"):
@@ -298,6 +298,17 @@ def test_folding_readonly_properties_and_heterogeneous_configs() -> None:
     num_key_value_heads=4,
     vocab_size=128,
   )
+  # A second export of this instance must start without a previous sequence.
+  prep = prepare_meta_model(rec_cfg, seq_len=8)
+  recurrent = [m for name, m in prep.wrapper.named_modules() if name.endswith(".rg_lru")]
+  assert len(recurrent) == 3
+  programs = []
+  for _ in range(2):
+    ep, strategy, _ = _export_program(prep)
+    assert strategy == "export_non_strict"
+    assert all(m.recurrent_states is None for m in recurrent)
+    programs.append(ep.graph_module.code)
+  assert programs[0] == programs[1]
   rec_ir = trace_model(rec_cfg, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
   assert rec_ir.layer_folding.folded is False
   assert rec_ir.summary.full_param_count == unique_params(rec_cfg)

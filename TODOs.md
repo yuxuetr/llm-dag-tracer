@@ -563,6 +563,30 @@ for these two text encoders. Leave other head families unchanged.
 
 - [x] **T215** *(DONE)* Check BART and T5 text encoder classes against their official components. Reject parent and cross-family substitutions in both task modes. Replay both public encoder reports and retain the multimodal text controls. — Both builds passed 356 tests and the same 19 warning checks. Four public encoders passed. Each CLI accepted ten controls and rejected 12 class substitutions, including wrong locks. All 54 reports retained their original bytes.
 
+## P28 — Account for explicit elementwise addition and multiplication
+
+**Progress** — **0/3 engine tasks complete** (T216–T218).
+
+**Design for the current version.** In 31 public traces on Transformers
+5.26.0, 995 explicit zero counters belong to `aten.add.Tensor` and
+`aten.mul.Tensor`. Replaying their operands on PyTorch meta tensors
+reproduced 877 floating outputs and 118 integral outputs. Seven floating
+products include an integer tensor. Counting by name or by the first
+input alone can misclassify work.
+
+Keep the calibrated two-FLOPs-per-MAC counters, GraphIR v1 and Model
+Evidence 1.1 unchanged. Report these two operations separately in the
+verifier. Require static operands, recorded scalar literals, unit addition
+scale, matching output geometry and dtype, and an explicit positive repeat.
+Count one floating operation per broadcast output element. For example,
+adding [2, 1] to [1, 3] contributes six operations, or 24 for four repeats.
+An integer mask product with integral output contributes none. Preserve
+unknowns and never promote a partial graph based on a subtotal.
+
+- [ ] **T216** *(TODO)* Replay addition and multiplication on meta tensors in the Python verifier. Test broadcasting, scalar literals, promotion, folding, missing evidence, conflicting observations and existing counters. Check a real export against independent arithmetic and the original PyTorch counter.
+- [ ] **T217** *(TODO)* Make the result available with Python extraction as an optional separate JSON file. Keep each component and mode distinct. Check default output stability, saved GraphIR replay and folded versus unfolded results.
+- [ ] **T218** *(TODO)* Check both builds against the 31 public traces, including non-floating operations and subtotals. Replay the full offline suite, validate all reports natively and compare their bytes. Document usage, remaining gaps and the operator counting convention.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

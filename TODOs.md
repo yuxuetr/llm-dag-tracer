@@ -670,7 +670,7 @@ remain visible. Do not edit cards, publish, or change site verification flags.
 
 ## P37 — Verify dimensions in the correct config scope
 
-**Progress** — **2/4 engine tasks complete** (T229–T232).
+**Progress** — **3/4 engine tasks complete** (T229–T232).
 
 ### Design for the current version
 
@@ -690,7 +690,7 @@ schemas, the existing 27-report baseline and external cards unchanged.
 
 - [x] **T229** *(DONE)* Reject invalid encoder and decoder dimensions before folding. Test raw inputs, nested audio, preconstructed configs, asymmetric stacks and nullable T5 defaults. — Both builds passed the 65 config tests and the 103-test loader, audio, config and diffusion run. All 13 failing controls now reject invalid values with field paths. Nullable and asymmetric controls pass.
 - [x] **T230** *(DONE)* Reject conflicting dimension aliases in one config scope. Exercise GPT-2, BLOOM, nested towers, equal values, unrelated fields and independent conflict diagnostics. — Nine failing cases now pass. Each build passed 147 focused tests and loaded all 27 pinned configs. The independent comparison matched four equal controls and reported all four contradictory controls as conflicts.
-- [ ] **T231** *(TODO)* Verify audio tower declarations and isolate stack-specific decoder expectations. Test missing declarations, conflicting scopes, a changed observation and exact source paths.
+- [x] **T231** *(DONE)* Verify audio tower declarations and isolate stack-specific decoder expectations. Test missing declarations, conflicting scopes, a changed observation and exact source paths. — Five failures reproduced first. All 155 config and verification tests passed on each build. The locked Omni audio export matched nine fields and failed a strict request for undeclared KV heads.
 - [ ] **T232** *(TODO)* Replay a pinned Omni audio export through the native reader and independent checks. Test field mutations and losses. Compare both full suites, warning origins, existing native reports and cross-build drift. Document the boundaries.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

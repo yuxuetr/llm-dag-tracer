@@ -153,6 +153,11 @@ def _build_parser() -> argparse.ArgumentParser:
     help="Write separate add/multiply subtotals to elementwise_flops.json.",
   )
   extract_cmd.add_argument(
+    "--with-operator-work",
+    action="store_true",
+    help="Write scalar FLOPs (including add/multiply), comparisons and special function counts to operator_work.json.",
+  )
+  extract_cmd.add_argument(
     "--no-enrich",
     action="store_true",
     help="Skip zero-weight auxiliary repo probing (safetensors headers, preprocessor/tokenizer/generation configs).",
@@ -532,13 +537,18 @@ def _run_extract(args: argparse.Namespace) -> int:
     print(f"  wrote : {flops_path}")
     print(f"  wrote : {act_path}")
 
-  if args.with_elementwise_flops:
-    from llm_dag_tracer.verify import elementwise_flops
+  if args.with_elementwise_flops or args.with_operator_work:
+    from llm_dag_tracer.verify import elementwise_flops, operator_work
 
-    path = out_dir / "elementwise_flops.json"
-    reports = [elementwise_flops(ir) for ir in traced_irs]
-    path.write_text(json.dumps(reports, indent=indent) + "\n", encoding="utf-8")
-    print(f"  wrote : {path}")
+    for enabled, filename, audit in (
+      (args.with_elementwise_flops, "elementwise_flops.json", elementwise_flops),
+      (args.with_operator_work, "operator_work.json", operator_work),
+    ):
+      if enabled:
+        path = out_dir / filename
+        reports = [audit(ir) for ir in traced_irs]
+        path.write_text(json.dumps(reports, indent=indent) + "\n", encoding="utf-8")
+        print(f"  wrote : {path}")
 
   return 0
 

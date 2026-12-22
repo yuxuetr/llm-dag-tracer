@@ -21,7 +21,7 @@ from llm_dag_tracer import (
   to_model_explorer_node_data,
 )
 from llm_dag_tracer.cli import main as cli_main
-from llm_dag_tracer.verify import elementwise_flops
+from llm_dag_tracer.verify import elementwise_flops, operator_work
 
 
 def _sample_qwen_cfg() -> Qwen2Config:
@@ -108,9 +108,12 @@ def test_cli_extract_both_modes_and_formats(tmp_path: Path) -> None:
   me = json.loads((out_dir / "model_explorer.json").read_text(encoding="utf-8"))
   assert len(me["graphs"]) == 2
   assert not (out_dir / "elementwise_flops.json").exists()
+  assert not (out_dir / "operator_work.json").exists()
 
   extra = tmp_path / "extra"
-  assert cli_main([*args, "-o", str(extra), "--with-elementwise-flops"]) == 0
+  assert (
+    cli_main([*args, "-o", str(extra), "--with-elementwise-flops", "--with-operator-work"]) == 0
+  )
   for path in out_dir.glob("*.json"):
     assert path.read_bytes() == (extra / path.name).read_bytes()
   reports = json.loads((extra / "elementwise_flops.json").read_bytes())
@@ -118,12 +121,23 @@ def test_cli_extract_both_modes_and_formats(tmp_path: Path) -> None:
     ("prefill", 8, 0),
     ("decode", 1, 32),
   ]
-  for report in reports:
+  unfolded = tmp_path / "unfolded"
+  assert cli_main([*args, "-o", str(unfolded), "--with-operator-work", "--no-fold-layers"]) == 0
+  assert not (unfolded / "elementwise_flops.json").exists()
+  work = json.loads((extra / "operator_work.json").read_bytes())
+  full = json.loads((unfolded / "operator_work.json").read_bytes())
+  for report, wide, baseline in zip(reports, work, full, strict=True):
     graph = GraphIR.model_validate_json((extra / f"graph_ir_{report['mode']}.json").read_bytes())
     assert report == elementwise_flops(graph)
     assert report["config_sha256"] == graph.model.config_sha256
     assert report["counts"]["unknown"] == 0
     assert report["expanded_subtotal"] > report["traced_subtotal"] > 0
+    assert wide == operator_work(graph)
+    assert wide["mode"] == baseline["mode"] == report["mode"]
+    assert wide["counts"]["unknown"] == baseline["counts"]["unknown"] == 0
+    assert wide["expanded_subtotal"] == baseline["traced_subtotal"] > report["expanded_subtotal"]
+    assert wide["expanded_other"] == baseline["traced_other"]
+    assert wide["expanded_other"]["rsqrt"] > 0 and wide["expanded_other"]["exp"] > 0
 
 
 def test_extract_from_config_json_in_memory() -> None:

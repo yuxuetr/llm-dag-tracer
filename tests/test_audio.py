@@ -33,7 +33,7 @@ from llm_dag_tracer import (
 )
 from llm_dag_tracer.cli import main as cli_main
 from llm_dag_tracer.meta_loader import select_component_config
-from llm_dag_tracer.verify import elementwise_flops
+from llm_dag_tracer.verify import elementwise_flops, operator_work
 
 
 def _write_fake_safetensors(
@@ -353,6 +353,7 @@ def test_whisper_asymmetric_encoder_decoder_folding_and_cli_all(tmp_path: Path) 
       "all",
       "--with-node-data",
       "--with-elementwise-flops",
+      "--with-operator-work",
       "--compact",
       "--no-enrich",
     ]
@@ -368,6 +369,16 @@ def test_whisper_asymmetric_encoder_decoder_folding_and_cli_all(tmp_path: Path) 
   assert "\n" not in raw.strip()
   reports = json.loads(raw)
   assert [r["component"] for r in reports] == ["encoder", "decoder"]
+  raw_work = (out_dir / "operator_work.json").read_text(encoding="utf-8")
+  assert "\n" not in raw_work.strip()
+  work = json.loads(raw_work)
+  assert [r["component"] for r in work] == ["encoder", "decoder"]
+  for report, unfolded in zip(work, (enc_unfolded, dec_unfolded), strict=True):
+    baseline = operator_work(unfolded)
+    assert report["counts"]["unknown"] == baseline["counts"]["unknown"] == 0
+    assert report["expanded_subtotal"] == baseline["traced_subtotal"] > 0
+    assert report["expanded_other"] == baseline["traced_other"]
+    assert report["expanded_other"]["erf"] > 0
   for report, unfolded in zip(reports, (enc_unfolded, dec_unfolded), strict=True):
     baseline = elementwise_flops(unfolded)
     assert report["counts"]["unknown"] == baseline["counts"]["unknown"] == 0

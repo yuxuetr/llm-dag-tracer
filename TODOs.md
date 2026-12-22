@@ -622,7 +622,7 @@ Retain that distinction when replaying saved observations.
 
 ## P30–P36 — Audit fused attention and extend independent checks
 
-**Progress** — **4/5 engine tasks complete** (T224–T228), **4/4 external tasks complete** (A31–A34).
+**Progress** — **5/5 engine tasks complete** (T224–T228), **4/4 external tasks complete** (A31–A34).
 
 ### Design for the current version
 
@@ -666,7 +666,7 @@ remain visible. Do not edit cards, publish, or change site verification flags.
 
 ### P36 · P2 · Public interoperability
 
-- [ ] **T228** *(TODO)* Exercise the public reader with supported and incompatible versions, absent decode evidence and partial compute coverage. Document the third-party workflow and run an offline release rehearsal without publishing.
+- [x] **T228** *(DONE)* Exercise the public reader with supported and incompatible versions, absent decode evidence and partial compute coverage. Document the third-party workflow and run an offline release rehearsal without publishing. — Both release readers agreed on 1.0 and 1.1 decode profiles, including partial coverage, and rejected unsupported versions and a valid prefill-only query. Each build passed 379 tests with 19 reviewed warnings. All 54 public reports passed native validation.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

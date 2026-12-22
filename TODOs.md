@@ -695,7 +695,7 @@ schemas, the existing 27-report baseline and external cards unchanged.
 
 ## P38 — Align raw declarations and effective model dimensions
 
-**Progress** — **1/2 engine tasks complete** (T233–T234).
+**Progress** — **2/2 engine tasks complete** (T233–T234).
 
 ### Design for the current version
 
@@ -709,7 +709,7 @@ trusting an output pointer. Use the same width declarations for task
 checks. Keep explicit legacy names, untyped inputs and stack rules covered.
 
 - [x] **T233** *(DONE)* Validate DistilBERT hidden_dim in raw, nested and effective configs. Check the projection, provenance, invalid scalar types and unrelated fields. — All ten failing controls now pass. Both builds passed 165 focused tests with unchanged Pyright counts. The meta projection confirmed a declared width of 128 and the default of 3072.
-- [ ] **T234** *(TODO)* Scope independent dimension comparisons and text task widths to the applicable aliases. Check true conflicts, missing fields, derived values and nested paths. Replay native exports and document the boundary.
+- [x] **T234** *(DONE)* Scope independent dimension comparisons and text task widths to the applicable aliases. Check true conflicts, missing fields, derived values and nested paths. Replay native exports and document the boundary. — Both builds passed 209 focused tests. A native BERT export confirmed 64 channels with n_embd 96. Invalid DistilBERT and conflicting GPT-2 inputs failed. All 27 reports per build retained 323 matches, 323 mutation detections and 266 loss detections.
 
 ## P39 — Make the configuration and verification paths type-clean
 

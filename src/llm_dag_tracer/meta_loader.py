@@ -2226,6 +2226,9 @@ def _config_sources(
   if cfg.model_type == "distilbert":
     scoped["intermediate_size"] = ("hidden_dim",)
     scoped["activation"] = ("activation",)
+  elif _is_t5_family_config(cfg):
+    scoped["intermediate_size"] = ("d_ff",)
+    scoped["activation"] = ("dense_act_fn", "feed_forward_proj")
   elif cfg.model_type == "gpt2":
     scoped["intermediate_size"] = ("n_inner",)
   if metadata.component == "decoder":
@@ -2352,6 +2355,8 @@ def build_model_metadata(
 
   if original_config.model_type == "distilbert":
     intermediate_size = _safe_cfg_int(original_config, "hidden_dim")
+  elif _is_t5_family_config(original_config):
+    intermediate_size = _safe_cfg_int(original_config, "d_ff")
   if original_config.model_type == "gpt2" and hidden_size:
     intermediate_size = _safe_cfg_int(original_config, "n_inner")
     if intermediate_size is None:
@@ -2370,6 +2375,8 @@ def build_model_metadata(
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
   activation_keys = ("activation",) if original_config.model_type == "distilbert" else _ACTIVATION_KEYS
+  if _is_t5_family_config(original_config):
+    activation_keys = ("dense_act_fn",)
   activation = next(
     (v for k in activation_keys if isinstance(v := _safe_cfg_getattr(original_config, k), str)),
     None,

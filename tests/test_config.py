@@ -245,6 +245,36 @@ def test_t5_head_dimension_and_default_sources() -> None:
   assert m.config_sources["dtype"] == "fallback"
 
 
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+def test_t5_actual_projections_override_unrelated_keys(family: str) -> None:
+  raw = {
+    "model_type": family,
+    "d_model": 64,
+    "num_heads": 4,
+    "num_layers": 2,
+    "d_kv": 12,
+    "d_ff": 128,
+    "vocab_size": 128,
+    "feed_forward_proj": "gated-gelu",
+    "intermediate_size": 99,
+    "hidden_act": "relu",
+  }
+  p = prepare_meta_model(raw, component="text_encoder")
+  weights = dict(p.wrapper.named_parameters())
+  assert next(t.shape for k, t in weights.items() if k.endswith(".q.weight")) == (48, 64)
+  assert next(t.shape for k, t in weights.items() if k.endswith(".wi_0.weight")) == (128, 64)
+  m = p.metadata
+  assert (m.head_dim, m.intermediate_size, m.activation) == (12, 128, "gelu_new")
+  assert m.config_sources["intermediate_size"] == "declared:d_ff"
+  assert m.config_sources["activation"] == "declared:feed_forward_proj"
+  for key in ("d_kv", "d_ff", "feed_forward_proj"):
+    del raw[key]
+  m = prepare_meta_model(raw, component="decoder").metadata
+  assert m.head_dim == 64 and m.intermediate_size != 99
+  for field in ("head_dim", "intermediate_size", "activation"):
+    assert m.config_sources[field] == "default"
+
+
 def test_explicit_rope_dtype_precedence_and_quantization() -> None:
   data = {
     "model_type": "qwen3",

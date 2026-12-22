@@ -113,7 +113,9 @@ def test_real_width_aliases_control_derivations(pair, family, key):
   }
   result = fields((raw, doc))
   assert result["hidden_size"]["source"] == f"/{key}"
-  assert result["hidden_size"]["status"] == result["head_dim"]["status"] == "match"
+  assert result["hidden_size"]["status"] == "match"
+  # T5 defaults d_kv to 64 independently of d_model and num_heads.
+  assert result["head_dim"]["status"] == ("unknown" if family == "t5" else "match")
   raw["hidden_size"] = 512
   result = fields((raw, doc))
   assert result["hidden_size"]["status"] == "conflict"
@@ -135,6 +137,61 @@ def test_class_metadata_resolves_aliases_of_untyped_child(pair, family, componen
   assert result["num_attention_heads"]["source"] == (
     "/vision_config/num_heads" if component == "vision" else None
   )
+
+
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+def test_t5_projection_declarations_are_scoped(pair, family):
+  _, doc = pair
+  item = doc["components"][0]
+  item["id"] = "text_encoder"
+  item["architecture"].update(activation="gelu_new", intermediate_size=128, head_dim=12)
+  raw = {
+    "model_type": family,
+    "d_model": 64,
+    "num_heads": 4,
+    "d_kv": 12,
+    "d_ff": 128,
+    "hidden_act": "relu",
+    "intermediate_size": 99,
+    "feed_forward_proj": "gated-gelu",
+  }
+
+  def read():
+    return fields(({"text_encoder": raw}, doc), "text_encoder")
+
+  rows = read()
+  for field, key in [
+    ("activation", "feed_forward_proj"),
+    ("head_dim", "d_kv"),
+    ("intermediate_size", "d_ff"),
+  ]:
+    assert rows[field]["status"] == "match"
+    assert rows[field]["source"] == f"/text_encoder/{key}"
+  assert rows["activation"]["declared"] == "gated-gelu"
+  raw["dense_act_fn"] = "gelu_new"
+  assert read()["activation"]["status"] == "match"
+  raw["dense_act_fn"] = "relu"
+  assert read()["activation"]["status"] == "conflict"
+  del raw["dense_act_fn"]
+  for proj, expected in [("gated-silu", "silu"), ("relu", "relu"), ("gelu", "gelu")]:
+    raw["feed_forward_proj"] = proj
+    assert read()["activation"]["expected"] == expected
+  for invalid in ("gated-", "bad-relu", "gated-x-y", False):
+    raw["feed_forward_proj"] = invalid
+    with pytest.raises(ValueError, match="feed_forward_proj"):
+      read()
+  for key in ("feed_forward_proj", "d_kv", "d_ff"):
+    del raw[key]
+  rows = read()
+  for field in ("activation", "intermediate_size", "head_dim"):
+    assert rows[field]["status"] == "unknown" and rows[field]["source"] is None
+
+
+def test_longt5_legacy_position_limit(pair):
+  _, doc = pair
+  for family in ("t5", "longt5", "bert"):
+    row = fields(({"model_type": family, "n_positions": 4096}, doc))["max_position_embeddings"]
+    assert row["expected"] == (None if family == "bert" else 4096)
 
 
 def test_distilbert_null_ffn_is_not_an_omitted_declaration(pair):
@@ -813,6 +870,28 @@ def test_strict_identity_and_checkpoint_requirements(pair):
   assert not verify.evaluate(dict(result(), rows=[]), strict=True)["passed"]
   with pytest.raises(ValueError):
     verify.evaluate(result(), strict=True, identity="bogus")
+
+
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5", "bart"])
+def test_t5_decoder_raw_false_still_requires_observed_sharing(pair, family):
+  import hashlib
+
+  _, doc = pair
+  raw = json.dumps(
+    {"model_type": family, "tie_word_embeddings": False}, sort_keys=True, separators=(",", ":")
+  ).encode()
+  doc["identity"]["config_sha256"] = hashlib.sha256(raw).hexdigest()
+  item = doc["components"][0]
+  item["id"] = "decoder"
+  path = "/components/0/parameters/tie_word_embeddings"
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "framework_model"}]}
+  expected = family != "bart"
+  for observation, status in [(expected, "match"), (not expected, "mismatch"), (None, "unknown")]:
+    item["parameters"]["tie_word_embeddings"] = observation
+    row = verify.verify_sources(raw, doc, "decoder")["rows"][-1]
+    assert row["expected"] is expected and row["status"] == status
+    if expected:
+      assert row["declared"] is False and row["source"] == "/tie_word_embeddings"
 
 
 def test_tying_requires_a_measured_pair_even_when_declared(pair):

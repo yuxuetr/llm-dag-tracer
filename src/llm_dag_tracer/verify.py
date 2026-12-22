@@ -22,6 +22,8 @@ from llm_dag_tracer.schema import (
   read_json_unique,
 )
 
+_T5_FAMILIES = ("t5", "mt5", "umt5", "longt5")
+
 # Read the source directly. A faulty export must not choose its own expected key.
 _DECLARATIONS = {
   "hidden_size": ("channels", "hidden_size", "n_embd", "n_embed", "d_model", "dim"),
@@ -146,9 +148,9 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
   if cls is None:
     return declarations
   # Apart from attribute_map, some dimensions are native fields (e.g. OPT ffn_dim).
-  # Retain the two legacy keys in the pinned BLOOM and T5 configs.
+  # Retain the legacy keys in the pinned BLOOM, T5 and LongT5 configs.
   native = getattr(cls, "__dataclass_fields__", {})
-  legacy = {"bloom": "n_embed", "t5": "n_positions"}.get(cls.model_type)
+  legacy = {"bloom": "n_embed", "t5": "n_positions", "longt5": "n_positions"}.get(cls.model_type)
   for field, (unit, key, *aliases) in _DECLARATIONS.items():
     if unit in {"channels", "layers", "heads", "positions"}:
       target = cls.attribute_map.get(field)
@@ -157,6 +159,9 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
   if cls.model_type == "distilbert":
     declarations["intermediate_size"] = ("channels", "hidden_dim")
     declarations["activation"] = ("function", "activation")
+  elif cls.model_type in _T5_FAMILIES:
+    declarations["intermediate_size"] = ("channels", "d_ff")
+    declarations["activation"] = ("function", "feed_forward_proj", "dense_act_fn")
   elif cls.model_type == "gpt2":
     declarations["intermediate_size"] = ("channels", "n_inner")
   return declarations
@@ -252,8 +257,12 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
           raise ValueError("invalid MLA head dimensions")
         supplied = {}
         expected, source = nope + rotary, "derived:qk_nope_head_dim+qk_rope_head_dim"
-      elif key is None and width and heads and width % heads == 0:
+      elif key is None and family not in _T5_FAMILIES and width and heads and width % heads == 0:
         expected, source = width // heads, "derived:hidden_size/num_attention_heads"
+    if key == "feed_forward_proj":
+      if not isinstance(expected, str) or not re.fullmatch(r"(?:gated-)?[^\s-]+", expected):
+        raise ValueError(f"invalid {source}")
+      expected = "gelu_new" if expected == "gated-gelu" else expected.removeprefix("gated-")
     if field == "intermediate_size" and key is None and width and scope.get("model_type") == "gpt2":
       expected, source = 4 * width, "derived:4*hidden_size"
     if field == "shared_intermediate_size" and family in {"deepseek_v2", "deepseek_v3"}:
@@ -270,7 +279,9 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       source,
       unit,
     )
-    if any(v != row["expected"] for v in supplied.values()):
+    if key == "feed_forward_proj":
+      row["declared"] = supplied[key]
+    if any(v != expected for k, v in supplied.items() if k != "feed_forward_proj"):
       row.update(status="conflict", reason="conflicting_aliases", declarations=supplied)
     else:
       dimensions[field] = expected
@@ -1100,7 +1111,15 @@ def verify_sources(
     path = f"/components/{doc['components'].index(item)}/parameters/{key}"
     observed = item.get("parameters", {}).get(key)
     source = f"{prefix}/{key}" if expected is not None else None
-    rows.append(_row(doc, key, path, observed, expected, source, "boolean"))
+    # T5 variants force sharing even when older configs serialize false.
+    # The observed value still requires an actual input/output weight pair.
+    normalized = (
+      component == "decoder" and scope.get("model_type") in _T5_FAMILIES and expected is False
+    )
+    row = _row(doc, key, path, observed, True if normalized else expected, source, "boolean")
+    if normalized:
+      row["declared"] = expected
+    rows.append(row)
   checkpoint = {"status": "absent"}
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)

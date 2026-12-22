@@ -775,3 +775,55 @@ Both final suites passed 356 tests with the same 19 warnings and zero
 skips. The updated replay checked all four public encoder controls and
 reproduced all 54 reports byte for byte within each build. All 31 traces
 per build still have partial operator coverage.
+
+## Configuration and encoder regressions
+
+The 2026-12-22 replay of engine commit `70b481a` used the two Transformers
+builds listed above. The [five-file type check](../README.md#offline-configuration-and-counting-gate)
+with Pyright 1.1.414 went from 176 errors at `7f5f9c8` to zero in each
+environment. The baseline was 129 in the loader, 39 in the config tests
+and eight in the verifier tests. The verifier and replay script stayed
+clean. This check covers only those five files.
+
+The DistilBERT fixture previously built a 0 × 768 FFN projection with
+`hidden_dim=0`. Both native CLIs now reject that input. A declared width
+of 128 and the omitted default of 3072 matched the respective meta
+projections. A BERT encoder with `hidden_size=64` and `n_embd=96` matched
+the independent width and task checks in both builds. GPT-2 rejected
+the conflicting pair.
+
+The [encoder test](../tests/test_config.py) uses three layers, four heads,
+64 hidden channels, 16 channels per head, 128 FFN channels and 128 tokens
+in the vocabulary. Folded and full traces matched the corresponding
+official meta encoder counts. All produced a [1, 8, 64] output. A separate
+native export checked each original class and a substituted encoder class.
+Both forms passed structural validation. Only the original passed the
+independent encoder task check.
+
+| Resolved class | Encoder parameters | Reported full_flops |
+| --- | ---: | ---: |
+| T5EncoderModel | 107,072 | 1,622,016 |
+| MT5EncoderModel | 131,648 | 2,015,232 |
+| UMT5EncoderModel | 131,904 | 2,015,232 |
+| LongT5EncoderModel | 107,072 | 39,321,600 |
+
+These figures describe the synthetic configurations at sequence length
+eight. The FLOP counter covers the traced matrix operations at two FLOPs
+per MAC. The difference between T5 and LongT5 illustrates why matching
+parameter counts and output shapes alone cannot establish the encoder class.
+
+Each full suite passed 447 tests with zero skips. All 19 warnings still
+matched the same eight test origins as the baseline. Comparing architecture
+listings against all six upstream task mappings yielded 447 entries for
+403 model types in the locked build and 454 for 410 in the source build.
+The CLI-enabled Rust test suite passed 82 tests, including 14 PyO3 tests.
+The pure Rust checks passed 23 evidence tests and one reader example.
+The feature sets share tests.
+
+The pure reader accepted 54 reports. All 27 files in each build matched
+the corresponding P37 bytes. The ten expected cross-build measurements
+remained, with no unexpected changes or lost or gained observations.
+Each build detected all 323 mutations and 266 eligible losses. The separate
+Omni audio evidence also retained identical bytes. Only three source line
+numbers moved in its GraphIR, each pointing to the same operation as before.
+All 31 traces per build still report partial compute coverage.

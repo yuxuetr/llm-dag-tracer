@@ -533,6 +533,20 @@ fails on a warning outside the [reviewed cases](calibration/verification.md#expo
 The original warnings remain visible. This CI check is separate from
 `validate --strict-warnings`, which inspects warnings recorded in GraphIR.
 
+For changes to config loading or independent verification, run the focused
+type check from the repository root. Pyright 1.1.414 was used for the
+[two-build comparison](calibration/verification.md#configuration-and-encoder-regressions).
+Set `PYTHON` to the Python executable of each environment in turn. The first
+command shows which Transformers checkout the interpreter actually loads.
+
+```sh
+PYTHON=${PYTHON:-.venv/bin/python}
+"$PYTHON" -I -c 'import transformers as t; print(t.__version__, t.__file__)'
+pyright --pythonpath "$PYTHON" \
+  src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py \
+  tests/test_config.py tests/test_verify.py tests/evidence_conformance.py
+```
+
 The 20 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers
 classes on the meta device. Each probe checks the class, output shape and exact

@@ -587,6 +587,32 @@ unknowns and never promote a partial graph based on a subtotal.
 - [x] **T217** *(DONE)* Make the result available with Python extraction as an optional separate JSON file. Keep each component and mode distinct. Check default output stability, saved GraphIR replay and folded versus unfolded results. — Both builds preserved the default GraphIR and Model Explorer bytes for Qwen2 prefill and decode. Saved GraphIR reproduced the two reports. Folded Whisper encoder and decoder subtotals matched separate unfolded exports.
 - [x] **T218** *(DONE)* Check both builds against the 31 public traces, including non-floating operations and subtotals. Replay the full offline suite, validate all reports natively and compare their bytes. Document usage, remaining gaps and the operator counting convention. — Each build passed 359 tests with 19 reviewed warnings and classified all 995 additions and products. SDPA accounted for three fewer visible floating additions on the source build. All 54 native reports kept their prior bytes. All 31 traces per build retained partial compute coverage.
 
+## P29 — Check reductions, normalization and activation work
+
+**Progress** — **0/4 engine tasks complete** (T219–T222).
+
+**Design for the current version.** Both sets of 31 traces contain 138
+sums, 71 means, nine cumulative sums and 56 LayerNorm calls with zero
+counters. Two sums reduce a single element. The source build has nine
+explicit softmax calls compared with twelve on the locked build. Count
+only visible nodes. Do not infer hidden arithmetic from model names.
+
+Extend the meta replay in the Python verifier. Keep the add/multiply
+report stable. Offer a wider optional report including those same nodes.
+Separate scalar arithmetic from comparisons and special function calls.
+For two groups of three, sum costs four additions and mean costs another
+two divisions. Full affine LayerNorm with reusable centered values costs
+44 scalar operations and two reciprocal square roots. Weight-only and
+bias-only exports have indistinguishable argument slots, so leave a
+single affine input unknown. Reject ambiguous axes, types and shapes.
+Preserve GraphIR, Model Evidence, the calibrated MAC totals and partial
+coverage. These formula counts do not predict hardware instructions.
+
+- [ ] **T219** *(TODO)* Check sums, means and cumulative sums on meta. Test axes, keepdim, explicit dtypes, integral output, empty groups, repeats, contradictory evidence and add/multiply compatibility.
+- [ ] **T220** *(TODO)* Check LayerNorm, L2 norms, squares, cubes, reciprocal square roots, softmax and explicit activations. Separate arithmetic, comparisons and special functions. Check real exports and invalid observations.
+- [ ] **T221** *(TODO)* Expose the wider report through the Python CLI. Check default files, independent saved-graph replay and folded versus full-depth totals for both modes and multiple components.
+- [ ] **T222** *(TODO)* Cross-check the public traces against independent formulas on both builds, test a bad observation, replay all offline tests and compare native reports. Publish conventions, examples and limits.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

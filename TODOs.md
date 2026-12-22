@@ -529,6 +529,33 @@ width and leave the framework default unverified.
 
 - [x] **T209** *(DONE)* Distinguish direct classification widths from auxiliary label metadata. Check both tasks against the actual official meta projection with direct and auxiliary-only inputs. Retain all pinned task controls. — Both official meta heads fell back to two columns with auxiliary fields alone. Direct widths of one and three matched. Both builds passed 341 tests and retained 18 task input controls.
 
+## P26–P27 — Check export warnings and nested text tasks
+
+**Progress** — **0/5 engine tasks complete** (T210–T214).
+
+**Design for the current version.** Both 325- and 341-test runs reported
+the same 19 warnings in eight tests per build. Repeated exports of four
+representative fixtures were stable. Keep warnings visible and check
+their origins and the affected state directly. Do not change upstream
+modules or the GraphIR v1 and Model Evidence 1.1 formats.
+
+A small LLaVA configuration with a BERT text component produced classifier,
+masked LM and encoder widths 3, 47 and 16. The verifier rejected all three
+and accepted the parent widths 1, 87 and 77. Resolve the original component
+declarations independently of the measured widths. Keep missing evidence
+unknown. Preserve standalone and architecture-only behavior.
+
+### P26 · Export warnings
+
+- [ ] **T210** *(TODO)* Check the offline pytest warning stream in CI. Recognize the reviewed test, category and attributes, including unordered lists. Demonstrate failure for an unexpected warning and permit upstream removals without suppressing diagnostics.
+- [ ] **T211** *(TODO)* Exercise recurrent state isolation and the actual weight and buffer inputs of EnCodec, Mimi and Oobleck. Check repeated exports and demonstrate that a missing or substituted source fails the relevant control.
+
+### P27 · Text component scope
+
+- [ ] **T212** *(TODO)* Align raw component lookup with the loader for direct and wrapped text towers, including language and LLM config names. Check nested declarations before normalization. Test competing parent, sibling and child declarations and source pointers.
+- [ ] **T213** *(TODO)* Verify all five text tasks against the selected component. Test official meta outputs, wrong parent widths, missing declarations and non-text components. Exercise explicit, locked and architecture-only comparisons.
+- [ ] **T214** *(TODO)* Replay the full offline suite and 27 public reports per build. Compare warning origins, mutations and framework drift. Document the CI command, upgrade review and task boundaries.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

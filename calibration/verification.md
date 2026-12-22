@@ -594,6 +594,29 @@ SiLU or T5 softmax failed the corresponding check. The original graphs
 passed. A separate CPU control rejected an integral LayerNorm bias that
 meta accepted, so the verifier explicitly checks affine dtypes.
 
+## Fused attention
+
+The offline replay checks every visible ATen SDPA node against
+`torch.utils.flop_counter.sdpa_flop_count`. It independently recomputes
+softmax work per row using the exported output width and score geometry.
+The following counts include layer repeats except for the node counts.
+
+| Across 31 traces | Transformers 5.26.0 | Source 810061e9 |
+| --- | ---: | ---: |
+| Matched nodes | 27 | 30 |
+| Matrix FLOPs already counted | 613,023,744 | 621,674,496 |
+| Dense reference scalar FLOPs | 5,579,136 | 5,725,440 |
+| Exponentials | 1,459,968 | 1,493,760 |
+| Comparisons | 1,282,176 | 1,311,744 |
+
+The source build exposes three additional SDPA calls and fewer explicit
+softmax operations. One of its masks is additive. Both builds rejected
+separate changes to a Qwen3 decode counter, output width and mask width.
+A small CPU control with query width four and value width six exercised
+grouped heads, causal attention, Boolean masks and floating bias. Implicit
+head or batch broadcasting can be valid on CPU and stays unknown here.
+These are cohort regression checks. Each graph retains partial coverage.
+
 ## Text task inputs on 2026-12-22
 
 Use the [conformance commands](#model-evidence-v1-conformance) with the

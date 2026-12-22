@@ -22,6 +22,7 @@ from llm_dag_tracer.verify import (
   elementwise_flops,
   evaluate,
   operator_work,
+  sdpa_work,
   verify_sources,
 )
 
@@ -744,6 +745,40 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
   return counts
 
 
+def check_sdpa(graph: GraphIR) -> Counter[str]:
+  """Check dense products with PyTorch and reference work per softmax row."""
+  from torch.utils.flop_counter import sdpa_flop_count
+
+  report = sdpa_work(graph)
+  nodes = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  assert report["counts"] == {"match": len(nodes), "unknown": 0, "mismatch": 0}
+  traced: Counter[str] = Counter()
+  expanded: Counter[str] = Counter()
+  for node, row in zip(nodes, report["rows"], strict=True):
+    assert row["node_id"] == node.id and node.repeat_count and node.repeat_count > 0
+    q, k, v = node.inputs[:3]
+    (out,) = node.outputs
+    assert out.shape == [*q.shape[:-1], v.shape[-1]]
+    matrix = sdpa_flop_count(q.shape, k.shape, v.shape)
+    assert matrix == node.flops == row["recorded_flops"]
+    width = k.shape[-2]
+    groups = math.prod(out.shape[:-1])
+    scale = float(node.attrs.get("scale", 1 / math.sqrt(q.shape[-1])))
+    extra = int(scale != 1) + int(len(node.inputs) == 4 and node.inputs[3].dtype != "bool")
+    work = {
+      "matrix_flops": matrix,
+      "scalar_flops": groups * (width * (2 + extra) + width - 1),
+      "exp": groups * width,
+      "comparisons": groups * (width - 1),
+    }
+    scaled = {unit: n * node.repeat_count for unit, n in work.items()}
+    assert row["traced"] == work and row["expanded"] == scaled
+    traced.update(work)
+    expanded.update(scaled)
+  assert report["traced"] == dict(traced) and report["expanded"] == dict(expanded)
+  return Counter({"sdpa_nodes": len(nodes), **{f"sdpa_{k}": v for k, v in expanded.items()}})
+
+
 def replay(binary: Path, output: Path) -> Counter[str]:
   def export(files: list[Path]) -> bytes:
     return subprocess.check_output([binary, "evidence", "export", *files])
@@ -756,6 +791,7 @@ def replay(binary: Path, output: Path) -> Counter[str]:
       for i, graph in enumerate(graphs(name, Path(temp))):
         counts.update(check_elementwise(graph))
         counts.update(check_operator_work(graph))
+        counts.update(check_sdpa(graph))
         path = Path(temp) / f"graph_ir_{i}.json"
         path.write_text(graph.model_dump_json())
         files.append(path)
@@ -812,6 +848,7 @@ if __name__ == "__main__":
     counts["reports"] != 27
     or counts["traces"] != 31
     or counts["compute_partial"] != counts["traces"]
+    or not counts["sdpa_nodes"]
     or any(
       not counts[f"work_expanded_{k}"]
       for k in ("rsqrt", "sqrt", "exp", "tanh", "erf", "comparisons")

@@ -420,10 +420,10 @@ def _check_dimensions(data: dict[str, Any], aliases: dict[str, str], prefix: str
     value = data.get(field)
     if value is not None and (type(value) is not int or value <= 0):
       raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
+  declared: dict[str, str] = {}
   for key in (*_DIMENSIONS, "n_inner", "d_ff", "d_kv"):
-    for field in (key, aliases.get(key)):
-      if field is None:
-        continue
+    target = aliases.get(key, key)
+    for field in (key, target) if target != key else (key,):
       value = data.get(field)
       if value is None:
         continue
@@ -431,13 +431,24 @@ def _check_dimensions(data: dict[str, Any], aliases: dict[str, str], prefix: str
       values = value if isinstance(value, (list, tuple)) else [value]
       if not values or any(type(v) is not int or v <= 0 for v in values):
         raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
+      # Two standard names can map to the same attribute even if that attribute
+      # is absent in the input (Whisper's query and KV head counts).
+      previous = declared.setdefault(target, field)
+      if data[previous] != value:
+        raise ValueError(
+          f"Conflicting dimensions {prefix}{previous}={data[previous]!r} and {prefix}{field}={value!r}."
+        )
 
 
 _TEXT_CONFIG_KEYS = ("text_config", "language_config", "llm_config")
 
 
 def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
-  _check_dimensions(data, getattr(cls, "attribute_map", {}), prefix)
+  aliases = getattr(cls, "attribute_map", {})
+  if getattr(cls, "model_type", None) == "bloom":
+    # BloomConfig consumes this legacy width in __post_init__, outside attribute_map.
+    aliases = {**aliases, "hidden_size": "n_embed"}
+  _check_dimensions(data, aliases, prefix)
   check_config_scalars(data, prefix)
   names = _iter_mapping_class_names(data.get("architectures"))
   if any(name.endswith("ForSequenceClassification") for name in names):
@@ -459,8 +470,12 @@ def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
     if isinstance(child, dict):
       family = child.get("model_type")
       child_cls = getattr(cls, "sub_configs", {}).get(key)
-      if isinstance(family, str) and family in CONFIG_MAPPING:
-        child_cls = CONFIG_MAPPING[family]
+      if child_cls is AutoConfig or child_cls is None:
+        if family is None and child_cls is AutoConfig:
+          spec = getattr(cls, "sub_configs_defaults", {}).get(key)
+          family = getattr(spec, "model_type", None)
+        if isinstance(family, str) and family in CONFIG_MAPPING:
+          child_cls = CONFIG_MAPPING[family]
       _check_declarations(child, child_cls, f"{prefix}{key}.")
 
 

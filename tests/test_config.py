@@ -322,6 +322,59 @@ def test_gpt2_alias_error_names_declared_field(field: str) -> None:
     load_config_json(json.dumps({"model_type": "gpt2", field: 0}))
 
 
+@pytest.mark.parametrize(
+  "family,first,second",
+  [
+    ("bloom", "hidden_size", "n_embed"),
+    ("gpt2", "hidden_size", "n_embd"),
+    ("gpt2", "num_attention_heads", "n_head"),
+    ("gpt2", "max_position_embeddings", "n_positions"),
+    ("bart", "num_hidden_layers", "encoder_layers"),
+    ("whisper", "num_attention_heads", "num_key_value_heads"),
+  ],
+)
+def test_dimension_alias_conflicts_precede_framework_overrides(family, first, second, tmp_path):
+  for a, b in ((first, second), (second, first)):
+    raw = {"model_type": family, a: 64, b: 96}
+    local = tmp_path / "config.json"
+    local.write_text(json.dumps(raw))
+    for source in (raw, local):
+      with pytest.raises(ValueError, match="Conflicting") as caught:
+        load_config(source)
+      assert first in str(caught.value) and second in str(caught.value)
+  equal = {"model_type": family, first: 64, second: 64}
+  cfg, _ = load_config_json(json.dumps(equal))
+  assert getattr(cfg, first) == 64
+
+
+@pytest.mark.parametrize(
+  "family,tower,fields",
+  [
+    ("qwen2_5_vl", "vision_config", {"num_heads": 8, "num_attention_heads": 4}),
+    ("qwen2_audio", "audio_config", {"encoder_layers": 3, "num_hidden_layers": 1}),
+  ],
+)
+def test_nested_dimension_aliases_use_the_official_child(family, tower, fields):
+  with pytest.raises(ValueError, match="Conflicting") as caught:
+    load_config_json(json.dumps({"model_type": family, tower: fields}))
+  assert all(f"{tower}.{key}" in str(caught.value) for key in fields)
+
+
+def test_dimension_aliases_are_class_local_and_allow_missing_values():
+  with pytest.raises(ValueError, match="n_embed"):
+    load_config({"model_type": "bloom", "n_embed": 0})
+  for raw, key in [
+    ({"n_embed": 96}, "n_embed"),
+    ({"hidden_size": 96, "n_embed": None}, "hidden_size"),
+  ]:
+    m = prepare_meta_model({"model_type": "bloom", **raw}).metadata
+    assert m.hidden_size == 96
+    assert m.config_sources["hidden_size"] == f"declared:{key}"
+  # GPT-2's width alias is unrelated to BERT's actual width.
+  cfg, _ = load_config({"model_type": "bert", "hidden_size": 64, "n_embd": 96})
+  assert cfg.hidden_size == 64
+
+
 def test_null_and_nested_rope_sources() -> None:
   data = {
     "model_type": "qwen3",

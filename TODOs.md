@@ -622,7 +622,7 @@ Retain that distinction when replaying saved observations.
 
 ## P30–P36 — Audit fused attention and extend independent checks
 
-**Progress** — **4/5 engine tasks complete** (T224–T228), **3/4 external tasks complete** (A31–A34).
+**Progress** — **4/5 engine tasks complete** (T224–T228), **4/4 external tasks complete** (A31–A34).
 
 ### Design for the current version
 
@@ -662,7 +662,7 @@ remain visible. Do not edit cards, publish, or change site verification flags.
 | A31 | DONE | P32. Replay the five blocked task candidates and add a repeatable independent single-score reranker check. Test wrong width and invalid inputs. Keep the 108 qualified checks separate. — Both builds matched the single logit and retained the original 108 task and 40 field checks. All five blockers remain. The private tool suite passed 83 tests. |
 | A32 | DONE | P33, A31. Break down the 91 incomplete groups by missing evidence or scope. Check one additional diagram path against a real export and a bypass. Recheck the 706 references without assuming entire-graph equivalence. — Paired replay passed 706 checks. The gaps split into 61 insufficient, 15 scope-limited and 15 unsupported groups. Both builds rejected five path edits each. |
 | A33 | DONE | P34, A32. Distinguish missing and scope-limited context, release and lineage sources in the offline review. Exercise one wrong model or revision and preserve explicit gaps. — The index identified 12 missing release announcements and two unproven lineage claims. A context default and a training claim remained scope-limited. An altered revision failed and all historical rows were unchanged. |
-| A34 | TODO | P35, A33. Report missing comparison conditions across the 14 benchmark mentions. Exercise complete, incomplete and conflicting controls. Keep numeric agreement distinct from comparability. |
+| A34 | DONE | P35, A33. Report missing comparison conditions across the 14 benchmark mentions. Exercise complete, incomplete and conflicting controls. Keep numeric agreement distinct from comparability. — All 14 mentions agreed numerically. No same-condition comparison was possible. All 22 citation occurrences lacked a recorded split. Complete, missing and conflicting controls passed. |
 
 ### P36 · P2 · Public interoperability
 

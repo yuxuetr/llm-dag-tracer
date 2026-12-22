@@ -16,6 +16,19 @@ REDUCTIONS = {
   "aten.mean.default",
   "aten.cumsum.default",
 }
+NONLINEAR = {
+  "aten.layer_norm.default",
+  "aten.linalg_vector_norm.default",
+  "aten.pow.Tensor_Scalar",
+  "aten.rsqrt.default",
+  "aten.softmax.int",
+  "aten.gelu.default",
+  "aten.silu.default",
+  "aten.sigmoid.default",
+  "aten.tanh.default",
+  "aten.relu.default",
+  "aten.exp.default",
+}
 _DTYPES = {
   "float64",
   "float32",
@@ -37,7 +50,7 @@ def _axes(raw: str) -> list[int]:
   return axes
 
 
-def _keepdim(raw: str) -> bool:
+def _boolean(raw: str) -> bool:
   if raw not in ("True", "False"):
     raise ValueError("expected a boolean")
   return raw == "True"
@@ -69,7 +82,7 @@ def _reduction(op: str, x: torch.Tensor, attrs: dict[str, str]) -> tuple[torch.T
     width = x.numel()
   else:
     axes = _axes(attrs.pop("arg_1", ""))
-    keepdim = _keepdim(attrs.pop("arg_2", "False"))
+    keepdim = _boolean(attrs.pop("arg_2", "False"))
     result = operation(x, dim=axes, keepdim=keepdim, dtype=dtype)
     width = math.prod(x.size(d) for d in axes) if x.ndim else 1
   if not width:
@@ -77,59 +90,149 @@ def _reduction(op: str, x: torch.Tensor, attrs: dict[str, str]) -> tuple[torch.T
   return result, result.numel() * (width if mean else width - 1)
 
 
-def count(node: OpNode) -> tuple[int | None, str]:
-  """Return the scalar arithmetic contribution or a reason to omit it."""
+def _layer_norm(
+  operands: list[torch.Tensor], attrs: dict[str, str]
+) -> tuple[torch.Tensor, int, dict[str, int]]:
+  x, *affine = operands
+  shape = _axes(attrs.pop("arg_1", ""))
+  eps = read_json_unique(attrs.pop("arg_4", "1e-5"))
+  if type(eps) not in (int, float) or eps < 0:
+    raise ValueError("invalid epsilon")
+  if any(d <= 0 for d in shape) or list(x.shape[-len(shape) :]) != shape:
+    raise ValueError("invalid normalized shape")
+  # Meta kernels can accept integer or mismatched affine dtypes that eager rejects.
+  if affine:
+    weight, bias = affine
+    if weight.dtype != bias.dtype or any(list(t.shape) != shape for t in affine):
+      raise ValueError("inconsistent affine parameters")
+    mixed = x.dtype in (torch.float16, torch.bfloat16) and weight.dtype == torch.float32
+    if weight.dtype != x.dtype and not mixed:
+      raise ValueError("unsupported affine dtype")
+  else:
+    weight = bias = None
+  cudnn = _boolean(attrs.pop("arg_5", "True"))
+  result = torch.layer_norm(x, shape, weight, bias, eps, cudnn)
+  groups = x.numel() // math.prod(shape)
+  # Mean, center, square, variance mean and scale. Reuse the centered values.
+  return result, (5 + len(affine)) * x.numel() + groups, {"rsqrt": groups}
+
+
+def _nonlinear(
+  op: str, x: torch.Tensor, attrs: dict[str, str]
+) -> tuple[torch.Tensor, int, dict[str, int]]:
+  n = x.numel()
+  if op == "aten.linalg_vector_norm.default":
+    if read_json_unique(attrs.pop("arg_1", "2")) != 2:
+      raise ValueError("expected L2 norm")
+    axes = _axes(attrs.pop("arg_2")) if "arg_2" in attrs else None
+    keepdim = _boolean(attrs.pop("arg_3", "False"))
+    dtype = _dtype(attrs.pop("dtype", None))
+    result = torch.linalg.vector_norm(x, dim=axes, keepdim=keepdim, dtype=dtype)
+    if not n:
+      raise ValueError("empty norm")
+    return result, 2 * n - result.numel(), {"sqrt": result.numel()}
+  if op == "aten.pow.Tensor_Scalar":
+    power = read_json_unique(attrs.pop("arg_1", ""))
+    if power not in (2, 3):
+      raise ValueError("expected square or cube")
+    return x.pow(power), n * (int(power) - 1), {}
+  if op == "aten.rsqrt.default":
+    return x.rsqrt(), 0, {"rsqrt": n}
+  if op == "aten.softmax.int":
+    axis = read_json_unique(attrs.pop("arg_1", ""))
+    dtype = _dtype(attrs.pop("arg_2", None))
+    if type(axis) is not int or (dtype is not None and not dtype.is_floating_point):
+      raise ValueError("invalid softmax arguments")
+    result = x.softmax(axis, dtype=dtype)
+    width = x.size(axis) if x.ndim else 1
+    if not width:
+      raise ValueError("empty softmax axis")
+    # Subtract the maximum, sum exponentials, then divide.
+    reductions = n - n // width
+    return result, 2 * n + reductions, {"comparisons": reductions, "exp": n}
+  if op == "aten.gelu.default":
+    approximation = attrs.pop("approximate", "'none'")
+    if approximation == "'tanh'":
+      return torch.nn.functional.gelu(x, approximate="tanh"), 8 * n, {"tanh": n}
+    if approximation != "'none'":
+      raise ValueError("unknown GELU approximation")
+    return torch.nn.functional.gelu(x), 4 * n, {"erf": n}
+  if op == "aten.silu.default":
+    return torch.nn.functional.silu(x), 3 * n, {"exp": n}
+  if op == "aten.sigmoid.default":
+    return x.sigmoid(), 2 * n, {"exp": n}
+  if op == "aten.tanh.default":
+    return x.tanh(), 0, {"tanh": n}
+  if op == "aten.relu.default":
+    return x.relu(), 0, {"comparisons": n}
+  if op == "aten.exp.default":
+    return x.exp(), 0, {"exp": n}
+  raise ValueError("unsupported nonlinear operation")
+
+
+def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
+  """Return scalar FLOPs and other work by unit, or a reason to omit the node."""
   # GraphIR defaults an omitted legacy counter to zero.
   if "flops" not in node.model_fields_set or node.flops < 0:
-    return None, "missing_or_invalid_counter"
+    return "missing_or_invalid_counter"
   if node.flops:
-    return None, "already_counted"
+    return "already_counted"
   if node.repeat_count is None or node.repeat_count <= 0:
-    return None, "missing_or_invalid_repeat"
+    return "missing_or_invalid_repeat"
   if len(node.outputs) != 1 or not node.inputs:
-    return None, "invalid_arity"
+    return "invalid_arity"
   attrs = node.attrs.copy()
   scalar = None
   if node.op in ELEMENTWISE:
     if len(node.inputs) > 2:
-      return None, "invalid_arity"
+      return "invalid_arity"
     if node.op == "aten.add.Tensor" and attrs.pop("alpha", "1") not in ("1", "1.0"):
-      return None, "unsupported_attributes"
+      return "unsupported_attributes"
     if len(node.inputs) == 1:
       try:
         scalar = read_json_unique(attrs.pop("arg_1", ""))
       except (ValueError, RecursionError):
-        return None, "invalid_scalar"
+        return "invalid_scalar"
       if type(scalar) not in (int, float):
-        return None, "invalid_scalar"
-  elif node.op not in REDUCTIONS:
-    return None, "unsupported_operation"
+        return "invalid_scalar"
+  elif node.op == "aten.layer_norm.default":
+    if len(node.inputs) == 2:
+      return "ambiguous_affine"
+    if len(node.inputs) not in (1, 3):
+      return "invalid_arity"
   elif len(node.inputs) != 1:
-    return None, "invalid_arity"
+    return "invalid_arity"
   if "attrs" not in node.model_fields_set or (node.op in ELEMENTWISE and attrs):
-    return None, "unsupported_attributes"
+    return "unsupported_attributes"
   tensors = [*node.inputs, *node.outputs]
   if any(d < 0 for t in tensors for d in t.shape):
-    return None, "dynamic_shape"
+    return "dynamic_shape"
   if any(t.dtype not in _DTYPES for t in tensors):
-    return None, "unsupported_dtype"
+    return "unsupported_dtype"
   try:
     operands = [
       torch.empty(t.shape, device="meta", dtype=getattr(torch, t.dtype)) for t in node.inputs
     ]
+    other = {}
     if node.op in ELEMENTWISE:
       operation = torch.add if node.op == "aten.add.Tensor" else torch.mul
       result = operation(operands[0], operands[1] if scalar is None else scalar)
       value = result.numel()
-    else:
+    elif node.op in REDUCTIONS:
       result, value = _reduction(node.op, operands[0], attrs)
+    elif not operands[0].is_floating_point():
+      return "unsupported_dtype"
+    elif node.op == "aten.layer_norm.default":
+      result, value, other = _layer_norm(operands, attrs)
+    else:
+      result, value, other = _nonlinear(node.op, operands[0], attrs)
   except (RuntimeError, TypeError, ValueError, OverflowError, IndexError, RecursionError):
-    return None, "invalid_operands"
+    return "invalid_operands"
   if attrs:
-    return None, "unsupported_attributes"
+    return "unsupported_attributes"
   output = node.outputs[0]
   if list(result.shape) != output.shape or normalize_dtype(result.dtype) != output.dtype:
-    return None, "output_mismatch"
+    return "output_mismatch"
   if not result.is_floating_point():
-    return 0, "non_floating"
-  return value, "counted"
+    return "non_floating"
+  return value, other

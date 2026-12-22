@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import subprocess
+from collections import Counter
 from itertools import zip_longest
 from pathlib import Path
 from typing import Any
@@ -633,15 +634,25 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
-def _operator_report(graph: GraphIR, operations: set[str]) -> dict:
+def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
+  operations = arithmetic.ELEMENTWISE
+  if not elementwise_only:
+    operations = operations | arithmetic.REDUCTIONS | arithmetic.NONLINEAR
   counts = {"counted": 0, "non_floating": 0, "unknown": 0, "already_counted": 0}
+  traced_other: Counter[str] = Counter()
+  expanded_other: Counter[str] = Counter()
   rows = []
   traced = expanded = 0
   for node in graph.nodes:
     if node.kind != "op" or node.op not in operations:
       continue
-    value, reason = arithmetic.count(node)
-    status = reason if reason in counts else "unknown"
+    result = arithmetic.count(node)
+    if isinstance(result, str):
+      status = result if result in counts else "unknown"
+      value, other = (0 if status == "non_floating" else None), {}
+    else:
+      status = "counted"
+      value, other = result
     counts[status] += 1
     total = None
     if value is not None and node.repeat_count is not None:
@@ -656,9 +667,14 @@ def _operator_report(graph: GraphIR, operations: set[str]) -> dict:
       "expanded_flops": total,
     }
     if status == "unknown":
-      row["reason"] = reason
+      row["reason"] = result
+    if other and node.repeat_count is not None:
+      scaled = {k: v * node.repeat_count for k, v in other.items()}
+      traced_other.update(other)
+      expanded_other.update(scaled)
+      row.update(traced_other=other, expanded_other=scaled)
     rows.append(row)
-  return {
+  report = {
     "config_sha256": graph.model.config_sha256,
     "component": graph.model.component,
     "mode": graph.trace.mode,
@@ -673,16 +689,19 @@ def _operator_report(graph: GraphIR, operations: set[str]) -> dict:
     "expanded_subtotal": expanded,
     "rows": rows,
   }
+  if not elementwise_only:
+    report.update(traced_other=dict(traced_other), expanded_other=dict(expanded_other))
+  return report
 
 
 def elementwise_flops(graph: GraphIR) -> dict:
   """Audit explicit ATen additions and products separately from the MAC counters."""
-  return _operator_report(graph, arithmetic.ELEMENTWISE)
+  return _operator_report(graph, elementwise_only=True)
 
 
 def operator_work(graph: GraphIR) -> dict:
   """Audit visible arithmetic, including explicit additions and products."""
-  return _operator_report(graph, arithmetic.ELEMENTWISE | arithmetic.REDUCTIONS)
+  return _operator_report(graph, elementwise_only=False)
 
 
 def compare_flops(reference: dict, component: dict, mode: str) -> dict:

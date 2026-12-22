@@ -86,3 +86,106 @@ def test_reductions_require_consistent_axes_and_evidence(reductions):
   for extra in ({"arg_2": "1"}, {"dtype": "unknown"}, {"alpha": "1"}):
     candidates.append(dict(node, attrs={**node["attrs"], **extra}))
   assert_unknown(reductions, candidates)
+
+
+@pytest.fixture(scope="module")
+def nonlinear():
+  class Nonlinear(torch.nn.Module):
+    def forward(self, x, weight, bias):
+      f = torch.nn.functional
+      return (
+        f.layer_norm(x, (3,), weight, bias),
+        f.layer_norm(x, (2, 3)),
+        f.layer_norm(x, (3,), weight),
+        f.layer_norm(x, (3,), None, bias),
+        torch.linalg.vector_norm(x, dim=-1, keepdim=True),
+        x.rsqrt(),
+        x**2,
+        x**3.0,
+        x.softmax(-1, dtype=torch.float64),
+        f.gelu(x),
+        f.gelu(x, approximate="tanh"),
+        f.silu(x),
+        x.sigmoid(),
+        x.tanh(),
+        x.relu(),
+        x.exp(),
+      )
+
+  with torch.device("meta"):
+    args = (torch.empty(2, 3), torch.empty(3), torch.empty(3))
+    return trace_nn_module(Nonlinear(), args, model_id="nonlinear")
+
+
+def test_non_linear_arithmetic_separates_calls_and_comparisons(nonlinear):
+  report = verify.operator_work(nonlinear)
+  expected = [44, 31, None, None, 10, 0, 6, 12, 16, 24, 48, 18, 12, 0, 0, 0]
+  assert [row["traced_flops"] for row in report["rows"]] == expected
+  assert report["traced_subtotal"] == report["expanded_subtotal"] == sum(filter(None, expected))
+  assert (
+    report["traced_other"]
+    == report["expanded_other"]
+    == {
+      "rsqrt": 9,
+      "sqrt": 2,
+      "exp": 24,
+      "erf": 6,
+      "tanh": 12,
+      "comparisons": 10,
+    }
+  )
+  assert report["counts"]["counted"] == 14 and report["counts"]["unknown"] == 2
+  for row in report["rows"][2:4]:
+    assert row["reason"] == "ambiguous_affine" and "traced_other" not in row
+  assert verify.elementwise_flops(nonlinear)["rows"] == []
+
+
+def test_softmax_axis_and_special_calls_expand_with_repeats(nonlinear):
+  graph = nonlinear.model_copy(deep=True)
+  node = next(n for n in graph.nodes if n.op == "aten.softmax.int")
+  graph.nodes = [node]
+  node.attrs["arg_1"] = "0"
+  node.repeat_count = 4
+  work = verify.operator_work(graph)
+  (row,) = work["rows"]
+  assert row["traced_flops"] == 15 and row["expanded_flops"] == 60
+  assert work["traced_other"] == row["traced_other"] == {"exp": 6, "comparisons": 3}
+  assert work["expanded_other"] == row["expanded_other"] == {"exp": 24, "comparisons": 12}
+  node.flops = 123
+  work = verify.operator_work(graph)
+  assert work["counts"]["already_counted"] == 1
+  assert not work["expanded_other"] and work["expanded_subtotal"] == 0
+
+
+def test_non_linear_replay_requires_valid_parameters_and_operands(nonlinear):
+  def first(op):
+    return next(n.model_dump() for n in nonlinear.nodes if n.op == "aten." + op)
+
+  layer = first("layer_norm.default")
+  x, w, b = layer["inputs"]
+  candidates = [
+    dict(layer, inputs=[x, dict(w, shape=[1]), b]),
+    dict(layer, inputs=[x, w, dict(b, dtype="int64")]),
+    dict(layer, inputs=[x, w, b, b]),
+    dict(layer, outputs=[dict(x, shape=[3, 2])]),
+    dict(layer, outputs=[dict(x, dtype="float16")]),
+    dict(layer, attrs={}),
+  ]
+  for op, bad in (
+    ("layer_norm.default", {"arg_1": "[2]"}),
+    ("layer_norm.default", {"arg_1": "[true]"}),
+    ("layer_norm.default", {"arg_4": "NaN"}),
+    ("layer_norm.default", {"arg_4": "-1"}),
+    ("layer_norm.default", {"arg_5": "yes"}),
+    ("pow.Tensor_Scalar", {"arg_1": "0.5"}),
+    ("linalg_vector_norm.default", {"arg_1": "1"}),
+    ("linalg_vector_norm.default", {"arg_2": "[2]"}),
+    ("softmax.int", {"arg_1": "-3"}),
+    ("softmax.int", {"arg_2": "int64"}),
+    ("gelu.default", {"approximate": "'other'"}),
+    ("silu.default", {"arg_1": "2"}),
+    ("exp.default", {"alpha": "0"}),
+  ):
+    node = first(op)
+    candidates.append(dict(node, attrs={**node["attrs"], **bad}))
+  assert_unknown(nonlinear, candidates)

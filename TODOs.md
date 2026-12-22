@@ -531,7 +531,7 @@ width and leave the framework default unverified.
 
 ## P26–P27 — Check export warnings and nested text tasks
 
-**Progress** — **2/5 engine tasks complete** (T210–T214).
+**Progress** — **3/5 engine tasks complete** (T210–T214).
 
 **Design for the current version.** Both 325- and 341-test runs reported
 the same 19 warnings in eight tests per build. Repeated exports of four
@@ -552,7 +552,7 @@ unknown. Preserve standalone and architecture-only behavior.
 
 ### P27 · Text component scope
 
-- [ ] **T212** *(TODO)* Align raw component lookup with the loader for direct and wrapped text towers, including language and LLM config names. Check nested declarations before normalization. Test competing parent, sibling and child declarations and source pointers.
+- [x] **T212** *(DONE)* Align raw component lookup with the loader for direct and wrapped text towers, including language and LLM config names. Check nested declarations before normalization. Test competing parent, sibling and child declarations and source pointers. — Nine tests exposed the original selection and provenance gaps. Both builds passed 119 focused tests. The source build retained language_config and llm_config paths for Unlimited OCR and Nemotron H Omni. Unknown primary backbones cannot fall through to a second alias.
 - [ ] **T213** *(TODO)* Verify all five text tasks against the selected component. Test official meta outputs, wrong parent widths, missing declarations and non-text components. Exercise explicit, locked and architecture-only comparisons.
 - [ ] **T214** *(TODO)* Replay the full offline suite and 27 public reports per build. Compare warning origins, mutations and framework drift. Document the CI command, upgrade review and task boundaries.
 

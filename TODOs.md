@@ -531,7 +531,7 @@ width and leave the framework default unverified.
 
 ## P26–P27 — Check export warnings and nested text tasks
 
-**Progress** — **5/6 engine tasks complete** (T210–T215).
+**Progress** — **6/6 engine tasks complete** (T210–T215).
 
 **Design for the current version.** Both 325- and 341-test runs reported
 the same 19 warnings in eight tests per build. Repeated exports of four
@@ -561,7 +561,7 @@ class suffix check. Substituting its parent or the T5 encoder passed.
 Use the exact classes established by the existing full-parent controls
 for these two text encoders. Leave other head families unchanged.
 
-- [ ] **T215** *(TODO)* Check BART and T5 text encoder classes against their official components. Reject parent and cross-family substitutions in both task modes. Replay both public encoder reports and retain the multimodal text controls.
+- [x] **T215** *(DONE)* Check BART and T5 text encoder classes against their official components. Reject parent and cross-family substitutions in both task modes. Replay both public encoder reports and retain the multimodal text controls. — Both builds passed 356 tests and the same 19 warning checks. Four public encoders passed. Each CLI accepted ten controls and rejected 12 class substitutions, including wrong locks. All 54 reports retained their original bytes.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -815,6 +815,50 @@ of tracer internals. No type suppressions or looser comparisons.
 - [x] **T245** *(DONE)* Require optional inventories, config classes, cache summaries and checkpoint evidence at the point of use. Check the affected tests and remaining diagnostics in both environments. — Both builds passed 42 targeted tests. Pyright dropped from 110 to 51 errors, with no optional member or optional call errors left.
 - [x] **T246** *(DONE)* Resolve dynamic module and configuration access. Verify zero Pyright errors on all eight files, full offline tests, warning origins and unchanged native evidence in both environments. — Both builds passed Pyright on eight files and all 471 tests with the same 19 warnings from eight tests. Six config pairs agreed and five temporary mutations failed per build. All 60 native reports retained their original bytes and the ten expected cross-build differences remained.
 
+## P44 — Check dated releases, training data and model lineage
+
+**Progress** — **0/2 external tasks complete** (A37–A38).
+
+### Design for the current version
+
+Of 464 applicable groups, 391 have comparisons. Twelve release months
+lack citations in the archive. Pin the publishers' dated announcements
+and the exact variants they cover. Keep reviewed extracts separate from
+the SQLite snapshot and allow replay against saved originals. A later
+checkpoint, paper submission or page update cannot establish release.
+Only reviewed date gains may change strict coverage.
+
+Two BGE tokenizer files have different bytes. Their ordered vocabularies
+agree, while normalization differs. Check the vocabulary and each
+configured limit independently. Use content digests for unversioned
+documents. Preserve distinctions between images and patients, training
+and architecture, and parent and derivative. Keep all new logic in the
+offline consumer. Leave the tracer, schemas, cards and site unchanged.
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A37 | TODO | Bind official release extracts to exact repositories and document digests. Verify all four modes and reject altered dates, sources and variants. |
+| A38 | TODO | A37. Check the two BGE vocabularies and limits, GPT-2 corpus and Swin pretraining evidence. Report only what the sources establish and test altered evidence. |
+
+## P45 — Compare benchmark conditions independently of numbers
+
+**Progress** — **0/2 external tasks complete** (A39–A40).
+
+### Design for the current version
+
+The current audit finds 14 matching numbers across 22 citations, with no
+documented split. The archived embedding paper includes a second table
+for code retrieval. Check its model, average, metric, version and task
+count against the summary. Keep the missing card conditions visible.
+A general error reduction cannot establish WER. Expose contradictions
+even when another field is absent. Treat untyped or malformed scores,
+partial numeric matches and ambiguous labels as invalid evidence.
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A39 | TODO | A38. Verify score labels, headers and settings against the archived tables and bilingual mentions. Require agreement with the detailed code results. Never copy a source condition into the card. |
+| A40 | TODO | A39. Report per-reference differences, validate score types and ranges, and test comparable, conflicting, incomplete and unrelated evidence. Replay both framework builds and verify localized failures. |
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

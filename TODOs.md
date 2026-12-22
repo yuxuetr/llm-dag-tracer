@@ -693,6 +693,43 @@ schemas, the existing 27-report baseline and external cards unchanged.
 - [x] **T231** *(DONE)* Verify audio tower declarations and isolate stack-specific decoder expectations. Test missing declarations, conflicting scopes, a changed observation and exact source paths. — Five failures reproduced first. All 155 config and verification tests passed on each build. The locked Omni audio export matched nine fields and failed a strict request for undeclared KV heads.
 - [x] **T232** *(DONE)* Replay a pinned Omni audio export through the native reader and independent checks. Test field mutations and losses. Compare both full suites, warning origins, existing native reports and cross-build drift. Document the boundaries. — Each build passed 408 tests with the original 19 warnings. Omni audio added nine matched mutations and seven detected losses. Both official meta parents confirmed all 32 layers and 639,647,232 audio parameters. All 54 original reports retained identical bytes per build, with ten expected cross-build differences. Pyright still reports the same 176 pre-existing errors across the five checked files.
 
+## P38 — Align raw declarations and effective model dimensions
+
+**Progress** — **0/2 engine tasks complete** (T233–T234).
+
+### Design for the current version
+
+DistilBERT accepted hidden_dim 0 and built an empty 0 × 768 FFN projection.
+The verifier rejected the same input. A BERT width of 64 with an unrelated
+n_embd of 96 produced a false conflict despite a 64-channel meta model.
+Validate DistilBERT's scalar before construction and before folding. Preserve
+the source of its actual FFN width. Select dimension keys from the raw
+component and the official class metadata, without loading defaults or
+trusting an output pointer. Use the same width declarations for task
+checks. Keep explicit legacy names, untyped inputs and stack rules covered.
+
+- [ ] **T233** *(TODO)* Validate DistilBERT hidden_dim in raw, nested and effective configs. Check the projection, provenance, invalid scalar types and unrelated fields.
+- [ ] **T234** *(TODO)* Scope independent dimension comparisons and text task widths to the applicable aliases. Check true conflicts, missing fields, derived values and nested paths. Replay native exports and document the boundary.
+
+## P39 — Make the configuration and verification paths type-clean
+
+**Progress** — **0/4 engine tasks complete** (T235–T238).
+
+### Design for the current version
+
+Both environments report the same 176 Pyright errors across five files.
+The loader has 129, config tests have 39 and verifier tests have eight.
+Use real module paths, narrow optional values and check cache capabilities
+where each state is bound or read. Preserve model selection, registered
+module names, parameter identities and cache tensor order. Keep both
+public schemas unchanged. Use the original five-file Pyright invocation
+in both environments without ignoring errors or weakening its rules.
+
+- [ ] **T235** *(TODO)* Resolve test diagnostics with typed inputs, concrete module and parameter lookups, and explicit presence checks. Keep invalid input and shape tests effective.
+- [ ] **T236** *(TODO)* Narrow decode cache layers and state shapes. Exercise hybrid, sliding, recurrent, legacy and Whisper cache paths, including incompatible states.
+- [ ] **T237** *(TODO)* Resolve remaining loader diagnostics at framework mappings, model selection and wrapper boundaries. Test missing or incompatible capabilities and actual task outputs.
+- [ ] **T238** *(TODO)* Document a reproducible type gate. Run both full offline suites, compare reviewed warning origins, replay native conformance and check per-build report bytes and cross-build drift against P37.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

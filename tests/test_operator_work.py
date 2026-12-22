@@ -189,3 +189,36 @@ def test_non_linear_replay_requires_valid_parameters_and_operands(nonlinear):
     node = first(op)
     candidates.append(dict(node, attrs={**node["attrs"], **bad}))
   assert_unknown(nonlinear, candidates)
+
+
+def test_matching_meta_output_does_not_prove_dtype_support(reductions, nonlinear):
+  scan = next(
+    n for n in reductions.nodes if n.op == "aten.cumsum.default" and n.inputs[0].dtype == "bool"
+  )
+  assert scan.outputs[0].dtype == "int64"
+  row = next(r for r in verify.operator_work(reductions)["rows"] if r["node_id"] == scan.id)
+  assert row["status"] == "non_floating"
+  softmax = next(n for n in nonlinear.nodes if n.op == "aten.softmax.int")
+  for graph, node, key, dtype in (
+    (reductions, scan, "dtype", "bool"),
+    (nonlinear, softmax, "arg_2", "int64"),
+  ):
+    candidate = node.model_dump()
+    candidate["attrs"][key] = dtype
+    candidate["outputs"][0]["dtype"] = dtype
+    assert_unknown(graph, [candidate])
+
+
+def test_layer_norm_float_affine_with_reduced_precision_inputs(nonlinear):
+  graph = nonlinear.model_copy(deep=True)
+  norm = next(n for n in graph.nodes if n.op == "aten.layer_norm.default")
+  graph.nodes = [norm]
+  weight = torch.ones(3)
+  for dtype in (torch.float16, torch.bfloat16):
+    x = torch.ones(2, 3, dtype=dtype)
+    eager = torch.layer_norm(x, [3], weight, weight)
+    assert eager.shape == x.shape and eager.dtype == dtype
+    norm.inputs[0].dtype = norm.outputs[0].dtype = str(dtype).removeprefix("torch.")
+    report = verify.operator_work(graph)
+    assert report["traced_subtotal"] == 44
+    assert report["traced_other"] == {"rsqrt": 2}

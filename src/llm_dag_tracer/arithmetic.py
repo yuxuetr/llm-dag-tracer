@@ -209,6 +209,10 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
     return "dynamic_shape"
   if any(t.dtype not in _DTYPES for t in tensors):
     return "unsupported_dtype"
+  # Meta accepts a Boolean accumulator that eager CPU rejects. Boolean input
+  # with the default promotion to int64 remains valid.
+  if node.op == "aten.cumsum.default" and attrs.get("dtype") == "bool":
+    return "unsupported_dtype"
   try:
     operands = [
       torch.empty(t.shape, device="meta", dtype=getattr(torch, t.dtype)) for t in node.inputs

@@ -354,8 +354,10 @@ algorithms or collapse multiple operations.
 Meta execution must reproduce the recorded shape and dtype. An empty
 sum or mean domain, malformed axis, unsupported exponent or inconsistent
 affine parameters yields `unknown`. A single LayerNorm affine tensor is
-ambiguous because GraphIR omits positional `None` arguments. An integral
-sum or scan output contributes zero FLOPs. Operators outside the supported
+ambiguous because GraphIR omits positional `None` arguments. A Boolean
+mask normally accumulates into int64 and contributes zero FLOPs. An
+explicit Boolean cumulative sum stays unknown because eager CPU execution
+rejects the accumulator type accepted by meta. Operators outside the supported
 set have no row. An empty list of unknowns cannot establish full coverage.
 
 `traced_subtotal` and `expanded_subtotal` contain scalar FLOPs only.

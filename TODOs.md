@@ -620,6 +620,54 @@ Retain that distinction when replaying saved observations.
 
 - [x] **T223** *(DONE)* Leave explicit Boolean cumulative sums unknown. Test matching but unsupported output types, default integral promotion and mixed-precision LayerNorm. Recheck both public cohorts. — Both builds passed 367 tests with the original 19 warnings. The Boolean scan failed the old guard and now stays unknown. Both reduced-precision controls passed. All 54 reports and both conformance summaries retained identical bytes.
 
+## P30–P36 — Audit fused attention and extend independent checks
+
+**Progress** — **0/5 engine tasks complete** (T224–T228), **0/4 external tasks complete** (A31–A34).
+
+### Design for the current version
+
+The locked and source exports have 27 and 30 visible ATen scaled dot
+product attention (SDPA) calls across 31 traces each. The existing counter
+already includes both matrix products. The Python arithmetic report only
+checks explicit operators. Keep both reports, GraphIR and Model Evidence
+unchanged. Audit SDPA separately using four-dimensional Q/K/V, recorded
+attributes, broadcastable masks, meta replay and the two dense products.
+For two query heads, three queries, five keys and widths four and six,
+expect 600 matrix FLOPs, 30 scores and six softmax groups. A dense
+reference formula can estimate scaling, additive masks and stable softmax.
+It cannot determine skipped positions, kernel instructions or latency.
+Separate inconsistent observations from missing or unsupported evidence.
+No subtotal upgrades partial coverage.
+
+Use the P29 type report as a reproducible failure control. Keep optional
+framework imports lazy. Follow with a paired, report-only Atlas replay
+against the A30 baseline. Keep card mappings, private sources and
+eligibility outside the public engine. Missing independent evidence must
+remain visible. Do not edit cards, publish, or change site verification flags.
+
+### P30 · P0 · Fused attention
+
+- [ ] **T224** *(TODO)* Audit SDPA counters and dense reference work in Python. Test real exports, grouped queries, different value widths, masks, causal attention, repeats, missing inputs, incompatible geometry and altered counters against eager PyTorch.
+- [ ] **T225** *(TODO)* Export the audit through an opt-in Python CLI file. Check saved GraphIR replay, prefill and decode, folded versus full depth, unchanged default files and previous diagnostics. Document units and exclusions.
+- [ ] **T226** *(TODO)* Cross-check every public SDPA observation on both framework builds with independent product counts. Reject corrupted observations, compare the native documents with P29 and record coverage.
+
+### P31 · P0 · Static checking
+
+- [ ] **T227** *(TODO)* Clear the 29 verifier, eight conformance and three audio test Pyright errors without suppressions. Recheck the touched files, both offline suites, warning origins, native conformance and cross-build drift.
+
+### P32–P35 · External · Offline Atlas checks after P31
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A31 | TODO | P32. Replay the five blocked task candidates and add a repeatable independent single-score reranker check. Test wrong width and invalid inputs. Keep the 108 qualified checks separate. |
+| A32 | TODO | P33, A31. Break down the 91 incomplete groups by missing evidence or scope. Check one additional diagram path against a real export and a bypass. Recheck the 706 references without assuming entire-graph equivalence. |
+| A33 | TODO | P34, A32. Distinguish missing and scope-limited context, release and lineage sources in the offline review. Exercise one wrong model or revision and preserve explicit gaps. |
+| A34 | TODO | P35, A33. Report missing comparison conditions across the 14 benchmark mentions. Exercise complete, incomplete and conflicting controls. Keep numeric agreement distinct from comparability. |
+
+### P36 · P2 · Public interoperability
+
+- [ ] **T228** *(TODO)* Exercise the public reader with supported and incompatible versions, absent decode evidence and partial compute coverage. Document the third-party workflow and run an offline release rehearsal without publishing.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

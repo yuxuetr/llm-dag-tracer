@@ -622,7 +622,7 @@ Retain that distinction when replaying saved observations.
 
 ## P30–P36 — Audit fused attention and extend independent checks
 
-**Progress** — **1/5 engine tasks complete** (T224–T228), **0/4 external tasks complete** (A31–A34).
+**Progress** — **2/5 engine tasks complete** (T224–T228), **0/4 external tasks complete** (A31–A34).
 
 ### Design for the current version
 
@@ -648,7 +648,7 @@ remain visible. Do not edit cards, publish, or change site verification flags.
 ### P30 · P0 · Fused attention
 
 - [x] **T224** *(DONE)* Audit SDPA counters and dense reference work in Python. Test real exports, grouped queries, different value widths, masks, causal attention, repeats, missing inputs, incompatible geometry and altered counters against eager PyTorch. — Both builds passed 86 tests. Four CPU and meta cases agreed. The checker rejected eight contradictory observations and excluded 15 unsupported or incomplete ones.
-- [ ] **T225** *(TODO)* Export the audit through an opt-in Python CLI file. Check saved GraphIR replay, prefill and decode, folded versus full depth, unchanged default files and previous diagnostics. Document units and exclusions.
+- [x] **T225** *(DONE)* Export the audit through an opt-in Python CLI file. Check saved GraphIR replay, prefill and decode, folded versus full depth, unchanged default files and previous diagnostics. Document units and exclusions. — Both builds matched the four-layer Qwen2 exports for prefill and decode, including default file bytes, saved graphs and expanded counts.
 - [ ] **T226** *(TODO)* Cross-check every public SDPA observation on both framework builds with independent product counts. Reject corrupted observations, compare the native documents with P29 and record coverage.
 
 ### P31 · P0 · Static checking

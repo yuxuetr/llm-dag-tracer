@@ -9,6 +9,12 @@ import torch
 from llm_dag_tracer.schema import OpNode, normalize_dtype, read_json_unique
 
 ELEMENTWISE = {"aten.add.Tensor", "aten.mul.Tensor"}
+BINARY = {
+  "aten.add.Tensor": torch.add,
+  "aten.mul.Tensor": torch.mul,
+  "aten.sub.Tensor": torch.sub,
+  "aten.div.Tensor": torch.div,
+}
 REDUCTIONS = {
   "aten.sum.dim_IntList",
   "aten.sum.default",
@@ -261,11 +267,17 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
     return "invalid_arity"
   attrs = node.attrs.copy()
   scalar = None
-  if node.op in ELEMENTWISE:
+  if node.op in BINARY:
     if len(node.inputs) > 2:
       return "invalid_arity"
-    if node.op == "aten.add.Tensor" and attrs.pop("alpha", "1") not in ("1", "1.0"):
+    if node.op in ("aten.add.Tensor", "aten.sub.Tensor") and attrs.pop("alpha", "1") not in (
+      "1",
+      "1.0",
+    ):
       return "unsupported_attributes"
+    # Mixed Boolean subtraction can succeed on meta but fails in eager mode.
+    if node.op == "aten.sub.Tensor" and any(t.dtype == "bool" for t in node.inputs):
+      return "unsupported_dtype"
     if len(node.inputs) == 1:
       try:
         scalar = read_json_unique(attrs.pop("arg_1", ""))
@@ -280,7 +292,7 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
       return "invalid_arity"
   elif len(node.inputs) != 1:
     return "invalid_arity"
-  if "attrs" not in node.model_fields_set or (node.op in ELEMENTWISE and attrs):
+  if "attrs" not in node.model_fields_set or (node.op in BINARY and attrs):
     return "unsupported_attributes"
   tensors = [*node.inputs, *node.outputs]
   if any(d < 0 for t in tensors for d in t.shape):
@@ -296,9 +308,10 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
       torch.empty(t.shape, device="meta", dtype=getattr(torch, t.dtype)) for t in node.inputs
     ]
     other = {}
-    if node.op in ELEMENTWISE:
-      operation = torch.add if node.op == "aten.add.Tensor" else torch.mul
-      result = operation(operands[0], operands[1] if scalar is None else scalar)
+    if node.op in BINARY:
+      result = BINARY[node.op](operands[0], operands[1] if scalar is None else scalar)
+      if node.attrs.get("alpha") == "1.0" and not result.is_floating_point():
+        return "unsupported_attributes"
       value = result.numel()
     elif node.op in REDUCTIONS:
       result, value = _reduction(node.op, operands[0], attrs)

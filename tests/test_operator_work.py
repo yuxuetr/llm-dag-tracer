@@ -97,6 +97,74 @@ def test_sdpa_work_conflicts_and_unknowns(attention):
 
 
 @pytest.fixture(scope="module")
+def differences():
+  class Differences(torch.nn.Module):
+    def forward(self, x, y, i, mask):
+      return x - y, x - 2, x / y, x / 2, i - 3, i / 2, mask / mask, torch.sub(x, y, alpha=2)
+
+  inputs = (
+    torch.ones(2, 1),
+    torch.ones(3),
+    torch.ones(2, 3, dtype=torch.int64),
+    torch.ones(2, 3, dtype=torch.bool),
+  )
+  eager = Differences()(*inputs)
+  assert [t.dtype for t in eager[4:7]] == [torch.int64, torch.float32, torch.float32]
+  with torch.device("meta"):
+    return trace_nn_module(Differences(), tuple(t.to("meta") for t in inputs), model_id="diff")
+
+
+def test_subtraction_and_true_division(differences):
+  graph = differences.model_copy(deep=True)
+  first = next(n for n in graph.nodes if n.op == "aten.sub.Tensor")
+  first.repeat_count = 3
+  before = graph.model_dump_json()
+  work = verify.operator_work(graph)
+  assert graph.model_dump_json() == before
+  assert [r["traced_flops"] for r in work["rows"]] == [6, 2, 6, 2, 0, 6, 6, None]
+  assert work["counts"] == {"counted": 6, "non_floating": 1, "unknown": 1, "already_counted": 0}
+  assert work["rows"][-1]["reason"] == "unsupported_attributes"
+  assert (work["traced_subtotal"], work["expanded_subtotal"]) == (28, 40)
+  assert not work["traced_other"] and not work["expanded_other"]
+  assert verify.elementwise_flops(graph)["rows"] == []
+  first.flops = 6
+  assert verify.operator_work(graph)["expanded_subtotal"] == 22
+
+
+def test_subtraction_and_division_require_replayable_operands(differences):
+  sub = next(n.model_dump() for n in differences.nodes if n.op == "aten.sub.Tensor")
+  div = next(n.model_dump() for n in differences.nodes if n.op == "aten.div.Tensor")
+  x, y = sub["inputs"]
+  out = div["outputs"][0]
+  # Meta promotes mixed Boolean subtraction, while eager kernels reject it.
+  with pytest.raises((RuntimeError, NotImplementedError)):
+    torch.sub(torch.ones(2, 1), torch.ones(3, dtype=torch.bool))
+  assert_unknown(
+    differences,
+    [
+      dict(sub, inputs=[x, dict(y, dtype="bool")]),
+      dict(sub, inputs=[dict(x, dtype="bool"), y]),
+      dict(sub, attrs={"alpha": "-1"}),
+      dict(
+        sub,
+        inputs=[dict(x, dtype="int32"), dict(y, dtype="int32")],
+        attrs={"alpha": "1.0"},
+        outputs=[dict(out, dtype="int32")],
+      ),
+      dict(div, attrs={"rounding_mode": "'floor'"}),
+      dict(div, attrs={"arg_1": "2"}),
+      dict(div, inputs=[x], attrs={"arg_1": "true"}),
+      dict(div, inputs=[x], attrs={"arg_1": "1e999"}),
+      dict(div, inputs=[x]),
+      dict(div, inputs=[x, y, y]),
+      dict(div, inputs=[dict(x, shape=[2, 4]), y]),
+      dict(div, outputs=[dict(out, dtype="int64")]),
+      dict(div, outputs=[dict(out, shape=[2, 1])]),
+    ],
+  )
+
+
+@pytest.fixture(scope="module")
 def reductions():
   class Reductions(torch.nn.Module):
     def forward(self, x, mask):

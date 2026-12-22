@@ -701,7 +701,7 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     shape = node.inputs[0].shape
     n = math.prod(shape)
     other = {}
-    if op in ("aten.add.Tensor", "aten.mul.Tensor"):
+    if op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.div.Tensor"):
       value = math.prod(node.outputs[0].shape)
     elif op == "aten.sum.dim_IntList":
       value = n - math.prod(node.outputs[0].shape)
@@ -742,7 +742,7 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     assert repeat and repeat > 0 and node.flops == 0
     (out,) = node.outputs
     if out.dtype in ("int32", "int64", "bool"):
-      assert op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.cumsum.default")
+      assert op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.cumsum.default")
       assert row["status"] == "non_floating", row
       value = 0
     else:

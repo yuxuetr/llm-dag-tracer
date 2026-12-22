@@ -329,6 +329,14 @@ def test_revision_binding(pair):
       verify.bind_source(raw, doc, {**lock, key: value})
   doc["identity"]["source_revision"] = revision
   assert verify.bind_source(raw, doc, lock)[1] == "captured"
+  doc["identity"]["source"] = "other/model"
+  for pin in (lock, None):
+    with pytest.raises(ValueError, match="repository"):
+      verify.bind_source(raw, doc, pin)
+  doc["identity"]["source"] = repo
+  assert verify.bind_source(raw, doc, lock)[1] == "captured"
+  with pytest.raises(ValueError, match="revision"):
+    verify.bind_source(raw, doc, dict(lock, revision=int("1" * 40)))
   with pytest.raises(ValueError, match="revision"):
     verify.bind_source(raw, doc, dict(lock, revision="a" * 40))
   doc["identity"]["source_revision"] = "main"

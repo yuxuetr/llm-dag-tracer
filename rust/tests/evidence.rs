@@ -100,6 +100,31 @@ fn exact_config_bytes_survive_export_and_cannot_be_mixed() {
 }
 
 #[test]
+fn distinguish_immutable_mutable_and_conflicting_origins() {
+  let mut g = graph("text", "prefill");
+  let reasons = |g: &Value| {
+    let doc = export_evidence(std::slice::from_ref(g)).unwrap();
+    doc["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .filter(|d| d["code"] == "weak_identity")
+      .map(|d| d["reason"].clone())
+      .collect::<Vec<_>>()
+  };
+  assert!(reasons(&g).is_empty());
+  let revision = g["model"]["source_revision"].take();
+  assert_eq!(reasons(&g), [json!("incomplete_origin")]);
+  for rev in ["main", "b968826d", &"A".repeat(40), &"z".repeat(40)] {
+    g["model"]["source_revision"] = json!(rev);
+    assert_eq!(reasons(&g), [json!("mutable_revision")]);
+  }
+  g["model"]["source_revision"] = revision;
+  g["enrichment"] = json!({"source":"other/model","repo_kind":"transformers"});
+  assert_eq!(reasons(&g), [json!("conflicting_repository")]);
+}
+
+#[test]
 fn identity_is_stable_across_modes_and_components() {
   let mut graphs = [
     graph("vision", "prefill"),

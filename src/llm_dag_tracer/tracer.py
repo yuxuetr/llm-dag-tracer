@@ -1608,7 +1608,9 @@ def trace_model(
     )
     if adapter_source_label is not None:
       ir.model.model_id = adapter_source_label
-    if base_probe is not None and base_probe.revision:
+      # The config was resolved from the base, not the adapter repository.
+      ir.model.source_revision = None
+    elif base_probe is not None and base_probe.revision:
       ir.model.source_revision = base_probe.revision
 
     if should_probe and base_probe is not None and isinstance(effective_source, (str, Path)):

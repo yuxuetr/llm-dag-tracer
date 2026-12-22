@@ -360,12 +360,18 @@ def bind_source(raw: bytes, doc: dict, lock: dict | None = None) -> tuple[dict, 
   identity = doc["identity"]
   revision = identity.get("source_revision")
   model_id = identity.get("model_id")
+  if model_id and identity.get("source", model_id) != model_id:
+    raise ValueError("source repository disagrees with model_id")
   if lock is not None:
     if not model_id or model_id != lock.get("model_id"):
       raise ValueError("source lock model_id mismatch")
-    if not re.fullmatch("[0-9a-f]{64}", str(lock.get("raw_sha256"))):
+    if not isinstance(lock.get("raw_sha256"), str) or not re.fullmatch(
+      "[0-9a-f]{64}", lock["raw_sha256"]
+    ):
       raise ValueError("source lock requires raw_sha256")
-    if not re.fullmatch("[0-9a-f]{40}", str(lock.get("revision"))):
+    if not isinstance(lock.get("revision"), str) or not re.fullmatch(
+      "[0-9a-f]{40}", lock["revision"]
+    ):
       raise ValueError("source lock requires an immutable revision")
     if revision is not None and revision != lock["revision"]:
       raise ValueError("source revision mismatch")

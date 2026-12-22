@@ -318,6 +318,14 @@ specifies `model_id`, a 40-character lowercase Git `revision` and the original
 file's `raw_sha256`. Treat a matching lock without a graph revision as archived.
 It does not upgrade the graph's own provenance.
 
+The exporter preserves a portable branch or tag but reports
+`weak_identity/mutable_revision` unless the revision is a 40-character
+lowercase hexadecimal commit. An absent ID, revision or digest yields
+`incomplete_origin`. A portable enrichment source that differs from the
+model ID yields `conflicting_repository` and fails source binding even
+without a lock. When tracing a standalone PEFT adapter, the base config's
+revision cannot establish the revision of the adapter repository.
+
 To require a particular text head, add a `task` object to the source lock.
 For example, the BGE-M3 dense embedding control uses
 `{"name":"embedding","resolved_class":"XLMRobertaModel","pooling":"cls_token"}`.

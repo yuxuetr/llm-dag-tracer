@@ -700,6 +700,10 @@ def test_remote_no_enrich_dispatches_non_transformers_repos(
       )
     if s == "remote-org/offline-llm":
       raise OSError("network offline")
+    if s == str(base_dir):
+      from dataclasses import replace
+
+      return replace(real_probe(source, timeout=timeout), revision="a" * 40)
     return real_probe(source, timeout=timeout)
 
   def _fake_read_json(probe: RepoProbeResult, filename: str, *, timeout: float = 15.0) -> dict[str, object] | None:
@@ -735,6 +739,7 @@ def test_remote_no_enrich_dispatches_non_transformers_repos(
   ir_lora = trace_model("remote-org/mock-lora", seq_len=4, enrich=False)
   assert ir_lora.enrichment is None
   assert ir_lora.model.model_id == "remote-org/mock-lora"
+  assert ir_lora.model.source_revision is None
   assert "remote-org/mock-lora:adapter_config.json" in read_files
 
   # 4. With explicit base_model override, adapter_config.json isn't even fetched under enrich=False.
@@ -742,6 +747,7 @@ def test_remote_no_enrich_dispatches_non_transformers_repos(
   ir_lora_ovr = trace_model("remote-org/mock-lora", base_model=base_dir, seq_len=4, enrich=False)
   assert ir_lora_ovr.enrichment is None
   assert ir_lora_ovr.model.model_id == "remote-org/mock-lora"
+  assert ir_lora_ovr.model.source_revision is None
   assert read_files == []
 
   # 5. Co-located adapter_config.json + preprocessor_config.json on transformers repo stay untouched when enrich=False.

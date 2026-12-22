@@ -540,9 +540,19 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
   if let Some(rev) = m.source_revision.as_deref().filter(|s| token(s)) {
     identity["source_revision"] = json!(rev);
   }
-  if id.is_none() || identity["source_revision"].is_null() || m.config_sha256.is_none() {
-    diagnostics
-      .push(json!({"code":"weak_identity","pointer":"/identity","reason":"incomplete_origin"}));
+  let weak = match (id, identity["source_revision"].as_str()) {
+    (Some(repo), _) if !identity["source"].is_null() && identity["source"] != *repo => {
+      Some("conflicting_repository")
+    }
+    (Some(_), Some(rev)) if m.config_sha256.is_some() => {
+      let immutable =
+        rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+      (!immutable).then_some("mutable_revision")
+    }
+    _ => Some("incomplete_origin"),
+  };
+  if let Some(reason) = weak {
+    diagnostics.push(json!({"code":"weak_identity","pointer":"/identity","reason":reason}));
   }
   let mut provenance = json!({"graph_ir_version":first.schema_version});
   for (key, value) in [

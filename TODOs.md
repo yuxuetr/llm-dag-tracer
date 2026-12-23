@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T313**. Verify new architectures from papers, first-party code
+with **T314**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1467,9 +1467,9 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P97 — Resolve Phi-3.5-MoE identity and LongRoPE
 
-**Progress** — **0/2 engine tasks complete** (T313–T314). **P0**
+**Progress** — **1/2 engine tasks complete** (T313–T314). **P0**
 
-- [ ] **T313** *(TODO)* T303. Compare Microsoft's [PhiMoEForCausalLM][phi-src] and the [built-in PhimoeForCausalLM][phi-hf] through `_text_auto_order` and the full inventory. Check task head, biases, routing, packed projections and cache semantics. Both meta builds yielded 32 layers, 16 experts, top-2, width 6,400 and 41,873,153,344 unique elements. Keep both class names and reject lookalikes. Require explicit evidence for any equivalence claim.
+- [x] **T313** *(DONE)* T303. Compare Microsoft's [PhiMoEForCausalLM][phi-src] and the [built-in PhimoeForCausalLM][phi-hf] through `_text_auto_order` and the full inventory. Check task head, biases, routing, packed projections and cache semantics. Both meta builds yielded 32 layers, 16 experts, top-2, width 6,400 and 41,873,153,344 unique elements. Keep both class names and reject lookalikes. Require explicit evidence for any equivalence claim. — Both builds matched 1,957 BF16 tensors across 17 shards. The exact class check still rejects the release spelling. See [T313](calibration/verification.md#t313-results).
 - [ ] **T314** *(TODO)* T313. Reproduce and remove the LongRoPE meta scalar read for known positions without changing the scaling rule. Compare the short and long factors and scales against a small CPU reference at effective lengths 4,095, 4,096 and 4,097, including cached offsets. Check prefill and decode. Reject a swapped scale or unknown position. Report any class divergence separately and preserve the exact-class baseline.
 
 ## P98 — Verify DeepSeek-OCR and Unlimited-SVG independently

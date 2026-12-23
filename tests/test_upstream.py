@@ -938,6 +938,11 @@ def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
       {"state_size": 8, "expand": 2, "conv_kernel": 4},
     ),
     (
+      tf.Mamba2ForCausalLM,
+      "linear_state",
+      {"state_size": 16, "num_heads": 4, "head_dim": 32, "n_groups": 2, "chunk_size": 16},
+    ),
+    (
       tf.Qwen3_5ForCausalLM,
       "hybrid",
       {
@@ -967,6 +972,8 @@ def test_decode_inputs_match_upstream_cache_growth(cls, kind, options) -> None:
   )
   with torch.device("meta"):
     model = cls(cfg).eval().bfloat16()
+  total = sum(p.numel() for p in model.parameters())
+  embedding = model.get_input_embeddings().weight.numel()
   sizes = []
   for length in (5, 13):
     with torch.device("meta"), torch.no_grad():
@@ -988,22 +995,56 @@ def test_decode_inputs_match_upstream_cache_growth(cls, kind, options) -> None:
         per_layer.append(0)
     sizes.append(sum(t.nbytes for t in expected.values()))
     ir = trace_model(cfg, mode="decode", cache_len=length, fold_layers=False, enrich=False)
+    assert ir.summary.full_param_count == total
+    assert ir.summary.active_param_count_incl_embedding == total
+    assert ir.summary.active_param_count_excl_embedding == total - embedding
     assert [(x.name, x.shape, x.dtype) for x in ir.inputs if x.name.startswith("past_")] == [
       (name, list(t.shape), str(t.dtype).removeprefix("torch.")) for name, t in expected.items()
     ]
     summary = ir.summary.kv_cache
     assert summary is not None
+    present = {state.name: state for state in ir.outputs}
+    for name, source in expected.items():
+      if name.startswith(("past_conv_", "past_recurrent_")):
+        state = present[name.replace("past_", "present_")]
+        assert (state.shape, state.dtype) == (list(source.shape), str(source.dtype).split(".")[-1])
     assert summary.cache_kind == kind
     assert summary.per_layer_elems_per_token == per_layer
     assert summary.total_elems_per_token == sum(per_layer)
     assert summary.fixed_state_bytes == fixed
     assert sizes[-1] == fixed + length * summary.total_bytes_per_token
   folded = trace_model(cfg, mode="decode", cache_len=13, fold_layers=True, enrich=False)
+  assert (
+    folded.summary.full_param_count == folded.summary.active_param_count_incl_embedding == total
+  )
+  assert folded.summary.active_param_count_excl_embedding == total - embedding
   assert folded.summary.kv_cache == summary
   assert sizes[1] - sizes[0] == 8 * summary.total_bytes_per_token
   if kind == "hybrid":
     assert per_layer == [0, 64, 0, 64] and fixed == 5_632
     assert [m.original_layer_indices for m in folded.layer_folding.mappings] == [[0, 2], [1, 3]]
+    cfg.layer_types[1] = "linear_attention"
+    with torch.device("meta"):
+      uneven = cls(cfg).eval().bfloat16()
+    graph = trace_model(cfg, mode="decode", cache_len=7, enrich=False)
+    assert graph.summary.full_param_count == sum(p.numel() for p in uneven.parameters())
+    assert graph.summary.active_param_count_incl_embedding == graph.summary.full_param_count
+    assert graph.summary.kv_cache is not None
+    assert graph.summary.kv_cache.fixed_state_bytes == 3 * fixed // 2
+    assert graph.summary.kv_cache.per_layer_elems_per_token == [0, 0, 0, 64]
+
+
+@pytest.mark.parametrize("field,value", [("state_size", 0), ("n_groups", 3), ("conv_kernel", 0)])
+def test_invalid_mamba2_state_geometry(field, value):
+  from llm_dag_tracer.meta_loader import load_config, plan_layer_folding
+
+  cfg = tf.Mamba2Config(hidden_size=64, num_heads=4, head_dim=32, n_groups=2)
+  setattr(cfg, field, value)
+  with pytest.raises(ValueError, match=field):
+    load_config({"model_type": "mamba2", field: value})
+  for fold in (True, False):
+    with pytest.raises(ValueError, match=field):
+      plan_layer_folding(cfg, fold)
 
 
 def test_uneven_expert_inventory_has_unknown_activity() -> None:

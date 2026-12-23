@@ -1563,3 +1563,22 @@ two nonzero scores. Reject that capacity error before tracing. Greedy V2
 does not use the groups, while V3 needs two scores per group. Both builds
 passed all 28 DeepSeek configuration tests. The 20 replay statuses were
 unchanged and the 15 successful reports matched P68 byte for byte.
+
+### P70 recurrent state and active counts
+
+Run `python -m pytest -q tests/test_upstream.py -k 'decode_inputs_match_upstream_cache_growth or invalid_mamba2'`.
+Both builds previously omitted Mamba2 recurrent inputs and accepted zero
+kernel or state sizes and a head count indivisible by the group count.
+The eight checks now pass. They compare official cache shapes, dtypes,
+unique and active parameters, and folded and unfolded storage. The uneven
+Qwen3.5 schedule has three linear layers and one KV layer, 8,448 fixed
+bytes and 64 KV elements per token.
+
+For a three-layer Mamba2 with hidden size 64, four 32-wide heads, two
+groups, state size 16, chunk size 16 and vocabulary 256, all 123,108
+parameters are active under the inclusive convention. At prefix seven,
+the official reference keeps a [1, 192, 4] convolution and [1, 4, 32, 16]
+FP32 recurrence per layer. BF16 convolutions give 29,184 fixed bytes
+instead of 4,608. FP32 gives 33,792 instead of 9,216. Both native readers
+accepted both corrected graphs and rejected transposing the final two axes
+of `present_recurrent_0`. These checks cover the reference PyTorch scan.

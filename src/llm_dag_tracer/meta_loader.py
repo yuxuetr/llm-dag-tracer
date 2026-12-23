@@ -507,6 +507,13 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   aliases = getattr(cls, "attribute_map", {})
   family = getattr(cls, "model_type", None)
   _check_attention_groups(data, family, prefix)
+  if cls is not None and family == "mamba2":
+    for key in ("num_heads", "head_dim", "n_groups", "state_size", "conv_kernel", "chunk_size"):
+      value = data.get(key, getattr(cls, key, None))
+      if type(value) is not int or value <= 0:
+        raise ValueError(f"Invalid {prefix}{key}={value!r}.")
+    if data.get("num_heads", cls.num_heads) % data.get("n_groups", cls.n_groups):
+      raise ValueError(f"{prefix}n_groups must divide num_heads for the Mamba2 scan.")
   if family in _QWEN_SPARSE_STEPS:
     for key in ("decoder_sparse_step", "moe_intermediate_size", "shared_expert_intermediate_size"):
       if key in data and hasattr(cls, key) and (type(data[key]) is not int or data[key] <= 0):
@@ -4049,6 +4056,10 @@ def _resolve_linear_state_specs(
   if config.model_type == "mamba" and conv_spec is not None:
     # The reference selective scan accumulates FP32 state even for BF16 convolutions.
     recurrent_spec = ((batch_size, conv_spec[0][1], config.state_size), torch.float32)
+  elif config.model_type == "mamba2":
+    # The reference chunk scan stores one FP32 state matrix per head.
+    shape = (batch_size, config.num_heads, config.head_dim, config.state_size)
+    recurrent_spec = (shape, torch.float32)
   elif layer_type != "conv":
     if n_v and k_dim and v_dim:
       # GatedDeltaNet recurrent state is computed and stored in float32.

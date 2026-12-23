@@ -304,14 +304,16 @@ def _estimate_op_flops(
       q_shape = inputs[0].shape
       k_shape = inputs[1].shape
       v_shape = inputs[2].shape
-      batch_prod = tensor_numel(q_shape[:-3])
-      h_q = q_shape[-3]
-      l_q = q_shape[-2]
-      d_qk = q_shape[-1]
-      l_kv = k_shape[-2]
-      d_v = v_shape[-1]
-      if min(batch_prod, h_q, l_q, l_kv, d_qk, d_v) > 0:
-        return 2 * batch_prod * h_q * l_q * l_kv * (d_qk + d_v)
+      if min(*q_shape, *k_shape, *v_shape) <= 0:
+        return 0
+      # QK can broadcast before softmax. V can expand the second product alone.
+      try:
+        batch = torch.broadcast_shapes(q_shape[:-3], k_shape[:-3])
+      except RuntimeError:
+        return 0
+      heads = max(q_shape[-3], k_shape[-3])
+      rows = tensor_numel(list(batch)) * heads * q_shape[-2]
+      return 2 * k_shape[-2] * (rows * q_shape[-1] + out_numel)
     return 0
 
   if op in (

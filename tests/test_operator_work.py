@@ -56,6 +56,41 @@ def test_sdpa_work(attention):
   assert not any("attention" in row["op"] for row in verify.operator_work(graph)["rows"])
 
 
+@pytest.mark.parametrize(
+  "query,key,value,gqa,groups,expected",
+  [
+    ((1, 2), (3, 2), (3, 2), False, 18, 1800),
+    ((1, 1), (1, 4), (1, 4), False, 12, 1200),
+    ((2, 2), (1, 2), (1, 2), False, 12, 1200),
+    ((1, 2), (1, 2), (3, 2), False, 6, 1320),
+    ((1, 4), (3, 2), (3, 2), True, 36, 3600),
+  ],
+)
+def test_sdpa_broadcast_matches_cpu_products(query, key, value, gqa, groups, expected):
+  from torch.utils.flop_counter import FlopCounterMode
+
+  class Attention(torch.nn.Module):
+    def forward(self, q, k, v):
+      return torch.nn.functional.scaled_dot_product_attention(q, k, v, enable_gqa=gqa)
+
+  # Unequal Q and V widths expose the two separate matrix products on CPU.
+  args = torch.zeros(*query, 3, 4), torch.zeros(*key, 5, 4), torch.zeros(*value, 5, 6)
+  with FlopCounterMode(display=False) as counter:
+    output = Attention()(*args)
+  assert counter.get_total_flops() == expected
+  graph = trace_nn_module(Attention(), tuple(x.to("meta") for x in args), model_id="broadcast")
+  assert graph.outputs[0].shape == list(output.shape)
+  assert graph.summary.full_flops == expected
+  work = verify.sdpa_work(graph)
+  assert work["counts"] == {"match": 1, "mismatch": 0, "unknown": 0}
+  assert work["traced"] == {
+    "matrix_flops": expected,
+    "scalar_flops": groups * 19,
+    "exp": groups * 5,
+    "comparisons": groups * 4,
+  }
+
+
 def test_sdpa_work_conflicts_and_unknowns(attention):
   raw = attention.model_dump()
   node = next(n for n in raw["nodes"] if n["op"] == "aten.scaled_dot_product_attention.default")
@@ -70,6 +105,8 @@ def test_sdpa_work_conflicts_and_unknowns(attention):
     dict(node, inputs=[q, dict(k, dtype="float16"), v, mask]),
     dict(node, inputs=[q, k, v, dict(mask, shape=[3, 6])]),
     dict(node, inputs=[q, k, v, dict(mask, dtype="int32")]),
+    dict(node, inputs=[dict(q, shape=[2, 2, 3, 4]), k, v]),
+    dict(node, inputs=[q, dict(k, shape=[1, 3, 5, 4]), v]),
   ):
     report = verify.sdpa_work(GraphIR.model_validate(dict(raw, nodes=[candidate])))
     (row,) = report["rows"]
@@ -79,8 +116,7 @@ def test_sdpa_work_conflicts_and_unknowns(attention):
     *({key: val for key, val in node.items() if key != field} for field in ("flops", "attrs")),
     dict(node, repeat_count=0),
     dict(node, inputs=[q, k]),
-    dict(node, inputs=[q, k, dict(v, shape=[1, 1, 5, 6])]),
-    dict(node, inputs=[dict(q, shape=[2, 2, 3, 4]), k, v]),
+    dict(node, inputs=[q, k, dict(v, shape=[1, 1, 5, 6])], attrs={"enable_gqa": "True"}),
     dict(node, outputs=[]),
     dict(node, inputs=[dict(q, shape=[1, 2, -1, 4]), k, v]),
     dict(node, inputs=[q, k, v], attrs={"arg_4": "0.2"}),

@@ -536,13 +536,15 @@ The same `verify.sdpa_work(graph)` inspects only
 `aten.scaled_dot_product_attention.default`. Other kernels and decomposed
 attention have no rows. An empty report gives no evidence of a match.
 
-For batch B, query heads H, query length L and key length S, define
-G = B × H × L groups and N = G × S scores. Use the query head count
-even when grouped queries share key and value heads.
+For the batch B and heads H of the QK product after broadcasting,
+query length L and key length S, define G = B × H × L groups and
+N = G × S scores. Grouped attention uses the query head count.
+Let O be the number of elements in the replayed output. Broadcasting
+only the value tensor can increase O without adding softmax groups.
 
 | Unit | Dense reference per invocation |
 | --- | --- |
-| `matrix_flops` | 2N × (query width + value width), already in the graph counter |
+| `matrix_flops` | 2 × (N × query width + S × O), already in the graph counter |
 | `scalar_flops` | 3N − G for stable softmax, plus N for non-unit scale and N for a floating mask |
 | `exp` | N |
 | `comparisons` | N − G |
@@ -555,7 +557,7 @@ It cannot prove numerical equivalence or the presence of an omitted optional mas
 Only `match` rows contribute to `traced` and repeat-weighted `expanded` totals.
 Require static positive rank-four Q/K/V, compatible masks and dtypes, a
 matching PyTorch meta output and the recorded matrix count. Contradictions
-give `mismatch`. Missing observations, implicit batch or head broadcasting,
+give `mismatch`. Missing observations, asymmetric grouped key and value heads,
 unsupported layouts, nonzero dropout and ambiguous attributes give `unknown`.
 Each excluded row carries a reason. Keep this diagnostic separate from
 the explicit operator report, GraphIR counters and Model Evidence.

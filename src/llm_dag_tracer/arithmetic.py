@@ -198,8 +198,6 @@ def sdpa(node: OpNode) -> dict:
   batch, kv_heads, keys, key_width = k.shape
   if width != key_width or keys != v.shape[2]:
     return {"status": "mismatch", "reason": "qkv_shape"}
-  if b != batch or k.shape[:2] != v.shape[:2]:
-    return {"status": "unknown", "reason": "implicit_broadcast"}
   if q.dtype != k.dtype or q.dtype != v.dtype:
     return {"status": "mismatch", "reason": "qkv_dtype"}
   attrs = node.attrs.copy()
@@ -212,10 +210,16 @@ def sdpa(node: OpNode) -> dict:
       return {"status": "unknown", "reason": "unsupported_attributes"}
     if "scale" in node.attrs and type(scale) not in (float, int):
       return {"status": "unknown", "reason": "invalid_scale"}
-    if heads != kv_heads and not gqa:
-      return {"status": "unknown", "reason": "implicit_head_broadcast"}
-    if heads % kv_heads:
-      return {"status": "mismatch", "reason": "grouped_heads"}
+    if gqa:
+      if kv_heads != v.shape[1]:
+        return {"status": "unknown", "reason": "asymmetric_grouped_heads"}
+      if heads % kv_heads:
+        return {"status": "mismatch", "reason": "grouped_heads"}
+    elif heads != kv_heads and min(heads, kv_heads) != 1:
+      return {"status": "mismatch", "reason": "head_broadcast"}
+    if b != batch and min(b, batch) != 1:
+      return {"status": "mismatch", "reason": "batch_broadcast"}
+    b, heads = max(b, batch), max(heads, kv_heads)
     if mask:
       if mask.dtype not in ("bool", "float32", q.dtype):
         return {"status": "mismatch", "reason": "mask_dtype"}
@@ -240,7 +244,8 @@ def sdpa(node: OpNode) -> dict:
     return {"status": "mismatch", "reason": "output_mismatch"}
   groups = b * heads * queries
   n = groups * keys
-  matrix = 2 * n * (width + v.shape[-1])
+  # Independently replay the output so a V-only expansion does not inflate softmax.
+  matrix = 2 * (n * width + keys * result.numel())
   if matrix != node.flops:
     return {"status": "mismatch", "reason": "matrix_flops", "expected_flops": matrix}
   # Count one scale per score unless it is unity, and one add for a floating mask.

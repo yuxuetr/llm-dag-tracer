@@ -525,6 +525,13 @@ The reference uses the framework's `Qwen2_5OmniForConditionalGeneration`
 with audio output enabled. These counts provide no evidence of execution
 or checkpoint coverage for the excluded modules.
 
+The [Omni verifier](calibration/verification.md#p71-multimodal-parents)
+reports the Thinker scope separately. Its 8,931,813,888 parameters include
+the untied output head. The vision merger and audio projection belong to
+their respective towers. Strict verification of either tower requires an
+observed output width that agrees with the official projection and text
+embedding. Equal widths alone cannot establish the injection path.
+
 ### Sentence embedding scope
 
 Repository tracing recognizes a declarative Sentence Transformers pipeline with

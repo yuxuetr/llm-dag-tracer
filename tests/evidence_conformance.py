@@ -905,6 +905,21 @@ def check_omni_audio(binary: Path) -> Counter[str]:
   result = verify_sources((FIXTURES / f"{name}.json").read_bytes(), doc, "audio")
   required = ("num_attention_heads", "head_dim", "intermediate_size", "max_position_embeddings")
   assert evaluate(result, strict=True, fields=required)["passed"]
+  inventory = result["multimodal"]
+  assert inventory["scope"] == "thinker" and inventory["status"] == "unknown"
+  assert inventory["projection_widths"] == {"audio": "match", "vision": "unknown"}
+  for lost in (False, True):
+    changed = deepcopy(doc)
+    trace = changed["components"][0]["traces"][0]
+    if lost:
+      del trace["outputs"]
+    else:
+      trace["outputs"][0]["shape"].reverse()
+    altered = verify_sources((FIXTURES / f"{name}.json").read_bytes(), changed, "audio")
+    failures = evaluate(altered, strict=True, fields=required)["failures"]
+    assert failures == (
+      ["projection_width"] if lost else ["component_inventory", "projection_width"]
+    )
   missing = evaluate(result, strict=True, fields=("num_key_value_heads",))
   assert missing["failures"] == ["field:num_key_value_heads"]
   counts = check_declarations(config, doc, binary)

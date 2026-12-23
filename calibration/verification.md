@@ -1582,3 +1582,30 @@ FP32 recurrence per layer. BF16 convolutions give 29,184 fixed bytes
 instead of 4,608. FP32 gives 33,792 instead of 9,216. Both native readers
 accepted both corrected graphs and rejected transposing the final two axes
 of `present_recurrent_0`. These checks cover the reference PyTorch scan.
+
+## P71 multimodal parents
+
+Use the [public source pins](../tests/test_upstream.py) and run
+`python -m pytest -q tests/test_verify.py tests/test_semantics.py`.
+The native replay also exercises the audio-only case. The counts below
+refer to official full-depth meta parents and independent tower reports.
+
+| Scope | Text | Vision | Audio | Additional head | Unique |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen2.5-VL 72B | 71,460,495,360 | 704,573,696 | — | 1,245,708,288 | 73,410,777,344 |
+| Qwen2.5-Omni 7B Thinker | 7,070,619,136 | 676,550,144 | 639,647,232 | 544,997,376 | 8,931,813,888 |
+
+The Thinker excludes Talker and Token2Wav. The 44,574,464-element vision
+merger and the 4,591,104-element audio projection are already in the
+towers. Moving the latter count between towers fails even with an unchanged
+sum. A synthetic child-only tie flag left the head independent. Tying it at
+the parent as well reduced the reference by 544,997,376. Pairwise sharing
+between only two of three towers also counts once.
+
+Both builds matched the full inventories, buffer counts and final projection
+widths of 8,192 and 3,584. An audio-only report left the full inventory
+unknown. Reversing the final audio shape failed verification and removing
+the output failed the strict width check. These controls complement the
+joint graph tests that reject exchanging [50, 3584] audio and image features.
+The projection check alone establishes width. Wiring and execution require
+separate evidence.

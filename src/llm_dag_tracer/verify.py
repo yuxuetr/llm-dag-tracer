@@ -620,7 +620,8 @@ def _parent_inventory(
   if head_component:
     groups[head_component].update(extra_head)
   covered = set.union(*groups.values())
-  shared = set.intersection(*groups.values())
+  membership = Counter(i for group in groups.values() for i in group)
+  shared = {i for i, count in membership.items() if count > 1}
 
   def total(ids: set) -> int:
     return sum(sizes[i] for i in ids)
@@ -737,17 +738,68 @@ def qwen_audio_inventory(config: dict, doc: dict) -> dict:
 
 
 def qwen_vl_inventory(config: dict, doc: dict) -> dict:
-  """Reconcile Qwen2.5-VL components against an independent full-depth meta parent."""
+  """Reconcile the full Qwen2.5-VL parent or the Omni Thinker, excluding speech synthesis."""
   import torch
   from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 
-  if config.get("model_type") != "qwen2_5_vl":
-    raise ValueError("expected Qwen2.5-VL")
+  omni = config.get("model_type") == "qwen2_5_omni"
   with torch.device("meta"):
-    model = Qwen2_5_VLForConditionalGeneration(Qwen2_5_VLConfig.from_dict(config.copy()))
+    if omni:
+      from transformers import Qwen2_5OmniThinkerForConditionalGeneration
+      from transformers.models.qwen2_5_omni.configuration_qwen2_5_omni import (
+        Qwen2_5OmniThinkerConfig,
+      )
+
+      thinker = config.get("thinker_config")
+      if not isinstance(thinker, dict):
+        raise ValueError("expected Qwen2.5-Omni thinker_config")
+      model = Qwen2_5OmniThinkerForConditionalGeneration(
+        Qwen2_5OmniThinkerConfig.from_dict(thinker.copy())
+      )
+    elif config.get("model_type") == "qwen2_5_vl":
+      model = Qwen2_5_VLForConditionalGeneration(Qwen2_5_VLConfig.from_dict(config.copy()))
+    else:
+      raise ValueError("expected Qwen2.5-VL or Qwen2.5-Omni")
     model.tie_weights()
-  towers = {"text": model.model.language_model, "vision": model.model.visual}
+  towers: dict[str, Any] = {"text": model.model.language_model, "vision": model.model.visual}
+  projections: dict[str, torch.nn.Module] = {"vision": towers["vision"].merger.mlp[-1]}
+  if omni:
+    towers["audio"] = model.model.get_submodule("audio_tower")
+    projections["audio"] = towers["audio"].get_submodule("proj")
   result = _parent_inventory(model, towers, doc, head_component=None)
+  # A tower total already includes its projection. Compare the final port
+  # with both the projector and the receiving table, even on partial reports.
+  width = towers["text"].embed_tokens.weight.shape[1]
+  widths = dict.fromkeys(projections, "unknown")
+  for key, projection in projections.items():
+    if not isinstance(projection, torch.nn.Linear):
+      raise TypeError(f"expected linear Qwen2.5 {key} projection")
+    if projection.out_features != width:
+      widths[key] = "mismatch"
+      result["differences"][f"{key}.projector_width"] = projection.out_features - width
+  for i, item in enumerate(doc["components"]):
+    tower = item["id"]
+    if tower not in widths or widths[tower] == "mismatch":
+      continue
+    states = set()
+    for j, trace in enumerate(item.get("traces", [])):
+      outputs = trace.get("outputs") or []
+      shape = outputs[0].get("shape") if len(outputs) == 1 else None
+      if not shape or shape[-1] == -1 or not doc.get("evidence"):
+        states.add("unknown")
+        continue
+      path = f"/components/{i}/traces/{j}/outputs/0/shape/{len(shape) - 1}"
+      state = _row(doc, tower, path, shape[-1], width, None, "channels")["status"]
+      states.add(state)
+      if state == "mismatch":
+        result["differences"][f"{tower}.output_width"] = shape[-1] - width
+        widths[tower] = "mismatch"
+    if states == {"match"}:
+      widths[tower] = "match"
+  if result["differences"]:
+    result["status"] = "mismatch"
+  if omni:
+    result["audio_projector"] = sum(p.numel() for p in projections["audio"].parameters())
   # The text tower caches uncompressed K and V. Its output says nothing
   # about visual token placement or whether the parent LM head ran.
   text_cache = {"status": "unknown"}
@@ -764,7 +816,7 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
         key = layer.get_submodule("self_attn.k_proj")
         value = layer.get_submodule("self_attn.v_proj")
         if not isinstance(key, torch.nn.Linear) or not isinstance(value, torch.nn.Linear):
-          raise TypeError("expected linear Qwen2.5-VL key and value projections")
+          raise TypeError("expected linear Qwen2.5 key and value projections")
         expected.append(key.out_features + value.out_features)
       indices = []
       if ordered is not None:
@@ -775,6 +827,8 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
       text_cache = {"status": outcome, "indices": indices, "fixed_state": state}
   return {
     **result,
+    "scope": "thinker" if omni else "qwen2_5_vl",
+    "projection_widths": widths,
     "text_cache": text_cache,
     "projector": sum(p.numel() for p in towers["vision"].merger.parameters()),
     "untraced_lm_head": result["output_head"],
@@ -1224,7 +1278,7 @@ def verify_sources(
       expected_digest = digest
       native_digests.append(digest)
   inventory = None
-  if cfg.get("model_type") == "qwen2_5_vl":
+  if cfg.get("model_type") in ("qwen2_5_vl", "qwen2_5_omni"):
     inventory = qwen_vl_inventory(cfg, doc)
   elif cfg.get("model_type") == "qwen2_audio" and cfg.get("architectures") == [
     "Qwen2AudioForConditionalGeneration"
@@ -1282,12 +1336,14 @@ def evaluate(
     failures.add("task:" + result["task"]["requested"])
   if (result.get("multimodal") or {}).get("status") == "mismatch":
     failures.add("component_inventory")
+  widths = (result.get("multimodal") or {}).get("projection_widths", {})
+  component = result.get("component")
+  if strict and component in widths and widths[component] != "match":
+    failures.add("projection_width")
   cache = (result.get("multimodal") or {}).get("text_cache")
   if cache and (
     cache["status"] == "mismatch"
-    or (
-      strict and "decode" in modes and result["component"] == "text" and cache["status"] != "match"
-    )
+    or (strict and "decode" in modes and component == "text" and cache["status"] != "match")
   ):
     failures.add("text_cache")
   if result["checkpoint"]["status"] in {"conflict", "mismatch"}:

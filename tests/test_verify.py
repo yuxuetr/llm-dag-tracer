@@ -1362,6 +1362,94 @@ def test_qwen_audio_text_sharing_does_not_override_parent_identity():
   }
 
 
+def test_pairwise_sharing_in_a_three_tower_parent():
+  import torch
+
+  class Parent(torch.nn.Module):
+    def get_input_embeddings(self):
+      return self.text
+
+    def get_output_embeddings(self):
+      return self.text
+
+  parent = Parent()
+  parent.text = torch.nn.Embedding(5, 4, device="meta")
+  parent.vision = torch.nn.Linear(3, 4, bias=False, device="meta")
+  parent.audio = torch.nn.Sequential(parent.vision)
+  towers = dict(parent.named_children())
+  result = verify._parent_inventory(parent, towers, {"components": []}, head_component=None)
+  assert result["shared"] == 12
+  assert result["parent"] == 32 and result["parent_only"] == 0
+
+
+def test_omni_thinker_excludes_generation_branches_and_counts_shared_head_once():
+  from test_upstream import public_config
+
+  cfg = public_config("qwen2-5-omni-7b")
+  text = {"unique": 7_070_619_136, "breakdown": {"embedding": 544_997_376, "output_head": 0}}
+  audio = {"unique": 639_647_232}
+  vision = {"unique": 676_550_144}
+  doc = {
+    "components": [
+      {"id": "text", "parameters": text},
+      {"id": "audio", "parameters": audio},
+      {"id": "vision", "parameters": vision},
+    ]
+  }
+  result = verify.qwen_vl_inventory(cfg, doc)
+  assert result["scope"] == "thinker"
+  assert result["parent"] == 8_931_813_888
+  assert result["status"] == result["role_status"] == "match"
+  assert result["untraced_lm_head"] == result["parent_only"] == 544_997_376
+  assert result["projector"] == 44_574_464 and result["audio_projector"] == 4_591_104
+  assert result["projection_widths"] == {"audio": "unknown", "vision": "unknown"}
+  thinker = cfg["thinker_config"]
+  thinker["text_config"]["tie_word_embeddings"] = True
+  assert not verify.qwen_vl_inventory(cfg, doc)["tie_word_embeddings"]
+  thinker["tie_word_embeddings"] = True
+  tied = verify.qwen_vl_inventory(cfg, doc)
+  assert tied["tie_word_embeddings"] and tied["parent"] == 8_386_816_512
+  assert tied["parent_only"] == tied["untraced_lm_head"] == 0
+  audio["unique"] -= 4_591_104
+  vision["unique"] += 4_591_104
+  bad = verify.qwen_vl_inventory(cfg, doc)
+  assert bad["status"] == "mismatch"
+  assert bad["differences"] == {"audio.unique": -4_591_104, "vision.unique": 4_591_104}
+
+
+@pytest.mark.parametrize(
+  "name,tower,width",
+  [("qwen2-5-vl-72b", "vision", 8192), ("qwen2-5-omni-7b", "audio", 3584)],
+)
+def test_tower_output_requires_projection_evidence(name, tower, width):
+  from test_upstream import public_config
+
+  cfg = public_config(name)
+  output = {
+    "name": "pooler_output" if tower == "vision" else "last_hidden_state",
+    "shape": [64, width],
+  }
+  trace = {"mode": "prefill", "outputs": [output]}
+  pointer = "/components/0/traces/0/outputs"
+  doc = {
+    "components": [{"id": tower, "traces": [trace]}],
+    "evidence": {pointer: {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+
+  def check():
+    return verify.qwen_vl_inventory(cfg, doc)["projection_widths"][tower]
+
+  assert check() == "match"
+  output["shape"] = [width, 64]
+  assert check() == "mismatch"
+  output["shape"] = [64, width]
+  doc["evidence"].clear()
+  assert check() == "unknown"
+  if tower == "audio":
+    cfg["thinker_config"]["audio_config"]["output_dim"] = width // 2
+    assert check() == "mismatch"
+
+
 def test_qwen_vl_merger_is_in_vision_count():
   from test_upstream import public_config
 

@@ -596,16 +596,18 @@ def _compare_inventory(
   }
 
 
-def _parent_inventory(model, towers: dict, doc: dict) -> dict:
+def _parent_inventory(
+  model, towers: dict, doc: dict, *, head_component: str | None, projector: int = 0
+) -> dict:
   """Count one full parent, then compare each independently traced component."""
   sizes = {id(p): p.numel() for p in model.parameters()}
   head = model.get_output_embeddings()
   inputs = model.get_input_embeddings()
   groups = {key: {id(p) for p in module.parameters()} for key, module in towers.items()}
   extra_head = {id(p) for p in head.parameters()} - set.union(*groups.values())
-  # Whisper runs the output projection in its decoder. VL traces stop at hidden states.
-  if "decoder" in groups:
-    groups["decoder"].update(extra_head)
+  # A language trace can end at hidden states or include the output projection.
+  if head_component:
+    groups[head_component].update(extra_head)
   covered = set.union(*groups.values())
   shared = set.intersection(*groups.values())
 
@@ -640,7 +642,7 @@ def _parent_inventory(model, towers: dict, doc: dict) -> dict:
       check(f"{key}.buffers.{name}", measured.get(name), expected)
   parent = sum(sizes.values())
   parent_only = total(sizes.keys() - covered)
-  # Both models' token tables belong to the language tower. Whisper also
+  # The token tables belong to the language tower. Whisper also
   # registers learned positions there. Count only distinct projection weights.
   language = "decoder" if "decoder" in groups else "text"
   embedding = inputs.weight.numel()
@@ -652,10 +654,11 @@ def _parent_inventory(model, towers: dict, doc: dict) -> dict:
   role_complete = expected_roles.keys() <= breakdown.keys()
   if language == "decoder":
     expected_roles["embedding"] += towers[language].embed_positions.weight.numel()
+  if head_component:
     expected_roles["output_head"] = total(extra_head)
     role_complete &= observed_tie is not None
     if observed_tie is not None and observed_tie is not tied:
-      differences["decoder.tie_word_embeddings"] = "different_identity"
+      differences[f"{language}.tie_word_embeddings"] = "different_identity"
   elif observed_tie is not None:
     differences["text.tie_word_embeddings"] = "head_not_traced"
   for role, count in expected_roles.items():
@@ -670,7 +673,7 @@ def _parent_inventory(model, towers: dict, doc: dict) -> dict:
       check("parent." + key, measured.get(key), expected)
     complete &= expected_parent.keys() <= measured.keys() and "output_head" in breakdown
   else:
-    check("parent.unassigned", parent_only, total(extra_head))
+    check("parent.unassigned", parent_only, projector if head_component else total(extra_head))
   buffer_error = any(".buffers." in key for key in differences)
   return {
     **counts,
@@ -699,8 +702,27 @@ def whisper_inventory(config: dict, doc: dict) -> dict:
     model = WhisperForConditionalGeneration(WhisperConfig.from_dict(config.copy()))
     model.tie_weights()
   return _parent_inventory(
-    model, {"encoder": model.get_encoder(), "decoder": model.get_decoder()}, doc
+    model,
+    {"encoder": model.get_encoder(), "decoder": model.get_decoder()},
+    doc,
+    head_component="decoder",
   )
+
+
+def qwen_audio_inventory(config: dict, doc: dict) -> dict:
+  """The text trace includes the LM head. The audio-to-text projection is parent-only."""
+  import torch
+  from transformers import Qwen2AudioConfig, Qwen2AudioForConditionalGeneration
+
+  if config.get("model_type") != "qwen2_audio":
+    raise ValueError("expected Qwen2-Audio")
+  with torch.device("meta"):
+    model = Qwen2AudioForConditionalGeneration(Qwen2AudioConfig.from_dict(config.copy()))
+    model.tie_weights()
+  towers = {"text": model.model.language_model, "audio": model.model.audio_tower}
+  projector = sum(p.numel() for p in model.model.multi_modal_projector.parameters())
+  result = _parent_inventory(model, towers, doc, head_component="text", projector=projector)
+  return {**result, "projector": projector}
 
 
 def qwen_vl_inventory(config: dict, doc: dict) -> dict:
@@ -714,7 +736,7 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
     model = Qwen2_5_VLForConditionalGeneration(Qwen2_5_VLConfig.from_dict(config.copy()))
     model.tie_weights()
   towers = {"text": model.model.language_model, "vision": model.model.visual}
-  result = _parent_inventory(model, towers, doc)
+  result = _parent_inventory(model, towers, doc, head_component=None)
   # The text tower caches uncompressed K and V. Its output says nothing
   # about visual token placement or whether the parent LM head ran.
   text_cache = {"status": "unknown"}
@@ -1186,6 +1208,10 @@ def verify_sources(
   inventory = None
   if cfg.get("model_type") == "qwen2_5_vl":
     inventory = qwen_vl_inventory(cfg, doc)
+  elif cfg.get("model_type") == "qwen2_audio" and cfg.get("architectures") == [
+    "Qwen2AudioForConditionalGeneration"
+  ]:
+    inventory = qwen_audio_inventory(cfg, doc)
   elif cfg.get("model_type") == "whisper" and any(
     c.get("resolved_class") == "WhisperForConditionalGeneration" for c in doc["components"]
   ):

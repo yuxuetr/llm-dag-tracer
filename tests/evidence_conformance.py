@@ -890,6 +890,11 @@ def check_speech(binary: Path, output: Path) -> Counter[str]:
     encoder = components[0]
     fields = ("num_mel_bins", "input_frames")
     result = verify_sources(raw, doc, encoder, lock)
+    inventory = result["multimodal"]
+    assert inventory["status"] == inventory["role_status"] == inventory["buffer_status"] == "match"
+    if encoder == "audio":
+      assert inventory["parent"] == 8_397_094_912
+      assert inventory["parent_only"] == inventory["projector"] == 5_246_976
     assert evaluate(result, strict=True, identity="pinned", fields=fields)["passed"], result
     counts["speech_reports"] += 1
     for axis, field in enumerate(fields, 1):

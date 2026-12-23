@@ -963,3 +963,13 @@ Packed Omni chunks and raw waveform lengths have different contracts.
 On Transformers 5.26.0 and 5.28.0.dev0 (`810061e9`), the two reports
 agreed across builds. Each run detected four changed dimensions and
 four lost observations. The three T5 variant reports retained their bytes.
+
+For the pinned Qwen2-Audio conditional generation model, the audio
+tower (636,968,960), text trace including the LM head (7,754,878,976)
+and parent-only projector (5,246,976) account for all 8,397,094,912
+parameters. Each of the two distinct token and output tables has
+639,107,072 parameters. Both environments matched component counts,
+roles and buffers. Changing just the nested sharing flag ties the
+standalone language model while the official parent keeps two tables.
+The verifier reports the count and identity differences. The separate
+component traces cannot establish execution of the projector.

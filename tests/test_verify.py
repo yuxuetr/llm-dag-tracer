@@ -1245,6 +1245,56 @@ def test_vl_cache_checks_each_logical_layer():
   assert check()["status"] == "unknown"
 
 
+def test_qwen_audio_projector_and_head_have_distinct_scopes():
+  from test_upstream import public_config
+
+  cfg = public_config("qwen2-audio-7b")
+  size = 639_107_072
+  roles = {"embedding": size, "output_head": size}
+  text = {"unique": 7_754_878_976, "breakdown": roles, "tie_word_embeddings": False}
+  audio = {"unique": 636_968_960}
+  doc = {"components": [{"id": "text", "parameters": text}, {"id": "audio", "parameters": audio}]}
+  result = verify.qwen_audio_inventory(cfg, doc)
+  assert result["status"] == result["role_status"] == "match"
+  assert result["parent"] == 8_397_094_912
+  assert result["projector"] == result["parent_only"] == 5_246_976
+  assert result["parent"] == result["text"] + result["audio"] + result["projector"]
+  assert result["output_head"] == result["token_embedding"] == size
+  roles.update(embedding=size + 1, output_head=size - 1)
+  bad = verify.qwen_audio_inventory(cfg, doc)
+  assert bad["status"] == bad["role_status"] == "mismatch"
+  assert bad["differences"] == {"text.embedding": 1, "text.output_head": -1}
+  roles.update(embedding=size, output_head=size)
+  del text["tie_word_embeddings"]
+  assert verify.qwen_audio_inventory(cfg, doc)["role_status"] == "unknown"
+  doc["components"].pop()
+  assert verify.qwen_audio_inventory(cfg, doc)["status"] == "unknown"
+
+
+def test_qwen_audio_text_sharing_does_not_override_parent_identity():
+  from test_upstream import public_config
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  cfg = public_config("qwen2-audio-7b")
+  cfg["text_config"]["tie_word_embeddings"] = True
+  traced = prepare_meta_model(cfg, component="text")
+  assert traced.param_breakdown is not None and traced.param_breakdown.output_head == 0
+  params = {
+    "unique": traced.full_param_count,
+    "breakdown": traced.param_breakdown.model_dump(),
+    "tie_word_embeddings": True,
+  }
+  result = verify.qwen_audio_inventory(cfg, {"components": [{"id": "text", "parameters": params}]})
+  assert result["tie_word_embeddings"] is False
+  assert result["status"] == result["role_status"] == "mismatch"
+  assert result["differences"] == {
+    "text.tie_word_embeddings": "different_identity",
+    "text.unique": -639_107_072,
+    "text.output_head": -639_107_072,
+  }
+
+
 def test_qwen_vl_merger_is_in_vision_count():
   from test_upstream import public_config
 

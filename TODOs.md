@@ -1099,9 +1099,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P60 — Verify multimodal parent connections
 
-**Progress** — **0/1 engine tasks complete** (T269).
+**Progress** — **1/1 engine tasks complete** (T269).
 
-- [ ] **T269** *(TODO)* T267. Compare visual and audio injection with the official parent on pinned VL and Omni inputs. Verify the relevant projector, replacement and downstream text path. Reject same-width substitutions and keep uncovered branches explicit.
+- [x] **T269** *(DONE)* T267. Compare visual and audio injection with the official parent on pinned VL and Omni inputs. Verify the relevant projector, replacement and downstream text path. Reject same-width substitutions and keep uncovered branches explicit. — Both builds passed 24 path tests and Pyright. On the pinned Thinker graph, swapping [50, 3584] features, changing the token or bypassing the audio scatter failed. These controls use representative layers and static packing.
 
 ## P61 — Bind checkpoint and config evidence
 

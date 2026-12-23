@@ -472,6 +472,7 @@ def test_xvla_action_prediction(tmp_path: Path) -> None:
   xv_f = extract_graph(xvla_dir, seq_len=8, fold_layers=True, enrich=False)
   xv_u = extract_graph(xvla_dir, seq_len=8, fold_layers=False, enrich=False)
   assert xv_f.model.model_type == "lerobot_xvla"
+  assert xv_f.model.resolved_class == XVLAPolicy.__name__
   assert xv_f.model.component == "policy"
   assert xv_f.layer_folding.folded is True
   assert xv_f.layer_folding.original_num_layers == 5
@@ -628,6 +629,7 @@ def test_lerobot_lingbot_va_and_pi0_fast_offline_folding_parity(tmp_path: Path) 
 
   p0f_f = extract_graph(p0f_dir, seq_len=8, fold_layers=True, enrich=False)
   assert p0f_f.model.model_type == "lerobot_pi0_fast"
+  assert p0f_f.model.resolved_class == "PI0FastPytorch"
   assert p0f_f.model.component == "policy"
   assert p0f_f.layer_folding.folded is True
   assert p0f_f.layer_folding.original_num_layers == 45  # 27 SigLIP + 18 Gemma

@@ -1737,3 +1737,35 @@ exactly. The 24-layer Qwen2.5 matrix FLOPs remained 7,908,884,480 and
 These activation sums depend on intermediate tensors in the exported
 path. They do not measure peak memory. Backend defaults can already
 select grouped attention even with the override unset.
+
+## P75 pinned generation components
+
+The real X-VLA trace retained a policy name but lacked the resolved class.
+Verify the instantiated type, including the inner PI0-FAST model when its
+policy wrapper is bypassed. Use fixed offline snapshots with independent
+full-depth meta modules for FLUX, Wan, Stable Audio and X-VLA. Compare the
+folded trace's inputs, conditioning path, output and total parameters.
+Load only the listed index and config files. Each missing snapshot must
+fail its own case without hiding the other three.
+
+Run `HF_HUB_OFFLINE=1 python -m pytest -q tests/generation_components.py`
+explicitly with the [pinned configs](../tests/generation_components.py)
+cached. FLUX reuses the existing index and transformer digests. This
+suite adds no causal LM candidates. A separate empty cache with a changed
+X-VLA file produced three missing-file failures and a digest failure.
+
+| Pinned scope | Trace input | Conditioning | Output | Unique parameters |
+| --- | --- | --- | --- | ---: |
+| FLUX.1-schnell transformer | 64 × 32 pixels, packed latent [1, 8, 64] | 8 × 4096 and pooled 768 | [1, 8, 64] | 11,891,178,560 |
+| Wan2.1 T2V 1.3B transformer | 5 frames at 64 × 64 | 8 × 4096 | [1, 16, 2, 8, 8] | 1,418,996,800 |
+| Stable Audio Open 1.0 transformer | 32 latent positions | 8 × 768 and global 1536 | [1, 64, 32] | 1,056,939,136 |
+| X-VLA Base policy | 3 valid views at 224 × 224 | 8 text tokens, proprioception padded to 20 | [1, 30, 20] | 879,482,456 |
+
+Both builds passed the four explicit cases. All references used full
+meta parameters. Diffusers 0.43.0 ran each denoiser directly. LeRobot 0.7.0
+ran the vision, language and action modules separately with every position
+valid because its all-valid mask shortcut reads a tensor value. Both
+context shapes were checked at the action join. This tests one action
+prediction, excluding sampling and deployment. The earlier miniature
+CPU policy still covers the public generation method. No row establishes
+a complete pipeline or numerical equivalence.

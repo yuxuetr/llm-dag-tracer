@@ -1,0 +1,139 @@
+"""Explicit offline replay of pinned component configs, outside the default fixture suite."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import torch
+from huggingface_hub.constants import HF_HUB_CACHE, HF_HUB_OFFLINE
+
+from llm_dag_tracer import trace_model
+from llm_dag_tracer.semantics import check_paths
+
+FLUX = "black-forest-labs/FLUX.1-schnell"
+WAN = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+AUDIO = "stabilityai/stable-audio-open-1.0"
+XVLA = "lerobot/xvla-base"
+LOCK = Path(__file__).parents[1] / "calibration" / "diffusers-lock.json"
+PINS = {
+  FLUX: json.loads(LOCK.read_bytes())[FLUX],
+  WAN: {
+    "revision": "0fad780a534b6463e45facd96134c9f345acfa5b",
+    "files": {
+      "model_index.json": "b8b28e022329acf975e027579a1d2dc3de44dba28f4c909b98a880fbf5b0de7d",
+      "transformer/config.json": "0b093fa072e9ff28763febe9b964ee582f566733a6d6709deb9dfba1bde16b81",
+    },
+  },
+  AUDIO: {
+    "revision": "f21265c1e2710b3bd2386596943f0007f55f802e",
+    "files": {
+      "model_index.json": "80b5bfb4f4ed10f56f27846377f000541d341eed6db17041b820606c548be6a9",
+      "transformer/config.json": "b5dd7f337bdcb51f68d414d619710d9fe5b9d18a3c1056afcb9ae6e020478414",
+    },
+  },
+  XVLA: {
+    "revision": "cdb7964e4fe842935d671bfab5a5ebe00a96648c",
+    "files": {
+      "config.json": "f0138e2bfcfecf5d356b6cce6814d6078ce40fce0811613ac753dbb1fced593b",
+    },
+  },
+}
+
+
+@pytest.mark.parametrize("repo", PINS)
+def test_pinned_generation_component(repo, tmp_path):
+  assert HF_HUB_OFFLINE, "set HF_HUB_OFFLINE=1"
+  pin = PINS[repo]
+  root = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "snapshots" / pin["revision"]
+  files = ["config.json"] if repo == XVLA else ["model_index.json", "transformer/config.json"]
+  for name in files:
+    raw = (root / name).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == pin["files"][name], name
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_bytes(raw)
+
+  sizes = {
+    FLUX: {"height": 64, "width": 32},
+    WAN: {"height": 64, "width": 64, "num_frames": 5},
+    AUDIO: {"num_frames": 32},
+    XVLA: {},
+  }
+  role = "policy" if repo == XVLA else "transformer"
+  graph = trace_model(tmp_path, component=role, seq_len=8, enrich=False, **sizes[repo])
+  assert graph.model.component == role and graph.layer_folding.folded
+  shapes = {t.name: tuple(t.shape) for t in graph.inputs}
+  if repo == XVLA:
+    from lerobot.policies.xvla.configuration_xvla import XVLAConfig
+    from lerobot.policies.xvla.modeling_xvla import XVLAPolicy
+
+    cfg = XVLAConfig.from_pretrained(str(tmp_path), local_files_only=True)
+    assert isinstance(cfg, XVLAConfig)
+    assert shapes == {
+      "input_ids": (1, 8),
+      "pixel_values": (1, 3, 3, 224, 224),
+      "domain_id": (1,),
+      "proprio": (1, 20),
+      "action_with_noise": (1, 30, 20),
+      "timestep": (1,),
+    }
+    with torch.device("meta"):
+      reference = XVLAPolicy(cfg).eval()
+      # With all views and tokens valid, omit the value-dependent mask shortcut on meta.
+      vlm = reference.model.vlm
+      features = vlm.get_image_features(torch.empty(3, 3, 224, 224))
+      assert not isinstance(features, tuple)
+      views = features.pooler_output
+      assert isinstance(views, torch.Tensor)
+      text = vlm.get_input_embeddings()(torch.zeros(1, 8, dtype=torch.long))
+      primary = vlm.language_model.encoder(inputs_embeds=torch.cat([views[:1], text], dim=1))[0]
+      auxiliary = torch.cat([views[1:2], views[2:3]], dim=1)
+      output = reference.model.transformer(
+        domain_id=torch.zeros(1, dtype=torch.long),
+        action_with_noise=torch.empty(1, 30, 20),
+        t=torch.empty(1),
+        proprio=torch.empty(1, 20),
+        vlm_features=primary,
+        aux_visual_inputs=auxiliary,
+      )
+    join = next(
+      n
+      for n in graph.nodes
+      if n.namespace == "model/transformer"
+      and n.op == "aten.cat.default"
+      and len(n.inputs) == 3
+      and n.attrs.get("arg_1") == "1"
+    )
+    assert [tuple(t.shape) for t in join.inputs[1:]] == [
+      tuple(primary.shape),
+      tuple(auxiliary.shape),
+    ]
+    assert tuple(output.shape) == (1, 30, 20)
+    assert check_paths(graph)["action_prediction"] == "match"
+  else:
+    import diffusers
+
+    index = json.loads((tmp_path / "model_index.json").read_bytes())
+    config = json.loads((tmp_path / "transformer/config.json").read_bytes())
+    assert index["transformer"] == ["diffusers", config["_class_name"]]
+    samples = {FLUX: (1, 8, 64), WAN: (1, 16, 2, 8, 8), AUDIO: (1, 64, 32)}
+    expected = {
+      "hidden_states": samples[repo],
+      "encoder_hidden_states": (1, 8, 768 if repo == AUDIO else 4096),
+      "timestep": (1,),
+    }
+    if repo == FLUX:
+      expected.update(pooled_projections=(1, 768), img_ids=(8, 3), txt_ids=(8, 3))
+    if repo == AUDIO:
+      expected["global_hidden_states"] = (1, 1, 1536)
+    assert shapes == expected
+    with torch.device("meta"):
+      reference = getattr(diffusers, config["_class_name"]).from_config(config).eval()
+      output = reference(**{k: torch.empty(s) for k, s in expected.items()}, return_dict=False)[0]
+    assert tuple(output.shape) == samples[repo]
+    assert check_paths(graph)["diffusion_conditioning"] == "match"
+
+  assert graph.model.resolved_class == type(reference).__name__
+  assert all(p.is_meta for p in reference.parameters())
+  assert graph.summary.full_param_count == sum(p.numel() for p in reference.parameters())
+  assert [t.shape for t in graph.outputs] == [list(output.shape)]

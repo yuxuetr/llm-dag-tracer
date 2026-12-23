@@ -1277,6 +1277,9 @@ def prepare_lerobot_config_dict(
     resolved_dtype=target_dtype,
     folding=folding,
   )
+  # PI0-FAST bypasses the policy constructor to avoid loading its tokenizer.
+  resolved = policy.model if isinstance(policy, _Pi0FastModelHolder) else policy
+  metadata.resolved_class = type(resolved).__name__
   return PreparedModel(
     wrapper=wrapper,
     example_inputs=example_inputs,

@@ -1150,7 +1150,7 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P68 — Diagnose the five unavailable snapshots
 
-**Progress** — **0/1 engine tasks complete** (T277).
+**Progress** — **1/1 engine tasks complete** (T277).
 
 ### Design for the current version
 
@@ -1169,7 +1169,7 @@ only for new captures. Never load payloads or run remote code. If a source
 is unavailable, leave its acceptance criterion open and continue independent
 checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
-- [ ] **T277** *(TODO)* P67. Reproduce all five exclusions in the 20-pin batch against direct official config loading. Distinguish access, missing mappings, upstream rejection and tracer failures. Retain the original input, nonzero failure status and all successful reports.
+- [x] **T277** *(DONE)* P67. Reproduce all five exclusions in the 20-pin batch against direct official config loading. Distinguish access, missing mappings, upstream rejection and tracer failures. Retain the original input, nonzero failure status and all successful reports. — Both builds passed five tests. All 20 statuses and 15 successful reports per build matched P67. The five unavailable inputs stopped before tracing and both batches exited 1. [Attribution](calibration/verification.md#p68-failure-attribution).
 
 ## P69 — Check real checkpoint metadata
 

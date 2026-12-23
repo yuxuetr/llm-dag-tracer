@@ -861,7 +861,7 @@ partial numeric matches and ambiguous labels as invalid evidence.
 
 ## P46 — Keep public Model Evidence consumers compatible across v1
 
-**Progress** — **3/4 engine tasks complete** (T247–T250).
+**Progress** — **4/4 engine tasks complete** (T247–T250).
 
 ### Design for the current version
 
@@ -887,7 +887,7 @@ Keep GraphIR, the 1.1.0 exporter, the wire schema and site policy unchanged.
 - [x] **T247** *(DONE)* Restrict native parameter conservation to the v1 buckets. Accept additive subtotals, reject compensated deficits and retain exact counts. — Both native regression tests failed before the fix. All 24 pure Rust tests passed. The CLI accepted the extra subtotal and rejected the 100-parameter deficit at the breakdown pointer.
 - [x] **T248** *(DONE)* Resolve inherited configuration evidence and handle omitted measurements. Test the nearest source, explicit states and strict versus exploratory verification. — Both builds passed 115 verification tests, batch replay and Pyright. A covered width now matches. Omitting architecture fails the two default strict fields only. Empty projected RoPE groups cannot establish a match.
 - [x] **T249** *(DONE)* Align the standalone Python and Rust decode examples on optional inventories, required width, source identity, diagnostics and FLOP conventions. Preserve large counters. — All 11 standalone Python and two Rust tests passed. Both readers produced identical profiles for seven inputs including Qwen3 and Qwen2.5-VL exports from both builds. Missing inventory stays null and missing width fails.
-- [ ] **T250** *(TODO)* Exercise the examples and native validator together in CI. Document and replay a third-party workflow across both framework builds, old reports, minor extensions and invalid inputs.
+- [x] **T250** *(DONE)* Exercise the examples and native validator together in CI. Document and replay a third-party workflow across both framework builds, old reports, minor extensions and invalid inputs. — All 15 cases agreed per build. Three deliberately faulty readers failed. The external Rust crate and isolated Python walkthrough passed. Each build passed 479 tests with 19 reviewed warnings. All 60 reports retained their previous bytes with no unexpected cross-build drift.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

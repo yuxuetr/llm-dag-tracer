@@ -283,8 +283,8 @@ lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
 tracks 100 generative candidates and lists the unresolved cases. The
 [field checks](calibration/verification.md#independent-field-checks)
-cover 17 fields. The [checkpoint comparison](calibration/verification.md#p69-real-config-and-header)
-replays a real Qwen2.5 header without loading weights.
+cover 17 fields. The [checkpoint comparisons](calibration/verification.md#t312-paired-sharded-controls)
+replay original headers for dense, MoE, hybrid and vision-language models.
 
 The **native Rust CLI** exports a single [Model Evidence report](docs/model-evidence-v1.md)
 from compatible GraphIR files. Its `evidence` commands run without initializing
@@ -425,6 +425,22 @@ exact JSON range. A server ignoring the requested range cannot establish
 complete coverage. The [paired Qwen2.5 replay](calibration/verification.md#p69-real-config-and-header)
 checks both modes against the original header and a full meta model offline.
 Live source identity requires a separate Hub capture.
+
+Run the [paired archive checks](calibration/verification.md#t312-paired-sharded-controls)
+with the native binary and development dependencies from the repository root.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --paired-header
+```
+
+The command exports Qwen2.5-0.5B, Qwen3-30B-A3B and Bamba-9B in both
+modes. For Qwen3, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
+builds the `header.tensors` map from a full-depth Transformers meta
+model. The independent comparison checks each expert matrix. The native
+graph still labels the packed banks `unverified_layout`. Bamba uses
+an explicit FP16 storage check because its config omits dtype. The
+separate `deepseek-ocr.interfaces.json` lists the scope of a partial
+check without claiming full parent evidence.
 
 For an ordinary weight, `matched` with a header requires the exact shape in
 axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists

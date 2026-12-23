@@ -400,11 +400,15 @@ def _modelscope_headers(extra: dict[str, str] | None = None) -> dict[str, str] |
   return merged
 
 
-def _check_range(status: int, content_range: str, requested: str) -> int:
+def _check_range(status: int, content_range: str, requested: str) -> tuple[int, int | None]:
   start, end = map(int, requested.removeprefix("bytes=").split("-"))
-  if status != 206 or not re.fullmatch(rf"bytes {start}-{end}/(?:[0-9]+|\*)", content_range):
+  match = re.fullmatch(rf"bytes {start}-{end}/([0-9]+|\*)", content_range)
+  if status != 206 or not match:
     raise ValueError(f"Safetensors server did not honor {requested}")
-  return end - start + 1
+  total = None if match[1] == "*" else int(match[1])
+  if total is not None and end >= total:
+    raise ValueError(f"Safetensors range exceeds file size for {requested}")
+  return end - start + 1, total
 
 
 def _http_get_bytes(
@@ -419,7 +423,7 @@ def _http_get_bytes(
   req = urllib.request.Request(url, headers=req_headers)
   with urllib.request.urlopen(req, timeout=timeout) as resp:
     if requested := req_headers.get("Range"):
-      length = _check_range(resp.status, resp.headers.get("Content-Range", ""), requested)
+      length, _ = _check_range(resp.status, resp.headers.get("Content-Range", ""), requested)
       return bytes(resp.read(length))
     return bytes(resp.read())
 
@@ -947,8 +951,10 @@ def _read_remote_safetensors_header(
   probe: RepoProbeResult, rel_path: str, *, timeout: float = 20.0
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
   """Request only the length and JSON. The Hub metadata helper prefetches 100 KB."""
+  file_size: int | None = None
 
   def read(start: int, size: int) -> bytes:
+    nonlocal file_size
     requested = f"bytes={start}-{start + size - 1}"
     if probe.hub == "modelscope":
       url = _modelscope_file_url(probe.source, probe.revision or "master", rel_path)
@@ -971,7 +977,13 @@ def _read_remote_safetensors_header(
       headers.update({"Range": requested, "Accept-Encoding": "identity"})
       try:
         with get_session().stream("GET", url, headers=headers, timeout=timeout) as response:
-          _check_range(response.status_code, response.headers.get("Content-Range", ""), requested)
+          _, total = _check_range(
+            response.status_code, response.headers.get("Content-Range", ""), requested
+          )
+          if total is not None:
+            if file_size is not None and total != file_size:
+              raise ValueError(f"Safetensors file size changed for {rel_path}")
+            file_size = total
           buf = bytearray()
           for chunk in response.iter_raw():
             if len(buf) + len(chunk) > size:
@@ -987,9 +999,12 @@ def _read_remote_safetensors_header(
   (length,) = struct.unpack("<Q", read(0, 8))
   if not 0 < length <= _MAX_SAFETENSORS_HEADER_BYTES:
     raise ValueError(f"Invalid safetensors header length {length} in '{rel_path}'.")
-  return _parse_safetensors_header_bytes(
+  tensors, metadata = _parse_safetensors_header_bytes(
     read(8, length), shard_name=Path(rel_path).name, label=f"{probe.source}/{rel_path}"
   )
+  if file_size is not None and 8 + length + sum(t.nbytes for t in tensors.values()) != file_size:
+    raise ValueError(f"Safetensors offsets disagree with file size for {rel_path}")
+  return tensors, metadata
 
 
 def read_local_safetensors_header(

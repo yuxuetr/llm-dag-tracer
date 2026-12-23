@@ -1,0 +1,41 @@
+{
+  "Qwen/Qwen3-30B-A3B": {
+    "revision": "ad44e777bcd18fa416d9da3bd8f70d33ebb85d39",
+    "sha256": "df0d481ec595c55a0ba58426d517390c6214a566ec4ff1c8fc4bbce9f57b3c24",
+    "shards": {
+      "model-00001-of-00016.safetensors": "b749467c61b8bc9b6d136ae30ee514fb76708a76915417d7744d91d02e139ee4",
+      "model-00002-of-00016.safetensors": "7c5c9c7d04b63f27d3c676a47890cc300b5d252169ff9d7f8da610522b4ef674",
+      "model-00003-of-00016.safetensors": "1ea36c309d774ba379225b46f039f941ca8e60788219c6f6c3b761e86a293733",
+      "model-00004-of-00016.safetensors": "746a6cca25d68eb9de1f3e3295a87f537503873f1645ddd209ca9949f83e3317",
+      "model-00005-of-00016.safetensors": "7a6a685f6919353375b2c22cfe276d7cb3aa25b5f06d4b754038d3f42e17ccb5",
+      "model-00006-of-00016.safetensors": "026d575f6ac276b478db03dafd4ccfd327c4090a800fe665d9adfa5459b5e218",
+      "model-00007-of-00016.safetensors": "1f75c260e391cfad88c4b7c0a7118ba5f3cc6be38fb3a98c0c42d56bba714e32",
+      "model-00008-of-00016.safetensors": "8d87d57dbfcac23e5d1703e3a8304a23644bb8035d37a873b739f57fff19f3ed",
+      "model-00009-of-00016.safetensors": "3cd2b41ff6762f593deb12a212219d5754f1404574bb8c9f431d6bfc88f59f68",
+      "model-00010-of-00016.safetensors": "a8b6a6dddbcac3e839bd7c7942ff4e24b3504e609e67bb45f4ba6c0901174e93",
+      "model-00011-of-00016.safetensors": "e208470515f8b6221cf6842c66b4524b5865f39fd7feb03c8dab9d4f2625a091",
+      "model-00012-of-00016.safetensors": "ba0ddd93abc4a38587fee597ab01adfe431ee5d730c001e1008c42ed55fc8e3b",
+      "model-00013-of-00016.safetensors": "3d1f8a8141bb12259c5f3f44f52c2cf261f2b636260018de10ebd512cd872489",
+      "model-00014-of-00016.safetensors": "3cb3223f7e11acee334b7248c0533fd30f2ccb4d6ac1bf3cdc160ddc621601ad",
+      "model-00015-of-00016.safetensors": "71363701a547b328706c529e67301b96f5555b74e27e0ee55f9d6ddcc8917ad0",
+      "model-00016-of-00016.safetensors": "15a6afc9d85becb10dec9f16636063699ec45c7f62c2fd84f9476c9097a1bfa9"
+    }
+  },
+  "deepseek-ai/DeepSeek-OCR": {
+    "revision": "9f30c71f441d010e5429c532364a86705536c53a",
+    "sha256": "b51d17cc7b282880006a162b06e3a5c4c0a566f3d3093f34a93450ca5a91bd74",
+    "shards": {
+      "model-00001-of-000001.safetensors": "734fc1d13a67e9db0da68614c8f8c58d8bdde098404cdda6face2c50129c21a5"
+    }
+  },
+  "ibm-ai-platform/Bamba-9B": {
+    "revision": "50ec8766310eae056e05e42ba70df45645912e1e",
+    "sha256": "84319d60889d69a7391546b658df37e170a2ed15011fcb929d3de67e8e699567",
+    "shards": {
+      "model-00001-of-00004.safetensors": "83dc14bdbec3cd9acb015ca89a85e58ff851b064e02b522672bd704e5e3a53af",
+      "model-00002-of-00004.safetensors": "92c20adf39d8383e565ee2fa4c34e97fbb4010ea7c5cb9107249a5473b1ba1a1",
+      "model-00003-of-00004.safetensors": "a98321973e6376a26f94b6b6441518ebf185cd645136886bf737f4b8faae56e9",
+      "model-00004-of-00004.safetensors": "643d69020fc4c65f0b48bbe324bfae50e419076b2bc4ac1357e270fe41d516b9"
+    }
+  }
+}

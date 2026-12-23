@@ -47,7 +47,21 @@ def _write_fake_safetensors(
     fh.write(header_bytes)
 
 
-@pytest.mark.parametrize("fault", [None, "ignored", "offset", "truncated", "oversized", "extra"])
+@pytest.mark.parametrize(
+  "fault",
+  [
+    None,
+    "ignored",
+    "ignored_header",
+    "changed_total",
+    "short_total",
+    "wrong_payload_size",
+    "offset",
+    "truncated",
+    "oversized",
+    "extra",
+  ],
+)
 def test_hub_stops_at_real_header_boundary(monkeypatch, fault):
   from contextlib import contextmanager
 
@@ -70,14 +84,23 @@ def test_hub_stops_at_real_header_boundary(monkeypatch, fault):
       reads.append(requested)
       start, end = map(int, requested.removeprefix("bytes=").split("-"))
       assert (start, end) in ((0, 7), (8, 32287))
-      self.status_code = 200 if fault == "ignored" else 206
+      self.status_code = 200 if fault == "ignored" or (start and fault == "ignored_header") else 206
       self.headers = {"Content-Range": f"bytes {start}-{end}/988097824"}
+      if start and fault == "changed_total":
+        self.headers = {"Content-Range": f"bytes {start}-{end}/988097825"}
+      if fault == "short_total":
+        self.headers = {"Content-Range": f"bytes {start}-{end}/7"}
+      if fault == "wrong_payload_size":
+        self.headers = {"Content-Range": f"bytes {start}-{end}/988097823"}
       if fault == "offset":
         self.headers["Content-Range"] = "bytes 1-8/988097824"
       yield self
 
     def iter_raw(self):
-      assert fault not in ("ignored", "offset"), "read a body without validating the range"
+      assert fault not in ("ignored", "short_total", "offset"), (
+        "read a body without validating the range"
+      )
+      assert len(reads) == 1 or fault not in ("ignored_header", "changed_total")
       if len(reads) == 1:
         yield struct.pack("<Q", 2**40) if fault == "oversized" else prefix
       else:
@@ -94,7 +117,11 @@ def test_hub_stops_at_real_header_boundary(monkeypatch, fault):
   if fault:
     with pytest.raises(ValueError):
       rp._load_safetensors_raw(probe, candidate_keys=set())
-    assert len(reads) == (2 if fault in ("truncated", "extra") else 1)
+    assert len(reads) == (
+      2
+      if fault in ("truncated", "extra", "ignored_header", "changed_total", "wrong_payload_size")
+      else 1
+    )
   else:
     audit = rp._load_safetensors_raw(probe, candidate_keys=set())
     assert audit is not None and len(audit.tensors) == 290

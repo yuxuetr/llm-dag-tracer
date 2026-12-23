@@ -950,12 +950,29 @@ def export_pair(binary: Path, report: Path, repo: str, raw: bytes, source, compo
 QWEN_AUDIO_RAW_SHA256 = "ab122e112e2450f10cec59216185bd519ccd7529c79d4c1c00255d43b97a037d"
 
 
+def _paired_export(binary: Path, repo: str, revision: str | None) -> bytes:
+  from llm_dag_tracer.repo_probe import repo_session_scope
+
+  with repo_session_scope():
+    graphs = []
+    for mode in ("prefill", "decode"):
+      graph = trace_model(repo, mode=mode, seq_len=8, cache_len=13)
+      assert graph.model.source_revision == revision
+      assert graph.enrichment and graph.enrichment.safetensors, graph.trace.warnings
+      path = Path(f"graph_ir_{mode}.json")
+      path.write_text(graph.model_dump_json())
+      graphs.append(path)
+    data = subprocess.check_output([binary, "evidence", "export", *graphs])
+    subprocess.run(
+      [binary, "evidence", "validate", "-"], input=data, check=True, capture_output=True
+    )
+    return data
+
+
 def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
   """Use the original bytes offline. Only a fresh Hub resolution may claim capture."""
   import torch
   from transformers import Qwen2Config, Qwen2ForCausalLM
-
-  from llm_dag_tracer.repo_probe import repo_session_scope
 
   name = "qwen2.5-0.5b"
   repo, revision, digest = SOURCES[name]
@@ -978,24 +995,13 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
   }
   lock = {"model_id": repo, "revision": revision, "raw_sha256": digest, "header": spec}
   modes = ("prefill", "decode")
-  with TemporaryDirectory() as tmp, chdir(tmp), repo_session_scope():
+  with TemporaryDirectory() as tmp, chdir(tmp):
     if not live:
       root = Path(repo)
       root.mkdir(parents=True)
       (root / "config.json").write_bytes(raw)
       (root / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
-    graphs = []
-    for mode in modes:
-      graph = trace_model(repo, mode=mode, seq_len=8, cache_len=13)
-      assert graph.model.source_revision == (revision if live else None)
-      assert graph.enrichment and graph.enrichment.safetensors, graph.trace.warnings
-      path = Path(f"graph_ir_{mode}.json")
-      path.write_text(graph.model_dump_json())
-      graphs.append(path)
-    data = subprocess.check_output([binary, "evidence", "export", *graphs])
-    subprocess.run(
-      [binary, "evidence", "validate", "-"], input=data, check=True, capture_output=True
-    )
+    data = _paired_export(binary, repo, revision if live else None)
   doc = json.loads(data)
   result = verify_sources(raw, doc, "text", lock, header)
   assert result["identity"] == ("captured" if live else "archived")
@@ -1022,6 +1028,45 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
   output.mkdir(parents=True, exist_ok=True)
   (output / f"{name}.json").write_bytes(data)
   print(repo, revision, result["identity"], result["traces"], inventory)
+
+
+def check_sharded_pairs(binary: Path, output: Path) -> None:
+  from generative_cohort import check_inventory
+  from test_sharded_headers import BAMBA, QWEN, full_inventory, ocr_interfaces, unpack_pair
+
+  modes = ("prefill", "decode")
+  for repo in (QWEN, BAMBA):
+    with TemporaryDirectory() as tmp, chdir(tmp):
+      raw, index, lock = unpack_pair(Path(tmp), repo)
+      model, tensors = full_inventory(index, repo)
+      lock["header"]["tensors"] = tensors
+      data = _paired_export(binary, repo, None)
+      doc = json.loads(data)
+      (item,) = doc["components"]
+      check_inventory(model, item)
+      result = verify_sources(raw, doc, "text", lock, index)
+      assert result["identity"] == "archived"
+      checked = evaluate(
+        result, strict=True, modes=modes, identity="pinned", checkpoint="inventory"
+      )
+      assert checked["passed"], checked["failures"]
+      inventory = result["checkpoint"]
+      assert inventory["header_sha256"] == result["native_header_sha256"]
+      assert inventory["storage_bytes"] == json.loads(index.read_bytes())["metadata"]["total_size"]
+      native = evaluate(result, strict=True, modes=modes, identity="pinned", checkpoint="complete")
+      if repo == QWEN:
+        assert native["failures"] == ["checkpoint:complete"]
+        assert set(result["traces"].values()) == {"unverified_layout"}
+        assert all(t["weights"]["coverage"]["unverified_layout"] == 96 for t in item["traces"])
+      else:
+        assert native["passed"], native["failures"]
+    (output / f"{repo.split('/')[-1].lower()}.json").write_bytes(data)
+    print(repo, lock["revision"], result["identity"], result["traces"], inventory)
+
+  with TemporaryDirectory() as tmp:
+    ocr = ocr_interfaces(Path(tmp))
+  (output / "deepseek-ocr.interfaces.json").write_text(json.dumps(ocr, indent=2) + "\n")
+  print(ocr)
 
 
 def check_cached_snapshots(binary: Path, output: Path) -> None:
@@ -1241,6 +1286,8 @@ if __name__ == "__main__":
     check_paired_header(
       Path(sys.argv[1]).resolve(), Path(sys.argv[2]), live=sys.argv[3] == "--live-paired-header"
     )
+    if sys.argv[3] == "--paired-header":
+      check_sharded_pairs(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
     raise SystemExit(0)
   if sys.argv[3:] == ["--cached-snapshots"]:
     check_cached_snapshots(Path(sys.argv[1]), Path(sys.argv[2]))

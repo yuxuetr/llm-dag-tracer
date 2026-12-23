@@ -2993,3 +2993,100 @@ scale, an extra draft head, a duplicate tensor and a wrong total size.
 Direct replay from a wheel reproduced the full result with Transformers
 5.26.0 and 5.28.0.dev0 at `810061e9`, both on PyTorch 2.15.0. This is
 complete metadata coverage only.
+
+### T312 paired sharded controls
+
+The current P69 command exercises a single dense file. The Qwen3 MoE
+probe sees 531 parameters in the official model and 18,867 physical
+tensors in the checkpoint. Of the 531, 96 are packed expert banks.
+Follow `qwen3_moe` → `qwen2_moe` in the local Transformers
+`conversion_mapping.py`. Reverse the expert stack on axis 0 and the
+gate/up concatenation on axis 1 for the independent inventory. Keep
+native layout coverage separate. Bamba's config omits dtype, so record
+the observed FP16 storage assumption separately from its default meta
+construction. DeepSeek-OCR has no built-in task mapping on either build.
+Check the declared interfaces and header coverage without substituting a
+different model or constructing a fictional parent report.
+
+Extend the offline `--paired-header` replay. Bind config, index and
+shard digests to each repository and commit, validate prefill and decode
+with the native CLI where available, and compare with the full models in
+`verify_sources`. Require a failure for a missing matrix, a transposed
+late expert and a stale shard. Exercise ignored second ranges and changing
+file lengths before consuming a body. Keep full metadata, full inventory
+and native strict weight status distinct.
+
+Run from the checkout with the development dependencies and the native
+binary for each build. The live flag still targets the original P69 pair.
+
+```sh
+HF_HUB_OFFLINE=1 python -m pytest -q tests/test_sharded_headers.py tests/test_repo_probe.py tests/test_verify.py
+HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$BIN" "$OUT/paired" --paired-header
+```
+
+The [three archives and byte pins](../tests/fixtures/headers) use the
+same two strict ranges as T311 for each of 21 files. Each archive also
+contains the original config and index from its own commit. The config
+digests remain in the [first](../tests/fixtures/generative-pins.json)
+and [second](../tests/fixtures/generative-expansion.json) batches.
+
+| Pinned source | Shards | Stored tensors | Stored bytes | Independent comparison | Native prefill and decode |
+| --- | ---: | ---: | ---: | --- | --- |
+| [Qwen3-30B-A3B](https://huggingface.co/Qwen/Qwen3-30B-A3B/tree/ad44e777bcd18fa416d9da3bd8f70d33ebb85d39) | 16/16 | 18,867 | 61,064,245,248 | 30,532,122,624 unique elements | `unverified_layout` |
+| [Bamba-9B](https://huggingface.co/ibm-ai-platform/Bamba-9B/tree/50ec8766310eae056e05e42ba70df45645912e1e) | 4/4 | 407 | 19,560,470,784 | 9,780,235,392 unique elements | `complete` |
+| [DeepSeek-OCR](https://huggingface.co/deepseek-ai/DeepSeek-OCR/tree/9f30c71f441d010e5429c532364a86705536c53a) | 1/1 | 2,710 | 6,672,212,480 | 90 shapes, full inventory unknown | No built-in mapping |
+
+The two causal models matched all stored names, shapes, dtypes and
+byte totals under their respective storage assumptions. Qwen3's 48
+layers each have 128 experts. The [conversion mapping](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py)
+and the full model give 18,432 individual BF16 expert matrices plus
+435 other tensors. The independent inventory passed. The native graph
+still has 96 packed parameters without direct header shapes, so strict
+complete coverage fails in both modes. Bamba's ordinary meta construction
+uses FP32. Its [model card](https://huggingface.co/ibm-ai-platform/Bamba-9B/blob/50ec8766310eae056e05e42ba70df45645912e1e/README.md)
+includes a BF16 runtime example. The config leaves storage dtype unknown.
+Build the inventory three times by casting the full meta model to FP32,
+BF16 and FP16 respectively. The first two runs produced 407 dtype issues
+each and withheld counts. Only FP16 matched all 407 tensors. The dtype
+is an observation of this archive. Each of the two modes agrees with the
+pinned header digest on both models. Transposing
+expert 127's final up projection or Bamba's last Mamba input projection
+produced exactly one shape issue. Dropping either from the reference
+inventory withheld the unique count. A stale final shard was rejected.
+
+OCR's one indexed file contains 2,710 BF16 tensors with consistent spans.
+The 90 checks cover one QKV projection for each of 12 SAM and 24 CLIP
+blocks, four projections per language layer, the projector weight and
+bias, two learned separators, embedding and output head. The 2,048 to
+1,280 interface agrees with the config. A full independent parent and
+execution checks remain with P98. The output is an interface summary
+outside Model Evidence.
+
+The transport controls rejected ignored ranges, shifted offsets, oversized
+or truncated bodies and inconsistent file lengths. For Hub responses with
+known totals, the prefix and JSON ranges must describe the same file size
+and the contiguous tensor spans must end there. The original P69 pair
+remained complete. Replaying with an empty Hub cache, offline mode and a
+Python audit hook rejecting DNS and socket connections produced three
+validated native documents and one OCR summary. Both builds agreed after
+removing only the Transformers version. The live P69 flag was not rerun.
+
+For a separate offline transport check, serve the original 69 P96 header
+prefixes through a local session double. Supply each simulated response
+total from the last recorded offset plus the prefix length. Split JSON
+responses into 4,096-byte chunks and reject any range outside the prefix.
+Each build requested exactly 138 ranges. The parsed tensors and
+normalized inventory digests matched
+the local file reader for every model. This check exercises the transport
+parser separately from the original range captures.
+
+At P96 completion both environments passed 232 focused checks and
+809 tests with `HF_HUB_OFFLINE=1 python tests/check_warnings.py -q -rs`.
+The 19 reviewed warnings across eight tests matched P93 after sorting
+tensor names. Ruff checked 59 files and Pyright checked 35 files.
+Python 3.12.9 and PyTorch 2.15.0 were common to the 5.26.0 lock and
+5.28.0.dev0 checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The two unchanged public batches still returned exit 1 as expected
+with 15/19 and 54/56 passes. Both sets of rows and all 69 passing
+reports matched their respective baselines. The gated candidate remains
+excluded. No header check promoted a model in the strict cohort.

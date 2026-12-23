@@ -704,6 +704,39 @@ def _compare_inventory(
   }
 
 
+def qwen3_moe_inventory(model) -> dict[str, list]:
+  """Reverse the official stacked expert layout for a full-depth Qwen3 MoE meta model."""
+  from transformers import Qwen3MoeForCausalLM
+
+  if type(model) is not Qwen3MoeForCausalLM:
+    raise ValueError("expected Qwen3MoeForCausalLM")
+  cfg = model.config
+  if len(model.model.layers) != cfg.num_hidden_layers:
+    raise ValueError("expected full Qwen3 MoE depth")
+  result = {}
+  for key, p in model.named_parameters():
+    if not p.is_meta:
+      raise ValueError("expected meta parameters")
+    dtype = str(p.dtype).removeprefix("torch.")
+    if ".mlp.experts." not in key:
+      result[key] = [list(p.shape), dtype]
+      continue
+    # conversion_mapping: qwen3_moe uses qwen2_moe. Stack experts on
+    # axis 0 and concatenate gate then up on the intermediate axis.
+    prefix, kind = key.rsplit(".", 1)
+    n, h, m = cfg.num_experts, cfg.hidden_size, cfg.moe_intermediate_size
+    if kind == "gate_up_proj" and tuple(p.shape) == (n, 2 * m, h):
+      projections, shape = ("gate_proj", "up_proj"), (m, h)
+    elif kind == "down_proj" and tuple(p.shape) == (n, h, m):
+      projections, shape = ("down_proj",), (h, m)
+    else:
+      raise ValueError(f"unexpected Qwen3 expert bank {key} {tuple(p.shape)}")
+    for i in range(n):
+      for proj in projections:
+        result[f"{prefix}.{i}.{proj}.weight"] = [list(shape), dtype]
+  return result
+
+
 def _parent_inventory(
   model, towers: dict, doc: dict, *, head_component: str | None, projector: int = 0
 ) -> dict:

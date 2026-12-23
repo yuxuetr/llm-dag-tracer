@@ -260,6 +260,15 @@ The Python `compare_config(config, doc, component)` function in
 [verify.py](../src/llm_dag_tracer/verify.py) expects an already validated v1
 document. Its source pointers refer to a separate config. The observed pointers
 refer to the evidence document. Compare the two after pairing the inputs.
+For a present measurement, look up its exact evidence pointer first and
+then walk toward the root until a covering entry is found. An explicit
+null needs its own observation and reason. An omitted architecture block
+leaves its measurements unknown even if the component has a source.
+The default strict check fails on missing width and depth. Exploratory
+checks still compare available declarations such as the model type.
+RoPE groups with no recognized settings cannot establish a match.
+If other settings are comparable, the row lists only the keys compared.
+
 For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
 the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
 attention. Changes at the same total depth are reported by logical index.

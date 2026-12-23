@@ -52,6 +52,75 @@ def test_unknown_conflict_and_missing_component(pair):
     fields(pair, "audio")
 
 
+def test_config_comparison_inherits_evidence_only_for_present_values(pair):
+  cfg, doc = pair
+  entries = doc["evidence"]
+  arch = doc["components"][0]["architecture"]
+  path = "/components/0/architecture"
+  entries[path] = entries.pop(path + "/hidden_size")
+  assert fields(pair)["hidden_size"]["status"] == "match"
+  del entries[path]
+  entries["/components"] = entries.pop("/components/0")
+  arch["hidden_size"] += 1
+  assert fields(pair)["hidden_size"]["status"] == "mismatch"
+  del arch["hidden_size"]
+  row = fields(pair)["hidden_size"]
+  assert row["status"] == "unknown" and row["reason"] == "missing_observation"
+  assert row["expected"] == cfg["hidden_size"] and row["observed"] is None
+
+
+@pytest.mark.parametrize("state", ["unknown", "unsupported", "not_applicable", "conflict"])
+def test_specific_width_state_overrides_inherited_source(pair, state):
+  cfg, doc = pair
+  path = "/components/0/architecture/hidden_size"
+  entry = {"state": state, "reason": "width_unresolved"}
+  if state == "conflict":
+    entry["sources"] = [
+      {"kind": "config", "locator": "hidden_size", "value": 4096},
+      {"kind": "graph", "locator": "model.hidden_size", "value": 2048},
+    ]
+  doc["components"][0]["architecture"]["hidden_size"] = None
+  doc["evidence"][path] = entry
+  row = fields(pair)["hidden_size"]
+  assert row["status"] == state and row["reason"] == "width_unresolved"
+  result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+  assert verify.evaluate(result)["passed"] == (state != "conflict")
+  assert "field:hidden_size" in verify.evaluate(result, strict=True)["failures"]
+
+
+def test_missing_architecture_preserves_independent_declarations(pair):
+  cfg, doc = pair
+  del doc["components"][0]["architecture"]
+  for path in list(doc["evidence"]):
+    if path.startswith("/components/0/architecture/"):
+      del doc["evidence"][path]
+  rows = fields(pair)
+  assert rows["model_type"]["status"] == "match"
+  for field in ("hidden_size", "num_hidden_layers", "rope_theta"):
+    assert rows[field]["status"] == "unknown" and rows[field]["observed"] is None
+    assert rows[field]["expected"] == cfg[field]
+  result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+  assert verify.evaluate(result)["passed"]
+  assert verify.evaluate(result, strict=True)["failures"] == [
+    "field:hidden_size",
+    "field:num_hidden_layers",
+  ]
+  cfg["rope_parameters"] = {"factor": 2}
+  scaling = fields(pair)["rope_scaling"]
+  assert scaling["status"] == "unknown" and scaling["observed"] is None
+
+
+def test_empty_projected_rope_group_cannot_certify_a_setting(pair):
+  cfg, doc = pair
+  cfg["rope_parameters"] = {"full_attention": {"future_setting": 1}}
+  doc["components"][0]["architecture"]["rope_scaling"] = {"factor": 2}
+  del doc["evidence"]["/components/0/architecture/rope_scaling"]
+  assert fields(pair)["rope_scaling"]["status"] == "unknown"
+  cfg["rope_parameters"]["factor"] = 2
+  row = fields(pair)["rope_scaling"]
+  assert row["status"] == "match" and row["expected"] == {"factor": 2}
+
+
 def test_component_scopes_and_alias_conflicts(pair):
   cfg, doc = pair
   text: dict = dict(cfg, hidden_size=4096)

@@ -77,9 +77,11 @@ _DECLARATIONS = {
 def _row(
   doc: dict, field: str, pointer: str, observed: Any, expected: Any, source: str | None, unit: str
 ) -> dict:
-  entry = doc["evidence"].get(pointer, {})
-  if field in ("architectures", "model_type") and not entry:
-    entry = doc["evidence"].get(pointer.rpartition("/")[0], {})
+  # A covering source applies to present descendants. A null needs its own reason.
+  target = pointer
+  while observed is not None and target and target not in doc["evidence"]:
+    target = target.rpartition("/")[0]
+  entry = doc["evidence"].get(target, {})
   state = entry.get("state")
   if state in {"conflict", "unsupported", "not_applicable"}:
     status, reason = state, entry.get("reason", state)
@@ -174,6 +176,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     raise ValueError(f"expected exactly one component {component!r}")
   index, item = found[0]
   path = f"/components/{index}"
+  architecture = item.get("architecture", {})
   scope, prefix = _config_scope(config, component)
   check_config_scalars(scope, prefix + "/")
   rows = []
@@ -274,7 +277,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       doc,
       field,
       f"{path}/architecture/{field}",
-      item["architecture"].get(field),
+      architecture.get(field),
       expected,
       source,
       unit,
@@ -334,7 +337,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       elif None in ordered:
         row.update(status="unknown", reason="missing_layer_type")
   rows.append(row)
-  rows.extend(_rope_rows(doc, scope, prefix, item["architecture"], path + "/architecture"))
+  rows.extend(_rope_rows(doc, scope, prefix, architecture, path + "/architecture"))
   return rows
 
 
@@ -379,7 +382,9 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
         continue
       if k in groups and isinstance(v, dict):
         child = actual.get(k)
-        expected[k], observed[k] = project(v, child if isinstance(child, dict) else {})
+        keys, values = project(v, child if isinstance(child, dict) else {})
+        if keys:
+          expected[k], observed[k] = keys, values
       elif k in {
         "rope_type",
         "type",
@@ -406,10 +411,17 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
     return any(v is None or (isinstance(v, dict) and missing(v)) for v in data.values())
 
   rows = [theta]
+  actual = arch.get("rope_scaling")
   for location, data in settings or [(None, {})]:
-    exp, obs = project(data, arch.get("rope_scaling") or {})
+    exp, obs = project(data, actual or {})
     scaling = _row(
-      doc, "rope_scaling", path + "/rope_scaling", obs or None, exp or None, location, "settings"
+      doc,
+      "rope_scaling",
+      path + "/rope_scaling",
+      obs if actual is not None and obs else None,
+      exp or None,
+      location,
+      "settings",
     )
     if scaling["status"] in {"match", "mismatch"} and missing(obs):
       scaling.update(status="unknown", reason="missing_rope_setting")

@@ -322,6 +322,13 @@ def check_batch(binary: Path) -> None:
     doc = json.loads(report)
     doc["components"][0]["architecture"]["activation"] = "relu"
     (base / "wrong.json").write_text(json.dumps(doc))
+    doc = json.loads(report)
+    arch = "/components/0/architecture"
+    doc["evidence"][arch] = doc["evidence"].pop(arch + "/hidden_size")
+    (base / "inherited.json").write_text(json.dumps(doc))
+    del doc["components"][0]["architecture"]
+    doc["evidence"] = {k: v for k, v in doc["evidence"].items() if not k.startswith(arch)}
+    (base / "omitted.json").write_text(json.dumps(doc))
     good = {"report": "good.json", "config": "config.json", "component": "text"}
     manifest = base / "inputs.json"
     command = [
@@ -343,6 +350,8 @@ def check_batch(binary: Path) -> None:
           dict(good, component="vision"),
           dict(good, report="wrong.json"),
           {},
+          dict(good, report="inherited.json"),
+          dict(good, report="omitted.json"),
           good,
         ]
       )
@@ -359,8 +368,14 @@ def check_batch(binary: Path) -> None:
       "failed",
       "invalid",
       "passed",
+      "failed",
+      "passed",
     ]
     assert result["items"][4]["result"]["failures"] == ["field:activation"]
+    assert result["items"][7]["result"]["failures"] == [
+      "field:hidden_size",
+      "field:num_hidden_layers",
+    ]
     manifest.write_text(json.dumps([good]))
     assert json.loads(subprocess.check_output(command))["passed"]
     manifest.write_text("[]")

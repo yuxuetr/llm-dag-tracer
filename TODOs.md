@@ -1123,9 +1123,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P64 — Verify action generation
 
-**Progress** — **0/1 engine tasks complete** (T273).
+**Progress** — **1/1 engine tasks complete** (T273).
 
-- [ ] **T273** *(TODO)* T272. Exercise an offline supported VLA with independently checked action horizon, output width and context. Test a changed projection and an unsupported action component.
+- [x] **T273** *(DONE)* T272. Exercise an offline supported VLA with independently checked action horizon, output width and context. Test a changed projection and an unsupported action component. — Both builds passed 42 tests and native validation. X-VLA now matches 92,734,976 unfolded matrix FLOPs and the CPU action horizon, context and width. The loader retains 60 pre-existing Pyright diagnostics. [Scope](calibration/verification.md#x-vla-action-prediction).
 
 ## P65 — Broaden the pinned cohort
 

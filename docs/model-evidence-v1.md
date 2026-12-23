@@ -913,6 +913,7 @@ or execution of every folded layer. Fused operators can hide these paths.
 | `shared_expert_aggregation` | The routed sum joins the shared SwiGLU output and reaches the residual. Qwen3-Next also requires a sigmoid gate. DeepSeek V2 and V3 use the shared output directly. |
 | `mla_latent_rope` | DeepSeek compressed KV splits into normalized latent and rotary branches. Check which outputs reach attention and, in decode, the cache. |
 | `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
+| `diffusion_conditioning` | FLUX joint attention, Wan text cross-attention and Stable Audio cross-attention require separate latent and encoder streams. Each observed block must connect its Q/K/V projections to the correct SDPA ports, then reach the sample through its output projection. |
 | `visual_injection` | A connected scatter with explicit text, mask and image inputs. For a joint Qwen2.5-VL or Omni Thinker trace pass the configured `image_token_id` to check the image mask, merger and downstream text projection. |
 | `audio_injection` | On the joint Omni Thinker graph pass `audio_token_id` to check the input features, convolutions, first attention projections, final norm, projection and audio mask. With both inputs, the audio scatter must feed the image scatter on its text port before the first text query. |
 
@@ -921,6 +922,13 @@ representative layers, a static patch grid and one full audio chunk. They
 retain the official towers and parent scatter operations. Dynamic padding,
 token counts, the Talker and waveform generation are outside these checks.
 Separate tower exports cannot establish either connection.
+
+For diffusion, this checks a single denoiser invocation. FLUX uses both
+streams on every attention port in the joint blocks. Wan and Stable Audio
+use the latent query and independent K and V projections of a common
+encoder stream. Fused projections, FLUX single-stream internals, separate
+image conditioning for Wan, guidance strength, audio duration in seconds,
+schedulers and end-to-end generation are outside this check.
 
 Node numbering has no semantic meaning. Missing labels, hidden operators
 or an absent representative can leave a path unsupported. Each result

@@ -604,6 +604,98 @@ def test_tied_table_uses_the_embedding_consumer():
   assert check_paths(ir)["pre_norm_residual"] == "unsupported"
 
 
+@pytest.mark.parametrize(
+  "family", ["FluxTransformer2DModel", "WanTransformer3DModel", "StableAudioDiTModel"]
+)
+@pytest.mark.parametrize("large", [False, True])
+def test_diffusion_conditioning(family, large):
+  import torch
+  from test_diffusers import _run_prepared
+
+  from llm_dag_tracer.diffusers_loader import prepare_diffusers_config_dict
+
+  diffusers = pytest.importorskip("diffusers")
+  cfg: dict = {
+    "num_layers": 2,
+    "num_attention_heads": 4,
+    "attention_head_dim": 16,
+    "in_channels": 64,
+  }
+  size: dict
+  if family == "FluxTransformer2DModel":
+    cfg.update(
+      num_single_layers=2,
+      joint_attention_dim=64,
+      pooled_projection_dim=64,
+      axes_dims_rope=[4, 6, 6],
+    )
+    size = {"height": 64, "width": 64 if large else 32}
+    shape = [1, 16 if large else 8, 64]
+    namespace = "transformer_blocks.1/attn"
+  elif family == "WanTransformer3DModel":
+    cfg.update(
+      attention_head_dim=24,
+      in_channels=16,
+      out_channels=16,
+      text_dim=64,
+      freq_dim=32,
+      ffn_dim=128,
+      rope_max_seq_len=128,
+    )
+    size = {"height": 64, "width": 64, "num_frames": 9 if large else 5}
+    shape = [1, 16, 3 if large else 2, 8, 8]
+    namespace = "blocks.1/attn2"
+  else:
+    cfg.update(
+      num_key_value_attention_heads=4,
+      out_channels=64,
+      cross_attention_dim=64,
+      time_proj_dim=32,
+      global_states_input_dim=64,
+      cross_attention_input_dim=64,
+    )
+    size = {"num_frames": 32 if large else 16}
+    shape = [1, 64, 32 if large else 16]
+    namespace = "transformer_blocks.1/attn2"
+
+  with torch.device("meta"):
+    reference = getattr(diffusers, family)(**cfg)
+  folded, full = (
+    _run_prepared(
+      prepare_diffusers_config_dict(cfg, cls_name=family, seq_len=8, fold_layers=fold, **size),
+      fold_layers=fold,
+    )
+    for fold in (True, False)
+  )
+  assert folded.layer_folding.folded
+  assert folded.summary.full_flops == full.summary.traced_flops > 0
+  for graph in (folded, full):
+    assert graph.inputs[0].shape == graph.outputs[0].shape == shape
+    assert graph.summary.full_param_count == sum(p.numel() for p in reference.parameters())
+    assert check_paths(graph)["diffusion_conditioning"] == "match"
+
+  attention = next(n for n in full.nodes if n.namespace == namespace and "scaled_dot" in n.op)
+  key, value = parent(full, attention, 1), parent(full, attention, 2)
+  rewire(full, attention, 1, value)
+  rewire(full, attention, 2, key)
+  assert check_paths(full)["diffusion_conditioning"] == "mismatch"
+  rewire(full, attention, 1, key)
+  rewire(full, attention, 2, value)
+  # Feeding the projected key to V retains encoder ancestry and the same width.
+  prefix = namespace.replace("/", ".")
+  roles = ("add_k_proj", "add_v_proj") if family == "FluxTransformer2DModel" else ("to_k", "to_v")
+  k, v = (find(full, f"{prefix}.{role}.weight") for role in roles)
+  rewire(full, v, 0, k)
+  assert check_paths(full)["diffusion_conditioning"] == "mismatch"
+  if family == "FluxTransformer2DModel" and not large:
+    embed = find(folded, "context_embedder.weight")
+    rewire(folded, embed, 0, next(n for n in folded.nodes if n.label == "hidden_states"))
+    assert check_paths(folded)["diffusion_conditioning"] == "mismatch"
+  else:
+    next(n for n in folded.nodes if n.label == "encoder_hidden_states").label = "unknown"
+    assert check_paths(folded)["diffusion_conditioning"] == "unsupported"
+
+
 def test_missing_block_is_not_a_pass(dense):
   ir = dense.model_copy(deep=True)
   find(ir, "1.self_attn.q_proj.weight").inputs[1].weight_id = None

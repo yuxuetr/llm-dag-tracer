@@ -516,6 +516,90 @@ class _Paths:
       previous = current
     return previous <= self.ancestors(features, previous)
 
+  def diffusion_conditioning(self, graph: GraphIR) -> bool | None:
+    joint = self.family == "FluxTransformer2DModel"
+    if joint:
+      embed, block = "context_embedder", "transformer_blocks.{}.attn."
+      depth = sum(
+        m.archetype == "transformer_blocks|joint_attention" for m in graph.layer_folding.mappings
+      )
+    elif self.family == "WanTransformer3DModel":
+      embed, block, depth = (
+        "condition_embedder.text_embedder.linear_2",
+        "blocks.{}.attn2.",
+        self.depth,
+      )
+    elif self.family == "StableAudioDiTModel":
+      embed, block, depth = "cross_attention_proj.2", "transformer_blocks.{}.attn2.", self.depth
+    else:
+      return None
+    inputs = {n.label: n.id for n in self.nodes.values() if n.kind == "input"}
+    outputs = [n for n in self.nodes.values() if n.kind == "output"]
+    context = self.by_weight.get(embed + ".weight")
+    end = self.by_weight.get("proj_out.weight")
+    if not depth or context is None or end is None or len(outputs) != 1:
+      return None
+    if not {"encoder_hidden_states", "hidden_states"} <= inputs.keys():
+      return None
+    if inputs["encoder_hidden_states"] not in self.ancestors(context, set()):
+      return False
+    if end.id not in self.ancestors(outputs[0], {end.id}):
+      return False
+    active = self.ancestors(end, set())
+    for index in range(depth):
+      prefix = block.format(index)
+      attention = [
+        n
+        for n in self.nodes.values()
+        if n.namespace.replace("/", ".") == prefix[:-1]
+        and n.op == "aten.scaled_dot_product_attention.default"
+      ]
+      out = self.by_weight.get(prefix + "to_out.0.weight")
+      if len(attention) != 1 or out is None:
+        return None
+      (sdpa,) = attention
+      if out.id not in active or sdpa.id not in self.ancestors(out, {sdpa.id}):
+        return False
+      # FLUX concatenates encoder and latent streams for each of Q, K and V.
+      # Cross-attention takes Q from the latent and K/V only from the encoder.
+      ports = []
+      streams: dict[str, str] = {}
+      for role in "qkv":
+        names = ["to_" + role]
+        if joint:
+          names.append("add_" + role + "_proj")
+        sources = set()
+        for name in names:
+          projection = self.by_weight.get(prefix + name + ".weight")
+          if projection is None:
+            return None
+          latent = name.startswith("to_") and (joint or role == "q")
+          origin = inputs["hidden_states"] if latent else context.id
+          parents = self.parents(projection)
+          if len(parents) != 1:
+            return False
+          # K and V project the same stream independently, never each other.
+          if origin not in streams:
+            if origin not in self.ancestors(parents[0], {origin}):
+              return False
+            streams[origin] = parents[0].id
+          elif streams[origin] != parents[0].id:
+            return False
+          sources.add(projection.id)
+        ports.append(sources)
+      if len(set(streams.values())) != 2:
+        return False
+      # Stop at this block's projections so a preceding attention cannot
+      # satisfy the port check through a residual connection.
+      stops = set().union(*ports)
+      if len(sdpa.inputs) < 3:
+        return False
+      for tensor, expected in zip(sdpa.inputs, ports):
+        source = self.nodes.get(tensor.source_node_id or "")
+        if source is None or self.ancestors(source, stops) & stops != expected:
+          return False
+    return True
+
 
 def check_paths(
   graph: GraphIR, *, image_token_id: int | None = None, audio_token_id: int | None = None
@@ -568,6 +652,7 @@ def check_paths(
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),
+    "diffusion_conditioning": _status([paths.diffusion_conditioning(graph)]),
     "mla_latent_rope": _status(
       paths.mla(p + "self_attn.", graph.trace.mode == "decode")
       for p in blocks(

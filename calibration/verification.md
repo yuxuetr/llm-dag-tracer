@@ -1271,3 +1271,23 @@ Each original replay retained 323 matches, 323 detected substitutions and
 266 detected observation losses. All 41 traces across the 32 documents
 remain partial for compute and lack checkpoint evidence. Each document
 still has a weak identity. The seven captured snapshots are separate.
+
+## Diffusion conditioning after P62
+
+Run `python -m pytest -q tests/test_semantics.py -k diffusion_conditioning`
+in both environments with Diffusers 0.43.0. Six small configurations use
+official meta models at full depth, eight encoder tokens and batch one.
+These are controlled inputs, separate from the pinned model cohort.
+
+| Component | Input variation | Sample shapes |
+| --- | --- | --- |
+| FLUX | 64 × 32 and 64 × 64 pixels | `[1, 8, 64]` and `[1, 16, 64]` |
+| Wan | 5 and 9 frames at 64 × 64 | `[1, 16, 2, 8, 8]` and `[1, 16, 3, 8, 8]` |
+| Stable Audio | 16 and 32 latent positions | `[1, 64, 16]` and `[1, 64, 32]` |
+
+Folded parameter counts match separate full-depth models. Expanded
+matrix work agrees with direct enumeration of the unfolded traces.
+For each example, swapping the second attention block's K and V inputs
+or feeding the projected key into V preserves dimensions and breaks
+the path check. A same-width FLUX latent cannot replace the encoder
+input. A missing encoder label leaves the result unsupported.

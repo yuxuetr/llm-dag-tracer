@@ -1382,9 +1382,9 @@ load weight payloads, execute remote model code or change downstream rules.
 
 ## P92 — Enforce independent hybrid evidence checks
 
-**Progress** — **0/1 engine tasks complete** (T302).
+**Progress** — **1/1 engine tasks complete** (T302).
 
-- [ ] **T302** *(TODO)* T299–T301. Check full-depth projection and router evidence against the official meta inventory. Recompute both mutation baselines, demonstrate rejection of stale or altered measurements and protect the existing candidate sets.
+- [x] **T302** *(DONE)* T299–T301. Check full-depth projection and router evidence against the official meta inventory. Recompute both mutation baselines, demonstrate rejection of stale or altered measurements and protect the existing candidate sets. — Fourteen tests passed per build. Scoring accepted 460 and 599 fields, rejected stale P88 expansion reports and verified four inapplicable router fields against positive and missing controls.
 
 ## P93 — Qualify hybrid architecture evidence
 

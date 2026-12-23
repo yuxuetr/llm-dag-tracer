@@ -1030,7 +1030,7 @@ native geometry separately from provenance, using dense and tied controls.
 
 ## P55 — Verify attention cost and compute coverage
 
-**Progress** — **1/2 engine tasks complete** (T262–T263).
+**Progress** — **2/2 engine tasks complete** (T262–T263).
 
 ### Design for the current version
 
@@ -1042,7 +1042,7 @@ counter on a non-layout op as measured. Tighten that claim on graph export
 without changing the v1 schema or declaring existing partial traces complete.
 
 - [x] **T262** *(DONE)* Reproduce broadcast SDPA with differing value width. Verify the matrix FLOPs and dense reference work for batch and head expansion. Preserve GQA, invalid and dynamic controls. — Six failing checks now pass. All 64 small CPU batch/head combinations matched PyTorch. Both builds passed 48 focused tests including asymmetric GQA and V-only expansion.
-- [ ] **T263** *(TODO)* T262. Exercise positive counters on opaque operators, incomplete observations and inconsistent matrix products. Only certify supported work with checkable inputs. Retain valid layout and matrix controls.
+- [x] **T263** *(DONE)* T262. Exercise positive counters on opaque operators, incomplete observations and inconsistent matrix products. Only certify supported work with checkable inputs. Retain valid layout and matrix controls. — The original exporter marked opaque work with 48 FLOPs complete. It now stays partial, including invalid dimensions, counts and overflow. All 25 pure Rust evidence tests, formatting and Clippy passed.
 
 ## P56 — Qualify the generative verification baseline
 

@@ -686,6 +686,69 @@ def test_qwen35_legacy_vision_type_is_scoped_to_the_official_parent(pair):
   assert fields((cfg, doc), "vision")["model_type"]["status"] == "mismatch"
 
 
+@pytest.mark.parametrize("declared", [True, False])
+def test_starcoder2_uses_official_mlp_and_norm_fields(pair, declared):
+  import torch
+  from transformers import Starcoder2Config, Starcoder2ForCausalLM
+  from transformers.activations import ACT2FN
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = {
+    "model_type": "starcoder2",
+    "num_hidden_layers": 2,
+    "bos_token_id": 0,
+    "eos_token_id": 0,
+    "activation_function": "gelu",
+    "layer_norm_epsilon": 1e-3,
+  }
+  if declared:
+    raw.update(hidden_act="silu", norm_epsilon=2e-5)
+  with torch.device("meta"):
+    cfg = Starcoder2Config.from_dict(raw.copy())
+    reference = Starcoder2ForCausalLM(cfg)
+  act = reference.get_submodule("model.layers.0.mlp.act")
+  norm = reference.get_submodule("model.layers.0.input_layernorm")
+  assert isinstance(norm, torch.nn.LayerNorm)
+  metadata = prepare_meta_model(raw).metadata
+  assert metadata.activation == cfg.hidden_act
+  assert type(act) is type(ACT2FN[metadata.activation])
+  assert metadata.norm_eps == norm.eps == reference.model.norm.eps
+  _, doc = pair
+  arch = doc["components"][0]["architecture"]
+  arch.update(activation=metadata.activation, norm_eps=metadata.norm_eps)
+  for field, native, extra in (
+    ("activation", "hidden_act", "activation_function"),
+    ("norm_eps", "norm_epsilon", "layer_norm_epsilon"),
+  ):
+    origin = "declared:" + native if declared else "default"
+    assert metadata.config_sources[field] == origin
+    row = fields((raw, doc))[field]
+    assert row["status"] == ("match" if declared else "unknown")
+    assert row["source"] == ("/" + native if declared else None)
+    assert row["unused_declarations"] == {extra: raw[extra]}
+    original = arch[field]
+    arch[field] = raw[extra]
+    assert fields((raw, doc))[field]["status"] == ("mismatch" if declared else "unknown")
+    arch[field] = None
+    assert fields((raw, doc))[field]["status"] == "unknown"
+    arch[field] = original
+  if declared:
+    other = {**raw, "model_type": "qwen3"}
+    assert fields((other, doc))["activation"]["status"] == "conflict"
+
+
+@pytest.mark.parametrize("invalid", [0, -1.0, True, "1e-5", float("inf")])
+def test_starcoder2_norm_epsilon_requires_positive_finite_number(pair, invalid):
+  from llm_dag_tracer.meta_loader import load_config
+
+  raw = {"model_type": "starcoder2", "norm_epsilon": invalid}
+  with pytest.raises(ValueError, match="norm_epsilon"):
+    load_config(raw)
+  with pytest.raises(ValueError, match="norm_epsilon"):
+    fields((raw, pair[1]))
+
+
 def test_granite_disabled_router_requires_inventory_and_rejects_positive_counts(pair):
   _, doc = pair
   raw = {

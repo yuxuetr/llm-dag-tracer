@@ -2376,6 +2376,9 @@ def _config_sources(
     scoped["activation"] = ("dense_act_fn", "feed_forward_proj")
   elif cfg.model_type == "gpt2":
     scoped["intermediate_size"] = ("n_inner",)
+  elif cfg.model_type == "starcoder2":
+    scoped["activation"] = ("hidden_act",)
+    scoped["norm_eps"] = ("norm_epsilon",)
   elif granite_routing_disabled(cfg.model_type, vars(cfg)):
     scoped["intermediate_size"] = ("shared_intermediate_size",)
   if metadata.component == "decoder":
@@ -2528,7 +2531,11 @@ def build_model_metadata(
   activation_keys = (
     ("activation",) if original_config.model_type == "distilbert" else _ACTIVATION_KEYS
   )
-  if _is_t5_family_config(original_config):
+  norm_keys = _NORM_KEYS
+  if original_config.model_type == "starcoder2":
+    activation_keys = ("hidden_act",)
+    norm_keys = ("norm_epsilon",)
+  elif _is_t5_family_config(original_config):
     activation_keys = ("dense_act_fn",)
   activation = next(
     (v for k in activation_keys if isinstance(v := _safe_cfg_getattr(original_config, k), str)),
@@ -2537,7 +2544,7 @@ def build_model_metadata(
   norm_eps = next(
     (
       v
-      for k in _NORM_KEYS
+      for k in norm_keys
       if (v := _extract_numeric_float(_safe_cfg_getattr(original_config, k))) is not None
     ),
     None,

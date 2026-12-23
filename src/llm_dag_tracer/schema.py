@@ -186,7 +186,10 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
         continue
       raise ValueError(f"Invalid {path}{key}")
 
-  for key in ("rms_norm_eps", "layer_norm_eps", "layer_norm_epsilon", "norm_eps", "rope_theta"):
+  eps_keys = ("rms_norm_eps", "layer_norm_eps", "layer_norm_epsilon", "norm_eps")
+  if data.get("model_type") == "starcoder2":
+    eps_keys = ("norm_epsilon",)
+  for key in (*eps_keys, "rope_theta"):
     value = data.get(key)
     if value is not None and (not number(value) or value <= 0):
       raise ValueError(f"Invalid {prefix}{key}: expected a positive finite number")

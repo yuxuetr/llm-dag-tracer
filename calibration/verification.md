@@ -1998,3 +1998,22 @@ inapplicable only with evidence of zero routed and router parameters.
 Missing inventory remains unknown. Positive router counts fail. A small
 meta control used unequal widths, both modes, tied weights and a
 three-block schedule to keep this distinction observable.
+
+## P81 StarCoder2 activation and normalization
+
+Run `python -m pytest -q tests/test_verify.py -k starcoder2` and the
+[56-pin replay](#p73-generative-cohort). In both builds the official
+`Starcoder2MLP` selects `ACT2FN[config.hidden_act]`. The layer and final
+normalizations use `norm_epsilon`. With a controlled extra
+`layer_norm_epsilon=0.001` the old metadata reported 0.001 even though
+the model used 0.00002. Tests now cover explicit values, framework
+defaults, invalid epsilon, missing observations and substitutions.
+
+All three StarCoder2 snapshots passed both modes and both readers.
+For 7B the verifier keeps `activation_function=gelu` in
+`unused_declarations` and compares the observed activation against
+`hidden_act=gelu_pytorch_tanh`. The same extra field still triggers a
+conflict in the Qwen3 control. Absent native keys have no raw expectation.
+The 3B and 15B reports now contain 0.00001 with both `norm_epsilon`
+sources. The 15B value and its provenance are the only changes relative
+to its previous successful report.

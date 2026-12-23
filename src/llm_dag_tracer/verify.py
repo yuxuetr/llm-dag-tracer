@@ -172,6 +172,10 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
     declarations["activation"] = ("function", "feed_forward_proj", "dense_act_fn")
   elif cls.model_type == "gpt2":
     declarations["intermediate_size"] = ("channels", "n_inner")
+  elif cls.model_type == "starcoder2":
+    # Starcoder2MLP and both layer norms read only these two attributes.
+    declarations["activation"] = ("function", "hidden_act")
+    declarations["norm_eps"] = ("epsilon", "norm_epsilon")
   elif cls.model_type == "zamba":
     declarations["head_dim"] = ("channels", "head_dim", "attention_head_dim")
   return declarations
@@ -300,6 +304,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     )
     if key == "feed_forward_proj":
       row["declared"] = supplied[key]
+    if family == "starcoder2" and field in ("activation", "norm_eps"):
+      extras = {k: scope[k] for k in _DECLARATIONS[field][1:] if k not in keys and k in scope}
+      if extras:
+        row["unused_declarations"] = extras
     if disabled and row["status"] == "unknown":
       # Portable router dimensions are positive or null. A null alone cannot
       # establish that the bank is absent, so check the inventory separately.

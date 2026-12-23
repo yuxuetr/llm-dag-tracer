@@ -1005,6 +1005,27 @@ def test_required_trace_and_fields(pair):
   assert not run(False)["passed"]
 
 
+def test_complete_modes_require_consistent_checkpoint_identity(pair):
+  cfg, doc = pair
+  doc["identity"]["source_revision"] = "a" * 40
+  traces = doc["components"][0]["traces"]
+  weights = {"status": "complete", "header_sha256": "b" * 64, "all_shards_parsed": True}
+  traces[:] = [{"mode": m, "weights": weights.copy()} for m in ("prefill", "decode")]
+
+  def check():
+    report = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+    return verify.evaluate(report, strict=True, identity="captured", checkpoint="complete")
+
+  assert check()["passed"]
+  traces[1]["weights"]["header_sha256"] = "c" * 64
+  with pytest.raises(ValueError, match="header inventory"):
+    check()
+  del traces[1]["weights"]["header_sha256"]
+  assert check()["failures"] == ["checkpoint:complete"]
+  traces[1]["weights"]["status"] = "absent"
+  assert check()["failures"] == ["checkpoint:complete"]
+
+
 def test_strict_identity_and_checkpoint_requirements(pair):
   cfg, doc = pair
 

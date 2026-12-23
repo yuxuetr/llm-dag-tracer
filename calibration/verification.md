@@ -1167,3 +1167,24 @@ separately reviews additions and multiplications. A complete comparison
 would also need a consistent treatment of fused work, casts and layout
 operations. Neither basic operator counts nor these supplemental checks
 establish a complete parent model or a benchmark score.
+
+## Checkpoint and configuration pairing after P60
+
+The offline Hub cache contained 86 snapshot directories with a root config,
+zero root `model.safetensors.index.json` files and three snapshots with
+root Safetensors files. BERT and a standalone Kokoro conversion were outside
+the selected generative Transformers controls. The MLX Whisper Large V3
+Turbo conversion at `a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb` included
+both config and header. Its raw config SHA-256 started with `b34fc29e`.
+`read_local_safetensors_header` found 587 entries with normalized inventory
+SHA-256 starting with `5ba03fb8`. Its convolution axes use the MLX layout.
+None of these files qualified as a complete native generative checkpoint
+with a captured revision. No weight payload was read.
+
+Run `python -m pytest -q tests/test_repo_probe.py tests/test_verify.py -k
+'captured_graph or complete_modes or pinned_shards'` in both environments.
+The controlled Qwen2 transport test builds header metadata from a separate
+three-layer meta model. Only the matching repository and revision can
+reach header loading. Other repositories, changed or missing commits and
+local paths fail without changing existing evidence. A separate test
+checks equal, conflicting and missing digests across two modes.

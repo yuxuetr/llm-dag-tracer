@@ -1976,6 +1976,16 @@ def _load_safetensors_raw(
   return raw
 
 
+def _check_probe_source(probe: RepoProbeResult, ir: GraphIR) -> None:
+  # A later enrichment call can run in a different request, after a ref moved.
+  if ir.model.source_revision and (
+    probe.is_local
+    or probe.source != ir.model.model_id
+    or probe.revision != ir.model.source_revision
+  ):
+    raise ValueError("Repository source or revision disagrees with the captured graph.")
+
+
 def load_safetensors_audit(
   probe: RepoProbeResult,
   ir: GraphIR,
@@ -1985,6 +1995,7 @@ def load_safetensors_audit(
   timeout: float = 20.0,
 ) -> tuple[SafetensorsAudit | None, list[str]]:
   """Loads safetensors header(s) with zero weight download and audits against GraphIR."""
+  _check_probe_source(probe, ir)
   raw = _load_safetensors_raw(
     probe,
     candidate_keys=_build_candidate_key_hints(ir),
@@ -2200,6 +2211,7 @@ def enrich_graph_ir(
       warnings.append(f"Skipped repository enrichment ({exc}).")
       return None, warnings
 
+  _check_probe_source(active_probe, ir)
   files_loaded: list[str] = []
   clean_sub = subdir.strip("/")
   if "model_index.json" in active_probe.files:

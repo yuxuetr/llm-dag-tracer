@@ -107,6 +107,71 @@ def test_hub_request_binds_config_and_headers_to_one_commit(tmp_path, monkeypatc
       assert probe_repository(tmp_path).revision is None
 
 
+def test_captured_graph_rejects_unrelated_headers_before_mutation(monkeypatch, tmp_path):
+  from dataclasses import replace
+  from types import SimpleNamespace
+
+  import torch
+  from transformers import Qwen2ForCausalLM
+
+  from llm_dag_tracer import repo_probe as rp
+
+  cfg = Qwen2Config(
+    hidden_size=32,
+    intermediate_size=64,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_hidden_layers=3,
+    vocab_size=128,
+    tie_word_embeddings=False,
+  )
+  with torch.device("meta"):
+    reference = Qwen2ForCausalLM(cfg)
+  tensors = {}
+  offset = 0
+  for name, param in reference.named_parameters():
+    tensors[name] = SimpleNamespace(
+      dtype="F32", shape=list(param.shape), data_offsets=(offset, offset + param.nbytes)
+    )
+    offset += param.nbytes
+  graph = trace_model(cfg, seq_len=4, enrich=False)
+  graph.model.model_id = "test/qwen"
+  graph.model.source_revision = "a" * 40
+  probe = rp.RepoProbeResult(
+    repo_kind="transformers",
+    source=graph.model.model_id,
+    is_local=False,
+    local_dir=None,
+    revision=graph.model.source_revision,
+    files=frozenset({"model.safetensors"}),
+  )
+  reads = []
+
+  class Api:
+    def parse_safetensors_file_metadata(self, name, file, *, revision, **kwargs):
+      reads.append((name, revision))
+      return SimpleNamespace(tensors=tensors, metadata={})
+
+  monkeypatch.setattr(rp, "HfApi", lambda **kw: Api())
+  enriched, warnings = enrich_graph_ir(graph, probe.source, probe=probe)
+  assert not warnings and enriched is not None and enriched.safetensors is not None
+  coverage = enriched.safetensors.coverage
+  assert coverage is not None and coverage.verified_params == offset // 4
+  saved = graph.model_dump()
+  for other in (
+    replace(probe, source="test/other"),
+    replace(probe, revision="b" * 40),
+    replace(probe, revision=None),
+    probe_repository(tmp_path),
+  ):
+    with pytest.raises(ValueError, match="source"):
+      enrich_graph_ir(graph, other.source, probe=other)
+    with pytest.raises(ValueError, match="source"):
+      load_safetensors_audit(other, graph)
+    assert graph.model_dump() == saved
+  assert reads == [(probe.source, probe.revision)]
+
+
 @pytest.mark.parametrize("aggregate", [False, True])
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "swapped", "extra", "duplicate_index"])
 def test_remote_index_owns_each_observed_tensor(tmp_path, monkeypatch, aggregate, fault):

@@ -1196,11 +1196,6 @@ def verify_sources(
   checkpoint = {"status": "absent"}
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)
-    for trace in item["traces"]:
-      weights = trace.get("weights", {})
-      observed = weights.get("header_sha256")
-      if weights.get("all_shards_parsed") and observed and observed != checkpoint["header_sha256"]:
-        raise ValueError(f"header inventory mismatch for {component}/{trace['mode']}")
     unique = item.get("parameters", {}).get("unique")
     checkpoint["framework_unique"] = unique
     checkpoint["status"] = "unknown"
@@ -1210,6 +1205,18 @@ def verify_sources(
       checkpoint["status"] = (
         "matched_inventory" if unique == checkpoint["unique_params"] else "conflict"
       )
+  # Partial inventories may differ legitimately. Complete observations of the
+  # same component must agree across modes, even without an external lock.
+  expected_digest = checkpoint.get("header_sha256")
+  native_digests = []
+  for trace in item["traces"]:
+    weights = trace.get("weights", {})
+    digest = weights.get("header_sha256") if weights.get("all_shards_parsed") else None
+    if digest is not None:
+      if expected_digest is not None and digest != expected_digest:
+        raise ValueError(f"header inventory mismatch for {component}/{trace['mode']}")
+      expected_digest = digest
+      native_digests.append(digest)
   inventory = None
   if cfg.get("model_type") == "qwen2_5_vl":
     inventory = qwen_vl_inventory(cfg, doc)
@@ -1234,6 +1241,9 @@ def verify_sources(
     "model_id": doc["identity"].get("model_id"),
     "rows": rows,
     "checkpoint": checkpoint,
+    "native_header_sha256": (
+      expected_digest if native_digests and len(native_digests) == len(item["traces"]) else None
+    ),
     "traces": {t["mode"]: t.get("weights", {}).get("status", "absent") for t in item["traces"]},
   }
 
@@ -1283,7 +1293,10 @@ def evaluate(
       failures.add("identity:pinned")
     if identity == "captured" and result["identity"] != "captured":
       failures.add("identity:captured")
-    if checkpoint == "complete" and set(result["traces"].values()) != {"complete"}:
+    if checkpoint == "complete" and (
+      set(result["traces"].values()) != {"complete"}
+      or (identity == "captured" and not result.get("native_header_sha256"))
+    ):
       failures.add("checkpoint:complete")
     if checkpoint == "inventory" and result["checkpoint"]["status"] != "matched_inventory":
       failures.add("checkpoint:inventory")

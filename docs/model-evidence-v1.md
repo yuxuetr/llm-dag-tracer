@@ -784,6 +784,13 @@ for complete native coverage on every selected trace or `inventory` for the
 separately pinned `--header` check. The example has no checkpoint or revision.
 It must fail either checkpoint requirement.
 
+When both `--require-identity captured` and `--require-checkpoint complete`
+are selected, every trace must also supply the same full native header
+digest. The comparison reports it as `native_header_sha256`. Different
+fully parsed inventories for one component fail even without a lock.
+Re-enriching a graph with a captured revision requires the same repository
+and revision. Check a separate local archive through `--lock` and `--header`.
+
 Coverage counts distinct models, applicable component fields and source
 availability separately. Repeated rows cannot increase coverage. Supply all
 expected model IDs to the Python `coverage` function to retain missing models

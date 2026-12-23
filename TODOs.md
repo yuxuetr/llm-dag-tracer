@@ -1329,9 +1329,9 @@ Record commands and measurements in [verification](calibration/verification.md).
 
 ## P87 — Check full-depth parameters on every successful pin
 
-**Progress** — **0/1 engine tasks complete** (T297).
+**Progress** — **1/1 engine tasks complete** (T297).
 
-- [ ] **T297** *(TODO)* T296. Require an independent official meta inventory for each passing causal replay. Check class, unique parameters, embedding sharing, routed banks and active totals. Reject a one-unit error, missing proof, unexpected layout or wrong identity. Retain failures in the denominator.
+- [x] **T297** *(DONE)* T296. Require an independent official meta inventory for each passing causal replay. Check class, unique parameters, embedding sharing, routed banks and active totals. Reject a one-unit error, missing proof, unexpected layout or wrong identity. Retain failures in the denominator. — All 69 existing captures in each build matched the new full-model checks. Eleven tests per build passed, including altered, missing and unexpected expert data.
 
 ## P88 — Qualify the integrated MoE changes
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T306**. Verify new architectures from papers, first-party code
+with **T307**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1450,9 +1450,9 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P95 — Trace the V4.1 backbone, vision path and DSpark
 
-**Progress** — **0/5 engine tasks complete** (T306–T310). **P0**
+**Progress** — **1/5 engine tasks complete** (T306–T310). **P0**
 
-- [ ] **T306** *(TODO)* T305. Reproduce the zero-weight attention path from `Compressor`, `Indexer` and `SharedAttentionRuntime`. Compare per-layer producers and consumers across prefill and decode. Derive the [published][v41-card] 890 bytes/token for global KV independently of allocated buffers, sliding windows and partial compressor state. Preserve any unexplained gap. Test odd and even prefixes and lengths 127, 128 and 129. Reject charging a shared cache to every consumer or dropping a partial group.
+- [x] **T306** *(DONE)* T305. Reproduce the zero-weight attention path from `Compressor`, `Indexer` and `SharedAttentionRuntime`. Compare per-layer producers and consumers across prefill and decode. Derive the [published][v41-card] 890 bytes/token for global KV independently of allocated buffers, sliding windows and partial compressor state. Preserve any unexplained gap. Test odd and even prefixes and lengths 127, 128 and 129. Reject charging a shared cache to every consumer or dropping a partial group. — Both builds passed 761 tests. The four owners yield 890 packed bytes per token on average. BF16 buffers and partial FP32 groups are separate. See the [cache replay](calibration/verification.md#t306-shared-attention-cache).
 - [ ] **T307** *(TODO)* T305. Check the backbone's 384 routed experts, top-6, one shared expert, four mHC residual streams and [Engram][v41-engram] tables at layers 1 and 14. Reconcile independent projection and lookup formulas with full-depth meta shapes. Compare prefill and decode activity separately with the published estimates. Distinguish active elements, unique parameters and storage. Test a wrong routing bias, missing table and an image token incorrectly included in an n-gram.
 - [ ] **T308** *(TODO)* T304. Follow [image packing][v41-image], [ViT and Aligner][v41-vision] into `merge_image_embeddings`. Check patch grids, downsampling, delimiters, newline tokens, image masks and the visual routing bias. Compare text-only and image prefill followed by decode. Reject reordered patches or a bypassed aligner even when shapes agree.
 - [ ] **T309** *(TODO)* T305. Verify `forward_spec` separately from ordinary decode. Trace draft inputs from layers 37–39 before their blocks, 128 routed experts with top-3, and the confidence and Markov heads. Check draft embedding and output-head sharing by object identity. Reject post-block taps, duplicated weights and draft work charged to ordinary decode.

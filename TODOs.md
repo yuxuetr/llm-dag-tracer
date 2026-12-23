@@ -1,8 +1,9 @@
 # TODOs: llm-dag-tracer
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
-generative model verification, then completeness and breadth. Follow
-[P68](#p68--diagnose-the-five-unavailable-snapshots) through P77 (T277–T287).
+generative model verification, then completeness and breadth. P68 through
+P77 (T277–T287) are complete. See the [integrated results](calibration/verification.md#p77-integrated-verification)
+and [remaining blockers](calibration/verification.md#remaining-blockers).
 The [second expansion](calibration/verification.md#p73-generative-cohort)
 reached 100 non-gated generative candidates across 53 families. Of the
 75 new non-gated candidates, 65 passed strict two-mode verification.
@@ -1223,9 +1224,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P77 — Qualify the integrated candidate
 
-**Progress** — **0/1 engine tasks complete** (T287).
+**Progress** — **1/1 engine tasks complete** (T287).
 
-- [ ] **T287** *(TODO)* T277–T286. Run both Python and native suites, old and new evidence readers, drift and mutation checks. Publish local accuracy and coverage denominators, version differences and open blockers. No merge, push, tag or release.
+- [x] **T287** *(DONE)* T277–T286. Run both Python and native suites, old and new evidence readers, drift and mutation checks. Publish local accuracy and coverage denominators, version differences and open blockers. No merge, push, tag or release. — Each build passed 630 Python tests, four pinned components and 84 Rust CLI tests. All 97 reports validated. Controlled changes and losses were detected for 988 fields. Ten public inputs remain unverified and all 171 traces retain partial compute. [Qualification](calibration/verification.md#p77-integrated-verification).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

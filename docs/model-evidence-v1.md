@@ -647,6 +647,17 @@ blocks leaves both router dimensions null. The comparator reports
 router and routed parameter counts. Positive counts contradict it.
 The framework's default bank dimensions alone cannot establish routing.
 
+Hybrid schedules are compared in original layer order. Bamba uses
+`attn_layer_indices`, LFM2 uses `full_attn_idxs` and Qwen3-Next uses
+`full_attention_interval`. Index lists are zero-based. An interval selects
+every Nth layer starting at N. These expansions require declared depth.
+An explicit `layer_types` takes precedence for LFM2 and Qwen3-Next.
+Zamba and Nemotron-H also accept `layers_block_type`, including legacy
+`mamba` and `attention` labels. When neither list is present, Nemotron-H
+reads `hybrid_override_pattern`. Its `M`, `*`, `-` and `E` blocks select Mamba,
+attention, a dense MLP and MoE respectively. Comparisons preserve the
+original spelling and the indices of disagreeing blocks.
+
 ### Source binding and storage
 
 Call `verify_sources(config_bytes, validated_doc, component, lock, header_bytes)`

@@ -186,7 +186,32 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
         continue
       raise ValueError(f"Invalid {path}{key}")
 
-  if data.get("model_type") == "lfm2":
+  family = data.get("model_type")
+  if family == "bamba" or (family == "lfm2" and data.get("layer_types") is None):
+    key = "attn_layer_indices" if family == "bamba" else "full_attn_idxs"
+    indices = data.get(key)
+    depth = data.get("num_hidden_layers")
+    if indices is not None and (
+      not isinstance(indices, list)
+      or any(type(i) is not int or i < 0 or (type(depth) is int and i >= depth) for i in indices)
+      or len(set(indices)) != len(indices)
+    ):
+      raise ValueError(f"Invalid {prefix}{key}")
+  if family == "qwen3_next" and data.get("layer_types") is None:
+    interval = data.get("full_attention_interval", 4)
+    if type(interval) is not int or interval <= 0:
+      raise ValueError(f"Invalid {prefix}full_attention_interval")
+  if (
+    family == "nemotron_h"
+    and data.get("layer_types") is None
+    and data.get("layers_block_type") is None
+    and "hybrid_override_pattern" in data
+  ):
+    pattern = data["hybrid_override_pattern"]
+    if not isinstance(pattern, str) or not pattern or set(pattern) - set("ME*-"):
+      raise ValueError(f"Invalid {prefix}hybrid_override_pattern")
+
+  if family == "lfm2":
     for key in ("block_ff_dim", "intermediate_size", "block_multiple_of"):
       if key in data and (type(data[key]) is not int or data[key] <= 0):
         raise ValueError(f"Invalid {prefix}{key}")

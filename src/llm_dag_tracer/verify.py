@@ -186,20 +186,58 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
   return declarations
 
 
-def _nemotron_schedule(scope: dict) -> tuple[str, list[str] | None]:
-  kinds = {"M": "linear_attention", "*": "full_attention", "-": "mlp", "E": "moe"}
-  for key in ("layer_types", "layers_block_type", "hybrid_override_pattern"):
-    value = scope.get(key)
-    if value is None:
-      continue
-    if key == "hybrid_override_pattern":
-      if not isinstance(value, str) or not value or any(c not in kinds for c in value):
-        raise ValueError(f"invalid {key}")
-      return key, [kinds[c] for c in value]
-    if not isinstance(value, list) or not value or any(x not in kinds.values() for x in value):
+def _declared_schedule(scope: dict) -> tuple[str, list[str] | None]:
+  """Expand only consumed raw declarations, without inferring depth from the graph."""
+  family = scope.get("model_type")
+  key = "layer_types"
+  if family == "gpt_neo" and key not in scope:
+    key = "attention_layers"
+  if family in ("nemotron_h", "zamba") and scope.get(key) is None:
+    key = "layers_block_type"
+  if family == "nemotron_h" and scope.get(key) is None and "hybrid_override_pattern" in scope:
+    kinds = {"M": "linear_attention", "*": "full_attention", "-": "mlp", "E": "moe"}
+    key = "hybrid_override_pattern"
+    return key, [kinds[c] for c in scope[key]]
+  if family == "bamba" or (family in ("lfm2", "qwen3_next") and scope.get(key) is None):
+    key = {
+      "bamba": "attn_layer_indices",
+      "lfm2": "full_attn_idxs",
+      "qwen3_next": "full_attention_interval",
+    }[family]
+    depth = scope.get("num_hidden_layers")
+    if depth is None or scope.get(key) is None:
+      return key, None
+    # Match the native export limit for expansion from a scalar alone.
+    if type(depth) is not int or not 0 < depth <= 100_000:
+      raise ValueError("invalid num_hidden_layers for schedule expansion")
+    if family == "qwen3_next":
+      interval = scope[key]
+      return key, [
+        "linear_attention" if (i + 1) % interval else "full_attention" for i in range(depth)
+      ]
+    full = set(scope[key])
+    other = "conv" if family == "lfm2" else "linear_attention"
+    return key, ["full_attention" if i in full else other for i in range(depth)]
+
+  declared: list[str] | None = scope.get(key)
+  if declared is None:
+    return key, None
+  if not isinstance(declared, list) or not all(isinstance(x, str) for x in declared):
+    raise ValueError(f"invalid {key}")
+  if key == "attention_layers":
+    mapping = {"global": "full_attention", "local": "sliding_attention"}
+    declared = [mapping.get(x) or x for x in declared]
+  elif family in ("granitemoehybrid", "zamba", "nemotron_h"):
+    mapping = {"mamba": "linear_attention", "attention": "full_attention"}
+    declared = [mapping.get(x) or x for x in declared]
+    if family == "nemotron_h" and (
+      not declared or set(declared) - {"full_attention", "linear_attention", "moe", "mlp"}
+    ):
       raise ValueError(f"invalid {key}")
-    return key, value
-  return "layer_types", None
+  elif family == "qwen4_moe_text":
+    # Qwen4MoeTextConfig.__post_init__ enables the indexer on these positions.
+    declared = ["indexed_attention" if x == "full_attention" else x for x in declared]
+  return key, declared
 
 
 def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
@@ -238,17 +276,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   declarations = _declarations(config, prefix)
   family = scope.get("model_type")
   dense_granite = granite_routing_disabled(family, scope)
-  schedule_key = (
-    "attention_layers" if family == "gpt_neo" and "layer_types" not in scope else "layer_types"
-  )
-  schedule = scope.get(schedule_key)
-  dense_nemotron = False
-  if family == "nemotron_h":
-    schedule_key, schedule = _nemotron_schedule(scope)
-    if schedule:
-      dense_nemotron = "moe" not in schedule
-      if dense_nemotron and "mlp" not in schedule:
-        declarations["activation"] = ("function",)
+  schedule_key, schedule = _declared_schedule(scope)
+  dense_nemotron = family == "nemotron_h" and schedule is not None and "moe" not in schedule
+  if dense_nemotron and schedule and "mlp" not in schedule:
+    declarations["activation"] = ("function",)
   concatenated = family in {"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"}
   if dense_granite:
     declarations["intermediate_size"] = ("channels", "shared_intermediate_size")
@@ -386,19 +417,6 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   ):
     raise ValueError("num_experts_per_tok exceeds num_experts")
   key, declared = schedule_key, schedule
-  if declared is not None:
-    if not isinstance(declared, list) or not all(isinstance(x, str) for x in declared):
-      raise ValueError(f"invalid {key}")
-    if key == "attention_layers":
-      mapping = {"global": "full_attention", "local": "sliding_attention"}
-      declared = [mapping.get(x, x) for x in declared]
-    elif family == "granitemoehybrid":
-      # Transformers remaps these legacy names before selecting each Granite block.
-      mapping = {"mamba": "linear_attention", "attention": "full_attention"}
-      declared = [mapping.get(x, x) for x in declared]
-    elif scope.get("model_type") == "qwen4_moe_text":
-      # Qwen4MoeTextConfig.__post_init__ enables the indexer on these positions.
-      declared = ["indexed_attention" if x == "full_attention" else x for x in declared]
   layers = item.get("layers", [])
   ordered = [layer.get("type") for layer in layers]
   row = _row(

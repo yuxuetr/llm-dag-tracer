@@ -2212,3 +2212,82 @@ def test_nemotron_h_dense_schedule_requires_zero_router_evidence(pair):
   no_ffn = {**raw, "layers_block_type": ["full_attention"], "mlp_hidden_act": "silu"}
   assert prepare_meta_model(no_ffn).metadata.activation is None
   assert fields((no_ffn, pair[1]))["activation"]["expected"] is None
+
+
+@pytest.mark.parametrize(
+  "family,key,value",
+  [
+    ("lfm2", "full_attn_idxs", [0, 3]),
+    ("bamba", "attn_layer_indices", [1, 3]),
+    ("zamba", "layers_block_type", ["mamba", "mamba", "hybrid", "mamba"]),
+    ("qwen3_next", "full_attention_interval", 2),
+    ("nemotron_h", "hybrid_override_pattern", "M*-E"),
+    ("nemotron_h", "layers_block_type", ["mamba", "attention", "mlp", "moe"]),
+  ],
+)
+def test_alternate_hybrid_schedules(pair, family, key, value):
+  from copy import deepcopy
+
+  from transformers import AutoConfig
+
+  raw = {"model_type": family, "num_hidden_layers": 4, key: value}
+  cfg = AutoConfig.for_model(family, num_hidden_layers=4, **{key: deepcopy(value)})
+  expected = cfg.layer_types
+  _, doc = pair
+  layers = [{"stack": "layers", "index": i, "type": kind} for i, kind in enumerate(expected)]
+  doc["components"][0]["layers"] = layers
+  config = {"text_config": raw}
+  row = fields((config, doc))["layer_types"]
+  assert row["status"] == "match" and row["expected"] == expected
+  assert row["declared"] == value and row["source"] == f"/text_config/{key}"
+  other = next(i for i, kind in enumerate(expected) if kind != expected[0])
+  layers[0]["type"], layers[other]["type"] = expected[other], expected[0]
+  assert fields((config, doc))["layer_types"]["indices"] == [0, other]
+  layers[other]["type"], layers[0]["type"] = expected[other], None
+  assert fields((config, doc))["layer_types"]["status"] == "unknown"
+  layers[0]["type"] = expected[0]
+  assert fields(({**raw, "model_type": "qwen3"}, doc))["layer_types"]["status"] == "unknown"
+  if key in ("attn_layer_indices", "full_attn_idxs", "full_attention_interval"):
+    del raw["num_hidden_layers"]
+    assert fields((config, doc))["layer_types"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize(
+  "family,key,bad",
+  [
+    ("lfm2", "full_attn_idxs", [True]),
+    ("lfm2", "full_attn_idxs", [-1]),
+    ("bamba", "attn_layer_indices", [3]),
+    ("bamba", "attn_layer_indices", [0, 0]),
+    ("qwen3_next", "full_attention_interval", 0),
+    ("qwen3_next", "full_attention_interval", True),
+    ("nemotron_h", "hybrid_override_pattern", "M?*"),
+    ("nemotron_h", "hybrid_override_pattern", ""),
+  ],
+)
+def test_invalid_hybrid_schedule(pair, family, key, bad):
+  from llm_dag_tracer.meta_loader import load_config
+
+  raw = {"model_type": family, "num_hidden_layers": 3, key: bad}
+  with pytest.raises(ValueError, match=key):
+    fields((raw, pair[1]))
+  with pytest.raises(ValueError, match=key):
+    load_config(raw)
+
+
+@pytest.mark.parametrize(
+  "family,key,ignored",
+  [
+    ("lfm2", "full_attn_idxs", [0]),
+    ("qwen3_next", "full_attention_interval", 1),
+    ("nemotron_h", "hybrid_override_pattern", "E"),
+  ],
+)
+def test_hybrid_explicit_schedule_precedes_generator(pair, family, key, ignored):
+  from llm_dag_tracer.meta_loader import load_config
+
+  explicit = ["conv" if family == "lfm2" else "linear_attention"]
+  raw = {"model_type": family, "num_hidden_layers": 1, key: ignored, "layer_types": explicit}
+  cfg, _ = load_config(raw)
+  assert cfg.layer_types == explicit
+  assert fields((raw, pair[1]))["layer_types"]["expected"] == explicit

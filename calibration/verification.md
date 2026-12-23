@@ -1,9 +1,10 @@
 # Offline architecture verification
 
-The [P67 reader comparison](#p67-reader-comparison) covers the original
-reports and the first expansion. See [P57–P62](#generative-model-verification-after-p56)
-for architecture and arithmetic checks and [the cohort inventory](#generative-cohort-first-expansion)
-for counts and exclusions.
+The [P77 verification](#p77-integrated-verification) covers 100 generative
+candidates, the two framework builds, known failures and the limits of
+the measurements. See [P74](#p74-attention-and-cache-scaling) for attention
+and cache counts and [P75](#p75-pinned-generation-components) for image,
+video, audio and action generation.
 
 The 2026-12-21 run used engine commit `e6e243e`, Python 3.12.9, PyTorch 2.15.0
 and two Transformers builds. The locked build was 5.26.0. The source build was
@@ -1797,3 +1798,151 @@ component cases, the eight [reviewed warning origins](#export-warning-review)
 and the injected-warning checks. The same 18 tensor-assignment warnings
 and one legacy weight-normalization warning remain in upstream export
 and model code. The warning checks and filters were unchanged.
+
+## P77 integrated verification
+
+Engine `92d2d3b` was tested on Python 3.12.9 and PyTorch 2.15.0 with
+Transformers 5.26.0 and the local 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. This was an offline run.
+The raw Qwen2.5 header came from [P69](#p69-real-config-and-header).
+
+### Coverage and limits
+
+| Scope per environment | Result |
+| --- | --- |
+| Original suite | 32 reports, 41 traces, including 25 generative candidates and seven other tasks |
+| First expansion | 15 strict passes from 19 non-gated candidates, one separate gated skip |
+| Second expansion | 50 strict passes from 56 non-gated candidates |
+| Seven cached revisions | All seven captured identities, overlapping the original suite |
+| Matched native checkpoint | One Qwen2.5 inventory, 290 tensors, both modes, archived identity for this run |
+| Real generation components | Four independent scopes in [P75](#p75-pinned-generation-components) |
+
+There are 100 non-gated generative inputs across 53 families, including
+UMT5 through an explicit official config class. Its raw archive lacks
+`model_type`. Only the two expansions share the strict captured-identity
+and two-mode acceptance criteria. They passed 65/75 (86.7%). Reporting a
+single pass rate for all 100 would mix different tasks and identities.
+The original suite and additions contain 97 reports with 171 traces.
+Every trace retains partial compute coverage. The separate header and
+component runs do not increase these denominators.
+
+Both batches exited 1 on both builds. The lock recorded six failures,
+four unsupported and one skip across the two batches. The checkout
+recorded eight failures, two unsupported and one skip. All 65 successes
+and all ten non-gated omissions were the same by repository. Each build
+reproduced its prior successful expansion reports byte for byte.
+
+### Independent field checks
+
+Repeat [P72](#p72-semantic-mutations) and run the following from the
+project root using the same `OUT` and `HF_HUB_CACHE` as the
+[56-pin replay](#p73-generative-cohort). This additional run counts only
+the second expansion. Run each batch before scoring to retain failed
+inputs and exclude reports from previous runs.
+
+```sh
+HF_HUB_OFFLINE=1 python - "$OUT/reports" <<'PY'
+from collections import Counter
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "tests")
+from evidence_mutations import bind_source, load_pins, measure
+from huggingface_hub.constants import HF_HUB_CACHE
+
+counts = Counter()
+for pin in load_pins(expansion=True):
+  name = pin["repo"].replace("/", "--")
+  path = Path(sys.argv[1]) / (name + ".json")
+  if not path.exists():
+    counts["unavailable"] += 1
+    continue
+  doc = json.loads(path.read_bytes())
+  root = Path(HF_HUB_CACHE) / ("models--" + name) / "snapshots" / pin["revision"]
+  lock = dict(model_id=pin["repo"], revision=pin["revision"], raw_sha256=pin["sha256"])
+  cfg, identity = bind_source((root / "config.json").read_bytes(), doc, lock)
+  assert identity == "captured" and len(doc["components"]) == 1
+  for trials in measure(cfg, doc, 0).values():
+    counts.update(f"{case}.{status}" for case, status in trials.items())
+print(counts)
+PY
+```
+
+| Controlled observations | P72 | P73 additions | Combined |
+| --- | ---: | ---: | ---: |
+| Documents / components | 42 / 44 | 50 / 50 | 92 / 94 |
+| Comparable fields | 454 | 534 | 988 |
+| Undeclared positions | 294 | 316 | 610 |
+| Unchanged matches | 454 | 534 | 988 |
+| Single changes detected | 454 | 534 | 988 |
+| Missing observations returned unknown | 454 | 534 | 988 |
+| Rotary conflicts detected | 23 | 42 | 65 |
+| Reordered schedules detected | 3 | 2 | 5 |
+| Swapped query and KV fields detected | 32 | 70 | 102 |
+| Preserved-width substitutions detected, by field | 84 | 90 | 174 |
+
+Both builds returned identical counts. No false alarm or missed individual
+change was observed among the 988 comparable fields. The 17 fields apply
+to 94 components, with 610 undeclared positions kept separate. This test
+covers the 27 original base reports and the successful additions. The
+three T5 variants and two speech reports have their own controls.
+These measurements test the comparator on selected declarations. They
+cannot estimate correctness across arbitrary models, numerical outputs
+or unverified inputs.
+
+### Remaining blockers
+
+The four non-gated omissions in [P68](#p68-failure-attribution) still
+stop at upstream configuration or mapping. The six [P73](#p73-generative-cohort)
+cases reproduced as follows on both builds.
+
+* Granite 4.0 H Tiny declares `mamba` where the effective schedule records
+  `linear_attention`. Micro has both expert counts zero. The official
+  implementation can skip MoE, while the tracer rejects zero local experts.
+* For StarCoder2 3B the raw and GraphIR rotary base was `999999.4420358813`.
+  After native evidence export it was `999999.4420358812`. Preserve exact
+  comparison while investigating the numeric round trip. For 7B the
+  effective `hidden_act=gelu_pytorch_tanh` and the extra
+  `activation_function=gelu` produced a declaration conflict.
+* Phi-3.5 MoE declares `PhiMoEForCausalLM` while the built-in class is
+  `PhimoeForCausalLM`. OpenELM has no built-in mapping in these builds.
+
+No fallback to remote code, edited config or class substitution was used.
+
+### Regression and reader checks
+
+Use the [offline gate](../README.md#offline-configuration-and-counting-gate)
+and the [P67 reader commands](#p67-reader-comparison). Run the reader
+against each expansion or a fresh directory containing all 65 captured
+reports with their original filenames. Keep the original 32-report
+directory separate. Compare each expansion and each original subdirectory
+independently across builds. Compare the UMT5 effective digest within the
+same build. The raw cross-build comparison of the UMT5 effective
+report returned 1 solely for `/identity/config_sha256`, as expected from
+the embedded framework version. Every other group returned 0.
+
+Both builds passed 630 Python tests with the 19 reviewed warnings,
+four explicit component cases, 84 Rust tests with the CLI feature,
+46 without default features and two standalone Rust reader tests.
+Rust formatting, three Clippy configurations and the wasm32 check
+passed. The [P76 diagnostics](#p76-diagnostics) remain clean.
+
+All 32 original reports and conformance counters matched P71 byte for byte
+within each build. Python and Rust agreed on the 65 added decode profiles
+and on the legacy and malformed controls. The original [ten measurement
+differences](#p67-reader-comparison) remain. The first expansion has none.
+The second adds the following eight activation changes in bytes, measured
+as checkout minus lock.
+
+| Model | Mode | Traced | Expanded |
+| --- | --- | ---: | ---: |
+| DeepSeek-V3.2 | Decode | −18,084 | −551,562 |
+| DeepSeek-V3.2 | Prefill | −143,968 | −4,391,024 |
+| Nemotron Nano 9B v2 | Decode | −71,680 | −1,021,440 |
+| Nemotron Nano 9B v2 | Prefill | −71,680 | −1,021,440 |
+
+No fields, components or modes were lost. Seven separately captured
+revisions reproduced the two Qwen4 activation changes already counted
+above. The archived header replay matched P69 within each build and
+showed no additional measurement difference across builds.

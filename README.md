@@ -280,11 +280,11 @@ For multiple inputs see [batch verification](docs/model-evidence-v1.md#batch-ver
 For independent config checks, follow the [strict and exploratory examples](docs/model-evidence-v1.md#strict-and-exploratory-replay).
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
-The [expanded offline replay](calibration/verification.md#generative-cohort-first-expansion)
-tracks pinned candidates, failed exports and unsupported families. See
-[field mutations](calibration/verification.md#mutation-measurements-after-p65)
-and the [reader comparison](calibration/verification.md#p67-reader-comparison)
-for the measured coverage of those checks.
+The [integrated verification](calibration/verification.md#p77-integrated-verification)
+tracks 100 generative candidates and lists the unresolved cases. The
+[field checks](calibration/verification.md#independent-field-checks)
+cover 17 fields. The [checkpoint comparison](calibration/verification.md#p69-real-config-and-header)
+replays a real Qwen2.5 header without loading weights.
 
 The **native Rust CLI** exports a single [Model Evidence report](docs/model-evidence-v1.md)
 from compatible GraphIR files. Its `evidence` commands run without initializing

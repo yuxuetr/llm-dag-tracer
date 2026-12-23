@@ -1,0 +1,143 @@
+[
+  {
+    "repo": "LiquidAI/LFM2-8B-A1B",
+    "revision": "7ed1404fdf502a5446c1b67d4fe1533158d6f2ad",
+    "sha256": "3a63e1ee647926ef3c5eabb7d3a4b5feb38ccece9c624679fa34289692464fa4",
+    "family": "lfm2_moe",
+    "architecture": "Lfm2MoeForCausalLM"
+  },
+  {
+    "repo": "NX-AI/xLSTM-7b",
+    "revision": "9dc507bd0939cf372a4a4f667335651d8e49dddb",
+    "sha256": "e076b6652be700ebedc6a51090eb68b1e19be3db7d6dd62da92b326d9c432f88",
+    "family": "xlstm",
+    "architecture": "xLSTMForCausalLM"
+  },
+  {
+    "repo": "Qwen/Qwen2.5-72B-Instruct",
+    "revision": "495f39366efef23836d0cfae4fbe635880d2be31",
+    "sha256": "14ca217334fe0fd10148413592d68c99eeb33431ed89c1afa130fee560be2a29",
+    "family": "qwen2",
+    "architecture": "Qwen2ForCausalLM"
+  },
+  {
+    "repo": "Qwen/Qwen2.5-7B-Instruct",
+    "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+    "sha256": "7463bb0ea78315365e6c6b74de4e73bbcc8359dfb0c5a737584e077d42c0b03c",
+    "family": "qwen2",
+    "architecture": "Qwen2ForCausalLM"
+  },
+  {
+    "repo": "Qwen/Qwen3-235B-A22B",
+    "revision": "8efa61729e24bd65b1d152b5ab5409052aa80e65",
+    "sha256": "0ecd5d6fe6f2db6739e4e36ab06b88ebe7bd013ef31b9583f43796059a2b23a4",
+    "family": "qwen3_moe",
+    "architecture": "Qwen3MoeForCausalLM"
+  },
+  {
+    "repo": "Qwen/Qwen3-30B-A3B",
+    "revision": "ad44e777bcd18fa416d9da3bd8f70d33ebb85d39",
+    "sha256": "2850ddb3bf7aecad20b611e2d44f3077fc8193f4827c93beddd4c02ad63c2297",
+    "family": "qwen3_moe",
+    "architecture": "Qwen3MoeForCausalLM"
+  },
+  {
+    "repo": "Qwen/Qwen3-Next-80B-A3B-Instruct",
+    "revision": "9c7f2fbe84465e40164a94cc16cd30b6999b0cc7",
+    "sha256": "2d483c7cabad7c8704478ed4038fa7e7b2eff840bc00a118eccbe38e2b488303",
+    "family": "qwen3_next",
+    "architecture": "Qwen3NextForCausalLM"
+  },
+  {
+    "repo": "RWKV/rwkv-4-169m-pile",
+    "revision": "46bdc280eb97b6141d5d51a935e0c4870ecaefcc",
+    "sha256": "2bc1d10594c235cf3e6553a48d9d25a1ee2dfa8b21c8dc860a3eabf4cd9d40ff",
+    "family": "rwkv",
+    "architecture": "RwkvForCausalLM"
+  },
+  {
+    "repo": "Zyphra/Zamba-7B-v1",
+    "revision": "b8c9e7ede2f60ef36c21328bcf578932318db771",
+    "sha256": "c5d587aefd3fb3106d7d302240862a5f6356656ccb2b0aa200539f0d8e2eb8d1",
+    "family": "zamba",
+    "architecture": "ZambaForCausalLM"
+  },
+  {
+    "repo": "baidu/Unlimited-SVG",
+    "revision": "b639846504cd82058351bd2db65da17c4a848b6c",
+    "sha256": "3e2add1fd92fdb163f02be3af1ae9b765f3e1bf3cd018ea0b6fbce9207ca3f7f",
+    "family": "deepseek_vl_v2",
+    "architecture": "UnlimitedSVGForCausalLM"
+  },
+  {
+    "repo": "deepseek-ai/DeepSeek-OCR",
+    "revision": "9f30c71f441d010e5429c532364a86705536c53a",
+    "sha256": "ac358c28898de6a71e84e0cb959fcc97fcb9c674edae13cd24286c17b90032d8",
+    "family": "deepseek_vl_v2",
+    "architecture": "DeepseekOCRForCausalLM"
+  },
+  {
+    "repo": "deepseek-ai/DeepSeek-R1",
+    "revision": "56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad",
+    "sha256": "79ddea672a62e95d3f0be27be434375538e1988975971cffcf87c96c1de84a65",
+    "family": "deepseek_v3",
+    "architecture": "DeepseekV3ForCausalLM"
+  },
+  {
+    "repo": "deepseek-ai/DeepSeek-V2-Lite",
+    "revision": "604d5664dddd88a0433dbae533b7fe9472482de0",
+    "sha256": "f346286b0f1c8b044252fd54cb4fa78b9fab6472a6e8bebb9edfe03d414ea03d",
+    "family": "deepseek_v2",
+    "architecture": "DeepseekV2ForCausalLM"
+  },
+  {
+    "repo": "deepseek-ai/DeepSeek-V3",
+    "revision": "e815299b0bcbac849fa540c768ef21845365c9eb",
+    "sha256": "cbf0b95dc614de208a109bb5fd4e7eed11385e9c68411d2c17db5319443035d9",
+    "family": "deepseek_v3",
+    "architecture": "DeepseekV3ForCausalLM"
+  },
+  {
+    "repo": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "revision": "314113f8a7dadb388215396ba5fbee2c610a04d6",
+    "sha256": "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+    "family": "deepseek_v41",
+    "architecture": "DeepseekV41ForCausalLM"
+  },
+  {
+    "repo": "meta-llama/Llama-3.1-8B-Instruct",
+    "revision": "0e9e39f249a16976918f6564b8830bc894c89659",
+    "sha256": "29e4c210b0d6ac178b16b2a255a568bdb23b581e50ca1ef6a6d071dd85704e6e",
+    "family": "llama",
+    "architecture": "LlamaForCausalLM",
+    "skip": "gated"
+  },
+  {
+    "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+    "revision": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+    "sha256": "affafc6478ec0fd07a32f0ca57aa2fc57743f4d17d6730f86a96ac24d1507f99",
+    "family": "mistral",
+    "architecture": "MistralForCausalLM"
+  },
+  {
+    "repo": "mistralai/Mixtral-8x7B-Instruct-v0.1",
+    "revision": "602298b38fe326f77cfaa480a57cd0494aaf3bfb",
+    "sha256": "9d56d04b36d0fd12ff54ae4c5bac769cc176e254e64ff71144614b6318b40793",
+    "family": "mixtral",
+    "architecture": "MixtralForCausalLM"
+  },
+  {
+    "repo": "nvidia/Nemotron-Mini-4B-Instruct",
+    "revision": "791833e92ebddb0bc2c1007f6d2b6764f886a2ae",
+    "sha256": "bcb0387b9886aaadbdc959c1b95b8426ca8e28c9b3cbc69cf7002d0f42efee3d",
+    "family": "nemotron",
+    "architecture": "NemotronForCausalLM"
+  },
+  {
+    "repo": "rednote-hilab/dots.llm1.base",
+    "revision": "da55f63a92cbe602f2d8afc04d24b6383b928d9e",
+    "sha256": "981616c106166bae536a32635d9cc42b37a34ca6c82363f186e2221d86cb768e",
+    "family": "dots1",
+    "architecture": "Dots1ForCausalLM"
+  }
+]

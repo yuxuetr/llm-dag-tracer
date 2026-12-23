@@ -1312,3 +1312,53 @@ agree. Both native CLIs accepted the resulting GraphIR and evidence.
 Bypassing the context, transposing the decoder projection and using the
 execution horizon as the output horizon fail the path check. Missing
 noise geometry and unsupported policies remain unverified.
+
+## Generative cohort, first expansion
+
+Count one repository and immutable revision per input. The 32 original
+locks and [20 new pins](../tests/fixtures/generative-pins.json) have 52
+distinct identities and 52 distinct fixture digests. Seven archived cases
+cover masked LM, embeddings, classification, discrimination or the BART
+backbone. Keep those in the original suite. One new Llama repository is
+gated and stays in the batch denominator. The other 44 configurations span
+35 families toward the 100-config target. This counts candidate inputs,
+including failed ones. Synthetic cases, extra modes, components and the
+seven previously captured snapshots add no new configurations.
+
+| Original task scope | Families and counts | Inputs |
+| --- | --- | ---: |
+| Causal text | OPT ×3, GPT-NeoX ×2, Mistral, Phi-3, Qwen2, BLOOM, Falcon, GPT-J, GPT-Neo, GPT-2, Mamba, Phi and Qwen3 | 16 |
+| Conditional or multimodal parent | Qwen4 MoE, Qwen2.5-VL, Qwen2.5-Omni | 3 |
+| Sequence generation | T5, mT5, LongT5, UMT5 | 4 |
+| Speech or audio | Whisper, Qwen2-Audio | 2 |
+
+The new batch uses the first declared causal LM class on cached candidates
+outside the original set. It checks text prefill of eight tokens and decode
+with a 13-token prefix. Use a fresh directory per build, an offline Hub
+cache with matching refs, and the corresponding native binary.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/generative_cohort.py "$BIN" "$OUT/reports" > "$OUT/batch.json"
+```
+
+Both runs exited 1 because the command retains failures. Missing configs
+also produce a nonzero exit. Each run accepted 15 of 20 candidates with
+captured identity and the declared task class. These include Qwen2,
+Qwen3 MoE and DeepSeek-V3 twice each, plus LFM2 MoE, Qwen3-Next, RWKV,
+Zamba, DeepSeek-V2, Mistral, Mixtral, Nemotron and Dots1 once each.
+The independent Zamba query projection confirmed 464 channels per head.
+The prior generic formula incorrectly expected 232.
+
+| Outcome | 5.26.0 | 5.28.0.dev0 |
+| --- | ---: | ---: |
+| Passed | 15 | 15 |
+| Failed | 1 | 3 |
+| Unsupported | 3 | 1 |
+| Missing | 0 | 0 |
+| Skipped | 1 | 1 |
+
+Both builds reject the archived xLSTM Triton kernel setting in the
+installed native-only configuration. Neither maps DeepSeek-V4.1-Flash.
+The lock lacks the DeepSeek-VL-V2 entry for DeepSeek-OCR and Unlimited-SVG.
+The source build recognizes that family but rejects the `vision` child.
+No config was rewritten and no remote model code ran.

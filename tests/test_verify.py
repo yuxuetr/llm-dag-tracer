@@ -144,6 +144,34 @@ def test_component_scopes_and_alias_conflicts(pair):
   assert vision["vocab_size"]["status"] == "unknown"
 
 
+@pytest.mark.parametrize("declared", [None, 128])
+def test_zamba_head_width_uses_the_official_projection(pair, declared):
+  import torch
+  from transformers import ZambaConfig
+  from transformers.models.zamba.modeling_zamba import ZambaAttention
+
+  _, doc = pair
+  raw: dict = {"model_type": "zamba", "hidden_size": 3712, "num_attention_heads": 16}
+  if declared is not None:
+    raw["attention_head_dim"] = declared
+  with torch.device("meta"):
+    projection = ZambaAttention(ZambaConfig(**raw), 0).q_proj
+  expected = projection.out_features // 16
+  assert expected == (declared or 464)
+  architecture = doc["components"][0]["architecture"]
+  architecture["head_dim"] = expected
+  row = fields((raw, doc))["head_dim"]
+  assert row["status"] == "match"
+  assert row["source"] == (
+    "/attention_head_dim" if declared else "derived:2*hidden_size/num_attention_heads"
+  )
+  architecture["head_dim"] = 232
+  assert fields((raw, doc))["head_dim"]["status"] == "mismatch"
+  if declared:
+    raw["head_dim"] = 232
+    assert fields((raw, doc))["head_dim"]["status"] == "conflict"
+
+
 @pytest.mark.parametrize("family", ["bert", "qwen3"])
 def test_foreign_dimension_names_cannot_change_declarations(pair, family):
   _, doc = pair

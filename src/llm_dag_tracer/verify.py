@@ -171,6 +171,8 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
     declarations["activation"] = ("function", "feed_forward_proj", "dense_act_fn")
   elif cls.model_type == "gpt2":
     declarations["intermediate_size"] = ("channels", "n_inner")
+  elif cls.model_type == "zamba":
+    declarations["head_dim"] = ("channels", "head_dim", "attention_head_dim")
   return declarations
 
 
@@ -259,7 +261,11 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     expected, source = scope.get(key), f"{prefix}/{key}" if key else None
     width, heads = dimensions.get("hidden_size"), dimensions.get("num_attention_heads")
     if field == "head_dim":
-      if all(scope.get(k) is not None for k in ("qk_nope_head_dim", "qk_rope_head_dim")):
+      if family == "zamba":
+        # Zamba concatenates two residual-width streams before attention.
+        if key is None and width and heads and (2 * width) % heads == 0:
+          expected, source = 2 * width // heads, "derived:2*hidden_size/num_attention_heads"
+      elif all(scope.get(k) is not None for k in ("qk_nope_head_dim", "qk_rope_head_dim")):
         nope, rotary = scope["qk_nope_head_dim"], scope["qk_rope_head_dim"]
         if type(nope) is not int or type(rotary) is not int or nope < 0 or rotary <= 0:
           raise ValueError("invalid MLA head dimensions")

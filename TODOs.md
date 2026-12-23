@@ -1286,7 +1286,7 @@ downstream policy, classic networks, remote snapshots or weight payloads.
 
 ## P84 — Preserve official expert schedules
 
-**Progress** — **0/1 engine tasks complete** (T294).
+**Progress** — **1/1 engine tasks complete** (T294).
 
 ### Design for the current version
 
@@ -1313,7 +1313,7 @@ and one separate gated skip. Keep prior reports readable. Do not
 change downstream policy, execute remote code or fetch weight payloads.
 Record commands and measurements in [verification](calibration/verification.md).
 
-- [ ] **T294** *(TODO)* T293. Compare Dots1, LFM2 MoE, OLMoE, Granite and DeepSeek V3.2 block selection with full official models. Ignore unrelated schedule keys and reject invalid consumed schedules or group capacity before folding. Exercise folded and unfolded paths.
+- [x] **T294** *(DONE)* T293. Compare Dots1, LFM2 MoE, OLMoE, Granite and DeepSeek V3.2 block selection with full official models. Ignore unrelated schedule keys and reject invalid consumed schedules or group capacity before folding. Exercise folded and unfolded paths. — Both builds passed 196 config tests. Seven official models matched the expanded expert indices and layer parameter counts with folding on and off.
 
 ## P85 — Recover expert projection evidence
 

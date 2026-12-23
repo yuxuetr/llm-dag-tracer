@@ -1,0 +1,257 @@
+"""Zero-weight replay of the V4.1-Flash shared cache, starting at projected tensors."""
+
+import torch
+from torch.nn import functional as F
+
+from llm_dag_tracer.deepseek_v41 import attention_schedule
+
+
+class _Bank:
+  """One Full layer owns both caches and any unfinished compression group."""
+
+  def __init__(self, batch: int, capacity: int, ratio: int, width: int, index_width: int):
+    self.ratio = ratio
+    self.main = torch.empty(batch, capacity // ratio, width, device="meta", dtype=torch.bfloat16)
+    self.keys = self.main.new_empty(batch, capacity // ratio, index_width)
+    slots = ratio if ratio > 1 else 0
+    self.values = self.main.new_empty(batch, slots, width, dtype=torch.float32)
+    self.scores = torch.empty_like(self.values)
+    self.pending = 0
+    self.rows = 0
+
+  def append(self, projected: torch.Tensor, start: int) -> int:
+    if self.rows * self.ratio + self.pending != start:
+      raise ValueError("compressor prefix lost cached rows or a partial group")
+    latent = projected
+    if self.ratio > 1:
+      # The gate and value projections have identical FP32 shapes. Carry both.
+      values = torch.cat((self.values[:, : self.pending], projected.float()), dim=1)
+      scores = torch.cat(
+        (self.scores[:, : self.pending], torch.empty_like(projected, dtype=torch.float32)), dim=1
+      )
+      groups, self.pending = divmod(values.size(1), self.ratio)
+      cut = groups * self.ratio
+      self.values[:, : self.pending] = values[:, cut:]
+      self.scores[:, : self.pending] = scores[:, cut:]
+      shape = (groups, self.ratio)
+      weights = scores[:, :cut].unflatten(1, shape).softmax(dim=2)
+      latent = (values[:, :cut].unflatten(1, shape) * weights).sum(dim=2).to(projected.dtype)
+
+    # The indexer projects the latent before the main cache applies RoPE.
+    count = latent.size(1)
+    end = self.rows + count
+    if count:
+      projection = latent.new_empty(self.keys.size(-1), latent.size(-1))
+      self.keys[:, self.rows : end] = F.linear(latent, projection)
+      self.main[:, self.rows : end] = latent
+    self.rows = end
+    return count
+
+
+def _index(
+  args: dict,
+  keys: torch.Tensor,
+  queries: int,
+  visible: torch.Tensor,
+  offset: int,
+  produce: bool,
+  candidates: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+  batch, rows, width = keys.shape
+  if not rows:
+    return keys.new_empty(batch, queries, 0, dtype=torch.int32), None
+  heads = args["index_n_heads"]
+  q = keys.new_empty(batch, queries, heads, width)
+  weights = keys.new_empty(batch, queries, heads)
+  scores = (torch.einsum("bshd,btd->bsht", q, keys).relu() * weights.unsqueeze(-1)).sum(2)
+  return _select_positions(args, scores, visible, offset, produce, candidates)
+
+
+def _select_positions(
+  args: dict,
+  scores: torch.Tensor,
+  visible: torch.Tensor,
+  offset: int,
+  produce: bool,
+  candidates: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+  rows = scores.size(-1)
+  scores = scores.masked_fill(torch.arange(rows, device=scores.device) >= visible, -torch.inf)
+  if produce:
+    size = args["candidate_block_size"]
+    blocks = F.pad(scores, (0, -rows % size), value=-torch.inf).unflatten(-1, (-1, size)).amax(-1)
+    # Pin the most recent block even when only one position is visible.
+    latest = (visible - 1) // size
+    blocks = blocks.masked_fill(
+      torch.arange(blocks.size(-1), device=scores.device) == latest, torch.inf
+    )
+    chosen = blocks.topk(min(blocks.size(-1), args["candidate_topk_blocks"]), dim=-1)
+    keep = torch.zeros_like(blocks, dtype=torch.bool).scatter_(
+      -1, chosen.indices, chosen.values > -torch.inf
+    )
+    candidates = keep.repeat_interleave(size, dim=-1)[..., :rows]
+  elif candidates is not None:
+    scores = scores.masked_fill(~candidates, -torch.inf)
+  positions = scores.topk(min(rows, args["index_topk"]), dim=-1).indices.sort(dim=-1).values
+  return torch.where(positions < visible, positions + offset, -1).int(), candidates
+
+
+def _window_indices(win: int, start: int, queries: int, device: torch.device) -> torch.Tensor:
+  if start:
+    slots = (torch.arange(win, device=device) + start + 1) % win
+    return torch.where(slots <= start, slots, -1).int().unsqueeze(0)
+  last = torch.arange(queries, device=device).unsqueeze(-1)
+  slots = (last + 1 - win).clamp_min(0) + torch.arange(min(win, queries), device=device)
+  return torch.where(slots <= last, slots, -1).int()
+
+
+def _step(
+  args: dict,
+  layers: list[dict],
+  windows: torch.Tensor,
+  banks: dict[int, _Bank],
+  start: int,
+  queries: int,
+  row_bytes: int,
+) -> dict:
+  _, batch, win, width = windows.shape
+  end = start + queries
+  slot = (end - 1) % win
+  window = _window_indices(win, start, queries, windows.device).expand(batch, -1, -1)
+  lengths = torch.arange(start + 1, end + 1, device=windows.device).unsqueeze(-1)
+  kv_owner = index_owner = candidate_owner = None
+  bank = positions = candidates = None
+  rows = []
+  for i, layer in enumerate(layers):
+    local = windows.new_empty(batch, queries, width)
+    if start:
+      windows[i, :, slot] = local.squeeze(1)
+      local = windows[i]
+    elif queries <= win:
+      windows[i, :, :queries] = local
+    else:
+      windows[i] = local[:, -win:].roll(end % win, dims=1)
+
+    indices = window
+    written = packed = pending = 0
+    mask = None
+    if i in banks:
+      bank = banks[i]
+      kv_owner = i
+      written = bank.append(windows.new_empty(batch, queries, width), start)
+      packed = batch * bank.rows * row_bytes
+      pending = bank.pending
+    if bank is not None:
+      if i in args["index_source_layers"]:
+        index_owner = i
+        produce = i == args["candidate_source_layer"]
+        positions, candidates = _index(
+          args,
+          bank.keys[:, : bank.rows],
+          queries,
+          lengths // bank.ratio,
+          local.size(1),
+          produce,
+          candidates,
+        )
+        if produce:
+          candidate_owner = i
+        mask = candidates
+      if positions is None:
+        raise ValueError(f"layer {i} reads missing Top-K positions")
+      local = torch.cat((local, bank.main[:, : bank.rows]), dim=1)
+      indices = torch.cat((indices, positions), dim=-1)
+    source = candidate_owner if mask is not None else None
+    actual = kv_owner, index_owner, source
+    if actual != (layer["kv_source"], layer["index_source"], layer["candidate_source"]):
+      raise ValueError(f"layer {i} reads unexpected cache sources {actual}")
+    rows.append(
+      {
+        "layer": i,
+        "kv_source": kv_owner,
+        "index_source": index_owner,
+        "candidate_source": source,
+        "global_rows": bank.rows if bank is not None else 0,
+        "written_rows": written,
+        "pending": pending,
+        "packed_global_bytes": packed,
+        "window_slot": slot,
+        "kv_shape": list(local.shape),
+        "indices_shape": list(indices.shape),
+        "candidate_shape": list(mask.shape) if mask is not None else None,
+      }
+    )
+  return {
+    "layers": rows,
+    "packed_global_bytes": sum(row["packed_global_bytes"] for row in rows),
+    "partial_bytes": sum(
+      b.values[:, : b.pending].nbytes + b.scores[:, : b.pending].nbytes for b in banks.values()
+    ),
+  }
+
+
+def replay_attention(args: dict, *, prefix_length: int, capacity: int, batch_size: int = 1) -> dict:
+  """Replay cache writes and sparse input shapes for prefill plus one ordinary decode token.
+
+  Uses flat inference arguments. Capacity is per sequence, with all batch slots
+  occupied. Only compare_configs checks provenance of the original files.
+  """
+  if (
+    any(type(n) is not int or n <= 0 for n in (prefix_length, capacity, batch_size))
+    or prefix_length >= capacity
+  ):
+    raise ValueError("expected positive batch_size and 0 < prefix_length < capacity")
+  schedule = attention_schedule(args)
+  for key, value in (
+    ("window_size", 128),
+    ("head_dim", 512),
+    ("index_head_dim", 128),
+    ("index_n_heads", 32),
+    ("index_topk", 512),
+    ("candidate_topk_blocks", 2048),
+    ("candidate_block_size", 8),
+  ):
+    if type(args.get(key)) is not int or args[key] != value:
+      raise ValueError(f"inference/config.json#/{key}: expected {value}")
+  width, index_width = args["head_dim"], args["index_head_dim"]
+  layers = schedule["layers"][: args["n_layers"]]
+  windows = torch.empty(
+    len(schedule["layers"]),
+    batch_size,
+    args["window_size"],
+    width,
+    dtype=torch.bfloat16,
+    device="meta",
+  )
+  banks = {
+    i: _Bank(batch_size, capacity, args["compress_ratios"][i], width, index_width)
+    for i in args["kv_source_layers"]
+  }
+  # FP4 pairs plus one one-byte scale per 16 main or 32 index elements.
+  main_bytes = width // 2 + width // 16
+  index_bytes = index_width // 2 + index_width // 32
+  row_bytes = main_bytes + index_bytes
+  rate = sum(row_bytes // b.ratio for b in banks.values())
+  prefill = _step(args, layers, windows, banks, 0, prefix_length, row_bytes)
+  decode = _step(args, layers, windows, banks, prefix_length, 1, row_bytes)
+  return {
+    "prefix_length": prefix_length,
+    "capacity": capacity,
+    "batch_size": batch_size,
+    "packed": {
+      "main_row_bytes": main_bytes,
+      "index_row_bytes": index_bytes,
+      "bytes_per_token": rate,
+      "published_bytes_per_token": 890,
+      "difference": rate - 890,
+    },
+    "allocated_bytes": {
+      "backbone_windows": windows[: len(layers)].nbytes,
+      "draft_windows": windows[len(layers) :].nbytes,
+      "main": sum(b.main.nbytes for b in banks.values()),
+      "index": sum(b.keys.nbytes for b in banks.values()),
+      "compressor": sum(b.values.nbytes + b.scores.nbytes for b in banks.values()),
+    },
+    "prefill": prefill,
+    "decode": decode,
+  }

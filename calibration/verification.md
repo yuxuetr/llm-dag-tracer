@@ -2507,3 +2507,96 @@ deletions and 12 individual producer deletions. A separate built-in
 4 and 128. It was rejected as V4.1 and retained its native layout.
 The schedule describes the static connections. It does not establish
 the execution frequency of any block.
+
+## P95 DeepSeek-V4.1-Flash component checks
+
+### T306 shared attention cache
+
+A byte estimate per attention layer would repeatedly charge the same
+cache. Instead follow the four owners through a prefill and a single
+decode step on meta tensors. Carry incomplete groups between calls,
+share the active bank, positions and candidate mask across layers, and
+reset those references for each forward. Use projected inputs to isolate
+the cache and index paths. Compare the backing tensors with independent
+row counts and packed widths. Keep the three allocated draft windows
+outside the 40-layer ordinary forward.
+
+The [report, §2.4.4](https://arxiv.org/pdf/2609.19969v1) describes the
+main KV format. At the [T304 revision](#t304-results), inspect
+`Compressor`, `Attention._compress_kv`, `Indexer`, and these two files
+as text only.
+
+| Inference file | SHA-256 | Relevant behavior |
+| --- | --- | --- |
+| [kernel.py](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L184) | `1236c3507019ed176f5dba5e04bcea58867cf654818c6cf138ed4845398c2455` | `fp4_act_quant` writes dequantized values back in place |
+| [generate.py](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/generate.py#L118) | `8668d67f7d108e32b90d50cb0d8606889ceb2219bfe95741d84e22f70768e9f0` | BF16 default, prompt followed by single-token steps |
+
+Require explicit sequence capacity. Exercise odd and even group boundaries,
+window rollover, sparse selection limits and distinct batch sizes. Keep
+the paper rate separate from occupied rows, reserved buffer capacity
+and the two FP32 workspaces for each ratio-two compressor.
+
+For one global entry, the main FP4 vector uses 512 / 2 + 512 / 16 =
+288 bytes, including E4M3 scales. Its FP4 index key uses 128 / 2 +
+128 / 32 = 68 bytes, including E8M0 scales. Three owners emit every
+second token and one emits every token. The average is
+`(3 / 2 + 1) × (288 + 68) = 890` bytes per token per sequence, with
+zero difference from the [published rate](https://arxiv.org/pdf/2609.19969v1).
+At length `L` the exact packed bytes are `356 × (3 × floor(L / 2) + L)`.
+An odd length also leaves three unpooled pairs of 512-element FP32
+vectors, or 12,288 live bytes per sequence.
+
+The [example](../README.md#compare-deepseek-v41-flash-configs-offline)
+uses one batch slot, capacity 128 and prefix 127. Packed global occupancy
+moves from 112,496 to 113,920 bytes, and pending state from 12,288 to
+zero. The meta allocations stay fixed in both modes.
+
+| Reserved cache buffers | Bytes |
+| --- | ---: |
+| Main BF16 | 327,680 |
+| Index BF16 | 81,920 |
+| 40 backbone windows | 5,242,880 |
+| Three draft windows unused in ordinary decode | 393,216 |
+| Compressor values and scores, FP32 | 24,576 |
+
+Do not add the hypothetical packed bytes to the reserved buffers.
+These counts exclude temporary tensors, rotary tables and allocator overhead.
+The local replay starts after projection and ends at the KV and index
+inputs to sparse attention. It follows the reference loop over all 40
+backbone blocks in each mode. No fused GPU kernel, quantization error,
+numerical logits or optimized prefill execution was tested.
+
+Run `HF_HUB_OFFLINE=1 python -m pytest -q tests/test_deepseek_v41.py`
+in each environment. The controls include 1, 2, 8, 13, 127, 128, 129,
+513 and 1,025 tokens, with a separate CPU check of causal visibility,
+ring order, newest-block inclusion and candidate reuse. Independent
+checks rejected duplicate charges and a dropped partial group.
+Additional meta replays at capacity 1,048,576 used prefixes 16,385
+and 1,048,575. The last decode reached 933,232,640 logical packed
+bytes. These were shape calculations, without allocating that payload.
+
+Additional CPU controls compared 384 prompt windows and 383 decode
+windows with the last 128 chronological token IDs. Two small indexers
+were checked against independent sorting over the allowed positions
+for 2,080 visible lengths (all prefixes of widths 1 through 64).
+The first selected the newest block plus the best two earlier blocks
+of four. The second reversed the score order inside that candidate
+set. Both agreed on every selected position. A dispatch check at
+prefixes 1, 13, 127, 128, 129 and 16,385 found only meta tensor
+outputs in the replay.
+
+Both environments imported the new modules directly from an offline
+wheel built with `uv build --offline --wheel` and reproduced the
+[README example](../README.md#compare-deepseek-v41-flash-configs-offline).
+A targeted rerun using `tests/generative_cohort.py::batch` preserved the
+P93 failure stages of all six unresolved inputs. The R1, V2, V2-Lite
+and V3 full inventories passed with byte-identical reports in each
+respective environment. V4.1 remains unsupported in the native mapping.
+This targeted check does not replace the full P103 cohort replay.
+
+At T306, `HF_HUB_OFFLINE=1 python tests/check_warnings.py -q -rs`
+passed 761 tests on each P93 environment, including 49 V4.1 tests.
+The same 19 reviewed warnings came from the same eight tests after
+sorting tensor names. Both Pyright runs covered 28 files. Ruff lint
+and formatting passed on 52 files. The public GraphIR and Model
+Evidence formats are unchanged.

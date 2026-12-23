@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 
 import pytest
+import torch
 from generative_cohort import load_pins
 
 from llm_dag_tracer import deepseek_v41
+from llm_dag_tracer import deepseek_v41_attention as attention
 
 SNAPSHOT = Path(__file__).parent / "fixtures/upstream/deepseek-v41-flash"
 ROOT = (SNAPSHOT / "config.json").read_bytes()
@@ -247,3 +249,127 @@ def test_deepseek_v4_has_43_backbone_layers_and_no_csa2_schedule():
   with pytest.raises(ValueError, match="n_layers"):
     deepseek_v41.attention_schedule(v4.to_dict())
   assert len(v4.layer_types) == 43
+
+
+def check_cache_step(step, length, batch):
+  # Independent release groups, separate from schedule reconstruction and tensor sizes.
+  assert len(step["layers"]) == 40
+  assert step["packed_global_bytes"] == batch * (3 * (length // 2) + length) * 356
+  assert step["partial_bytes"] == batch * 3 * (length % 2) * 2 * 512 * 4
+  for i, row in enumerate(step["layers"]):
+    owner = None if i < 2 else min(20, 2 + 6 * ((i - 2) // 6))
+    source = owner if i < 20 else i - i % 4
+    groups = 0 if i < 2 else length // 2 if i < 20 else length
+    assert row["kv_source"] == owner
+    assert row["index_source"] == source
+    assert row["candidate_source"] == (20 if i in (20, 24, 28, 32, 36) else None)
+    assert row["global_rows"] == groups
+    assert row["packed_global_bytes"] == (batch * groups * 356 if i == owner else 0)
+    assert row["pending"] == (length % 2 if i in (2, 8, 14) else 0)
+
+
+@pytest.mark.parametrize("prefix", [1, 2, 8, 13, 127, 128, 129, 513, 1025])
+def test_cache_replay_uses_shared_rows_and_carries_odd_groups(prefix):
+  result = attention.replay_attention(
+    json.loads(INFERENCE), prefix_length=prefix, capacity=1031, batch_size=2
+  )
+  assert result["packed"] == {
+    "main_row_bytes": 288,
+    "index_row_bytes": 68,
+    "bytes_per_token": 890,
+    "published_bytes_per_token": 890,
+    "difference": 0,
+  }
+  assert result["allocated_bytes"] == {
+    "backbone_windows": 40 * 2 * 128 * 512 * 2,
+    "draft_windows": 3 * 2 * 128 * 512 * 2,
+    "main": 2 * (3 * 515 + 1031) * 512 * 2,
+    "index": 2 * (3 * 515 + 1031) * 128 * 2,
+    "compressor": 3 * 2 * 2 * 2 * 512 * 4,
+  }
+  for phase, length in [("prefill", prefix), ("decode", prefix + 1)]:
+    step = result[phase]
+    check_cache_step(step, length, 2)
+    for row in step["layers"]:
+      n = row["global_rows"]
+      queries = length if phase == "prefill" else 1
+      local = length if phase == "prefill" else 128
+      assert row["kv_shape"] == [2, local + n, 512]
+      assert row["indices_shape"] == [2, queries, min(local, 128) + min(n, 512)]
+      assert row["window_slot"] == (length - 1) % 128
+      writes = 0
+      if row["layer"] in (2, 8, 14, 20):
+        writes = n if phase == "prefill" else int(length % 2 == 0 or row["layer"] == 20)
+      assert row["written_rows"] == writes
+      assert row["candidate_shape"] == (
+        [2, queries, length] if row["candidate_source"] == 20 else None
+      )
+
+
+def test_cache_oracle_rejects_consumer_charges_and_dropped_pending_state():
+  step = attention.replay_attention(json.loads(INFERENCE), prefix_length=127, capacity=128)[
+    "prefill"
+  ]
+  check_cache_step(step, 127, 1)
+  step["layers"][3]["packed_global_bytes"] = step["layers"][2]["packed_global_bytes"]
+  with pytest.raises(AssertionError):
+    check_cache_step(step, 127, 1)
+  step["layers"][3]["packed_global_bytes"] = 0
+  step["layers"][8]["pending"] = 0
+  with pytest.raises(AssertionError):
+    check_cache_step(step, 127, 1)
+
+
+@pytest.mark.parametrize(
+  ("prefix", "capacity", "batch"), [(0, 8, 1), (1, 1, 1), (13, 8, 1), (2, 8, 0), (True, 8, 1)]
+)
+def test_invalid_cache_extent(prefix, capacity, batch):
+  with pytest.raises(ValueError, match="capacity"):
+    attention.replay_attention(
+      json.loads(INFERENCE), prefix_length=prefix, capacity=capacity, batch_size=batch
+    )
+
+
+def test_cache_requires_all_reviewed_dimensions():
+  args = json.loads(INFERENCE)
+  del args["index_head_dim"]
+  with pytest.raises(ValueError, match="index_head_dim"):
+    attention.replay_attention(args, prefix_length=8, capacity=9)
+  args["index_head_dim"] = 64
+  with pytest.raises(ValueError, match="index_head_dim"):
+    attention.replay_attention(args, prefix_length=8, capacity=9)
+
+
+def test_causal_selection_keeps_newest_block_and_reindex_uses_mask():
+  # Three queries with one, three and five visible rows. The newest block
+  # must survive even when every older block has a higher score.
+  args = {"index_topk": 3, "candidate_block_size": 2, "candidate_topk_blocks": 2}
+  scores = torch.tensor([[[9.0, 8.0, 7.0, 6.0, 5.0]]]).expand(1, 3, 5)
+  visible = torch.tensor([[1], [3], [5]])
+  selected, mask = attention._select_positions(args, scores, visible, 8, True, None)
+  assert mask is not None
+  assert mask.tolist() == [
+    [
+      [True, True, False, False, False],
+      [True, True, True, True, False],
+      [True, True, False, False, True],
+    ]
+  ]
+  assert selected.tolist() == [[[8, -1, -1], [8, 9, 10], [8, 9, 10]]]
+  selected, _ = attention._select_positions(args, scores.flip(-1), visible, 8, False, mask)
+  assert selected.tolist() == [[[8, -1, -1], [8, 9, 10], [8, 9, 12]]]
+
+
+def test_window_indices_are_causal_and_wrap_in_age_order():
+  cpu = torch.device("cpu")
+  assert attention._window_indices(4, 0, 6, cpu).tolist() == [
+    [0, -1, -1, -1],
+    [0, 1, -1, -1],
+    [0, 1, 2, -1],
+    [0, 1, 2, 3],
+    [1, 2, 3, 4],
+    [2, 3, 4, 5],
+  ]
+  assert attention._window_indices(4, 1, 1, cpu).tolist() == [[-1, -1, 0, 1]]
+  assert attention._window_indices(4, 3, 1, cpu).tolist() == [[0, 1, 2, 3]]
+  assert attention._window_indices(4, 4, 1, cpu).tolist() == [[1, 2, 3, 0]]

@@ -581,6 +581,7 @@ pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/tracer.py src/llm_dag_tracer/repo_probe.py tests/test_repo_probe.py \
   src/llm_dag_tracer/semantics.py tests/test_semantics.py \
   src/llm_dag_tracer/deepseek_v41.py tests/test_deepseek_v41.py \
+  src/llm_dag_tracer/deepseek_v41_attention.py \
   src/llm_dag_tracer/lerobot_loader.py tests/test_lerobot_vla.py \
   tests/generation_components.py tests/generative_cohort.py \
   tests/test_generative_cohort.py tests/evidence_mutations.py \
@@ -661,6 +662,27 @@ component, compression ratio, role and supplying layers. Other pairs return
 call `llm_dag_tracer.deepseek_v41.attention_schedule(flat_args)` on its
 parsed object. This structural check raises `ValueError` on an invalid
 layout. It cannot establish file identity.
+
+After checking the pair, replay the shared attention cache for a prompt
+and one decode step. The example fills the last available sequence slot.
+
+```python
+import json
+from llm_dag_tracer.deepseek_v41_attention import replay_attention
+
+args = json.loads((snapshot / "inference/config.json").read_bytes())
+cache = replay_attention(args, prefix_length=127, capacity=128)
+print(cache["packed"])
+print(cache["allocated_bytes"])
+for mode in ("prefill", "decode"):
+  print(mode, cache[mode]["packed_global_bytes"], cache[mode]["partial_bytes"])
+```
+
+This [component replay](calibration/verification.md#t306-shared-attention-cache)
+starts with projected meta tensors. It distinguishes the packed global
+KV rate from the BF16 cache buffers, FP32 compressor state and local
+windows. Per-layer shapes end at the inputs to sparse attention.
+No GPU kernels, learned values or checkpoint payloads are used.
 
 ### CLI and live calibration
 

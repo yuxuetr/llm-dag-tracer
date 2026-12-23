@@ -1,8 +1,10 @@
 # TODOs: llm-dag-tracer
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
-generative model verification, then completeness and breadth. The active
-plan starts at [P57](#p57--audit-generative-model-declarations).
+generative model verification, then completeness and breadth. [P57](#p57--audit-generative-model-declarations)
+through P67 completed 12/12 tasks. The [first expansion](calibration/verification.md#generative-cohort-first-expansion)
+reached 44/100 non-gated generative candidates. Five of 20 additional
+cases remain unavailable for verification, including one gated repository.
 
 ## v0.1: Core Meta-Tracer, Graph IR & Model Explorer Export (Completed)
 
@@ -1141,9 +1143,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P67 — Qualify both readers and framework builds
 
-**Progress** — **0/1 engine tasks complete** (T276).
+**Progress** — **1/1 engine tasks complete** (T276).
 
-- [ ] **T276** *(TODO)* T275. Replay the original cohort and additions in both environments. Verify native and Python readers, document per-field differences and remaining gaps, and check old documents. No publication.
+- [x] **T276** *(DONE)* T275. Replay the original cohort and additions in both environments. Verify native and Python readers, document per-field differences and remaining gaps, and check old documents. No publication. — Both builds passed 595 Python and 84 Rust CLI tests, with 19 reviewed Python warnings. Each validated 47 documents and reproduced all 32 P62 reports. The same ten measurement differences remain. [Results and limitations](calibration/verification.md#p67-reader-comparison).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -998,7 +998,7 @@ remain outside this plan.
 
 ## P53 — Bind evidence to one repository revision
 
-**Progress** — **0/2 engine tasks complete** (T258–T259).
+**Progress** — **1/2 engine tasks complete** (T258–T259).
 
 ### Design for the current version
 
@@ -1010,7 +1010,7 @@ default branch. Use the existing request scope for a single resolution per
 repository. The aggregate header API only serves main. Do not use it for a
 pinned request. Test identity independently on actual cached snapshots.
 
-- [ ] **T258** *(TODO)* Bind discovery, config, manifests and single or sharded metadata to the same resolved Hub commit. Exercise a moving ref, separate requests and unresolved/local inputs. Retain adapter isolation.
+- [x] **T258** *(DONE)* Bind discovery, config, manifests and single or sharded metadata to the same resolved Hub commit. Exercise a moving ref, separate requests and unresolved/local inputs. Retain adapter isolation. — Both moving-ref controls failed before the fix. Both builds passed 139 config and repository tests. Pinned requests bypass the main-only aggregate endpoint.
 - [ ] **T259** *(TODO)* Replay cached generative model snapshots through native export and strict source verification on both builds. Check revision, repository and byte mutations. Keep absent, archived and captured identities distinct.
 
 ## P54 — Verify checkpoint geometry without weight payloads

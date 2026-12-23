@@ -1274,9 +1274,9 @@ downstream policy, classic networks, remote snapshots or weight payloads.
 
 ## P82 — Enforce the second mutation baseline
 
-**Progress** — **0/1 engine tasks complete** (T292).
+**Progress** — **1/1 engine tasks complete** (T292).
 
-- [ ] **T292** *(TODO)* T289–T291. Replace the manual P77 expansion count with a repeatable offline scoring command. Bind each captured report to its pinned config. Retain unavailable candidates, test lost coverage and fail on regressions without diluting the first gate.
+- [x] **T292** *(DONE)* T289–T291. Replace the manual P77 expansion count with a repeatable offline scoring command. Bind each captured report to its pinned config. Retain unavailable candidates, test lost coverage and fail on regressions without diluting the first gate. — Nine tests passed per build. The second gate passed 583 comparable fields and rejected the old 50-report batch. The original 454-field gate was unchanged. [Commands](calibration/verification.md#p82-expansion-mutation-gate).
 
 ## P83 — Requalify both builds
 

@@ -1231,7 +1231,7 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P78 — Preserve exact config numbers across native export
 
-**Progress** — **0/1 engine tasks complete** (T288).
+**Progress** — **1/1 engine tasks complete** (T288).
 
 ### Design for the current version
 
@@ -1252,7 +1252,7 @@ gate independent of the new cohort. Record measured outcomes and remaining
 limitations in [verification](calibration/verification.md). No changes to
 downstream policy, classic networks, remote snapshots or weight payloads.
 
-- [ ] **T288** *(TODO)* T287. Reproduce StarCoder2 3B's rotary error through native JSON ingestion and export. Preserve adjacent binary64 values without tolerance. Check the pinned two-mode report and native readers.
+- [x] **T288** *(DONE)* T287. Reproduce StarCoder2 3B's rotary error through native JSON ingestion and export. Preserve adjacent binary64 values without tolerance. Check the pinned two-mode report and native readers. — Both builds passed 26 native evidence tests and strict StarCoder2 3B replay. Adjacent rotary values still conflict. [Results](calibration/verification.md#p78-native-numeric-fidelity).
 
 ## P79 — Reconcile Granite hybrid schedules
 

@@ -20,6 +20,21 @@ def test_locked_batch_excludes_previous_snapshots():
     load_pins([{**pins[0], "revision": "main"}])
 
 
+def test_expansion_adds_56_distinct_public_causal_configs():
+  previous = list((SOURCES | T5_VARIANTS | SPEECH_CONFIGS).values())
+  previous.extend((p["repo"], p["revision"], p["sha256"]) for p in load_pins())
+  extra = load_pins(expansion=True)
+  assert len(extra) == 56
+  assert {p["repo"] for p in extra}.isdisjoint(r for r, _, _ in previous)
+  assert {p["sha256"] for p in extra}.isdisjoint(d for _, _, d in previous)
+  assert all(not p.get("skip") and p["architecture"].endswith("ForCausalLM") for p in extra)
+  assert len({p["family"] for p in extra}) == 28
+  with pytest.raises(ValueError, match="duplicate digest"):
+    load_pins([extra[0], dict(extra[1], sha256=extra[0]["sha256"])])
+  with pytest.raises(ValueError, match="duplicate repo"):
+    load_pins([extra[0], dict(extra[1], repo=extra[0]["repo"])])
+
+
 def test_batch_preserves_failures(tmp_path):
   raw = json.dumps({"model_type": "unknown_family", "architectures": ["TestForCausalLM"]}).encode()
   pin = {

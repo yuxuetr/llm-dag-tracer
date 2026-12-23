@@ -1638,3 +1638,55 @@ and both original paired mutation counts remained unchanged. Across these
 and zero missed single-field changes. There were 294 undeclared positions.
 This is a controlled comparator experiment and provides no accuracy estimate
 for unrelated models or unconstrained declarations.
+
+## P73 generative cohort
+
+The [second manifest](../tests/fixtures/generative-expansion.json) adds 56
+causal language models in 28 families. Together with the [first expansion](#generative-cohort-first-expansion)
+this reaches 100 non-gated generative candidates across 53 model types
+(25 original + 19 + 56). The original tasks have different verification
+scopes. The two new batches alone produced 65 strict passes from 75
+non-gated inputs. The gated repository remains a separate skip.
+
+Screening used public Hub metadata and config.json only, without credentials.
+The first 56 eligible distinct digests were locked before tracing. The
+64 inspected repositories included a duplicate Mistral-7B-v0.3 configuration
+and seven later entries beyond the cutoff. The new test guards against
+duplicate repositories and digests across all three sets. To replay, point
+HF_HUB_CACHE at an offline cache with the pinned snapshots and matching
+refs/main. Use a new output directory per build.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/generative_cohort.py "$BIN" "$OUT/reports" --expansion > "$OUT/result.json"
+```
+
+Both builds returned 1. Every candidate had a matching revision and raw
+digest available. Passing reports required the declared task class, captured
+identity, strict eight-token prefill and single-token decode after 13 tokens,
+plus native validation. No code or weights from the model repositories ran.
+
+| Causal LM family | Passed per family | Failed per family | Unsupported per family |
+| --- | ---: | ---: | ---: |
+| llama, qwen2 | 6 | 0 | 0 |
+| qwen3 | 5 | 0 | 0 |
+| mamba | 4 | 0 | 0 |
+| lfm2, phi3 | 3 | 0 | 0 |
+| granite, mistral, olmo2, qwen3_moe | 2 | 0 | 0 |
+| bamba, deepseek_v2, deepseek_v32, falcon, falcon_mamba, granitemoe, mixtral, nemotron_h, olmo, olmo3, olmoe, phi, qwen2_moe, smollm3 | 1 | 0 | 0 |
+| starcoder2 | 1 | 2 | 0 |
+| granitemoehybrid | 0 | 2 | 0 |
+| phimoe | 0 | 1 | 0 |
+| openelm | 0 | 0 | 1 |
+| **All 56** | **50** | **5** | **1** |
+
+Granite 4.0 H Tiny failed the layer schedule check and Micro encountered
+a zero local-expert count. StarCoder2 3B failed the rotary base comparison
+and 7B the activation comparison. Phi-3.5 MoE declared PhiMoEForCausalLM,
+which did not resolve to the exact built-in class. OpenELM had no built-in
+configuration mapping. Keep these as distinct unresolved cases.
+
+The Python and Rust readers agreed on all 50 decode profiles. Comparing
+the builds with evidence_drift.py found eight measurement differences,
+all traced and expanded activation bytes in both modes for DeepSeek-V3.2
+and NVIDIA-Nemotron-Nano-9B-v2. No unexpected changes, lost or gained
+reports were observed. Operator coverage remains a separate question.

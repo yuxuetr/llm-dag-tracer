@@ -17,13 +17,15 @@ from llm_dag_tracer import trace_model
 from llm_dag_tracer.verify import evaluate, verify_sources
 
 
-def load_pins(pins: list[dict] | None = None) -> list[dict]:
+def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> list[dict]:
   if pins is None:
-    path = Path(__file__).parent / "fixtures" / "generative-pins.json"
+    filename = "generative-expansion.json" if expansion else "generative-pins.json"
+    path = Path(__file__).parent / "fixtures" / filename
     pins = json.loads(path.read_bytes())
   if not isinstance(pins, list) or not pins:
     raise ValueError("expected a nonempty list of snapshots")
-  seen = set()
+  repos = set()
+  digests = set()
   for pin in pins:
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", pin["repo"]):
       raise ValueError("invalid repository")
@@ -31,10 +33,13 @@ def load_pins(pins: list[dict] | None = None) -> list[dict]:
       raise ValueError("invalid revision")
     if not re.fullmatch("[0-9a-f]{64}", pin["sha256"]):
       raise ValueError("invalid digest")
-    key = pin["repo"], pin["revision"]
-    if key in seen:
-      raise ValueError("duplicate snapshot")
-    seen.add(key)
+    # Report filenames contain the repository but omit the revision.
+    if pin["repo"] in repos:
+      raise ValueError("duplicate repository")
+    if pin["sha256"] in digests:
+      raise ValueError("duplicate digest")
+    repos.add(pin["repo"])
+    digests.add(pin["sha256"])
   return pins
 
 
@@ -106,7 +111,17 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
 if __name__ == "__main__":
   if not HF_HUB_OFFLINE:
     raise SystemExit("set HF_HUB_OFFLINE=1")
-  rows = batch(load_pins(), Path(HF_HUB_CACHE), Path(sys.argv[1]), Path(sys.argv[2]))
+  if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--expansion"]):
+    raise SystemExit("expected binary, output directory and optional --expansion")
+  pins = load_pins(expansion=bool(sys.argv[3:]))
+  rows = batch(pins, Path(HF_HUB_CACHE), Path(sys.argv[1]), Path(sys.argv[2]))
   counts = Counter(row["status"] for row in rows)
-  print(json.dumps({"total": len(rows), "counts": counts, "rows": rows}, sort_keys=True))
-  raise SystemExit(int(bool(counts["missing"] or counts["failed"])))
+  by_family = {}
+  for row in rows:
+    by_family.setdefault(row["family"], Counter())[row["status"]] += 1
+  print(
+    json.dumps(
+      {"total": len(rows), "counts": counts, "by_family": by_family, "rows": rows}, sort_keys=True
+    )
+  )
+  raise SystemExit(int(counts["passed"] != len(rows)))

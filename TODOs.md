@@ -1129,9 +1129,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P65 — Broaden the pinned cohort
 
-**Progress** — **0/1 engine tasks complete** (T274).
+**Progress** — **1/1 engine tasks complete** (T274).
 
-- [ ] **T274** *(TODO)* T271–T273. Count distinct revision-pinned public generative configurations by architecture and task. Work toward 100 configs in batches, retaining every missing, failed, unsupported or skipped sample in the denominator. Keep synthetic fixtures separate.
+- [x] **T274** *(DONE)* T271–T273. Count distinct revision-pinned public generative configurations by architecture and task. Work toward 100 configs in batches, retaining every missing, failed, unsupported or skipped sample in the denominator. Keep synthetic fixtures separate. — First batch recorded 44 non-gated generative candidates across 35 families toward 100. Both builds passed 15 of the 20 additional cases and 129 unit tests. Batch exits remain nonzero. [Breakdown](calibration/verification.md#generative-cohort-first-expansion).
 
 ## P66 — Measure mutation detection
 

@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-Start [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T304**. Verify new architectures from papers, first-party code
+Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
+with **T305**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1408,7 +1408,7 @@ load weight payloads, execute remote model code or change downstream rules.
 
 ## P94 — Verify DeepSeek-V4.1-Flash from official sources
 
-**Progress** — **0/2 engine tasks complete** (T304–T305). **P0**
+**Progress** — **1/2 engine tasks complete** (T304–T305). **P0**
 
 ### Design for the current version
 
@@ -1445,7 +1445,7 @@ keep missing evidence unknown. Record the commands, observed scope and
 remaining gaps in [calibration](calibration/verification.md). Take the
 next independent task if an input is unavailable. Leave blocked work open.
 
-- [ ] **T304** *(TODO)* T303. Add a callable, documented offline comparison of the two V4.1 configs without AutoConfig. Bind the exact revision and both digests. Map nested text and vision keys to `ModelArgs`, including head dimensions, YaRN, routing, quantization and draft settings. Reject a mixed revision and a conflicting alias. Keep model dtype, kernel dtype and expert storage distinct.
+- [x] **T304** *(DONE)* T303. Add a callable, documented offline comparison of the two V4.1 configs without AutoConfig. Bind the exact revision and both digests. Map nested text and vision keys to `ModelArgs`, including head dimensions, YaRN, routing, quantization and draft settings. Reject a mixed revision and a conflicting alias. Keep model dtype, kernel dtype and expert storage distinct. — All 64 supplied arguments matched. Separate edits and omissions on either side gave conflict and unknown. Both builds passed 410 checks. See [T304](calibration/verification.md#t304-results).
 - [ ] **T305** *(TODO)* T304. Validate the ordered compression schedule against `Transformer.__init__` and `Attention`. Verify the [causal encoder-decoder][v41-card] split (20 + 20), three additional draft entries and a separate 32-layer vision tower. Derive the CSA2 Full, Reindex and Reuse roles for compressed layers from KV owners `[2, 8, 14, 20]`, eight index sources and candidate source 20. Keep the two initial window-only layers distinct. Reject a dropped draft entry, a same-length swap, duplicate sources and reads before a producer. Include a DeepSeek-V4 control.
 
 ## P95 — Trace the V4.1 backbone, vision path and DSpark

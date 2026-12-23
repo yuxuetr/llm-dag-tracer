@@ -911,7 +911,7 @@ inputs separate. No weights, remote code, new schema or new dependency.
 
 ## P48 — Reconcile component and parent measurements
 
-**Progress** — **1/2 engine tasks complete** (T254–T255).
+**Progress** — **2/2 engine tasks complete** (T254–T255).
 
 ### Design for the current version
 
@@ -924,7 +924,7 @@ below the traced count. Check comparable counters without requiring
 optional measurements. Leave existing wire formats unchanged.
 
 - [x] **T254** *(DONE)* T253. Reconcile Qwen2-Audio towers, projector, token table and head. Exercise tied and untied controls, omissions and compensated role errors. Retain Whisper and VL checks. — Both builds passed 123 verifier tests and both native speech replays. All 8,397,094,912 parent parameters were accounted for. A standalone tied head differed from the actual parent by 639,107,072 parameters.
-- [ ] **T255** *(TODO)* T254. Check traced versus expanded FLOPs for folded and unfolded traces. Verify negative and partial cases, both full test suites, warning origins, native replay, compatibility and cross-build drift.
+- [x] **T255** *(DONE)* T254. Check traced versus expanded FLOPs for folded and unfolded traces. Verify negative and partial cases, both full test suites, warning origins, native replay, compatibility and cross-build drift. — Both builds passed 509 tests, the same 19 reviewed warnings, Pyright on 13 files and 54 CLI controls each. Rust passed 84 CLI and 25 pure evidence tests. All 64 reports validated, retaining the 60 original files byte for byte with ten expected cross-build differences.
 
 ## P49 — Expand strict Atlas checks by task
 

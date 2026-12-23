@@ -1959,3 +1959,15 @@ modes one representable step apart produce a conflict. This does not
 establish arbitrary decimal precision. Each build passed 26 native
 evidence tests and strict replay. The Python and native readers agreed
 on the new decode profile alongside the original 32 reports.
+
+## P79 Granite schedule
+
+Run `python -m pytest -q tests/test_verify.py -k granite_schedule` and
+the [second expansion](#p73-generative-cohort). The official Granite
+decoder chooses a Mamba layer for `linear_attention` and self-attention
+for `full_attention`. The comparison retains the original `mamba` and
+`attention` names. Both builds reproduced 40 ordered blocks on Granite
+4.0 H Tiny with full attention at zero-based indices 5, 15, 25 and 35.
+Both passed strict replay and agreed across readers. A four-block meta
+control detected a swap at indices 0 and 1, returned unknown for a
+missing type and did not extend the alias rule to Qwen3.

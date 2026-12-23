@@ -317,6 +317,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     if key == "attention_layers":
       mapping = {"global": "full_attention", "local": "sliding_attention"}
       declared = [mapping.get(x, x) for x in declared]
+    elif family == "granitemoehybrid":
+      # Transformers remaps these legacy names before selecting each Granite block.
+      mapping = {"mamba": "linear_attention", "attention": "full_attention"}
+      declared = [mapping.get(x, x) for x in declared]
     elif scope.get("model_type") == "qwen4_moe_text":
       # Qwen4MoeTextConfig.__post_init__ enables the indexer on these positions.
       declared = ["indexed_attention" if x == "full_attention" else x for x in declared]

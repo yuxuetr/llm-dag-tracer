@@ -686,6 +686,35 @@ def test_qwen35_legacy_vision_type_is_scoped_to_the_official_parent(pair):
   assert fields((cfg, doc), "vision")["model_type"]["status"] == "mismatch"
 
 
+def test_granite_schedule_preserves_legacy_declarations_and_block_order(pair):
+  import torch
+  from transformers import GraniteMoeHybridConfig, GraniteMoeHybridForCausalLM
+
+  names = ["mamba", "attention", "full_attention", "linear_attention"]
+  raw = {"model_type": "granitemoehybrid", "layer_types": names.copy()}
+  with torch.device("meta"):
+    config = GraniteMoeHybridConfig(num_hidden_layers=len(names), layer_types=names.copy())
+    model = GraniteMoeHybridForCausalLM(config)
+  observed = [
+    "linear_attention" if layer.mamba is not None else "full_attention"
+    for layer in model.model.layers
+  ]
+  assert observed == ["linear_attention", "full_attention", "full_attention", "linear_attention"]
+  _, doc = pair
+  layers = [{"type": kind, "stack": "layers", "index": i} for i, kind in enumerate(observed)]
+  doc["components"][0].update(model_type=raw["model_type"], layers=layers)
+  row = fields((raw, doc))["layer_types"]
+  assert row["status"] == "match" and row["expected"] == observed
+  assert row["declared"] == raw["layer_types"] == names
+  assert row["source"] == "/layer_types"
+  other = {**raw, "model_type": "qwen3"}
+  assert fields((other, doc))["layer_types"]["status"] == "mismatch"
+  layers[0]["type"], layers[1]["type"] = observed[1], observed[0]
+  assert fields((raw, doc))["layer_types"]["indices"] == [0, 1]
+  layers[0]["type"], layers[1]["type"] = None, observed[1]
+  assert fields((raw, doc))["layer_types"]["status"] == "unknown"
+
+
 def test_qwen4_declaration_and_effective_schedule(pair):
   from transformers import AutoConfig
 

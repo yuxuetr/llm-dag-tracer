@@ -1087,9 +1087,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P58 — Reconcile full-depth inventories
 
-**Progress** — **0/1 engine tasks complete** (T267).
+**Progress** — **1/1 engine tasks complete** (T267).
 
-- [ ] **T267** *(TODO)* T265. Compare a nonuniform sparse schedule with the official full stack by tensor name, shape, dtype, ownership and buffer persistence. Test one expert, dense exceptions and misleading schedule fields. Preserve shared embedding controls.
+- [x] **T267** *(DONE)* T265. Compare a nonuniform sparse schedule with the official full stack by tensor name, shape, dtype, ownership and buffer persistence. Test one expert, dense exceptions and misleading schedule fields. Preserve shared embedding controls. — Nine controls failed before the fix. Both builds passed 34 targeted tests. A six-layer one-expert case now counts 175,296 unique parameters instead of 230,400, with tied embeddings and buffers verified separately.
 
 ## P59 — Verify sparse routing and hybrid state
 

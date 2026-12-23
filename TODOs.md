@@ -861,7 +861,7 @@ partial numeric matches and ambiguous labels as invalid evidence.
 
 ## P46 — Keep public Model Evidence consumers compatible across v1
 
-**Progress** — **0/4 engine tasks complete** (T247–T250).
+**Progress** — **1/4 engine tasks complete** (T247–T250).
 
 ### Design for the current version
 
@@ -884,7 +884,7 @@ the checked-in 1.0 sample and fresh 1.1 exports. Exercise synthetic minor
 extensions and reject malformed inputs at the native validation boundary.
 Keep GraphIR, the 1.1.0 exporter, the wire schema and site policy unchanged.
 
-- [ ] **T247** *(TODO)* Restrict native parameter conservation to the v1 buckets. Accept additive subtotals, reject compensated deficits and retain exact counts.
+- [x] **T247** *(DONE)* Restrict native parameter conservation to the v1 buckets. Accept additive subtotals, reject compensated deficits and retain exact counts. — Both native regression tests failed before the fix. All 24 pure Rust tests passed. The CLI accepted the extra subtotal and rejected the 100-parameter deficit at the breakdown pointer.
 - [ ] **T248** *(TODO)* Resolve inherited configuration evidence and handle omitted measurements. Test the nearest source, explicit states and strict versus exploratory verification.
 - [ ] **T249** *(TODO)* Align the standalone Python and Rust decode examples on optional inventories, required width, source identity, diagnostics and FLOP conventions. Preserve large counters.
 - [ ] **T250** *(TODO)* Exercise the examples and native validator together in CI. Document and replay a third-party workflow across both framework builds, old reports, minor extensions and invalid inputs.

@@ -818,6 +818,76 @@ def test_nested_expert_sources_and_invalid_declarations():
         load_config_json(json.dumps({**raw, "text_config": {**text, key: bad}}))
 
 
+@pytest.mark.parametrize("kv_heads", [1, 2, 8, None])
+def test_attention_groups_follow_the_projection_shapes(kv_heads):
+  cfg = {
+    "model_type": "qwen3",
+    "hidden_size": 96,
+    "num_attention_heads": 8,
+    "num_key_value_heads": kv_heads,
+    "head_dim": 16,
+  }
+  prep = prepare_meta_model(cfg)
+  attn = prep.wrapper.get_submodule("m.model.layers.0.self_attn")
+  q, k = (attn.get_parameter(f"{kind}_proj.weight") for kind in ("q", "k"))
+  assert q.shape == (128, 96)
+  assert k.shape == ((kv_heads or 8) * 16, 96)
+  assert attn.num_key_value_groups == q.shape[0] // k.shape[0]
+
+
+@pytest.mark.parametrize("family", ["qwen3", "qwen3_moe", "mixtral", "llama"])
+def test_invalid_attention_groups_fail_before_folding(family):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  raw = {"model_type": family, "num_attention_heads": 8, "num_key_value_heads": 3}
+  with pytest.raises(ValueError, match="num_key_value_heads"):
+    load_config(raw)
+  cfg = tf.AutoConfig.for_model(family)
+  cfg.num_key_value_heads = cfg.num_attention_heads + 1
+  for fold in (False, True):
+    with pytest.raises(ValueError, match="num_key_value_heads"):
+      plan_layer_folding(cfg, fold)
+
+
+@pytest.mark.parametrize(
+  "key,value",
+  [
+    ("full_attention_interval", 0),
+    ("full_attention_interval", True),
+    ("linear_num_key_heads", 3),
+    ("linear_num_value_heads", 7),
+    ("linear_value_head_dim", 0),
+    ("linear_key_head_dim", -1),
+    ("linear_conv_kernel_dim", 0),
+  ],
+)
+def test_nested_linear_attention_groups(key, value):
+  text = {"linear_num_key_heads": 2, "linear_num_value_heads": 8, key: value}
+  with pytest.raises(ValueError, match=rf"text_config\.{key}"):
+    load_config({"model_type": "qwen3_5_moe", "text_config": text})
+
+
+def test_hybrid_group_validation_follows_the_active_schedule():
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.Qwen3NextConfig(num_hidden_layers=4, linear_num_key_heads=3, linear_num_value_heads=8)
+  for fold in (False, True):
+    with pytest.raises(ValueError, match="linear_num_key_heads"):
+      plan_layer_folding(cfg, fold)
+  cfg.layer_types = ["full_attention"] * 4
+  plan_layer_folding(cfg)
+  cfg.layer_types = ["linear_attention"] * 4
+  cfg.linear_num_key_heads = 2
+  cfg.num_key_value_heads = 3
+  plan_layer_folding(cfg)
+  cfg.layer_types[1] = "full_attention"
+  with pytest.raises(ValueError, match="num_key_value_heads"):
+    plan_layer_folding(cfg)
+  cfg.layer_types[1] = "sliding_attention"
+  with pytest.raises(ValueError, match="layer_types"):
+    plan_layer_folding(cfg)
+
+
 def test_invalid_schedules_and_expert_counts_fail_before_folding() -> None:
   from llm_dag_tracer.meta_loader import plan_layer_folding
 

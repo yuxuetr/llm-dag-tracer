@@ -453,9 +453,52 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
   return tuple(k for k in candidates if aliases.get(k, k) in targets)
 
 
+def _check_attention_groups(data: dict, family: str | None, prefix: str) -> None:
+  # Only apply the rule to implementations that expand KV by integer repetition.
+  hybrid = family in ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
+  if not hybrid and family not in ("llama", "mistral", "mixtral", "qwen2", "qwen3", "qwen3_moe"):
+    return
+
+  def check_ratio(total: str, groups: str) -> None:
+    n, g = data.get(total), data.get(groups)
+    if n is None or g is None:
+      return
+    if type(n) is not int or type(g) is not int or g <= 0 or n <= 0 or n % g:
+      raise ValueError(f"{prefix}{total}={n!r} must be a multiple of {prefix}{groups}={g!r}.")
+
+  if hybrid:
+    schedule = data.get("layer_types")
+    if schedule is None:
+      # The first block is linear unless every block is full. Check the actual
+      # full attention positions once Transformers has expanded the interval.
+      interval = data.get("full_attention_interval", 4)
+      if type(interval) is not int or interval <= 0:
+        raise ValueError(f"Invalid {prefix}full_attention_interval={interval!r}.")
+      schedule = ["full_attention" if interval == 1 else "linear_attention"]
+    if not isinstance(schedule, (list, tuple)) or any(
+      kind not in ("linear_attention", "full_attention") for kind in schedule
+    ):
+      raise ValueError(f"Invalid {prefix}layer_types for {family}.")
+    if "linear_attention" in schedule:
+      for key in (
+        "linear_num_key_heads",
+        "linear_num_value_heads",
+        "linear_key_head_dim",
+        "linear_value_head_dim",
+        "linear_conv_kernel_dim",
+      ):
+        if key in data and (type(data[key]) is not int or data[key] <= 0):
+          raise ValueError(f"Invalid {prefix}{key}={data[key]!r}.")
+      check_ratio("linear_num_value_heads", "linear_num_key_heads")
+    if "full_attention" not in schedule:
+      return
+  check_ratio("num_attention_heads", "num_key_value_heads")
+
+
 def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") -> None:
   aliases = getattr(cls, "attribute_map", {})
   family = getattr(cls, "model_type", None)
+  _check_attention_groups(data, family, prefix)
   if family in _FIXED_MEL_ENCODERS and "num_mel_bins" in data:
     bins = data["num_mel_bins"]
     if type(bins) is not int or bins <= 0:

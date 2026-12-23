@@ -752,6 +752,38 @@ include the seed. It uses greedy selection to expose the Markov chain
 and checks logical shapes without running quantized GPU kernels or
 predicting acceptance rates.
 
+#### Export V4.1 component evidence offline
+
+From the checkout with the Python package installed and the native
+Rust CLI built with the `cli` feature, point `TRACER_BIN` at that binary.
+Use a new output directory for each run.
+
+```bash
+HF_HUB_OFFLINE=1 python examples/verify_deepseek_v41.py out/v41 --tracer "$TRACER_BIN"
+HF_HUB_OFFLINE=1 python examples/verify_deepseek_v41.py out/v41-static --static-only
+```
+
+The [example](examples/verify_deepseek_v41.py) calls
+`llm_dag_tracer.deepseek_v41_trace.trace_release` with the original file
+bytes and their revisions. It returns a summary and GraphIR lists grouped
+by component. The script exports and validates each list with the native
+Model Evidence v1 reader. The static command needs only Python and writes
+`summary.json` without any graphs. Missing files or pin conflicts produce
+a config diagnostic and a nonzero exit.
+
+| Component | Captured inputs and outputs |
+| --- | --- |
+| `vision` | One image and expanded token embeddings to merged embeddings. Folded prefill is checked against the full 32 layers. |
+| `routing_history` | Supplied gate logits, compressed IDs and token types to selected experts, weights and pre-hash history in prefill and decode. |
+| `dspark` | Backbone boundaries to draft windows in prefill. The next call also emits IDs, logits and confidence. |
+
+Read [the limits and results](calibration/verification.md#t310-offline-v41-component-evidence)
+alongside the output. The summary preserves the source claims, unsupported
+kernels, component checks and `parent_verified: false`. The release declares
+`DeepseekV41ForCausalLM`. Each graph names the local PyTorch class that
+actually ran. Counts overlap across components. This example stays outside
+the strict Transformers cohort.
+
 ### CLI and live calibration
 
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).

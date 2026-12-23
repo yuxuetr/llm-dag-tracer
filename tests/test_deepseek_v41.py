@@ -14,6 +14,7 @@ from llm_dag_tracer import deepseek_v41_attention as attention
 from llm_dag_tracer import deepseek_v41_dspark as draft
 from llm_dag_tracer import deepseek_v41_vision as vision
 from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory, engram_history, route_experts
+from llm_dag_tracer.deepseek_v41_trace import check_component, trace_release
 
 SNAPSHOT = Path(__file__).parent / "fixtures/upstream/deepseek-v41-flash"
 ROOT = (SNAPSHOT / "config.json").read_bytes()
@@ -765,3 +766,153 @@ def test_dspark_rope_uses_adjacent_pairs_and_absolute_position():
   torch.testing.assert_close(y[..., :64], x[..., :64])
   torch.testing.assert_close(y[..., 64:], expected, atol=0.01, rtol=1e-5)
   torch.testing.assert_close(draft._rope(y, 129, True), x, atol=0.001, rtol=1e-5)
+
+
+def test_component_export_blocks_missing_mixed_or_changed_release():
+  for root, flat, rev, status in [
+    (ROOT, None, REV, "unknown"),
+    (None, INFERENCE, REV, "unknown"),
+    (ROOT, INFERENCE, "a" * 40, "conflict"),
+    (ROOT + b" ", INFERENCE, REV, "conflict"),
+  ]:
+    report, groups = trace_release(root, flat, config_revision=REV, inference_revision=rev)
+    assert report["config"]["status"] == status
+    assert not groups and report["scope"] == "config_only"
+  with pytest.raises(ValueError, match="model_type"):
+    trace_release(
+      b'{"model_type":"deepseek_v4"}', INFERENCE, config_revision=REV, inference_revision=REV
+    )
+  report, groups = trace_release(
+    ROOT, INFERENCE, config_revision=REV, inference_revision=REV, static_only=True
+  )
+  assert not groups and report["scope"] == "static_only"
+  assert report["backbone"]["unique"] == 748494684784
+  assert report["draft_extra"] == 14225362530
+  assert report["parent_verified"] is False
+
+
+def test_component_export_without_auto_config_and_full_depth_parity(monkeypatch):
+  from transformers import AutoConfig
+
+  def unexpected(*args, **kwargs):
+    raise AssertionError("local release must not require AutoConfig")
+
+  monkeypatch.setattr(AutoConfig, "from_pretrained", unexpected)
+  monkeypatch.setattr(AutoConfig, "for_model", unexpected)
+  report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+  assert report["scope"] == "local_components"
+  assert not report["parent_verified"] and "sparse_attn" in report["unsupported_kernels"]
+  assert set(groups) == {"vision", "dspark", "routing_history"}
+  assert report["draft_extra"] == 14225362530
+  assert report["vision_parity"]["depth"] == 32
+  for component, graphs in groups.items():
+    assert [g.trace.mode for g in graphs] == (
+      ["prefill"] if component == "vision" else ["prefill", "decode"]
+    )
+    for g in graphs:
+      assert g.model.component == component
+      assert g.model.model_id == PIN["repo"] and g.model.source_revision == REV
+      assert g.model.config_sources["raw_config_sha256"] == PIN["sha256"]
+      assert g.model.architectures == ["DeepseekV41ForCausalLM"]
+      assert (
+        g.model.resolved_class
+        == {
+          "vision": "VisionPrefill",
+          "dspark": "DraftReplay",
+          "routing_history": "RoutingHistory",
+        }[component]
+      )
+      assert g.trace.export_strategy != "draft_export"
+      assert g.summary.num_ops > 0
+      assert (
+        g.summary.full_param_count
+        == {"vision": 485268480, "dspark": 15549189730, "routing_history": 768}[component]
+      )
+      assert (g.trace.seq_len, g.trace.cache_len) == (
+        (214, 0) if g.trace.mode == "prefill" else (1, 214)
+      )
+  v = groups["vision"][0]
+  assert v.layer_folding.folded and v.layer_folding.mappings[0].original_layer_indices == list(
+    range(32)
+  )
+  assert v.summary.traced_param_count == 86881280
+  assert v.summary.full_param_bytes == 970670080
+  assert v.outputs[0].shape == [1, 214, 5120]
+  assert [o.shape for o in groups["dspark"][0].outputs] == [[3, 1, 128, 512]]
+  assert [o.shape for o in groups["dspark"][1].outputs] == [
+    [3, 1, 128, 512],
+    [1, 6],
+    [1, 5, 129280],
+    [1, 5],
+  ]
+  assert groups["dspark"][0].summary.active_param_count_incl_embedding is None
+  assert [o.shape for o in groups["routing_history"][1].outputs] == [
+    [1, 1, 6],
+    [1, 1, 6],
+    [1, 1, 4],
+  ]
+
+
+def test_component_export_catches_same_size_layer_change(monkeypatch):
+  original = vision.VisionPrefill.__init__
+
+  def edit(self, *args, **kwargs):
+    original(self, *args, **kwargs)
+    if not kwargs.get("folded"):
+      self.aligner[1] = torch.nn.ReLU()
+
+  monkeypatch.setattr(vision.VisionPrefill, "__init__", edit)
+  with pytest.raises(ValueError, match="vision.*operator"):
+    trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+
+
+def test_component_observations_reject_wrong_draft_and_missing_outputs():
+  # Isolate local cross-checks after native validation. The full CLI uses the real exporter.
+  def trace(mode, **shapes):
+    return {
+      "mode": mode,
+      "outputs": [{"name": name, "shape": shape} for name, shape in shapes.items()],
+    }
+
+  window = [3, 1, 128, 512]
+  item = {
+    "id": "dspark",
+    "resolved_class": "DraftReplay",
+    "architecture": {
+      "num_hidden_layers": 3,
+      "num_experts": 128,
+      "num_experts_per_tok": 3,
+      "hidden_size": 5120,
+      "head_dim": 512,
+      "num_attention_heads": 64,
+      "vocab_size": 129280,
+    },
+    "traces": [
+      trace("prefill", updated_windows=window),
+      trace(
+        "decode", updated_windows=window, draft_ids=[1, 6], logits=[1, 5, 129280], confidence=[1, 5]
+      ),
+    ],
+  }
+  cfg = json.loads(ROOT)
+  assert check_component(cfg, item, 214) == []
+  item["architecture"]["num_experts_per_tok"] = 6
+  issues = check_component(cfg, item, 214)
+  assert len(issues) == 1 and issues[0]["expected"] == 3 and issues[0]["observed"] == 6
+  assert "num_experts_per_tok" in issues[0]["field"]
+  item["architecture"]["num_experts_per_tok"] = 3
+  item["traces"][1]["outputs"].pop()
+  assert check_component(cfg, item, 214)[0]["field"] == "dspark/decode/outputs"
+  gate = {
+    "id": "routing_history",
+    "resolved_class": "RoutingHistory",
+    "traces": [
+      trace("prefill", weights=[1, 214, 6], experts=[1, 214, 6], history=[1, 214, 4]),
+      trace("decode", weights=[1, 1, 6], experts=[1, 1, 6], history=[1, 1, 4]),
+    ],
+  }
+  assert check_component(cfg, gate, 214) == []
+  gate["traces"][1]["outputs"][1]["shape"] = [1, 1, 3]
+  assert check_component(cfg, gate, 214)[0]["field"] == "routing_history/decode/outputs"
+  gate["traces"].pop()
+  assert check_component(cfg, gate, 214)[0]["observed"] is None

@@ -2829,3 +2829,104 @@ focused tests, Pyright, Ruff and the README replay. The dense PyTorch
 attention, logical expert gathers and mHC operations check connectivity.
 They do not establish quantized numerical parity, GPU memory use, or
 the behavior of an acceptance scheduler.
+
+### T310 Offline V4.1 component evidence
+
+At T309 the release checks run independently and the built-in causal
+batch still fails at AutoConfig. Provide a separate pinned offline
+example using the existing public `trace_nn_module` and Rust evidence
+exporter. Retain the release declaration and name the actual local
+class for each graph. Require T304's two immutable source matches
+before tracing. Keep an explicit static-only path and distinguish it
+from a successful capture. Report unknown and conflict without
+publishing graphs for incomplete or edited inputs.
+
+Use the T308 example's 214-position prompt for an image prefill, one
+representative gate and Engram history, and explicit DSpark window
+initialization followed by a one-token update. Compare folded vision
+with a second complete 32-layer instantiation by operator frequency,
+parameter elements, bytes, activation sizes, counted work and output
+shape. Export folded and unfolded scopes separately as required by
+the v1 graph-set checks. Reconcile each native document with the root
+config and retain missing declarations. Keep component inventories
+separate, since the routing probe and draft weights overlap the
+backbone. No parent-model or header verdict follows from these graphs.
+
+Run the [offline example](../README.md#export-v41-component-evidence-offline)
+from the checkout. The local class is recorded separately from the
+declared `DeepseekV41ForCausalLM`. All five captures used
+`export_non_strict` with static shapes, batch one, ATen granularity
+and no capture warnings. The decode inputs have one new position
+and an offset of 214. The history probe also receives the last three
+compressed IDs and token types.
+
+| Local class | Mode | Captured operators | Edges | Unique elements in module scope |
+| --- | --- | ---: | ---: | ---: |
+| VisionPrefill | prefill, folded | 89 | 111 | 485,268,480 |
+| RoutingHistory | prefill | 24 | 31 | 768 |
+| RoutingHistory | decode | 24 | 31 | 768 |
+| DraftReplay | prefill | 102 | 129 | 15,549,189,730 |
+| DraftReplay | decode | 1,514 | 1,942 | 15,549,189,730 |
+
+The full vision graph and expanded representative both produced
+1,422 operators, 970,670,080 logical parameter bytes, 7,760,351,808
+summed activation bytes and 1,731,496,181,760 counted FLOPs. Replacing
+GELU with ReLU in the full reference preserved shapes and failed the
+operator comparison. Both graphs use the same reviewed local block
+implementation. The T308 parameter formula is independent. This
+comparison checks folding. Upstream numerical agreement remains unknown.
+
+`verify_sources` bound each native document to the pinned commit, raw
+digest and normalized root config. The generic reader matched eight
+vision fields including the derived head width. For the other two
+components it matched the parent model type and declaration. Separate
+local checks compare the executed class and every mode's named output
+shapes, plus seven DSpark dimensions under `text_config`. Changing
+Top-3 to Top-6, dropping confidence or shortening the backbone's list
+of selected experts was detected. The generic reader keeps its missing
+declarations unknown. DSpark's two sets of shared aliases survived
+the native projection. Its unique count includes the two backbone
+matrices even when the call only seeds windows. Per-token activity
+for both conditional probes stays unknown.
+
+All five files passed the native checks for static dimensions, export
+strategy and warnings in each environment. Requiring full weights rejected
+all five because checkpoint evidence is absent. Arithmetic coverage
+is partial in every trace. No execution of the authors' quantization,
+FP4 or FP8 matrix kernels, sparse attention or Sinkhorn kernel was
+attempted. The summary contains the T306 cache replay separately.
+The text boundary states and projected gate scores are input tensors.
+These graphs do not establish full-parent connectivity.
+
+Both runs produced the same five graphs and three validated evidence
+documents after removing only the recorded Transformers version.
+Their summaries were identical, including the separate static-only
+run. Repeating the example outside the checkout with imports from a
+locally built wheel reproduced the summaries and evidence. Removing
+the inference file or appending one newline returned exit 1 with
+`unknown` or `conflict` and only a diagnostic summary.
+
+For each native document, change the last extent of each output by
+one, one output at a time. Also increment each of the seven checked
+draft dimensions and the vision width, depth, head count, head width,
+MLP width and RoPE base individually. Reapply native validation, then
+the source and component checks. Both environments caught all 25
+changes. Inspecting the speculative decode GraphIR also showed three
+text correction tensors, three TopK operations with k = 3 and five
+greedy choices. No visual correction tensor was consumed.
+
+Rerunning both [public batches](#p73-generative-cohort) returned exit
+1 for each as expected. Across the two builds, the original batch
+still passed 15/19 and the expansion 54/56. All rows and 69 passing
+reports matched their respective P93 baselines. The gated input
+remains excluded. DeepSeek-V4.1-Flash still stops at mapping on the
+built-in path. No public protocol changes were required.
+
+At P95 completion, Python 3.12.9 and PyTorch 2.15.0 ran with the
+5.26.0 lock and the 5.28.0.dev0 source checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Each passed 483 focused
+tests and all 799 tests under
+`HF_HUB_OFFLINE=1 python tests/check_warnings.py -q -rs`, including
+87 V4.1 checks. The 19 reviewed warnings across eight tests matched
+P93 after normalizing tensor-name ordering. Ruff checked 57 files.
+Pyright checked 33 files in both environments.

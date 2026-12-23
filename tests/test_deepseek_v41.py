@@ -11,6 +11,7 @@ from generative_cohort import load_pins
 
 from llm_dag_tracer import deepseek_v41
 from llm_dag_tracer import deepseek_v41_attention as attention
+from llm_dag_tracer import deepseek_v41_dspark as draft
 from llm_dag_tracer import deepseek_v41_vision as vision
 from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory, engram_history, route_experts
 
@@ -613,3 +614,154 @@ def test_vision_inputs_require_the_reviewed_release():
     vision.plan_prompt(args, [129264], [])
   with pytest.raises(ValueError, match="size"):
     vision.plan_prompt(args, [129264], [(True, 12)])
+
+
+def test_dspark_pre_block_taps_and_ordinary_output():
+  # Boundary i is the input to i and the output of i-1. Vary every stream.
+  states = torch.arange(41 * 4, dtype=torch.float32).reshape(41, 1, 1, 4, 1)
+  taps = draft.draft_inputs(states)
+  assert taps.tolist() == [[[149.5, 153.5, 157.5]]]
+  assert not torch.equal(taps, states[38:41].mean(dim=3).view_as(taps))
+  model = draft.DSpark(json.loads(INFERENCE))
+  states = torch.empty(41, 1, 2, 4, 5120, device="meta", dtype=torch.bfloat16)
+  normed = torch.empty(1, 2, 5120, device="meta", dtype=torch.bfloat16)
+  calls = []
+  for stage in model.mtp:
+    stage.register_forward_hook(lambda *_: calls.append(1))
+  logits, taps = model.ordinary_outputs(states, normed)
+  assert logits.shape == (1, 129280) and taps.shape == (1, 2, 15360)
+  assert not calls
+  grads = torch.autograd.grad(logits.sum(), list(model.parameters()), allow_unused=True)
+  assert [
+    n for (n, _), g in zip(model.named_parameters(), grads, strict=True) if g is not None
+  ] == ["head.weight"]
+
+
+def test_dspark_sharing_is_identity_and_independent_parameter_count():
+  model = draft.DSpark(json.loads(INFERENCE))
+  assert len(model.mtp) == 3
+  assert all(s.embed is model.embed and s.head is model.head for s in model.mtp)
+  assert model.head.weight is not model.embed.weight
+  d, v, k = 5120, 129280, 256
+  attention_weights = 64 + 1280 * (d + 64 * 512 + 1) + 512 * (d + 1) + 1024 * (64 * 512 + 8 * d)
+  hc = 2 * (24 * (4 * d + 1) + 3)
+  moe = 129 * 3 * d * 2304 + 128 * (d + 2)
+  extra = 3 * (attention_weights + hc + 2 * d + moe) + 3 * d * d + 2 * d + 2 * v * k + d + k
+  assert model.extra_parameters() == extra
+  assert sum(p.numel() for p in model.parameters()) == extra + 2 * v * d
+  assert all(p.is_meta for p in model.parameters())
+  model.mtp[1].head = torch.nn.Linear(d, v, device="meta", bias=False)
+  with pytest.raises(ValueError, match="mtp.1.head"):
+    model.extra_parameters()
+
+
+@pytest.mark.parametrize("prefix", [1, 127, 128, 129])
+def test_dspark_prefill_seeds_windows_then_decodes_five_positions(prefix):
+  model = draft.DSpark(json.loads(INFERENCE))
+  seed = torch.empty(2, device="meta", dtype=torch.long)
+  main = torch.empty(2, prefix, 15360, device="meta", dtype=torch.bfloat16)
+  calls = []
+  for stage in model.mtp:
+    stage.register_forward_hook(lambda stage, *_: calls.append(stage.layer_id))
+  (cache,) = model(seed, main)
+  assert not calls
+  assert cache.shape == (3, 2, min(128, prefix), 512)
+  assert cache.dtype == torch.bfloat16
+  if prefix == 1:
+    weights = list(model.parameters())
+    grads = torch.autograd.grad(cache.sum(), weights, allow_unused=True, retain_graph=True)
+    assert {
+      name for (name, _), g in zip(model.named_parameters(), grads, strict=True) if g is not None
+    } == {
+      "main_proj.weight",
+      "main_norm.weight",
+      *(f"mtp.{i}.{name}.weight" for i in range(3) for name in ("wkv", "kv_norm")),
+    }
+  updated, ids, logits, confidence = model(seed, main[:, :1], cache, start_pos=prefix)
+  assert calls == [40, 41, 42]
+  assert updated.shape == (3, 2, min(128, prefix + 1), 512)
+  assert ids.shape == (2, 6) and ids.dtype == torch.long
+  assert logits.shape == (2, 5, 129280) and confidence.shape == (2, 5)
+  assert confidence.dtype == logits.dtype == torch.float32
+  if prefix == 1:
+    weights = list(model.parameters())
+    grads = torch.autograd.grad(logits.sum() + confidence.sum(), weights, allow_unused=True)
+    # The text correction enters only discrete TopK indices. The VL correction is unused.
+    assert [
+      name for (name, _), g in zip(model.named_parameters(), grads, strict=True) if g is None
+    ] == [f"mtp.{i}.{name}" for i in range(3) for name in ("bias", "bias_vl")]
+  with pytest.raises(ValueError, match="window"):
+    model(seed, main[:, :1], cache[:, :, 1:], start_pos=prefix)
+
+
+def test_dspark_uses_text_top_three_and_markov_previous_token():
+  weights, indices = draft.draft_route(torch.arange(128).float()[None], torch.arange(128).neg())
+  assert indices.tolist() == [[0, 1, 2]]
+  scores = torch.logaddexp(torch.arange(3).float(), torch.zeros(3)).sqrt()
+  torch.testing.assert_close(weights[0], scores * 1.5 / scores.sum())
+  assert draft.draft_ids(torch.tensor([8, 9])).tolist() == [[n] + [128799] * 4 for n in (8, 9)]
+  # The next id depends on the previous choice, not on the initial id at every step.
+  table = torch.nn.Embedding.from_pretrained(torch.eye(3))
+  transition = torch.nn.Linear(3, 3, bias=False)
+  transition.weight = torch.nn.Parameter(torch.eye(3).roll(1, dims=0))
+  ids, logits, features = draft.markov_chain(
+    torch.tensor([2]), torch.zeros(1, 5, 3), table, transition
+  )
+  assert ids.tolist() == [[2, 0, 1, 2, 0, 1]]
+  assert logits.argmax(-1).tolist() == [[0, 1, 2, 0, 1]]
+  assert features.argmax(-1).tolist() == [[2, 0, 1, 2, 0]]
+
+
+def test_dspark_settings_are_not_backbone_defaults():
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+  args = json.loads(INFERENCE)
+  for key, value in [
+    ("dspark_target_layer_ids", [38, 39, 40]),
+    ("dspark_target_layer_ids", [39, 38, 37]),
+    ("dspark_n_routed_experts", 384),
+    ("dspark_n_activated_experts", 6),
+    ("dspark_markov_rank", 0),
+    ("dspark_block_size", 6),
+    ("dspark_noise_token_id", 0),
+  ]:
+    with pytest.raises(ValueError, match=key):
+      draft.DSpark({**args, key: value})
+    with pytest.raises(ValueError, match=key):
+      draft.DSpark({k: v for k, v in args.items() if k != key})
+  with pytest.raises(ValueError, match="n_layers"):
+    draft.DSpark(CONFIG_MAPPING["deepseek_v4"]().to_dict())
+
+
+def test_dspark_export_uses_only_text_corrections_and_shared_parameters():
+  model = draft.DSpark(json.loads(INFERENCE))
+  model.extra_parameters()
+  with torch.device("meta"):
+    inputs = (
+      torch.empty(1, dtype=torch.long),
+      torch.empty(1, 1, 15360, dtype=torch.bfloat16),
+      torch.empty(3, 1, 128, 512, dtype=torch.bfloat16),
+    )
+  program = torch.export.export(model, inputs, kwargs={"start_pos": 129}, strict=False)
+  params = program.graph_signature.inputs_to_parameters
+  used = {params[n.name] for n in program.graph.nodes if n.name in params and n.users}
+  # Export may choose any alias as canonical. Resolve aliases against the original tree.
+  assert {id(model.get_parameter(n)) for n in used} == {
+    id(p) for n, p in model.named_parameters() if not n.endswith(".bias_vl")
+  }
+  topk = [n for n in program.graph.nodes if str(n.target) == "aten.topk.default"]
+  assert [n.args[1] for n in topk] == [3, 3, 3]
+  for i, n in enumerate(topk):
+    correction = next(iter(n.all_input_nodes))
+    assert {params.get(p.name) for p in correction.all_input_nodes} == {None, f"mtp.{i}.bias"}
+
+
+def test_dspark_rope_uses_adjacent_pairs_and_absolute_position():
+  x = torch.arange(2 * 3 * 128, dtype=torch.float32).view(1, 2, 3, 128)
+  y = draft._rope(x, 129)
+  pairs = torch.view_as_complex(x[..., 64:].reshape(1, 2, 3, 32, 2))
+  phases = torch.outer(torch.tensor([129.0, 130.0]), 1 / 10000 ** (torch.arange(0, 64, 2) / 64))
+  expected = torch.view_as_real(pairs * torch.exp(1j * phases[:, None, :])).flatten(-2)
+  torch.testing.assert_close(y[..., :64], x[..., :64])
+  torch.testing.assert_close(y[..., 64:], expected, atol=0.01, rtol=1e-5)
+  torch.testing.assert_close(draft._rope(y, 129, True), x, atol=0.001, rtol=1e-5)

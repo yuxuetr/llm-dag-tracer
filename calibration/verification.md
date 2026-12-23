@@ -2771,3 +2771,61 @@ generated ID of 129264 receives the text mask, following
 (`8668d67f7d108e32b90d50cb0d8606889ceb2219bfe95741d84e22f70768e9f0`).
 All 469 [focused tests](#t304-results) and the README examples passed
 in both T307 environments. Ruff and Pyright passed.
+
+### T309 DSpark speculative forward
+
+At T308 the schedule knows three extra window layers but never follows
+their inputs. Check the [paper, §2.4.3](https://arxiv.org/pdf/2609.19969v1)
+against `Transformer.forward`, `forward_spec`, `DSparkBlock`,
+`DSparkAttention` and both draft heads in the [T304 source](#t304-results).
+Use the [T306 kernel reference](#t306-shared-attention-cache) for the
+attention sink and mHC normalization order.
+
+Separate the ordinary forward boundary (last-position logits and the
+three pre-block taps) from explicit draft calls. Test with distinct
+values at each of the 41 backbone boundaries. The first draft call
+projects all prompt states and seeds three windows. A subsequent
+one-position update should expose the last 128 or fewer main positions
+and five additional draft positions to every draft query. Use logical
+age order for the window, unpacked meta matrices and deterministic
+greedy selection to follow the chain of Markov inputs. Compare unique
+parameters with a separate formula and count shared modules once.
+Test a same-shape copy, shifted taps, missing settings and execution
+of draft stages on the wrong path. No scheduler or acceptance results
+can be inferred from this forward-only implementation.
+
+The [example](../README.md#compare-deepseek-v41-flash-configs-offline)
+uses a 129-token prompt and one new backbone state. The tap width
+is 3 × 5,120 after averaging four streams. The ordinary output probe
+consumes supplied normalized hidden states and boundaries. Only the
+main logit projection receives gradients there. Explicit speculative
+prefill embeds the seed plus four noise IDs but only the projection,
+norm and three KV branches contribute to the returned windows. The
+local API returns those rows explicitly instead of mutating a ring.
+
+At prefixes 1, 127, 128 and 129, batch two, the next call ran stages
+40–42 once each. Each used top-3 of 128 plus one shared expert.
+All five positions see the same valid window and all five draft keys.
+The output shapes were [2, 6] for IDs including the seed, [2, 5, 129280]
+for logits and [2, 5] for raw confidence scores. The confidence
+projection reads the unnormalized collapsed state and the previous
+token's 256-channel Markov embedding. A CPU cycle of three symbols
+checked the five recurrent dependencies. The replay uses greedy
+selection, equivalent to the reference temperature-zero branch.
+
+One standalone speculative module has 15,549,189,730 logical elements.
+Excluding the two distinct 129,280 × 5,120 matrices already in T307
+leaves **14,225,362,530**. Each stage has the window-only attention,
+mHC and norms from T307, 129 expert MLPs and 128 × 5,122 gate elements.
+The remaining projections are the three-tap input, two norms, two
+rank-256 Markov matrices and one 5,376-wide confidence row.
+
+The local object check runs before capture because PyTorch may proxy
+shared modules separately. Resolving exported names against the original
+tree showed that the three visual biases were the only unused weights
+on speculative decode. The three text corrections feed discrete TopK
+indices, so gradients alone would miss them. Both builds passed 479
+focused tests, Pyright, Ruff and the README replay. The dense PyTorch
+attention, logical expert gathers and mHC operations check connectivity.
+They do not establish quantized numerical parity, GPU memory use, or
+the behavior of an acceptance scheduler.

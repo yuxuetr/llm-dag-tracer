@@ -728,6 +728,30 @@ assert plan_prompt(args, [10], [], start_pos=n)["types"] == [-1]
 include the start, newline and end vectors. All use the visual routing
 bias and interrupt Engram history. Decode receives no image spans.
 
+The [DSpark replay](calibration/verification.md#t309-dspark-speculative-forward)
+starts with the concatenated means of the four residual streams at
+the inputs to blocks 37, 38 and 39. Only an explicit speculative call
+runs these draft stages. Supply one seed ID per batch item.
+
+```python
+from llm_dag_tracer.deepseek_v41_dspark import DSpark
+
+draft = DSpark(args)
+print(draft.extra_parameters())  # excludes shared backbone embedding and head
+with torch.device("meta"):
+  seed = torch.empty(1, dtype=torch.long)
+  taps = torch.empty(1, 129, 15360, dtype=torch.bfloat16)
+  (windows,) = draft(seed, taps)
+  updated, ids, logits, confidence = draft(seed, taps[:, :1], windows, start_pos=129)
+assert ids.shape == (1, 6) and logits.shape == (1, 5, 129280)
+assert confidence.shape == (1, 5)
+```
+
+The local replay returns valid window rows in age order. The six IDs
+include the seed. It uses greedy selection to expose the Markov chain
+and checks logical shapes without running quantized GPU kernels or
+predicting acceptance rates.
+
 ### CLI and live calibration
 
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).

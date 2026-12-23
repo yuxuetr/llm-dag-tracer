@@ -92,6 +92,14 @@ jobs:
           cargo build --manifest-path rust/Cargo.toml --no-default-features --example read_evidence
           .venv/bin/python -I -S tests/evidence_readers.py rust/target/debug/llm-dag-tracer \
             rust/target/debug/examples/read_evidence "$RUNNER_TEMP/locked"
+      - name: Test the packaged reader outside the checkout
+        run: |
+          cargo package --manifest-path rust/Cargo.toml --no-default-features
+          tar -xzf rust/target/package/llm-dag-tracer-rs-*.crate -C "$RUNNER_TEMP"
+          export CARGO_TARGET_DIR="$PWD/rust/target"
+          cd "$RUNNER_TEMP"/llm-dag-tracer-rs-*/
+          cargo test --no-default-features
+          cargo test --no-default-features --example read_evidence
       - name: Verify zero non-test unwrap/expect in rust/src
         run: |
           python3 - <<'PY'

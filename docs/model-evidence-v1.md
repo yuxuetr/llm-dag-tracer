@@ -324,6 +324,51 @@ with cached dependencies. The expected line is `text`. The
 [compatibility replay](../tests/evidence_readers.py) also compares both
 decode examples against fresh reports and altered inputs.
 
+### Checking local distributions
+
+With cached dependencies, start at a clean checkout. Set `REPORTS` to the
+absolute directory written by `tests/evidence_conformance.py`. Use Python
+3.12 or 3.13 with the framework dependencies installed. The temporary
+environment below reuses that interpreter's dependencies. Do not add
+the tracer source directory to its search path.
+
+```sh
+work="$(mktemp -d)"
+export CARGO_TARGET_DIR="$work/target" HF_HUB_OFFLINE=1
+uv build --offline --out-dir "$work/dist"
+cargo package --offline --manifest-path rust/Cargo.toml --no-default-features
+deps="$(python -c 'import site; print(site.getsitepackages()[0])')"
+python -m venv --without-pip "$work/env"
+cd "$work"
+py="$work/env/bin/python"
+uv pip install --offline --no-deps --python "$py" dist/*.whl
+site_dir="$("$py" -I -c 'import site; print(site.getsitepackages()[0])')"
+printf '%s\n' "$deps" > "$site_dir/framework.pth"
+"$py" -I -c 'import llm_dag_tracer as m, sys, pathlib; assert pathlib.Path(m.__file__).is_relative_to(sys.prefix)'
+tar -xzf dist/*.tar.gz
+tar -xzf target/package/*.crate
+export VIRTUAL_ENV="$work/env" LLM_DAG_TRACER_VENV="$work/env"
+cd llm-dag-tracer-rs-*/
+cargo test --offline --no-default-features
+cargo test --offline --no-default-features --example read_evidence
+cargo build --offline --no-default-features --example read_evidence
+cargo build --offline --features cli
+cd "$work"/llm_dag_tracer-*/
+bin="$CARGO_TARGET_DIR/debug/llm-dag-tracer"
+"$py" -I -S tests/evidence_readers.py "$bin" "$CARGO_TARGET_DIR/debug/examples/read_evidence" "$REPORTS"
+"$py" -I -m llm_dag_tracer.verify examples/qwen3-8b.evidence.json \
+  tests/fixtures/upstream/qwen3-8b.json --component text --strict --tracer "$bin"
+```
+
+Use a regular, installed Transformers dependency for these commands.
+For a local Transformers checkout, put its absolute `src` path on a
+separate line **before** the dependency directory in `framework.pth`.
+The wheel supplies the Python verifier. Pass the native executable
+explicitly because the wheel's same-named command handles extraction.
+The crate includes the schema and pure reader fixtures. Run framework
+integration tests from the repository, where the shared configs live.
+The source archive supplies the two reader replay inputs and test driver.
+
 ## Independent configuration checks
 
 The Python `compare_config(config, doc, component)` function in
@@ -751,6 +796,25 @@ tensors only once per decoder layer, independent of decode length. For the
 is 245,760,000 fixed bytes and 81,920 new self-attention elements per token.
 
 #### Multimodal component controls
+
+For a Whisper large-v3 encoder or Qwen2-Audio-7B-Instruct audio tower,
+use the corresponding original `config.json` and a fresh speech report.
+For example, from the distribution check above, with `WHISPER_CONFIG`
+pointing at the pinned upstream bytes, run
+
+```sh
+"$py" -I -m llm_dag_tracer.verify "$REPORTS/speech/whisper-large-v3.json" \
+  "$WHISPER_CONFIG" --component encoder --strict --tracer "$bin" \
+  --require-field num_mel_bins --require-field input_frames
+```
+
+Use `speech/qwen2-audio-7b.json`, its own config and `--component audio`
+for Qwen2-Audio. Both fixed-length inputs have 128 Mel bins and 3,000
+frames. Changing the last dimension to 2,999 fails `field:input_frames`
+with exit 1. Missing dimensions also fail the strict requirements. A
+report with full FLOPs below traced FLOPs fails native validation before
+comparison and the Python verifier exits 2. Packed audio and raw
+waveforms use different input conventions.
 
 The following observations use batch 1, eight text positions and a second
 run with 16 past positions and one new token. Text entries give the output

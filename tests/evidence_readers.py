@@ -37,6 +37,9 @@ def check_readers(binary: Path, reader: Path, reports: Path) -> None:
   assert json.loads(current.read_bytes())["schema_version"] == "1.1.0"
   old, new = profile(legacy), profile(current)
   assert old["flops_per_mac"] is None and new["flops_per_mac"] == 2
+  assert old["per_layer"] == [2048] * 36 and old["compute_coverage"] == "partial"
+  assert old["model_id"] == "Qwen/Qwen3-8B"
+  assert old["width_evidence"] == "/components/0/architecture/hidden_size"
   for result in (old, new):
     assert result["hidden_size"] == 4096 and result["unique"] == 8_190_735_360
     assert result["weak_identity"] == ["incomplete_origin"] and result["source_revision"] is None
@@ -55,8 +58,12 @@ def check_readers(binary: Path, reader: Path, reports: Path) -> None:
 
     doc["schema_version"] = "1.12.5"
     component = doc["components"][0]
+    compute = component["traces"][0]["compute"]
+    compute["full_flops"] = compute["traced_flops"] - 1
+    path.write_text(json.dumps(doc))
+    profile(path, valid=False)
     component["parameters"]["breakdown"]["future_subtotal"] = 100
-    component["traces"][0]["compute"]["full_flops"] = 2**64 - 1
+    compute["full_flops"] = 2**64 - 1
     path.write_text(json.dumps(doc))
     assert profile(path) == dict(old, full_flops=2**64 - 1)
     component["parameters"]["breakdown"]["dense_ffn"] -= 100

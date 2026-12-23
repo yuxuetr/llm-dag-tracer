@@ -1064,22 +1064,31 @@ fn reject_ambiguous_wire_values() {
   }
 }
 
+fn report_with_future_subtotal() -> Value {
+  let mut d = example("minimal");
+  d["schema_version"] = json!("1.2.0");
+  d["components"][0]["parameters"] = json!({
+    "unique": 200,
+    "breakdown": {
+      "embedding": 50, "attention_or_ssm": 50, "dense_ffn": 100, "moe_routed": 0,
+      "moe_shared": 0, "norm": 0, "other": 0, "output_head": 0, "router": 0,
+      "future_subtotal": 100
+    }
+  });
+  d
+}
+
 #[test]
 fn minor_extension_data_does_not_change_v1_counts() {
-  let mut d = read("../examples/qwen3-8b.evidence.json");
-  d["schema_version"] = json!("1.2.0");
+  let mut d = report_with_future_subtotal();
   d["components"][0]["future_metric"] = json!({"ratio":0.75,"estimate":null});
-  d["components"][0]["parameters"]["breakdown"]["future_subtotal"] = json!(100);
   validate_evidence(&d).unwrap();
 }
 
 #[test]
 fn minor_extension_cannot_balance_a_missing_parameter_count() {
-  let mut d = read("../examples/qwen3-8b.evidence.json");
-  d["schema_version"] = json!("1.2.0");
-  let buckets = &mut d["components"][0]["parameters"]["breakdown"];
-  buckets["future_subtotal"] = json!(100);
-  buckets["dense_ffn"] = json!(buckets["dense_ffn"].as_u64().unwrap() - 100);
+  let mut d = report_with_future_subtotal();
+  d["components"][0]["parameters"]["breakdown"]["dense_ffn"] = json!(0);
   reject_at(&d, "/components/0/parameters/breakdown");
 }
 

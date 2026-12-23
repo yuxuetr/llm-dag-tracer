@@ -79,22 +79,30 @@ fn main() -> Result<(), Box<dyn Error>> {
   Ok(())
 }
 
+#[cfg(test)]
+fn decode_fixture() -> Value {
+  let mut doc: Value =
+    serde_json::from_str(include_str!("../tests/fixtures/evidence/minimal.json")).unwrap();
+  let text = &mut doc["components"][0];
+  text["architecture"] = json!({"hidden_size": 128});
+  text["parameters"] = json!({"unique": 8_190_735_360u64});
+  text["traces"][0] = json!({
+    "mode": "decode",
+    "compute": {"coverage": "partial", "full_flops": 9_007_199_254_740_993u64}
+  });
+  doc
+}
+
 #[test]
 fn public_report_preserves_large_integers() {
-  let mut doc: Value =
-    serde_json::from_str(include_str!("../../examples/qwen3-8b.evidence.json")).unwrap();
-  doc["components"][0]["traces"][0]["compute"]["full_flops"] = json!(9_007_199_254_740_993u64);
+  let mut doc = decode_fixture();
   let result = read_decode(&doc).unwrap();
   assert_eq!(result["full_flops"], 9_007_199_254_740_993u64);
   assert_eq!(result["unique"], 8_190_735_360u64);
-  assert_eq!(result["per_layer"], json!(vec![2048; 36]));
+  assert_eq!(result["per_layer"], Value::Null);
   assert_eq!(result["compute_coverage"], "partial");
-  assert_eq!(result["model_id"], "Qwen/Qwen3-8B");
-  assert_eq!(result["weak_identity"], json!(["incomplete_origin"]));
-  assert_eq!(
-    result["width_evidence"],
-    "/components/0/architecture/hidden_size"
-  );
+  assert_eq!(result["model_id"], "demo/example");
+  assert_eq!(result["width_evidence"], "/components/0");
   assert_eq!(result["flops_per_mac"], Value::Null);
   doc["schema_version"] = json!("1.1.0");
   assert_eq!(read_decode(&doc).unwrap(), result);
@@ -104,26 +112,17 @@ fn public_report_preserves_large_integers() {
 
 #[test]
 fn optional_inventory_and_required_width_are_distinct() {
-  let mut doc: Value =
-    serde_json::from_str(include_str!("../../examples/qwen3-8b.evidence.json")).unwrap();
+  let mut doc = decode_fixture();
   doc["components"][0]
     .as_object_mut()
     .unwrap()
     .remove("parameters");
-  doc["evidence"]
-    .as_object_mut()
-    .unwrap()
-    .retain(|k, _| !k.starts_with("/components/0/parameters"));
   let profile = read_decode(&doc).unwrap();
   assert_eq!(profile.get("unique"), Some(&Value::Null));
   doc["components"][0]["architecture"]
     .as_object_mut()
     .unwrap()
     .remove("hidden_size");
-  doc["evidence"]
-    .as_object_mut()
-    .unwrap()
-    .remove("/components/0/architecture/hidden_size");
   validate_evidence(&doc).unwrap();
   assert!(read_decode(&doc).is_err());
 }

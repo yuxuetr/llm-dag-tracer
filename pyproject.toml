@@ -15,6 +15,9 @@ dependencies = [
   "pydantic>=2.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/yuxuetr/llm-dag-tracer"
+
 [project.optional-dependencies]
 diffusers = [
   "diffusers>=0.32",

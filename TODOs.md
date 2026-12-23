@@ -1105,9 +1105,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P61 — Bind checkpoint and config evidence
 
-**Progress** — **0/1 engine tasks complete** (T270).
+**Progress** — **1/1 engine tasks complete** (T270).
 
-- [ ] **T270** *(TODO)* T265. Inventory local immutable snapshot metadata. Test a same-revision configuration and header pair and reject mixed commits or missing evidence. Report authenticated real samples separately from controlled transport tests. Keep weight payloads out of scope.
+- [x] **T270** *(DONE)* T265. Inventory local immutable snapshot metadata. Test a same-revision configuration and header pair and reject mixed commits or missing evidence. Report authenticated real samples separately from controlled transport tests. Keep weight payloads out of scope. — Both builds passed 156 tests. Controlled Qwen2 headers matched a full reference, and mixed repositories, revisions and mode inventories failed. None of 86 cached config snapshots supplied a qualifying native generative checkpoint.
 
 ## P62 — Measure missing arithmetic and cache work
 

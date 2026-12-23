@@ -985,7 +985,7 @@ def compare_flops(reference: dict, component: dict, mode: str) -> dict:
   if conditions["coverage"] != "complete":
     different.append("coverage")
   expected, observed = reference.get("full_flops"), compute.get("full_flops")
-  if missing or type(expected) is not int or type(observed) is not int:
+  if missing or any(type(v) is not int or not 0 <= v < 2**64 for v in (expected, observed)):
     status = "unknown"
   elif different:
     status = "scope_mismatch"

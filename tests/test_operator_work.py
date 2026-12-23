@@ -326,8 +326,8 @@ def test_negation_requires_evidence(negation):
   )
 
 
-@pytest.mark.parametrize("mode", ["prefill", "decode"])
-def test_qwen3_rotary_negation_matches_cpu(mode):
+@pytest.mark.parametrize("tokens,prefix,batch", [(3, 0, 2), (8, 0, 1), (1, 2, 2), (1, 13, 1)])
+def test_qwen3_rotary_negation_and_attention_scaling_match_cpu(tokens, prefix, batch):
   from torch.utils._python_dispatch import TorchDispatchMode
   from transformers import Qwen3Config, Qwen3ForCausalLM
 
@@ -352,33 +352,67 @@ def test_qwen3_rotary_negation_matches_cpu(mode):
     head_dim=16,
     dtype="float32",
   )
-  tokens = 8 if mode == "prefill" else 1
+  mode = "decode" if prefix else "prefill"
+  width = prefix + tokens
+  per_token = 3 * 2 * 2 * 16 * 4  # layers, K and V, KV heads, head width, FP32
+
+  def check_cache(cache, length):
+    assert cache.get_seq_length() == length
+    states = [t for layer in cache.layers for t in (layer.keys, layer.values)]
+    assert len(states) == 6 and all(t.shape == (batch, 2, length, 16) for t in states)
+    assert sum(t.nbytes for t in states) == batch * length * per_token
+
   with torch.no_grad():
     model = Qwen3ForCausalLM(config).eval()
     past = None
-    if mode == "decode":
-      past = model(torch.zeros(1, 13, dtype=torch.long), use_cache=True).cache
-      assert past is not None and past.get_seq_length() == 13
+    if prefix:
+      past = model(torch.zeros(batch, prefix, dtype=torch.long), use_cache=True).cache
+      check_cache(past, prefix)
     with CountSigns() as signs:
-      model(torch.zeros(1, tokens, dtype=torch.long), cache=past)
+      result = model(torch.zeros(batch, tokens, dtype=torch.long), cache=past, use_cache=True)
+    check_cache(result.cache, width)
   # Half the rotary channels on Q and K, before grouped keys are repeated.
-  assert signs.elements == 3 * (4 + 2) * tokens * 8
+  assert signs.elements == batch * 3 * (4 + 2) * tokens * 8
   folded, full = (
-    trace_model(config, mode=mode, seq_len=8, cache_len=13, enrich=False, fold_layers=fold)
+    trace_model(
+      config,
+      mode=mode,
+      batch_size=batch,
+      seq_len=tokens,
+      cache_len=prefix,
+      enrich=False,
+      fold_layers=fold,
+    )
     for fold in (True, False)
   )
   work, reference = verify.operator_work(folded), verify.operator_work(full)
   assert work["expanded_other"]["neg"] == reference["traced_other"]["neg"] == signs.elements
   assert work["traced_other"]["neg"] * 3 == signs.elements
   assert work["expanded_subtotal"] == reference["traced_subtotal"] > 0
-  assert folded.summary.full_flops == full.summary.traced_flops > 0
+  # Q, K, V, O and three MLP matrices per layer, then one vocabulary projection.
+  linear = batch * tokens * (3 * (64 * (64 + 32 + 32 + 64) + 3 * 64 * 128) + 64 * 128)
+  rows = batch * 3 * 4 * tokens
+  products = 2 * rows * width * 16  # QK and AV both use the query head count
+  assert folded.summary.full_flops == full.summary.traced_flops == 2 * (linear + products)
+  expected = {
+    "matrix_flops": 2 * products,
+    "scalar_flops": rows * (4 * width - 1),
+    "exp": rows * width,
+    "comparisons": rows * (width - 1),
+  }
+  assert verify.sdpa_work(folded)["expanded"] == verify.sdpa_work(full)["traced"] == expected
   cache = folded.summary.kv_cache
   assert cache == full.summary.kv_cache
   if mode == "decode":
-    assert past is not None and past.get_seq_length() == 14
-    assert cache and cache.total_bytes_per_token == 3 * 2 * 2 * 16 * 4
+    assert cache and cache.total_bytes_per_token == per_token and cache.fixed_state_bytes == 0
   else:
     assert cache is None
+  node = next(n for n in folded.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  node.flops += 1
+  assert verify.sdpa_work(folded)["counts"]["mismatch"] == 1
+  node.model_fields_set.discard("flops")
+  incomplete = verify.sdpa_work(folded)
+  assert incomplete["counts"]["unknown"] == 1 and not incomplete["expanded"]
 
 
 @pytest.fixture(scope="module")

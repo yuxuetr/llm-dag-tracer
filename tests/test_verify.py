@@ -1236,6 +1236,14 @@ def test_flops_requires_same_task_and_execution_contract():
   ref = dict(settings, **compute, component="text", resolved_class="Qwen3ForCausalLM")
   assert verify.compare_flops(ref, item, "prefill")["status"] == "match"
   assert verify.compare_flops(dict(ref, full_flops=513), item, "prefill")["status"] == "mismatch"
+  for total in (0, 2**64 - 1, -1, 2**64):
+    compute["full_flops"] = total
+    expected = "match" if 0 <= total < 2**64 else "unknown"
+    assert verify.compare_flops(dict(ref, full_flops=total), item, "prefill")["status"] == expected
+    if expected == "unknown":
+      assert verify.compare_flops(ref, item, "prefill")["status"] == "unknown"
+  compute["full_flops"] = 512
+  assert verify.compare_flops(dict(ref, full_flops=-1), item, "prefill")["status"] == "unknown"
   for key, value in {
     "component": "decoder",
     "resolved_class": "Qwen3Model",

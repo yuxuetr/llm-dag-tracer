@@ -1540,7 +1540,8 @@ offline and online traces differed in activation bytes on both builds.
 Expanded prefill measured 23,665,689 offline and 22,191,129 online.
 Decode measured 5,484,129 and 2,903,649. Replaying the captured config
 from the offline Hub cache also yielded 5,484,129 decode bytes. Keep
-these partial compute observations separate pending P74. The header
+these partial compute observations separate. [P74](#p74-attention-and-cache-scaling)
+reproduces the difference by changing the grouped attention path. The header
 checks do not establish numerical values or complete arithmetic.
 
 ## P70 DeepSeek routing
@@ -1690,3 +1691,49 @@ the builds with evidence_drift.py found eight measurement differences,
 all traced and expanded activation bytes in both modes for DeepSeek-V3.2
 and NVIDIA-Nemotron-Nano-9B-v2. No unexpected changes, lost or gained
 reports were observed. Operator coverage remains a separate question.
+
+## P74 attention and cache scaling
+
+P69 observed two activation totals for the same weights and inputs.
+Compare the official SDPA grouped and repeated-key paths offline. For
+a three-layer synthetic Qwen3 use independent dense products for the
+projections, MLP, vocabulary head and attention. Check prefill at 3 and
+8 tokens and decode after 2 and 13 against the official CPU cache.
+Keep softmax, comparisons, exponentials and explicit operators separate.
+Change one attention product and remove its measurement to check both
+outcomes. The Python comparator currently accepts identical negative
+totals that cannot be represented by the native evidence format. Reject
+out-of-range counters before comparison.
+
+Run `python -m pytest -q tests/test_operator_work.py tests/test_verify.py`.
+Each build passed 156 tests. For batch B, new tokens T and total visible
+length S, the matrix count in MACs is
+`B*T*(3*(64*192+3*64*128)+64*128) + 2*B*3*4*T*S*16`.
+Only this subtotal uses two FLOPs per MAC. The Boolean mask adds no
+floating bias. Each attention row contributes S scales, S subtractions,
+S−1 additions and S divisions. Exponentials and comparisons are separate.
+
+| Mode | B | T | S | MACs | Attention scalar FLOPs | Cache bytes after the CPU step |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 2 | 3 | 3 | 719,616 | 792 | 4,608 |
+| Prefill | 1 | 8 | 8 | 974,848 | 2,976 | 6,144 |
+| Decode | 2 | 1 | 3 | 239,872 | 264 | 4,608 |
+| Decode | 1 | 1 | 14 | 124,160 | 660 | 10,752 |
+
+Folded and full-depth results agreed. The six FP32 tensors in the
+official cache use 768 bytes per token per sequence. The traced prefill
+does not expose a cache. Decode reports growth per sequence and zero
+fixed state. A changed SDPA measurement failed, a missing one remained
+unknown, and neither negative nor oversized FLOP counters can match.
+Explicit arithmetic outside SDPA is compared independently. Other
+operations remain outside these totals and compute coverage stays partial.
+
+On a CPU-only path with masked attention, run the [P69 offline command](#p69-real-config-and-header)
+with `TRANSFORMERS_SDPA_FORCE_GQA=0` and again with it set to 1 in fresh
+directories. In both builds the default repeated the two KV heads to 14
+and the forced path kept two. This reproduced both P69 byte pairs offline
+exactly. The 24-layer Qwen2.5 matrix FLOPs remained 7,908,884,480 and
+989,126,656, and decode cache growth stayed 12,288 bytes per token.
+These activation sums depend on intermediate tensors in the exported
+path. They do not measure peak memory. Backend defaults can already
+select grouped attention even with the override unset.

@@ -629,6 +629,16 @@ reports 20 KV heads, but the config lacks an independent KV declaration.
 Requiring that field fails strict verification. The audio check covers
 the encoder only and leaves the Talker and speech generation unverified.
 
+For dense LFM2, `intermediate_size` is the channel count of the constructed
+feed-forward block. When `block_auto_adjust_ff_dim` is true, the graph
+uses all representative w1, w3 and w2 projections and reports a derived
+value. For independent verification take `block_ff_dim` or `intermediate_size`
+as the input. If both are supplied they must agree. Truncate two thirds
+of the input, multiply by `block_ffn_dim_multiplier`, truncate again and
+round up to `block_multiple_of`. Missing adjustment controls leave the
+comparison unknown. Explicitly disabling adjustment uses the input
+directly. LFM2 MoE uses separate dense and expert widths.
+
 ### Source binding and storage
 
 Call `verify_sources(config_bytes, validated_doc, component, lock, header_bytes)`

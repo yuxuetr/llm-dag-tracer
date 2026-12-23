@@ -186,6 +186,16 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
         continue
       raise ValueError(f"Invalid {path}{key}")
 
+  if data.get("model_type") == "lfm2":
+    for key in ("block_ff_dim", "intermediate_size", "block_multiple_of"):
+      if key in data and (type(data[key]) is not int or data[key] <= 0):
+        raise ValueError(f"Invalid {prefix}{key}")
+    if type(data.get("block_auto_adjust_ff_dim", True)) is not bool:
+      raise ValueError(f"Invalid {prefix}block_auto_adjust_ff_dim")
+    multiplier = data.get("block_ffn_dim_multiplier", 1)
+    if not number(multiplier) or multiplier <= 0:
+      raise ValueError(f"Invalid {prefix}block_ffn_dim_multiplier")
+
   eps_keys = ("rms_norm_eps", "layer_norm_eps", "layer_norm_epsilon", "norm_eps")
   if data.get("model_type") == "starcoder2":
     eps_keys = ("norm_epsilon",)

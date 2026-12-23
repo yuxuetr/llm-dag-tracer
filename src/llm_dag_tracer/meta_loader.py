@@ -530,6 +530,8 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   if family == "bloom":
     # BloomConfig consumes this legacy width in __post_init__, outside attribute_map.
     aliases = {**aliases, "hidden_size": "n_embed"}
+  elif family == "lfm2":
+    aliases = {**aliases, "intermediate_size": "block_ff_dim"}
   if family == "distilbert" and "hidden_dim" in data:
     # The FFN reads this scalar directly, even when intermediate_size is present.
     width = data["hidden_dim"]
@@ -2403,6 +2405,8 @@ def _config_sources(
     scoped["activation"] = ("dense_act_fn", "feed_forward_proj")
   elif cfg.model_type == "gpt2":
     scoped["intermediate_size"] = ("n_inner",)
+  elif cfg.model_type == "lfm2":
+    scoped["intermediate_size"] = ("block_ff_dim", "intermediate_size")
   elif cfg.model_type == "starcoder2":
     scoped["activation"] = ("hidden_act",)
     scoped["norm_eps"] = ("norm_epsilon",)
@@ -2534,6 +2538,9 @@ def build_model_metadata(
 
   if original_config.model_type == "distilbert":
     intermediate_size = _safe_cfg_int(original_config, "hidden_dim")
+  elif original_config.model_type == "lfm2" and original_config.block_auto_adjust_ff_dim:
+    # The config retains the input to the adjustment. Only the model has the final width.
+    intermediate_size = None
   elif granite_routing_disabled(original_config.model_type, vars(original_config)):
     intermediate_size = _safe_cfg_int(original_config, "shared_intermediate_size")
   elif _is_t5_family_config(original_config):
@@ -4538,6 +4545,24 @@ def prepare_meta_model(
     dtype_override=dtype_override,
   )
 
+  if metadata_cfg.model_type == "lfm2" and metadata_cfg.block_auto_adjust_ff_dim:
+    widths = set()
+    base = getattr(model, "base_model", model)
+    for i in range(folding.traced_num_layers):
+      ffn = base.get_submodule(f"layers.{i}.feed_forward")
+      width, hidden = ffn.get_parameter("w1.weight").shape
+      if (
+        not width
+        or hidden != metadata.hidden_size
+        or ffn.get_parameter("w3.weight").shape != (width, hidden)
+        or ffn.get_parameter("w2.weight").shape != (hidden, width)
+      ):
+        raise ValueError("Inconsistent LFM2 feed-forward projections")
+      widths.add(width)
+    if len(widths) != 1:
+      raise ValueError("Expected one LFM2 feed-forward width")
+    metadata.intermediate_size = widths.pop()
+    metadata.config_sources["intermediate_size"] = "derived"
   metadata.resolved_class = type(model).__name__
   if identity is not None:
     metadata.config_sources["tie_word_embeddings"] = identity

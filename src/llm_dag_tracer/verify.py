@@ -172,6 +172,8 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
     declarations["activation"] = ("function", "feed_forward_proj", "dense_act_fn")
   elif cls.model_type == "gpt2":
     declarations["intermediate_size"] = ("channels", "n_inner")
+  elif cls.model_type == "lfm2":
+    declarations["intermediate_size"] = ("channels", "block_ff_dim", "intermediate_size")
   elif cls.model_type == "starcoder2":
     # Starcoder2MLP and both layer norms read only these two attributes.
     declarations["activation"] = ("function", "hidden_act")
@@ -290,6 +292,20 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       if not isinstance(expected, str) or not re.fullmatch(r"(?:gated-)?[^\s-]+", expected):
         raise ValueError(f"invalid {source}")
       expected = "gelu_new" if expected == "gated-gelu" else expected.removeprefix("gated-")
+    alias_target = expected
+    if field == "intermediate_size" and family == "lfm2" and key:
+      adjust = scope.get("block_auto_adjust_ff_dim")
+      multiple = scope.get("block_multiple_of")
+      scale = scope.get("block_ffn_dim_multiplier")
+      if adjust is True and multiple and scale:
+        # Lfm2MLP truncates twice before rounding up to the alignment.
+        scaled = int((2 * supplied[key] // 3) * scale)
+        if scaled <= 0:
+          raise ValueError(f"invalid LFM2 width from {source}")
+        expected = (scaled + multiple - 1) // multiple * multiple
+        source = f"derived:{source}*2/3,block_ffn_dim_multiplier,block_multiple_of"
+      elif adjust is not False:
+        expected = None
     if field == "intermediate_size" and key is None and width and scope.get("model_type") == "gpt2":
       expected, source = 4 * width, "derived:4*hidden_size"
     if field == "shared_intermediate_size" and concatenated:
@@ -306,7 +322,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       source,
       unit,
     )
-    if key == "feed_forward_proj":
+    if key == "feed_forward_proj" or (family == "lfm2" and field == "intermediate_size" and key):
       row["declared"] = supplied[key]
     if family == "starcoder2" and field in ("activation", "norm_eps"):
       extras = {k: scope[k] for k in _DECLARATIONS[field][1:] if k not in keys and k in scope}
@@ -324,7 +340,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         row.update(status="mismatch", reason="unexpected_routing")
       elif all(p["status"] == "match" for p in parts):
         row.update(status="not_applicable", reason="routing_disabled")
-    if any(v != expected for k, v in supplied.items() if k != "feed_forward_proj"):
+    if any(v != alias_target for k, v in supplied.items() if k != "feed_forward_proj"):
       row.update(status="conflict", reason="conflicting_aliases", declarations=supplied)
     else:
       dimensions[field] = expected

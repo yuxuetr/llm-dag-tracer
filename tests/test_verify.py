@@ -2018,3 +2018,110 @@ def test_task_checks_inputs_even_without_output_token_axis():
   trace["inputs"] = [ids, mask]
   trace["outputs"][0]["dtype"] = "int64"
   assert status() == "mismatch"
+
+
+@pytest.mark.parametrize("fold", [True, False])
+@pytest.mark.parametrize(
+  "key,adjust,width,expected",
+  [
+    ("block_ff_dim", True, 6656, 4608),
+    ("block_ff_dim", True, 12288, 8192),
+    ("intermediate_size", False, 10752, 10752),
+    ("intermediate_size", True, 385, 256),
+  ],
+)
+def test_lfm2_effective_width(pair, fold, key, adjust, width, expected):
+  import torch
+  from transformers import Lfm2Config, Lfm2ForCausalLM
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = {
+    "model_type": "lfm2",
+    "hidden_size": 32,
+    "num_hidden_layers": 3,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 32,
+    key: width,
+    "block_auto_adjust_ff_dim": adjust,
+    "block_ffn_dim_multiplier": 1.0,
+    "block_multiple_of": 256,
+    "full_attn_idxs": [1],
+  }
+  with torch.device("meta"):
+    reference = Lfm2ForCausalLM(Lfm2Config.from_dict(raw.copy()))
+  for i in range(3):
+    ffn = reference.get_submodule(f"model.layers.{i}.feed_forward")
+    for name in ("w1", "w3"):
+      assert ffn.get_parameter(f"{name}.weight").shape == (expected, 32)
+    assert ffn.get_parameter("w2.weight").shape == (32, expected)
+  meta = prepare_meta_model(raw, fold_layers=fold).metadata
+  assert meta.intermediate_size == expected
+  assert meta.config_sources["intermediate_size"] == ("derived" if adjust else f"declared:{key}")
+  _, doc = pair
+  arch = doc["components"][0]["architecture"]
+  arch["intermediate_size"] = expected
+  row = fields((raw, doc))["intermediate_size"]
+  assert row["status"] == "match" and key in row["source"]
+  if adjust:
+    assert row["declared"] == width
+    for name in ("block_multiple_of", "block_ffn_dim_multiplier", "block_auto_adjust_ff_dim"):
+      partial = raw.copy()
+      del partial[name]
+      assert fields((partial, doc))["intermediate_size"]["status"] == "unknown"
+  arch["intermediate_size"] = expected + 1
+  assert fields((raw, doc))["intermediate_size"]["status"] == "mismatch"
+  arch["intermediate_size"] = None
+  assert fields((raw, doc))["intermediate_size"]["status"] == "unknown"
+
+
+def test_lfm2_width_aliases_and_scale_order(pair):
+  from llm_dag_tracer.meta_loader import load_config, prepare_meta_model
+
+  raw = {
+    "model_type": "lfm2",
+    "block_ff_dim": 50,
+    "block_auto_adjust_ff_dim": True,
+    "block_ffn_dim_multiplier": 0.5,
+    "block_multiple_of": 8,
+  }
+  _, doc = pair
+  arch = doc["components"][0]["architecture"]
+  arch["intermediate_size"] = 16
+  assert prepare_meta_model(raw).metadata.intermediate_size == 16
+  assert fields(({**raw, "intermediate_size": 50}, doc))["intermediate_size"]["status"] == "match"
+  conflict = {**raw, "intermediate_size": 51}
+  with pytest.raises(ValueError, match="block_ff_dim"):
+    load_config(conflict)
+  assert fields((conflict, doc))["intermediate_size"]["status"] == "conflict"
+  direct = {**raw, "block_auto_adjust_ff_dim": False}
+  assert (
+    prepare_meta_model(direct).metadata.config_sources["intermediate_size"]
+    == "declared:block_ff_dim"
+  )
+  moe = {**raw, "model_type": "lfm2_moe", "intermediate_size": 16}
+  assert fields((moe, doc))["intermediate_size"]["status"] == "match"
+
+
+@pytest.mark.parametrize(
+  "key,bad",
+  [
+    ("block_ff_dim", True),
+    ("block_ff_dim", None),
+    ("block_auto_adjust_ff_dim", 1),
+    ("block_multiple_of", 0),
+    ("block_multiple_of", 4.5),
+    ("block_ffn_dim_multiplier", -0.5),
+    ("block_ffn_dim_multiplier", float("inf")),
+    ("block_ffn_dim_multiplier", True),
+  ],
+)
+def test_lfm2_rejects_invalid_width_controls(pair, key, bad):
+  from llm_dag_tracer.meta_loader import load_config
+
+  raw = {"model_type": "lfm2", key: bad}
+  with pytest.raises(ValueError, match=key):
+    load_config(raw)
+  with pytest.raises(ValueError, match=key):
+    fields((raw, pair[1]))

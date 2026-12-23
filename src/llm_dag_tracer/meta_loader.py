@@ -57,6 +57,7 @@ from transformers.utils import hub
 from llm_dag_tracer.repo_probe import (
   SentencePooling,
   _active_repo_session,
+  _resolve_hf_revision,
   parse_quantization_dict,
   resolve_hf_token,
 )
@@ -627,12 +628,9 @@ def _load_config_with_source(
     kwargs["token"] = hf_token
   # Only bind a revision resolved by the Hub for this load. Config values,
   # including _commit_hash on a caller-supplied object, are declarations.
-  revision = None
-  if not path.exists() and hasattr(hub, "resolve_revision"):
-    resolved = hub.resolve_revision(source_str, token=hf_token)
-    revision = getattr(resolved, "resolved", None)
-    if revision:
-      kwargs["revision"] = revision
+  revision = None if path.exists() else _resolve_hf_revision(source_str)
+  if revision:
+    kwargs["revision"] = revision
   try:
     cfg = AutoConfig.from_pretrained(source_str, **kwargs)
   except ValueError as error:

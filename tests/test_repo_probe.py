@@ -47,6 +47,66 @@ def _write_fake_safetensors(
     fh.write(header_bytes)
 
 
+@pytest.mark.parametrize("sharded", [False, True])
+def test_hub_request_binds_config_and_headers_to_one_commit(tmp_path, monkeypatch, sharded):
+  from types import SimpleNamespace
+
+  from llm_dag_tracer import meta_loader as ml
+  from llm_dag_tracer import repo_probe as rp
+
+  repo = "org/moving"
+  config = tmp_path / "config.json"
+  config.write_text('{"model_type":"qwen2"}')
+  shard = "model.safetensors"
+  index = tmp_path / "model.safetensors.index.json"
+  index.write_text(json.dumps({"weight_map": {"w": shard}}))
+  revisions = iter(["a" * 40, "b" * 40, None])
+  seen = {}
+
+  class Api:
+    def list_repo_files(self, name, *, revision=None):
+      seen["files"] = revision
+      return [config.name, shard, index.name] if sharded else [config.name, shard]
+
+    def parse_safetensors_file_metadata(self, name, file, *, revision=None, **kwargs):
+      seen[file] = revision
+      info = SimpleNamespace(dtype="F32", shape=[2], data_offsets=(0, 8))
+      return SimpleNamespace(tensors={"w": info}, metadata={})
+
+    def get_sharded_safetensors_metadata(self, *args, **kwargs):
+      assert seen["files"] is None, "this endpoint always follows main"
+      raise OSError("exercise the index fallback")
+
+  def download(*, filename, revision=None, **kwargs):
+    seen[filename] = revision
+    return str(tmp_path / filename)
+
+  def auto_config(name, *, revision=None, **kwargs):
+    seen["config"] = revision
+    return Qwen2Config()
+
+  monkeypatch.setattr(rp, "HfApi", lambda **kw: Api())
+  monkeypatch.setattr(rp, "hf_hub_download", download)
+  monkeypatch.setattr(
+    ml.hub, "resolve_revision", lambda *a, **kw: SimpleNamespace(resolved=next(revisions))
+  )
+  monkeypatch.setattr(ml.hub, "cached_file", lambda *a, **kw: str(config))
+  monkeypatch.setattr(ml.AutoConfig, "from_pretrained", auto_config)
+  for expected in ("a" * 40, "b" * 40, None):
+    with rp.repo_session_scope():
+      seen.clear()
+      probe = probe_repository(repo)
+      loaded = ml._load_config_with_source(repo, False)
+      audit = rp._load_safetensors_raw(probe, candidate_keys=set())
+      assert audit is not None and audit.all_shards_parsed
+      assert probe.revision == loaded[-1] == expected
+      files = {"files", "config", config.name, shard}
+      if sharded:
+        files.add(index.name)
+      assert seen == dict.fromkeys(files, expected)
+      assert probe_repository(tmp_path).revision is None
+
+
 def test_classify_repo_kinds_and_diffusers_components(tmp_path: Path) -> None:
   assert classify_repo_files({"config.json", "model.safetensors"}) == "transformers"
   assert classify_repo_files({"adapter_config.json", "adapter_model.safetensors"}) == "peft_adapter"
@@ -956,16 +1016,19 @@ def test_hub_token_env_resolution_and_auth_headers(
     def __init__(self, *, token: object = None) -> None:
       seen_hf_api_tokens.append(token)
 
-    def list_repo_files(self, _repo_id: str) -> list[str]:
+    def list_repo_files(self, _repo_id: str, *, revision=None) -> list[str]:
+      assert revision is None
       return ["config.json"]
 
-  def _fake_download(*, repo_id: str, filename: str, token: object = None) -> str:
+  def _fake_download(*, repo_id: str, filename: str, token: object = None, revision=None) -> str:
+    assert revision is None
     _ = repo_id, filename
     seen_dl_tokens.append(token)
     raise OSError("stop after capturing token")
 
   monkeypatch.setattr(rp, "HfApi", _FakeApi)
   monkeypatch.setattr(rp, "hf_hub_download", _fake_download)
+  monkeypatch.setattr(ml.hub, "resolve_revision", lambda *a, **kw: None, raising=False)
   probe = rp.probe_repository("org/gated-demo")
   assert probe.repo_kind == "transformers"
   assert seen_hf_api_tokens == ["hf_read_tok"]
@@ -977,7 +1040,6 @@ def test_hub_token_env_resolution_and_auth_headers(
     return Qwen2Config(hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2, vocab_size=64)
 
   monkeypatch.setattr(ml.AutoConfig, "from_pretrained", staticmethod(_fake_from_pretrained))
-  monkeypatch.setattr(ml.hub, "resolve_revision", lambda *a, **kw: None, raising=False)
   cfg, model_id = ml.load_config("org/gated-demo")
   assert model_id == "org/gated-demo"
   assert cfg.model_type == "qwen2"

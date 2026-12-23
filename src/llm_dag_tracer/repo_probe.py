@@ -210,6 +210,7 @@ class _RepoSessionCache:
   """Request-scoped cache deduplicating zero-weight repo I/O within a single CLI/API call."""
 
   probes: dict[str, RepoProbeResult] = field(default_factory=dict)
+  revisions: dict[str, str | None] = field(default_factory=dict)
   json_files: dict[tuple[str, str, str | None, str], dict[str, Any] | list[Any] | None] = field(
     default_factory=dict
   )
@@ -532,6 +533,23 @@ def resolve_local_dir(model_source: str | Path) -> Path | None:
   return None
 
 
+def _resolve_hf_revision(repo_id: str) -> str | None:
+  """Keep discovery, config and headers on one commit for the lifetime of a trace."""
+  from transformers.utils import hub
+
+  session = _ACTIVE_REPO_SESSION.get()
+  if session is not None and repo_id in session.revisions:
+    return session.revisions[repo_id]
+  resolve = getattr(hub, "resolve_revision", None)
+  resolved = resolve(repo_id, token=resolve_hf_token()) if resolve else None
+  revision = getattr(resolved, "resolved", None)
+  if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision):
+    revision = None
+  if session is not None:
+    session.revisions[repo_id] = revision
+  return revision
+
+
 def _probe_cache_key(model_source: str | Path) -> str:
   local_dir = resolve_local_dir(model_source)
   if local_dir is not None:
@@ -573,7 +591,7 @@ def _read_manifest(
     )
   else:
     local_path = hf_hub_download(
-      repo_id=probe.source, filename=filename, token=resolve_hf_token()
+      repo_id=probe.source, filename=filename, token=resolve_hf_token(), revision=probe.revision
     )
     _ = timeout
     raw = json.loads(Path(local_path).read_text(encoding="utf-8"))
@@ -709,10 +727,10 @@ def _probe_repository_uncached(
     repo_files = _list_modelscope_files(repo_id, revision, timeout=timeout)
   else:
     repo_id = str(model_source)
-    revision = None
+    revision = _resolve_hf_revision(repo_id)
     hub = "huggingface"
     api = HfApi(token=resolve_hf_token())
-    repo_files = frozenset(api.list_repo_files(repo_id))
+    repo_files = frozenset(api.list_repo_files(repo_id, revision=revision))
 
   kind = classify_repo_files(repo_files)
   probe = RepoProbeResult(
@@ -1196,7 +1214,9 @@ def _fetch_remote_shards(
         probe.source, ms_rev, rel_shard, timeout=timeout
       )
       return shard, st, sm
-    fm = api.parse_safetensors_file_metadata(probe.source, rel_shard, timeout=timeout)
+    fm = api.parse_safetensors_file_metadata(
+      probe.source, rel_shard, revision=probe.revision, timeout=timeout
+    )
     st, sm = _convert_hf_file_metadata(shard, fm)
     return shard, st, sm
 
@@ -1238,9 +1258,13 @@ def _load_remote_safetensors(
   index_name = _select_index_file(probe.files, clean_sub)
   if index_name is not None:
     rel_index = f"{rel_prefix}{index_name}"
-    # Fast path: single Hub API request returns every root shard header at once
-    # (e.g. all 163 shards of DeepSeek-V3 in ~2s with zero weight download).
-    if api is not None and not clean_sub and index_name == "model.safetensors.index.json":
+    # The aggregate endpoint serves main only, even if discovery resolved a commit.
+    if (
+      api is not None
+      and probe.revision is None
+      and not clean_sub
+      and index_name == "model.safetensors.index.json"
+    ):
       try:
         repo_meta = api.get_sharded_safetensors_metadata(
           probe.source, timeout=timeout
@@ -1318,7 +1342,7 @@ def _load_remote_safetensors(
     )
   else:
     file_meta = api.parse_safetensors_file_metadata(
-      probe.source, rel_single, timeout=timeout
+      probe.source, rel_single, revision=probe.revision, timeout=timeout
     )
     tensors, format_meta = _convert_hf_file_metadata(single, file_meta)
   return _RawSafetensorsData(
@@ -2384,7 +2408,7 @@ def load_adapter_info(
       else:
         api = HfApi(token=resolve_hf_token())
         fm = api.parse_safetensors_file_metadata(
-          probe.source, "adapter_model.safetensors", timeout=timeout
+          probe.source, "adapter_model.safetensors", revision=probe.revision, timeout=timeout
         )
         tensors, _ = _convert_hf_file_metadata("adapter_model.safetensors", fm)
       adapter.adapter_safetensors_tensors = len(tensors)

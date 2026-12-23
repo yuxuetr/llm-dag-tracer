@@ -1,7 +1,8 @@
 # TODOs: llm-dag-tracer
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
-generative model verification, then completeness and breadth. P78 through
+generative model verification, then completeness and breadth. [P84–P88](#p84--preserve-official-expert-schedules)
+cover MoE correctness and independent full-depth counts. P78 through
 P83 (T288–T293) are complete. See the [P83 results](calibration/verification.md#p83-integrated-verification)
 and [six remaining public inputs](calibration/verification.md#six-remaining-public-inputs).
 The [second expansion](calibration/verification.md#p73-generative-cohort)
@@ -1282,6 +1283,61 @@ downstream policy, classic networks, remote snapshots or weight payloads.
 **Progress** — **1/1 engine tasks complete** (T293).
 
 - [x] **T293** *(DONE)* T288–T292. Replay the original suite and both expansions, run Python and Rust checks and both readers, compare drift and mutation counts. Document exact gains, residual failures, exclusions and partial compute. No merge, push, tag or release. — Both builds passed 651 Python and 85 Rust CLI tests. The strict rate rose to 69/75 with six unresolved public inputs. All 1,037 single changes and losses were detected. All 179 traces retain partial compute. [Results](calibration/verification.md#p83-integrated-verification).
+
+## P84 — Preserve official expert schedules
+
+**Progress** — **0/1 engine tasks complete** (T294).
+
+### Design for the current version
+
+On P83, adding a foreign all-dense `mlp_layer_types` to the four-layer
+Dots1 fixture collapsed three routed blocks into a single dense
+representative. LFM2 MoE also merged different FFNs. Use the block
+selector read by each official implementation. DeepSeek V3.2 consumes
+its explicit dense/sparse list. Keep the official group limits and
+distinguish the dense Granite variant.
+
+Both initial full-depth meta checks matched unique and active totals
+on all 69 successful pins. Only 11 of 18 routed models exposed expert
+widths. Extend the existing shape checks for DeepSeek V3.2, Dots1,
+Qwen2 MoE, LFM2 MoE, OLMoE, Granite MoE and Granite MoE Hybrid.
+A single gated shared MLP can be wider than one routed expert. Only
+divide widths when the official implementation concatenates experts.
+Use raw declarations separately for comparison. Unknown projections
+remain unverified. Reuse Model Evidence v1 and keep GraphIR unchanged.
+
+Use the locked build and the local Transformers checkout. Recheck
+folded counts independently using the original config, full layers
+and unique parameter objects on meta. Retain the 75 public candidates
+and one separate gated skip. Keep prior reports readable. Do not
+change downstream policy, execute remote code or fetch weight payloads.
+Record commands and measurements in [verification](calibration/verification.md).
+
+- [ ] **T294** *(TODO)* T293. Compare Dots1, LFM2 MoE, OLMoE, Granite and DeepSeek V3.2 block selection with full official models. Ignore unrelated schedule keys and reject invalid consumed schedules or group capacity before folding. Exercise folded and unfolded paths.
+
+## P85 — Recover expert projection evidence
+
+**Progress** — **0/1 engine tasks complete** (T295).
+
+- [ ] **T295** *(TODO)* T294. Check routed and shared projections in all seven missing layouts using native export. Require every sparse representative and both modes to agree. Exercise absent, inconsistent and dense controls. Keep v1 optional fields and provenance.
+
+## P86 — Verify expert dimensions against raw configs
+
+**Progress** — **0/1 engine tasks complete** (T296).
+
+- [ ] **T296** *(TODO)* T295. Independently compare the consumed width and shared count declarations and derived totals. Test missing, altered, invalid and irrelevant keys. Keep dense Granite separate. Recalculate and enforce both mutation baselines and the exact unavailable sets.
+
+## P87 — Check full-depth parameters on every successful pin
+
+**Progress** — **0/1 engine tasks complete** (T297).
+
+- [ ] **T297** *(TODO)* T296. Require an independent official meta inventory for each passing causal replay. Check class, unique parameters, embedding sharing, routed banks and active totals. Reject a one-unit error, missing proof, unexpected layout or wrong identity. Retain failures in the denominator.
+
+## P88 — Qualify the integrated MoE changes
+
+**Progress** — **0/1 engine tasks complete** (T298).
+
+- [ ] **T298** *(TODO)* T294–T297. Run both Python and Rust suites and offline replays. Compare P83 reports, reader compatibility, mutation results and cross-build drift. Record exact scope and unresolved cases. No merge, push, tag or release.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

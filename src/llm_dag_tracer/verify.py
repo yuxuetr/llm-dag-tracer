@@ -180,7 +180,26 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
     declarations["norm_eps"] = ("epsilon", "norm_epsilon")
   elif cls.model_type == "zamba":
     declarations["head_dim"] = ("channels", "head_dim", "attention_head_dim")
+  elif cls.model_type == "nemotron_h":
+    declarations["activation"] = ("function", "mlp_hidden_act")
+    declarations["norm_eps"] = ("epsilon", "layer_norm_epsilon")
   return declarations
+
+
+def _nemotron_schedule(scope: dict) -> tuple[str, list[str] | None]:
+  kinds = {"M": "linear_attention", "*": "full_attention", "-": "mlp", "E": "moe"}
+  for key in ("layer_types", "layers_block_type", "hybrid_override_pattern"):
+    value = scope.get(key)
+    if value is None:
+      continue
+    if key == "hybrid_override_pattern":
+      if not isinstance(value, str) or not value or any(c not in kinds for c in value):
+        raise ValueError(f"invalid {key}")
+      return key, [kinds[c] for c in value]
+    if not isinstance(value, list) or not value or any(x not in kinds.values() for x in value):
+      raise ValueError(f"invalid {key}")
+    return key, value
+  return "layer_types", None
 
 
 def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
@@ -219,6 +238,17 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   declarations = _declarations(config, prefix)
   family = scope.get("model_type")
   dense_granite = granite_routing_disabled(family, scope)
+  schedule_key = (
+    "attention_layers" if family == "gpt_neo" and "layer_types" not in scope else "layer_types"
+  )
+  schedule = scope.get(schedule_key)
+  dense_nemotron = False
+  if family == "nemotron_h":
+    schedule_key, schedule = _nemotron_schedule(scope)
+    if schedule:
+      dense_nemotron = "moe" not in schedule
+      if dense_nemotron and "mlp" not in schedule:
+        declarations["activation"] = ("function",)
   concatenated = family in {"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"}
   if dense_granite:
     declarations["intermediate_size"] = ("channels", "shared_intermediate_size")
@@ -267,13 +297,15 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     if keys == ["hidden_dim"] and "hidden_dim" in scope and scope["hidden_dim"] is None:
       raise ValueError(f"invalid dimension {prefix}/hidden_dim")
     supplied = {k: scope[k] for k in keys if scope.get(k) is not None}
-    disabled = dense_granite and field in ("num_experts", "num_experts_per_tok")
+    disabled = (dense_granite or dense_nemotron) and field in ("num_experts", "num_experts_per_tok")
     if unit in {"channels", "layers", "heads", "tokens", "positions", "experts"}:
       for name, value in supplied.items():
-        if type(value) is not int or (value <= 0 and not disabled):
+        if type(value) is not int or (value <= 0 and not (disabled and dense_granite)):
           raise ValueError(f"invalid dimension {name}")
     key = next(iter(supplied), None)
     expected, source = scope.get(key), f"{prefix}/{key}" if key else None
+    if disabled and dense_nemotron:
+      expected, source = 0, f"derived:{prefix}/{schedule_key}"
     width, heads = dimensions.get("hidden_size"), dimensions.get("num_attention_heads")
     if field == "head_dim":
       if family == "zamba":
@@ -324,7 +356,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     )
     if key == "feed_forward_proj" or (family == "lfm2" and field == "intermediate_size" and key):
       row["declared"] = supplied[key]
-    if family == "starcoder2" and field in ("activation", "norm_eps"):
+    if family in ("starcoder2", "nemotron_h") and field in ("activation", "norm_eps"):
       extras = {k: scope[k] for k in _DECLARATIONS[field][1:] if k not in keys and k in scope}
       if extras:
         row["unused_declarations"] = extras
@@ -340,7 +372,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         row.update(status="mismatch", reason="unexpected_routing")
       elif all(p["status"] == "match" for p in parts):
         row.update(status="not_applicable", reason="routing_disabled")
-    if any(v != alias_target for k, v in supplied.items() if k != "feed_forward_proj"):
+    if disabled and dense_nemotron:
+      if supplied:
+        row["unused_declarations"] = supplied
+    elif any(v != alias_target for k, v in supplied.items() if k != "feed_forward_proj"):
       row.update(status="conflict", reason="conflicting_aliases", declarations=supplied)
     else:
       dimensions[field] = expected
@@ -350,12 +385,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     and (dimensions.get("num_experts_per_tok") or 0) > dimensions["num_experts"]
   ):
     raise ValueError("num_experts_per_tok exceeds num_experts")
-  key = (
-    "attention_layers"
-    if scope.get("model_type") == "gpt_neo" and "layer_types" not in scope
-    else "layer_types"
-  )
-  declared = scope.get(key)
+  key, declared = schedule_key, schedule
   if declared is not None:
     if not isinstance(declared, list) or not all(isinstance(x, str) for x in declared):
       raise ValueError(f"invalid {key}")

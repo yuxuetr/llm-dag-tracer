@@ -639,6 +639,14 @@ round up to `block_multiple_of`. Missing adjustment controls leave the
 comparison unknown. Explicitly disabling adjustment uses the input
 directly. LFM2 MoE uses separate dense and expert widths.
 
+For Nemotron-H, `activation` names the MLP or expert function
+(`mlp_hidden_act`). The Mamba mixer has a separate `mamba_hidden_act`.
+Normalization uses `layer_norm_epsilon`. A schedule containing no MoE
+blocks leaves both router dimensions null. The comparator reports
+`not_applicable` only with a declared dense schedule and known zero
+router and routed parameter counts. Positive counts contradict it.
+The framework's default bank dimensions alone cannot establish routing.
+
 ### Source binding and storage
 
 Call `verify_sources(config_bytes, validated_doc, component, lock, header_bytes)`

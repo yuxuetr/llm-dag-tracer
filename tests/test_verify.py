@@ -2125,3 +2125,90 @@ def test_lfm2_rejects_invalid_width_controls(pair, key, bad):
     load_config(raw)
   with pytest.raises(ValueError, match=key):
     fields((raw, pair[1]))
+
+
+@pytest.mark.parametrize("pattern", ["M-*-", "M-E*"])
+@pytest.mark.parametrize("fold", [True, False])
+def test_nemotron_h_consumed_fields(pair, pattern, fold):
+  import torch
+  from transformers import NemotronHConfig, NemotronHForCausalLM
+  from transformers.activations import ACT2FN
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = {
+    "model_type": "nemotron_h",
+    "hybrid_override_pattern": pattern,
+    "mlp_hidden_act": "relu2",
+    "hidden_act": "gelu",
+    "mamba_hidden_act": "silu",
+    "layer_norm_epsilon": 3e-5,
+    "rms_norm_eps": 1e-3,
+    "n_routed_experts": 4,
+    "num_experts_per_tok": 2,
+  }
+  with torch.device("meta"):
+    model = NemotronHForCausalLM(NemotronHConfig.from_dict(raw.copy()))
+  meta = prepare_meta_model(raw, fold_layers=fold).metadata
+  mixer = model.get_submodule("model.layers.1.mixer")
+  assert meta.activation == "relu2"
+  assert type(mixer.act_fn) is type(ACT2FN[meta.activation])
+  assert model.get_submodule("model.layers.0.mixer").activation == "silu"
+  assert meta.norm_eps == model.get_submodule("model.norm_f").variance_epsilon == 3e-5
+  assert meta.config_sources["activation"] == "declared:mlp_hidden_act"
+  assert meta.config_sources["norm_eps"] == "declared:layer_norm_epsilon"
+  routed = any(name.endswith(".experts") for name, _ in model.named_modules())
+  assert routed == ("E" in pattern)
+  assert (meta.num_experts, meta.num_experts_per_tok) == ((4, 2) if routed else (None, None))
+  item = pair[1]["components"][0]
+  arch = item["architecture"]
+  for field in ("activation", "norm_eps", "num_experts", "num_experts_per_tok"):
+    arch[field] = getattr(meta, field)
+    if routed:
+      pair[1]["evidence"][f"/components/0/architecture/{field}"] = {
+        "state": "known",
+        "sources": [{"kind": "framework_model"}],
+      }
+  result = fields((raw, pair[1]))
+  for field, key, extra in (
+    ("activation", "mlp_hidden_act", "hidden_act"),
+    ("norm_eps", "layer_norm_epsilon", "rms_norm_eps"),
+  ):
+    assert result[field]["status"] == "match"
+    assert result[field]["source"] == "/" + key
+    assert result[field]["unused_declarations"] == {extra: raw[extra]}
+    arch[field] = raw[extra]
+    assert fields((raw, pair[1]))[field]["status"] == "mismatch"
+    del raw[key]
+    assert fields((raw, pair[1]))[field]["status"] == "unknown"
+  for field in ("num_experts", "num_experts_per_tok"):
+    assert result[field]["status"] == ("match" if routed else "not_applicable")
+    if not routed:
+      assert field not in meta.config_sources
+      arch[field] = 2
+      assert fields((raw, pair[1]))[field]["status"] == "mismatch"
+      arch[field] = None
+
+
+def test_nemotron_h_dense_schedule_requires_zero_router_evidence(pair):
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = {"model_type": "nemotron_h", "layers_block_type": ["mlp", "full_attention"]}
+  meta = prepare_meta_model({**raw, "hidden_act": "gelu", "rms_norm_eps": 1e-2}).metadata
+  assert meta.activation == "relu2" and meta.norm_eps == 1e-5
+  assert meta.config_sources["activation"] == meta.config_sources["norm_eps"] == "default"
+  item = pair[1]["components"][0]
+  result = fields((raw, pair[1]))
+  assert result["num_experts"]["status"] == "not_applicable"
+  assert result["num_experts_per_tok"]["status"] == "not_applicable"
+  assert fields(({"model_type": "nemotron_h"}, pair[1]))["num_experts"]["status"] == "unknown"
+  for field in ("router", "moe_routed"):
+    counts = item["parameters"]["breakdown"]
+    counts[field] = 1
+    assert fields((raw, pair[1]))["num_experts"]["status"] == "mismatch"
+    del counts[field]
+    assert fields((raw, pair[1]))["num_experts"]["status"] == "unknown"
+    counts[field] = 0
+  no_ffn = {**raw, "layers_block_type": ["full_attention"], "mlp_hidden_act": "silu"}
+  assert prepare_meta_model(no_ffn).metadata.activation is None
+  assert fields((no_ffn, pair[1]))["activation"]["expected"] is None

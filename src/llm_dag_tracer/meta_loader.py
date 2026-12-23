@@ -1266,6 +1266,8 @@ def _get_num_layers(config: PretrainedConfig) -> int:
 
 
 def _get_num_experts(config: PretrainedConfig) -> int | None:
+  if config.model_type == "nemotron_h" and "moe" not in config.layer_types:
+    return None
   for attr in _routing_keys(type(config), _EXPERT_COUNTS):
     val = _safe_cfg_int(config, attr)
     if val is not None and val > 0:
@@ -1274,6 +1276,8 @@ def _get_num_experts(config: PretrainedConfig) -> int | None:
 
 
 def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
+  if config.model_type == "nemotron_h" and "moe" not in config.layer_types:
+    return None
   if granite_routing_disabled(config.model_type, vars(config)):
     return None
   for attr in _routing_keys(type(config), _ROUTING_COUNTS):
@@ -1441,6 +1445,8 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
 
 def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
   family = getattr(config, "model_type", None)
+  if family == "nemotron_h":
+    return "moe" if config.layer_types[idx] == "moe" else "dense"
   # Extra schedule keys can survive deserialization without selecting a block.
   if family in ("deepseek_v2", "deepseek_v3", "dots1"):
     return "dense" if idx < config.first_k_dense_replace else "moe"
@@ -2410,6 +2416,9 @@ def _config_sources(
   elif cfg.model_type == "starcoder2":
     scoped["activation"] = ("hidden_act",)
     scoped["norm_eps"] = ("norm_epsilon",)
+  elif cfg.model_type == "nemotron_h":
+    scoped["activation"] = ("mlp_hidden_act",)
+    scoped["norm_eps"] = ("layer_norm_epsilon",)
   elif granite_routing_disabled(cfg.model_type, vars(cfg)):
     scoped["intermediate_size"] = ("shared_intermediate_size",)
   if metadata.component == "decoder":
@@ -2569,6 +2578,9 @@ def build_model_metadata(
   if original_config.model_type == "starcoder2":
     activation_keys = ("hidden_act",)
     norm_keys = ("norm_epsilon",)
+  elif original_config.model_type == "nemotron_h":
+    activation_keys = ("mlp_hidden_act",) if {"moe", "mlp"}.intersection(layer_types) else ()
+    norm_keys = ("layer_norm_epsilon",)
   elif _is_t5_family_config(original_config):
     activation_keys = ("dense_act_fn",)
   activation = next(

@@ -199,6 +199,8 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   eps_keys = ("rms_norm_eps", "layer_norm_eps", "layer_norm_epsilon", "norm_eps")
   if data.get("model_type") == "starcoder2":
     eps_keys = ("norm_epsilon",)
+  elif data.get("model_type") == "nemotron_h":
+    eps_keys = ("layer_norm_epsilon",)
   for key in (*eps_keys, "rope_theta"):
     value = data.get(key)
     if value is not None and (not number(value) or value <= 0):

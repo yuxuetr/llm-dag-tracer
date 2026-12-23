@@ -827,6 +827,86 @@ def test_deepseek_active_parameters_follow_official_blocks(version, top_k):
     )
 
 
+@pytest.mark.parametrize("experts,top_k", [(0, 0), (4, 2)])
+def test_granite_hybrid_routing_matches_full_meta_parameters(experts, top_k):
+  from llm_dag_tracer import trace_model
+
+  data = {
+    "vocab_size": 128,
+    "hidden_size": 32,
+    "intermediate_size": 48,
+    "shared_intermediate_size": 64,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "num_hidden_layers": 3,
+    "layer_types": ["mamba", "attention", "mamba"],
+    "mamba_n_heads": 4,
+    "mamba_d_state": 8,
+    "mamba_chunk_size": 8,
+    "num_local_experts": experts,
+    "num_experts_per_tok": top_k,
+    "tie_word_embeddings": True,
+    "position_embedding_type": "nope",
+  }
+  with torch.device("meta"):
+    model = tf.GraniteMoeHybridForCausalLM(tf.GraniteMoeHybridConfig(**copy.deepcopy(data)))
+  params = dict(model.named_parameters())
+  full = sum(p.numel() for p in params.values())
+  banks = [p for k, p in params.items() if ".block_sparse_moe.experts." in k]
+  assert len(banks) == (6 if experts else 0)
+  shared = sum(p.numel() for k, p in params.items() if ".shared_mlp." in k)
+  assert shared == 3 * 3 * 32 * 64
+  active = full - sum(p[top_k:].numel() for p in banks)
+  for mode in ("prefill", "decode"):
+    graph = trace_model(
+      {"model_type": "granitemoehybrid", **data}, mode=mode, seq_len=4, cache_len=5, enrich=False
+    )
+    assert graph.model.num_experts == (experts or None)
+    assert graph.model.num_experts_per_tok == (top_k or None)
+    assert graph.model.intermediate_size == (48 if experts else 64)
+    key = "intermediate_size" if experts else "shared_intermediate_size"
+    assert graph.model.config_sources["intermediate_size"] == "declared:" + key
+    stats = graph.summary
+    assert stats.full_param_count == full
+    assert stats.active_param_count_incl_embedding == active
+    assert stats.active_param_count_excl_embedding == active - 128 * 32
+    counts = stats.param_breakdown
+    assert counts is not None and counts.total() == full
+    assert counts.moe_shared == shared
+    assert counts.moe_routed == sum(p.numel() for p in banks)
+    assert counts.router == 3 * experts * 32
+
+
+@pytest.mark.parametrize(
+  "experts,top_k", [(0, 1), (4, 0), (0, None), (None, 0), (False, 0), (0, 0.0), (-1, 0)]
+)
+def test_granite_requires_exact_disabled_routing_pair(experts, top_k):
+  from llm_dag_tracer.verify import compare_config
+
+  cfg = {
+    "model_type": "granitemoehybrid",
+    "num_local_experts": experts,
+    "num_experts_per_tok": top_k,
+  }
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  with pytest.raises(ValueError, match="experts"):
+    load_config(cfg)
+  with pytest.raises(ValueError, match="experts"):
+    compare_config(cfg, doc, "text")
+
+
+def test_granite_shared_mlp_width_is_always_positive():
+  for n, k in [(0, 0), (4, 2)]:
+    raw = {
+      "model_type": "granitemoehybrid",
+      "num_local_experts": n,
+      "num_experts_per_tok": k,
+      "shared_intermediate_size": 0,
+    }
+    with pytest.raises(ValueError, match="shared_intermediate_size"):
+      load_config(raw)
+
+
 def test_deepseek_v2_group_max_allows_one_expert_per_group():
   from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2TopkRouter
 

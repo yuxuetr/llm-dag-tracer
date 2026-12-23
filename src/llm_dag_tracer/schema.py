@@ -139,6 +139,14 @@ def declared_label_count(data: dict[str, Any], prefix: str = "") -> int | None:
   return count if "num_labels" in data or data.get("id2label") is not None else None
 
 
+def granite_routing_disabled(family: str | None, data: dict[str, Any]) -> bool:
+  """Granite Micro explicitly disables both the routed bank and top-k selection."""
+  return family == "granitemoehybrid" and all(
+    type(data.get(key)) is int and data[key] == 0
+    for key in ("num_local_experts", "num_experts_per_tok")
+  )
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 

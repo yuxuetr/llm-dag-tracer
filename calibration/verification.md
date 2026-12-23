@@ -1971,3 +1971,30 @@ for `full_attention`. The comparison retains the original `mamba` and
 Both passed strict replay and agreed across readers. A four-block meta
 control detected a swap at indices 0 and 1, returned unknown for a
 missing type and did not extend the alias rule to Qwen3.
+
+## P80 Granite routing and inventory
+
+Use `python -m pytest -q tests/test_config.py tests/test_verify.py -k granite`
+and the [56-pin replay](#p73-generative-cohort). For each Granite pin we
+also loaded the snapshot with local `AutoConfig` and built the complete
+`AutoModelForCausalLM.from_config` on the meta device. Both builds agreed
+with the two-mode reports, including shared input and output weights,
+the positions of all 40 blocks and the following parameter counts.
+
+| Granite 4.0 H | Unique | Per token including embedding | Per token excluding embedding | Shared MLP |
+| --- | ---: | ---: | ---: | ---: |
+| Micro | 3,191,396,096 | 3,191,396,096 | 2,985,875,200 | 2,013,265,920 |
+| Tiny | 6,939,037,248 | 1,465,470,528 | 1,311,329,856 | 188,743,680 |
+
+Sum `named_parameters()` once and subtract the elements outside the
+first six rows of each of Tiny's 80 packed expert tensors along the
+64-expert axis. This measures logical top-k capacity per token. It
+does not predict expert choices or bytes loaded. Micro has no routed
+bank. The shared MLP remains in the `moe_shared` bucket on both variants.
+With the explicit integer pair (0, 0), Micro's only feed-forward width
+comes from `shared_intermediate_size`. The two positive-only expert
+dimensions stay null. The verifier records the two raw zeros as
+inapplicable only with evidence of zero routed and router parameters.
+Missing inventory remains unknown. Positive router counts fail. A small
+meta control used unequal widths, both modes, tied weights and a
+three-block schedule to keep this distinction observable.

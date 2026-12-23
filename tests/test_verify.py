@@ -686,6 +686,48 @@ def test_qwen35_legacy_vision_type_is_scoped_to_the_official_parent(pair):
   assert fields((cfg, doc), "vision")["model_type"]["status"] == "mismatch"
 
 
+def test_granite_disabled_router_requires_inventory_and_rejects_positive_counts(pair):
+  _, doc = pair
+  raw = {
+    "model_type": "granitemoehybrid",
+    "num_local_experts": 0,
+    "num_experts_per_tok": 0,
+    "intermediate_size": 512,
+    "shared_intermediate_size": 1024,
+  }
+  item = doc["components"][0]
+  item.update(model_type=raw["model_type"])
+  arch = item["architecture"]
+  arch["intermediate_size"] = 1024
+  result = fields((raw, doc))
+  assert result["intermediate_size"]["status"] == "match"
+  assert result["intermediate_size"]["source"] == "/shared_intermediate_size"
+  assert (
+    fields(({**raw, "shared_intermediate_size": 512}, doc))["intermediate_size"]["status"]
+    == "mismatch"
+  )
+  with pytest.raises(ValueError, match="shared_intermediate_size"):
+    fields(({**raw, "shared_intermediate_size": 0}, doc))
+  for key in ("num_experts", "num_experts_per_tok"):
+    assert result[key]["status"] == "not_applicable" and result[key]["expected"] == 0
+    arch[key] = 2
+    assert fields((raw, doc))[key]["status"] == "mismatch"
+    arch[key] = None
+  breakdown = item["parameters"]["breakdown"]
+  for key in ("router", "moe_routed"):
+    breakdown[key] = 8
+    assert fields((raw, doc))["num_experts"]["status"] == "mismatch"
+    breakdown[key] = 0
+  path = "/components/0/parameters/breakdown/router"
+  doc["evidence"][path] = {"state": "unknown", "reason": "missing_inventory"}
+  assert fields((raw, doc))["num_experts"]["status"] == "unknown"
+  del doc["evidence"][path]
+  del item["parameters"]["breakdown"]
+  assert fields((raw, doc))["num_experts"]["status"] == "unknown"
+  with pytest.raises(ValueError, match="experts"):
+    fields(({**raw, "model_type": "mixtral"}, doc))
+
+
 def test_granite_schedule_preserves_legacy_declarations_and_block_order(pair):
   import torch
   from transformers import GraniteMoeHybridConfig, GraniteMoeHybridForCausalLM

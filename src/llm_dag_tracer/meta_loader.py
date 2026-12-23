@@ -74,6 +74,7 @@ from llm_dag_tracer.schema import (
   check_config_scalars,
   declared_label_count,
   find_folded_layer_segment,
+  granite_routing_disabled,
   lookup_folded_repeat,
   normalize_dtype,
   read_json_unique,
@@ -543,6 +544,12 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   native = getattr(cls, "__dataclass_fields__", {})
   extra = (k for k in ("n_inner", "d_ff", "d_kv", "ffn_dim") if k in native)
   routing = _routing_keys(cls, _EXPERT_COUNTS) + _routing_keys(cls, _ROUTING_COUNTS)
+  if granite_routing_disabled(family, data):
+    routing = ()
+  if family == "granitemoehybrid" and "shared_intermediate_size" in data:
+    width = data["shared_intermediate_size"]
+    if type(width) is not int or width <= 0:
+      raise ValueError(f"Invalid {prefix}shared_intermediate_size={width!r}.")
   for key in (*_DIMENSIONS, *extra, *routing):
     target = aliases.get(key, key)
     for field in (key, target) if target != key else (key,):
@@ -1265,6 +1272,8 @@ def _get_num_experts(config: PretrainedConfig) -> int | None:
 
 
 def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
+  if granite_routing_disabled(config.model_type, vars(config)):
+    return None
   for attr in _routing_keys(type(config), _ROUTING_COUNTS):
     val = _safe_cfg_int(config, attr)
     if val is not None:
@@ -2367,6 +2376,8 @@ def _config_sources(
     scoped["activation"] = ("dense_act_fn", "feed_forward_proj")
   elif cfg.model_type == "gpt2":
     scoped["intermediate_size"] = ("n_inner",)
+  elif granite_routing_disabled(cfg.model_type, vars(cfg)):
+    scoped["intermediate_size"] = ("shared_intermediate_size",)
   if metadata.component == "decoder":
     if _safe_cfg_int(cfg, "decoder_attention_heads") is not None:
       scoped["num_attention_heads"] = ("decoder_attention_heads",)
@@ -2493,6 +2504,8 @@ def build_model_metadata(
 
   if original_config.model_type == "distilbert":
     intermediate_size = _safe_cfg_int(original_config, "hidden_dim")
+  elif granite_routing_disabled(original_config.model_type, vars(original_config)):
+    intermediate_size = _safe_cfg_int(original_config, "shared_intermediate_size")
   elif _is_t5_family_config(original_config):
     intermediate_size = _safe_cfg_int(original_config, "d_ff")
   if original_config.model_type == "gpt2" and hidden_size:

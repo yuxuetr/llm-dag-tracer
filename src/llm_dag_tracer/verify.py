@@ -19,6 +19,7 @@ from llm_dag_tracer.schema import (
   GraphIR,
   check_config_scalars,
   declared_label_count,
+  granite_routing_disabled,
   read_json_unique,
 )
 
@@ -211,6 +212,9 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     rows.append(row)
   declarations = _declarations(config, prefix)
   family = scope.get("model_type")
+  dense_granite = granite_routing_disabled(family, scope)
+  if dense_granite:
+    declarations["intermediate_size"] = ("channels", "shared_intermediate_size")
   if family in {"deepseek_v2", "deepseek_v3", "qwen3_moe", "qwen3_next", "mixtral"}:
     routed = "intermediate_size" if family == "mixtral" else "moe_intermediate_size"
     declarations["moe_intermediate_size"] = ("channels", routed)
@@ -253,9 +257,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     if keys == ["hidden_dim"] and "hidden_dim" in scope and scope["hidden_dim"] is None:
       raise ValueError(f"invalid dimension {prefix}/hidden_dim")
     supplied = {k: scope[k] for k in keys if scope.get(k) is not None}
+    disabled = dense_granite and field in ("num_experts", "num_experts_per_tok")
     if unit in {"channels", "layers", "heads", "tokens", "positions", "experts"}:
       for name, value in supplied.items():
-        if type(value) is not int or value <= 0:
+        if type(value) is not int or (value <= 0 and not disabled):
           raise ValueError(f"invalid dimension {name}")
     key = next(iter(supplied), None)
     expected, source = scope.get(key), f"{prefix}/{key}" if key else None
@@ -295,6 +300,18 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     )
     if key == "feed_forward_proj":
       row["declared"] = supplied[key]
+    if disabled and row["status"] == "unknown":
+      # Portable router dimensions are positive or null. A null alone cannot
+      # establish that the bank is absent, so check the inventory separately.
+      counts = item.get("parameters", {}).get("breakdown", {})
+      parts = [
+        _row(doc, k, f"{path}/parameters/breakdown/{k}", counts.get(k), 0, None, "parameters")
+        for k in ("router", "moe_routed")
+      ]
+      if row["observed"] is not None or any(p["status"] == "mismatch" for p in parts):
+        row.update(status="mismatch", reason="unexpected_routing")
+      elif all(p["status"] == "match" for p in parts):
+        row.update(status="not_applicable", reason="routing_disabled")
     if any(v != expected for k, v in supplied.items() if k != "feed_forward_proj"):
       row.update(status="conflict", reason="conflicting_aliases", declarations=supplied)
     else:

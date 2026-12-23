@@ -1834,6 +1834,9 @@ reproduced its prior successful expansion reports byte for byte.
 
 ### Independent field checks
 
+For the current regression command see [P82](#p82-expansion-mutation-gate).
+The code below reproduces the historical P77 measurements at that revision.
+
 Repeat [P72](#p72-semantic-mutations) and run the following from the
 project root using the same `OUT` and `HF_HUB_CACHE` as the
 [56-pin replay](#p73-generative-cohort). This additional run counts only
@@ -2017,3 +2020,29 @@ conflict in the Qwen3 control. Absent native keys have no raw expectation.
 The 3B and 15B reports now contain 0.00001 with both `norm_epsilon`
 sources. The 15B value and its provenance are the only changes relative
 to its previous successful report.
+
+## P82 expansion mutation gate
+
+Use fresh output directories from [the first batch](#generative-cohort-first-expansion)
+and [the second batch](#p73-generative-cohort). Run the first command with
+the original cache and set `SECOND_CACHE` to the directory containing
+the 56 pinned snapshots for the second command.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/evidence_mutations.py "$ORIGINAL/reports" "$FIRST/reports"
+HF_HUB_OFFLINE=1 HF_HUB_CACHE="$SECOND_CACHE" python tests/evidence_mutations.py --expansion "$SECOND/reports"
+```
+
+The second command checks one text component per captured report. It
+binds repository, revision, original bytes and normalized config before
+scoring. Only Phi-3.5 MoE and OpenELM may currently be missing from this
+group. Unavailable samples stay in the JSON output. Each aggregate minimum
+has a failing control one observation below it. The mutation gate and
+the all-candidates replay have separate exit codes.
+
+Both builds scored 377 dimensional and 206 semantic fields, detected
+78 swapped fields, 98 same-width substitutions, 46 contradictory bases
+and four reorderings. Micro's two disabled routing fields stayed
+inapplicable. The first score was byte-identical to P77. The second
+command exited 0 on the 54 updated reports and 1 on P77's 50 reports,
+which also lacked the newly checked StarCoder2 15B normalization value.

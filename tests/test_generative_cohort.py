@@ -191,3 +191,74 @@ def test_mutation_gate_rejects_lost_coverage():
     assert not passed({**report, "counts": {**counts, key: limit - 1}})
   for key, limit in semantic.items():
     assert not passed({**report, "semantic_counts": {**semantic, key: limit - 1}})
+
+
+def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
+  from evidence_mutations import passed
+
+  report = {
+    "counts": {
+      "unchanged.match": 377,
+      "changed.mismatch": 377,
+      "absent.unknown": 377,
+      "swapped.mismatch": 78,
+      "equal_size.mismatch": 98,
+      "unchanged.not_applicable": 2,
+    },
+    "semantic_counts": {
+      "unchanged.match": 206,
+      "changed.mismatch": 206,
+      "absent.unknown": 206,
+      "conflicting.conflict": 46,
+      "reordered.mismatch": 4,
+    },
+    "issues": [],
+    "unavailable": ["microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"],
+  }
+  assert passed(report, expansion=True)
+  assert not passed({**report, "issues": [["unexpected"]]}, expansion=True)
+  assert not passed({**report, "unavailable": ["bigcode/starcoder2-3b"]}, expansion=True)
+  for group in ("counts", "semantic_counts"):
+    for key, limit in report[group].items():
+      lower = {**report[group], key: limit - 1}
+      assert not passed({**report, group: lower}, expansion=True)
+
+
+def test_expansion_scoring_binds_snapshot_and_requires_text_only(tmp_path, monkeypatch):
+  import evidence_mutations as mutations
+
+  raw = b'{"model_type":"starcoder2","norm_epsilon":0.00001}'
+  digest = hashlib.sha256(raw).hexdigest()
+  rev = "a" * 40
+  pin = {"repo": "test/model", "revision": rev, "sha256": digest}
+  monkeypatch.setattr(mutations, "load_pins", lambda *, expansion: [pin] if expansion else [])
+  monkeypatch.setattr(mutations, "HF_HUB_CACHE", tmp_path)
+  root = tmp_path / "models--test--model" / "snapshots" / rev
+  root.mkdir(parents=True)
+  (root / "config.json").write_bytes(raw)
+  assert mutations.score(None, tmp_path)["unavailable"] == [pin["repo"]]
+  normalized = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")).encode()
+  doc = {
+    "identity": {
+      "model_id": pin["repo"],
+      "source_revision": rev,
+      "config_origin": "declared",
+      "config_sha256": hashlib.sha256(normalized).hexdigest(),
+    },
+    "components": [{"id": "text", "architecture": {"norm_eps": 1e-5}}],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+  path = tmp_path / "test--model.json"
+  path.write_text(json.dumps(doc))
+  report = mutations.score(None, tmp_path)
+  assert not report["issues"] and not report["unavailable"]
+  assert report["semantic_counts"]["changed.mismatch"] == 1
+  doc["components"] *= 2
+  path.write_text(json.dumps(doc))
+  with pytest.raises(ValueError, match="text"):
+    mutations.score(None, tmp_path)
+  doc["components"].pop()
+  doc["identity"]["source_revision"] = "f" * 40
+  path.write_text(json.dumps(doc))
+  with pytest.raises(ValueError, match="revision"):
+    mutations.score(None, tmp_path)

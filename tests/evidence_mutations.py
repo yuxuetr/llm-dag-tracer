@@ -115,7 +115,8 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
   return results
 
 
-def score(original: Path, extra: Path) -> dict:
+def score(original: Path | None, extra: Path) -> dict:
+  """Score the second expansion alone when no original cohort is supplied."""
   counts = Counter()
   semantic_counts = Counter()
   groups = defaultdict(Counter)
@@ -133,13 +134,21 @@ def score(original: Path, extra: Path) -> dict:
           expected = {"unchanged": "match", "absent": "unknown", "conflicting": "conflict"}.get(
             case, "mismatch"
           )
+          if (
+            case == "unchanged"
+            and family == "granitemoehybrid"
+            and field in ("num_experts", "num_experts_per_tok")
+            and config.get("num_local_experts") == config.get("num_experts_per_tok") == 0
+          ):
+            expected = "not_applicable"
           if status not in (expected, "inapplicable", "undeclared"):
             issues.append([name, component["id"], field, case, status])
 
-  for name in SOURCES:
-    doc = json.loads((original / f"{name}.json").read_bytes())
-    collect(name, public_config(name), doc)
-  for pin in load_pins():
+  if original is not None:
+    for name in SOURCES:
+      doc = json.loads((original / f"{name}.json").read_bytes())
+      collect(name, public_config(name), doc)
+  for pin in load_pins(expansion=original is None):
     name = pin["repo"].replace("/", "--")
     path = extra / f"{name}.json"
     if not path.is_file():
@@ -151,6 +160,8 @@ def score(original: Path, extra: Path) -> dict:
     config, identity = bind_source((root / "config.json").read_bytes(), doc, lock)
     if identity != "captured":
       raise ValueError(f"missing snapshot identity for {name}")
+    if [c["id"] for c in doc["components"]] != ["text"]:
+      raise ValueError(f"expected one text component for {name}")
     collect(name, config, doc)
   return {
     "counts": counts,
@@ -161,31 +172,42 @@ def score(original: Path, extra: Path) -> dict:
   }
 
 
-def passed(report: dict) -> bool:
+def passed(report: dict, *, expansion: bool = False) -> bool:
   """Do not let missing samples or fewer eligible fields improve the score."""
+  if expansion:
+    remaining = {"microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"}
+    if not set(report["unavailable"]) <= remaining:
+      return False
+  elif len(report["unavailable"]) > 5:
+    return False
+  dimensions, semantics = (377, 206) if expansion else (298, 156)
   minimum = {
-    "unchanged.match": 298,
-    "changed.mismatch": 298,
-    "absent.unknown": 298,
-    "swapped.mismatch": 32,
-    "equal_size.mismatch": 84,
+    "unchanged.match": dimensions,
+    "changed.mismatch": dimensions,
+    "absent.unknown": dimensions,
+    "swapped.mismatch": 78 if expansion else 32,
+    "equal_size.mismatch": 98 if expansion else 84,
   }
+  if expansion:
+    minimum["unchanged.not_applicable"] = 2
   semantic = {
-    "unchanged.match": 156,
-    "changed.mismatch": 156,
-    "absent.unknown": 156,
-    "conflicting.conflict": 23,
-    "reordered.mismatch": 3,
+    "unchanged.match": semantics,
+    "changed.mismatch": semantics,
+    "absent.unknown": semantics,
+    "conflicting.conflict": 46 if expansion else 23,
+    "reordered.mismatch": 4 if expansion else 3,
   }
   return (
     not report["issues"]
-    and len(report["unavailable"]) <= 5
     and all(report["counts"].get(key, 0) >= limit for key, limit in minimum.items())
     and all(report["semantic_counts"].get(key, 0) >= limit for key, limit in semantic.items())
   )
 
 
 if __name__ == "__main__":
-  report = score(Path(sys.argv[1]), Path(sys.argv[2]))
+  if len(sys.argv) != 3:
+    raise SystemExit("expected ORIGINAL_REPORTS FIRST_REPORTS or --expansion SECOND_REPORTS")
+  expansion = sys.argv[1] == "--expansion"
+  report = score(None if expansion else Path(sys.argv[1]), Path(sys.argv[2]))
   print(json.dumps(report, sort_keys=True))
-  raise SystemExit(int(not passed(report)))
+  raise SystemExit(int(not passed(report, expansion=expansion)))

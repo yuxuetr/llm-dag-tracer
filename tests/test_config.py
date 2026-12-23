@@ -603,6 +603,33 @@ def test_t5_decoder_depth_follows_explicit_or_nullable_setting():
     assert prep.metadata.config_sources["num_hidden_layers"] == origin
 
 
+@pytest.mark.parametrize("bad", [0, -1, False, 1.5, None, [80], "80"])
+def test_fixed_speech_mel_dimension(bad):
+  for family in ("whisper", "qwen2_audio_encoder"):
+    raw = {"model_type": family, "num_mel_bins": bad}
+    with pytest.raises(ValueError, match="num_mel_bins"):
+      load_config_json(json.dumps(raw))
+  with pytest.raises(ValueError, match=r"audio_config\.num_mel_bins"):
+    load_config({"model_type": "qwen2_audio", "audio_config": {"num_mel_bins": bad}})
+
+
+def test_fixed_speech_effective_mel_dimension():
+  cfg = tf.WhisperConfig(num_mel_bins=0)
+  with pytest.raises(ValueError, match="num_mel_bins"):
+    prepare_meta_model(cfg, component="audio")
+
+
+@pytest.mark.parametrize("component", ["encoder", "decoder", "audio"])
+@pytest.mark.parametrize(
+  "key,value",
+  [("feature_size", 80), ("feature_size", 128.0), ("nb_max_frames", 911), ("nb_max_frames", 0)],
+)
+def test_fixed_speech_preprocessor_must_match(component, key, value):
+  cfg = tf.Qwen2AudioConfig() if component == "audio" else tf.WhisperConfig(num_mel_bins=128)
+  with pytest.raises(ValueError, match=key):
+    prepare_meta_model(cfg, component=component, preprocessor_config={key: value})
+
+
 def test_asymmetric_whisper_scope_follows_actual_projections() -> None:
   data = {
     "model_type": "whisper",

@@ -430,9 +430,16 @@ _STACK_DIMENSIONS = (
 )
 
 
+_FIXED_MEL_ENCODERS = ("whisper", "qwen2_audio_encoder")
+
+
 def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") -> None:
   aliases = getattr(cls, "attribute_map", {})
   family = getattr(cls, "model_type", None)
+  if family in _FIXED_MEL_ENCODERS and "num_mel_bins" in data:
+    bins = data["num_mel_bins"]
+    if type(bins) is not int or bins <= 0:
+      raise ValueError(f"Invalid {prefix}num_mel_bins={bins!r}. Expected a positive dimension.")
   if family == "bloom":
     # BloomConfig consumes this legacy width in __post_init__, outside attribute_map.
     aliases = {**aliases, "hidden_size": "n_embed"}
@@ -4110,6 +4117,16 @@ def prepare_meta_model(
     else component
   )
   comp_cfg, resolved_component = select_component_config(root_cfg, effective_component)
+  if preprocessor_config and comp_cfg.model_type in _FIXED_MEL_ENCODERS:
+    # Both encoders use strides 1 and 2 and require the full padded input.
+    # Whisper's decoder also derives its cross-attention length from this input.
+    for key, expected in (
+      ("feature_size", comp_cfg.num_mel_bins),
+      ("nb_max_frames", 2 * comp_cfg.max_source_positions),
+    ):
+      value = preprocessor_config.get(key, expected)
+      if type(value) is not int or value != expected:
+        raise ValueError(f"Invalid preprocessor {key}={value!r}. Expected {expected}.")
   if mode == "decode" and resolved_component in ("vision", "audio", "audio_encoder"):
     # These wrappers run a complete encoder forward with no autoregressive state.
     raise ValueError(f"{resolved_component} does not support decode. Use prefill for the encoder.")

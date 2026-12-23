@@ -169,6 +169,20 @@ T5_VARIANTS = {
   ),
 }
 
+# The Qwen2-Audio fixture strips a trailing space after the architectures array.
+SPEECH_CONFIGS = {
+  "whisper-large-v3": (
+    "openai/whisper-large-v3",
+    "06f233fe06e710322aca913c1bc4249a0d71fce1",
+    "ad0e8d1e46f4d01f7861a21509e5d0f977d6cc1f367a370603c92541d819807b",
+  ),
+  "qwen2-audio-7b": (
+    "Qwen/Qwen2-Audio-7B-Instruct",
+    "0a095220c30b7b31434169c3086508ef3ea5bf0a",
+    "45a426bcb53104a66c2cd87f86c5c8141bd199ca13e7fa1b7ff1df21f060f39c",
+  ),
+}
+
 # The embedding case covers the backbone only. Pooling is a separate pipeline stage.
 REFERENCES = [
   (
@@ -211,10 +225,40 @@ REFERENCES = [
 
 
 def public_config(name: str) -> dict:
-  repo, revision, digest = T5_VARIANTS[name] if name in T5_VARIANTS else SOURCES[name]
+  repo, revision, digest = (SOURCES | T5_VARIANTS | SPEECH_CONFIGS)[name]
   raw = (FIXTURES / f"{name}.json").read_bytes()
   assert hashlib.sha256(raw).hexdigest() == digest, f"{repo}@{revision}"
   return json.loads(raw)
+
+
+@pytest.mark.parametrize(
+  "name,cls,path,length",
+  [
+    ("whisper-large-v3", tf.WhisperForConditionalGeneration, "model.encoder", 1500),
+    ("qwen2-audio-7b", tf.Qwen2AudioForConditionalGeneration, "model.audio_tower", 750),
+  ],
+)
+def test_speech_input_matches_official_encoder(name, cls, path, length):
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = public_config(name)
+  with torch.device("meta"), torch.no_grad():
+    parent = cls(cls.config_class.from_dict(raw.copy())).eval()
+    encoder = parent.get_submodule(path)
+    conv1, conv2 = encoder.get_submodule("conv1"), encoder.get_submodule("conv2")
+    assert isinstance(conv1, torch.nn.Conv1d) and isinstance(conv2, torch.nn.Conv1d)
+    positions = encoder.get_parameter("embed_positions.weight").shape[0]
+    shape = (1, conv1.in_channels, positions * conv1.stride[0] * conv2.stride[0])
+    assert shape == (1, 128, 3000)
+    expected = encoder(torch.empty(shape)).last_hidden_state
+    assert tuple(expected.shape) == (1, length, 1280)
+    assert sum(p.numel() for p in encoder.parameters()) == 636_968_960
+    for fold in (False, True):
+      prepared = prepare_meta_model(raw, component="audio", fold_layers=fold)
+      assert prepared.metadata.resolved_class == type(encoder).__name__
+      assert prepared.example_inputs[0].shape == shape
+      assert prepared.full_param_count == 636_968_960
+      assert prepared.wrapper(*prepared.example_inputs).shape == expected.shape
 
 
 # The remaining three public probes have distinct output or component contracts.

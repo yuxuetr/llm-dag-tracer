@@ -424,7 +424,7 @@ The following fields still require evidence beyond this configuration check.
 | Projection bias and QK normalization | Inspect projection biases and Q/K norm modules or complete checkpoint entries. No per-projection facts in v1. |
 | Sliding window length | A sliding layer type establishes a schedule, not the window size. |
 | Gating and norm kind | Verify producer paths and module classes. Activation and epsilon alone cannot establish either. |
-| Shared experts | DeepSeek V2/V3 concatenate equal-width shared experts. Qwen3-Next exposes one gated shared projection. Qwen3-MoE and Mixtral require zero shared parameters for the zero-count claim. No routing policy follows from dimensions. |
+| Shared experts | DeepSeek V2/V3/V3.2 and Dots1 concatenate equal-width experts. Qwen2 MoE and Qwen3-Next each use one gated shared MLP. Routed Granite MoE Hybrid has one shared MLP with a fused input projection. Qwen3-MoE, Mixtral, LFM2 MoE, OLMoE and Granite MoE need an explicit zero shared count. No routing policy follows from dimensions. |
 | Weight tying | Before counting parameters, compare the official input embedding and output projection by object identity. GraphIR records `shared_parameter` or `distinct_parameters` for an observed compatible pair. A matching alias proves sharing. Missing aliases or a missing head alone cannot establish separation. |
 | Output head and MTP | Check the selected task, output roles and actual traced head. A declared architecture or MTP depth alone is insufficient. |
 

@@ -395,6 +395,113 @@ fn expert_geometry_needs_all_official_projections() {
 
 #[cfg(feature = "pyo3")]
 #[test]
+fn expert_geometry_matches_additional_official_blocks() {
+  for (family, width, shared, count) in [
+    ("qwen2_moe", 32, 96, 1),
+    ("dots1", 32, 64, 2),
+    ("deepseek_v32", 32, 64, 2),
+    ("lfm2_moe", 32, 0, 0),
+    ("olmoe", 128, 0, 0),
+    ("granitemoe", 128, 0, 0),
+    ("granitemoehybrid", 128, 96, 1),
+  ] {
+    let mut config = json!({
+      "model_type":family,"hidden_size":64,"intermediate_size":128,"vocab_size":128,
+      "num_hidden_layers":3,"num_attention_heads":4,"num_key_value_heads":4,
+      "moe_intermediate_size":32,"num_experts_per_tok":2,"num_experts":4,
+      "n_routed_experts":4,"num_local_experts":4,"n_shared_experts":2,
+      "first_k_dense_replace":1,"num_dense_layers":1,"shared_intermediate_size":96,
+      "shared_expert_intermediate_size":96,"kv_lora_rank":16,"q_lora_rank":16,
+      "qk_nope_head_dim":8,"qk_rope_head_dim":8,"v_head_dim":8,"n_group":1,"topk_group":1,
+      "index_topk":4,"index_head_dim":16,"index_n_heads":2,"bos_token_id":1,"eos_token_id":2
+    });
+    if matches!(family, "lfm2_moe" | "granitemoehybrid") {
+      config["layer_types"] = json!(vec!["full_attention"; 3]);
+    }
+    let mut g = upstream(&config.to_string(), TraceOptions::default());
+    let doc = export_evidence(std::slice::from_ref(&g)).unwrap();
+    let arch = &doc["components"][0]["architecture"];
+    assert_eq!(arch["moe_intermediate_size"], width, "{family}");
+    assert_eq!(arch["shared_intermediate_size"], shared, "{family}");
+    assert_eq!(arch["num_shared_experts"], count, "{family}");
+    let suffix = match family {
+      "granitemoehybrid" => "shared_mlp.input_linear.weight",
+      "qwen2_moe" => "shared_expert_gate.weight",
+      "dots1" | "deepseek_v32" => "shared_experts.down_proj.weight",
+      "granitemoe" => "router.weight",
+      _ => "experts.down_proj",
+    };
+    let w = g["weights"]
+      .as_array_mut()
+      .unwrap()
+      .iter_mut()
+      .find(|w| w["fqn"].as_str().unwrap().ends_with(suffix))
+      .unwrap();
+    if w["shape"][0] == w["shape"][1] {
+      w["fqn"] = json!("opaque.shared");
+    } else {
+      w["shape"].as_array_mut().unwrap().swap(0, 1);
+    }
+    let bad = export_evidence(&[g]).unwrap();
+    assert!(
+      bad["components"][0]["architecture"]["moe_intermediate_size"].is_null(),
+      "{family}"
+    );
+  }
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
+fn expert_geometry_requires_both_modes_and_explicit_inventory() {
+  let config = r#"{"model_type":"qwen3_moe","hidden_size":64,"intermediate_size":128,
+    "vocab_size":128,"num_hidden_layers":2,"num_attention_heads":4,"num_key_value_heads":2,
+    "moe_intermediate_size":32,"num_experts_per_tok":2,"num_experts":4}"#;
+  let a = upstream(
+    config,
+    TraceOptions {
+      fold_layers: false,
+      ..Default::default()
+    },
+  );
+  let b = upstream(
+    config,
+    TraceOptions {
+      mode: llm_dag_tracer_rs::TraceMode::Decode,
+      fold_layers: false,
+      ..Default::default()
+    },
+  );
+  let path = "/components/0/architecture/moe_intermediate_size";
+  let both = export_evidence(&[a.clone(), b.clone()]).unwrap();
+  assert_eq!(both.pointer(path), Some(&json!(32)));
+  let mut dense: Value = serde_json::from_str(config).unwrap();
+  dense["mlp_only_layers"] = json!([0, 1]);
+  let g = upstream(&dense.to_string(), TraceOptions::default());
+  assert!(export_evidence(&[g]).unwrap().pointer(path).is_none());
+  let mut missing = a.clone();
+  missing["summary"]["param_breakdown"]
+    .as_object_mut()
+    .unwrap()
+    .remove("moe_shared");
+  assert!(export_evidence(&[missing]).unwrap().pointer(path).is_none());
+  let mut broken = b;
+  let router = broken["weights"]
+    .as_array_mut()
+    .unwrap()
+    .iter_mut()
+    .find(|w| w["fqn"] == "model.layers.1.mlp.gate.weight")
+    .unwrap();
+  router["fqn"] = json!("unobserved");
+  assert!(
+    export_evidence(&[a, broken])
+      .unwrap()
+      .pointer(path)
+      .is_none()
+  );
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
 fn task_outputs_and_asymmetric_stacks() {
   let config = include_str!("../../examples/configs/whisper_mini.json");
   let graphs = [ComponentKind::Encoder, ComponentKind::Decoder].map(|component| {

@@ -212,40 +212,74 @@ fn measurements(raw: &Value, keys: &[&str], path: &str, evidence: &mut Value) ->
 
 // Read only known Transformers layouts. A fused gate/up must agree with the
 // reverse projection on every sparse representative, including hybrid stacks.
-fn expert_geometry(ir: &GraphIr) -> Option<[i64; 3]> {
+fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
   let family = ir.model.model_type.as_str();
-  let shared = match family {
-    "deepseek_v2" | "deepseek_v3" => Some("shared_experts"),
-    "qwen3_next" => Some("shared_expert"),
-    "mixtral" | "qwen3_moe" => None,
+  let (block, router, shared) = match family {
+    "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "dots1" => {
+      ("mlp", "gate.weight", Some("shared_experts"))
+    }
+    "qwen2_moe" | "qwen3_next" => ("mlp", "gate.weight", Some("shared_expert")),
+    "mixtral" | "qwen3_moe" | "olmoe" => ("mlp", "gate.weight", None),
+    "lfm2_moe" => ("feed_forward", "gate.weight", None),
+    "granitemoe" | "granitemoehybrid" => ("block_sparse_moe", "router.weight", None),
     _ => return None,
   };
-  let hidden = i64::try_from(ir.model.hidden_size?).ok()?;
-  let experts = i64::try_from(ir.model.num_experts?).ok()?;
-  let weights: BTreeMap<_, _> = ir
+  let hidden = i64::try_from(ir.model.hidden_size.filter(|&h| h > 0)?).ok()?;
+  let experts = i64::try_from(ir.model.num_experts.filter(|&n| n > 0)?).ok()?;
+  let mut weights = BTreeMap::new();
+  for w in ir
     .weights
     .iter()
     .filter(|w| w.kind == crate::WeightKind::Param)
-    .map(|w| (w.fqn.as_str(), w.shape.as_slice()))
-    .collect();
+  {
+    if weights.insert(w.fqn.as_str(), w.shape.as_slice()).is_some() {
+      return None;
+    }
+  }
   let mut found = None;
+  let mut depth = 0_i64;
+  let gated = shared == Some("shared_expert");
+  let suffix = if family == "deepseek_v32" {
+    "|sparse"
+  } else {
+    "|moe"
+  };
   for layer in &ir.layer_folding.mappings {
-    if !layer.archetype.ends_with("|moe") {
+    if !layer.archetype.ends_with(suffix) {
       continue;
     }
-    let prefix = format!("model.layers.{}.mlp", layer.traced_layer_idx);
-    let shape = |key: &str| weights.get(format!("{prefix}.{key}").as_str()).copied();
+    depth = depth.checked_add(i64::try_from(layer.repeat_count).ok()?)?;
+    let prefix = format!("model.layers.{}", layer.traced_layer_idx);
+    let shape = |key: &str| {
+      weights
+        .get(format!("{prefix}.{block}.{key}").as_str())
+        .copied()
+    };
     let &[n, h, width] = shape("experts.down_proj")? else {
       return None;
     };
     if n != experts
       || h != hidden
       || width <= 0
+      || shape(router)? != [n, h]
       || shape("experts.gate_up_proj")? != [n, width.checked_mul(2)?, h]
     {
       return None;
     }
-    let (size, count) = if let Some(name) = shared {
+    let (size, count) = if family == "granitemoehybrid" {
+      let shared = |key: &str| {
+        weights
+          .get(format!("{prefix}.shared_mlp.{key}.weight").as_str())
+          .copied()
+      };
+      let &[h, size] = shared("output_linear")? else {
+        return None;
+      };
+      if h != hidden || size <= 0 || shared("input_linear")? != [size.checked_mul(2)?, h] {
+        return None;
+      }
+      (size, 1)
+    } else if let Some(name) = shared {
       let &[h, size] = shape(&format!("{name}.down_proj.weight"))? else {
         return None;
       };
@@ -256,9 +290,8 @@ fn expert_geometry(ir: &GraphIr) -> Option<[i64; 3]> {
       {
         return None;
       }
-      // DeepSeek concatenates equal-width experts. Next has one gated MLP
-      // whose width can differ from that of its routed experts.
-      let count = if family == "qwen3_next" {
+      // Only DeepSeek and Dots concatenate equal-width shared experts.
+      let count = if gated {
         if shape("shared_expert_gate.weight")? != [1, h] {
           return None;
         }
@@ -270,15 +303,25 @@ fn expert_geometry(ir: &GraphIr) -> Option<[i64; 3]> {
       };
       (size, count)
     } else {
-      if ir.summary.param_breakdown.as_ref()?.moe_shared != 0 {
-        return None;
-      }
       (0, 0)
     };
     let current = [width, size, count];
     if found.replace(current).is_some_and(|old| old != current) {
       return None;
     }
+  }
+  // A missing bucket in an older graph must not imply a measured zero.
+  // Check all expanded layers, including the scalar gate on Qwen's shared path.
+  let [width, size, _] = found?;
+  let rows = depth.checked_mul(hidden)?;
+  let routed = rows
+    .checked_mul(3)?
+    .checked_mul(experts)?
+    .checked_mul(width)?;
+  let shared = rows.checked_mul(size.checked_mul(3)?.checked_add(i64::from(gated))?)?;
+  let counts = &raw["summary"]["param_breakdown"];
+  if counts["moe_routed"].as_i64()? != routed || counts["moe_shared"].as_i64()? != shared {
+    return None;
   }
   found
 }
@@ -756,10 +799,10 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
         &mut evidence,
       );
     }
-    if let Some(dims) = expert_geometry(group[0].0)
+    if let Some(dims) = expert_geometry(group[0])
       && group[1..]
         .iter()
-        .all(|(ir, _)| expert_geometry(ir) == Some(dims))
+        .all(|&pair| expert_geometry(pair) == Some(dims))
     {
       for (key, value) in [
         "moe_intermediate_size",

@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from test_upstream import (
   FIXTURES,
   SOURCES,
+  SPEECH_CONFIGS,
   T5_VARIANTS,
   public_config,
   write_pooling,
@@ -851,6 +852,68 @@ def check_omni_audio(binary: Path) -> Counter[str]:
   return Counter({f"omni_audio_{key}": n for key, n in counts.items()})
 
 
+def export_pair(binary: Path, report: Path, repo: str, raw: bytes, source, components=None) -> dict:
+  with TemporaryDirectory() as temp:
+    root = Path(temp) / repo
+    root.mkdir(parents=True)
+    (root / "config.json").write_bytes(raw)
+    with chdir(temp):
+      pair = trace_components(source, components=components, seq_len=8, enrich=False)
+    files = []
+    for graph in pair:
+      path = Path(temp) / f"graph_ir_{graph.model.component}.json"
+      path.write_text(graph.model_dump_json())
+      files.append(path)
+    data = subprocess.check_output([binary, "evidence", "export", *files])
+    assert temp.encode() not in data
+  report.parent.mkdir(parents=True, exist_ok=True)
+  report.write_bytes(data)
+  subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
+  return json.loads(data)
+
+
+def check_speech(binary: Path, output: Path) -> Counter[str]:
+  counts: Counter[str] = Counter()
+  for name, (repo, revision, digest) in SPEECH_CONFIGS.items():
+    raw = (FIXTURES / f"{name}.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest
+    components = ["encoder", "decoder"]
+    if name == "qwen2-audio-7b":
+      # Restore the original trailing space before authenticating the archive.
+      raw = raw.replace(b"],\n", b"], \n", 1)
+      digest = "ab122e112e2450f10cec59216185bd519ccd7529c79d4c1c00255d43b97a037d"
+      components = ["audio", "text"]
+    lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
+    doc = export_pair(binary, output / f"{name}.json", repo, raw, repo, components)
+    assert doc["identity"]["raw_config_sha256"] == digest
+    assert {c["id"] for c in doc["components"]} == set(components)
+    encoder = components[0]
+    fields = ("num_mel_bins", "input_frames")
+    result = verify_sources(raw, doc, encoder, lock)
+    assert evaluate(result, strict=True, identity="pinned", fields=fields)["passed"], result
+    counts["speech_reports"] += 1
+    for axis, field in enumerate(fields, 1):
+      for value in (7, -1):
+        changed = deepcopy(doc)
+        item = next(c for c in changed["components"] if c["id"] == encoder)
+        feat = next(t for t in item["traces"][0]["inputs"] if t["name"] == "input_features")
+        feat["shape"][axis] = value
+        subprocess.run(
+          [binary, "evidence", "validate", "-"],
+          input=json.dumps(changed).encode(),
+          stdout=subprocess.DEVNULL,
+          check=True,
+        )
+        rows = compare_config(json.loads(raw), changed, encoder)
+        statuses = {r["field"]: r["status"] for r in rows if r["field"] in fields}
+        expected = dict.fromkeys(fields, "match")
+        expected[field] = "unknown" if value == -1 else "mismatch"
+        assert statuses == expected
+        counts["speech_losses" if value == -1 else "speech_mutations"] += 1
+  assert counts == {"speech_reports": 2, "speech_mutations": 4, "speech_losses": 4}
+  return counts
+
+
 def check_t5_variants(binary: Path, output: Path) -> Counter[str]:
   """Keep archived declarations distinct from the typed UMT5 control."""
   from transformers import UMT5Config
@@ -861,28 +924,10 @@ def check_t5_variants(binary: Path, output: Path) -> Counter[str]:
   for name, (repo, revision, digest) in T5_VARIANTS.items():
     config = public_config(name)
     raw = (FIXTURES / f"{name}.json").read_bytes()
-    with TemporaryDirectory() as temp:
-      root = Path(temp) / repo
-      root.mkdir(parents=True)
-      (root / "config.json").write_bytes(raw)
-      with chdir(temp):
-        source = UMT5Config.from_dict(config.copy()) if name == "umt5-small" else repo
-        pair = trace_components(source, seq_len=8, enrich=False)
-      files = []
-      for graph in pair:
-        path = Path(temp) / f"graph_ir_{graph.model.component}.json"
-        path.write_text(graph.model_dump_json())
-        files.append(path)
-      data = subprocess.check_output([binary, "evidence", "export", *files])
-      assert temp.encode() not in data
-    # An effective config includes the installed transformers_version in its
-    # digest. Keep it separate from the byte-pinned input comparison.
+    source = UMT5Config.from_dict(config.copy()) if name == "umt5-small" else repo
+    # Effective digests include the installed transformers_version.
     folder = output / "effective" if name == "umt5-small" else output
-    folder.mkdir(exist_ok=True)
-    report = folder / f"{name}.json"
-    report.write_bytes(data)
-    subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
-    doc = json.loads(data)
+    doc = export_pair(binary, folder / f"{name}.json", repo, raw, source)
     assert doc["parent_parameters"]["unique"] == totals[name]
     assert {c["id"] for c in doc["components"]} == {"text_encoder", "decoder"}
     if name == "umt5-small":
@@ -990,6 +1035,7 @@ if __name__ == "__main__":
   check_nested_tasks(binary.resolve())
   counts = replay(binary, output)
   counts.update(check_omni_audio(binary))
+  counts.update(check_speech(binary, output / "speech"))
   counts.update(check_t5_variants(binary, output / "t5-variants"))
   if (
     counts["reports"] != 27

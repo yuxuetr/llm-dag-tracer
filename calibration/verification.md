@@ -940,3 +940,26 @@ traces, 1,148 known and 132 unknown evidence entries per build. All
 differences remained. Separate copies of the reader that skipped native
 validation, rounded the large count or substituted zero for an absent
 inventory each failed the compatibility check.
+
+## Fixed-length speech inputs
+
+Run `python -m pytest -q tests/test_config.py tests/test_upstream.py tests/test_verify.py -k speech`.
+The native conformance run also writes a `speech/` directory. Compare
+the two builds with the same `tests/evidence_drift.py` invocation as
+the original cohort, pointing both paths at that subdirectory.
+
+Whisper large-v3 (`06f233fe`) and Qwen2-Audio-7B-Instruct (`0a095220`)
+both require [batch, 128, 3000]. The conformance test restores one
+trailing space in the Qwen configuration before checking the original
+SHA-256. The lock identifies the input archive. The trace alone still
+lacks a revision. Both full-depth meta encoders own 636,968,960 parameters.
+Whisper returns 1,500 steps and Qwen2-Audio pools to 750.
+
+Request `num_mel_bins` and `input_frames` on the encoder for strict
+verification. The first compares axis 1 of the named input with the
+scoped declaration. The second compares axis 2 with twice the declared
+source positions. Omitted or dynamic axes cannot confirm either value.
+Packed Omni chunks and raw waveform lengths have different contracts.
+On Transformers 5.26.0 and 5.28.0.dev0 (`810061e9`), the two reports
+agreed across builds. Each run detected four changed dimensions and
+four lost observations. The three T5 variant reports retained their bytes.

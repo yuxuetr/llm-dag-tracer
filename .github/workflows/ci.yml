@@ -129,3 +129,4 @@ jobs:
             rust/target/debug/examples/read_evidence "$RUNNER_TEMP/upstream"
           .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked" "$RUNNER_TEMP/upstream" --transformers-commit "$revision"
           .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked/t5-variants" "$RUNNER_TEMP/upstream/t5-variants" --transformers-commit "$revision"
+          .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked/speech" "$RUNNER_TEMP/upstream/speech" --transformers-commit "$revision"

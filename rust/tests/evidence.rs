@@ -1046,10 +1046,21 @@ fn reject_ambiguous_wire_values() {
 
 #[test]
 fn minor_extension_data_does_not_change_v1_counts() {
-  let mut d = example("minimal");
+  let mut d = read("../examples/qwen3-8b.evidence.json");
   d["schema_version"] = json!("1.2.0");
   d["components"][0]["future_metric"] = json!({"ratio":0.75,"estimate":null});
+  d["components"][0]["parameters"]["breakdown"]["future_subtotal"] = json!(100);
   validate_evidence(&d).unwrap();
+}
+
+#[test]
+fn minor_extension_cannot_balance_a_missing_parameter_count() {
+  let mut d = read("../examples/qwen3-8b.evidence.json");
+  d["schema_version"] = json!("1.2.0");
+  let buckets = &mut d["components"][0]["parameters"]["breakdown"];
+  buckets["future_subtotal"] = json!(100);
+  buckets["dense_ffn"] = json!(buckets["dense_ffn"].as_u64().unwrap() - 100);
+  reject_at(&d, "/components/0/parameters/breakdown");
 }
 
 #[test]

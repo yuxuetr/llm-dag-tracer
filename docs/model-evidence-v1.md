@@ -229,6 +229,11 @@ Older readers ignore unfamiliar optional fields and decline claims they
 cannot interpret. Removing or retyping a field, changing scope, units or
 required states needs a new major version. Reject an unsupported major.
 
+For `parameters.breakdown`, sum only the nine required buckets listed in
+the schema. They partition `parameters.unique`. A future optional subtotal
+may overlap them. Adding it into the sum could count parameters twice or
+hide a deficit in a required bucket.
+
 The native CLI reads a file or a directory of `graph_ir*.json`.
 The explicit export subcommand keeps file names separate from actions.
 

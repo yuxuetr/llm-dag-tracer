@@ -243,7 +243,7 @@ fn weights(w: &Value, params: &Value, path: &str) -> Check {
   Ok(())
 }
 
-fn component(c: &Value, path: &str) -> Check {
+fn component(c: &Value, path: &str, buckets: &[Value]) -> Check {
   let mut stacks = BTreeMap::new();
   for (i, l) in array(&c["layers"]).iter().enumerate() {
     let next = stacks.entry(l["stack"].as_str()).or_insert(0u64);
@@ -274,8 +274,14 @@ fn component(c: &Value, path: &str) -> Check {
     );
   }
   let unique = count(&p["unique"]);
+  // Only the required v1 buckets partition the inventory. Optional subtotals can overlap.
   if let Some(b) = p["breakdown"].as_object()
-    && b.values().map(count).sum::<u128>() != unique
+    && buckets
+      .iter()
+      .filter_map(Value::as_str)
+      .map(|key| count(&b[key]))
+      .sum::<u128>()
+      != unique
   {
     return fail(
       &format!("{path}/parameters/breakdown"),
@@ -437,6 +443,7 @@ pub fn validate_evidence(doc: &Value) -> Check {
     }
   }
   let mut ids = BTreeSet::new();
+  let buckets = array(&shape["definitions"]["breakdown"]["required"]);
   for (i, c) in array(&doc["components"]).iter().enumerate() {
     let path = format!("/components/{i}");
     let id = c["id"].as_str().unwrap_or_default();
@@ -455,7 +462,7 @@ pub fn validate_evidence(doc: &Value) -> Check {
         "parent inventory mismatch",
       );
     }
-    component(c, &path)?;
+    component(c, &path, buckets)?;
   }
   Ok(())
 }

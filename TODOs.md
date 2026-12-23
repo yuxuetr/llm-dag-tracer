@@ -1046,9 +1046,9 @@ without changing the v1 schema or declaring existing partial traces complete.
 
 ## P56 — Qualify the generative verification baseline
 
-**Progress** — **0/1 engine tasks complete** (T264).
+**Progress** — **1/1 engine tasks complete** (T264).
 
-- [ ] **T264** *(TODO)* T259, T261, T263. Run both offline suites, native readers and conformance. Compare the original 32 reports per build and report additional identity, storage and compute results separately. Document gaps, versions and reproducible commands.
+- [x] **T264** *(DONE)* T259, T261, T263. Run both offline suites, native readers and conformance. Compare the original 32 reports per build and report additional identity, storage and compute results separately. Document gaps, versions and reproducible commands. — Each build passed 527 Python and 84 Rust tests, 19 reviewed warnings and Pyright on 16 files. All 64 baseline reports matched P52 byte for byte. The seven captured snapshots and header controls are separate. See [the verification record](calibration/verification.md#generative-model-verification-after-p52).
 
 ### Next priorities after measurement
 

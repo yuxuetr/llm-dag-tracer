@@ -11,6 +11,7 @@ from generative_cohort import load_pins
 
 from llm_dag_tracer import deepseek_v41
 from llm_dag_tracer import deepseek_v41_attention as attention
+from llm_dag_tracer import deepseek_v41_vision as vision
 from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory, engram_history, route_experts
 
 SNAPSHOT = Path(__file__).parent / "fixtures/upstream/deepseek-v41-flash"
@@ -496,3 +497,119 @@ def test_image_history_barrier_survives_the_prefill_decode_boundary():
     start = max(0, i - 3)
     step = engram_history(tokens[:, start : i + 1], image[:, start : i + 1], pad_id=2)
     assert torch.equal(step[:, -1], rows[:, i])
+
+
+@pytest.mark.parametrize(
+  ("size", "patches", "features"),
+  [
+    ((1, 1), (39, 39), (13, 13)),
+    ((544, 544), (39, 39), (13, 13)),
+    ((560, 574), (41, 40), (14, 14)),
+    ((600, 630), (45, 43), (15, 15)),
+    ((4096, 4096), (93, 93), (31, 31)),
+    ((1000000, 1), (3, 3063), (1, 1021)),
+    ((1, 1000000), (1533, 3), (511, 1)),
+  ],
+)
+def test_vision_grid_padding_and_budget(size, patches, features):
+  plan = vision.plan_prompt(json.loads(INFERENCE), [7, 129264, 8], [size])
+  height, width = features
+  types = [0] + ([1] * width + [2]) * height + [3]
+  assert len(types) <= 1024
+  assert plan["spans"] == [{"start": 1, "patches": patches, "features": features}]
+  assert plan["ids"] == [7] + [129264] * len(types) + [8]
+  assert plan["types"] == [-1, *types, -1]
+
+
+def test_vision_span_routes_and_decode_after_multiple_images():
+  args = json.loads(INFERENCE)
+  plain = vision.plan_prompt(args, [8, 9], [])
+  assert plain == {"ids": [8, 9], "types": [-1, -1], "spans": []}
+  vl = vision.plan_prompt(args, [8, 129264, 9, 129264], [(544, 544), (560, 574)])
+  assert [s["start"] for s in vl["spans"]] == [1, 186]
+  for prompt in (plain, vl):
+    step = vision.plan_prompt(args, [10], [], start_pos=len(prompt["ids"]))
+    assert step == {"ids": [10], "types": [-1], "spans": []}
+    mask = torch.tensor([prompt["types"] + step["types"]]) >= 0
+    ids = torch.tensor([prompt["ids"] + step["ids"]])
+    _, experts = route_experts(
+      torch.zeros((*ids.shape, 384)), torch.arange(384), -torch.arange(384), mask
+    )
+    assert torch.equal(experts[..., 0] == 0, ids == 129264)
+    history = engram_history(ids, mask, pad_id=2)
+    assert history[0, -1].tolist() == ([10, 9, 8, 2] if prompt is plain else [10, 2, 2, 2])
+  with pytest.raises(ValueError, match="prefill"):
+    vision.plan_prompt(args, [129264], [(544, 544)], start_pos=1)
+  assert vision.plan_prompt(args, [129264], [], start_pos=1)["types"] == [-1]
+
+
+def test_vision_coordinate_markers_detect_wrong_order_and_zero_padding():
+  rgb = torch.arange(3 * 56 * 70).reshape(3, 56, 70)
+  patches = vision.patchify(rgb, 14)
+  expected = torch.stack(
+    [rgb[:, y : y + 14, x : x + 14] for y in range(0, 56, 14) for x in range(0, 70, 14)]
+  )
+  torch.testing.assert_close(patches, expected)
+  with pytest.raises(AssertionError):
+    torch.testing.assert_close(
+      patches.view(4, 5, 3, 14, 14).transpose(0, 1).flatten(0, 1), expected
+    )
+  markers = patches[:, :2, 0, 0].float() + 1
+  tiles = vision.align_tiles(markers, (4, 5), 3)
+  for cell, (row, col) in zip(tiles, [(0, 0), (0, 3), (3, 0), (3, 3)], strict=True):
+    assert cell.tolist() == [
+      markers[y * 5 + x, c].item() if y < 4 and x < 5 else 0
+      for c in range(2)
+      for y in range(row, row + 3)
+      for x in range(col, col + 3)
+    ]
+  span = vision.image_span(
+    torch.arange(6).view(6, 1), (2, 3), torch.tensor([-1]), torch.tensor([-2]), torch.tensor([-3])
+  )
+  assert span.flatten().tolist() == [-1, 0, 1, 2, -2, 3, 4, 5, -2, -3]
+
+
+def test_vision_full_meta_inventory_and_projector_dependency():
+  path = vision.VisionPrefill(json.loads(INFERENCE), [8, 129264, 9], [(560, 574)])
+  d = 1024
+  block = 4 * d * (d + 1) + 3 * d * 2816 + 2 * d
+  tower = d * (3 * 14**2 + 1) + 32 * block + d
+  projector = 5120 * (9 * d + 1 + 5120 + 1)
+  assert len(path.blocks) == 32
+  assert sum(p.numel() for p in path.parameters()) == tower + projector + 3 * 5120
+  assert all(p.is_meta for p in path.parameters())
+  x = torch.empty(1, 214, 5120, device="meta", dtype=torch.bfloat16)
+  rgb = torch.empty(3, 574, 560, device="meta", dtype=torch.bfloat16)
+  y = path(x, rgb)
+  assert y.shape == x.shape and y.dtype == x.dtype
+  weights = list(path.parameters())
+  assert all(g is not None for g in torch.autograd.grad(y.sum(), weights, allow_unused=True))
+  # A same-width residual shortcut would silently bypass the last projection.
+  last = path.get_parameter("aligner.2.weight")
+  path.aligner[2] = torch.nn.Identity()
+  bypass = path(x, rgb)
+  assert bypass.shape == y.shape
+  assert torch.autograd.grad(bypass.sum(), last, allow_unused=True) == (None,)
+  with pytest.raises(ValueError, match="pixels"):
+    path(x, rgb.transpose(1, 2))
+  with pytest.raises(ValueError, match="image"):
+    path(x)
+
+
+def test_vision_inputs_require_the_reviewed_release():
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+  args = json.loads(INFERENCE)
+  for key in ("vision_max_wh_ratio", "vision_dim", "vision_patch_size", "image_token_id"):
+    altered = args.copy()
+    del altered[key]
+    with pytest.raises(ValueError, match=key):
+      vision.plan_prompt(altered, [8], [])
+    with pytest.raises(ValueError, match=key):
+      vision.plan_prompt({**args, key: 0}, [8], [])
+  with pytest.raises(ValueError, match="vision"):
+    vision.plan_prompt(CONFIG_MAPPING["deepseek_v4"]().to_dict(), [8], [])
+  with pytest.raises(ValueError, match="placeholder"):
+    vision.plan_prompt(args, [129264], [])
+  with pytest.raises(ValueError, match="size"):
+    vision.plan_prompt(args, [129264], [(True, 12)])

@@ -2718,3 +2718,56 @@ tensor names. Ruff passed on 53 files and Pyright passed on 29
 files in both environments. Both reproduced the examples by importing
 all three modules from the locally built wheel outside the checkout.
 No author code ran and no model weight payloads were used.
+
+### T308 Image packing and the vision path
+
+At T307 the backbone accepts a supplied image mask. It cannot establish
+whether the processor, ViT and projector actually deliver the right
+rows to that mask. Follow [§2.1.1](https://arxiv.org/pdf/2609.19969v1),
+`plan_image_grid` and `prepare_vl_inputs` in
+[image_processor.py](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/image_processor.py)
+(SHA-256 `482759e3bcc4e9bb5ee582b244cc563f5d0e163d8b48dda91ebb7106e62f9272`),
+[vision.py](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/vision.py)
+(`5d49edc196a4ef22384abe76d35a40098cbe1e74b586c8f66a2edff4f076b26c`)
+and the T304 revision's `Transformer.merge_image_embeddings` and `Gate`.
+
+Use one prompt at a time, following `generate.py`. Start with token IDs,
+original sizes in width-height order and already resized, normalized RGB
+planes. Separate the integer resize plan from the meta forward pass.
+For 544 × 544 pixels, expect 39 × 39 patches, 13 × 13 aligned features
+and 184 positions including delimiters. Check non-square partial tiles,
+the 1,024-token limit, multiple images and the first decode token.
+Use distinct CPU coordinate markers to catch same-shape permutations
+and a missing projector. Compare a full 32-block parameter walk with
+an independent formula. Exclude image decoding, interpolation, tokenizer
+spelling and learned values.
+
+The 32-block meta walk yields 411,842,560 ViT elements including the
+patch projection and final norm. Each block contributes 12,851,200
+elements from two norms, biased QKV and output projections and three
+bias-free MLP matrices. The 9,216 → 5,120 → 5,120 aligner adds
+73,410,560 elements including both biases. The three learned
+delimiters add 15,360. The total is 485,268,480 elements or 970,670,080
+bytes with FP32 norm weights and BF16 elsewhere. Text embeddings are
+supplied at the boundary and excluded from this count.
+
+The [example](../README.md#compare-deepseek-v41-flash-configs-offline)
+uses 560 × 574 pixels, yielding 41 × 40 patches, 14 × 14 aligned
+features and 212 image positions. With one text token on each side,
+the output is [1, 214, 5120]. Every parameter was connected to this
+output in meta autograd. Replacing the last projection with an identity
+kept the output shape and removed that dependency. CPU coordinate
+markers distinguished row-major patches from a transposed sequence
+and checked channel order and bottom/right padding. Extreme aspect
+ratios filled the 1,024-position budget in either orientation.
+
+A separate ATen probe used a single representative block twice, with
+560 × 574 and 544 × 544 images separated and bounded by three text
+tokens. Both graphs had two unfolds, two pairs of aligner projections,
+174 operators, 217 edges and output [1, 399, 5120]. The representative
+shared 86,881,280 elements across the images. During decode even a
+generated ID of 129264 receives the text mask, following
+[`generate.py`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/generate.py)
+(`8668d67f7d108e32b90d50cb0d8606889ceb2219bfe95741d84e22f70768e9f0`).
+All 469 [focused tests](#t304-results) and the README examples passed
+in both T307 environments. Ruff and Pyright passed.

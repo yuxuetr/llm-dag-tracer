@@ -704,6 +704,30 @@ per-text-token estimate. Storage uses the reference implementation's
 single-rank packing and dtype rules. Checkpoint headers are a separate
 source of evidence.
 
+To follow one prompt through the [vision path](calibration/verification.md#t308-image-packing-and-the-vision-path),
+pass unexpanded IDs and original (width, height) pairs. Use the planned
+patch grid to supply resized, normalized BF16 images on meta.
+
+```python
+import torch
+from llm_dag_tracer.deepseek_v41_vision import VisionPrefill, plan_prompt
+
+path = VisionPrefill(args, [8, args["image_token_id"], 9], [(560, 574)])
+n = len(path.plan["ids"])
+h, w = path.plan["spans"][0]["patches"]
+with torch.device("meta"):
+  text = torch.empty(1, n, args["dim"], dtype=torch.bfloat16)
+  pixels = torch.empty(3, h * path.patch, w * path.patch, dtype=torch.bfloat16)
+  assert path(text, pixels).shape == (1, 214, 5120)
+mask = torch.tensor(path.plan["types"]) >= 0
+assert mask.sum().item() == 212
+assert plan_prompt(args, [10], [], start_pos=n)["types"] == [-1]
+```
+
+`plan_prompt` also handles text-only prompts. The expanded image positions
+include the start, newline and end vectors. All use the visual routing
+bias and interrupt Engram history. Decode receives no image spans.
+
 ### CLI and live calibration
 
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).

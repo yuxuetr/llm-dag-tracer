@@ -580,6 +580,7 @@ pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py src/llm_dag_tracer/schema.py \
   src/llm_dag_tracer/tracer.py src/llm_dag_tracer/repo_probe.py tests/test_repo_probe.py \
   src/llm_dag_tracer/semantics.py tests/test_semantics.py \
+  src/llm_dag_tracer/deepseek_v41.py tests/test_deepseek_v41.py \
   src/llm_dag_tracer/lerobot_loader.py tests/test_lerobot_vla.py \
   tests/generation_components.py tests/generative_cohort.py \
   tests/test_generative_cohort.py tests/evidence_mutations.py \
@@ -621,6 +622,37 @@ the shared parent count. These checks require no network or weight payloads.
 In the separate two-layer BLOOM FLOP check, 5.26.0 uses `baddbmm` and
 `bmm`, while the source checkout uses SDPA. Both match PyTorch's independent
 counter at 1,867,776 FLOPs. The operator test follows the upstream backend.
+
+### Compare DeepSeek-V4.1-Flash configs offline
+
+This static check works without a Transformers mapping. The example uses
+the [two original files](tests/fixtures/upstream/deepseek-v41-flash) from
+one reviewed release. Supply each file's resolved commit independently
+when replaying a local copy. Pass `None` for unavailable bytes.
+
+```python
+from pathlib import Path
+from llm_dag_tracer.deepseek_v41 import compare_configs
+
+snapshot = Path("tests/fixtures/upstream/deepseek-v41-flash")
+revision = "314113f8a7dadb388215396ba5fbee2c610a04d6"
+report = compare_configs(
+  (snapshot / "config.json").read_bytes(),
+  (snapshot / "inference/config.json").read_bytes(),
+  config_revision=revision,
+  inference_revision=revision,
+)
+assert report["status"] == "match", report["sources"]
+print(report["fields"]["n_activated_experts"])
+```
+
+The overall status checks both revisions, raw digests and all 64 supplied
+`ModelArgs` fields. A different revision or byte change gives `conflict`
+even if a field still matches. Inspect each field's `claims` for exact file
+paths, JSON pointers and values. A missing comparison is `unknown`.
+Malformed JSON, duplicate keys, invalid object shapes and other model
+families raise exceptions. See [scope and results](calibration/verification.md#p94-deepseek-v41-flash-configuration-comparison)
+before using the result. This does not export a graph or verify a forward pass.
 
 ### CLI and live calibration
 

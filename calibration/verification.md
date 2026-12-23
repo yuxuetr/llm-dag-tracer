@@ -2410,3 +2410,60 @@ gained or lost between builds.
 All 179 traces across 101 reports still have partial compute coverage.
 These offline controls verify metadata and selected execution paths.
 They cannot establish numerical equivalence or accuracy on unseen inputs.
+
+## P94 DeepSeek-V4.1-Flash configuration comparison
+
+The [technical report, v1](https://arxiv.org/pdf/2609.19969v1) describes
+the design in §§2.1–2.4 and gives release dimensions in §4.2.1.
+The [pinned model](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/tree/314113f8a7dadb388215396ba5fbee2c610a04d6)
+contains two different inputs. The nested model config describes the
+checkpoint. The flat inference config supplies arguments to
+[`ModelArgs`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L45).
+Its default layer counts describe a small example. Never fill a missing
+release field with that example or infer a cache allocation from the
+advertised context limit.
+
+Compare the raw bytes against the reviewed revision and both SHA-256
+digests before trusting the pair. Preserve individual claims on disagreement,
+including differently named keys in the same component. An omitted field
+has no claim. Explicit JSON null is meaningful for the vision aspect limit.
+Treat model dtype, the linear kernel selection and routed expert storage
+as separate declarations. This comparison covers the inputs to the same
+release and cannot establish which kernels ran or certify a strict trace.
+
+### T304 results
+
+The offline [Python example](../README.md#compare-deepseek-v41-flash-configs-offline)
+uses the model revision `314113f8a7dadb388215396ba5fbee2c610a04d6`.
+
+| File | Bytes | Raw SHA-256 |
+| --- | ---: | --- |
+| `config.json` | 3,311 | `8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879` |
+| `inference/config.json` | 1,982 | `2e84f45cf1dac8c7fcbb200e96667d4b913275690668ed496f24c7747207a809` |
+| `inference/model.py` (review only) | 61,669 | `e5decd76fe70fd56ef2f10124d245c6f64fb6a0003cc9068a1d3182a168b8d2d` |
+
+Static inspection of the class annotations with `ast.parse` found 69
+arguments. The flat file supplies 64. All 64 have distinct matching
+checkpoint paths. The remaining five are `max_batch_size`, `max_seq_len`,
+`temperature`, `gate_temp` and `norm_topk_prob`. The last also appears
+in the checkpoint. Its default in the class agrees, but the flat file
+omits it. The model declares BF16. `Transformer.__init__` selects FP8
+as the default linear weight type and `MoE` selects FP4 for routed
+experts. These declarations do not measure stored checkpoint bytes.
+
+Run in each [P93 environment](#p93-integrated-verification).
+
+```sh
+HF_HUB_OFFLINE=1 python -m pytest -q tests/test_deepseek_v41.py \
+  tests/test_generative_cohort.py tests/test_config.py tests/test_verify.py
+```
+
+Both Transformers 5.26.0 and 5.28.0.dev0 at `810061e9` lacked the mapping.
+Both passed 410 tests, the example, and Pyright for the new module and
+tests. Ruff passed. For each file independently, all 64 single-field
+changes produced a field conflict and all 64 deletions gave unknown.
+The test suite exercises every flat key. The additional nested sweep
+followed each reported JSON pointer in a fresh copy of the checkpoint
+config. The byte checks rejected all edits, including whitespace.
+The two released JSON fixtures include the upstream license. The source
+was read as text only. No weights or author modules are required.

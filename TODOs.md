@@ -889,6 +889,109 @@ Keep GraphIR, the 1.1.0 exporter, the wire schema and site policy unchanged.
 - [x] **T249** *(DONE)* Align the standalone Python and Rust decode examples on optional inventories, required width, source identity, diagnostics and FLOP conventions. Preserve large counters. — All 11 standalone Python and two Rust tests passed. Both readers produced identical profiles for seven inputs including Qwen3 and Qwen2.5-VL exports from both builds. Missing inventory stays null and missing width fails.
 - [x] **T250** *(DONE)* Exercise the examples and native validator together in CI. Document and replay a third-party workflow across both framework builds, old reports, minor extensions and invalid inputs. — All 15 cases agreed per build. Three deliberately faulty readers failed. The external Rust crate and isolated Python walkthrough passed. Each build passed 479 tests with 19 reviewed warnings. All 60 reports retained their previous bytes with no unexpected cross-build drift.
 
+## P47 — Verify fixed-length speech inputs against official encoders
+
+**Progress** — **0/3 engine tasks complete** (T251–T253).
+
+### Design for the current version
+
+Whisper large-v3 and Qwen2-Audio-7B-Instruct both accept a zero Mel
+dimension and prepare [1, 80, 911] from an incompatible preprocessor.
+Their official first convolutions require 128 channels and the two
+strides require 3,000 frames. Both encoders have 636,968,960 parameters,
+but Qwen2-Audio pools the sequence a second time. Pin the two public
+configs and check the actual meta modules in the locked environment
+and /Users/hal/build/google-ai/transformers. Use the existing v1 input
+tensors as independent observations. Keep packed Omni and waveform
+inputs separate. No weights, remote code, new schema or new dependency.
+
+- [ ] **T251** *(TODO)* Pin the configs and check raw, nested and effective Mel dimensions. Reject incompatible fixed-length preprocessing before export. Compare both folded and full encoders with the official modules.
+- [ ] **T252** *(TODO)* T251. Verify input channels and frames per trace against scoped declarations. Test altered, absent, ambiguous and unsupported observations, with strict and exploratory checks.
+- [ ] **T253** *(TODO)* T252. Replay both archived inputs through native export and validation on both builds. Exercise mutations and losses and record the reproducible results separately from the existing cohort.
+
+## P48 — Reconcile component and parent measurements
+
+**Progress** — **0/2 engine tasks complete** (T254–T255).
+
+### Design for the current version
+
+The two Qwen2-Audio traces count the audio tower and a language model
+including its head. Their sum omits the 5,246,976-parameter projector.
+Use one full meta parent and object identity for sharing. Keep FLOPs
+per execution and never infer parent work by adding components. The
+native validator checks completeness but accepts an expanded count
+below the traced count. Check comparable counters without requiring
+optional measurements. Leave existing wire formats unchanged.
+
+- [ ] **T254** *(TODO)* T253. Reconcile Qwen2-Audio towers, projector, token table and head. Exercise tied and untied controls, omissions and compensated role errors. Retain Whisper and VL checks.
+- [ ] **T255** *(TODO)* T254. Check traced versus expanded FLOPs for folded and unfolded traces. Verify negative and partial cases, both full test suites, warning origins, native replay, compatibility and cross-build drift.
+
+## P49 — Expand strict Atlas checks by task
+
+**Progress** — **0/2 external tasks complete** (A41–A42).
+
+### Design for the current version
+
+The 15-card replay covers 403 of 464 applicable groups. Eight additional
+text candidates have 40 field comparisons and three have independent
+task evidence. Review identities, task outputs and available fields
+before requiring additional comparisons. Keep the original denominator
+and publish the extra task coverage separately. All P49–P51 changes
+belong in the offline Atlas consumer. Leave cards, flags and site intact.
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A41 | TODO | T255. Select independently supported candidates and require the pinned inputs, tasks and comparable fields. Prove that a different identity, wrong task or missing field fails locally. |
+| A42 | TODO | A41. Replay both builds and changed captures, report new strict checks by card and exclusion reasons. Retain the 15 original cards, 706 references and all existing task checks. |
+
+## P50 — Verify the scope of benchmark claims
+
+**Progress** — **0/2 external tasks complete** (A43–A44).
+
+### Design for the current version
+
+Fourteen matching numbers lack splits. The English Whisper claim adds
+WER to a source about errors. Preserve explicit evidence for the metric,
+baseline, dataset, version, split and settings in each language. An
+unspecified condition cannot be supplied by another mention.
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A43 | TODO | A42. Distinguish unsupported specificity from conflicting values and missing conditions. Test bilingual Whisper claims and explicit, comparable controls. |
+| A44 | TODO | A43. Replay all mentions and references. Detect changed metrics, baselines and splits without promoting incomplete comparisons or changing the cards. |
+
+## P51 — Verify directed paths in teaching diagrams
+
+**Progress** — **0/2 external tasks complete** (A45–A46).
+
+### Design for the current version
+
+The 26 reviewed paths do not cover every edge in the 15 diagrams.
+Use the actual graph exports and curated node roles for a small
+independently supported path. Account for direction, branch and
+component. Keep unmapped edges visible. Model Evidence alone lacks
+operator edges and cannot prove connectivity.
+
+| ID | State | Dependency and acceptance |
+| --- | --- | --- |
+| A45 | TODO | A44. Bind a reviewed diagram path to its operator path and report the observed endpoints. Test reversed, bypassed and missing edges with a valid control. |
+| A46 | TODO | A45. Replay both builds. Report checked and uncovered edges separately and preserve all existing paths. Keep whole-graph claims unsupported without complete mappings. |
+
+## P52 — Rehearse public distribution and SDK use
+
+**Progress** — **0/2 engine tasks complete** (T256–T257).
+
+### Design for the current version
+
+P46 ran readers from a checkout. Test installed artifacts outside
+the source tree, including the new verification cases. Separate the
+public protocol from private Atlas decisions. Prepare release evidence
+locally. Version changes, tagging, publishing, merging and pushing
+remain outside this plan.
+
+- [ ] **T256** *(TODO)* A46. Exercise the Python wheel and packaged Rust reader outside the checkout with valid and invalid v1 inputs. Check package contents and document the commands and compatibility limits.
+- [ ] **T257** *(TODO)* T256. Run final offline gates on both framework builds. Record the tested versions, artifact checks, coverage changes, unresolved gaps and release blockers without publishing.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

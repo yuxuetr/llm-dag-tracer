@@ -1376,9 +1376,9 @@ load weight payloads, execute remote model code or change downstream rules.
 
 ## P91 — Verify alternate hybrid schedules
 
-**Progress** — **0/1 engine tasks complete** (T301).
+**Progress** — **1/1 engine tasks complete** (T301).
 
-- [ ] **T301** *(TODO)* T300. Compare ordered layers for LFM2, Nemotron-H, Bamba, Zamba and Qwen3-Next from their consumed declarations. Cover explicit precedence, missing depth or evidence, invalid inputs, position swaps and unrelated keys.
+- [x] **T301** *(DONE)* T300. Compare ordered layers for LFM2, Nemotron-H, Bamba, Zamba and Qwen3-Next from their consumed declarations. Cover explicit precedence, missing depth or evidence, invalid inputs, position swaps and unrelated keys. — Both builds passed 382 focused tests. Six additional declared schedules matched, rejected swaps and reported missing types. The expansion score still flags the two newly inapplicable router fields pending T302.
 
 ## P92 — Enforce independent hybrid evidence checks
 

@@ -1111,9 +1111,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P62 — Measure missing arithmetic and cache work
 
-**Progress** — **0/1 engine tasks complete** (T271).
+**Progress** — **1/1 engine tasks complete** (T271).
 
-- [ ] **T271** *(TODO)* T268. Rank unmeasured arithmetic in the original cohort and verify the leading supported case against a CPU reference. Compare folded and full-depth work, separating MACs, other arithmetic and cache storage. Preserve partial coverage for unsupported operations.
+- [x] **T271** *(DONE)* T268. Rank unmeasured arithmetic in the original cohort and verify the leading supported case against a CPU reference. Compare folded and full-depth work, separating MACs, other arithmetic and cache storage. Preserve partial coverage for unsupported operations. — Both builds found 38 floating negations and one integer position operation. The Qwen3 CPU counts matched folded and full-depth traces. Each passed 581 Python and 84 Rust CLI tests with 19 reviewed Python warnings. [Replay and limits](calibration/verification.md#p62-replay).
 
 ## P63 — Expand diffusion and generation checks
 

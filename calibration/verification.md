@@ -2600,3 +2600,121 @@ The same 19 reviewed warnings came from the same eight tests after
 sorting tensor names. Both Pyright runs covered 28 files. Ruff lint
 and formatting passed on 52 files. The public GraphIR and Model
 Evidence formats are unchanged.
+
+### T307 text backbone, routing and Engram
+
+Compare the [paper, §§2.1.1, 2.2, 2.4 and 4.2.1](https://arxiv.org/pdf/2609.19969v1)
+with `Block`, `Attention`, `Gate`, `MoE`, `Engram` and `ParallelHead` in
+the [reviewed source](#t304-results). The same release's
+[engram.py](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/engram.py)
+has SHA-256 `11f35ecbead8150c35aa002b3d180ef290b05a25afe883a11884f94d476d3897`.
+Check `EngramLayout.from_args` against consecutive distinct prime bucket
+sizes and `NgramHashState.forward` against a masked token history.
+
+Construct full-depth logical shapes on meta, stacking identical expert
+matrices along an explicit expert axis. Check each family of projections
+against a separate formula. Count the two correction biases as distinct
+parameters, select one per token and gather weights from unbiased scores.
+Separate FP4 pair packing, FP8 scale blocks and FP32 runtime promotions
+from logical elements. Limit this inventory to the text stack, including
+its embeddings, normalization, head, both routing biases and Engram.
+Vision, image delimiters, the aligner and DSpark remain separate.
+
+For activity compare the long-prompt CED bulk path with the actual
+reference loop and a decode step. Include one input embedding row,
+selected experts and addressed table rows. Separate the head applied
+to the final position. Keep the assumptions visible when comparing
+rounded parameter budgets.
+
+The [example](../README.md#compare-deepseek-v41-flash-configs-offline)
+uses the verified flat config. Each of 40 blocks contains 384 routed
+SwiGLU experts and one shared expert. Each contributes
+`3 × 5,120 × 2,304 = 35,389,440` logical elements. Two four-stream mHC
+mixers add `2 × (24 × 20,480 + 24 + 3) = 983,094` elements per block.
+The main attention projections, sinks and norms total 126,617,408
+per layer before adding the four compressors and eight indexers.
+
+Each of layers 1 and 14 has 24 disjoint buckets (three n-gram orders
+times eight heads). Summing the first 48 distinct primes starting at
+16,000,000 in groups of 24 yields 384,006,168 and 384,016,682 rows.
+Each row has 256 elements. A text position addresses 24 rows per
+table, totaling 12,288 elements across both. Each lookup projects
+6,144 channels to 25,600 for four keys and one shared value.
+
+| Single-rank text scope | Logical elements |
+| --- | ---: |
+| Backbone without Engram tables, including their projections and gate weights | 551,880,835,184 |
+| Engram tables only | 196,613,849,600 |
+| Combined | 748,494,684,784 |
+| Long-prompt CED bulk prefill, per text token | 7,895,572,792 |
+| Reference prefill, nonfinal position | 15,468,677,232 |
+| Reference prefill, final position | 16,130,590,832 |
+| Ordinary decode step | 16,130,590,832 |
+
+The [paper](https://arxiv.org/pdf/2609.19969v1) gives 552B backbone,
+196B Engram and 8B / 16B active. Those figures are approximate.
+The counts above explicitly put 314,654,720 Engram projection and gate
+elements outside the tables. The paper does not establish an exact
+rounding convention or the same grouping. These totals are local
+shape reconstructions, without an official full-parent execution.
+
+The activity budget counts one input row, six routed experts plus
+one shared expert per participating layer, one correction vector per
+token, and eligible projections once. It assumes populated global
+caches. The CED estimate includes the first 20 layers and the layer-20
+global KV and index-key projections. It excludes bounded decoder
+window replay and final logits, which matter for short prompts.
+`Transformer.forward` instead loops through all 40 layers in both
+modes. It normalizes all positions and `ParallelHead` projects only
+the last one. These estimates do not measure kernel dispatch, repeated
+reads, skipped incomplete groups or the union of experts in a batch.
+
+Under the reference runtime dtypes, the logical tensors require
+504,078,762,448 bytes including scales. Routed experts use FP4 pairs
+plus one scale byte per 32 values. FP8 projections use a scale for each
+32 by 32 block. Engram uses one per 32 values within each row.
+The output head and ratio-two compressor projections use FP32 in
+this runtime. Buffers, padding across ranks and serialized checkpoint
+headers are excluded.
+
+Run the [T304 command](#t304-results) for the expanded checks.
+The 458 focused tests passed in both environments. Controls changed the
+router settings, substituted draft expert counts, removed a table and
+swapped the two table sizes. With synthetic inputs, the CPU checks
+showed that changing the modality bias can change the Top-6 selection
+while the selected weights still come from the uncorrected scores.
+
+Additional CPU checks used all 256 image masks for eight compressed
+IDs. All 2,048 histories agreed with a list cleared at each image
+position, including when only three previous tokens were supplied for
+decode. A separate run compared 512 router selections and 3,072 weights
+with a scalar calculation using Python sorting and normalization.
+These controls start at projected logits and compressed IDs. Tokenizer
+normalization, hash values and learned expert scores remain unverified.
+
+Two isolated local `trace_nn_module` probes used ATen granularity,
+batch one, prefill length eight and a one-token decode at offset 13.
+For `route_experts`, supply projected logits of shape `[1, S, 384]`,
+a Boolean mask `[1, S]` and two 384-element parameter vectors. Both
+graphs had 12 ops, 17 edges, 768 parameters and two `[1, S, 6]`
+outputs. For `engram_history`, supply integer IDs and a same-size
+Boolean mask. Include the last three IDs and mask values in decode
+and return only the final S histories. Both graphs had 10 ops, 12
+edges, no parameters and a `[1, S, 4]` output. These probes exercise
+the local component functions only. Neither is a parent-model trace.
+
+At T307 the two [P73 batch commands](#p73-generative-cohort) ran
+again with each P93 build. Both still returned 1 with 15/19 and
+54/56 strict passes. The gated candidate stayed outside the denominator.
+All rows matched the corresponding P93 results, including failure
+stages. Each of the 69 exported reports matched its earlier bytes.
+This leaves the strict total at 69/75. The local V4.1 component
+checks do not change that total.
+
+The final `HF_HUB_OFFLINE=1 python tests/check_warnings.py -q -rs`
+run passed 774 tests in each environment, including 62 V4.1 tests.
+The same 19 warnings across eight tests matched P93 after sorting
+tensor names. Ruff passed on 53 files and Pyright passed on 29
+files in both environments. Both reproduced the examples by importing
+all three modules from the locally built wheel outside the checkout.
+No author code ran and no model weight payloads were used.

@@ -582,6 +582,7 @@ pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/semantics.py tests/test_semantics.py \
   src/llm_dag_tracer/deepseek_v41.py tests/test_deepseek_v41.py \
   src/llm_dag_tracer/deepseek_v41_attention.py \
+  src/llm_dag_tracer/deepseek_v41_backbone.py \
   src/llm_dag_tracer/lerobot_loader.py tests/test_lerobot_vla.py \
   tests/generation_components.py tests/generative_cohort.py \
   tests/test_generative_cohort.py tests/evidence_mutations.py \
@@ -683,6 +684,25 @@ starts with projected meta tensors. It distinguishes the packed global
 KV rate from the BF16 cache buffers, FP32 compressor state and local
 windows. Per-layer shapes end at the inputs to sparse attention.
 No GPU kernels, learned values or checkpoint payloads are used.
+
+Use the same flat arguments to inspect the text inventory and compare
+the long-prompt CED estimate with the reference implementation.
+
+```python
+from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory
+
+inventory = backbone_inventory(args)
+print(inventory["without_tables"], inventory["engram_tables"])
+print(inventory["active"])
+print(inventory["storage_bytes"])
+```
+
+The [inventory](calibration/verification.md#t307-text-backbone-routing-and-engram)
+includes all 40 blocks, token embeddings, the output head and Engram.
+It excludes vision, image delimiters and draft modules. Activity is a
+per-text-token estimate. Storage uses the reference implementation's
+single-rank packing and dtype rules. Checkpoint headers are a separate
+source of evidence.
 
 ### CLI and live calibration
 

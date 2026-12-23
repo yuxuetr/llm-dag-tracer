@@ -11,6 +11,7 @@ from generative_cohort import load_pins
 
 from llm_dag_tracer import deepseek_v41
 from llm_dag_tracer import deepseek_v41_attention as attention
+from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory, engram_history, route_experts
 
 SNAPSHOT = Path(__file__).parent / "fixtures/upstream/deepseek-v41-flash"
 ROOT = (SNAPSHOT / "config.json").read_bytes()
@@ -373,3 +374,125 @@ def test_window_indices_are_causal_and_wrap_in_age_order():
   assert attention._window_indices(4, 1, 1, cpu).tolist() == [[-1, -1, 0, 1]]
   assert attention._window_indices(4, 3, 1, cpu).tolist() == [[0, 1, 2, 3]]
   assert attention._window_indices(4, 4, 1, cpu).tolist() == [[1, 2, 3, 0]]
+
+
+def test_backbone_meta_shapes_match_independent_release_formulas():
+  report = backbone_inventory(json.loads(INFERENCE))
+  d = 5120
+  vocab = 129280
+  expert = 3 * d * 2304
+  attention_weights = 64 + 1280 * (d + 64 * 512 + 1) + 512 * (d + 1) + 1024 * (64 * 512 + 8 * d)
+  owner = 512 * (d + 128 + 1) + 128
+  indexer = 32 * (128 * 1280 + d)
+  hc = 2 * (24 * (4 * d + 1) + 3)
+  proj = 24 * 256 * 5 * d + 8 * d
+  totals = []
+  assert len(report["layers"]) == 40
+  for i, row in enumerate(report["layers"]):
+    attn = attention_weights
+    if i in (2, 8, 14, 20):
+      attn += owner + (512 * d if i < 20 else 0)
+    if i in (2, 8, 14, 20, 24, 28, 32, 36):
+      attn += indexer
+    table = {1: 384006168, 14: 384016682}.get(i, 0) * 256
+    dense = attn + hc + 2 * d + 384 * (d + 2) + (proj if table else 0)
+    assert row["attention"] == attn
+    assert row["mhc"] == hc
+    assert row["routed"] == 384 * expert
+    assert row["shared"] == expert
+    assert row["table"] == table
+    assert row["unique"] == dense + 385 * expert + table
+    assert row["active"] == dense - 384 + 7 * expert + (24 * 256 if table else 0)
+    totals.append(row["active"])
+  tables = (384006168 + 384016682) * 256
+  backbone = (
+    40 * (attention_weights + hc + 2 * d + 384 * (d + 2) + 385 * expert)
+    + 4 * owner
+    + 3 * 512 * d
+    + 8 * indexer
+    + 2 * vocab * d
+    + d
+  )
+  assert report["unique"] == backbone + 2 * proj + tables
+  assert report["without_tables"] == backbone + 2 * proj
+  assert report["engram_tables"] == tables
+  assert report["active"] == {
+    "ced_bulk_prefill": sum(totals[:20]) + d + owner,
+    "reference_prefill_nonfinal": sum(totals) + d + d,
+    "reference_prefill_final": sum(totals) + d + d + vocab * d,
+    "decode": sum(totals) + d + d + vocab * d,
+  }
+  assert report["storage_bytes"]["fp4"] == 384 * 40 * expert // 2
+  assert report["storage_bytes"]["fp4_scales"] == 384 * 40 * expert // 32
+  assert report["storage_bytes"]["table_scales"] == tables // 32
+  assert report["storage_bytes"]["tables"] == tables
+  fp32 = vocab * d + 40 * (64 + 2 * 384 + hc) + 6 * 512 * d
+  fp8 = (
+    40 * (1280 * (d + 64 * 512) + 512 * d + 1024 * 8 * d + expert)
+    + 8 * 32 * 128 * 1280
+    + 2 * 24 * 256 * 5 * d
+  )
+  bf16 = backbone + 2 * proj - fp32 - fp8 - 40 * 384 * expert
+  assert report["storage_bytes"]["bf16"] == 2 * bf16
+  assert report["storage_bytes"]["fp32"] == 4 * fp32
+  assert report["storage_bytes"]["fp8"] == fp8
+  assert report["storage_bytes"]["fp8_scales"] == fp8 // 1024
+
+
+@pytest.mark.parametrize(
+  ("field", "bad"),
+  [
+    ("n_routed_experts", 128),
+    ("n_activated_experts", 3),
+    ("n_shared_experts", 2),
+    ("gate_temp", 0.5),
+    ("norm_topk_prob", False),
+    ("hc_mult", 3),
+    ("engram_layer_ids", [1, 15]),
+    ("engram_num_embeddings", [384006168]),
+    ("engram_num_embeddings", [384016682, 384006168]),
+    ("engram_num_embeddings", [384006168, 384016681]),
+  ],
+)
+def test_backbone_rejects_draft_and_invalid_table_layouts(field, bad):
+  args = json.loads(INFERENCE)
+  with pytest.raises(ValueError, match=field):
+    backbone_inventory({**args, field: bad})
+
+
+def test_image_bias_changes_selection_without_changing_score_weights():
+  logits = torch.arange(384, dtype=torch.float32).repeat(2, 1)
+  text = torch.zeros(384)
+  image = torch.zeros(384)
+  text[0] = 50
+  image[1] = 70
+  weights, ids = route_experts(logits, text, image, torch.tensor([False, True]))
+  assert ids.tolist() == [[0, 383, 382, 381, 380, 379], [1, 383, 382, 381, 380, 379]]
+  base = torch.logaddexp(logits, torch.zeros_like(logits)).sqrt().gather(-1, ids)
+  torch.testing.assert_close(weights, 1.5 * base / base.sum(-1, keepdim=True))
+  wrong = base.clone()
+  wrong[:, 0] += torch.tensor([50, 70])
+  wrong = 1.5 * wrong / wrong.sum(-1, keepdim=True)
+  assert not torch.allclose(weights, wrong)
+
+
+def test_image_history_barrier_survives_the_prefill_decode_boundary():
+  tokens = torch.tensor([[3, 4, 9, 6, 7, 8, 10]])
+  image = tokens == 9
+  rows = engram_history(tokens, image, pad_id=2)
+  assert rows.tolist() == [
+    [
+      [3, 2, 2, 2],
+      [4, 3, 2, 2],
+      [2, 2, 2, 2],
+      [6, 2, 2, 2],
+      [7, 6, 2, 2],
+      [8, 7, 6, 2],
+      [10, 8, 7, 6],
+    ]
+  ]
+  assert not torch.equal(rows, engram_history(tokens, torch.zeros_like(image), pad_id=2))
+  for i in range(1, tokens.size(1)):
+    start = max(0, i - 3)
+    step = engram_history(tokens[:, start : i + 1], image[:, start : i + 1], pad_id=2)
+    assert torch.equal(step[:, -1], rows[:, i])

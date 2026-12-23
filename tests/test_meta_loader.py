@@ -102,17 +102,19 @@ def test_moe_dense_hybrid_folding_preserves_exact_param_count() -> None:
 def test_local_config_json_loading(tmp_path: Path) -> None:
   cfg_path = tmp_path / "config.json"
   cfg_path.write_text(
-    json.dumps({
-      "model_type": "qwen2",
-      "architectures": ["Qwen2ForCausalLM"],
-      "hidden_size": 256,
-      "intermediate_size": 512,
-      "num_hidden_layers": 4,
-      "num_attention_heads": 4,
-      "num_key_value_heads": 2,
-      "vocab_size": 1024,
-      "dtype": "bfloat16",
-    }),
+    json.dumps(
+      {
+        "model_type": "qwen2",
+        "architectures": ["Qwen2ForCausalLM"],
+        "hidden_size": 256,
+        "intermediate_size": 512,
+        "num_hidden_layers": 4,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "vocab_size": 1024,
+        "dtype": "bfloat16",
+      }
+    ),
     encoding="utf-8",
   )
   prepared = prepare_meta_model(cfg_path, fold_layers=True)
@@ -277,7 +279,9 @@ def test_folding_readonly_properties_and_heterogeneous_configs() -> None:
   jamba_foldable = AutoConfig.for_model(
     "jamba", attn_layer_period=2, attn_layer_offset=1, **jamba_common
   )
-  jamba_f_ir = trace_model(jamba_foldable, mode="prefill", seq_len=8, fold_layers=True, enrich=False)
+  jamba_f_ir = trace_model(
+    jamba_foldable, mode="prefill", seq_len=8, fold_layers=True, enrich=False
+  )
   assert jamba_f_ir.layer_folding.folded is True
   assert jamba_f_ir.layer_folding.traced_num_layers == 2
   assert jamba_f_ir.summary.full_param_count == unique_params(jamba_foldable)
@@ -506,9 +510,10 @@ def test_v5_moe_folding_parity_and_seq2seq_encoder_routing() -> None:
   )
   assert glm_ir.layer_folding.traced_num_layers == 2
   assert "aten.topk.default" in glm_ir.summary.op_counts
-  assert glm_ir.summary.full_param_count == prepare_meta_model(
-    glm_lite_cfg, component="auto", fold_layers=False
-  ).full_param_count
+  assert (
+    glm_ir.summary.full_param_count
+    == prepare_meta_model(glm_lite_cfg, component="auto", fold_layers=False).full_param_count
+  )
 
   # 2. Seq2Seq `.get_encoder()` extraction and composite `(encoder, decoder)` auto-routing.
   enc_dec_cases = (
@@ -527,9 +532,10 @@ def test_v5_moe_folding_parity_and_seq2seq_encoder_routing() -> None:
     assert ir.model.component == expect_comp, f"{fam}/{mt}: component={ir.model.component}"
     assert ir.trace.export_strategy == "export_non_strict", f"{fam}/{mt}"
     assert all(-1 not in t.shape for n in ir.nodes for t in n.outputs), f"{fam}/{mt}"
-    assert ir.summary.full_param_count == prepare_meta_model(
-      cfg, component="auto", fold_layers=False
-    ).full_param_count, f"{fam}/{mt} param parity"
+    assert (
+      ir.summary.full_param_count
+      == prepare_meta_model(cfg, component="auto", fold_layers=False).full_param_count
+    ), f"{fam}/{mt} param parity"
 
 
 def test_shared_looped_and_aligner_stacks_skip_folding() -> None:
@@ -544,12 +550,8 @@ def test_shared_looped_and_aligner_stacks_skip_folding() -> None:
   albert_cfg.num_attention_heads = 4
   albert_cfg.embedding_size = 32
   albert_cfg.vocab_size = 128
-  albert_f = trace_model(
-    albert_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False
-  )
-  albert_u = trace_model(
-    albert_cfg, component="auto", seq_len=8, fold_layers=False, enrich=False
-  )
+  albert_f = trace_model(albert_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
+  albert_u = trace_model(albert_cfg, component="auto", seq_len=8, fold_layers=False, enrich=False)
   assert albert_f.layer_folding.folded is False
   assert albert_f.layer_folding.traced_num_layers == 4
   assert albert_f.summary.full_flops == albert_u.summary.full_flops
@@ -649,16 +651,18 @@ def test_init_params_on_meta_avoids_large_cpu_allocations() -> None:
 
   from llm_dag_tracer import resolve_builtin_arch_config
 
-  factory_ops = frozenset({
-    torch.empty,
-    torch.zeros,
-    torch.ones,
-    torch.full,
-    torch.randn,
-    torch.rand,
-    torch.randint,
-    torch.normal,
-  })
+  factory_ops = frozenset(
+    {
+      torch.empty,
+      torch.zeros,
+      torch.ones,
+      torch.full,
+      torch.randn,
+      torch.rand,
+      torch.randint,
+      torch.normal,
+    }
+  )
   max_cpu_bytes = 0
   limit_bytes = 1 * 1024 * 1024  # 1 MiB
 
@@ -671,7 +675,9 @@ def test_init_params_on_meta_avoids_large_cpu_allocations() -> None:
         nbytes = math.prod(out.shape) * out.element_size()
         max_cpu_bytes = max(max_cpu_bytes, nbytes)
         if nbytes > limit_bytes:
-          raise MemoryError(f"Large non-meta allocation during init: {func.__name__}{tuple(out.shape)}")
+          raise MemoryError(
+            f"Large non-meta allocation during init: {func.__name__}{tuple(out.shape)}"
+          )
       return out
 
   cfg, _ = resolve_builtin_arch_config("deepseek_v32", family="causal-lm")
@@ -848,9 +854,7 @@ def test_vlm_vision_shared_wrappers_and_folding_parity() -> None:
     assert ir_f.trace.export_strategy == "export_non_strict", mt
     assert ir_f.layer_folding.folded is expect_folded, mt
     if expect_static:
-      has_dyn = any(
-        -1 in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs)
-      )
+      has_dyn = any(-1 in t.shape for n in ir_f.nodes for t in (*n.inputs, *n.outputs))
       assert not has_dyn, f"{mt} had unexpected dynamic dims"
     if expect_folded:
       ir_u = trace_model(
@@ -980,15 +984,22 @@ def test_ple_layer_ids_folding_remapping_and_decode_cache() -> None:
       assert ir_f.summary.param_breakdown.embedding > cfg.vocab_size * cfg.hidden_size * 2, ple_ids
       tables = [w for w in ir_u.weights if w.fqn.endswith("ple_embedding.ngram_embedding.weight")]
       assert len(tables) == len(ple_ids)
-      assert ir_f.summary.sparse_ple_params == ir_u.summary.sparse_ple_params == sum(
-        w.numel for w in tables
+      assert (
+        ir_f.summary.sparse_ple_params
+        == ir_u.summary.sparse_ple_params
+        == sum(w.numel for w in tables)
       )
       if mode == "decode":
         assert ir_f.summary.kv_cache is not None
         assert ir_u.summary.kv_cache is not None
         assert ir_f.summary.kv_cache.cache_kind == "hybrid"
-        assert ir_f.summary.kv_cache.total_bytes_per_token == ir_u.summary.kv_cache.total_bytes_per_token
-        assert ir_f.summary.kv_cache.fixed_state_bytes == ir_u.summary.kv_cache.fixed_state_bytes > 0
+        assert (
+          ir_f.summary.kv_cache.total_bytes_per_token == ir_u.summary.kv_cache.total_bytes_per_token
+        )
+        assert (
+          ir_f.summary.kv_cache.fixed_state_bytes == ir_u.summary.kv_cache.fixed_state_bytes > 0
+        )
+
 
 def test_sharded_weight_audit_matches_split_ngram_embedding() -> None:
   """T84: `*.shard_*.weight` split embeddings audit as fused_or_packed with honest partial bytes."""
@@ -1223,8 +1234,3 @@ def test_fold_parity_global_attn_indexes_layer0_and_last_layer() -> None:
   assert any(w.fqn.endswith("layers.1.attention_input.query") for w in ink_f.weights)
   # Growing `block_states` SDPA length across 6-layer blocks leaves an exact, tiny residual (-28,672).
   assert ink_f.summary.full_flops - ink_u.summary.full_flops == -28672
-
-
-
-
-

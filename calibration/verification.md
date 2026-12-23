@@ -1769,3 +1769,31 @@ context shapes were checked at the action join. This tests one action
 prediction, excluding sampling and deployment. The earlier miniature
 CPU policy still covers the public generation method. No row establishes
 a complete pipeline or numerical equivalence.
+
+## P76 diagnostics
+
+Both interpreters report 60 diagnostics in lerobot_loader.py. The vision
+encoder lookup can return a tensor or an encoder with no sliceable layers.
+Require a registered module with a ModuleList and test malformed and
+fallback layouts. Narrow optional owners before slicing. Type the actual
+policy wrappers without importing optional packages on the default path.
+Format the 19 files reported by Ruff and check for unintended syntax
+changes. Re-run the warning guard without relaxing its accepted origins
+or categories.
+
+The [24-file check](../README.md#offline-configuration-and-counting-gate)
+now includes the loader and the pinned component replay. Pyright 1.1.414
+reported no errors or warnings on either build. Both rejected the previous
+tensor-as-encoder behavior. Ruff 0.17.6 lint and formatting passed on all
+49 Python files. Formatting alone preserved the parsed syntax tree of
+each changed file. Compared with P75 only the loader and its regression
+test changed syntax.
+
+With LeRobot and Diffusers omitted from isolated Python import paths,
+both builds traced Qwen2.5 with 494,032,768 parameters and each missing
+extra produced its own installation hint. With both extras installed,
+23 targeted tests passed per environment, including the four explicit
+component cases, the eight [reviewed warning origins](#export-warning-review)
+and the injected-warning checks. The same 18 tensor-assignment warnings
+and one legacy weight-normalization warning remain in upstream export
+and model code. The warning checks and filters were unchanged.

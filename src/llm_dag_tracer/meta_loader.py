@@ -169,12 +169,14 @@ def list_builtin_architectures(
     if cfg_cls is None and model_type in CONFIG_MAPPING:
       # AutoConfig adds compatibility names such as gpt-sw3 to the generated table.
       cfg_cls = CONFIG_MAPPING[model_type].__name__
-    result.append({
-      "model_type": model_type,
-      "class_name": cls_name,
-      "config_class": cfg_cls if isinstance(cfg_cls, str) else None,
-      "families": fams,
-    })
+    result.append(
+      {
+        "model_type": model_type,
+        "class_name": cls_name,
+        "config_class": cfg_cls if isinstance(cfg_cls, str) else None,
+        "families": fams,
+      }
+    )
   return result
 
 
@@ -272,6 +274,7 @@ def resolve_builtin_arch_config(
   cfg._name_or_path = resolved_id
   return cfg, resolved_id
 
+
 _DTYPE_MAP: dict[str, torch.dtype] = {
   "float32": torch.float32,
   "float": torch.float32,
@@ -293,14 +296,10 @@ def init_params_on_meta() -> Iterator[None]:
   """
   original_register_parameter = nn.Module.register_parameter
 
-  def register_meta_parameter(
-    self: nn.Module, name: str, param: nn.Parameter | None
-  ) -> None:
+  def register_meta_parameter(self: nn.Module, name: str, param: nn.Parameter | None) -> None:
     original_register_parameter(self, name, param)
     if param is not None and param.device.type != "meta":
-      self._parameters[name] = nn.Parameter(
-        param.to("meta"), requires_grad=param.requires_grad
-      )
+      self._parameters[name] = nn.Parameter(param.to("meta"), requires_grad=param.requires_grad)
 
   nn.Module.register_parameter = register_meta_parameter
   try:
@@ -349,9 +348,7 @@ def _cast_floating_params_inplace(module: nn.Module, dtype: torch.dtype) -> None
         continue
       pid = id(param)
       if pid not in seen:
-        seen[pid] = nn.Parameter(
-          param.to(dtype=dtype), requires_grad=param.requires_grad
-        )
+        seen[pid] = nn.Parameter(param.to(dtype=dtype), requires_grad=param.requires_grad)
       sub._parameters[name] = seen[pid]
 
 
@@ -755,10 +752,12 @@ def _load_config_with_source(
   return _store_cfg(cfg, resolved_id, revision=revision)
 
 
-_IMAGE_CLS_NON_PIXEL_MODEL_TYPES: frozenset[str] = frozenset({
-  "imagegpt",
-  "perceiver",
-})
+_IMAGE_CLS_NON_PIXEL_MODEL_TYPES: frozenset[str] = frozenset(
+  {
+    "imagegpt",
+    "perceiver",
+  }
+)
 
 
 def _is_image_classification_arch(cfg: PretrainedConfig) -> bool:
@@ -831,38 +830,40 @@ def _is_standalone_vision_config(cfg: PretrainedConfig) -> bool:
   if _is_image_classification_arch(cfg):
     return _find_nested_subconfig(cfg, "vision_config") is None
   return (
-    hasattr(cfg, "image_size")
-    or hasattr(cfg, "patch_size")
-    or hasattr(cfg, "num_channels")
+    hasattr(cfg, "image_size") or hasattr(cfg, "patch_size") or hasattr(cfg, "num_channels")
   ) and not hasattr(cfg, "vocab_size")
 
 
-_MEL_AUDIO_MODEL_TYPES: frozenset[str] = frozenset({
-  "ast",
-  "audio_spectrogram_transformer",
-  "clap_audio_model",
-  "parakeet_ctc",
-  "parakeet_encoder",
-  "qwen2_5_omni_audio_encoder",
-  "qwen2_audio_encoder",
-  "qwen3_asr_encoder",
-  "qwen3_omni_moe_audio_encoder",
-  "seamless_m4t",
-  "seamless_m4t_v2",
-  "speech_to_text",
-  "voxtral_encoder",
-  "whisper",
-})
+_MEL_AUDIO_MODEL_TYPES: frozenset[str] = frozenset(
+  {
+    "ast",
+    "audio_spectrogram_transformer",
+    "clap_audio_model",
+    "parakeet_ctc",
+    "parakeet_encoder",
+    "qwen2_5_omni_audio_encoder",
+    "qwen2_audio_encoder",
+    "qwen3_asr_encoder",
+    "qwen3_omni_moe_audio_encoder",
+    "seamless_m4t",
+    "seamless_m4t_v2",
+    "speech_to_text",
+    "voxtral_encoder",
+    "whisper",
+  }
+)
 
-_WAVEFORM_CODEC_MODEL_TYPES: frozenset[str] = frozenset({
-  "dac",
-  "encodec",
-  "mimi",
-  "mimi_decoder",
-  "mimi_encoder",
-  "xcodec",
-  "xcodec2",
-})
+_WAVEFORM_CODEC_MODEL_TYPES: frozenset[str] = frozenset(
+  {
+    "dac",
+    "encodec",
+    "mimi",
+    "mimi_decoder",
+    "mimi_encoder",
+    "xcodec",
+    "xcodec2",
+  }
+)
 
 _DIRECT_AUDIO_MODEL_CLASSES: dict[str, tuple[str, str]] = {
   "qwen2_5_omni_audio_encoder": (
@@ -897,11 +898,7 @@ def _is_waveform_codec_config(cfg: PretrainedConfig) -> bool:
 def _is_waveform_encoder_config(cfg: PretrainedConfig) -> bool:
   if str(getattr(cfg, "model_type", "")) == "moonshine":
     return True
-  return (
-    hasattr(cfg, "conv_dim")
-    and hasattr(cfg, "conv_kernel")
-    and hasattr(cfg, "conv_stride")
-  )
+  return hasattr(cfg, "conv_dim") and hasattr(cfg, "conv_kernel") and hasattr(cfg, "conv_stride")
 
 
 def _find_audio_subconfig(root_config: PretrainedConfig) -> PretrainedConfig | None:
@@ -918,31 +915,21 @@ def _find_audio_subconfig(root_config: PretrainedConfig) -> PretrainedConfig | N
 
 def _is_standalone_audio_config(cfg: PretrainedConfig) -> bool:
   return (
-    _is_mel_audio_config(cfg)
-    or _is_waveform_codec_config(cfg)
-    or _is_waveform_encoder_config(cfg)
+    _is_mel_audio_config(cfg) or _is_waveform_codec_config(cfg) or _is_waveform_encoder_config(cfg)
   )
 
 
-def _inherit_root_dtype(
-  sub_cfg: PretrainedConfig, root_cfg: PretrainedConfig
-) -> PretrainedConfig:
+def _inherit_root_dtype(sub_cfg: PretrainedConfig, root_cfg: PretrainedConfig) -> PretrainedConfig:
   """Preserves top-level dtype when a multimodal sub-config leaves dtype unset."""
   copied = copy.deepcopy(sub_cfg)
-  if getattr(copied, "dtype", None) is None and copied.__dict__.get(
-    "torch_dtype"
-  ) is None:
-    top_dtype = getattr(root_cfg, "dtype", None) or root_cfg.__dict__.get(
-      "torch_dtype"
-    )
+  if getattr(copied, "dtype", None) is None and copied.__dict__.get("torch_dtype") is None:
+    top_dtype = getattr(root_cfg, "dtype", None) or root_cfg.__dict__.get("torch_dtype")
     if top_dtype is not None:
       copied.dtype = top_dtype
   return copied
 
 
-def _find_nested_subconfig(
-  root_config: PretrainedConfig, attr: str
-) -> PretrainedConfig | None:
+def _find_nested_subconfig(root_config: PretrainedConfig, attr: str) -> PretrainedConfig | None:
   sub = getattr(root_config, attr, None)
   if isinstance(sub, PretrainedConfig):
     return sub
@@ -1233,9 +1220,7 @@ def _is_readonly_property(obj: Any, attr: str) -> bool:
   return isinstance(desc, property) and desc.fset is None
 
 
-def _try_set_layer_sequence(
-  config: PretrainedConfig, attr: str, expected: list[str]
-) -> bool:
+def _try_set_layer_sequence(config: PretrainedConfig, attr: str, expected: list[str]) -> bool:
   """Updates a per-layer sequence attribute if writable and verifies it matches `expected`."""
   current = _safe_cfg_getattr(config, attr, None)
   if not isinstance(current, list):
@@ -1479,9 +1464,7 @@ def _is_non_uniform_layer_stack(
   """Returns True for hierarchical, weight-shared, looped, or dual unsplit stacks."""
   hidden_sizes = _safe_cfg_getattr(config, "hidden_sizes", None)
   if (
-    isinstance(hidden_sizes, (list, tuple))
-    and len(hidden_sizes) > 1
-    and len(set(hidden_sizes)) > 1
+    isinstance(hidden_sizes, (list, tuple)) and len(hidden_sizes) > 1 and len(set(hidden_sizes)) > 1
   ):
     return True
   depths = _safe_cfg_getattr(config, "depths", None)
@@ -1668,9 +1651,9 @@ def plan_layer_folding(
         traced_cfg, "num_blocks"
       ):
         traced_cfg.num_blocks = traced_num
-    if _safe_cfg_int(config, "num_timestamp_prediction_layers") is not None and not _is_readonly_property(
-      traced_cfg, "num_timestamp_prediction_layers"
-    ):
+    if _safe_cfg_int(
+      config, "num_timestamp_prediction_layers"
+    ) is not None and not _is_readonly_property(traced_cfg, "num_timestamp_prediction_layers"):
       traced_cfg.num_timestamp_prediction_layers = 0
   except (AttributeError, NotImplementedError, TypeError, ValueError):
     return _unfolded_result()
@@ -1757,9 +1740,8 @@ def plan_layer_folding(
 
   for fullatt_attr in ("fullatt_block_indexes", "global_attn_indexes"):
     orig_fullatt = _safe_cfg_getattr(config, fullatt_attr, None)
-    if (
-      isinstance(orig_fullatt, (list, tuple))
-      and not _is_readonly_property(traced_cfg, fullatt_attr)
+    if isinstance(orig_fullatt, (list, tuple)) and not _is_readonly_property(
+      traced_cfg, fullatt_attr
     ):
       remapped_fullatt = [i for i, k in enumerate(order) if groups[k][0] in orig_fullatt]
       setattr(
@@ -1780,9 +1762,7 @@ def plan_layer_folding(
     and not _is_readonly_property(traced_cfg, "ple_layer_ids")
   ):
     orig_to_traced_1b = {groups[k][0] + 1: i + 1 for i, k in enumerate(order)}
-    remapped_ple = [
-      orig_to_traced_1b[lid] for lid in orig_ple_ids if lid in orig_to_traced_1b
-    ]
+    remapped_ple = [orig_to_traced_1b[lid] for lid in orig_ple_ids if lid in orig_to_traced_1b]
     traced_cfg.ple_layer_ids = (
       tuple(remapped_ple) if isinstance(orig_ple_ids, tuple) else remapped_ple
     )
@@ -1797,18 +1777,18 @@ def plan_layer_folding(
         leading_dense = i + 1
       else:
         break
-    if _safe_cfg_getattr(traced_cfg, "decoder_sparse_step", None) is not None and not _is_readonly_property(
-      traced_cfg, "decoder_sparse_step"
-    ):
+    if _safe_cfg_getattr(
+      traced_cfg, "decoder_sparse_step", None
+    ) is not None and not _is_readonly_property(traced_cfg, "decoder_sparse_step"):
       traced_cfg.decoder_sparse_step = 1
-    if _safe_cfg_getattr(traced_cfg, "mlp_only_layers", None) is not None and not _is_readonly_property(
-      traced_cfg, "mlp_only_layers"
-    ):
+    if _safe_cfg_getattr(
+      traced_cfg, "mlp_only_layers", None
+    ) is not None and not _is_readonly_property(traced_cfg, "mlp_only_layers"):
       traced_cfg.mlp_only_layers = dense_indices
     for dense_prefix_attr in ("first_k_dense_replace", "num_dense_layers"):
-      if _safe_cfg_getattr(traced_cfg, dense_prefix_attr, None) is not None and not _is_readonly_property(
-        traced_cfg, dense_prefix_attr
-      ):
+      if _safe_cfg_getattr(
+        traced_cfg, dense_prefix_attr, None
+      ) is not None and not _is_readonly_property(traced_cfg, dense_prefix_attr):
         setattr(traced_cfg, dense_prefix_attr, leading_dense)
     if _safe_cfg_int(traced_cfg, "moe_layer_start_index") is not None and not _is_readonly_property(
       traced_cfg, "moe_layer_start_index"
@@ -1865,9 +1845,7 @@ def extract_quantization_info(
   return parse_quantization_dict(raw)
 
 
-def _is_quantized_param(
-  fqn: str, shape: list[int], quantization: QuantizationInfo
-) -> bool:
+def _is_quantized_param(fqn: str, shape: list[int], quantization: QuantizationInfo) -> bool:
   if len(shape) < 2:
     return False
   if any(tok in fqn for tok in _UNQUANTIZED_MODULE_TOKENS):
@@ -1875,142 +1853,158 @@ def _is_quantized_param(
   return not any(skip and skip in fqn for skip in quantization.modules_to_not_convert)
 
 
-_MOE_PARENT_TOKENS: frozenset[str] = frozenset({
-  "mlp",
-  "moe",
-  "block_sparse_moe",
-  "sparse_moe",
-  "feed_forward",
-  "ffn",
-  "moe_block",
-  "sparse_moe_block",
-  "experts_layer",
-})
+_MOE_PARENT_TOKENS: frozenset[str] = frozenset(
+  {
+    "mlp",
+    "moe",
+    "block_sparse_moe",
+    "sparse_moe",
+    "feed_forward",
+    "ffn",
+    "moe_block",
+    "sparse_moe_block",
+    "experts_layer",
+  }
+)
 
-_EMBEDDING_TOKENS: frozenset[str] = frozenset({
-  "embed_tokens",
-  "embed_tokens_per_layer",
-  "embed_positions",
-  "embeddings",
-  "word_embeddings",
-  "position_embeddings",
-  "token_type_embeddings",
-  "tok_embeddings",
-  "wte",
-  "wpe",
-  "embed_in",
-  "patch_embed",
-  "patch_embedding",
-  "patch_embeddings",
-  "patch_projection",
-  "pos_embed",
-  "position_embedding",
-  "positional_embedding",
-  "shared",
-  "shared_embedding",
-  "embed_scale",
-  "embed_vision",
-  "embed_audio",
-  "ple_embedding",
-  "ngram_embedding",
-})
+_EMBEDDING_TOKENS: frozenset[str] = frozenset(
+  {
+    "embed_tokens",
+    "embed_tokens_per_layer",
+    "embed_positions",
+    "embeddings",
+    "word_embeddings",
+    "position_embeddings",
+    "token_type_embeddings",
+    "tok_embeddings",
+    "wte",
+    "wpe",
+    "embed_in",
+    "patch_embed",
+    "patch_embedding",
+    "patch_embeddings",
+    "patch_projection",
+    "pos_embed",
+    "position_embedding",
+    "positional_embedding",
+    "shared",
+    "shared_embedding",
+    "embed_scale",
+    "embed_vision",
+    "embed_audio",
+    "ple_embedding",
+    "ngram_embedding",
+  }
+)
 
-_EMBEDDING_LEAF_TOKENS: frozenset[str] = frozenset({
-  "position_embeddings",
-  "positional_embedding",
-  "pos_embed",
-  "cls_token",
-  "mask_token",
-  "dist_token",
-  "class_embedding",
-  "register_tokens",
-})
+_EMBEDDING_LEAF_TOKENS: frozenset[str] = frozenset(
+  {
+    "position_embeddings",
+    "positional_embedding",
+    "pos_embed",
+    "cls_token",
+    "mask_token",
+    "dist_token",
+    "class_embedding",
+    "register_tokens",
+  }
+)
 
-_OUTPUT_HEAD_EXACT_TOKENS: frozenset[str] = frozenset({
-  "lm_head",
-  "embed_out",
-  "proj_out",
-  "logits_dense",
-  "classifier",
-  "ctc_head",
-})
+_OUTPUT_HEAD_EXACT_TOKENS: frozenset[str] = frozenset(
+  {
+    "lm_head",
+    "embed_out",
+    "proj_out",
+    "logits_dense",
+    "classifier",
+    "ctc_head",
+  }
+)
 
-_OUTPUT_HEAD_SOFT_TOKENS: frozenset[str] = frozenset({
-  "head",
-  "score",
-  "cls",
-  "predictions",
-  "output_projection",
-  "decoder_head",
-  "action_head",
-})
+_OUTPUT_HEAD_SOFT_TOKENS: frozenset[str] = frozenset(
+  {
+    "head",
+    "score",
+    "cls",
+    "predictions",
+    "output_projection",
+    "decoder_head",
+    "action_head",
+  }
+)
 
-_ATTN_SSM_TOKENS: frozenset[str] = frozenset({
-  "self_attn",
-  "attn",
-  "attention",
-  "selfattention",
-  "encdecattention",
-  "cross_attn",
-  "encoder_attn",
-  "attn1",
-  "attn2",
-  "linear_attn",
-  "mamba",
-  "mamba2",
-  "ssm",
-  "temporal_mixer",
-  "spatial_attn",
-  "time_mix",
-  "rwkv",
-  "gated_delta_net",
-  "delta_net",
-  "gla",
-  "retnet",
-  "hyena",
-  "conv_mixer",
-  "short_conv",
-  "long_conv",
-  "recurrent",
-  "indexer",
-})
+_ATTN_SSM_TOKENS: frozenset[str] = frozenset(
+  {
+    "self_attn",
+    "attn",
+    "attention",
+    "selfattention",
+    "encdecattention",
+    "cross_attn",
+    "encoder_attn",
+    "attn1",
+    "attn2",
+    "linear_attn",
+    "mamba",
+    "mamba2",
+    "ssm",
+    "temporal_mixer",
+    "spatial_attn",
+    "time_mix",
+    "rwkv",
+    "gated_delta_net",
+    "delta_net",
+    "gla",
+    "retnet",
+    "hyena",
+    "conv_mixer",
+    "short_conv",
+    "long_conv",
+    "recurrent",
+    "indexer",
+  }
+)
 
-_DENSE_FFN_TOKENS: frozenset[str] = frozenset({
-  "mlp",
-  "ffn",
-  "ff",
-  "feed_forward",
-  "feedforward",
-  "densereludense",
-  "densegatedactdense",
-  "intermediate",
-  "channel_mix",
-  "pwff",
-  "positionwise_feed_forward",
-  "pointwise_conv",
-  "feed_forward_1",
-  "feed_forward_2",
-  "residual_mlp",
-})
+_DENSE_FFN_TOKENS: frozenset[str] = frozenset(
+  {
+    "mlp",
+    "ffn",
+    "ff",
+    "feed_forward",
+    "feedforward",
+    "densereludense",
+    "densegatedactdense",
+    "intermediate",
+    "channel_mix",
+    "pwff",
+    "positionwise_feed_forward",
+    "pointwise_conv",
+    "feed_forward_1",
+    "feed_forward_2",
+    "residual_mlp",
+  }
+)
 
-_DENSE_FFN_PROJ_TOKENS: frozenset[str] = frozenset({
-  "gate_proj",
-  "up_proj",
-  "down_proj",
-  "gate_up_proj",
-  "fc1",
-  "fc2",
-  "wi",
-  "wo",
-  "wi_0",
-  "wi_1",
-  "w1",
-  "w2",
-  "w3",
-  "dense_h_to_4h",
-  "dense_4h_to_h",
-  "c_fc",
-})
+_DENSE_FFN_PROJ_TOKENS: frozenset[str] = frozenset(
+  {
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+    "gate_up_proj",
+    "fc1",
+    "fc2",
+    "wi",
+    "wo",
+    "wi_0",
+    "wi_1",
+    "w1",
+    "w2",
+    "w3",
+    "dense_h_to_4h",
+    "dense_4h_to_h",
+    "c_fc",
+  }
+)
 
 
 def _is_norm_segment(seg: str) -> bool:
@@ -2095,9 +2089,7 @@ def _named_targets(
   )
 
 
-def _unfolded_prefixes(
-  targets: list[tuple[str, nn.Module]], folding: LayerFoldingInfo
-) -> set[str]:
+def _unfolded_prefixes(targets: list[tuple[str, nn.Module]], folding: LayerFoldingInfo) -> set[str]:
   # Skip embedded auxiliary layer stacks that were not shrunk during folding
   # (e.g. image_encoder / audio_embed / protein_encoder kept inside a text model).
   unfolded_prefixes: set[str] = set()
@@ -2114,7 +2106,9 @@ def _unfolded_prefixes(
         if seg is None:
           continue
         prefix, layer_idx, token, _ = seg
-        expected = traced_per_token.get(token, traced_per_token.get(None, folding.traced_num_layers))
+        expected = traced_per_token.get(
+          token, traced_per_token.get(None, folding.traced_num_layers)
+        )
         if layer_idx >= expected:
           unfolded_prefixes.add(prefix)
   return unfolded_prefixes
@@ -2518,7 +2512,9 @@ def build_model_metadata(
   )
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
-  activation_keys = ("activation",) if original_config.model_type == "distilbert" else _ACTIVATION_KEYS
+  activation_keys = (
+    ("activation",) if original_config.model_type == "distilbert" else _ACTIVATION_KEYS
+  )
   if _is_t5_family_config(original_config):
     activation_keys = ("dense_act_fn",)
   activation = next(
@@ -2603,9 +2599,7 @@ class PrefillWrapper(nn.Module):
     self.pooling = pooling
     self._bert_pretraining = type(model).__name__ == "BertForPreTraining"
     sig_params = inspect.signature(model.forward).parameters
-    has_var_kw = any(
-      p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-    )
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
     self._accepts_attention_mask = "attention_mask" in sig_params or has_var_kw
     self._accepts_use_cache = "use_cache" in sig_params or has_var_kw
 
@@ -2845,9 +2839,7 @@ def _scalar_int(val: Any, default: int) -> int:
 class _StaticCuSeqlens:
   """Constant int sequence for packed vision cu_seqlens so torch.export stays 100% static."""
 
-  def __init__(
-    self, values: list[int], *, device: torch.device | None = None
-  ) -> None:
+  def __init__(self, values: list[int], *, device: torch.device | None = None) -> None:
     self._values = values
     self._device = device or torch.device("meta")
 
@@ -2879,18 +2871,14 @@ class _StaticCuSeqlens:
 
   def __add__(self, other: Any) -> Any:
     if isinstance(other, int):
-      return _StaticCuSeqlens(
-        [a + other for a in self._values], device=self._device
-      )
+      return _StaticCuSeqlens([a + other for a in self._values], device=self._device)
     if isinstance(other, _StaticCuSeqlens):
       return _StaticCuSeqlens(
         [a + b for a, b in zip(self._values, other._values, strict=True)],
         device=self._device,
       )
     if isinstance(other, torch.Tensor):
-      return torch.tensor(
-        self._values, dtype=other.dtype, device=other.device
-      ) + other
+      return torch.tensor(self._values, dtype=other.dtype, device=other.device) + other
     return NotImplemented
 
   def cumsum(self, dim: int = 0) -> torch.Tensor:
@@ -2906,9 +2894,7 @@ class _StaticCuSeqlens:
     return list(self._values)
 
 
-def _infer_navit_temporal_patch_size(
-  model: nn.Module, traced_cfg: PretrainedConfig
-) -> int:
+def _infer_navit_temporal_patch_size(model: nn.Module, traced_cfg: PretrainedConfig) -> int:
   """Infers temporal patch size without wrongly assuming 2 for 2D image-only NaViT models."""
   for attr in ("temporal_patch_size", "patch_temporal"):
     val = _safe_cfg_int(traced_cfg, attr)
@@ -2938,9 +2924,7 @@ def _find_vision_interp_owner(model: nn.Module) -> tuple[nn.Module, int] | None:
   return None
 
 
-def _build_pixel_shuffle_index(
-  grid_thw_cpu: torch.Tensor, merge_size: int
-) -> torch.Tensor:
+def _build_pixel_shuffle_index(grid_thw_cpu: torch.Tensor, merge_size: int) -> torch.Tensor:
   """Precomputes raster-to-block gather indices for `pixel_shuffle` (e.g. MuseGlimmer)."""
   indices: list[torch.Tensor] = []
   offset = 0
@@ -2975,9 +2959,7 @@ class NaViTVisionWrapper(nn.Module):
     super().__init__()
     self.m = model
     self._grid_kwarg = grid_kwarg
-    self._grid_on_meta = hasattr(
-      getattr(model, "embeddings", None), "interpolated_method"
-    )
+    self._grid_on_meta = hasattr(getattr(model, "embeddings", None), "interpolated_method")
     self._grid_thw_cpu = grid_thw_cpu
     self.register_buffer("_grid_thw_meta", grid_thw_cpu.to("meta"), persistent=False)
     eff_grid = patch_grid_thw_cpu if patch_grid_thw_cpu is not None else grid_thw_cpu
@@ -3017,9 +2999,7 @@ class NaViTVisionWrapper(nn.Module):
 
     if hasattr(model, "cls_embeddings"):
       self._frame_lengths: list[int] | None = [
-        int(h * w)
-        for t, h, w in eff_grid.tolist()
-        for _ in range(int(t))
+        int(h * w) for t, h, w in eff_grid.tolist() for _ in range(int(t))
       ]
     else:
       self._frame_lengths = None
@@ -3033,9 +3013,9 @@ class NaViTVisionWrapper(nn.Module):
         patch_size=patch_size,
       )
       self.register_buffer("_window_index", win_idx.to("meta"), persistent=False)
-      self._cu_window_seqlens: _StaticCuSeqlens | None = _StaticCuSeqlens([
-        int(x) for x in cu_win_seqlens.tolist()
-      ])
+      self._cu_window_seqlens: _StaticCuSeqlens | None = _StaticCuSeqlens(
+        [int(x) for x in cu_win_seqlens.tolist()]
+      )
     else:
       self._window_index = None
       self._cu_window_seqlens = None
@@ -3045,9 +3025,7 @@ class NaViTVisionWrapper(nn.Module):
       interp_owner, grid_side = interpolation
       owner_merge = getattr(interp_owner, "spatial_merge_size", None)
       interp_merge = (
-        int(owner_merge)
-        if isinstance(owner_merge, int) and owner_merge > 0
-        else spatial_merge_size
+        int(owner_merge) if isinstance(owner_merge, int) and owner_merge > 0 else spatial_merge_size
       )
       interp_indices, interp_weights = get_vision_interpolation_indices_and_weights(
         eff_grid,
@@ -3057,22 +3035,14 @@ class NaViTVisionWrapper(nn.Module):
         spatial_merge_size=interp_merge,
         padding=str(getattr(interp_owner, "interpolation_padding", "border")),
       )
-      self.register_buffer(
-        "_interp_indices", interp_indices.to("meta"), persistent=False
-      )
-      self.register_buffer(
-        "_interp_weights", interp_weights.to("meta"), persistent=False
-      )
+      self.register_buffer("_interp_indices", interp_indices.to("meta"), persistent=False)
+      self.register_buffer("_interp_weights", interp_weights.to("meta"), persistent=False)
     else:
       self._interp_indices = None
       self._interp_weights = None
 
     shuffle_factor = getattr(model, "merge_size", None)
-    if (
-      hasattr(model, "pixel_shuffle")
-      and isinstance(shuffle_factor, int)
-      and shuffle_factor > 1
-    ):
+    if hasattr(model, "pixel_shuffle") and isinstance(shuffle_factor, int) and shuffle_factor > 1:
       shuffle_idx = _build_pixel_shuffle_index(eff_grid, shuffle_factor)
       self.register_buffer("_pixel_shuffle_index", shuffle_idx.to("meta"), persistent=False)
     else:
@@ -3229,9 +3199,7 @@ def _call_from_config_with_attn_fallback(
 ) -> nn.Module:
   """Calls `auto_cls.from_config`, falling back to `eager` if the model lacks SDPA support."""
   try:
-    return auto_cls.from_config(
-      traced_cfg, trust_remote_code=trust_remote_code
-    ).eval()
+    return auto_cls.from_config(traced_cfg, trust_remote_code=trust_remote_code).eval()
   except ValueError as exc:
     msg = str(exc)
     if (
@@ -3239,9 +3207,7 @@ def _call_from_config_with_attn_fallback(
       and getattr(traced_cfg, "_attn_implementation", None) != "eager"
     ):
       traced_cfg._attn_implementation = "eager"
-      return auto_cls.from_config(
-        traced_cfg, trust_remote_code=trust_remote_code
-      ).eval()
+      return auto_cls.from_config(traced_cfg, trust_remote_code=trust_remote_code).eval()
     raise
 
 
@@ -3386,9 +3352,7 @@ def _instantiate_audio_model(
   )
 
 
-def _positive_int_from_dict(
-  data: dict[str, Any] | None, key: str
-) -> int | None:
+def _positive_int_from_dict(data: dict[str, Any] | None, key: str) -> int | None:
   if not isinstance(data, dict):
     return None
   val = data.get(key)
@@ -3466,28 +3430,16 @@ class PackedAudioWrapper(nn.Module):
       get_valid_indices,
     )
 
-    feature_lens_cpu = torch.full(
-      (batch_size,), effective_frames, dtype=torch.long
-    )
-    chunk_lengths_cpu = torch.full(
-      (self._total_chunks,), chunk_len, dtype=torch.long
-    )
+    feature_lens_cpu = torch.full((batch_size,), effective_frames, dtype=torch.long)
+    chunk_lengths_cpu = torch.full((self._total_chunks,), chunk_len, dtype=torch.long)
     valid_indices_cpu = get_valid_indices(chunk_lengths_cpu)
     pool_indices_cpu = get_pool_indices(feature_lens_cpu)
     cu_seqlens_cpu = get_audio_cu_seqlens(chunk_lengths_cpu)
 
-    self.register_buffer(
-      "_feature_lens", feature_lens_cpu.to("meta"), persistent=False
-    )
-    self.register_buffer(
-      "_chunk_lengths", chunk_lengths_cpu.to("meta"), persistent=False
-    )
-    self.register_buffer(
-      "_valid_indices", valid_indices_cpu.to("meta"), persistent=False
-    )
-    self.register_buffer(
-      "_pool_indices", pool_indices_cpu.to("meta"), persistent=False
-    )
+    self.register_buffer("_feature_lens", feature_lens_cpu.to("meta"), persistent=False)
+    self.register_buffer("_chunk_lengths", chunk_lengths_cpu.to("meta"), persistent=False)
+    self.register_buffer("_valid_indices", valid_indices_cpu.to("meta"), persistent=False)
+    self.register_buffer("_pool_indices", pool_indices_cpu.to("meta"), persistent=False)
     self._cu_seqlens = _StaticCuSeqlens([int(x) for x in cu_seqlens_cpu.tolist()])
     after_conv1 = (chunk_len - 1) // 2 + 1
     self._max_seqlen = int(after_conv1)
@@ -3526,15 +3478,12 @@ def _build_audio_wrapper_and_inputs(
   sig_params = inspect.signature(model.forward).parameters
 
   if "feature_lens" in sig_params and hasattr(model, "n_window"):
-    feature_size = (
-      _positive_int_from_dict(preprocessor_config, "feature_size")
-      or _scalar_int(getattr(traced_cfg, "num_mel_bins", 128), 128)
+    feature_size = _positive_int_from_dict(preprocessor_config, "feature_size") or _scalar_int(
+      getattr(traced_cfg, "num_mel_bins", 128), 128
     )
     n_window = max(1, _scalar_int(getattr(model, "n_window", 100), 100))
     chunk_len = n_window * 2
-    raw_frames = _positive_int_from_dict(preprocessor_config, "nb_max_frames") or (
-      chunk_len * 2
-    )
+    raw_frames = _positive_int_from_dict(preprocessor_config, "nb_max_frames") or (chunk_len * 2)
     num_frames = max(chunk_len, (raw_frames // chunk_len) * chunk_len)
     # Keep default packed frame count compact if preprocessor sets 3000 (15 chunks) — still exact multiple.
     input_features = torch.empty(
@@ -3556,9 +3505,8 @@ def _build_audio_wrapper_and_inputs(
       and _safe_cfg_int(traced_cfg, "channels") is not None
     )
   ) and hasattr(model, "encode"):
-    sampling_rate = (
-      _positive_int_from_dict(preprocessor_config, "sampling_rate")
-      or _scalar_int(getattr(traced_cfg, "sampling_rate", 24000), 24000)
+    sampling_rate = _positive_int_from_dict(preprocessor_config, "sampling_rate") or _scalar_int(
+      getattr(traced_cfg, "sampling_rate", 24000), 24000
     )
     channels = _scalar_int(
       getattr(traced_cfg, "audio_channels", getattr(traced_cfg, "channels", 1)), 1
@@ -3574,17 +3522,14 @@ def _build_audio_wrapper_and_inputs(
     )
 
   if "input_values" in sig_params or _is_waveform_encoder_config(traced_cfg):
-    sampling_rate = (
-      _positive_int_from_dict(preprocessor_config, "sampling_rate")
-      or _scalar_int(getattr(traced_cfg, "sampling_rate", 16000), 16000)
+    sampling_rate = _positive_int_from_dict(preprocessor_config, "sampling_rate") or _scalar_int(
+      getattr(traced_cfg, "sampling_rate", 16000), 16000
     )
     # Direct Conv1d subsampling encoders (e.g. OmniASR) take [B, C, T] without internal unsqueeze.
     expects_3d = isinstance(getattr(model, "subsampling", None), nn.Module) and (
       "padding_mask" in sig_params
     )
-    wave_shape = (
-      (batch_size, 1, sampling_rate) if expects_3d else (batch_size, sampling_rate)
-    )
+    wave_shape = (batch_size, 1, sampling_rate) if expects_3d else (batch_size, sampling_rate)
     input_values = torch.empty(wave_shape, dtype=target_dtype, device="meta")
     return (
       AudioWrapper(model, input_kwarg="input_values"),
@@ -3622,9 +3567,7 @@ def _build_audio_wrapper_and_inputs(
     max_pos = _safe_cfg_int(traced_cfg, "max_position_embeddings")
     if max_pos is not None and max_pos > 1:
       default_frames = min(default_frames, max_pos - 1)
-  nb_frames = (
-    _positive_int_from_dict(preprocessor_config, "nb_max_frames") or default_frames
-  )
+  nb_frames = _positive_int_from_dict(preprocessor_config, "nb_max_frames") or default_frames
   subsample_factor = _safe_cfg_int(traced_cfg, "subsampling_factor")
   if subsample_factor is not None and subsample_factor > 1:
     nb_frames = max(subsample_factor, (nb_frames // subsample_factor) * subsample_factor)
@@ -3639,15 +3582,11 @@ def _build_audio_wrapper_and_inputs(
       or (stacked_frames is not None and stacked_frames > 1)
     )
     feat_shape = (
-      (batch_size, nb_frames, feature_size)
-      if time_first
-      else (batch_size, feature_size, nb_frames)
+      (batch_size, nb_frames, feature_size) if time_first else (batch_size, feature_size, nb_frames)
     )
     input_features = torch.empty(feat_shape, dtype=target_dtype, device="meta")
     if "input_features_mask" in sig_params:
-      input_features_mask = torch.empty(
-        (batch_size, nb_frames), dtype=torch.long, device="meta"
-      )
+      input_features_mask = torch.empty((batch_size, nb_frames), dtype=torch.long, device="meta")
       return (
         AudioWrapper(
           model,
@@ -3816,9 +3755,7 @@ class TextEncoderWrapper(nn.Module):
     super().__init__()
     self.m = model
 
-  def forward(
-    self, input_ids: torch.Tensor, attention_mask: torch.Tensor
-  ) -> torch.Tensor:
+  def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
     out = self.m(input_ids=input_ids, attention_mask=attention_mask)
     if hasattr(out, "last_hidden_state"):
       return out.last_hidden_state
@@ -3845,9 +3782,7 @@ class MusicgenDecoderWrapper(nn.Module):
     return out.logits if hasattr(out, "logits") else out[0]
 
 
-def _resolve_codec_frame_count(
-  traced_cfg: PretrainedConfig, sampling_rate: int
-) -> int:
+def _resolve_codec_frame_count(traced_cfg: PretrainedConfig, sampling_rate: int) -> int:
   cfg_sr = _scalar_int(getattr(traced_cfg, "sampling_rate", sampling_rate), sampling_rate)
   frame_rate = getattr(traced_cfg, "frame_rate", None)
   if isinstance(frame_rate, (int, float)) and frame_rate > 0 and cfg_sr > 0:
@@ -3867,9 +3802,8 @@ def _build_codec_decoder_wrapper_and_inputs(
   target_dtype: torch.dtype,
   preprocessor_config: dict[str, Any] | None = None,
 ) -> tuple[nn.Module, tuple[torch.Tensor, ...], list[str], list[str]]:
-  sampling_rate = (
-    _positive_int_from_dict(preprocessor_config, "sampling_rate")
-    or _scalar_int(getattr(traced_cfg, "sampling_rate", 24000), 24000)
+  sampling_rate = _positive_int_from_dict(preprocessor_config, "sampling_rate") or _scalar_int(
+    getattr(traced_cfg, "sampling_rate", 24000), 24000
   )
   num_frames = _resolve_codec_frame_count(traced_cfg, sampling_rate)
   wrapper = AudioCodecDecoderWrapper(model)
@@ -3891,9 +3825,7 @@ def _build_codec_decoder_wrapper_and_inputs(
     audio_codes = torch.empty(
       (1, batch_size, num_codebooks, num_frames), dtype=torch.long, device="meta"
     )
-    audio_scales = torch.empty(
-      (1, batch_size), dtype=target_dtype, device="meta"
-    )
+    audio_scales = torch.empty((1, batch_size), dtype=target_dtype, device="meta")
     return (
       wrapper,
       (audio_codes, audio_scales),
@@ -4095,9 +4027,7 @@ def _build_decode_cache_plan(
   template = DynamicCache(config=traced_cfg)
   if len(template.layers) != traced_layers:
     for i in range(traced_layers):
-      num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(
-        traced_cfg, layer_idx=i
-      )
+      num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(traced_cfg, layer_idx=i)
       k_prefix = "kv_latent" if is_mla_compressed else "key"
       v_prefix = "k_rope" if is_mla_compressed else "value"
       slots.append(_DecodeCacheSlot(layer_idx=i, kind="kv"))
@@ -4121,17 +4051,11 @@ def _build_decode_cache_plan(
 
   for i, layer in enumerate(template.layers):
     if isinstance(layer, CacheLayerMixin):
-      num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(
-        traced_cfg, layer_idx=i
-      )
+      num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(traced_cfg, layer_idx=i)
       k_prefix = "kv_latent" if is_mla_compressed else "key"
       v_prefix = "k_rope" if is_mla_compressed else "value"
       sliding_win = getattr(layer, "sliding_window", None)
-      if (
-        getattr(layer, "is_sliding", False)
-        and isinstance(sliding_win, int)
-        and sliding_win > 1
-      ):
+      if getattr(layer, "is_sliding", False) and isinstance(sliding_win, int) and sliding_win > 1:
         effective_kv_len = min(cache_len, sliding_win - 1)
       else:
         effective_kv_len = cache_len
@@ -4200,19 +4124,13 @@ def _build_decode_cache_plan(
         if conv_spec is not None:
           c_shape, c_dtype = conv_spec
           slots.append(_DecodeCacheSlot(layer_idx=i, kind="conv", state_idx=s))
-          state_tensors.append(
-            torch.empty(c_shape, dtype=c_dtype, device="meta")
-          )
+          state_tensors.append(torch.empty(c_shape, dtype=c_dtype, device="meta"))
           in_names.append(f"past_conv_{i}{suffix}")
           out_names.append(f"present_conv_{i}{suffix}")
         if rec_spec is not None:
           r_shape, r_dtype = rec_spec
-          slots.append(
-            _DecodeCacheSlot(layer_idx=i, kind="recurrent", state_idx=s)
-          )
-          state_tensors.append(
-            torch.empty(r_shape, dtype=r_dtype, device="meta")
-          )
+          slots.append(_DecodeCacheSlot(layer_idx=i, kind="recurrent", state_idx=s))
+          state_tensors.append(torch.empty(r_shape, dtype=r_dtype, device="meta"))
           in_names.append(f"past_recurrent_{i}{suffix}")
           out_names.append(f"present_recurrent_{i}{suffix}")
 
@@ -4273,9 +4191,7 @@ def prepare_meta_model(
     raise ValueError(f"{resolved_component} does not support decode. Use prefill for the encoder.")
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
 
-  is_audio_seq2seq_decoder = resolved_component == "decoder" and _is_audio_seq2seq_config(
-    comp_cfg
-  )
+  is_audio_seq2seq_decoder = resolved_component == "decoder" and _is_audio_seq2seq_config(comp_cfg)
   is_seq2seq_decoder = resolved_component == "decoder" and (
     is_audio_seq2seq_decoder or _is_generic_seq2seq_config(comp_cfg)
   )
@@ -4372,9 +4288,7 @@ def prepare_meta_model(
         # Some published mapping names are absent from the lazy AutoModel registry.
         # A declared task can only fall back to the exact mapped class.
         exact_name = architectures[0] if len(auto_order) == 1 and architectures else None
-        model_opt = _instantiate_from_config_package(
-          traced_cfg, role="text", exact_name=exact_name
-        )
+        model_opt = _instantiate_from_config_package(traced_cfg, role="text", exact_name=exact_name)
       if model_opt is None:
         assert last_exc is not None
         raise last_exc
@@ -4507,9 +4421,7 @@ def prepare_meta_model(
           model = pkg_dec
       param_targets = model
     elif resolved_component in ("audio", "audio_encoder", "audio_decoder", "encoder"):
-      model = _instantiate_audio_model(
-        traced_cfg, trust_remote_code=trust_remote_code
-      )
+      model = _instantiate_audio_model(traced_cfg, trust_remote_code=trust_remote_code)
       speech_enc = getattr(model, "speech_encoder", None)
       if isinstance(speech_enc, nn.Module):
         model = speech_enc.eval()
@@ -4601,14 +4513,12 @@ def prepare_meta_model(
       metadata.config_sources["resolved_class"] = "inferred"
 
   if resolved_component == "audio_decoder":
-    wrapper, example_inputs, in_names, out_names = (
-      _build_codec_decoder_wrapper_and_inputs(
-        model,
-        traced_cfg,
-        batch_size=batch_size,
-        target_dtype=target_dtype,
-        preprocessor_config=preprocessor_config,
-      )
+    wrapper, example_inputs, in_names, out_names = _build_codec_decoder_wrapper_and_inputs(
+      model,
+      traced_cfg,
+      batch_size=batch_size,
+      target_dtype=target_dtype,
+      preprocessor_config=preprocessor_config,
     )
     return PreparedModel(
       wrapper=wrapper,
@@ -4656,9 +4566,7 @@ def prepare_meta_model(
 
   if resolved_component == "text_encoder":
     input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
-    attention_mask = torch.empty(
-      (batch_size, seq_len), dtype=torch.long, device="meta"
-    )
+    attention_mask = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
     return PreparedModel(
       wrapper=TextEncoderWrapper(model),
       example_inputs=(input_ids, attention_mask),
@@ -4722,10 +4630,10 @@ def prepare_meta_model(
         getattr(traced_cfg, "d_model", getattr(traced_cfg, "hidden_size", 512)), 512
       )
     whisper_step = mode == "decode" and traced_cfg.model_type == "whisper"
-    dec_ids = torch.empty((batch_size, 1 if whisper_step else seq_len), dtype=torch.long, device="meta")
-    enc_states = torch.empty(
-      (batch_size, enc_len, d_model), dtype=target_dtype, device="meta"
+    dec_ids = torch.empty(
+      (batch_size, 1 if whisper_step else seq_len), dtype=torch.long, device="meta"
     )
+    enc_states = torch.empty((batch_size, enc_len, d_model), dtype=target_dtype, device="meta")
     inputs = [dec_ids, enc_states]
     names = ["decoder_input_ids", "encoder_hidden_states"]
     outputs = [decoder_output]
@@ -4734,9 +4642,11 @@ def prepare_meta_model(
       for i in range(folding.traced_num_layers):
         for state_name in ("key", "value", "cross_key", "cross_value"):
           length = enc_len if state_name.startswith("cross_") else cache_len
-          inputs.append(torch.empty(
-            (batch_size, heads, length, d_model // heads), dtype=target_dtype, device="meta"
-          ))
+          inputs.append(
+            torch.empty(
+              (batch_size, heads, length, d_model // heads), dtype=target_dtype, device="meta"
+            )
+          )
           names.append(f"past_{state_name}_{i}")
         outputs.extend([f"present_key_{i}", f"present_value_{i}"])
     return PreparedModel(
@@ -4761,12 +4671,8 @@ def prepare_meta_model(
   if resolved_component == "decoder":
     num_codebooks = _scalar_int(getattr(traced_cfg, "num_codebooks", 1), 1)
     hidden_size = _scalar_int(getattr(traced_cfg, "hidden_size", 1024), 1024)
-    dec_ids = torch.empty(
-      (batch_size * num_codebooks, seq_len), dtype=torch.long, device="meta"
-    )
-    enc_states = torch.empty(
-      (batch_size, seq_len, hidden_size), dtype=target_dtype, device="meta"
-    )
+    dec_ids = torch.empty((batch_size * num_codebooks, seq_len), dtype=torch.long, device="meta")
+    enc_states = torch.empty((batch_size, seq_len, hidden_size), dtype=target_dtype, device="meta")
     return PreparedModel(
       wrapper=MusicgenDecoderWrapper(model),
       example_inputs=(dec_ids, enc_states),
@@ -4805,9 +4711,7 @@ def prepare_meta_model(
       grid_side = 16 if 16 % cfg_merge == 0 else cfg_merge * 8
       if "image_grid_thw" in sig_params and "grid_thw" not in sig_params:
         tok_side = max(1, grid_side // cfg_merge)
-        img_grid_cpu = torch.tensor(
-          [[1, tok_side, tok_side]] * batch_size, dtype=torch.long
-        )
+        img_grid_cpu = torch.tensor([[1, tok_side, tok_side]] * batch_size, dtype=torch.long)
         patch_grid_cpu = torch.tensor(
           [[1, tok_side * cfg_merge, tok_side * cfg_merge]] * batch_size,
           dtype=torch.long,
@@ -4847,14 +4751,10 @@ def prepare_meta_model(
           buffers=buffers,
         )
 
-      grid_thw_cpu = torch.tensor(
-        [[1, grid_side, grid_side]] * batch_size, dtype=torch.long
-      )
+      grid_thw_cpu = torch.tensor([[1, grid_side, grid_side]] * batch_size, dtype=torch.long)
       num_patches = batch_size * grid_side * grid_side
       patch_dim = in_channels * temporal_patch_size * patch_size * patch_size
-      hidden_states = torch.empty(
-        (num_patches, patch_dim), dtype=target_dtype, device="meta"
-      )
+      hidden_states = torch.empty((num_patches, patch_dim), dtype=target_dtype, device="meta")
       wrapper = NaViTVisionWrapper(model, traced_cfg, grid_thw_cpu)
       return PreparedModel(
         wrapper=wrapper,
@@ -4887,9 +4787,7 @@ def prepare_meta_model(
       pixel_values = torch.empty(
         (batch_size, num_patches, patch_dim), dtype=target_dtype, device="meta"
       )
-      pixel_attention_mask = torch.empty(
-        (batch_size, num_patches), dtype=torch.long, device="meta"
-      )
+      pixel_attention_mask = torch.empty((batch_size, num_patches), dtype=torch.long, device="meta")
       return PreparedModel(
         wrapper=PatchifiedVisionWrapper(model, grid_side, grid_side),
         example_inputs=(pixel_values, pixel_attention_mask),
@@ -4921,9 +4819,9 @@ def prepare_meta_model(
           getattr(traced_cfg, "patch_embed_hidden_size", channels * patch_size * patch_size),
           channels * patch_size * patch_size,
         )
-      max_patches = _safe_cfg_int(traced_cfg, "seq_len") or _safe_cfg_int(
-        traced_cfg, "max_patches"
-      ) or 256
+      max_patches = (
+        _safe_cfg_int(traced_cfg, "seq_len") or _safe_cfg_int(traced_cfg, "max_patches") or 256
+      )
       num_patches = max(1, min(max_patches, 256))
       flattened_patches = torch.empty(
         (batch_size, num_patches, patch_dim + 2), dtype=target_dtype, device="meta"
@@ -4993,9 +4891,7 @@ def prepare_meta_model(
       coords = torch.stack((xs, ys), dim=-1).unsqueeze(0).expand(batch_size, -1, -1).contiguous()
       vis_extra_buffers["pixel_position_ids"] = coords
     else:
-      pixel_values = torch.empty(
-        (batch_size, channels, h, w), dtype=target_dtype, device="meta"
-      )
+      pixel_values = torch.empty((batch_size, channels, h, w), dtype=target_dtype, device="meta")
     return PreparedModel(
       wrapper=VisionWrapper(
         model,
@@ -5023,19 +4919,15 @@ def prepare_meta_model(
   if mode == "decode":
     traced_layers = folding.traced_num_layers
     input_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
-    attention_mask = torch.empty(
-      (batch_size, cache_len + 1), dtype=torch.long, device="meta"
-    )
+    attention_mask = torch.empty((batch_size, cache_len + 1), dtype=torch.long, device="meta")
     position_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
-    cache_slots, state_tensors, cache_in_names, cache_out_names = (
-      _build_decode_cache_plan(
-        model,
-        traced_cfg,
-        traced_layers,
-        batch_size,
-        cache_len,
-        target_dtype,
-      )
+    cache_slots, state_tensors, cache_in_names, cache_out_names = _build_decode_cache_plan(
+      model,
+      traced_cfg,
+      traced_layers,
+      batch_size,
+      cache_len,
+      target_dtype,
     )
     input_names = ["input_ids", "attention_mask", "position_ids", *cache_in_names]
     output_names = [text_output, *cache_out_names]
@@ -5058,9 +4950,7 @@ def prepare_meta_model(
     )
 
   input_ids = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
-  attention_mask = torch.empty(
-    (batch_size, seq_len), dtype=torch.long, device="meta"
-  )
+  attention_mask = torch.empty((batch_size, seq_len), dtype=torch.long, device="meta")
   return PreparedModel(
     wrapper=PrefillWrapper(model, sentence_pooling),
     example_inputs=(input_ids, attention_mask),

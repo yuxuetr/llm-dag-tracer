@@ -85,17 +85,19 @@ def test_multi_graph_model_explorer_collection() -> None:
 def test_cli_extract_both_modes_and_formats(tmp_path: Path) -> None:
   cfg_path = tmp_path / "config.json"
   cfg_path.write_text(
-    json.dumps({
-      "model_type": "qwen2",
-      "architectures": ["Qwen2ForCausalLM"],
-      "hidden_size": 256,
-      "intermediate_size": 512,
-      "num_hidden_layers": 4,
-      "num_attention_heads": 4,
-      "num_key_value_heads": 2,
-      "vocab_size": 1024,
-      "dtype": "bfloat16",
-    }),
+    json.dumps(
+      {
+        "model_type": "qwen2",
+        "architectures": ["Qwen2ForCausalLM"],
+        "hidden_size": 256,
+        "intermediate_size": 512,
+        "num_hidden_layers": 4,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "vocab_size": 1024,
+        "dtype": "bfloat16",
+      }
+    ),
     encoding="utf-8",
   )
   out_dir = tmp_path / "out"
@@ -167,17 +169,19 @@ def test_cli_extract_both_modes_and_formats(tmp_path: Path) -> None:
 
 
 def test_extract_from_config_json_in_memory() -> None:
-  raw_cfg = json.dumps({
-    "model_type": "qwen2",
-    "architectures": ["Qwen2ForCausalLM"],
-    "hidden_size": 256,
-    "intermediate_size": 512,
-    "num_hidden_layers": 4,
-    "num_attention_heads": 4,
-    "num_key_value_heads": 2,
-    "vocab_size": 1024,
-    "dtype": "bfloat16",
-  })
+  raw_cfg = json.dumps(
+    {
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 256,
+      "intermediate_size": 512,
+      "num_hidden_layers": 4,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "vocab_size": 1024,
+      "dtype": "bfloat16",
+    }
+  )
   ir_raw = extract_from_config_json(
     raw_cfg, model_id="custom/qwen-in-memory", mode="prefill", seq_len=8
   )
@@ -205,9 +209,7 @@ def test_extract_from_config_json_in_memory() -> None:
     extract_from_config_json(json.dumps({"hidden_size": 256}))
 
 
-def test_cli_schema_stdout_and_file(
-  tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_schema_stdout_and_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
   schema_direct = json.loads(graph_ir_json_schema())
   assert schema_direct["title"] == "GraphIR"
   assert "schema_version" in schema_direct["properties"]
@@ -246,29 +248,33 @@ def test_model_explorer_node_data_heatmap_export(tmp_path: Path) -> None:
 
   cfg_path = tmp_path / "config.json"
   cfg_path.write_text(
-    json.dumps({
-      "model_type": "qwen2",
-      "architectures": ["Qwen2ForCausalLM"],
-      "hidden_size": 256,
-      "intermediate_size": 512,
-      "num_hidden_layers": 4,
-      "num_attention_heads": 4,
-      "num_key_value_heads": 2,
-      "vocab_size": 1024,
-      "dtype": "bfloat16",
-    }),
+    json.dumps(
+      {
+        "model_type": "qwen2",
+        "architectures": ["Qwen2ForCausalLM"],
+        "hidden_size": 256,
+        "intermediate_size": 512,
+        "num_hidden_layers": 4,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "vocab_size": 1024,
+        "dtype": "bfloat16",
+      }
+    ),
     encoding="utf-8",
   )
   out_dir = tmp_path / "out_nd"
-  rc = cli_main([
-    "extract",
-    str(cfg_path),
-    "-o",
-    str(out_dir),
-    "--seq-len",
-    "8",
-    "--with-node-data",
-  ])
+  rc = cli_main(
+    [
+      "extract",
+      str(cfg_path),
+      "-o",
+      str(out_dir),
+      "--seq-len",
+      "8",
+      "--with-node-data",
+    ]
+  )
   assert rc == 0
   flops_file = out_dir / "node_data_flops.json"
   act_file = out_dir / "node_data_activation_bytes.json"
@@ -281,9 +287,7 @@ def test_model_explorer_node_data_heatmap_export(tmp_path: Path) -> None:
   assert act_payload["prefill_seq8_module"]["name"] == "Activation Bytes"
 
 
-def test_cli_enrichment_toggle_and_model_explorer_attrs(
-  tmp_path: Path, capsys: object
-) -> None:
+def test_cli_enrichment_toggle_and_model_explorer_attrs(tmp_path: Path, capsys: object) -> None:
   import struct
 
   repo_dir = tmp_path / "mini_qwen"
@@ -305,27 +309,29 @@ def test_cli_enrichment_toggle_and_model_explorer_attrs(
     encoding="utf-8",
   )
   (repo_dir / "tokenizer_config.json").write_text(
-    json.dumps({
-      "tokenizer_class": "Qwen2TokenizerFast",
-      "model_max_length": 32768,
-      "added_tokens_decoder": {
-        "1": {"content": "<|im_start|>", "special": True},
-        "2": {"content": "<|fim|>", "special": False},
-      },
-    }),
+    json.dumps(
+      {
+        "tokenizer_class": "Qwen2TokenizerFast",
+        "model_max_length": 32768,
+        "added_tokens_decoder": {
+          "1": {"content": "<|im_start|>", "special": True},
+          "2": {"content": "<|fim|>", "special": False},
+        },
+      }
+    ),
     encoding="utf-8",
   )
-  sf_header = json.dumps({
-    "__metadata__": {"format": "pt"},
-    "model.layers.0.self_attn.q_proj.weight": {
-      "dtype": "F8_E4M3",
-      "shape": [128, 128],
-      "data_offsets": [0, 16384],
-    },
-  }).encode("utf-8")
-  (repo_dir / "model.safetensors").write_bytes(
-    struct.pack("<Q", len(sf_header)) + sf_header
-  )
+  sf_header = json.dumps(
+    {
+      "__metadata__": {"format": "pt"},
+      "model.layers.0.self_attn.q_proj.weight": {
+        "dtype": "F8_E4M3",
+        "shape": [128, 128],
+        "data_offsets": [0, 16384],
+      },
+    }
+  ).encode("utf-8")
+  (repo_dir / "model.safetensors").write_bytes(struct.pack("<Q", len(sf_header)) + sf_header)
 
   out_enriched = tmp_path / "out_enriched"
   assert cli_main(["extract", str(repo_dir), "-o", str(out_enriched), "--seq-len", "8"]) == 0
@@ -351,15 +357,17 @@ def test_cli_enrichment_toggle_and_model_explorer_attrs(
 
   out_plain = tmp_path / "out_plain"
   assert (
-    cli_main([
-      "extract",
-      str(repo_dir),
-      "-o",
-      str(out_plain),
-      "--seq-len",
-      "8",
-      "--no-enrich",
-    ])
+    cli_main(
+      [
+        "extract",
+        str(repo_dir),
+        "-o",
+        str(out_plain),
+        "--seq-len",
+        "8",
+        "--no-enrich",
+      ]
+    )
     == 0
   )
   plain_data = json.loads((out_plain / "graph_ir.json").read_text(encoding="utf-8"))
@@ -387,14 +395,16 @@ def test_discover_components_across_repo_kinds(tmp_path: Path) -> None:
   diff_dir = tmp_path / "diff_repo"
   diff_dir.mkdir()
   (diff_dir / "model_index.json").write_text(
-    json.dumps({
-      "_class_name": "FluxPipeline",
-      "transformer": ["diffusers", "FluxTransformer2DModel"],
-      "vae": ["diffusers", "AutoencoderKL"],
-      "text_encoder": ["transformers", "CLIPTextModel"],
-      "tokenizer": ["transformers", "CLIPTokenizer"],
-      "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
-    }),
+    json.dumps(
+      {
+        "_class_name": "FluxPipeline",
+        "transformer": ["diffusers", "FluxTransformer2DModel"],
+        "vae": ["diffusers", "AutoencoderKL"],
+        "text_encoder": ["transformers", "CLIPTextModel"],
+        "tokenizer": ["transformers", "CLIPTokenizer"],
+        "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+      }
+    ),
     encoding="utf-8",
   )
   diff_info = discover_components(diff_dir)
@@ -616,19 +626,21 @@ def test_offline_mock_auto_map_modeling_py_trust_remote_code(tmp_path: Path) -> 
     encoding="utf-8",
   )
   (repo / "config.json").write_text(
-    json.dumps({
-      "model_type": "mock_custom_decoder",
-      "architectures": ["MockDecoderForCausalLM"],
-      "vocab_size": 128,
-      "hidden_size": 32,
-      "intermediate_size": 64,
-      "num_hidden_layers": 4,
-      "torch_dtype": "float32",
-      "auto_map": {
-        "AutoConfig": "configuration_mock_decoder.MockDecoderConfig",
-        "AutoModelForCausalLM": "modeling_mock_decoder.MockDecoderForCausalLM",
-      },
-    }),
+    json.dumps(
+      {
+        "model_type": "mock_custom_decoder",
+        "architectures": ["MockDecoderForCausalLM"],
+        "vocab_size": 128,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_hidden_layers": 4,
+        "torch_dtype": "float32",
+        "auto_map": {
+          "AutoConfig": "configuration_mock_decoder.MockDecoderConfig",
+          "AutoModelForCausalLM": "modeling_mock_decoder.MockDecoderForCausalLM",
+        },
+      }
+    ),
     encoding="utf-8",
   )
 
@@ -684,23 +696,25 @@ def test_cli_components_probe_and_archs_filter(
   tf_dir = tmp_path / "tf_repo"
   tf_dir.mkdir()
   (tf_dir / "config.json").write_text(
-    json.dumps({
-      "model_type": "qwen2",
-      "architectures": ["Qwen2ForCausalLM"],
-      "hidden_size": 128,
-      "intermediate_size": 256,
-      "num_hidden_layers": 2,
-      "num_attention_heads": 4,
-      "num_key_value_heads": 2,
-      "vocab_size": 512,
-      "max_position_embeddings": 32768,
-      "torch_dtype": "bfloat16",
-      "quantization_config": {
-        "quant_method": "fp8",
-        "fmt": "e4m3",
-        "weight_block_size": [128, 128],
-      },
-    }),
+    json.dumps(
+      {
+        "model_type": "qwen2",
+        "architectures": ["Qwen2ForCausalLM"],
+        "hidden_size": 128,
+        "intermediate_size": 256,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "vocab_size": 512,
+        "max_position_embeddings": 32768,
+        "torch_dtype": "bfloat16",
+        "quantization_config": {
+          "quant_method": "fp8",
+          "fmt": "e4m3",
+          "weight_block_size": [128, 128],
+        },
+      }
+    ),
     encoding="utf-8",
   )
   (tf_dir / "tokenizer_config.json").write_text(
@@ -711,14 +725,16 @@ def test_cli_components_probe_and_archs_filter(
     json.dumps({"do_sample": True, "temperature": 0.6, "eos_token_id": [151645]}),
     encoding="utf-8",
   )
-  header = json.dumps({
-    "__metadata__": {"format": "pt"},
-    "model.embed_tokens.weight": {
-      "dtype": "BF16",
-      "shape": [512, 128],
-      "data_offsets": [0, 131072],
-    },
-  }).encode("utf-8")
+  header = json.dumps(
+    {
+      "__metadata__": {"format": "pt"},
+      "model.embed_tokens.weight": {
+        "dtype": "BF16",
+        "shape": [512, 128],
+        "data_offsets": [0, 131072],
+      },
+    }
+  ).encode("utf-8")
   (tf_dir / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
 
   # 2. components human & --json + --compact guard.
@@ -766,14 +782,12 @@ def test_cli_components_probe_and_archs_filter(
 
   # 4. archs --filter (case-insensitive on model_type or class_name).
   assert (
-    cli_main(["archs", "--family", "causal-lm", "--filter", "QWEN3", "--json", "--compact"])
-    == 0
+    cli_main(["archs", "--family", "causal-lm", "--filter", "QWEN3", "--json", "--compact"]) == 0
   )
   filtered = json.loads(capsys.readouterr().out)
   assert filtered
   assert all(
-    "qwen3" in e["model_type"].lower() or "qwen3" in e["class_name"].lower()
-    for e in filtered
+    "qwen3" in e["model_type"].lower() or "qwen3" in e["class_name"].lower() for e in filtered
   )
 
   assert cli_main(["archs", "--filter", "LlamaForCausalLM"]) == 0

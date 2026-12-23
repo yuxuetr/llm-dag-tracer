@@ -43,9 +43,7 @@ CliMode = Literal["prefill", "decode", "both"]
 def _build_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(
     prog="llm-dag-tracer",
-    description=(
-      "Zero-weight Hugging Face LLM architecture DAG & per-operator shape extractor."
-    ),
+    description=("Zero-weight Hugging Face LLM architecture DAG & per-operator shape extractor."),
   )
   sub = parser.add_subparsers(dest="command", required=True)
 
@@ -317,8 +315,7 @@ def _print_summary(ir: GraphIR) -> None:
     f"({m.model_type}, {m.component}, {m.dtype})"
   )
   print(
-    f"  layers: {f.traced_num_layers} traced / {f.original_num_layers} total "
-    f"(folded={f.folded})"
+    f"  layers: {f.traced_num_layers} traced / {f.original_num_layers} total (folded={f.folded})"
   )
   if (
     s.active_param_count_excl_embedding is not None
@@ -375,9 +372,7 @@ def _print_summary(ir: GraphIR) -> None:
   if m.quantization is not None:
     q_desc = format_quantization_summary(m.quantization)
     if s.estimated_quantized_param_bytes is not None:
-      print(
-        f"  quant : {q_desc} | est. {_format_bytes(s.estimated_quantized_param_bytes)}"
-      )
+      print(f"  quant : {q_desc} | est. {_format_bytes(s.estimated_quantized_param_bytes)}")
     else:
       print(f"  quant : {q_desc}")
   print(
@@ -391,16 +386,12 @@ def _print_summary(ir: GraphIR) -> None:
       f"act {_format_bytes(s.traced_activation_bytes)} traced"
     )
   if f.mappings:
-    arch_desc = ", ".join(
-      f"{mp.archetype} x{mp.repeat_count}" for mp in f.mappings
-    )
+    arch_desc = ", ".join(f"{mp.archetype} x{mp.repeat_count}" for mp in f.mappings)
     print(f"  blocks: {arch_desc}")
   if ir.enrichment is not None:
     enr = ir.enrichment
     if enr.pipeline_class:
-      print(
-        f"  pipe  : {enr.pipeline_class} ({len(enr.diffusers_components)} pipeline entries)"
-      )
+      print(f"  pipe  : {enr.pipeline_class} ({len(enr.diffusers_components)} pipeline entries)")
     if enr.safetensors is not None:
       print(f"  ckpt  : {format_safetensors_summary(enr.safetensors)}")
       if enr.safetensors.extra_layer_stats:
@@ -416,8 +407,7 @@ def _print_summary(ir: GraphIR) -> None:
         print(f"  extra : {', '.join(extra_items)}")
       elif enr.safetensors.extra_key_prefixes:
         extra_str = ", ".join(
-          f"{k} ({v} tensors)"
-          for k, v in list(enr.safetensors.extra_key_prefixes.items())[:6]
+          f"{k} ({v} tensors)" for k, v in list(enr.safetensors.extra_key_prefixes.items())[:6]
         )
         print(f"  extra : {extra_str}")
     if enr.preprocessor is not None:
@@ -450,9 +440,7 @@ def _run_extract(args: argparse.Namespace) -> int:
   else:
     source = args.model
 
-  modes: list[TraceMode] = (
-    ["prefill", "decode"] if args.mode == "both" else [args.mode]
-  )
+  modes: list[TraceMode] = ["prefill", "decode"] if args.mode == "both" else [args.mode]
   indent = None if args.compact else 2
   out_dir: Path = args.out_dir
   out_dir.mkdir(parents=True, exist_ok=True)
@@ -622,9 +610,7 @@ def _print_probe_report(rep: dict[str, Any]) -> None:
   for sf in rep.get("safetensors") or []:
     label = sf["subdir"] or "root"
     shard_desc = (
-      f"{sf['parsed_shards']}/{sf['num_shards']} shards"
-      if sf.get("sharded")
-      else "single-file"
+      f"{sf['parsed_shards']}/{sf['num_shards']} shards" if sf.get("sharded") else "single-file"
     )
     dt_items = [
       f"{d['dtype']}:{_format_bytes(int(d['bytes']))}"
@@ -720,9 +706,7 @@ def _run_archs(args: argparse.Namespace) -> int:
 
 def _run_schema(args: argparse.Namespace) -> int:
   indent = None if args.compact else 2
-  schema_text = json.dumps(
-    GraphIR.model_json_schema(), indent=indent, ensure_ascii=False
-  )
+  schema_text = json.dumps(GraphIR.model_json_schema(), indent=indent, ensure_ascii=False)
   if args.output is not None:
     out_path: Path = args.output
     out_path.parent.mkdir(parents=True, exist_ok=True)

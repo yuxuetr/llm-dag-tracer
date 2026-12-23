@@ -65,30 +65,34 @@ from llm_dag_tracer.schema import (
   tensor_numel,
 )
 
-_LEAF_COLLAPSE_CLASSES: frozenset[str] = frozenset({
-  "Linear",
-  "Embedding",
-  "Conv1d",
-  "Conv2d",
-  "Conv3d",
-  "ConvTranspose1d",
-  "ConvTranspose2d",
-  "ConvTranspose3d",
-  "ParametrizedConv1d",
-  "ParametrizedConvTranspose1d",
-})
+_LEAF_COLLAPSE_CLASSES: frozenset[str] = frozenset(
+  {
+    "Linear",
+    "Embedding",
+    "Conv1d",
+    "Conv2d",
+    "Conv3d",
+    "ConvTranspose1d",
+    "ConvTranspose2d",
+    "ConvTranspose3d",
+    "ParametrizedConv1d",
+    "ParametrizedConvTranspose1d",
+  }
+)
 
 _NORMALIZED_LEAF_OP_NAMES: dict[str, str] = {
   "ParametrizedConv1d": "Conv1d",
   "ParametrizedConvTranspose1d": "ConvTranspose1d",
 }
 
-_PASSTHROUGH_OPS: frozenset[str] = frozenset({
-  "aten.detach.default",
-  "aten.alias.default",
-  "aten.lift_fresh_copy.default",
-  "aten.clone.default",
-})
+_PASSTHROUGH_OPS: frozenset[str] = frozenset(
+  {
+    "aten.detach.default",
+    "aten.alias.default",
+    "aten.lift_fresh_copy.default",
+    "aten.clone.default",
+  }
+)
 
 _STACK_FRAME_RE = re.compile(r'File "([^"]+)", line (\d+), in ([^\n]+)')
 _SKIP_FRAME_MARKERS = (
@@ -320,11 +324,13 @@ def _estimate_op_flops(
     "nn.ConvTranspose1d",
     "nn.ConvTranspose2d",
     "nn.ConvTranspose3d",
-  ) or op.startswith((
-    "aten.conv_transpose1d.",
-    "aten.conv_transpose2d.",
-    "aten.conv_transpose3d.",
-  )):
+  ) or op.startswith(
+    (
+      "aten.conv_transpose1d.",
+      "aten.conv_transpose2d.",
+      "aten.conv_transpose3d.",
+    )
+  ):
     weight_nd = next(
       (inp for inp in inputs if inp.role == "weight" and len(inp.shape) >= 3),
       None,
@@ -342,12 +348,14 @@ def _estimate_op_flops(
         return 2 * in_numel * macs_per_in
     return 0
 
-  if op in ("nn.Conv1d", "nn.Conv2d", "nn.Conv3d") or op.startswith((
-    "aten.conv1d.",
-    "aten.conv2d.",
-    "aten.conv3d.",
-    "aten.convolution.",
-  )):
+  if op in ("nn.Conv1d", "nn.Conv2d", "nn.Conv3d") or op.startswith(
+    (
+      "aten.conv1d.",
+      "aten.conv2d.",
+      "aten.conv3d.",
+      "aten.convolution.",
+    )
+  ):
     weight_nd = next(
       (inp for inp in inputs if inp.role == "weight" and len(inp.shape) >= 3),
       None,
@@ -486,7 +494,7 @@ def _shorten_source_path(path: str) -> str:
     pos = path.find(marker)
     if pos != -1:
       if marker == "site-packages/":
-        return path[pos + len(marker):]
+        return path[pos + len(marker) :]
       return path[pos:]
   return Path(path).name
 
@@ -516,9 +524,7 @@ def _collect_fx_node_args(obj: Any, out: list[fx.Node]) -> None:
 def _extract_non_node_attrs(node: fx.Node) -> dict[str, str]:
   attrs: dict[str, str] = {}
   non_node_pos = [
-    (i, arg)
-    for i, arg in enumerate(node.args)
-    if not _contains_fx_node(arg) and arg is not None
+    (i, arg) for i, arg in enumerate(node.args) if not _contains_fx_node(arg) and arg is not None
   ]
   for i, arg in non_node_pos:
     attrs[f"arg_{i}"] = _format_attr_value(arg)
@@ -605,9 +611,7 @@ def _find_collapsible_leaf_groups(
       exit_to_group[member_nodes[0]] = member_nodes
       continue
     member_set = set(member_nodes)
-    exits = [
-      n for n in member_nodes if any(u not in member_set for u in n.users)
-    ]
+    exits = [n for n in member_nodes if any(u not in member_set for u in n.users)]
     # Only collapse multi-op leaf when it has a single clean exit node.
     if len(exits) == 1:
       exit_node = exits[0]
@@ -872,9 +876,7 @@ def _extract_graph_ir(
   graph_outputs: list[TensorSpec] = []
   op_counts: dict[str, int] = collections.Counter()
 
-  exit_to_group, internal_nodes = _find_collapsible_leaf_groups(
-    ep.graph, granularity
-  )
+  exit_to_group, internal_nodes = _find_collapsible_leaf_groups(ep.graph, granularity)
 
   user_input_idx = 0
   op_counter = 0
@@ -1011,9 +1013,7 @@ def _extract_graph_ir(
         if len(group_nodes) == 1:
           attrs["aten_op"] = raw_op
         else:
-          attrs["collapsed_ops"] = ", ".join(
-            _op_name(n.target) for n in group_nodes
-          )
+          attrs["collapsed_ops"] = ", ".join(_op_name(n.target) for n in group_nodes)
       else:
         raw_input_fx = []
         _collect_fx_node_args(fx_node.args, raw_input_fx)
@@ -1068,9 +1068,7 @@ def _extract_graph_ir(
 
       node_outputs: list[TensorSpec] = []
       for port_idx, (out_shape, out_dtype) in enumerate(out_tensors):
-        out_name = (
-          f"{fx_node.name}:{port_idx}" if len(out_tensors) > 1 else fx_node.name
-        )
+        out_name = f"{fx_node.name}:{port_idx}" if len(out_tensors) > 1 else fx_node.name
         node_outputs.append(
           TensorSpec(
             name=out_name,
@@ -1082,17 +1080,11 @@ def _extract_graph_ir(
 
       einsum_eq = (
         fx_node.args[0]
-        if op_type.startswith("aten.einsum.")
-        and fx_node.args
-        and isinstance(fx_node.args[0], str)
+        if op_type.startswith("aten.einsum.") and fx_node.args and isinstance(fx_node.args[0], str)
         else None
       )
-      node_flops = _estimate_op_flops(
-        op_type, node_inputs, node_outputs, einsum_equation=einsum_eq
-      )
-      node_act_bytes = sum(
-        tensor_bytes(t.shape, t.dtype) for t in node_outputs
-      )
+      node_flops = _estimate_op_flops(op_type, node_inputs, node_outputs, einsum_equation=einsum_eq)
+      node_act_bytes = sum(tensor_bytes(t.shape, t.dtype) for t in node_outputs)
 
       nodes.append(
         OpNode(
@@ -1486,7 +1478,9 @@ def trace_model(
                   if isinstance(raw_adapter, dict)
                   else None
                 )
-                resolved_base = raw_base.strip() if isinstance(raw_base, str) and raw_base.strip() else None
+                resolved_base = (
+                  raw_base.strip() if isinstance(raw_base, str) and raw_base.strip() else None
+                )
             if not resolved_base:
               raise ValueError(
                 f"PEFT adapter '{probe.source}' does not declare 'base_model_name_or_path'; "
@@ -1716,9 +1710,7 @@ def _discover_components_impl(
 
       if require_optional_deps:
         _require_diffusers(probe)
-      target_components = list_diffusers_traceable_components(
-        probe.diffusers_components
-      )
+      target_components = list_diffusers_traceable_components(probe.diffusers_components)
     elif probe.repo_kind == "peft_adapter":
       adapter_info, _, _ = load_adapter_info(probe)
       if adapter_info and adapter_info.base_model_name_or_path:
@@ -1735,7 +1727,10 @@ def _discover_components_impl(
     disc_probe = (
       probe_repository(cfg_source)
       if isinstance(cfg_source, (str, Path))
-      and (str(cfg_source).startswith(("http://", "https://")) or str(cfg_source).lower().startswith("modelscope:"))
+      and (
+        str(cfg_source).startswith(("http://", "https://"))
+        or str(cfg_source).lower().startswith("modelscope:")
+      )
       else None
     )
     if disc_probe is not None and disc_probe.hub == "modelscope":

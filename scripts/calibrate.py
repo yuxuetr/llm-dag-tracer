@@ -19,15 +19,17 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MATRIX = REPO_ROOT / "calibration" / "hf_matrix.json"
-STRIPPED_ENV_VARS = frozenset({
-  "VIRTUAL_ENV",
-  "LLM_DAG_TRACER_VENV",
-  "DYLD_LIBRARY_PATH",
-  "DYLD_FALLBACK_LIBRARY_PATH",
-  "LD_LIBRARY_PATH",
-  "PYTHONPATH",
-  "PYTHONHOME",
-})
+STRIPPED_ENV_VARS = frozenset(
+  {
+    "VIRTUAL_ENV",
+    "LLM_DAG_TRACER_VENV",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "LD_LIBRARY_PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+  }
+)
 BASELINE_FIELDS = (
   "export_strategy",
   "has_dynamic_dims",
@@ -67,12 +69,14 @@ def find_rust_binary(explicit: str | None) -> Path:
     base = Path(cargo_target_dir).expanduser()
     candidates.extend([base / "release" / "llm-dag-tracer", base / "debug" / "llm-dag-tracer"])
   home_target = Path.home() / ".target"
-  candidates.extend([
-    home_target / "release" / "llm-dag-tracer",
-    home_target / "debug" / "llm-dag-tracer",
-    REPO_ROOT / "rust" / "target" / "release" / "llm-dag-tracer",
-    REPO_ROOT / "rust" / "target" / "debug" / "llm-dag-tracer",
-  ])
+  candidates.extend(
+    [
+      home_target / "release" / "llm-dag-tracer",
+      home_target / "debug" / "llm-dag-tracer",
+      REPO_ROOT / "rust" / "target" / "release" / "llm-dag-tracer",
+      REPO_ROOT / "rust" / "target" / "debug" / "llm-dag-tracer",
+    ]
+  )
   for cand in candidates:
     if cand.is_file() and os.access(cand, os.X_OK):
       return cand
@@ -228,14 +232,20 @@ def extract_graph_metrics(graph: dict[str, Any]) -> dict[str, Any]:
     "max_position_embeddings": _opt_int(graph.get("max_position_embeddings")),
     "rope_theta": _opt_float(graph.get("rope_theta")),
     "kv_cache_kind": kv.get("cache_kind") if kv is not None else None,
-    "kv_cache_elems_per_token": _opt_int(kv.get("total_elems_per_token")) if kv is not None else None,
-    "kv_cache_bytes_per_token": _opt_int(kv.get("total_bytes_per_token")) if kv is not None else None,
+    "kv_cache_elems_per_token": _opt_int(kv.get("total_elems_per_token"))
+    if kv is not None
+    else None,
+    "kv_cache_bytes_per_token": _opt_int(kv.get("total_bytes_per_token"))
+    if kv is not None
+    else None,
     "kv_cache_fixed_state_bytes": _opt_int(kv.get("fixed_state_bytes")) if kv is not None else None,
     "safetensors_total_bytes": int(sf["total_bytes"]) if sf is not None else None,
     "index_size_mismatch_ratio": (
       _opt_float(sf.get("index_size_mismatch_ratio")) if sf is not None else None
     ),
-    "extra_layer_count": len(extra_layers) if isinstance(extra_layers, list) else (0 if sf is not None else None),
+    "extra_layer_count": len(extra_layers)
+    if isinstance(extra_layers, list)
+    else (0 if sf is not None else None),
     "missing_traced_weights_count": (
       int(sf["missing_traced_weights_count"]) if sf is not None else None
     ),
@@ -408,9 +418,7 @@ def run_case(
 
     if res.returncode != 0:
       if (
-        case["suite"] == "gated"
-        and not case.get("baseline")
-        and is_gated_access_denied(res.stderr)
+        case["suite"] == "gated" and not case.get("baseline") and is_gated_access_denied(res.stderr)
       ):
         return {
           "id": case_id,
@@ -462,9 +470,7 @@ def run_case(
     for ir_path in ir_files:
       val = run_cli(
         binary,
-        build_validate_args(
-          ir_path, allow_draft=allow_draft, strict_weights=(max_missing == 0)
-        ),
+        build_validate_args(ir_path, allow_draft=allow_draft, strict_weights=(max_missing == 0)),
         cwd=tmp_dir,
         timeout=30.0,
       )
@@ -505,7 +511,10 @@ def run_case(
     evidence = {}
     if not errors:
       inspected = run_cli(
-        binary, ["inspect", *ir_files, "--atlas-summary", "--compact"], cwd=tmp_dir, timeout=30.0,
+        binary,
+        ["inspect", *ir_files, "--atlas-summary", "--compact"],
+        cwd=tmp_dir,
+        timeout=30.0,
       )
       if inspected.returncode != 0:
         errors.append("atlas rejected conflicting graph sources or inputs")
@@ -518,8 +527,13 @@ def run_case(
         }
         evidence["graphs"] = {
           f"{g['component']}:{g['mode']}": {
-            k: g.get(k) for k in (
-              "config_sha256", "source_revision", "header_sha256", "weight_coverage", "warning_count"
+            k: g.get(k)
+            for k in (
+              "config_sha256",
+              "source_revision",
+              "header_sha256",
+              "weight_coverage",
+              "warning_count",
             )
           }
           for g in atlas["graphs"]
@@ -599,8 +613,16 @@ def render_markdown(results: list[dict[str, Any]], meta: dict[str, Any]) -> str:
       )
       continue
     max_params = max(g["full_param_count"] for g in graphs.values())
-    sf_bytes = [g["safetensors_total_bytes"] for g in graphs.values() if g["safetensors_total_bytes"] is not None]
-    miss_vals = [g["missing_traced_weights_count"] for g in graphs.values() if g["missing_traced_weights_count"] is not None]
+    sf_bytes = [
+      g["safetensors_total_bytes"]
+      for g in graphs.values()
+      if g["safetensors_total_bytes"] is not None
+    ]
+    miss_vals = [
+      g["missing_traced_weights_count"]
+      for g in graphs.values()
+      if g["missing_traced_weights_count"] is not None
+    ]
     lines.append(
       f"| `{row['id']}` | {row['modality']} | {row['suite']} | **{row['status']}** | {len(graphs)} | {_fmt_count(max_params)} | {_fmt_bytes(max(sf_bytes) if sf_bytes else None)} | {max(miss_vals) if miss_vals else '-'} | {row['elapsed_s']:.1f}s |"
     )

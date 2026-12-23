@@ -150,16 +150,10 @@ def format_quantization_summary(q: QuantizationInfo) -> str:
 
 def format_safetensors_summary(audit: SafetensorsAudit) -> str:
   """Formats SafetensorsAudit into a concise summary with exact disk size and dtypes."""
-  shard_desc = (
-    f"{audit.parsed_shards}/{audit.num_shards} shards"
-    if audit.sharded
-    else "1 file"
-  )
+  shard_desc = f"{audit.parsed_shards}/{audit.num_shards} shards" if audit.sharded else "1 file"
   parts = [f"{_format_bytes(audit.total_bytes)} ({shard_desc}, {audit.total_tensors} tensors)"]
   if audit.dtype_breakdown:
-    dt_str = ", ".join(
-      f"{d.dtype}:{_format_bytes(d.bytes)}" for d in audit.dtype_breakdown[:4]
-    )
+    dt_str = ", ".join(f"{d.dtype}:{_format_bytes(d.bytes)}" for d in audit.dtype_breakdown[:4])
     parts.append(dt_str)
   audit_bits = [f"matched={audit.matched_traced_weights}"]
   if audit.fused_or_packed_traced_weights:
@@ -220,9 +214,7 @@ def format_tokenizer_summary(tok: TokenizerInfo) -> str:
   if tok.tokenizer_class:
     parts.append(tok.tokenizer_class)
   if tok.added_tokens_count or tok.special_tokens_count:
-    parts.append(
-      f"added={tok.added_tokens_count}, special={tok.special_tokens_count}"
-    )
+    parts.append(f"added={tok.added_tokens_count}, special={tok.special_tokens_count}")
   if tok.model_max_length is not None:
     parts.append(f"max_len={tok.model_max_length}")
   if tok.has_chat_template:
@@ -238,9 +230,7 @@ def format_adapter_summary(adapter: AdapterInfo) -> str:
     details.append(f"r={adapter.r}")
   if adapter.lora_alpha is not None:
     a_str = (
-      f"{int(adapter.lora_alpha)}"
-      if adapter.lora_alpha.is_integer()
-      else f"{adapter.lora_alpha:g}"
+      f"{int(adapter.lora_alpha)}" if adapter.lora_alpha.is_integer() else f"{adapter.lora_alpha:g}"
     )
     details.append(f"alpha={a_str}")
   if adapter.use_rslora:
@@ -287,9 +277,7 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
     root_attrs["full_flops"] = _format_flops(ir.summary.full_flops)
     root_attrs["traced_flops"] = _format_flops(ir.summary.traced_flops)
   if ir.summary.traced_activation_bytes > 0:
-    root_attrs["traced_activation_bytes"] = _format_bytes(
-      ir.summary.traced_activation_bytes
-    )
+    root_attrs["traced_activation_bytes"] = _format_bytes(ir.summary.traced_activation_bytes)
   if ir.model.quantization is not None:
     root_attrs["quantization"] = format_quantization_summary(ir.model.quantization)
     if ir.summary.estimated_quantized_param_bytes is not None:
@@ -315,9 +303,7 @@ def _build_layer_group_attributes(ir: GraphIR) -> dict[str, dict[str, str]]:
     if enr.preprocessor is not None:
       root_attrs["preprocessor"] = format_preprocessor_summary(enr.preprocessor)
     if enr.video_preprocessor is not None:
-      root_attrs["video_preprocessor"] = format_preprocessor_summary(
-        enr.video_preprocessor
-      )
+      root_attrs["video_preprocessor"] = format_preprocessor_summary(enr.video_preprocessor)
     if enr.tokenizer is not None:
       tok_summary = format_tokenizer_summary(enr.tokenizer)
       if tok_summary:
@@ -384,24 +370,24 @@ def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict
     if node.module_class:
       attrs.append({"key": "module_class", "value": node.module_class})
     if node.source_file:
-      src_val = (
-        f"{node.source_file}:{node.source_line}"
-        if node.source_line
-        else node.source_file
-      )
+      src_val = f"{node.source_file}:{node.source_line}" if node.source_line else node.source_file
       attrs.append({"key": "source", "value": src_val})
     for k, v in node.attrs.items():
       attrs.append({"key": k, "value": v})
     if node.flops > 0:
-      attrs.append({
-        "key": "flops",
-        "value": f"{node.flops:,} ({_format_flops(node.flops)})",
-      })
+      attrs.append(
+        {
+          "key": "flops",
+          "value": f"{node.flops:,} ({_format_flops(node.flops)})",
+        }
+      )
     if node.activation_bytes > 0:
-      attrs.append({
-        "key": "activation_bytes",
-        "value": f"{node.activation_bytes:,} ({_format_bytes(node.activation_bytes)})",
-      })
+      attrs.append(
+        {
+          "key": "activation_bytes",
+          "value": f"{node.activation_bytes:,} ({_format_bytes(node.activation_bytes)})",
+        }
+      )
 
     # Attach non-activation weight/buffer summary entries as quick-view attrs too.
     for inp in node.inputs:
@@ -411,10 +397,12 @@ def ir_to_model_explorer_graph(ir: GraphIR, graph_id: str | None = None) -> dict
         w_spec = weights_by_id.get(inp.weight_id) if inp.weight_id else None
         if w_spec is not None and w_spec.checkpoint_dtype:
           val += f" [ckpt:{w_spec.checkpoint_dtype}]"
-        attrs.append({
-          "key": f"{inp.role}:{short_name}",
-          "value": val,
-        })
+        attrs.append(
+          {
+            "key": f"{inp.role}:{short_name}",
+            "value": val,
+          }
+        )
 
     inputs_meta = [
       {

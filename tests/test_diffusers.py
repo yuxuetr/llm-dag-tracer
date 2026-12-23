@@ -147,9 +147,7 @@ def test_sd3_dual_attention_and_final_layer_exact_folding_parity() -> None:
     "pooled_projection_dim": 64,
     "dual_attention_layers": [0, 1, 2],
   }
-  traced_cfg, folding = plan_diffusers_layer_folding(
-    cfg, "SD3Transformer2DModel", fold_layers=True
-  )
+  traced_cfg, folding = plan_diffusers_layer_folding(cfg, "SD3Transformer2DModel", fold_layers=True)
   # 3 dual + 2 joint + 1 final (context_pre_only=True) -> 3 representative layers.
   assert traced_cfg["num_layers"] == 3
   assert traced_cfg["dual_attention_layers"] == [0]
@@ -317,42 +315,48 @@ def test_local_diffusers_pipeline_dir_text_encoder_and_unet(tmp_path: Path) -> N
   from llm_dag_tracer import verify
 
   (tmp_path / "model_index.json").write_text(
-    json.dumps({
-      "_class_name": "StableDiffusionPipeline",
-      "scheduler": ["diffusers", "PNDMScheduler"],
-      "tokenizer": ["transformers", "CLIPTokenizer"],
-      "text_encoder": ["transformers", "CLIPTextModel"],
-      "unet": ["diffusers", "UNet2DConditionModel"],
-      "vae": ["diffusers", "AutoencoderKL"],
-    }),
+    json.dumps(
+      {
+        "_class_name": "StableDiffusionPipeline",
+        "scheduler": ["diffusers", "PNDMScheduler"],
+        "tokenizer": ["transformers", "CLIPTokenizer"],
+        "text_encoder": ["transformers", "CLIPTextModel"],
+        "unet": ["diffusers", "UNet2DConditionModel"],
+        "vae": ["diffusers", "AutoencoderKL"],
+      }
+    ),
     encoding="utf-8",
   )
   (tmp_path / "text_encoder").mkdir()
   (tmp_path / "text_encoder" / "config.json").write_text(
-    json.dumps({
-      "model_type": "clip_text_model",
-      "hidden_size": 64,
-      "intermediate_size": 128,
-      "num_hidden_layers": 3,
-      "num_attention_heads": 4,
-      "vocab_size": 256,
-      "max_position_embeddings": 77,
-    }),
+    json.dumps(
+      {
+        "model_type": "clip_text_model",
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 3,
+        "num_attention_heads": 4,
+        "vocab_size": 256,
+        "max_position_embeddings": 77,
+      }
+    ),
     encoding="utf-8",
   )
   (tmp_path / "unet").mkdir()
   (tmp_path / "unet" / "config.json").write_text(
-    json.dumps({
-      "sample_size": 16,
-      "in_channels": 4,
-      "out_channels": 4,
-      "block_out_channels": [32, 64],
-      "down_block_types": ["CrossAttnDownBlock2D", "DownBlock2D"],
-      "up_block_types": ["UpBlock2D", "CrossAttnUpBlock2D"],
-      "layers_per_block": 1,
-      "cross_attention_dim": 64,
-      "attention_head_dim": 8,
-    }),
+    json.dumps(
+      {
+        "sample_size": 16,
+        "in_channels": 4,
+        "out_channels": 4,
+        "block_out_channels": [32, 64],
+        "down_block_types": ["CrossAttnDownBlock2D", "DownBlock2D"],
+        "up_block_types": ["UpBlock2D", "CrossAttnUpBlock2D"],
+        "layers_per_block": 1,
+        "cross_attention_dim": 64,
+        "attention_head_dim": 8,
+      }
+    ),
     encoding="utf-8",
   )
   probe = probe_repository(tmp_path)
@@ -707,66 +711,72 @@ def test_diffusers_pipeline_component_all_cli_and_subdir_safetensors_audit(
   out_dir = tmp_path / "out"
   pipe_dir.mkdir()
   (pipe_dir / "model_index.json").write_text(
-    json.dumps({
-      "_class_name": "FluxPipeline",
-      "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
-      "tokenizer": ["transformers", "CLIPTokenizer"],
-      "text_encoder": ["transformers", "CLIPTextModel"],
-      "transformer": ["diffusers", "FluxTransformer2DModel"],
-      "vae": ["diffusers", "AutoencoderKL"],
-    }),
+    json.dumps(
+      {
+        "_class_name": "FluxPipeline",
+        "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+        "tokenizer": ["transformers", "CLIPTokenizer"],
+        "text_encoder": ["transformers", "CLIPTextModel"],
+        "transformer": ["diffusers", "FluxTransformer2DModel"],
+        "vae": ["diffusers", "AutoencoderKL"],
+      }
+    ),
     encoding="utf-8",
   )
   (pipe_dir / "text_encoder").mkdir()
   (pipe_dir / "text_encoder" / "config.json").write_text(
-    json.dumps({
-      "model_type": "clip_text_model",
-      "hidden_size": 64,
-      "intermediate_size": 128,
-      "num_hidden_layers": 2,
-      "num_attention_heads": 4,
-      "vocab_size": 128,
-      "max_position_embeddings": 77,
-    }),
+    json.dumps(
+      {
+        "model_type": "clip_text_model",
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "vocab_size": 128,
+        "max_position_embeddings": 77,
+      }
+    ),
     encoding="utf-8",
   )
   (pipe_dir / "transformer").mkdir()
   (pipe_dir / "transformer" / "config.json").write_text(
-    json.dumps({
-      "patch_size": 1,
-      "in_channels": 64,
-      "out_channels": 64,
-      "num_layers": 2,
-      "num_single_layers": 3,
-      "attention_head_dim": 16,
-      "num_attention_heads": 4,
-      "joint_attention_dim": 64,
-      "pooled_projection_dim": 64,
-      "guidance_embeds": True,
-      "axes_dims_rope": [4, 6, 6],
-    }),
+    json.dumps(
+      {
+        "patch_size": 1,
+        "in_channels": 64,
+        "out_channels": 64,
+        "num_layers": 2,
+        "num_single_layers": 3,
+        "attention_head_dim": 16,
+        "num_attention_heads": 4,
+        "joint_attention_dim": 64,
+        "pooled_projection_dim": 64,
+        "guidance_embeds": True,
+        "axes_dims_rope": [4, 6, 6],
+      }
+    ),
     encoding="utf-8",
   )
   (pipe_dir / "vae").mkdir()
   (pipe_dir / "vae" / "config.json").write_text(
-    json.dumps({
-      "in_channels": 3,
-      "out_channels": 3,
-      "down_block_types": ["DownEncoderBlock2D", "DownEncoderBlock2D"],
-      "up_block_types": ["UpDecoderBlock2D", "UpDecoderBlock2D"],
-      "block_out_channels": [16, 32],
-      "layers_per_block": 1,
-      "latent_channels": 4,
-      "norm_num_groups": 8,
-      "sample_size": 64,
-    }),
+    json.dumps(
+      {
+        "in_channels": 3,
+        "out_channels": 3,
+        "down_block_types": ["DownEncoderBlock2D", "DownEncoderBlock2D"],
+        "up_block_types": ["UpDecoderBlock2D", "UpDecoderBlock2D"],
+        "block_out_channels": [16, 32],
+        "layers_per_block": 1,
+        "latent_channels": 4,
+        "norm_num_groups": 8,
+        "sample_size": 64,
+      }
+    ),
     encoding="utf-8",
   )
 
   # Capture exact param keys first, then write sharded transformer + single-file vae headers.
-  raw_irs = extract_components(
-    pipe_dir, height=128, width=128, seq_len=8, enrich=False
-  )
+  raw_irs = extract_components(pipe_dir, height=128, width=128, seq_len=8, enrich=False)
   assert [ir.model.component for ir in raw_irs] == [
     "text_encoder",
     "transformer",
@@ -807,21 +817,23 @@ def test_diffusers_pipeline_component_all_cli_and_subdir_safetensors_audit(
     pipe_dir / "vae" / "diffusion_pytorch_model.safetensors", vae_params
   )
 
-  rc = cli_main([
-    "extract",
-    str(pipe_dir),
-    "-o",
-    str(out_dir),
-    "--component",
-    "all",
-    "--height",
-    "128",
-    "--width",
-    "128",
-    "--seq-len",
-    "8",
-    "--with-node-data",
-  ])
+  rc = cli_main(
+    [
+      "extract",
+      str(pipe_dir),
+      "-o",
+      str(out_dir),
+      "--component",
+      "all",
+      "--height",
+      "128",
+      "--width",
+      "128",
+      "--seq-len",
+      "8",
+      "--with-node-data",
+    ]
+  )
   assert rc == 0
   for name in ("text_encoder", "transformer", "vae_encoder", "vae_decoder"):
     assert (out_dir / f"graph_ir_{name}.json").is_file()

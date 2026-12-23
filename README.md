@@ -580,7 +580,8 @@ pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py \
   src/llm_dag_tracer/tracer.py src/llm_dag_tracer/repo_probe.py tests/test_repo_probe.py \
   src/llm_dag_tracer/semantics.py tests/test_semantics.py \
-  tests/test_lerobot_vla.py tests/generative_cohort.py \
+  src/llm_dag_tracer/lerobot_loader.py tests/test_lerobot_vla.py \
+  tests/generation_components.py tests/generative_cohort.py \
   tests/test_generative_cohort.py tests/evidence_mutations.py \
   src/llm_dag_tracer/arithmetic.py tests/test_operator_work.py \
   tests/test_config.py tests/test_verify.py tests/evidence_conformance.py \

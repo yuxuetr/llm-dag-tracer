@@ -36,9 +36,7 @@ from llm_dag_tracer.meta_loader import select_component_config
 from llm_dag_tracer.verify import elementwise_flops, operator_work
 
 
-def _write_fake_safetensors(
-  path: Path, tensors: dict[str, tuple[str, list[int], int]]
-) -> None:
+def _write_fake_safetensors(path: Path, tensors: dict[str, tuple[str, list[int], int]]) -> None:
   """Writes a minimal valid safetensors file with exact header offsets and zeroed payload."""
   header: dict[str, object] = {"__metadata__": {"format": "pt"}}
   cursor = 0
@@ -81,12 +79,14 @@ def test_whisper_audio_encoder_folding_and_preprocessor_override(tmp_path: Path)
   )
   cfg.save_pretrained(tmp_path)
   (tmp_path / "preprocessor_config.json").write_text(
-    json.dumps({
-      "feature_extractor_type": "WhisperFeatureExtractor",
-      "feature_size": 80,
-      "sampling_rate": 16000,
-      "nb_max_frames": 400,
-    }),
+    json.dumps(
+      {
+        "feature_extractor_type": "WhisperFeatureExtractor",
+        "feature_size": 80,
+        "sampling_rate": 16000,
+        "nb_max_frames": 400,
+      }
+    ),
     encoding="utf-8",
   )
 
@@ -190,11 +190,13 @@ def test_wav2vec2_and_hubert_waveform_tracing(tmp_path: Path) -> None:
   )
   wv_cfg.save_pretrained(wv_dir)
   (wv_dir / "preprocessor_config.json").write_text(
-    json.dumps({
-      "feature_extractor_type": "Wav2Vec2FeatureExtractor",
-      "sampling_rate": 8000,
-      "feature_size": 1,
-    }),
+    json.dumps(
+      {
+        "feature_extractor_type": "Wav2Vec2FeatureExtractor",
+        "sampling_rate": 8000,
+        "feature_size": 1,
+      }
+    ),
     encoding="utf-8",
   )
 

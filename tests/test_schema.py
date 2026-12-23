@@ -252,39 +252,21 @@ def test_multi_stack_folded_origin_and_group_attrs() -> None:
 
   # Path-qualified lookup_folded_repeat & lookup_folded_origin must resolve distinct stacks.
   assert (
-    lookup_folded_repeat(
-      folding, "layers", 0, namespace="model/vision_tower/encoder/layers.0"
-    )
+    lookup_folded_repeat(folding, "layers", 0, namespace="model/vision_tower/encoder/layers.0")
     == 26
   )
+  assert lookup_folded_repeat(folding, "layers", 0, namespace="model/language_model/layers.0") == 17
   assert (
-    lookup_folded_repeat(
-      folding, "layers", 0, namespace="model/language_model/layers.0"
-    )
-    == 17
-  )
-  assert (
-    lookup_folded_origin(
-      folding, "layers", 1, namespace="model/vision_tower/encoder/layers.1"
-    )
+    lookup_folded_origin(folding, "layers", 1, namespace="model/vision_tower/encoder/layers.1")
     == 26
   )
+  assert lookup_folded_origin(folding, "layers", 1, namespace="model/language_model/layers.1") == 17
   assert (
-    lookup_folded_origin(
-      folding, "layers", 1, namespace="model/language_model/layers.1"
-    )
-    == 17
-  )
-  assert (
-    _remap_folded_fqn(
-      "model.vision_tower.encoder.layers.1.self_attn.q_proj.weight", folding
-    )
+    _remap_folded_fqn("model.vision_tower.encoder.layers.1.self_attn.q_proj.weight", folding)
     == "model.vision_tower.encoder.layers.26.self_attn.q_proj.weight"
   )
   assert (
-    _remap_folded_fqn(
-      "model.language_model.layers.1.self_attn.q_proj.weight", folding
-    )
+    _remap_folded_fqn("model.language_model.layers.1.self_attn.q_proj.weight", folding)
     == "model.language_model.layers.17.self_attn.q_proj.weight"
   )
 

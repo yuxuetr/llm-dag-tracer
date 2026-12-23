@@ -122,44 +122,46 @@ _EMBEDDING_SUFFIXES = (
 )
 
 
-LEROBOT_POLICY_TYPES: frozenset[str] = frozenset({
-  # Supported zero-weight loaders:
-  "act",
-  "diffusion",
-  "vqbet",
-  "smolvla",
-  "pi0",
-  "pi05",
-  "pi0_fast",
-  "tdmpc",
-  "xvla",
-  "lingbot_va",
-  # Additional lerobot 0.7.0 registered policies (classified, loader deferred):
-  "cosmos3_edge",
-  "cosmos3_nano",
-  "dm05",
-  "eo1",
-  "evo1",
-  "fastwam",
-  "fineart_vla",
-  "flux3",
-  "g05",
-  "gaussian_actor",
-  "groot",
-  "lawam",
-  "lingbot_vla_v2",
-  "longwam",
-  "molmoact2",
-  "multi_task_dit",
-  "vla_jepa",
-  "wall_oss_05",
-  "wall_x",
-  # Legacy lerobot <=0.4 identifiers retained for older repo classification:
-  "sac",
-  "reward_classifier",
-  "sarm",
-  "rtc",
-})
+LEROBOT_POLICY_TYPES: frozenset[str] = frozenset(
+  {
+    # Supported zero-weight loaders:
+    "act",
+    "diffusion",
+    "vqbet",
+    "smolvla",
+    "pi0",
+    "pi05",
+    "pi0_fast",
+    "tdmpc",
+    "xvla",
+    "lingbot_va",
+    # Additional lerobot 0.7.0 registered policies (classified, loader deferred):
+    "cosmos3_edge",
+    "cosmos3_nano",
+    "dm05",
+    "eo1",
+    "evo1",
+    "fastwam",
+    "fineart_vla",
+    "flux3",
+    "g05",
+    "gaussian_actor",
+    "groot",
+    "lawam",
+    "lingbot_vla_v2",
+    "longwam",
+    "molmoact2",
+    "multi_task_dit",
+    "vla_jepa",
+    "wall_oss_05",
+    "wall_x",
+    # Legacy lerobot <=0.4 identifiers retained for older repo classification:
+    "sac",
+    "reward_classifier",
+    "sarm",
+    "rtc",
+  }
+)
 
 
 RepoHub = Literal["local", "huggingface", "modelscope"]
@@ -217,16 +219,16 @@ class _RepoSessionCache:
   safetensors: dict[tuple[str, str, str | None, str], _RawSafetensorsData | None] = field(
     default_factory=dict
   )
-  adapters: dict[
-    tuple[str, str, str | None], tuple[AdapterInfo | None, list[str], list[str]]
-  ] = field(default_factory=dict)
+  adapters: dict[tuple[str, str, str | None], tuple[AdapterInfo | None, list[str], list[str]]] = (
+    field(default_factory=dict)
+  )
   configs: dict[
     tuple[str, bool], tuple[Any, str, dict[str, Any] | None, str | None, str | None]
   ] = field(default_factory=dict)
 
 
-_ACTIVE_REPO_SESSION: contextvars.ContextVar[_RepoSessionCache | None] = (
-  contextvars.ContextVar("_active_repo_session", default=None)
+_ACTIVE_REPO_SESSION: contextvars.ContextVar[_RepoSessionCache | None] = contextvars.ContextVar(
+  "_active_repo_session", default=None
 )
 
 
@@ -270,8 +272,7 @@ def is_jax_only_repo(
 ) -> bool:
   """Detects JAX/Flax/Orbax-only repositories (e.g. native OpenPI JAX, Octo)."""
   has_pytorch_weights = any(
-    name.lower().endswith((".safetensors", ".bin", ".pt", ".pth"))
-    for name in files
+    name.lower().endswith((".safetensors", ".bin", ".pt", ".pth")) for name in files
   )
   if has_pytorch_weights:
     return False
@@ -685,9 +686,7 @@ def _probe_repository_uncached(
           for child in sub.iterdir():
             if child.is_file():
               file_entries.append(f"{sub.name}/{child.name}")
-      raw_index = json.loads(
-        (local_dir / "model_index.json").read_text(encoding="utf-8")
-      )
+      raw_index = json.loads((local_dir / "model_index.json").read_text(encoding="utf-8"))
       if isinstance(raw_index, dict):
         diffusers_components = parse_diffusers_components(raw_index)
         raw_cls = raw_index.get("_class_name")
@@ -833,9 +832,7 @@ def format_missing_diffusers_error(probe: RepoProbeResult) -> str:
     "`uv pip install 'llm-dag-tracer[diffusers]'` (or `pip install 'llm-dag-tracer[diffusers]'`)."
   )
   if probe.diffusers_components:
-    comps = ", ".join(
-      f"{name} ({cls})" for name, cls in probe.diffusers_components.items()
-    )
+    comps = ", ".join(f"{name} ({cls})" for name, cls in probe.diffusers_components.items())
     return f"{header}. Discovered components: {comps}. {hint}"
   return f"{header}. {hint}"
 
@@ -865,9 +862,7 @@ def format_unsupported_repo_error(probe: RepoProbeResult) -> str:
     )
   if probe.missing_model_type_keys:
     keys_preview = ", ".join(probe.missing_model_type_keys[:8])
-    src_hint = (
-      f"modelscope:{probe.source}" if probe.hub == "modelscope" else probe.source
-    )
+    src_hint = f"modelscope:{probe.source}" if probe.hub == "modelscope" else probe.source
     return (
       f"'{probe.source}' has a standalone custom config.json without a Hugging Face "
       f"`model_type` key (also not a Diffusers `model_index.json` pipeline or LeRobot policy; "
@@ -883,9 +878,7 @@ def format_unsupported_repo_error(probe: RepoProbeResult) -> str:
       f"'{probe.source}' is a GGUF-only repository ({preview}) without a Hugging Face config.json."
     )
   if probe.repo_kind == "peft_adapter":
-    return (
-      f"'{probe.source}' is a PEFT adapter repository (adapter_config.json) without a root config.json."
-    )
+    return f"'{probe.source}' is a PEFT adapter repository (adapter_config.json) without a root config.json."
   return f"'{probe.source}' does not contain a recognizable Hugging Face config.json."
 
 
@@ -1076,9 +1069,7 @@ def _select_index_file(files: frozenset[str], subdir: str = "") -> str | None:
   return None
 
 
-def _select_single_safetensors_file(
-  files: frozenset[str], subdir: str = ""
-) -> str | None:
+def _select_single_safetensors_file(files: frozenset[str], subdir: str = "") -> str | None:
   entries = _dir_entries(files, subdir)
   for cand in _SINGLE_SAFETENSORS_PRIORITY:
     if cand in entries:
@@ -1332,8 +1323,7 @@ def _load_remote_safetensors(
       sharded=True,
       num_shards=len(all_shard_names),
       parsed_shards=len(parsed_names),
-      all_shards_parsed=bool(all_shard_names)
-      and len(parsed_names) == len(all_shard_names),
+      all_shards_parsed=bool(all_shard_names) and len(parsed_names) == len(all_shard_names),
       weight_map=weight_map,
       tensors=tensors,
       index_total_size=_parse_index_total_size(raw_index.get("metadata")),
@@ -1362,14 +1352,10 @@ def _load_remote_safetensors(
 
 
 def _is_quant_aux_key(key: str) -> bool:
-  return key.endswith(_QUANT_AUX_SUFFIXES) or any(
-    tok in key for tok in _QUANT_AUX_TOKENS
-  )
+  return key.endswith(_QUANT_AUX_SUFFIXES) or any(tok in key for tok in _QUANT_AUX_TOKENS)
 
 
-def _quant_aux_storage(
-  raw: _RawSafetensorsData, keys: set[str]
-) -> tuple[int | None, int | None]:
+def _quant_aux_storage(raw: _RawSafetensorsData, keys: set[str]) -> tuple[int | None, int | None]:
   # An index can identify the scales but cannot establish their shapes or storage.
   if not raw.all_shards_parsed or not keys.issubset(raw.tensors):
     return None, None
@@ -1452,7 +1438,9 @@ _LEGACY_SUBMODULE_RENAMES: tuple[tuple[str, str], ...] = (
 _LEGACY_FLORENCE2_KEY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
   (re.compile(r"(vision_tower\.convs\.\d+)\.conv\."), r"\1.proj."),
   (
-    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block)\.(?:conv1|conv2))\."),
+    re.compile(
+      r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block)\.(?:conv1|conv2))\."
+    ),
     r"\1.fn.dw.",
   ),
   (
@@ -1464,7 +1452,9 @@ _LEGACY_FLORENCE2_KEY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     r"\1.channel_attn.norm.",
   ),
   (
-    re.compile(r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block)\.(?:window_attn|channel_attn))\."),
+    re.compile(
+      r"(vision_tower\.blocks\.\d+\.\d+\.(?:spatial_block|channel_block)\.(?:window_attn|channel_attn))\."
+    ),
     r"\1.fn.",
   ),
   (
@@ -1499,11 +1489,7 @@ def _expand_lookup_forms(fqn: str, prefix: str) -> list[str]:
     for new_seg, old_seg in _LEGACY_SUBMODULE_RENAMES:
       if new_seg in form:
         expanded.append(form.replace(new_seg, old_seg, 1))
-    if (
-      "vision_tower." in form
-      or "multi_modal_projector." in form
-      or "language_model." in form
-    ):
+    if "vision_tower." in form or "multi_modal_projector." in form or "language_model." in form:
       for pattern, repl in _LEGACY_FLORENCE2_KEY_RULES:
         alt, count = pattern.subn(repl, form, count=1)
         if count:
@@ -1514,13 +1500,9 @@ def _expand_lookup_forms(fqn: str, prefix: str) -> list[str]:
     elif ".parametrizations.weight.original1" in form:
       expanded.append(form.replace(".parametrizations.weight.original1", ".weight_v"))
     elif form.endswith(".weight_g"):
-      expanded.append(
-        form.removesuffix(".weight_g") + ".parametrizations.weight.original0"
-      )
+      expanded.append(form.removesuffix(".weight_g") + ".parametrizations.weight.original0")
     elif form.endswith(".weight_v"):
-      expanded.append(
-        form.removesuffix(".weight_v") + ".parametrizations.weight.original1"
-      )
+      expanded.append(form.removesuffix(".weight_v") + ".parametrizations.weight.original1")
   return list(dict.fromkeys(expanded))
 
 
@@ -1539,7 +1521,10 @@ def _detect_checkpoint_prefix(
           cand in all_ckpt_keys
           or any(pk in all_ckpt_keys for pk in _candidate_packed_keys(cand))
           or any(mk in all_ckpt_keys for mk in _candidate_unstacked_moe_keys(cand))
-          or ("." in cand and f"{cand.rsplit('.', 1)[0]}.shard_0.{cand.rsplit('.', 1)[1]}" in all_ckpt_keys)
+          or (
+            "." in cand
+            and f"{cand.rsplit('.', 1)[0]}.shard_0.{cand.rsplit('.', 1)[1]}" in all_ckpt_keys
+          )
         ):
           matched = True
           break
@@ -1636,9 +1621,7 @@ def _match_single_weight(
           )
         elif cand.endswith(".experts.down_proj"):
           stem = cand.removesuffix(".down_proj")
-          dtype, total_b = _aggregate_moe_bytes(
-            stem, ("down_proj.weight", "w2.weight"), tensors
-          )
+          dtype, total_b = _aggregate_moe_bytes(stem, ("down_proj.weight", "w2.weight"), tensors)
         else:
           hdr = tensors.get(moe_key)
           dtype = hdr.dtype if hdr else None
@@ -1664,7 +1647,12 @@ def _match_single_weight(
             if dtype is None:
               dtype = hdr.dtype
             total_b += hdr.nbytes
-        return "fused_or_packed", dtype, None, (total_b if all_present and dtype is not None else None)
+        return (
+          "fused_or_packed",
+          dtype,
+          None,
+          (total_b if all_present and dtype is not None else None),
+        )
 
   # A checkpoint may retain either side of the same upstream Parameter.
   for alias in w.tied_aliases:
@@ -1698,7 +1686,8 @@ def audit_safetensors_against_ir(
   param_weights = [w for w in ir.weights if w.kind == "param"]
   # A secondary tower may retain its original layers even in a folded graph.
   unfolded = {
-    seg[0] for w in param_weights
+    seg[0]
+    for w in param_weights
     if (seg := find_folded_layer_segment(w.fqn)) and seg[1] >= ir.layer_folding.traced_num_layers
   }
   originals = {}
@@ -1708,9 +1697,7 @@ def audit_safetensors_against_ir(
       [w.fqn] if seg and seg[0] in unfolded else _original_fqns(w.fqn, ir.layer_folding)
     )
   remapped_pairs = [(w, originals[w.id][0]) for w in param_weights]
-  prefix = _detect_checkpoint_prefix(
-    [rm for _, rm in remapped_pairs], all_ckpt_keys
-  )
+  prefix = _detect_checkpoint_prefix([rm for _, rm in remapped_pairs], all_ckpt_keys)
 
   matched_count = 0
   fused_count = 0
@@ -1808,14 +1795,14 @@ def audit_safetensors_against_ir(
   extra_layers: set[int] = set()
   extra_prefix_counts: collections.Counter[str] = collections.Counter()
   extra_group_tensors: collections.Counter[tuple[int, str]] = collections.Counter()
-  extra_group_dt_tensors: dict[tuple[int, str], collections.Counter[str]] = (
-    collections.defaultdict(collections.Counter)
+  extra_group_dt_tensors: dict[tuple[int, str], collections.Counter[str]] = collections.defaultdict(
+    collections.Counter
   )
-  extra_group_dt_params: dict[tuple[int, str], collections.Counter[str]] = (
-    collections.defaultdict(collections.Counter)
+  extra_group_dt_params: dict[tuple[int, str], collections.Counter[str]] = collections.defaultdict(
+    collections.Counter
   )
-  extra_group_dt_bytes: dict[tuple[int, str], collections.Counter[str]] = (
-    collections.defaultdict(collections.Counter)
+  extra_group_dt_bytes: dict[tuple[int, str], collections.Counter[str]] = collections.defaultdict(
+    collections.Counter
   )
   sample_extra: list[str] = []
   orig_layers = ir.layer_folding.original_num_layers
@@ -1904,9 +1891,7 @@ def audit_safetensors_against_ir(
     quant_aux_bytes=aux_bytes,
     extra_layer_indices=sorted(extra_layers),
     extra_layer_stats=extra_layer_stats,
-    extra_key_prefixes=dict(
-      sorted(extra_prefix_counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    ),
+    extra_key_prefixes=dict(sorted(extra_prefix_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
     sample_extra_keys=sample_extra,
     checkpoint_prefix=prefix,
     lm_head_tied=lm_head_tied,
@@ -1930,15 +1915,11 @@ def _load_safetensors_raw(
     if cached is None or cached.all_shards_parsed or probe.is_local:
       return cached
     all_shard_names = sorted(set(cached.weight_map.values()))
-    already_parsed = cached.parsed_shard_names or {
-      hdr.shard for hdr in cached.tensors.values()
-    }
+    already_parsed = cached.parsed_shard_names or {hdr.shard for hdr in cached.tensors.values()}
     if all_shards:
       needed_shards = set(all_shard_names)
     else:
-      needed_shards = {
-        cached.weight_map[k] for k in candidate_keys if k in cached.weight_map
-      }
+      needed_shards = {cached.weight_map[k] for k in candidate_keys if k in cached.weight_map}
       if all_shard_names:
         needed_shards.add(all_shard_names[0])
         needed_shards.add(all_shard_names[-1])
@@ -2065,9 +2046,7 @@ def _unwrap_token_str(val: Any) -> str | None:
   return None
 
 
-def parse_preprocessor_info(
-  data: dict[str, Any], *, source_file: str
-) -> PreprocessorInfo:
+def parse_preprocessor_info(data: dict[str, Any], *, source_file: str) -> PreprocessorInfo:
   """Parses preprocessor_config.json / video_preprocessor_config.json into PreprocessorInfo."""
   raw_size = data.get("size")
   size: dict[str, int] = {}
@@ -2243,9 +2222,7 @@ def enrich_graph_ir(
   if is_multimodal:
     if "preprocessor_config.json" in active_probe.files:
       try:
-        raw_pre = read_repo_json(
-          active_probe, "preprocessor_config.json", timeout=timeout
-        )
+        raw_pre = read_repo_json(active_probe, "preprocessor_config.json", timeout=timeout)
         if raw_pre is not None:
           preprocessor_info = parse_preprocessor_info(
             raw_pre, source_file="preprocessor_config.json"
@@ -2255,24 +2232,18 @@ def enrich_graph_ir(
         warnings.append(f"Failed to read preprocessor_config.json ({exc}).")
     elif "processor_config.json" in active_probe.files:
       try:
-        raw_proc = read_repo_json(
-          active_probe, "processor_config.json", timeout=timeout
-        )
+        raw_proc = read_repo_json(active_probe, "processor_config.json", timeout=timeout)
         if isinstance(raw_proc, dict):
           sub = raw_proc.get("image_processor") or raw_proc
           if isinstance(sub, dict):
-            preprocessor_info = parse_preprocessor_info(
-              sub, source_file="processor_config.json"
-            )
+            preprocessor_info = parse_preprocessor_info(sub, source_file="processor_config.json")
             files_loaded.append("processor_config.json")
       except (HfHubHTTPError, OSError, ValueError) as exc:
         warnings.append(f"Failed to read processor_config.json ({exc}).")
 
     if "video_preprocessor_config.json" in active_probe.files:
       try:
-        raw_vpre = read_repo_json(
-          active_probe, "video_preprocessor_config.json", timeout=timeout
-        )
+        raw_vpre = read_repo_json(active_probe, "video_preprocessor_config.json", timeout=timeout)
         if raw_vpre is not None:
           video_preprocessor_info = parse_preprocessor_info(
             raw_vpre, source_file="video_preprocessor_config.json"
@@ -2291,9 +2262,7 @@ def enrich_graph_ir(
   if has_text_modality:
     if "generation_config.json" in active_probe.files:
       try:
-        raw_gen = read_repo_json(
-          active_probe, "generation_config.json", timeout=timeout
-        )
+        raw_gen = read_repo_json(active_probe, "generation_config.json", timeout=timeout)
         if raw_gen is not None:
           generation_info = parse_generation_info(raw_gen)
           files_loaded.append("generation_config.json")
@@ -2302,13 +2271,9 @@ def enrich_graph_ir(
 
     if "tokenizer_config.json" in active_probe.files:
       try:
-        raw_tok = read_repo_json(
-          active_probe, "tokenizer_config.json", timeout=timeout
-        )
+        raw_tok = read_repo_json(active_probe, "tokenizer_config.json", timeout=timeout)
         if raw_tok is not None:
-          tokenizer_info = parse_tokenizer_info(
-            raw_tok, repo_files=active_probe.files
-          )
+          tokenizer_info = parse_tokenizer_info(raw_tok, repo_files=active_probe.files)
           files_loaded.append("tokenizer_config.json")
       except (HfHubHTTPError, OSError, ValueError) as exc:
         warnings.append(f"Failed to read tokenizer_config.json ({exc}).")
@@ -2471,18 +2436,14 @@ def annotate_lora_on_ir(ir: GraphIR, adapter: AdapterInfo) -> None:
     ns_dot = node.namespace.replace("/", ".")
     module_path = f"{ns_dot}.{node.label}" if ns_dot else node.label
 
-    if any(
-      _module_matches_pattern(node.label, module_path, ex)
-      for ex in adapter.exclude_modules
-    ):
+    if any(_module_matches_pattern(node.label, module_path, ex) for ex in adapter.exclude_modules):
       continue
 
     if all_linear:
       if node.op != "nn.Linear" or node.label in ("lm_head", "embed_out"):
         continue
     elif not any(
-      _module_matches_pattern(node.label, module_path, pat)
-      for pat in adapter.target_modules
+      _module_matches_pattern(node.label, module_path, pat) for pat in adapter.target_modules
     ):
       continue
 
@@ -2534,9 +2495,7 @@ def annotate_lora_on_ir(ir: GraphIR, adapter: AdapterInfo) -> None:
   adapter.matched_full_modules = matched_full
   adapter.estimated_trainable_params = total_trainable_params
   adapter.estimated_trainable_bytes = (
-    tensor_bytes([total_trainable_params], ir.model.dtype)
-    if total_trainable_params > 0
-    else 0
+    tensor_bytes([total_trainable_params], ir.model.dtype) if total_trainable_params > 0 else 0
   )
 
 
@@ -2571,9 +2530,7 @@ def parse_quantization_dict(raw: dict[str, Any] | None) -> QuantizationInfo | No
   if group_raw is None:
     group_raw = raw.get("q_group_size")
   group_size = (
-    int(group_raw)
-    if isinstance(group_raw, int) and not isinstance(group_raw, bool)
-    else None
+    int(group_raw) if isinstance(group_raw, int) and not isinstance(group_raw, bool) else None
   )
 
   block_raw = raw.get("weight_block_size")
@@ -2585,14 +2542,9 @@ def parse_quantization_dict(raw: dict[str, Any] | None) -> QuantizationInfo | No
   )
 
   skip_raw = (
-    raw.get("modules_to_not_convert")
-    or raw.get("ignore")
-    or raw.get("llm_int8_skip_modules")
-    or []
+    raw.get("modules_to_not_convert") or raw.get("ignore") or raw.get("llm_int8_skip_modules") or []
   )
-  modules_to_not_convert = (
-    [str(x) for x in skip_raw] if isinstance(skip_raw, (list, tuple)) else []
-  )
+  modules_to_not_convert = [str(x) for x in skip_raw] if isinstance(skip_raw, (list, tuple)) else []
 
   return QuantizationInfo(
     quant_method=method,
@@ -2667,9 +2619,7 @@ def _parse_probe_config_summary(raw_cfg: dict[str, Any]) -> dict[str, Any] | Non
   model_type = _opt_str(raw_cfg.get("model_type"))
   raw_archs = raw_cfg.get("architectures")
   architectures = (
-    [str(a) for a in raw_archs if isinstance(a, str) and a]
-    if isinstance(raw_archs, list)
-    else []
+    [str(a) for a in raw_archs if isinstance(a, str) and a] if isinstance(raw_archs, list) else []
   )
   raw_dtype = (
     _opt_str(raw_cfg.get("dtype"))
@@ -2792,7 +2742,9 @@ def probe_repository_report(
       sf_subdirs.append("")
     if probe.repo_kind == "diffusers":
       for sub in sorted(probe.diffusers_components.keys()):
-        if _select_index_file(probe.files, sub) or _select_single_safetensors_file(probe.files, sub):
+        if _select_index_file(probe.files, sub) or _select_single_safetensors_file(
+          probe.files, sub
+        ):
           sf_subdirs.append(sub)
 
     safetensors_reports: list[dict[str, Any]] = []
@@ -2877,9 +2829,7 @@ def probe_repository_report(
       except (HfHubHTTPError, OSError, ValueError) as exc:
         warnings.append(f"Failed to read {tok_file} ({exc}).")
 
-    gguf_files = sorted(
-      name for name in probe.files if name.lower().endswith(".gguf")
-    )[:32]
+    gguf_files = sorted(name for name in probe.files if name.lower().endswith(".gguf"))[:32]
 
     return {
       "source": probe.source,

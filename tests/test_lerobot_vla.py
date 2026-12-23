@@ -25,9 +25,7 @@ def _assert_all_static_shapes(ir: GraphIR) -> None:
       assert all(d >= 0 for d in t.shape), f"Dynamic dim in {node.label}: {t}"
 
 
-def _write_fake_safetensors(
-  path: Path, tensors: dict[str, tuple[str, list[int], int]]
-) -> None:
+def _write_fake_safetensors(path: Path, tensors: dict[str, tuple[str, list[int], int]]) -> None:
   header: dict[str, object] = {"__metadata__": {"format": "pt"}}
   cursor = 0
   for name, (dtype, shape, nbytes) in tensors.items():
@@ -94,30 +92,32 @@ def test_inline_custom_vla_fallback_and_jax_only_diagnostics(tmp_path: Path) -> 
   vla_dir = tmp_path / "custom_vla"
   vla_dir.mkdir()
   (vla_dir / "config.json").write_text(
-    json.dumps({
-      "model_type": "mock_custom_prismatic_vla",
-      "architectures": ["MockVLAForActionPrediction"],
-      "torch_dtype": "bfloat16",
-      "text_config": {
-        "model_type": "gemma",
-        "vocab_size": 256,
-        "hidden_size": 64,
-        "intermediate_size": 128,
-        "num_hidden_layers": 2,
-        "num_attention_heads": 4,
-        "num_key_value_heads": 2,
-        "head_dim": 16,
-      },
-      "vision_config": {
-        "model_type": "siglip_vision_model",
-        "hidden_size": 64,
-        "intermediate_size": 128,
-        "num_hidden_layers": 2,
-        "num_attention_heads": 4,
-        "image_size": 64,
-        "patch_size": 16,
-      },
-    }),
+    json.dumps(
+      {
+        "model_type": "mock_custom_prismatic_vla",
+        "architectures": ["MockVLAForActionPrediction"],
+        "torch_dtype": "bfloat16",
+        "text_config": {
+          "model_type": "gemma",
+          "vocab_size": 256,
+          "hidden_size": 64,
+          "intermediate_size": 128,
+          "num_hidden_layers": 2,
+          "num_attention_heads": 4,
+          "num_key_value_heads": 2,
+          "head_dim": 16,
+        },
+        "vision_config": {
+          "model_type": "siglip_vision_model",
+          "hidden_size": 64,
+          "intermediate_size": 128,
+          "num_hidden_layers": 2,
+          "num_attention_heads": 4,
+          "image_size": 64,
+          "patch_size": 16,
+        },
+      }
+    ),
     encoding="utf-8",
   )
   irs = extract_components(vla_dir, enrich=False)
@@ -129,9 +129,11 @@ def test_inline_custom_vla_fallback_and_jax_only_diagnostics(tmp_path: Path) -> 
   jax_dir = tmp_path / "octo_jax"
   jax_dir.mkdir()
   (jax_dir / "config.json").write_text(
-    json.dumps({
-      "model": {"observation_tokenizers": {}, "heads": {"action": {}}},
-    }),
+    json.dumps(
+      {
+        "model": {"observation_tokenizers": {}, "heads": {"action": {}}},
+      }
+    ),
     encoding="utf-8",
   )
   (jax_dir / "example_batch.msgpack").write_bytes(b"stub")
@@ -149,27 +151,29 @@ def test_lerobot_act_diffusion_vqbet_and_missing_extra_hint(
   act_dir = tmp_path / "act_policy"
   act_dir.mkdir()
   (act_dir / "config.json").write_text(
-    json.dumps({
-      "type": "act",
-      "chunk_size": 10,
-      "n_action_steps": 10,
-      "n_obs_steps": 1,
-      "vision_backbone": "resnet18",
-      "pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1",
-      "dim_model": 64,
-      "n_heads": 4,
-      "dim_feedforward": 128,
-      "n_encoder_layers": 3,
-      "n_decoder_layers": 2,
-      "n_vae_encoder_layers": 1,
-      "input_features": {
-        "observation.images.top": {"type": "VISUAL", "shape": [3, 96, 96]},
-        "observation.state": {"type": "STATE", "shape": [14]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [14]},
-      },
-    }),
+    json.dumps(
+      {
+        "type": "act",
+        "chunk_size": 10,
+        "n_action_steps": 10,
+        "n_obs_steps": 1,
+        "vision_backbone": "resnet18",
+        "pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1",
+        "dim_model": 64,
+        "n_heads": 4,
+        "dim_feedforward": 128,
+        "n_encoder_layers": 3,
+        "n_decoder_layers": 2,
+        "n_vae_encoder_layers": 1,
+        "input_features": {
+          "observation.images.top": {"type": "VISUAL", "shape": [3, 96, 96]},
+          "observation.state": {"type": "STATE", "shape": [14]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [14]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   probe = probe_repository(act_dir)
@@ -190,11 +194,7 @@ def test_lerobot_act_diffusion_vqbet_and_missing_extra_hint(
   assert act_f.trace.export_strategy == "export_non_strict"
   _assert_all_static_shapes(act_f)
 
-  fake_sf = {
-    w.fqn: ("F32", list(w.shape), w.bytes)
-    for w in act_f.weights
-    if w.kind == "param"
-  }
+  fake_sf = {w.fqn: ("F32", list(w.shape), w.bytes) for w in act_f.weights if w.kind == "param"}
   _write_fake_safetensors(act_dir / "model.safetensors", fake_sf)
   act_audited = extract_graph(act_dir, fold_layers=True, enrich=True)
   assert act_audited.enrichment is not None
@@ -207,22 +207,24 @@ def test_lerobot_act_diffusion_vqbet_and_missing_extra_hint(
   diff_dir = tmp_path / "diff_policy"
   diff_dir.mkdir()
   (diff_dir / "config.json").write_text(
-    json.dumps({
-      "type": "diffusion",
-      "horizon": 16,
-      "n_obs_steps": 2,
-      "n_action_steps": 8,
-      "crop_shape": [84, 84],
-      "down_dims": [64, 128],
-      "pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1",
-      "input_features": {
-        "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
-        "observation.state": {"type": "STATE", "shape": [2]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [2]},
-      },
-    }),
+    json.dumps(
+      {
+        "type": "diffusion",
+        "horizon": 16,
+        "n_obs_steps": 2,
+        "n_action_steps": 8,
+        "crop_shape": [84, 84],
+        "down_dims": [64, 128],
+        "pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1",
+        "input_features": {
+          "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
+          "observation.state": {"type": "STATE", "shape": [2]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [2]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   diff_ir = extract_graph(diff_dir, enrich=False)
@@ -236,25 +238,27 @@ def test_lerobot_act_diffusion_vqbet_and_missing_extra_hint(
   vq_dir = tmp_path / "vqbet_policy"
   vq_dir.mkdir()
   (vq_dir / "config.json").write_text(
-    json.dumps({
-      "type": "vqbet",
-      "n_obs_steps": 5,
-      "crop_shape": [84, 84],
-      "gpt_n_layer": 3,
-      "gpt_n_head": 4,
-      "gpt_hidden_dim": 64,
-      "gpt_input_dim": 64,
-      "gpt_output_dim": 64,
-      "vqvae_enc_hidden_dim": 64,
-      "vqvae_embedding_dim": 32,
-      "input_features": {
-        "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
-        "observation.state": {"type": "STATE", "shape": [2]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [2]},
-      },
-    }),
+    json.dumps(
+      {
+        "type": "vqbet",
+        "n_obs_steps": 5,
+        "crop_shape": [84, 84],
+        "gpt_n_layer": 3,
+        "gpt_n_head": 4,
+        "gpt_hidden_dim": 64,
+        "gpt_input_dim": 64,
+        "gpt_output_dim": 64,
+        "vqvae_enc_hidden_dim": 64,
+        "vqvae_embedding_dim": 32,
+        "input_features": {
+          "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
+          "observation.state": {"type": "STATE", "shape": [2]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [2]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   vq_f = extract_graph(vq_dir, fold_layers=True, enrich=False)
@@ -299,25 +303,27 @@ def test_lerobot_smolvla_pi0_and_pi05_offline(tmp_path: Path) -> None:
   smol_dir = tmp_path / "smolvla"
   smol_dir.mkdir()
   (smol_dir / "config.json").write_text(
-    json.dumps({
-      "type": "smolvla",
-      "vlm_model_name": str(vlm_dir),
-      "load_vlm_weights": True,
-      "num_vlm_layers": 4,
-      "num_expert_layers": 4,
-      "chunk_size": 10,
-      "n_action_steps": 10,
-      "resize_imgs_with_padding": [64, 64],
-      "max_state_dim": 16,
-      "max_action_dim": 16,
-      "input_features": {
-        "observation.images.camera1": {"type": "VISUAL", "shape": [3, 64, 64]},
-        "observation.state": {"type": "STATE", "shape": [6]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [6]},
-      },
-    }),
+    json.dumps(
+      {
+        "type": "smolvla",
+        "vlm_model_name": str(vlm_dir),
+        "load_vlm_weights": True,
+        "num_vlm_layers": 4,
+        "num_expert_layers": 4,
+        "chunk_size": 10,
+        "n_action_steps": 10,
+        "resize_imgs_with_padding": [64, 64],
+        "max_state_dim": 16,
+        "max_action_dim": 16,
+        "input_features": {
+          "observation.images.camera1": {"type": "VISUAL", "shape": [3, 64, 64]},
+          "observation.state": {"type": "STATE", "shape": [6]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [6]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   smol_ir = extract_graph(smol_dir, seq_len=8, fold_layers=True, enrich=False)
@@ -332,19 +338,21 @@ def test_lerobot_smolvla_pi0_and_pi05_offline(tmp_path: Path) -> None:
     p_dir = tmp_path / pol_type
     p_dir.mkdir()
     (p_dir / "config.json").write_text(
-      json.dumps({
-        "type": pol_type,
-        "chunk_size": 10,
-        "n_action_steps": 10,
-        "compile_model": True,
-        "input_features": {
-          "observation.images.base_0_rgb": {"type": "VISUAL", "shape": [3, 224, 224]},
-          "observation.state": {"type": "STATE", "shape": [14]},
-        },
-        "output_features": {
-          "action": {"type": "ACTION", "shape": [14]},
-        },
-      }),
+      json.dumps(
+        {
+          "type": pol_type,
+          "chunk_size": 10,
+          "n_action_steps": 10,
+          "compile_model": True,
+          "input_features": {
+            "observation.images.base_0_rgb": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.state": {"type": "STATE", "shape": [14]},
+          },
+          "output_features": {
+            "action": {"type": "ACTION", "shape": [14]},
+          },
+        }
+      ),
       encoding="utf-8",
     )
     ir = extract_graph(p_dir, seq_len=8, fold_layers=True, enrich=False)
@@ -361,25 +369,27 @@ def test_lerobot_tdmpc(tmp_path: Path) -> None:
   td_dir = tmp_path / "tdmpc_policy"
   td_dir.mkdir()
   (td_dir / "config.json").write_text(
-    json.dumps({
-      "type": "tdmpc",
-      "n_obs_steps": 1,
-      "horizon": 5,
-      "n_action_steps": 1,
-      "image_encoder_hidden_dim": 16,
-      "state_encoder_hidden_dim": 32,
-      "latent_dim": 32,
-      "q_ensemble_size": 3,
-      "mlp_dim": 64,
-      "use_mpc": False,
-      "input_features": {
-        "observation.image": {"type": "VISUAL", "shape": [3, 64, 64]},
-        "observation.state": {"type": "STATE", "shape": [8]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [4]},
-      },
-    }),
+    json.dumps(
+      {
+        "type": "tdmpc",
+        "n_obs_steps": 1,
+        "horizon": 5,
+        "n_action_steps": 1,
+        "image_encoder_hidden_dim": 16,
+        "state_encoder_hidden_dim": 32,
+        "latent_dim": 32,
+        "q_ensemble_size": 3,
+        "mlp_dim": 64,
+        "use_mpc": False,
+        "input_features": {
+          "observation.image": {"type": "VISUAL", "shape": [3, 64, 64]},
+          "observation.state": {"type": "STATE", "shape": [8]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [4]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   td_ir = extract_graph(td_dir, enrich=False)
@@ -397,6 +407,23 @@ def test_lerobot_tdmpc(tmp_path: Path) -> None:
   assert td_ir.outputs[3].shape == [3, 1]
   assert td_ir.summary.full_flops > 0
   _assert_all_static_shapes(td_ir)
+
+
+def test_vision_folding_requires_a_layer_stack() -> None:
+  import torch
+
+  tower = torch.nn.Module()
+  tower.vision_model = torch.nn.Module()
+  tower.vision_model.encoder = torch.zeros(1)
+  lookup = lerobot_loader._find_vision_encoder_layers_owner
+  assert lookup(tower) is None
+  tower.vision_model.encoder = torch.nn.Module()
+  assert lookup(tower) is None
+  tower.encoder = torch.nn.Module()
+  tower.encoder.layers = torch.nn.ModuleList([torch.nn.Identity()])
+  assert lookup(tower) is tower.encoder
+  tower.vision_model.encoder.layers = torch.nn.ModuleList([torch.nn.Identity()])
+  assert lookup(tower) is tower.vision_model.encoder
 
 
 def test_xvla_action_prediction(tmp_path: Path) -> None:
@@ -553,32 +580,34 @@ def test_lerobot_lingbot_va_and_pi0_fast_offline_folding_parity(tmp_path: Path) 
   lva_dir = tmp_path / "lingbot_va_policy"
   lva_dir.mkdir()
   (lva_dir / "config.json").write_text(
-    json.dumps({
-      "type": "lingbot_va",
-      "patch_size": [1, 2, 2],
-      "num_attention_heads": 4,
-      "attention_head_dim": 36,
-      "in_channels": 8,
-      "out_channels": 8,
-      "action_dim": 12,
-      "text_dim": 64,
-      "freq_dim": 32,
-      "ffn_dim": 128,
-      "num_layers": 3,
-      "cross_attn_norm": True,
-      "attn_mode": "flex",
-      "dtype": "bfloat16",
-      "height": 64,
-      "width": 64,
-      "frame_chunk_size": 2,
-      "action_per_frame": 2,
-      "input_features": {
-        "observation.images.image": {"type": "VISUAL", "shape": [3, 64, 64]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [7]},
-      },
-    }),
+    json.dumps(
+      {
+        "type": "lingbot_va",
+        "patch_size": [1, 2, 2],
+        "num_attention_heads": 4,
+        "attention_head_dim": 36,
+        "in_channels": 8,
+        "out_channels": 8,
+        "action_dim": 12,
+        "text_dim": 64,
+        "freq_dim": 32,
+        "ffn_dim": 128,
+        "num_layers": 3,
+        "cross_attn_norm": True,
+        "attn_mode": "flex",
+        "dtype": "bfloat16",
+        "height": 64,
+        "width": 64,
+        "frame_chunk_size": 2,
+        "action_per_frame": 2,
+        "input_features": {
+          "observation.images.image": {"type": "VISUAL", "shape": [3, 64, 64]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [7]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   lva_probe = probe_repository(lva_dir)
@@ -603,24 +632,26 @@ def test_lerobot_lingbot_va_and_pi0_fast_offline_folding_parity(tmp_path: Path) 
   p0f_dir = tmp_path / "pi0_fast_policy"
   p0f_dir.mkdir()
   (p0f_dir / "config.json").write_text(
-    json.dumps({
-      "type": "pi0_fast",
-      "paligemma_variant": "gemma_2b",
-      "dtype": "bfloat16",
-      "chunk_size": 10,
-      "n_action_steps": 10,
-      "max_action_tokens": 16,
-      "image_resolution": [224, 224],
-      "gradient_checkpointing": True,
-      "compile_model": True,
-      "input_features": {
-        "observation.images.base_0_rgb": {"type": "VISUAL", "shape": [3, 224, 224]},
-        "observation.state": {"type": "STATE", "shape": [14]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [14]},
-      },
-    }),
+    json.dumps(
+      {
+        "type": "pi0_fast",
+        "paligemma_variant": "gemma_2b",
+        "dtype": "bfloat16",
+        "chunk_size": 10,
+        "n_action_steps": 10,
+        "max_action_tokens": 16,
+        "image_resolution": [224, 224],
+        "gradient_checkpointing": True,
+        "compile_model": True,
+        "input_features": {
+          "observation.images.base_0_rgb": {"type": "VISUAL", "shape": [3, 224, 224]},
+          "observation.state": {"type": "STATE", "shape": [14]},
+        },
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [14]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   p0f_probe = probe_repository(p0f_dir)

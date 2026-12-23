@@ -98,9 +98,16 @@ def test_qwen2_7b_prefill_module_and_aten_granularities() -> None:
   assert len(embed_nodes) == 1
   assert embed_nodes[0].label == "embed_tokens"
   linear_labels = {n.label for n in linear_nodes}
-  assert {"q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj", "lm_head"}.issubset(
-    linear_labels
-  )
+  assert {
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+    "lm_head",
+  }.issubset(linear_labels)
   q_proj = next(n for n in linear_nodes if n.label == "q_proj")
   assert q_proj.namespace == "model/layers.0/self_attn"
   assert "modeling_qwen2.py" in q_proj.source_file
@@ -155,7 +162,10 @@ def test_gemma3_hybrid_sliding_and_full() -> None:
     num_key_value_heads=4,
     head_dim=256,
     vocab_size=262208,
-    layer_types=["sliding_attention"] * 5 + ["full_attention"] + ["sliding_attention"] * 5 + ["full_attention"],
+    layer_types=["sliding_attention"] * 5
+    + ["full_attention"]
+    + ["sliding_attention"] * 5
+    + ["full_attention"],
     dtype="bfloat16",
   )
   ir = trace_model(cfg, mode="prefill", seq_len=16, fold_layers=True)
@@ -408,9 +418,7 @@ def test_static_flops_and_activation_bytes_accounting() -> None:
   # bfloat16 output [1, 16, 256] -> 16 * 256 * 2 bytes
   assert q_proj.activation_bytes == 16 * 256 * 2
 
-  sdpa = next(
-    n for n in ir_folded.nodes if "scaled_dot_product_attention" in n.op
-  )
+  sdpa = next(n for n in ir_folded.nodes if "scaled_dot_product_attention" in n.op)
   # 2 * B(1) * H_q(4) * L_q(16) * L_kv(16) * (D_qk(64) + D_v(64))
   assert sdpa.flops == 2 * 1 * 4 * 16 * 16 * (64 + 64)
 
@@ -588,7 +596,10 @@ def test_param_breakdown_and_active_param_counts() -> None:
   assert pb_q3.router == 0
   assert pb_q3.other == 0
   assert q3_fold.summary.active_param_count_incl_embedding == q3_fold.summary.full_param_count
-  assert q3_fold.summary.active_param_count_excl_embedding == q3_fold.summary.full_param_count - pb_q3.embedding
+  assert (
+    q3_fold.summary.active_param_count_excl_embedding
+    == q3_fold.summary.full_param_count - pb_q3.embedding
+  )
 
   # 2. Dense tied Qwen2: shared embed_tokens/lm_head counted once in `embedding`, `output_head == 0`.
   q2_tied = trace_model(
@@ -611,7 +622,9 @@ def test_param_breakdown_and_active_param_counts() -> None:
   assert pb_q2.embedding == 256 * 64
   assert pb_q2.output_head == 0
   assert q2_tied.summary.active_param_count_incl_embedding == q2_tied.summary.full_param_count
-  assert q2_tied.summary.active_param_count_excl_embedding == q2_tied.summary.full_param_count - 256 * 64
+  assert (
+    q2_tied.summary.active_param_count_excl_embedding == q2_tied.summary.full_param_count - 256 * 64
+  )
 
   # 3. Pure MoE Qwen3-MoE (folded vs unfolded exact 0-diff parity).
   q3_moe_cfg = Qwen3MoeConfig(
@@ -638,11 +651,17 @@ def test_param_breakdown_and_active_param_counts() -> None:
   assert pb_q3m.router == 4 * 8 * 64
   assert pb_q3m.moe_routed == 4 * 8 * 3 * 64 * 32
   expected_inactive = pb_q3m.moe_routed * (8 - 2) // 8
-  assert q3m_fold.summary.active_param_count_incl_embedding == q3m_fold.summary.full_param_count - expected_inactive
+  assert (
+    q3m_fold.summary.active_param_count_incl_embedding
+    == q3m_fold.summary.full_param_count - expected_inactive
+  )
   assert q3m_fold.summary.active_param_count_excl_embedding == (
     q3m_fold.summary.full_param_count - expected_inactive - pb_q3m.embedding
   )
-  assert q3m_fold.summary.active_param_count_incl_embedding == q3m_full.summary.active_param_count_incl_embedding
+  assert (
+    q3m_fold.summary.active_param_count_incl_embedding
+    == q3m_full.summary.active_param_count_incl_embedding
+  )
 
   # 4. DeepSeek-V3 mini (mixed dense + MoE + shared expert + MLA sub-layer norms, folded vs unfolded).
   ds_mini_cfg = DeepseekV3Config(

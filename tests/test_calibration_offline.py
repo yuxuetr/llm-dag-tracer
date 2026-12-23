@@ -131,12 +131,14 @@ def _find_rust_cli_binary() -> Path | None:
     base = Path(cargo_target_dir).expanduser()
     candidates.extend([base / "debug" / "llm-dag-tracer", base / "release" / "llm-dag-tracer"])
   home_target = Path.home() / ".target"
-  candidates.extend([
-    home_target / "debug" / "llm-dag-tracer",
-    home_target / "release" / "llm-dag-tracer",
-    Path(__file__).resolve().parents[1] / "rust" / "target" / "debug" / "llm-dag-tracer",
-    Path(__file__).resolve().parents[1] / "rust" / "target" / "release" / "llm-dag-tracer",
-  ])
+  candidates.extend(
+    [
+      home_target / "debug" / "llm-dag-tracer",
+      home_target / "release" / "llm-dag-tracer",
+      Path(__file__).resolve().parents[1] / "rust" / "target" / "debug" / "llm-dag-tracer",
+      Path(__file__).resolve().parents[1] / "rust" / "target" / "release" / "llm-dag-tracer",
+    ]
+  )
   for cand in candidates:
     if cand.is_file() and os.access(cand, os.X_OK):
       return cand
@@ -185,11 +187,16 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
     granularity="aten",
     dtype="float32",
   )
-  per_layer_proj = 2 * batch * seq_len * (
-    hidden * (n_heads * head_dim)
-    + 2 * hidden * (n_kv * head_dim)
-    + (n_heads * head_dim) * hidden
-    + 3 * hidden * inter
+  per_layer_proj = (
+    2
+    * batch
+    * seq_len
+    * (
+      hidden * (n_heads * head_dim)
+      + 2 * hidden * (n_kv * head_dim)
+      + (n_heads * head_dim) * hidden
+      + 3 * hidden * inter
+    )
   )
   per_layer_sdpa = 2 * batch * n_heads * seq_len * seq_len * (2 * head_dim)
   lm_head_flops = 2 * batch * seq_len * hidden * vocab
@@ -238,9 +245,7 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
     "eos_token_id": 2,
     "decoder_start_token_id": 1,
   }
-  w_cfg = AutoConfig.for_model(
-    **{k: v for k, v in whisper_dict.items() if k != "architectures"}
-  )
+  w_cfg = AutoConfig.for_model(**{k: v for k, v in whisper_dict.items() if k != "architectures"})
   w_mod = WhisperForConditionalGeneration(w_cfg).eval()
   fm_w_enc = _cpu_flop_count(w_mod.model.encoder, input_features=torch.zeros(1, 80, 100))
   ir_w_enc = trace_model(whisper_dict, component="encoder", fold_layers=True, dtype="float32")
@@ -284,11 +289,13 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
   (pipe_dir / "vae").mkdir(parents=True)
   (pipe_dir / "transformer").mkdir(parents=True)
   (pipe_dir / "model_index.json").write_text(
-    json.dumps({
-      "_class_name": "FluxPipeline",
-      "transformer": ["diffusers", "FluxTransformer2DModel"],
-      "vae": ["diffusers", "AutoencoderKL"],
-    }),
+    json.dumps(
+      {
+        "_class_name": "FluxPipeline",
+        "transformer": ["diffusers", "FluxTransformer2DModel"],
+        "vae": ["diffusers", "AutoencoderKL"],
+      }
+    ),
     encoding="utf-8",
   )
   vae_cfg = {
@@ -320,9 +327,7 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
 
   vae = AutoencoderKL.from_config(vae_cfg).eval()
   ir_ve = trace_model(pipe_dir, component="vae_encoder", height=64, width=64, dtype="float32")
-  fm_ve = _cpu_flop_count(
-    lambda x: vae.encode(x).latent_dist.parameters, torch.zeros(1, 3, 64, 64)
-  )
+  fm_ve = _cpu_flop_count(lambda x: vae.encode(x).latent_dist.parameters, torch.zeros(1, 3, 64, 64))
   assert ir_ve.summary.full_flops == fm_ve
 
   ir_vd = trace_model(pipe_dir, component="vae_decoder", height=64, width=64, dtype="float32")
@@ -330,10 +335,22 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
   assert ir_vd.summary.full_flops == fm_vd
 
   ir_tx_folded = trace_model(
-    pipe_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=True, dtype="float32"
+    pipe_dir,
+    component="transformer",
+    seq_len=8,
+    height=128,
+    width=128,
+    fold_layers=True,
+    dtype="float32",
   )
   ir_tx_unfolded = trace_model(
-    pipe_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=False, dtype="float32"
+    pipe_dir,
+    component="transformer",
+    seq_len=8,
+    height=128,
+    width=128,
+    fold_layers=False,
+    dtype="float32",
   )
   assert ir_tx_folded.summary.full_flops == ir_tx_unfolded.summary.full_flops
 
@@ -399,9 +416,7 @@ def test_moe_batched_mm_vs_sparse_active_flops_calibration() -> None:
   fm_batched = _cpu_flop_count(batched_mod, input_ids=ids, use_cache=False)
   fm_sparse = _cpu_flop_count(sparse_mod, input_ids=ids, use_cache=False)
 
-  ir_mod = trace_model(
-    moe_dict, mode="prefill", seq_len=seq_len, fold_layers=True, dtype="float32"
-  )
+  ir_mod = trace_model(moe_dict, mode="prefill", seq_len=seq_len, fold_layers=True, dtype="float32")
   ir_aten = trace_model(
     moe_dict,
     mode="prefill",
@@ -447,9 +462,7 @@ def test_moe_batched_mm_vs_sparse_active_flops_calibration() -> None:
     ds_cfg, attn_implementation="sdpa", experts_implementation="batched_mm"
   ).eval()
   fm_ds = _cpu_flop_count(ds_mod, input_ids=ids, use_cache=False)
-  ir_ds = trace_model(
-    ds_dict, mode="prefill", seq_len=seq_len, fold_layers=True, dtype="float32"
-  )
+  ir_ds = trace_model(ds_dict, mode="prefill", seq_len=seq_len, fold_layers=True, dtype="float32")
   assert ir_ds.summary.full_flops == fm_ds
 
 
@@ -512,10 +525,12 @@ def test_unfolded_full_param_count_tied_weights_and_lora(tmp_path: Path) -> None
   flux_dir = tmp_path / "flux_params"
   (flux_dir / "transformer").mkdir(parents=True)
   (flux_dir / "model_index.json").write_text(
-    json.dumps({
-      "_class_name": "FluxPipeline",
-      "transformer": ["diffusers", "FluxTransformer2DModel"],
-    }),
+    json.dumps(
+      {
+        "_class_name": "FluxPipeline",
+        "transformer": ["diffusers", "FluxTransformer2DModel"],
+      }
+    ),
     encoding="utf-8",
   )
   tx_cfg = {
@@ -534,7 +549,9 @@ def test_unfolded_full_param_count_tied_weights_and_lora(tmp_path: Path) -> None
   (flux_dir / "transformer" / "config.json").write_text(json.dumps(tx_cfg), encoding="utf-8")
   with torch.device("meta"):
     tx_mod = FluxTransformer2DModel.from_config(tx_cfg)
-  ir_tx = trace_model(flux_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=True)
+  ir_tx = trace_model(
+    flux_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=True
+  )
   assert ir_tx.summary.full_param_count == _unique_param_count(tx_mod)
 
   # PEFT/LoRA trainable parameter formula parity (with rank_pattern + DoRA magnitude vector).
@@ -544,14 +561,16 @@ def test_unfolded_full_param_count_tied_weights_and_lora(tmp_path: Path) -> None
   adapter_dir.mkdir()
   (base_dir / "config.json").write_text(untied_cfg.to_json_string(), encoding="utf-8")
   (adapter_dir / "adapter_config.json").write_text(
-    json.dumps({
-      "peft_type": "LORA",
-      "r": 8,
-      "lora_alpha": 16,
-      "use_dora": True,
-      "target_modules": ["q_proj", "v_proj"],
-      "rank_pattern": {"v_proj": 4},
-    }),
+    json.dumps(
+      {
+        "peft_type": "LORA",
+        "r": 8,
+        "lora_alpha": 16,
+        "use_dora": True,
+        "target_modules": ["q_proj", "v_proj"],
+        "rank_pattern": {"v_proj": 4},
+      }
+    ),
     encoding="utf-8",
   )
   ir_lora = trace_model(adapter_dir, base_model=base_dir, fold_layers=True)
@@ -598,17 +617,19 @@ def test_rust_cli_matches_python_cli_output_parity(tmp_path: Path) -> None:
   qwen_repo = tmp_path / "qwen_repo"
   qwen_repo.mkdir()
   (qwen_repo / "config.json").write_text(
-    json.dumps({
-      "model_type": "qwen2",
-      "architectures": ["Qwen2ForCausalLM"],
-      "hidden_size": 128,
-      "intermediate_size": 256,
-      "num_hidden_layers": 2,
-      "num_attention_heads": 4,
-      "num_key_value_heads": 2,
-      "vocab_size": 512,
-      "torch_dtype": "bfloat16",
-    }),
+    json.dumps(
+      {
+        "model_type": "qwen2",
+        "architectures": ["Qwen2ForCausalLM"],
+        "hidden_size": 128,
+        "intermediate_size": 256,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "vocab_size": 512,
+        "torch_dtype": "bfloat16",
+      }
+    ),
     encoding="utf-8",
   )
   _write_stub_safetensors(
@@ -649,24 +670,26 @@ def test_rust_cli_matches_python_cli_output_parity(tmp_path: Path) -> None:
   whisper_repo = tmp_path / "whisper_repo"
   whisper_repo.mkdir()
   (whisper_repo / "config.json").write_text(
-    json.dumps({
-      "model_type": "whisper",
-      "architectures": ["WhisperForConditionalGeneration"],
-      "d_model": 64,
-      "encoder_layers": 2,
-      "decoder_layers": 2,
-      "encoder_attention_heads": 4,
-      "decoder_attention_heads": 4,
-      "encoder_ffn_dim": 128,
-      "decoder_ffn_dim": 128,
-      "num_mel_bins": 80,
-      "max_source_positions": 50,
-      "vocab_size": 256,
-      "pad_token_id": 0,
-      "bos_token_id": 1,
-      "eos_token_id": 2,
-      "decoder_start_token_id": 1,
-    }),
+    json.dumps(
+      {
+        "model_type": "whisper",
+        "architectures": ["WhisperForConditionalGeneration"],
+        "d_model": 64,
+        "encoder_layers": 2,
+        "decoder_layers": 2,
+        "encoder_attention_heads": 4,
+        "decoder_attention_heads": 4,
+        "encoder_ffn_dim": 128,
+        "decoder_ffn_dim": 128,
+        "num_mel_bins": 80,
+        "max_source_positions": 50,
+        "vocab_size": 256,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "decoder_start_token_id": 1,
+      }
+    ),
     encoding="utf-8",
   )
   py_w = tmp_path / "py_whisper"
@@ -783,9 +806,7 @@ def test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode() -> None:
     dtype="float32",
   )
   mamba2_mod = Mamba2ForCausalLM(mamba2_cfg).eval().requires_grad_(False)
-  mamba2_ir = trace_model(
-    mamba2_cfg, seq_len=8, granularity="aten", dtype="float32", enrich=False
-  )
+  mamba2_ir = trace_model(mamba2_cfg, seq_len=8, granularity="aten", dtype="float32", enrich=False)
   mamba2_ir_mod = trace_model(
     mamba2_cfg, seq_len=8, granularity="module", dtype="float32", enrich=False
   )
@@ -879,10 +900,19 @@ def test_calibrate_script_locks_v013_metrics_and_strict_export() -> None:
     {"id": "hf_g", "suite": "gated", "modality": "diffusion"},
     {"id": "ms_1", "suite": "modelscope", "modality": "diffusion"},
   ]
-  assert [c["id"] for c in cal.select_cases(sample_cases, suite="smoke", modalities=None, case_ids=None)] == ["hf_s"]
-  assert [c["id"] for c in cal.select_cases(sample_cases, suite="full", modalities=None, case_ids=None)] == ["hf_s", "hf_f"]
-  assert [c["id"] for c in cal.select_cases(sample_cases, suite="modelscope", modalities=None, case_ids=None)] == ["ms_1"]
-  assert [c["id"] for c in cal.select_cases(sample_cases, suite="all", modalities=None, case_ids=None)] == [
+  assert [
+    c["id"] for c in cal.select_cases(sample_cases, suite="smoke", modalities=None, case_ids=None)
+  ] == ["hf_s"]
+  assert [
+    c["id"] for c in cal.select_cases(sample_cases, suite="full", modalities=None, case_ids=None)
+  ] == ["hf_s", "hf_f"]
+  assert [
+    c["id"]
+    for c in cal.select_cases(sample_cases, suite="modelscope", modalities=None, case_ids=None)
+  ] == ["ms_1"]
+  assert [
+    c["id"] for c in cal.select_cases(sample_cases, suite="all", modalities=None, case_ids=None)
+  ] == [
     "hf_s",
     "hf_f",
     "hf_g",
@@ -921,11 +951,23 @@ def test_calibrate_script_token_detection_and_unapproved_gated_skip(
     )
 
   monkeypatch.setattr(cal, "run_cli", _fake_403)
-  uncaptured = {"id": "g1", "repo": "org/gated", "modality": "diffusion", "suite": "gated", "baseline": None}
+  uncaptured = {
+    "id": "g1",
+    "repo": "org/gated",
+    "modality": "diffusion",
+    "suite": "gated",
+    "baseline": None,
+  }
   row_skip = cal.run_case(Path("/bin/true"), uncaptured, update_baseline=False, timeout=10.0)
   assert row_skip["status"] == "SKIP"
 
-  locked = {"id": "g2", "repo": "org/gated", "modality": "diffusion", "suite": "gated", "baseline": {"text:prefill": {}}}
+  locked = {
+    "id": "g2",
+    "repo": "org/gated",
+    "modality": "diffusion",
+    "suite": "gated",
+    "baseline": {"text:prefill": {}},
+  }
   row_fail = cal.run_case(Path("/bin/true"), locked, update_baseline=False, timeout=10.0)
   assert row_fail["status"] == "FAIL"
 
@@ -992,17 +1034,25 @@ def test_calibrate_script_retries_transient_errors_and_enforces_strict_weights(
     if args[0] == "inspect":
       assert "--atlas-summary" in args
       return subprocess.CompletedProcess(
-        args=args, returncode=0, stdout=json.dumps({"graphs": ok_manifest["graphs"]}), stderr="",
+        args=args,
+        returncode=0,
+        stdout=json.dumps({"graphs": ok_manifest["graphs"]}),
+        stderr="",
       )
     if args[0] == "validate":
       seen_validate_args.append(list(args))
       return subprocess.CompletedProcess(
         args=args,
         returncode=0,
-        stdout=json.dumps({
-          "valid": True, "has_dynamic_dims": False, "model_id": "org/flaky",
-          "component": "text", "mode": "prefill",
-        }),
+        stdout=json.dumps(
+          {
+            "valid": True,
+            "has_dynamic_dims": False,
+            "model_id": "org/flaky",
+            "component": "text",
+            "mode": "prefill",
+          }
+        ),
         stderr="",
       )
     extract_calls += 1
@@ -1203,8 +1253,12 @@ def test_all_estimate_op_flops_branches_against_flop_counter_mode() -> None:
     meta_inputs = tuple(torch.empty_like(t, device="meta") for t in inputs)
     ir_mod = trace_nn_module(meta_mod, meta_inputs, model_id=name, granularity="module")
     ir_aten = trace_nn_module(meta_mod, meta_inputs, model_id=name, granularity="aten")
-    assert ir_mod.summary.full_flops == expected, f"{name} (module): {ir_mod.summary.full_flops} != {expected}"
-    assert ir_aten.summary.full_flops == expected, f"{name} (aten): {ir_aten.summary.full_flops} != {expected}"
+    assert ir_mod.summary.full_flops == expected, (
+      f"{name} (module): {ir_mod.summary.full_flops} != {expected}"
+    )
+    assert ir_aten.summary.full_flops == expected, (
+      f"{name} (aten): {ir_aten.summary.full_flops} != {expected}"
+    )
 
   # Vector-dot / matrix-vector matmul forms are omitted by FlopCounterMode (dot/mv); verify analytic 2*MACs.
   for name, a_shape, b_shape, expected in (
@@ -1277,18 +1331,20 @@ def test_sweep_transformers_subprocess_and_fold_parity(tmp_path: Path) -> None:
   sweep = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(sweep)
 
-  parsed = sweep.parse_args([
-    "--family",
-    "vision",
-    "--subprocess",
-    "--workers",
-    "2",
-    "--check-fold-parity",
-    "--parity-max-layers",
-    "16",
-    "--limit",
-    "2",
-  ])
+  parsed = sweep.parse_args(
+    [
+      "--family",
+      "vision",
+      "--subprocess",
+      "--workers",
+      "2",
+      "--check-fold-parity",
+      "--parity-max-layers",
+      "16",
+      "--limit",
+      "2",
+    ]
+  )
   assert parsed.subprocess is True
   assert parsed.workers == 2
   assert parsed.check_fold_parity is True
@@ -1297,24 +1353,26 @@ def test_sweep_transformers_subprocess_and_fold_parity(tmp_path: Path) -> None:
   # Run 2 real lightweight vision archs end-to-end in isolated child processes with fold parity.
   out_json = tmp_path / "sweep.json"
   out_md = tmp_path / "sweep.md"
-  rc = sweep.main([
-    "--family",
-    "vision",
-    "--granularity",
-    "module",
-    "--subprocess",
-    "--workers",
-    "2",
-    "--check-fold-parity",
-    "--parity-max-layers",
-    "12",
-    "--limit",
-    "2",
-    "--report-json",
-    str(out_json),
-    "--report-md",
-    str(out_md),
-  ])
+  rc = sweep.main(
+    [
+      "--family",
+      "vision",
+      "--granularity",
+      "module",
+      "--subprocess",
+      "--workers",
+      "2",
+      "--check-fold-parity",
+      "--parity-max-layers",
+      "12",
+      "--limit",
+      "2",
+      "--report-json",
+      str(out_json),
+      "--report-md",
+      str(out_md),
+    ]
+  )
   assert rc == 0
   report = json.loads(out_json.read_text(encoding="utf-8"))
   summary = report["summary"]
@@ -1437,9 +1495,9 @@ def test_offline_real_style_config_fixtures_fold_parity_and_invariants() -> None
       assert ir_folded.trace.export_strategy == "export_non_strict", f"{fname}:{mode}"
       assert not any(-1 in t.shape for n in ir_folded.nodes for t in n.outputs), f"{fname}:{mode}"
       assert ir_folded.layer_folding.folded is True, f"{fname}:{mode} expected layer folding"
-      assert (
-        ir_folded.summary.full_param_count == ir_unfolded.summary.full_param_count
-      ), f"{fname}:{mode} param drift"
+      assert ir_folded.summary.full_param_count == ir_unfolded.summary.full_param_count, (
+        f"{fname}:{mode} param drift"
+      )
       assert ir_folded.summary.full_flops == ir_unfolded.summary.full_flops, (
         f"{fname}:{mode} flops drift"
       )
@@ -1453,7 +1511,3 @@ def test_offline_real_style_config_fixtures_fold_parity_and_invariants() -> None
       ), f"{fname}:{mode} repeat_count FLOPs conservation"
       if mode == "decode":
         assert ir_folded.summary.kv_cache is not None, f"{fname}:decode missing kv_cache"
-
-
-
-

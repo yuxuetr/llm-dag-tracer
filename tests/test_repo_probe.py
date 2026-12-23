@@ -362,11 +362,13 @@ def test_classify_repo_kinds_and_diffusers_components(tmp_path: Path) -> None:
   diff_dir = tmp_path / "flux_mock"
   diff_dir.mkdir()
   (diff_dir / "model_index.json").write_text(
-    json.dumps({
-      "_class_name": "FluxPipeline",
-      "transformer": ["diffusers", "FluxTransformer2DModel"],
-      "vae": ["diffusers", "AutoencoderKL"],
-    }),
+    json.dumps(
+      {
+        "_class_name": "FluxPipeline",
+        "transformer": ["diffusers", "FluxTransformer2DModel"],
+        "vae": ["diffusers", "AutoencoderKL"],
+      }
+    ),
     encoding="utf-8",
   )
   probe = probe_repository(diff_dir)
@@ -410,22 +412,39 @@ def test_untied_qwen3_head_and_k_projection_require_direct_evidence(tmp_path: Pa
 def test_packed_and_transposed_checkpoint_layouts_are_scoped(tmp_path: Path) -> None:
   from llm_dag_tracer.schema import WeightSpec
 
-  cfg = Qwen2Config(hidden_size=32, num_hidden_layers=1, num_attention_heads=2,
-                    num_key_value_heads=1, intermediate_size=64, vocab_size=64)
+  cfg = Qwen2Config(
+    hidden_size=32,
+    num_hidden_layers=1,
+    num_attention_heads=2,
+    num_key_value_heads=1,
+    intermediate_size=64,
+    vocab_size=64,
+  )
   ir = trace_model(cfg, seq_len=8, enrich=False)
   (tmp_path / "config.json").write_text(cfg.to_json_string())
   ir.model.model_type = "qwen3_vl_moe_text"
   key = "model.layers.0.mlp.experts.gate_up_proj"
   ir.weights = [
-    WeightSpec(id="w0", fqn=key, kind="param", shape=[4, 128, 32], dtype="bfloat16",
-               numel=16384, bytes=32768),
-    WeightSpec(id="w1", fqn="q_proj.weight", kind="param", shape=[32, 32], dtype="bfloat16",
-               numel=1024, bytes=2048),
+    WeightSpec(
+      id="w0", fqn=key, kind="param", shape=[4, 128, 32], dtype="bfloat16", numel=16384, bytes=32768
+    ),
+    WeightSpec(
+      id="w1",
+      fqn="q_proj.weight",
+      kind="param",
+      shape=[32, 32],
+      dtype="bfloat16",
+      numel=1024,
+      bytes=2048,
+    ),
   ]
-  _write_fake_safetensors(tmp_path / "model.safetensors", {
-    key: ("BF16", [4, 32, 128], 32768),
-    "q_proj.qweight": ("I32", [4, 32], 512),
-  })
+  _write_fake_safetensors(
+    tmp_path / "model.safetensors",
+    {
+      key: ("BF16", [4, 32, 128], 32768),
+      "q_proj.qweight": ("I32", [4, 32], 512),
+    },
+  )
   audit, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
   assert audit is not None and audit.coverage is not None
   assert audit.fused_or_packed_traced_weights == 2
@@ -558,11 +577,13 @@ def test_sharded_safetensors_folded_layer_remap_moe_unstacked_and_mtp_extra(
   weight_map = {k: "model-00001-of-00002.safetensors" for k in shard1}
   weight_map.update({k: "model-00002-of-00002.safetensors" for k in shard2})
   (tmp_path / "model.safetensors.index.json").write_text(
-    json.dumps({
-      # Intentionally inflated like real DeepSeek-V3 index.json to verify we prefer data_offsets.
-      "metadata": {"total_size": 999_999_999},
-      "weight_map": weight_map,
-    }),
+    json.dumps(
+      {
+        # Intentionally inflated like real DeepSeek-V3 index.json to verify we prefer data_offsets.
+        "metadata": {"total_size": 999_999_999},
+        "weight_map": weight_map,
+      }
+    ),
     encoding="utf-8",
   )
 
@@ -604,14 +625,16 @@ def test_p1_auxiliary_metadata_parsers_and_sentinel_sanitization() -> None:
   assert pre.patch_size == 14
   assert pre.merge_size == 2
 
-  gen = parse_generation_info({
-    "do_sample": True,
-    "temperature": 0.7,
-    "top_p": 0.8,
-    "top_k": 20,
-    "bos_token_id": 151643,
-    "eos_token_id": [151645, 151643],
-  })
+  gen = parse_generation_info(
+    {
+      "do_sample": True,
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "bos_token_id": 151643,
+      "eos_token_id": [151645, 151643],
+    }
+  )
   assert gen.bos_token_id == [151643]
   assert gen.eos_token_id == [151645, 151643]
   assert gen.temperature == 0.7
@@ -657,7 +680,9 @@ def test_enrich_graph_ir_local_dir_and_corrupt_file_warning_fallback(
   )
   (tmp_path / "tokenizer_config.json").write_text("{not valid json", encoding="utf-8")
   (tmp_path / "preprocessor_config.json").write_text(
-    json.dumps({"image_processor_type": "SiglipImageProcessor", "size": {"height": 384, "width": 384}}),
+    json.dumps(
+      {"image_processor_type": "SiglipImageProcessor", "size": {"height": 384, "width": 384}}
+    ),
     encoding="utf-8",
   )
 
@@ -697,17 +722,19 @@ def test_peft_lora_adapter_chaining_node_annotations_and_dora(
   adapter_dir = tmp_path / "lora_qwen"
   adapter_dir.mkdir()
   (adapter_dir / "adapter_config.json").write_text(
-    json.dumps({
-      "peft_type": "LORA",
-      "base_model_name_or_path": str(base_dir),
-      "task_type": "CAUSAL_LM",
-      "r": 8,
-      "lora_alpha": 16,
-      "lora_dropout": 0.05,
-      "target_modules": ["q_proj", "v_proj"],
-      "rank_pattern": {"v_proj": 4},
-      "use_dora": True,
-    }),
+    json.dumps(
+      {
+        "peft_type": "LORA",
+        "base_model_name_or_path": str(base_dir),
+        "task_type": "CAUSAL_LM",
+        "r": 8,
+        "lora_alpha": 16,
+        "lora_dropout": 0.05,
+        "target_modules": ["q_proj", "v_proj"],
+        "rank_pattern": {"v_proj": 4},
+        "use_dora": True,
+      }
+    ),
     encoding="utf-8",
   )
   _write_fake_safetensors(
@@ -754,13 +781,15 @@ def test_peft_lora_adapter_chaining_node_annotations_and_dora(
   orphan_dir = tmp_path / "lora_orphan"
   orphan_dir.mkdir()
   (orphan_dir / "adapter_config.json").write_text(
-    json.dumps({
-      "peft_type": "LORA",
-      "r": 16,
-      "lora_alpha": 16,
-      "target_modules": "all-linear",
-      "exclude_modules": ["down_proj"],
-    }),
+    json.dumps(
+      {
+        "peft_type": "LORA",
+        "r": 16,
+        "lora_alpha": 16,
+        "target_modules": "all-linear",
+        "exclude_modules": ["down_proj"],
+      }
+    ),
     encoding="utf-8",
   )
   with pytest.raises(ValueError, match="base_model_name_or_path"):
@@ -967,7 +996,9 @@ def test_remote_no_enrich_dispatches_non_transformers_repos(
     raise AssertionError("enrich_graph_ir must not be called when enrich=False")
 
   def _forbid_adapter_info(*_args: object, **_kwargs: object) -> object:
-    raise AssertionError("load_adapter_info (and safetensors header read) must not run when enrich=False")
+    raise AssertionError(
+      "load_adapter_info (and safetensors header read) must not run when enrich=False"
+    )
 
   monkeypatch.setattr(tracer_mod, "enrich_graph_ir", _forbid_enrich)
   monkeypatch.setattr(tracer_mod, "load_adapter_info", _forbid_adapter_info)
@@ -1015,7 +1046,9 @@ def test_remote_no_enrich_dispatches_non_transformers_repos(
       return replace(real_probe(source, timeout=timeout), revision="a" * 40)
     return real_probe(source, timeout=timeout)
 
-  def _fake_read_json(probe: RepoProbeResult, filename: str, *, timeout: float = 15.0) -> dict[str, object] | None:
+  def _fake_read_json(
+    probe: RepoProbeResult, filename: str, *, timeout: float = 15.0
+  ) -> dict[str, object] | None:
     read_files.append(f"{probe.source}:{filename}")
     if probe.source == "remote-org/mock-lora" and filename == "adapter_config.json":
       return {"peft_type": "LORA", "base_model_name_or_path": str(base_dir)}
@@ -1061,7 +1094,9 @@ def test_remote_no_enrich_dispatches_non_transformers_repos(
 
   # 5. Co-located adapter_config.json + preprocessor_config.json on transformers repo stay untouched when enrich=False.
   (base_dir / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}), encoding="utf-8")
-  (base_dir / "preprocessor_config.json").write_text(json.dumps({"sampling_rate": 16000}), encoding="utf-8")
+  (base_dir / "preprocessor_config.json").write_text(
+    json.dumps({"sampling_rate": 16000}), encoding="utf-8"
+  )
   ir_coloc = trace_model(base_dir, component="auto", seq_len=4, enrich=False)
   assert ir_coloc.enrichment is None
   assert not any("preprocessor_config.json" in item for item in read_files)
@@ -1091,9 +1126,10 @@ def test_modelscope_source_parsing_probe_range_read_and_missing_model_type(
   assert rp.parse_modelscope_source(
     "https://modelscope.cn/models/Qwen/Qwen3-8B/files?foo=1#bar"
   ) == ("Qwen/Qwen3-8B", "master")
-  assert rp.parse_modelscope_source(
-    "https://www.modelscope.cn/models/org/repo/tree/v2.1"
-  ) == ("org/repo", "v2.1")
+  assert rp.parse_modelscope_source("https://www.modelscope.cn/models/org/repo/tree/v2.1") == (
+    "org/repo",
+    "v2.1",
+  )
   assert rp.parse_modelscope_source(
     "https://www.modelscope.cn/models/org/repo/file/view/dev/config.json"
   ) == ("org/repo", "dev")
@@ -1107,19 +1143,21 @@ def test_modelscope_source_parsing_probe_range_read_and_missing_model_type(
   assert rp.parse_modelscope_source("modelscope:../escape") is None
 
   # Build a tiny framed safetensors header (zero payload bytes required for Range reads).
-  sf_header = json.dumps({
-    "__metadata__": {"format": "pt"},
-    "model.embed_tokens.weight": {
-      "dtype": "BF16",
-      "shape": [128, 32],
-      "data_offsets": [0, 8192],
-    },
-    "lm_head.weight": {
-      "dtype": "BF16",
-      "shape": [128, 32],
-      "data_offsets": [8192, 16384],
-    },
-  }).encode("utf-8")
+  sf_header = json.dumps(
+    {
+      "__metadata__": {"format": "pt"},
+      "model.embed_tokens.weight": {
+        "dtype": "BF16",
+        "shape": [128, 32],
+        "data_offsets": [0, 8192],
+      },
+      "lm_head.weight": {
+        "dtype": "BF16",
+        "shape": [128, 32],
+        "data_offsets": [8192, 16384],
+      },
+    }
+  ).encode("utf-8")
   sf_prefix = struct.pack("<Q", len(sf_header)) + sf_header
 
   mini_cfg = {
@@ -1140,37 +1178,49 @@ def test_modelscope_source_parsing_probe_range_read_and_missing_model_type(
   ) -> bytes:
     _ = timeout
     if "api/v1/models/org/ms-qwen/repo/files" in url:
-      return json.dumps({
-        "Data": {
-          "Files": [
-            {"Name": "config.json", "Path": "config.json", "Type": "blob"},
-            {"Name": "tokenizer_config.json", "Path": "tokenizer_config.json", "Type": "blob"},
-            {"Name": "model.safetensors", "Path": "model.safetensors", "Type": "blob"},
-          ]
+      return json.dumps(
+        {
+          "Data": {
+            "Files": [
+              {"Name": "config.json", "Path": "config.json", "Type": "blob"},
+              {"Name": "tokenizer_config.json", "Path": "tokenizer_config.json", "Type": "blob"},
+              {"Name": "model.safetensors", "Path": "model.safetensors", "Type": "blob"},
+            ]
+          }
         }
-      }).encode("utf-8")
+      ).encode("utf-8")
     if "api/v1/models/org/ms-diff/repo/files" in url:
       if "Root=transformer" in url:
-        return json.dumps({
-          "Data": {"Files": [{"Name": "config.json", "Path": "transformer/config.json", "Type": "blob"}]}
-        }).encode("utf-8")
-      return json.dumps({
-        "Data": {
-          "Files": [
-            {"Name": "model_index.json", "Path": "model_index.json", "Type": "blob"},
-            {"Name": "transformer", "Path": "transformer", "Type": "tree"},
-          ]
+        return json.dumps(
+          {
+            "Data": {
+              "Files": [{"Name": "config.json", "Path": "transformer/config.json", "Type": "blob"}]
+            }
+          }
+        ).encode("utf-8")
+      return json.dumps(
+        {
+          "Data": {
+            "Files": [
+              {"Name": "model_index.json", "Path": "model_index.json", "Type": "blob"},
+              {"Name": "transformer", "Path": "transformer", "Type": "tree"},
+            ]
+          }
         }
-      }).encode("utf-8")
+      ).encode("utf-8")
     if url.endswith("/org/ms-diff/resolve/master/model_index.json"):
-      return json.dumps({
-        "_class_name": "FluxPipeline",
-        "transformer": ["diffusers", "FluxTransformer2DModel"],
-      }).encode("utf-8")
+      return json.dumps(
+        {
+          "_class_name": "FluxPipeline",
+          "transformer": ["diffusers", "FluxTransformer2DModel"],
+        }
+      ).encode("utf-8")
     if url.endswith("/org/ms-qwen/resolve/master/config.json"):
       return json.dumps(mini_cfg).encode("utf-8")
     if url.endswith("/org/ms-qwen/resolve/master/tokenizer_config.json"):
-      return json.dumps({"tokenizer_class": "Qwen2TokenizerFast", "model_max_length": 4096}).encode("utf-8")
+      return json.dumps({"tokenizer_class": "Qwen2TokenizerFast", "model_max_length": 4096}).encode(
+        "utf-8"
+      )
     if url.endswith("/org/ms-qwen/resolve/master/model.safetensors"):
       rng = (headers or {}).get("Range", "")
       range_calls.append(rng)
@@ -1286,7 +1336,14 @@ def test_hub_token_env_resolution_and_auth_headers(
   def _fake_from_pretrained(source: str, **kwargs: object) -> object:
     _ = source
     seen_autoconfig_tokens.append(kwargs.get("token"))
-    return Qwen2Config(hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2, vocab_size=64)
+    return Qwen2Config(
+      hidden_size=16,
+      intermediate_size=32,
+      num_hidden_layers=1,
+      num_attention_heads=2,
+      num_key_value_heads=2,
+      vocab_size=64,
+    )
 
   monkeypatch.setattr(ml.AutoConfig, "from_pretrained", staticmethod(_fake_from_pretrained))
   cfg, model_id = ml.load_config("org/gated-demo")
@@ -1296,14 +1353,24 @@ def test_hub_token_env_resolution_and_auth_headers(
 
   # Verify ModelScope Authorization Bearer header is attached and merged with Range headers.
   seen_ms_headers: list[dict[str, str] | None] = []
-  sf_header = json.dumps({"w": {"dtype": "BF16", "shape": [2], "data_offsets": [0, 4]}}).encode("utf-8")
+  sf_header = json.dumps({"w": {"dtype": "BF16", "shape": [2], "data_offsets": [0, 4]}}).encode(
+    "utf-8"
+  )
   sf_prefix = struct.pack("<Q", len(sf_header)) + sf_header
 
-  def _fake_ms_get(url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0) -> bytes:
+  def _fake_ms_get(
+    url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0
+  ) -> bytes:
     _ = timeout
     seen_ms_headers.append(headers)
     if "repo/files" in url:
-      return json.dumps({"Data": {"Files": [{"Name": "model.safetensors", "Path": "model.safetensors", "Type": "blob"}]}}).encode("utf-8")
+      return json.dumps(
+        {
+          "Data": {
+            "Files": [{"Name": "model.safetensors", "Path": "model.safetensors", "Type": "blob"}]
+          }
+        }
+      ).encode("utf-8")
     rng = (headers or {}).get("Range", "")
     start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
     return sf_prefix[int(start_s) : int(end_s) + 1]
@@ -1386,9 +1453,13 @@ def test_legacy_florence2_vendored_safetensors_audit_zero_missing() -> None:
     "model.transformer.blocks.0.norm1.weight",
   ]
   ir = GraphIR(
-    model=ModelMetadata(model_id="lerobot/xvla-demo", model_type="lerobot_xvla", component="policy", dtype="float32"),
+    model=ModelMetadata(
+      model_id="lerobot/xvla-demo", model_type="lerobot_xvla", component="policy", dtype="float32"
+    ),
     trace=TraceConfig(mode="prefill", granularity="module", export_strategy="export_non_strict"),
-    layer_folding=LayerFoldingInfo(folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]),
+    layer_folding=LayerFoldingInfo(
+      folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
+    ),
     weights=[
       WeightSpec(id=f"w{i}", fqn=f, shape=[4, 4], dtype="float32", numel=16, bytes=64, kind="param")
       for i, f in enumerate(traced_fqns)
@@ -1403,7 +1474,10 @@ def test_legacy_florence2_vendored_safetensors_audit_zero_missing() -> None:
       full_param_bytes=len(traced_fqns) * 64,
     ),
   )
-  tensors = {k: _RawTensorHeader(dtype="float32", shape=[4, 4], nbytes=64, shard="model.safetensors") for k in ckpt_keys}
+  tensors = {
+    k: _RawTensorHeader(dtype="float32", shape=[4, 4], nbytes=64, shard="model.safetensors")
+    for k in ckpt_keys
+  }
   raw = _RawSafetensorsData(
     sharded=False,
     num_shards=1,
@@ -1458,7 +1532,9 @@ def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
   for w in ref_ir.weights:
     if w.kind != "param" or w.fqn == "lm_head.weight":
       continue
-    shard_name = "model-00001-of-00010.safetensors" if "embed" in w.fqn else "model-00002-of-00010.safetensors"
+    shard_name = (
+      "model-00001-of-00010.safetensors" if "embed" in w.fqn else "model-00002-of-00010.safetensors"
+    )
     shard_specs[shard_name][w.fqn] = ("BF16", list(w.shape), w.numel * 2)
     weight_map[w.fqn] = shard_name
   # Put unreferenced layer 1 weights in shards 3..10 so shards 3..9 stay unparsed under all_shards=False.
@@ -1481,10 +1557,12 @@ def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
     "config.json": qwen_cfg.to_json_string().encode("utf-8"),
     "tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2TokenizerFast"}).encode("utf-8"),
     "generation_config.json": json.dumps({"do_sample": True, "temperature": 0.6}).encode("utf-8"),
-    "model.safetensors.index.json": json.dumps({
-      "metadata": {"total_size": 123456},
-      "weight_map": weight_map,
-    }).encode("utf-8"),
+    "model.safetensors.index.json": json.dumps(
+      {
+        "metadata": {"total_size": 123456},
+        "weight_map": weight_map,
+      }
+    ).encode("utf-8"),
   }
   for sname, specs in shard_specs.items():
     remote_blobs[sname] = _make_sf_header_bytes(specs)
@@ -1493,7 +1571,9 @@ def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
   json_fetches: dict[str, int] = {}
   shard_range_fetches: dict[str, int] = {}
 
-  def _fake_ms_list(repo_id: str, revision: str = "master", *, timeout: float = 15.0) -> frozenset[str]:
+  def _fake_ms_list(
+    repo_id: str, revision: str = "master", *, timeout: float = 15.0
+  ) -> frozenset[str]:
     nonlocal list_calls
     _ = (repo_id, revision, timeout)
     list_calls += 1
@@ -1567,9 +1647,7 @@ def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
     num_heads=4,
   )
   (t5_dir / "config.json").write_text(t5_cfg.to_json_string(), encoding="utf-8")
-  (t5_dir / "generation_config.json").write_text(
-    json.dumps({"temperature": 0.5}), encoding="utf-8"
-  )
+  (t5_dir / "generation_config.json").write_text(json.dumps({"temperature": 0.5}), encoding="utf-8")
   _write_fake_safetensors(
     t5_dir / "model.safetensors",
     {"shared.weight": ("F32", [256, 64], 256 * 64 * 4)},
@@ -1585,9 +1663,7 @@ def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
     local_sf_loads += 1
     return orig_read_local_sf(path)
 
-  def _counting_probe_uncached(
-    source: str | Path, *, timeout: float = 15.0
-  ) -> rp.RepoProbeResult:
+  def _counting_probe_uncached(source: str | Path, *, timeout: float = 15.0) -> rp.RepoProbeResult:
     nonlocal probe_uncached_calls
     probe_uncached_calls += 1
     return orig_probe_uncached(source, timeout=timeout)
@@ -1600,9 +1676,7 @@ def test_repo_session_cache_deduplicates_multi_mode_and_multi_component_io(
   assert local_sf_loads == 1
 
   # 3. Zero global stale state: modifying generation_config.json between standalone calls is observed.
-  (t5_dir / "generation_config.json").write_text(
-    json.dumps({"temperature": 0.9}), encoding="utf-8"
-  )
+  (t5_dir / "generation_config.json").write_text(json.dumps({"temperature": 0.9}), encoding="utf-8")
   ir_after = extract_graph(t5_dir, component="text_encoder", seq_len=4, enrich=True)
   assert ir_after.enrichment is not None
   assert ir_after.enrichment.generation is not None
@@ -1656,14 +1730,16 @@ def test_probe_repository_report_covers_all_repo_kinds(tmp_path: Path) -> None:
     },
   )
   (tf_dir / "model.safetensors.index.json").write_text(
-    json.dumps({
-      "metadata": {"total_size": 999_999},
-      "weight_map": {
-        "model.embed_tokens.weight": "model-00001-of-00002.safetensors",
-        "model.layers.0.self_attn.q_proj.weight": "model-00002-of-00002.safetensors",
-        "model.layers.0.self_attn.q_proj.weight_scale_inv": "model-00002-of-00002.safetensors",
-      },
-    }),
+    json.dumps(
+      {
+        "metadata": {"total_size": 999_999},
+        "weight_map": {
+          "model.embed_tokens.weight": "model-00001-of-00002.safetensors",
+          "model.layers.0.self_attn.q_proj.weight": "model-00002-of-00002.safetensors",
+          "model.layers.0.self_attn.q_proj.weight_scale_inv": "model-00002-of-00002.safetensors",
+        },
+      }
+    ),
     encoding="utf-8",
   )
 
@@ -1732,11 +1808,13 @@ def test_probe_repository_report_covers_all_repo_kinds(tmp_path: Path) -> None:
   (diff_dir / "transformer").mkdir(parents=True)
   (diff_dir / "vae").mkdir(parents=True)
   (diff_dir / "model_index.json").write_text(
-    json.dumps({
-      "_class_name": "FluxPipeline",
-      "transformer": ["diffusers", "FluxTransformer2DModel"],
-      "vae": ["diffusers", "AutoencoderKL"],
-    }),
+    json.dumps(
+      {
+        "_class_name": "FluxPipeline",
+        "transformer": ["diffusers", "FluxTransformer2DModel"],
+        "vae": ["diffusers", "AutoencoderKL"],
+      }
+    ),
     encoding="utf-8",
   )
   _write_fake_safetensors(

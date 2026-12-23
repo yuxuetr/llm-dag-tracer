@@ -44,22 +44,26 @@ from llm_dag_tracer.schema import (
 )
 
 # Non-neural pipeline entries in model_index.json skipped during `--component all`.
-_NON_MODEL_COMPONENT_NAMES: frozenset[str] = frozenset({
-  "scheduler",
-  "tokenizer",
-  "tokenizer_2",
-  "tokenizer_3",
-  "feature_extractor",
-  "image_processor",
-  "video_processor",
-  "processor",
-  "safety_checker",
-  "watermarker",
-})
+_NON_MODEL_COMPONENT_NAMES: frozenset[str] = frozenset(
+  {
+    "scheduler",
+    "tokenizer",
+    "tokenizer_2",
+    "tokenizer_3",
+    "feature_extractor",
+    "image_processor",
+    "video_processor",
+    "processor",
+    "safety_checker",
+    "watermarker",
+  }
+)
 
-_NON_MODEL_LIBRARIES: frozenset[str] = frozenset({
-  "schedulers",
-})
+_NON_MODEL_LIBRARIES: frozenset[str] = frozenset(
+  {
+    "schedulers",
+  }
+)
 
 _NON_MODEL_CLASS_SUFFIXES: tuple[str, ...] = (
   "Scheduler",
@@ -154,9 +158,7 @@ def list_diffusers_traceable_components(
 ) -> list[str]:
   """Returns ordered traceable sub-component names from `model_index.json` entries."""
   traceable = [
-    name
-    for name, spec in components.items()
-    if _is_traceable_pipeline_entry(name, spec)
+    name for name, spec in components.items() if _is_traceable_pipeline_entry(name, spec)
   ]
   order_index = {name: i for i, name in enumerate(_PREFERRED_COMPONENT_ORDER)}
   traceable.sort(key=lambda n: (order_index.get(n, len(_PREFERRED_COMPONENT_ORDER)), n))
@@ -240,9 +242,7 @@ def load_diffusers_component_config(
   return data
 
 
-def _resolve_diffusers_dtype(
-  cfg_dict: dict[str, Any], dtype_override: str | None
-) -> torch.dtype:
+def _resolve_diffusers_dtype(cfg_dict: dict[str, Any], dtype_override: str | None) -> torch.dtype:
   raw: Any = dtype_override or cfg_dict.get("torch_dtype") or cfg_dict.get("dtype")
   if isinstance(raw, torch.dtype):
     return raw
@@ -385,9 +385,7 @@ def plan_diffusers_layer_folding(
     non_final_keys = [k for k in order if not k.endswith("_final")]
     ordered = [*non_final_keys, *final_keys]
     traced["num_layers"] = len(ordered)
-    traced["dual_attention_layers"] = [
-      i for i, k in enumerate(ordered) if k.startswith("dual_")
-    ]
+    traced["dual_attention_layers"] = [i for i, k in enumerate(ordered) if k.startswith("dual_")]
     mappings = [
       LayerGroupMapping(
         traced_layer_idx=i,
@@ -517,9 +515,7 @@ class _ClipTextWrapper(nn.Module):
     self.m = model
     self._accepts_mask = accepts_attention_mask
 
-  def forward(
-    self, input_ids: torch.Tensor, *rest: torch.Tensor
-  ) -> torch.Tensor:
+  def forward(self, input_ids: torch.Tensor, *rest: torch.Tensor) -> torch.Tensor:
     kwargs: dict[str, Any] = {"input_ids": input_ids}
     if self._accepts_mask and rest:
       kwargs["attention_mask"] = rest[0]
@@ -639,9 +635,7 @@ def _vae_param_submodules(
   model: nn.Module, *, role: Literal["encode", "decode"]
 ) -> Sequence[nn.Module]:
   subs: list[nn.Module] = []
-  names = (
-    ("encoder", "quant_conv") if role == "encode" else ("post_quant_conv", "decoder")
-  )
+  names = ("encoder", "quant_conv") if role == "encode" else ("post_quant_conv", "decoder")
   for attr in names:
     sub = getattr(model, attr, None)
     if isinstance(sub, nn.Module):
@@ -693,9 +687,7 @@ def _unwrap_diffusers_output(out: Any) -> torch.Tensor:
     return out
   if hasattr(out, "sample") and isinstance(out.sample, torch.Tensor):
     return out.sample
-  if hasattr(out, "text_hidden_states") and isinstance(
-    out.text_hidden_states, torch.Tensor
-  ):
+  if hasattr(out, "text_hidden_states") and isinstance(out.text_hidden_states, torch.Tensor):
     return out.text_hidden_states
   if hasattr(out, "latent_dist") and hasattr(out.latent_dist, "parameters"):
     return out.latent_dist.parameters
@@ -796,21 +788,15 @@ def _build_image_vae_wrapper(
       device="meta",
     )
     return (
-      _KwargsForwardWrapper(
-        model, ["x"], static_kwargs={"return_dict": False}, method="encode"
-      ),
+      _KwargsForwardWrapper(model, ["x"], static_kwargs={"return_dict": False}, method="encode"),
       (sample,),
       ["sample"],
       ["latent_dist_params"],
     )
   lat_ch = _int_val(cfg_dict.get("latent_channels"), 4)
-  latents = torch.empty(
-    (batch_size, lat_ch, lat_h, lat_w), dtype=target_dtype, device="meta"
-  )
+  latents = torch.empty((batch_size, lat_ch, lat_h, lat_w), dtype=target_dtype, device="meta")
   return (
-    _KwargsForwardWrapper(
-      model, ["z"], static_kwargs={"return_dict": False}, method="decode"
-    ),
+    _KwargsForwardWrapper(model, ["z"], static_kwargs={"return_dict": False}, method="decode"),
     (latents,),
     ["latent_sample"],
     ["sample"],
@@ -846,9 +832,7 @@ def _build_unet2d_wrapper(
     static_kw["encoder_hidden_states"] = None
   else:
     cross_dim = _int_val(raw_cross, 768)
-    enc_states = torch.empty(
-      (batch_size, seq_len, cross_dim), dtype=target_dtype, device="meta"
-    )
+    enc_states = torch.empty((batch_size, seq_len, cross_dim), dtype=target_dtype, device="meta")
     arg_names = ["sample", "timestep", "encoder_hidden_states"]
     inputs = [sample, timestep, enc_states]
   added_cond_keys: list[str] = []
@@ -866,9 +850,7 @@ def _build_unet2d_wrapper(
 
   if cfg_dict.get("addition_embed_type") == "text_time":
     add_time_dim = _int_val(cfg_dict.get("addition_time_embed_dim"), 256)
-    proj_in_dim = _int_val(
-      cfg_dict.get("projection_class_embeddings_input_dim"), 2816
-    )
+    proj_in_dim = _int_val(cfg_dict.get("projection_class_embeddings_input_dim"), 2816)
     time_id_count = 6
     text_emb_dim = proj_in_dim - time_id_count * add_time_dim
     if text_emb_dim <= 0:
@@ -876,12 +858,8 @@ def _build_unet2d_wrapper(
       text_emb_dim = max(1, proj_in_dim - time_id_count * add_time_dim)
     arg_names.extend(["text_embeds", "time_ids"])
     added_cond_keys.extend(["text_embeds", "time_ids"])
-    inputs.append(
-      torch.empty((batch_size, text_emb_dim), dtype=target_dtype, device="meta")
-    )
-    inputs.append(
-      torch.empty((batch_size, time_id_count), dtype=target_dtype, device="meta")
-    )
+    inputs.append(torch.empty((batch_size, text_emb_dim), dtype=target_dtype, device="meta"))
+    inputs.append(torch.empty((batch_size, time_id_count), dtype=target_dtype, device="meta"))
 
   return (
     _KwargsForwardWrapper(
@@ -918,9 +896,7 @@ def _build_controlnet_wrapper(
   cross_dim = _int_val(cfg_dict.get("cross_attention_dim"), 768)
   sample = torch.empty((batch_size, in_ch, lat_h, lat_w), dtype=target_dtype, device="meta")
   timestep = torch.empty((batch_size,), dtype=torch.long, device="meta")
-  enc_states = torch.empty(
-    (batch_size, seq_len, cross_dim), dtype=target_dtype, device="meta"
-  )
+  enc_states = torch.empty((batch_size, seq_len, cross_dim), dtype=target_dtype, device="meta")
   cond_img = torch.empty(
     (batch_size, cond_ch, lat_h * cond_scale, lat_w * cond_scale),
     dtype=target_dtype,
@@ -956,9 +932,7 @@ def _build_image_dit_wrapper(
     in_ch = _int_val(cfg_dict.get("in_channels"), 16)
     joint_dim = _int_val(cfg_dict.get("joint_attention_dim"), 4096)
     pooled_dim = _int_val(cfg_dict.get("pooled_projection_dim"), 2048)
-    lat_h, lat_w = _resolve_latent_hw(
-      cfg_dict, height=height, width=width, patch_size=patch
-    )
+    lat_h, lat_w = _resolve_latent_hw(cfg_dict, height=height, width=width, patch_size=patch)
     arg_names = [
       "hidden_states",
       "encoder_hidden_states",
@@ -1002,9 +976,7 @@ def _build_image_dit_wrapper(
     if cls_name == "FluxTransformer2DModel":
       pooled_dim = _int_val(cfg_dict.get("pooled_projection_dim"), 768)
       arg_names.append("pooled_projections")
-      inputs_list.append(
-        torch.empty((batch_size, pooled_dim), dtype=target_dtype, device="meta")
-      )
+      inputs_list.append(torch.empty((batch_size, pooled_dim), dtype=target_dtype, device="meta"))
     arg_names.append("timestep")
     inputs_list.append(torch.empty((batch_size,), dtype=target_dtype, device="meta"))
     if cfg_dict.get("guidance_embeds", False):
@@ -1023,9 +995,7 @@ def _build_image_dit_wrapper(
   if cls_name == "SanaTransformer2DModel":
     patch = _int_val(cfg_dict.get("patch_size"), 1)
     in_ch = _int_val(cfg_dict.get("in_channels"), 32)
-    cap_ch = _int_val(
-      cfg_dict.get("caption_channels", cfg_dict.get("cross_attention_dim")), 2304
-    )
+    cap_ch = _int_val(cfg_dict.get("caption_channels", cfg_dict.get("cross_attention_dim")), 2304)
     lat_h, lat_w = _resolve_latent_hw(
       cfg_dict, height=height, width=width, vae_scale_factor=32, patch_size=patch
     )
@@ -1048,12 +1018,8 @@ def _build_image_dit_wrapper(
   if cls_name == "PixArtTransformer2DModel":
     patch = _int_val(cfg_dict.get("patch_size"), 2)
     in_ch = _int_val(cfg_dict.get("in_channels"), 4)
-    cap_ch = _int_val(
-      cfg_dict.get("caption_channels", cfg_dict.get("cross_attention_dim")), 4096
-    )
-    lat_h, lat_w = _resolve_latent_hw(
-      cfg_dict, height=height, width=width, patch_size=patch
-    )
+    cap_ch = _int_val(cfg_dict.get("caption_channels", cfg_dict.get("cross_attention_dim")), 4096)
+    lat_h, lat_w = _resolve_latent_hw(cfg_dict, height=height, width=width, patch_size=patch)
     arg_names = ["hidden_states", "encoder_hidden_states", "timestep"]
     inputs_pix = (
       torch.empty((batch_size, in_ch, lat_h, lat_w), dtype=target_dtype, device="meta"),
@@ -1115,15 +1081,17 @@ def _build_image_dit_wrapper(
   return None
 
 
-_VIDEO_VAE_CLASSES: frozenset[str] = frozenset({
-  "AutoencoderKLWan",
-  "AutoencoderKLCogVideoX",
-  "AutoencoderKLHunyuanVideo",
-  "AutoencoderKLLTXVideo",
-  "AutoencoderKLMochi",
-  "AutoencoderKLAllegro",
-  "AutoencoderKLCosmos",
-})
+_VIDEO_VAE_CLASSES: frozenset[str] = frozenset(
+  {
+    "AutoencoderKLWan",
+    "AutoencoderKLCogVideoX",
+    "AutoencoderKLHunyuanVideo",
+    "AutoencoderKLLTXVideo",
+    "AutoencoderKLMochi",
+    "AutoencoderKLAllegro",
+    "AutoencoderKLCosmos",
+  }
+)
 
 
 def _resolve_video_latent_thw(
@@ -1183,16 +1151,10 @@ def _build_video_vae_wrapper(
   if cls_name == "AutoencoderKLWan":
     dim_mult = cfg_dict.get("dim_mult")
     s_scale = (
-      1 << max(1, len(dim_mult) - 1)
-      if isinstance(dim_mult, (list, tuple)) and dim_mult
-      else 8
+      1 << max(1, len(dim_mult) - 1) if isinstance(dim_mult, (list, tuple)) and dim_mult else 8
     )
     t_flags = cfg_dict.get("temperal_downsample")
-    t_scale = (
-      1 << sum(1 for x in t_flags if x)
-      if isinstance(t_flags, (list, tuple))
-      else 4
-    )
+    t_scale = 1 << sum(1 for x in t_flags if x) if isinstance(t_flags, (list, tuple)) else 4
     lat_ch = _int_val(cfg_dict.get("z_dim"), 16)
     in_ch = 3
   elif cls_name == "AutoencoderKLLTXVideo":
@@ -1236,9 +1198,7 @@ def _build_video_vae_wrapper(
       device="meta",
     )
     return (
-      _KwargsForwardWrapper(
-        model, ["x"], static_kwargs={"return_dict": False}, method="encode"
-      ),
+      _KwargsForwardWrapper(model, ["x"], static_kwargs={"return_dict": False}, method="encode"),
       (sample,),
       ["sample"],
       ["latent_dist_params"],
@@ -1253,9 +1213,7 @@ def _build_video_vae_wrapper(
     arg_names.append("temb")
     in_tensors.append(torch.empty((batch_size,), dtype=target_dtype, device="meta"))
   return (
-    _KwargsForwardWrapper(
-      model, arg_names, static_kwargs={"return_dict": False}, method="decode"
-    ),
+    _KwargsForwardWrapper(model, arg_names, static_kwargs={"return_dict": False}, method="decode"),
     tuple(in_tensors),
     ["latent_sample", *arg_names[1:]],
     ["sample"],
@@ -1280,25 +1238,17 @@ def _build_oobleck_vae_wrapper(
   lat_len = num_frames if isinstance(num_frames, int) and num_frames > 0 else 32
   if vae_role == "encode":
     audio_ch = _int_val(cfg_dict.get("audio_channels"), 2)
-    sample = torch.empty(
-      (batch_size, audio_ch, lat_len * hop), dtype=target_dtype, device="meta"
-    )
+    sample = torch.empty((batch_size, audio_ch, lat_len * hop), dtype=target_dtype, device="meta")
     return (
-      _KwargsForwardWrapper(
-        model, ["x"], static_kwargs={"return_dict": False}, method="encode"
-      ),
+      _KwargsForwardWrapper(model, ["x"], static_kwargs={"return_dict": False}, method="encode"),
       (sample,),
       ["sample"],
       ["latent_dist_params"],
     )
   lat_ch = _int_val(cfg_dict.get("decoder_input_channels"), 64)
-  latents = torch.empty(
-    (batch_size, lat_ch, lat_len), dtype=target_dtype, device="meta"
-  )
+  latents = torch.empty((batch_size, lat_ch, lat_len), dtype=target_dtype, device="meta")
   return (
-    _KwargsForwardWrapper(
-      model, ["z"], static_kwargs={"return_dict": False}, method="decode"
-    ),
+    _KwargsForwardWrapper(model, ["z"], static_kwargs={"return_dict": False}, method="decode"),
     (latents,),
     ["latent_sample"],
     ["sample"],
@@ -1338,9 +1288,7 @@ def _build_video_and_audio_dit_wrapper(
     )
     arg_names = ["hidden_states", "timestep", "encoder_hidden_states"]
     inputs_list: list[torch.Tensor] = [
-      torch.empty(
-        (batch_size, in_ch, lat_t, lat_h, lat_w), dtype=target_dtype, device="meta"
-      ),
+      torch.empty((batch_size, in_ch, lat_t, lat_h, lat_w), dtype=target_dtype, device="meta"),
       torch.empty((batch_size,), dtype=torch.long, device="meta"),
       torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta"),
     ]
@@ -1381,9 +1329,7 @@ def _build_video_and_audio_dit_wrapper(
     # CogVideoX expects [B, T, C, H, W].
     arg_names = ["hidden_states", "encoder_hidden_states", "timestep"]
     inputs_cog: list[torch.Tensor] = [
-      torch.empty(
-        (batch_size, lat_t, in_ch, lat_h, lat_w), dtype=target_dtype, device="meta"
-      ),
+      torch.empty((batch_size, lat_t, in_ch, lat_h, lat_w), dtype=target_dtype, device="meta"),
       torch.empty((batch_size, eff_seq, text_dim), dtype=target_dtype, device="meta"),
       torch.empty((batch_size,), dtype=torch.long, device="meta"),
     ]
@@ -1394,12 +1340,8 @@ def _build_video_and_audio_dit_wrapper(
     if cfg_dict.get("use_rotary_positional_embeddings", False):
       vid_tokens = (lat_t // pt) * (lat_h // ph) * (lat_w // pw)
       arg_names.extend(["rope_cos", "rope_sin"])
-      inputs_cog.append(
-        torch.empty((vid_tokens, head_dim), dtype=target_dtype, device="meta")
-      )
-      inputs_cog.append(
-        torch.empty((vid_tokens, head_dim), dtype=target_dtype, device="meta")
-      )
+      inputs_cog.append(torch.empty((vid_tokens, head_dim), dtype=target_dtype, device="meta"))
+      inputs_cog.append(torch.empty((vid_tokens, head_dim), dtype=target_dtype, device="meta"))
       tuple_outputs["image_rotary_emb"] = ("rope_cos", "rope_sin")
     return (
       _KwargsForwardWrapper(
@@ -1438,9 +1380,7 @@ def _build_video_and_audio_dit_wrapper(
       "pooled_projections",
     ]
     inputs_hy: list[torch.Tensor] = [
-      torch.empty(
-        (batch_size, in_ch, lat_t, lat_h, lat_w), dtype=target_dtype, device="meta"
-      ),
+      torch.empty((batch_size, in_ch, lat_t, lat_h, lat_w), dtype=target_dtype, device="meta"),
       torch.empty((batch_size,), dtype=target_dtype, device="meta"),
       torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta"),
       torch.empty((batch_size, seq_len), dtype=torch.long, device="meta"),
@@ -1581,9 +1521,7 @@ def _build_diffusers_wrapper_and_inputs(
       target_dtype=target_dtype,
     )
   if cls_name == "AutoencoderOobleck":
-    role_oob: Literal["encode", "decode"] = (
-      "encode" if vae_role == "encode" else "decode"
-    )
+    role_oob: Literal["encode", "decode"] = "encode" if vae_role == "encode" else "decode"
     return _build_oobleck_vae_wrapper(
       model,
       cfg_dict,
@@ -1593,9 +1531,7 @@ def _build_diffusers_wrapper_and_inputs(
       target_dtype=target_dtype,
     )
   if cls_name in _VIDEO_VAE_CLASSES:
-    role_v: Literal["encode", "decode"] = (
-      "encode" if vae_role == "encode" else "decode"
-    )
+    role_v: Literal["encode", "decode"] = "encode" if vae_role == "encode" else "decode"
     return _build_video_vae_wrapper(
       model,
       cfg_dict,
@@ -1647,9 +1583,7 @@ def _build_diffusers_wrapper_and_inputs(
   if vid_aud is not None:
     return vid_aud
 
-  raise ValueError(
-    f"Unsupported Diffusers component class '{cls_name}' (role={vae_role})."
-  )
+  raise ValueError(f"Unsupported Diffusers component class '{cls_name}' (role={vae_role}).")
 
 
 def prepare_diffusers_model(
@@ -1753,9 +1687,7 @@ def prepare_diffusers_config_dict(
   _cast_floating_params_inplace(model, target_dtype)
 
   param_targets: nn.Module | Sequence[nn.Module] = (
-    _vae_param_submodules(model, role=vae_role)
-    if vae_role in ("encode", "decode")
-    else model
+    _vae_param_submodules(model, role=vae_role) if vae_role in ("encode", "decode") else model
   )
   traced_count, traced_bytes, full_count, full_bytes, est_quant, param_breakdown = (
     compute_param_stats(param_targets, folding)

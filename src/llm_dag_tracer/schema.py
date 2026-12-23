@@ -221,20 +221,22 @@ def tensor_bytes(shape: list[int], dtype: str) -> int:
   return int(numel * itemsize)
 
 
-_FOLDABLE_LAYER_TOKENS: frozenset[str] = frozenset({
-  "layers",
-  "layer",
-  "h",
-  "blocks",
-  "block",
-  "decoder_layers",
-  "transformer_blocks",
-  "single_transformer_blocks",
-  "attentions",
-  "ffns",
-  "layer_norm1",
-  "layer_norm2",
-})
+_FOLDABLE_LAYER_TOKENS: frozenset[str] = frozenset(
+  {
+    "layers",
+    "layer",
+    "h",
+    "blocks",
+    "block",
+    "decoder_layers",
+    "transformer_blocks",
+    "single_transformer_blocks",
+    "attentions",
+    "ffns",
+    "layer_norm1",
+    "layer_norm2",
+  }
+)
 
 _NON_FOLDED_PARENT_MARKERS: tuple[str, ...] = (
   "seanet",

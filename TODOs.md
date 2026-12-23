@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth. [P89–P93](#p89--verify-lfm2-feed-forward-widths)
-are planned for hybrid architecture checks. [P84–P88](#p84--preserve-official-expert-schedules)
-are complete. All 18 routed expansion models have measured expert widths.
-See the [P88 results](calibration/verification.md#p88-integrated-verification)
+are complete. The two builds agree on 1,059 comparable fields. All
+18 routed expansion models have measured expert widths.
+See the [P93 results](calibration/verification.md#p93-integrated-verification)
 and [six remaining public inputs](calibration/verification.md#six-remaining-public-inputs).
 The [second expansion](calibration/verification.md#p73-generative-cohort)
 reached 100 non-gated generative candidates across 53 families. Of the
@@ -1388,9 +1388,9 @@ load weight payloads, execute remote model code or change downstream rules.
 
 ## P93 — Qualify hybrid architecture evidence
 
-**Progress** — **0/1 engine tasks complete** (T303).
+**Progress** — **1/1 engine tasks complete** (T303).
 
-- [ ] **T303** *(TODO)* T299–T302. Run both offline Python and Rust suites, replays, readers and cross-build comparisons. Record actual changes, unresolved cases and exclusions. No merge, push, tag or release.
+- [x] **T303** *(DONE)* T299–T302. Run both offline Python and Rust suites, replays, readers and cross-build comparisons. Record actual changes, unresolved cases and exclusions. No merge, push, tag or release. — Each build passed 712 Python and 87 Rust CLI tests. Both identified 1,059 changed and 1,059 missing values. The strict rate remained 69/75 with no new cross-build differences. [Results](calibration/verification.md#p93-integrated-verification).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

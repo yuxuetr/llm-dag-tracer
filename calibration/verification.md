@@ -1498,3 +1498,47 @@ backend. The source build rejects the legacy `vision` child of both
 VL configs. A missing family mapping is scoped to installed Transformers.
 The gated pin was skipped by policy without an access attempt. These
 observations do not establish traceability once the blockers are removed.
+
+## P69 real config and header
+
+The first native pair uses [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B/tree/060db6499f32faf8b98477b0a26969ef7d8b9987).
+The freshly retrieved 681-byte config matched the existing pin in
+`test_upstream.SOURCES`. Two HTTP 206 reads of `model.safetensors` at
+that commit covered bytes 0–7 and 8–32,287. The latter is the unmodified
+[JSON header](../tests/fixtures/headers/qwen2.5-0.5b.json), SHA-256
+`bd808652be103f0e4e29786b9aa8829e0f38607880486926c7246ee2de577a76`.
+No weight payload is needed. The former Hub file helper requested bytes
+0–100,000. A transport test now fails on that request, ignored or shifted
+ranges, excessive lengths and short or oversized bodies.
+
+Run from the repository root with each environment's native binary.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$BIN" "$OUT/archive" --paired-header
+```
+
+A separate optional capture uses public metadata. It requires network access
+and fails if the resolved commit or config bytes change.
+
+```sh
+HF_HUB_OFFLINE=0 python tests/evidence_conformance.py "$BIN" "$OUT/captured" --live-paired-header
+```
+
+Both builds passed both runs. The offline pair retained archived identity.
+The Hub runs captured the pinned commit. Both modes passed native validation,
+complete coverage and an independent comparison to all 24 official meta layers.
+The input embedding and output head shared one parameter. All 290 BF16 tensors
+matched names, shapes and storage for 494,032,768 unique parameters and
+988,065,536 bytes. The normalized digest was
+`eff90418450d021e70944a32af44dd37d273a84199a1488cf082477128c7343d`.
+Changing the header revision, omitting the inventory or transposing the
+reference K projection in layer 23 prevented verification. This adds one
+matched checkpoint to the existing cohort and no new configuration.
+
+The live runs agreed across builds apart from framework version. The
+offline and online traces differed in activation bytes on both builds.
+Expanded prefill measured 23,665,689 offline and 22,191,129 online.
+Decode measured 5,484,129 and 2,903,649. Replaying the captured config
+from the offline Hub cache also yielded 5,484,129 decode bytes. Keep
+these partial compute observations separate pending P74. The header
+checks do not establish numerical values or complete arithmetic.

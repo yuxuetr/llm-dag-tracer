@@ -1,0 +1,2 @@
+# Safetensors JSON padding is part of the recorded byte range and SHA-256.
+tests/fixtures/headers/*.json binary

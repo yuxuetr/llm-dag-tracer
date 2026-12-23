@@ -420,6 +420,12 @@ comparison does not prove equivalence of arbitrary computation graphs.
 
 ### Checkpoint shape and sharing evidence
 
+Remote Safetensors file reads request the eight-byte length and then the
+exact JSON range. A server ignoring the requested range cannot establish
+complete coverage. The [paired Qwen2.5 replay](calibration/verification.md#p69-real-config-and-header)
+checks both modes against the original header and a full meta model offline.
+Live source identity requires a separate Hub capture.
+
 For an ordinary weight, `matched` with a header requires the exact shape in
 axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists
 the name in `missing_traced_weights` so strict validation fails. A missing

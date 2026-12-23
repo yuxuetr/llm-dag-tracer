@@ -399,6 +399,13 @@ def _modelscope_headers(extra: dict[str, str] | None = None) -> dict[str, str] |
   return merged
 
 
+def _check_range(status: int, content_range: str, requested: str) -> int:
+  start, end = map(int, requested.removeprefix("bytes=").split("-"))
+  if status != 206 or not re.fullmatch(rf"bytes {start}-{end}/(?:[0-9]+|\*)", content_range):
+    raise ValueError(f"Safetensors server did not honor {requested}")
+  return end - start + 1
+
+
 def _http_get_bytes(
   url: str,
   *,
@@ -410,6 +417,9 @@ def _http_get_bytes(
     req_headers.update(headers)
   req = urllib.request.Request(url, headers=req_headers)
   with urllib.request.urlopen(req, timeout=timeout) as resp:
+    if requested := req_headers.get("Range"):
+      length = _check_range(resp.status, resp.headers.get("Content-Range", ""), requested)
+      return bytes(resp.read(length))
     return bytes(resp.read())
 
 
@@ -940,41 +950,52 @@ def _parse_safetensors_header_bytes(
   return tensors, metadata
 
 
-def _read_modelscope_safetensors_header(
-  repo_id: str,
-  revision: str,
-  rel_path: str,
-  *,
-  timeout: float = 20.0,
+def _read_remote_safetensors_header(
+  probe: RepoProbeResult, rel_path: str, *, timeout: float = 20.0
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str]]:
-  """Reads ONLY the binary JSON header prefix of a ModelScope .safetensors file via HTTP Range."""
-  url = _modelscope_file_url(repo_id, revision, rel_path)
-  prefix = _http_get_bytes(
-    url, headers=_modelscope_headers({"Range": "bytes=0-7"}), timeout=timeout
-  )
-  if len(prefix) < 8:
-    raise ValueError(
-      f"ModelScope safetensors header length prefix truncated for '{repo_id}/{rel_path}'."
-    )
-  (header_len,) = struct.unpack("<Q", prefix[:8])
-  if header_len == 0 or header_len > _MAX_SAFETENSORS_HEADER_BYTES:
-    raise ValueError(
-      f"Invalid safetensors header length {header_len} in '{repo_id}/{rel_path}'."
-    )
-  header_bytes = _http_get_bytes(
-    url,
-    headers=_modelscope_headers({"Range": f"bytes=8-{8 + header_len - 1}"}),
-    timeout=timeout,
-  )
-  if len(header_bytes) < header_len:
-    raise ValueError(
-      f"Truncated safetensors header in '{repo_id}/{rel_path}' "
-      f"(expected {header_len}, got {len(header_bytes)})."
-    )
+  """Request only the length and JSON. The Hub metadata helper prefetches 100 KB."""
+
+  def read(start: int, size: int) -> bytes:
+    requested = f"bytes={start}-{start + size - 1}"
+    if probe.hub == "modelscope":
+      url = _modelscope_file_url(probe.source, probe.revision or "master", rel_path)
+      data = _http_get_bytes(
+        url, headers=_modelscope_headers({"Range": requested}), timeout=timeout
+      )
+    else:
+      from huggingface_hub import hf_hub_url
+      from huggingface_hub.utils import build_hf_headers, get_session
+
+      try:
+        from huggingface_hub.utils import httpx
+      except ImportError:  # Hub 1.x used the original httpx package.
+        from importlib import import_module
+
+        httpx = import_module("httpx")
+
+      url = hf_hub_url(probe.source, rel_path, revision=probe.revision)
+      headers = build_hf_headers(token=resolve_hf_token())
+      headers.update({"Range": requested, "Accept-Encoding": "identity"})
+      try:
+        with get_session().stream("GET", url, headers=headers, timeout=timeout) as response:
+          _check_range(response.status_code, response.headers.get("Content-Range", ""), requested)
+          buf = bytearray()
+          for chunk in response.iter_raw():
+            if len(buf) + len(chunk) > size:
+              raise ValueError("Oversized Safetensors range response")
+            buf.extend(chunk)
+          data = bytes(buf)
+      except httpx.RequestError as exc:
+        raise OSError(f"Safetensors request failed for {rel_path}") from exc
+    if len(data) != size:
+      raise ValueError(f"Truncated Safetensors range {requested}")
+    return data
+
+  (length,) = struct.unpack("<Q", read(0, 8))
+  if not 0 < length <= _MAX_SAFETENSORS_HEADER_BYTES:
+    raise ValueError(f"Invalid safetensors header length {length} in '{rel_path}'.")
   return _parse_safetensors_header_bytes(
-    header_bytes[:header_len],
-    shard_name=Path(rel_path).name,
-    label=f"{repo_id}/{rel_path}",
+    read(8, length), shard_name=Path(rel_path).name, label=f"{probe.source}/{rel_path}"
   )
 
 
@@ -1208,22 +1229,10 @@ def _fetch_remote_shards(
   clean_sub: str = "",
   timeout: float = 20.0,
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str], set[str]]:
-  is_ms = probe.hub == "modelscope"
-  ms_rev = probe.revision or "master"
-  api = None if is_ms else HfApi(token=resolve_hf_token())
   rel_prefix = f"{clean_sub}/" if clean_sub else ""
 
   def _fetch_shard(shard: str) -> tuple[str, dict[str, _RawTensorHeader], dict[str, str]]:
-    rel_shard = f"{rel_prefix}{shard}"
-    if is_ms or api is None:
-      st, sm = _read_modelscope_safetensors_header(
-        probe.source, ms_rev, rel_shard, timeout=timeout
-      )
-      return shard, st, sm
-    fm = api.parse_safetensors_file_metadata(
-      probe.source, rel_shard, revision=probe.revision, timeout=timeout
-    )
-    st, sm = _convert_hf_file_metadata(shard, fm)
+    st, sm = _read_remote_safetensors_header(probe, f"{rel_prefix}{shard}", timeout=timeout)
     return shard, st, sm
 
   tensors: dict[str, _RawTensorHeader] = {}
@@ -1259,7 +1268,6 @@ def _load_remote_safetensors(
   timeout: float = 20.0,
 ) -> _RawSafetensorsData | None:
   is_ms = probe.hub == "modelscope"
-  ms_rev = probe.revision or "master"
   api = None if is_ms else HfApi(token=resolve_hf_token())
   clean_sub = subdir.strip("/")
   rel_prefix = f"{clean_sub}/" if clean_sub else ""
@@ -1338,15 +1346,7 @@ def _load_remote_safetensors(
   if single is None:
     return None
   rel_single = f"{rel_prefix}{single}"
-  if is_ms or api is None:
-    tensors, format_meta = _read_modelscope_safetensors_header(
-      probe.source, ms_rev, rel_single, timeout=timeout
-    )
-  else:
-    file_meta = api.parse_safetensors_file_metadata(
-      probe.source, rel_single, revision=probe.revision, timeout=timeout
-    )
-    tensors, format_meta = _convert_hf_file_metadata(single, file_meta)
+  tensors, format_meta = _read_remote_safetensors_header(probe, rel_single, timeout=timeout)
   return _RawSafetensorsData(
     sharded=False,
     num_shards=1,
@@ -2413,22 +2413,11 @@ def load_adapter_info(
   if "adapter_model.safetensors" in probe.files:
     try:
       if probe.local_dir is not None:
-        tensors, _ = read_local_safetensors_header(
-          probe.local_dir / "adapter_model.safetensors"
-        )
-      elif probe.hub == "modelscope":
-        tensors, _ = _read_modelscope_safetensors_header(
-          probe.source,
-          probe.revision or "master",
-          "adapter_model.safetensors",
-          timeout=timeout,
-        )
+        tensors, _ = read_local_safetensors_header(probe.local_dir / "adapter_model.safetensors")
       else:
-        api = HfApi(token=resolve_hf_token())
-        fm = api.parse_safetensors_file_metadata(
-          probe.source, "adapter_model.safetensors", revision=probe.revision, timeout=timeout
+        tensors, _ = _read_remote_safetensors_header(
+          probe, "adapter_model.safetensors", timeout=timeout
         )
-        tensors, _ = _convert_hf_file_metadata("adapter_model.safetensors", fm)
       adapter.adapter_safetensors_tensors = len(tensors)
       adapter.adapter_safetensors_bytes = sum(t.nbytes for t in tensors.values())
       files_loaded.append("adapter_model.safetensors")

@@ -47,6 +47,88 @@ def _write_fake_safetensors(
     fh.write(header_bytes)
 
 
+@pytest.mark.parametrize("fault", [None, "ignored", "offset", "truncated", "oversized", "extra"])
+def test_hub_stops_at_real_header_boundary(monkeypatch, fault):
+  from contextlib import contextmanager
+
+  from llm_dag_tracer import repo_probe as rp
+
+  header = (Path(__file__).parent / "fixtures/headers/qwen2.5-0.5b.json").read_bytes()
+  prefix = struct.pack("<Q", len(header))
+  reads = []
+  revision = "a" * 40
+
+  class Session:
+    def get(self, url, *, headers, timeout):
+      pytest.fail(f"unbounded response read for {headers.get('range')}")
+
+    @contextmanager
+    def stream(self, method, url, *, headers, timeout):
+      assert method == "GET" and f"/resolve/{revision}/model.safetensors" in url
+      assert headers["Accept-Encoding"] == "identity"
+      requested = headers["Range"]
+      reads.append(requested)
+      start, end = map(int, requested.removeprefix("bytes=").split("-"))
+      assert (start, end) in ((0, 7), (8, 32287))
+      self.status_code = 200 if fault == "ignored" else 206
+      self.headers = {"Content-Range": f"bytes {start}-{end}/988097824"}
+      if fault == "offset":
+        self.headers["Content-Range"] = "bytes 1-8/988097824"
+      yield self
+
+    def iter_raw(self):
+      assert fault not in ("ignored", "offset"), "read a body without validating the range"
+      if len(reads) == 1:
+        yield struct.pack("<Q", 2**40) if fault == "oversized" else prefix
+      else:
+        yield header[:32]
+        yield header[32:-1] if fault == "truncated" else header[32:]
+        if fault == "extra":
+          yield b"!"
+
+  monkeypatch.setattr("huggingface_hub.utils.get_session", lambda: Session())
+  monkeypatch.setattr("huggingface_hub.hf_api.get_session", lambda: Session())
+  probe = rp.RepoProbeResult(
+    "transformers", "org/model", False, None, frozenset({"model.safetensors"}), revision=revision
+  )
+  if fault:
+    with pytest.raises(ValueError):
+      rp._load_safetensors_raw(probe, candidate_keys=set())
+    assert len(reads) == (2 if fault in ("truncated", "extra") else 1)
+  else:
+    audit = rp._load_safetensors_raw(probe, candidate_keys=set())
+    assert audit is not None and len(audit.tensors) == 290
+    assert reads == ["bytes=0-7", "bytes=8-32287"]
+
+
+@pytest.mark.parametrize("status", [200, 206])
+def test_modelscope_checks_range_before_reading(monkeypatch, status):
+  from contextlib import nullcontext
+
+  from llm_dag_tracer import repo_probe as rp
+
+  class Response:
+    def __init__(self):
+      self.status = status
+      self.headers = {"Content-Range": "bytes 0-7/20"}
+
+    def read(self, size):
+      assert status == 206 and size == 8
+      return b"x" * size
+
+  response = Response()
+  monkeypatch.setattr(rp.urllib.request, "urlopen", lambda *a, **kw: nullcontext(response))
+
+  def fetch():
+    return rp._http_get_bytes("https://modelscope.cn", headers={"Range": "bytes=0-7"})
+
+  if status == 206:
+    assert fetch() == b"x" * 8
+  else:
+    with pytest.raises(ValueError, match="honor"):
+      fetch()
+
+
 @pytest.mark.parametrize("sharded", [False, True])
 def test_hub_request_binds_config_and_headers_to_one_commit(tmp_path, monkeypatch, sharded):
   from types import SimpleNamespace
@@ -68,14 +150,15 @@ def test_hub_request_binds_config_and_headers_to_one_commit(tmp_path, monkeypatc
       seen["files"] = revision
       return [config.name, shard, index.name] if sharded else [config.name, shard]
 
-    def parse_safetensors_file_metadata(self, name, file, *, revision=None, **kwargs):
-      seen[file] = revision
-      info = SimpleNamespace(dtype="F32", shape=[2], data_offsets=(0, 8))
-      return SimpleNamespace(tensors={"w": info}, metadata={})
-
     def get_sharded_safetensors_metadata(self, *args, **kwargs):
       assert seen["files"] is None, "this endpoint always follows main"
       raise OSError("exercise the index fallback")
+
+  def header(probe, file, **kwargs):
+    seen[file] = probe.revision
+    return {"w": rp._RawTensorHeader(dtype="float32", shape=[2], nbytes=8, shard=file)}, {}
+
+  monkeypatch.setattr(rp, "_read_remote_safetensors_header", header)
 
   def download(*, filename, revision=None, **kwargs):
     seen[filename] = revision
@@ -147,12 +230,11 @@ def test_captured_graph_rejects_unrelated_headers_before_mutation(monkeypatch, t
   )
   reads = []
 
-  class Api:
-    def parse_safetensors_file_metadata(self, name, file, *, revision, **kwargs):
-      reads.append((name, revision))
-      return SimpleNamespace(tensors=tensors, metadata={})
+  def header(source, file, **kwargs):
+    reads.append((source.source, source.revision))
+    return rp._convert_hf_file_metadata(file, SimpleNamespace(tensors=tensors, metadata={}))
 
-  monkeypatch.setattr(rp, "HfApi", lambda **kw: Api())
+  monkeypatch.setattr(rp, "_read_remote_safetensors_header", header)
   enriched, warnings = enrich_graph_ir(graph, probe.source, probe=probe)
   assert not warnings and enriched is not None and enriched.safetensors is not None
   coverage = enriched.safetensors.coverage
@@ -207,6 +289,13 @@ def test_remote_index_owns_each_observed_tensor(tmp_path, monkeypatch, aggregate
       return SimpleNamespace(metadata={}, files_metadata=files, weight_map=derived)
 
   monkeypatch.setattr(rp, "HfApi", lambda **kw: Api())
+
+  def header(source, file, **kwargs):
+    return rp._convert_hf_file_metadata(
+      file, Api().parse_safetensors_file_metadata(source.source, file)
+    )
+
+  monkeypatch.setattr(rp, "_read_remote_safetensors_header", header)
   monkeypatch.setattr(rp, "hf_hub_download", lambda **kw: str(index))
 
   def load():
@@ -241,8 +330,8 @@ def test_cached_shards_reject_duplicate_without_poisoning_retry(tmp_path, monkey
   _write_fake_safetensors(tmp_path / "one.safetensors", specs)
   monkeypatch.setattr(
     rp,
-    "_read_modelscope_safetensors_header",
-    lambda repo, rev, file, **kw: read_local_safetensors_header(tmp_path / file),
+    "_read_remote_safetensors_header",
+    lambda probe, file, **kw: read_local_safetensors_header(tmp_path / file),
   )
   with rp.repo_session_scope():
 
@@ -1221,7 +1310,10 @@ def test_hub_token_env_resolution_and_auth_headers(
 
   monkeypatch.setattr(rp, "_http_get_bytes", _fake_ms_get)
   rp._list_modelscope_files("org/ms-private", "master")
-  rp._read_modelscope_safetensors_header("org/ms-private", "master", "model.safetensors")
+  probe = rp.RepoProbeResult(
+    "transformers", "org/ms-private", False, None, frozenset(), hub="modelscope"
+  )
+  rp._read_remote_safetensors_header(probe, "model.safetensors")
   assert len(seen_ms_headers) == 3
   assert seen_ms_headers[0] == {"Authorization": "Bearer ms_api_tok"}
   assert seen_ms_headers[1] == {"Authorization": "Bearer ms_api_tok", "Range": "bytes=0-7"}

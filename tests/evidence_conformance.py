@@ -935,6 +935,80 @@ def export_pair(binary: Path, report: Path, repo: str, raw: bytes, source, compo
 QWEN_AUDIO_RAW_SHA256 = "ab122e112e2450f10cec59216185bd519ccd7529c79d4c1c00255d43b97a037d"
 
 
+def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
+  """Use the original bytes offline. Only a fresh Hub resolution may claim capture."""
+  import torch
+  from transformers import Qwen2Config, Qwen2ForCausalLM
+
+  from llm_dag_tracer.repo_probe import repo_session_scope
+
+  name = "qwen2.5-0.5b"
+  repo, revision, digest = SOURCES[name]
+  raw = (FIXTURES / f"{name}.json").read_bytes()
+  header = (FIXTURES.parent / "headers" / f"{name}.json").read_bytes()
+  cfg = Qwen2Config.from_dict(json.loads(raw))
+  assert cfg.dtype == torch.bfloat16
+  with torch.device("meta"):
+    model = Qwen2ForCausalLM(cfg).bfloat16()
+  assert model.lm_head.weight is model.model.embed_tokens.weight
+  tensors = {
+    k: [list(p.shape), str(p.dtype).removeprefix("torch.")] for k, p in model.named_parameters()
+  }
+  assert len(tensors) == 290 and "lm_head.weight" not in tensors
+  spec = {
+    "component": "text",
+    "revision": revision,
+    "sha256": "bd808652be103f0e4e29786b9aa8829e0f38607880486926c7246ee2de577a76",
+    "tensors": tensors,
+  }
+  lock = {"model_id": repo, "revision": revision, "raw_sha256": digest, "header": spec}
+  modes = ("prefill", "decode")
+  with TemporaryDirectory() as tmp, chdir(tmp), repo_session_scope():
+    if not live:
+      root = Path(repo)
+      root.mkdir(parents=True)
+      (root / "config.json").write_bytes(raw)
+      (root / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
+    graphs = []
+    for mode in modes:
+      graph = trace_model(repo, mode=mode, seq_len=8, cache_len=13)
+      assert graph.model.source_revision == (revision if live else None)
+      assert graph.enrichment and graph.enrichment.safetensors, graph.trace.warnings
+      path = Path(f"graph_ir_{mode}.json")
+      path.write_text(graph.model_dump_json())
+      graphs.append(path)
+    data = subprocess.check_output([binary, "evidence", "export", *graphs])
+    subprocess.run(
+      [binary, "evidence", "validate", "-"], input=data, check=True, capture_output=True
+    )
+  doc = json.loads(data)
+  result = verify_sources(raw, doc, "text", lock, header)
+  assert result["identity"] == ("captured" if live else "archived")
+  identity = "captured" if live else "pinned"
+  for requirement in ("inventory", "complete"):
+    checked = evaluate(result, strict=True, identity=identity, modes=modes, checkpoint=requirement)
+    assert checked["passed"], checked["failures"]
+  inventory = result["checkpoint"]
+  assert inventory["header_sha256"] == result["native_header_sha256"]
+  assert inventory["storage_bytes"] == sum(p.nbytes for p in model.parameters()) == 988_065_536
+  assert inventory["unique_params"] == 494_032_768
+  assert inventory["matched"] == len(tensors)
+  with pytest.raises(ValueError, match="revision"):
+    verify_sources(raw, doc, "text", dict(lock, header=dict(spec, revision="a" * 40)), header)
+  missing = verify_sources(raw, doc, "text", lock)
+  assert evaluate(missing, strict=True, checkpoint="inventory")["failures"] == [
+    "checkpoint:inventory"
+  ]
+  key = "model.layers.23.self_attn.k_proj.weight"
+  tensors[key][0].reverse()
+  damaged = verify_sources(raw, doc, "text", lock, header)
+  assert damaged["checkpoint"]["issues"] == {key: ["shape"]}
+  assert evaluate(damaged, strict=True, checkpoint="complete")["failures"] == ["checkpoint"]
+  output.mkdir(parents=True, exist_ok=True)
+  (output / f"{name}.json").write_bytes(data)
+  print(repo, revision, result["identity"], result["traces"], inventory)
+
+
 def check_cached_snapshots(binary: Path, output: Path) -> None:
   """Require real offline Hub refs. Never seed the cache from the fixture manifest."""
   from huggingface_hub.constants import HF_HUB_CACHE, HF_HUB_OFFLINE
@@ -1148,6 +1222,11 @@ def replay(binary: Path, output: Path) -> Counter[str]:
 if __name__ == "__main__":
   if not __debug__:
     raise SystemExit("conformance requires enabled assertions")
+  if sys.argv[3:] in (["--paired-header"], ["--live-paired-header"]):
+    check_paired_header(
+      Path(sys.argv[1]).resolve(), Path(sys.argv[2]), live=sys.argv[3] == "--live-paired-header"
+    )
+    raise SystemExit(0)
   if sys.argv[3:] == ["--cached-snapshots"]:
     check_cached_snapshots(Path(sys.argv[1]), Path(sys.argv[2]))
     raise SystemExit(0)

@@ -1173,9 +1173,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P69 — Check real checkpoint metadata
 
-**Progress** — **0/1 engine tasks complete** (T278).
+**Progress** — **1/1 engine tasks complete** (T278).
 
-- [ ] **T278** *(TODO)* T270. Capture at least one real public native generative config and complete Safetensors header at one commit. Compare names, shapes, storage and shared weights with an independent full meta model. Exercise strict verification in both modes, mixed revisions, missing evidence and a wrong shape. Make the metadata replayable offline.
+- [x] **T278** *(DONE)* T270. Capture at least one real public native generative config and complete Safetensors header at one commit. Compare names, shapes, storage and shared weights with an independent full meta model. Exercise strict verification in both modes, mixed revisions, missing evidence and a wrong shape. Make the metadata replayable offline. — Both builds passed 166 tests and native paired replays. One captured Qwen2.5 checkpoint matched all 290 tensors and 494,032,768 parameters. Activation differences remain for P74. [Evidence](calibration/verification.md#p69-real-config-and-header).
 
 ## P70 — Audit routed and recurrent parameters
 

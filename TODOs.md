@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth. [P84–P88](#p84--preserve-official-expert-schedules)
-cover MoE correctness and independent full-depth counts. P78 through
-P83 (T288–T293) are complete. See the [P83 results](calibration/verification.md#p83-integrated-verification)
+are complete. All 18 routed expansion models have measured expert widths.
+See the [P88 results](calibration/verification.md#p88-integrated-verification)
 and [six remaining public inputs](calibration/verification.md#six-remaining-public-inputs).
 The [second expansion](calibration/verification.md#p73-generative-cohort)
 reached 100 non-gated generative candidates across 53 families. Of the
@@ -1335,9 +1335,9 @@ Record commands and measurements in [verification](calibration/verification.md).
 
 ## P88 — Qualify the integrated MoE changes
 
-**Progress** — **0/1 engine tasks complete** (T298).
+**Progress** — **1/1 engine tasks complete** (T298).
 
-- [ ] **T298** *(TODO)* T294–T297. Run both Python and Rust suites and offline replays. Compare P83 reports, reader compatibility, mutation results and cross-build drift. Record exact scope and unresolved cases. No merge, push, tag or release.
+- [x] **T298** *(DONE)* T294–T297. Run both Python and Rust suites and offline replays. Compare P83 reports, reader compatibility, mutation results and cross-build drift. Record exact scope and unresolved cases. No merge, push, tag or release. — Both builds passed 670 Python and 87 Rust CLI tests. All 69 successful captures matched full model inventories and all 1,050 field changes and losses were detected. The same six public cases remain unresolved. [Results](calibration/verification.md#p88-integrated-verification).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

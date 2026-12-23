@@ -8,9 +8,10 @@ import torch
 from test_sharded_headers import OCR, unpack_pair
 
 from llm_dag_tracer import trace_model
-from llm_dag_tracer.deepseek_ocr import DecoderReplay, compare_release
+from llm_dag_tracer.deepseek_ocr import DecoderReplay, ParentReplay, compare_release, insert_image
 from llm_dag_tracer.deepseek_ocr_vision import DeepEncoder, check_fusion, pack_views
 from llm_dag_tracer.tracer import trace_nn_module
+from llm_dag_tracer.verify import bind_source, compare_config
 
 SVG = "baidu/Unlimited-SVG"
 
@@ -47,6 +48,12 @@ def test_decoder(pair):
   assert graph.model.model_id == repo and graph.model.source_revision == lock["revision"]
   assert graph.model.resolved_class == "DecoderReplay"
   assert graph.model.head_dim == 128
+  assert (graph.model.activation, graph.model.norm_eps, graph.model.rope_theta) == (
+    "silu",
+    1e-6,
+    10000.0,
+  )
+  assert graph.model.config_sources["num_experts"] == "declared:n_routed_experts"
   assert graph.trace.export_strategy != "draft_export"
   assert graph.summary.full_param_count == n
   active = n - 11 * (64 - 6) * 3 * 1280 * 896
@@ -208,3 +215,182 @@ def test_vision_path(pair, grid):
 def test_tiles_need_square_token_grids():
   with pytest.raises(ValueError, match="square"):
     pack_views(torch.zeros(1, 8, 2), None, (1, 1), torch.zeros(2), torch.zeros(2))
+
+
+def parent(pair, grid=(1, 1)):
+  raw, _, lock = pair
+  repo = lock["model_id"]
+  declared = "DeepseekOCRForCausalLM" if repo == OCR else "UnlimitedSVGForCausalLM"
+  return ParentReplay(repo, lock["revision"], raw, task_class=declared, grid=grid)
+
+
+def test_parent_inventory(pair):
+  raw, index, lock = pair
+  model = parent(pair)
+  identity = {
+    "model_id": model.metadata.model_id,
+    "source_revision": model.metadata.source_revision,
+    "raw_config_sha256": model.metadata.config_sources["raw_config_sha256"],
+    "config_origin": model.metadata.config_sources["config_sha256"],
+    "config_sha256": model.metadata.config_sha256,
+  }
+  assert bind_source(raw, {"identity": identity}, lock) == (json.loads(raw), "captured")
+  assert model.inventory(None)["status"] == "unknown"
+  result = model.inventory(index)
+  assert result["status"] == "matched_inventory" and result["issues"] == {}
+  assert result["matched"] == 2710 and result["unique_params"] == 3_336_106_240
+  assert result["storage_bytes"] == 6_672_212_480
+  assert result["unique_params"] == sum(p.numel() for p in model.parameters())
+  assert result["index_sha256"] == lock["header"]["sha256"]
+  assert result["task_class"] == json.loads(raw)["architectures"][0]
+  assert result["parent_verified"] is False
+  assert result["groups"] == {
+    "sam": 95_569_152,
+    "clip": 303_177_728,
+    "projector": 2_622_720,
+    "separators": 2560,
+    "decoder": 2_769_255_680,
+    "lm_head": 165_478_400,
+  }
+  del model.vision.projector
+  broken = model.inventory(index)
+  assert broken["status"] == "mismatch" and broken["unique_params"] is None
+  assert set(broken["issues"]) == {"model.projector.layers.weight", "model.projector.layers.bias"}
+
+
+def test_parent_binding(pair, tmp_path):
+  raw, _, lock = pair
+  repo, revision = lock["model_id"], lock["revision"]
+  other, other_index, _ = unpack_pair(tmp_path, SVG if repo == OCR else OCR)
+  wrong_class = json.loads(other)["architectures"][0]
+  with pytest.raises(ValueError, match="task_class"):
+    ParentReplay(repo, revision, raw, task_class=wrong_class)
+  for key in ("architectures", "auto_map"):
+    edited = json.loads(raw)
+    edited[key] = json.loads(other)[key]
+    report = compare_release(repo, revision, json.dumps(edited).encode())
+    assert report["issues"]["/" + key]["status"] == "conflict"
+  with pytest.raises(ValueError, match="index digest"):
+    parent(pair).inventory(other_index)
+
+
+def test_insert_image():
+  text = torch.arange(14).reshape(1, 7, 2)
+  image = torch.arange(6).reshape(3, 2) + 100
+  out = insert_image(text, image)
+  assert out.equal(torch.cat((text[:, :2], image[None], text[:, -2:]), dim=1))
+  for bad in [image[:2], image.repeat(2, 1)]:
+    with pytest.raises(ValueError, match="image slots"):
+      insert_image(text, bad)
+
+
+@pytest.mark.parametrize("grid", [(1, 1), (2, 1)])
+def test_parent_graphs(pair, grid):
+  model = parent(pair, grid)
+  length = (273 if pair[2]["model_id"] == OCR else 1057) if grid == (1, 1) else 483
+  n = length + 4
+  prefill = model.trace()
+  assert prefill.model.resolved_class == "ParentReplay" and prefill.model.component == "model"
+  assert prefill.trace.mode == "prefill" and prefill.trace.seq_len == n
+  assert len(check_fusion(prefill)) == (1 if grid == (1, 1) else 2)
+  assert sum("masked_scatter" in node.op for node in prefill.nodes) == 1
+  assert prefill.outputs[0].shape == [1, n, 129280]
+  assert len(prefill.outputs) == 25 and all(t.shape == [1, 10, n, 128] for t in prefill.outputs[1:])
+  decode = model.trace(cache_len=n)
+  assert decode.trace.cache_len == n and decode.trace.mode == "decode"
+  assert len(decode.inputs) == 25 and len(decode.outputs) == 25
+  assert [t.shape for t in decode.inputs[1:]] == [t.shape for t in prefill.outputs[1:]]
+  assert decode.outputs[0].shape == [1, 1, 129280]
+  assert all(t.shape == [1, 10, n + 1, 128] for t in decode.outputs[1:])
+  assert not any("vision." in w.fqn for w in decode.weights)
+  assert not any("masked_scatter" in node.op for node in decode.nodes)
+  for graph in [prefill, decode]:
+    assert graph.summary.param_breakdown is None
+    assert graph.summary.full_param_count == 3_336_106_240
+    assert graph.summary.active_param_count_incl_embedding is None
+    assert graph.outputs[0].dtype == "float32" and all(
+      t.dtype == "bfloat16" for t in graph.outputs[1:]
+    )
+    assert sum("topk" in node.op for node in graph.nodes) == 11
+
+
+def test_parent_cache_boundaries(pair):
+  model = parent(pair)
+  limit = model.config.max_position_embeddings
+  ids = torch.empty(1, 1, device="meta", dtype=torch.long)
+
+  def past(n):
+    return [torch.empty(1, 10, n, 128, device="meta", dtype=torch.bfloat16) for _ in range(24)]
+
+  cache = past(limit - 1)
+  outputs = model(ids, *cache)
+  assert all(t.shape == (1, 10, limit, 128) for t in outputs[1:])
+  with pytest.raises(ValueError, match="max_position_embeddings"):
+    model(ids, *outputs[1:])
+  for invalid in [[], cache[:-1], cache[:-1] + past(13)[:1], cache[:-1] + [cache[0].float()]]:
+    with pytest.raises(ValueError, match="cache"):
+      model(ids, *invalid)
+
+
+def test_cached_step_after_13(pair):
+  graph = parent(pair).trace(cache_len=13)
+  cache = graph.summary.kv_cache
+  assert cache is not None and cache.cache_kind == "standard_kv"
+  assert cache.per_layer_elems_per_token == [2 * 10 * 128] * 12
+  assert cache.total_bytes_per_token == 12 * 2 * 10 * 128 * 2 == 61_440
+  for i in range(12):
+    for offset, kind in enumerate(["key", "value"]):
+      j = 1 + 2 * i + offset
+      assert graph.inputs[j].name == f"past_{kind}_{i}"
+      assert graph.outputs[j].name == f"present_{kind}_{i}"
+      assert graph.outputs[j].shape == [1, 10, 14, 128]
+
+
+def test_vision_declarations(pair):
+  raw, _, lock = pair
+  cfg = json.loads(raw)
+  path = "/vision_config/width/"
+  towers = cfg["vision_config"]["width"]
+  towers["sam_vit_b"]["global_attn_indexes"] = [2, 5, 9, 11]
+  del towers["clip-l-14-224"]["patch_size"]
+  report = compare_release(lock["model_id"], lock["revision"], json.dumps(cfg).encode())
+  assert report["issues"][path + "sam_vit_b/global_attn_indexes"]["status"] == "conflict"
+  assert report["issues"][path + "clip-l-14-224/patch_size"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("component", ["model", "text"])
+def test_evidence_compares_mha_with_disabled_latent_dimensions(pair, component):
+  raw, _, _ = pair
+  config = json.loads(raw)
+  arch = {"head_dim": 128, "num_experts": 64, "num_experts_per_tok": 6}
+  doc = {
+    "components": [{"id": component, "architecture": arch}],
+    "evidence": {"/components/0/architecture": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+  rows = {r["field"]: r for r in compare_config(config, doc, component)}
+  assert rows["head_dim"]["source"] == "derived:hidden_size/num_attention_heads"
+  for key in arch:
+    assert rows[key]["status"] == "match", rows[key]
+  arch["head_dim"] = 64
+  assert (
+    next(r for r in compare_config(config, doc, component) if r["field"] == "head_dim")["status"]
+    == "mismatch"
+  )
+  for key, bad in (
+    ("use_mla", True),
+    ("use_mla", 0),
+    ("kv_lora_rank", 512),
+    ("qk_rope_head_dim", 64),
+    ("qk_nope_head_dim", False),
+  ):
+    cfg = json.loads(raw)
+    scope = cfg if component == "model" else cfg["language_config"]
+    scope[key] = bad
+    with pytest.raises(ValueError, match="MLA"):
+      compare_config(cfg, doc, component)
+  unknown = dict(config, architectures=["OtherForCausalLM"])
+  with pytest.raises(ValueError, match="MLA"):
+    compare_config(unknown, doc, component)
+  config["model_type"] = "deepseek_v2"
+  with pytest.raises(ValueError, match="MLA"):
+    compare_config(config, doc, component)

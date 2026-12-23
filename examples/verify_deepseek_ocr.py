@@ -1,0 +1,108 @@
+"""Replay both pinned OCR and SVG releases offline. Requires only the header fixtures."""
+
+import argparse
+import json
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+
+from llm_dag_tracer import write_graph_ir
+from llm_dag_tracer.deepseek_ocr import ParentReplay
+from llm_dag_tracer.verify import evaluate, verify_sources
+
+
+def replay(pin: dict, root: Path, out: Path, tracer: str) -> dict:
+  raw = (root / "config.json").read_bytes()
+  repo = pin["repo"]
+  model = ParentReplay(repo, pin["revision"], raw, task_class=pin["architecture"])
+  report = model.inventory(root / "model.safetensors.index.json")
+  if report["status"] != "matched_inventory":
+    raise ValueError(f"{repo} inventory mismatch: {report['issues']}")
+  prefill = model.trace()
+  decode = model.trace(cache_len=prefill.trace.seq_len)
+  cache = decode.summary.kv_cache
+  if (
+    cache is None
+    or cache.cache_kind != "standard_kv"
+    or cache.total_bytes_per_token != 12 * 2 * 10 * 128 * 2
+  ):
+    raise ValueError(f"{repo} wrong decode cache size")
+  if [t.shape for t in prefill.outputs[1:]] != [t.shape for t in decode.inputs[1:]]:
+    raise ValueError(f"{repo} prefill and decode caches disagree")
+  paths = []
+  for graph in (prefill, decode):
+    n = graph.trace.seq_len
+    length = n + graph.trace.cache_len
+    if graph.summary.full_param_count != report["unique_params"]:
+      raise ValueError(f"{repo} parameter count disagrees with header")
+    if [(t.shape, t.dtype) for t in graph.outputs] != [([1, n, 129280], "float32")] + [
+      ([1, 10, length, 128], "bfloat16")
+    ] * 24:
+      raise ValueError(f"{repo} unexpected {graph.trace.mode} outputs")
+    paths.append(write_graph_ir(graph, out / f"{graph.trace.mode}.graph.json", indent=None))
+  data = subprocess.check_output([tracer, "evidence", "export", *paths])
+  subprocess.run(
+    [tracer, "evidence", "validate", "-"], input=data, check=True, stdout=subprocess.DEVNULL
+  )
+  doc = json.loads(data)
+  lock = {"model_id": repo, "revision": pin["revision"], "raw_sha256": pin["sha256"]}
+  comparison = verify_sources(raw, doc, "model", lock)
+  checks = evaluate(
+    comparison,
+    strict=True,
+    identity="captured",
+    modes=("prefill", "decode"),
+    fields=(
+      "model_type",
+      "architectures",
+      "hidden_size",
+      "num_hidden_layers",
+      "num_attention_heads",
+      "num_key_value_heads",
+      "head_dim",
+      "intermediate_size",
+      "num_experts",
+      "num_experts_per_tok",
+      "vocab_size",
+      "max_position_embeddings",
+    ),
+  )
+  if not checks["passed"]:
+    raise ValueError(f"{repo} declaration mismatch: {checks['failures']}")
+  report["declarations"] = {row["field"]: row["status"] for row in checks["rows"]}
+  (out / "model.evidence.json").write_bytes(data)
+  report.update(
+    scope="local_replay",
+    resolved_class=prefill.model.resolved_class,
+    image_size=model.side,
+    image_positions=model.slots,
+    kv_bytes_per_token=cache.total_bytes_per_token,
+    prefill_tokens=prefill.trace.seq_len,
+    provenance=doc["provenance"],
+  )
+  return report
+
+
+def main():
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument("output", type=Path, help="a new output directory")
+  parser.add_argument("--tracer", default="llm-dag-tracer", help="native CLI with evidence support")
+  options = parser.parse_args()
+  fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures"
+  pins = {p["repo"]: p for p in json.loads((fixtures / "generative-pins.json").read_bytes())}
+  options.output.mkdir(parents=True, exist_ok=False)
+  for repo in ("deepseek-ai/DeepSeek-OCR", "baidu/Unlimited-SVG"):
+    name = repo.split("/")[-1].lower()
+    out = options.output / name
+    out.mkdir()
+    with tempfile.TemporaryDirectory() as root:
+      with tarfile.open(fixtures / "headers" / f"{name}.tar.xz") as archive:
+        archive.extractall(root, filter="data")
+      report = replay(pins[repo], Path(root), out, options.tracer)
+    (out / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(repo, report["status"], report["matched"], out / "summary.json")
+
+
+if __name__ == "__main__":
+  main()

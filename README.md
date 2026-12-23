@@ -454,6 +454,21 @@ own config hash, prefill and direct decode observations at length 4,097.
 Generation rebuilds the cache at that transition. The original release
 remains outside the strict passing set.
 
+To compare the full [DeepSeek-OCR and Unlimited-SVG inventories](calibration/verification.md#t317-results),
+run the following with a new output directory.
+
+```sh
+HF_HUB_OFFLINE=1 python examples/verify_deepseek_ocr.py out/ocr-svg --tracer "$tracer"
+```
+
+Each directory contains the prefill and cached decode graphs,
+`model.evidence.json` and a `summary.json` with checkpoint counts by
+component. The local replay uses installed Transformers layers and
+reviewed PyTorch code. It keeps the declared task separate from the
+executed `ParentReplay` class. A complete storage match leaves
+`parent_verified` false. See the [image layouts](calibration/verification.md#t316-results)
+for how row markers and the final separator affect context length.
+
 For an ordinary weight, `matched` with a header requires the exact shape in
 axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists
 the name in `missing_traced_weights` so strict validation fails. A missing

@@ -3392,3 +3392,92 @@ verified raster order, newlines, local before global despite the
 of a nonzero view is an explicit scenario assumption. The replay
 starts after preprocessing and excludes the CUDA pixel-sum branch.
 Run the T315 command for both resolutions and the tiled controls.
+
+### T317 results
+
+Run [the offline example](../examples/verify_deepseek_ocr.py) with
+the native CLI from the same checkout. Use a new output directory.
+
+```sh
+HF_HUB_OFFLINE=1 python examples/verify_deepseek_ocr.py out/ocr-svg --tracer "$tracer"
+HF_HUB_OFFLINE=1 python -m pytest -q tests/test_deepseek_ocr.py tests/test_verify.py
+```
+
+Each summary binds a separate repo, revision, raw config, index, shard
+header and primary task. OCR declares `DeepseekOCRForCausalLM`. SVG
+declares `UnlimitedSVGForCausalLM` first and lists the OCR class second.
+The SVG AutoModel and AutoModelForCausalLM entries both select SVG.
+Only the first entry and its corresponding mappings authorize the replay.
+The shared family label alone cannot identify either task.
+
+| Independent meta inventory | Elements per release |
+| --- | ---: |
+| Input table, decoder layers and final norm | 2,769,255,680 |
+| Untied vocabulary head | 165,478,400 |
+| SAM with both downsampling convolutions | 95,569,152 |
+| CLIP including the unused pixel projection | 303,177,728 |
+| Linear projector with bias | 2,622,720 |
+| Image newline and view separator | 2,560 |
+| **Total** | **3,336,106,240** |
+
+Both indexes matched all 2,710 BF16 tensors and 6,672,212,480 bytes.
+The normalized tensor inventory digest is identical across releases.
+Their raw header digests differ. The comparison expands the installed
+expert banks and maps installed layer names back to release names.
+Removing the projector identifies exactly its weight and bias. Swapping
+indexes or tasks fails even though shapes match. Passing no index
+yields unknown. The stored CLIP patch kernel accounts for 602,112
+unused parameters. The local CLIP position IDs and rotary frequencies
+are nonpersistent buffers. No global active parameter estimate or
+heuristic parent breakdown is published. The counts above apply to the
+full modules even when the graph skips vision.
+
+The prefill prompt places two text tokens on either side of one
+contiguous image run. The local mask preserves the four text embeddings.
+A CPU sentinel probe rejects too many or too few visual rows. Direct
+meta forwards at batch one returned FP32 logits of width 129,280 and
+12 separate key/value pairs. A decode step appends one token without
+repeating vision. For each sequence, 12 × 2 × 10 × 128 BF16 elements
+add 61,440 bytes per token. The 13-token cache probe produced 24 tensors
+of shape [1, 10, 14, 128]. Both release limits accepted the final legal
+step and rejected the next one. Missing states, a mismatched length and
+an FP32 state also failed.
+
+An empty-cache wheel run blocked network connections and replayed
+both examples outside the source tree. Feeding each returned cache
+into two successive single-token forwards worked for the 277-token
+OCR and 1,061-token SVG prompts. Both models also accepted 487 tokens
+with a horizontal pair and 497 with a vertical pair. The extra ten
+positions come from the taller local mosaic's row markers.
+
+The native CLI exported and validated both reports. The independent
+Python comparison initially treated the disabled MLA widths as active.
+For these two declarations it now requires literal false, null ranks
+and three integer zero widths to take the MHA branch. The built-in V2
+and unknown-class negative controls still reject the invalid MLA widths.
+The original file hash includes the path label. The normalized digest
+excludes it, consistent with the portable reader.
+
+Twelve fields agree per parent, including derived head width. The
+original declarations leave five comparisons unknown for
+activation, normalization epsilon, layer types, RoPE base and scaling.
+Runtime defaults and the observed schedule remain separate. Operator
+arithmetic coverage is partial. Both summaries and both evidence files
+agree across builds after excluding the Transformers version. The
+independent header comparison is in the summary. Native per-trace
+weights stay absent. The exposed class is `ParentReplay`. Neither exact
+remote class ran. These results do not affect the original strict cohort.
+
+For each report, changing or removing any one of the twelve compared
+fields produced only the corresponding failure. Requiring all five
+unknown fields produced five failures. The legacy mutation summaries
+matched P93 byte for byte across 1,059 comparable fields. Both builds
+passed all 900 Python tests including 58 OCR and SVG module checks.
+The 19 warnings across eight tests matched P93. Ruff checked 64 files
+and Pyright checked 40 files on each build. The 32 original reports
+and conformance counts matched P93, and both offline readers agreed.
+The strict batches each returned the expected exit code 1, preserving
+the P97 rows and 69 passing reports byte for byte. The denominator
+remains 19 + 56 public candidates with one gated exclusion. OCR and
+SVG still stop at mapping on the lock and official config resolution
+on the source checkout.

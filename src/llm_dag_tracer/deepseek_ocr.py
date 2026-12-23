@@ -2,14 +2,20 @@
 
 import hashlib
 import json
+import math
+from collections import Counter
+from pathlib import Path
 
 import torch
 from torch import nn
 from transformers import DeepseekV2Config, DynamicCache, LlamaConfig, LlamaModel
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe
 
+from llm_dag_tracer.deepseek_ocr_vision import DeepEncoder, check_fusion
+from llm_dag_tracer.repo_probe import read_indexed_safetensors
 from llm_dag_tracer.schema import GraphIR, LayerFoldingInfo, ModelMetadata, read_json_unique
 from llm_dag_tracer.tracer import trace_nn_module
+from llm_dag_tracer.verify import _compare_inventory, _unpack_experts
 
 # The root is passed to the release constructor. language_config is a second
 # declaration, never a fallback for a missing argument.
@@ -25,6 +31,17 @@ _RELEASES = {
     32768,
   ),
 }
+_HEADERS = {
+  "deepseek-ai/DeepSeek-OCR": (
+    "b51d17cc7b282880006a162b06e3a5c4c0a566f3d3093f34a93450ca5a91bd74",
+    "734fc1d13a67e9db0da68614c8f8c58d8bdde098404cdda6face2c50129c21a5",
+  ),
+  "baidu/Unlimited-SVG": (
+    "7176cc8c588a0f1e0bd4736f6dc0f507520adf197f0380d13a2aea3e4fcd2695",
+    "ef39969cd84f241471fb65ba8c56bcf3c9fb066cda1b64b719e78afdcbd34245",
+  ),
+}
+_SVG = "baidu/Unlimited-SVG"
 _DECLARED = {
   "use_mla": False,
   "kv_lora_rank": None,
@@ -94,6 +111,19 @@ def compare_release(repo: str, revision: str, raw: bytes | None) -> dict:
   check(identity, "config.json", "revision", commit)
   check(identity, "config.json", "sha256", digest)
   check(root, "", "model_type", "deepseek_vl_v2")
+  classes = ["DeepseekOCRForCausalLM"]
+  module = "modeling_deepseekocr"
+  if repo == _SVG:
+    classes.insert(0, "UnlimitedSVGForCausalLM")
+    module = "modeling_unlimitedsvg"
+  mapping = {
+    "AutoModel": f"{module}.{classes[0]}",
+    "AutoConfig": f"{module}.{classes[0].removesuffix('ForCausalLM')}Config",
+  }
+  if repo == _SVG:
+    mapping["AutoModelForCausalLM"] = mapping["AutoModel"]
+  check(root, "", "architectures", classes)
+  check(root, "", "auto_map", mapping)
   projector = root.get("projector_config", {})
   if not isinstance(projector, dict):
     raise TypeError("expected an object at /projector_config")
@@ -101,6 +131,32 @@ def compare_release(repo: str, revision: str, raw: bytes | None) -> dict:
   check(projector, "/projector_config", "projector_type", "linear")
   check(projector, "/projector_config", "input_dim", 2048)
   check(projector, "/projector_config", "n_embed", 1280)
+  vision = root.get("vision_config", {})
+  if not isinstance(vision, dict) or not isinstance(vision.get("width", {}), dict):
+    raise TypeError("expected objects at /vision_config and /vision_config/width")
+  check(vision, "/vision_config", "image_size", 1024)
+  # DeepEncoder's two builders set these independently of vision_config.
+  for tower, fields in {
+    "sam_vit_b": {
+      "layers": 12,
+      "heads": 12,
+      "width": 768,
+      "global_attn_indexes": [2, 5, 8, 11],
+      "downsample_channels": [512, 1024],
+    },
+    "clip-l-14-224": {
+      "layers": 24,
+      "heads": 16,
+      "width": 1024,
+      "image_size": 224,
+      "patch_size": 14,
+    },
+  }.items():
+    declaration = vision.get("width", {}).get(tower, {})
+    if not isinstance(declaration, dict):
+      raise TypeError(f"expected an object at /vision_config/width/{tower}")
+    for key, value in fields.items():
+      check(declaration, "/vision_config/width/" + tower, key, value)
   language = root.get("language_config", {})
   check(language, "/language_config", "architectures", ["DeepseekV2ForCausalLM"])
   for prefix, section in (("", root), ("/language_config", language)):
@@ -181,7 +237,22 @@ class DecoderReplay(nn.Module):
     self.model.norm.bfloat16()
     self.lm_head.bfloat16()
     self.eval()
-    normalized = json.dumps(root, sort_keys=True, separators=(",", ":")).encode()
+    # Match the GraphIR declaration digest while retaining the original bytes' hash.
+    source = {k: v for k, v in root.items() if k not in {"_name_or_path", "_commit_hash"}}
+    normalized = json.dumps(source, sort_keys=True, separators=(",", ":")).encode()
+    declared = {
+      k: cfg[k]
+      for k in (
+        "num_hidden_layers",
+        "num_attention_heads",
+        "num_key_value_heads",
+        "hidden_size",
+        "vocab_size",
+        "intermediate_size",
+        "num_experts_per_tok",
+        "max_position_embeddings",
+      )
+    }
     self.metadata = ModelMetadata(
       model_id=repo,
       model_type=root["model_type"],
@@ -193,30 +264,36 @@ class DecoderReplay(nn.Module):
       config_sources={
         "config_sha256": "declared",
         "raw_config_sha256": report["sha256"],
+        **{key: f"declared:{key}" for key in declared},
+        "num_experts": "declared:n_routed_experts",
         "head_dim": "derived",
+        "activation": "default",
+        "norm_eps": "default",
+        "rope_theta": "default",
+        "tie_word_embeddings": "distinct_parameters",
       },
+      activation=cfg["hidden_act"],
+      norm_eps=cfg["rms_norm_eps"],
+      rope_theta=cfg["rope_theta"],
       head_dim=self.config.head_dim,
       num_experts=cfg["n_routed_experts"],
-      **{
-        k: cfg[k]
-        for k in (
-          "num_hidden_layers",
-          "num_attention_heads",
-          "num_key_value_heads",
-          "hidden_size",
-          "vocab_size",
-          "intermediate_size",
-          "num_experts_per_tok",
-          "max_position_embeddings",
-        )
-      },
+      **declared,
     )
 
   def forward(self, ids: torch.Tensor, *past: torch.Tensor):
     return self.decode(self.model.embed_tokens(ids), past)
 
   def decode(self, x: torch.Tensor, past: tuple[torch.Tensor, ...]):
-    offset = past[0].size(2) if past else 0
+    offset = 0
+    if past:
+      if len(past) != 2 * len(self.model.layers) or past[0].ndim != 4:
+        raise ValueError("expected one KV cache pair per layer")
+      offset = past[0].size(2)
+      shape = (x.size(0), self.config.num_key_value_heads, offset, self.config.head_dim)
+      if offset < 1 or any(
+        t.shape != shape or t.dtype != x.dtype or t.device != x.device for t in past
+      ):
+        raise ValueError("inconsistent cache geometry or dtype")
     if offset + x.size(1) > self.config.max_position_embeddings:
       raise ValueError("exceeds max_position_embeddings")
     cache = DynamicCache(zip(past[::2], past[1::2]), config=self.config)
@@ -227,18 +304,143 @@ class DecoderReplay(nn.Module):
     )
 
   def trace(self) -> GraphIR:
+    return self._capture((torch.empty(1, 8, dtype=torch.long, device="meta"),), ["input_ids"], 0)
+
+  def _capture(self, inputs: tuple[torch.Tensor, ...], names: list[str], offset: int) -> GraphIR:
     depth = self.config.num_hidden_layers
     graph = trace_nn_module(
       self,
-      (torch.empty(1, 8, dtype=torch.long, device="meta"),),
+      inputs,
       model_id=self.metadata.model_id,
       metadata=self.metadata,
       granularity="aten",
-      seq_len=8,
-      input_names=["input_ids"],
-      output_names=["logits"] + [f"present_{i}_{kv}" for i in range(depth) for kv in ("k", "v")],
+      seq_len=inputs[0].size(1),
+      mode="decode" if offset else "prefill",
+      cache_len=offset,
+      input_names=names,
+      output_names=["logits"]
+      + [f"present_{kv}_{i}" for i in range(depth) for kv in ("key", "value")],
       folding=LayerFoldingInfo(folded=False, original_num_layers=depth, traced_num_layers=depth),
     )
     if graph.trace.export_strategy == "draft_export":
       raise ValueError("expected a non-draft decoder trace")
+    return graph
+
+
+def insert_image(text: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
+  """Specialize images_seq_mask to one image between two pairs of prompt tokens."""
+  if text.ndim != 3 or text.size(0) != 1 or image.shape != (text.size(1) - 4, text.size(2)):
+    raise ValueError("feature count or width disagrees with image slots")
+  positions = torch.arange(text.size(1), device=text.device)
+  mask = (positions >= 2) & (positions < text.size(1) - 2)
+  return text.masked_scatter(mask[:, None], image)
+
+
+def _stored_name(name: str) -> tuple[str, str]:
+  if not name.startswith("vision."):
+    return ("lm_head" if name.startswith("lm_head.") else "decoder"), name
+  key = name.removeprefix("vision.")
+  if key.startswith("sam_model."):
+    key = key.replace(".patch_embed.", ".patch_embed.proj.")
+    for i, layer in enumerate(("conv1", "layer_norm1", "conv2", "layer_norm2")):
+      key = key.replace(f".neck.{layer}.", f".neck.{i}.")
+    return "sam", "model." + key.replace(".layer_norm", ".norm")
+  if key.startswith("vision_model."):
+    key = key.replace(".layers.", ".transformer.layers.")
+    for proj in ("qkv_proj", "out_proj"):
+      key = key.replace(f".{proj}.", f".self_attn.{proj}.")
+    return "clip", "model." + key
+  if key.startswith("projector."):
+    return "projector", "model." + key.replace("projector.", "projector.layers.")
+  return "separators", "model." + key
+
+
+class ParentReplay(DecoderReplay):
+  """Batch-one image prefill and continuation, bound to the primary release task."""
+
+  def __init__(
+    self, repo: str, revision: str, raw: bytes, *, task_class: str, grid: tuple[int, int] = (1, 1)
+  ):
+    super().__init__(repo, revision, raw)
+    if task_class != self.metadata.architectures[0]:
+      raise ValueError(f"{repo} task_class must be {self.metadata.architectures[0]}")
+    self.metadata.component = "model"
+    self.vision = DeepEncoder(grid)
+    self.side = 2048 if repo == _SVG and grid == (1, 1) else 1024
+    # infer() reserves a slot per patch and per row, plus one separator.
+    n = self.side // 64
+    cols, rows = grid
+    self.slots = n * (n + 1) + 1 + (10 * rows * (10 * cols + 1) if grid != (1, 1) else 0)
+
+  def forward(self, ids: torch.Tensor, *inputs: torch.Tensor):
+    if ids.size(1) == 1:
+      if not inputs:
+        raise ValueError("expected cache for a one-token decode")
+      return super().forward(ids, *inputs)
+    if ids.shape != (1, self.slots + 4):
+      raise ValueError("expected one image with four surrounding text tokens")
+    image = self.vision(*inputs)
+    return self.decode(insert_image(self.model.embed_tokens(ids), image), ())
+
+  def inventory(self, index: Path | None) -> dict:
+    repo = self.metadata.model_id
+    result = {
+      "repo": repo,
+      "revision": self.metadata.source_revision,
+      "raw_sha256": self.metadata.config_sources["raw_config_sha256"],
+      "task_class": self.metadata.architectures[0],
+      "parent_verified": False,
+      "status": "unknown",
+    }
+    if index is None:
+      return result
+    digest, header = _HEADERS[repo]
+    data = read_indexed_safetensors(
+      index, index_sha256=digest, shard_digests={"model-00001-of-000001.safetensors": header}
+    )
+    banks = _unpack_experts(self, 64, 896, ("gate_proj", "up_proj", "down_proj"))
+    groups = Counter()
+    expected = {}
+    for name, tensor in banks.items():
+      group, stored = _stored_name(name)
+      if stored in expected:
+        raise ValueError(f"duplicate checkpoint key {stored}")
+      expected[stored] = tensor
+      groups[group] += math.prod(tensor[0])
+    matched = _compare_inventory(data.tensors, expected, None, None)
+    if data.index_total_size != matched["storage_bytes"]:
+      raise ValueError("wrong index total_size")
+    result.update(matched, index_sha256=digest, shard_sha256=header, groups=dict(groups))
+    result["status"] = "mismatch" if matched["issues"] else "matched_inventory"
+    return result
+
+  def trace(self, cache_len: int = 0) -> GraphIR:
+    if type(cache_len) is not int or not 0 <= cache_len < self.config.max_position_embeddings:
+      raise ValueError("invalid cache length")
+    n = 1 if cache_len else self.slots + 4
+    inputs = [torch.empty(1, n, dtype=torch.long, device="meta")]
+    names = ["input_ids"]
+    if cache_len:
+      for i in range(len(self.model.layers)):
+        for kv in ("key", "value"):
+          inputs.append(torch.empty(1, 10, cache_len, 128, device="meta", dtype=torch.bfloat16))
+          names.append(f"past_{kv}_{i}")
+    else:
+      inputs.append(torch.empty(1, 3, self.side, self.side, device="meta", dtype=torch.bfloat16))
+      names.append("global_image")
+      if self.vision.grid != (1, 1):
+        inputs.append(
+          torch.empty(math.prod(self.vision.grid), 3, 640, 640, device="meta", dtype=torch.bfloat16)
+        )
+        names.append("tiles")
+    graph = self._capture(tuple(inputs), names, cache_len)
+    if not cache_len:
+      paths = check_fusion(graph)
+      expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
+      if paths != expected:
+        raise ValueError("unexpected local and global path order")
+    # The full inventory includes a bypassed convolution and a conditional vision path.
+    graph.summary.param_breakdown = None
+    graph.summary.active_param_count_incl_embedding = None
+    graph.summary.active_param_count_excl_embedding = None
     return graph

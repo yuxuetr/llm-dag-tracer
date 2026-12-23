@@ -275,6 +275,27 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     rows.append(row)
   declarations = _declarations(config, prefix)
   family = scope.get("model_type")
+  # The OCR and SVG releases select LlamaAttention at both declaration
+  # levels. Their zero MLA widths are inactive, never the MHA head size.
+  vl_mha = (
+    config.get("model_type") == "deepseek_vl_v2"
+    and config.get("architectures")
+    in (
+      ["DeepseekOCRForCausalLM"],
+      ["UnlimitedSVGForCausalLM", "DeepseekOCRForCausalLM"],
+    )
+    and component in ("model", "text")
+    and scope.get("use_mla") is False
+  )
+  if vl_mha:
+    if any(k not in scope or scope[k] is not None for k in ("q_lora_rank", "kv_lora_rank")) or any(
+      type(scope.get(k)) is not int or scope[k] != 0
+      for k in ("qk_nope_head_dim", "qk_rope_head_dim", "v_head_dim")
+    ):
+      raise ValueError("inconsistent disabled MLA declarations")
+    # The built-in composite class omits the custom root router fields.
+    declarations["num_experts"] = _DECLARATIONS["num_experts"]
+    declarations["num_experts_per_tok"] = _DECLARATIONS["num_experts_per_tok"]
   dense_granite = granite_routing_disabled(family, scope)
   schedule_key, schedule = _declared_schedule(scope)
   dense_nemotron = family == "nemotron_h" and schedule is not None and "moe" not in schedule
@@ -343,7 +364,9 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         # Zamba concatenates two residual-width streams before attention.
         if key is None and width and heads and (2 * width) % heads == 0:
           expected, source = 2 * width // heads, "derived:2*hidden_size/num_attention_heads"
-      elif all(scope.get(k) is not None for k in ("qk_nope_head_dim", "qk_rope_head_dim")):
+      elif not vl_mha and all(
+        scope.get(k) is not None for k in ("qk_nope_head_dim", "qk_rope_head_dim")
+      ):
         nope, rotary = scope["qk_nope_head_dim"], scope["qk_rope_head_dim"]
         if type(nope) is not int or type(rotary) is not int or nope < 0 or rotary <= 0:
           raise ValueError("invalid MLA head dimensions")

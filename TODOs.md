@@ -911,7 +911,7 @@ inputs separate. No weights, remote code, new schema or new dependency.
 
 ## P48 — Reconcile component and parent measurements
 
-**Progress** — **0/2 engine tasks complete** (T254–T255).
+**Progress** — **1/2 engine tasks complete** (T254–T255).
 
 ### Design for the current version
 
@@ -923,7 +923,7 @@ native validator checks completeness but accepts an expanded count
 below the traced count. Check comparable counters without requiring
 optional measurements. Leave existing wire formats unchanged.
 
-- [ ] **T254** *(TODO)* T253. Reconcile Qwen2-Audio towers, projector, token table and head. Exercise tied and untied controls, omissions and compensated role errors. Retain Whisper and VL checks.
+- [x] **T254** *(DONE)* T253. Reconcile Qwen2-Audio towers, projector, token table and head. Exercise tied and untied controls, omissions and compensated role errors. Retain Whisper and VL checks. — Both builds passed 123 verifier tests and both native speech replays. All 8,397,094,912 parent parameters were accounted for. A standalone tied head differed from the actual parent by 639,107,072 parameters.
 - [ ] **T255** *(TODO)* T254. Check traced versus expanded FLOPs for folded and unfolded traces. Verify negative and partial cases, both full test suites, warning origins, native replay, compatibility and cross-build drift.
 
 ## P49 — Expand strict Atlas checks by task

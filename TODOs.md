@@ -1268,9 +1268,9 @@ downstream policy, classic networks, remote snapshots or weight payloads.
 
 ## P81 — Attribute StarCoder2 activation correctly
 
-**Progress** — **0/1 engine tasks complete** (T291).
+**Progress** — **1/1 engine tasks complete** (T291).
 
-- [ ] **T291** *(TODO)* T288. Check the consumed activation and source against the official StarCoder2 MLP. Preserve contradictory extra declarations for inspection, reject a wrong effective value, distinguish absent declarations and protect other families.
+- [x] **T291** *(DONE)* T288. Check the consumed activation and source against the official StarCoder2 MLP. Preserve contradictory extra declarations for inspection, reject a wrong effective value, distinguish absent declarations and protect other families. — Both builds passed 330 focused tests. The official layer comparison also exposed an omitted normalization epsilon on 3B and 15B. Three pins passed two-mode replay. [Results](calibration/verification.md#p81-starcoder2-activation-and-normalization).
 
 ## P82 — Enforce the second mutation baseline
 

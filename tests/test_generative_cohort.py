@@ -263,11 +263,11 @@ def test_mutation_gate_rejects_lost_coverage():
     "equal_size.mismatch": 84,
   }
   semantic = {
-    "unchanged.match": 160,
-    "changed.mismatch": 160,
-    "absent.unknown": 160,
+    "unchanged.match": 162,
+    "changed.mismatch": 162,
+    "absent.unknown": 162,
     "conflicting.conflict": 23,
-    "reordered.mismatch": 3,
+    "reordered.mismatch": 5,
   }
   report = {
     "counts": counts,
@@ -289,19 +289,21 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
 
   report = {
     "counts": {
-      "unchanged.match": 377,
-      "changed.mismatch": 377,
-      "absent.unknown": 377,
+      "unchanged.match": 379,
+      "changed.mismatch": 379,
+      "absent.unknown": 379,
       "swapped.mismatch": 78,
       "equal_size.mismatch": 98,
-      "unchanged.not_applicable": 2,
+      "unchanged.not_applicable": 4,
+      "unexpected.mismatch": 4,
+      "missing_router.unknown": 4,
     },
     "semantic_counts": {
-      "unchanged.match": 215,
-      "changed.mismatch": 215,
-      "absent.unknown": 215,
+      "unchanged.match": 220,
+      "changed.mismatch": 220,
+      "absent.unknown": 220,
       "conflicting.conflict": 46,
-      "reordered.mismatch": 4,
+      "reordered.mismatch": 8,
     },
     "issues": [],
     "unavailable": ["microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"],
@@ -353,3 +355,80 @@ def test_expansion_scoring_binds_snapshot_and_requires_text_only(tmp_path, monke
   path.write_text(json.dumps(doc))
   with pytest.raises(ValueError, match="revision"):
     mutations.score(None, tmp_path)
+
+
+def test_inventory_rejects_adjustment_inputs_and_phantom_experts():
+  import torch
+  from generative_cohort import check_inventory
+  from transformers import Lfm2Config, Lfm2ForCausalLM
+
+  with torch.device("meta"):
+    model = Lfm2ForCausalLM(
+      Lfm2Config(
+        hidden_size=32,
+        num_hidden_layers=3,
+        vocab_size=64,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        intermediate_size=50,
+        block_ffn_dim_multiplier=0.5,
+        block_multiple_of=8,
+      )
+    )
+    model.tie_weights()
+  total = sum(p.numel() for p in model.parameters())
+  arch = {"intermediate_size": 16}
+  item = {
+    "resolved_class": "Lfm2ForCausalLM",
+    "architecture": arch,
+    "parameters": {
+      "unique": total,
+      "active_incl_embedding": total,
+      "active_excl_embedding": total - 64 * 32,
+      "tie_word_embeddings": True,
+      "breakdown": {"moe_routed": 0, "moe_shared": 0, "router": 0},
+    },
+  }
+  check_inventory(model, item)
+  for key, value in (
+    ("intermediate_size", 50),
+    ("intermediate_size", None),
+    ("num_experts", 8),
+    ("num_experts_per_tok", 2),
+  ):
+    with pytest.raises(ValueError, match=key):
+      check_inventory(model, {**item, "architecture": {**arch, key: value}})
+  # Swap the axes of just the final projection. All parameter totals stay identical.
+  ffn = model.get_submodule("model.layers.2.feed_forward.w2")
+  ffn.weight = torch.nn.Parameter(ffn.get_parameter("weight").T)
+  with pytest.raises(ValueError, match="layers.2.feed_forward"):
+    check_inventory(model, item)
+
+
+@pytest.mark.parametrize(
+  "raw",
+  [
+    {"model_type": "nemotron_h", "hybrid_override_pattern": "M-*"},
+    {"model_type": "granitemoehybrid", "num_local_experts": 0, "num_experts_per_tok": 0},
+  ],
+)
+def test_mutations_require_proof_for_inactive_routing(raw):
+  from evidence_mutations import measure
+
+  doc = {
+    "components": [
+      {
+        "id": "text",
+        "architecture": {},
+        "parameters": {"breakdown": {"router": 0, "moe_routed": 0}},
+      }
+    ],
+    "evidence": {"/components/0": {"state": "known", "sources": [{}]}},
+  }
+  result = measure(raw, doc, 0)
+  for field in ("num_experts", "num_experts_per_tok"):
+    assert result[field] == {
+      "unchanged": "not_applicable",
+      "unexpected": "mismatch",
+      "missing_router": "unknown",
+    }

@@ -111,6 +111,21 @@ def check_inventory(model, item: dict) -> None:
   require(counts["breakdown"], "moe_routed", routed)
   require(counts["breakdown"], "moe_shared", shared)
   require(counts["breakdown"], "router", routers)
+  if not routed:
+    for key in ("num_experts", "num_experts_per_tok"):
+      if item["architecture"].get(key) is not None:
+        raise ValueError(f"{key} reported without an expert bank")
+  if model.config.model_type == "lfm2":
+    for i in range(model.config.num_hidden_layers):
+      prefix = f"model.layers.{i}.feed_forward"
+      shape = params[f"{prefix}.w2.weight"].shape
+      if (
+        shape[0] != embedding.shape[1]
+        or params[f"{prefix}.w1.weight"].shape != shape[::-1]
+        or params[f"{prefix}.w3.weight"].shape != shape[::-1]
+      ):
+        raise ValueError(f"inconsistent projections at {prefix}")
+      require(item["architecture"], "intermediate_size", shape[1])
 
 
 def replay(pin: dict, raw: bytes, binary: Path) -> bytes:

@@ -74,6 +74,17 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
     if any(r != after[k] for k, r in rows.items() if k not in edits):
       raise ValueError(f"unrelated result changed for {component} {case} {edits}")
 
+  inactive = [
+    k for k in ("num_experts", "num_experts_per_tok") if results[k]["unchanged"] == "not_applicable"
+  ]
+  if inactive:
+    missing = deepcopy(doc)
+    del missing["components"][index]["parameters"]["breakdown"]["router"]
+    after = {r["field"]: r for r in compare_config(config, missing, component)}
+    for key in inactive:
+      probe("unexpected", {key: 1})
+      results[key]["missing_router"] = after[key]["status"]
+
   for key, value in values.items():
     if key == "layer_types":
       probe("changed", {key: ["wrong", *value[1:]]})
@@ -124,6 +135,16 @@ def score(original: Path | None, extra: Path) -> dict:
 
   def collect(name: str, config: dict, doc: dict) -> None:
     family = config["model_type"]
+    dense = (
+      family == "granitemoehybrid"
+      and config.get("num_local_experts") == config.get("num_experts_per_tok") == 0
+    ) or (
+      family == "nemotron_h"
+      and bool(config.get("hybrid_override_pattern"))
+      and "E" not in config["hybrid_override_pattern"]
+      and config.get("layers_block_type") is None
+      and config.get("layer_types") is None
+    )
     for index, component in enumerate(doc["components"]):
       for field, trials in measure(config, doc, index).items():
         for case, status in trials.items():
@@ -131,15 +152,13 @@ def score(original: Path | None, extra: Path) -> dict:
           tally = semantic_counts if field in SEMANTIC_FIELDS else counts
           tally[label] += 1
           groups[f"{family}/{field}"][label] += 1
-          expected = {"unchanged": "match", "absent": "unknown", "conflicting": "conflict"}.get(
-            case, "mismatch"
-          )
-          if (
-            case == "unchanged"
-            and family == "granitemoehybrid"
-            and field in ("num_experts", "num_experts_per_tok")
-            and config.get("num_local_experts") == config.get("num_experts_per_tok") == 0
-          ):
+          expected = {
+            "unchanged": "match",
+            "absent": "unknown",
+            "conflicting": "conflict",
+            "missing_router": "unknown",
+          }.get(case, "mismatch")
+          if dense and case == "unchanged" and field in ("num_experts", "num_experts_per_tok"):
             expected = "not_applicable"
           if status not in (expected, "inapplicable", "undeclared"):
             issues.append([name, component["id"], field, case, status])
@@ -186,7 +205,7 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     }
   if not set(report["unavailable"]) <= remaining:
     return False
-  dimensions, semantics = (377, 215) if expansion else (298, 160)
+  dimensions, semantics = (379, 220) if expansion else (298, 162)
   minimum = {
     "unchanged.match": dimensions,
     "changed.mismatch": dimensions,
@@ -195,13 +214,15 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     "equal_size.mismatch": 98 if expansion else 84,
   }
   if expansion:
-    minimum["unchanged.not_applicable"] = 2
+    minimum["unchanged.not_applicable"] = 4
+    minimum["unexpected.mismatch"] = 4
+    minimum["missing_router.unknown"] = 4
   semantic = {
     "unchanged.match": semantics,
     "changed.mismatch": semantics,
     "absent.unknown": semantics,
     "conflicting.conflict": 46 if expansion else 23,
-    "reordered.mismatch": 4 if expansion else 3,
+    "reordered.mismatch": 8 if expansion else 5,
   }
   return (
     not report["issues"]

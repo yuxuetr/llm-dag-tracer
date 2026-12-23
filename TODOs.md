@@ -1064,7 +1064,7 @@ this plan.
 
 ## P57 — Audit generative model declarations
 
-**Progress** — **0/2 engine tasks complete** (T265–T266).
+**Progress** — **1/2 engine tasks complete** (T265–T266).
 
 ### Design for the current version
 
@@ -1082,7 +1082,7 @@ No new registry, dependency or protocol version is needed. For each step
 run focused controls on both builds and record the scope of wider replays.
 Keep the P56 negative evidence controls and the separate Atlas backlog.
 
-- [ ] **T265** *(TODO)* Resolve routed expert counts and Top-K against the official configuration class before normalization. Detect conflicting aliases, ignore unrelated keys, and verify declared, nested, effective and default sources against router shapes.
+- [x] **T265** *(DONE)* Resolve routed expert counts and Top-K against the official configuration class before normalization. Detect conflicting aliases, ignore unrelated keys, and verify declared, nested, effective and default sources against router shapes. — Seven failing controls reproduced on both builds. Each passed 250 config and verifier tests. The Rust export distinguished a declared router alias from a default Top-K. DeepSeek now reports all 256 gate rows.
 - [ ] **T266** *(TODO)* Check the head ratios used by grouped attention and gated linear attention. Validate the active schedule, positive dimensions and derived interval before folding. Exercise MHA, MQA, GQA, mixed and inactive branches in both environments.
 
 ## P58 — Reconcile full-depth inventories

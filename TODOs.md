@@ -1186,9 +1186,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P71 — Reconcile multimodal parents
 
-**Progress** — **0/1 engine tasks complete** (T281).
+**Progress** — **1/1 engine tasks complete** (T281).
 
-- [ ] **T281** *(TODO)* T269. Verify VLM and Omni parent totals against unique official parameters, including connectors, tied embeddings and task heads. Check equal-width path substitutions and missing projection evidence. Report the actual parent scope.
+- [x] **T281** *(DONE)* T269. Verify VLM and Omni parent totals against unique official parameters, including connectors, tied embeddings and task heads. Check equal-width path substitutions and missing projection evidence. Report the actual parent scope. — Both builds passed 161 verifier and path tests. The 8,931,813,888-parameter Thinker excludes speech synthesis. Standalone audio retains unknown parent coverage. [Scope](calibration/verification.md#p71-multimodal-parents).
 
 ## P72 — Extend semantic mutation coverage
 

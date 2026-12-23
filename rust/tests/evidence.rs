@@ -84,6 +84,26 @@ fn graph(component: &str, mode: &str) -> Value {
 }
 
 #[test]
+fn adjacent_rotary_bases_survive_native_json_and_disagree_across_modes() {
+  // StarCoder2 3B and the adjacent binary64 value previously emitted by the CLI.
+  let parsed = |mode, theta: f64| {
+    let mut g = graph("text", mode);
+    g["model"]["rope_theta"] = json!(theta);
+    serde_json::from_slice::<Value>(&serde_json::to_vec(&g).unwrap()).unwrap()
+  };
+  let theta = 999_999.442_035_881_3_f64;
+  let prefill = parsed("prefill", theta);
+  let doc = export_evidence(std::slice::from_ref(&prefill)).unwrap();
+  let reread: Value = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+  let path = "/components/0/architecture/rope_theta";
+  assert_eq!(reread.pointer(path).unwrap().as_f64(), Some(theta));
+  let decode = parsed("decode", f64::from_bits(theta.to_bits() - 1));
+  let mixed = export_evidence(&[prefill, decode]).unwrap();
+  assert_eq!(mixed["evidence"][path]["state"], "conflict");
+  assert!(mixed.pointer(path).unwrap().is_null());
+}
+
+#[test]
 fn exact_config_bytes_survive_export_and_cannot_be_mixed() {
   let mut a = graph("text", "prefill");
   let mut b = graph("text", "decode");

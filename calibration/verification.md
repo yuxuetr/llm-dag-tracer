@@ -1946,3 +1946,16 @@ No fields, components or modes were lost. Seven separately captured
 revisions reproduced the two Qwen4 activation changes already counted
 above. The archived header replay matched P69 within each build and
 showed no additional measurement difference across builds.
+
+## P78 native numeric fidelity
+
+Run `cargo test --offline --manifest-path rust/Cargo.toml --no-default-features --test evidence`
+and the [second expansion](#p73-generative-cohort) with a rebuilt CLI. The
+StarCoder2 3B input at `733247c55e3f73af49ce8e9c7949bf14af205928` combines
+prefill length 8 and decode after 13. The test reproduced a JSON read of
+`999999.4420358812` for `999999.4420358813` before enabling serde_json's
+`float_roundtrip`. Both builds now preserve the exact binary64 value. Two
+modes one representable step apart produce a conflict. This does not
+establish arbitrary decimal precision. Each build passed 26 native
+evidence tests and strict replay. The Python and native readers agreed
+on the new decode profile alongside the original 32 reports.

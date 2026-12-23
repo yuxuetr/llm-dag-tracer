@@ -654,6 +654,14 @@ Malformed JSON, duplicate keys, invalid object shapes and other model
 families raise exceptions. See [scope and results](calibration/verification.md#p94-deepseek-v41-flash-configuration-comparison)
 before using the result. This does not export a graph or verify a forward pass.
 
+A matching pair also returns `report["schedule"]` with the separate
+vision depth and 43 ordered text and draft entries. Each entry names the
+component, compression ratio, role and supplying layers. Other pairs return
+`None` for this schedule. To diagnose an edited inference file separately,
+call `llm_dag_tracer.deepseek_v41.attention_schedule(flat_args)` on its
+parsed object. This structural check raises `ValueError` on an invalid
+layout. It cannot establish file identity.
+
 ### CLI and live calibration
 
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).

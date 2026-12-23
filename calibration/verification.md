@@ -2467,3 +2467,43 @@ followed each reported JSON pointer in a fresh copy of the checkpoint
 config. The byte checks rejected all edits, including whitespace.
 The two released JSON fixtures include the upstream license. The source
 was read as text only. No weights or author modules are required.
+
+### T305 ordered attention schedule
+
+Use [§§2.2–2.3 and 4.2.1](https://arxiv.org/pdf/2609.19969v1)
+as an independent check on the order of the backbone blocks. The
+[reference code](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1168)
+creates separate layer, draft and vision lists in `Transformer.__init__`.
+Read `Attention`, `Indexer` and `SharedAttentionRuntime` in layer order.
+Track the producer of main KV and index keys, the producer of Top-K
+positions, and the decoder candidate mask separately. Only indexers
+read or publish a candidate mask. A Reuse layer consumes positions.
+The two window-only layers and three draft layers have no global sources.
+A change in compression ratio requires fresh producers.
+
+Require the 20 + 20 split, the three enabled draft blocks and the
+independent 32-layer vision depth. Check each paper group against the
+roles derived from the source lists. Withhold a release schedule if
+the config pair fails identity or field verification.
+
+Run the T304 command with the additional schedule tests in the same
+file. The two builds agreed on all 43 entries, using zero-based IDs.
+
+| Component | Layers | Ratio | Full | Reindex | Reuse | Window only |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Causal encoder | 0–1 | 0 | 0 | 0 | 0 | 2 |
+| Causal encoder | 2–19 | 2 | 3 | 0 | 15 | 0 |
+| Decoder | 20–39 | 1 | 1 | 4 | 15 | 0 |
+| Draft | 40–42 | 0 | 0 | 0 | 0 | 3 |
+
+Layers 2, 8, 14 and 20 own main KV and index keys. These four and
+layers 24, 28, 32 and 36 produce Top-K positions. Layer 20 supplies
+candidates to the four later indexers. A position refers to its own
+layer when it publishes a resource. All 43 layers have local windows.
+
+Both runs rejected 550 swaps between unequal ratios, 43 single ratio
+deletions and 12 individual producer deletions. A separate built-in
+`DeepseekV4Config` control has 43 backbone layers with compression rates
+4 and 128. It was rejected as V4.1 and retained its native layout.
+The schedule describes the static connections. It does not establish
+the execution frequency of any block.

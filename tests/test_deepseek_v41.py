@@ -1,13 +1,14 @@
 """Independent checks against DeepSeek's two unmodified V4.1-Flash config files."""
 
 import hashlib
+import itertools
 import json
 from pathlib import Path
 
 import pytest
 from generative_cohort import load_pins
 
-from llm_dag_tracer.deepseek_v41 import compare_configs
+from llm_dag_tracer import deepseek_v41
 
 SNAPSHOT = Path(__file__).parent / "fixtures/upstream/deepseek-v41-flash"
 ROOT = (SNAPSHOT / "config.json").read_bytes()
@@ -16,8 +17,8 @@ PIN = next(p for p in load_pins() if p["repo"] == "deepseek-ai/DeepSeek-V4.1-Fla
 REV = PIN["revision"]
 
 
-def compare(root=ROOT, inference=INFERENCE):
-  return compare_configs(root, inference, config_revision=REV, inference_revision=REV)
+def compare(root: bytes | None = ROOT, inference: bytes | None = INFERENCE):
+  return deepseek_v41.compare_configs(root, inference, config_revision=REV, inference_revision=REV)
 
 
 def test_release_covers_every_supplied_model_arg():
@@ -60,7 +61,9 @@ def test_release_covers_every_supplied_model_arg():
 @pytest.mark.parametrize("wrong", ["main", "a" * 40])
 def test_wrong_revision_cannot_pass_with_the_same_bytes(wrong):
   for left, right in [(wrong, REV), (REV, wrong), (wrong, wrong)]:
-    report = compare_configs(ROOT, INFERENCE, config_revision=left, inference_revision=right)
+    report = deepseek_v41.compare_configs(
+      ROOT, INFERENCE, config_revision=left, inference_revision=right
+    )
     assert report["status"] == "conflict"
     assert report["sources"]["config.json"]["revision"] == left
     assert report["sources"]["inference/config.json"]["revision"] == right
@@ -153,3 +156,94 @@ def test_neighbor_cannot_claim_this_release():
   neighbor = (SNAPSHOT.parent / "qwen3-8b.json").read_bytes()
   with pytest.raises(ValueError, match="model_type"):
     compare(neighbor)
+
+
+def test_schedule_keeps_vision_and_draft_out_of_the_backbone():
+  schedule = compare()["schedule"]
+  layers = schedule["layers"]
+  assert len(layers) == 43
+  assert schedule["vision_layers"] == 32
+  assert [row["layer"] for row in layers] == list(range(43))
+  assert [row["component"] for row in layers] == ["encoder"] * 20 + ["decoder"] * 20 + ["draft"] * 3
+  assert [row["ratio"] for row in layers] == [0] * 2 + [2] * 18 + [1] * 20 + [0] * 3
+  assert [row["role"] for row in layers] == (
+    ["window"] * 2
+    + (["full"] + ["reuse"] * 5) * 3
+    + ["full"]
+    + ["reuse"] * 3
+    + (["reindex"] + ["reuse"] * 3) * 4
+    + ["window"] * 3
+  )
+  for row in layers[:2] + layers[40:]:
+    assert row["kv_source"] is row["index_source"] is row["candidate_source"] is None
+  for i, row in enumerate(layers[2:40], 2):
+    assert row["kv_source"] == min(20, 2 + 6 * ((i - 2) // 6))
+    assert row["index_source"] == (row["kv_source"] if i < 20 else i - i % 4)
+    assert row["candidate_source"] == (20 if i in (20, 24, 28, 32, 36) else None)
+
+
+@pytest.mark.parametrize(
+  ("key", "value", "error"),
+  [
+    ("n_layers", 43, "n_layers"),
+    ("vision_n_layers", 40, "vision_n_layers"),
+    ("n_mtp_layers", 0, "n_mtp_layers"),
+    ("dspark_block_size", 0, "dspark_block_size"),
+    ("kv_source_layers", [2, 8, 8, 20], "kv_source_layers"),
+    ("index_source_layers", [2, 8, 14, 20, 28, 24, 32, 36], "index_source_layers"),
+    ("kv_source_layers", [8, 14, 20], "layer 2.*producer"),
+    ("index_source_layers", [8, 14, 20, 24, 28, 32, 36], "layer 2.*index"),
+    ("kv_source_layers", [2, 8, 14], "layer 20.*producer"),
+    ("index_source_layers", [2, 8, 14, 20, 25, 28, 32, 36], "layer 24"),
+    ("index_source_layers", [2, 8, 14, 20, 24, 28, 32, 40], "index_source_layers"),
+    ("kv_source_layers", [False, 8, 14, 20], "kv_source_layers"),
+    ("candidate_source_layer", 19, "candidate_source_layer"),
+  ],
+)
+def test_schedule_rejects_invalid_sources_and_depths(key, value, error):
+  args = json.loads(INFERENCE)
+  args[key] = value
+  with pytest.raises(ValueError, match=error):
+    deepseek_v41.attention_schedule(args)
+
+
+def test_every_distinct_ratio_swap_and_single_deletion_is_detected():
+  args = json.loads(INFERENCE)
+  ratios = args["compress_ratios"]
+  for i, j in itertools.combinations(range(len(ratios)), 2):
+    if ratios[i] != ratios[j]:
+      changed = ratios.copy()
+      changed[i], changed[j] = ratios[j], ratios[i]
+      with pytest.raises(ValueError, match=f"compress_ratios/{i}:"):
+        deepseek_v41.attention_schedule({**args, "compress_ratios": changed})
+  for key in ("compress_ratios", "kv_source_layers", "index_source_layers"):
+    values = args[key]
+    for i in range(len(values)):
+      with pytest.raises(ValueError, match="inference/config.json"):
+        deepseek_v41.attention_schedule({**args, key: values[:i] + values[i + 1 :]})
+
+
+def test_release_schedule_requires_the_verified_pair():
+  assert compare(ROOT, None)["schedule"] is None
+  assert compare(ROOT + b" ")["schedule"] is None
+  root = json.loads(ROOT)
+  args = json.loads(INFERENCE)
+  root["text_config"]["compress_ratios"][2] = args["compress_ratios"][2] = 1
+  report = compare(json.dumps(root).encode(), json.dumps(args).encode())
+  assert report["status"] == "conflict"
+  assert report["schedule"] is None
+  with pytest.raises(ValueError, match="compress_ratios/2"):
+    deepseek_v41.attention_schedule(args)
+
+
+def test_deepseek_v4_has_43_backbone_layers_and_no_csa2_schedule():
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+  v4 = CONFIG_MAPPING["deepseek_v4"]()
+  assert v4.num_hidden_layers == 43
+  assert set(v4.compress_rates.values()) == {4, 128}
+  with pytest.raises(ValueError, match="model_type"):
+    compare(v4.to_json_string().encode())
+  with pytest.raises(ValueError, match="n_layers"):
+    deepseek_v41.attention_schedule(v4.to_dict())
+  assert len(v4.layer_types) == 43

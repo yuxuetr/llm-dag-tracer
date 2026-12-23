@@ -160,11 +160,94 @@ def compare_configs(
       fields[arg] = {"status": status, "claims": claims}
 
   states = {left["status"], right["status"], *(row["status"] for row in fields.values())}
+  outcome = "conflict" if "conflict" in states else "unknown" if "unknown" in states else "match"
   return {
     "repo": _REPO,
     "revision": _REVISION,
     "sources": {_CONFIG: left, _INFERENCE: right},
-    "status": "conflict" if "conflict" in states else "unknown" if "unknown" in states else "match",
+    "status": outcome,
+    "schedule": attention_schedule(args) if outcome == "match" else None,
     "model_dtype": root.get("dtype"),
     "fields": fields,
   }
+
+
+def attention_schedule(args: dict) -> dict:
+  """Check flat ModelArgs against the Flash layout, independently of file identity."""
+  for key, expected in (
+    ("n_layers", 40),
+    ("n_mtp_layers", 3),
+    ("dspark_block_size", 5),
+    ("vision_n_layers", 32),
+    ("candidate_source_layer", 20),
+  ):
+    if type(args.get(key)) is not int or args[key] != expected:
+      raise ValueError(f"{_INFERENCE}#/{key}: expected {expected}, got {args.get(key)!r}")
+
+  ratios = args.get("compress_ratios")
+  depth = args["n_layers"] + args["n_mtp_layers"]
+  if not isinstance(ratios, list) or len(ratios) != depth:
+    raise ValueError(f"{_INFERENCE}#/compress_ratios: expected {depth} entries")
+  for key in ("kv_source_layers", "index_source_layers"):
+    ids = args.get(key)
+    if (
+      not isinstance(ids, list)
+      or any(type(i) is not int or not 2 <= i < args["n_layers"] for i in ids)
+      or ids != sorted(set(ids))
+    ):
+      raise ValueError(f"{_INFERENCE}#/{key}: expected increasing compressed backbone IDs")
+
+  # Report §4.2.1 specifies groups independently of ModelArgs' source lists.
+  encoder = ["window"] * 2 + (["full"] + ["reuse"] * 5) * 3
+  decoder = ["full"] + ["reuse"] * 3 + (["reindex"] + ["reuse"] * 3) * 4
+  roles = encoder + decoder + ["window"] * args["n_mtp_layers"]
+  layers = []
+  kv = index = candidates = None
+  for i, ratio in enumerate(ratios):
+    component = "encoder" if i < len(encoder) else "decoder" if i < args["n_layers"] else "draft"
+    expected_ratio = 0 if roles[i] == "window" else 2 if component == "encoder" else 1
+    if type(ratio) is not int or ratio != expected_ratio:
+      raise ValueError(
+        f"{_INFERENCE}#/compress_ratios/{i}: expected {expected_ratio}, got {ratio!r}"
+      )
+
+    # SharedAttentionRuntime has one slot per resource. Old indices cannot
+    # address a new KV bank, or survive a change of compression rate.
+    if not ratio or ratio != ratios[i - 1]:
+      kv = index = candidates = None
+    if i in args["kv_source_layers"]:
+      kv, index = i, None
+    candidate_source = None
+    if i in args["index_source_layers"]:
+      index = i
+      if i == args["candidate_source_layer"]:
+        candidates = i
+      if component == "decoder":
+        if candidates is None:
+          raise ValueError(f"{_INFERENCE}: layer {i} reads candidates before their producer")
+        candidate_source = candidates
+    if ratio and kv is None:
+      raise ValueError(f"{_INFERENCE}: layer {i} reads KV before its producer")
+    if ratio and index is None:
+      raise ValueError(f"{_INFERENCE}: layer {i} lacks an index producer for KV {kv}")
+
+    if not ratio:
+      role = "window"
+    elif kv == i:
+      role = "full"
+    else:
+      role = "reindex" if index == i else "reuse"
+    if role != roles[i]:
+      raise ValueError(f"{_INFERENCE}: layer {i} expected {roles[i]}, got {role}")
+    layers.append(
+      {
+        "layer": i,
+        "component": component,
+        "ratio": ratio,
+        "role": role,
+        "kv_source": kv,
+        "index_source": index,
+        "candidate_source": candidate_source,
+      }
+    )
+  return {"layers": layers, "vision_layers": args["vision_n_layers"]}

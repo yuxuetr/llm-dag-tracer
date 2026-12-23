@@ -2,7 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth. P68 through
-P77 (T277–T287) are complete. See the [integrated results](calibration/verification.md#p77-integrated-verification)
+P77 (T277–T287) are complete. P78 through P83 (T288–T293) address
+configuration fidelity and repeatable scoring. See the [P77 results](calibration/verification.md#p77-integrated-verification)
 and [remaining blockers](calibration/verification.md#remaining-blockers).
 The [second expansion](calibration/verification.md#p73-generative-cohort)
 reached 100 non-gated generative candidates across 53 families. Of the
@@ -1227,6 +1228,61 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 **Progress** — **1/1 engine tasks complete** (T287).
 
 - [x] **T287** *(DONE)* T277–T286. Run both Python and native suites, old and new evidence readers, drift and mutation checks. Publish local accuracy and coverage denominators, version differences and open blockers. No merge, push, tag or release. — Each build passed 630 Python tests, four pinned components and 84 Rust CLI tests. All 97 reports validated. Controlled changes and losses were detected for 988 fields. Ten public inputs remain unverified and all 171 traces retain partial compute. [Qualification](calibration/verification.md#p77-integrated-verification).
+
+## P78 — Preserve exact config numbers across native export
+
+**Progress** — **0/1 engine tasks complete** (T288).
+
+### Design for the current version
+
+[P77](calibration/verification.md#remaining-blockers) found four failures
+with an available official class and replayable config. Compare the same
+immutable inputs on the lock and local checkout. Resolve the smallest
+proven discrepancy at its source. Preserve raw declarations, provenance,
+strict comparisons, both contracts and the original 75-input denominator.
+Never fill missing observations from the expected config. Do not invent
+class aliases or run remote code to recover the other six candidates.
+
+Use a native round-trip test for the one-bit rotary error. Compare old
+schedule names with the actual ordered blocks. Verify the dense and routed
+Granite branches by summing independent full-depth meta parameters. Check
+StarCoder2's activation against the official MLP and expose unused metadata.
+Add controls for altered and absent evidence. Keep the original mutation
+gate independent of the new cohort. Record measured outcomes and remaining
+limitations in [verification](calibration/verification.md). No changes to
+downstream policy, classic networks, remote snapshots or weight payloads.
+
+- [ ] **T288** *(TODO)* T287. Reproduce StarCoder2 3B's rotary error through native JSON ingestion and export. Preserve adjacent binary64 values without tolerance. Check the pinned two-mode report and native readers.
+
+## P79 — Reconcile Granite hybrid schedules
+
+**Progress** — **0/1 engine tasks complete** (T289).
+
+- [ ] **T289** *(TODO)* T288. Compare Granite Tiny's legacy names with official effective layers. Retain original declarations and indices. Test mixed spellings, reorder, missing observation and an unrelated family. Check both modes.
+
+## P80 — Verify disabled and active expert routing
+
+**Progress** — **0/1 engine tasks complete** (T290).
+
+- [ ] **T290** *(TODO)* T289. Verify Granite Micro's explicit zero pair, dense shared MLP and Tiny's routed bank against official full-depth models. Keep positive-only evidence dimensions, reject inconsistent counts and detect contradictory routing evidence. Verify unique and active counts in both modes.
+
+## P81 — Attribute StarCoder2 activation correctly
+
+**Progress** — **0/1 engine tasks complete** (T291).
+
+- [ ] **T291** *(TODO)* T288. Check the consumed activation and source against the official StarCoder2 MLP. Preserve contradictory extra declarations for inspection, reject a wrong effective value, distinguish absent declarations and protect other families.
+
+## P82 — Enforce the second mutation baseline
+
+**Progress** — **0/1 engine tasks complete** (T292).
+
+- [ ] **T292** *(TODO)* T289–T291. Replace the manual P77 expansion count with a repeatable offline scoring command. Bind each captured report to its pinned config. Retain unavailable candidates, test lost coverage and fail on regressions without diluting the first gate.
+
+## P83 — Requalify both builds
+
+**Progress** — **0/1 engine tasks complete** (T293).
+
+- [ ] **T293** *(TODO)* T288–T292. Replay the original suite and both expansions, run Python and Rust checks and both readers, compare drift and mutation counts. Document exact gains, residual failures, exclusions and partial compute. No merge, push, tag or release.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

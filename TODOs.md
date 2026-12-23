@@ -1135,9 +1135,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P66 — Measure mutation detection
 
-**Progress** — **0/1 engine tasks complete** (T275).
+**Progress** — **1/1 engine tasks complete** (T275).
 
-- [ ] **T275** *(TODO)* T274. Quantify missed mutations and false alarms by field and family. Include unchanged, absent, swapped and equal-size substitutions. Exclude inapplicable checks explicitly.
+- [x] **T275** *(DONE)* T274. Quantify missed mutations and false alarms by field and family. Include unchanged, absent, swapped and equal-size substitutions. Exclude inapplicable checks explicitly. — Identical results on 44 components across 33 families. No false alarms in 298 unchanged comparisons. Detected 298 changes, 298 losses, both fields in 16 swaps and 42 equal-size cases. [Denominators](calibration/verification.md#mutation-measurements-after-p65).
 
 ## P67 — Qualify both readers and framework builds
 

@@ -1192,9 +1192,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P72 — Extend semantic mutation coverage
 
-**Progress** — **0/1 engine tasks complete** (T282).
+**Progress** — **1/1 engine tasks complete** (T282).
 
-- [ ] **T282** *(TODO)* T275. Add architecture-specific mutations beyond the nine dimensions. Report denominators, false positives and missed changes for applicable, absent and conflicting declarations without weakening existing thresholds.
+- [x] **T282** *(DONE)* T275. Add architecture-specific mutations beyond the nine dimensions. Report denominators, false positives and missed changes for applicable, absent and conflicting declarations without weakening existing thresholds. — Both builds detected 156 additional field changes, 156 losses, 23 conflicting rotary bases and three reordered schedules. No false alarms across 454 comparable observations. [Results](calibration/verification.md#p72-semantic-mutations).
 
 ## P73 — Reach 100 generative candidates
 

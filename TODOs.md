@@ -1211,9 +1211,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P75 — Expand real generation pipelines
 
-**Progress** — **0/1 engine tasks complete** (T285).
+**Progress** — **1/1 engine tasks complete** (T285).
 
-- [ ] **T285** *(TODO)* T272–T273. Add revision-pinned image, video, audio generation and VLA configs. Check input geometry, conditioning, outputs and parameter totals against official components. Retain unavailable tasks and distinguish component from pipeline coverage.
+- [x] **T285** *(DONE)* T272–T273. Add revision-pinned image, video, audio generation and VLA configs. Check input geometry, conditioning, outputs and parameter totals against official components. Retain unavailable tasks and distinguish component from pipeline coverage. — Each build passed 46 focused tests and four real component checks. Three missing files and one changed digest failed independently. [Scope](calibration/verification.md#p75-pinned-generation-components).
 
 ## P76 — Resolve existing quality diagnostics
 

@@ -1217,9 +1217,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P76 — Resolve existing quality diagnostics
 
-**Progress** — **0/1 engine tasks complete** (T286).
+**Progress** — **1/1 engine tasks complete** (T286).
 
-- [ ] **T286** *(TODO)* P67. Reproduce the 60 LeRobot type diagnostics, 19 formatting findings and 19 reviewed warnings. Fix actionable causes without blanket suppression, check optional dependencies and document any upstream remainder.
+- [x] **T286** *(DONE)* P67. Reproduce the 60 LeRobot type diagnostics, 19 formatting findings and 19 reviewed warnings. Fix actionable causes without blanket suppression, check optional dependencies and document any upstream remainder. — Both builds cleared 60 diagnostics and passed the missing-extra checks. Ruff passed on 49 files. All 19 reviewed upstream warnings remain visible. [Results](calibration/verification.md#p76-diagnostics).
 
 ## P77 — Qualify the integrated candidate
 

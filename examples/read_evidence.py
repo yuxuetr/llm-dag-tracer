@@ -1,7 +1,9 @@
 """Read a validated text decode report using only the Python standard library."""
 
+import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -50,9 +52,23 @@ def read_decode(report: dict) -> dict:
 
 
 if __name__ == "__main__":
-  if len(sys.argv) != 2:
-    sys.exit("expected a validated report path")
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument(
+    "report", type=Path, help="Local report, already validated if --tracer is omitted"
+  )
+  parser.add_argument("--tracer", help="Validate the input bytes with this native CLI first")
+  args = parser.parse_args()
   try:
-    print(json.dumps(read_decode(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))))
+    data = args.report.read_bytes()
+    if args.tracer is not None:
+      check = subprocess.run(
+        [args.tracer, "evidence", "validate", "-"],
+        check=False,
+        input=data,
+        stdout=subprocess.DEVNULL,
+      )
+      if check.returncode:
+        sys.exit(check.returncode)
+    print(json.dumps(read_decode(json.loads(data.decode("utf-8")))))
   except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
     sys.exit(str(error))

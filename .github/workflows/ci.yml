@@ -43,7 +43,7 @@ jobs:
           assert not bad, f"Tabs found in: {bad}"
           PY
       - name: Ruff lint
-        run: uv run --no-sync ruff check src tests scripts
+        run: uv run --no-sync ruff check src tests scripts examples/read_evidence.py
       - name: Pytest (offline, check warning origins)
         run: uv run --no-sync python tests/check_warnings.py -q
 
@@ -89,8 +89,9 @@ jobs:
           uv run --no-sync python tests/evidence_conformance.py rust/target/debug/llm-dag-tracer "$RUNNER_TEMP/locked"
           cargo test --manifest-path rust/Cargo.toml --no-default-features --test evidence
           cargo test --manifest-path rust/Cargo.toml --no-default-features --example read_evidence
-          cargo run --manifest-path rust/Cargo.toml --no-default-features --example read_evidence -- --validate-only \
-            "$RUNNER_TEMP/locked/"*.json "$RUNNER_TEMP/locked/t5-variants/"*.json "$RUNNER_TEMP/locked/t5-variants/effective/"*.json
+          cargo build --manifest-path rust/Cargo.toml --no-default-features --example read_evidence
+          .venv/bin/python -I -S tests/evidence_readers.py rust/target/debug/llm-dag-tracer \
+            rust/target/debug/examples/read_evidence "$RUNNER_TEMP/locked"
       - name: Verify zero non-test unwrap/expect in rust/src
         run: |
           python3 - <<'PY'
@@ -124,5 +125,7 @@ jobs:
           export PYTHONPATH="$PWD/upstream-transformers/src"
           .venv/bin/python -c 'import transformers as t, pathlib as p; assert p.Path(t.__file__).resolve().is_relative_to(p.Path("upstream-transformers").resolve())'
           .venv/bin/python tests/evidence_conformance.py rust/target/debug/llm-dag-tracer "$RUNNER_TEMP/upstream"
+          .venv/bin/python -I -S tests/evidence_readers.py rust/target/debug/llm-dag-tracer \
+            rust/target/debug/examples/read_evidence "$RUNNER_TEMP/upstream"
           .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked" "$RUNNER_TEMP/upstream" --transformers-commit "$revision"
           .venv/bin/python tests/evidence_drift.py "$RUNNER_TEMP/locked/t5-variants" "$RUNNER_TEMP/upstream/t5-variants" --transformers-commit "$revision"

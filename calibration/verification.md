@@ -255,9 +255,13 @@ with a distinct output directory per build.
 python tests/evidence_conformance.py "$CARGO_TARGET_DIR/debug/llm-dag-tracer" "$CARGO_TARGET_DIR/reports"
 cargo test --offline --manifest-path rust/Cargo.toml --features cli --test evidence
 cargo test --offline --manifest-path rust/Cargo.toml --no-default-features --example read_evidence
+cargo build --offline --manifest-path rust/Cargo.toml --no-default-features --example read_evidence
+python -I -S tests/evidence_readers.py "$CARGO_TARGET_DIR/debug/llm-dag-tracer" \
+  "$CARGO_TARGET_DIR/debug/examples/read_evidence" "$CARGO_TARGET_DIR/reports"
 ```
 
-The [replay](../tests/evidence_conformance.py) ran all 27 pinned public
+The [consumer checks](#public-reader-compatibility) cover the current
+outputs. The original [replay](../tests/evidence_conformance.py) ran all 27 pinned public
 configs, using the text branch for the three multimodal configs, both
 components for BART and T5, synthetic pooling declarations for BGE and
 Qwen3-Embedding, and an additional Qwen3-8B decode. No private cards,
@@ -888,7 +892,7 @@ identical bytes.
 ## Upstream reference type checks
 
 The [focused command](../README.md#offline-configuration-and-counting-gate)
-now includes `tests/test_upstream.py` alongside the seven files covering
+first added `tests/test_upstream.py` to the seven files covering
 configuration, verification, arithmetic and conformance. With Pyright
 1.1.414, both builds reported 110 errors in the reference tests at
 `c0f9484`. Explicit checks for required values reduced that count to 51.
@@ -906,3 +910,33 @@ aliased two BART weights or changed a GPT-Neo attention type.
 
 Run `python -m pytest -q tests/test_upstream.py` in each environment to
 exercise these runtime checks.
+
+## Public reader compatibility
+
+The [reader checks](../tests/evidence_readers.py) run after native export.
+The CLI validates each case independently. Python validates the original
+bytes on stdin before decoding them. The Rust example uses the library
+with default features disabled. Both must return identical JSON values
+on success and leave stdout empty when the query fails.
+
+The 15 cases include the 1.0 example, two current decode reports, a
+prefill-only BERT report, six invalid versions, an escaped duplicate key,
+a synthetic 1.12.5 subtotal with the largest unsigned 64-bit FLOP count,
+a 100-parameter deficit hidden by that subtotal, a missing parameter
+inventory with inherited width evidence and a conflicting width.
+Native validation accepts the two reports that cannot answer this query.
+It rejects all eight malformed reports.
+
+On 2026-12-23, Transformers 5.26.0 and 5.28.0.dev0 (`810061e9`) each
+passed 479 offline tests with the same 19 warnings from eight tests.
+Pyright passed on 11 files, including the standalone Python reader
+and its two test files. The Rust CLI suite passed 83 tests. The pure
+Rust evidence and example suites passed 24 and two tests respectively.
+
+Each build retained all 30 report files byte for byte against the
+previous run. The original 27 reports contain 29 prefill and two decode
+traces, 1,148 known and 132 unknown evidence entries per build. All
+27 still have weak identity. The ten expected cross-build measurement
+differences remained. Separate copies of the reader that skipped native
+validation, rounded the large count or substituted zero for an absent
+inventory each failed the compatibility check.

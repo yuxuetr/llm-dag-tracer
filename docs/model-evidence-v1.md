@@ -223,8 +223,11 @@ sentinel -1. Component IDs are unique within the document, modes within a
 component, (stack, index) pairs within a component and evidence pointers
 within the root map. Never use an array offset as a cross-document key.
 
-Version the public document independently of GraphIR and the tracer package. A
-patch preserves wire semantics. A minor version may add optional fields.
+Version the public document independently of GraphIR and the tracer package.
+The v1 schema accepts a string with three decimal components, beginning
+with `1.` and without leading zeros, suffixes or whitespace. For example,
+`1.12.5` is syntactically valid. A patch preserves wire semantics.
+A minor version may add optional fields.
 Older readers ignore unfamiliar optional fields and decline claims they
 cannot interpret. Removing or retyping a field, changing scope, units or
 required states needs a new major version. Reject an unsupported major.
@@ -250,9 +253,68 @@ internally consistent report, 1 for invalid data and 2 for usage or I/O
 errors. Preserve valid reports with explicit evidence gaps. Consumers decide
 which fields must be known to pass their own checks.
 
-Python and Rust examples read the same offline fixture. A standalone
-validator can check internal consistency. Confirming a claim against its
-source requires replaying that source or comparing independent observations.
+## Consuming a report offline
+
+For a text decode profile, copy [read_evidence.py](../examples/read_evidence.py)
+and point `BIN` at the native CLI built in the
+[walkthrough](../README.md#model-evidence-v1-for-offline-consumers). Run the
+following from the checkout to try the example before copying it.
+
+```sh
+python3 -I -S examples/read_evidence.py --tracer "$BIN" examples/qwen3-8b.evidence.json
+```
+
+The script reads the file once, sends its bytes to `evidence validate -`
+and parses them only on success. It needs no Python packages. Consume
+stdout only on exit 0. The path-only form assumes prior validation of the
+same bytes. The [Rust example](../rust/examples/read_evidence.rs) performs
+both steps in-process. Both examples require component `text`, mode
+`decode` and known width. They select by ID and mode within this report.
+
+| Input | Native validation | Decode profile |
+| --- | --- | --- |
+| Checked-in 1.0 Qwen3 report | Pass | Width 4096, partial compute, `flops_per_mac` null |
+| Current 1.1 Qwen3 export | Pass | Width 4096, partial compute, `flops_per_mac` 2 |
+| Later v1 with optional overlapping subtotals | Pass if required buckets still balance | Same known fields |
+| Omitted parameter inventory | Pass | `unique` null |
+| Prefill only, or missing or conflicting width | Pass with consistent observations | Unavailable, exit 1 |
+| Duplicate JSON member, malformed version, unsupported major or invalid count | Fail | No profile |
+
+Use the full report when the distinction between omitted, unknown,
+unsupported, inapplicable and conflicting measurements matters. The
+profile is a query result. Its `width_evidence` key locates all observations
+for the width in the original evidence map. Neither a readable profile
+nor a model ID authenticates the source. For the example, a requirement
+for a captured revision fails even though the declared width agrees.
+
+To accept arbitrary components from Rust, add this dependency under
+`[dependencies]` in a crate beside the tracer checkout.
+
+```toml
+llm-dag-tracer-rs = { path = "../llm-dag-tracer/rust", default-features = false }
+```
+
+This `src/main.rs` prints one component ID per line after validation.
+Reading the original input preserves duplicate-key detection.
+
+```rust
+use llm_dag_tracer_rs::evidence::{read_json, validate_evidence};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let data = std::io::read_to_string(std::io::stdin().lock())?;
+  let report = read_json(&data)?;
+  validate_evidence(&report)?;
+  for component in report["components"].as_array().ok_or("missing components")? {
+    println!("{}", component["id"].as_str().ok_or("missing component ID")?);
+  }
+  Ok(())
+}
+```
+
+From that crate, run `cargo run --offline --quiet < ../llm-dag-tracer/examples/qwen3-8b.evidence.json`
+with cached dependencies. The expected line is `text`. The
+[compatibility replay](../tests/evidence_readers.py) also compares both
+decode examples against fresh reports and altered inputs.
 
 ## Independent configuration checks
 
@@ -783,8 +845,7 @@ them failed. Individual exports succeeded on all 91 historical graphs.
 
 ```sh
 "$BIN" evidence export graph_ir_decode_text.json -o migrated.json
-"$BIN" evidence validate migrated.json
-python examples/read_evidence.py migrated.json
+python examples/read_evidence.py --tracer "$BIN" migrated.json
 cargo run --manifest-path rust/Cargo.toml --no-default-features \
   --example read_evidence -- migrated.json
 ```

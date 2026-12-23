@@ -272,6 +272,9 @@ nonportable commands. Calibration keeps evidence outside baseline metrics.
 
 ### Model Evidence v1 for offline consumers
 
+To read a report in another project, start with the
+[standalone Python and Rust examples](docs/model-evidence-v1.md#consuming-a-report-offline).
+
 For multiple inputs see [batch verification](docs/model-evidence-v1.md#batch-verification), [older graphs](docs/model-evidence-v1.md#migrating-older-graphs) and [coverage by family](docs/model-evidence-v1.md#coverage-by-pinned-family).
 
 For independent config checks, follow the [strict and exploratory examples](docs/model-evidence-v1.md#strict-and-exploratory-replay).
@@ -296,13 +299,12 @@ tracer="$target/debug/llm-dag-tracer"
 "$tracer" evidence export out/qwen3 -o out/model.evidence.json
 "$tracer" evidence validate out/model.evidence.json
 
-# Validate the checked-in v1.0 sample before using the standalone Python reader.
-"$tracer" evidence validate examples/qwen3-8b.evidence.json
-python3 -I -S examples/read_evidence.py examples/qwen3-8b.evidence.json
+# Read the checked-in v1.0 sample with both consumers.
+python3 -I -S examples/read_evidence.py --tracer "$tracer" examples/qwen3-8b.evidence.json
 cargo run --offline --manifest-path rust/Cargo.toml --no-default-features \
   --example read_evidence -- examples/qwen3-8b.evidence.json
 # Read the freshly exported v1.1 profile as well.
-python3 -I -S examples/read_evidence.py out/model.evidence.json
+python3 -I -S examples/read_evidence.py --tracer "$tracer" out/model.evidence.json
 ```
 
 The text width is 4,096 from `hidden_size`. The selected causal LM has
@@ -322,8 +324,9 @@ reasons. An empty warning list alone cannot establish identity.
 Read `full_flops` alongside `compute_coverage` and `flops_per_mac`. The
 1.0 sample has partial coverage and omits the MAC convention. Missing
 measurements, including the optional parameter inventory, give `null`.
-The Rust example validates the full document. The Python example expects
-prior native validation and runs with only the standard library.
+The Rust example validates the full document. The standard-library Python
+example passes the same bytes to the native CLI before parsing. Omit
+`--tracer` only when the input has already passed native validation.
 
 Export accepts files, directories of `graph_ir*.json` or stdin (`-`).
 Validation checks the [schema](rust/schema/model-evidence-v1.json), evidence
@@ -557,7 +560,8 @@ pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py \
   src/llm_dag_tracer/arithmetic.py tests/test_operator_work.py \
   tests/test_config.py tests/test_verify.py tests/evidence_conformance.py \
-  tests/test_upstream.py
+  tests/test_upstream.py tests/test_evidence_reader.py tests/evidence_readers.py \
+  examples/read_evidence.py
 ```
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use

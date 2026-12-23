@@ -2930,3 +2930,66 @@ tests and all 799 tests under
 87 V4.1 checks. The 19 reviewed warnings across eight tests matched
 P93 after normalizing tensor-name ordering. Ruff checked 57 files.
 Pyright checked 33 files in both environments.
+
+## P96 real checkpoint headers
+
+### T311 V4.1-Flash physical and logical inventories
+
+In the current version T310 stops at component graphs. The generic
+inventory counts storage elements and cannot infer whether an I8
+matrix packs two expert values or whether a parameter called scale is
+a quantizer. Keep those decisions local to this release. Use
+[convert.py](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/convert.py)
+(SHA-256 `035028340479145594a81d6084a8424e57363adf83c0d5983914783d95614d76`)
+for names, sharing, packing and partition rules only. No conversion
+or import is required.
+
+Bind the [source index](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/model.safetensors.index.json)
+and each available header by digest. Reuse the existing indexed reader
+for ownership and contiguity. Derive all storage shapes from the checked
+arguments. For example, an expert down projection has 5,120 rows and
+2,304 logical columns, 1,152 I8 columns and 72 E8M0 scale columns.
+Compare logical totals separately with T307, T308 and T309. Count each
+backbone matrix once. Keep any equal-partition Engram padding outside
+both source totals. Reject a duplicate, a swapped axis, changed scale,
+wrong revision or a different parameter budget. Withhold complete
+counts if any shard is absent. Exercise the pinned archive and fault
+controls with `python -m pytest -q tests/test_deepseek_v41.py -k checkpoint`
+and retain the strict reader's missing-shard failure in `tests/test_verify.py`.
+
+The raw index was 7,470,294 bytes with SHA-256
+`74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8`.
+For each of 48 files, request bytes 0–7 at the same commit, decode the
+little-endian length N, then request bytes 8 through N+7. Require HTTP
+206 and the exact content range for both requests. Both totals agreed
+with the last offset plus N+8 for every file. The 96 ranges comprised
+10,685,312 bytes. The [archive](../tests/fixtures/upstream/deepseek-v41-flash/headers.tar.xz)
+keeps those prefixes and the index byte-for-byte. [Each pin](../src/llm_dag_tracer/deepseek_v41_headers.json)
+hashes only the original padded JSON. The release license is beside
+the archive. No tensor payloads were requested.
+
+| Scope | Logical parameters | Declared storage bytes |
+| --- | ---: | ---: |
+| Text including both Engram tables | 748,494,684,784 | 501,382,611,408 |
+| Vision, aligner and delimiters | 485,268,480 | 970,536,960 |
+| Three DSpark stages excluding shared embedding and head | 14,225,362,530 | 7,932,874,632 |
+| Total | 763,205,315,794 | 510,286,023,000 |
+
+All 96,085 names matched. The 47,232 I8 tensors pack 557,171,343,360 FP4
+elements. The 357 E4M3 tensors include the unpadded lookup tables. Their
+scales use one E8M0 value per 32 columns per row, like routed experts.
+Other FP8 projections use 32 × 32 tiles. Together the 47,589 E8M0 tensors
+add 23,563,015,184 bytes. The trainable mHC scales remain parameters.
+The other 907 tensors are BF16 or FP32. In particular, the archive stores
+vision norms, compressor matrices and heads in BF16. Conversion expands
+`wo_a` to BF16. Keep runtime allocation estimates separate. At eight
+partitions the second table would gain six rows, or 1,584 bytes including
+scales. The original table has no such rows.
+
+The [offline check](../README.md#verify-the-v41-checkpoint-inventory-offline)
+withheld totals for 47/48 and 0/48 headers. Trials with raw pins removed
+from the parser still caught five axis swaps, an I8 substitution for a
+scale, an extra draft head, a duplicate tensor and a wrong total size.
+Direct replay from a wheel reproduced the full result with Transformers
+5.26.0 and 5.28.0.dev0 at `810061e9`, both on PyTorch 2.15.0. This is
+complete metadata coverage only.

@@ -1108,8 +1108,9 @@ def read_indexed_safetensors(
   rel_prefix: str = "",
   index_sha256: str | None = None,
   shard_digests: dict[str, str] | None = None,
+  allow_partial: bool = False,
 ) -> _RawSafetensorsData:
-  """Allow partial local discovery, but require every independently pinned shard."""
+  """Require every pinned shard unless sampling. Authenticate every present shard."""
   with index_path.open("rb") as index:
     data = index.read(_MAX_SAFETENSORS_HEADER_BYTES + 1)
   if len(data) > _MAX_SAFETENSORS_HEADER_BYTES:
@@ -1130,7 +1131,7 @@ def read_indexed_safetensors(
   for shard in shard_names:
     shard_path = index_path.parent / shard
     if not shard_path.is_file():
-      if shard_digests is not None:
+      if shard_digests is not None and not allow_partial:
         raise ValueError(f"missing shard {shard}")
       continue
     if shard_digests is None:

@@ -784,6 +784,35 @@ kernels, component checks and `parent_verified: false`. The release declares
 actually ran. Counts overlap across components. This example stays outside
 the strict Transformers cohort.
 
+#### Verify the V4.1 checkpoint inventory offline
+
+After matching the two configs above, use the supplied archive or point
+`index` at the original index beside local shards. The archive contains
+the index and exactly the 8-byte length and JSON of each shard. The
+files are suitable for inspection only. Never load them as weights.
+
+```python
+import tarfile
+from tempfile import TemporaryDirectory
+from llm_dag_tracer.deepseek_v41_checkpoint import check_checkpoint
+
+with TemporaryDirectory() as directory:
+  with tarfile.open(snapshot / "headers.tar.xz") as archive:
+    archive.extractall(directory, filter="data")
+  index = Path(directory) / "model.safetensors.index.json"
+  result = check_checkpoint(index, args, revision=revision, model_parallel=8)
+  assert result["status"] == "match", result["missing_shards"]
+  print(result["components"], result["unique_params"], result["storage_bytes"])
+```
+
+The [48 headers](calibration/verification.md#t311-v41-flash-physical-and-logical-inventories)
+cover 763,205,315,794 unique logical elements. The 510,286,023,000
+stored bytes include scales. Model parallelism changes only the reported
+Engram padding estimate. Absent shards yield `partial` or `unknown` with
+no full totals. A wrong revision, digest, name, geometry or budget raises
+`ValueError`. Matching this inventory does not establish numerical agreement,
+full-parent execution or GPU kernel behavior.
+
 ### CLI and live calibration
 
 - **Lightweight offline CLI showcase & regression fixtures**: run [`examples/cli_usage.sh`](examples/cli_usage.sh) against tiny configs in `examples/configs/` (`36 KiB` total; outputs stay inside a temp dir); `tests/fixtures/configs/` holds compact zero-weight `config.json` snapshots for architectures whose upstream zero-arg `Config()` omits required fields (`deepseek_v2`, `lfm2_moe`, `nemotron`, `dots1`, `esm`, `glm4v`, `glm4v_moe`, `qwen3_omni_moe_thinker`).

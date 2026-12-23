@@ -3,6 +3,8 @@
 import hashlib
 import itertools
 import json
+import tarfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,9 @@ from llm_dag_tracer import deepseek_v41_attention as attention
 from llm_dag_tracer import deepseek_v41_dspark as draft
 from llm_dag_tracer import deepseek_v41_vision as vision
 from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory, engram_history, route_experts
+from llm_dag_tracer.deepseek_v41_checkpoint import _reconcile, check_checkpoint
 from llm_dag_tracer.deepseek_v41_trace import check_component, trace_release
+from llm_dag_tracer.repo_probe import read_indexed_safetensors
 
 SNAPSHOT = Path(__file__).parent / "fixtures/upstream/deepseek-v41-flash"
 ROOT = (SNAPSHOT / "config.json").read_bytes()
@@ -916,3 +920,105 @@ def test_component_observations_reject_wrong_draft_and_missing_outputs():
   assert check_component(cfg, gate, 214)[0]["field"] == "routing_history/decode/outputs"
   gate["traces"].pop()
   assert check_component(cfg, gate, 214)[0]["observed"] is None
+
+
+def checkpoint_index(tmp_path):
+  with tarfile.open(SNAPSHOT / "headers.tar.xz") as archive:
+    archive.extractall(tmp_path, filter="data")
+  index = tmp_path / "model.safetensors.index.json"
+  for path in tmp_path.glob("*.safetensors"):
+    prefix = path.read_bytes()[:8]
+    assert path.stat().st_size == 8 + int.from_bytes(prefix, "little")
+  return index
+
+
+def test_checkpoint_full_release_and_missing_shards(tmp_path):
+  index = checkpoint_index(tmp_path)
+  args = json.loads(INFERENCE)
+  report = check_checkpoint(index, args, revision=REV, model_parallel=8)
+  assert report["status"] == "match"
+  assert report["coverage"] == "complete"
+  assert report["shards"] == report["expected_shards"] == 48
+  assert report["observed_tensors"] == report["indexed_tensors"] == 96_085
+  assert report["storage_bytes"] == report["index_total_size"] == 510_286_023_000
+  assert report["components"] == {
+    "text": 748_494_684_784,
+    "vision": 485_268_480,
+    "draft": 14_225_362_530,
+  }
+  # 43 mHC pairs have trainable 3-element scales, distinct from E8M0 blocks.
+  assert report["scale_bytes"] == 23_563_015_184
+  assert report["fp4_elements"] == (384 * 40 + 128 * 3) * 3 * 5120 * 2304
+  assert report["unique_params"] == 763_205_315_794
+  assert report["engram_padding_rows"] == [0, 6]
+  assert report["engram_padding_bytes"] == 6 * (256 + 8)
+
+  last = tmp_path / "model-00048-of-00048.safetensors"
+  last.unlink()
+  sample = check_checkpoint(index, args, revision=REV)
+  assert sample["engram_padding_bytes"] == 0
+  assert (sample["coverage"], sample["status"]) == ("sampled", "partial")
+  assert sample["missing_shards"] == [last.name] and sample["shards"] == 47
+  assert sample["observed_tensors"] == 96_079
+  assert sample["observed_bytes"] < report["storage_bytes"]
+  for field in ("unique_params", "storage_bytes", "components", "scale_bytes", "fp4_elements"):
+    assert sample[field] is None
+  for path in tmp_path.glob("*.safetensors"):
+    path.unlink()
+  empty = check_checkpoint(index, args, revision=REV)
+  assert (empty["status"], empty["coverage"]) == ("unknown", "index_only")
+  assert empty["unique_params"] is None and empty["shards"] == 0
+
+
+def test_checkpoint_binds_index_and_each_available_header(tmp_path):
+  index = checkpoint_index(tmp_path)
+  args = json.loads(INFERENCE)
+  with pytest.raises(ValueError, match="revision"):
+    check_checkpoint(index, args, revision="0" * 40)
+  with pytest.raises(ValueError, match="model_parallel"):
+    check_checkpoint(index, args, revision=REV, model_parallel=3)
+  first = tmp_path / "model-00001-of-00048.safetensors"
+  first.write_bytes(first.read_bytes().replace(b"BF16", b"F16 ", 1))
+  with pytest.raises(ValueError, match="shard digest.*00001"):
+    check_checkpoint(index, args, revision=REV)
+  index.write_bytes(index.read_bytes() + b" ")
+  with pytest.raises(ValueError, match="index digest"):
+    check_checkpoint(index, args, revision=REV)
+
+
+def test_checkpoint_faults_independent_of_raw_byte_pins(tmp_path):
+  index = checkpoint_index(tmp_path)
+  data = read_indexed_safetensors(index)
+  args = json.loads(INFERENCE)
+  for key in (
+    "layers.0.attn.wq_a.weight",
+    "layers.0.ffn.experts.0.w2.weight",
+    "layers.14.engram.embed.scale",
+    "mtp.0.main_proj.weight",
+    "vision.blocks.31.mlp.w1.weight",
+  ):
+    tensor = data.tensors[key]
+    data.tensors[key] = replace(tensor, shape=tensor.shape[::-1])
+    with pytest.raises(ValueError, match=key):
+      _reconcile(data, args)
+    data.tensors[key] = tensor
+  key = "layers.0.ffn.experts.0.w2.scale"
+  scale = data.tensors[key]
+  data.tensors[key] = replace(scale, dtype="int8")
+  with pytest.raises(ValueError, match=key):
+    _reconcile(data, args)
+  data.tensors[key] = scale
+  with pytest.raises(ValueError, match="total_size"):
+    _reconcile(replace(data, index_total_size=0), args)
+  data.weight_map["mtp.0.head.weight"] = data.weight_map["head.weight"]
+  with pytest.raises(ValueError, match="mtp.0.head.weight"):
+    _reconcile(data, args)
+
+  # A second appearance of a valid weight must fail before dictionaries merge.
+  path = tmp_path / "model-00002-of-00048.safetensors"
+  header = json.loads(path.read_bytes()[8:])
+  header["head.weight"] = {"shape": [0], "dtype": "BF16", "data_offsets": [0, 0]}
+  raw = json.dumps(header).encode()
+  path.write_bytes(len(raw).to_bytes(8, "little") + raw)
+  with pytest.raises(ValueError, match="indexed shard.*00002"):
+    read_indexed_safetensors(index)

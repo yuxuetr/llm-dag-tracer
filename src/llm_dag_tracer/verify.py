@@ -217,15 +217,19 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   declarations = _declarations(config, prefix)
   family = scope.get("model_type")
   dense_granite = granite_routing_disabled(family, scope)
+  concatenated = family in {"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"}
   if dense_granite:
     declarations["intermediate_size"] = ("channels", "shared_intermediate_size")
-  if family in {"deepseek_v2", "deepseek_v3", "qwen3_moe", "qwen3_next", "mixtral"}:
-    routed = "intermediate_size" if family == "mixtral" else "moe_intermediate_size"
-    declarations["moe_intermediate_size"] = ("channels", routed)
-    if family in {"deepseek_v2", "deepseek_v3"}:
+  elif family in {"mixtral", "olmoe", "granitemoe", "granitemoehybrid"}:
+    declarations["moe_intermediate_size"] = ("channels", "intermediate_size")
+    if family == "granitemoehybrid":
+      declarations["shared_intermediate_size"] = ("channels", "shared_intermediate_size")
+  elif concatenated or family in {"qwen2_moe", "qwen3_moe", "qwen3_next", "lfm2_moe"}:
+    declarations["moe_intermediate_size"] = ("channels", "moe_intermediate_size")
+    if concatenated:
       declarations["num_shared_experts"] = ("experts", "n_shared_experts")
       declarations["shared_intermediate_size"] = ("channels",)
-    elif family == "qwen3_next":
+    elif family in {"qwen2_moe", "qwen3_next"}:
       declarations["shared_intermediate_size"] = ("channels", "shared_expert_intermediate_size")
   if component in ("audio", "audio_encoder", "encoder", "text_encoder", "decoder"):
     decoder = component == "decoder"
@@ -288,7 +292,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       expected = "gelu_new" if expected == "gated-gelu" else expected.removeprefix("gated-")
     if field == "intermediate_size" and key is None and width and scope.get("model_type") == "gpt2":
       expected, source = 4 * width, "derived:4*hidden_size"
-    if field == "shared_intermediate_size" and family in {"deepseek_v2", "deepseek_v3"}:
+    if field == "shared_intermediate_size" and concatenated:
       shared = dimensions.get("num_shared_experts")
       routed_width = dimensions.get("moe_intermediate_size")
       if shared and routed_width:

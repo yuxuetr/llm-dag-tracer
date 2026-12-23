@@ -666,6 +666,56 @@ def test_expert_width_and_shared_count_are_not_dense_width(pair):
     fields(pair)
 
 
+@pytest.mark.parametrize(
+  "family,routed,shared",
+  [
+    ("deepseek_v32", "moe_intermediate_size", "n_shared_experts"),
+    ("dots1", "moe_intermediate_size", "n_shared_experts"),
+    ("qwen2_moe", "moe_intermediate_size", "shared_expert_intermediate_size"),
+    ("lfm2_moe", "moe_intermediate_size", None),
+    ("olmoe", "intermediate_size", None),
+    ("granitemoe", "intermediate_size", None),
+    ("granitemoehybrid", "intermediate_size", "shared_intermediate_size"),
+  ],
+)
+def test_expert_width_uses_only_consumed_declarations(pair, family, routed, shared):
+  _, doc = pair
+  raw = {
+    "model_type": family,
+    "intermediate_size": 128,
+    "moe_intermediate_size": 48,
+    "n_shared_experts": 3,
+    "shared_expert_intermediate_size": 160,
+    "shared_intermediate_size": 96,
+  }
+  expected = {"moe_intermediate_size": raw[routed]}
+  if shared == "n_shared_experts":
+    expected.update(num_shared_experts=3, shared_intermediate_size=144)
+  elif shared:
+    expected["shared_intermediate_size"] = raw[shared]
+  arch = doc["components"][0]["architecture"]
+  for key, value in expected.items():
+    assert fields((raw, doc))[key]["status"] == "unknown"
+    arch[key] = value
+    row = fields((raw, doc))[key]
+    assert row["status"] == "match"
+    if key == "moe_intermediate_size":
+      assert row["source"] == "/" + routed
+    arch[key] += 1
+    assert fields((raw, doc))[key]["status"] == "mismatch"
+    arch[key] = value
+  if not shared:
+    assert "shared_intermediate_size" not in fields((raw, doc))
+  for key in (routed, shared):
+    if key:
+      with pytest.raises(ValueError, match=key):
+        fields(({**raw, key: True}, doc))
+      omitted = raw.copy()
+      del omitted[key]
+      field = "moe_intermediate_size" if key == routed else "shared_intermediate_size"
+      assert fields((omitted, doc))[field]["status"] == "unknown"
+
+
 def test_qwen35_legacy_vision_type_is_scoped_to_the_official_parent(pair):
   from llm_dag_tracer.meta_loader import load_config
 
@@ -764,6 +814,7 @@ def test_granite_disabled_router_requires_inventory_and_rejects_positive_counts(
   arch["intermediate_size"] = 1024
   result = fields((raw, doc))
   assert result["intermediate_size"]["status"] == "match"
+  assert "moe_intermediate_size" not in result
   assert result["intermediate_size"]["source"] == "/shared_intermediate_size"
   assert (
     fields(({**raw, "shared_intermediate_size": 512}, doc))["intermediate_size"]["status"]

@@ -172,9 +172,9 @@ def test_mutation_gate_rejects_lost_coverage():
     "equal_size.mismatch": 84,
   }
   semantic = {
-    "unchanged.match": 156,
-    "changed.mismatch": 156,
-    "absent.unknown": 156,
+    "unchanged.match": 160,
+    "changed.mismatch": 160,
+    "absent.unknown": 160,
     "conflicting.conflict": 23,
     "reordered.mismatch": 3,
   }
@@ -182,11 +182,11 @@ def test_mutation_gate_rejects_lost_coverage():
     "counts": counts,
     "semantic_counts": semantic,
     "issues": [],
-    "unavailable": ["unavailable"] * 5,
+    "unavailable": ["NX-AI/xLSTM-7b", "meta-llama/Llama-3.1-8B-Instruct"],
   }
   assert passed(report)
   assert not passed({**report, "issues": [["unexpected"]]})
-  assert not passed({**report, "unavailable": ["unavailable"] * 6})
+  assert not passed({**report, "unavailable": ["LiquidAI/LFM2-8B-A1B"]})
   for key, limit in counts.items():
     assert not passed({**report, "counts": {**counts, key: limit - 1}})
   for key, limit in semantic.items():
@@ -206,9 +206,9 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
       "unchanged.not_applicable": 2,
     },
     "semantic_counts": {
-      "unchanged.match": 206,
-      "changed.mismatch": 206,
-      "absent.unknown": 206,
+      "unchanged.match": 215,
+      "changed.mismatch": 215,
+      "absent.unknown": 215,
       "conflicting.conflict": 46,
       "reordered.mismatch": 4,
     },

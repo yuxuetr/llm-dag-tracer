@@ -417,6 +417,16 @@ in `declared`. The expected value is true and an independent measurement
 of the embedding and head must still agree. A missing observation remains
 unknown. This check concerns the framework model only.
 
+For routed Granite MoE and Granite MoE Hybrid, Mixtral and OLMoE,
+`intermediate_size` supplies the per-expert width. Dense Granite Hybrid
+uses `shared_intermediate_size` as the FFN width and has no routed width.
+For LFM2 MoE, Qwen2 MoE, Qwen3-MoE, Qwen3-Next, DeepSeek V2/V3/V3.2
+and Dots1, compare `moe_intermediate_size` separately. Use
+`shared_expert_intermediate_size` for Qwen2 MoE and Qwen3-Next and
+`shared_intermediate_size` for routed Granite Hybrid. DeepSeek and Dots1
+require both `n_shared_experts` and the routed width to derive the
+aggregate shared width. Missing declarations leave the comparison unknown.
+
 The following fields still require evidence beyond this configuration check.
 
 | Claim | Required observation and remaining gap |

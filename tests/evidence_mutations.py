@@ -176,11 +176,17 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   """Do not let missing samples or fewer eligible fields improve the score."""
   if expansion:
     remaining = {"microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"}
-    if not set(report["unavailable"]) <= remaining:
-      return False
-  elif len(report["unavailable"]) > 5:
+  else:
+    remaining = {
+      "NX-AI/xLSTM-7b",
+      "baidu/Unlimited-SVG",
+      "deepseek-ai/DeepSeek-OCR",
+      "deepseek-ai/DeepSeek-V4.1-Flash",
+      "meta-llama/Llama-3.1-8B-Instruct",
+    }
+  if not set(report["unavailable"]) <= remaining:
     return False
-  dimensions, semantics = (377, 206) if expansion else (298, 156)
+  dimensions, semantics = (377, 215) if expansion else (298, 160)
   minimum = {
     "unchanged.match": dimensions,
     "changed.mismatch": dimensions,

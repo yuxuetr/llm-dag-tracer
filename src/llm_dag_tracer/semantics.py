@@ -516,6 +516,64 @@ class _Paths:
       previous = current
     return previous <= self.ancestors(features, previous)
 
+  def action_prediction(self, graph: GraphIR) -> bool | None:
+    if self.family != "lerobot_xvla" or graph.model.component != "policy":
+      return None
+    inputs = {n.label: n for n in graph.nodes if n.kind == "input"}
+    required = {
+      "action_with_noise",
+      "proprio",
+      "timestep",
+      "domain_id",
+      "input_ids",
+      "pixel_values",
+    }
+    if not required <= inputs.keys():
+      return None
+    outputs = [n for n in graph.nodes if n.kind == "output" and n.label == "predicted_action"]
+    heads = [
+      n
+      for n in graph.nodes
+      if n.namespace == "model/transformer/action_decoder" and n.op == "aten.matmul.default"
+    ]
+    weight = self.by_weight.get("model.transformer.action_decoder.fc.weight")
+    bias = self.by_weight.get("model.transformer.action_decoder.bias.weight")
+    if len(heads) != 1 or len(outputs) != 1 or weight is None or bias is None:
+      return None
+    (head,), (output,) = heads, outputs
+    noise = inputs["action_with_noise"].outputs
+    if len(noise) != 1 or len(output.inputs) != 1 or len(head.outputs) != 1:
+      return None
+    (noisy,) = noise
+    if len(noisy.shape) != 3 or min(noisy.shape) < 1:
+      return None
+    batch, steps, width = noisy.shape
+    if len(head.inputs) != 2 or len(head.inputs[0].shape) != 3:
+      return False
+    hidden, matrix = head.inputs
+    if (
+      hidden.shape[:2] != [batch, steps]
+      or matrix.shape != [batch, hidden.shape[2], width]
+      or head.outputs[0].shape != noisy.shape
+      or output.inputs[0].shape != noisy.shape
+      or len(graph.outputs) != 1
+      or graph.outputs[0].shape != noisy.shape
+    ):
+      return False
+    # The output is a domain-specific projection plus a separate domain bias.
+    domain = inputs["domain_id"].id
+    if any([p.id for p in self.parents(n)] != [domain] for n in (weight, bias)):
+      return False
+    projected = self.nodes.get(matrix.source_node_id or "")
+    features = self.nodes.get(hidden.source_node_id or "")
+    if projected is None or features is None or weight.id not in self.ancestors(projected, set()):
+      return False
+    if not {head.id, bias.id} <= self.ancestors(output, {head.id, bias.id}):
+      return False
+    # The action segment must still depend on visual and language context.
+    ancestors = self.ancestors(features, set())
+    return all(inputs[name].id in ancestors for name in required)
+
   def diffusion_conditioning(self, graph: GraphIR) -> bool | None:
     joint = self.family == "FluxTransformer2DModel"
     if joint:
@@ -653,6 +711,7 @@ def check_paths(
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),
     "diffusion_conditioning": _status([paths.diffusion_conditioning(graph)]),
+    "action_prediction": _status([paths.action_prediction(graph)]),
     "mla_latent_rope": _status(
       paths.mla(p + "self_attn.", graph.trace.mode == "decode")
       for p in blocks(

@@ -914,6 +914,7 @@ or execution of every folded layer. Fused operators can hide these paths.
 | `mla_latent_rope` | DeepSeek compressed KV splits into normalized latent and rotary branches. Check which outputs reach attention and, in decode, the cache. |
 | `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
 | `diffusion_conditioning` | FLUX joint attention, Wan text cross-attention and Stable Audio cross-attention require separate latent and encoder streams. Each observed block must connect its Q/K/V projections to the correct SDPA ports, then reach the sample through its output projection. |
+| `action_prediction` | For a LeRobot X-VLA policy, require noisy action dimensions, domain-selected projection and bias, visual and language features, proprioception and timestep to reach the predicted action. |
 | `visual_injection` | A connected scatter with explicit text, mask and image inputs. For a joint Qwen2.5-VL or Omni Thinker trace pass the configured `image_token_id` to check the image mask, merger and downstream text projection. |
 | `audio_injection` | On the joint Omni Thinker graph pass `audio_token_id` to check the input features, convolutions, first attention projections, final norm, projection and audio mask. With both inputs, the audio scatter must feed the image scatter on its text port before the first text query. |
 
@@ -929,6 +930,12 @@ use the latent query and independent K and V projections of a common
 encoder stream. Fused projections, FLUX single-stream internals, separate
 image conditioning for Wan, guidance strength, audio duration in seconds,
 schedulers and end-to-end generation are outside this check.
+
+X-VLA checks one denoising step with all views valid. Its predicted chunk
+can exceed the number of actions executed. The internal action width may
+differ from the configured environment feature. A training loss or a
+standalone text expert cannot establish an action prediction. See the
+[CPU control](../calibration/verification.md#x-vla-action-prediction).
 
 Node numbering has no semantic meaning. Missing labels, hidden operators
 or an absent representative can leave a path unsupported. Each result

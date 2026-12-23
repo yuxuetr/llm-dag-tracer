@@ -356,8 +356,7 @@ def test_lerobot_smolvla_pi0_and_pi05_offline(tmp_path: Path) -> None:
     _assert_all_static_shapes(ir)
 
 
-def test_lerobot_tdmpc_xvla_and_v07_policy_diagnostics(tmp_path: Path) -> None:
-  """Covers T66 registered lerobot 0.7.0 zero-weight loaders (tdmpc, xvla) & diagnostics."""
+def test_lerobot_tdmpc(tmp_path: Path) -> None:
   # 1. TD-MPC TOLD world model & policy heads + safetensors header audit.
   td_dir = tmp_path / "tdmpc_policy"
   td_dir.mkdir()
@@ -399,63 +398,75 @@ def test_lerobot_tdmpc_xvla_and_v07_policy_diagnostics(tmp_path: Path) -> None:
   assert td_ir.summary.full_flops > 0
   _assert_all_static_shapes(td_ir)
 
-  # 2. X-VLA (native Florence-2 + SoftPromptedTransformer) with exact unfolded param count.
+
+def test_xvla_action_prediction(tmp_path: Path) -> None:
+  from typing import cast
+
+  import torch
+  from lerobot.policies.xvla.configuration_xvla import XVLAConfig
+  from lerobot.policies.xvla.modeling_xvla import XVLAPolicy
+  from test_semantics import parent, rewire
+
+  from llm_dag_tracer.semantics import check_paths
+
   xvla_dir = tmp_path / "xvla_policy"
   xvla_dir.mkdir()
   (xvla_dir / "config.json").write_text(
-    json.dumps({
-      "type": "xvla",
-      "chunk_size": 6,
-      "n_action_steps": 6,
-      "hidden_size": 64,
-      "depth": 3,
-      "num_heads": 4,
-      "num_domains": 4,
-      "len_soft_prompts": 4,
-      "max_len_seq": 256,
-      "max_state_dim": 20,
-      "max_action_dim": 20,
-      "action_mode": "ee6d",
-      "num_image_views": 2,
-      "resize_imgs_with_padding": [64, 64],
-      "florence_config": {
-        "vision_config": {
-          "model_type": "davit",
-          "in_chans": 3,
-          "embed_dim": [16, 32],
-          "num_heads": [2, 4],
-          "num_groups": [2, 4],
-          "depths": [1, 1],
-          "patch_size": [7, 3],
-          "patch_stride": [4, 2],
-          "patch_padding": [3, 1],
-          "patch_prenorm": [False, True],
-          "window_size": 4,
-          "projection_dim": 64,
-          "image_feature_source": ["spatial_avg_pool", "temporal_avg_pool"],
+    json.dumps(
+      {
+        "type": "xvla",
+        "chunk_size": 6,
+        "n_action_steps": 4,
+        "hidden_size": 64,
+        "depth": 3,
+        "num_heads": 4,
+        "num_domains": 4,
+        "len_soft_prompts": 4,
+        "max_len_seq": 256,
+        "max_state_dim": 20,
+        "max_action_dim": 20,
+        "action_mode": "ee6d",
+        "num_image_views": 2,
+        "resize_imgs_with_padding": [64, 64],
+        "florence_config": {
+          "vision_config": {
+            "model_type": "davit",
+            "in_chans": 3,
+            "embed_dim": [16, 32],
+            "num_heads": [2, 4],
+            "num_groups": [2, 4],
+            "depths": [1, 1],
+            "patch_size": [7, 3],
+            "patch_stride": [4, 2],
+            "patch_padding": [3, 1],
+            "patch_prenorm": [False, True],
+            "window_size": 4,
+            "projection_dim": 64,
+            "image_feature_source": ["spatial_avg_pool", "temporal_avg_pool"],
+          },
+          "text_config": {
+            "model_type": "bart",
+            "vocab_size": 128,
+            "d_model": 64,
+            "encoder_layers": 2,
+            "decoder_layers": 1,
+            "encoder_attention_heads": 4,
+            "decoder_attention_heads": 4,
+            "encoder_ffn_dim": 128,
+            "decoder_ffn_dim": 128,
+            "max_position_embeddings": 128,
+          },
         },
-        "text_config": {
-          "model_type": "bart",
-          "vocab_size": 128,
-          "d_model": 64,
-          "encoder_layers": 2,
-          "decoder_layers": 1,
-          "encoder_attention_heads": 4,
-          "decoder_attention_heads": 4,
-          "encoder_ffn_dim": 128,
-          "decoder_ffn_dim": 128,
-          "max_position_embeddings": 128,
+        "input_features": {
+          "observation.images.cam0": {"type": "VISUAL", "shape": [3, 64, 64]},
+          "observation.images.cam1": {"type": "VISUAL", "shape": [3, 64, 64]},
+          "observation.state": {"type": "STATE", "shape": [8]},
         },
-      },
-      "input_features": {
-        "observation.images.cam0": {"type": "VISUAL", "shape": [3, 64, 64]},
-        "observation.images.cam1": {"type": "VISUAL", "shape": [3, 64, 64]},
-        "observation.state": {"type": "STATE", "shape": [8]},
-      },
-      "output_features": {
-        "action": {"type": "ACTION", "shape": [8]},
-      },
-    }),
+        "output_features": {
+          "action": {"type": "ACTION", "shape": [8]},
+        },
+      }
+    ),
     encoding="utf-8",
   )
   xv_f = extract_graph(xvla_dir, seq_len=8, fold_layers=True, enrich=False)
@@ -465,12 +476,61 @@ def test_lerobot_tdmpc_xvla_and_v07_policy_diagnostics(tmp_path: Path) -> None:
   assert xv_f.layer_folding.folded is True
   assert xv_f.layer_folding.original_num_layers == 5
   assert xv_f.layer_folding.traced_num_layers == 2
-  assert xv_f.summary.full_param_count == xv_u.summary.full_param_count
-  assert xv_f.summary.full_flops > 0
+  # The policy executes four steps, but its denoiser predicts the whole chunk.
+  config = XVLAConfig.from_pretrained(str(xvla_dir))
+  policy = XVLAPolicy(config).eval()
+  with torch.no_grad():
+    ids = cast(torch.LongTensor, torch.zeros(1, 8, dtype=torch.long))
+    pixels = cast(torch.FloatTensor, torch.zeros(1, 2, 3, 64, 64))
+    domain = cast(torch.LongTensor, torch.zeros(1, dtype=torch.long))
+    mask = torch.ones(1, 2, dtype=torch.bool)
+    context = policy.model.forward_vlm(ids, pixels, mask)
+    predicted = policy.model.generate_actions(
+      ids, pixels, mask, domain, torch.zeros(1, 20), steps=1
+    )
+  assert predicted.shape == (1, 6, 20)
+  assert context["vlm_features"].shape == (1, 73, 64)
+  assert context["aux_visual_inputs"].shape == (1, 65, 64)
+  for graph in (xv_f, xv_u):
+    assert graph.summary.full_param_count == sum(p.numel() for p in policy.parameters())
+    assert graph.outputs[0].shape == list(predicted.shape)
+    join = next(
+      n
+      for n in graph.nodes
+      if n.op == "aten.cat.default"
+      and n.namespace == "model/transformer"
+      and len(n.inputs) == 3
+      and n.attrs["arg_1"] == "1"
+    )
+    assert [t.shape for t in join.inputs] == [[1, 6, 64], [1, 73, 64], [1, 65, 64]]
+  assert xv_f.summary.full_flops == xv_u.summary.traced_flops > 0
+  assert xv_f.summary.full_activation_bytes == xv_u.summary.traced_activation_bytes
   assert xv_f.trace.export_strategy == "export_non_strict"
   _assert_all_static_shapes(xv_f)
+  assert check_paths(xv_f)["action_prediction"] == "match"
+  assert check_paths(xv_u)["action_prediction"] == "match"
+  head = next(
+    n
+    for n in xv_u.nodes
+    if n.namespace.endswith("/action_decoder") and n.op == "aten.matmul.default"
+  )
+  hidden = parent(xv_u, head)
+  rewire(xv_u, head, 0, parent(xv_u, join))
+  assert check_paths(xv_u)["action_prediction"] == "mismatch"
+  rewire(xv_u, head, 0, hidden)
+  head.inputs[1].shape = [1, 20, 64]
+  assert check_paths(xv_u)["action_prediction"] == "mismatch"
+  xv_u.outputs[0].shape = [1, 4, 20]
+  head.inputs[1].shape = [1, 64, 20]
+  assert check_paths(xv_u)["action_prediction"] == "mismatch"
+  noisy = next(n for n in xv_u.nodes if n.label == "action_with_noise")
+  noisy.outputs.clear()
+  assert check_paths(xv_u)["action_prediction"] == "unsupported"
+  xv_f.model.model_type = "lerobot_custom"
+  assert check_paths(xv_f)["action_prediction"] == "unsupported"
 
-  # 3. Newly classified lerobot 0.7.0 policies + actionable diagnostics for groot / wall_x / deferred.
+
+def test_lerobot_v07_policy_diagnostics(tmp_path: Path) -> None:
   for pol, expected_msg in (
     ("groot", "trust_remote_code"),
     ("wall_x", r"lerobot\[wallx\]"),

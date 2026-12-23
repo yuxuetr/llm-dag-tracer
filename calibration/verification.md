@@ -1291,3 +1291,24 @@ For each example, swapping the second attention block's K and V inputs
 or feeding the projected key into V preserves dimensions and breaks
 the path check. A same-width FLUX latent cannot replace the encoder
 input. A missing encoder label leaves the result unsupported.
+
+## X-VLA action prediction
+
+Run `python -m pytest -q tests/test_lerobot_vla.py -k xvla` with LeRobot
+0.7.0. The offline miniature uses two valid 64 × 64 camera views, eight
+text tokens, two language encoder layers and three action blocks.
+An independent CPU policy gives 328,016 parameters. Its primary context
+has 73 tokens, its auxiliary context has 65 and both have width 64.
+One generation step produces `[1, 6, 20]` in the EE6D action space even
+with four execution steps and eight declared environment coordinates.
+The comparison concerns internal geometry. It does not establish that
+the environment can execute these actions.
+
+Both stacks use local index zero for their first representative.
+Applying the encoder repeat to both omitted 20,156,416 matrix FLOPs.
+Qualifying each mapping with its module path restores 92,734,976, equal
+to the unfolded trace on both builds. Expanded activation bytes also
+agree. Both native CLIs accepted the resulting GraphIR and evidence.
+Bypassing the context, transposing the decoder projection and using the
+execution horizon as the output horizon fail the path check. Missing
+noise geometry and unsupported policies remain unverified.

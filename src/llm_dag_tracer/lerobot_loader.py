@@ -492,7 +492,7 @@ def _fold_lerobot_policy_inplace(
       mappings.append(
         LayerGroupMapping(
           traced_layer_idx=0,
-          archetype="vlm_encoder",
+          archetype="language_model/encoder/layers|vlm_encoder",
           original_layer_indices=list(range(nl)),
           repeat_count=nl,
         )
@@ -502,7 +502,7 @@ def _fold_lerobot_policy_inplace(
       mappings.append(
         LayerGroupMapping(
           traced_layer_idx=0,
-          archetype="action_transformer",
+          archetype="transformer/blocks|action_transformer",
           original_layer_indices=list(range(nt)),
           repeat_count=nt,
         )

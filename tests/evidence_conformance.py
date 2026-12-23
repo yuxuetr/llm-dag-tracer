@@ -442,7 +442,7 @@ def synthetic_header(config: dict) -> dict:
   return tensors
 
 
-def check_inventory(name: str, doc: dict) -> int:
+def check_inventory(name: str, doc: dict, binary: Path, traces: list[GraphIR]) -> int:
   """Compare an independent config-derived header to the full official meta inventory."""
   import torch
   from transformers import GPT2Config, GPT2LMHeadModel, Qwen3Config, Qwen3ForCausalLM
@@ -493,6 +493,7 @@ def check_inventory(name: str, doc: dict) -> int:
     assert (
       result["header_sha256"] == "c759a42e49102959fb29cbf67b87815895a6830a2f09207c87c7235c88605fd0"
     )
+  check_native_headers(binary, traces, raw, tensors, result, tied)
   key = "transformer.ln_f.weight" if tied else "model.norm.weight"
   assert compare([key])["status"] == "conflict"
   tensors["other.weight"] = tensors.pop(key)
@@ -500,6 +501,51 @@ def check_inventory(name: str, doc: dict) -> int:
   assert wrong["issues"] == {key: ["missing"], "other.weight": ["unexpected"]}
   assert wrong["status"] == "mismatch" and wrong["storage_bytes"] == result["storage_bytes"]
   return len(params)
+
+
+def check_native_headers(
+  binary: Path, traces: list[GraphIR], raw: bytes, tensors: dict, reference: dict, tied: bool
+) -> None:
+  """Run synthetic header prefixes through enrichment and the native coverage gate."""
+  from llm_dag_tracer.repo_probe import enrich_graph_ir
+
+  key = "transformer.h.47.attn.c_attn.weight" if tied else "model.layers.35.self_attn.k_proj.weight"
+  with TemporaryDirectory() as temp:
+    root = Path(temp)
+    (root / "config.json").write_bytes(raw)
+    for transpose in (False, True):
+      header = deepcopy(tensors)
+      if transpose:
+        header[key]["shape"] = header[key]["shape"][::-1]
+      data = json.dumps(header).encode()
+      (root / "model.safetensors").write_bytes(len(data).to_bytes(8, "little") + data)
+      for graph in traces:
+        ir = graph.model_copy(deep=True)
+        _, warnings = enrich_graph_ir(ir, root, all_shards=True)
+        assert not warnings, warnings
+        exported = subprocess.check_output(
+          [binary, "evidence", "export", "-"], input=ir.model_dump_json().encode()
+        )
+        subprocess.run(
+          [binary, "evidence", "validate", "-"], input=exported, check=True, capture_output=True
+        )
+        doc = json.loads(exported)
+        result = verify_sources(raw, doc, "text")
+        check = evaluate(result, strict=True, checkpoint="complete")
+        weights = doc["components"][0]["traces"][0]["weights"]
+        assert result["identity"] == "missing"
+        assert not evaluate(result, strict=True, identity="captured")["passed"]
+        assert weights["total_bytes"] == reference["storage_bytes"]
+        coverage = weights["coverage"]
+        if transpose:
+          assert check["failures"] == ["checkpoint:complete"]
+          assert weights["status"] == "shape_mismatch"
+          assert coverage["shape_mismatches"] == [key]
+        else:
+          assert check["passed"], weights
+          assert weights["header_sha256"] == reference["header_sha256"]
+          assert coverage["verified_params"] == reference["framework_unique"]
+          assert weights["total_tensors"] == reference["matched"]
 
 
 def check_vl_decode(binary: Path, doc: dict, prefill_only: dict) -> None:
@@ -1037,7 +1083,8 @@ def replay(binary: Path, output: Path) -> Counter[str]:
   for name in sorted(SOURCES):
     with TemporaryDirectory() as temp:
       files = []
-      for i, graph in enumerate(graphs(name, Path(temp))):
+      traces = graphs(name, Path(temp))
+      for i, graph in enumerate(traces):
         counts.update(check_elementwise(graph))
         counts.update(check_operator_work(graph))
         counts.update(check_sdpa(graph))
@@ -1065,7 +1112,8 @@ def replay(binary: Path, output: Path) -> Counter[str]:
       counts["task_input_mutations"] += check_task(name, doc, binary)
       counts["verified_tasks"] += 1
     if name in ("qwen3-8b", "gpt2-xl"):
-      counts["inventory_tensors"] += check_inventory(name, doc)
+      counts["inventory_tensors"] += check_inventory(name, doc, binary, traces)
+      counts["synthetic_header_traces"] += len(traces)
     counts["reports"] += 1
     for c in doc["components"]:
       counts["components"] += 1
@@ -1117,6 +1165,7 @@ if __name__ == "__main__":
     or counts["verified_tasks"] != 3
     or counts["task_input_mutations"] != 18
     or counts["inventory_tensors"] != 979
+    or counts["synthetic_header_traces"] != 3
     or counts["mutations"] != counts["match"]
     or counts["loss_mutations"] + counts["loss_ineligible"] != counts["match"]
     or counts["loss_mutations"] < 266

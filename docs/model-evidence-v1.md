@@ -680,11 +680,26 @@ Wrong roles, repeated inputs, wrong types and incompatible sizes yield
 class family unless the task lock pins a class. Without either request, architecture
 verification does not require a text prefill trace.
 
-For Hugging Face repositories, the loader uses the framework's resolved
-revision when available and pins the config load to that commit. The
-conformance check exercises a local Hub cache with a pinned Qwen3-8B
-snapshot. This verifies propagation of the resolved cache identity. It
-does not authenticate the cache or identify separately obtained weights.
+For Hugging Face repositories, one request shares the framework's resolved
+commit across file discovery, configuration, manifests and checkpoint
+header reads for each repository. A pinned lookup uses the index and
+individual shard headers since the aggregate endpoint follows the default
+branch. For large sharded models use `--all-shards` to request every header.
+Unresolved requests retain weak identity.
+
+The default conformance test uses a seeded Qwen3 cache. To check seven
+existing Hub snapshots separately, use the repository IDs and revisions
+in `tests/test_upstream.py` and run the following with the native CLI built.
+
+```bash
+HF_HUB_OFFLINE=1 python tests/evidence_conformance.py \
+  rust/target/debug/llm-dag-tracer out/captured --cached-snapshots
+```
+
+The command requires the reviewed config bytes at the cached default
+refs. It fails on a missing snapshot, changed revision or digest.
+It verifies the observed config identity only. The cache itself and
+separately obtained weights remain unauthenticated.
 An ordinary directory, a mapping and a preconstructed config cannot
 establish capture through a path name or an inline `_commit_hash`.
 

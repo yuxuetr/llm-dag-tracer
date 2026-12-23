@@ -12,6 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
 from test_upstream import (
   FIXTURES,
   SOURCES,
@@ -872,6 +873,59 @@ def export_pair(binary: Path, report: Path, repo: str, raw: bytes, source, compo
   return json.loads(data)
 
 
+QWEN_AUDIO_RAW_SHA256 = "ab122e112e2450f10cec59216185bd519ccd7529c79d4c1c00255d43b97a037d"
+
+
+def check_cached_snapshots(binary: Path, output: Path) -> None:
+  """Require real offline Hub refs. Never seed the cache from the fixture manifest."""
+  from huggingface_hub.constants import HF_HUB_CACHE, HF_HUB_OFFLINE
+
+  if not HF_HUB_OFFLINE:
+    raise SystemExit("cached snapshots require HF_HUB_OFFLINE=1")
+  cases = {
+    "qwen3-8b": "text",
+    "qwen4-35b-a3b": "text",
+    "qwen2-5-vl-72b": "text",
+    "qwen2-5-omni-7b": "text",
+    "t5-small": "text_encoder",
+    "whisper-large-v3": "encoder",
+    "qwen2-audio-7b": "audio",
+  }
+  output.mkdir(parents=True, exist_ok=True)
+  for name, component in cases.items():
+    repo, revision, digest = (SOURCES | SPEECH_CONFIGS)[name]
+    if name == "qwen2-audio-7b":
+      digest = QWEN_AUDIO_RAW_SHA256
+    lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
+    cache = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--"))
+    raw = (cache / "snapshots" / revision / "config.json").read_bytes()
+    graph = trace_model(repo, component=component, seq_len=8, enrich=False)
+    data = subprocess.check_output(
+      [binary, "evidence", "export", "-"], input=graph.model_dump_json().encode()
+    )
+    subprocess.run(
+      [binary, "evidence", "validate", "-"], input=data, check=True, capture_output=True
+    )
+    doc = json.loads(data)
+    assert doc["identity"]["raw_config_sha256"] == digest
+    assert not any(d["code"] == "weak_identity" for d in doc.get("diagnostics", []))
+    result = verify_sources(raw, doc, component, lock)
+    checked = evaluate(result, strict=True, identity="captured")
+    assert checked["passed"], (name, checked["failures"])
+    assert result["traces"] == {"prefill": "absent"}
+    for key, value in (("model_id", "org/wrong"), ("revision", "0" * 40)):
+      with pytest.raises(ValueError, match="mismatch"):
+        bind_source(raw, doc, {**lock, key: value})
+    with pytest.raises(ValueError, match="raw config digest"):
+      bind_source(raw + b" ", doc, lock)
+    archived = deepcopy(doc)
+    del archived["identity"]["source_revision"]
+    assert bind_source(raw, archived, lock)[1] == "archived"
+    assert bind_source(raw, archived)[1] == "missing"
+    (output / f"{name}.json").write_bytes(data)
+    print(name, component, revision, result["identity"])
+
+
 def check_speech(binary: Path, output: Path) -> Counter[str]:
   counts: Counter[str] = Counter()
   for name, (repo, revision, digest) in SPEECH_CONFIGS.items():
@@ -881,7 +935,7 @@ def check_speech(binary: Path, output: Path) -> Counter[str]:
     if name == "qwen2-audio-7b":
       # Restore the original trailing space before authenticating the archive.
       raw = raw.replace(b"],\n", b"], \n", 1)
-      digest = "ab122e112e2450f10cec59216185bd519ccd7529c79d4c1c00255d43b97a037d"
+      digest = QWEN_AUDIO_RAW_SHA256
       components = ["audio", "text"]
     lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
     doc = export_pair(binary, output / f"{name}.json", repo, raw, repo, components)
@@ -1033,6 +1087,9 @@ def replay(binary: Path, output: Path) -> Counter[str]:
 if __name__ == "__main__":
   if not __debug__:
     raise SystemExit("conformance requires enabled assertions")
+  if sys.argv[3:] == ["--cached-snapshots"]:
+    check_cached_snapshots(Path(sys.argv[1]), Path(sys.argv[2]))
+    raise SystemExit(0)
   binary, output = map(Path, sys.argv[1:])
   check_identity(binary)
   check_cli(binary)

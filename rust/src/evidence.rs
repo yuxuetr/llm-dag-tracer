@@ -474,6 +474,51 @@ fn checkpoint(
   Ok(out)
 }
 
+// A positive counter alone cannot certify the arithmetic inside a fused or
+// unfamiliar op. Check the contraction and output axes before multiplying.
+fn matrix_flops(node: &crate::OpNode) -> Option<u64> {
+  let ([a, b], [out]) = (node.inputs.as_slice(), node.outputs.as_slice()) else {
+    return None;
+  };
+  if !matches!(
+    a.dtype.as_str(),
+    "float16" | "bfloat16" | "float32" | "float64"
+  ) || a.dtype != b.dtype
+    || a.dtype != out.dtype
+  {
+    return None;
+  }
+  let (&k, rows) = a.shape.split_last()?;
+  let (&n, output_rows) = out.shape.split_last()?;
+  if rows != output_rows {
+    return None;
+  }
+  let rank = a.shape.len();
+  let compatible = match node.op.as_str() {
+    "nn.Linear" | "aten.linear.default" => b.shape == [n, k],
+    "aten.mm.default" | "aten.bmm.default" | "aten.matmul.default" => {
+      let valid_rank = match node.op.as_str() {
+        "aten.mm.default" => rank == 2,
+        "aten.bmm.default" => rank == 3,
+        _ => rank >= 2,
+      };
+      valid_rank
+        && b.shape.len() == rank
+        && b.shape[..rank - 2] == a.shape[..rank - 2]
+        && b.shape[rank - 2..] == [k, n]
+    }
+    _ => false,
+  };
+  if !compatible {
+    return None;
+  }
+  out
+    .shape
+    .iter()
+    .chain([&k])
+    .try_fold(2_u64, |cost, &d| cost.checked_mul(u64::try_from(d).ok()?))
+}
+
 fn flops_coverage(ir: &GraphIr, raw: &Value) -> &'static str {
   if ir.summary.num_ops == 0 || raw["summary"]["traced_flops"].is_null() {
     return "unknown";
@@ -487,6 +532,7 @@ fn flops_coverage(ir: &GraphIr, raw: &Value) -> &'static str {
   {
     return "partial";
   }
+  let mut expanded = 0_u64;
   for (i, node) in ir.nodes.iter().enumerate() {
     if node
       .inputs
@@ -518,14 +564,26 @@ fn flops_coverage(ir: &GraphIr, raw: &Value) -> &'static str {
         | "aten.split_with_sizes.default"
         | "aten.contiguous.default"
     );
+    let expected = if layout {
+      Some(0)
+    } else {
+      matrix_flops(node).filter(|&n| n > 0)
+    };
     if node.inputs.is_empty()
       || node.outputs.is_empty()
-      || node.repeat_count.is_none()
-      || raw["nodes"][i]["flops"].is_null()
-      || (node.flops == 0) != layout
+      || raw["nodes"][i]["flops"].as_u64() != expected
+      || expected.is_none()
     {
       return "partial";
     }
+    let Some(total) = node
+      .repeat_count
+      .and_then(|n| node.flops.checked_mul(n as u64))
+      .and_then(|cost| expanded.checked_add(cost))
+    else {
+      return "partial";
+    };
+    expanded = total;
   }
   "complete"
 }

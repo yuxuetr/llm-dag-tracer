@@ -443,9 +443,14 @@ match or disagree on the expanded FLOP count.
 The native exporter requires explicit operator counts, repeat counts and
 static tensor shapes. Only a reviewed set of ATen layout operations such
 as `aten.view.default`, `aten.transpose.int` and `aten.slice.Tensor` can
-contribute an explicit zero to complete coverage. An omitted measurement,
-an opaque zero, or unmeasured arithmetic such as a multiply keeps coverage
-partial. Counting arithmetic does not measure data movement or latency.
+contribute an explicit zero to complete coverage. For positive counts the
+exporter independently checks the axes, floating dtypes and two FLOPs per
+MAC for matrix products (`mm`, `bmm`, equal-batch matrix `matmul`) and
+two-input linear projections. An unsupported operator, inconsistent
+counter, overflow, missing measurement or opaque fused kernel leaves
+coverage partial. The counters are preserved for inspection. A standalone
+report lacks the operator geometry needed to repeat this export check.
+Counting arithmetic does not measure data movement or latency.
 
 The Python diagnostic `verify.elementwise_flops(graph)` reads the original
 GraphIR. It replays `aten.add.Tensor` with unit alpha and `aten.mul.Tensor`

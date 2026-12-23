@@ -712,6 +712,59 @@ fn flops_coverage_distinguishes_views_from_unmeasured_ops() {
   g["summary"]["num_edges"] = json!(0);
   g["outputs"] = json!([x]);
   assert_eq!(coverage(&g), "complete");
+  // Keeping the summary and node in agreement cannot prove the operation.
+  let check = |op: &str, lhs: &[i64], rhs: &[i64], out: &[i64], cost: u64, expected: &str| {
+    let mut case = g.clone();
+    case["nodes"][0]["op"] = json!(op);
+    case["nodes"][0]["flops"] = json!(cost);
+    case["nodes"][0]["inputs"][0]["shape"] = json!(lhs);
+    case["nodes"][0]["inputs"][1]["shape"] = json!(rhs);
+    case["nodes"][0]["outputs"][0]["shape"] = json!(out);
+    case["inputs"] = case["nodes"][0]["inputs"].clone();
+    case["outputs"] = case["nodes"][0]["outputs"].clone();
+    case["summary"]["traced_flops"] = json!(cost);
+    case["summary"]["full_flops"] = json!(cost);
+    assert_eq!(coverage(&case), expected, "{op} {cost}");
+  };
+  let mm = "aten.mm.default";
+  check("opaque", &[2, 3], &[3, 4], &[2, 4], 48, "partial");
+  check(mm, &[2, 3], &[3, 4], &[2, 4], 49, "partial");
+  check(mm, &[2, 3], &[5, 4], &[2, 4], 48, "partial");
+  check(mm, &[2, 3], &[3, 4], &[4, 2], 48, "partial");
+  check(mm, &[i64::MAX, 3], &[3, 4], &[i64::MAX, 4], 48, "partial");
+  check("aten.bmm.default", &[2, 3], &[3, 4], &[2, 4], 48, "partial");
+  check(
+    "aten.bmm.default",
+    &[2, 2, 3],
+    &[2, 3, 4],
+    &[2, 2, 4],
+    96,
+    "complete",
+  );
+  check(
+    "aten.matmul.default",
+    &[2, 3],
+    &[3, 4],
+    &[2, 4],
+    48,
+    "complete",
+  );
+  check("nn.Linear", &[2, 3], &[4, 3], &[2, 4], 48, "complete");
+  check(
+    "aten.linear.default",
+    &[2, 3],
+    &[3, 4],
+    &[2, 4],
+    48,
+    "partial",
+  );
+  let mut overflow = g.clone();
+  overflow["nodes"][0]["repeat_count"] = json!(u64::MAX);
+  overflow["summary"]["full_flops"] = json!(u64::MAX);
+  assert_eq!(coverage(&overflow), "partial");
+  let mut mixed = g.clone();
+  mixed["nodes"][0]["inputs"][0]["dtype"] = json!("int32");
+  assert_eq!(coverage(&mixed), "partial");
   g["nodes"][0]["inputs"][0]["shape"][0] = json!(-1);
   assert_eq!(coverage(&g), "partial");
 }

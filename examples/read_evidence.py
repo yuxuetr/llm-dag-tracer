@@ -25,17 +25,26 @@ def read_decode(report: dict) -> dict:
   while pointer and pointer not in report["evidence"]:
     pointer = pointer.rpartition("/")[0]
   entry = report["evidence"].get(pointer)
-  if not entry or entry["state"] != "known":
+  width = text.get("architecture", {}).get("hidden_size")
+  if width is None or not entry or entry["state"] != "known":
     raise ValueError("width unavailable")
+  identity = report["identity"]
   compute = decode.get("compute", {})
   return {
+    "model_id": identity["model_id"],
+    "source_revision": identity.get("source_revision"),
+    "config_sha256": identity["config_sha256"],
+    "config_origin": identity.get("config_origin"),
+    "weak_identity": [d["reason"] for d in report["diagnostics"] if d["code"] == "weak_identity"],
     "component": text["id"],
-    "hidden_size": text["architecture"]["hidden_size"],
+    "hidden_size": width,
+    "width_evidence": pointer,
     "origin": entry["sources"][0]["locator"],
-    "unique": text["parameters"]["unique"],
+    "unique": text.get("parameters", {}).get("unique"),
     "per_layer": decode.get("cache", {}).get("per_layer_elems_per_token"),
     "weights": decode.get("weights", {}).get("status"),
     "full_flops": compute.get("full_flops"),
+    "flops_per_mac": compute.get("flops_per_mac"),
     "compute_coverage": compute.get("coverage"),
   }
 

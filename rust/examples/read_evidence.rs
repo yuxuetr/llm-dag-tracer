@@ -24,15 +24,36 @@ fn read_decode(doc: &Value) -> Result<Value, Box<dyn Error>> {
     pointer.truncate(pointer.rfind('/').ok_or("missing source")?);
   }
   let entry = &doc["evidence"][&pointer];
-  if entry["state"] != "known" {
+  let width = &text["architecture"]["hidden_size"];
+  if width.is_null() || entry["state"] != "known" {
     return Err("width unavailable".into());
   }
-  Ok(
-    json!({"component":text["id"],"hidden_size":text["architecture"]["hidden_size"],
-    "origin":entry["sources"][0]["locator"],"unique":text["parameters"]["unique"],
-    "per_layer":decode["cache"]["per_layer_elems_per_token"],"weights":decode["weights"]["status"],
-    "full_flops":decode["compute"]["full_flops"],"compute_coverage":decode["compute"]["coverage"]}),
-  )
+  let identity = &doc["identity"];
+  let warnings: Vec<_> = doc["diagnostics"]
+    .as_array()
+    .ok_or("missing diagnostics")?
+    .iter()
+    .filter(|d| d["code"] == "weak_identity")
+    .map(|d| &d["reason"])
+    .collect();
+  let compute = &decode["compute"];
+  Ok(json!({
+    "model_id": identity["model_id"],
+    "source_revision": identity["source_revision"],
+    "config_sha256": identity["config_sha256"],
+    "config_origin": identity["config_origin"],
+    "weak_identity": warnings,
+    "component": text["id"],
+    "hidden_size": width,
+    "width_evidence": pointer,
+    "origin": entry["sources"][0]["locator"],
+    "unique": text["parameters"]["unique"],
+    "per_layer": decode["cache"]["per_layer_elems_per_token"],
+    "weights": decode["weights"]["status"],
+    "full_flops": compute["full_flops"],
+    "flops_per_mac": compute["flops_per_mac"],
+    "compute_coverage": compute["coverage"],
+  }))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -68,8 +89,41 @@ fn public_report_preserves_large_integers() {
   assert_eq!(result["unique"], 8_190_735_360u64);
   assert_eq!(result["per_layer"], json!(vec![2048; 36]));
   assert_eq!(result["compute_coverage"], "partial");
+  assert_eq!(result["model_id"], "Qwen/Qwen3-8B");
+  assert_eq!(result["weak_identity"], json!(["incomplete_origin"]));
+  assert_eq!(
+    result["width_evidence"],
+    "/components/0/architecture/hidden_size"
+  );
+  assert_eq!(result["flops_per_mac"], Value::Null);
   doc["schema_version"] = json!("1.1.0");
   assert_eq!(read_decode(&doc).unwrap(), result);
   doc["schema_version"] = json!("2.0.0");
+  assert!(read_decode(&doc).is_err());
+}
+
+#[test]
+fn optional_inventory_and_required_width_are_distinct() {
+  let mut doc: Value =
+    serde_json::from_str(include_str!("../../examples/qwen3-8b.evidence.json")).unwrap();
+  doc["components"][0]
+    .as_object_mut()
+    .unwrap()
+    .remove("parameters");
+  doc["evidence"]
+    .as_object_mut()
+    .unwrap()
+    .retain(|k, _| !k.starts_with("/components/0/parameters"));
+  let profile = read_decode(&doc).unwrap();
+  assert_eq!(profile.get("unique"), Some(&Value::Null));
+  doc["components"][0]["architecture"]
+    .as_object_mut()
+    .unwrap()
+    .remove("hidden_size");
+  doc["evidence"]
+    .as_object_mut()
+    .unwrap()
+    .remove("/components/0/architecture/hidden_size");
+  validate_evidence(&doc).unwrap();
   assert!(read_decode(&doc).is_err());
 }

@@ -312,12 +312,18 @@ elements per token per sequence. The sample has no checkpoint headers
 Its FLOPs describe the recorded execution path. A zero counter can mean
 unmeasured arithmetic. Use an exact integer reader even above 2^53.
 
-Both examples return `compute_coverage` beside `full_flops`. For this
-sample the count is partial. Treat a missing count or cache measurement
-as unknown (`null`). The examples require a text decode trace with known
-width. A valid prefill-only report cannot answer this query. The Rust
-example validates the full document. The Python example expects prior
-native validation and runs with only the standard library.
+Both examples require a text decode trace with known width. A valid
+prefill-only report cannot answer this query. Use `width_evidence` as a
+key into the report's `evidence` map for all sources. The `origin` field
+shows the first locator. The examples return the reported model ID,
+revision, normalized config digest, digest origin and `weak_identity`
+reasons. An empty warning list alone cannot establish identity.
+
+Read `full_flops` alongside `compute_coverage` and `flops_per_mac`. The
+1.0 sample has partial coverage and omits the MAC convention. Missing
+measurements, including the optional parameter inventory, give `null`.
+The Rust example validates the full document. The Python example expects
+prior native validation and runs with only the standard library.
 
 Export accepts files, directories of `graph_ir*.json` or stdin (`-`).
 Validation checks the [schema](rust/schema/model-evidence-v1.json), evidence

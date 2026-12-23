@@ -1036,3 +1036,134 @@ Python-backed Rust integration tests still require the shared configs in
 the source tree. Publishing requires selecting the release version and
 rebuilding from the intended release commit. These digests identify the
 local rehearsal only. No version, tag or registry entry was changed.
+
+## Generative model verification after P52
+
+The P53–P56 run used engine commit `acc35ee` and the two environments
+in [the distribution rehearsal](#local-distribution-rehearsal-2026-12-23).
+Run the [offline tests](#reproduce-the-two-test-environments) and
+[native conformance replay](#model-evidence-v1-conformance) in each
+environment. Keep the cached snapshots and header controls outside the
+original report directory. These checks answer different questions and
+their denominators overlap.
+
+### Configuration identity
+
+With the reviewed Hub snapshots already in the local cache, run
+
+```sh
+export HF_HUB_OFFLINE=1
+bin="$CARGO_TARGET_DIR/debug/llm-dag-tracer"
+python tests/evidence_conformance.py "$bin" "$CARGO_TARGET_DIR/captured" --cached-snapshots
+```
+
+The [source locks](../tests/test_upstream.py) identify the seven inputs.
+Qwen2-Audio uses the original bytes with the trailing space preserved.
+Both builds captured seven immutable config revisions, verified the raw
+and normalized digests and passed strict verification on one prefill
+component per snapshot. The table lists the exact scopes.
+
+| Model | Component checked | Commit prefix |
+| --- | --- | --- |
+| Qwen3-8B | text | `b968826d` |
+| Qwen4-35B-A3B | text | `c93e56b8` |
+| Qwen2.5-VL-72B-Instruct | text | `89c86200` |
+| Qwen2.5-Omni-7B | text | `ae9e1690` |
+| T5 Small | text encoder | `df1b051c` |
+| Whisper Large V3 | encoder | `06f233fe` |
+| Qwen2-Audio-7B-Instruct | audio | `0a095220` |
+
+Each build rejected seven repository substitutions, seven revision
+substitutions and seven whitespace-only changes. Removing the observed
+revision left an archived source with a lock and a missing identity
+without one. All seven traces still have absent weight evidence and
+partial compute. The checks rely on the integrity of the local cache.
+The moving-ref and shard tests exercise controlled responses at the
+transport boundary. Live Hub requests were outside this run.
+
+### Checkpoint geometry
+
+The default replay now passes three synthetic inventories through native
+export and validation. Qwen3-8B prefill and decode each match 399 stored
+tensors. GPT-2 XL prefill matches 580 with its shared table stored once.
+The [independent inventories](#reconciliation-of-dense-and-tied-inventories)
+use full-depth meta modules. Transposing the last layer's K projection
+or GPT-2's combined QKV projection kept total bytes constant and failed
+the complete-coverage requirement on all three traces in each build.
+
+The separate [original headers](#header-evidence) again matched on both
+builds. Qwen3-8B covered 399/399 tensors and 8,190,735,360 elements in five
+shards. Qwen3-Embedding-8B covered 398/398 tensors and 7,567,295,488
+elements in four. Both passed the full native weight gate. To repeat with
+each external directory containing the config, index and shard prefixes,
+including the embedding model's pooling files, use
+
+```sh
+python -m llm_dag_tracer.cli extract "$HEADER_DIR" --seq-len 8 --all-shards \
+  --format ir --out-dir "$CARGO_TARGET_DIR/header-check"
+"$bin" validate --strict-static --strict-export --strict-weights --require-full-weights \
+  "$CARGO_TARGET_DIR/header-check/graph_ir.json"
+```
+
+The checkpoint revisions remain unknown. No payload was read and no
+synthetic header was used to authenticate a snapshot. Unavailable shards
+remain partial. An observed shard with missing, misplaced or unexpected
+names invalidates the audit before it can alter a cached inventory.
+
+Both builds also exercised the strict Qwen3-8B CLI requirements together.
+The cached config passed `--require-identity captured`. Adding
+`--require-checkpoint complete` returned 1 with only `checkpoint:complete`.
+The archived header trace passed the latter requirement alone. Adding
+the identity requirement returned 1 with only `identity:captured`.
+
+### Attention and compute
+
+Run `python -m pytest -q tests/test_operator_work.py -k sdpa` and
+`cargo test --offline --manifest-path rust/Cargo.toml --no-default-features --test evidence flops_coverage`.
+The [counting rules](../docs/model-evidence-v1.md#fused-attention)
+now separate the QK score shape from the output of the value product.
+At query and key lengths 3 and 5 and widths 4 and 6, the CPU counter
+gave the following results for inputs with two query heads.
+
+| Batch sizes of Q, K, V | Softmax rows | Old matrix FLOPs | Verified matrix FLOPs |
+| --- | ---: | ---: | ---: |
+| 1, 3, 3 | 18 | 600 | 1,800 |
+| 1, 1, 3 | 6 | 600 | 1,320 |
+
+A separate CPU sweep varied all six batch and head dimensions over
+`{1, 2}` at those lengths and widths. The 64 combinations all matched
+`torch.utils.flop_counter.FlopCounterMode`. The native exporter previously
+certified an opaque operation if its claimed 48 FLOPs agreed with the
+summary. It now leaves such graphs partial, including fused attention
+with only the two matrix products counted. Standalone readers lack
+the original graph needed to reconstruct per-operator coverage.
+
+### Compatibility and remaining gaps
+
+Each build passed 527 Python tests and 84 Rust tests with CLI features.
+The warning guard accepted the same 19 warnings from the same eight
+tests as P52. Pyright passed on 16 files, including the tracer, repository
+probe and its tests. The locked Rust build also passed 21 library tests
+and 25 evidence tests without default features and two reader tests.
+These suites overlap. Rust formatting, all three Clippy configurations,
+the pure wasm32 check and Ruff lint passed. Ruff formatting still flagged
+the same 19 files as `f28bc7d`. No proposed formatter changes intersected
+new Python lines.
+
+The 32 original reports per build were byte-identical to P52. Both
+readers agreed, including the legacy and invalid cases. All 78 earlier
+conformance counters were unchanged, including 323 declared comparisons,
+323 detected mutations and 266 eligible losses. The new counter records
+three synthetic header traces separately. The original 27 reports retain
+the ten known cross-build measurement differences. The two declared T5
+variants and two speech reports showed no additional differences. The
+effective UMT5 digest is still compared within its own build.
+
+All 32 original reports per build retain weak identity. All 41 traces
+still have absent weight evidence and partial compute. The 127 operators
+in the folded Qwen3-8B prefill sample include eight linear projections
+and one SDPA with positive matrix counts. The explicit operator report
+separately reviews additions and multiplications. A complete comparison
+would also need a consistent treatment of fused work, casts and layout
+operations. Neither basic operator counts nor these supplemental checks
+establish a complete parent model or a benchmark score.

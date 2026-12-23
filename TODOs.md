@@ -1015,7 +1015,7 @@ pinned request. Test identity independently on actual cached snapshots.
 
 ## P54 — Verify checkpoint geometry without weight payloads
 
-**Progress** — **1/2 engine tasks complete** (T260–T261).
+**Progress** — **2/2 engine tasks complete** (T260–T261).
 
 ### Design for the current version
 
@@ -1026,7 +1026,7 @@ index before combining results, also when filling a partial cache. Measure
 native geometry separately from provenance, using dense and tied controls.
 
 - [x] **T260** *(DONE)* T258. Reject missing, duplicate, misplaced and unexpected names in observed shards. Retain partial discovery for unreadable shards. Check the local, remote and request-cache paths. — Eleven failing controls now pass, including a retry after a corrupt shard. Both builds passed 153 tests. Pyright on the probe and tests went from 12 errors to zero.
-- [ ] **T261** *(TODO)* T260. Exercise native header-only export for Qwen3 and tied GPT-2 against independent full-depth parameter counts. Mutate geometry without changing storage size. Check available original headers independently of synthetic controls and report limits.
+- [x] **T261** *(DONE)* T260. Exercise native header-only export for Qwen3 and tied GPT-2 against independent full-depth parameter counts. Mutate geometry without changing storage size. Check available original headers independently of synthetic controls and report limits. — Both builds accepted three synthetic trace inventories and rejected three equal-size transpositions. Separate original Qwen3 headers matched 399/399 and 398/398 tensors across nine shards. Checkpoint revisions remain unknown.
 
 ## P55 — Verify attention cost and compute coverage
 

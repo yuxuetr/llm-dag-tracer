@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T317**. Verify new architectures from papers, first-party code
+with **T318**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1474,11 +1474,11 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P98 — Verify DeepSeek-OCR and Unlimited-SVG independently
 
-**Progress** — **2/3 engine tasks complete** (T315–T317). **P1**
+**Progress** — **3/3 engine tasks complete** (T315–T317). **P1**
 
 - [x] **T315** *(DONE)* T303. Check the [OCR decoder][ocr-lang] and [SVG decoder][svg-lang] against each snapshot's root and `language_config`. Both declare `use_mla=false` and null `kv_lora_rank`. Trace the MHA selection and dense/MoE schedule with their actual defaults. Detect an injected MLA path or swapped context limits (8,192 and 32,768). Preserve the built-in DeepSeek-V2 control. — Both pinned 12-layer eager graphs and the native MLA control passed. The two context limits stayed distinct. See [T315](calibration/verification.md#t315-results).
 - [x] **T316** *(DONE)* T303. Compare the [OCR paper][ocr-paper] and [SVG paper][svg-paper] with their respective [OCR][ocr-src] and [SVG][svg-src] implementations. Check SAM features entering CLIP, feature concatenation, the hard-coded 2,048 to 1,280 projector and local/global ordering. Test single and tiled images, a conflicting projector declaration and a same-width feature swap. — Verified four full vision graphs on both builds. Single images use 273 or 1,057 positions and the horizontal pair uses 483. See [T316](calibration/verification.md#t316-results).
-- [ ] **T317** *(TODO)* T315–T316. Reconcile each full parent inventory with the towers, learned separators, projector and language head. Verify image insertion, prefill and cached decode for each declared class. Remove one component or exchange the two task classes and require failure. A common helper is justified only for behavior both controls demonstrate.
+- [x] **T317** *(DONE)* T315–T316. Reconcile each full parent inventory with the towers, learned separators, projector and language head. Verify image insertion, prefill and cached decode for each declared class. Remove one component or exchange the two task classes and require failure. A common helper is justified only for behavior both controls demonstrate. — All 2,710 tensors and 3,336,106,240 parameters matched per release. Local prefill and cached decode passed on both builds with no strict promotion. See [T317](calibration/verification.md#t317-results).
 
 ## P99 — Verify xLSTM-7b recurrent state
 

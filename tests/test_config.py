@@ -772,6 +772,52 @@ def test_whisper_decode_requires_both_self_and_cross_cache():
     prep.wrapper(*prep.example_inputs[:-1])
 
 
+@pytest.mark.parametrize(
+  "family,first,second",
+  [
+    ("qwen3_moe", "num_experts", "num_local_experts"),
+    ("mixtral", "num_local_experts", "num_experts"),
+    ("deepseek_v3", "n_routed_experts", "num_local_experts"),
+    ("kimi_linear", "num_experts_per_tok", "num_experts_per_token"),
+  ],
+)
+def test_routing_aliases_checked_before_normalization(family, first, second, tmp_path):
+  data = {"model_type": family, first: 8, second: 16}
+  path = tmp_path / "config.json"
+  path.write_text(json.dumps(data))
+  for source in (data, path, tmp_path):
+    with pytest.raises(ValueError, match=rf"Conflicting.*({first}.*{second}|{second}.*{first})"):
+      load_config(source)
+  data[second] = 8
+  assert getattr(load_config(data)[0], first) == 8
+
+
+def test_expert_sources_follow_the_official_router():
+  raw = {"model_type": "deepseek_v3", "n_routed_experts": 256, "num_experts": 8}
+  prep = prepare_meta_model(raw)
+  router = prep.wrapper.get_parameter("m.model.layers.1.mlp.gate.weight")
+  assert prep.metadata.num_experts == router.shape[0] == 256
+  assert prep.metadata.config_sources["num_experts"] == "declared:n_routed_experts"
+  assert prep.metadata.config_sources["num_experts_per_tok"] == "default"
+  cfg = tf.DeepseekV3Config.from_dict(raw)
+  assert prepare_meta_model(cfg).metadata.config_sources["num_experts"] == "config"
+  dense = prepare_meta_model({"model_type": "qwen3", "num_experts": 4, "router_topk": 2})
+  assert dense.metadata.num_experts is None and dense.metadata.num_experts_per_tok is None
+  assert all(m.archetype.endswith("|dense") for m in dense.folding.mappings)
+
+
+def test_nested_expert_sources_and_invalid_declarations():
+  text = {"num_experts": 16, "num_experts_per_tok": 2, "router_topk": 1}
+  raw = {"model_type": "qwen3_5_moe", "text_config": text}
+  meta = prepare_meta_model(raw).metadata
+  for key in ("num_experts", "num_experts_per_tok"):
+    assert getattr(meta, key) == text[key]
+    assert meta.config_sources[key] == f"declared:text_config.{key}"
+    for bad in (True, 0, -1, 2.5):
+      with pytest.raises(ValueError, match=rf"text_config\.{key}"):
+        load_config_json(json.dumps({**raw, "text_config": {**text, key: bad}}))
+
+
 def test_invalid_schedules_and_expert_counts_fail_before_folding() -> None:
   from llm_dag_tracer.meta_loader import plan_layer_folding
 

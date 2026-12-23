@@ -567,8 +567,26 @@ def test_rope_settings(pair):
   assert fields(pair)["rope_theta"]["status"] == "conflict"
 
 
+def test_router_declarations_are_local_to_the_selected_class(pair):
+  cfg, doc = pair
+  cfg.update(num_experts=8, router_topk=4)
+  for key in ("num_experts", "num_experts_per_tok"):
+    assert fields(pair)[key]["expected"] is None
+  cfg.update(model_type="deepseek_v3", n_routed_experts=256)
+  row = fields(pair)["num_experts"]
+  assert row["expected"] == 256 and row["source"] == "/n_routed_experts"
+  assert row["status"] == "unknown"
+  cfg["num_local_experts"] = 128
+  assert fields(pair)["num_experts"]["status"] == "conflict"
+  nested = {"model_type": "qwen3_5_moe", "text_config": {"num_experts": 16, "router_topk": 2}}
+  rows = fields((nested, doc))
+  assert rows["num_experts"]["source"] == "/text_config/num_experts"
+  assert rows["num_experts_per_tok"]["source"] is None
+
+
 def test_sparse_and_hybrid_mutations(pair):
   config, doc = pair
+  config["model_type"] = "qwen3_moe"
   c = doc["components"][0]
   for key, n in (("num_experts", 32), ("num_experts_per_tok", 4)):
     config[key] = n

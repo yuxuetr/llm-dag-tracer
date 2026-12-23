@@ -49,6 +49,7 @@ _DECLARATIONS = {
   "num_experts_per_tok": (
     "experts",
     "num_experts_per_tok",
+    "num_experts_per_token",
     "experts_per_token",
     "moe_topk",
     "router_topk",
@@ -158,6 +159,10 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
       target = cls.attribute_map.get(field)
       names = (k for k in aliases if k == target or k in native or k == legacy)
       declarations[field] = (unit, key, *names)
+    elif unit == "experts":
+      keys = (key, *aliases)
+      official = {cls.attribute_map.get(k, k) for k in keys if k in native}
+      declarations[field] = (unit, *(k for k in keys if cls.attribute_map.get(k, k) in official))
   if cls.model_type == "distilbert":
     declarations["intermediate_size"] = ("channels", "hidden_dim")
     declarations["activation"] = ("function", "activation")

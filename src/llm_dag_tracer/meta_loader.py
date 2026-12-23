@@ -432,6 +432,25 @@ _STACK_DIMENSIONS = (
 
 
 _FIXED_MEL_ENCODERS = ("whisper", "qwen2_audio_encoder")
+_EXPERT_COUNTS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
+_ROUTING_COUNTS = (
+  "num_experts_per_tok",
+  "num_experts_per_token",
+  "experts_per_token",
+  "moe_topk",
+  "router_topk",
+  "num_selected_experts",
+  "moe_k",
+)
+
+
+def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, ...]:
+  # Transformers retains arbitrary extra fields. Only native fields and their
+  # aliases can describe the router. Qwen3 MoE maps a native field *to* an alias.
+  aliases = getattr(cls, "attribute_map", {})
+  native = getattr(cls, "__dataclass_fields__", {})
+  targets = {aliases.get(k, k) for k in candidates if k in native}
+  return tuple(k for k in candidates if aliases.get(k, k) in targets)
 
 
 def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") -> None:
@@ -457,16 +476,20 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   declared: dict[str, str] = {}
   native = getattr(cls, "__dataclass_fields__", {})
   extra = (k for k in ("n_inner", "d_ff", "d_kv", "ffn_dim") if k in native)
-  for key in (*_DIMENSIONS, *extra):
+  routing = _routing_keys(cls, _EXPERT_COUNTS) + _routing_keys(cls, _ROUTING_COUNTS)
+  for key in (*_DIMENSIONS, *extra, *routing):
     target = aliases.get(key, key)
     for field in (key, target) if target != key else (key,):
       value = data.get(field)
       if value is None:
         continue
       # SegFormer and Gemma3n can declare per-stage or per-layer dimensions.
-      values = value if isinstance(value, (list, tuple)) else [value]
+      values = value if key not in routing and isinstance(value, (list, tuple)) else [value]
       if not values or any(type(v) is not int or v <= 0 for v in values):
-        raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
+        alias = f" ({key})" if key != field else ""
+        raise ValueError(
+          f"Invalid {prefix}{field}={value!r}{alias}. Expected a positive dimension."
+        )
       # Two standard names can map to the same attribute even if that attribute
       # is absent in the input (Whisper's query and KV head counts).
       previous = declared.setdefault(target, field)
@@ -1179,11 +1202,8 @@ def _get_num_layers(config: PretrainedConfig) -> int:
   return fallback
 
 
-_EXPERT_COUNTS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
-
-
 def _get_num_experts(config: PretrainedConfig) -> int | None:
-  for attr in _EXPERT_COUNTS:
+  for attr in _routing_keys(type(config), _EXPERT_COUNTS):
     val = _safe_cfg_int(config, attr)
     if val is not None and val > 0:
       return val
@@ -1191,22 +1211,13 @@ def _get_num_experts(config: PretrainedConfig) -> int | None:
 
 
 def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
-  for attr in (
-    "num_experts_per_tok",
-    "experts_per_token",
-    "moe_topk",
-    "router_topk",
-    "num_selected_experts",
-    "moe_k",
-  ):
+  for attr in _routing_keys(type(config), _ROUTING_COUNTS):
     val = _safe_cfg_int(config, attr)
     if val is not None:
-      for count_key in _EXPERT_COUNTS:
-        experts = _safe_cfg_int(config, count_key)
-        if experts is not None and not 1 <= val <= experts:
-          raise ValueError(f"Invalid {attr}={val} for {count_key}={experts}.")
-      if val > 0:
-        return val
+      experts = _get_num_experts(config)
+      if val <= 0 or (experts is not None and val > experts):
+        raise ValueError(f"Invalid {attr}={val} for num_experts={experts}.")
+      return val
   return None
 
 
@@ -2227,7 +2238,10 @@ def _config_sources(
           matches.append((f"{container + '.' if container else ''}{name}.", sub))
     prefix, raw = matches[0] if len(matches) == 1 else ("", None)
 
-  scoped: dict[str, tuple[str, ...]] = {}
+  scoped: dict[str, tuple[str, ...]] = {
+    "num_experts": _routing_keys(type(cfg), _EXPERT_COUNTS),
+    "num_experts_per_tok": _routing_keys(type(cfg), _ROUTING_COUNTS),
+  }
   if cfg.model_type == "distilbert":
     scoped["intermediate_size"] = ("hidden_dim",)
     scoped["activation"] = ("activation",)
@@ -2250,6 +2264,8 @@ def _config_sources(
   sources: dict[str, str] = {}
   for field in (
     *_DIMENSIONS,
+    "num_experts",
+    "num_experts_per_tok",
     "activation",
     "norm_eps",
     "dtype",

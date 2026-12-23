@@ -979,7 +979,7 @@ operator edges and cannot prove connectivity.
 
 ## P52 — Rehearse public distribution and SDK use
 
-**Progress** — **0/2 engine tasks complete** (T256–T257).
+**Progress** — **1/2 engine tasks complete** (T256–T257).
 
 ### Design for the current version
 
@@ -989,7 +989,7 @@ public protocol from private Atlas decisions. Prepare release evidence
 locally. Version changes, tagging, publishing, merging and pushing
 remain outside this plan.
 
-- [ ] **T256** *(TODO)* A46. Exercise the Python wheel and packaged Rust reader outside the checkout with valid and invalid v1 inputs. Check package contents and document the commands and compatibility limits.
+- [x] **T256** *(DONE)* A46. Exercise the Python wheel and packaged Rust reader outside the checkout with valid and invalid v1 inputs. Check package contents and document the commands and compatibility limits. — The installed wheel and unpacked crate passed both 32-report replays. The crate passed 46 pure tests plus two reader tests. Both builds rejected changed speech lengths and inconsistent compute.
 - [ ] **T257** *(TODO)* T256. Run final offline gates on both framework builds. Record the tested versions, artifact checks, coverage changes, unresolved gaps and release blockers without publishing.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

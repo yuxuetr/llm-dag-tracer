@@ -946,7 +946,7 @@ belong in the offline Atlas consumer. Leave cards, flags and site intact.
 
 ## P50 — Verify the scope of benchmark claims
 
-**Progress** — **1/2 external tasks complete** (A43–A44).
+**Progress** — **2/2 external tasks complete** (A43–A44).
 
 ### Design for the current version
 
@@ -958,7 +958,7 @@ unspecified condition cannot be supplied by another mention.
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
 | A43 | DONE | A42. Distinguish unsupported specificity from conflicting values and missing conditions. Test bilingual Whisper claims and explicit, comparable controls. — All 104 tests passed. The 22 citations retain 21 incomplete comparisons and one unsupported WER attribution. Complete controls distinguish changed baselines, splits and conflicting scores. |
-| A44 | TODO | A43. Replay all mentions and references. Detect changed metrics, baselines and splits without promoting incomplete comparisons or changing the cards. |
+| A44 | DONE | A43. Replay all mentions and references. Detect changed metrics, baselines and splits without promoting incomplete comparisons or changing the cards. — Replayed 14 mentions, 22 citations and 13 originals. The review list isolates the English Whisper metric at L131–132. No incomplete score was promoted. All 105 tests passed. |
 
 ## P51 — Verify directed paths in teaching diagrams
 

@@ -21,6 +21,13 @@
       "model-00016-of-00016.safetensors": "15a6afc9d85becb10dec9f16636063699ec45c7f62c2fd84f9476c9097a1bfa9"
     }
   },
+  "baidu/Unlimited-SVG": {
+    "revision": "b639846504cd82058351bd2db65da17c4a848b6c",
+    "sha256": "7176cc8c588a0f1e0bd4736f6dc0f507520adf197f0380d13a2aea3e4fcd2695",
+    "shards": {
+      "model-00001-of-000001.safetensors": "ef39969cd84f241471fb65ba8c56bcf3c9fb066cda1b64b719e78afdcbd34245"
+    }
+  },
   "deepseek-ai/DeepSeek-OCR": {
     "revision": "9f30c71f441d010e5429c532364a86705536c53a",
     "sha256": "b51d17cc7b282880006a162b06e3a5c4c0a566f3d3093f34a93450ca5a91bd74",

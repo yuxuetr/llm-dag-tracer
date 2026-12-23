@@ -3278,3 +3278,74 @@ Both strict batches retained their expected exit code 1, all rows
 and all 69 passing reports from P96. The denominator remains 19 + 56
 public candidates with one gated exclusion. The separate Phi MoE
 control adds no strict pass.
+
+## P98 independent OCR and SVG checks
+
+### Current gap and plan
+
+Both raw snapshots fail local AutoConfig resolution with remote code
+disabled. The lock requests custom code and the source checkout rejects
+the vision subconfig. The built-in DeepSeek-V2 requires a positive
+KV rank. Substituting it would select a different attention path.
+
+1. Bind each config to its own digest and revision. Compare the root
+   constructor arguments with the repeated language declaration and
+   the reviewed defaults. Trace all 12 eager MHA layers on meta using
+   installed Llama operations and a local tensor equivalent of greedy
+   routing. Check the 1 + 11 schedule, contexts and a real MLA control.
+2. Follow the two encoder implementations from SAM through CLIP and
+   the projector. Test the papers' resolutions, row separators,
+   view order and same-width inputs using distinguishable values.
+3. Match the parent against each complete index and header. Check
+   the task class, image insertion and one-token cache continuation.
+   Remove a component and exchange the two classes as negative controls.
+
+Only local replays may run. Keep the release class, runtime class,
+archived shapes and measured graph separate. Leave cohort selection
+and the public schema unchanged. Recheck native eligibility when
+the unmodified pins pass the P73 command with remote code disabled.
+
+### T315 results
+
+[OCR](https://huggingface.co/deepseek-ai/DeepSeek-OCR/tree/9f30c71f441d010e5429c532364a86705536c53a)
+and [SVG](https://huggingface.co/baidu/Unlimited-SVG/tree/b639846504cd82058351bd2db65da17c4a848b6c)
+share the same `configuration_deepseek_v2.py` (SHA-256
+`6ab21f29a4722e26fa28c8e0d4277591689a598df17cf6c712330e8f62b3fc7c`).
+The raw `modeling_deepseekv2.py` hashes, in that order, are
+`69184a0493d1fdac21c360f9f9eabc5b5af3188e0265df44cfaeafc44f9095e3`
+and `fb290a754c1d7723114597a1b8f3401f5c10e07e0d8cfe590a91b707dd576597`.
+The SVG table omits the OCR FlashAttention 2 MHA entry. Both
+`DeepseekV2DecoderLayer` constructors select LlamaAttention for
+`mha_eager`. The release overrides use_mla, both ranks and the
+routing method. Preserve explicit nulls and zero MLA widths.
+Context limits are 8,192 and 32,768. The local check compares both
+declarations independently even when both copies are changed together.
+
+The two header archives bind the original config, index and JSON
+header to [separate locks](../tests/fixtures/headers/pins.json).
+The SVG shard supplied 8 length bytes and 334,600 header bytes via
+two HTTP 206 responses. The final data offset plus prefix and header
+agreed with the server's file size. No tensor payload was read.
+
+`DecoderReplay(repo, revision, raw).trace()` in
+[deepseek_ocr.py](../src/llm_dag_tracer/deepseek_ocr.py) exported
+all 12 layers with one batch of eight tokens. Each release uses
+10 Q and KV heads of width 128. The installed eager Llama model
+uses unscaled RoPE at base 10,000. Layer zero has a dense width of
+6,848. Frequency one selects 11 installed DeepseekV2Moe layers with
+64 experts of width 896 and shared width 1,792. A CPU gate probe
+confirmed FP32 greedy top-six softmax without renormalization, as
+in MoEGate. Batched matrix products replace token sorting in the
+release. No claim about kernel performance or numerical parity follows.
+
+The independent decoder formula counts 2,934,734,080 unique parameters.
+Subtracting 58 inactive expert triplets per routed layer leaves
+739,605,760 including the input table and 574,127,360 excluding it.
+The latter agrees with the approximate 570M in
+[DeepSeek-OCR v1 §3.3](https://arxiv.org/pdf/2510.18234v1).
+Each graph produced FP32 logits and 24 BF16 cache tensors. The positive
+built-in V2 control retained its compressed KV projection. Zero KV
+rank still failed there. Transformers 5.26.0 and 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8` with PyTorch 2.15.0 passed
+459 focused checks, including 27 here, and Pyright. Reproduce with
+`HF_HUB_OFFLINE=1 python -m pytest -q tests/test_deepseek_ocr.py`.

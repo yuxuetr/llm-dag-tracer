@@ -1342,7 +1342,7 @@ Record commands and measurements in [verification](calibration/verification.md).
 
 ## P89 — Verify LFM2 feed-forward widths
 
-**Progress** — **0/1 engine tasks complete** (T299).
+**Progress** — **1/1 engine tasks complete** (T299).
 
 ### Design for the current version
 
@@ -1366,7 +1366,7 @@ the original declarations. Keep GraphIR and Model Evidence v1 compatible.
 Use the locked build and the local Transformers checkout offline. Do not
 load weight payloads, execute remote model code or change downstream rules.
 
-- [ ] **T299** *(TODO)* T298. Measure LFM2 dense FFN widths in folded and full models. Check the legacy and modern keys, scaling, truncation, alignment, provenance, missing declarations, conflicts and invalid inputs against official projections.
+- [x] **T299** *(DONE)* T298. Measure LFM2 dense FFN widths in folded and full models. Check the legacy and modern keys, scaling, truncation, alignment, provenance, missing declarations, conflicts and invalid inputs against official projections. — Both builds passed 360 targeted tests and all three pinned LFM2 replays. The 350M and 1.2B widths are now 4,608 and 8,192. The 2.6B control retained 10,752.
 
 ## P90 — Respect Nemotron-H block selection
 

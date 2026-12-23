@@ -388,6 +388,78 @@ def test_encoder_aliases_do_not_establish_decoder_dimensions(pair, family):
   assert rows["head_dim"]["expected"] == 512
 
 
+@pytest.mark.parametrize("nested", [True, False])
+def test_speech_observations_follow_each_named_input(nested):
+  scope = {"num_mel_bins": 128, "max_source_positions": 1500}
+  raw = (
+    {"model_type": "qwen2_audio", "num_mel_bins": 80, "audio_config": scope}
+    if nested
+    else {"model_type": "whisper", **scope}
+  )
+  traces = [
+    {"inputs": [{"name": "mask", "shape": [1, 3000]}, {"name": "input_features", "shape": shape}]}
+    for shape in ([1, 128, 3000], [1, 80, 3000])
+  ]
+  item = {"id": "audio", "traces": traces}
+  doc = {
+    "components": [item],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+  rows = verify.compare_config(raw, doc, "audio")
+  bins = [r for r in rows if r["field"] == "num_mel_bins"]
+  assert [r["status"] for r in bins] == ["match", "mismatch"]
+  assert bins[1]["pointer"] == "/components/0/traces/1/inputs/1/shape/1"
+  assert bins[1]["source"] == ("/audio_config" if nested else "") + "/num_mel_bins"
+  frames = [r for r in rows if r["field"] == "input_frames"]
+  assert [r["status"] for r in frames] == ["match", "match"]
+  assert frames[0]["expected"] == 3000
+  item["id"] = "decoder"
+  assert "num_mel_bins" not in fields((raw, doc), "decoder")
+
+
+@pytest.mark.parametrize(
+  "shape,state",
+  [([1, 128, 2999], "mismatch"), ([128, 3000], "mismatch"), ([1, 128, -1], "unknown")],
+)
+def test_speech_frame_observation_requires_rank_and_static_length(shape, state):
+  cfg = {"model_type": "whisper", "max_source_positions": 1500}
+  inputs = [{"name": "input_features", "shape": shape}]
+  doc = {
+    "components": [{"id": "encoder", "traces": [{"inputs": inputs}]}],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+  rows = fields((cfg, doc), "encoder")
+  assert rows["input_frames"]["status"] == state
+  assert rows["num_mel_bins"]["reason"] == "missing_declaration"
+  inputs.append(inputs[0])
+  assert fields((cfg, doc), "encoder")["input_frames"]["status"] == "mismatch"
+  inputs.clear()
+  assert fields((cfg, doc), "encoder")["input_frames"]["status"] == "unknown"
+  cfg["num_mel_bins"] = False
+  with pytest.raises(ValueError, match="num_mel_bins"):
+    fields((cfg, doc), "encoder")
+
+
+def test_speech_strict_fields_require_observations():
+  cfg = {"model_type": "whisper", "num_mel_bins": 128}
+  trace = {"mode": "prefill"}
+  doc = {
+    "components": [{"id": "encoder", "traces": [trace]}],
+    "evidence": {"/components/0/traces/0/inputs": {"state": "unsupported", "reason": "absent"}},
+  }
+  row = fields((cfg, doc), "encoder")["num_mel_bins"]
+  assert row["status"] == "unsupported"
+  report = {
+    "rows": [row],
+    "conflicts": [],
+    "traces": {"prefill": "absent"},
+    "checkpoint": {"status": "absent"},
+  }
+  assert verify.evaluate(report)["passed"]
+  strict = verify.evaluate(report, strict=True, fields=("num_mel_bins",))
+  assert strict["failures"] == ["field:num_mel_bins"]
+
+
 def test_attention_and_ffn_widths(pair):
   cfg, doc = pair
   for key in ("head_dim", "num_attention_heads", "num_key_value_heads", "intermediate_size"):

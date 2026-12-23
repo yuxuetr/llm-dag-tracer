@@ -338,6 +338,40 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         row.update(status="unknown", reason="missing_layer_type")
   rows.append(row)
   rows.extend(_rope_rows(doc, scope, prefix, architecture, path + "/architecture"))
+  if component in ("audio", "audio_encoder", "encoder") and (
+    family in ("whisper", "qwen2_audio_encoder")
+    or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
+  ):
+    rows.extend(_mel_rows(doc, scope, prefix, item, path))
+  return rows
+
+
+def _mel_rows(doc: dict, scope: dict, prefix: str, item: dict, path: str) -> list[dict]:
+  """Compare fixed [batch, Mel bins, frames] inputs without assuming processor defaults."""
+  bins = scope.get("num_mel_bins")
+  if "num_mel_bins" in scope and (type(bins) is not int or bins <= 0):
+    raise ValueError(f"invalid dimension {prefix}/num_mel_bins")
+  positions = scope.get("max_source_positions")
+  frames = 2 * positions if positions is not None else None
+  rows = []
+  for i, trace in enumerate(item.get("traces", [])):
+    path_in = f"{path}/traces/{i}/inputs"
+    inputs = trace.get("inputs", [])
+    found = [j for j, t in enumerate(inputs) if t["name"] == "input_features"]
+    shape = inputs[found[0]]["shape"] if len(found) == 1 else []
+    for axis, field, expected, source, unit in (
+      (1, "num_mel_bins", bins, f"{prefix}/num_mel_bins", "channels"),
+      (2, "input_frames", frames, f"derived:2*{prefix}/max_source_positions", "frames"),
+    ):
+      pointer, value = path_in, None
+      if len(shape) == 3:
+        pointer = f"{path_in}/{found[0]}/shape/{axis}"
+        value = shape[axis] if shape[axis] != -1 else None
+      row = _row(doc, field, pointer, value, expected, source if expected else None, unit)
+      if expected is not None and found and len(shape) != 3:
+        reason = "duplicate_input_features" if len(found) > 1 else "invalid_input_rank"
+        row.update(status="mismatch", reason=reason)
+      rows.append(row)
   return rows
 
 

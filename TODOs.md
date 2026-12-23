@@ -928,7 +928,7 @@ optional measurements. Leave existing wire formats unchanged.
 
 ## P49 — Expand strict Atlas checks by task
 
-**Progress** — **1/2 external tasks complete** (A41–A42).
+**Progress** — **2/2 external tasks complete** (A41–A42).
 
 ### Design for the current version
 
@@ -942,7 +942,7 @@ belong in the offline Atlas consumer. Leave cards, flags and site intact.
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
 | A41 | DONE | T255. Select independently supported candidates and require the pinned inputs, tasks and comparable fields. Prove that a different identity, wrong task or missing field fails locally. — All 15 extra checks passed across three tasks, alongside the original 108 rows. Each changed and each removed field failed locally. All 102 consumer tests passed. |
-| A42 | TODO | A41. Replay both builds and changed captures, report new strict checks by card and exclusion reasons. Retain the 15 original cards, 706 references and all existing task checks. |
+| A42 | DONE | A41. Replay both builds and changed captures, report new strict checks by card and exclusion reasons. Retain the 15 original cards, 706 references and all existing task checks. — Both builds passed the original 1,963 rows' strict policy, all 706 references and 108 task controls. A changed capture with three one-parameter errors identified exactly three task fields and exited 1. All 103 tests passed. |
 
 ## P50 — Verify the scope of benchmark claims
 

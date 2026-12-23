@@ -760,6 +760,108 @@ def test_deepseek_group_limit_matches_router_selection():
   assert all(m.archetype.endswith("|dense") for m in plan_layer_folding(cfg)[1].mappings)
 
 
+@pytest.mark.parametrize(
+  "key,value",
+  [
+    ("topk_method", "unknown"),
+    ("n_group", None),
+    ("n_group", 3),
+    ("topk_group", 0),
+    ("topk_group", 3),
+    ("num_experts_per_tok", None),
+    ("num_experts_per_tok", 5),
+    ("qk_rope_head_dim", 7),
+  ],
+)
+def test_deepseek_v2_router_rejects_impossible_selection(key, value):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.DeepseekV2Config(
+    topk_method="group_limited_greedy",
+    n_routed_experts=8,
+    n_group=2,
+    topk_group=1,
+    num_experts_per_tok=4,
+  )
+  setattr(cfg, key, value)
+  for fold in (False, True):
+    with pytest.raises(ValueError, match=key):
+      plan_layer_folding(cfg, fold)
+
+
+@pytest.mark.parametrize("version,top_k", [(2, 1), (2, 3), (3, 1), (3, 2)])
+def test_deepseek_active_parameters_follow_official_blocks(version, top_k):
+  from llm_dag_tracer import trace_model
+
+  config = json.loads((Path(__file__).parent / "fixtures/configs/deepseek_v2.json").read_bytes())
+  del config["model_type"], config["architectures"]
+  # A foreign sparse schedule cannot turn DeepSeek's even-indexed MoE layers dense.
+  config.update(decoder_sparse_step=2, num_experts_per_tok=top_k, n_shared_experts=2)
+  with torch.device("meta"):
+    if version == 2:
+      cfg = tf.DeepseekV2Config(**config)
+      reference = tf.DeepseekV2ForCausalLM(cfg)
+    else:
+      cfg = tf.DeepseekV3Config(**config)
+      reference = tf.DeepseekV3ForCausalLM(cfg)
+  params = dict(reference.named_parameters())
+  full = sum(p.numel() for p in params.values())
+  routed = [p for k, p in params.items() if ".mlp.experts." in k]
+  shared = sum(p.numel() for k, p in params.items() if ".mlp.shared_experts." in k)
+  dense = sum(p.numel() for k, p in params.items() if ".layers.0.mlp." in k)
+  assert len(routed) == 6 and all(p.shape[0] == 4 for p in routed)
+  assert dense == 98_304 and shared == 147_456
+  active = full - sum(p[top_k:].numel() for p in routed)
+  for fold in (True, False):
+    graph = trace_model(cfg, seq_len=4, fold_layers=fold, enrich=False)
+    stats = graph.summary
+    assert stats.full_param_count == full
+    breakdown = stats.param_breakdown
+    assert breakdown is not None and breakdown.total() == full
+    assert breakdown.dense_ffn == dense and breakdown.moe_shared == shared
+    assert breakdown.moe_routed == sum(p.numel() for p in routed)
+    assert stats.active_param_count_incl_embedding == active
+    assert (
+      stats.active_param_count_excl_embedding
+      == active - params["model.embed_tokens.weight"].numel()
+    )
+
+
+def test_deepseek_v2_group_max_allows_one_expert_per_group():
+  from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2TopkRouter
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.DeepseekV2Config(
+    hidden_size=8,
+    num_attention_heads=2,
+    n_routed_experts=8,
+    num_experts_per_tok=2,
+    n_group=8,
+    topk_group=2,
+    topk_method="group_limited_greedy",
+  )
+  plan_layer_folding(cfg)
+  router = DeepseekV2TopkRouter(cfg)
+  with torch.no_grad():
+    router.weight.copy_(torch.eye(8))
+    _, scores, indices = router(torch.arange(8.0)[None])
+  assert set(indices.flatten().tolist()) == {6, 7}
+  assert bool((scores > 0).all())
+  cfg.num_experts_per_tok = 3
+  with torch.no_grad():
+    _, scores, _ = DeepseekV2TopkRouter(cfg)(torch.arange(8.0)[None])
+  assert int(scores.count_nonzero()) == 2
+  with pytest.raises(ValueError, match="capacity"):
+    plan_layer_folding(cfg)
+  cfg.topk_method = "greedy"
+  cfg.n_group = None
+  plan_layer_folding(cfg)
+  cfg.num_experts_per_tok = 9
+  with pytest.raises(ValueError, match="num_experts_per_tok"):
+    plan_layer_folding(cfg)
+
+
 def test_mla_uses_full_query_width_and_preserves_compressed_cache() -> None:
   prep = prepare_meta_model(tf.DeepseekV3Config(), mode="decode", cache_len=4)
   query = prep.wrapper.get_parameter("m.model.layers.0.self_attn.q_b_proj.weight")

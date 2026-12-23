@@ -1283,11 +1283,14 @@ def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
   return None
 
 
-def _check_deepseek_v3(config: PretrainedConfig, depth: int) -> None:
+def _check_deepseek(config: PretrainedConfig, depth: int) -> None:
+  v2 = config.model_type == "deepseek_v2"
+  family = "DeepSeek-V2" if v2 else "DeepSeek-V3"
+
   def dimension(name: str, minimum: int = 1) -> int:
     value = _safe_cfg_int(config, name)
     if value is None or value < minimum:
-      raise ValueError(f"Invalid DeepSeek-V3 {name}={getattr(config, name, None)!r}.")
+      raise ValueError(f"Invalid {family} {name}={getattr(config, name, None)!r}.")
     return value
 
   dimension("kv_lora_rank")
@@ -1296,24 +1299,32 @@ def _check_deepseek_v3(config: PretrainedConfig, depth: int) -> None:
   dimension("v_head_dim")
   dimension("qk_nope_head_dim", 0)
   if dimension("qk_rope_head_dim") % 2:
-    raise ValueError("DeepSeek-V3 qk_rope_head_dim must contain complete rotary pairs.")
+    raise ValueError(f"{family} qk_rope_head_dim must contain complete rotary pairs.")
   if dimension("first_k_dense_replace", 0) >= depth:
     return
 
   dimension("moe_intermediate_size")
   dimension("n_shared_experts")
   experts = dimension("n_routed_experts")
+  top_k = dimension("num_experts_per_tok")
+  if v2:
+    if config.topk_method == "greedy":
+      if top_k > experts:
+        raise ValueError("num_experts_per_tok exceeds n_routed_experts.")
+      return
+    if config.topk_method != "group_limited_greedy":
+      raise ValueError(f"Unsupported DeepSeek-V2 topk_method={config.topk_method!r}.")
   groups = dimension("n_group")
   selected = dimension("topk_group")
-  # The upstream router sums the best two scores per group, then masks
-  # all experts outside the selected groups before the final Top-K.
-  if experts % groups or experts // groups < 2:
+  # V2 selects groups by their maximum. V3 sums the two best scores.
+  minimum = 1 if v2 else 2
+  if experts % groups or experts // groups < minimum:
     raise ValueError(
-      f"n_group={groups} must split {experts} experts evenly with at least two each."
+      f"n_group={groups} must split {experts} experts evenly with at least {minimum} each."
     )
   if selected > groups:
     raise ValueError(f"topk_group={selected} exceeds n_group={groups}.")
-  if dimension("num_experts_per_tok") > selected * (experts // groups):
+  if top_k > selected * (experts // groups):
     raise ValueError("num_experts_per_tok exceeds the selected groups' capacity.")
 
 
@@ -1411,7 +1422,7 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
 
 
 def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
-  if getattr(config, "model_type", None) == "deepseek_v3":
+  if getattr(config, "model_type", None) in ("deepseek_v2", "deepseek_v3"):
     return "dense" if idx < config.first_k_dense_replace else "moe"
   if getattr(config, "model_type", None) in _QWEN_SPARSE_STEPS:
     # These decoders instantiate a router even for one expert. Other families'
@@ -1546,8 +1557,8 @@ def plan_layer_folding(
   else:
     num_layers = _get_num_layers(config)
   # Reject inconsistent original schedules before a representative can hide the error.
-  if getattr(config, "model_type", None) == "deepseek_v3":
-    _check_deepseek_v3(config, num_layers)
+  if getattr(config, "model_type", None) in ("deepseek_v2", "deepseek_v3"):
+    _check_deepseek(config, num_layers)
   if layer_attr is None:
     schedule = _safe_cfg_getattr(config, "layer_types")
     if isinstance(schedule, (list, tuple)) and num_layers and len(schedule) != num_layers:

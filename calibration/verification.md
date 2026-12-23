@@ -1542,3 +1542,24 @@ Decode measured 5,484,129 and 2,903,649. Replaying the captured config
 from the offline Hub cache also yielded 5,484,129 decode bytes. Keep
 these partial compute observations separate pending P74. The header
 checks do not establish numerical values or complete arithmetic.
+
+## P70 DeepSeek routing
+
+Run `python -m pytest -q tests/test_config.py -k deepseek` and the
+[P68 batch](#p68-failure-attribution) on both builds. Before the change
+11 tests failed per build. A V2 control with four layers, one dense layer
+and an unrelated `decoder_sparse_step=2` expanded to 788,928 parameters.
+The official decoder uses only `first_k_dense_replace` for this decision.
+Both folding modes now agree with the full model at 838,592. The reference
+counts 98,304 dense, 147,456 shared and 294,912 routed elements. Keeping
+one or three of four expert slices per routed layer gives 617,408 or
+764,864 active elements including the embedding. The V3 controls use
+Top-K one and two. These are logical selections, independent of checkpoint
+storage or a batch's union of selected experts.
+
+The V2 CPU router can select groups of one by maximum. With eight experts,
+eight groups and two selected groups, asking for three slots produces only
+two nonzero scores. Reject that capacity error before tracing. Greedy V2
+does not use the groups, while V3 needs two scores per group. Both builds
+passed all 28 DeepSeek configuration tests. The 20 replay statuses were
+unchanged and the 15 successful reports matched P68 byte for byte.

@@ -10,7 +10,7 @@ from generative_cohort import load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from test_upstream import SOURCES, public_config
 
-from llm_dag_tracer.verify import bind_source, compare_config
+from llm_dag_tracer.verify import _config_scope, bind_source, compare_config
 
 FIELDS = (
   "hidden_size",
@@ -23,6 +23,16 @@ FIELDS = (
   "num_experts_per_tok",
   "vocab_size",
 )
+SEMANTIC_FIELDS = (
+  "activation",
+  "norm_eps",
+  "max_position_embeddings",
+  "rope_theta",
+  "layer_types",
+  "moe_intermediate_size",
+  "num_shared_experts",
+  "shared_intermediate_size",
+)
 
 
 def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
@@ -31,7 +41,7 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
   rows = {r["field"]: r for r in compare_config(config, doc, component)}
   results = {}
   values = {}
-  for key in FIELDS:
+  for key in FIELDS + SEMANTIC_FIELDS:
     row = rows.get(key)
     status = row["status"] if row and row["expected"] is not None else "undeclared"
     results[key] = {"unchanged": status}
@@ -40,10 +50,21 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
 
   def probe(case: str, edits: dict) -> None:
     changed = deepcopy(doc)
-    changed["components"][index]["architecture"].update(edits)
+    item = changed["components"][index]
     for key, value in edits.items():
+      pointer = rows[key]["pointer"]
+      if key == "layer_types":
+        pointer += "/0/type"
+        if value is None:
+          value_list = [None] + [layer["type"] for layer in item["layers"][1:]]
+        else:
+          value_list = value
+        for layer, kind in zip(item["layers"], value_list, strict=True):
+          layer["type"] = kind
+      else:
+        item["architecture"][key] = value
       if value is None:
-        changed["evidence"][rows[key]["pointer"]] = {
+        changed["evidence"][pointer] = {
           "state": "unknown",
           "reason": "unavailable_metadata",
         }
@@ -54,8 +75,34 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
       raise ValueError(f"unrelated result changed for {component} {case} {edits}")
 
   for key, value in values.items():
-    probe("changed", {key: value + 1})
+    if key == "layer_types":
+      probe("changed", {key: ["wrong", *value[1:]]})
+      results[key]["reordered"] = "inapplicable"
+      for i, kind in enumerate(value):
+        if kind != value[0]:
+          swapped = value.copy()
+          swapped[0], swapped[i] = swapped[i], swapped[0]
+          probe("reordered", {key: swapped})
+          break
+    elif key == "activation":
+      probe("changed", {key: "gelu" if value == "silu" else "silu"})
+    else:
+      probe("changed", {key: value + 1})
     probe("absent", {key: None})
+  if "rope_theta" in values:
+    # Add a second, contradictory declaration in the same tower. Leave
+    # the observation and the first declaration intact.
+    conflict = deepcopy(config)
+    scope, _ = _config_scope(conflict, component)
+    if scope.get("rope_theta") is not None:
+      if scope.get("rope_parameters") is None:
+        scope["rope_parameters"] = {}
+      scope = scope["rope_parameters"]
+    scope["rope_theta"] = values["rope_theta"] + 1
+    after = compare_config(conflict, doc, component)
+    results["rope_theta"]["conflicting"] = next(
+      r["status"] for r in after if r["field"] == "rope_theta"
+    )
   q, kv, width = "num_attention_heads", "num_key_value_heads", "head_dim"
   for case, partner in (("swapped", kv), ("equal_size", width)):
     for field in (q, partner):
@@ -70,6 +117,7 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
 
 def score(original: Path, extra: Path) -> dict:
   counts = Counter()
+  semantic_counts = Counter()
   groups = defaultdict(Counter)
   issues, unavailable = [], []
 
@@ -79,9 +127,12 @@ def score(original: Path, extra: Path) -> dict:
       for field, trials in measure(config, doc, index).items():
         for case, status in trials.items():
           label = f"{case}.{status}"
-          counts[label] += 1
+          tally = semantic_counts if field in SEMANTIC_FIELDS else counts
+          tally[label] += 1
           groups[f"{family}/{field}"][label] += 1
-          expected = {"unchanged": "match", "absent": "unknown"}.get(case, "mismatch")
+          expected = {"unchanged": "match", "absent": "unknown", "conflicting": "conflict"}.get(
+            case, "mismatch"
+          )
           if status not in (expected, "inapplicable", "undeclared"):
             issues.append([name, component["id"], field, case, status])
 
@@ -101,7 +152,13 @@ def score(original: Path, extra: Path) -> dict:
     if identity != "captured":
       raise ValueError(f"missing snapshot identity for {name}")
     collect(name, config, doc)
-  return {"counts": counts, "by_family_field": groups, "issues": issues, "unavailable": unavailable}
+  return {
+    "counts": counts,
+    "semantic_counts": semantic_counts,
+    "by_family_field": groups,
+    "issues": issues,
+    "unavailable": unavailable,
+  }
 
 
 def passed(report: dict) -> bool:
@@ -113,10 +170,18 @@ def passed(report: dict) -> bool:
     "swapped.mismatch": 32,
     "equal_size.mismatch": 84,
   }
+  semantic = {
+    "unchanged.match": 156,
+    "changed.mismatch": 156,
+    "absent.unknown": 156,
+    "conflicting.conflict": 23,
+    "reordered.mismatch": 3,
+  }
   return (
     not report["issues"]
     and len(report["unavailable"]) <= 5
     and all(report["counts"].get(key, 0) >= limit for key, limit in minimum.items())
+    and all(report["semantic_counts"].get(key, 0) >= limit for key, limit in semantic.items())
   )
 
 

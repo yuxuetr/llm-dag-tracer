@@ -97,6 +97,55 @@ def test_mutations_retain_false_alarms_and_inapplicable_fields():
   assert measure(dims, doc, 0)["num_attention_heads"]["swapped"] == "inapplicable"
 
 
+def test_semantic_changes_preserve_nested_inputs_and_detect_conflicts():
+  from copy import deepcopy
+
+  from evidence_mutations import measure
+
+  text = {
+    "model_type": "deepseek_v2",
+    "rope_parameters": {"rope_theta": 10000},
+    "hidden_act": "silu",
+    "layer_types": ["full_attention", "sliding_attention"],
+    "moe_intermediate_size": 24,
+    "n_shared_experts": 2,
+  }
+  config = {"thinker_config": {"text_config": text}}
+  doc = {
+    "components": [
+      {
+        "id": "text",
+        "layers": [{"stack": "text", "type": k} for k in text["layer_types"]],
+        "architecture": {
+          "rope_theta": 10000,
+          "rope_scaling": {"rope_theta": 10000},
+          "activation": "silu",
+          "moe_intermediate_size": 24,
+          "num_shared_experts": 2,
+          "shared_intermediate_size": 48,
+        },
+      }
+    ],
+    "evidence": {"/components/0": {"state": "known", "sources": [{}]}},
+  }
+  original = deepcopy((config, doc))
+  fields = measure(config, doc, 0)
+  assert (config, doc) == original
+  baseline = {"unchanged": "match", "changed": "mismatch", "absent": "unknown"}
+  for key in (
+    "activation",
+    "moe_intermediate_size",
+    "num_shared_experts",
+    "shared_intermediate_size",
+  ):
+    assert fields[key] == baseline
+  assert fields["rope_theta"] == {**baseline, "conflicting": "conflict"}
+  assert fields["layer_types"] == {**baseline, "reordered": "mismatch"}
+  assert fields["norm_eps"] == {"unchanged": "undeclared"}
+  text["rope_theta"] = 20000
+  assert measure(config, doc, 0)["rope_theta"] == {"unchanged": "conflict"}
+
+
 def test_mutation_gate_rejects_lost_coverage():
   from evidence_mutations import passed
 
@@ -107,9 +156,23 @@ def test_mutation_gate_rejects_lost_coverage():
     "swapped.mismatch": 32,
     "equal_size.mismatch": 84,
   }
-  report = {"counts": counts, "issues": [], "unavailable": ["unavailable"] * 5}
+  semantic = {
+    "unchanged.match": 156,
+    "changed.mismatch": 156,
+    "absent.unknown": 156,
+    "conflicting.conflict": 23,
+    "reordered.mismatch": 3,
+  }
+  report = {
+    "counts": counts,
+    "semantic_counts": semantic,
+    "issues": [],
+    "unavailable": ["unavailable"] * 5,
+  }
   assert passed(report)
   assert not passed({**report, "issues": [["unexpected"]]})
   assert not passed({**report, "unavailable": ["unavailable"] * 6})
   for key, limit in counts.items():
     assert not passed({**report, "counts": {**counts, key: limit - 1}})
+  for key, limit in semantic.items():
+    assert not passed({**report, "semantic_counts": {**semantic, key: limit - 1}})

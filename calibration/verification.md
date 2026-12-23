@@ -1609,3 +1609,32 @@ the output failed the strict width check. These controls complement the
 joint graph tests that reject exchanging [50, 3584] audio and image features.
 The projection check alone establishes width. Wiring and execution require
 separate evidence.
+
+## P72 semantic mutations
+
+Repeat the [P66 command](#mutation-measurements-after-p65) on the same
+42 documents, 44 components and 33 families. Keep the original nine fields
+in `counts`. Eight added fields have independent minimums in `semantic_counts`.
+The family and field breakdown includes both sets.
+
+| Added field | Comparable | No declaration |
+| --- | ---: | ---: |
+| Maximum positions | 40 | 4 |
+| Activation | 38 | 6 |
+| Normalization epsilon | 38 | 6 |
+| Rotary base | 23 | 21 |
+| Routed intermediate width | 7 | 37 |
+| Shared intermediate width | 4 | 40 |
+| Shared expert count | 3 | 41 |
+| Layer schedule | 3 | 41 |
+
+Both builds produced the same summaries. All 156 additional controls matched
+before mutation. All 156 individual changes produced mismatches and all 156
+losses produced unknowns. A second rotary base in the same component produced
+23 conflicts. Swapping different layer types without changing their frequencies
+was detected on GPT-Neo, Qwen4 MoE and LFM2 MoE. The original 298 comparisons
+and both original paired mutation counts remained unchanged. Across these
+17 fields the test observed zero false alarms in 454 comparable observations
+and zero missed single-field changes. There were 294 undeclared positions.
+This is a controlled comparator experiment and provides no accuracy estimate
+for unrelated models or unconstrained declarations.

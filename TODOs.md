@@ -1256,9 +1256,9 @@ downstream policy, classic networks, remote snapshots or weight payloads.
 
 ## P79 — Reconcile Granite hybrid schedules
 
-**Progress** — **0/1 engine tasks complete** (T289).
+**Progress** — **1/1 engine tasks complete** (T289).
 
-- [ ] **T289** *(TODO)* T288. Compare Granite Tiny's legacy names with official effective layers. Retain original declarations and indices. Test mixed spellings, reorder, missing observation and an unrelated family. Check both modes.
+- [x] **T289** *(DONE)* T288. Compare Granite Tiny's legacy names with official effective layers. Retain original declarations and indices. Test mixed spellings, reorder, missing observation and an unrelated family. Check both modes. — Both builds passed 132 verifier tests and strict Granite Tiny replay. The four attention indices agreed across builds. [Results](calibration/verification.md#p79-granite-schedule).
 
 ## P80 — Verify disabled and active expert routing
 

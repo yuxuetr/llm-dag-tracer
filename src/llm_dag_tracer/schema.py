@@ -181,6 +181,8 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
         "attention_factor",
         "mscale",
         "mscale_all_dim",
+        "short_mscale",
+        "long_mscale",
       ):
         if number(value) and (key != "rope_theta" or value > 0):
           continue
@@ -189,6 +191,13 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if family == "phimoe":
+    # PhimoeConfig copies the nested limit over the root during validation.
+    limit = "original_max_position_embeddings"
+    for key in ("rope_parameters", "rope_scaling"):
+      rope = data.get(key)
+      if isinstance(rope, dict) and limit in rope and limit in data and rope[limit] != data[limit]:
+        raise ValueError(f"Conflicting {prefix}{limit} and {prefix}{key}.{limit}")
   if family == "bamba" or (family == "lfm2" and data.get("layer_types") is None):
     key = "attn_layer_indices" if family == "bamba" else "full_attn_idxs"
     indices = data.get(key)

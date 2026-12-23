@@ -121,6 +121,8 @@ fn rope_settings(raw: &Value) -> Value {
         | "attention_factor"
         | "mscale"
         | "mscale_all_dim"
+        | "short_mscale"
+        | "long_mscale"
           if v.is_number() =>
         {
           out[k] = v.clone()
@@ -220,6 +222,7 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
     }
     "qwen2_moe" | "qwen3_next" => ("mlp", "gate.weight", Some("shared_expert")),
     "mixtral" | "qwen3_moe" | "olmoe" => ("mlp", "gate.weight", None),
+    "phimoe" => ("mlp", "router.weight", None),
     "lfm2_moe" => ("feed_forward", "gate.weight", None),
     "granitemoe" | "granitemoehybrid" => ("block_sparse_moe", "router.weight", None),
     _ => return None,

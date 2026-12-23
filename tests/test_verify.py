@@ -542,6 +542,8 @@ def test_reject_invalid_dimension(pair, value):
     ("rope_parameters", {"mrope_section": [16, False, 24]}),
     ("rope_parameters", {"mrope_interleaved": 1}),
     ("rope_parameters", {"long_factor": [True]}),
+    ("rope_parameters", {"long_mscale": False}),
+    ("rope_scaling", {"short_mscale": float("inf")}),
   ],
 )
 def test_invalid_declarations_are_not_framework_defaults(pair, key, value):
@@ -568,6 +570,20 @@ def test_nested_rope_comparison_separates_booleans_from_numbers(pair):
   for key, wrong in [("factor", True), ("mrope_interleaved", 1), ("short_factor", [True, 2])]:
     arch["rope_scaling"]["full_attention"] = {**actual, key: wrong}
     assert fields(pair)["rope_scaling"]["status"] == "mismatch"
+
+
+def test_longrope_scale_swap_and_omission(pair):
+  cfg, doc = pair
+  path = "/components/0/architecture/rope_scaling"
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "config"}]}
+  cfg["rope_scaling"] = {"type": "longrope", "short_mscale": 1.25, "long_mscale": 1.5}
+  rope = dict(cfg["rope_scaling"])
+  doc["components"][0]["architecture"]["rope_scaling"] = rope
+  assert fields(pair)["rope_scaling"]["status"] == "match"
+  rope.update(short_mscale=1.5, long_mscale=1.25)
+  assert fields(pair)["rope_scaling"]["status"] == "mismatch"
+  del rope["long_mscale"]
+  assert fields(pair)["rope_scaling"]["status"] == "unknown"
 
 
 def test_rope_settings(pair):

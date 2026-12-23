@@ -3158,3 +3158,123 @@ failed independently. The original class and spelling variants still
 fail strict resolution. The Microsoft forward explicitly converts
 logits to FP32. The built-in forward returns the head's output dtype.
 This and the LongRoPE comparison preclude a blanket equivalence claim.
+
+### T314 design
+
+On both P96 builds the exact built-in control reaches a tensor truth
+test in `PhimoeRotaryEmbedding.forward` on meta. On CPU at position
+4,096 the decorator updates the frequency buffer to the long factors.
+The body then calls the initializer without a length and uses short
+frequencies with the long magnitude. Microsoft's
+`Phi3LongRoPEScaledRotaryEmbedding` selects both long settings. The
+release magnitudes are identical, so a separate asymmetric control is
+needed. The existing v1 RoPE object loses both magnitudes in Rust and
+the verifier ignores them. Phi expert widths are also absent from
+the native list of measured packed layouts.
+
+Limit specialization to the built-in Phi MoE LongRoPE instance and
+the tracer's contiguous positions. Use the known prefill length or the
+cache offset plus one. Check the actual CPU forward against the two
+candidate factor choices before specializing. Reject unknown positions
+and unsupported behavior. Preserve the observed built-in computation,
+expose the discrepancy and test the Microsoft formula independently.
+Exercise 4,095 through 4,097, changing just the scale, factor or offset.
+Keep direct cached forward distinct from generation's cache reset.
+
+Compare both scale keys in the existing RoPE object and recognize the
+measured `mlp.router` layout. Check both modes against the full inventory,
+replay the legacy readers, then compare both public batches with P96.
+Use an explicitly relabeled local control only. Never turn a divergent
+implementation into a passing release by substituting the task name.
+
+### T314 results
+
+The original `PhimoeRotaryEmbedding.forward` in both builds reads
+`max(position_ids) + 1` in a Python conditional. Calling a full meta
+model with eight tokens reproduced the scalar-read error. The loader
+now specializes that instance using the requested contiguous range.
+An isolated CPU probe checks the initializer against the installed
+forward at zero and the final position. The trace keeps the upstream
+[dynamic buffer update](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/modeling_rope_utils.py)
+and the observed frequency choice. It registers the lazy long-frequency
+tensor as a nonpersistent buffer. The built-in model file digests were
+`2b451cba96c9807d1727bea14f3862316407aa16765183cc564548ec407c951e`
+for 5.26.0 and
+`1b692281f57bd88f41ec0a3ec2d8b6743d97796c8519f3a4f08088d450f4fb50`
+for 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+
+| Effective length | Cached tokens in a direct step | Microsoft formula | Built-in buffer | Built-in output |
+| ---: | ---: | --- | --- | --- |
+| 4,095 | 4,094 | short factors and scale | short | short factors and scale |
+| 4,096 | 4,095 | short factors and scale | short | short factors and scale |
+| 4,097 | 4,096 | long factors and scale | long | short factors and long scale |
+
+The CPU reference uses FP32 inverse frequencies
+`1 / (factor[i] * 10000 ** (i / 64))`, for i from zero to 63. It
+checks both sine and cosine after scaling, for a whole prefill and
+the last token alone. The two magnitudes in the release both equal
+1.243163121016122. A separate control uses 1.25 and 1.5 so a swapped
+scale is observable. At length 4,097, 61 of 64 buffer frequencies
+differ from the short table. Reading only that buffer would give the
+wrong answer about the output. The specialized results agreed with
+the unmodified CPU forward at all three lengths. The Microsoft side
+uses an independent calculation from the pinned text. No remote
+implementation ran.
+
+The six built-in graphs per environment exported without draft fallback.
+The relabeled config has normalized digest
+`79b049ece593c5778c7c590d8042b009322253dde5921fb4f6257fd119ae8216`.
+A folded BF16 trace at batch one has a single representative layer.
+The direct step returns K and V shaped [1, 8, effective length, 128].
+All 32 layers together require 131,072 KV bytes per additional token.
+The built-in generation helper retained caches of length 4,095 and
+4,097. At 4,096 it discarded the cache and requested all 4,097 tokens,
+as specified by the release generation helper. A direct decode graph
+at this transition cannot estimate the generation step's cost.
+
+The native export measured 6,400 channels per expert. Unique and
+per-token parameter counts agree with the full model. The top-two
+calculation gives 6,640,999,744 elements including embeddings and
+6,509,665,600 excluding them. The config comparison detects a scale
+swap and marks a missing magnitude unknown. Wrong offsets, missing
+positions, invalid ranges, truncated factors, nonpositive rescaling,
+inconsistent original limits and a top-one request were rejected.
+The original task still fails exact resolution, and the built-in
+control fails binding to the release bytes.
+
+Run the T313 paired command again for the 4,097 control and its own
+provenance under `built_in_control`. The summary retains the original
+snapshot and its separate physical inventory. For the boundary and
+generation controls run the following on each build.
+
+```sh
+HF_HUB_OFFLINE=1 python -m pytest -q tests/test_phimoe.py tests/test_verify.py
+cargo test --offline --manifest-path rust/Cargo.toml --test evidence
+```
+
+With folding disabled, `prepare_meta_model` on the same built-in control
+with eager attention ran all 32 layers on meta. Use eight tokens for
+prefill and one token with 13 cached for decode. Calling
+`wrapper(*example_inputs)` returned [1, 8, 32064] logits or
+[1, 1, 32064] logits and 64 cache tensors of shape [1, 8, 14, 128].
+An isolated offline wheel replay also exported and validated both
+modes at each boundary and matched the independent full inventory.
+The config-only control has no captured Hub identity.
+
+At P97 completion, both builds passed 432 focused checks and the
+full 842-test Python suite. The 19 reviewed warnings across eight
+tests matched P93. Transformers 5.26.0 also logs an unrecognized-key
+message for the two magnitudes when loading this release, although
+the forward reads both. Ruff checked 60 files and Pyright checked 36.
+Both environments passed rustfmt, three Clippy configurations, the
+wasm32 check, 48 Rust tests without default features, 88 with the CLI
+and two reader tests. The 32 original reports and conformance counts
+matched P93 byte for byte. The independent readers agreed on the
+legacy examples and the captured reports. The five paired outputs
+agreed after removing the Transformers version. The two mutation
+summaries matched P93, covering 1,059 comparable fields.
+
+Both strict batches retained their expected exit code 1, all rows
+and all 69 passing reports from P96. The denominator remains 19 + 56
+public candidates with one gated exclusion. The separate Phi MoE
+control adds no strict pass.

@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 import torch
 from test_sharded_headers import unpack_pair
-from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
+from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache, PhimoeConfig
 from transformers.conversion_mapping import get_checkpoint_conversion_mapping
-from transformers.models.phimoe.modeling_phimoe import sparsemixer
+from transformers.models.phimoe.modeling_phimoe import PhimoeRotaryEmbedding, sparsemixer
 
-from llm_dag_tracer import verify
+from llm_dag_tracer import meta_loader, trace_model, verify
 from llm_dag_tracer.meta_loader import _text_auto_order
 
 PHI = "microsoft/Phi-3.5-MoE-instruct"
@@ -137,3 +137,121 @@ def test_phi_packing_order():
   assert isinstance(packed, torch.Tensor)
   assert packed.shape == (2, 6, 4)
   assert packed[:, :, 0].tolist() == [[10] * 3 + [30] * 3, [11] * 3 + [31] * 3]
+
+
+@pytest.mark.parametrize("total", [4095, 4096, 4097])
+@pytest.mark.parametrize("cached", [False, True])
+def test_longrope_cpu_boundary(tmp_path, total, cached):
+  _, index, _ = unpack_pair(tmp_path, PHI)
+  cfg = AutoConfig.from_pretrained(index.parent, local_files_only=True, trust_remote_code=False)
+  assert isinstance(cfg, PhimoeConfig)
+  settings = dict(cfg.rope_parameters or {})
+  # The release values coincide. Make a wrong branch observable independently of frequency.
+  assert settings["short_mscale"] == settings["long_mscale"]
+  settings.update(short_mscale=1.25, long_mscale=1.5)
+  cfg.rope_parameters = settings
+  offset = total - 1 if cached else 0
+  positions = torch.arange(offset, total)[None]
+  x = torch.empty(1, total - offset, 128)
+  native = PhimoeRotaryEmbedding(cfg)
+  expected = native(x, positions)
+  rotary = PhimoeRotaryEmbedding(cfg)
+  meta_loader._specialize_phimoe_longrope(rotary, offset, total - offset)
+  actual = rotary(x, positions)
+  # Independent release formula, with the same FP32 order as Microsoft's outer product.
+  scale = 1.5 if total > 4096 else 1.25
+  powers = 10_000.0 ** (torch.arange(64).float() / 64)
+  for branch in ("short", "long"):
+    inv = 1 / (powers * torch.tensor(settings[branch + "_factor"]))
+    angles = torch.outer(positions.flatten().float(), inv).repeat(1, 2)[None]
+    reference = (angles.cos() * scale, angles.sin() * scale)
+    if branch == ("long" if total > 4096 else "short"):
+      torch.testing.assert_close(native.inv_freq, inv)
+    if branch == "short":
+      torch.testing.assert_close(actual, reference)
+    else:
+      assert not torch.allclose(actual[0], reference[0])
+  torch.testing.assert_close(actual, expected)
+  torch.testing.assert_close(rotary.inv_freq, native.inv_freq)
+  with pytest.raises(ValueError, match="position"):
+    rotary(x, positions + 1)
+  with pytest.raises(ValueError, match="position"):
+    rotary(x, None)
+
+
+@pytest.mark.parametrize("offset,length", [(None, 1), (-1, 1), (0, 0), (True, 1), (131072, 1)])
+def test_longrope_unknown_position(tmp_path, offset, length):
+  _, index, _ = unpack_pair(tmp_path, PHI)
+  cfg = AutoConfig.from_pretrained(index.parent, local_files_only=True, trust_remote_code=False)
+  assert isinstance(cfg, PhimoeConfig)
+  with pytest.raises(ValueError, match="position"):
+    meta_loader._specialize_phimoe_longrope(PhimoeRotaryEmbedding(cfg), offset, length)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("total", [4095, 4096, 4097])
+def test_longrope_builtin_trace(tmp_path, mode, total):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  config = json.loads(raw)
+  with pytest.raises(ValueError, match=DECLARED):
+    trace_model(config, mode=mode, enrich=False)
+  config["architectures"] = [BUILTIN]
+  graph = trace_model(config, mode=mode, seq_len=total, cache_len=total - 1, enrich=False)
+  assert graph.trace.export_strategy == "export_non_strict"
+  assert graph.model.resolved_class == BUILTIN
+  assert graph.summary.full_param_count == 41_873_153_344
+  assert graph.outputs[0].shape == [1, total if mode == "prefill" else 1, 32064]
+  assert graph.outputs[0].dtype == "bfloat16"
+  if mode == "decode":
+    assert [t.shape for t in graph.outputs[1:]] == [[1, 8, total, 128]] * 2
+  notes = " ".join(graph.trace.warnings)
+  assert f"length {total}" in notes and "short_factor" in notes
+  assert ("long_mscale" if total > 4096 else "short_mscale") in notes
+  assert ("rebuild" in notes) == (mode == "decode" and total == 4097)
+
+
+def test_phi_generation_rebuilds_cache_once(tmp_path):
+  model, _, _ = phi_pair(tmp_path)
+  for offset in (4095, 4096, 4097):
+    cache = DynamicCache(config=model.config)
+    state = torch.empty(1, 8, offset, 128, device="meta")
+    cache.update(state, state, 0)
+    inputs = model.prepare_inputs_for_generation(
+      torch.empty(1, offset + 1, dtype=torch.long, device="meta"),
+      cache=cache,
+      next_sequence_length=1,
+    )
+    assert inputs["input_ids"].shape == (1, 4097 if offset == 4096 else 1)
+    assert inputs.get("cache") is (None if offset == 4096 else cache)
+
+
+def test_phi_longrope_base_model(tmp_path):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  graph = trace_model(dict(json.loads(raw), architectures=["PhimoeModel"]), enrich=False)
+  assert graph.model.resolved_class == "PhimoeModel"
+  assert graph.outputs[0].shape == [1, 16, 4096]
+
+
+@pytest.mark.parametrize(
+  "field,bad",
+  [
+    ("short_factor", [1.0]),
+    ("long_factor", [0.0] * 64),
+    ("short_mscale", -1.0),
+    ("long_mscale", 0.0),
+  ],
+)
+def test_longrope_invalid_rescaling(tmp_path, field, bad):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  config = dict(json.loads(raw), architectures=[BUILTIN])
+  config["rope_scaling"][field] = bad
+  with pytest.raises(ValueError, match=field):
+    meta_loader.prepare_meta_model(config)
+
+
+def test_phi_rejects_inconsistent_routing_and_position_limit(tmp_path):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  config = dict(json.loads(raw), architectures=[BUILTIN])
+  for field, value in (("num_experts_per_tok", 1), ("original_max_position_embeddings", 4095)):
+    with pytest.raises(ValueError, match=field):
+      meta_loader.prepare_meta_model({**config, field: value})

@@ -402,6 +402,7 @@ fn expert_geometry_matches_additional_official_blocks() {
     ("deepseek_v32", 32, 64, 2),
     ("lfm2_moe", 32, 0, 0),
     ("olmoe", 128, 0, 0),
+    ("phimoe", 128, 0, 0),
     ("granitemoe", 128, 0, 0),
     ("granitemoehybrid", 128, 96, 1),
   ] {
@@ -428,7 +429,7 @@ fn expert_geometry_matches_additional_official_blocks() {
       "granitemoehybrid" => "shared_mlp.input_linear.weight",
       "qwen2_moe" => "shared_expert_gate.weight",
       "dots1" | "deepseek_v32" => "shared_experts.down_proj.weight",
-      "granitemoe" => "router.weight",
+      "granitemoe" | "phimoe" => "router.weight",
       _ => "experts.down_proj",
     };
     let w = g["weights"]
@@ -531,6 +532,18 @@ fn task_outputs_and_asymmetric_stacks() {
   assert_eq!(c["resolved_class"], "RobertaForSequenceClassification");
   assert_eq!(c["traces"][0]["outputs"][0]["name"], "logits");
   assert_eq!(c["traces"][0]["outputs"][0]["shape"], json!([1, 3]));
+}
+
+#[test]
+fn longrope_scales_follow_the_original_config() {
+  let mut g = graph("text", "prefill");
+  g["model"]["rope_scaling"] =
+    json!({"rope_type":"longrope","short_mscale":1.25,"long_mscale":1.5});
+  let doc = export_evidence(&[g]).unwrap();
+  assert_valid(&schema(), &doc);
+  let rope = &doc["components"][0]["architecture"]["rope_scaling"];
+  assert_eq!(rope["short_mscale"], 1.25);
+  assert_eq!(rope["long_mscale"], 1.5);
 }
 
 #[test]

@@ -1283,6 +1283,9 @@ def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
   for attr in _routing_keys(type(config), _ROUTING_COUNTS):
     val = _safe_cfg_int(config, attr)
     if val is not None:
+      # SparseMixer always concatenates two selections, regardless of top_k.
+      if config.model_type == "phimoe" and val != 2:
+        raise ValueError("Phi MoE requires num_experts_per_tok=2.")
       experts = _get_num_experts(config)
       if val <= 0 or (experts is not None and val > experts):
         raise ValueError(f"Invalid {attr}={val} for num_experts={experts}.")
@@ -1452,7 +1455,7 @@ def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
     return "dense" if idx < config.first_k_dense_replace else "moe"
   if family == "lfm2_moe":
     return "dense" if idx < config.num_dense_layers else "moe"
-  if family in ("granitemoe", "granitemoehybrid", "mixtral", "olmoe"):
+  if family in ("granitemoe", "granitemoehybrid", "mixtral", "olmoe", "phimoe"):
     return "dense" if granite_routing_disabled(family, vars(config)) else "moe"
   if family in _QWEN_SPARSE_STEPS:
     # These decoders instantiate a router even for one expert. Other families'
@@ -3149,6 +3152,86 @@ class NaViTVisionWrapper(nn.Module):
     return out[0]
 
 
+def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> str:
+  """Specialize the built-in forward for a contiguous, unpadded trace."""
+  from transformers.modeling_rope_utils import dynamic_rope_update
+  from transformers.models.phimoe.modeling_phimoe import PhimoeRotaryEmbedding
+
+  if type(rotary) is not PhimoeRotaryEmbedding or rotary.rope_type != "longrope":
+    raise ValueError("Expected the built-in Phi MoE LongRoPE module.")
+  cfg = rotary.config
+  if (
+    type(offset) is not int
+    or offset < 0
+    or type(length) is not int
+    or length < 1
+    or offset + length > cfg.max_position_embeddings
+  ):
+    raise ValueError("Phi MoE requires known in-range positions.")
+  end = offset + length
+  settings: dict[str, Any] = dict(cfg.rope_parameters or {})
+  threshold = settings.get("original_max_position_embeddings")
+  if type(threshold) is not int or threshold <= 0:
+    raise ValueError("Invalid LongRoPE original_max_position_embeddings.")
+  for key in ("short_factor", "long_factor"):
+    factors = settings.get(key)
+    if (
+      not isinstance(factors, list)
+      or len(factors) != rotary.inv_freq.numel()
+      or any(type(f) not in (int, float) or not math.isfinite(f) or f <= 0 for f in factors)
+    ):
+      raise ValueError(f"Invalid Phi MoE LongRoPE {key}.")
+  for key in ("short_mscale", "long_mscale"):
+    value = _extract_numeric_float(settings.get(key))
+    if value is None or not math.isfinite(value) or value <= 0:
+      raise ValueError(f"Invalid Phi MoE LongRoPE {key}.")
+  scale_key = "long_mscale" if end > threshold else "short_mscale"
+  scale = settings[scale_key]
+
+  def rotate(positions, inv_freq):
+    phases = positions[..., None].float() * inv_freq.float()
+    phases = torch.cat((phases, phases), dim=-1)
+    return phases.cos() * scale, phases.sin() * scale
+
+  # The decorator updates inv_freq, but some built-in forwards reinitialize
+  # frequencies without a length. Check the actual output before tracing.
+  with torch.device("cpu"), torch.no_grad():
+    ids = torch.tensor([[0, end - 1]])
+    reference = PhimoeRotaryEmbedding(cfg)(torch.empty(1, 2, 1), ids)
+    for frequency_length in (end, 1):
+      inv, _ = rotary.rope_init_fn(cfg, seq_len=frequency_length)
+      if all(torch.equal(a, b) for a, b in zip(reference, rotate(ids, inv), strict=True)):
+        break
+    else:
+      raise ValueError("Unsupported Phi MoE LongRoPE CPU behavior.")
+
+  @dynamic_rope_update
+  def scaled(self, x, position_ids):
+    inv, _ = self.rope_init_fn(self.config, device=x.device, seq_len=frequency_length)
+    cos, sin = rotate(position_ids, inv)
+    return cos.to(x.dtype), sin.to(x.dtype)
+
+  def forward(self, x, position_ids=None):
+    if position_ids is None or position_ids.ndim != 2 or position_ids.shape[-1] != length:
+      raise ValueError("Missing or inconsistent Phi MoE position_ids.")
+    if not position_ids.is_meta:
+      expected = torch.arange(offset, end, device=position_ids.device)
+      if not torch.equal(position_ids, expected.expand_as(position_ids)):
+        raise ValueError("Phi MoE position_ids differ from the trace range.")
+    return scaled(self, x, position_ids)
+
+  # The upstream decorator lazily assigns this tensor during the first forward.
+  rotary.register_buffer("long_inv_freq", None, persistent=False)
+  rotary.forward = types.MethodType(forward, rotary)
+  factor = "long_factor" if frequency_length > threshold else "short_factor"
+  note = f"Phi MoE LongRoPE at contiguous length {end} uses {factor} and {scale_key}."
+  if end > threshold and factor == "short_factor":
+    note += " Microsoft selects long_factor at this length."
+  if 0 < offset <= threshold < end:
+    note += " Direct cached forward only. Generation would rebuild the cache."
+  return note
+
+
 def _freeze_static_conv_padding(model: nn.Module) -> None:
   """Converts 0-d scalar integer conv padding buffers (EnCodec/Mimi) to Python ints.
 
@@ -4525,6 +4608,10 @@ def prepare_meta_model(
 
   identity = _embedding_identity(model) if resolved_component in ("text", "decoder") else None
   _cast_floating_params_inplace(model, target_dtype)
+  if traced_cfg.model_type == "phimoe" and traced_cfg.rope_parameters["rope_type"] == "longrope":
+    offset, length = (cache_len, 1) if mode == "decode" else (0, seq_len)
+    rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")
+    warnings.append(_specialize_phimoe_longrope(rotary, offset, length))
   if resolved_component in ("audio", "audio_encoder", "audio_decoder", "encoder"):
     _freeze_static_conv_padding(model)
   quantization = extract_quantization_info(comp_cfg, root_cfg)

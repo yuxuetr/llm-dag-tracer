@@ -448,6 +448,11 @@ expert packing for comparison against the original 17 shards. The
 command also writes `phi-3.5-moe-instruct.inventory.json`. It keeps
 Microsoft's declared class and the built-in class separate. A complete
 storage match alone cannot establish equivalent model behavior.
+The [LongRoPE check](calibration/verification.md#t314-results) is limited
+to contiguous positions. The summary records the built-in control's
+own config hash, prefill and direct decode observations at length 4,097.
+Generation rebuilds the cache at that transition. The original release
+remains outside the strict passing set.
 
 For an ordinary weight, `matched` with a header requires the exact shape in
 axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists

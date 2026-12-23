@@ -1075,6 +1075,33 @@ def check_sharded_pairs(binary: Path, output: Path) -> None:
     inventory = _pinned_inventory(index, lock, "text")
     assert inventory["issues"] == {}
     assert inventory["unique_params"] == sum(p.numel() for p in phi.parameters())
+    # Relabel only a local control. Its evidence must fail to bind to the release.
+    raw = (index.parent / "config.json").read_bytes()
+    config = json.loads(raw)
+    control = dict(config, architectures=[type(phi).__name__])
+    paths, notes = [], {}
+    for mode in modes:
+      graph = trace_model(control, mode=mode, seq_len=4097, cache_len=4096, enrich=False)
+      notes[mode] = graph.trace.warnings
+      path = Path(tmp) / f"control-{mode}.json"
+      path.write_text(graph.model_dump_json())
+      paths.append(path)
+    data = subprocess.check_output([binary, "evidence", "export", *paths])
+    subprocess.run(
+      [binary, "evidence", "validate", "-"], input=data, check=True, capture_output=True
+    )
+    doc = json.loads(data)
+    (item,) = doc["components"]
+    check_inventory(phi, item)
+    with pytest.raises(ValueError, match="config digest"):
+      bind_source(raw, doc)
+    rows = compare_config(config, doc, "text")
+    assert [r["field"] for r in rows if r["status"] in {"conflict", "mismatch"}] == [
+      "architectures"
+    ]
+    assert {"rope_scaling", "moe_intermediate_size"} <= {
+      r["field"] for r in rows if r["status"] == "match"
+    }
     summary = {
       "model_id": lock["model_id"],
       "revision": lock["revision"],
@@ -1084,6 +1111,13 @@ def check_sharded_pairs(binary: Path, output: Path) -> None:
       "built_in_class": type(phi).__name__,
       "exact_class": phi.config.architectures == [type(phi).__name__],
       "inventory": inventory,
+      "built_in_control": {
+        "config_sha256": doc["identity"]["config_sha256"],
+        "provenance": doc["provenance"],
+        "moe_intermediate_size": item["architecture"]["moe_intermediate_size"],
+        "parameters": item["parameters"],
+        "warnings": notes,
+      },
     }
   (output / "phi-3.5-moe-instruct.inventory.json").write_text(json.dumps(summary, indent=2) + "\n")
   print(summary)

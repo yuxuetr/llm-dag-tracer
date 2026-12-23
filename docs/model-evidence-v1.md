@@ -383,6 +383,11 @@ The default strict check fails on missing width and depth. Exploratory
 checks still compare available declarations such as the model type.
 RoPE groups with no recognized settings cannot establish a match.
 If other settings are comparable, the row lists only the keys compared.
+LongRoPE settings include `short_factor`, `long_factor`, `short_mscale`
+and `long_mscale` when present. A missing declared setting in an older
+report leaves the comparison unknown. Settings describe configuration.
+Which frequencies contribute to a forward must be tested separately,
+as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
 For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
 the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
@@ -417,7 +422,7 @@ in `declared`. The expected value is true and an independent measurement
 of the embedding and head must still agree. A missing observation remains
 unknown. This check concerns the framework model only.
 
-For routed Granite MoE and Granite MoE Hybrid, Mixtral and OLMoE,
+For routed Granite MoE and Granite MoE Hybrid, Mixtral, OLMoE and Phi MoE,
 `intermediate_size` supplies the per-expert width. Dense Granite Hybrid
 uses `shared_intermediate_size` as the FFN width and has no routed width.
 For LFM2 MoE, Qwen2 MoE, Qwen3-MoE, Qwen3-Next, DeepSeek V2/V3/V3.2
@@ -434,7 +439,7 @@ The following fields still require evidence beyond this configuration check.
 | Projection bias and QK normalization | Inspect projection biases and Q/K norm modules or complete checkpoint entries. No per-projection facts in v1. |
 | Sliding window length | A sliding layer type establishes a schedule, not the window size. |
 | Gating and norm kind | Verify producer paths and module classes. Activation and epsilon alone cannot establish either. |
-| Shared experts | DeepSeek V2/V3/V3.2 and Dots1 concatenate equal-width experts. Qwen2 MoE and Qwen3-Next each use one gated shared MLP. Routed Granite MoE Hybrid has one shared MLP with a fused input projection. Qwen3-MoE, Mixtral, LFM2 MoE, OLMoE and Granite MoE need an explicit zero shared count. No routing policy follows from dimensions. |
+| Shared experts | DeepSeek V2/V3/V3.2 and Dots1 concatenate equal-width experts. Qwen2 MoE and Qwen3-Next each use one gated shared MLP. Routed Granite MoE Hybrid has one shared MLP with a fused input projection. Qwen3-MoE, Mixtral, LFM2 MoE, OLMoE, Phi MoE and Granite MoE need an explicit zero shared count. No routing policy follows from dimensions. |
 | Weight tying | Before counting parameters, compare the official input embedding and output projection by object identity. GraphIR records `shared_parameter` or `distinct_parameters` for an observed compatible pair. A matching alias proves sharing. Missing aliases or a missing head alone cannot establish separation. |
 | Output head and MTP | Check the selected task, output roles and actual traced head. A declared architecture or MTP depth alone is insufficient. |
 

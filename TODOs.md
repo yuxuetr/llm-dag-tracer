@@ -1370,9 +1370,9 @@ load weight payloads, execute remote model code or change downstream rules.
 
 ## P90 — Respect Nemotron-H block selection
 
-**Progress** — **0/1 engine tasks complete** (T300).
+**Progress** — **1/1 engine tasks complete** (T300).
 
-- [ ] **T300** *(TODO)* T299. Separate dense and routed Nemotron-H schedules. Check MLP activation and normalization against the official modules. Require supporting inventory for inactive routing and fail positive or contradictory observations. Preserve routed controls.
+- [x] **T300** *(DONE)* T299. Separate dense and routed Nemotron-H schedules. Check MLP activation and normalization against the official modules. Require supporting inventory for inactive routing and fail positive or contradictory observations. Preserve routed controls. — Both builds passed 365 targeted tests. The Nano pin passed both modes with relu2 and no router dimensions. A routed control retained its four experts and top-k two.
 
 ## P91 — Verify alternate hybrid schedules
 

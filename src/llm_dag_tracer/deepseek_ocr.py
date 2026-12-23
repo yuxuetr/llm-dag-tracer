@@ -94,6 +94,13 @@ def compare_release(repo: str, revision: str, raw: bytes | None) -> dict:
   check(identity, "config.json", "revision", commit)
   check(identity, "config.json", "sha256", digest)
   check(root, "", "model_type", "deepseek_vl_v2")
+  projector = root.get("projector_config", {})
+  if not isinstance(projector, dict):
+    raise TypeError("expected an object at /projector_config")
+  # Both authors construct this exact linear layer independently of the config.
+  check(projector, "/projector_config", "projector_type", "linear")
+  check(projector, "/projector_config", "input_dim", 2048)
+  check(projector, "/projector_config", "n_embed", 1280)
   language = root.get("language_config", {})
   check(language, "/language_config", "architectures", ["DeepseekV2ForCausalLM"])
   for prefix, section in (("", root), ("/language_config", language)):

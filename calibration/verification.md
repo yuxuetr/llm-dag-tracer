@@ -3349,3 +3349,46 @@ rank still failed there. Transformers 5.26.0 and 5.28.0.dev0 at
 `810061e9e7a4f93ba6278e33b05e996a84d1a4e8` with PyTorch 2.15.0 passed
 459 focused checks, including 27 here, and Pyright. Reproduce with
 `HF_HUB_OFFLINE=1 python -m pytest -q tests/test_deepseek_ocr.py`.
+
+### T316 results
+
+[DeepSeek-OCR v1 §3.2](https://arxiv.org/pdf/2510.18234v1) describes the
+serial visual towers. [Unlimited SVG v1 §3](https://arxiv.org/pdf/2612.24780v1)
+specifies 2,048 square pixels and 1,024 visual tokens. Its
+[release example](https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/README.md)
+sets both sizes to 2,048 and disables cropping. The two configs list
+1,024 pixels. Both infer methods default to a 1,024 global view and
+640 local tiles. Keep the SVG tiled path as a separate control.
+
+The two `deepencoder.py` files are byte-identical (SHA-256
+`0ae2fb6d1e5ae8cf100fc32f854830acd08c821a0a1f23a94a76588c222ddcf2`).
+The parent forward sources and their digests are
+[modeling_deepseekocr.py](https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/modeling_deepseekocr.py)
+`5835e0b9e1942fe36df9123009d1d80a2b78ccbe6a2d535668a6561e3d4068b1`
+and [modeling_unlimitedsvg.py](https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/modeling_unlimitedsvg.py)
+`70441ac5ab818a2f0f20b310f82b928939e26dc32d0d2c3a4d1a7c1b8b3f2911`.
+
+| Input at batch one | Patch features | Row markers | Final separator | Decoder positions |
+| --- | ---: | ---: | ---: | ---: |
+| OCR 1024 | 256 | 16 | 1 | 273 |
+| SVG 2048 | 1024 | 32 | 1 | 1057 |
+| Two 640 tiles side by side plus 1024 | 456 | 26 | 1 | 483 |
+
+[DeepEncoder](../src/llm_dag_tracer/deepseek_ocr_vision.py) uses
+installed SAM layers, a stride-16 patch projection, two stride-2
+convolutions and CLIP feed-forwards. Both builders use MLP ratio
+4 despite the outer vision declaration of 3.7362. The relative-position
+interpolation and neck normalization use the installed SAM operators.
+The release conditionally interpolates in FP32 and uses explicit
+channel statistics. This checks geometry and connectivity only.
+
+After 12 SAM blocks, the compressed 1,024 channels feed both the
+24 CLIP blocks and the second half of a biased 2,048 to 1,280 linear
+projection. The first half takes CLIP without CLS. The stored CLIP
+pixel convolution is bypassed. A port swap of equally shaped inputs
+and a missing edge both failed the graph check. Numbered CPU tiles
+verified raster order, newlines, local before global despite the
+`global_view_pos` label, and the trailing learned separator. Presence
+of a nonzero view is an explicit scenario assumption. The replay
+starts after preprocessing and excludes the CUDA pixel-sum branch.
+Run the T315 command for both resolutions and the tiled controls.

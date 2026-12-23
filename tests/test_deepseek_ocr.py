@@ -9,6 +9,8 @@ from test_sharded_headers import OCR, unpack_pair
 
 from llm_dag_tracer import trace_model
 from llm_dag_tracer.deepseek_ocr import DecoderReplay, compare_release
+from llm_dag_tracer.deepseek_ocr_vision import DeepEncoder, check_fusion, pack_views
+from llm_dag_tracer.tracer import trace_nn_module
 
 SVG = "baidu/Unlimited-SVG"
 
@@ -134,3 +136,75 @@ def test_native_v2_retains_mla():
   cfg["kv_lora_rank"] = 0
   with pytest.raises(ValueError, match="kv_lora_rank"):
     trace_model(cfg, seq_len=8, enrich=False)
+
+
+@pytest.mark.parametrize(
+  "key,value", [("input_dim", 1024), ("n_embed", 1024), ("projector_type", "mlp_gelu")]
+)
+def test_projector_disagreement(pair, key, value):
+  raw, _, lock = pair
+  cfg = json.loads(raw)
+  for bad in [value, None]:
+    if bad is None:
+      del cfg["projector_config"][key]
+    else:
+      cfg["projector_config"][key] = bad
+    report = compare_release(lock["model_id"], lock["revision"], json.dumps(cfg).encode())
+    issue = report["issues"]["/projector_config/" + key]
+    assert issue["status"] == ("unknown" if bad is None else "conflict")
+    assert issue["expected"] == json.loads(raw)["projector_config"][key]
+
+
+def test_separators_and_tile_order():
+  # A 2 x 2 tile grid, each tile with four positions.
+  local = torch.arange(16).view(4, 4, 1)
+  base = torch.arange(20, 24).view(1, 4, 1)
+  newline, sep = torch.tensor([-1]), torch.tensor([-2])
+  packed = pack_views(base, local, (2, 2), newline, sep)
+  rows = [[0, 1, 4, 5, -1], [2, 3, 6, 7, -1], [8, 9, 12, 13, -1], [10, 11, 14, 15, -1]]
+  assert packed[:-7].reshape(4, 5).tolist() == rows
+  assert packed[-7:].flatten().tolist() == [20, 21, -1, 22, 23, -1, -2]
+  assert pack_views(base, None, (1, 1), newline, sep).equal(packed[-7:])
+  with pytest.raises(ValueError, match="grid"):
+    pack_views(base, local, (1, 2), newline, sep)
+  with pytest.raises(ValueError, match="grid"):
+    pack_views(base, None, (2, 1), newline, sep)
+
+
+@pytest.mark.parametrize("grid", [(1, 1), (2, 1)])
+def test_vision_path(pair, grid):
+  _, _, lock = pair
+  repo = lock["model_id"]
+  side = 2048 if grid == (1, 1) and repo == SVG else 1024
+  tower = DeepEncoder(grid)
+  inputs = (torch.empty(1, 3, side, side, device="meta", dtype=torch.bfloat16),)
+  if grid != (1, 1):
+    inputs += (torch.empty(2, 3, 640, 640, device="meta", dtype=torch.bfloat16),)
+
+  graph = trace_nn_module(tower, inputs, model_id=repo, component="vision", granularity="aten")
+  n = side // 64
+  assert graph.outputs[0].shape == [n * (n + 1) + 1 + (210 if grid != (1, 1) else 0), 1280]
+  assert graph.trace.export_strategy != "draft_export"
+  assert sum("scaled_dot_product_attention" in node.op for node in graph.nodes) == 36 * len(inputs)
+  assert not any(w.fqn.endswith("patch_embedding.weight") for w in graph.weights)
+  assert sum(p.numel() for p in tower.parameters()) == 401_372_160
+  assert check_fusion(graph) == ([100, 256] if grid != (1, 1) else [n * n])
+  # Reverse only the two equal-width edges at the projection input.
+  cat = next(
+    node
+    for node in graph.nodes
+    if node.op == "aten.cat.default" and node.outputs[0].shape[-1] == 2048
+  )
+  edges = [e for e in graph.edges if e.dst_node == cat.id]
+  assert len(edges) == 2 and edges[0].shape == edges[1].shape
+  edges[0].dst_port, edges[1].dst_port = edges[1].dst_port, edges[0].dst_port
+  with pytest.raises(ValueError, match="CLIP.*SAM"):
+    check_fusion(graph)
+  graph.edges.remove(edges[0])
+  with pytest.raises(ValueError, match="CLIP.*SAM"):
+    check_fusion(graph)
+
+
+def test_tiles_need_square_token_grids():
+  with pytest.raises(ValueError, match="square"):
+    pack_views(torch.zeros(1, 8, 2), None, (1, 1), torch.zeros(2), torch.zeros(2))

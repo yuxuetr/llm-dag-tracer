@@ -794,6 +794,13 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     elif op in ("aten.silu.default", "aten.sigmoid.default", "aten.exp.default"):
       value = n * {"aten.silu.default": 3, "aten.sigmoid.default": 2, "aten.exp.default": 0}[op]
       other = {"exp": n}
+    elif op == "aten.neg.default":
+      assert node.outputs[0].shape == shape and node.outputs[0].dtype == node.inputs[0].dtype
+      value = 0
+      if node.inputs[0].dtype in ("int32", "int64"):
+        counts["work_neg_non_floating"] += 1
+      else:
+        other = {"neg": n}
     elif op in (
       "aten.rsqrt.default",
       "aten.tanh.default",
@@ -813,7 +820,13 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     assert repeat and repeat > 0 and node.flops == 0
     (out,) = node.outputs
     if out.dtype in ("int32", "int64", "bool"):
-      assert op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.cumsum.default")
+      assert op in (
+        "aten.add.Tensor",
+        "aten.mul.Tensor",
+        "aten.sub.Tensor",
+        "aten.cumsum.default",
+        "aten.neg.default",
+      )
       assert row["status"] == "non_floating", row
       value = 0
     else:
@@ -1152,10 +1165,11 @@ if __name__ == "__main__":
     or counts["traces"] != 31
     or counts["compute_partial"] != counts["traces"]
     or not counts["sdpa_nodes"]
+    or not counts["work_neg_non_floating"]
     or any(not counts[f"work_explicit_{k}"] for k in ("sub", "div", "sin", "cos", "log", "sqrt"))
     or any(
       not counts[f"work_expanded_{k}"]
-      for k in ("rsqrt", "sqrt", "exp", "tanh", "erf", "comparisons")
+      for k in ("rsqrt", "sqrt", "exp", "tanh", "erf", "comparisons", "neg")
     )
     or any(
       not counts[f"{op}_{status}"]

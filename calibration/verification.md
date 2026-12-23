@@ -554,8 +554,8 @@ sizes, including group counts derived from the recorded axes.
 
 | Transformers | Counted nodes | Integral nodes | Unknown in scope | Traced scalar FLOPs | Expanded scalar FLOPs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 5.26.0 | 1,444 | 142 | 0 | 47,812,342 | 1,004,707,756 |
-| 5.28.0.dev0 | 1,438 | 146 | 0 | 47,802,422 | 1,004,576,812 |
+| 5.26.0 | 1,482 | 143 | 0 | 47,812,342 | 1,004,707,756 |
+| 5.28.0.dev0 | 1,476 | 147 | 0 | 47,802,422 | 1,004,576,812 |
 
 These are regression totals across different models. On both builds,
 218 reductions included seven integral scans and two width-one sums.
@@ -580,6 +580,7 @@ so that case remains unknown in the report.
 | sin | 9,600 | 9,600 |
 | cos | 9,600 | 9,600 |
 | log | 128 | 128 |
+| neg | 13,681,216 | 13,681,216 |
 
 The source build moved one BLOOM and two GPT-Neo softmax nodes into
 SDPA. This accounts for 97,152 fewer visible expanded scalar FLOPs,
@@ -592,10 +593,10 @@ For Qwen3-8B, adding `--with-operator-work` to the
 results across builds. With `--no-fold-layers`, direct enumeration
 reproduced the expanded arithmetic and all four special function counts.
 
-| Mode | Traced scalar FLOPs | Expanded scalar FLOPs | Expanded exp | Expanded rsqrt | Expanded sin and cos, each |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Prefill, sequence length 8 | 1,141,592 | 36,419,912 | 3,538,944 | 12,104 | 1,024 |
-| Decode, cache length 13 | 142,699 | 4,552,489 | 442,368 | 1,513 | 128 |
+| Mode | Traced scalar FLOPs | Expanded scalar FLOPs | Expanded exp | Expanded rsqrt | Expanded sin and cos, each | Expanded neg |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prefill, sequence length 8 | 1,141,592 | 36,419,912 | 3,538,944 | 12,104 | 1,024 | 737,280 |
+| Decode, cache length 13 | 142,699 | 4,552,489 | 442,368 | 1,513 | 128 | 92,160 |
 
 On 5.26.0, full-depth prefill also agreed for BLOOM-560M, GPT-Neo-125M,
 GPT-NeoX-20B, Mamba-130M, Qwen4-35B-A3B, the T5 Small encoder, BGE-M3
@@ -1188,3 +1189,85 @@ three-layer meta model. Only the matching repository and revision can
 reach header loading. Other repositories, changed or missing commits and
 local paths fail without changing existing evidence. A separate test
 checks equal, conflicting and missing digests across two modes.
+
+## Generative model verification after P56
+
+The locked build uses Transformers 5.26.0. The source build uses
+5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Both run
+PyTorch 2.15.0 offline. The [conformance commands](#model-evidence-v1-conformance)
+replay the original inputs. Additional controls use local fixtures.
+
+### Configuration, inventories and paths
+
+Run the focused controls from the checkout root.
+
+```sh
+python -m pytest -q tests/test_config.py tests/test_upstream.py tests/test_semantics.py
+cargo test --offline --manifest-path rust/Cargo.toml --features cli --test pyo3_integration decode
+```
+
+The router checks distinguish the official
+expert count from foreign fields. DeepSeek-V3 uses 256 gate rows even
+when a separate `num_experts` says eight. In the six-layer sparse Qwen
+control a shared embedding and a single expert yield 175,296 unique
+parameters. The prior fold produced 230,400. The independent inventory
+checks shapes, dtypes, ownership and buffer persistence.
+
+The mixed cache tests use prefixes of five and thirteen tokens. The
+Rust consumer checks cache geometry and rejects same-size substitutions.
+Qwen2.5-VL and Omni use representative layers. The Omni Thinker control
+packs one 200-frame audio chunk and 200 image patches. The two features
+both have shape `[50, 3584]`. Swapping them, bypassing the audio scatter
+or changing its token breaks the path check. Dynamic packing, Talker
+and a complete parent parameter count remain outside this control.
+
+### Explicit rotary sign changes
+
+Rank zero-counter operator nodes in the 31 original traces after removing
+the previously counted rows. By occurrence, explicit negation led the
+remaining arithmetic candidates on both builds with 39 nodes. Each also
+had eight clamp-min, three softplus and two absolute-value nodes. Shape
+operations, indexing, casts, mask logic and inference dropout are excluded
+from this ranking. Frequency does not establish runtime cost.
+
+The T5 Small decoder negates an integer `[8, 8]` position tensor.
+It remains `non_floating`. The other 38 nodes account for 13,681,216
+floating sign changes after expansion. The [operator table](#operator-work)
+includes both categories. The separate scalar FLOP totals remain unchanged.
+
+Run `python -m pytest -q tests/test_operator_work.py -k negation`. The
+three-layer Qwen3 CPU control counts floating outputs of actual ATen
+negations during the forward pass. Four query and two key heads each
+rotate eight channels per token. The folded and unfolded graphs agree
+with 1,152 sign changes for eight tokens and 144 for one decode step.
+The FP32 cache grows from 13 to 14 tokens at 768 bytes per token.
+
+The [Qwen3-8B example](#operator-work) retains 121,127,305,216 matrix
+FLOPs in prefill and 15,144,452,096 in decode. Its BF16 KV cache uses
+147,456 bytes per token per sequence. Explicit floating negations have
+their own unit. The scalar and matrix subtotals exclude these operations.
+
+The [seven cached snapshots](#configuration-identity) passed strict
+identity checks in both environments. The seven existing Omni Talker
+token diagnostics remained visible during configuration loading. The
+Thinker trace cannot validate the Talker vocabulary. The checkpoint
+controls above still depend on synthetic headers.
+
+### P62 replay
+
+Each build passed 581 Python tests with the same 19 reviewed warnings
+from eight tests, 84 Rust tests with the CLI feature and Pyright on 18
+files. The lock also passed the 46 no-default-feature tests, two reader
+tests, three Clippy configurations, Rust formatting and the wasm32 check.
+Ruff lint passed. Its format check still flagged the same 19 files as
+P56, with no proposed change on a new line.
+
+Both readers passed the legacy and malformed controls. Of the 32 reports
+per build, 31 matched P56 byte for byte. Only two evidence locators in
+Qwen4-35B-A3B changed. The expert count and Top-K now cite the declared
+`text_config` fields. All 32 reports matched the intermediate P59 run
+byte for byte. The same ten cross-build measurement differences remained.
+Each original replay retained 323 matches, 323 detected substitutions and
+266 detected observation losses. All 41 traces across the 32 documents
+remain partial for compute and lack checkpoint evidence. Each document
+still has a weak identity. The seven captured snapshots are separate.

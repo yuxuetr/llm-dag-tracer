@@ -482,8 +482,8 @@ with `--with-operator-work` to save one report per trace in
 This diagnostic is separate from Model Evidence 1.1.
 
 Each counted row uses a formula evaluated on tensor shapes. A scalar
-add, subtract, multiply or divide costs one FLOP. Ignore sign changes,
-casts and constant preparation. Count special function calls and
+add, subtract, multiply or divide costs one FLOP. Ignore casts and constant
+preparation. Count explicit sign changes, special function calls and
 comparisons in their own units. For a reduction or normalization over
 `N` elements in `G` independent groups, each group has width `N/G`.
 For pointwise operations, `N` is the output element count.
@@ -491,6 +491,7 @@ For pointwise operations, `N` is the output element count.
 | Explicit operation | Scalar FLOPs | Other work |
 | --- | ---: | --- |
 | Floating add or subtract with unit alpha, multiply or true divide | N | |
+| Floating `aten.neg.default` | 0 | N neg |
 | Sum or sequential inclusive cumulative sum | N − G | |
 | Mean including division | N | |
 | LayerNorm without affine parameters | 5N + G | G rsqrt |
@@ -511,6 +512,11 @@ execution rejects inputs that meta can promote. Scalar literals must be
 finite. In-place variants, floor division and rounding-mode overloads are
 outside this report. One special function call per output element is a
 shape-based estimate. It makes no claim about the values of the operands.
+
+For `aten.neg.default`, count one sign change per floating output element
+in `traced_other.neg` and scale by the layer repeat in `expanded_other.neg`.
+Integer negation stays `non_floating`. Boolean negation stays `unknown`.
+Do not infer sign changes hidden inside a fused kernel.
 
 LayerNorm reuses centered values for variance and scaling. It adds
 epsilon once per group. For SiLU, multiply the input by the sigmoid.

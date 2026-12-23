@@ -387,7 +387,9 @@ print([row for row in work["rows"] if row["status"] == "unknown"])
 
 Qwen3-8B decode in this example gives 4,552,489 scalar FLOPs, 442,368
 exponentials, 1,513 reciprocal square roots and 128 calls each to sine
-and cosine. Special function calls and comparisons have separate units.
+and cosine. The 92,160 explicit floating sign changes are listed under
+`expanded_other["neg"]`. Sign changes, special function calls and
+comparisons have separate units.
 The [formulas](docs/model-evidence-v1.md#operator-work)
 describe visible operators. They leave the original MAC counters and
 partial coverage unchanged. See the [full-depth check](calibration/verification.md#operator-work).
@@ -558,6 +560,8 @@ PYTHON=${PYTHON:-.venv/bin/python}
 "$PYTHON" -I -c 'import transformers as t; print(t.__version__, t.__file__)'
 pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py \
+  src/llm_dag_tracer/tracer.py src/llm_dag_tracer/repo_probe.py tests/test_repo_probe.py \
+  src/llm_dag_tracer/semantics.py tests/test_semantics.py \
   src/llm_dag_tracer/arithmetic.py tests/test_operator_work.py \
   tests/test_config.py tests/test_verify.py tests/evidence_conformance.py \
   tests/test_upstream.py tests/test_evidence_reader.py tests/evidence_readers.py \

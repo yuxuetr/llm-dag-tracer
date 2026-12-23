@@ -283,6 +283,105 @@ def test_reductions_require_consistent_axes_and_evidence(reductions):
 
 
 @pytest.fixture(scope="module")
+def negation():
+  class Sign(torch.nn.Module):
+    def forward(self, x, indices):
+      return -x, -indices
+
+  args = torch.ones(2, 3, dtype=torch.bfloat16), torch.arange(4)
+  graph = trace_nn_module(Sign(), tuple(x.to("meta") for x in args), model_id="sign")
+  assert [t.shape for t in graph.outputs] == [list(t.shape) for t in Sign()(*args)]
+  return graph
+
+
+def test_negation_keeps_sign_changes_separate(negation):
+  graph = negation.model_copy(deep=True)
+  node = next(n for n in graph.nodes if n.op == "aten.neg.default")
+  node.repeat_count = 3
+  work = verify.operator_work(graph)
+  assert [r["status"] for r in work["rows"]] == ["counted", "non_floating"]
+  assert work["traced_subtotal"] == work["expanded_subtotal"] == 0
+  assert work["traced_other"] == {"neg": 6} and work["expanded_other"] == {"neg": 18}
+  assert not verify.elementwise_flops(graph)["rows"]
+  node.flops = 1
+  work = verify.operator_work(graph)
+  assert work["counts"]["already_counted"] == 1 and not work["expanded_other"]
+
+
+def test_negation_requires_evidence(negation):
+  node = next(n.model_dump() for n in negation.nodes if n.op == "aten.neg.default")
+  (x,), (y,) = node["inputs"], node["outputs"]
+  assert_unknown(
+    negation,
+    [
+      dict(node, inputs=[x, x]),
+      dict(node, inputs=[dict(x, dtype="bool")], outputs=[dict(y, dtype="bool")]),
+      dict(node, inputs=[dict(x, shape=[-1, 3])]),
+      dict(node, outputs=[dict(y, shape=[3, 2])]),
+      dict(node, outputs=[dict(y, dtype="float16")]),
+      dict(node, attrs={"arg_1": "1"}),
+      dict(node, repeat_count=0),
+      {k: v for k, v in node.items() if k != "flops"},
+    ],
+  )
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_qwen3_rotary_negation_matches_cpu(mode):
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers import Qwen3Config, Qwen3ForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  class CountSigns(TorchDispatchMode):
+    elements = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      result = func(*args, **(kwargs or {}))
+      if func == torch.ops.aten.neg.default and result.is_floating_point():
+        self.elements += result.numel()
+      return result
+
+  config = Qwen3Config(
+    vocab_size=128,
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=3,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    dtype="float32",
+  )
+  tokens = 8 if mode == "prefill" else 1
+  with torch.no_grad():
+    model = Qwen3ForCausalLM(config).eval()
+    past = None
+    if mode == "decode":
+      past = model(torch.zeros(1, 13, dtype=torch.long), use_cache=True).cache
+      assert past is not None and past.get_seq_length() == 13
+    with CountSigns() as signs:
+      model(torch.zeros(1, tokens, dtype=torch.long), cache=past)
+  # Half the rotary channels on Q and K, before grouped keys are repeated.
+  assert signs.elements == 3 * (4 + 2) * tokens * 8
+  folded, full = (
+    trace_model(config, mode=mode, seq_len=8, cache_len=13, enrich=False, fold_layers=fold)
+    for fold in (True, False)
+  )
+  work, reference = verify.operator_work(folded), verify.operator_work(full)
+  assert work["expanded_other"]["neg"] == reference["traced_other"]["neg"] == signs.elements
+  assert work["traced_other"]["neg"] * 3 == signs.elements
+  assert work["expanded_subtotal"] == reference["traced_subtotal"] > 0
+  assert folded.summary.full_flops == full.summary.traced_flops > 0
+  cache = folded.summary.kv_cache
+  assert cache == full.summary.kv_cache
+  if mode == "decode":
+    assert past is not None and past.get_seq_length() == 14
+    assert cache and cache.total_bytes_per_token == 3 * 2 * 2 * 16 * 4
+  else:
+    assert cache is None
+
+
+@pytest.fixture(scope="module")
 def special_functions():
   class Functions(torch.nn.Module):
     def forward(self, x, i, mask):

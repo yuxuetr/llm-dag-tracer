@@ -22,7 +22,8 @@ REDUCTIONS = {
   "aten.mean.default",
   "aten.cumsum.default",
 }
-SPECIAL = {
+UNARY_CALLS = {
+  "aten.neg.default": torch.neg,
   "aten.sin.default": torch.sin,
   "aten.cos.default": torch.cos,
   "aten.log.default": torch.log,
@@ -31,8 +32,8 @@ SPECIAL = {
   "aten.exp.default": torch.exp,
   "aten.tanh.default": torch.tanh,
 }
-NONLINEAR = {
-  *SPECIAL,
+UNARY_AND_NORMS = {
+  *UNARY_CALLS,
   "aten.layer_norm.default",
   "aten.linalg_vector_norm.default",
   "aten.pow.Tensor_Scalar",
@@ -321,9 +322,11 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
       value = result.numel()
     elif node.op in REDUCTIONS:
       result, value = _reduction(node.op, operands[0], attrs)
-    elif node.op in SPECIAL:
-      # These unary kernels promote integral inputs to a floating result.
-      result = SPECIAL[node.op](operands[0])
+    elif node.op in UNARY_CALLS:
+      # Explicit sign changes have their own unit. Integer negation stays integral.
+      if node.op == "aten.neg.default" and operands[0].dtype == torch.bool:
+        return "unsupported_dtype"
+      result = UNARY_CALLS[node.op](operands[0])
       value, other = 0, {node.op.split(".")[1]: result.numel()}
     elif not operands[0].is_floating_point():
       return "unsupported_dtype"

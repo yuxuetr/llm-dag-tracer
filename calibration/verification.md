@@ -2046,3 +2046,68 @@ and four reorderings. Micro's two disabled routing fields stayed
 inapplicable. The first score was byte-identical to P77. The second
 command exited 0 on the 54 updated reports and 1 on P77's 50 reports,
 which also lacked the newly checked StarCoder2 15B normalization value.
+
+## P83 integrated verification
+
+At `b1edf37`, replayed offline with Python 3.12.9, PyTorch 2.15.0,
+Transformers 5.26.0 and the clean local 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Use the [offline gate](../README.md#offline-configuration-and-counting-gate),
+[P77 reader and drift steps](#regression-and-reader-checks) with all 69
+new profiles, and [both scoring commands](#p82-expansion-mutation-gate).
+
+| Verified scope in each build | P77 | P83 |
+| --- | ---: | ---: |
+| First batch, strict two-mode | 15/19 | 15/19 |
+| Second batch, strict two-mode | 50/56 | 54/56 |
+| Combined with captured identity | 65/75 | 69/75 |
+| Reports including the original 32 | 97 | 101 |
+| Traces with partial compute | 171/171 | 179/179 |
+| Scored documents / components | 92 / 94 | 96 / 98 |
+| Comparable fields | 988 | 1,037 |
+
+The four new successes were Granite 4.0 H Tiny and Micro and StarCoder2
+3B and 7B. Both prefill length 8 and decode after 13 were required.
+The 92% rate applies only to the 75 additional non-gated candidates.
+The original 25 generative cases have different scopes. The original
+suite also contains seven other tasks. The public candidate count stays
+at 100 across 53 families. One gated Llama pin is separate. The
+[archived header](#p69-real-config-and-header), seven cached snapshots
+and [four component checks](#p75-pinned-generation-components) add no
+new candidates. These runs cover metadata and observed paths. They
+cannot establish end-to-end numerical equivalence or full arithmetic.
+
+### Six remaining public inputs
+
+Both batch commands still exit 1 on both builds. xLSTM-7b fails the
+official kernel setting check. Unlimited-SVG and DeepSeek-OCR lack
+mappings in the lock and fail the official vision subconfig check on
+the checkout. DeepSeek-V4.1-Flash and OpenELM-270M lack mappings on
+both. Phi-3.5 MoE declares `PhiMoEForCausalLM` where the built-in class
+is `PhimoeForCausalLM`. No substitution or remote code was used.
+
+### Coverage checks
+
+Both mutation gates exited 0. All 1,037 unchanged observations matched,
+all 1,037 individual changes failed comparison, and all 1,037 missing
+observations returned unknown. The other 629 positions out of 1,666
+were 627 undeclared and two inapplicable. The checks detected 69 rotary
+conflicts, seven reorderings, 110 swapped fields and 182 equal-width
+substitutions counted by affected field. These are controlled tests
+on successful reports. They do not estimate accuracy on omitted inputs.
+
+Each build passed 651 Python tests, four additional generation component
+cases, 85 Rust tests with the CLI feature, 47 without default features and
+two standalone reader tests. Both passed the 25-file Pyright check, Ruff
+on 49 files, rustfmt, three Clippy configurations and the wasm32 check.
+The 19 reviewed warnings matched P77 by test and affected attributes
+after sorting the tensor names. No warning filters were added.
+
+All 32 original reports and conformance counts matched P77 byte for
+byte per build. Of the 65 previously passing additions, 64 were
+byte-identical and only the 15B normalization value and provenance
+changed as described in [P81](#p81-starcoder2-activation-and-normalization).
+Python and Rust agreed on both the 65 prior and 69 current decode
+profiles. The ten original and eight additional cross-build measurement
+differences stayed unchanged. The UMT5 effective digest still differs
+between framework versions. No further cross-build fields, components
+or modes were gained or lost.

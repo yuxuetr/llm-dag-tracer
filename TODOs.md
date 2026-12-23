@@ -1179,9 +1179,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P70 — Audit routed and recurrent parameters
 
-**Progress** — **0/2 engine tasks complete** (T279–T280).
+**Progress** — **1/2 engine tasks complete** (T279–T280).
 
-- [ ] **T279** *(TODO)* T268. Check routed, shared and dense parameter counts per token in MoE with MLA against official full-depth tensors. Vary Top-K and check an invalid declaration. Keep logical active counts distinct from physical storage.
+- [x] **T279** *(DONE)* T268. Check routed, shared and dense parameter counts per token in MoE with MLA against official full-depth tensors. Vary Top-K and check an invalid declaration. Keep logical active counts distinct from physical storage. — Both builds passed 28 DeepSeek config tests and preserved all additional batch reports. The V2 control now counts 838,592 parameters instead of 788,928. [Routing](calibration/verification.md#p70-deepseek-routing).
 - [ ] **T280** *(TODO)* T279. Compare SSM and hybrid full-depth inventories, state dimensions and active counts with official modules. Include uneven layer schedules and invalidate a damaged state or unsupported inference.
 
 ## P71 — Reconcile multimodal parents

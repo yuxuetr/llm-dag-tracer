@@ -432,6 +432,14 @@ _STACK_DIMENSIONS = (
 
 
 _FIXED_MEL_ENCODERS = ("whisper", "qwen2_audio_encoder")
+_QWEN_SPARSE_STEPS = (
+  "qwen2_moe",
+  "qwen3_moe",
+  "qwen3_next",
+  "qwen3_vl_moe_text",
+  "qwen3_omni_moe_text",
+  "qwen3_omni_moe_talker_text",
+)
 _EXPERT_COUNTS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
 _ROUTING_COUNTS = (
   "num_experts_per_tok",
@@ -499,6 +507,17 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   aliases = getattr(cls, "attribute_map", {})
   family = getattr(cls, "model_type", None)
   _check_attention_groups(data, family, prefix)
+  if family in _QWEN_SPARSE_STEPS:
+    for key in ("decoder_sparse_step", "moe_intermediate_size", "shared_expert_intermediate_size"):
+      if key in data and hasattr(cls, key) and (type(data[key]) is not int or data[key] <= 0):
+        raise ValueError(f"Invalid {prefix}{key}={data[key]!r}.")
+    dense = data.get("mlp_only_layers")
+    depth = data.get("num_hidden_layers", getattr(cls, "num_hidden_layers", None))
+    if dense is not None and (
+      not isinstance(dense, (list, tuple))
+      or any(type(i) is not int or i < 0 or (type(depth) is int and i >= depth) for i in dense)
+    ):
+      raise ValueError(f"Invalid {prefix}mlp_only_layers={dense!r} for {depth!r} layers.")
   if family in _FIXED_MEL_ENCODERS and "num_mel_bins" in data:
     bins = data["num_mel_bins"]
     if type(bins) is not int or bins <= 0:
@@ -1358,6 +1377,11 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
 
 
 def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
+  if getattr(config, "model_type", None) in _QWEN_SPARSE_STEPS:
+    # These decoders instantiate a router even for one expert. Other families'
+    # schedule keys can survive deserialization but never select a Qwen block.
+    sparse = idx not in config.mlp_only_layers and (idx + 1) % config.decoder_sparse_step == 0
+    return "moe" if sparse else "dense"
   mlp_layer_types = _safe_cfg_getattr(config, "mlp_layer_types", None)
   if isinstance(mlp_layer_types, (list, tuple)) and idx < len(mlp_layer_types):
     return str(mlp_layer_types[idx])

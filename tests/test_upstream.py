@@ -1049,6 +1049,33 @@ def test_unfolded_auxiliary_buffers_are_counted_once() -> None:
       [[0, 2, 5], [1, 3, 4]],
     ),
     (
+      tf.Qwen3MoeForCausalLM,
+      {
+        "num_key_value_heads": 2,
+        "num_experts": 1,
+        "num_experts_per_tok": 1,
+        "moe_intermediate_size": 32,
+        "decoder_sparse_step": 2,
+        "tie_word_embeddings": True,
+      },
+      [[0, 2, 4], [1, 3, 5]],
+    ),
+    (
+      tf.Qwen3MoeForCausalLM,
+      {
+        "num_key_value_heads": 2,
+        "num_experts": 4,
+        "num_experts_per_tok": 1,
+        "moe_intermediate_size": 32,
+        "decoder_sparse_step": 2,
+        "mlp_only_layers": [3],
+        "mlp_layer_types": ["dense"] * 6,
+        "first_k_dense_replace": 4,
+        "tie_word_embeddings": True,
+      },
+      [[0, 2, 3, 4], [1, 5]],
+    ),
+    (
       tf.Gemma3ForCausalLM,
       {
         "num_key_value_heads": 2,
@@ -1111,6 +1138,17 @@ def test_folded_inventory_matches_every_upstream_layer(
     assert actual == expected
     assert prepared.full_param_count == sum(p.numel() for p in upstream.parameters())
     assert prepared.full_param_bytes == sum(p.nbytes for p in upstream.parameters())
+    if cls is tf.Qwen3MoeForCausalLM:
+      model = prepared.wrapper.get_submodule("m")
+      embedding = model.get_parameter("model.embed_tokens.weight")
+      assert (embedding is model.get_parameter("lm_head.weight")) == cfg.tie_word_embeddings
+      state = upstream.state_dict()
+      buffers = dict(upstream.named_buffers())
+      assert prepared.buffers is not None
+      for kind in ("persistent", "non_persistent"):
+        selected = [b for k, b in buffers.items() if (k in state) == (kind == "persistent")]
+        assert getattr(prepared.buffers, kind + "_elements") == sum(b.numel() for b in selected)
+        assert getattr(prepared.buffers, kind + "_bytes") == sum(b.nbytes for b in selected)
 
 
 @pytest.mark.parametrize(

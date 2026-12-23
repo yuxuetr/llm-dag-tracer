@@ -888,6 +888,35 @@ def test_hybrid_group_validation_follows_the_active_schedule():
     plan_layer_folding(cfg)
 
 
+@pytest.mark.parametrize(
+  "key,bad",
+  [
+    ("decoder_sparse_step", 0),
+    ("decoder_sparse_step", -2),
+    ("moe_intermediate_size", 0),
+    ("shared_expert_intermediate_size", -1),
+    ("mlp_only_layers", [-1]),
+    ("mlp_only_layers", [4]),
+    ("mlp_only_layers", [True]),
+  ],
+)
+def test_invalid_sparse_schedule_before_folding(key, bad):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  raw = {"model_type": "qwen3_next", "num_hidden_layers": 4, key: bad}
+  with pytest.raises(ValueError, match=key):
+    load_config(raw)
+  cfg = tf.Qwen3NextConfig(num_hidden_layers=4)
+  if key == "mlp_only_layers":
+    assert cfg.mlp_only_layers is not None
+    cfg.mlp_only_layers[:] = bad
+  else:
+    setattr(cfg, key, bad)
+  for fold in (True, False):
+    with pytest.raises(ValueError, match=key):
+      plan_layer_folding(cfg, fold)
+
+
 def test_invalid_schedules_and_expert_counts_fail_before_folding() -> None:
   from llm_dag_tracer.meta_loader import plan_layer_folding
 

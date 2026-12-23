@@ -339,6 +339,20 @@ fn component(c: &Value, path: &str, buckets: &[Value]) -> Check {
     {
       return fail(&format!("{tp}/compute/coverage"), "missing FLOP counts");
     }
+    // Each measured op contributes at least once, even under partial coverage.
+    for (traced, full) in [
+      ("traced_flops", "full_flops"),
+      ("traced_activation_bytes", "full_activation_bytes"),
+    ] {
+      if let (Some(a), Some(b)) = (compute[traced].as_u64(), compute[full].as_u64())
+        && b < a
+      {
+        return fail(
+          &format!("{tp}/compute/{full}"),
+          "expanded count below traced count",
+        );
+      }
+    }
     let k = &t["cache"];
     if !k.is_null() {
       if t["mode"] != "decode" {

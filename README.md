@@ -561,7 +561,7 @@ pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/arithmetic.py tests/test_operator_work.py \
   tests/test_config.py tests/test_verify.py tests/evidence_conformance.py \
   tests/test_upstream.py tests/test_evidence_reader.py tests/evidence_readers.py \
-  examples/read_evidence.py
+  tests/evidence_drift.py tests/check_warnings.py examples/read_evidence.py
 ```
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use

@@ -237,6 +237,14 @@ the schema. They partition `parameters.unique`. A future optional subtotal
 may overlap them. Adding it into the sum could count parameters twice or
 hide a deficit in a required bucket.
 
+For a single trace, compare each pair of recorded counters independently.
+Every measured operation contributes at least once to expanded work, so
+`full_flops` must be at least `traced_flops`. The same rule applies to
+`full_activation_bytes` and `traced_activation_bytes`. Partial coverage
+still counts the same measured operations on both sides. An absent
+counter remains unknown. The folding flag alone gives no per-op repeats.
+These checks establish neither full operator coverage nor parent costs.
+
 The native CLI reads a file or a directory of `graph_ir*.json`.
 The explicit export subcommand keeps file names separate from actions.
 

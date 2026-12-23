@@ -64,9 +64,10 @@ def compare(locked: Path, candidate: Path) -> dict:
     docs = [json.loads(p.read_bytes()) for p in paths]
     for i, doc in enumerate(docs):
       versions[i].add(doc["provenance"]["transformers_version"])
-    result["lost"].extend(coverage_delta(name, *docs))
-    result["gained"].extend(coverage_delta(name, *reversed(docs)))
-    diff(*docs, "")
+    before, after = docs
+    result["lost"].extend(coverage_delta(name, before, after))
+    result["gained"].extend(coverage_delta(name, after, before))
+    diff(before, after, "")
   return {**result, "versions": [sorted(v) for v in versions], "reports": len(files)}
 
 

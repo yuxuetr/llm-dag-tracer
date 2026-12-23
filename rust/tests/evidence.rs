@@ -717,6 +717,26 @@ fn flops_coverage_distinguishes_views_from_unmeasured_ops() {
 }
 
 #[test]
+fn expanded_compute_preserves_measured_work_with_or_without_folding() {
+  let mut doc = example("minimal");
+  for (key, full) in [
+    ("traced_flops", "full_flops"),
+    ("traced_activation_bytes", "full_activation_bytes"),
+  ] {
+    for folded in [true, false] {
+      let trace = &mut doc["components"][0]["traces"][0];
+      trace["folded"] = json!(folded);
+      trace["compute"] = json!({"coverage":"partial", key:u64::MAX});
+      validate_evidence(&doc).unwrap();
+      doc["components"][0]["traces"][0]["compute"][full] = json!(u64::MAX);
+      validate_evidence(&doc).unwrap();
+      doc["components"][0]["traces"][0]["compute"][full] = json!(u64::MAX - 1);
+      reject_at(&doc, &format!("/components/0/traces/0/compute/{full}"));
+    }
+  }
+}
+
+#[test]
 fn measured_zero_and_unmeasured_compute_are_distinct() {
   let mut g = graph("text", "prefill");
   let p = "/components/0/traces/0/compute";

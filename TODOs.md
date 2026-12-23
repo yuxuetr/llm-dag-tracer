@@ -1093,9 +1093,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P59 — Verify sparse routing and hybrid state
 
-**Progress** — **0/1 engine tasks complete** (T268).
+**Progress** — **1/1 engine tasks complete** (T268).
 
-- [ ] **T268** *(TODO)* T266, T267. Check DeepSeek group selection and MLA widths against the actual router and KV geometry. Check a mixed linear and full attention stack at two cache lengths. Reject incorrect routing and state shapes even at equal element counts.
+- [x] **T268** *(DONE)* T266, T267. Check DeepSeek group selection and MLA widths against the actual router and KV geometry. Check a mixed linear and full attention stack at two cache lengths. Reject incorrect routing and state shapes even at equal element counts. — Both builds reproduced 13 rejected-config cases and passed 29 Python controls at cache lengths 5 and 13. Two Rust integration tests now catch equal-size cache changes. All four decode tests passed per build, with 84 Rust CLI tests, three Clippy checks and wasm32 on the lock.
 
 ## P60 — Verify multimodal parent connections
 

@@ -1317,9 +1317,9 @@ Record commands and measurements in [verification](calibration/verification.md).
 
 ## P85 — Recover expert projection evidence
 
-**Progress** — **0/1 engine tasks complete** (T295).
+**Progress** — **1/1 engine tasks complete** (T295).
 
-- [ ] **T295** *(TODO)* T294. Check routed and shared projections in all seven missing layouts using native export. Require every sparse representative and both modes to agree. Exercise absent, inconsistent and dense controls. Keep v1 optional fields and provenance.
+- [x] **T295** *(DONE)* T294. Check routed and shared projections in all seven missing layouts using native export. Require every sparse representative and both modes to agree. Exercise absent, inconsistent and dense controls. Keep v1 optional fields and provenance. — Both builds passed 36 native evidence tests and 18 routed replays. Seven reports gained exactly three dimensions and their sources. All prior routed measurements were stable.
 
 ## P86 — Verify expert dimensions against raw configs
 

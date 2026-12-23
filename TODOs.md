@@ -1,13 +1,12 @@
 # TODOs: llm-dag-tracer
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
-generative model verification, then completeness and breadth. P68 through
-P77 (T277–T287) are complete. P78 through P83 (T288–T293) address
-configuration fidelity and repeatable scoring. See the [P77 results](calibration/verification.md#p77-integrated-verification)
-and [remaining blockers](calibration/verification.md#remaining-blockers).
+generative model verification, then completeness and breadth. P78 through
+P83 (T288–T293) are complete. See the [P83 results](calibration/verification.md#p83-integrated-verification)
+and [six remaining public inputs](calibration/verification.md#six-remaining-public-inputs).
 The [second expansion](calibration/verification.md#p73-generative-cohort)
 reached 100 non-gated generative candidates across 53 families. Of the
-75 new non-gated candidates, 65 passed strict two-mode verification.
+75 new non-gated candidates, 69 passed strict two-mode verification.
 The original 25 have different scopes. One gated repository remains excluded.
 
 ## v0.1: Core Meta-Tracer, Graph IR & Model Explorer Export (Completed)
@@ -1280,9 +1279,9 @@ downstream policy, classic networks, remote snapshots or weight payloads.
 
 ## P83 — Requalify both builds
 
-**Progress** — **0/1 engine tasks complete** (T293).
+**Progress** — **1/1 engine tasks complete** (T293).
 
-- [ ] **T293** *(TODO)* T288–T292. Replay the original suite and both expansions, run Python and Rust checks and both readers, compare drift and mutation counts. Document exact gains, residual failures, exclusions and partial compute. No merge, push, tag or release.
+- [x] **T293** *(DONE)* T288–T292. Replay the original suite and both expansions, run Python and Rust checks and both readers, compare drift and mutation counts. Document exact gains, residual failures, exclusions and partial compute. No merge, push, tag or release. — Both builds passed 651 Python and 85 Rust CLI tests. The strict rate rose to 69/75 with six unresolved public inputs. All 1,037 single changes and losses were detected. All 179 traces retain partial compute. [Results](calibration/verification.md#p83-integrated-verification).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -1262,9 +1262,9 @@ downstream policy, classic networks, remote snapshots or weight payloads.
 
 ## P80 — Verify disabled and active expert routing
 
-**Progress** — **0/1 engine tasks complete** (T290).
+**Progress** — **1/1 engine tasks complete** (T290).
 
-- [ ] **T290** *(TODO)* T289. Verify Granite Micro's explicit zero pair, dense shared MLP and Tiny's routed bank against official full-depth models. Keep positive-only evidence dimensions, reject inconsistent counts and detect contradictory routing evidence. Verify unique and active counts in both modes.
+- [x] **T290** *(DONE)* T289. Verify Granite Micro's explicit zero pair, dense shared MLP and Tiny's routed bank against official full-depth models. Keep positive-only evidence dimensions, reject inconsistent counts and detect contradictory routing evidence. Verify unique and active counts in both modes. — Both builds passed 319 focused tests. Independent full models matched 3,191,396,096 unique parameters for Micro and 6,939,037,248 for Tiny. [Results](calibration/verification.md#p80-granite-routing-and-inventory).
 
 ## P81 — Attribute StarCoder2 activation correctly
 

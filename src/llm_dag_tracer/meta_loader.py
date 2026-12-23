@@ -1284,9 +1284,9 @@ def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
   return None
 
 
-def _check_deepseek(config: PretrainedConfig, depth: int) -> None:
-  v2 = config.model_type == "deepseek_v2"
-  family = "DeepSeek-V2" if v2 else "DeepSeek-V3"
+def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
+  family = config.model_type
+  v2 = family == "deepseek_v2"
 
   def dimension(name: str, minimum: int = 1) -> int:
     value = _safe_cfg_int(config, name)
@@ -1294,14 +1294,29 @@ def _check_deepseek(config: PretrainedConfig, depth: int) -> None:
       raise ValueError(f"Invalid {family} {name}={getattr(config, name, None)!r}.")
     return value
 
-  dimension("kv_lora_rank")
-  if config.q_lora_rank is not None:
-    dimension("q_lora_rank")
-  dimension("v_head_dim")
-  dimension("qk_nope_head_dim", 0)
-  if dimension("qk_rope_head_dim") % 2:
-    raise ValueError(f"{family} qk_rope_head_dim must contain complete rotary pairs.")
-  if dimension("first_k_dense_replace", 0) >= depth:
+  if family == "lfm2_moe":
+    if dimension("num_dense_layers", 0) < depth:
+      dimension("moe_intermediate_size")
+    return
+  if family != "dots1":
+    dimension("kv_lora_rank")
+    if config.q_lora_rank is not None:
+      dimension("q_lora_rank")
+    dimension("v_head_dim")
+    dimension("qk_nope_head_dim", 0)
+    if dimension("qk_rope_head_dim") % 2:
+      raise ValueError(f"{family} qk_rope_head_dim must contain complete rotary pairs.")
+  if family == "deepseek_v32":
+    schedule = config.mlp_layer_types
+    if (
+      not isinstance(schedule, list)
+      or len(schedule) != depth
+      or any(kind not in ("dense", "sparse") for kind in schedule)
+    ):
+      raise ValueError(f"Invalid {family} mlp_layer_types for {depth} layers.")
+    if "sparse" not in schedule:
+      return
+  elif dimension("first_k_dense_replace", 0) >= depth:
     return
 
   dimension("moe_intermediate_size")
@@ -1317,7 +1332,7 @@ def _check_deepseek(config: PretrainedConfig, depth: int) -> None:
       raise ValueError(f"Unsupported DeepSeek-V2 topk_method={config.topk_method!r}.")
   groups = dimension("n_group")
   selected = dimension("topk_group")
-  # V2 selects groups by their maximum. V3 sums the two best scores.
+  # V2 selects groups by their maximum. V3, V3.2 and Dots1 sum the two best scores.
   minimum = 1 if v2 else 2
   if experts % groups or experts // groups < minimum:
     raise ValueError(
@@ -1423,9 +1438,15 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
 
 
 def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
-  if getattr(config, "model_type", None) in ("deepseek_v2", "deepseek_v3"):
+  family = getattr(config, "model_type", None)
+  # Extra schedule keys can survive deserialization without selecting a block.
+  if family in ("deepseek_v2", "deepseek_v3", "dots1"):
     return "dense" if idx < config.first_k_dense_replace else "moe"
-  if getattr(config, "model_type", None) in _QWEN_SPARSE_STEPS:
+  if family == "lfm2_moe":
+    return "dense" if idx < config.num_dense_layers else "moe"
+  if family in ("granitemoe", "granitemoehybrid", "mixtral", "olmoe"):
+    return "dense" if granite_routing_disabled(family, vars(config)) else "moe"
+  if family in _QWEN_SPARSE_STEPS:
     # These decoders instantiate a router even for one expert. Other families'
     # schedule keys can survive deserialization but never select a Qwen block.
     sparse = idx not in config.mlp_only_layers and (idx + 1) % config.decoder_sparse_step == 0
@@ -1556,8 +1577,14 @@ def plan_layer_folding(
   else:
     num_layers = _get_num_layers(config)
   # Reject inconsistent original schedules before a representative can hide the error.
-  if getattr(config, "model_type", None) in ("deepseek_v2", "deepseek_v3"):
-    _check_deepseek(config, num_layers)
+  if getattr(config, "model_type", None) in (
+    "deepseek_v2",
+    "deepseek_v3",
+    "deepseek_v32",
+    "dots1",
+    "lfm2_moe",
+  ):
+    _check_sparse_schedule(config, num_layers)
   if layer_attr is None:
     schedule = _safe_cfg_getattr(config, "layer_types")
     if isinstance(schedule, (list, tuple)) and num_layers and len(schedule) != num_layers:

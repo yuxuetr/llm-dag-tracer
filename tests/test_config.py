@@ -827,6 +827,100 @@ def test_deepseek_active_parameters_follow_official_blocks(version, top_k):
     )
 
 
+@pytest.mark.parametrize(
+  "family,expected",
+  [
+    ("dots1", [2, 3]),
+    ("lfm2_moe", [1, 2, 3]),
+    ("olmoe", [0, 1, 2, 3]),
+    ("mixtral", [0, 1, 2, 3]),
+    ("granitemoe", [0, 1, 2, 3]),
+    ("granitemoehybrid", [0, 1, 2, 3]),
+    ("deepseek_v32", [0, 3]),
+  ],
+)
+def test_expert_schedule_follows_official_layers(family, expected):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  # Only V3.2 reads the list. Dots1 and LFM2 each use a different prefix.
+  raw = {
+    "hidden_size": 64,
+    "vocab_size": 128,
+    "eos_token_id": 2,
+    "bos_token_id": 1,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "intermediate_size": 96,
+    "moe_intermediate_size": 32,
+    "num_experts_per_tok": 2,
+    "first_k_dense_replace": 2,
+    "num_dense_layers": 1,
+    "decoder_sparse_step": 3,
+    "mlp_layer_types": ["sparse", "dense", "dense", "sparse"],
+    "n_group": 1,
+    "topk_group": 1,
+  }
+  if family in ("dots1", "deepseek_v32"):
+    raw.update(n_routed_experts=4, n_shared_experts=2)
+  elif family in ("olmoe", "lfm2_moe"):
+    raw.update(num_experts=4)
+  else:
+    raw.update(num_local_experts=4)
+  if family in ("granitemoehybrid", "lfm2_moe"):
+    raw.update(layer_types=["full_attention"] * 4)
+  cfg = tf.AutoConfig.for_model(family, **raw)
+
+  def routed(model):
+    return [
+      i
+      for i, layer in enumerate(model.model.layers)
+      if any(".experts." in k for k, _ in layer.named_parameters())
+    ]
+
+  with torch.device("meta"):
+    full = tf.AutoModelForCausalLM.from_config(cfg)
+    assert routed(full) == expected
+    for fold in (False, True):
+      reduced, plan = plan_layer_folding(cfg, fold)
+      reps = tf.AutoModelForCausalLM.from_config(reduced)
+      sparse = routed(reps)
+      expanded = []
+      for m in plan.mappings:
+        is_expert = m.traced_layer_idx in sparse
+        assert m.archetype.endswith(("|moe", "|sparse")) == is_expert
+        if is_expert:
+          expanded.extend(m.original_layer_indices)
+      assert sorted(expanded) == expected
+      counts = [sum(w.numel() for w in layer.parameters()) for layer in reps.model.layers]
+      assert sum(counts[m.traced_layer_idx] * m.repeat_count for m in plan.mappings) == sum(
+        p.numel() for p in full.model.layers.parameters()
+      )
+
+
+@pytest.mark.parametrize("family", ["dots1", "deepseek_v32", "lfm2_moe"])
+def test_expert_schedule_validation_precedes_folding(family):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.AutoConfig.for_model(family, num_hidden_layers=4)
+  invalid: list[tuple[str, object]] = [("moe_intermediate_size", 0)]
+  if family != "lfm2_moe":
+    cfg.n_shared_experts = 2
+    cfg.n_routed_experts, cfg.n_group, cfg.topk_group, cfg.num_experts_per_tok = 8, 2, 1, 4
+    invalid.extend([("n_group", 8), ("num_experts_per_tok", 5), ("n_shared_experts", 0)])
+  if family == "deepseek_v32":
+    invalid.extend([("mlp_layer_types", ["sparse"]), ("mlp_layer_types", ["bogus"] * 4)])
+  else:
+    invalid.append(("num_dense_layers" if family == "lfm2_moe" else "first_k_dense_replace", -1))
+  for fold in (False, True):
+    plan_layer_folding(cfg, fold)
+    for key, bad in invalid:
+      broken = copy.deepcopy(cfg)
+      setattr(broken, key, bad)
+      with pytest.raises(ValueError, match=key):
+        plan_layer_folding(broken, fold)
+
+
 @pytest.mark.parametrize("experts,top_k", [(0, 0), (4, 2)])
 def test_granite_hybrid_routing_matches_full_meta_parameters(experts, top_k):
   from llm_dag_tracer import trace_model

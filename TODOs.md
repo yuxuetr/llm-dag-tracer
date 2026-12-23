@@ -3,9 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth. Follow
 [P68](#p68--diagnose-the-five-unavailable-snapshots) through P77 (T277–T287).
-The [first expansion](calibration/verification.md#generative-cohort-first-expansion)
-reached 44/100 non-gated generative candidates. Five of 20 additional
-cases remain unavailable for verification, including one gated repository.
+The [second expansion](calibration/verification.md#p73-generative-cohort)
+reached 100 non-gated generative candidates across 53 families. Of the
+75 new non-gated candidates, 65 passed strict two-mode verification.
+The original 25 have different scopes. One gated repository remains excluded.
 
 ## v0.1: Core Meta-Tracer, Graph IR & Model Explorer Export (Completed)
 
@@ -1198,9 +1199,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P73 — Reach 100 generative candidates
 
-**Progress** — **0/1 engine tasks complete** (T283).
+**Progress** — **1/1 engine tasks complete** (T283).
 
-- [ ] **T283** *(TODO)* T277. Pin 56 more distinct eligible public generative configs. Deduplicate against the first 44, verify commit and digest, replay in both environments and report failures and exclusions separately by task and family.
+- [x] **T283** *(DONE)* T277. Pin 56 more distinct eligible public generative configs. Deduplicate against the first 44, verify commit and digest, replay in both environments and report failures and exclusions separately by task and family. — Both builds passed 50 of 56, with five failures and one unsupported architecture. Python and Rust agreed on all 50 profiles. [Breakdown](calibration/verification.md#p73-generative-cohort).
 
 ## P74 — Verify compute and cache scaling
 

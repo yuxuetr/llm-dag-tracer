@@ -891,7 +891,7 @@ Keep GraphIR, the 1.1.0 exporter, the wire schema and site policy unchanged.
 
 ## P47 — Verify fixed-length speech inputs against official encoders
 
-**Progress** — **2/3 engine tasks complete** (T251–T253).
+**Progress** — **3/3 engine tasks complete** (T251–T253).
 
 ### Design for the current version
 
@@ -907,7 +907,7 @@ inputs separate. No weights, remote code, new schema or new dependency.
 
 - [x] **T251** *(DONE)* Pin the configs and check raw, nested and effective Mel dimensions. Reject incompatible fixed-length preprocessing before export. Compare both folded and full encoders with the official modules. — Both builds passed 44 focused tests and Pyright. The 19 initial failures are covered. Both encoders matched the full meta counts and returned 1,500 and 750 steps respectively.
 - [x] **T252** *(DONE)* T251. Verify input channels and frames per trace against scoped declarations. Test altered, absent, ambiguous and unsupported observations, with strict and exploratory checks. — Six failing tests now pass. Both builds passed 241 config and verification tests and Pyright. Undeclared or dynamic axes cannot pass strict requirements.
-- [ ] **T253** *(TODO)* T252. Replay both archived inputs through native export and validation on both builds. Exercise mutations and losses and record the reproducible results separately from the existing cohort.
+- [x] **T253** *(DONE)* T252. Replay both archived inputs through native export and validation on both builds. Exercise mutations and losses and record the reproducible results separately from the existing cohort. — Two native reports agreed across builds. Four changed axes and four missing axes were detected per build. All six T5 variant files remained byte-identical to P46.
 
 ## P48 — Reconcile component and parent measurements
 

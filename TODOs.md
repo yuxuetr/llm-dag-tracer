@@ -1,7 +1,8 @@
 # TODOs: llm-dag-tracer
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
-generative model verification, then completeness and breadth. [P84–P88](#p84--preserve-official-expert-schedules)
+generative model verification, then completeness and breadth. [P89–P93](#p89--verify-lfm2-feed-forward-widths)
+are planned for hybrid architecture checks. [P84–P88](#p84--preserve-official-expert-schedules)
 are complete. All 18 routed expansion models have measured expert widths.
 See the [P88 results](calibration/verification.md#p88-integrated-verification)
 and [six remaining public inputs](calibration/verification.md#six-remaining-public-inputs).
@@ -1338,6 +1339,58 @@ Record commands and measurements in [verification](calibration/verification.md).
 **Progress** — **1/1 engine tasks complete** (T298).
 
 - [x] **T298** *(DONE)* T294–T297. Run both Python and Rust suites and offline replays. Compare P83 reports, reader compatibility, mutation results and cross-build drift. Record exact scope and unresolved cases. No merge, push, tag or release. — Both builds passed 670 Python and 87 Rust CLI tests. All 69 successful captures matched full model inventories and all 1,050 field changes and losses were detected. The same six public cases remain unresolved. [Results](calibration/verification.md#p88-integrated-verification).
+
+## P89 — Verify LFM2 feed-forward widths
+
+**Progress** — **0/1 engine tasks complete** (T299).
+
+### Design for the current version
+
+P88 reported LFM2-350M and 1.2B intermediate sizes of 6,656 and 12,288
+as defaults. Both official meta builds use 4,608 and 8,192 channels.
+The two raw configs use `block_ff_dim` and enable adjustment. The 2.6B
+control disables adjustment and uses 10,752 channels. Observe the
+projections and independently derive the expected width from the source.
+Keep missing inputs unknown and distinguish LFM2 MoE.
+
+The pinned Nemotron Nano has 56 blocks, no router, and separate MLP and
+Mamba activations. Its P88 report carries eight default experts and
+top-k two, omits the MLP activation and cites an unused epsilon key.
+Respect the actual block selection and retain irrelevant declarations
+for diagnosis. Require an explicit dense schedule and parameter evidence
+to confirm inactive routing.
+
+P88 also left six declared schedules unchecked. Compare alternate lists,
+indices, intervals and patterns against every expanded position. Preserve
+the original declarations. Keep GraphIR and Model Evidence v1 compatible.
+Use the locked build and the local Transformers checkout offline. Do not
+load weight payloads, execute remote model code or change downstream rules.
+
+- [ ] **T299** *(TODO)* T298. Measure LFM2 dense FFN widths in folded and full models. Check the legacy and modern keys, scaling, truncation, alignment, provenance, missing declarations, conflicts and invalid inputs against official projections.
+
+## P90 — Respect Nemotron-H block selection
+
+**Progress** — **0/1 engine tasks complete** (T300).
+
+- [ ] **T300** *(TODO)* T299. Separate dense and routed Nemotron-H schedules. Check MLP activation and normalization against the official modules. Require supporting inventory for inactive routing and fail positive or contradictory observations. Preserve routed controls.
+
+## P91 — Verify alternate hybrid schedules
+
+**Progress** — **0/1 engine tasks complete** (T301).
+
+- [ ] **T301** *(TODO)* T300. Compare ordered layers for LFM2, Nemotron-H, Bamba, Zamba and Qwen3-Next from their consumed declarations. Cover explicit precedence, missing depth or evidence, invalid inputs, position swaps and unrelated keys.
+
+## P92 — Enforce independent hybrid evidence checks
+
+**Progress** — **0/1 engine tasks complete** (T302).
+
+- [ ] **T302** *(TODO)* T299–T301. Check full-depth projection and router evidence against the official meta inventory. Recompute both mutation baselines, demonstrate rejection of stale or altered measurements and protect the existing candidate sets.
+
+## P93 — Qualify hybrid architecture evidence
+
+**Progress** — **0/1 engine tasks complete** (T303).
+
+- [ ] **T303** *(TODO)* T299–T302. Run both offline Python and Rust suites, replays, readers and cross-build comparisons. Record actual changes, unresolved cases and exclusions. No merge, push, tag or release.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -190,7 +190,6 @@ def test_expert_ports_and_aggregation(normalize):
     num_hidden_layers=2,
     num_attention_heads=4,
     num_key_value_heads=2,
-    head_dim=16,
     num_experts=4,
     num_experts_per_tok=2,
     norm_topk_prob=normalize,
@@ -316,7 +315,7 @@ def test_cross_attention():
 
 def test_official_visual_merger_reaches_text_positions():
   import torch
-  from transformers import Qwen2_5_VLConfig, Qwen2_5_VLModel
+  from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel
   from transformers.modeling_outputs import BaseModelOutputWithPooling
 
   from llm_dag_tracer.meta_loader import NaViTVisionWrapper
@@ -360,13 +359,15 @@ def test_official_visual_merger_reaches_text_positions():
       )
       with torch.device("meta"):
         self.m = Qwen2_5_VLModel(cfg).eval()
+      assert isinstance(cfg.vision_config, PreTrainedConfig)
       self.vision = NaViTVisionWrapper(self.m.visual, cfg.vision_config, torch.tensor([[1, 2, 4]]))
 
     def forward(self, input_ids, pixel_values, position_ids):
       # A static grid avoids data-dependent splits. Both the vision forward and
       # the parent's actual placeholder mask and scatter stay in the export.
       merged = self.vision(pixel_values)
-      image = BaseModelOutputWithPooling(pooler_output=(merged,))
+      image = BaseModelOutputWithPooling()
+      image["pooler_output"] = (merged,)
       return self.m(
         input_ids=input_ids,
         position_ids=position_ids,
@@ -428,6 +429,112 @@ def test_official_visual_merger_reaches_text_positions():
   first = next(n for n in ir.nodes if n.namespace.endswith("merger/mlp.0"))
   rewire(ir, merger, 0, parent(ir, first))
   assert status() == "mismatch"
+
+
+@pytest.mark.parametrize("name", ["qwen2-5-vl-72b", "qwen2-5-omni-7b"])
+def test_pinned_multimodal_injection(name):
+  import torch
+  from test_upstream import SOURCES, public_config
+  from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel
+  from transformers.modeling_outputs import BaseModelOutputWithPooling
+  from transformers.models.qwen2_5_omni.configuration_qwen2_5_omni import Qwen2_5OmniThinkerConfig
+  from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniThinkerModel
+
+  from llm_dag_tracer.meta_loader import NaViTVisionWrapper, PackedAudioWrapper, plan_layer_folding
+  from llm_dag_tracer.tracer import trace_nn_module
+
+  omni = name == "qwen2-5-omni-7b"
+  raw = public_config(name)
+  cfg = (
+    Qwen2_5OmniThinkerConfig.from_dict(raw["thinker_config"])
+    if omni
+    else Qwen2_5_VLConfig.from_dict(raw)
+  )
+  assert isinstance(cfg.text_config, PreTrainedConfig)
+  assert isinstance(cfg.vision_config, PreTrainedConfig)
+  cfg.text_config, _ = plan_layer_folding(cfg.text_config)
+  cfg.vision_config, _ = plan_layer_folding(cfg.vision_config)
+  if isinstance(cfg, Qwen2_5OmniThinkerConfig):
+    assert isinstance(cfg.audio_config, PreTrainedConfig)
+    cfg.audio_config, _ = plan_layer_folding(cfg.audio_config, layer_attr="encoder_layers")
+
+  class StaticThinker(Qwen2_5OmniThinkerModel):
+    packed: PackedAudioWrapper
+
+    # Replace the data-dependent padding and splits for one full audio chunk.
+    # The actual tower, projection, placeholder masks and scatters stay in the graph.
+    def get_audio_features(self, input_features, *args, **kwargs):
+      return BaseModelOutputWithPooling(last_hidden_state=self.packed(input_features))
+
+  class Joint(torch.nn.Module):
+    def __init__(self):
+      super().__init__()
+      with torch.device("meta"):
+        self.m = (
+          StaticThinker(cfg) if isinstance(cfg, Qwen2_5OmniThinkerConfig) else Qwen2_5_VLModel(cfg)
+        ).eval()
+      assert isinstance(cfg.vision_config, PreTrainedConfig)
+      self.vision = NaViTVisionWrapper(
+        self.m.visual, cfg.vision_config, torch.tensor([[1, 10, 20]])
+      )
+      if isinstance(self.m, StaticThinker):
+        self.m.packed = PackedAudioWrapper(
+          self.m.audio_tower, batch_size=1, feature_size=128, num_frames=200, n_window=100
+        )
+
+    def forward(self, input_ids, pixel_values, position_ids, input_features=None):
+      image = BaseModelOutputWithPooling()
+      image["pooler_output"] = (self.vision(pixel_values),)
+      audio = {"input_features": input_features} if omni else {}
+      return self.m(
+        input_ids=input_ids,
+        position_ids=position_ids,
+        mm_encoder_outputs={"image": image},
+        use_cache=False,
+        **audio,
+      ).last_hidden_state
+
+  with torch.device("meta"):
+    values = {
+      "input_ids": torch.empty((1, 104), dtype=torch.long),
+      "pixel_values": torch.empty((200, 1176)),
+      "position_ids": torch.empty((3, 1, 104), dtype=torch.long),
+    }
+    if omni:
+      values["input_features"] = torch.empty((1, 128, 200))
+  ir = trace_nn_module(
+    Joint(),
+    tuple(values.values()),
+    model_id=SOURCES[name][0],
+    model_type=cfg.model_type,
+    input_names=list(values),
+    seq_len=104,
+    granularity="aten",
+  )
+  assert ir.outputs[0].shape == [1, 104, 3584 if omni else 8192]
+  tokens = {"image_token_id": 151655}
+  if omni:
+    tokens["audio_token_id"] = 151646
+  paths = check_paths(ir, **tokens)
+  assert paths["visual_injection"] == "match"
+  assert_renumbering_preserves_paths(ir, **tokens)
+  if not omni:
+    return
+  assert paths["audio_injection"] == "match"
+  assert check_paths(ir)["audio_injection"] == "unsupported"
+  assert check_paths(ir, audio_token_id=151655)["audio_injection"] == "mismatch"
+  audio, image = [n for n in ir.nodes if n.op == "aten.masked_scatter.default"]
+  assert audio.inputs[2].shape == image.inputs[2].shape == [50, 3584]
+  original = parent(ir, audio, 2)
+  rewire(ir, audio, 2, parent(ir, image, 2))
+  assert check_paths(ir, **tokens)["audio_injection"] == "mismatch"
+  rewire(ir, audio, 2, original)
+  rewire(ir, image, 0, parent(ir, audio))
+  bypass = check_paths(ir, **tokens)
+  assert bypass["audio_injection"] == bypass["visual_injection"] == "mismatch"
+  rewire(ir, image, 0, audio)
+  rewire(ir, image, 2, original)
+  assert check_paths(ir, **tokens)["visual_injection"] == "mismatch"
 
 
 def test_observed_injection_boundary(dense):

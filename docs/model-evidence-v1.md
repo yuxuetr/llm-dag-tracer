@@ -900,7 +900,14 @@ or execution of every folded layer. Fused operators can hide these paths.
 | `shared_expert_aggregation` | The routed sum joins the shared SwiGLU output and reaches the residual. Qwen3-Next also requires a sigmoid gate. DeepSeek V2 and V3 use the shared output directly. |
 | `mla_latent_rope` | DeepSeek compressed KV splits into normalized latent and rotary branches. Check which outputs reach attention and, in decode, the cache. |
 | `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
-| `visual_injection` | A connected scatter with explicit text, mask and image inputs. For the joint Qwen2.5-VL trace pass the configured `image_token_id` to check the image mask, merger and downstream text projection. Separate towers cannot establish this path. |
+| `visual_injection` | A connected scatter with explicit text, mask and image inputs. For a joint Qwen2.5-VL or Omni Thinker trace pass the configured `image_token_id` to check the image mask, merger and downstream text projection. |
+| `audio_injection` | On the joint Omni Thinker graph pass `audio_token_id` to check the input features, convolutions, first attention projections, final norm, projection and audio mask. With both inputs, the audio scatter must feed the image scatter on its text port before the first text query. |
+
+The [joint controls](../tests/test_semantics.py) use pinned configs with
+representative layers, a static patch grid and one full audio chunk. They
+retain the official towers and parent scatter operations. Dynamic padding,
+token counts, the Talker and waveform generation are outside these checks.
+Separate tower exports cannot establish either connection.
 
 Node numbering has no semantic meaning. Missing labels, hidden operators
 or an absent representative can leave a path unsupported. Each result

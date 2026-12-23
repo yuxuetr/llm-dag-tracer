@@ -1,7 +1,6 @@
 """Conservative path checks on validated, operator-level GraphIR."""
 
 from collections.abc import Iterable
-from itertools import pairwise
 
 from .schema import GraphIR, OpNode
 
@@ -29,7 +28,7 @@ class _Paths:
       for n in graph.nodes
       if n.op in {"nn.Embedding", "aten.embedding.default"}
       for t in n.inputs
-      if (weight := weights.get(t.weight_id))
+      if t.weight_id is not None and (weight := weights.get(t.weight_id))
       for name in (weight.fqn, *(weight.tied_aliases or ()))
     }
 
@@ -84,7 +83,8 @@ class _Paths:
     if len(attn.inputs) < 3:
       return False
     for port, expected in enumerate(projections):
-      source = self.nodes.get(attn.inputs[port].source_node_id)
+      source_id = attn.inputs[port].source_node_id
+      source = self.nodes.get(source_id) if source_id is not None else None
       if source is None:
         return False
       branch = self.ancestors(source, stops)
@@ -167,8 +167,11 @@ class _Paths:
     split, attn = splits[0], heads[0]
     if len(attn.inputs) < 3 or not self.parents(expansion):
       return False
-    key = self.nodes.get(attn.inputs[1].source_node_id)
-    values = self.nodes.get(attn.inputs[2].source_node_id)
+    key_id, value_id = (t.source_node_id for t in attn.inputs[1:3])
+    if key_id is None or value_id is None:
+      return None
+    key = self.nodes.get(key_id)
+    values = self.nodes.get(value_id)
     if (
       not key
       or key.op != "aten.new_empty.default"
@@ -309,9 +312,12 @@ class _Paths:
 
   def routing(self, prefix: str, total: OpNode) -> bool | None:
     router = self.by_weight[prefix + "gate.weight"]
-    selected = [self.by_weight.get(prefix + "experts." + w) for w in ("gate_up_proj", "down_proj")]
-    if any(not n or n.op != "aten.index.Tensor" for n in selected):
-      return None
+    selected = []
+    for name in ("gate_up_proj", "down_proj"):
+      bank = self.by_weight.get(prefix + "experts." + name)
+      if bank is None or bank.op != "aten.index.Tensor":
+        return None
+      selected.append(bank)
     local = [n for n in self.nodes.values() if n.namespace.replace("/", ".").startswith(prefix)]
     gather = None
     if self.family == "deepseek_v3":
@@ -410,74 +416,110 @@ class _Paths:
       for n in self.parents(add)
     )
 
-  def visual_merger(
-    self, inputs: dict[str, str], join: OpNode, image_token_id: int | None
-  ) -> bool | None:
-    if image_token_id is None or not {"input_ids", "pixel_values"} <= inputs.keys():
-      return None
-    roles = []
-    for suffix in (
-      "patch_embed.proj.weight",
-      "blocks.0.attn.qkv.weight",
-      "blocks.0.attn.proj.weight",
-      "merger.ln_q.weight",
-      "merger.mlp.0.weight",
-      "merger.mlp.2.weight",
-      "language_model.embed_tokens.weight",
-      "language_model.layers.0.self_attn.q_proj.weight",
-    ):
-      matches = [n for name, n in self.by_weight.items() if name.endswith(suffix)]
-      if len(matches) != 1:
+  def injection(self, token_id: int | None, *, audio: bool = False) -> bool | None:
+    inputs = {n.label: n for n in self.nodes.values() if n.kind == "input"}
+    joins = [n for n in self.nodes.values() if n.op == "aten.masked_scatter.default"]
+    if not audio and "pixel_values" not in inputs:
+      roles = ("inputs_embeds", "image_mask", "image_embeds")
+      if len(joins) != 1 or not all(k in inputs for k in roles):
         return None
-      roles.append(matches[0])
-    patch, qkv, out, norm, up, down, words, query = roles
-    if len(join.inputs) != 3 or len(self.parents(join)) != 3:
+      join = joins[0]
+      if not any(
+        join.id in self.ancestors(n, set())
+        for w, n in self.by_weight.items()
+        if w.endswith(".self_attn.q_proj.weight")
+      ):
+        return None
+      return len(join.inputs) == 3 and all(
+        t.source_node_id in self.nodes
+        and inputs[k].id in self.ancestors(self.nodes[t.source_node_id], set())
+        for t, k in zip(join.inputs, roles, strict=True)
+      )
+
+    source = "input_features" if audio else "pixel_values"
+    if token_id is None or not {"input_ids", source} <= inputs.keys():
+      return None
+    if len(joins) != int("input_features" in inputs) + int("pixel_values" in inputs):
+      return None
+
+    def unique(suffix: str) -> OpNode | None:
+      nodes = [n for w, n in self.by_weight.items() if w.endswith(suffix)]
+      return nodes[0] if len(nodes) == 1 else None
+
+    words = unique("language_model.embed_tokens.weight")
+    query = unique("language_model.layers.0.self_attn.q_proj.weight")
+    if words is None or query is None:
+      return None
+    # The Thinker inserts audio into the word embeddings, then image features
+    # into that result. Determine order from the text port, never the node IDs.
+    if any(len(n.inputs) != 3 or len(self.parents(n)) != 3 for n in joins):
       return False
-    text, mask, features = self.parents(join)
-    # An image and a video mask have identical shape. Verify the token
-    # comparison on the mask port, independently of the embedding lookup.
-    mask_branch = self.ancestors(mask, set())
-    comparisons = [self.nodes[i] for i in mask_branch if self.nodes[i].op == "aten.eq.Scalar"]
+    first = [n for n in joins if self.parents(n)[0] == words]
+    if len(first) != 1:
+      return False
+    last = first[0]
+    if len(joins) == 2:
+      last = next(n for n in joins if n.id != first[0].id)
+      if self.parents(last)[0] != first[0]:
+        return False
+    join = first[0] if audio else last
+    _, mask, features = self.parents(join)
+    if inputs["input_ids"].id not in self.ancestors(words, set()):
+      return False
+    if last.id not in self.ancestors(query, {last.id, first[0].id, words.id}):
+      return False
+    # The placeholder masks share a shape, so check the scalar and the input.
+    branch = self.ancestors(mask, set())
+    comparisons = [self.nodes[i] for i in branch if self.nodes[i].op == "aten.eq.Scalar"]
     if len(comparisons) != 1 or "arg_1" not in comparisons[0].attrs:
       return None
     test = comparisons[0]
-    if test.attrs["arg_1"] != str(image_token_id) or self.parents(test) != [
-      self.nodes[inputs["input_ids"]]
-    ]:
+    if test.attrs["arg_1"] != str(token_id) or self.parents(test) != [inputs["input_ids"]]:
       return False
-    chain = [self.nodes[inputs["pixel_values"]], patch, qkv, out, norm, up, down, features]
-    return (
-      text.id == words.id
-      and inputs["input_ids"] in self.ancestors(words, set())
-      and all(a.id in self.ancestors(b, {a.id}) for a, b in pairwise(chain))
-      and join.id in self.ancestors(query, {join.id, words.id})
-    )
 
-  def injection(self, image_token_id: int | None) -> bool | None:
-    inputs = {n.label: n.id for n in self.nodes.values() if n.kind == "input"}
-    joins = [n for n in self.nodes.values() if n.op == "aten.masked_scatter.default"]
-    if len(joins) != 1:
-      return None
-    join = joins[0]
-    if "pixel_values" in inputs:
-      return self.visual_merger(inputs, join, image_token_id)
-    roles = ("inputs_embeds", "image_mask", "image_embeds")
-    if not all(k in inputs for k in roles):
-      return None
-    if not any(
-      join.id in self.ancestors(n, set())
-      for w, n in self.by_weight.items()
-      if w.endswith(".self_attn.q_proj.weight")
-    ):
-      return None
-    return len(join.inputs) == 3 and all(
-      t.source_node_id in self.nodes
-      and inputs[k] in self.ancestors(self.nodes[t.source_node_id], set())
-      for t, k in zip(join.inputs, roles, strict=True)
-    )
+    if audio:
+      roots = [
+        w.removesuffix("conv1.weight") for w in self.by_weight if w.endswith(".conv1.weight")
+      ]
+      if len(roots) != 1:
+        return None
+      root = roots[0]
+      stages = [
+        [root + "conv1"],
+        [root + "conv2"],
+        [root + "layers.0.self_attn." + p + "_proj" for p in "qkv"],
+        [root + "layers.0.self_attn.out_proj"],
+        [root + "ln_post"],
+        [root + "proj"],
+      ]
+    else:
+      attn = "blocks.0.attn."
+      projections = ["q", "k", "v"] if self.family == "qwen2_5_omni_thinker" else ["qkv"]
+      stages = [
+        ["patch_embed.proj"],
+        [attn + p for p in projections],
+        [attn + "proj"],
+        ["merger.ln_q"],
+        ["merger.mlp.0"],
+        ["merger.mlp.2"],
+      ]
+    previous = {inputs[source].id}
+    for stage in stages:
+      current = set()
+      for suffix in stage:
+        node = unique(suffix + ".weight")
+        if node is None:
+          return None
+        if not previous <= self.ancestors(node, previous):
+          return False
+        current.add(node.id)
+      previous = current
+    return previous <= self.ancestors(features, previous)
 
 
-def check_paths(graph: GraphIR, *, image_token_id: int | None = None) -> dict[str, str]:
+def check_paths(
+  graph: GraphIR, *, image_token_id: int | None = None, audio_token_id: int | None = None
+) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
   paths = _Paths(graph)
   family = graph.model.model_type
@@ -525,6 +567,7 @@ def check_paths(graph: GraphIR, *, image_token_id: int | None = None) -> dict[st
       for p in blocks("encoder_attn.q_proj.weight", family == "whisper")
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
+    "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),
     "mla_latent_rope": _status(
       paths.mla(p + "self_attn.", graph.trace.mode == "decode")
       for p in blocks(

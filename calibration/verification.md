@@ -2269,3 +2269,144 @@ features and two standalone reader tests. The same 19 reviewed warnings
 remained across eight tests after sorting tensor names. Ruff passed on
 49 files and Pyright on 25. Rustfmt, all three Clippy configurations
 and the wasm32 build check passed.
+
+## P89 to P92 hybrid architecture checks
+
+Run the focused tests on both builds, followed by the
+[causal replays](#p87-full-depth-inventories) and
+[scoring commands](#p82-expansion-mutation-gate).
+
+```sh
+HF_HUB_OFFLINE=1 python -m pytest -q tests/test_config.py tests/test_verify.py tests/test_generative_cohort.py
+```
+
+### LFM2 feed-forward projections
+
+The 350M and 1.2B snapshots declare a starting width in `block_ff_dim`.
+P88 classified it as a default and reported it unchanged. The official
+implementation first truncates two thirds of that width. It then applies
+the multiplier, truncates and rounds up to the declared alignment.
+The pinned multiplier is 1 and the alignment is 256. For 350M, the
+first truncation gives 4,437 and alignment gives 4,608.
+
+| LFM2 pin | Input width | Adjustment | Effective width | Full layers |
+| --- | ---: | --- | ---: | ---: |
+| 350M | 6,656 | enabled | 4,608 | 16 |
+| 1.2B | 12,288 | enabled | 8,192 | 16 |
+| 2.6B | 10,752 | disabled | 10,752 | 30 |
+
+The graph now observes the adjusted width from the meta projections.
+The verifier calculates it independently from the raw declarations.
+The full inventory checks the two input projections and the reverse
+output projection at each of the 62 layers. A transposed final projection
+in a small control preserves the total parameter count and fails the
+shape check. The 2.6B config declares both input names with the same
+value. Its source now points to the consumed `block_ff_dim`.
+The LFM2 MoE snapshot uses a different implementation and stayed unchanged.
+
+### Nemotron-H block selection
+
+NVIDIA-Nemotron-Nano-9B-v2 has 27 Mamba mixers, 25 dense MLPs and
+four attention blocks. None creates a routed expert bank. Both routing
+dimensions are now null. Independent verification requires zero routed
+and router parameters to confirm that routing is inapplicable.
+The MLP uses `mlp_hidden_act=relu2` while the Mamba mixer uses SiLU.
+The observed normalization epsilon remained 0.00001 and its source
+changed from `rms_norm_eps` to `layer_norm_epsilon`. In a separate
+synthetic schedule, a routed block retained four experts and top-k two.
+
+### Alternate hybrid layer declarations
+
+| Snapshot | Raw key | Full layers | Observed structure |
+| --- | --- | ---: | --- |
+| Qwen3-Next-80B-A3B-Instruct | full_attention_interval | 48 | 36 gated delta, 12 full |
+| Zamba-7B-v1 | layers_block_type | 76 | 63 Mamba, 13 hybrid |
+| Bamba-9B | attn_layer_indices | 32 | 29 Mamba, 3 full |
+| LFM2-350M | full_attn_idxs | 16 | 10 convolution, 6 full |
+| LFM2-1.2B | full_attn_idxs | 16 | 10 convolution, 6 full |
+| NVIDIA-Nemotron-Nano-9B-v2 | hybrid_override_pattern | 56 | 27 Mamba, 25 MLP, 4 full |
+
+A separate audit identified each block from the actual layer class and
+its children in the official full model. It compared that sequence with
+the exported layers and the expected list from `compare_config`. The
+six new comparisons covered 244 positions. LFM2-2.6B added 30 control
+positions from explicit `layer_types`. Replacing each position in turn
+with a different observed type identified the exact index in all 274
+cases per build. Replacing it with null gave 274 unknowns. These controls
+overlap the field checks and are counted separately.
+
+### Inventory and scoring controls
+
+The full inventory rejected the two stale LFM2 widths and the Nano
+expert claim from P88. On all 69 full models, the earlier 330 inventory
+controls plus the three LFM2 widths rejected 333 changes and 333 losses.
+Inserting either router dimension independently into each of the 51
+reports without expert banks failed all 102 checks. The same 18 routed
+models contained 834 expert banks and 28 of the 69 models tied embeddings.
+
+Scoring P88's second batch returned 1. Four fields disagreed and Nano's
+MLP activation was missing. The updated first batch requires 298
+dimensional and 162 semantic matches. The second requires 379 and 220.
+The two router fields on each of Granite Micro and Nemotron Nano have
+separate checks. Supplying a positive value causes a mismatch and
+removing the router parameter count makes the result unknown.
+
+## P93 integrated verification
+
+The engine at `77f8168` ran offline on 2026-12-23 with the same versions
+as [P88](#p88-integrated-verification). The locked Transformers build
+was 5.26.0. The clean local checkout was 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+
+| Per build | P88 | P93 |
+| --- | ---: | ---: |
+| Strict two-mode captures, first expansion | 15/19 | 15/19 |
+| Strict two-mode captures, second expansion | 54/56 | 54/56 |
+| Matched positions across 98 components | 1,050/1,666 | 1,059/1,666 |
+| Positions without a comparable declaration | 614 | 603 |
+| Inapplicable routing positions | 2 | 4 |
+| Detected schedule reorderings | 7 | 13 |
+
+The new comparisons consist of two FFN widths, one MLP activation and
+six schedules. The 75 public expansion candidates still require captured
+identity, prefill length 8, decode with 13 cached tokens and the full
+inventory check. Both batch commands returned 1. The
+[six unresolved inputs](#six-remaining-public-inputs) kept their previous
+failure stages in each environment. The gated Llama remains excluded.
+The original 25 generative cases have different scopes, bringing the
+public total to 100 across 53 families.
+
+Within each build, 65 of 69 expansion reports were byte-identical to
+P88. Only the two adjusted LFM2 widths and the Nano activation and
+routing values changed, along with their sources. The remaining
+differences were the two source corrections for LFM2-2.6B and Nano
+normalization. Parameter totals and trace measurements were unchanged.
+The four [generation component checks](#p75-pinned-generation-components),
+seven cached snapshots and [paired Qwen header](#p69-real-config-and-header)
+remain separate checks.
+
+Each build passed 712 Python tests, including 396 focused configuration,
+comparison and replay tests. The 19 reviewed warnings matched P88 across
+the same eight tests after sorting tensor names. The additional four
+generation tests passed. Rust passed 87 CLI-feature tests, 47 without
+default features and two standalone reader tests. Ruff checked and
+verified formatting on 49 files. Pyright passed on 25. Rustfmt,
+all three Clippy configurations and the wasm32 check passed.
+
+Both scoring commands returned 0 and produced identical results across
+builds. Among the 96 scored reports, each of the 1,059 matches became
+a mismatch after one substitution and unknown after removal. Additional
+controls detected 69 contradictory rotary bases, 110 swapped attention
+fields and 182 changes preserving total attention width.
+
+All 32 original reports and their conformance totals were byte-identical
+to P88 within each build. The Python and Rust readers agreed on both
+the prior and current sets of 69 captured decode profiles. Across builds
+the original ten measurement differences and eight expansion differences
+were unchanged. The UMT5 effective comparison still returned 1 on
+`/identity/config_sha256` alone. No fields, components or modes were
+gained or lost between builds.
+
+All 179 traces across 101 reports still have partial compute coverage.
+These offline controls verify metadata and selected execution paths.
+They cannot establish numerical equivalence or accuracy on unseen inputs.

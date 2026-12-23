@@ -280,7 +280,7 @@ For multiple inputs see [batch verification](docs/model-evidence-v1.md#batch-ver
 For independent config checks, follow the [strict and exploratory examples](docs/model-evidence-v1.md#strict-and-exploratory-replay).
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
-The [integrated verification](calibration/verification.md#p77-integrated-verification)
+The [integrated verification](calibration/verification.md#p93-integrated-verification)
 tracks 100 generative candidates and lists the unresolved cases. The
 [field checks](calibration/verification.md#independent-field-checks)
 cover 17 fields. The [checkpoint comparison](calibration/verification.md#p69-real-config-and-header)
@@ -593,7 +593,9 @@ The optional [causal model replays](calibration/verification.md#p87-full-depth-i
 use pinned offline Hub snapshots. Each successful report must pass both
 prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
-The [latest results](calibration/verification.md#p88-integrated-verification)
+The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
+also verify LFM2 projection widths, Nemotron-H block selection and layer
+order from compact declarations. The [latest results](calibration/verification.md#p93-integrated-verification)
 keep unsupported, failed and gated inputs visible.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use

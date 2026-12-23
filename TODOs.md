@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T312**. Verify new architectures from papers, first-party code
+with **T313**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1460,10 +1460,10 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P96 — Verify real sharded and mixed-precision checkpoints
 
-**Progress** — **1/2 engine tasks complete** (T311–T312). **P0**
+**Progress** — **2/2 engine tasks complete** (T311–T312). **P0**
 
 - [x] **T311** *(DONE)* T304. Use [conversion rules][v41-convert] as a naming reference without running conversion. Reconcile the V4.1 index and bounded header reads with logical projections, FP4 experts, FP8 weights and scale tensors, Engram padding and shared draft tensors. Report sampled and complete shard coverage separately. Detect a dropped shard, duplicated tensor, transposed projection or scale counted as a model parameter. — All 48 headers and 96,085 tensors matched. Both builds passed 525 focused tests and reproduced 763,205,315,794 logical parameters. See [T311](calibration/verification.md#t311-v41-flash-physical-and-logical-inventories).
-- [ ] **T312** *(TODO)* T303. Extend the [paired Qwen check](calibration/verification.md#p69-real-config-and-header) using `repo_probe.py` and `verify.py`. Add real MoE, VLM and hybrid controls, starting with Qwen3-30B-A3B, DeepSeek-OCR and Bamba-9B. Compare each available full inventory with its own pinned headers. Exercise ignored HTTP ranges, stale revisions and incomplete inventories. Replay locally with networking disabled.
+- [x] **T312** *(DONE)* T303. Extend the [paired Qwen check](calibration/verification.md#p69-real-config-and-header) using `repo_probe.py` and `verify.py`. Add real MoE, VLM and hybrid controls, starting with Qwen3-30B-A3B, DeepSeek-OCR and Bamba-9B. Compare each available full inventory with its own pinned headers. Exercise ignored HTTP ranges, stale revisions and incomplete inventories. Replay locally with networking disabled. — Verified 21 headers and two full inventories. OCR covers 90 interface shapes. Both environments passed 809 tests with the strict cohort at 69/75. See [T312](calibration/verification.md#t312-paired-sharded-controls).
 
 ## P97 — Resolve Phi-3.5-MoE identity and LongRoPE
 

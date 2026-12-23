@@ -1,7 +1,21 @@
 # TODOs: llm-dag-tracer
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
-generative model verification, then completeness and breadth. [P89–P93](#p89--verify-lfm2-feed-forward-widths)
+generative model verification, then completeness and breadth.
+Start [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
+with **T304**. Verify new architectures from papers, first-party code
+and model repositories even when Transformers has no built-in mapping.
+
+| Order | Priority | Tasks | Deliverable |
+| --- | --- | --- | --- |
+| 1 | P0 | T304–T310 | DeepSeek-V4.1-Flash configuration, cache ownership, MoE, Engram, vision and DSpark |
+| 2 | P0 | T311–T312 | Real sharded headers and mixed-precision storage checks |
+| 3 | P0 | T313–T314 | Phi-3.5-MoE task identity and LongRoPE |
+| 4 | P1 | T315–T321 | DeepSeek-OCR, Unlimited-SVG, xLSTM-7b and OpenELM-270M |
+| 5 | P1 | T322–T324 | Evidence gaps and operator arithmetic |
+| 6 | Final | T325 | Two-build qualification with the original strict denominator |
+
+**Baseline** — [P89–P93](#p89--verify-lfm2-feed-forward-widths)
 are complete. The two builds agree on 1,059 comparable fields. All
 18 routed expansion models have measured expert widths.
 See the [P93 results](calibration/verification.md#p93-integrated-verification)
@@ -1391,6 +1405,144 @@ load weight payloads, execute remote model code or change downstream rules.
 **Progress** — **1/1 engine tasks complete** (T303).
 
 - [x] **T303** *(DONE)* T299–T302. Run both offline Python and Rust suites, replays, readers and cross-build comparisons. Record actual changes, unresolved cases and exclusions. No merge, push, tag or release. — Each build passed 712 Python and 87 Rust CLI tests. Both identified 1,059 changed and 1,059 missing values. The strict rate remained 69/75 with no new cross-build differences. [Results](calibration/verification.md#p93-integrated-verification).
+
+## P94 — Verify DeepSeek-V4.1-Flash from official sources
+
+**Progress** — **0/2 engine tasks complete** (T304–T305). **P0**
+
+### Design for the current version
+
+P93's [batch](tests/generative_cohort.py) stops at `CONFIG_MAPPING`
+before it can inspect DeepSeek-V4.1-Flash. Both tested builds lack
+`deepseek_v41`. The [pinned release][v41-root] already supplies a
+[technical report][v41-report], [model config][v41-config],
+[inference config][v41-args], [reference implementation][v41-model]
+and checkpoint index. Start here. New generative architectures can
+enter verification directly through their authors' implementation.
+
+Use the revisions and raw hashes in the [first](tests/fixtures/generative-pins.json)
+and [second](tests/fixtures/generative-expansion.json) batches. Record the
+paper version and section for architectural intent, the code commit and
+symbol for behavior, and the model revision, path and byte digest for
+each artifact. Check names against the index and shapes and dtypes
+against actual headers. Two configs from one release can expose a
+disagreement but cannot independently prove runtime behavior.
+
+Start with an offline comparison of local files. Reuse
+[`trace_nn_module`](src/llm_dag_tracer/tracer.py) for reviewed local
+PyTorch modules and [`verify_sources`](src/llm_dag_tracer/verify.py)
+for captured reports. Keep family-specific logic local. Do not add a
+plugin framework, import downloaded code, fetch weight payloads or
+require a GPU for the default suite. Record static findings separately
+when a kernel cannot run on meta. Keep the [v1 source rules](docs/model-evidence-v1.md)
+and old readers intact. Review any necessary schema change with both
+readers before emitting new fields.
+
+For each task, reproduce the gap first. Test a real pin, one changed
+fact, missing evidence and a neighboring model. Name the exact source
+and component on disagreement. Preserve both claims on conflict and
+keep missing evidence unknown. Record the commands, observed scope and
+remaining gaps in [calibration](calibration/verification.md). Take the
+next independent task if an input is unavailable. Leave blocked work open.
+
+- [ ] **T304** *(TODO)* T303. Add a callable, documented offline comparison of the two V4.1 configs without AutoConfig. Bind the exact revision and both digests. Map nested text and vision keys to `ModelArgs`, including head dimensions, YaRN, routing, quantization and draft settings. Reject a mixed revision and a conflicting alias. Keep model dtype, kernel dtype and expert storage distinct.
+- [ ] **T305** *(TODO)* T304. Validate the ordered compression schedule against `Transformer.__init__` and `Attention`. Verify the [causal encoder-decoder][v41-card] split (20 + 20), three additional draft entries and a separate 32-layer vision tower. Derive the CSA2 Full, Reindex and Reuse roles for compressed layers from KV owners `[2, 8, 14, 20]`, eight index sources and candidate source 20. Keep the two initial window-only layers distinct. Reject a dropped draft entry, a same-length swap, duplicate sources and reads before a producer. Include a DeepSeek-V4 control.
+
+## P95 — Trace the V4.1 backbone, vision path and DSpark
+
+**Progress** — **0/5 engine tasks complete** (T306–T310). **P0**
+
+- [ ] **T306** *(TODO)* T305. Reproduce the zero-weight attention path from `Compressor`, `Indexer` and `SharedAttentionRuntime`. Compare per-layer producers and consumers across prefill and decode. Derive the [published][v41-card] 890 bytes/token for global KV independently of allocated buffers, sliding windows and partial compressor state. Preserve any unexplained gap. Test odd and even prefixes and lengths 127, 128 and 129. Reject charging a shared cache to every consumer or dropping a partial group.
+- [ ] **T307** *(TODO)* T305. Check the backbone's 384 routed experts, top-6, one shared expert, four mHC residual streams and [Engram][v41-engram] tables at layers 1 and 14. Reconcile independent projection and lookup formulas with full-depth meta shapes. Compare prefill and decode activity separately with the published estimates. Distinguish active elements, unique parameters and storage. Test a wrong routing bias, missing table and an image token incorrectly included in an n-gram.
+- [ ] **T308** *(TODO)* T304. Follow [image packing][v41-image], [ViT and Aligner][v41-vision] into `merge_image_embeddings`. Check patch grids, downsampling, delimiters, newline tokens, image masks and the visual routing bias. Compare text-only and image prefill followed by decode. Reject reordered patches or a bypassed aligner even when shapes agree.
+- [ ] **T309** *(TODO)* T305. Verify `forward_spec` separately from ordinary decode. Trace draft inputs from layers 37–39 before their blocks, 128 routed experts with top-3, and the confidence and Markov heads. Check draft embedding and output-head sharing by object identity. Reject post-block taps, duplicated weights and draft work charged to ordinary decode.
+- [ ] **T310** *(TODO)* T306–T309. Connect reviewed local V4.1 modules to `trace_nn_module` and export GraphIR and Model Evidence through a documented offline example. Test the public entry point with no Transformers mapping. Compare folded results with an independent full-depth reference and record unsupported kernels. Preserve declared and executed classes. Publish component results separately from the original Transformers batch, including when only static checks succeed.
+
+## P96 — Verify real sharded and mixed-precision checkpoints
+
+**Progress** — **0/2 engine tasks complete** (T311–T312). **P0**
+
+- [ ] **T311** *(TODO)* T304. Use [conversion rules][v41-convert] as a naming reference without running conversion. Reconcile the V4.1 index and bounded header reads with logical projections, FP4 experts, FP8 weights and scale tensors, Engram padding and shared draft tensors. Report sampled and complete shard coverage separately. Detect a dropped shard, duplicated tensor, transposed projection or scale counted as a model parameter.
+- [ ] **T312** *(TODO)* T303. Extend the [paired Qwen check](calibration/verification.md#p69-real-config-and-header) using `repo_probe.py` and `verify.py`. Add real MoE, VLM and hybrid controls, starting with Qwen3-30B-A3B, DeepSeek-OCR and Bamba-9B. Compare each available full inventory with its own pinned headers. Exercise ignored HTTP ranges, stale revisions and incomplete inventories. Replay locally with networking disabled.
+
+## P97 — Resolve Phi-3.5-MoE identity and LongRoPE
+
+**Progress** — **0/2 engine tasks complete** (T313–T314). **P0**
+
+- [ ] **T313** *(TODO)* T303. Compare Microsoft's [PhiMoEForCausalLM][phi-src] and the [built-in PhimoeForCausalLM][phi-hf] through `_text_auto_order` and the full inventory. Check task head, biases, routing, packed projections and cache semantics. Both meta builds yielded 32 layers, 16 experts, top-2, width 6,400 and 41,873,153,344 unique elements. Keep both class names and reject lookalikes. Require explicit evidence for any equivalence claim.
+- [ ] **T314** *(TODO)* T313. Reproduce and remove the LongRoPE meta scalar read for known positions without changing the scaling rule. Compare the short and long factors and scales against a small CPU reference at effective lengths 4,095, 4,096 and 4,097, including cached offsets. Check prefill and decode. Reject a swapped scale or unknown position. Report any class divergence separately and preserve the exact-class baseline.
+
+## P98 — Verify DeepSeek-OCR and Unlimited-SVG independently
+
+**Progress** — **0/3 engine tasks complete** (T315–T317). **P1**
+
+- [ ] **T315** *(TODO)* T303. Check the [OCR decoder][ocr-lang] and [SVG decoder][svg-lang] against each snapshot's root and `language_config`. Both declare `use_mla=false` and null `kv_lora_rank`. Trace the MHA selection and dense/MoE schedule with their actual defaults. Detect an injected MLA path or swapped context limits (8,192 and 32,768). Preserve the built-in DeepSeek-V2 control.
+- [ ] **T316** *(TODO)* T303. Compare the [OCR paper][ocr-paper] and [SVG paper][svg-paper] with their respective [OCR][ocr-src] and [SVG][svg-src] implementations. Check SAM features entering CLIP, feature concatenation, the hard-coded 2,048 to 1,280 projector and local/global ordering. Test single and tiled images, a conflicting projector declaration and a same-width feature swap.
+- [ ] **T317** *(TODO)* T315–T316. Reconcile each full parent inventory with the towers, learned separators, projector and language head. Verify image insertion, prefill and cached decode for each declared class. Remove one component or exchange the two task classes and require failure. A common helper is justified only for behavior both controls demonstrate.
+
+## P99 — Verify xLSTM-7b recurrent state
+
+**Progress** — **0/2 engine tasks complete** (T318–T319). **P1**
+
+- [ ] **T318** *(TODO)* T303. Compare the [xLSTM 7B paper][xlstm-paper], [NX-AI code][xlstm-src] and [checkpoint config][xlstm-config]. Resolve 32 blocks, head widths, gates, FFN rounding and weight layout. Record chunk, sequence and step kernels separately. Reproduce rejection on both native-only builds. Check an available compatible backend without rewriting the pinned Triton settings.
+- [ ] **T319** *(TODO)* T318. Verify full versus folded projection counts and the recurrent state shapes, dtypes and bytes. Compare a short sequence with one-token steps around the 64-token chunk boundary. Reject a missing state or a growing KV estimate. Label alternate-kernel observations separately from the requested backend.
+
+## P100 — Preserve OpenELM-270M per-layer dimensions
+
+**Progress** — **0/2 engine tasks complete** (T320–T321). **P1**
+
+- [ ] **T320** *(TODO)* T303. Check the [layer-wise scaling paper][elm-paper] and [Apple implementation][elm-src] against all 16 positions. Reconstruct fused QKV rows as `(Q + 2 × KV) × head_dim`, apply the official FFN rounding and verify embedding sharing. Detect a truncated array or swapped profiles that preserve the aggregate count.
+- [ ] **T321** *(TODO)* T320. Compare folded and full-depth meta shapes, parameters and cache bytes per position in both modes. Keep distinct profiles when Q/KV heads change from 12/3 to 16/4 to 20/5. Test a uniform GQA neighbor and reject broadcasting one head count to every OpenELM layer.
+
+## P101 — Explain the 603 positions without comparable declarations
+
+**Progress** — **0/1 engine tasks complete** (T322). **P1**
+
+- [ ] **T322** *(TODO)* T303. Break down P93's 603 positions by field, family and reason in `tests/evidence_mutations.py`. Separate absent declarations, effective defaults, derivations and proven inapplicability. Start with router and shared-expert fields. Require independent evidence of absence before excluding a dimension. Reconcile all 1,666 positions and retain the 1,059 comparisons and four existing inapplicable controls.
+
+## P102 — Measure missing arithmetic by operator
+
+**Progress** — **0/2 engine tasks complete** (T323–T324). **P1**
+
+- [ ] **T323** *(TODO)* T303. Rank remaining arithmetic gaps on the 179 P93 traces by operator, affected paths and expanded tensor sizes. Separate shape work, fused or opaque kernels and unmeasured arithmetic. Include attention, softmax, normalization, RoPE, routing and recurrent updates. Publish denominators and a reproducible before/after comparison.
+- [ ] **T324** *(TODO)* T323. Implement the highest-impact measurable gap in `operator_work`. Check tiny CPU references and independent formulas in `tests/test_operator_work.py`, both modes, folded expansion and the Rust reader. Reject double counting inside fused operations. Keep MACs, scalar work and special functions separate and retain partial status for unknown work.
+
+## P103 — Qualify new architectures and preserve strict results
+
+**Progress** — **0/1 engine tasks complete** (T325). **Release verification**
+
+- [ ] **T325** *(TODO)* T304–T324. Run the [CI checks](.github/workflows/ci.yml), [two batches](calibration/verification.md#p73-generative-cohort), [mutation gates](calibration/verification.md#p82-expansion-mutation-gate) and [reader checks](calibration/verification.md#model-evidence-v1-conformance) with the lock and local Transformers checkout. Compare against P93, record drift, failure stages and per-source coverage for all six pins. Review class equivalence and any public contract changes independently. No merge, push, tag or release.
+
+Preserve the original **69/75** strict cohort and gated exclusion for
+comparison. A new pass needs captured identity, exact class, prefill 8,
+decode after 13 cached tokens and a full official inventory through the
+original checks. Retain every failed pin. Report official author-code
+replays, static checks, header evidence and synthetic controls separately.
+A partial component result cannot promote a parent or a missing trace.
+
+[v41-root]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/tree/314113f8a7dadb388215396ba5fbee2c610a04d6
+[v41-card]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/README.md
+[v41-report]: https://arxiv.org/abs/2609.19969
+[v41-config]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json
+[v41-args]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/config.json
+[v41-model]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py
+[v41-engram]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/engram.py
+[v41-image]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/image_processor.py
+[v41-vision]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/vision.py
+[v41-convert]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/convert.py
+[phi-src]: https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/modeling_phimoe.py
+[phi-hf]: https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/phimoe/modeling_phimoe.py
+[ocr-paper]: https://arxiv.org/abs/2510.18234
+[ocr-src]: https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/modeling_deepseekocr.py
+[ocr-lang]: https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/modeling_deepseekv2.py
+[svg-paper]: https://arxiv.org/abs/2612.24780
+[svg-src]: https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/modeling_unlimitedsvg.py
+[svg-lang]: https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/modeling_deepseekv2.py
+[xlstm-paper]: https://arxiv.org/abs/2503.13427
+[xlstm-config]: https://huggingface.co/NX-AI/xLSTM-7b/blob/9dc507bd0939cf372a4a4f667335651d8e49dddb/config.json
+[xlstm-src]: https://github.com/NX-AI/xlstm/blob/b6ef486effc85e8160604a499c004abbd225b824/xlstm/xlstm_large/model.py
+[elm-paper]: https://arxiv.org/abs/2404.14619
+[elm-src]: https://huggingface.co/apple/OpenELM-270M/blob/e2b9003235d55a404567faf06e74883081c65e65/modeling_openelm.py
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -35,8 +35,41 @@ def test_batch_preserves_failures(tmp_path):
   pins = [pin, dict(pin, repo="sample/missing"), dict(pin, skip="gated")]
   rows = batch(pins, tmp_path, tmp_path / "unused", tmp_path / "reports")
   assert [r["status"] for r in rows] == ["unsupported", "missing", "skipped"]
+  assert [r["stage"] for r in rows] == ["mapping", "snapshot", "access"]
   file.write_bytes(raw + b" ")
-  assert batch([pin], tmp_path, tmp_path / "unused", tmp_path / "retry")[0]["status"] == "failed"
+  row = batch([pin], tmp_path, tmp_path / "unused", tmp_path / "retry")[0]
+  assert (row["status"], row["stage"]) == ("failed", "snapshot")
+
+
+def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypatch):
+  import generative_cohort
+
+  valid = {"model_type": "xlstm", "architectures": ["xLSTMForCausalLM"]}
+  pins = []
+  for name, config in (("bad", dict(valid, chunkwise_kernel="invalid")), ("ok", valid)):
+    raw = json.dumps(config).encode()
+    directory = tmp_path / f"models--sample--{name}" / "snapshots" / ("b" * 40)
+    directory.mkdir(parents=True)
+    (directory / "config.json").write_bytes(raw)
+    pins.append(
+      {
+        "repo": f"sample/{name}",
+        "revision": directory.name,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "family": "xlstm",
+        "architecture": "xLSTMForCausalLM",
+      }
+    )
+
+  def fail_trace(*args, **kwargs):
+    raise ValueError("trace failure")
+
+  monkeypatch.setattr(generative_cohort, "HF_HUB_OFFLINE", True)
+  monkeypatch.setattr(generative_cohort, "trace_model", fail_trace)
+  rejected, failed = batch(pins, tmp_path, tmp_path / "unused", tmp_path / "reports")
+  assert rejected["status"] == failed["status"] == "failed"
+  assert rejected["stage"] == "official_config" and "chunkwise_kernel" in rejected["error"]
+  assert failed["stage"] == "replay" and "trace failure" in failed["error"]
 
 
 def test_mutations_retain_false_alarms_and_inapplicable_fields():

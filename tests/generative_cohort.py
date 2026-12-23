@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from huggingface_hub.constants import HF_HUB_CACHE, HF_HUB_OFFLINE
+from transformers import AutoConfig
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import trace_model
@@ -67,9 +68,10 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
   rows = []
   for pin in pins:
     name = pin["repo"].replace("/", "--")
-    row = {**pin, "status": "failed"}
+    row = {**pin, "status": "failed", "stage": "snapshot"}
     rows.append(row)
     if pin.get("skip"):
+      row["stage"] = "access"
       row["status"] = "skipped"
       continue
     directory = cache / f"models--{name}" / "snapshots" / pin["revision"]
@@ -85,13 +87,18 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if config["model_type"] != pin["family"] or config["architectures"][0] != pin["architecture"]:
         raise ValueError("declaration mismatch")
       if pin["family"] not in CONFIG_MAPPING:
+        row["stage"] = "mapping"
         row["status"] = "unsupported"
         continue
+      # Isolate upstream rejection of the exact snapshot before running the tracer.
+      row["stage"] = "official_config"
+      AutoConfig.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
+      row["stage"] = "replay"
       replay(pin, raw, binary, reports / f"{name}.json")
       row["status"] = "passed"
     except Exception as error:  # noqa: BLE001
       # Keep each independent failure in the denominator and fail the batch at the end.
-      message = str(error).partition("\n")[0][:240]
+      message = " ".join(str(error).split())[:240]
       row["error"] = f"{type(error).__name__} {message}"
   return rows
 

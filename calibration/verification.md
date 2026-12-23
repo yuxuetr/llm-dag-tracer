@@ -1476,3 +1476,25 @@ The seven separately cached identity checks reproduced their P62 bytes.
 The [header controls](#checkpoint-and-configuration-pairing-after-p60)
 still have no qualifying real checkpoint paired with a captured revision.
 This replay does not certify weights, complete arithmetic, or a release.
+
+## P68 failure attribution
+
+Rerun the [20-pin command](#generative-cohort-first-expansion) in each
+environment. Inspect `rows[].stage` alongside `status`. The runner verifies
+the snapshot digest and declarations before loading the registered config
+with `AutoConfig.from_pretrained` on that directory, offline with remote
+code disabled. A separate test forces a trace failure after successful
+official loading. The error excerpt retains the second line of field errors.
+
+| Input | 5.26.0 | 5.28.0.dev0 |
+| --- | --- | --- |
+| xLSTM-7b | official_config | official_config |
+| DeepSeek-OCR and Unlimited-SVG | mapping | official_config |
+| DeepSeek-V4.1-Flash | mapping | mapping |
+| Llama-3.1-8B-Instruct | access | access |
+
+The first rejection names `chunkwise_kernel` and the requested Triton
+backend. The source build rejects the legacy `vision` child of both
+VL configs. A missing family mapping is scoped to installed Transformers.
+The gated pin was skipped by policy without an access attempt. These
+observations do not establish traceability once the blockers are removed.

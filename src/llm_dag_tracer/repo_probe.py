@@ -582,19 +582,18 @@ def _read_manifest(
     cached = session.json_files[cache_key]
     return copy.deepcopy(cached) if cached is not None else None
 
+  parse = read_json_unique if filename.endswith(".safetensors.index.json") else json.loads
   if probe.local_dir is not None:
-    raw = json.loads((probe.local_dir / filename).read_text(encoding="utf-8"))
+    raw = parse((probe.local_dir / filename).read_bytes())
   elif probe.hub == "modelscope":
     url = _modelscope_file_url(probe.source, probe.revision or "master", filename)
-    raw = json.loads(
-      _http_get_bytes(url, headers=_modelscope_headers(), timeout=timeout).decode("utf-8")
-    )
+    raw = parse(_http_get_bytes(url, headers=_modelscope_headers(), timeout=timeout))
   else:
     local_path = hf_hub_download(
       repo_id=probe.source, filename=filename, token=resolve_hf_token(), revision=probe.revision
     )
     _ = timeout
-    raw = json.loads(Path(local_path).read_text(encoding="utf-8"))
+    raw = parse(Path(local_path).read_bytes())
   result = raw if isinstance(raw, (dict, list)) else None
   if session is not None:
     session.json_files[cache_key] = copy.deepcopy(result) if result is not None else None
@@ -1073,6 +1072,24 @@ def _select_single_safetensors_file(
   return None
 
 
+def _indexed_members(weight_map: dict[str, str]) -> dict[str, set[str]]:
+  """Check ownership before merging shards can obscure duplicate tensor names."""
+  if not isinstance(weight_map, dict) or not weight_map:
+    raise ValueError("invalid weight_map")
+  members: dict[str, set[str]] = collections.defaultdict(set)
+  for name, shard in weight_map.items():
+    if (
+      not name
+      or not isinstance(shard, str)
+      or Path(shard).name != shard
+      or not shard.endswith(".safetensors")
+      or "\\" in shard
+    ):
+      raise ValueError("invalid Safetensors shard")
+    members[shard].add(name)
+  return members
+
+
 def read_indexed_safetensors(
   index_path: Path,
   *,
@@ -1088,19 +1105,9 @@ def read_indexed_safetensors(
   if index_sha256 is not None and hashlib.sha256(data).hexdigest() != index_sha256:
     raise ValueError("wrong index digest")
   raw_index = read_json_unique(data)
-  weight_map = raw_index.get("weight_map") if isinstance(raw_index, dict) else None
-  if not isinstance(weight_map, dict) or not weight_map:
-    raise ValueError("invalid weight_map")
-  for name, shard in weight_map.items():
-    if (
-      not name
-      or not isinstance(shard, str)
-      or Path(shard).name != shard
-      or not shard.endswith(".safetensors")
-      or "\\" in shard
-    ):
-      raise ValueError("invalid Safetensors shard")
-  shard_names = sorted(set(weight_map.values()))
+  weight_map = raw_index.get("weight_map", {}) if isinstance(raw_index, dict) else {}
+  members = _indexed_members(weight_map)
+  shard_names = sorted(members)
   if shard_digests is not None and set(shard_names) != shard_digests.keys():
     raise ValueError("wrong pinned shard set")
   tensors: dict[str, _RawTensorHeader] = {}
@@ -1120,16 +1127,14 @@ def read_indexed_safetensors(
       shard_tensors, shard_meta = read_local_safetensors_header(
         shard_path, sha256=shard_digests[shard]
       )
-    if any(weight_map.get(name) != shard for name in shard_tensors):
-      raise ValueError(f"tensor outside its indexed shard {shard}")
+    if shard_tensors.keys() != members[shard]:
+      raise ValueError(f"tensor names disagree with indexed shard {shard}")
     tensors.update(shard_tensors)
     if not format_meta and shard_meta:
       format_meta = shard_meta
     parsed_shards += 1
     parsed_shard_names.add(shard)
     files_loaded.append(f"{rel_prefix}{shard}")
-  if any(shard in parsed_shard_names and name not in tensors for name, shard in weight_map.items()):
-    raise ValueError("tensor missing from its indexed shard")
   return _RawSafetensorsData(
     sharded=True,
     num_shards=len(shard_names),
@@ -1199,6 +1204,7 @@ def _fetch_remote_shards(
   probe: RepoProbeResult,
   target_shards: list[str],
   *,
+  members: dict[str, set[str]],
   clean_sub: str = "",
   timeout: float = 20.0,
 ) -> tuple[dict[str, _RawTensorHeader], dict[str, str], set[str]]:
@@ -1235,6 +1241,8 @@ def _fetch_remote_shards(
       except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
         _LOG.debug("Skipping shard header fetch failure for %s: %s", probe.source, exc)
         continue
+      if shard_tensors.keys() != members[shard_name]:
+        raise ValueError(f"tensor names disagree with indexed shard {shard_name}")
       tensors.update(shard_tensors)
       if not format_meta and shard_meta:
         format_meta = shard_meta
@@ -1258,6 +1266,12 @@ def _load_remote_safetensors(
   index_name = _select_index_file(probe.files, clean_sub)
   if index_name is not None:
     rel_index = f"{rel_prefix}{index_name}"
+    raw_index = read_repo_json(probe, rel_index, timeout=timeout)
+    if raw_index is None:
+      return None
+    weight_map = raw_index.get("weight_map", {})
+    members = _indexed_members(weight_map)
+    all_shard_names = sorted(members)
     # The aggregate endpoint serves main only, even if discovery resolved a commit.
     if (
       api is not None
@@ -1266,46 +1280,34 @@ def _load_remote_safetensors(
       and index_name == "model.safetensors.index.json"
     ):
       try:
-        repo_meta = api.get_sharded_safetensors_metadata(
-          probe.source, timeout=timeout
-        )
+        repo_meta = api.get_sharded_safetensors_metadata(probe.source, timeout=timeout)
+      except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
+        _LOG.debug("Falling back to individual shard headers for %s (%s)", probe.source, exc)
+      else:
+        # The Hub synthesizes its weight_map from the headers, so compare to the index.
+        if repo_meta.files_metadata.keys() != members.keys():
+          raise ValueError("header set disagrees with indexed shards")
         tensors: dict[str, _RawTensorHeader] = {}
         format_meta: dict[str, str] = {}
         for shard_name, file_meta in repo_meta.files_metadata.items():
-          shard_tensors, shard_meta = _convert_hf_file_metadata(
-            shard_name, file_meta
-          )
+          shard_tensors, shard_meta = _convert_hf_file_metadata(shard_name, file_meta)
+          if shard_tensors.keys() != members[shard_name]:
+            raise ValueError(f"tensor names disagree with indexed shard {shard_name}")
           tensors.update(shard_tensors)
           if not format_meta and shard_meta:
             format_meta = shard_meta
-        shard_names = sorted(set(repo_meta.files_metadata.keys()))
         return _RawSafetensorsData(
           sharded=True,
-          num_shards=len(shard_names),
-          parsed_shards=len(shard_names),
-          all_shards_parsed=bool(shard_names),
-          weight_map=dict(repo_meta.weight_map),
+          num_shards=len(members),
+          parsed_shards=len(members),
+          all_shards_parsed=True,
+          weight_map=weight_map,
           tensors=tensors,
-          index_total_size=_parse_index_total_size(repo_meta.metadata),
+          index_total_size=_parse_index_total_size(raw_index.get("metadata")),
           format_metadata=format_meta,
           files_loaded=[rel_index],
-          parsed_shard_names=set(shard_names),
+          parsed_shard_names=set(members),
         )
-      except (HfHubHTTPError, SafetensorsParsingError, OSError, ValueError) as exc:
-        _LOG.debug(
-          "Single-request sharded safetensors metadata unavailable for %s (%s); falling back to index.json",
-          probe.source,
-          exc,
-        )
-
-    # Fallback (and subdirectory path): fetch index.json and HTTP-Range-read needed shards.
-    raw_index = read_repo_json(probe, rel_index, timeout=timeout)
-    if raw_index is None:
-      return None
-    weight_map = {
-      str(k): str(v) for k, v in (raw_index.get("weight_map") or {}).items()
-    }
-    all_shard_names = sorted(set(weight_map.values()))
     if all_shards or len(all_shard_names) <= 8:
       target_shards = all_shard_names
     else:
@@ -1316,7 +1318,7 @@ def _load_remote_safetensors(
       target_shards = sorted(needed)
 
     tensors, format_meta, parsed_names = _fetch_remote_shards(
-      probe, target_shards, clean_sub=clean_sub, timeout=timeout
+      probe, target_shards, members=members, clean_sub=clean_sub, timeout=timeout
     )
     return _RawSafetensorsData(
       sharded=True,
@@ -1943,7 +1945,11 @@ def _load_safetensors_raw(
     missing_shards = sorted(needed_shards - already_parsed)
     if missing_shards:
       new_tensors, new_meta, new_names = _fetch_remote_shards(
-        probe, missing_shards, clean_sub=clean_sub, timeout=timeout
+        probe,
+        missing_shards,
+        members=_indexed_members(cached.weight_map),
+        clean_sub=clean_sub,
+        timeout=timeout,
       )
       cached.tensors.update(new_tensors)
       if not cached.format_metadata and new_meta:

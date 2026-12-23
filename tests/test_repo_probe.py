@@ -107,6 +107,97 @@ def test_hub_request_binds_config_and_headers_to_one_commit(tmp_path, monkeypatc
       assert probe_repository(tmp_path).revision is None
 
 
+@pytest.mark.parametrize("aggregate", [False, True])
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "swapped", "extra", "duplicate_index"])
+def test_remote_index_owns_each_observed_tensor(tmp_path, monkeypatch, aggregate, fault):
+  from types import SimpleNamespace
+
+  from llm_dag_tracer import repo_probe as rp
+
+  index = tmp_path / "model.safetensors.index.json"
+  weights = {"a": "one.safetensors", "b": "two.safetensors"}
+  index.write_text(json.dumps({"weight_map": weights}))
+  probe = rp.RepoProbeResult(
+    "transformers",
+    "org/model",
+    False,
+    None,
+    frozenset([index.name, *weights.values()]),
+    revision=None if aggregate else "a" * 40,
+  )
+  headers = {"one.safetensors": ["a"], "two.safetensors": ["b"]}
+
+  class Api:
+    def parse_safetensors_file_metadata(self, repo, shard, **kwargs):
+      names = headers[shard]
+      tensors = {
+        name: SimpleNamespace(dtype="F32", shape=[1], data_offsets=(4 * i, 4 * i + 4))
+        for i, name in enumerate(names)
+      }
+      return SimpleNamespace(metadata={}, tensors=tensors)
+
+    def get_sharded_safetensors_metadata(self, repo, **kwargs):
+      files = {s: self.parse_safetensors_file_metadata(repo, s) for s in headers}
+      derived = {k: s for s, keys in headers.items() for k in keys}
+      return SimpleNamespace(metadata={}, files_metadata=files, weight_map=derived)
+
+  monkeypatch.setattr(rp, "HfApi", lambda **kw: Api())
+  monkeypatch.setattr(rp, "hf_hub_download", lambda **kw: str(index))
+
+  def load():
+    return rp._load_safetensors_raw(probe, candidate_keys=set(), all_shards=True)
+
+  valid = load()
+  assert valid is not None and valid.all_shards_parsed and valid.tensors.keys() == weights.keys()
+  if fault == "duplicate_index":
+    index.write_text(
+      '{"weight_map":{"a":"bad.safetensors","a":"one.safetensors","b":"two.safetensors"}}'
+    )
+  elif fault == "swapped":
+    headers["one.safetensors"], headers["two.safetensors"] = ["b"], ["a"]
+  else:
+    headers["two.safetensors"] = {"missing": [], "duplicate": ["a", "b"], "extra": ["b", "c"]}[
+      fault
+    ]
+  with pytest.raises(ValueError, match="shard|duplicate"):
+    load()
+
+
+def test_cached_shards_reject_duplicate_without_poisoning_retry(tmp_path, monkeypatch):
+  from llm_dag_tracer import repo_probe as rp
+
+  index = tmp_path / "model.safetensors.index.json"
+  index.write_text('{"weight_map":{"w":"one.safetensors","v":"two.safetensors"}}')
+  probe = rp.RepoProbeResult(
+    "transformers", "org/model", False, None, frozenset([index.name]), hub="modelscope"
+  )
+  monkeypatch.setattr(rp, "_http_get_bytes", lambda *a, **kw: index.read_bytes())
+  specs = {"w": ("F32", [1], 4)}
+  _write_fake_safetensors(tmp_path / "one.safetensors", specs)
+  monkeypatch.setattr(
+    rp,
+    "_read_modelscope_safetensors_header",
+    lambda repo, rev, file, **kw: read_local_safetensors_header(tmp_path / file),
+  )
+  with rp.repo_session_scope():
+
+    def load():
+      return rp._load_safetensors_raw(probe, candidate_keys=set(), all_shards=True)
+
+    partial = load()
+    assert partial is not None and partial.parsed_shards == 1 and not partial.all_shards_parsed
+    other = tmp_path / "two.safetensors"
+    _write_fake_safetensors(other, specs)
+    with pytest.raises(ValueError, match="shard"):
+      load()
+    assert partial.tensors["w"].shard == "one.safetensors"
+    _write_fake_safetensors(other, {"v": ("F32", [1], 4)})
+    complete = load()
+    assert (
+      complete is not None and complete.all_shards_parsed and set(complete.tensors) == {"w", "v"}
+    )
+
+
 def test_classify_repo_kinds_and_diffusers_components(tmp_path: Path) -> None:
   assert classify_repo_files({"config.json", "model.safetensors"}) == "transformers"
   assert classify_repo_files({"adapter_config.json", "adapter_model.safetensors"}) == "peft_adapter"
@@ -182,11 +273,13 @@ def test_packed_and_transposed_checkpoint_layouts_are_scoped(tmp_path: Path) -> 
     "q_proj.qweight": ("I32", [4, 32], 512),
   })
   audit, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
+  assert audit is not None and audit.coverage is not None
   assert audit.fused_or_packed_traced_weights == 2
   assert audit.coverage.unverified_layout == 2
   assert not audit.missing_traced_weights
   ir.model.model_type = "qwen3_moe"
   audit, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
+  assert audit is not None
   assert audit.missing_traced_weights == [key]
 
 
@@ -231,6 +324,7 @@ def test_single_file_safetensors_audit_tied_lm_head_and_mixed_dtype(tmp_path: Pa
   assert audit.missing_traced_weights == []
   assert audit.tied_traced_weights == 1
   assert audit.lm_head_tied is True
+  assert audit.coverage is not None
   assert audit.coverage.verified_params == ir.summary.traced_param_count
   assert any(n.startswith("model.layers.3.") for n in audit.coverage.missing)
   head = next(w for w in ir.weights if w.fqn == "lm_head.weight")
@@ -240,6 +334,7 @@ def test_single_file_safetensors_audit_tied_lm_head_and_mixed_dtype(tmp_path: Pa
   specs["lm_head.weight"] = embedding
   _write_fake_safetensors(sf_path, specs)
   reverse, _ = load_safetensors_audit(probe_repository(tmp_path), ir)
+  assert reverse is not None
   assert reverse.tied_traced_weights == 1
   assert not reverse.missing_traced_weights
   assert audit.total_bytes == sum(v[2] for v in specs.values())
@@ -536,8 +631,8 @@ def test_seq2seq_shared_decoder_embed_tokens_tied_audit(tmp_path: Path) -> None:
     num_layers=3,
     num_decoder_layers=3,
     num_heads=4,
-    tie_word_embeddings=True,
   )
+  assert cfg.tie_word_embeddings
   tied_fqns = {
     "encoder.embed_tokens.weight",
     "decoder.embed_tokens.weight",
@@ -1524,13 +1619,15 @@ def test_header_offsets_and_shard_integrity(tmp_path: Path):
     with pytest.raises(ValueError, match="shard"):
       _load_local_safetensors(probe_repository(tmp_path))
   index.write_text(json.dumps({"weight_map": {"w": f.name, "v": "other.safetensors"}}))
-  assert not _load_local_safetensors(probe_repository(tmp_path)).all_shards_parsed
+  partial = _load_local_safetensors(probe_repository(tmp_path))
+  assert partial is not None and not partial.all_shards_parsed
   other = tmp_path / "other.safetensors"
   _write_fake_safetensors(other, {"w": ("F16", [1], 2)})
   with pytest.raises(ValueError, match="shard"):
     _load_local_safetensors(probe_repository(tmp_path))
   _write_fake_safetensors(other, {"v": ("F16", [1], 2)})
-  assert _load_local_safetensors(probe_repository(tmp_path)).all_shards_parsed
+  complete = _load_local_safetensors(probe_repository(tmp_path))
+  assert complete is not None and complete.all_shards_parsed
   index.write_text('{"weight_map":{"w":"part.safetensors","w":"other.safetensors"}}')
   with pytest.raises(ValueError, match="duplicate"):
     _load_local_safetensors(probe_repository(tmp_path))

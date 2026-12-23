@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth. The active
-plan starts at [P53](#p53--bind-evidence-to-one-repository-revision).
+plan starts at [P57](#p57--audit-generative-model-declarations).
 
 ## v0.1: Core Meta-Tracer, Graph IR & Model Explorer Export (Completed)
 
@@ -1061,6 +1061,89 @@ seen on real traces and check folded versus full-depth totals. Retain
 separate downstream tracking for the 61 Atlas groups. Classic-only loaders,
 protocol changes for a single consumer and registry publication are outside
 this plan.
+
+## P57 — Audit generative model declarations
+
+**Progress** — **0/2 engine tasks complete** (T265–T266).
+
+### Design for the current version
+
+On both P56 builds a DeepSeek-V3 config with 256 routed experts and an
+unrelated `num_experts=8` reported eight. Qwen3 MoE and Mixtral also lost
+conflicting counts during normalization. A Qwen3 model accepted eight query
+heads and three KV heads at preparation. Qwen3-Next accepted eight value
+heads for three key heads. A zero attention interval raised a division error.
+
+Use the existing raw declaration check, effective folding checks and field
+source map. Resolve the selected official child before comparing aliases.
+Use the public verifier against the raw input and independent full-depth
+meta modules. Keep these checks scoped to the paths the model executes.
+No new registry, dependency or protocol version is needed. For each step
+run focused controls on both builds and record the scope of wider replays.
+Keep the P56 negative evidence controls and the separate Atlas backlog.
+
+- [ ] **T265** *(TODO)* Resolve routed expert counts and Top-K against the official configuration class before normalization. Detect conflicting aliases, ignore unrelated keys, and verify declared, nested, effective and default sources against router shapes.
+- [ ] **T266** *(TODO)* Check the head ratios used by grouped attention and gated linear attention. Validate the active schedule, positive dimensions and derived interval before folding. Exercise MHA, MQA, GQA, mixed and inactive branches in both environments.
+
+## P58 — Reconcile full-depth inventories
+
+**Progress** — **0/1 engine tasks complete** (T267).
+
+- [ ] **T267** *(TODO)* T265. Compare a nonuniform sparse schedule with the official full stack by tensor name, shape, dtype, ownership and buffer persistence. Test one expert, dense exceptions and misleading schedule fields. Preserve shared embedding controls.
+
+## P59 — Verify sparse routing and hybrid state
+
+**Progress** — **0/1 engine tasks complete** (T268).
+
+- [ ] **T268** *(TODO)* T266, T267. Check DeepSeek group selection and MLA widths against the actual router and KV geometry. Check a mixed linear and full attention stack at two cache lengths. Reject incorrect routing and state shapes even at equal element counts.
+
+## P60 — Verify multimodal parent connections
+
+**Progress** — **0/1 engine tasks complete** (T269).
+
+- [ ] **T269** *(TODO)* T267. Compare visual and audio injection with the official parent on pinned VL and Omni inputs. Verify the relevant projector, replacement and downstream text path. Reject same-width substitutions and keep uncovered branches explicit.
+
+## P61 — Bind checkpoint and config evidence
+
+**Progress** — **0/1 engine tasks complete** (T270).
+
+- [ ] **T270** *(TODO)* T265. Inventory local immutable snapshot metadata. Test a same-revision configuration and header pair and reject mixed commits or missing evidence. Report authenticated real samples separately from controlled transport tests. Keep weight payloads out of scope.
+
+## P62 — Measure missing arithmetic and cache work
+
+**Progress** — **0/1 engine tasks complete** (T271).
+
+- [ ] **T271** *(TODO)* T268. Rank unmeasured arithmetic in the original cohort and verify the leading supported case against a CPU reference. Compare folded and full-depth work, separating MACs, other arithmetic and cache storage. Preserve partial coverage for unsupported operations.
+
+## P63 — Expand diffusion and generation checks
+
+**Progress** — **0/1 engine tasks complete** (T272).
+
+- [ ] **T272** *(TODO)* T269. Compare official image, video and audio generation components with unfolded references. Vary frames, resolution or duration and test a damaged conditioning path for each supported scope.
+
+## P64 — Verify action generation
+
+**Progress** — **0/1 engine tasks complete** (T273).
+
+- [ ] **T273** *(TODO)* T272. Exercise an offline supported VLA with independently checked action horizon, output width and context. Test a changed projection and an unsupported action component.
+
+## P65 — Broaden the pinned cohort
+
+**Progress** — **0/1 engine tasks complete** (T274).
+
+- [ ] **T274** *(TODO)* T271–T273. Count distinct revision-pinned public generative configurations by architecture and task. Work toward 100 configs in batches, retaining every missing, failed, unsupported or skipped sample in the denominator. Keep synthetic fixtures separate.
+
+## P66 — Measure mutation detection
+
+**Progress** — **0/1 engine tasks complete** (T275).
+
+- [ ] **T275** *(TODO)* T274. Quantify missed mutations and false alarms by field and family. Include unchanged, absent, swapped and equal-size substitutions. Exclude inapplicable checks explicitly.
+
+## P67 — Qualify both readers and framework builds
+
+**Progress** — **0/1 engine tasks complete** (T276).
+
+- [ ] **T276** *(TODO)* T275. Replay the original cohort and additions in both environments. Verify native and Python readers, document per-field differences and remaining gaps, and check old documents. No publication.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

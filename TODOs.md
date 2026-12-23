@@ -1117,9 +1117,9 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 
 ## P63 — Expand diffusion and generation checks
 
-**Progress** — **0/1 engine tasks complete** (T272).
+**Progress** — **1/1 engine tasks complete** (T272).
 
-- [ ] **T272** *(TODO)* T269. Compare official image, video and audio generation components with unfolded references. Vary frames, resolution or duration and test a damaged conditioning path for each supported scope.
+- [x] **T272** *(DONE)* T269. Compare official image, video and audio generation components with unfolded references. Vary frames, resolution or duration and test a damaged conditioning path for each supported scope. — Six Diffusers geometry cases matched unfolded work and independent full-depth parameters on each build. Swapped attention ports and chained K/V projections failed in all six. Both builds passed 38 tests and Pyright. [Scope](calibration/verification.md#diffusion-conditioning-after-p62).
 
 ## P64 — Verify action generation
 

@@ -859,6 +859,36 @@ partial numeric matches and ambiguous labels as invalid evidence.
 | A39 | DONE | A38. Verify score labels, headers and settings against the archived tables and bilingual mentions. Require agreement with the detailed code results. Never copy a source condition into the card. — All 14 numbers agreed. Two appendix tables confirmed the English and Code means. Code v1 and nDCG@10 were verified on the paper side. All eight altered table controls failed and 99 tests passed. |
 | A40 | DONE | A39. Report per-reference differences, validate score types and ranges, and test comparable, conflicting, incomplete and unrelated evidence. Replay both framework builds and verify localized failures. — Both builds agreed on 1,963 statuses and passed 706 checks each. Four metadata regressions failed locally. All 101 tests passed. The 14 mentions lack splits and the English Whisper metric differs in scope. No score was promoted. |
 
+## P46 — Keep public Model Evidence consumers compatible across v1
+
+**Progress** — **0/4 engine tasks complete** (T247–T250).
+
+### Design for the current version
+
+In the Qwen3-8B example an extra subtotal of 100 makes native validation
+fail. Subtracting 100 from an existing bucket can then hide a real deficit.
+Count only the nine required v1 buckets. Keep exact integer and conservation
+checks for those buckets. A new optional measurement cannot redefine a total.
+
+Moving the width evidence up one level is valid but turns a match into
+unknown in Python. Omitting the optional architecture block raises a key
+error. Use the closest covering observation only for a present value.
+Retain field-specific gaps, conflicts and strict requirements. A valid
+report can lack the measurements required for a particular query.
+
+The two decode examples disagree on missing parameters and neither
+reports the revision warning or the MAC convention. Keep their existing
+keys. Show what the report actually records alongside the selected
+measurement. Compare both programs on identical validated inputs from
+the checked-in 1.0 sample and fresh 1.1 exports. Exercise synthetic minor
+extensions and reject malformed inputs at the native validation boundary.
+Keep GraphIR, the 1.1.0 exporter, the wire schema and site policy unchanged.
+
+- [ ] **T247** *(TODO)* Restrict native parameter conservation to the v1 buckets. Accept additive subtotals, reject compensated deficits and retain exact counts.
+- [ ] **T248** *(TODO)* Resolve inherited configuration evidence and handle omitted measurements. Test the nearest source, explicit states and strict versus exploratory verification.
+- [ ] **T249** *(TODO)* Align the standalone Python and Rust decode examples on optional inventories, required width, source identity, diagnostics and FLOP conventions. Preserve large counters.
+- [ ] **T250** *(TODO)* Exercise the examples and native validator together in CI. Document and replay a third-party workflow across both framework builds, old reports, minor extensions and invalid inputs.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).

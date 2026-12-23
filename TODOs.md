@@ -1,8 +1,9 @@
 # TODOs: llm-dag-tracer
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
-generative model verification, then completeness and breadth. [P57](#p57--audit-generative-model-declarations)
-through P67 completed 12/12 tasks. The [first expansion](calibration/verification.md#generative-cohort-first-expansion)
+generative model verification, then completeness and breadth. Follow
+[P68](#p68--diagnose-the-five-unavailable-snapshots) through P77 (T277–T287).
+The [first expansion](calibration/verification.md#generative-cohort-first-expansion)
 reached 44/100 non-gated generative candidates. Five of 20 additional
 cases remain unavailable for verification, including one gated repository.
 
@@ -1146,6 +1147,84 @@ Keep the P56 negative evidence controls and the separate Atlas backlog.
 **Progress** — **1/1 engine tasks complete** (T276).
 
 - [x] **T276** *(DONE)* T275. Replay the original cohort and additions in both environments. Verify native and Python readers, document per-field differences and remaining gaps, and check old documents. No publication. — Both builds passed 595 Python and 84 Rust CLI tests, with 19 reviewed Python warnings. Each validated 47 documents and reproduced all 32 P62 reports. The same ten measurement differences remain. [Results and limitations](calibration/verification.md#p67-reader-comparison).
+
+## P68 — Diagnose the five unavailable snapshots
+
+**Progress** — **0/1 engine tasks complete** (T277).
+
+### Design for the current version
+
+[P67](calibration/verification.md#p67-reader-comparison) left five inputs
+unverified, zero matching native checkpoints in the cache and 30 additional
+traces with partial compute. The first batch covers 44 eligible inputs
+toward 100. The nine-field comparator cannot certify all architecture
+semantics. Keep the current GraphIR and Model Evidence formats, offline
+defaults and separate consumer. Do not add classic-network special cases.
+
+For P68–P77 use the existing replay, verifier and official unmodified
+implementations. Validate each change on both builds with clean, damaged
+and missing evidence. Record the commands, scope, identities and failures in
+[verification](calibration/verification.md). Use public, immutable metadata
+only for new captures. Never load payloads or run remote code. If a source
+is unavailable, leave its acceptance criterion open and continue independent
+checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
+
+- [ ] **T277** *(TODO)* P67. Reproduce all five exclusions in the 20-pin batch against direct official config loading. Distinguish access, missing mappings, upstream rejection and tracer failures. Retain the original input, nonzero failure status and all successful reports.
+
+## P69 — Check real checkpoint metadata
+
+**Progress** — **0/1 engine tasks complete** (T278).
+
+- [ ] **T278** *(TODO)* T270. Capture at least one real public native generative config and complete Safetensors header at one commit. Compare names, shapes, storage and shared weights with an independent full meta model. Exercise strict verification in both modes, mixed revisions, missing evidence and a wrong shape. Make the metadata replayable offline.
+
+## P70 — Audit routed and recurrent parameters
+
+**Progress** — **0/2 engine tasks complete** (T279–T280).
+
+- [ ] **T279** *(TODO)* T268. Check routed, shared and dense parameter counts per token in MoE with MLA against official full-depth tensors. Vary Top-K and check an invalid declaration. Keep logical active counts distinct from physical storage.
+- [ ] **T280** *(TODO)* T279. Compare SSM and hybrid full-depth inventories, state dimensions and active counts with official modules. Include uneven layer schedules and invalidate a damaged state or unsupported inference.
+
+## P71 — Reconcile multimodal parents
+
+**Progress** — **0/1 engine tasks complete** (T281).
+
+- [ ] **T281** *(TODO)* T269. Verify VLM and Omni parent totals against unique official parameters, including connectors, tied embeddings and task heads. Check equal-width path substitutions and missing projection evidence. Report the actual parent scope.
+
+## P72 — Extend semantic mutation coverage
+
+**Progress** — **0/1 engine tasks complete** (T282).
+
+- [ ] **T282** *(TODO)* T275. Add architecture-specific mutations beyond the nine dimensions. Report denominators, false positives and missed changes for applicable, absent and conflicting declarations without weakening existing thresholds.
+
+## P73 — Reach 100 generative candidates
+
+**Progress** — **0/1 engine tasks complete** (T283).
+
+- [ ] **T283** *(TODO)* T277. Pin 56 more distinct eligible public generative configs. Deduplicate against the first 44, verify commit and digest, replay in both environments and report failures and exclusions separately by task and family.
+
+## P74 — Verify compute and cache scaling
+
+**Progress** — **0/1 engine tasks complete** (T284).
+
+- [ ] **T284** *(TODO)* T280. Compare prefill and decode at multiple sequence and cache lengths with independent operator formulas and official state sizes. Separate MACs, scalar work, cache storage and unknown operations. Detect a corrupted measurement.
+
+## P75 — Expand real generation pipelines
+
+**Progress** — **0/1 engine tasks complete** (T285).
+
+- [ ] **T285** *(TODO)* T272–T273. Add revision-pinned image, video, audio generation and VLA configs. Check input geometry, conditioning, outputs and parameter totals against official components. Retain unavailable tasks and distinguish component from pipeline coverage.
+
+## P76 — Resolve existing quality diagnostics
+
+**Progress** — **0/1 engine tasks complete** (T286).
+
+- [ ] **T286** *(TODO)* P67. Reproduce the 60 LeRobot type diagnostics, 19 formatting findings and 19 reviewed warnings. Fix actionable causes without blanket suppression, check optional dependencies and document any upstream remainder.
+
+## P77 — Qualify the integrated candidate
+
+**Progress** — **0/1 engine tasks complete** (T287).
+
+- [ ] **T287** *(TODO)* T277–T286. Run both Python and native suites, old and new evidence readers, drift and mutation checks. Publish local accuracy and coverage denominators, version differences and open blockers. No merge, push, tag or release.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -1323,9 +1323,9 @@ Record commands and measurements in [verification](calibration/verification.md).
 
 ## P86 — Verify expert dimensions against raw configs
 
-**Progress** — **0/1 engine tasks complete** (T296).
+**Progress** — **1/1 engine tasks complete** (T296).
 
-- [ ] **T296** *(TODO)* T295. Independently compare the consumed width and shared count declarations and derived totals. Test missing, altered, invalid and irrelevant keys. Keep dense Granite separate. Recalculate and enforce both mutation baselines and the exact unavailable sets.
+- [x] **T296** *(DONE)* T295. Independently compare the consumed width and shared count declarations and derived totals. Test missing, altered, invalid and irrelevant keys. Keep dense Granite separate. Recalculate and enforce both mutation baselines and the exact unavailable sets. — Both builds passed 156 tests. The gates rejected four and nine missing measurements in P83 and passed 458 and 592 comparable fields on the new reports.
 
 ## P87 — Check full-depth parameters on every successful pin
 

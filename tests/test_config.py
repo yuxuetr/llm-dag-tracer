@@ -713,6 +713,53 @@ def test_nested_vision_audio_and_gqa_scopes() -> None:
   assert audio.metadata.config_sources["hidden_size"] == "declared:audio_config.d_model"
 
 
+@pytest.mark.parametrize(
+  "key,value",
+  [
+    ("n_group", 0),
+    ("n_group", 3),
+    ("n_group", 8),
+    ("topk_group", 0),
+    ("topk_group", 3),
+    ("num_experts_per_tok", 5),
+    ("n_shared_experts", 0),
+    ("moe_intermediate_size", 0),
+    ("kv_lora_rank", 0),
+    ("q_lora_rank", 0),
+    ("qk_nope_head_dim", -1),
+    ("qk_rope_head_dim", 7),
+    ("v_head_dim", 0),
+  ],
+)
+def test_deepseek_group_capacity_and_mla_dimensions(key, value):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.DeepseekV3Config(n_routed_experts=8, n_group=2, topk_group=1, num_experts_per_tok=4)
+  setattr(cfg, key, value)
+  for fold in (False, True):
+    with pytest.raises(ValueError, match=key):
+      plan_layer_folding(cfg, fold)
+
+
+def test_deepseek_group_limit_matches_router_selection():
+  from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3TopkRouter
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.DeepseekV3Config(
+    hidden_size=8, n_routed_experts=8, n_group=2, topk_group=1, num_experts_per_tok=4
+  )
+  router = DeepseekV3TopkRouter(cfg)
+  with torch.no_grad():
+    router.weight.copy_(torch.eye(8))
+    _, _, indices = router(torch.arange(8.0)[None])
+  assert set(indices.flatten().tolist()) == {4, 5, 6, 7}
+  plan_layer_folding(cfg)
+  cfg.first_k_dense_replace = cfg.num_hidden_layers
+  cfg.n_group = 8
+  assert all(m.archetype.endswith("|dense") for m in plan_layer_folding(cfg)[1].mappings)
+
+
 def test_mla_uses_full_query_width_and_preserves_compressed_cache() -> None:
   prep = prepare_meta_model(tf.DeepseekV3Config(), mode="decode", cache_len=4)
   query = prep.wrapper.get_parameter("m.model.layers.0.self_attn.q_b_proj.weight")

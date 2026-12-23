@@ -927,6 +927,57 @@ impl GraphIr {
     Ok(serde_json::to_string(self)?)
   }
 
+  fn validate_decode_states(&self) -> Result<(), TracerError> {
+    let mut present = HashMap::new();
+    for output in &self.outputs {
+      if let Some(slot) = output.name.strip_prefix("present_")
+        && present.insert(slot, output).is_some()
+      {
+        return Err(TracerError::IntegrityViolation(format!(
+          "duplicate {}",
+          output.name
+        )));
+      }
+    }
+    // Older input-only graphs have no present states to compare.
+    if present.is_empty() {
+      return Ok(());
+    }
+    for input in &self.inputs {
+      let Some(slot) = input.name.strip_prefix("past_") else {
+        continue;
+      };
+      let fixed = slot.starts_with("conv_") || slot.starts_with("recurrent_");
+      let mla = slot.starts_with("kv_latent_") || slot.starts_with("k_rope_");
+      if !fixed && !mla && !slot.starts_with("key_") && !slot.starts_with("value_") {
+        continue;
+      }
+      let output = present.remove(slot).ok_or_else(|| {
+        TracerError::IntegrityViolation(format!("missing present state for {}", input.name))
+      })?;
+      // A sliding window can saturate. Only the token axis may change.
+      let axes_match = if fixed {
+        input.shape == output.shape
+      } else {
+        matches!((input.shape.as_slice(), output.shape.as_slice()),
+          ([b, h, t, w], [ob, oh, ot, ow]) if b == ob && h == oh && w == ow
+            && (!mla || (*h == 1 && t.checked_add(1) == Some(*ot))))
+      };
+      if !axes_match || input.dtype != output.dtype {
+        return Err(TracerError::IntegrityViolation(format!(
+          "cache state mismatch between {} and {}",
+          input.name, output.name
+        )));
+      }
+    }
+    if let Some(slot) = present.keys().min() {
+      return Err(TracerError::IntegrityViolation(format!(
+        "missing past_{slot}"
+      )));
+    }
+    Ok(())
+  }
+
   /// Verifies structural DAG, port, tensor-shape, weight-reference, and summary invariants.
   pub fn validate_invariants(&self) -> Result<(), TracerError> {
     if self.schema_version != SCHEMA_VERSION {
@@ -1131,6 +1182,9 @@ impl GraphIr {
       )));
     }
 
+    if self.trace.mode == TraceMode::Decode && self.summary.kv_cache.is_some() {
+      self.validate_decode_states()?;
+    }
     if let Some(kv) = &self.summary.kv_cache
       && !kv.per_layer_elems_per_token.is_empty()
     {

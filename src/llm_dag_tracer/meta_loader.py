@@ -1283,6 +1283,40 @@ def _get_num_experts_per_tok(config: PretrainedConfig) -> int | None:
   return None
 
 
+def _check_deepseek_v3(config: PretrainedConfig, depth: int) -> None:
+  def dimension(name: str, minimum: int = 1) -> int:
+    value = _safe_cfg_int(config, name)
+    if value is None or value < minimum:
+      raise ValueError(f"Invalid DeepSeek-V3 {name}={getattr(config, name, None)!r}.")
+    return value
+
+  dimension("kv_lora_rank")
+  if config.q_lora_rank is not None:
+    dimension("q_lora_rank")
+  dimension("v_head_dim")
+  dimension("qk_nope_head_dim", 0)
+  if dimension("qk_rope_head_dim") % 2:
+    raise ValueError("DeepSeek-V3 qk_rope_head_dim must contain complete rotary pairs.")
+  if dimension("first_k_dense_replace", 0) >= depth:
+    return
+
+  dimension("moe_intermediate_size")
+  dimension("n_shared_experts")
+  experts = dimension("n_routed_experts")
+  groups = dimension("n_group")
+  selected = dimension("topk_group")
+  # The upstream router sums the best two scores per group, then masks
+  # all experts outside the selected groups before the final Top-K.
+  if experts % groups or experts // groups < 2:
+    raise ValueError(
+      f"n_group={groups} must split {experts} experts evenly with at least two each."
+    )
+  if selected > groups:
+    raise ValueError(f"topk_group={selected} exceeds n_group={groups}.")
+  if dimension("num_experts_per_tok") > selected * (experts // groups):
+    raise ValueError("num_experts_per_tok exceeds the selected groups' capacity.")
+
+
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
   model_type = str(_safe_cfg_getattr(config, "model_type", ""))
   # Standard T5/mT5/LongT5/Pop2Piano instantiate relative_attention_bias exclusively on block 0.
@@ -1377,6 +1411,8 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
 
 
 def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
+  if getattr(config, "model_type", None) == "deepseek_v3":
+    return "dense" if idx < config.first_k_dense_replace else "moe"
   if getattr(config, "model_type", None) in _QWEN_SPARSE_STEPS:
     # These decoders instantiate a router even for one expert. Other families'
     # schedule keys can survive deserialization but never select a Qwen block.
@@ -1510,6 +1546,8 @@ def plan_layer_folding(
   else:
     num_layers = _get_num_layers(config)
   # Reject inconsistent original schedules before a representative can hide the error.
+  if getattr(config, "model_type", None) == "deepseek_v3":
+    _check_deepseek_v3(config, num_layers)
   if layer_attr is None:
     schedule = _safe_cfg_getattr(config, "layer_types")
     if isinstance(schedule, (list, tuple)) and num_layers and len(schedule) != num_layers:

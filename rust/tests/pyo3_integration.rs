@@ -569,6 +569,16 @@ fn deepseek_v3_mla_decode_and_fp8_quantization_over_pyo3() {
     .expect("past_k_rope_0");
   assert_eq!(past_latent.shape, vec![1, 1, 32, 64]);
   assert_eq!(past_rope.shape, vec![1, 1, 32, 32]);
+  ir.validate_invariants().expect("valid MLA cache");
+  let mut wrong = ir.clone();
+  for input in &mut wrong.inputs {
+    match input.name.as_str() {
+      "past_kv_latent_0" => input.shape[3] = 32,
+      "past_k_rope_0" => input.shape[3] = 64,
+      _ => {}
+    }
+  }
+  assert!(wrong.validate_invariants().is_err());
 }
 
 #[test]
@@ -639,6 +649,20 @@ fn qwen3_5_hybrid_linear_attention_decode_over_pyo3() {
   assert_eq!(rec.shape, vec![1, 4, 32, 32]);
   assert_eq!(rec.dtype, "float32");
   assert_eq!(kv.shape, vec![1, 2, 64, 64]);
+  ir.validate_invariants().expect("valid hybrid cache");
+  for name in ["past_conv_0", "past_recurrent_0", "past_key_1"] {
+    let mut wrong = ir.clone();
+    let input = wrong.inputs.iter_mut().find(|t| t.name == name).unwrap();
+    let last = input.shape.len() - 1;
+    input.shape.swap(1, last);
+    let error = wrong
+      .validate_invariants()
+      .expect_err("permuted cache axes");
+    assert!(error.to_string().contains(name), "{error}");
+  }
+  let mut missing = ir.clone();
+  missing.outputs.retain(|t| t.name != "present_recurrent_0");
+  assert!(missing.validate_invariants().is_err());
 }
 
 #[test]

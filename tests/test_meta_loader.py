@@ -79,6 +79,8 @@ def test_moe_dense_hybrid_folding_preserves_exact_param_count() -> None:
     v_head_dim=64,
     qk_nope_head_dim=32,
     n_routed_experts=8,
+    n_group=2,
+    topk_group=1,
     num_experts_per_tok=2,
     n_shared_experts=1,
     vocab_size=1024,

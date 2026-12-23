@@ -1205,9 +1205,9 @@ checks. P68–P71 take precedence over breadth. P76 is isolated maintenance.
 
 ## P74 — Verify compute and cache scaling
 
-**Progress** — **0/1 engine tasks complete** (T284).
+**Progress** — **1/1 engine tasks complete** (T284).
 
-- [ ] **T284** *(TODO)* T280. Compare prefill and decode at multiple sequence and cache lengths with independent operator formulas and official state sizes. Separate MACs, scalar work, cache storage and unknown operations. Detect a corrupted measurement.
+- [x] **T284** *(DONE)* T280. Compare prefill and decode at multiple sequence and cache lengths with independent operator formulas and official state sizes. Separate MACs, scalar work, cache storage and unknown operations. Detect a corrupted measurement. — Each build passed 156 tests. Four Qwen3 cases matched independent MACs and official cache sizes. Grouped attention reproduced both P69 activation totals offline. [Results](calibration/verification.md#p74-attention-and-cache-scaling).
 
 ## P75 — Expand real generation pipelines
 

@@ -37,5 +37,28 @@
       "model-00003-of-00004.safetensors": "a98321973e6376a26f94b6b6441518ebf185cd645136886bf737f4b8faae56e9",
       "model-00004-of-00004.safetensors": "643d69020fc4c65f0b48bbe324bfae50e419076b2bc4ac1357e270fe41d516b9"
     }
+  },
+  "microsoft/Phi-3.5-MoE-instruct": {
+    "revision": "43688451b462a3351d8580625ebe1931adb3986d",
+    "sha256": "fee8fc7ca164fbf1c4b82e307f6c06280f1d0d2ce4ce6d023544d454d59bf5fa",
+    "shards": {
+      "model-00001-of-00017.safetensors": "53c27f47cfdd50f8587b70aee429a3aa6e49fddaaae3e1f8d2c5373452ab1850",
+      "model-00002-of-00017.safetensors": "af6d77e080526d651c044648a5e0b1c3eb322f44eca74bfde48471236277ed1f",
+      "model-00003-of-00017.safetensors": "77db4fbd71844ce872c0a7415205df744184225fa34a143d1ad31822ea82f9fa",
+      "model-00004-of-00017.safetensors": "4aee3f1fd60c4ffae8a8ef5f03588940ce2e0ad90d9db23e0bb857f2e04b8e93",
+      "model-00005-of-00017.safetensors": "1a04d1ab7df53958dbe8d5caed65c2d47ec5606512deb0a85138a065c707525c",
+      "model-00006-of-00017.safetensors": "685d40d89effb6c4c2611e03709ff20ab162e52708527aab2b4f4fac0570d57a",
+      "model-00007-of-00017.safetensors": "a69cbd065fc497e3bd8e7a4e273e0dd390aab671494211c53fc815504eca2532",
+      "model-00008-of-00017.safetensors": "353fd187387a4068a0d6c9ba635a8067b1b6881bccf1e998b15abd297706b588",
+      "model-00009-of-00017.safetensors": "cf907e3ba25591fc79f21343e7939083277eac91977ec48ec286712f56af1f10",
+      "model-00010-of-00017.safetensors": "1d312980ff8e0588abfa652769a6094cb2a6667d71ba09d6cb9b5d4c1f6ac2ab",
+      "model-00011-of-00017.safetensors": "2335c570aa2f2ad3ccbfeb04978c9061e3a4a66aadca2cbbca6b2982bfbbce70",
+      "model-00012-of-00017.safetensors": "63df8f011eff1f6d12ba33565387cf92797669847d76c3286cdb4bb3c390f731",
+      "model-00013-of-00017.safetensors": "02288be40538ed9d6c849000e2eb5feab39a6cab1eddfe398e5b49ed8c9826b8",
+      "model-00014-of-00017.safetensors": "6e77bef43f89be905d1946464c7b4cde8bbd74142300b6ec105a30f98e15c596",
+      "model-00015-of-00017.safetensors": "96446737b8da3cf032208b592dd058c419186b21f04c42e01d016e0c5adaaf6c",
+      "model-00016-of-00017.safetensors": "d7ca812fd23a254f0d5143f82699fcc9e5889c1901682dfe63cac752213e6903",
+      "model-00017-of-00017.safetensors": "9171adf2ea2d90db94ed2c44a8611473b301b68287ae093794b5290558d10663"
+    }
   }
 }

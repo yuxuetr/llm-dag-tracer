@@ -442,6 +442,13 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
+For [Phi-3.5-MoE](calibration/verification.md#p97-phi-35-moe),
+`llm_dag_tracer.verify.phimoe_inventory(model)` reverses the built-in
+expert packing for comparison against the original 17 shards. The
+command also writes `phi-3.5-moe-instruct.inventory.json`. It keeps
+Microsoft's declared class and the built-in class separate. A complete
+storage match alone cannot establish equivalent model behavior.
+
 For an ordinary weight, `matched` with a header requires the exact shape in
 axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists
 the name in `missing_traced_weights` so strict validation fails. A missing

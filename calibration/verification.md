@@ -3090,3 +3090,71 @@ The two unchanged public batches still returned exit 1 as expected
 with 15/19 and 54/56 passes. Both sets of rows and all 69 passing
 reports matched their respective baselines. The gated candidate remains
 excluded. No header check promoted a model in the strict cohort.
+
+## P97 Phi-3.5-MoE
+
+### T313 design
+
+The original [config](https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/config.json)
+fails `_text_auto_order` in both modes. The local causal mapping selects
+`PhimoeForCausalLM` and the release requests `PhiMoEForCausalLM`.
+Keep that rejection. Compare the two spellings through separate controls.
+The same release can be inspected with a full official meta model using
+`trust_remote_code=False` without rewriting the declared task.
+
+Use the [Microsoft implementation](https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/modeling_phimoe.py)
+as text only. Compare its head, affine norms, SparseMixer routing,
+expert layout and KV update with the [local implementation](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/phimoe/modeling_phimoe.py).
+Reuse the P96 pinned header comparison and packed bank shape checks.
+Test the exact class pair, a changed router, a missing bias, a malformed
+late bank and an unrelated model. Measure the built-in cache before and
+after a token and check selection and projection order with small CPU
+inputs. Only claim inventory agreement when every stored tensor matches.
+The strict batch must still reject a different class. T314 will check
+the position-dependent numerical behavior separately.
+
+### T313 results
+
+The raw Microsoft source above has SHA-256
+`77e1c8be765df7488f875694e5f932728309c579db6df834404e00524a3228ca`.
+Inspect `PhiMoEForCausalLM`, `PhiMoEAttention`, `PhiMoESparseMoeBlock`,
+`sparsemixer` and `PhiMoEBlockSparseTop2MLP` at the pinned commit.
+The 32 layers have 32 query and eight KV heads of width 128. Each
+attention projection and the untied LM head has a bias. There are two
+affine LayerNorms per layer and one final affine LayerNorm. The routers
+and experts have no bias. At inference the second SparseMixer selection
+excludes the first winner. Two close scores of 1 and 0.99 gave weights
+of approximately 0.5025 and 1 in the built-in implementation. Both
+implementations rotate keys before updating the cache. A built-in
+attention-only meta probe measured K and V at [1, 8, 8, 128] and then
+[1, 8, 9, 128]. It supplied rotary tensors directly.
+
+The [index](https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/model.safetensors.index.json)
+and [17 header pins](../tests/fixtures/headers/pins.json) match every
+stored shape, dtype and span. The 34 bounded range responses supplied
+249,480 bytes including the prefixes. No weight payload was requested.
+The [conversion mapping](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py)
+maps `block_sparse_moe.gate` to `mlp.router`, stacks 16 experts on axis
+zero and combines w1 then w3 on axis one. A two-expert CPU control used
+distinct values for each matrix to check that order. The w2 projection
+has the opposite orientation. The 485 unique built-in parameters expand
+to 1,957 BF16 tensors. The 32 × 16 × 3 × 6,400 × 4,096 expert elements
+plus the rest of the network yield 41,873,153,344 elements and
+83,746,306,688 bytes.
+
+Reproduce with the two environments from P96, the pinned fixtures and
+the matching CLI. The paired command writes a separate inventory summary.
+
+```sh
+HF_HUB_OFFLINE=1 python -m pytest -q tests/test_phimoe.py tests/test_sharded_headers.py
+HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$BIN" "$OUT/paired" --paired-header
+```
+
+Both builds passed 405 focused tests including the config, cohort and
+verification suites. The paired summaries agreed with an empty Hub
+cache and sockets blocked. Missing head and KV biases, an altered last
+router, wrong cache slot, transposed bank or missing task mapping all
+failed independently. The original class and spelling variants still
+fail strict resolution. The Microsoft forward explicitly converts
+logits to FP32. The built-in forward returns the head's output dtype.
+This and the LongRoPE comparison preclude a blanket equivalence claim.

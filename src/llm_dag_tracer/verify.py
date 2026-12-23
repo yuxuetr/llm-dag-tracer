@@ -713,6 +713,53 @@ def qwen3_moe_inventory(model) -> dict[str, list]:
   cfg = model.config
   if len(model.model.layers) != cfg.num_hidden_layers:
     raise ValueError("expected full Qwen3 MoE depth")
+  return _unpack_experts(
+    model, cfg.num_experts, cfg.moe_intermediate_size, ("gate_proj", "up_proj", "down_proj")
+  )
+
+
+def phimoe_inventory(model) -> dict[str, list]:
+  """Map a full built-in meta model to Microsoft's storage names, preserving task identity."""
+  from transformers import PhimoeForCausalLM
+  from transformers.models.phimoe.modeling_phimoe import PhimoeDecoderLayer
+
+  if type(model) is not PhimoeForCausalLM:
+    raise ValueError("expected PhimoeForCausalLM")
+  cfg = model.config
+  declared = "PhiMoEForCausalLM"
+  if cfg.model_type != "phimoe" or cfg.architectures != [declared]:
+    raise ValueError(f"expected phimoe declaration {declared}")
+  mapping = getattr(cfg, "auto_map", None)
+  if (
+    not isinstance(mapping, dict)
+    or mapping.get("AutoModelForCausalLM") != f"modeling_phimoe.{declared}"
+  ):
+    raise ValueError(f"expected {declared} in auto_map")
+  if len(model.model.layers) != cfg.num_hidden_layers:
+    raise ValueError("expected full Phi MoE depth")
+  for i, layer in enumerate(model.model.layers):
+    if type(layer) is not PhimoeDecoderLayer:
+      raise ValueError(f"model.layers.{i} must be a PhimoeDecoderLayer")
+    router = layer.mlp.router
+    # Microsoft's inference code selects two experts even if a config says otherwise.
+    if not (router.top_k == cfg.num_experts_per_tok == 2):
+      raise ValueError(f"model.layers.{i}.mlp.router requires top-2 routing")
+    if router.router_jitter_noise != cfg.router_jitter_noise:
+      raise ValueError(f"model.layers.{i}.mlp.router jitter differs from config")
+    if layer.self_attn.layer_idx != i:
+      raise ValueError(f"model.layers.{i}.self_attn cache index mismatch")
+  tensors = _unpack_experts(model, cfg.num_local_experts, cfg.intermediate_size, ("w1", "w3", "w2"))
+  return {
+    key.replace(".mlp.", ".block_sparse_moe.").replace(".router.weight", ".gate.weight"): value
+    for key, value in tensors.items()
+  }
+
+
+def _unpack_experts(
+  model, n: int, width: int, projections: tuple[str, str, str]
+) -> dict[str, list]:
+  """Undo MergeModulelist(dim=0) and Concatenate(dim=1) from conversion_mapping."""
+  h = model.config.hidden_size
   result = {}
   for key, p in model.named_parameters():
     if not p.is_meta:
@@ -721,18 +768,15 @@ def qwen3_moe_inventory(model) -> dict[str, list]:
     if ".mlp.experts." not in key:
       result[key] = [list(p.shape), dtype]
       continue
-    # conversion_mapping: qwen3_moe uses qwen2_moe. Stack experts on
-    # axis 0 and concatenate gate then up on the intermediate axis.
     prefix, kind = key.rsplit(".", 1)
-    n, h, m = cfg.num_experts, cfg.hidden_size, cfg.moe_intermediate_size
-    if kind == "gate_up_proj" and tuple(p.shape) == (n, 2 * m, h):
-      projections, shape = ("gate_proj", "up_proj"), (m, h)
-    elif kind == "down_proj" and tuple(p.shape) == (n, h, m):
-      projections, shape = ("down_proj",), (h, m)
+    if kind == "gate_up_proj" and tuple(p.shape) == (n, 2 * width, h):
+      names, shape = projections[:2], (width, h)
+    elif kind == "down_proj" and tuple(p.shape) == (n, h, width):
+      names, shape = projections[2:], (h, width)
     else:
-      raise ValueError(f"unexpected Qwen3 expert bank {key} {tuple(p.shape)}")
+      raise ValueError(f"unexpected expert bank {key} {tuple(p.shape)}")
     for i in range(n):
-      for proj in projections:
+      for proj in names:
         result[f"{prefix}.{i}.{proj}.weight"] = [list(shape), dtype]
   return result
 

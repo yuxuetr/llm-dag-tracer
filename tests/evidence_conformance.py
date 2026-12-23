@@ -26,6 +26,7 @@ from test_upstream import (
 from llm_dag_tracer import trace_components, trace_model
 from llm_dag_tracer.schema import GraphIR
 from llm_dag_tracer.verify import (
+  _pinned_inventory,
   bind_source,
   compare_config,
   elementwise_flops,
@@ -1032,6 +1033,7 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
 
 def check_sharded_pairs(binary: Path, output: Path) -> None:
   from generative_cohort import check_inventory
+  from test_phimoe import phi_pair
   from test_sharded_headers import BAMBA, QWEN, full_inventory, ocr_interfaces, unpack_pair
 
   modes = ("prefill", "decode")
@@ -1067,6 +1069,24 @@ def check_sharded_pairs(binary: Path, output: Path) -> None:
     ocr = ocr_interfaces(Path(tmp))
   (output / "deepseek-ocr.interfaces.json").write_text(json.dumps(ocr, indent=2) + "\n")
   print(ocr)
+
+  with TemporaryDirectory() as tmp:
+    phi, index, lock = phi_pair(Path(tmp))
+    inventory = _pinned_inventory(index, lock, "text")
+    assert inventory["issues"] == {}
+    assert inventory["unique_params"] == sum(p.numel() for p in phi.parameters())
+    summary = {
+      "model_id": lock["model_id"],
+      "revision": lock["revision"],
+      "raw_sha256": lock["raw_sha256"],
+      "index_sha256": lock["header"]["sha256"],
+      "declared_class": phi.config.architectures[0],
+      "built_in_class": type(phi).__name__,
+      "exact_class": phi.config.architectures == [type(phi).__name__],
+      "inventory": inventory,
+    }
+  (output / "phi-3.5-moe-instruct.inventory.json").write_text(json.dumps(summary, indent=2) + "\n")
+  print(summary)
 
 
 def check_cached_snapshots(binary: Path, output: Path) -> None:

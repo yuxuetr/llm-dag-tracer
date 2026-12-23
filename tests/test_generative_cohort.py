@@ -37,3 +37,46 @@ def test_batch_preserves_failures(tmp_path):
   assert [r["status"] for r in rows] == ["unsupported", "missing", "skipped"]
   file.write_bytes(raw + b" ")
   assert batch([pin], tmp_path, tmp_path / "unused", tmp_path / "retry")[0]["status"] == "failed"
+
+
+def test_mutations_retain_false_alarms_and_inapplicable_fields():
+  from evidence_mutations import measure
+
+  dims = {"num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16}
+  doc = {
+    "components": [{"id": "text", "architecture": dims.copy()}],
+    "evidence": {"/components/0/architecture": {"state": "known", "sources": [{}]}},
+  }
+  fields = measure(dims, doc, 0)
+  assert fields["num_attention_heads"] == {
+    "unchanged": "match",
+    "absent": "unknown",
+    "changed": "mismatch",
+    "swapped": "mismatch",
+    "equal_size": "mismatch",
+  }
+  assert fields["hidden_size"] == {"unchanged": "undeclared"}
+  doc["components"][0]["architecture"]["head_dim"] = 12
+  measured = measure(dims, doc, 0)
+  assert measured["head_dim"] == {"unchanged": "mismatch"}
+  assert measured["num_attention_heads"]["equal_size"] == "inapplicable"
+  dims["num_key_value_heads"] = 4
+  assert measure(dims, doc, 0)["num_attention_heads"]["swapped"] == "inapplicable"
+
+
+def test_mutation_gate_rejects_lost_coverage():
+  from evidence_mutations import passed
+
+  counts = {
+    "unchanged.match": 298,
+    "changed.mismatch": 298,
+    "absent.unknown": 298,
+    "swapped.mismatch": 32,
+    "equal_size.mismatch": 84,
+  }
+  report = {"counts": counts, "issues": [], "unavailable": ["unavailable"] * 5}
+  assert passed(report)
+  assert not passed({**report, "issues": [["unexpected"]]})
+  assert not passed({**report, "unavailable": ["unavailable"] * 6})
+  for key, limit in counts.items():
+    assert not passed({**report, "counts": {**counts, key: limit - 1}})

@@ -1362,3 +1362,43 @@ installed native-only configuration. Neither maps DeepSeek-V4.1-Flash.
 The lock lacks the DeepSeek-VL-V2 entry for DeepSeek-OCR and Unlimited-SVG.
 The source build recognizes that family but rejects the `vision` child.
 No config was rewritten and no remote model code ran.
+
+## Mutation measurements after P65
+
+Run the comparator on the original 27 reports and the successful subset
+of the 20 additional candidates. Keep the separately calibrated speech
+and T5 variants out of this comparison. The original reports include
+the earlier auxiliary tasks. This denominator differs from the inventory
+of generative candidates above.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/evidence_mutations.py "$ORIGINAL/reports" "$OUT/reports" > "$OUT/mutations.json"
+```
+
+The two builds returned identical results for 42 documents covering
+44 components and 33 families. The output groups each result by family,
+field and change. The five unavailable candidates are named separately.
+The unchanged inputs gave zero false alarms on 298 comparable field
+observations. Adding one to each value independently produced 298
+mismatches. Removing each observation produced 298 unknowns. None of
+the 98 positions without a declaration supplied a positive comparison.
+
+| Field | Unchanged matches | No declaration | Swap mismatches | Same-size mismatches |
+| --- | ---: | ---: | ---: | ---: |
+| Hidden width | 44 | 0 | — | — |
+| Intermediate width | 39 | 5 | — | — |
+| Depth | 44 | 0 | — | — |
+| Query heads | 42 | 2 | 16 | 42 |
+| KV heads | 23 | 21 | 16 | — |
+| Head width | 42 | 2 | — | 42 |
+| Expert count | 10 | 34 | — | — |
+| Top-K | 10 | 34 | — | — |
+| Vocabulary | 44 | 0 | — | — |
+
+Both affected fields were detected in each of 16 swaps of distinct
+query and KV counts and 42 substitutions doubling the query count
+while halving head width. Equal or missing counterparts excluded 33
+otherwise comparable field positions from swaps. The gate rejects
+lost coverage, unexpected statuses and changes to unrelated rows.
+These are controlled comparisons against fixed declarations. They do
+not measure detection on arbitrary models or verify numerical execution.

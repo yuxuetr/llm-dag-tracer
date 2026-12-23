@@ -1,0 +1,126 @@
+"""Measure the Python config comparator on the original replay and the offline expansion."""
+
+import json
+import sys
+from collections import Counter, defaultdict
+from copy import deepcopy
+from pathlib import Path
+
+from generative_cohort import load_pins
+from huggingface_hub.constants import HF_HUB_CACHE
+from test_upstream import SOURCES, public_config
+
+from llm_dag_tracer.verify import bind_source, compare_config
+
+FIELDS = (
+  "hidden_size",
+  "intermediate_size",
+  "num_hidden_layers",
+  "num_attention_heads",
+  "num_key_value_heads",
+  "head_dim",
+  "num_experts",
+  "num_experts_per_tok",
+  "vocab_size",
+)
+
+
+def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
+  """Score fields independently, preserving misses on the unchanged input."""
+  component = doc["components"][index]["id"]
+  rows = {r["field"]: r for r in compare_config(config, doc, component)}
+  results = {}
+  values = {}
+  for key in FIELDS:
+    row = rows.get(key)
+    status = row["status"] if row and row["expected"] is not None else "undeclared"
+    results[key] = {"unchanged": status}
+    if row and status == "match":
+      values[key] = row["expected"]
+
+  def probe(case: str, edits: dict) -> None:
+    changed = deepcopy(doc)
+    changed["components"][index]["architecture"].update(edits)
+    for key, value in edits.items():
+      if value is None:
+        changed["evidence"][rows[key]["pointer"]] = {
+          "state": "unknown",
+          "reason": "unavailable_metadata",
+        }
+    after = {r["field"]: r for r in compare_config(config, changed, component)}
+    for key in edits:
+      results[key][case] = after[key]["status"]
+    if any(r != after[k] for k, r in rows.items() if k not in edits):
+      raise ValueError(f"unrelated result changed for {component} {case} {edits}")
+
+  for key, value in values.items():
+    probe("changed", {key: value + 1})
+    probe("absent", {key: None})
+  q, kv, width = "num_attention_heads", "num_key_value_heads", "head_dim"
+  for case, partner in (("swapped", kv), ("equal_size", width)):
+    for field in (q, partner):
+      if field in values:
+        results[field][case] = "inapplicable"
+  if q in values and kv in values and values[q] != values[kv]:
+    probe("swapped", {q: values[kv], kv: values[q]})
+  if q in values and width in values and values[width] % 2 == 0:
+    probe("equal_size", {q: 2 * values[q], width: values[width] // 2})
+  return results
+
+
+def score(original: Path, extra: Path) -> dict:
+  counts = Counter()
+  groups = defaultdict(Counter)
+  issues, unavailable = [], []
+
+  def collect(name: str, config: dict, doc: dict) -> None:
+    family = config["model_type"]
+    for index, component in enumerate(doc["components"]):
+      for field, trials in measure(config, doc, index).items():
+        for case, status in trials.items():
+          label = f"{case}.{status}"
+          counts[label] += 1
+          groups[f"{family}/{field}"][label] += 1
+          expected = {"unchanged": "match", "absent": "unknown"}.get(case, "mismatch")
+          if status not in (expected, "inapplicable", "undeclared"):
+            issues.append([name, component["id"], field, case, status])
+
+  for name in SOURCES:
+    doc = json.loads((original / f"{name}.json").read_bytes())
+    collect(name, public_config(name), doc)
+  for pin in load_pins():
+    name = pin["repo"].replace("/", "--")
+    path = extra / f"{name}.json"
+    if not path.is_file():
+      unavailable.append(pin["repo"])
+      continue
+    doc = json.loads(path.read_bytes())
+    root = Path(HF_HUB_CACHE) / f"models--{name}" / "snapshots" / pin["revision"]
+    lock = {"model_id": pin["repo"], "revision": pin["revision"], "raw_sha256": pin["sha256"]}
+    config, identity = bind_source((root / "config.json").read_bytes(), doc, lock)
+    if identity != "captured":
+      raise ValueError(f"missing snapshot identity for {name}")
+    collect(name, config, doc)
+  return {"counts": counts, "by_family_field": groups, "issues": issues, "unavailable": unavailable}
+
+
+def passed(report: dict) -> bool:
+  """Do not let missing samples or fewer eligible fields improve the score."""
+  minimum = {
+    "unchanged.match": 298,
+    "changed.mismatch": 298,
+    "absent.unknown": 298,
+    "swapped.mismatch": 32,
+    "equal_size.mismatch": 84,
+  }
+  return (
+    not report["issues"]
+    and len(report["unavailable"]) <= 5
+    and all(report["counts"].get(key, 0) >= limit for key, limit in minimum.items())
+  )
+
+
+if __name__ == "__main__":
+  report = score(Path(sys.argv[1]), Path(sys.argv[2]))
+  print(json.dumps(report, sort_keys=True))
+  raise SystemExit(int(not passed(report)))

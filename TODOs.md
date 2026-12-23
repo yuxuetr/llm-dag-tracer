@@ -962,7 +962,7 @@ unspecified condition cannot be supplied by another mention.
 
 ## P51 — Verify directed paths in teaching diagrams
 
-**Progress** — **1/2 external tasks complete** (A45–A46).
+**Progress** — **2/2 external tasks complete** (A45–A46).
 
 ### Design for the current version
 
@@ -975,7 +975,7 @@ operator edges and cannot prove connectivity.
 | ID | State | Dependency and acceptance |
 | --- | --- | --- |
 | A45 | DONE | A44. Bind a reviewed diagram path to its operator path and report the observed endpoints. Test reversed, bypassed and missing edges with a valid control. — The classifier matched two teaching edges and eight operator nodes. Two reversed edges and seven removed graph edges failed. The reranker passed and all 106 consumer tests passed. |
-| A46 | TODO | A45. Replay both builds. Report checked and uncovered edges separately and preserve all existing paths. Keep whole-graph claims unsupported without complete mappings. |
+| A46 | DONE | A45. Replay both builds. Report checked and uncovered edges separately and preserve all existing paths. Keep whole-graph claims unsupported without complete mappings. — Both builds verified two of 20 MNLI edges, the original 26 paths and 706 references. Bypassing the classification head lost only the MNLI path. Both reranker checks and 106 consumer tests passed. |
 
 ## P52 — Rehearse public distribution and SDK use
 

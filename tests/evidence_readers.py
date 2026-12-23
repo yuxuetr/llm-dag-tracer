@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def check_readers(binary: Path, reader: Path, reports: Path) -> None:
+def check_readers(binary: Path, reader: Path, reports: Path, extra: Path | None = None) -> None:
   examples = Path(__file__).resolve().parents[1] / "examples"
   legacy = examples / "qwen3-8b.evidence.json"
   python = [sys.executable, "-I", "-S", examples / "read_evidence.py", "--tracer", binary]
@@ -45,6 +45,14 @@ def check_readers(binary: Path, reader: Path, reports: Path) -> None:
     assert result["weak_identity"] == ["incomplete_origin"] and result["source_revision"] is None
   assert profile(reports / "qwen2-5-vl-72b.json")["hidden_size"] == 8192
   profile(reports / "bert-large-uncased.json", available=False)
+  if extra is not None:
+    paths = sorted(extra.glob("*.json"))
+    assert paths, "empty captured decode cohort"
+    for path in paths:
+      captured = profile(path)
+      assert captured["source_revision"] and not captured["weak_identity"], path
+      assert captured["model_id"].replace("/", "--") == path.stem, path
+    print(f"Compared {len(paths)} captured decode profiles")
 
   with TemporaryDirectory() as tmp:
     path = Path(tmp) / "report.json"
@@ -96,6 +104,7 @@ def check_readers(binary: Path, reader: Path, reports: Path) -> None:
 if __name__ == "__main__":
   if not __debug__:
     raise SystemExit("reader checks require enabled assertions")
-  tracer, rust_reader, directory = map(Path, sys.argv[1:])
-  check_readers(tracer, rust_reader, directory)
+  if len(sys.argv) not in (4, 5):
+    raise SystemExit("expected CLI, Rust reader, original reports and optional captured reports")
+  check_readers(*map(Path, sys.argv[1:]))
   print("Python and Rust decode profiles agree")

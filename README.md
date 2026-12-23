@@ -280,6 +280,11 @@ For multiple inputs see [batch verification](docs/model-evidence-v1.md#batch-ver
 For independent config checks, follow the [strict and exploratory examples](docs/model-evidence-v1.md#strict-and-exploratory-replay).
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
+The [expanded offline replay](calibration/verification.md#generative-cohort-first-expansion)
+tracks pinned candidates, failed exports and unsupported families. See
+[field mutations](calibration/verification.md#mutation-measurements-after-p65)
+and the [reader comparison](calibration/verification.md#p67-reader-comparison)
+for the measured coverage of those checks.
 
 The **native Rust CLI** exports a single [Model Evidence report](docs/model-evidence-v1.md)
 from compatible GraphIR files. Its `evidence` commands run without initializing
@@ -562,6 +567,8 @@ pyright --pythonpath "$PYTHON" \
   src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py \
   src/llm_dag_tracer/tracer.py src/llm_dag_tracer/repo_probe.py tests/test_repo_probe.py \
   src/llm_dag_tracer/semantics.py tests/test_semantics.py \
+  tests/test_lerobot_vla.py tests/generative_cohort.py \
+  tests/test_generative_cohort.py tests/evidence_mutations.py \
   src/llm_dag_tracer/arithmetic.py tests/test_operator_work.py \
   tests/test_config.py tests/test_verify.py tests/evidence_conformance.py \
   tests/test_upstream.py tests/test_evidence_reader.py tests/evidence_readers.py \

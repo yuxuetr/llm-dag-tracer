@@ -1,5 +1,10 @@
 # Offline architecture verification
 
+The [P67 reader comparison](#p67-reader-comparison) covers the original
+reports and the first expansion. See [P57–P62](#generative-model-verification-after-p56)
+for architecture and arithmetic checks and [the cohort inventory](#generative-cohort-first-expansion)
+for counts and exclusions.
+
 The 2026-12-21 run used engine commit `e6e243e`, Python 3.12.9, PyTorch 2.15.0
 and two Transformers builds. The locked build was 5.26.0. The source build was
 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. No weight payloads,
@@ -1402,3 +1407,72 @@ otherwise comparable field positions from swaps. The gate rejects
 lost coverage, unexpected statuses and changes to unrelated rows.
 These are controlled comparisons against fixed declarations. They do
 not measure detection on arbitrary models or verify numerical execution.
+
+## P67 reader comparison
+
+Use the [original replay](#model-evidence-v1-conformance) and the
+[additional inputs](#generative-cohort-first-expansion) in both
+environments. Keep the output directories separate. For each build
+run the readers against the same pair of directories.
+
+```sh
+python -I -S tests/evidence_readers.py "$BIN" \
+  "$CARGO_TARGET_DIR/debug/examples/read_evidence" "$ORIGINAL/reports" "$OUT/reports"
+```
+
+The optional last argument selects the additional captured decode
+profiles. The command checks every available profile against the native
+reader and rejects an empty directory, weak identity and a mismatched
+report filename. Use the batch record to account for unavailable inputs.
+Run the drift comparison separately on the two sets of additions.
+
+```sh
+python tests/evidence_drift.py "$LOCKED/reports" "$SOURCE/reports" \
+  --transformers-commit 810061e9e7a4f93ba6278e33b05e996a84d1a4e8
+```
+
+Each of the 15 additional reports per build was byte-identical across
+two independent runs of that build. The Python and Rust decode profiles
+agreed for all 15. Comparing builds, only the recorded Transformers
+version differed. The 30 new traces per build retain partial compute
+coverage and no checkpoint evidence. The five unavailable snapshots
+remain in the [batch results](#generative-cohort-first-expansion).
+
+The following table reports the original cohort's ten measurement
+differences as source minus lock. Both activation columns use bytes.
+The buffer change counts the same GPT-Neo nonpersistent buffer in two
+units. All other models in this comparison retained their measurements.
+
+| Model | Traced activation | Expanded activation | Nonpersistent buffers |
+| --- | ---: | ---: | --- |
+| BART Base text encoder | +64 | +64 | unchanged |
+| BLOOM 560M | −122,304 | −3,042,752 | unchanged |
+| GPT-Neo 125M | −166,898 | −1,007,258 | −50,331,648 bytes and elements |
+| Qwen4 35B A3B | +393,328 | +2,753,632 | unchanged |
+
+The UMT5 effective-config digest is specific to the framework build.
+Compare it with the preceding replay of the same build. The captured
+snapshots, archived declarations and synthetic controls remain separate.
+
+### P67 quality checks
+
+All 32 original reports and all conformance counters in each environment
+matched P62 exactly. The repeated mutation summaries also matched P66.
+Both readers still agree on the checked-in v1.0.0 input and the selected
+v1.1.0 decode profiles. Invalid versions and malformed reports were
+rejected. Including the 15 additional reports, native validation covered
+47 reports per environment. There were no new missing fields.
+
+Both builds passed 595 Python tests with 19 reviewed warnings and
+84 Rust tests with CLI features. Pyright passed on the 22 files in
+the [focused check](../README.md). The optional LeRobot loader is
+outside that set. A separate comparison of the loader before and after
+the X-VLA fix found the same 60 Pyright diagnostics in each build.
+Ruff lint passed. Ruff formatting still flags the same 19 files as P56.
+The lock passed the no-default-feature tests, two reader tests,
+three Clippy configurations, Rust formatting and the wasm32 check.
+
+The seven separately cached identity checks reproduced their P62 bytes.
+The [header controls](#checkpoint-and-configuration-pairing-after-p60)
+still have no qualifying real checkpoint paired with a captured revision.
+This replay does not certify weights, complete arithmetic, or a release.

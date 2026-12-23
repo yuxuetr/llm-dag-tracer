@@ -577,7 +577,7 @@ command shows which Transformers checkout the interpreter actually loads.
 PYTHON=${PYTHON:-.venv/bin/python}
 "$PYTHON" -I -c 'import transformers as t; print(t.__version__, t.__file__)'
 pyright --pythonpath "$PYTHON" \
-  src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py \
+  src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py src/llm_dag_tracer/schema.py \
   src/llm_dag_tracer/tracer.py src/llm_dag_tracer/repo_probe.py tests/test_repo_probe.py \
   src/llm_dag_tracer/semantics.py tests/test_semantics.py \
   src/llm_dag_tracer/lerobot_loader.py tests/test_lerobot_vla.py \
@@ -588,6 +588,13 @@ pyright --pythonpath "$PYTHON" \
   tests/test_upstream.py tests/test_evidence_reader.py tests/evidence_readers.py \
   tests/evidence_drift.py tests/check_warnings.py examples/read_evidence.py
 ```
+
+The optional [causal model replays](calibration/verification.md#p87-full-depth-inventories)
+use pinned offline Hub snapshots. Each successful report must pass both
+prefill and decode checks and match the full official meta model's unique
+and active parameter counts, embedding sharing and expert projections.
+The [latest results](calibration/verification.md#p88-integrated-verification)
+keep unsupported, failed and gated inputs visible.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers

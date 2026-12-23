@@ -1,8 +1,8 @@
 # Offline architecture verification
 
-The [P77 verification](#p77-integrated-verification) covers 100 generative
-candidates, the two framework builds, known failures and the limits of
-the measurements. See [P74](#p74-attention-and-cache-scaling) for attention
+The [P88 verification](#p88-integrated-verification) covers 100 generative
+candidates across two framework builds, including [full-depth inventories](#p87-full-depth-inventories)
+on the 69 successful causal expansions. See [P74](#p74-attention-and-cache-scaling) for attention
 and cache counts and [P75](#p75-pinned-generation-components) for image,
 video, audio and action generation.
 
@@ -2111,3 +2111,161 @@ profiles. The ten original and eight additional cross-build measurement
 differences stayed unchanged. The UMT5 effective digest still differs
 between framework versions. No further cross-build fields, components
 or modes were gained or lost.
+
+## P84 official expert schedules
+
+Run `python -m pytest -q tests/test_config.py -k expert_schedule`. On P83,
+setting `mlp_layer_types` to four copies of `dense` in
+[Dots1](../tests/fixtures/configs/dots1.json) folded layers 0–3 into a
+single dense block. The original official model still routed layers
+1–3. In [LFM2 MoE](../tests/fixtures/configs/lfm2_moe.json) the same
+override with five entries grouped dense layer 0 with routed layers 1 and 3.
+
+For a separate controlled test, add an all-dense list of the original
+depth to in-memory copies of the Dots1 and LFM2 MoE pins. Build each
+reference with `AutoConfig.for_model(**raw)` and
+`AutoModelForCausalLM.from_config` on meta. After the fix both builds
+preserved the 61 of 62 routed layers in Dots1 and 22 of 24 in LFM2 MoE.
+Prefill at 8 and decode after 13 matched all original routed indices and
+the unique and active totals below. These edited inputs do not increase
+the number of verified snapshots.
+
+The controls use a mixed list and two competing prefix lengths. Dots1
+selects by `first_k_dense_replace`, LFM2 by `num_dense_layers` and
+DeepSeek V3.2 by its effective `mlp_layer_types`. OLMoE, Mixtral and
+Granite MoE route every layer. Granite MoE Hybrid has the separate
+[disabled branch](#p80-granite-routing-and-inventory). Compare every
+expanded index and the sum of layer parameters to the original model.
+Both builds agreed with folding on and off. For grouped Dots1 and V3.2
+routers, each group must contain at least two experts and the chosen
+groups must have capacity for top-k. Dense-only schedules skip that check.
+
+## P85 expert projection coverage
+
+Run `cargo test --manifest-path rust/Cargo.toml --features cli --test evidence expert_geometry`
+in each build. Check the router and both bank projections on every sparse
+representative. A bank of E experts with hidden size H and routed width W
+requires shapes `[E,H]`, `[E,2W,H]` and `[E,H,W]`. Each sparse layer
+contributes `3EHW` routed parameters. Shared width S contributes `3HS`
+per layer plus H for a separate Qwen shared gate. The expanded sums must
+equal explicit parameter buckets. Missing weights, opaque projections,
+absent counts or disagreement between modes leave the optional fields out.
+
+| Newly measured snapshot | Routed width | Shared width | Shared experts | Unique parameters | Active including embeddings |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LFM2-8B-A1B | 1,792 | 0 | 0 | 8,339,929,856 | 1,557,740,288 |
+| dots.llm1.base | 1,408 | 2,816 | 2 | 142,774,373,888 | 14,016,581,120 |
+| Qwen1.5-MoE-A2.7B | 1,408 | 5,632 | 1 | 14,315,784,192 | 2,689,173,504 |
+| OLMoE-1B-7B-0924 | 1,024 | 0 | 0 | 6,919,161,856 | 1,282,017,280 |
+| DeepSeek-V3.2 | 2,048 | 2,048 | 1 | 671,877,929,216 | 38,403,807,488 |
+| Granite 3.0 1B A400M | 512 | 0 | 0 | 1,334,625,280 | 428,655,616 |
+| Granite 4.0 H Tiny | 512 | 1,024 | 1 | 6,939,037,248 | 1,465,470,528 |
+
+Qwen1.5 uses a single gated shared MLP and Granite Tiny uses a single
+fused shared MLP. Dividing their shared widths by their routed widths
+would incorrectly give four and two experts. Dots1 and DeepSeek V3.2
+explicitly concatenate equal-width experts. All 18 routed pins in the
+two expansions now have projection evidence, up from 11 in P83.
+
+## P86 declaration checks
+
+Repeat [both mutation commands](#p82-expansion-mutation-gate). The first
+command now checks which repositories were unavailable as well as the
+field totals. Both commands allow recovery of known failures. A previously
+passing repository cannot disappear behind a gain elsewhere.
+
+The [consumed keys](../docs/model-evidence-v1.md#independent-configuration-checks)
+supply 13 additional comparisons across the 21 new measurements. The
+remaining eight have no separate raw expectation. These include the
+single shared MLP counts and the zero shared counts and widths for
+models without shared experts. The full-model check covers them.
+Using P83 reports returned 1 in both batches with four and nine missing
+observations respectively. The updated reports passed 298 dimensional
+and 160 semantic fields in the first group and 377 and 215 in the second.
+
+## P87 full-depth inventories
+
+Run the [first batch](#generative-cohort-first-expansion) and the
+[second batch](#p73-generative-cohort) with their pinned offline caches.
+After native validation and strict comparison, the `full_inventory`
+stage constructs the official causal class on meta from the original
+snapshot. It never uses the folded config. It sums distinct parameter
+objects, checks input and output identity and visits the actual expert
+banks. For each bank with E equally sized experts and router top-k K,
+subtract the last E−K slices of each projection to count active elements.
+To exclude embeddings subtract the input table once. This per-token
+convention does not measure routing probabilities or batch utilization.
+An unsupported bank layout or a failed comparison leaves the candidate
+in the batch without writing a passing report.
+
+In each build, 69 full models contained 28 tied embedding/head pairs
+and 834 routed blocks across 18 models. Granite Micro's shared MLP has
+no routed bank. Nemotron Nano's default expert dimensions alone did
+not establish routing. A separate control on the 69 reports changed
+each of the three parameter totals by one and flipped the sharing flag.
+It also incremented each of the three expert dimensions for the 18
+routed cases. Replacing those same values with null tested missing
+evidence. All 330 changes and 330 losses failed the inventory check.
+These controls overlap the field tests and are counted separately.
+The seven P83 reports without routed width failed this new requirement.
+The [offline tests](../tests/test_generative_cohort.py) also check a
+two-layer analytical reference, an extra bank parameter and a failed
+batch entry.
+
+## P88 integrated verification
+
+On 2026-12-23 the engine at `7901372` ran offline with Python 3.12.9,
+PyTorch 2.15.0, locked Transformers 5.26.0 and the clean local
+5.28.0.dev0 checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Use the [offline gate](../README.md#offline-configuration-and-counting-gate),
+[both replays](#p87-full-depth-inventories), [mutation checks](#p82-expansion-mutation-gate)
+and [reader and drift checks](#regression-and-reader-checks). Use 69
+captured additions for the reader comparison in both builds.
+
+| Verified scope per build | P83 | P88 |
+| --- | ---: | ---: |
+| Public candidates across 53 families | 100 | 100 |
+| Strict prefill and decode, first expansion | 15/19 | 15/19 |
+| Strict prefill and decode, second expansion | 54/56 | 54/56 |
+| Routed expansion models with measured expert widths | 11/18 | 18/18 |
+| Comparable positions across 98 components | 1,037/1,666 | 1,050/1,666 |
+| Undeclared positions | 627 | 614 |
+| Inapplicable positions | 2 | 2 |
+
+The strict passes now require a full inventory match on each capture.
+The original 25 generative cases have different scopes and stay outside
+the 75-candidate rate. Both batch commands still returned 1. The
+[six unresolved cases](#six-remaining-public-inputs) kept their previous
+failure stages within each build. The separate gated Llama was skipped.
+The four [generation components](#p75-pinned-generation-components),
+seven cached snapshots and [paired Qwen archive](#p69-real-config-and-header)
+were verified separately. They add no new candidates.
+
+Both scoring commands exited 0. Each of the 1,050 comparable positions
+matched unchanged, rejected an individual substitution and returned
+unknown when removed. The checks detected 69 contradictory rotary bases,
+seven schedule reorderings, 110 swapped fields and 182 substitutions
+preserving aggregate attention width. These are controlled comparisons
+on the 96 reports with 98 components in the scoring set. They do not
+measure accuracy on unseen models or verify runtime tensor values.
+
+Of the 69 expansion reports, 62 were byte-identical to P83 per build.
+Only the three optional architecture fields and their provenance changed
+in the [other seven](#p85-expert-projection-coverage). The Python and
+Rust readers agreed on the prior and current 69 decode profiles. The
+eight cross-build activation differences within the expansions stayed
+unchanged. No new public protocol version was needed.
+
+All 32 original reports and the conformance counts were byte-identical
+to P83 within each build. Across builds, the original ten measurement
+differences and the UMT5 effective digest difference were unchanged.
+The UMT5 effective comparison still exits 1 on that digest alone.
+There were no lost or gained cross-build fields, components or modes.
+All 179 traces across the 101 reports still have partial compute coverage.
+
+Each environment passed 670 Python tests, the four additional generation
+component checks, 87 Rust tests with the CLI feature, 47 without default
+features and two standalone reader tests. The same 19 reviewed warnings
+remained across eight tests after sorting tensor names. Ruff passed on
+49 files and Pyright on 25. Rustfmt, all three Clippy configurations
+and the wasm32 build check passed.

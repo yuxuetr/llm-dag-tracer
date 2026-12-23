@@ -1,5 +1,9 @@
 # TODOs: llm-dag-tracer
 
+**Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
+generative model verification, then completeness and breadth. The active
+plan starts at [P53](#p53--bind-evidence-to-one-repository-revision).
+
 ## v0.1: Core Meta-Tracer, Graph IR & Model Explorer Export (Completed)
 
 - [x] **T1** *(DONE)*: Initialize repository scaffold, `pyproject.toml`, and `uv` Python 3.12 environment (`torch`, `transformers`, `pydantic`, `pytest`) — `torch 2.15.0`, `transformers 5.26.0`, `pydantic 2.14.4`
@@ -991,6 +995,72 @@ remain outside this plan.
 
 - [x] **T256** *(DONE)* A46. Exercise the Python wheel and packaged Rust reader outside the checkout with valid and invalid v1 inputs. Check package contents and document the commands and compatibility limits. — The installed wheel and unpacked crate passed both 32-report replays. The crate passed 46 pure tests plus two reader tests. Both builds rejected changed speech lengths and inconsistent compute.
 - [x] **T257** *(DONE)* T256. Run final offline gates on both framework builds. Record the tested versions, artifact checks, coverage changes, unresolved gaps and release blockers without publishing. — Both builds passed 509 Python and 84 Rust tests, with the same 19 warnings. All 64 reports and the installed readers passed. The 15-card baseline remains 403/464 with 61 gaps. Fifteen extra task fields passed separately. No artifacts were published.
+
+## P53 — Bind evidence to one repository revision
+
+**Progress** — **0/2 engine tasks complete** (T258–T259).
+
+### Design for the current version
+
+At P52 each build had 32 weak-identity reports and 41 traces with absent
+checkpoint coverage and partial compute. These configuration replays are
+useful negative controls. Keep them unchanged. A Transformers load resolves
+a commit, while Hub discovery, JSON and header reads can follow a moving
+default branch. Use the existing request scope for a single resolution per
+repository. The aggregate header API only serves main. Do not use it for a
+pinned request. Test identity independently on actual cached snapshots.
+
+- [ ] **T258** *(TODO)* Bind discovery, config, manifests and single or sharded metadata to the same resolved Hub commit. Exercise a moving ref, separate requests and unresolved/local inputs. Retain adapter isolation.
+- [ ] **T259** *(TODO)* Replay cached generative model snapshots through native export and strict source verification on both builds. Check revision, repository and byte mutations. Keep absent, archived and captured identities distinct.
+
+## P54 — Verify checkpoint geometry without weight payloads
+
+**Progress** — **0/2 engine tasks complete** (T260–T261).
+
+### Design for the current version
+
+Local shard discovery checks tensor ownership. Remote discovery currently
+merges dictionaries before checking the index. A duplicated tensor can
+overwrite a previous observation. Validate each observed shard against the
+index before combining results, also when filling a partial cache. Measure
+native geometry separately from provenance, using dense and tied controls.
+
+- [ ] **T260** *(TODO)* T258. Reject missing, duplicate, misplaced and unexpected names in observed shards. Retain partial discovery for unreadable shards. Check the local, remote and request-cache paths.
+- [ ] **T261** *(TODO)* T260. Exercise native header-only export for Qwen3 and tied GPT-2 against independent full-depth parameter counts. Mutate geometry without changing storage size. Check available original headers independently of synthetic controls and report limits.
+
+## P55 — Verify attention cost and compute coverage
+
+**Progress** — **0/2 engine tasks complete** (T262–T263).
+
+### Design for the current version
+
+The attention estimator derives the number of score rows solely from the
+query. A singleton query batch or head can expand at execution. Verify
+against PyTorch CPU and meta shapes, counting the two dense matrix products
+separately from softmax. The native exporter currently treats any positive
+counter on a non-layout op as measured. Tighten that claim on graph export
+without changing the v1 schema or declaring existing partial traces complete.
+
+- [ ] **T262** *(TODO)* Reproduce broadcast SDPA with differing value width. Verify the matrix FLOPs and dense reference work for batch and head expansion. Preserve GQA, invalid and dynamic controls.
+- [ ] **T263** *(TODO)* T262. Exercise positive counters on opaque operators, incomplete observations and inconsistent matrix products. Only certify supported work with checkable inputs. Retain valid layout and matrix controls.
+
+## P56 — Qualify the generative verification baseline
+
+**Progress** — **0/1 engine tasks complete** (T264).
+
+- [ ] **T264** *(TODO)* T259, T261, T263. Run both offline suites, native readers and conformance. Compare the original 32 reports per build and report additional identity, storage and compute results separately. Document gaps, versions and reproducible commands.
+
+### Next priorities after measurement
+
+Keep independent full-depth parameter and buffer controls for dense, MoE,
+hybrid and tied models. Expand component reconciliation first where a
+projector, expert, shared table or task head is missing. Cover vision and
+audio injection in VLM and Omni, then diffusion, video and action modules
+using pinned official inputs. For compute, prioritize unmeasured operators
+seen on real traces and check folded versus full-depth totals. Retain
+separate downstream tracking for the 61 Atlas groups. Classic-only loaders,
+protocol changes for a single consumer and registry publication are outside
+this plan.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -87,6 +87,97 @@ def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypa
   assert failed["stage"] == "replay" and "trace failure" in failed["error"]
 
 
+def test_official_full_inventory_checks_each_bank_and_active_total():
+  import torch
+  from generative_cohort import check_inventory
+  from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+
+  cfg = Qwen3MoeConfig(
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    moe_intermediate_size=16,
+    num_experts=4,
+    num_experts_per_tok=2,
+    vocab_size=128,
+    tie_word_embeddings=True,
+  )
+  with torch.device("meta"):
+    model = Qwen3MoeForCausalLM(cfg)
+  # One tied embedding, two attention blocks with Q/K norms and four experts each.
+  expert = 3 * 32 * 16
+  fixed = 128 * 32 + 32 + 2 * (32 * (32 + 16 + 16 + 32) + 2 * 8 + 2 * 32 + 4 * 32)
+  active = fixed + 2 * 2 * expert
+  item = {
+    "resolved_class": "Qwen3MoeForCausalLM",
+    "architecture": {
+      "num_experts": 4,
+      "num_experts_per_tok": 2,
+      "moe_intermediate_size": 16,
+      "num_shared_experts": 0,
+      "shared_intermediate_size": 0,
+    },
+    "parameters": {
+      "unique": fixed + 2 * 4 * expert,
+      "tie_word_embeddings": True,
+      "active_incl_embedding": active,
+      "active_excl_embedding": active - 128 * 32,
+      "breakdown": {"moe_routed": 2 * 4 * expert, "moe_shared": 0, "router": 2 * 4 * 32},
+    },
+  }
+  check_inventory(model, item)
+  for section in (item, item["parameters"], item["parameters"]["breakdown"], item["architecture"]):
+    for key, value in list(section.items()):
+      if isinstance(value, dict):
+        continue
+      for changed in (None, "wrong" if isinstance(value, str) else value + 1):
+        section[key] = changed
+        with pytest.raises(ValueError, match=key):
+          check_inventory(model, item)
+      section[key] = value
+  # A new expert parameter cannot be silently treated as always active.
+  bank = model.get_submodule("model.layers.1.mlp.experts")
+  bank.register_parameter("extra", torch.nn.Parameter(torch.empty(4, device="meta")))
+  with pytest.raises(ValueError, match="expert layout"):
+    check_inventory(model, item)
+
+
+def test_failed_inventory_keeps_batch_row_without_publishing_report(tmp_path, monkeypatch):
+  import generative_cohort as cohort
+
+  raw = json.dumps(
+    {
+      "model_type": "qwen2",
+      "architectures": ["Qwen2ForCausalLM"],
+      "hidden_size": 32,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "intermediate_size": 64,
+      "num_hidden_layers": 2,
+      "vocab_size": 128,
+    }
+  ).encode()
+  pin = {
+    "repo": "sample/model",
+    "family": "qwen2",
+    "architecture": "Qwen2ForCausalLM",
+    "revision": "a" * 40,
+    "sha256": hashlib.sha256(raw).hexdigest(),
+  }
+  directory = tmp_path / "models--sample--model" / "snapshots" / pin["revision"]
+  directory.mkdir(parents=True)
+  (directory / "config.json").write_bytes(raw)
+  item = {"id": "text", "resolved_class": pin["architecture"], "parameters": {"unique": 1}}
+  monkeypatch.setattr(cohort, "replay", lambda *args: json.dumps({"components": [item]}).encode())
+  reports = tmp_path / "reports"
+  rows = batch([pin, dict(pin, repo="sample/absent")], tmp_path, tmp_path / "unused", reports)
+  assert [r["status"] for r in rows] == ["failed", "missing"]
+  assert rows[0]["stage"] == "full_inventory" and "unique" in rows[0]["error"]
+  assert not list(reports.iterdir())
+
+
 def test_mutations_retain_false_alarms_and_inapplicable_fields():
   from evidence_mutations import measure
 

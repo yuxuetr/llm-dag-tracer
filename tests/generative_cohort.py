@@ -9,8 +9,9 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import torch
 from huggingface_hub.constants import HF_HUB_CACHE, HF_HUB_OFFLINE
-from transformers import AutoConfig
+from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import trace_model
@@ -43,7 +44,76 @@ def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> lis
   return pins
 
 
-def replay(pin: dict, raw: bytes, binary: Path, report: Path) -> None:
+def check_inventory(model, item: dict) -> None:
+  """Compare folded evidence with unique objects from the full official causal model."""
+
+  def require(section: dict, key: str, expected: int | str) -> None:
+    actual = section.get(key)
+    if type(actual) is not type(expected) or actual != expected:
+      raise ValueError(f"{key}: expected {expected}, observed {actual}")
+
+  require(item, "resolved_class", type(model).__name__)
+  params = dict(model.named_parameters())
+  if not params or any(not p.is_meta for p in params.values()):
+    raise ValueError("expected full model on meta")
+  embedding = model.get_input_embeddings().weight
+  shared = sum(
+    p.numel()
+    for name, p in params.items()
+    if any(
+      k in name
+      for k in (".shared_mlp.", ".shared_experts.", ".shared_expert.", ".shared_expert_gate.")
+    )
+  )
+  routed = inactive = routers = 0
+  for name, bank in model.named_modules():
+    if not name.endswith(".experts"):
+      continue
+    block = model.get_submodule(name.removesuffix(".experts"))
+    router = getattr(block, "router", None) or getattr(block, "gate", None)
+    top = getattr(router, "top_k", None)
+    weights = dict(bank.named_parameters())
+    if router is None or type(top) is not int or set(weights) != {"gate_up_proj", "down_proj"}:
+      raise ValueError(f"unsupported expert layout at {name}")
+    n, h, width = weights["down_proj"].shape
+    if (
+      not 0 < top <= n
+      or router.weight.shape != (n, h)
+      or weights["gate_up_proj"].shape != (n, 2 * width, h)
+    ):
+      raise ValueError(f"inconsistent expert layout at {name}")
+    arch = item["architecture"]
+    require(arch, "num_experts", n)
+    require(arch, "num_experts_per_tok", top)
+    require(arch, "moe_intermediate_size", width)
+    # Only concatenated banks carry a count. A single shared MLP can have any width.
+    if hasattr(block, "shared_experts"):
+      count, size = model.config.n_shared_experts, block.shared_experts.down_proj.in_features
+    elif hasattr(block, "shared_expert"):
+      count, size = 1, block.shared_expert.down_proj.in_features
+    elif model.config.model_type == "granitemoehybrid":
+      layer = model.get_submodule(name.rsplit(".", 2)[0])
+      count, size = 1, layer.shared_mlp.output_linear.in_features
+    else:
+      count, size = 0, 0
+    require(arch, "num_shared_experts", count)
+    require(arch, "shared_intermediate_size", size)
+    routers += sum(p.numel() for p in router.parameters())
+    routed += sum(p.numel() for p in weights.values())
+    inactive += sum(p[top:].numel() for p in weights.values())
+
+  full = sum(p.numel() for p in params.values())
+  counts = item["parameters"]
+  require(counts, "unique", full)
+  require(counts, "tie_word_embeddings", embedding is model.get_output_embeddings().weight)
+  require(counts, "active_incl_embedding", full - inactive)
+  require(counts, "active_excl_embedding", full - inactive - embedding.numel())
+  require(counts["breakdown"], "moe_routed", routed)
+  require(counts["breakdown"], "moe_shared", shared)
+  require(counts["breakdown"], "router", routers)
+
+
+def replay(pin: dict, raw: bytes, binary: Path) -> bytes:
   if not HF_HUB_OFFLINE:
     raise RuntimeError("set HF_HUB_OFFLINE=1")
   repo = pin["repo"]
@@ -65,7 +135,7 @@ def replay(pin: dict, raw: bytes, binary: Path, report: Path) -> None:
   result = evaluate(verified, strict=True, identity="captured", modes=("prefill", "decode"))
   if not result["passed"]:
     raise ValueError(f"strict verification failed {result['failures']}")
-  report.write_bytes(data)
+  return data
 
 
 def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[dict]:
@@ -97,9 +167,16 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         continue
       # Isolate upstream rejection of the exact snapshot before running the tracer.
       row["stage"] = "official_config"
-      AutoConfig.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
+      cfg = AutoConfig.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
       row["stage"] = "replay"
-      replay(pin, raw, binary, reports / f"{name}.json")
+      data = replay(pin, raw, binary)
+      row["stage"] = "full_inventory"
+      with torch.device("meta"):
+        model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
+        model.tie_weights()
+      (item,) = json.loads(data)["components"]
+      check_inventory(model, item)
+      (reports / f"{name}.json").write_bytes(data)
       row["status"] = "passed"
     except Exception as error:  # noqa: BLE001
       # Keep each independent failure in the denominator and fail the batch at the end.

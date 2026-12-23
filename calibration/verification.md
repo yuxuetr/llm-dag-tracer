@@ -919,13 +919,14 @@ bytes on stdin before decoding them. The Rust example uses the library
 with default features disabled. Both must return identical JSON values
 on success and leave stdout empty when the query fails.
 
-The 15 cases include the 1.0 example, two current decode reports, a
+The 16 cases include the 1.0 example, two current decode reports, a
 prefill-only BERT report, six invalid versions, an escaped duplicate key,
-a synthetic 1.12.5 subtotal with the largest unsigned 64-bit FLOP count,
+full FLOPs below traced work, a synthetic 1.12.5 subtotal with the
+largest unsigned 64-bit FLOP count,
 a 100-parameter deficit hidden by that subtotal, a missing parameter
 inventory with inherited width evidence and a conflicting width.
 Native validation accepts the two reports that cannot answer this query.
-It rejects all eight malformed reports.
+It rejects all nine malformed reports.
 
 On 2026-12-23, Transformers 5.26.0 and 5.28.0.dev0 (`810061e9`) each
 passed 479 offline tests with the same 19 warnings from eight tests.
@@ -973,3 +974,65 @@ roles and buffers. Changing just the nested sharing flag ties the
 standalone language model while the official parent keeps two tables.
 The verifier reports the count and identity differences. The separate
 component traces cannot establish execution of the projector.
+
+## Local distribution rehearsal, 2026-12-23
+
+The [distribution commands](../docs/model-evidence-v1.md#checking-local-distributions)
+test the Python wheel and the Rust crate outside the checkout. At
+`7b955fb`, both manifests still identify version 0.18.0. This run used
+Python 3.12.9, PyTorch 2.15.0, uv 0.14.0 and Rust 1.100.1 on macOS arm64.
+The two framework builds were Transformers 5.26.0 and 5.28.0.dev0
+(`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`).
+
+| Local artifact | Entries | SHA-256 at the tested commit |
+| --- | ---: | --- |
+| Python wheel | 17 | `6bee20609c4d25f9c116e07bfd6ee0bb138ad4f7a3a3c83ae97808849ade4a91` |
+| Python source archive | 123 | `a8cd616bd936844e478496ff283226a3305b1ae85a1bd421126fb6163d548ef5` |
+| Rust crate | 23 | `3298b6479aae913d3e9a0d0401379e3e17124f654983f03310d4ee249a184351` |
+
+The wheel was built from the source archive. Each fresh environment
+loaded its own installed tracer and reused local framework dependencies.
+All package modules matched the source bytes. The crate included its
+schema, reader and fixtures. None of the archives included the local
+task log or downstream adapter. An initial unpacked test failed because
+it referenced a report outside the crate. The pure tests now use local
+fixtures. The reader replay still checks the real Qwen3 report.
+
+| Check | Result per framework build |
+| --- | --- |
+| Python offline suite | 509 passed, 19 reviewed warnings from eight tests |
+| Pyright | 13 files, no errors or warnings |
+| Rust with CLI enabled | 84 passed |
+| Compute ordering controls | 18 invalid reports rejected, 36 accepted |
+| Native and packaged reader replay | 32 reports validated and 16 profile cases checked |
+| Speech axis checks | Four changes and four lost observations detected |
+
+The unpacked crate also passed 21 library tests, 25 pure evidence tests
+and two reader tests. Rust formatting, three Clippy configurations,
+wasm32 checking and Ruff lint passed. Ruff formatting flagged the same
+19 files as the pre-change checkout. The formatter proposed identical
+edits for `meta_loader.py`.
+
+Each build preserved all 30 pre-speech reports byte for byte and added two
+speech reports. The 32 files per build include the effective UMT5 export.
+They contain 39 prefill and two decode traces, 1,454 known evidence
+entries and 180 unknowns. The original 27 reports differed across builds
+in eight activation measurements and two non-persistent buffer counts.
+The two declared T5 variants and the two speech reports had no unexpected
+changes. Compare the effective UMT5 export against its own build because
+its normalized configuration depends on the framework.
+
+### Limits on release claims
+
+All 32 reports still have weak identity. None of the 41 traces supplies
+checkpoint coverage or complete compute accounting. The replay can
+verify the stated configuration and graph properties. It cannot certify
+a checkpoint revision, an entire teaching diagram or a benchmark score.
+Consumer-specific policies and coverage counts stay separate from these
+public reader checks.
+
+The offline run exercised cached dependencies and one host platform.
+Python-backed Rust integration tests still require the shared configs in
+the source tree. Publishing requires selecting the release version and
+rebuilding from the intended release commit. These digests identify the
+local rehearsal only. No version, tag or registry entry was changed.

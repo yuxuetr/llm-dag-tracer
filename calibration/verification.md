@@ -5354,3 +5354,22 @@ transformer-to-Mamba projections in `other`. They sit outside both
 `shared_transf` and `mamba_decoder` in `ZambaHybridLayer.forward`.
 All five cache checks passed. Both builds passed four targeted tests,
 production Pyright and the same test diagnostic comparison as T346.
+
+### T348 results
+
+The previous check missed changes outside the three expert categories
+and raised a key error for a missing breakdown. The new inventory uses
+sets of full official parameter objects, separates nested norms and shared
+MLPs, and counts an aliased token table once. An output bias remains in
+the head even with tied weights. Unresolved or overlapping owners fail the
+cohort check with a diagnostic. Only observed Zamba bridge objects count
+as residuals here. Buffer element and byte counts are independently checked
+for persistent and non-persistent objects.
+
+For each build, ran `generative_cohort.check_inventory` on the full meta
+models for all 69 successful P112 releases, using the T346–347 recaptures
+for those six pins and unchanged P112 reports elsewhere. All 621 category
+values and 276 buffer totals matched per build, including the separate
+51,200-element Phi-1.5 bias. Both builds passed 32 cohort tests and the
+final seven inventory checks. Ruff and Pyright passed on the changed files.
+This full-model check is separate from config-only verification.

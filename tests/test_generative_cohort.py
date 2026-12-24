@@ -87,6 +87,76 @@ def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypa
   assert failed["stage"] == "replay" and "trace failure" in failed["error"]
 
 
+def rotary_buffers(elements):
+  return {
+    "persistent_elements": 0,
+    "persistent_bytes": 0,
+    "non_persistent_elements": elements,
+    "non_persistent_bytes": 4 * elements,
+  }
+
+
+@pytest.mark.parametrize("tied", [False, True])
+def test_inventory_counts_output_bias_and_rejects_unknown_ownership(tied):
+  import torch
+  from generative_cohort import check_inventory
+  from transformers import PhiConfig, PhiForCausalLM
+
+  cfg = PhiConfig(
+    vocab_size=64,
+    hidden_size=32,
+    intermediate_size=48,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    tie_word_embeddings=tied,
+  )
+  with torch.device("meta"):
+    model = PhiForCausalLM(cfg)
+    model.tie_weights()
+  groups = {
+    "embedding": 64 * 32,
+    "output_head": 64 if tied else 64 * 33,
+    "attention_or_ssm": 2 * 33 * (32 + 16 + 16 + 32),
+    "dense_ffn": 2 * (33 * 48 + 49 * 32),
+    "norm": 3 * 2 * 32,
+    "moe_routed": 0,
+    "moe_shared": 0,
+    "router": 0,
+    "other": 0,
+  }
+  total = sum(groups.values())
+  counts = {
+    "unique": total,
+    "active_incl_embedding": total,
+    "active_excl_embedding": total - 64 * 32,
+    "tie_word_embeddings": tied,
+    "breakdown": groups,
+    "buffers": rotary_buffers(4),
+  }
+  item = {"resolved_class": "PhiForCausalLM", "architecture": {}, "parameters": counts}
+  check_inventory(model, item)
+  groups["invented"] = 0
+  with pytest.raises(ValueError, match="unknown.*invented"):
+    check_inventory(model, item)
+  del groups["invented"]
+  for key in ("breakdown", "buffers"):
+    saved = counts.pop(key)
+    with pytest.raises(ValueError, match=key):
+      check_inventory(model, item)
+    counts[key] = saved
+  counts["buffers"]["persistent_elements"] = 1
+  with pytest.raises(ValueError, match="persistent_elements"):
+    check_inventory(model, item)
+  counts["buffers"] = rotary_buffers(4)
+  model.register_parameter("unidentified", torch.nn.Parameter(torch.empty(1, device="meta")))
+  for key in ("unique", "active_incl_embedding", "active_excl_embedding"):
+    counts[key] += 1
+  groups["other"] = 1
+  with pytest.raises(ValueError, match="unknown.*unidentified"):
+    check_inventory(model, item)
+
+
 def test_official_full_inventory_checks_each_bank_and_active_total():
   import torch
   from evidence_mutations import measure
@@ -132,7 +202,18 @@ def test_official_full_inventory_checks_each_bank_and_active_total():
       "tie_word_embeddings": True,
       "active_incl_embedding": active,
       "active_excl_embedding": active - 128 * 32,
-      "breakdown": {"moe_routed": 2 * 4 * expert, "moe_shared": 0, "router": 2 * 4 * 32},
+      "buffers": rotary_buffers(8),
+      "breakdown": {
+        "embedding": 128 * 32,
+        "output_head": 0,
+        "norm": 32 + 2 * (2 * 8 + 2 * 32),
+        "attention_or_ssm": 2 * 32 * 96,
+        "dense_ffn": 0,
+        "other": 0,
+        "moe_routed": 2 * 4 * expert,
+        "moe_shared": 0,
+        "router": 2 * 4 * 32,
+      },
     },
   }
   check_inventory(model, item)
@@ -462,7 +543,18 @@ def test_granite_shared_inventory_without_routing():
       "active_incl_embedding": total,
       "active_excl_embedding": total - 64 * 32,
       "tie_word_embeddings": True,
-      "breakdown": {"moe_routed": 0, "moe_shared": 2 * 3 * 32 * 80, "router": 0},
+      "buffers": rotary_buffers(0),
+      "breakdown": {
+        "embedding": 64 * 32,
+        "output_head": 0,
+        "norm": 5 * 32,
+        "attention_or_ssm": 2 * 32 * 96,
+        "dense_ffn": 0,
+        "other": 0,
+        "moe_routed": 0,
+        "moe_shared": 2 * 3 * 32 * 80,
+        "router": 0,
+      },
     },
   }
   check_inventory(model, item)
@@ -509,7 +601,18 @@ def test_inventory_rejects_adjustment_inputs_and_phantom_experts():
       "active_incl_embedding": total,
       "active_excl_embedding": total - 64 * 32,
       "tie_word_embeddings": True,
-      "breakdown": {"moe_routed": 0, "moe_shared": 0, "router": 0},
+      "buffers": rotary_buffers(8),
+      "breakdown": {
+        "embedding": 64 * 32,
+        "output_head": 0,
+        "norm": 32 + 3 * (2 * 8 + 2 * 32),
+        "attention_or_ssm": 3 * 32 * 96,
+        "dense_ffn": 3 * 3 * 32 * 16,
+        "other": 0,
+        "moe_routed": 0,
+        "moe_shared": 0,
+        "router": 0,
+      },
     },
   }
   check_inventory(model, item)

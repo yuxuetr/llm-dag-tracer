@@ -45,6 +45,69 @@ def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> lis
   return pins
 
 
+def _check_ownership(model, counts: dict, routed: set, routers: set) -> None:
+  """Use full module objects and their roles, independently of folded parameter names."""
+  embedding = set(model.get_input_embeddings().parameters())
+  groups = {
+    "embedding": embedding,
+    "output_head": set(model.get_output_embeddings().parameters()) - embedding,
+    "moe_routed": routed,
+    "router": routers,
+    "moe_shared": set(),
+    "norm": set(),
+    "attention_or_ssm": set(),
+    "dense_ffn": set(),
+    "other": set(),
+  }
+  for module in model.modules():
+    kind = type(module).__name__
+    if isinstance(module, torch.nn.LayerNorm) or kind.endswith(
+      ("RMSNorm", "RMSNormGated", "LayerNorm1P")
+    ):
+      groups["norm"].update(module.parameters())
+    elif kind.endswith(("Attention", "MambaMixer", "ShortConv")) or kind in (
+      "BambaMixer",
+      "GraniteMoeHybridMambaLayer",
+      "NemotronHMamba2Mixer",
+      "Qwen3NextGatedDeltaNet",
+    ):
+      groups["attention_or_ssm"].update(module.parameters())
+    elif kind.endswith("MLP") or kind == "RwkvFeedForward":
+      groups["dense_ffn"].update(module.parameters())
+    elif kind == "ZambaHybridLayer":
+      groups["other"].update(module.linear.parameters())
+    for role in ("shared_mlp", "shared_experts", "shared_expert", "shared_expert_gate"):
+      branch = getattr(module, role, None)
+      if isinstance(branch, torch.nn.Module):
+        groups["moe_shared"].update(branch.parameters())
+
+  # Q/K and gated norms belong to their own category even inside a mixer.
+  groups["attention_or_ssm"] -= groups["norm"]
+  groups["dense_ffn"] -= groups["moe_shared"]
+  owned = set()
+  for key, objects in groups.items():
+    if owned & objects:
+      raise ValueError(f"ambiguous parameter ownership in {key}")
+    owned.update(objects)
+  for name, param in model.named_parameters():
+    if param not in owned:
+      raise ValueError(f"unknown parameter ownership at {name}")
+
+  breakdown = counts.get("breakdown")
+  if not isinstance(breakdown, dict) or not breakdown:
+    raise ValueError("missing parameter breakdown")
+  if extra := breakdown.keys() - groups.keys():
+    raise ValueError(f"unknown parameter categories: {sorted(extra)}")
+  discrepancies = []
+  for key, objects in groups.items():
+    expected = sum(p.numel() for p in objects)
+    actual = breakdown.get(key)
+    if type(actual) is not int or actual != expected:
+      discrepancies.append(f"{key}: expected {expected}, observed {actual}")
+  if discrepancies:
+    raise ValueError(", ".join(discrepancies))
+
+
 def check_inventory(model, item: dict) -> None:
   """Compare folded evidence with unique objects from the full official causal model."""
 
@@ -58,15 +121,8 @@ def check_inventory(model, item: dict) -> None:
   if not params or any(not p.is_meta for p in params.values()):
     raise ValueError("expected full model on meta")
   embedding = model.get_input_embeddings().weight
-  shared = sum(
-    p.numel()
-    for name, p in params.items()
-    if any(
-      k in name
-      for k in (".shared_mlp.", ".shared_experts.", ".shared_expert.", ".shared_expert_gate.")
-    )
-  )
-  routed = inactive = routers = 0
+  routed, routers = set(), set()
+  inactive = 0
   for name, bank in model.named_modules():
     if not name.endswith(".experts"):
       continue
@@ -99,8 +155,8 @@ def check_inventory(model, item: dict) -> None:
       count, size = 0, 0
     require(arch, "num_shared_experts", count)
     require(arch, "shared_intermediate_size", size)
-    routers += sum(p.numel() for p in router.parameters())
-    routed += sum(p.numel() for p in weights.values())
+    routers.update(router.parameters())
+    routed.update(weights.values())
     inactive += sum(p[top:].numel() for p in weights.values())
 
   full = sum(p.numel() for p in params.values())
@@ -109,9 +165,22 @@ def check_inventory(model, item: dict) -> None:
   require(counts, "tie_word_embeddings", embedding is model.get_output_embeddings().weight)
   require(counts, "active_incl_embedding", full - inactive)
   require(counts, "active_excl_embedding", full - inactive - embedding.numel())
-  require(counts["breakdown"], "moe_routed", routed)
-  require(counts["breakdown"], "moe_shared", shared)
-  require(counts["breakdown"], "router", routers)
+  _check_ownership(model, counts, routed, routers)
+  buffers = counts.get("buffers")
+  if not isinstance(buffers, dict) or not buffers:
+    raise ValueError("missing buffers")
+  persistent = {
+    buf
+    for m in model.modules()
+    for name, buf in m.named_buffers(recurse=False, remove_duplicate=False)
+    if name not in m._non_persistent_buffers_set
+  }
+  for prefix, objects in (
+    ("persistent", persistent),
+    ("non_persistent", set(model.buffers()) - persistent),
+  ):
+    require(buffers, f"{prefix}_elements", sum(b.numel() for b in objects))
+    require(buffers, f"{prefix}_bytes", sum(b.nbytes for b in objects))
   if not routed:
     for key in ("num_experts", "num_experts_per_tok", "moe_intermediate_size"):
       if item["architecture"].get(key) is not None:

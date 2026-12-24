@@ -2,6 +2,23 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P113–P122](#p113--correct-parameter-attribution) are planned.
+**0/25 tasks complete** (T346–T370). Start with the RWKV attribution
+error, then reject incorrect breakdowns and attention labels even when
+totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
+and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
+
+| Priority | Tasks | Outcome |
+| --- | --- | --- |
+| P0 | T346–T352 | Verify parameter ownership, layer semantics and report-to-graph correspondence |
+| P0 | T353–T356 | Check projection geometry, attention behavior, routing and active parameters |
+| P1 | T357–T358 | Expand paired header evidence for dense and MLA models |
+| P0 | T359–T365 | Cross-check six unresolved releases against independent implementations |
+| P1 | T366–T369 | Verify multimodal and diffusion boundaries and additional arithmetic |
+| P0 | T370 | Qualify both builds against P112 and account for all remaining gaps |
+
+**Previous work**
+
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
@@ -1627,6 +1644,90 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 **Progress** — **1/1 engine tasks complete** (T345). **P0**
 
 - [x] **T345** *(DONE)* T330–T344. Run CI and both offline builds against P104. Check strict cohorts, paired evidence, mutations, graph arithmetic, drift, exclusions and reader compatibility. Document results and remaining unknowns. — Both environments passed 1,130 tests and four extra generation checks. Strict coverage stayed at 69/75. The 101 reports, 179 paths and remaining gaps are documented in [T345](calibration/verification.md#t345-results).
+
+## P113 — Correct parameter attribution
+
+**Progress** — **0/2 engine tasks complete** (T346–T347). **P0**
+
+Follow the [P113–P122 design](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence).
+For each change demonstrate the failure first, then check the clean case,
+a targeted mutation and missing evidence on both Transformers builds.
+
+- [ ] **T346** *(TODO)* T345. Correct RWKV FFN and pre-normalization attribution. Independently count attention, FFN and norms in all 12 blocks. Preserve unique totals, head, cache and unrelated model results.
+- [ ] **T347** *(TODO)* T346. Trace the four LFM2 ShortConv inventories and Zamba projections to their owning modules. Reclassify only proven roles. Preserve ambiguous weights in `other` and test unrelated convolution and linear layers.
+
+## P114 — Verify all nine parameter categories
+
+**Progress** — **0/2 engine tasks complete** (T348–T349). **P0**
+
+- [ ] **T348** *(TODO)* T347. Compare the nine categories with the full official meta inventory independently of the exporter. Cover shared and untied heads, Phi-1.5 bias, normalization, buffers and residual ownership. Report unverifiable categories explicitly.
+- [ ] **T349** *(TODO)* T348. Reproduce the DeepSeek-V3 million-parameter FFN-to-attention transfer in both graph modes and reject it after export. Retain the router control and test equal-total transfers, omissions and alias changes across dense, MoE and hybrid models.
+
+## P115 — Verify attention semantics and logical layers
+
+**Progress** — **0/3 engine tasks complete** (T350–T352). **P0**
+
+- [ ] **T350** *(TODO)* T349. Check Qwen2, Qwen3, Qwen3 MoE and Llama attention using full modules and small official mask controls. Challenge enabled, disabled and absent windows. Score the 946 candidate labels only where supported.
+- [ ] **T351** *(TODO)* T350. Check the 209 DeepSeek V2/V3 candidate labels against actual attention behavior. Reject a sliding label at position 60 in DeepSeek-V3. Keep V3.2 indexed attention and dense-to-MoE transitions distinct.
+- [ ] **T352** *(TODO)* T351. Bind each exported stack, index, label and representative to both source graphs. Reject a report-only late substitution and mismatched modes. Repeat label mutation and removal across 2,770 positions and publish remaining unknowns by family.
+
+## P116 — Check attention geometry and boundaries
+
+**Progress** — **0/2 engine tasks complete** (T353–T354). **P0**
+
+- [ ] **T353** *(TODO)* T352. Check GQA and MLA projection axes, low ranks, rotary and non-rotary widths, Q/K normalization, bias and compressed cache against official modules. Detect shape-preserving head regrouping and wrong K/V ownership.
+- [ ] **T354** *(TODO)* T353. Compare rotary positions and mask reachability at window and scaling boundaries in prefill and cached decode. Include adjacent offsets, short reuse and a disabled control. Keep declared limits separate from observed behavior.
+
+## P117 — Verify routing and active parameters
+
+**Progress** — **0/2 engine tasks complete** (T355–T356). **P0**
+
+- [ ] **T355** *(TODO)* T354. Compare DeepSeek grouped routing and Qwen top-k routing with small official CPU controls. Check group capacity, selected IDs, normalization, scaling and shared branches. Alter scores and policies without changing parameter counts.
+- [ ] **T356** *(TODO)* T355. Reconcile dense, shared, routed and router work per layer with unique active parameters including and excluding embeddings. Test repeated versus distinct experts across tokens, moved dense layers and tied heads.
+
+## P118 — Expand paired checkpoint coverage
+
+**Progress** — **0/2 engine tasks complete** (T357–T358). **P1**
+
+- [ ] **T357** *(TODO)* T349. Pair a dense release from the original 69 with a revision-matched header archive and both captures. Reconcile aliases, omitted tied weights, head storage and dtype. Reject swapped revisions and missing shards.
+- [ ] **T358** *(TODO)* T353, T357. Pair an MLA release and verify compressed projections, auxiliary scales and any extra prediction layers separately. Re-run the Qwen3 and Bamba controls. Report exact paired, partial and unavailable counts without changing native observations.
+
+## P119 — Cross-check six unresolved releases
+
+**Progress** — **0/7 engine tasks complete** (T359–T365). **P0**
+
+Use the [pinned implementation sources and test conditions](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
+This work can begin from T345 independently of additional header acquisition.
+Keep source inspection, local controls and native execution separate.
+Do not add serving frameworks to the core or execute remote model code.
+
+- [ ] **T359** *(TODO)* T345. Verify OpenELM-270M against MLX-LM and llama.cpp. Reconcile all 16 variable-width layers, QKV packing, Q/K norms, shared output and cache growth with the Apple pin. Test source drift, late head changes and duplicate storage.
+- [ ] **T360** *(TODO)* T359. Compare DeepSeek-V4.1-Flash with vLLM, SGLang, MLX-LM and MLX-VLM. Trace the parent class rewrite, nested config precedence, KV and index sources, Engram, visual insertion and DSpark capture boundaries. Flag substituted sources and unexecuted kernels.
+- [ ] **T361** *(TODO)* T359. Compare Phi-3.5-MoE-instruct SparseMixer and LongRoPE with vLLM, SGLang and MLX-LM. Test lengths 4,096, 4,097, 4,098 and 131,072, cached steps and mixed batches. Retain per-runtime disagreements and the original class spelling.
+- [ ] **T362** *(TODO)* T359. Cross-check DeepSeek-OCR with author code, vLLM, SGLang and MLX-VLM. Verify fusion, crop order, row markers, separator and insertion on global and tiled prompts. Reject OCR2 and same-size reordered views.
+- [ ] **T363** *(TODO)* T362. Audit Baidu's Unlimited-SVG recipe against its exact vLLM registry and processor. Separate patched 2,048-pixel preprocessing, 1,057 visual positions and primary class resolution. Reject OCR fallback as proof of SVG identity.
+- [ ] **T364** *(TODO)* T359. Verify xLSTM-7b chunk, sequence and step dispatch from NX-AI and mlstm_kernels. Check state updates around chunk size 64. Evaluate xLSTM-metal only for matching recurrence semantics. Record Triton execution independently.
+- [ ] **T365** *(TODO)* T359–T364. Publish a per-claim comparison for all six pins with references, shared code ancestry, conflicts and gaps. Repeat original prefill and decode on each build. Require original class, configuration and runtime evidence for any promotion. Document how to assess the next new architecture.
+
+## P120 — Verify generative component boundaries
+
+**Progress** — **0/2 engine tasks complete** (T366–T367). **P1**
+
+- [ ] **T366** *(TODO)* T352, T362. Follow a Qwen2.5-Omni Thinker input from encoder through projection, insertion, decoder and cache at two sizes. Check shared parameters and missing child evidence. Retain the Qwen2.5-VL control.
+- [ ] **T367** *(TODO)* T366. Verify one pinned FLUX producer-to-transformer connection at two latent sizes. Reject an equal-width conditioning swap and an absent producer. Keep Wan and Stable Audio controls and report unobserved pipeline stages.
+
+## P121 — Reduce arithmetic gaps
+
+**Progress** — **0/2 engine tasks complete** (T368–T369). **P1**
+
+- [ ] **T368** *(TODO)* T345. Re-rank the 769 arithmetic and four bias gaps on the saved paths. Verify square and in-place additions with independent CPU references, alias and dtype controls. Exclude weight updates and double counting.
+- [ ] **T369** *(TODO)* T368. Test both Softplus threshold branches and preserve unknown branch counts without values. Replay all 179 paths. Report scalar, matrix and comparison deltas separately and retain partial coverage where needed.
+
+## P122 — Qualify generative verification against P112
+
+**Progress** — **0/1 engine tasks complete** (T370). **P0**
+
+- [ ] **T370** *(TODO)* T346–T369. Repeat [P112 qualification](calibration/verification.md#t345-results) on both builds. Check CI, readers, schemas, drift, warnings, 101 reports, 179 paths, field and layer mutations, paired coverage, all 75 public candidates and the gated exclusion. Explain changes and publish remaining unknowns separately from cross-runtime controls.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

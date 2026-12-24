@@ -5131,3 +5131,190 @@ Each build passed rustfmt, wasm32, all three Clippy configurations,
 90 CLI-feature tests, 48 no-default tests and two standalone reader
 tests. The unpacked crate passed the 48 plus two tests outside the
 checkout. These are local results. Hosted CI was not triggered.
+
+## P113–P122 Parameter accuracy and independent evidence
+
+### Baseline and scope
+
+Start from [P112](#t345-results) at `1c6b7f1`. The
+[task list](../TODOs.md#p113--correct-parameter-attribution) owns progress.
+This section records the observed failures, comparison sources and acceptance
+criteria. The engine changes and cross-runtime tests are pending.
+
+* **RWKV-4-169m-pile**. On both P112 builds the full official meta model
+  has 28,357,632 self-attention, 63,719,424 feed-forward and 39,936
+  normalization parameters. The saved report has 92,078,592, zero and
+  38,400 respectively. The `rwkv` ancestor in
+  [classify_param_bucket](../src/llm_dag_tracer/meta_loader.py) captures
+  the FFN and 1,536 `pre_ln` elements. The unique total survives.
+* **Unassigned parameters**. The four LFM2 / LFM2 MoE reports put
+  881,141,760 ShortConv parameters in `other`. Zamba-7B-v1 has 179,126,272
+  there under `linear`. Identify the owning modules before changing any
+  attribution. Neither a generic projection name nor a nonzero residual
+  establishes an error. Phi-1.5's extra 51,200 output elements are bias.
+* **DeepSeek-V3**. Start with the two [saved graphs](#t323-results) for
+  this release. In both modes transfer 1,000,000 parameters from
+  `dense_ffn` to `attention_or_ssm`. In a separate run supply 60 full
+  labels followed by one sliding label. On both builds each mutation
+  survives Rust export and validation, strict config evaluation and the
+  [cohort checks](../tests/generative_cohort.py). Moving the same count
+  to the router or swapping dense and routed group members already fails
+  the independent checks. Keep those controls and the clean graph.
+  Separately, changing only the last representative in a saved report
+  escapes config comparison. Compare that report with its graph.
+
+### Acceptance for P113 through P118
+
+1. **P113–P114**. Exercise folded and unfolded controls in
+   [test_meta_loader.py](../tests/test_meta_loader.py). Derive reference
+   counts from full module ownership, parameter identities and projection
+   dimensions independently of the classifier. Cover all nine existing
+   categories. Count shared objects once, keep buffers separate and expose
+   unresolved ownership. Repeat the DeepSeek transfer through export and
+   [check_inventory](../tests/generative_cohort.py). Identify both affected
+   categories. Missing independent evidence stays unknown. Preserve the
+   config-only contract of [evaluate](../src/llm_dag_tracer/verify.py).
+2. **P115**. Of 2,770 positions, 1,169 have verified semantics. Qwen2,
+   Qwen3 MoE, Qwen3, Llama, DeepSeek V3 and V2 account for 340, 252, 196,
+   158, 122 and 87 unknowns. The 1,155 positions are candidates. Require
+   module inspection plus small official mask or attention controls before
+   scoring. Distinguish index selection, windowing, cache layout and dense
+   versus routed FFNs. Check every logical index against both graph modes,
+   including the last position. Measure changed and missing labels separately
+   from raw configuration coverage. Retain a genuinely unknown control.
+3. **P116–P117**. In the full meta model verify Q/K/V and output axes,
+   optional projections, normalization, bias and rotary dimensions. Exercise
+   compressed MLA and a conventional grouped-query control. Use small CPU
+   examples for window edges and routing, including group selection, shared
+   experts, normalization and scale. Reject axis swaps and changed layer
+   order at fixed totals. Separate experts available, selected per token
+   and visited across a batch. Preserve both embedding conventions.
+4. **P118**. Extend the [paired audit](../tests/checkpoint_cohort.py)
+   from Qwen3-30B-A3B and Bamba-9B with a dense and an MLA candidate from
+   the same manifests. Verify revision, raw digest, every shard, shapes,
+   aliases, dtypes and byte counts against full inventories. Use approved
+   header-only archives. Record unavailable pins and partial conversions.
+   Keep native and archived observations separate and report both counts
+   over all 69 P112 captures. A missing archive cannot pass by substitution.
+
+### P119 sources for the six unresolved releases
+
+The [original releases](#six-remaining-pins-by-source) already have header
+inventories and [separate execution controls](#t340-results). The following
+source inspection identifies additional checks. No external runtime was run.
+The local vLLM and SGLang snapshots are under
+`/Users/hal/build/ml/inference/{vllm,sglang}`. Use the linked revisions
+as identities so a moved checkout cannot silently change an expectation.
+
+* **OpenELM-270M**. [MLX-LM projections][p119-elm] use per-layer query
+  and KV counts. Its [output path][p119-elm-head] can reuse the token
+  table. [llama.cpp][p119-ggml] constructs per-layer QKV, Q/K norms
+  and FFN tensors with GGML axes. Reconcile all 16 layers with
+  [Apple's pinned control](#p100-openelm-270m), including rounding,
+  sharing, the 130 stored entries and decode growth. Challenge a late
+  head change and a duplicated output table. Keep conversion conventions
+  separate from raw safetensors.
+* **DeepSeek-V4.1-Flash**. [vLLM][p119-v41] wraps the text model in
+  `DeepseekV41ForCausalLM`. [SGLang][p119-s41] flattens text and vision
+  fields and maps the declaration to `DeepseekV4ForCausalLM`. Inspect
+  the [DSpark capture points][p119-dspark], [MLX-LM cache sources][p119-kv]
+  and [MLX-VLM vision and aligner][p119-mm]. Compare only matched paths
+  to the [author's parent](#t338-results). Test nested field precedence,
+  KV and index ownership, Engram history, image spans and pre-block
+  draft boundaries. A name match alone cannot establish kernel execution.
+* **Phi-3.5-MoE-instruct**. Both [vLLM][p119-phi] and [SGLang][p119-sphi]
+  define `PhiMoEForCausalLM` and SparseMixer. Trace the selected rotary
+  implementation from the raw pin. The inspected [vLLM variant][p119-vrope]
+  uses the runtime maximum length, [SGLang][p119-srope] tests whether any
+  position exceeds the original limit and [MLX-LM][p119-mphi] calls
+  [SuScaledRoPE][p119-mrope] with a long-factor frequency table. Compare
+  each branch to the [author formula](#t338-results) at lengths 4,096,
+  4,097, 4,098 and 131,072, then return to short input. Record zero-based
+  positions, configured maximum, mixed batches and cached continuation.
+  Test top-two routing independently of LongRoPE. Preserve disagreements.
+* **DeepSeek-OCR**. Compare the [author vLLM implementation][p119-docr],
+  [vLLM][p119-vocr], [SGLang][p119-socr] and [MLX-VLM][p119-mocr].
+  Trace SAM and CLIP fusion, projector, local/global order, row delimiters,
+  separator naming and insertion into the text path. Check 273 and 483
+  visual positions on the [original grids](#t339-results). Swap views
+  at constant length. Exclude OCR2 and count shared implementation
+  ancestry explicitly.
+* **Unlimited-SVG**. [Baidu's recipe][p119-svg] modifies the vLLM 0.33.0
+  OCR processor to use 2,048 pixels without tiling. It requests remote
+  code. Inspect the recipe statically. The [versioned registry][p119-reg]
+  lists OCR and Unlimited-OCR but lacks the primary `UnlimitedSVGForCausalLM`.
+  Verify the resolution path separately from the secondary OCR declaration.
+  Reconcile 1,024 patches, 32 newlines and one separator with the local
+  1,057 visual positions. The 1,061-token control includes four synthetic
+  text tokens. Check a wrong image size and a substituted parent.
+* **xLSTM-7b**. Follow [NX-AI's kernel selection][p119-xlstm] through
+  [mlstm_kernels][p119-kernels] for chunk, sequence and step. Compare
+  with the [native control](#t340-results) at 63, 64 and 65 tokens.
+  Check the 32 blocks, recurrent state axes and dtype. The community
+  [xLSTM-metal port][p119-metal] is a candidate for recurrence checks
+  only after layout and update equations match. Leave Triton execution
+  unknown unless the requested kernels actually run.
+
+For each claim record model revision and raw digest, source commit, file
+digest and symbol, declaration, effective settings, actual class if observed,
+and input conditions. Compare pinned text statically or use reviewed local
+fixtures. Distinguish source inspection, synthetic execution and original
+runtime observations. Do not load remote code, download weight payloads,
+patch installed runtimes or add serving dependencies to the core. Count
+ports sharing code as related evidence. Report missing, conflicting and
+partial evidence per claim. Require a clean check, an altered claim and
+missing evidence. Reject stale inputs. Use the existing model-specific
+tests and [Phi controls](../tests/test_phimoe.py) before considering a
+shared abstraction.
+
+Only an unmodified original release passing both modes and all original
+checks can improve the strict score in that build. Show cross-framework
+findings in separate rows. For a new architecture retain the paper,
+model repository, inference code and failure stage before selecting a
+second implementation. Keep new candidates outside the frozen cohort.
+
+### Acceptance for P120 through P122
+
+* **P120**. Extend [parent verification](../src/llm_dag_tracer/verify.py)
+  to a Qwen2.5-Omni Thinker input and the
+  [generation controls](../tests/generation_components.py) to a pinned
+  FLUX component boundary. Vary one input dimension. Challenge an
+  equal-width source swap and a missing producer. Report each observed
+  connection, shared object and uncovered stage with its scope.
+* **P121**. Re-rank the [769 arithmetic gaps and four bias gaps](#t345-results).
+  Test square and in-place addition against independent CPU formulas.
+  Distinguish forward work, aliases, weight updates and data-dependent
+  Softplus branches. Keep unknown work visible. Compare 179 paths and
+  separate MACs, scalar operations and comparisons.
+* **P122**. Follow [the P112 replay](#t345-results) and
+  [CI commands](../.github/workflows/ci.yml) on the locked build and
+  the recorded Transformers checkout. Reconcile all 101 reports, both
+  public batches, 1,666 field positions, 2,770 layers, header availability,
+  six unresolved releases, drift, warnings and old/current readers.
+  Explain every changed value or exclusion. Keep new controls separate.
+  Retain public schemas and the downstream boundary. Do not change
+  `module-ai` or add classic-model loaders.
+
+[p119-elm]: https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/openelm/layers.py#L23-L65
+[p119-elm-head]: https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/openelm/model.py#L55-L65
+[p119-ggml]: https://github.com/ggml-org/llama.cpp/blob/0e0a8c2e4f414ba22a5ce609c2d89dd62c0e7976/src/models/openelm.cpp#L20-L42
+[p119-v41]: https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/models/deepseek_v41/nvidia/vl_model.py#L117-L177
+[p119-s41]: https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/configs/deepseek_v41.py#L23-L40
+[p119-dspark]: https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/models/deepseek_v4.py#L4508-L4519
+[p119-kv]: https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/deepseek_v41/model.py#L38-L50
+[p119-mm]: https://github.com/Blaizzy/mlx-vlm/blob/3786ac2fe3112c4e424bcfde8126ab1b061a898f/mlx_vlm/models/deepseek_v41/deepseek_v41.py#L35-L111
+[p119-phi]: https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/model_executor/models/phimoe.py
+[p119-sphi]: https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/models/phimoe.py
+[p119-vrope]: https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/model_executor/layers/rotary_embedding/phi3_long_rope_scaled_rope.py#L51-L60
+[p119-srope]: https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/layers/rotary_embedding/rope_variant.py#L141-L151
+[p119-mphi]: https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/phimoe/layers.py#L37-L50
+[p119-mrope]: https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/layers/rope.py#L56-L77
+[p119-docr]: https://github.com/deepseek-ai/DeepSeek-OCR/blob/09eaf526153e7a01ed16c9dea8c96282aaea29c0/DeepSeek-OCR-master/DeepSeek-OCR-vllm/deepseek_ocr.py
+[p119-vocr]: https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/model_executor/models/deepseek_ocr.py#L479-L566
+[p119-socr]: https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/models/deepseek_ocr.py#L1641-L1664
+[p119-mocr]: https://github.com/Blaizzy/mlx-vlm/blob/3786ac2fe3112c4e424bcfde8126ab1b061a898f/mlx_vlm/models/deepseekocr/deepseekocr.py
+[p119-svg]: https://github.com/baidu/Unlimited-SVG/blob/0ec023b0ef3e421fb431acb64d753d6d4928c1f2/README.md#L216-L258
+[p119-reg]: https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/model_executor/models/registry.py#L381-L395
+[p119-xlstm]: https://github.com/NX-AI/xlstm/blob/b6ef486effc85e8160604a499c004abbd225b824/xlstm/xlstm_large/model.py
+[p119-kernels]: https://github.com/NX-AI/mlstm_kernels/blob/12b08679bafb36830d27f579717a0c35a42d4af7/mlstm_kernels/torch/__init__.py
+[p119-metal]: https://github.com/MLXPorts/xLSTM-metal/tree/42387cc0f7a05dd019485836067e2ce54e3a3275

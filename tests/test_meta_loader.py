@@ -783,6 +783,48 @@ def test_rwkv_block_ownership_across_all_twelve_layers() -> None:
   assert classify_param_bucket("model.attention.mlp.fc1.weight") == "attention_or_ssm"
 
 
+def test_lfm2_shortconv_ownership_requires_the_actual_mixer() -> None:
+  from torch import nn
+  from transformers import AutoConfig
+
+  from llm_dag_tracer.meta_loader import compute_param_stats
+
+  for family, bias in (("lfm2", False), ("lfm2_moe", True)):
+    cfg = AutoConfig.for_model(
+      family,
+      hidden_size=32,
+      intermediate_size=64,
+      num_hidden_layers=6,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      vocab_size=128,
+      layer_types=["conv", "full_attention"] * 3,
+      conv_L_cache=3,
+      conv_bias=bias,
+    )
+    # Depthwise kernel, three input streams and one output. Q/K norms are separate.
+    conv = 32 * (3 + 4 * 32 + 5 * int(bias))
+    attention = 32 * (32 + 16 + 16 + 32)
+    for fold in (False, True):
+      prepared = prepare_meta_model(cfg, fold_layers=fold)
+      assert prepared.folding.folded == fold
+      groups = prepared.param_breakdown
+      assert groups is not None
+      assert groups.attention_or_ssm == 3 * (conv + attention)
+      assert groups.other == 0
+      assert groups.total() == prepared.full_param_count
+
+  # The same suffixes on an unrelated module carry no sequence-mixing evidence.
+  plain = nn.Module()
+  plain.conv = nn.Module()
+  plain.conv.in_proj = nn.Linear(32, 96)
+  plain.conv.conv = nn.Conv1d(32, 32, 3, groups=32)
+  plain.conv.out_proj = nn.Linear(32, 32)
+  plain.linear = nn.Linear(32, 32)
+  groups = compute_param_stats(plain, prepared.folding)[-1]
+  assert groups.other == groups.total() == sum(p.numel() for p in plain.parameters())
+
+
 def test_longformer_rwkv_zamba_and_bamba_folding_edge_cases() -> None:
   """Covers T65 real-HF folding bounds: attention_window, RWKV layer-0, Zamba tie_weights, Bamba."""
   from transformers import BambaConfig, LongformerConfig, RwkvConfig, ZambaConfig
@@ -837,6 +879,10 @@ def test_longformer_rwkv_zamba_and_bamba_folding_edge_cases() -> None:
   assert z_f.layer_folding.folded is False
   assert z_f.layer_folding.traced_num_layers == 10
   assert z_f.summary.full_flops > 0
+  # Each hybrid block owns one bias-free transformer-to-Mamba bridge.
+  assert z_f.summary.param_breakdown is not None
+  assert z_cfg.layers_block_type is not None
+  assert z_f.summary.param_breakdown.other == z_cfg.layers_block_type.count("hybrid") * 64**2
 
   # 4. Bamba with hybrid attn_layer_indices remaps indices cleanly -> folds 6 -> 2 in decode.
   b_cfg = BambaConfig(

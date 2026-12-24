@@ -2276,6 +2276,14 @@ def compute_param_stats(
     for raw_fqn, param in mod.named_parameters(remove_duplicate=False):
       fqn = f"{fqn_prefix}.{raw_fqn}" if fqn_prefix else raw_fqn
       bucket = classify_param_bucket(fqn)
+      # LFM2 calls its sequence mixer "conv". Only its kernel and projections
+      # belong with short_conv, not an arbitrary convolution or linear bridge.
+      if bucket == "other" and raw_fqn.endswith((".weight", ".bias")):
+        parent, _, child = raw_fqn.rpartition(".")[0].rpartition(".")
+        if child in ("conv", "in_proj", "out_proj") and type(
+          mod.get_submodule(parent)
+        ).__name__ in ("Lfm2ShortConv", "Lfm2MoeShortConv"):
+          bucket = "attention_or_ssm"
       pid = id(param)
       prev = seen_bucket.get(pid)
       if prev is not None:

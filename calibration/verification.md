@@ -5336,3 +5336,21 @@ P112, including 169,342,464 unique parameters, 38,612,736 head elements
 and 184,320 fixed bytes per sequence. Both builds passed 12 targeted
 tests. Ruff and production Pyright passed. Comparing Pyright with
 `b57efe2` on the whole test file gave the same ten prior diagnostics.
+
+### T347 results
+
+Both builds initially left 12,576 kernel and projection elements outside
+the three dense control mixers. In `tests/test_meta_loader.py` the
+`lfm2_shortconv` control now checks folded and full counts for dense and
+MoE layers. Each ShortConv owns 4h² + kh elements, plus 5h when biased,
+for hidden width h and depthwise kernel size k. Only the verified
+ShortConv modules move into `attention_or_ssm`. The label stays `conv`.
+
+Replayed the same two-mode checks as T346 on both builds. The four
+transfers from `other` were 41,973,760 (350M), 167,833,600 (1.2B),
+369,233,920 (2.6B) and 302,100,480 (8B-A1B). All other fields
+matched P112. Zamba-7B-v1 kept 13 independent 3,712 × 3,712
+transformer-to-Mamba projections in `other`. They sit outside both
+`shared_transf` and `mamba_decoder` in `ZambaHybridLayer.forward`.
+All five cache checks passed. Both builds passed four targeted tests,
+production Pyright and the same test diagnostic comparison as T346.

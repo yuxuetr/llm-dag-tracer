@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T322**. Verify new architectures from papers, first-party code
+with **T323**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1496,9 +1496,9 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P101 — Explain the 603 positions without comparable declarations
 
-**Progress** — **0/1 engine tasks complete** (T322). **P1**
+**Progress** — **1/1 engine tasks complete** (T322). **P1**
 
-- [ ] **T322** *(TODO)* T303. Break down P93's 603 positions by field, family and reason in `tests/evidence_mutations.py`. Separate absent declarations, effective defaults, derivations and proven inapplicability. Start with router and shared-expert fields. Require independent evidence of absence before excluding a dimension. Reconcile all 1,666 positions and retain the 1,059 comparisons and four existing inapplicable controls.
+- [x] **T322** *(DONE)* T303. Break down P93's 603 positions by field, family and reason in `tests/evidence_mutations.py`. Separate absent declarations, effective defaults, derivations and proven inapplicability. Start with router and shared-expert fields. Require independent evidence of absence before excluding a dimension. Reconcile all 1,666 positions and retain the 1,059 comparisons and four existing inapplicable controls. — The 98 components retained 1,059 matches and four inactive controls. All 603 remaining positions have reasons across 49 families. Both builds produced identical scores and passed 443 focused tests. See [T322](calibration/verification.md#t322-results).
 
 ## P102 — Measure missing arithmetic by operator
 

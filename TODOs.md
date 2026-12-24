@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P130](#p130--verify-indexed-cache-reports) — **0/1 tasks complete** (T380).
+[P130](#p130--verify-indexed-cache-reports) — **1/1 tasks complete** (T380).
 See the [strict replay design](calibration/verification.md#p130-verify-indexed-decode-reports-offline).
 
 [P126–P129](#p126--restore-indexed-mla-history) — **5/5 tasks complete** (T375–T379).
@@ -1784,9 +1784,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P130 — Verify indexed cache reports
 
-**Progress** — **0/1 engine tasks complete** (T380). **P0**
+**Progress** — **1/1 engine tasks complete** (T380). **P0**
 
-- [ ] **T380** *(TODO)* T379. Compare V3.2 decode cache claims against the original config and per-representative tensors. Reject stale reports in strict verification and preserve structural readability.
+- [x] **T380** *(DONE)* T379. Compare V3.2 decode cache claims against the original config and per-representative tensors. Reject stale reports in strict verification and preserve structural readability. — Rejected the P125 report and accepted all 69 current two-mode pins in both builds. [T380](calibration/verification.md#t380-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

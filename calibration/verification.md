@@ -6059,3 +6059,38 @@ environment reproduced every diagnostic by file, source text and message.
 They remain in `diffusers_loader.py` (5), `test_calibration_offline.py`
 (9), `test_meta_loader.py` (10) and `test_tracer.py` (2). A separate run
 on the other 56 files passed in each build.
+
+## P123–P125 Decoder attention evidence
+
+At P122 (`b14bb0e`), 13 of 69 passing releases supply all 446
+uninterpreted labels. All 446 say `full_attention`. The agreement between
+the report and its graphs does not establish that meaning. The generic
+fallback can also follow a foreign `use_sliding_window` flag or preserve a
+conflicting list on a decoder that constructs just one causal mask.
+
+1. **T371**. Exercise Granite, Granite MoE, OLMo, OLMo2, OLMoE, Falcon,
+   Nemotron and Phi on six CPU tokens. With the ordinary causal mask the
+   final query sees six keys even when an unused flag requests three.
+   Check every row, retain Falcon's distinct stack and test ALiBi separately.
+   Check official causal modules against every original label. Reject
+   conflicting schedules before folding. Scope results to the tested
+   attention implementations, especially for optional backend arguments.
+2. **T372**. Compare Dots1, Qwen2 MoE and SmolLM3 with effective windows
+   off and on. For a three-token window a sliding final query sees keys
+   3–5. Follow the actual per-layer selector. Check the SmolLM3 rotary
+   flag separately, including the case where two full layers differ only
+   in rotation. Reject invalid schedules and preserve the representatives.
+3. **T373**. Only 27 of 69 releases have a geometry check. Extend the
+   existing projection and SDPA checks to additional separate Q/K/V
+   layouts. Test full-width versus per-head normalization, bias, head
+   divisibility, output ownership and equal-shaped K/V substitutions.
+   Require both modes, including the decode cache origins. Fused and
+   mixed rotary paths stay unscored by this check unless independently
+   established. Inspect the failing branch if a new family cannot pass
+   `pytest -q tests/test_generative_cohort.py -k projection`.
+4. **T374**. Qualify both P122 environments offline. Replay the original
+   batches, report the six failures separately, compare the 101 reports,
+   179 paths and field scores, then mutate each label and each supported
+   geometry. Run the warning guard, Ruff and focused Pyright. Keep the
+   75 public inputs, the gated exclusion and the separate field, layer
+   and geometry denominators. No protocol changes or new dependencies.

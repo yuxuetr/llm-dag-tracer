@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P123–P125](#p123--verify-the-remaining-decoder-masks) — **0/4 tasks complete** (T371–T374).
+See the [design and checks](calibration/verification.md#p123p125-decoder-attention-evidence).
+
 [P113–P122](#p113--correct-parameter-attribution) are complete.
 **25/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
@@ -1728,6 +1731,25 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T370). **P0**
 
 - [x] **T370** *(DONE)* T346–T369. Repeat [P112 qualification](calibration/verification.md#t345-results) on both builds. Check CI, readers, schemas, drift, warnings, 101 reports, 179 paths, field and layer mutations, paired coverage, all 75 public candidates and the gated exclusion. Explain changes and publish remaining unknowns separately from cross-runtime controls. — Both builds passed 69/75 public pins. Reconciled 101 reports and 179 paths, with 2,324 of 2,770 labels verified independently. [T370](calibration/verification.md#t370-results).
+
+## P123 — Verify the remaining decoder masks
+
+**Progress** — **0/2 engine tasks complete** (T371–T372). **P0**
+
+- [ ] **T371** *(TODO)* T370. Check the 324 fixed causal positions against eight official implementations. Reject unused sliding schedules and test Falcon with and without ALiBi.
+- [ ] **T372** *(TODO)* T371. Check the remaining 122 positions for Dots1, Qwen2 MoE and SmolLM3. Verify mixed schedules, invalid windows and rotary representatives independently.
+
+## P124 — Expand projection checks
+
+**Progress** — **0/1 engine tasks complete** (T373). **P0**
+
+- [ ] **T373** *(TODO)* T372. Check additional separate Q/K/V layouts from full modules to both SDPA graphs. Reject wrong head groups, normalization axes, bias and equal-shape substitutions.
+
+## P125 — Qualify the decoder checks
+
+**Progress** — **0/1 engine tasks complete** (T374). **P0**
+
+- [ ] **T374** *(TODO)* T373. Repeat both public batches and the offline suites on the two builds. Compare against P122 and publish layer and projection mutation coverage separately.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

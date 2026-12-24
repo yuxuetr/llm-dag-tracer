@@ -5450,3 +5450,23 @@ The unresolved counts are Granite 80, OLMo2 72, Dots1 62, Falcon 60,
 SmolLM3 36, Nemotron 32, Qwen2 MoE 24, Granite MoE 24, Phi 24, OLMo 16
 and OLMoE 16. Raw configuration coverage was not rescored. Both builds
 passed 276 verification and cohort tests, Ruff and Pyright.
+
+### T353 results
+
+The saved reports cannot distinguish permutations of equal-size K and V
+weights. After `layer_structure`, the cohort now runs
+`verify.attention_geometry` on both graphs. It checks full official
+projections, optional low-rank queries, rotary and non-rotary dimensions,
+norm and bias ownership, grouping, SDPA input axes and local parameter
+origins. For the observed MLA layout, the value must use split output 1.
+The key slices receive output 0 and the rotary branch. A missing mapping
+or incompatible layout fails this check. Other families return no score.
+
+Each build replayed 138 P112 inputs. The supported 27 pins had 1,155 logical
+layers, with 62 representative SDPA operations across 44 GQA, two MHA
+and eight MLA graphs. Exchanged K/V weight IDs on the 46 conventional
+graphs and changed the value split port on all eight MLA graphs.
+Detected every edit. Synthetic checks cover equal-product head changes,
+compressed cache width, Q/K normalization, bias, projection axes and
+both query layouts. Both builds passed nine targeted tests and Pyright.
+Ruff passed. The other 84 graphs remain outside this geometry check.

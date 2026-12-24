@@ -915,6 +915,107 @@ def test_full_layer_structure_and_late_mutations(family, folded):
     verify.layer_structure(model, graph)
 
 
+@pytest.mark.parametrize("family", ["qwen3", "deepseek_v2", "deepseek_v3"])
+def test_projection_geometry_follows_sdpa_inputs(family):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  mla = family.startswith("deepseek")
+  options = {"head_dim": 12}
+  if mla:
+    options = {
+      "kv_lora_rank": 12,
+      "q_lora_rank": None if family == "deepseek_v2" else 16,
+      "qk_nope_head_dim": 8,
+      "qk_rope_head_dim": 4,
+      "v_head_dim": 8,
+      "first_k_dense_replace": 2,
+      "n_routed_experts": 4,
+      "n_group": 2,
+      "topk_group": 1,
+      "num_experts_per_tok": 2,
+      "moe_intermediate_size": 16,
+    }
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=4 if mla else 2,
+    intermediate_size=64,
+    vocab_size=64,
+    num_hidden_layers=2,
+    attention_bias=True,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  verify.attention_geometry(model, graph)
+  mappings = graph.layer_folding.mappings
+  graph.layer_folding.mappings = []
+  with pytest.raises(ValueError, match="representative"):
+    verify.attention_geometry(model, graph)
+  graph.layer_folding.mappings = mappings
+  last = model.model.layers[-1].self_attn
+  head = graph.model.head_dim
+  assert head is not None
+  graph.model.num_attention_heads = 2
+  graph.model.head_dim = head * 2
+  with pytest.raises(ValueError, match="num_attention_heads"):
+    verify.attention_geometry(model, graph)
+  graph.model.num_attention_heads = 4
+  graph.model.head_dim = head
+  output = last.o_proj
+  weight = output.weight
+  output.weight = torch.nn.Parameter(weight.reshape(16, -1) if mla else weight.T)
+  with pytest.raises(ValueError, match=r"layer 1.*o_proj"):
+    verify.attention_geometry(model, graph)
+  output.weight = weight
+  bias = output.bias
+  output.bias = None
+  with pytest.raises(ValueError, match="o_proj.bias"):
+    verify.attention_geometry(model, graph)
+  output.bias = bias
+  if mla:
+    value = next(op for op in graph.nodes if "scaled_dot_product" in op.op).inputs[2]
+    assert value.source_output_index == 1
+    value.source_output_index = 0
+    with pytest.raises(ValueError, match="split"):
+      verify.attention_geometry(model, graph)
+    value.source_output_index = 1
+    latent = next(t for t in graph.inputs if t.name == "past_kv_latent_0")
+    latent.shape[-1] -= 2
+    with pytest.raises(ValueError, match="past_kv_latent_0"):
+      verify.attention_geometry(model, graph)
+    latent.shape[-1] += 2
+    last.qk_rope_head_dim += 2
+    last.qk_nope_head_dim -= 2
+    with pytest.raises(ValueError, match="qk_rope_head_dim"):
+      verify.attention_geometry(model, graph)
+  else:
+    past = next(t for t in graph.nodes if t.label == "past_key_0")
+    past.label = "past_value_0"
+    with pytest.raises(ValueError, match="key"):
+      verify.attention_geometry(model, graph)
+    past.label = "past_key_0"
+    ids = {
+      w.fqn.split(".")[-2]: w.id
+      for w in graph.weights
+      if w.fqn.endswith(("k_proj.weight", "v_proj.weight"))
+    }
+    inputs = [t for n in graph.nodes for t in n.inputs if t.weight_id in ids.values()]
+    k, v = inputs
+    k.weight_id, v.weight_id = v.weight_id, k.weight_id
+    with pytest.raises(ValueError, match="key"):
+      verify.attention_geometry(model, graph)
+    k.weight_id, v.weight_id = v.weight_id, k.weight_id
+    last.k_norm = None
+    with pytest.raises(ValueError, match="k_norm"):
+      verify.attention_geometry(model, graph)
+
+
 @pytest.mark.parametrize("folded", [False, True])
 def test_report_layers_must_match_both_source_graphs(folded):
   from transformers import Qwen2Config

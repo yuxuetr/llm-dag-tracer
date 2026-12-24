@@ -17,7 +17,13 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
-from llm_dag_tracer.verify import bind_layer_rows, evaluate, layer_structure, verify_sources
+from llm_dag_tracer.verify import (
+  attention_geometry,
+  bind_layer_rows,
+  evaluate,
+  layer_structure,
+  verify_sources,
+)
 
 
 def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> list[dict]:
@@ -443,6 +449,11 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         raise ValueError("prefill and decode layer structure differs")
       blocks = model.get_submodule(first["stack"])
       row["layer_structure"] = {**first, **layer_semantics(blocks, item["layers"])}
+      row["stage"] = "attention_geometry"
+      prefill, decode = (attention_geometry(model, graph) for graph in traces)
+      if prefill != decode:
+        raise ValueError("inconsistent prefill and decode attention geometry")
+      row["attention_geometry"] = prefill
       row["stage"] = "cache_step"
       if traces[1].trace.cache_len != 13:
         raise ValueError("wrong cache offset")

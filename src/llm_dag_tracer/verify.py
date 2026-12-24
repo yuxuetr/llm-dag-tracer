@@ -880,6 +880,178 @@ def layer_structure(model, graph: GraphIR) -> dict:
   return {"stack": stack, "layers": depth, "signatures": len(signatures), "representatives": count}
 
 
+def attention_geometry(model, graph: GraphIR) -> str | None:
+  """Check the full projections and their folded SDPA inputs for supported causal stacks."""
+  cfg = model.config
+  family = cfg.model_type
+  mla = family in ("deepseek_v2", "deepseek_v3")
+  if not mla and family not in ("qwen2", "qwen3", "qwen3_moe", "llama"):
+    return None
+  h, n, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
+  bias = getattr(cfg, "attention_bias", False)
+  shapes: dict[str, tuple[int, ...]] = {}
+
+  def linear(name: str, rows: int, cols: int, biased: bool) -> None:
+    shapes[name + ".weight"] = (rows, cols)
+    if biased:
+      shapes[name + ".bias"] = (rows,)
+
+  if mla:
+    rope, plain, v = cfg.qk_rope_head_dim, cfg.qk_nope_head_dim, cfg.v_head_dim
+    width = rope + plain
+    rank, latent = cfg.q_lora_rank, cfg.kv_lora_rank
+    if rank is None:
+      linear("q_proj", n * width, h, False)
+    else:
+      linear("q_a_proj", rank, h, bias)
+      shapes["q_a_layernorm.weight"] = (rank,)
+      linear("q_b_proj", n * width, rank, False)
+    linear("kv_a_proj_with_mqa", latent + rope, h, bias)
+    shapes["kv_a_layernorm.weight"] = (latent,)
+    linear("kv_b_proj", n * (plain + v), latent, False)
+    slots = {"kv_latent": (1, latent), "k_rope": (1, rope)}
+  else:
+    width = v = getattr(cfg, "head_dim", h // n)
+    for key, heads in (("q", n), ("k", kv), ("v", kv)):
+      linear(f"{key}_proj", heads * width, h, family == "qwen2" or bias)
+    if family in ("qwen3", "qwen3_moe"):
+      shapes["q_norm.weight"] = shapes["k_norm.weight"] = (width,)
+    slots = {"key": (kv, width), "value": (kv, width)}
+  linear("o_proj", h, n * v, family != "qwen2" and bias)
+  for key in (
+    "num_attention_heads",
+    "num_key_value_heads",
+    "hidden_size",
+    "num_hidden_layers",
+    "model_type",
+  ):
+    if getattr(graph.model, key) != getattr(cfg, key):
+      raise ValueError(f"wrong attention {key}")
+  if graph.model.head_dim != width or len(model.model.layers) != cfg.num_hidden_layers:
+    raise ValueError("wrong head_dim or incomplete attention stack")
+  for i, layer in enumerate(model.model.layers):
+    attn = layer.self_attn
+    if attn.layer_idx != i or attn.num_key_value_groups != n // kv:
+      raise ValueError(f"layer {i}: wrong cache owner or head grouping")
+    if mla:
+      for key in (
+        "qk_rope_head_dim",
+        "qk_nope_head_dim",
+        "v_head_dim",
+        "q_lora_rank",
+        "kv_lora_rank",
+      ):
+        if getattr(attn, key) != getattr(cfg, key):
+          raise ValueError(f"layer {i}: wrong {key}")
+    elif attn.head_dim != width:
+      raise ValueError(f"layer {i}: wrong head_dim")
+    actual = {k: tuple(p.shape) for k, p in attn.named_parameters()}
+    if actual != shapes:
+      mismatch = next(
+        k for k in sorted(shapes.keys() | actual.keys()) if shapes.get(k) != actual.get(k)
+      )
+      raise ValueError(f"layer {i}: wrong {mismatch}")
+
+  _check_sdpa_sources(graph, cfg, shapes, slots)
+  if mla:
+    return "mla"
+  if n == kv:
+    return "mha"
+  return "mqa" if kv == 1 else "gqa"
+
+
+def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict) -> None:
+  """Follow local parameter and cache origins, even when K and V have equal widths."""
+  mla = "kv_latent" in slots
+  n, width = cfg.num_attention_heads, graph.model.head_dim
+  v = cfg.v_head_dim if mla else width
+  weights = {w.id: w.fqn for w in graph.weights if w.kind == "param"}
+  inputs = {t.name: t.shape for t in graph.inputs}
+  folding = graph.layer_folding
+  if (
+    not folding.mappings
+    or len(folding.mappings) != folding.traced_num_layers
+    or sorted(g.traced_layer_idx for g in folding.mappings) != list(range(len(folding.mappings)))
+  ):
+    raise ValueError("missing attention representative")
+  scopes = {}
+  origins = {}
+  for node in graph.nodes:
+    if node.kind == "input" and node.label.startswith("past_"):
+      origins[node.id] = {node.label}
+    scope, marker, tail = node.namespace.partition("/self_attn")
+    if marker and (not tail or tail.startswith("/")):
+      scopes.setdefault(scope, {})[node.id] = node
+  for group in graph.layer_folding.mappings:
+    idx = group.traced_layer_idx
+    root = f"model.layers.{idx}.self_attn."
+    local = scopes.get(f"model/layers.{idx}", {})
+    decode = graph.trace.mode == "decode"
+    if decode:
+      for slot, (heads, dim) in slots.items():
+        name = f"past_{slot}_{idx}"
+        shape = inputs.get(name, [])
+        if len(shape) != 4 or (shape[1], shape[-1]) != (heads, dim):
+          raise ValueError(f"wrong {name} axes")
+    found = 0
+    for op in local.values():
+      sources = [
+        {weights[t.weight_id]}
+        if t.weight_id in weights
+        else origins.get(t.source_node_id or "", set())
+        for t in op.inputs
+      ]
+      origins[op.id] = set().union(*sources)
+      if op.op != "aten.scaled_dot_product_attention.default":
+        continue
+      found += 1
+      if len(op.inputs) < 3:
+        raise ValueError(f"representative {idx}: missing attention inputs")
+      if mla:
+        # Keys are written into slices of an empty tensor. Follow both writes,
+        # including the split port, which is invisible in the weight names.
+        key, value = op.inputs[1:3]
+        split = local.get(value.source_node_id)
+        writes = [
+          node.inputs[1]
+          for node in local.values()
+          if node.op == "aten.copy_.default"
+          and len(node.inputs) == 2
+          and (dest := local.get(node.inputs[0].source_node_id)) is not None
+          and dest.op == "aten.slice.Tensor"
+          and dest.inputs
+          and dest.inputs[0].source_node_id == key.source_node_id
+        ]
+        if (
+          split is None
+          or split.op != "aten.split_with_sizes.default"
+          or value.source_output_index != 1
+          or len(writes) != 2
+          or writes[0].source_node_id != split.id
+          or writes[0].source_output_index != 0
+          or writes[0].shape[-1:] != [cfg.qk_nope_head_dim]
+          or writes[1].shape[-1:] != [cfg.qk_rope_head_dim]
+        ):
+          raise ValueError(f"representative {idx}: wrong MLA key/value split")
+        if decode and f"past_k_rope_{idx}" not in origins.get(writes[1].source_node_id, set()):
+          raise ValueError(f"representative {idx}: wrong rotary cache source")
+      for port, role in enumerate(("query", "key", "value")):
+        prefix = "kv_" if mla and port else role[0] + "_"
+        expected = {root + k for k in shapes if k.startswith(prefix)}
+        if decode and port:
+          expected.add(f"past_{'kv_latent' if mla else role}_{idx}")
+        shape = op.inputs[port].shape
+        if (
+          len(shape) != 4
+          or shape[1] != n
+          or shape[-1] != (v if port == 2 else width)
+          or sources[port] != expected
+        ):
+          raise ValueError(f"representative {idx}: wrong {role} axes or sources")
+    if found != 1:
+      raise ValueError(f"representative {idx}: expected one SDPA")
+
+
 def qwen3_moe_inventory(model) -> dict[str, list]:
   """Reverse the official stacked expert layout for a full-depth Qwen3 MoE meta model."""
   from transformers import Qwen3MoeForCausalLM

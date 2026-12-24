@@ -6172,3 +6172,77 @@ without establishing frequency values or numerical equivalence.
 Both builds passed 618 config, cohort, semantics and verification tests,
 then 46 focused controls including a negative SmolLM3 index. Ruff and
 focused Pyright passed.
+
+### T374 results
+
+Replayed [P122](#t370-results) at `c5e33fd` on 2026-12-24. Used Python
+3.12.9, Torch 2.15.0, Transformers 5.26.0 and the clean 5.28.0.dev0
+source checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Use [both manifests](#p73-generative-cohort) and the P122 capture
+steps, keeping a separate graph directory for each build. Compare
+`layer_structure.verified`, `layer_structure.unknown` and
+`attention_geometry` on each passing row of the two batch outputs.
+Every other batch field, including each failure stage, matched P122.
+
+| Per build | P122 | P125 |
+| --- | ---: | ---: |
+| Strict public releases, prefill and decode | 69/75 | 69/75 |
+| Original layer labels independently checked | 2,324/2,770 | 2,770/2,770 |
+| Releases with a projection geometry score | 27/69 | 48/69 |
+| Logical layers in those releases | 1,155 | 1,875 |
+| Representative SDPA operations across both modes | 62 | 110 |
+| Comparable raw field positions | 1,063/1,666 | 1,063/1,666 |
+
+The two batch commands returned 1 on both builds, retaining 15/19 and
+54/56 passes. The lock had two failures and four unsupported releases.
+The checkout had four failures and two unsupported releases. OCR and
+Unlimited-SVG reached vision validation only on the checkout. The
+[other four](#t365-results) remain xLSTM-7b, DeepSeek-V4.1-Flash,
+Phi-3.5-MoE-instruct and OpenELM-270M. The gated Llama release remains
+outside the denominator. No remote code, serving runtime or weight
+payload was used.
+
+#### Layer and projection checks
+
+The 446 new layer checks cover 13 releases. Repeated [T352](#t352-results)
+on the fresh graphs. All 13,850 single report edits failed graph binding
+per build. The independent full-module checks rejected 2,770 substitutions
+and 2,770 omissions. Also rejected 12 schedule reorders, 17 group swaps,
+52 duplicate indices and 207 cache edits. The mask tests use small CPU
+controls. The release checks use full meta modules and folded graphs.
+
+Both builds repeated [T373](#t373-results) with 35 GQA, nine MHA and four
+MLA releases. All 220 geometry edits failed per build. The 895 layers
+outside that check span 21 releases. These counts include every layer
+of each stack, including the non-attention layers of hybrids.
+
+| Reason for no score | Releases | Layers | Evidence in both modes |
+| --- | ---: | ---: | --- |
+| Hybrid stacks | 10 | 378 | Attention alongside convolution, recurrence or both |
+| Fused QKV | 4 | 172 | Three Phi-3 and one Falcon with a packed projection |
+| Indexed MLA | 1 | 61 | DeepSeek V3.2 has a separate indexer |
+| Recurrent stacks | 6 | 284 | Four Mamba, Falcon Mamba and RWKV have no SDPA |
+
+#### Compatibility and regression checks
+
+All 101 reports were byte-identical to P122 in each environment. Of 179
+graphs, 155 were byte-identical. The remaining differences were 192
+locations shifted by 32 lines in `meta_loader.py` with matching source
+text, plus the temporary Qwen3 embedding fixture path. Both OLMo3 rotary
+orders reproduced under hash seeds 1 and 2. Changing the rotary scale
+failed the local comparison. The operator audits and both field score
+files matched P122 exactly. All 179 compute paths remain partial. The
+599 unknown and four inactive field positions remain separate.
+
+The seven paired artifacts and four layout checks matched T358. Current
+and P93 Rust readers validated the reports and five paired exports.
+Both agreed with Python on 69 decode profiles.
+
+Per environment, the offline warning guard passed 1,261 tests, with
+the same 19 normalized warnings across eight cases as P122. Six additional
+generation checks passed. Rustfmt, wasm32, three Clippy configurations,
+90 CLI feature tests, 48 pure Rust tests and two reader example tests
+passed. Ruff, formatting, tab checks and focused Pyright passed. Full
+Pyright reproduced all 26 pre-existing diagnostics in the same four
+files listed under [P122](#t370-results). Hosted CI and a fresh package
+build were outside this run.

@@ -281,9 +281,11 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t370-results)
-verified 69 of 75 public candidates in both modes and independently
-checked 2,324 of 2,770 layer labels. The
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t374-results)
+verified 69 of 75 public candidates in both modes. For those 69, full
+official modules and targeted mask controls independently checked all
+2,770 layer labels. [Projection checks](calibration/verification.md#t373-results)
+covered 48 of the 69 models, including 1,875 logical layers. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 separate source comparisons. The
 [field checks](calibration/verification.md#independent-field-checks)

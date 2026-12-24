@@ -331,6 +331,8 @@ class NativeControl:
           getattr(fn, "keywords", {}).get("dtype_state") != torch.float32 for fn in (step, sequence)
         )
         or args.get("chunk_size") != 64
+        or args.get("eps") != _DECLARED["eps"]
+        or args.get("return_last_states") is not True
         or args.get("autocast_kernel_dtype") != torch.bfloat16
       ):
         raise ValueError(f"unexpected xLSTM inference kernel at block {i}")

@@ -158,6 +158,8 @@ def test_native_binding_is_independent_of_report_labels(native):
     "mlstm_sequence_kernel",
     "mlstm_chunkwise_kernel",
     "chunk_size",
+    "eps",
+    "return_last_states",
   ):
     old, bound[name] = bound[name], None
     with pytest.raises(ValueError, match="block 31"):
@@ -286,3 +288,74 @@ def test_folded_projections_and_state(native, mode):
   graph.outputs.pop()
   with pytest.raises(ValueError, match="state"):
     native.check_graph(graph)
+
+
+@pytest.mark.parametrize(
+  "length,dispatch",
+  [
+    (1, [("step", 1)]),
+    (63, [("sequence", 63)]),
+    (64, [("chunkwise", 64)]),
+    (65, [("chunkwise", 64), ("sequence", 1)]),
+  ],
+)
+def test_inference_dispatch_and_padding(native, length, dispatch):
+  backend = native.model.backbone.blocks[-1].mlstm_layer.mlstm_backend
+  bound = backend._inference_fn.keywords
+  calls = []
+
+  def observe(kind, kernel):
+    def run(**inputs):
+      calls.append((kind, inputs["igate"].shape[-1]))
+      return kernel(**inputs)
+
+    return run
+
+  for kind in ("chunkwise", "sequence", "step"):
+    name = f"mlstm_{kind}_kernel"
+    bound[name] = observe(kind, bound[name])
+
+  rng = torch.Generator().manual_seed(172)
+
+  def draw(*dims):
+    return torch.randn(1, 2, *dims, generator=rng) * 0.1
+
+  q, k, v = draw(length, 4), draw(length, 4), draw(length, 3)
+  i, f = draw(length), draw(length) + 2
+  initial = (draw(4, 3), draw(4), draw(1))
+  actual, state = backend(q, k, v, i, f, *initial)
+  assert calls == dispatch
+
+  # Independent scalar-gate recurrence with Metal's [B,H] stabilizer and FP64 accumulators.
+  c, n, m = (t.double() for t in initial)
+  m = m.squeeze(-1)
+  outputs = []
+  for t in range(length):
+    query, key, value = (x[:, :, t].double() for x in (q, k, v))
+    log_keep = m - torch.log1p(torch.exp(-f[:, :, t].double()))
+    incoming = i[:, :, t].double()
+    m = torch.maximum(log_keep, incoming)
+    keep, put = ((x - m).exp().unsqueeze(-1) for x in (log_keep, incoming))
+    n = keep * n + put * key
+    c = keep[..., None] * c + (put * key)[..., None] * value[..., None, :]
+    query = query / query.size(-1) ** 0.5
+    norm = torch.maximum((query * n).sum(-1).abs(), (-m).exp()) + 1e-6
+    outputs.append((query[..., None] * c).sum(-2) / norm[..., None])
+  reference = (torch.stack(outputs, 2), c, n, m[..., None])
+  for result, expected in zip((actual, *state), reference, strict=True):
+    torch.testing.assert_close(result, expected.float(), rtol=0, atol=1e-6)
+
+  # The pinned NX-AI wrapper instead sends one padded call for all lengths > 1.
+  if length > 1:
+    calls.clear()
+    pad = (-length) % 64
+    padded = [torch.nn.functional.pad(x, (0, 0, 0, pad)) for x in (q, k, v)]
+    padded.extend(
+      torch.nn.functional.pad(x, (0, pad), value=gate) for x, gate in ((i, -25), (f, 25))
+    )
+    full, final = backend(*padded, *initial)
+    assert calls == [("chunkwise", length + pad)]
+    for result, expected in zip((full[:, :, :length], *final), reference, strict=True):
+      torch.testing.assert_close(result, expected.float(), rtol=0, atol=1e-6)
+
+  assert native.report["requested_backend_verified"] is False

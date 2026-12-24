@@ -5764,3 +5764,44 @@ the external inputs and graph placeholders against the replay size and
 grid. The two substitutions, missing pixels and OCR class substitution
 failed. Both builds passed seven targeted tests, Ruff and Pyright.
 No installed code was patched, no server ran and no primary class was promoted.
+
+### T364 results
+
+The [release check](../src/llm_dag_tracer/xlstm.py) binds NX-AI/xLSTM-7b
+at `9dc507bd0939cf372a4a4f667335651d8e49dddb` and raw SHA-256
+`e076b6652be700ebedc6a51090eb68b1e19be3db7d6dd62da92b326d9c432f88`.
+All [ten static files](../tests/fixtures/upstream/xlstm-7b/ports.sha256)
+passed digest checks. Altered and missing inputs failed.
+
+[NX-AI][p119-xlstm] passes the three requested names to
+`mLSTMBackendConfig`. The [registry][p119-kernels] resolves
+`mlstm_chunkwise__xl_chunk`, `mlstm_recurrent_sequence__triton_step_fused_fw`
+and `mlstm_recurrent_step__triton` conditional on imports. Crucially
+[the inference binding](https://github.com/NX-AI/mlstm_kernels/blob/12b08679bafb36830d27f579717a0c35a42d4af7/mlstm_kernels/torch/backend_module.py#L105-L125)
+uses [the padding wrapper](https://github.com/NX-AI/mlstm_kernels/blob/12b08679bafb36830d27f579717a0c35a42d4af7/mlstm_kernels/torch/kernel_wrappers.py#L321-L364).
+It binds the sequence callback without invoking it. Q/K/V pad with zeros,
+i with −25 and f with +25. It truncates outputs and returns the padded state.
+The step source carries an upstream test warning. Its applicability to
+this pin was not established.
+
+| Tokens | Requested backend from source | Observed Transformers native calls |
+| ---: | --- | --- |
+| 1 | Step | Step |
+| 63 | Chunk at 64 | Sequence of 63 |
+| 64 | Chunk at 64 | Chunk at 64 |
+| 65 | Chunk at 128 | Chunk at 64 then sequence of one |
+
+[Metal's loop](https://github.com/MLXPorts/xLSTM-metal/blob/42387cc0f7a05dd019485836067e2ce54e3a3275/xlstm_metal/mlx_jit/blocks/mlstm/mlstm_chunkwise/mlstm_recurrent_kernel_cell.py#L393-L435)
+has the same stabilized gate update, K outer V, scaled Q and denominator.
+C and n axes agree. Its m is [B,H] and requires an explicit singleton
+axis to compare with [B,H,1]. State precision must also be specified.
+
+The [tests](../tests/test_xlstm.py) recorded actual calls in block 31
+and checked small non-square CPU projections with nonzero initial states
+against an independent FP64 recurrence. Both unpadded and emulated
+padded FP32 paths matched outputs and all three states within 1e-6
+absolute on these inputs. This does not establish universal padding
+equivalence. The full-width T340 controls remain separate. Removing
+epsilon from a bound callback previously passed. The checker now requires
+1e-6 and state return on all 32 blocks. Both builds passed 34 tests,
+Ruff and Pyright. No Triton or Metal kernel ran.

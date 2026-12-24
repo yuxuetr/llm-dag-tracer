@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P126–P129](#p126--restore-indexed-mla-history) — **0/5 tasks complete** (T375–T379).
+[P126–P129](#p126--restore-indexed-mla-history) — **1/5 tasks complete** (T375–T379).
 See the [design and checks](calibration/verification.md#p126p129-indexed-mla-and-packed-attention).
 
 [P123–P125](#p123--verify-the-remaining-decoder-masks) — **4/4 tasks complete** (T371–T374).
@@ -1756,9 +1756,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P126 — Restore indexed MLA history
 
-**Progress** — **0/2 engine tasks complete** (T375–T376). **P0**
+**Progress** — **1/2 engine tasks complete** (T375–T376). **P0**
 
-- [ ] **T375** *(TODO)* T374. Restore DeepSeek-V3.2 indexer state and validate the cache slope against native prefill and decode in Python and Rust.
+- [x] **T375** *(DONE)* T374. Restore DeepSeek-V3.2 indexer state and validate the cache slope against native prefill and decode in Python and Rust. — Both builds restored 14 candidates and 85,888 BF16 bytes per token across 61 layers. [T375](calibration/verification.md#t375-results).
 - [ ] **T376** *(TODO)* T375. Verify indexed MLA projections and the top-k mask path in both modes, including missing or misrouted evidence.
 
 ## P127 — Verify contiguous QKV projections

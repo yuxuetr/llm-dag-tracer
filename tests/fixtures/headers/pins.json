@@ -67,5 +67,17 @@
       "model-00016-of-00017.safetensors": "d7ca812fd23a254f0d5143f82699fcc9e5889c1901682dfe63cac752213e6903",
       "model-00017-of-00017.safetensors": "9171adf2ea2d90db94ed2c44a8611473b301b68287ae093794b5290558d10663"
     }
+  },
+  "NX-AI/xLSTM-7b": {
+    "revision": "9dc507bd0939cf372a4a4f667335651d8e49dddb",
+    "sha256": "62aa087973913f6b2d5fb86d8895213d0873167f7fc3f9da68a2fd81589e816a",
+    "shards": {
+      "model-00001-of-00006.safetensors": "9dcd961397fcca3be4f4f47cb8f6cbc355dceca76eb151893efa0a66a1493934",
+      "model-00002-of-00006.safetensors": "21e01d4d5a9e95ed3c461da00e0115efc2082a9f0a193f6d0b90326de56eb7be",
+      "model-00003-of-00006.safetensors": "24a9199101d443cc807da3a4d7fceef7440785afe5ae5743be1f8ae4aeb1e420",
+      "model-00004-of-00006.safetensors": "2a63a18bb97c66f595bdc30a7835904420978ea8e6f5de9ec677bf6ed1bb0f47",
+      "model-00005-of-00006.safetensors": "00ea0e04f0f1b5d00939a22e68f5b1edddce86defb4bf6406ebe9a920a5a1301",
+      "model-00006-of-00006.safetensors": "804b48417252732a17308c166d6d476f7728331cd9bbf2351e87bde3252771be"
+    }
   }
 }

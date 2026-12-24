@@ -3481,3 +3481,75 @@ the P97 rows and 69 passing reports byte for byte. The denominator
 remains 19 + 56 public candidates with one gated exclusion. OCR and
 SVG still stop at mapping on the lock and official config resolution
 on the source checkout.
+
+## P99 xLSTM-7b
+
+### T318 design
+
+The pinned [config](https://huggingface.co/NX-AI/xLSTM-7b/blob/9dc507bd0939cf372a4a4f667335651d8e49dddb/config.json)
+fails before construction on both native-only builds. Each of the three
+kernel literals also fails independently. The installed implementation
+can still build the same projections on meta. Keep that experiment
+local to this release. Never retry automatically in the strict loader.
+
+Compare [v1 §§2–3 and Appendix A](https://arxiv.org/pdf/2503.13427v1)
+with NX-AI's [mLSTMLayer, FeedForward and xLSTMLargeConfig](https://github.com/NX-AI/xlstm/blob/b6ef486effc85e8160604a499c004abbd225b824/xlstm/xlstm_large/model.py)
+and [rounding helper](https://github.com/NX-AI/xlstm/blob/b6ef486effc85e8160604a499c004abbd225b824/xlstm/xlstm_large/utils.py).
+The two source SHA-256 values are
+`19032c3f998940b3062e0ec209dcf72f1e5b5c0e30f2acc29ee250c8aa422b01`
+and `4bf9b8439c3d649130fb9181b9c6dd1972979c3f3347352d951f8ec62816dc26`.
+Read both as text only. The paper lists 50,257 vocabulary entries.
+Check the two 50,304-row tables in the release independently. Keep the
+paper value visible and avoid assumptions about the extra rows.
+
+Bind the raw bytes before creating a separate native control. Test
+a missing field, a changed gate, a misleading alias, the wrong release
+and a neighboring checkpoint. Check every projected shape, both scalar
+gate biases and all norms against the full installed model. Reconcile
+all names, dtypes and sizes with six pinned length-prefixed JSON headers.
+The requested Triton execution remains unverified.
+
+### T319 design
+
+Trace one representative block with explicit state inputs for decode,
+expand its counts and compare to all 32 blocks. Cross-check prefill 8
+and a single step after 13 positions with full meta forwards. At each
+layer require C, n and m, respectively [B,8,256,512], [B,8,256] and
+[B,8,1] in FP32. Reject any extra sequence axis, missing component,
+incorrect dtype or positive per-token KV growth. Separate the position
+counter from the recurrent payload. On CPU use synthetic nonzero
+projections with the installed inference backend to compare 63, 64
+and 65 tokens against a chain of single steps, including every final
+state and all outputs. Keep numerical controls separate from the
+zero-weight parent and never infer Triton equivalence.
+
+### T318 results
+
+Run `HF_HUB_OFFLINE=1 python -m pytest -q tests/test_xlstm.py tests/test_sharded_headers.py tests/test_generative_cohort.py`.
+The lock (5.26.0) and checkout (5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`) each passed 34 tests at T318.
+Both native-only installations rejected the original config at
+`chunkwise_kernel`. Each original setting also failed on its own.
+The separate `NativeControl` uses the installed defaults in memory.
+
+| Inference path | Requested | Native control |
+| --- | --- | --- |
+| Chunk | chunkwise--triton_xl_chunk | chunkwise--native_autograd |
+| Remainder | native_sequence__triton | native_sequence__native |
+| One token | triton | native |
+
+The [pinned index](https://huggingface.co/NX-AI/xLSTM-7b/blob/9dc507bd0939cf372a4a4f667335651d8e49dddb/model.safetensors.index.json)
+and [six header hashes](../tests/fixtures/headers/pins.json) bind the
+offline archive. Each shard capture used two exact HTTP 206 responses
+for the length and header only. The final offset matched the reported
+file size. All 483 FP32 tensors matched both the independent layout and
+the full native meta model, including 32 blocks with 8 heads each.
+Q and K have 256 channels per head, V and the output gate have 512.
+The input and forget projections each have 8 rows and an 8-element
+bias even with `use_bias=false`. The gate and logit caps are 15 and 30.
+Separate SwiGLU branches round to 10,944 with the release factor 2.667.
+The NX-AI default 2.6667 and Figure 8's 2.66 give the same width here.
+Both untied vocabulary tables have 50,304 rows. Using 50,257 instead
+would lose 385,024 parameters. The measured 6,865,424,896 parameters
+agree with the paper total and occupy 27,461,699,584 storage bytes.
+The BF16 autocast setting supplies no evidence of BF16 storage.

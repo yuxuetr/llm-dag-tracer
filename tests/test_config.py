@@ -13,6 +13,21 @@ from llm_dag_tracer import discover_components
 from llm_dag_tracer.meta_loader import load_config, load_config_json, prepare_meta_model
 
 
+@pytest.mark.parametrize(
+  "options",
+  [
+    {"no_rope_layers": [1]},
+    {"no_rope_layers": [1, 0, 0]},
+    {"no_rope_layers": [1, 2]},
+    {"no_rope_layer_interval": 0},
+  ],
+)
+def test_smollm3_invalid_rotary_schedule(options):
+  data = {"model_type": "smollm3", "num_hidden_layers": 2, **options}
+  with pytest.raises(ValueError, match="no_rope_layer"):
+    load_config_json(json.dumps(data))
+
+
 def test_config_inputs_preserve_caller_and_match_upstream(tmp_path: Path) -> None:
   data = {
     "model_type": "qwen3",

@@ -6117,3 +6117,29 @@ combining widths three and seven on both builds. None of the ten real
 pins uses this injected window. No FlashAttention behavior was inferred
 from the CPU controls. Each build passed 317 cohort and configuration
 tests plus focused Pyright. Ruff passed.
+
+### T372 results
+
+Eleven controls failed on each build before the change. A short SmolLM3
+rotary list and a zero interval reached framework indexing and modulo
+errors. An overlong list and a nonbinary value passed. Validate these
+before construction, and check effective schedules again before folding.
+The four-layer eager controls exposed the following key counts to the
+sixth query with a three-token window.
+
+| Decoder | Window off | Window on |
+| --- | --- | --- |
+| Dots1, threshold 2 | 6, 6, 6, 6 | 6, 6, 3, 3 |
+| Qwen2 MoE, first three layers eligible | 6, 6, 6, 6 | 3, 6, 3, 6 |
+| SmolLM3, rotary interval 2 | 6, 6, 6, 6 | 6, 3, 6, 3 |
+
+Compare every mask entry, module selector and window. With rotation cosine
+−1 and sine 0, SmolLM3's cached keys equaled the negative projection on
+layers 0 and 2 and the unrotated projection on 1 and 3. Full masks on all
+four retained two representatives. Reject changes to the selector, an
+invalid effective window or a sliding SmolLM3 mask with the switch off.
+
+Added 62 Dots1, 24 Qwen2 MoE and 36 SmolLM3 positions to the P122 replay.
+Each build caught all 2,770 substitutions and 2,770 omissions, including
+these 122. Both passed 328 cohort and config tests and the final 11 focused
+controls. Ruff and focused Pyright passed.

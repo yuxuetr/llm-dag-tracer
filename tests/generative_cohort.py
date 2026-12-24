@@ -328,8 +328,16 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
     ):
       # The eager CPU mask controls exercise this branch with and without a window.
       expected = "sliding_attention" if attn.config.sliding_window is not None else "full_attention"
-    elif attn is not None and kind in ("Qwen2Attention", "Qwen3Attention", "Qwen3MoeAttention"):
-      window = attn.sliding_window
+    elif attn is not None and kind in (
+      "Qwen2Attention",
+      "Qwen3Attention",
+      "Qwen3MoeAttention",
+      "Qwen2MoeAttention",
+      "Dots1Attention",
+      "SmolLM3Attention",
+    ):
+      # Qwen2 MoE only creates the window attribute for sliding layers.
+      window = getattr(attn, "sliding_window", None)
       if window is not None and (type(window) is not int or window <= 0):
         raise ValueError(f"layer {i}: invalid sliding window")
       expected = "sliding_attention" if window is not None else "full_attention"
@@ -337,10 +345,15 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
         kind == "Qwen3MoeAttention" or window is not None
       ) and window != attn.config.sliding_window:
         raise ValueError(f"layer {i}: inconsistent stack window")
-      if kind != "Qwen3MoeAttention" and (
-        attn.layer_type != expected or attn.config.layer_types[attn.layer_idx] != expected
+      if kind != "Qwen3MoeAttention" and attn.config.layer_types[attn.layer_idx] != expected:
+        raise ValueError(f"layer {i}: inconsistent mask selector")
+      if (
+        kind in ("Qwen2Attention", "Qwen3Attention", "Dots1Attention")
+        and attn.layer_type != expected
       ):
         raise ValueError(f"layer {i}: inconsistent mask selector")
+      if kind == "SmolLM3Attention" and attn.use_rope != attn.config.no_rope_layers[attn.layer_idx]:
+        raise ValueError(f"layer {i}: inconsistent rotary selector")
     elif attn is not None and kind == "Olmo3Attention":
       expected = attn.attention_type
     elif attn is not None and kind in (

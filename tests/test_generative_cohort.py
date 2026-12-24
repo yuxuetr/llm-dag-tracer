@@ -1194,7 +1194,10 @@ def check_causal_masks(cfg, windows):
     _, plan = plan_layer_folding(cfg, fold)
     for group in plan.mappings:
       for i in group.original_layer_indices:
-        assert group.archetype.split("|")[0] == labels[i]
+        expected_kind = labels[i]
+        if cfg.model_type == "smollm3" and len(set(cfg.no_rope_layers)) > 1:
+          expected_kind += f":rope={cfg.no_rope_layers[i]}"
+        assert group.archetype.split("|")[0] == expected_kind
   assert layer_semantics(blocks, rows)["verified"] == len(rows)
   for wrong in (None, "full_attention" if windows[-1] else "sliding_attention"):
     rows[-1]["type"] = wrong
@@ -1245,6 +1248,115 @@ def test_fixed_causal_mask_ignores_foreign_flags(family, extra):
   for fold in (False, True):
     with pytest.raises(ValueError, match="layer_types"):
       plan_layer_folding(cfg, fold)
+
+
+@pytest.mark.parametrize("family", ["dots1", "qwen2_moe", "smollm3"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mixed_mask_selectors(family, enabled):
+  from generative_cohort import layer_semantics
+  from transformers import AutoConfig
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  if family == "dots1":
+    options = {
+      "n_routed_experts": 4,
+      "n_shared_experts": 1,
+      "num_experts_per_tok": 2,
+      "moe_intermediate_size": 16,
+      "first_k_dense_replace": 1,
+      "max_window_layers": 2,
+      "sliding_window": 3 if enabled else None,
+    }
+    windows = [None, None, 3, 3]
+  elif family == "qwen2_moe":
+    options = {
+      "num_experts": 4,
+      "num_experts_per_tok": 2,
+      "moe_intermediate_size": 16,
+      "shared_expert_intermediate_size": 16,
+      "max_window_layers": 3,
+      "use_sliding_window": enabled,
+      "sliding_window": 3,
+    }
+    windows = [3, None, 3, None]
+  else:
+    options = {"no_rope_layer_interval": 2, "use_sliding_window": enabled, "sliding_window": 3}
+    windows = [None, 3, None, 3]
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    intermediate_size=64,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    num_hidden_layers=4,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  blocks = check_causal_masks(cfg, windows if enabled else [None] * 4)
+  rows = [{"index": i, "type": label} for i, label in enumerate(cfg.layer_types)]
+  last = blocks[-1].self_attn
+  last.sliding_window = 4
+  with pytest.raises(ValueError, match="layer 3"):
+    layer_semantics(blocks, rows)
+  for fold in (True, False):
+    cfg.layer_types[-1] = "unknown"
+    with pytest.raises(ValueError, match="layer_types"):
+      plan_layer_folding(cfg, fold)
+    cfg.layer_types[-1] = "sliding_attention"
+    cfg.sliding_window = 0
+    with pytest.raises(ValueError, match="sliding_window"):
+      plan_layer_folding(cfg, fold)
+    cfg.sliding_window = 3
+
+
+def test_smollm3_full_masks_preserve_rotary_selection():
+  import torch
+  from generative_cohort import layer_semantics
+  from transformers import AutoModel, DynamicCache, SmolLM3Config
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = SmolLM3Config(
+    vocab_size=64,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    no_rope_layers=[1, 0, 1, 0],
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+  )
+  reduced, plan = plan_layer_folding(cfg)
+  assert [g.original_layer_indices for g in plan.mappings] == [[0, 2], [1, 3]]
+  assert reduced.no_rope_layers == [1, 0]
+  layers = AutoModel.from_config(cfg, attn_implementation="eager").eval().layers
+  rows = [{"index": i, "type": "full_attention"} for i in range(4)]
+  # With cos=-1 and sin=0, only rotated keys change sign.
+  x = torch.randn(1, 2, 32)
+  cache = DynamicCache(config=cfg)
+  with torch.no_grad():
+    for i, layer in enumerate(layers):
+      attn = layer.self_attn
+      keys = attn.k_proj(x).view(1, 2, 2, 8).transpose(1, 2)
+      attn(x, (-torch.ones(1, 2, 8), torch.zeros(1, 2, 8)), attention_mask=None, cache=cache)
+      cached = getattr(cache.layers[i], "keys", None)
+      assert isinstance(cached, torch.Tensor)
+      assert torch.equal(cached, keys if i % 2 else -keys)
+  assert layer_semantics(layers, rows)["verified"] == 4
+  layers[-1].self_attn.use_rope = 1
+  with pytest.raises(ValueError, match="layer 3"):
+    layer_semantics(layers, rows)
+  assert cfg.layer_types is not None
+  cfg.layer_types[-1] = "sliding_attention"
+  cfg.sliding_window = 3
+  with pytest.raises(ValueError, match="use_sliding_window"):
+    plan_layer_folding(cfg)
 
 
 @pytest.mark.parametrize("family", ["qwen2", "qwen3", "qwen3_moe", "llama"])

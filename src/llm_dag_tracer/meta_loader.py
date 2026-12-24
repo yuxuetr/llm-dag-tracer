@@ -505,6 +505,20 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   aliases = getattr(cls, "attribute_map", {})
   family = getattr(cls, "model_type", None)
   _check_attention_groups(data, family, prefix)
+  if family == "smollm3":
+    # __post_init__ indexes this schedule before any model can be inspected.
+    flags = data.get("no_rope_layers")
+    depth = data.get("num_hidden_layers", getattr(cls, "num_hidden_layers", None))
+    if flags is None:
+      interval = data.get("no_rope_layer_interval", getattr(cls, "no_rope_layer_interval", None))
+      if type(interval) is not int or interval <= 0:
+        raise ValueError(f"Invalid {prefix}no_rope_layer_interval={interval!r}.")
+    elif (
+      not isinstance(flags, list)
+      or len(flags) != depth
+      or any(type(flag) is not int or flag not in (0, 1) for flag in flags)
+    ):
+      raise ValueError(f"Invalid {prefix}no_rope_layers for {depth} layers.")
   if cls is not None and family == "mamba2":
     for key in ("num_heads", "head_dim", "n_groups", "state_size", "conv_kernel", "chunk_size"):
       value = data.get(key, getattr(cls, key, None))
@@ -1381,15 +1395,20 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     return "full_attention"
   if model_type == "deepseek_v32":
     return "indexed_attention"
-  if model_type in ("qwen2", "qwen3"):
+  if model_type in ("qwen2", "qwen3", "qwen2_moe", "dots1", "smollm3"):
     # The decoder dispatches per layer. A sliding layer needs an effective window.
+    if not isinstance(config.layer_types, list):
+      raise ValueError(f"Invalid {model_type} layer_types")
     kind = config.layer_types[idx]
-    if kind == "full_attention":
-      return kind
-    if kind != "sliding_attention":
+    if kind == "sliding_attention":
+      if type(config.sliding_window) is not int or config.sliding_window <= 0:
+        raise ValueError(f"Invalid {model_type} sliding_window for layer {idx}")
+      if model_type == "smollm3" and not config.use_sliding_window:
+        raise ValueError(f"SmolLM3 layer {idx} conflicts with use_sliding_window=False")
+    elif kind != "full_attention":
       raise ValueError(f"Invalid {model_type} layer_types[{idx}]={kind!r}")
-    if type(config.sliding_window) is not int or config.sliding_window <= 0:
-      raise ValueError(f"Invalid {model_type} sliding_window for layer {idx}")
+    if model_type == "smollm3" and len(set(config.no_rope_layers)) > 1:
+      return f"{kind}:rope={config.no_rope_layers[idx]}"
     return kind
   if model_type in _UNIFORM_WINDOW_FAMILIES:
     # These decoders select one mask for the whole stack from the effective window.

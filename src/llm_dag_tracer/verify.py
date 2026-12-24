@@ -751,6 +751,77 @@ def _compare_inventory(
   }
 
 
+def layer_structure(model, graph: GraphIR) -> dict:
+  """Verify one causal stack against the original, full-depth meta modules."""
+  from torch.nn import ModuleList
+
+  folding = graph.layer_folding
+  depth = folding.original_num_layers
+  if (
+    graph.model.component != "text"
+    or graph.model.resolved_class != type(model).__name__
+    or graph.model.model_type != model.config.model_type
+    or graph.model.num_hidden_layers != depth
+    or model.config.num_hidden_layers != depth
+    or depth <= 0
+    or any(not p.is_meta for p in model.parameters())
+  ):
+    raise ValueError("expected the full causal meta model for this graph")
+  stacks = [
+    (k, v) for k, v in model.named_modules() if isinstance(v, ModuleList) and len(v) == depth
+  ]
+  if len(stacks) != 1:
+    raise ValueError("expected one full decoder stack")
+  stack, blocks = stacks[0]
+  representatives = {}
+  for group in folding.mappings:
+    if not group.original_layer_indices or group.repeat_count != len(group.original_layer_indices):
+      raise ValueError(f"invalid mapping multiplicity for {stack}")
+    for i in group.original_layer_indices:
+      if i in representatives or not 0 <= i < depth:
+        raise ValueError(f"invalid mapping at {stack}.{i}")
+      representatives[i] = group.traced_layer_idx
+  count = folding.traced_num_layers
+  if (
+    len(folding.mappings) != count
+    or len(representatives) != depth
+    or sorted(set(representatives.values())) != list(range(count))
+  ):
+    raise ValueError(f"incomplete layer mapping for {stack}")
+
+  traced = [{} for _ in range(count)]
+  for w in graph.weights:
+    if w.kind != "param" or not w.fqn.startswith(stack + "."):
+      continue
+    layer, _, key = w.fqn[len(stack) + 1 :].partition(".")
+    if not layer.isdecimal() or int(layer) >= count or not key or key in traced[int(layer)]:
+      raise ValueError(f"invalid layer parameter {w.fqn}")
+    traced[int(layer)][key] = tuple(w.shape)
+
+  signatures = {}
+  for i, block in enumerate(blocks):
+    shapes = {k: tuple(p.shape) for k, p in block.named_parameters()}
+    observed = traced[representatives[i]]
+    if not shapes or shapes != observed:
+      key = next(
+        (k for k in sorted(shapes.keys() | observed.keys()) if shapes.get(k) != observed.get(k)), ""
+      )
+      raise ValueError(f"parameter mismatch at {stack}.{i}.{key}")
+    # Shape alone cannot distinguish alternating window and rotary behavior.
+    modules = tuple(
+      (k, type(m), getattr(m, "sliding_window", None), getattr(m, "use_rope", None))
+      for k, m in block.named_modules()
+    )
+    signature = modules, tuple(shapes.items())
+    rank = signatures.setdefault(signature, len(signatures))
+    expected = rank if folding.folded else i
+    if representatives[i] != expected:
+      raise ValueError(
+        f"wrong representative at {stack}.{i}: expected {expected}, got {representatives[i]}"
+      )
+  return {"stack": stack, "layers": depth, "signatures": len(signatures), "representatives": count}
+
+
 def qwen3_moe_inventory(model) -> dict[str, list]:
   """Reverse the official stacked expert layout for a full-depth Qwen3 MoE meta model."""
   from transformers import Qwen3MoeForCausalLM

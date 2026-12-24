@@ -15,8 +15,8 @@ from operator_gaps import capture
 from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
-from llm_dag_tracer import trace_model
-from llm_dag_tracer.verify import evaluate, verify_sources
+from llm_dag_tracer import GraphIR, trace_model
+from llm_dag_tracer.verify import evaluate, layer_structure, verify_sources
 
 
 def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> list[dict]:
@@ -142,17 +142,19 @@ def check_inventory(model, item: dict) -> None:
       require(item["architecture"], "intermediate_size", shape[1])
 
 
-def replay(pin: dict, raw: bytes, binary: Path) -> bytes:
+def replay(pin: dict, raw: bytes, binary: Path) -> tuple[bytes, list[GraphIR]]:
   if not HF_HUB_OFFLINE:
     raise RuntimeError("set HF_HUB_OFFLINE=1")
   repo = pin["repo"]
   lock = {"model_id": repo, "revision": pin["revision"], "raw_sha256": pin["sha256"]}
+  traces = []
   with TemporaryDirectory() as temp:
     graphs = []
     for mode in ("prefill", "decode"):
       graph = trace_model(repo, mode=mode, seq_len=8, cache_len=13, enrich=False)
       if graph.model.resolved_class != pin["architecture"]:
         raise ValueError("task class mismatch")
+      traces.append(graph)
       path = Path(temp) / f"graph_ir_{mode}.json"
       path.write_text(graph.model_dump_json())
       graphs.append(path)
@@ -165,7 +167,7 @@ def replay(pin: dict, raw: bytes, binary: Path) -> bytes:
   result = evaluate(verified, strict=True, identity="captured", modes=("prefill", "decode"))
   if not result["passed"]:
     raise ValueError(f"strict verification failed {result['failures']}")
-  return data
+  return data, traces
 
 
 def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[dict]:
@@ -199,13 +201,17 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       row["stage"] = "official_config"
       cfg = AutoConfig.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
       row["stage"] = "replay"
-      data = replay(pin, raw, binary)
+      data, traces = replay(pin, raw, binary)
       row["stage"] = "full_inventory"
       with torch.device("meta"):
         model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
         model.tie_weights()
       (item,) = json.loads(data)["components"]
       check_inventory(model, item)
+      row["stage"] = "layer_structure"
+      for graph in traces:
+        layer_structure(model, graph)
+      row["stage"] = "full_inventory"
       (reports / f"{name}.json").write_bytes(data)
       row["status"] = "passed"
     except Exception as error:  # noqa: BLE001

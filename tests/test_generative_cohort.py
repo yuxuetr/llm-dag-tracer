@@ -182,7 +182,9 @@ def test_failed_inventory_keeps_batch_row_without_publishing_report(tmp_path, mo
   directory.mkdir(parents=True)
   (directory / "config.json").write_bytes(raw)
   item = {"id": "text", "resolved_class": pin["architecture"], "parameters": {"unique": 1}}
-  monkeypatch.setattr(cohort, "replay", lambda *args: json.dumps({"components": [item]}).encode())
+  monkeypatch.setattr(
+    cohort, "replay", lambda *args: (json.dumps({"components": [item]}).encode(), [])
+  )
   reports = tmp_path / "reports"
   rows = batch([pin, dict(pin, repo="sample/absent")], tmp_path, tmp_path / "unused", reports)
   assert [r["status"] for r in rows] == ["failed", "missing"]
@@ -689,3 +691,72 @@ def test_uncompared_keys_preserve_zero_and_component_scope(tmp_path, monkeypatch
     "qwen3_moe/shared_intermediate_size": {"/text_config/shared_expert_intermediate_size": 1},
   }
   assert coverage["gap_counts"]["uncompared_declaration"] == 2
+
+
+@pytest.mark.parametrize(
+  "family,folded", [("qwen2", True), ("qwen3_moe", True), ("lfm2", True), ("lfm2", False)]
+)
+def test_full_layer_structure_and_late_mutations(family, folded):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  options = {}
+  if family == "qwen3_moe":
+    options = {
+      "num_experts": 4,
+      "num_experts_per_tok": 2,
+      "moe_intermediate_size": 16,
+      "mlp_only_layers": [0, 2],
+    }
+  if family == "lfm2":
+    options = {"layer_types": ["conv", "full_attention"] * 2, "block_multiple_of": 8}
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  graph = trace_model(cfg, seq_len=4, enrich=False, fold_layers=folded)
+  result = verify.layer_structure(model, graph)
+  assert result["layers"] == 4
+  assert result["signatures"] == (1 if family == "qwen2" else 2)
+  assert result["representatives"] == (result["signatures"] if folded else 4)
+  total = sum(p.numel() for p in model.parameters())
+
+  projection = model.get_submodule("model.layers.3.self_attn.k_proj")
+  original = projection.weight
+  projection.weight = torch.nn.Parameter(original.T)
+  assert sum(p.numel() for p in model.parameters()) == total
+  with pytest.raises(ValueError, match=r"model\.layers\.3"):
+    verify.layer_structure(model, graph)
+  projection.weight = original
+  if family != "qwen2":
+    blocks = model.model.layers
+    blocks[2], blocks[3] = blocks[3], blocks[2]
+    with pytest.raises(ValueError, match=r"model\.layers\.2"):
+      verify.layer_structure(model, graph)
+    blocks[2], blocks[3] = blocks[3], blocks[2]
+  if folded and family != "qwen2":
+    a, b = graph.layer_folding.mappings
+    first, second = a.original_layer_indices, b.original_layer_indices
+    first[-1], second[-1] = second[-1], first[-1]
+    with pytest.raises(ValueError, match=r"model\.layers\.2"):
+      verify.layer_structure(model, graph)
+    first[-1], second[-1] = second[-1], first[-1]
+
+  model.extra_stack = torch.nn.ModuleList([torch.nn.Identity() for _ in range(4)])
+  with pytest.raises(ValueError, match="one full"):
+    verify.layer_structure(model, graph)
+  del model.extra_stack
+  graph.layer_folding.mappings[-1].repeat_count += 1
+  with pytest.raises(ValueError, match="mapping"):
+    verify.layer_structure(model, graph)

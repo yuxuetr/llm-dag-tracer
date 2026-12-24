@@ -4569,3 +4569,56 @@ accepted the 101 original documents plus the three native paired exports.
 Both readers agreed with Python on all 69 captured decode profiles in
 each build. Both passed 90 focused Python tests and Pyright on 49 files.
 Ruff lint and formatting passed. The public schemas did not change.
+
+## P107 Full layer order and folding
+
+### T334 design
+
+On the P104 lock, all 69 passing releases exposed one full-depth
+ModuleList. The stacks are `model.layers`, `backbone.layers`,
+`rwkv.blocks` or `transformer.h`. All 2,770 original positions matched
+the names and axes of their prefill representative parameters. Current
+batch checks compare global counts and selected local projections.
+They do not detect a transpose in a late dense attention block or a
+permutation of different blocks with unchanged aggregate counts.
+
+Check the one-stack causal graphs in both modes. Derive equivalence
+classes from the full meta model using relative submodule names and
+classes, per-module window and rotary attributes and parameter shapes.
+Only folded graphs use first-occurrence numbering. Require the exact
+original partition and match each representative's parameter axes to
+each corresponding block. Include a same-size transpose, changed
+routing schedule, ambiguous stack and unfolded control. Do not infer
+the attention mask from matching projection shapes.
+
+### T335 initial observations
+
+The locked graphs label all twelve RWKV positions as full attention
+(including a first-block suffix). The [official implementation](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/rwkv/modeling_rwkv.py#L270)
+calls recurrent linear attention. Phi-3-medium-4k and Phi-4-mini plus
+all three StarCoder2 pins select a sliding mask using a non-null
+`sliding_window` in both installed implementations, yet report full
+attention. Eight Qwen2 pins and one Qwen2 MoE pin explicitly disable
+that window. Preserve the distinction. Test the mask
+choice against the official forward path. A window longer than a
+sample prompt does not imply the prompt was truncated.
+Separate independently supported labels from graph-only observations
+in the two-batch audit. Retain config comparison scores separately.
+
+### T334 results
+
+Using the [saved graph replay](#t323-results), each environment
+matched all 69 full-depth official causal classes to both modes.
+There were 2,770 logical layers, 90 distinct signatures summed per
+model, and 164 traced representatives summed per mode. The unfolded
+Zamba model accounts for the 74 extra positions. Its 76 layers
+remain distinct even though they have only two module signatures.
+Parameter names and shapes matched in all four observed stack paths.
+
+The regular batch now checks both graphs before writing evidence.
+Run `python -m pytest -q tests/test_generative_cohort.py -k full_layer_structure`
+to reproduce the folded Qwen2, alternating Qwen3 MoE, folded LFM2
+and unfolded LFM2 controls. The verifier detected a transposed final
+key projection, changed module order, swapped representative members,
+wrong repeat count and an ambiguous second stack. Both builds passed
+231 focused tests, Ruff and Pyright.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**3/25 tasks complete** (T346–T370). Check ownership and reject
+**4/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1658,10 +1658,10 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P114 — Verify all nine parameter categories
 
-**Progress** — **1/2 engine tasks complete** (T348–T349). **P0**
+**Progress** — **2/2 engine tasks complete** (T348–T349). **P0**
 
 - [x] **T348** *(DONE)* T347. Compare the nine categories with the full official meta inventory independently of the exporter. Cover shared and untied heads, Phi-1.5 bias, normalization, buffers and residual ownership. Report unverifiable categories explicitly. — All 621 category values per build matched, including the Phi-1.5 output bias. [T348](calibration/verification.md#t348-results).
-- [ ] **T349** *(TODO)* T348. Reproduce the DeepSeek-V3 million-parameter FFN-to-attention transfer in both graph modes and reject it after export. Retain the router control and test equal-total transfers, omissions and alias changes across dense, MoE and hybrid models.
+- [x] **T349** *(DONE)* T348. Reproduce the DeepSeek-V3 million-parameter FFN-to-attention transfer in both graph modes and reject it after export. Retain the router control and test equal-total transfers, omissions and alias changes across dense, MoE and hybrid models. — Both changed categories were identified after native export on each build. [T349](calibration/verification.md#t349-results).
 
 ## P115 — Verify attention semantics and logical layers
 

@@ -527,6 +527,7 @@ For pointwise operations, `N` is the output element count.
 | L2 vector norm | 2N − G | G sqrt |
 | Explicit square, or scalar power of two or three | N or 2N | |
 | Stable softmax | 3N − G | N exp, N − G comparisons |
+| Softplus on nonempty input | unknown | N comparisons |
 | Sigmoid or SiLU | 2N or 3N | N exp |
 | GELU with erf or tanh approximation | 4N or 8N | N erf or N tanh |
 | ReLU | 0 | N comparisons |
@@ -557,6 +558,13 @@ execution rejects inputs that meta can promote. Scalar literals must be
 finite. In-place variants, floor division and rounding-mode overloads are
 outside this report. One special function call per output element is a
 shape-based estimate. It makes no claim about the values of the operands.
+
+For `aten.softplus.default` with positive beta and finite threshold,
+`beta × x > threshold` selects the linear branch. Equality uses the
+nonlinear formula. The graph lacks input values, so nonempty rows
+retain `unknown` with reason `data_dependent_softplus` and null FLOPs.
+Only the comparison count enters the other-work subtotal. Neither
+branch frequencies nor exp and log1p counts can be inferred from shape.
 
 For `aten.neg.default`, count one sign change per floating output element
 in `traced_other.neg` and scale by the layer repeat in `expanded_other.neg`.

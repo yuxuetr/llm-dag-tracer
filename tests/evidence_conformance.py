@@ -824,6 +824,10 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       groups = math.prod(shape[:-1])
       value = groups * (3 * shape[-1] - 1)
       other = {"comparisons": groups * (shape[-1] - 1), "exp": n}
+    elif op == "aten.softplus.default":
+      assert not node.attrs and node.outputs[0].shape == shape and n > 0
+      other = {"comparisons": n}
+      value = 0
     elif op == "aten.pow.Tensor_Scalar":
       value = n * {"2": 1, "3.0": 2}[node.attrs["arg_1"]]
     elif op == "aten.gelu.default":
@@ -863,7 +867,10 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     else:
       assert node.flops == 0
     (out,) = node.outputs
-    if out.dtype in ("int32", "int64", "bool"):
+    if op == "aten.softplus.default":
+      assert row["status"] == "unknown" and row["reason"] == "data_dependent_softplus"
+      assert row["traced_flops"] is row["expanded_flops"] is None
+    elif out.dtype in ("int32", "int64", "bool"):
       assert op in (
         "aten.add.Tensor",
         "aten.add_.Tensor",
@@ -878,7 +885,8 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     else:
       assert row["status"] == "counted", row
     scaled = {key: amount * repeat for key, amount in other.items()}
-    assert (row["traced_flops"], row["expanded_flops"]) == (value, value * repeat), row
+    if op != "aten.softplus.default":
+      assert (row["traced_flops"], row["expanded_flops"]) == (value, value * repeat), row
     assert row.get("traced_other", {}) == other and row.get("expanded_other", {}) == scaled, row
     counts[f"work_{row['status']}"] += 1
     counts["work_traced"] += value

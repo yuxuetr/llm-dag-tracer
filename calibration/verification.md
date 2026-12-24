@@ -5924,3 +5924,22 @@ unchanged. The scalar gain was 19,178,816, reaching 16,021,317,613
 on the lock and 16,021,186,669 on the checkout. There are 736 arithmetic
 gaps and four bias gaps. All 41 independent formula checks and 46
 targeted tests passed in each environment, along with Ruff and Pyright.
+
+### T369 results
+
+The [CPU controls](../tests/test_operator_work.py) compared Softplus
+against log1p(exp(beta × x)) / beta at and below threshold, and identity
+above it. They covered (beta, threshold) pairs (1,20) and (2,2).
+Invalid parameters, shape changes and integer inputs cannot earn
+comparisons. Nonempty [operator rows](../docs/model-evidence-v1.md#operator-work)
+now have a null scalar value, `data_dependent_softplus` and an independent
+comparison count. No activation values are present in the saved graphs.
+
+The P112 re-export and audit covered 101 reports, 108 prefill and 71
+decode paths in each build. All 327 sites (312 BF16, 15 FP32) remain
+arithmetic gaps. Relative to T368 scalar and matrix deltas were zero.
+Expanded comparisons rose by 34,728,064 to 175,094,695 and 175,065,127
+respectively. Known exp, log and SDPA counts did not change. All paths
+retain partial coverage with 736 arithmetic and four bias gaps in total.
+Both builds passed 48 operator tests, 41 independent formula checks,
+Ruff and Pyright.

@@ -934,3 +934,43 @@ def test_square_and_inplace_residual(dtype):
       dict(raw, inputs=[dict(raw["inputs"][0], dtype="bool")]),
     ],
   )
+
+
+@pytest.mark.parametrize("beta,threshold", [(1.0, 20.0), (2.0, 2.0)])
+def test_softplus_unknown_branch_work(beta, threshold):
+  import math
+
+  class Softplus(torch.nn.Module):
+    def forward(self, x):
+      return torch.nn.functional.softplus(x, beta=beta, threshold=threshold)
+
+  edge = threshold / beta
+  values = [edge - 1, edge, edge + 1]
+  x = torch.tensor(values, dtype=torch.float64)
+  y = Softplus()(x)
+  # Equality stays on the nonlinear side. The last element takes the identity branch.
+  assert y[1] > edge and y[2] == x[2]
+  expected = [math.log1p(math.exp(beta * v)) / beta for v in values[:2]] + [values[2]]
+  torch.testing.assert_close(y, torch.tensor(expected, dtype=x.dtype), atol=1e-14, rtol=0)
+  graph = trace_nn_module(Softplus(), (x.to("meta"),), model_id="softplus", granularity="aten")
+  node = next(n for n in graph.nodes if n.op == "aten.softplus.default")
+  node.repeat_count = 4
+  work = verify.operator_work(graph)
+  (row,) = work["rows"]
+  assert row["status"] == "unknown" and row["reason"] == "data_dependent_softplus"
+  assert row["traced_flops"] is row["expanded_flops"] is None
+  assert work["traced_other"] == {"comparisons": 3}
+  assert work["expanded_other"] == {"comparisons": 12}
+  assert audit([("control", graph)])["nodes"]["arithmetic_gap"] == 1
+  raw = node.model_dump()
+  assert_unknown(
+    graph,
+    [
+      dict(raw, attrs={"arg_1": "0"}),
+      dict(raw, attrs={"arg_1": "true"}),
+      dict(raw, attrs={"arg_2": "1e999"}),
+      dict(raw, attrs={"arg_3": "4"}),
+      dict(raw, outputs=[dict(raw["outputs"][0], shape=[4])]),
+      dict(raw, inputs=[dict(raw["inputs"][0], dtype="int64")]),
+    ],
+  )

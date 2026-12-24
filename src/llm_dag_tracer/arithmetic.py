@@ -39,6 +39,7 @@ UNARY_CALLS = {
 UNARY_AND_NORMS = {
   *UNARY_CALLS,
   "aten.square.default",
+  "aten.softplus.default",
   "aten.clamp.default",
   "aten.layer_norm.default",
   "aten.linalg_vector_norm.default",
@@ -139,8 +140,16 @@ def _layer_norm(
 
 def _nonlinear(
   op: str, x: torch.Tensor, attrs: dict[str, str]
-) -> tuple[torch.Tensor, int, dict[str, int]]:
+) -> tuple[torch.Tensor, int | None, dict[str, int]]:
   n = x.numel()
+  if op == "aten.softplus.default":
+    beta = read_json_unique(attrs.pop("arg_1", "1"))
+    threshold = read_json_unique(attrs.pop("arg_2", "20"))
+    if type(beta) not in (int, float) or beta <= 0 or type(threshold) not in (int, float):
+      raise ValueError("invalid Softplus parameters")
+    # The graph lacks the values needed to decide which comparisons take the linear path.
+    result = torch.nn.functional.softplus(x, beta=beta, threshold=threshold)
+    return result, None if n else 0, {"comparisons": n}
   if op == "aten.square.default":
     return x.square(), n, {}
   if op == "aten.linalg_vector_norm.default":
@@ -298,7 +307,9 @@ def _conv1d(
   return torch.nn.functional.conv1d(x, weight, bias, stride, padding, dilation, groups)
 
 
-def count(node: OpNode, *, destination: OpNode | None = None) -> tuple[int, dict[str, int]] | str:
+def count(
+  node: OpNode, *, destination: OpNode | None = None
+) -> tuple[int | None, dict[str, int]] | str:
   """Return scalar FLOPs and other work by unit, or a reason to omit the node."""
   # GraphIR defaults an omitted legacy counter to zero.
   if "flops" not in node.model_fields_set or node.flops < 0:

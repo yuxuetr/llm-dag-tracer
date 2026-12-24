@@ -1730,8 +1730,8 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
       status = result if result in counts else "unknown"
       value, other = (0 if status == "non_floating" else None), {}
     else:
-      status = "counted"
       value, other = result
+      status = "counted" if value is not None else "unknown"
     counts[status] += 1
     total = None
     if value is not None and node.repeat_count is not None:
@@ -1746,7 +1746,7 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
       "expanded_flops": total,
     }
     if status == "unknown":
-      row["reason"] = result
+      row["reason"] = result if isinstance(result, str) else "data_dependent_softplus"
     if other and node.repeat_count is not None:
       scaled = {k: v * node.repeat_count for k, v in other.items()}
       traced_other.update(other)

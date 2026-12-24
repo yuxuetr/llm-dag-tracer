@@ -380,6 +380,9 @@ For linear projections and Conv1d with a verified matrix-only counter and a bias
 vector, it counts one additional scalar addition per output element.
 Two-sided floating clamps with finite bounds contribute two comparisons
 per element in `expanded_other`. The arithmetic subtotal excludes them.
+Softplus contributes one threshold comparison per element. Branch work
+remains unknown without input values. Explicit squares and verified
+in-place residual additions contribute one scalar FLOP per element.
 It **already includes the add and multiply rows**. Adding both files'
 subtotals would count those nodes twice.
 

@@ -4489,5 +4489,6 @@ changed.
 Changing both Bamba storage rows to BF16 without changing their digests
 passed native document validation and failed the new comparison at
 `text/decode/dtype_breakdown`. The clean 20-shard pair passed on
-Transformers 5.26.0 and 5.28.0.dev0. All five paired artifacts matched
-P103. Both builds passed 310 focused tests, Ruff and Pyright.
+Transformers 5.26.0 and 5.28.0.dev0. Four paired artifacts matched
+P103. The Phi inventory added only a BF16 group for all 1,957 tensors.
+Both builds passed 310 focused tests, Ruff and Pyright.

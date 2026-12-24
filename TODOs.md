@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**1/16 tasks complete** (T330–T345). See the
+**2/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1572,12 +1572,12 @@ Follow the [design and acceptance checks](calibration/verification.md#p104-compa
 
 ## P105 — Audit checkpoint evidence in the strict cohort
 
-**Progress** — **1/2 engine tasks complete** (T330–T331). **P0**
+**Progress** — **2/2 engine tasks complete** (T330–T331). **P0**
 
 Follow the [P105–P112 design and acceptance checks](calibration/verification.md#p105p112-verification-depth).
 
 - [x] **T330** *(DONE)* T329. Audit both original public batches by immutable identity and mode. Reject missing, extra, stale and substituted reports. Keep native weight states and excluded models visible. — Both builds validated 69 captures and recorded 138 absent weight observations. The 179-path operator audits matched P104. See [T330](calibration/verification.md#t330-results).
-- [ ] **T331** *(TODO)* T330. Pair the two eligible captures with pinned Qwen3 and Bamba archives. Require independent full inventories, matching component observations and storage evidence in both modes. Preserve the native reports and distinguish storage from tracing dtype.
+- [x] **T331** *(DONE)* T330. Pair the two eligible captures with pinned Qwen3 and Bamba archives. Require independent full inventories, matching component observations and storage evidence in both modes. Preserve the native reports and distinguish storage from tracing dtype. — Two archived inventories matched on both builds. The other 67 captures lack a paired inventory here. Altering both Bamba dtype claims failed. See [T331](calibration/verification.md#t331-results).
 
 ## P106 — Verify converted MoE checkpoint geometry
 

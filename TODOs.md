@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**7/16 tasks complete** (T330–T345). See the
+**8/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1595,10 +1595,10 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P108 — Measure cache growth and fixed state
 
-**Progress** — **1/2 engine tasks complete** (T336–T337). **P0**
+**Progress** — **2/2 engine tasks complete** (T336–T337). **P0**
 
 - [x] **T336** *(DONE)* T335. Reconcile standard KV and MLA cache slopes at multiple offsets with independent references. Check per-layer bytes, dtype and token boundaries. — Both builds matched GQA and MLA at offsets 1, 5 and 13. Both cache interfaces rejected 14 malformed transitions. See [T336](calibration/verification.md#t336-results).
-- [ ] **T337** *(TODO)* T336. Check hybrid and recurrent fixed states, sliding windows and cache replacement at relevant boundaries. Reject shifted lengths and incorrect state ownership.
+- [x] **T337** *(DONE)* T336. Check hybrid and recurrent fixed states, sliding windows and cache replacement at relevant boundaries. Reject shifted lengths and incorrect state ownership. — Six corrected captures passed independent full-depth cache checks. Both builds rejected 207 changes and passed 1,107 tests with 19 reviewed warnings. See [T337](calibration/verification.md#t337-results).
 
 ## P109 — Deepen verification for the six remaining releases
 

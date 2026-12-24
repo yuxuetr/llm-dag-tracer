@@ -329,7 +329,25 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   """Do not let missing samples or fewer eligible fields improve the score."""
   if not set(report["unavailable"]) <= unavailable_pins(expansion):
     return False
-  dimensions, semantics = (379, 220) if expansion else (298, 162)
+  dimensions, semantics = (379, 221) if expansion else (298, 165)
+  # Aggregate gains elsewhere cannot replace the two Granite controls
+  # or either of Qwen4's equal-width declarations.
+  required = (
+    {"granitemoehybrid/shared_intermediate_size": 2}
+    if expansion
+    else {
+      "qwen4_moe/moe_intermediate_size": 1,
+      "qwen4_moe/shared_intermediate_size": 1,
+      "rwkv/max_position_embeddings": 1,
+    }
+  )
+  for key, limit in required.items():
+    trials = report["by_family_field"].get(key, {})
+    if any(
+      trials.get(case, 0) < limit
+      for case in ("unchanged.match", "changed.mismatch", "absent.unknown")
+    ):
+      return False
   minimum = {
     "unchanged.match": dimensions,
     "changed.mismatch": dimensions,

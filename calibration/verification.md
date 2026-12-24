@@ -4312,3 +4312,62 @@ tests/test_generative_cohort.py tests/test_meta_loader.py -k
 "rwkv or expert or inventory or alias or qwen or declaration"`.
 Eight RWKV checks failed before the fix. Both builds passed all 140
 focused cases after the change. Ruff and Pyright passed.
+
+### T329 results
+
+Compare with P103 at `f5eb5e9` using the [two offline batches](#p73-generative-cohort),
+[mutation commands](#p82-expansion-mutation-gate) and [saved graph replay](#t323-results).
+The local checkout remained at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Both builds produced identical scores for each cohort. The gates now
+require the observed, changed and removed outcomes for each Qwen4
+width, the RWKV limit and both Granite shared widths. Keeping the
+aggregate score constant while removing a required outcome failed
+the new checks. Both prior score files failed the raised floors.
+
+| Cohort | Components | Positions | P103 matched | P104 matched | No comparable reference | Inactive |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original and first batch | 44 | 748 | 460 | 463 | 285 | 0 |
+| Second batch | 54 | 918 | 599 | 600 | 314 | 4 |
+| Total | 98 | 1,666 | 1,059 | 1,063 | 599 | 4 |
+
+All 1,063 matched observations returned mismatch after a change and
+unknown after removal. Four more positions are now comparable.
+Granite's configuration and shared projection checks use the same
+declaration. The five former gaps with nonzero inventories became
+three width comparisons and two derived shared counts. The RWKV limit
+accounts for the fourth comparison. The remaining 599 positions include
+389 zero inventories, 73 missing declarations, 57 graph schedules,
+40 derived values, 27 effective settings, 12 framework defaults
+and one config observation. The only untested literal in the scoped
+key audit is the [Qwen3-Coder setting](#t328-results).
+
+Within each build, 99 of the 101 reports matched P103 byte for byte.
+The Qwen4 text and Granite Micro reports added exactly five measurements
+with their source pointers. The original conformance set gained two
+matches and two removal checks, reaching 325 and 268. The separate
+seven-snapshot replay added the same three Qwen4 measurements and
+preserved the other six documents. The audit digest changed with
+the report bytes. Recomputing it from the sorted groups left every
+operator row and total identical on 179 partially measured paths.
+
+The historical P93 reader and the current Rust reader accepted all
+101 exports in both environments. Both agreed with the Python reader
+on the 69 captured decode profiles. The previous reports remain valid.
+Requiring the new projection fields in strict mode identifies exactly
+the missing fields on the older reports. Both schemas are unchanged.
+
+The first batch retained 15/19 public passes and one gated exclusion.
+The second retained 54/56. Both commands exited 1 with identical rows
+to the respective P103 builds. The [same six inputs](#six-remaining-pins-by-source)
+remain outside the 69 strict successes. All inter-build differences
+matched P103, including the effective UMT5 config digest difference.
+No weight payload, remote model code or downstream repository was used.
+
+Python 3.12.9 and PyTorch 2.15.0 ran with Transformers 5.26.0 and
+5.28.0.dev0. Each environment passed 1,003 Python tests, four extra
+generation checks and Pyright on 47 files. The 19 reviewed warnings
+matched P103 across eight tests. Ruff lint and formatting passed.
+Each Rust run passed 48 no-default tests, 90 CLI-feature tests, two
+reader tests and the 48 plus two packaged checks outside the checkout.
+Rustfmt, three Clippy configurations, wasm32, tab and production
+unwrap/expect checks passed.

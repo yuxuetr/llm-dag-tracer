@@ -1391,8 +1391,8 @@ if __name__ == "__main__":
     or counts["synthetic_header_traces"] != 3
     or counts["mutations"] != counts["match"]
     or counts["loss_mutations"] + counts["loss_ineligible"] != counts["match"]
-    or counts["loss_mutations"] < 266
-    or counts["match"] < 323
+    or counts["loss_mutations"] < 268
+    or counts["match"] < 325
   ):
     raise SystemExit(f"unexpected conformance coverage {counts}")
   print(json.dumps(counts, sort_keys=True))

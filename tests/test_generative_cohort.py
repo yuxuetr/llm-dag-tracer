@@ -302,9 +302,9 @@ def test_mutation_gate_rejects_lost_coverage():
     "equal_size.mismatch": 84,
   }
   semantic = {
-    "unchanged.match": 162,
-    "changed.mismatch": 162,
-    "absent.unknown": 162,
+    "unchanged.match": 165,
+    "changed.mismatch": 165,
+    "absent.unknown": 165,
     "conflicting.conflict": 23,
     "reordered.mismatch": 5,
   }
@@ -315,7 +315,22 @@ def test_mutation_gate_rejects_lost_coverage():
     "unavailable": ["NX-AI/xLSTM-7b", "meta-llama/Llama-3.1-8B-Instruct"],
   }
   add_synthetic_coverage(report, 44)
+  required = (
+    "qwen4_moe/moe_intermediate_size",
+    "qwen4_moe/shared_intermediate_size",
+    "rwkv/max_position_embeddings",
+  )
+  for key in required:
+    report["by_family_field"][key] = {
+      "unchanged.match": 1,
+      "changed.mismatch": 1,
+      "absent.unknown": 1,
+    }
   assert passed(report)
+  for key in required:
+    report["by_family_field"][key]["absent.unknown"] = 0
+    assert not passed(report)
+    report["by_family_field"][key]["absent.unknown"] = 1
   assert not passed({**report, "coverage": {}})
   assert not passed({**report, "issues": [["unexpected"]]})
   assert not passed({**report, "unavailable": ["LiquidAI/LFM2-8B-A1B"]})
@@ -340,9 +355,9 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
       "missing_router.unknown": 4,
     },
     "semantic_counts": {
-      "unchanged.match": 220,
-      "changed.mismatch": 220,
-      "absent.unknown": 220,
+      "unchanged.match": 221,
+      "changed.mismatch": 221,
+      "absent.unknown": 221,
       "conflicting.conflict": 46,
       "reordered.mismatch": 8,
     },
@@ -350,7 +365,12 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
     "unavailable": ["microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"],
   }
   add_synthetic_coverage(report, 54)
+  shared = {"unchanged.match": 2, "changed.mismatch": 2, "absent.unknown": 2}
+  report["by_family_field"]["granitemoehybrid/shared_intermediate_size"] = shared
   assert passed(report, expansion=True)
+  shared["changed.mismatch"] = 1
+  assert not passed(report, expansion=True)
+  shared["changed.mismatch"] = 2
   assert not passed({**report, "issues": [["unexpected"]]}, expansion=True)
   assert not passed({**report, "unavailable": ["bigcode/starcoder2-3b"]}, expansion=True)
   for group in ("counts", "semantic_counts"):

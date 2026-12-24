@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P131–P134](#p131--check-hybrid-attention-schedules) — **3/5 tasks complete** (T381–T385).
+[P131–P134](#p131--check-hybrid-attention-schedules) — **4/5 tasks complete** (T381–T385).
 See the [hybrid design and checks](calibration/verification.md#p131p134-hybrid-attention-verification).
 
 [P130](#p130--verify-indexed-cache-reports) — **1/1 tasks complete** (T380).
@@ -1806,9 +1806,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P133 — Verify shared attention calls
 
-**Progress** — **0/1 engine tasks complete** (T384). **P0**
+**Progress** — **1/1 engine tasks complete** (T384). **P0**
 
-- [ ] **T384** *(TODO)* T383. Verify Zamba input concatenation, shared QKV and output ownership and per-call history.
+- [x] **T384** *(DONE)* T383. Verify Zamba input concatenation, shared QKV and output ownership and per-call history. — Verified 13 Zamba calls per mode against four shared projections and separate caches. [T384](calibration/verification.md#t384-results).
 
 ## P134 — Qualify hybrid attention
 

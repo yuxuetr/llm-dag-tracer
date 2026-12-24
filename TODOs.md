@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**0/16 tasks complete** (T330–T345). See the
+**1/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1572,11 +1572,11 @@ Follow the [design and acceptance checks](calibration/verification.md#p104-compa
 
 ## P105 — Audit checkpoint evidence in the strict cohort
 
-**Progress** — **0/2 engine tasks complete** (T330–T331). **P0**
+**Progress** — **1/2 engine tasks complete** (T330–T331). **P0**
 
 Follow the [P105–P112 design and acceptance checks](calibration/verification.md#p105p112-verification-depth).
 
-- [ ] **T330** *(TODO)* T329. Audit both original public batches by immutable identity and mode. Reject missing, extra, stale and substituted reports. Keep native weight states and excluded models visible.
+- [x] **T330** *(DONE)* T329. Audit both original public batches by immutable identity and mode. Reject missing, extra, stale and substituted reports. Keep native weight states and excluded models visible. — Both builds validated 69 captures and recorded 138 absent weight observations. The 179-path operator audits matched P104. See [T330](calibration/verification.md#t330-results).
 - [ ] **T331** *(TODO)* T330. Pair the two eligible captures with pinned Qwen3 and Bamba archives. Require independent full inventories, matching component observations and storage evidence in both modes. Preserve the native reports and distinguish storage from tracing dtype.
 
 ## P106 — Verify converted MoE checkpoint geometry

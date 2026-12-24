@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**5/16 tasks complete** (T330–T345). See the
+**6/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1588,10 +1588,10 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P107 — Verify full layer order and folding
 
-**Progress** — **1/2 engine tasks complete** (T334–T335). **P0**
+**Progress** — **2/2 engine tasks complete** (T334–T335). **P0**
 
 - [x] **T334** *(DONE)* T333. Compare per-layer module signatures and representative assignments with the full official model on dense, routed and hybrid stacks. Identify a changed late layer with unchanged global counts. — Both builds matched both graph modes to 2,770 positions across 69 full models. Late axis swaps, reordering and folding faults failed. See [T334](calibration/verification.md#t334-results).
-- [ ] **T335** *(TODO)* T334. Exercise order and folding mutations across both batches. Report observed, independently verified and unknown layer semantics separately from config declarations.
+- [x] **T335** *(DONE)* T334. Exercise order and folding mutations across both batches. Report observed, independently verified and unknown layer semantics separately from config declarations. — Both builds checked 2,770 positions, verified 1,169 labels and retained 1,601 unknowns. Eight reports corrected 250 labels. See [T335](calibration/verification.md#t335-results).
 
 ## P108 — Measure cache growth and fixed state
 

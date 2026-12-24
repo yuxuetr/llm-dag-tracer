@@ -885,7 +885,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   """Check the full projections and their folded SDPA inputs for supported causal stacks."""
   cfg = model.config
   family = cfg.model_type
-  mla = family in ("deepseek_v2", "deepseek_v3")
+  indexed = family == "deepseek_v32"
+  mla = indexed or family in ("deepseek_v2", "deepseek_v3")
   if not mla and family not in SEPARATE_QKV_FAMILIES:
     return None
   h, n, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
@@ -914,6 +915,17 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     shapes["kv_a_layernorm.weight"] = (latent,)
     linear("kv_b_proj", n * (plain + v), latent, False)
     slots = {"kv_latent": (1, latent), "k_rope": (1, rope)}
+    if indexed:
+      if rank is None:
+        raise ValueError("missing indexer query rank")
+      heads, dim = cfg.index_n_heads, cfg.index_head_dim
+      linear("indexer.wq_b", heads * dim, rank, False)
+      linear("indexer.wk", dim, h, False)
+      shapes["indexer.k_norm.weight"] = shapes["indexer.k_norm.bias"] = (dim,)
+      # The source build moved scoring into a selector submodule.
+      first = getattr(model.model.layers[0].self_attn, "indexer", None)
+      owner = "indexer.selector" if hasattr(first, "selector") else "indexer"
+      linear(owner + ".weights_proj", heads, h, False)
   else:
     width = v = getattr(cfg, "head_dim", None) or h // n
     if family in ("qwen2", "qwen2_moe", "mistral", "mixtral"):
@@ -951,6 +963,21 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     attn = layer.self_attn
     if attn.layer_idx != i or attn.num_key_value_groups != n // kv:
       raise ValueError(f"layer {i}: wrong cache owner or head grouping")
+    if indexed:
+      indexer = getattr(attn, "indexer", None)
+      selector = getattr(indexer, "selector", indexer)
+      if (
+        indexer is None
+        or selector is None
+        or indexer.layer_idx != i
+        or indexer.q_lora_rank != cfg.q_lora_rank
+        or indexer.qk_rope_head_dim != cfg.qk_rope_head_dim
+        or indexer.head_dim != cfg.index_head_dim
+        or indexer.n_heads != cfg.index_n_heads
+        or selector.n_heads != cfg.index_n_heads
+        or selector.index_topk != cfg.index_topk
+      ):
+        raise ValueError(f"layer {i}: wrong indexer layout or owner")
     if mla:
       for key in (
         "qk_rope_head_dim",
@@ -989,6 +1016,107 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   if n == kv:
     return "mha"
   return "mqa" if kv == 1 else "gqa"
+
+
+def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa) -> None:
+  """Check the scoring operands and follow selected indices into this block's mask."""
+  error = f"representative {idx}: wrong indexer"
+  batch, length = graph.trace.batch_size, graph.trace.seq_len
+  keys = length
+  queries = {root + k for k in shapes if k.startswith(("q_a_", "indexer.wq_b."))}
+  history = {root + k for k in shapes if k.startswith(("indexer.wk.", "indexer.k_norm."))}
+  selector = {root + k for k in shapes if k.endswith(".weights_proj.weight")}
+  if graph.trace.mode == "decode":
+    keys += graph.trace.cache_len
+    name = f"past_indexer_{idx}"
+    history.add(name)
+    if [t.shape for t in graph.inputs if t.name == name] != [
+      [batch, keys - length, cfg.index_head_dim]
+    ]:
+      raise ValueError(f"{error} history")
+
+  def unique(op):
+    found = [n for n in local.values() if n.op == op and "/indexer" in n.namespace]
+    if len(found) != 1:
+      raise ValueError(f"{error} operation {op}")
+    return found[0]
+
+  products = [
+    n
+    for n in local.values()
+    if "/indexer" in n.namespace and n.op in ("aten.matmul.default", "aten.einsum.default")
+  ]
+  if len(products) != 2:
+    raise ValueError(f"{error} products")
+  score, reduce_heads = products
+  axes = [batch, length, cfg.index_n_heads, cfg.index_head_dim]
+  right = (
+    [batch, 1, cfg.index_head_dim, keys]
+    if score.op == "aten.matmul.default"
+    else [batch, keys, cfg.index_head_dim]
+  )
+  if (
+    [t.shape for t in score.inputs] != [axes, right]
+    or (score.op == "aten.einsum.default" and score.attrs.get("arg_0") != "'bqhd,bkd->bqhk'")
+    or reduce_heads.op != "aten.matmul.default"
+    or [origins.get(t.source_node_id) for t in score.inputs] != [queries, history]
+    or [origins.get(t.source_node_id) for t in reduce_heads.inputs] != [selector, queries | history]
+    or [t.shape for t in reduce_heads.inputs]
+    != [[batch, length, 1, cfg.index_n_heads], [batch, length, cfg.index_n_heads, keys]]
+  ):
+    raise ValueError(f"{error} scoring axes or sources")
+  top = unique("aten.topk.default")
+  budget = min(keys, cfg.index_topk)
+  if (
+    [t.shape for t in top.inputs] != [[batch, length, keys]]
+    or top.attrs.get("arg_1") != str(budget)
+    or [t.shape for t in top.outputs] != [[batch, length, budget]] * 2
+    or len(sdpa.inputs) != 4
+    or sdpa.inputs[3].shape != [batch, 1, length, keys]
+    or origins.get(sdpa.inputs[3].source_node_id) != queries | history | selector
+  ):
+    raise ValueError(f"{error} budget or mask")
+
+  # The values on port zero also reach the mask through the -inf check.
+  # Follow the index operand specifically through padding and rank lookup.
+  search = unique("aten.searchsorted.Tensor")
+  if len(search.inputs) != 2 or search.inputs[1].shape != [batch, length * cfg.index_topk]:
+    raise ValueError(f"{error} rank lookup")
+  edge = search.inputs[1]
+  for op in ("aten.flatten.using_ints", "aten.pad.default", "aten.masked_fill.Scalar"):
+    if op == "aten.pad.default" and budget == cfg.index_topk:
+      continue
+    current = local.get(edge.source_node_id)
+    if current is None or current.op != op or not current.inputs:
+      raise ValueError(f"{error} selection")
+    edge = current.inputs[0]
+  if edge.source_node_id != top.id or edge.source_output_index != 1:
+    raise ValueError(f"{error} top-k indices")
+
+  def feeds(source, target):
+    seen = {source.id}
+    for node in local.values():
+      if any(t.source_node_id in seen for t in node.inputs):
+        seen.add(node.id)
+    return target in seen
+
+  # The validity flag in scatter_add_ also depends on the lookup. Only
+  # operand one proves that selected positions determine the mask indices.
+  writes = [
+    n
+    for n in local.values()
+    if n.namespace == sdpa.namespace
+    and n.op in ("aten.scatter_add_.default", "aten.scatter_.value")
+  ]
+  if (
+    len(writes) != 1
+    or len(writes[0].inputs) < 2
+    or not feeds(score, reduce_heads.inputs[1].source_node_id)
+    or not feeds(reduce_heads, top.id)
+    or not feeds(search, writes[0].inputs[1].source_node_id)
+    or not feeds(writes[0], sdpa.inputs[3].source_node_id)
+  ):
+    raise ValueError(f"{error} mask path")
 
 
 def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: str) -> None:
@@ -1067,6 +1195,8 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
       found += 1
       if len(op.inputs) < 3:
         raise ValueError(f"representative {idx}: missing attention inputs")
+      if cfg.model_type == "deepseek_v32":
+        _check_indexer(graph, cfg, idx, root, local, shapes, origins, op)
       for port, role in enumerate(("query", "key", "value")):
         prefix = "kv_" if mla and port else role[0] + "_"
         expected = {root + k for k in shapes if k.startswith(prefix)}

@@ -874,7 +874,8 @@ def check_paths(
     "mla_latent_rope": _status(
       paths.mla(p + "self_attn.", graph.trace.mode == "decode")
       for p in blocks(
-        "self_attn.kv_a_proj_with_mqa.weight", family in {"deepseek_v2", "deepseek_v3"}
+        "self_attn.kv_a_proj_with_mqa.weight",
+        family in {"deepseek_v2", "deepseek_v3", "deepseek_v32"},
       )
     ),
     "qkv_rope": _status(

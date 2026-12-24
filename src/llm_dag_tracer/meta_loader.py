@@ -1331,6 +1331,9 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
     if dimension("qk_rope_head_dim") % 2:
       raise ValueError(f"{family} qk_rope_head_dim must contain complete rotary pairs.")
   if family == "deepseek_v32":
+    dimension("index_n_heads")
+    dimension("index_head_dim", config.qk_rope_head_dim)
+    dimension("index_topk")
     schedule = config.mlp_layer_types
     if (
       not isinstance(schedule, list)

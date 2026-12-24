@@ -1508,6 +1508,81 @@ def indexed_config(**options):
   )
 
 
+@pytest.mark.parametrize(
+  "name,value",
+  [("index_head_dim", 2), ("index_n_heads", 0), ("index_topk", -1), ("q_lora_rank", 0)],
+)
+def test_indexed_dimensions_checked_before_folding(name, value):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = indexed_config(index_topk=3)
+  setattr(cfg, name, value)
+  with pytest.raises(ValueError, match=name):
+    plan_layer_folding(cfg, fold_layers=True)
+
+
+@pytest.mark.parametrize("mode,budget", [("prefill", 3), ("decode", 9)])
+def test_indexed_projection_and_selection(mode, budget):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = indexed_config(index_topk=budget, attention_bias=True)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=6, cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "mla"
+  last = model.model.layers[-1].self_attn.indexer
+  last.layer_idx = 0
+  with pytest.raises(ValueError, match="layer 1.*indexer"):
+    verify.attention_geometry(model, graph)
+  last.layer_idx = 1
+  selector = getattr(last, "selector", last)
+  selector.index_topk += 1
+  with pytest.raises(ValueError, match="layer 1.*indexer"):
+    verify.attention_geometry(model, graph)
+  selector.index_topk -= 1
+  top = next(n for n in graph.nodes if n.op == "aten.topk.default")
+  selected = next(
+    n
+    for n in graph.nodes
+    if n.inputs and n.inputs[0].source_node_id == top.id and n.inputs[0].source_output_index == 1
+  )
+  selected.inputs[0].source_output_index = 0
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+  selected.inputs[0].source_output_index = 1
+  top.attrs["arg_1"] = "1"
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+  top.attrs["arg_1"] = str(min(6, budget))
+  sdpa = next(n for n in graph.nodes if "scaled_dot_product" in n.op)
+  mask = sdpa.inputs.pop()
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+  sdpa.inputs.append(mask)
+  scatter = next(n for n in graph.nodes if "/indexer" not in n.namespace and "scatter" in n.op)
+  index = scatter.inputs[1]
+  original = index.source_node_id
+  index.source_node_id = top.id
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+  index.source_node_id = original
+  if mode == "decode":
+    past = next(n for n in graph.nodes if n.label == "past_indexer_0")
+    past.label = "past_indexer_1"
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    past.label = "past_indexer_0"
+  assert verify.attention_geometry(model, graph) == "mla"
+  wk = next(w.id for w in graph.weights if w.fqn.endswith("indexer.wk.weight"))
+  key = next(t for n in graph.nodes for t in n.inputs if t.weight_id == wk)
+  key.weight_id = None
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+
+
 def test_indexed_decode_matches_native_cpu_history():
   import torch
   from transformers import AutoModelForCausalLM

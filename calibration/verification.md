@@ -6313,3 +6313,24 @@ and 85,888 BF16 bytes per token, up from 70,272 bytes. The 15,616-byte
 increase is 61 × 128 × 2. Both strict two-mode replays passed, along
 with 59 targeted Python cases, the Rust integration control, Ruff,
 format checks and focused Pyright.
+
+### T376 results
+
+The two original V3.2 graphs per build now pass the MLA geometry check
+after T375. Both implementations have 64 index heads of width 128 and
+a 2,048-token budget. The lock uses a matrix product and a local scoring
+weight. The checkout uses an einsum and a selector submodule. Require
+the query residual, normalized index keys and head weights at their
+respective operands. Follow selected indices through optional padding,
+rank lookup and the scatter position input to the local SDPA mask.
+
+A six-token control tested budgets three and nine. Both builds rejected
+a score-for-index change, a wrong budget, a missing mask, a disconnected
+key projection and a wrong history owner. The first check of mask
+ancestry missed a scatter index bypass on the lock because a separate
+validity input preserved the dependency. Checking the position operand
+caught it on both builds. Invalid index widths, head counts and budgets
+failed before folding. Transformers already rejects a null query rank.
+Both builds passed 75 focused tests, Ruff and focused Pyright. These
+checks establish data paths and shapes. They do not establish the
+numerical ranking of release tokens.

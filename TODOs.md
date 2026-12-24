@@ -2,9 +2,12 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P104](#p104--compare-untested-configuration-keys) follows the five
-untested literal keys in the [T322 audit](calibration/verification.md#t322-results).
-Continue with **T329**. Retain the original 1,666 positions.
+[P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
+The [T329 results](calibration/verification.md#t329-results) cover
+**1,063** matches, **599** positions without a comparable reference
+and **4** inactive controls across the original 1,666 positions.
+The unused Qwen3-Coder shared width remains unscored.
+
 [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
 are complete (**22/22**). The [T325 qualification](calibration/verification.md#t325-results)
 retains **69/75** strict public passes. Six additional inventories have
@@ -1552,14 +1555,14 @@ A partial component result cannot promote a parent or a missing trace.
 
 ## P104 — Compare untested configuration keys
 
-**Progress** — **3/4 engine tasks complete** (T326–T329). **P0**
+**Progress** — **4/4 engine tasks complete** (T326–T329). **P0**
 
 Follow the [design and acceptance checks](calibration/verification.md#p104-compare-untested-configuration-keys).
 
 - [x] **T326** *(DONE)* T325. Verify Qwen4 MoE text folding and gated expert geometry against the full official model. Compare the two declared widths independently. Reject bad routing totals, incomplete projections and foreign schedules. — The 40-layer text model matched both 512-channel widths on both builds. All 410 focused Python cases and four Rust geometry tests passed. See [T326](calibration/verification.md#t326-results).
 - [x] **T327** *(DONE)* T326. Derive the Granite Hybrid shared projection width when routing is disabled. Preserve the routed Tiny control and the distinction between shared width, FFN width and absent routed width. — Both Micro replays recovered one 8,192-channel shared branch. Tiny remained byte-identical. Both builds passed 65 focused Python and five Rust cases. See [T327](calibration/verification.md#t327-results).
 - [x] **T328** *(DONE)* T327. Resolve the RWKV single-forward context alias. Test the unused shared width on Qwen3 MoE against the official implementation and retain unconsumed keys in the audit. — Both builds passed 140 focused cases. RWKV matched the 1,024-position declaration. The Qwen3-Coder literal stayed unscored after a three-way full inventory comparison. See [T328](calibration/verification.md#t328-results).
-- [ ] **T329** *(TODO)* T326–T328. Tighten the mutation gates. Run both builds, compare the 101 original reports with P103 and check old and new readers, the strict cohort, and the remaining field gaps.
+- [x] **T329** *(DONE)* T326–T328. Tighten the mutation gates. Run both builds, compare the 101 original reports with P103 and check old and new readers, the strict cohort, and the remaining field gaps. — Both builds passed 1,003 Python tests. All 1,063 comparisons detected changes and removals. The 69/75 strict result and every operator measure stayed unchanged. See [T329](calibration/verification.md#t329-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

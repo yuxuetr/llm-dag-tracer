@@ -727,11 +727,22 @@ def _compare_inventory(
       else:
         matched += 1
   complete = not issues and matched > 0
+  # Physical totals include stored aliases, buffers and scales even when the
+  # independent parameter inventory cannot establish a unique count.
+  storage = {}
+  for t in tensors.values():
+    row = storage.setdefault(
+      t.dtype, {"dtype": t.dtype, "tensor_count": 0, "param_count": 0, "bytes": 0}
+    )
+    row["tensor_count"] += 1
+    row["param_count"] += tensor_numel(t.shape)
+    row["bytes"] += t.nbytes
   return {
     "matched": matched,
     "header_sha256": header_inventory_sha256(tensors),
     "issues": issues,
     "storage_bytes": sum(t.nbytes for t in tensors.values()),
+    "dtype_breakdown": [storage[k] for k in sorted(storage)],
     "unique_params": sum(tensor_numel(tensors[k].shape) for k in parameters - aliases.keys())
     if complete
     else None,
@@ -1470,7 +1481,7 @@ def verify_sources(
     if normalized:
       row["declared"] = expected
     rows.append(row)
-  checkpoint = {"status": "absent"}
+  checkpoint: dict = {"status": "absent"}
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)
     unique = item.get("parameters", {}).get("unique")
@@ -1488,6 +1499,23 @@ def verify_sources(
   native_digests = []
   for trace in item["traces"]:
     weights = trace.get("weights", {})
+    if header is not None and weights.get("all_shards_parsed"):
+      # The inventory digest does not authenticate the report's summary fields.
+      stats = checkpoint["dtype_breakdown"]
+      totals = {
+        "total_bytes": checkpoint["storage_bytes"],
+        "total_tensors": sum(row["tensor_count"] for row in stats),
+        "total_params": sum(row["param_count"] for row in stats),
+        "dtype_breakdown": stats,
+      }
+      for field, expected in totals.items():
+        if field not in weights:
+          continue
+        observed = weights[field]
+        if field == "dtype_breakdown":
+          observed = sorted(observed, key=lambda row: row["dtype"])
+        if observed != expected:
+          raise ValueError(f"header storage mismatch for {component}/{trace['mode']}/{field}")
     digest = weights.get("header_sha256") if weights.get("all_shards_parsed") else None
     if digest is not None:
       if expected_digest is not None and digest != expected_digest:

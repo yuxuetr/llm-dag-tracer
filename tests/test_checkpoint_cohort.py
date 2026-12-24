@@ -10,6 +10,7 @@ def capture():
   return pin, {
     "identity": {
       "config_origin": "declared",
+      "config_sha256": "f" * 64,
       "model_id": pin["repo"],
       "raw_config_sha256": pin["sha256"],
       "source_revision": pin["revision"],
@@ -114,3 +115,59 @@ def test_batch_reports_require_exact_filenames(tmp_path, expansion, count):
   first.touch()
   with pytest.raises(ValueError, match="extra"):
     batch_reports(tmp_path, expansion)
+
+
+@pytest.mark.parametrize(
+  "change",
+  [
+    "version",
+    "compute",
+    "dtype",
+    "layer",
+    "origin",
+    "absent",
+    "digest",
+    "model_id",
+    "config_sha256",
+    "raw_config_sha256",
+  ],
+)
+def test_archive_must_match_capture_and_storage(capture, change):
+  from copy import deepcopy
+
+  from checkpoint_cohort import compare_replay
+
+  _, doc = capture
+  doc["provenance"] = {"transformers_version": "5.26.0"}
+  item = doc["components"][0]
+  item["layers"] = [{"index": 0, "type": "full_attention"}]
+  for t in item["traces"]:
+    t.update(dtype="float32", compute={"coverage": "partial"}, weights={"status": "absent"})
+  archived = deepcopy(doc)
+  del archived["identity"]["source_revision"]
+  weights = {"status": "complete", "all_shards_parsed": True, "header_sha256": "b" * 64}
+  other = archived["components"][0]
+  for t in other["traces"]:
+    t["weights"] = weights.copy()
+  original = deepcopy(doc)
+  compare_replay(doc, archived)
+  assert doc == original and all(t["weights"] == weights for t in other["traces"])
+  trace = other["traces"][1]
+  if change == "version":
+    archived["provenance"]["transformers_version"] = "5.28.0.dev0"
+  elif change == "compute":
+    trace["compute"]["coverage"] = "complete"
+  elif change == "dtype":
+    trace["dtype"] = "float16"
+  elif change == "layer":
+    other["layers"][0]["type"] = "linear_attention"
+  elif change == "origin":
+    archived["identity"]["source_revision"] = doc["identity"]["source_revision"]
+  elif change == "absent":
+    trace["weights"] = {"status": "absent"}
+  elif change in archived["identity"]:
+    archived["identity"][change] = "d" * 64
+  else:
+    trace["weights"]["header_sha256"] = "c" * 64
+  with pytest.raises(ValueError):
+    compare_replay(doc, archived)

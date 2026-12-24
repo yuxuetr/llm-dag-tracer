@@ -1217,6 +1217,50 @@ def test_header_scope_and_graph_inventory_are_bound_per_mode(pair):
   assert verify.verify_sources(raw, doc, "text", lock)["checkpoint"]["status"] == "absent"
 
 
+@pytest.mark.parametrize(
+  "field", ["total_bytes", "total_params", "total_tensors", "dtype_breakdown"]
+)
+def test_pinned_storage_claims_require_more_than_a_matching_digest(pair, field):
+  import hashlib
+
+  cfg, doc = pair
+  raw = json.dumps(cfg).encode()
+  header = b'{"w":{"shape":[2],"dtype":"F16","data_offsets":[0,4]}}'
+  lock = {
+    "model_id": doc["identity"]["model_id"],
+    "revision": "a" * 40,
+    "raw_sha256": hashlib.sha256(raw).hexdigest(),
+    "header": {
+      "component": "text",
+      "sha256": hashlib.sha256(header).hexdigest(),
+      "tensors": {"w": [[2], "F16"]},
+    },
+  }
+  item = doc["components"][0]
+  item["parameters"]["unique"] = 2
+  stats = [{"dtype": "float16", "tensor_count": 1, "param_count": 2, "bytes": 4}]
+  weights = {
+    "status": "complete",
+    "all_shards_parsed": True,
+    "header_sha256": hashlib.sha256(b'["w","float16",[2],4]\n').hexdigest(),
+    "total_params": 2,
+    "total_bytes": 4,
+    "total_tensors": 1,
+    "dtype_breakdown": stats,
+  }
+  item["traces"] = [{"mode": m, "weights": weights.copy()} for m in ("prefill", "decode")]
+  assert (
+    verify.verify_sources(raw, doc, "text", lock, header)["checkpoint"]["status"]
+    == "matched_inventory"
+  )
+  bad = item["traces"][1]["weights"]
+  bad[field] = [dict(stats[0], dtype="bfloat16")] if field == "dtype_breakdown" else 42
+  with pytest.raises(ValueError, match=f"text/decode.*{field}"):
+    verify.verify_sources(raw, doc, "text", lock, header)
+  bad.update(all_shards_parsed=False, status="incomplete_shards")
+  assert verify.verify_sources(raw, doc, "text", lock, header)["native_header_sha256"] is None
+
+
 def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path):
   import hashlib
 

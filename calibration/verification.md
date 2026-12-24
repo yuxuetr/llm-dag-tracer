@@ -4456,3 +4456,38 @@ rejected substitutions of identity, task, profile, filename and missing
 or duplicate modes. Each build passed 74 focused tests, Ruff and Pyright.
 Reusing the same membership check in the operator audit reproduced the
 P104 output byte for byte on all 101 reports and 179 paths.
+
+### T331 results
+
+First run the [offline paired replay](#t312-paired-sharded-controls) in
+the same environment as the captures. Then run the original audit with
+the extra directory.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/checkpoint_cohort.py "$BIN" "$FIRST/reports" "$SECOND/reports" --paired "$OUT/paired" > "$OUT/checkpoints.json"
+```
+
+Each build produced the same audit. Removing the two `archive` entries
+reproduces T330. The other 67 captures lack a paired archive here.
+The original identity, native status and independent archived layout
+remain separate. Both comparisons include a new full meta inventory
+and require identical component observations except for weights.
+
+| Archive | Storage | Trace | Stored tensors | Bytes | Direct names per mode |
+| --- | --- | --- | ---: | ---: | ---: |
+| Qwen3-30B-A3B | BF16 | BF16 | 18,867 | 61,064,245,248 | 435/531 |
+| Bamba-9B | FP16 | FP32 | 407 | 19,560,470,784 | 407/407 |
+
+The Python comparator previously accepted changed storage claims with
+an unchanged digest. Given pinned headers it now recomputes physical
+bytes, tensor count, element count and dtype groups. It checks supplied
+totals only for full shard observations. The physical count includes
+stored aliases and auxiliary tensors. The unique count retains its
+independent inventory requirements. No GraphIR or Model Evidence field
+changed.
+
+Changing both Bamba storage rows to BF16 without changing their digests
+passed native document validation and failed the new comparison at
+`text/decode/dtype_breakdown`. The clean 20-shard pair passed on
+Transformers 5.26.0 and 5.28.0.dev0. All five paired artifacts matched
+P103. Both builds passed 310 focused tests, Ruff and Pyright.

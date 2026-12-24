@@ -1271,6 +1271,7 @@ def test_attention_groups_follow_the_projection_shapes(kv_heads):
     "smollm3",
     "starcoder2",
     "phi",
+    "phi3",
     "nemotron",
     "mistral",
     "mixtral",

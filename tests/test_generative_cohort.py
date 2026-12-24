@@ -1069,6 +1069,58 @@ def test_separate_projection_ownership(family, options):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("mode,kv", [("prefill", 4), ("decode", 2), ("decode", 1)])
+def test_packed_phi3_projection(mode, kv):
+  import torch
+  from transformers import AutoModelForCausalLM, Phi3Config
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = Phi3Config(
+    vocab_size=64,
+    pad_token_id=0,
+    eos_token_id=2,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=kv,
+    intermediate_size=48,
+    num_hidden_layers=2,
+    rope_parameters={"rope_type": "default", "partial_rotary_factor": 0.5},
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  layout = {1: "mqa", 2: "gqa", 4: "mha"}[kv]
+  assert verify.attention_geometry(model, graph) == layout
+  last = model.model.layers[1].self_attn
+  last.num_key_value_heads = kv + 1
+  with pytest.raises(ValueError, match="layer 1"):
+    verify.attention_geometry(model, graph)
+  last.num_key_value_heads = kv
+  weight = next(w for w in graph.weights if w.fqn.endswith("self_attn.qkv_proj.weight"))
+  projection = next(n for n in graph.nodes if any(t.weight_id == weight.id for t in n.inputs))
+  q, k, v = [n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == projection.id]
+  assert [int(s.attrs["arg_2"]) for s in (q, k, v)] == [0, 32, 32 + kv * 8]
+  k.attrs, v.attrs = v.attrs, k.attrs
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  k.attrs, v.attrs = v.attrs, k.attrs
+  v.attrs["arg_1"] = "1"
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  v.attrs["arg_1"] = "2"
+  if mode == "decode":
+    past = next(n for n in graph.nodes if n.label == "past_value_0")
+    past.label = "past_key_0"
+    with pytest.raises(ValueError, match="value"):
+      verify.attention_geometry(model, graph)
+    past.label = "past_value_0"
+  assert verify.attention_geometry(model, graph) == layout
+  projection.inputs.pop()
+  with pytest.raises(ValueError, match="query|packed"):
+    verify.attention_geometry(model, graph)
+
+
 @pytest.mark.parametrize("family", ["qwen3", "deepseek_v2", "deepseek_v3"])
 def test_projection_geometry_follows_sdpa_inputs(family):
   import torch

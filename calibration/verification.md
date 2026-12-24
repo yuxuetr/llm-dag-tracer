@@ -6334,3 +6334,18 @@ failed before folding. Transformers already rejects a null query rank.
 Both builds passed 75 focused tests, Ruff and focused Pyright. These
 checks establish data paths and shapes. They do not establish the
 numerical ranking of release tokens.
+
+### T377 results
+
+Both builds initially lacked the three geometry scores in the small
+controls and allowed eight query heads with three KV heads. The controls
+now cover MHA, GQA, MQA and partial rotation. They reject an altered
+module head count, wrong slice axis, exchanged K/V intervals, wrong
+cache ownership and a missing packed weight.
+
+The releases are Phi-3-medium-4k-instruct, Phi-4-mini-instruct and
+phi-4. The medium and phi-4 projections split 7,680 rows into 5,120,
+1,280 and 1,280. The mini splits 5,120 into 3,072, 1,024 and 1,024.
+All six saved paths per build passed as GQA and all six exchanges of
+equal-width K/V intervals failed. Both builds passed 53 targeted tests,
+Ruff and focused Pyright.

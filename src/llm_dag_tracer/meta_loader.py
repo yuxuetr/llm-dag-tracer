@@ -463,7 +463,7 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
 def _check_attention_groups(data: dict, family: str | None, prefix: str) -> None:
   # Only apply the rule to implementations that expand KV by integer repetition.
   hybrid = family in ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
-  if not hybrid and family not in SEPARATE_QKV_FAMILIES:
+  if not hybrid and family != "phi3" and family not in SEPARATE_QKV_FAMILIES:
     return
 
   def check_ratio(total: str, groups: str) -> None:

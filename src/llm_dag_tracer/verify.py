@@ -887,7 +887,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   family = cfg.model_type
   indexed = family == "deepseek_v32"
   mla = indexed or family in ("deepseek_v2", "deepseek_v3")
-  if not mla and family not in SEPARATE_QKV_FAMILIES:
+  if not mla and family != "phi3" and family not in SEPARATE_QKV_FAMILIES:
     return None
   h, n, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
   if type(n) is not int or type(kv) is not int or min(n, kv) <= 0 or n % kv:
@@ -926,6 +926,11 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       first = getattr(model.model.layers[0].self_attn, "indexer", None)
       owner = "indexer.selector" if hasattr(first, "selector") else "indexer"
       linear(owner + ".weights_proj", heads, h, False)
+  elif family == "phi3":
+    width = v = getattr(cfg, "head_dim", None) or h // n
+    bias = False
+    linear("qkv_proj", (n + 2 * kv) * width, h, bias)
+    slots = {"key": (kv, width), "value": (kv, width)}
   else:
     width = v = getattr(cfg, "head_dim", None) or h // n
     if family in ("qwen2", "qwen2_moe", "mistral", "mixtral"):
@@ -963,6 +968,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     attn = layer.self_attn
     if attn.layer_idx != i or attn.num_key_value_groups != n // kv:
       raise ValueError(f"layer {i}: wrong cache owner or head grouping")
+    if family == "phi3" and attn.num_key_value_heads != kv:
+      raise ValueError(f"layer {i}: wrong packed KV head count")
     if indexed:
       indexer = getattr(attn, "indexer", None)
       selector = getattr(indexer, "selector", indexer)
@@ -1199,6 +1206,8 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
         _check_indexer(graph, cfg, idx, root, local, shapes, origins, op)
       for port, role in enumerate(("query", "key", "value")):
         prefix = "kv_" if mla and port else role[0] + "_"
+        if cfg.model_type == "phi3":
+          prefix = "qkv_proj."
         expected = {root + k for k in shapes if k.startswith(prefix)}
         if decode and port:
           expected.add(f"past_{'kv_latent' if mla else role}_{idx}")

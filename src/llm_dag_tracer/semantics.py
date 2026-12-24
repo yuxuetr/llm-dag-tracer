@@ -38,6 +38,7 @@ def _status(results: Iterable[bool | None]) -> str:
 
 class _Paths:
   def __init__(self, graph: GraphIR):
+    self.model = graph.model
     self.family = graph.model.model_type
     self.depth = graph.layer_folding.traced_num_layers
     self.nodes = {n.id: n for n in graph.nodes}
@@ -70,6 +71,36 @@ class _Paths:
           pending.extend(self.parents(current))
     return seen
 
+  def phi3_slices(self, packed: OpNode) -> list[str]:
+    n, kv, dim = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
+    if not n or not kv or not dim or packed.op not in ("nn.Linear", "aten.linear.default"):
+      return []
+    total = (n + 2 * kv) * dim
+    if len(packed.outputs) != 1 or packed.outputs[0].shape[2:] != [total]:
+      return []
+    # Match by interval, independent of node order. Torch uses INT64_MAX for an open end.
+    slices = [
+      op
+      for op in self.nodes.values()
+      if op.op == "aten.slice.Tensor" and self.parents(op) == [packed]
+    ]
+    if len(slices) != 3:
+      return []
+    result = []
+    start = 0
+    for heads in (n, kv, kv):
+      end = start + heads * dim
+      bounds = {"arg_1": "2", "arg_2": str(start), "arg_3": str(end if end < total else 2**63 - 1)}
+      result.extend(
+        op.id
+        for op in slices
+        if op.attrs == bounds
+        and len(op.outputs) == 1
+        and op.outputs[0].shape == [*packed.outputs[0].shape[:2], end - start]
+      )
+      start = end
+    return result
+
   def attention(self, prefix: str, *, use_rope: bool = True) -> bool | None:
     namespace = prefix.rstrip(".")
     # FQNs use dots for both module boundaries and layer indices.
@@ -82,10 +113,18 @@ class _Paths:
     if len(candidates) != 1:
       return None
     attn = candidates[0]
-    weights = [prefix + role + "_proj.weight" for role in "qkv"]
-    if not all(w in self.by_weight for w in weights):
-      return None
-    projections = [self.by_weight[w].id for w in weights]
+    if self.family == "phi3":
+      packed = self.by_weight.get(prefix + "qkv_proj.weight")
+      if packed is None:
+        return None
+      projections = self.phi3_slices(packed)
+      if len(projections) != 3:
+        return False
+    else:
+      weights = [prefix + role + "_proj.weight" for role in "qkv"]
+      if not all(w in self.by_weight for w in weights):
+        return None
+      projections = [self.by_weight[w].id for w in weights]
     cross = prefix.endswith("encoder_attn.")
     if cross:
       enc = {
@@ -856,6 +895,7 @@ def check_paths(
     if family in {"deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_next"}:
       aggregation.append(paths.aggregation(prefix, sums[0]) if result else result)
 
+  suffix = "self_attn.qkv_proj.weight" if family == "phi3" else "self_attn.q_proj.weight"
   return {
     "pre_norm_residual": _status(
       paths.residual(p) for p in blocks("input_layernorm.weight", dense)
@@ -879,6 +919,6 @@ def check_paths(
       )
     ),
     "qkv_rope": _status(
-      qkv(p) for p in blocks("self_attn.q_proj.weight", family in SEPARATE_QKV_FAMILIES)
+      qkv(p) for p in blocks(suffix, family == "phi3" or family in SEPARATE_QKV_FAMILIES)
     ),
   }

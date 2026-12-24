@@ -887,13 +887,16 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   family = cfg.model_type
   indexed = family == "deepseek_v32"
   mla = indexed or family in ("deepseek_v2", "deepseek_v3")
-  if not mla and family != "phi3" and family not in SEPARATE_QKV_FAMILIES:
+  falcon = family == "falcon"
+  if falcon and (not cfg.new_decoder_architecture or cfg.alibi or cfg.bias):
+    return None
+  if not mla and family not in ("phi3", "falcon") and family not in SEPARATE_QKV_FAMILIES:
     return None
   h, n, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
   if type(n) is not int or type(kv) is not int or min(n, kv) <= 0 or n % kv:
     raise ValueError("invalid attention head grouping")
   bias = getattr(cfg, "attention_bias", False)
-  output = "dense" if family == "phi" else "o_proj"
+  output = "dense" if family in ("phi", "falcon") else "o_proj"
   shapes: dict[str, tuple[int, ...]] = {}
 
   def linear(name: str, rows: int, cols: int, biased: bool) -> None:
@@ -926,10 +929,10 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       first = getattr(model.model.layers[0].self_attn, "indexer", None)
       owner = "indexer.selector" if hasattr(first, "selector") else "indexer"
       linear(owner + ".weights_proj", heads, h, False)
-  elif family == "phi3":
+  elif family in ("phi3", "falcon"):
     width = v = getattr(cfg, "head_dim", None) or h // n
     bias = False
-    linear("qkv_proj", (n + 2 * kv) * width, h, bias)
+    linear("query_key_value" if falcon else "qkv_proj", (n + 2 * kv) * width, h, bias)
     slots = {"key": (kv, width), "value": (kv, width)}
   else:
     width = v = getattr(cfg, "head_dim", None) or h // n
@@ -962,10 +965,18 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   ):
     if getattr(graph.model, key) != getattr(cfg, key):
       raise ValueError(f"wrong attention {key}")
-  if graph.model.head_dim != width or len(model.model.layers) != cfg.num_hidden_layers:
+  layers = model.transformer.h if falcon else model.model.layers
+  if graph.model.head_dim != width or len(layers) != cfg.num_hidden_layers:
     raise ValueError("wrong head_dim or incomplete attention stack")
-  for i, layer in enumerate(model.model.layers):
-    attn = layer.self_attn
+  for i, layer in enumerate(layers):
+    attn = layer.self_attention if falcon else layer.self_attn
+    if falcon and (
+      not attn.new_decoder_architecture
+      or attn.num_heads != n
+      or attn.num_kv_heads != kv
+      or cfg.num_kv_heads != kv
+    ):
+      raise ValueError(f"layer {i}: wrong Falcon head grouping")
     if attn.layer_idx != i or attn.num_key_value_groups != n // kv:
       raise ValueError(f"layer {i}: wrong cache owner or head grouping")
     if family == "phi3" and attn.num_key_value_heads != kv:
@@ -1142,16 +1153,19 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
     raise ValueError("missing attention representative")
   scopes = {}
   origins = {}
+  falcon = cfg.model_type == "falcon"
+  stack, module = ("transformer/h", "self_attention") if falcon else ("model/layers", "self_attn")
   for node in graph.nodes:
     if node.kind == "input" and node.label.startswith("past_"):
       origins[node.id] = {node.label}
-    scope, marker, tail = node.namespace.partition("/self_attn")
+    scope, marker, tail = node.namespace.partition("/" + module)
     if marker and (not tail or tail.startswith("/")):
       scopes.setdefault(scope, {})[node.id] = node
   for group in graph.layer_folding.mappings:
     idx = group.traced_layer_idx
-    root = f"model.layers.{idx}.self_attn."
-    local = scopes.get(f"model/layers.{idx}", {})
+    scope = f"{stack}.{idx}"
+    root = f"{scope.replace('/', '.')}.{module}."
+    local = scopes.get(scope, {})
     # A flat projection and a per-head view have the same element count.
     for role, heads in (("q", n), ("k", cfg.num_key_value_heads)):
       norm = f"{role}_norm.weight"
@@ -1175,10 +1189,11 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
       for op in local.values()
       if any(weights.get(t.weight_id) == output_params[0] for t in op.inputs)
     ]
+    output_ops = ("aten.numpy_T.default",) if falcon else ("nn.Linear", "aten.linear.default")
     if (
       len(uses) != 1
-      or uses[0].op not in ("nn.Linear", "aten.linear.default")
-      or [weights.get(t.weight_id) for t in uses[0].inputs[1:]] != output_params
+      or uses[0].op not in output_ops
+      or [weights.get(t.weight_id) for t in uses[0].inputs[0 if falcon else 1 :]] != output_params
     ):
       raise ValueError(f"representative {idx}: wrong output projection parameters")
     decode = graph.trace.mode == "decode"
@@ -1208,6 +1223,8 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
         prefix = "kv_" if mla and port else role[0] + "_"
         if cfg.model_type == "phi3":
           prefix = "qkv_proj."
+        elif falcon:
+          prefix = "query_key_value."
         expected = {root + k for k in shapes if k.startswith(prefix)}
         if decode and port:
           expected.add(f"past_{'kv_latent' if mla else role}_{idx}")

@@ -1290,6 +1290,18 @@ def test_invalid_attention_groups_fail_before_folding(family):
       plan_layer_folding(cfg, fold)
 
 
+def test_packed_falcon_groups_follow_native_kv_field():
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  raw = {"model_type": "falcon", "hidden_size": 32, "num_attention_heads": 4, "num_kv_heads": 3}
+  with pytest.raises(ValueError, match="num_kv_heads"):
+    load_config(dict(raw, new_decoder_architecture=True))
+  # Legacy multi-query ignores num_kv_heads and stores one key and value.
+  cfg, _ = load_config(dict(raw, new_decoder_architecture=False, multi_query=True))
+  assert cfg.num_key_value_heads == 1
+  plan_layer_folding(cfg)
+
+
 @pytest.mark.parametrize(
   "key,value",
   [

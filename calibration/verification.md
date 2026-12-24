@@ -6349,3 +6349,19 @@ phi-4. The medium and phi-4 projections split 7,680 rows into 5,120,
 All six saved paths per build passed as GQA and all six exchanges of
 equal-width K/V intervals failed. Both builds passed 53 targeted tests,
 Ruff and focused Pyright.
+
+### T378 results
+
+Both builds verified Falcon-40B in both modes. Its 9,216 projected
+rows form eight groups, each with 16 query heads, one key and one
+value of width 64. The output uses a separate transposed weight.
+Swapping the two selection indices failed on both release graphs.
+
+Small controls rejected an indivisible group count, a module count
+change, exchanged selectors, a wrong group view, a changed flatten axis,
+a residual bypass and a substituted matrix. Legacy multi-query retains
+one KV head even with an unused KV setting. Legacy, biased and ALiBi
+controls received no geometry score. The first standalone check marked
+ALiBi as a conflict. It now leaves an absent rotary branch unscored,
+while the full RoPE check still requires both rotations. Each build
+passed 59 focused tests, Ruff and focused Pyright.

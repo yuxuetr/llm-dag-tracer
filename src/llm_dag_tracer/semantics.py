@@ -101,6 +101,58 @@ class _Paths:
       start = end
     return result
 
+  def falcon_linear(self, name: str) -> OpNode | None:
+    # FalconLinear emits input @ weight.T, including for the square output.
+    weight = self.by_weight.get(name + ".weight")
+    if not weight or weight.op != "aten.numpy_T.default" or len(weight.inputs) != 1:
+      return None
+    ops = [
+      n
+      for n in self.nodes.values()
+      if n.namespace.replace("/", ".") == name
+      and n.op == "aten.matmul.default"
+      and len(n.inputs) == 2
+      and n.inputs[1].source_node_id == weight.id
+    ]
+    return ops[0] if len(ops) == 1 else None
+
+  def falcon_groups(self, prefix: str) -> list[str] | None:
+    packed = self.falcon_linear(prefix + "query_key_value")
+    n, kv, dim = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
+    if packed is None or not n or not kv or not dim or n % kv:
+      return None
+    local = [op for op in self.nodes.values() if op.namespace.replace("/", ".") == prefix[:-1]]
+    for axes in ([n + 2 * kv, dim], [kv, n // kv + 2, dim]):
+      views = [op for op in local if op.op == "aten.view.default" and self.parents(op) == [packed]]
+      if len(views) != 1 or len(views[0].outputs) != 1 or views[0].outputs[0].shape[2:] != axes:
+        return None
+      packed = views[0]
+    # Each group contains its queries and exactly one trailing K/V pair.
+    selectors = [
+      ("aten.slice.Tensor", {"arg_1": "3", "arg_2": "0", "arg_3": "-2"}),
+      ("aten.select.int", {"arg_1": "3", "arg_2": "-2"}),
+      ("aten.select.int", {"arg_1": "3", "arg_2": "-1"}),
+    ]
+    result = []
+    for kind, attrs in selectors:
+      matches = [
+        op for op in local if op.op == kind and op.attrs == attrs and self.parents(op) == [packed]
+      ]
+      if len(matches) != 1:
+        return []
+      result.append(matches[0].id)
+    queries = [
+      op
+      for op in local
+      if op.op == "aten.flatten.using_ints"
+      and op.attrs == {"arg_1": "-3", "arg_2": "-2"}
+      and self.parents(op) == [self.nodes[result[0]]]
+    ]
+    if len(queries) != 1:
+      return []
+    result[0] = queries[0].id
+    return result
+
   def attention(self, prefix: str, *, use_rope: bool = True) -> bool | None:
     namespace = prefix.rstrip(".")
     # FQNs use dots for both module boundaries and layer indices.
@@ -113,7 +165,14 @@ class _Paths:
     if len(candidates) != 1:
       return None
     attn = candidates[0]
-    if self.family == "phi3":
+    if self.family == "falcon":
+      groups = self.falcon_groups(prefix)
+      if groups is None:
+        return None
+      if not groups:
+        return False
+      projections = groups
+    elif self.family == "phi3":
       packed = self.by_weight.get(prefix + "qkv_proj.weight")
       if packed is None:
         return None
@@ -159,6 +218,9 @@ class _Paths:
       if port == 2 or not use_rope:
         if rotary:
           return False
+      elif self.family == "falcon" and not rotary:
+        # The standalone graph may use ALiBi in place of RoPE.
+        return None
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary:
         return False
     if cross:
@@ -166,7 +228,12 @@ class _Paths:
     return self.attention_output(prefix, attn, stops)
 
   def attention_output(self, prefix: str, attn: OpNode, stops: set[str]) -> bool | None:
-    out = self.by_weight.get(prefix + ("dense.weight" if self.family == "phi" else "o_proj.weight"))
+    if self.family == "falcon":
+      out = self.falcon_linear(prefix + "dense")
+    else:
+      out = self.by_weight.get(
+        prefix + ("dense.weight" if self.family == "phi" else "o_proj.weight")
+      )
     if out is None:
       return None
     # An earlier layer's SDPA is also an ancestor of this output. Follow
@@ -175,6 +242,9 @@ class _Paths:
     while out.id not in seen:
       seen.add(out.id)
       parents = self.parents(out)
+      if self.family == "falcon" and out.op == "aten.matmul.default":
+        # The second operand was checked by falcon_linear.
+        parents = parents[:1]
       if len(parents) != 1:
         return False
       out = parents[0]
@@ -863,6 +933,8 @@ def check_paths(
     return prefixes if len(prefixes) == graph.layer_folding.traced_num_layers else []
 
   def qkv(prefix):
+    if family == "falcon":
+      return paths.attention(prefix + "self_attention.")
     if family != "smollm3":
       return paths.attention(prefix + "self_attn.")
     # Two full-mask SmolLM3 blocks can have different rotary behavior.
@@ -895,7 +967,10 @@ def check_paths(
     if family in {"deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_next"}:
       aggregation.append(paths.aggregation(prefix, sums[0]) if result else result)
 
-  suffix = "self_attn.qkv_proj.weight" if family == "phi3" else "self_attn.q_proj.weight"
+  suffix = {
+    "phi3": "self_attn.qkv_proj.weight",
+    "falcon": "self_attention.query_key_value.weight",
+  }.get(family, "self_attn.q_proj.weight")
   return {
     "pre_norm_residual": _status(
       paths.residual(p) for p in blocks("input_layernorm.weight", dense)
@@ -919,6 +994,7 @@ def check_paths(
       )
     ),
     "qkv_rope": _status(
-      qkv(p) for p in blocks(suffix, family == "phi3" or family in SEPARATE_QKV_FAMILIES)
+      qkv(p)
+      for p in blocks(suffix, family in ("phi3", "falcon") or family in SEPARATE_QKV_FAMILIES)
     ),
   }

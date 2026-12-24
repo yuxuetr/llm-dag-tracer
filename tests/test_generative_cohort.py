@@ -1121,6 +1121,83 @@ def test_packed_phi3_projection(mode, kv):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_packed_falcon_group_selectors(mode):
+  import torch
+  from transformers import AutoModelForCausalLM, FalconConfig
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = FalconConfig(
+    vocab_size=64,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_hidden_layers=2,
+    num_kv_heads=2,
+    new_decoder_architecture=True,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  last = model.transformer.h[-1].self_attention
+  last.num_kv_heads = 1
+  with pytest.raises(ValueError, match="layer 1"):
+    verify.attention_geometry(model, graph)
+  last.num_kv_heads = 2
+  local = [n for n in graph.nodes if "/self_attention" in n.namespace]
+  k, v = [n for n in local if n.op == "aten.select.int"]
+  k.attrs, v.attrs = v.attrs, k.attrs
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  k.attrs, v.attrs = v.attrs, k.attrs
+  groups = next(n for n in local if n.op == "aten.view.default" and len(n.outputs[0].shape) == 5)
+  groups.outputs[0].shape[2:4] = [4, 2]
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  groups.outputs[0].shape[2:4] = [2, 4]
+  flatten = next(n for n in local if n.op == "aten.flatten.using_ints")
+  flatten.attrs["arg_1"] = "-2"
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  flatten.attrs["arg_1"] = "-3"
+  packed, dense = [n for n in local if n.op == "aten.matmul.default"]
+  context = dense.inputs[0].source_node_id
+  dense.inputs[0].source_node_id = packed.inputs[0].source_node_id
+  with pytest.raises(ValueError, match="split|output"):
+    verify.attention_geometry(model, graph)
+  dense.inputs[0].source_node_id = context
+  assert verify.attention_geometry(model, graph) == "gqa"
+  dense.inputs[1].source_node_id = packed.inputs[1].source_node_id
+  with pytest.raises(ValueError, match="split|output"):
+    verify.attention_geometry(model, graph)
+
+
+@pytest.mark.parametrize(
+  "variant", [{"alibi": True}, {"bias": True}, {"new_decoder_architecture": False}]
+)
+def test_packed_falcon_does_not_score_other_layouts(variant):
+  import torch
+  from transformers import AutoModelForCausalLM, FalconConfig
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = FalconConfig(
+    vocab_size=64,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_hidden_layers=2,
+    num_kv_heads=2,
+    **{"new_decoder_architecture": True, **variant},
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="prefill", seq_len=4, enrich=False)
+  assert verify.attention_geometry(model, graph) is None
+  assert check_paths(graph)["qkv_rope"] == "unsupported"
+
+
 @pytest.mark.parametrize("family", ["qwen3", "deepseek_v2", "deepseek_v3"])
 def test_projection_geometry_follows_sdpa_inputs(family):
   import torch

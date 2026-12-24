@@ -204,6 +204,66 @@ def test_decode_check_preserves_the_full_inventory_between_mutations():
   assert [(id(b), b.nbytes) for b in model.buffers()] == before
 
 
+@pytest.mark.parametrize("tied", [True, False])
+@pytest.mark.parametrize("fold", [True, False])
+def test_expert_activity_separates_token_and_batch(tied, fold):
+  from pathlib import Path
+
+  import torch
+  from generative_cohort import expert_activity
+  from transformers import DeepseekV2Config, DeepseekV2ForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  cfg = DeepseekV2Config.from_json_file(
+    str(Path(__file__).parent / "fixtures/configs/deepseek_v2.json")
+  )
+  cfg.tie_word_embeddings = tied
+  with torch.device("meta"):
+    model = DeepseekV2ForCausalLM(cfg)
+    model.tie_weights()
+  graph = trace_model(cfg, seq_len=2, fold_layers=fold, enrich=False)
+  result = expert_activity(model, graph)
+  expert = 3 * 128 * 64
+  full = sum(p.numel() for p in model.parameters())
+  active = full - 3 * 2 * expert
+  assert result["active_incl_embedding"] == active
+  assert result["active_excl_embedding"] == active - 512 * 128
+  assert result["batch_incl_embedding"] is None
+  assert result["layers"][0]["dense_ffn"] == 3 * 128 * 256
+  for row in result["layers"][1:]:
+    assert row == {
+      "dense_ffn": 0,
+      "router": 4 * 128,
+      "moe_shared": expert,
+      "moe_routed": 4 * expert,
+      "available": 4,
+      "selected": 2,
+      "visited": None,
+    }
+  repeated = {i: [[0, 1], [1, 0]] for i in range(1, 4)}
+  assert expert_activity(model, graph, repeated)["batch_incl_embedding"] == active
+  distinct = {**repeated, 3: [[0, 1], [2, 3]]}
+  batch_result = expert_activity(model, graph, distinct)
+  assert batch_result["layers"][3]["visited"] == 4
+  assert batch_result["batch_incl_embedding"] == active + 2 * expert
+  assert batch_result["active_incl_embedding"] == active
+  for invalid in ([], [[1, 2]], [[1, 2], [1, 1]], [[0, 1], [2, 4]], [[0, 1], [True, 2]]):
+    with pytest.raises(ValueError, match="layer 3"):
+      expert_activity(model, graph, {**repeated, 3: invalid})
+  for missing in ({0: repeated[1], **repeated}, {1: repeated[1]}):
+    with pytest.raises(ValueError, match="selection"):
+      expert_activity(model, graph, missing)
+  graph.summary.active_param_count_excl_embedding = active
+  with pytest.raises(ValueError, match="active_excl_embedding"):
+    expert_activity(model, graph)
+  graph.summary.active_param_count_excl_embedding = active - 512 * 128
+  first, last = graph.layer_folding.mappings[0], graph.layer_folding.mappings[-1]
+  first.original_layer_indices[0], last.original_layer_indices[-1] = 3, 0
+  with pytest.raises(ValueError, match="layer 0"):
+    expert_activity(model, graph)
+
+
 def test_official_full_inventory_checks_each_bank_and_active_total():
   import torch
   from evidence_mutations import measure

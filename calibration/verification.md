@@ -5517,3 +5517,28 @@ full configs passed 18/18 graphs per build, with shared aggregation in
 10/10 applicable graphs. The eight Qwen3 MoE graphs have no shared
 branch. These are structural checks. Actual token choices are observed
 only on the small deterministic CPU inputs.
+
+### T356 results
+
+After T355, [expert_activity](../tests/generative_cohort.py) compares
+each full MLP with the original layer schedule. Each bank contributes
+`k` slices per token and the union of selected IDs across tokens when
+selections are supplied. The fixed term includes dense, router and shared
+parameters, counts tied objects once and supports both embedding
+conventions. Cross-layer MLP sharing is unsupported.
+
+On each build the nine P112 pairs agreed on all 485 positions (477 routed,
+eight dense). DeepSeek V3 and R1 each have 37,552,282,624 active parameters
+including embeddings and 36,625,603,584 excluding them. Batch visits remain
+unknown for the public captures. Changing 26 representative FFN labels
+and swapping the first and last positions in the eight mixed graphs each
+failed at the affected layer.
+
+The two-token DeepSeek V2 control with three routed layers of four
+experts and top-2 selection checks repeated IDs and disjoint routes.
+Changing only the final layer to disjoint selections adds 49,152 unique
+parameters across the batch and leaves single-token activity unchanged.
+Tied and untied heads agree folded and unfolded. Missing selections,
+invalid IDs, duplicate experts within a token and a wrong embedding
+convention fail. Both builds passed the 66 selected cohort and config
+tests, Ruff and targeted Pyright.

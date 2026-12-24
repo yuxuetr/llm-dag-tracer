@@ -219,6 +219,95 @@ def check_inventory(model, item: dict) -> None:
       require(item["architecture"], "intermediate_size", shape[1])
 
 
+def expert_activity(
+  model, graph: GraphIR, choices: dict[int, list[list[int]]] | None = None
+) -> dict:
+  """Reconcile DeepSeek and Qwen MLPs after the full inventory and layer structure checks."""
+  blocks = model.model.layers
+  schedule = {
+    i: group.archetype.rsplit("|", 1)[-1]
+    for group in graph.layer_folding.mappings
+    for i in group.original_layer_indices
+  }
+  banks = {i for i, layer in enumerate(blocks) if hasattr(layer.mlp, "experts")}
+  if choices is not None and (choices.keys() != banks or any(type(i) is not int for i in choices)):
+    raise ValueError("expected selections for exactly the routed layers")
+  tokens = graph.trace.batch_size * graph.trace.seq_len
+  rows = []
+  seen = set()
+  active = visited_params = 0
+  for i, layer in enumerate(blocks):
+    routed = i in banks
+    if schedule.get(i) != ("moe" if routed else "dense"):
+      raise ValueError(f"wrong expert schedule at layer {i}")
+    mlp = layer.mlp
+    params = set(mlp.parameters())
+    if seen & params:
+      raise ValueError(f"unsupported cross-layer MLP alias at layer {i}")
+    seen.update(params)
+    total = sum(p.numel() for p in params)
+    n = k = router = shared = bank = 0
+    visited = None
+    if routed:
+      n, k = mlp.gate.weight.shape[0], mlp.gate.top_k
+      router = sum(p.numel() for p in mlp.gate.parameters())
+      shared = sum(
+        p.numel()
+        for name, branch in mlp.named_children()
+        if name in ("shared_expert", "shared_expert_gate", "shared_experts")
+        for p in branch.parameters()
+      )
+      # Only the first axis of each packed projection selects experts.
+      per_expert = sum(p[0].numel() for p in mlp.experts.parameters())
+      bank = n * per_expert
+      if total != bank + shared + router or not 0 < k <= n:
+        raise ValueError(f"inconsistent expert counts at layer {i}")
+      active += k * per_expert
+      if choices is not None:
+        selected = choices[i]
+        if len(selected) != tokens or any(
+          len(ids) != k
+          or any(type(j) is not int or not 0 <= j < n for j in ids)
+          or len(set(ids)) != k
+          for ids in selected
+        ):
+          raise ValueError(f"invalid expert selections at layer {i}")
+        visited = len({j for ids in selected for j in ids})
+        visited_params += visited * per_expert
+    rows.append(
+      {
+        "dense_ffn": 0 if routed else total,
+        "router": router,
+        "moe_shared": shared,
+        "moe_routed": bank,
+        "available": n,
+        "selected": k,
+        "visited": visited,
+      }
+    )
+  stats = graph.summary
+  for key in ("dense_ffn", "router", "moe_shared", "moe_routed"):
+    if sum(row[key] for row in rows) != getattr(stats.param_breakdown, key, None):
+      raise ValueError(f"wrong layer total for {key}")
+  # Count tied embeddings once and include every fixed branch even for repeated routes.
+  fixed = sum(p.numel() for p in model.parameters() if p not in seen)
+  fixed += sum(row["dense_ffn"] + row["router"] + row["moe_shared"] for row in rows)
+  incl = fixed + active
+  excl = incl - model.get_input_embeddings().weight.numel()
+  if stats.full_param_count != fixed + sum(row["moe_routed"] for row in rows):
+    raise ValueError("wrong full_param_count")
+  if stats.active_param_count_incl_embedding != incl:
+    raise ValueError("wrong active_incl_embedding")
+  if stats.active_param_count_excl_embedding != excl:
+    raise ValueError("wrong active_excl_embedding")
+  return {
+    "layers": rows,
+    "active_incl_embedding": incl,
+    "active_excl_embedding": excl,
+    "batch_incl_embedding": fixed + visited_params if choices is not None else None,
+  }
+
+
 def layer_semantics(blocks, rows: list[dict]) -> dict:
   """Check only labels supported by the full modules or a tested mask selector."""
   verified = observed = 0
@@ -466,6 +555,11 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
             if paths[key] != "match":
               raise ValueError(f"{graph.trace.mode} {key}: {paths[key]}")
         row["router_policy"] = required
+        row["stage"] = "expert_activity"
+        prefill_work, decode_work = (expert_activity(model, graph) for graph in traces)
+        if prefill_work != decode_work:
+          raise ValueError("inconsistent prefill and decode expert activity")
+        row["expert_activity"] = prefill_work
       row["stage"] = "cache_step"
       if traces[1].trace.cache_len != 13:
         raise ValueError("wrong cache offset")

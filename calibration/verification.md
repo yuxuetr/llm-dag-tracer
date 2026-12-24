@@ -3639,3 +3639,69 @@ kept all P98 rows, with 15 and 54 passes among 19 and 56 public
 candidates respectively and one gated exclusion. Both batches still
 exit 1. All 69 passing reports are byte-identical to P93 and P98.
 xLSTM remains at `official_config` on both builds.
+
+## P100 OpenELM-270M
+
+### T320 design
+
+Both local builds lack a built-in `openelm` mapping. With the pinned
+config and `trust_remote_code=False`, AutoConfig rejects the request.
+Keep this result in the batch. Check the release in a separate local
+comparison. Do not import the author's Python files.
+
+Use [equation 1 in §2.1](https://arxiv.org/pdf/2404.14619v2)
+and the [270M preset, OpenELMConfig.__post_init__ and make_divisible](https://huggingface.co/apple/OpenELM-270M/blob/e2b9003235d55a404567faf06e74883081c65e65/configuration_openelm.py)
+to reconstruct all 16 positions before applying any defaults. The
+constructor recomputes both head arrays, so check their original entries
+before they can be overwritten. At index 5 the rounded attention factor
+is 0.67. Rounding 857.6 down to 768 loses over 10%, so the width goes up
+to 1024. The eight tensors per position include two 64-element Q/K
+normalizations. Check the fused QKV, output and both GLU projections
+against [Apple's attention, FFN and causal task](https://huggingface.co/apple/OpenELM-270M/blob/e2b9003235d55a404567faf06e74883081c65e65/modeling_openelm.py).
+Check one embedding and the final normalization outside the stack.
+The output uses the embedding in a functional linear operation.
+
+Compare the independent inventory to the actual single-file JSON
+header. Require the exact revision and byte digests to confirm a
+match. Isolate missing evidence, malformed arrays, changed values,
+position swaps with unchanged totals, and wrong task or sharing.
+Keep this check local to this release and reuse the v1 header reader.
+
+### T320 results
+
+The [release](https://huggingface.co/apple/OpenELM-270M/tree/e2b9003235d55a404567faf06e74883081c65e65)
+is fixed at `e2b9003235d55a404567faf06e74883081c65e65`. Source files
+were read as text only. The archive contains the unmodified config and
+the 14,504 JSON bytes after the eight-byte length, including padding.
+Both range responses were HTTP 206. The final payload offset plus
+14,512 equals the advertised file size of 1,086,123,184 bytes.
+
+| File or byte range | SHA-256 |
+| --- | --- |
+| configuration_openelm.py | `d0da88fc5fafdfef155052ec4e5483db8d6be2917cb68bdee9e7ead1cb7e6f15` |
+| modeling_openelm.py | `ffb56f297ccb48ba689bc15b352c971eb1337a3604449662303a2d4919aa77c4` |
+| [config.json](../tests/fixtures/upstream/openelm-270m/config.json) | `5b3dc45252114c1917555f89b0870000b5741d4a022c747a6861e8c296b279df` |
+| [model.safetensors bytes 8–14511](../tests/fixtures/headers/openelm-270m.json) | `7a104a07e135459f3d09191db9afb13ebb639030903bb3166997be1536ee62ce` |
+
+[compare_release](../src/llm_dag_tracer/openelm.py) matched all 130
+FP32 tensors. The three attention profiles span zero-based positions
+0–4, 5–11 and 12–15. The query widths are 768, 1024 and 1280.
+Fused projections have 1152, 1536 and 1920 rows. The effective GLU
+widths in order are 768, 1024, 1280, 1536, 1792, 2048, 2560, 2816,
+3072, 3328, 3584, 3840, 4352, 4608, 4864 and 5120. Each input
+projection stores twice the GLU width.
+
+Summing 1280 × (640 × KV heads + 3 × GLU width + 2) + 128 per
+block and adding 1280 × 32001 for the shared vocabulary and final norm
+gives **271,527,168 unique parameters**. They occupy 1,086,108,672
+bytes. No second output matrix is stored. This count checks storage
+metadata. Actual use of the shared tensor is a separate trace check.
+
+Run `HF_HUB_OFFLINE=1 python -m pytest -q tests/test_openelm.py`.
+The negative controls cover truncation, extra positions, scalar
+broadcasting, missing evidence, identity, sharing and projection swaps.
+A separate sweep increased each of 48 entries by one and exchanged
+every unequal pair in each array. The 286 exchanges preserved totals.
+All 334 edits were localized independently of the digest failure.
+Both Transformers 5.26.0 and 5.28.0.dev0 passed the 538 focused
+checks, including the 19 OpenELM cases. Ruff and Pyright passed.

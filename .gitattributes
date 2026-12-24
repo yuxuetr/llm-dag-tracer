@@ -2,3 +2,4 @@
 tests/fixtures/headers/*.json binary
 # Keep both release files byte-identical on autocrlf checkouts.
 tests/fixtures/upstream/deepseek-v41-flash/**/config.json -text
+tests/fixtures/upstream/openelm-270m/config.json -text

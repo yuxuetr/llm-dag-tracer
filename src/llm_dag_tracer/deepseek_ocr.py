@@ -436,6 +436,17 @@ class ParentReplay(DecoderReplay):
     ):
       raise ValueError("primary task does not match the local replay")
     n, width = self.slots + 4, self.config.hidden_size
+    inputs = [
+      ("input_ids", [1, n], "int64"),
+      ("global_image", [1, 3, self.side, self.side], "bfloat16"),
+    ]
+    if self.vision.grid != (1, 1):
+      inputs.append(("tiles", [math.prod(self.vision.grid), 3, 640, 640], "bfloat16"))
+    # The release declaration and the serving recipe can specify different resolutions.
+    placeholders = [t for node in graph.nodes if node.kind == "input" for t in node.outputs]
+    for tensors in (graph.inputs, placeholders):
+      if [(t.name, t.shape, t.dtype) for t in tensors] != inputs:
+        raise ValueError("image inputs disagree with the replay resolution or crop grid")
     merged = [1, n, width]
     nodes = [node for node in graph.nodes if node.op == "aten.masked_scatter.default"]
     if (

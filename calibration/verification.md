@@ -5736,3 +5736,31 @@ coherent input and edge swaps, wrong marker names, changed mask bounds
 and a missing image edge. Both OCR2 selectors conflicted individually.
 Both builds passed the 61 OCR/SVG tests, targeted reruns, Ruff and Pyright.
 Only local CPU and meta controls ran. External kernels remain unmeasured.
+
+### T363 results
+
+Resolved the [v0.33.0 tag](https://github.com/vllm-project/vllm/commit/4ba787ec9959e566d3b587a796dff07673324da5)
+and checked the [four digests](../tests/fixtures/upstream/unlimited-svg/ports.sha256).
+Missing and altered entries failed. The [SVG pin](#t339-results) declares
+`UnlimitedSVGForCausalLM` first and `DeepseekOCRForCausalLM` second.
+The [registry][p119-reg] has the second and `UnlimitedOCRForCausalLM`.
+It has no UnlimitedSVG entry even after checking suffix normalization.
+With the original list and auto mode the all-unregistered fallback condition
+is false. Both `inspect_model_cls` and `resolve_model_cls` try candidates
+in order. OCR is eligible if import succeeds. The class actually loaded
+is unknown. The [Baidu recipe][p119-svg] requests remote code.
+
+Read the constants from the recipe and applied the substitutions only
+to in-memory text, each matching once. The [processor](https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/transformers_utils/processors/deepseek_ocr.py#L335-L386)
+changes from 1,024/640/cropping to 2,048/2,048/no cropping.
+[DeepseekOCRProcessingInfo](https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/model_executor/models/deepseek_ocr.py#L197-L250)
+and the v1 tokenizer agree on ceil((2048 // 16) / 4) = 32,
+1,024 patches + 32 newlines + one separator. The four surrounding
+text tokens are synthetic. The declared 1,024 image size stays unchanged.
+
+A 1,024-pixel substitution previously passed with the same 1,061-token
+output. The [checker](../src/llm_dag_tracer/deepseek_ocr.py) now verifies
+the external inputs and graph placeholders against the replay size and
+grid. The two substitutions, missing pixels and OCR class substitution
+failed. Both builds passed seven targeted tests, Ruff and Pyright.
+No installed code was patched, no server ran and no primary class was promoted.

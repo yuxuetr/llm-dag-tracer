@@ -501,3 +501,39 @@ def test_ocr_release_prompt_order(tiled):
   assert len(reference) == (483 if tiled else 273)
   text = torch.full((1, len(reference) + 4, 1), -3)
   assert insert_image(text, packed).flatten().tolist() == [-3, -3, *reference, -3, -3]
+
+
+def test_svg_vllm_recipe(tmp_path):
+  raw, index, lock = unpack_pair(tmp_path, SVG)
+  cfg = json.loads(raw)
+  declared = cfg["architectures"]
+  assert declared == ["UnlimitedSVGForCausalLM", "DeepseekOCRForCausalLM"]
+  # Native candidates from the pinned v0.33.0 registry for this pair.
+  candidates = {"DeepseekOCRForCausalLM", "UnlimitedOCRForCausalLM"}
+  fallback = next(name for name in declared if name in candidates)
+  with pytest.raises(ValueError, match="task_class"):
+    ParentReplay(SVG, lock["revision"], raw, task_class=fallback)
+
+  model = parent((raw, index, lock))
+  graph = model.trace()
+  assert cfg["vision_config"]["image_size"] == 1024
+  # Both processor sizes are patched to 2048, strategy v1, crop mode off.
+  rows = (2048 // 16 + 3) // 4
+  assert model.slots == rows * (rows + 1) + 1 == 1057
+  assert graph.trace.seq_len == model.slots + 4 == 1061
+  assert graph.model.resolved_class == "ParentReplay"
+  pixels = next(n for n in graph.nodes if n.label == "global_image" and n.kind == "input")
+  for tensor in (graph.inputs[1], pixels.outputs[0]):
+    assert tensor.shape == [1, 3, 2048, 2048]
+    tensor.shape = [1, 3, 1024, 1024]
+    with pytest.raises(ValueError, match="image inputs"):
+      model.check_prompt(graph)
+    tensor.shape = [1, 3, 2048, 2048]
+  missing = graph.inputs.pop()
+  with pytest.raises(ValueError, match="image inputs"):
+    model.check_prompt(graph)
+  graph.inputs.append(missing)
+  model.check_prompt(graph)
+  graph.model.resolved_class = fallback
+  with pytest.raises(ValueError, match="primary task"):
+    model.check_prompt(graph)

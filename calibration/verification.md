@@ -5493,3 +5493,27 @@ The geometry check now uses the existing rotary and MLA path checks in
 `semantics.check_paths`, including split ports and both key writes.
 Removing a rotary operator fails. All T353 graph and mutation counts were
 reproduced on both builds. Seven targeted tests, Pyright and Ruff passed.
+
+### T355 results
+
+The locked 5.26.0 and source 5.28.0.dev0 builds each passed 98
+semantics and cohort tests, Ruff and targeted Pyright. The complete
+offline run immediately before T355 passed 1,166 tests on each build.
+All 19 warnings matched the T345 cases and messages across eight tests.
+
+[CPU controls](../tests/test_semantics.py) use eight experts, two groups
+and top-2 selection. DeepSeek V2 chose experts 0 and 1 by group maximum.
+V3 chose 4 and 5 by the sum of the best two sigmoid scores. A correction
+to expert 1 switched V3 to 0 and 1 while the weights retained the original
+scores. Qwen2 MoE and Qwen3 MoE selected 0 and 4. Reconstructing the
+weighted expert outputs including shared branches matched the official
+blocks. V2 skips normalization even with the flag enabled in these builds.
+Changing the score, top-k order, group budget, scatter value, reduction
+axis, effective normalization or scale failed the policy check.
+
+The [cohort](../tests/generative_cohort.py) now requires routing evidence
+for these four families. Rechecking both P112 modes against the original
+full configs passed 18/18 graphs per build, with shared aggregation in
+10/10 applicable graphs. The eight Qwen3 MoE graphs have no shared
+branch. These are structural checks. Actual token choices are observed
+only on the small deterministic CPU inputs.

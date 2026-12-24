@@ -215,7 +215,116 @@ def test_expert_ports_and_aggregation(normalize):
   assert check_paths(ir)["expert_routing"] == "unsupported"
 
 
-@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "qwen3_next"])
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe"])
+@pytest.mark.parametrize("normalize", [False, True])
+def test_router_policy_matches_official_cpu_block(family, normalize):
+  import torch
+  from transformers import AutoConfig, AutoModel
+
+  deepseek = family.startswith("deepseek")
+  v3 = family == "deepseek_v3"
+  options = {"num_experts": 8, "shared_expert_intermediate_size": 16}
+  if deepseek:
+    options = {
+      "first_k_dense_replace": 0,
+      "kv_lora_rank": 8,
+      "q_lora_rank": 16,
+      "qk_nope_head_dim": 4,
+      "qk_rope_head_dim": 4,
+      "v_head_dim": 8,
+      "n_routed_experts": 8,
+      "n_shared_experts": 1,
+      "n_group": 2,
+      "topk_group": 1,
+      "routed_scaling_factor": 1.5,
+    }
+    if not v3:
+      options["topk_method"] = "group_limited_greedy"
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    num_hidden_layers=1,
+    intermediate_size=64,
+    vocab_size=64,
+    moe_intermediate_size=16,
+    num_experts_per_tok=2,
+    norm_topk_prob=normalize,
+    **options,
+  )
+  block = AutoModel.from_config(cfg, experts_implementation="eager").eval().layers[0].mlp
+  with torch.no_grad():
+    block.gate.weight.copy_(torch.eye(8, 32))
+    for corrected in (False, True) if v3 else (False,):
+      if corrected:
+        block.gate.e_score_correction_bias[1] = 0.8
+      # Group 0 wins by maximum, group 1 by the sum of its two best scores.
+      logits = torch.tensor([5.0, -1.0, -4.0, -5.0, 3.0, 2.0, -3.0, -6.0])
+      x = torch.nn.functional.pad(logits, (0, 24))[None, None]
+      _, weights, indices = block.gate(x)
+      selected = [0, 4] if not deepseek else [4, 5] if v3 and not corrected else [0, 1]
+      assert sorted(indices[0].tolist()) == selected
+      scores = logits.sigmoid() if v3 else logits.softmax(0)
+      expected = scores[indices[0]]
+      if normalize and family != "deepseek_v2":
+        expected /= expected.sum()
+      expected *= 1.5 if deepseek else 1
+      torch.testing.assert_close(weights[0], expected)
+      out = torch.zeros_like(x)
+      for i, w in zip(indices[0], expected, strict=True):
+        gate, up = (x @ block.experts.gate_up_proj[i].T).chunk(2, dim=-1)
+        out += w * ((torch.nn.functional.silu(gate) * up) @ block.experts.down_proj[i].T)
+      if deepseek:
+        out += block.shared_experts(x)
+      elif family == "qwen2_moe":
+        out += block.shared_expert_gate(x).sigmoid() * block.shared_expert(x)
+      torch.testing.assert_close(block(x), out)
+
+  graph = extract_graph(cfg, seq_len=4, enrich=False)
+
+  def status():
+    return check_paths(graph, router_config=cfg)["expert_routing"]
+
+  assert status() == "match"
+  if family != "qwen3_moe":
+    assert check_paths(graph)["shared_expert_aggregation"] == "match"
+  if deepseek:
+    cfg.topk_group = 2
+    assert status() == "mismatch"
+    cfg.topk_group = 1
+    cfg.routed_scaling_factor = 1.0
+    assert status() == "mismatch"
+    cfg.routed_scaling_factor = 1.5
+  if family != "deepseek_v2":
+    cfg.norm_topk_prob = not normalize
+    assert status() == "mismatch"
+    cfg.norm_topk_prob = normalize
+  assert status() == "match"
+  for node in graph.nodes:
+    if not node.namespace.endswith("mlp/gate"):
+      continue
+    for op, key, bad in (
+      ("aten.topk.default", "arg_3", "False"),
+      ("aten.sum.dim_IntList", "arg_1", "[0]"),
+      ("aten.scatter_.value", "arg_3", "0"),
+      ("aten.softmax.int", "arg_1", "0"),
+    ):
+      if node.op == op:
+        original = node.attrs.copy()
+        node.attrs[key] = bad
+        assert status() == "mismatch", node.op
+        node.attrs = original
+  score = next(
+    n
+    for n in graph.nodes
+    if n.namespace.endswith("mlp/gate") and n.op in ("aten.softmax.int", "aten.sigmoid.default")
+  )
+  score.op = "aten.sigmoid.default" if not v3 else "aten.softmax.int"
+  assert status() == "mismatch"
+
+
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "qwen3_next", "qwen2_moe"])
 def test_shared_expert_aggregation_and_routing_weights(family):
   from transformers import AutoConfig
 
@@ -271,7 +380,7 @@ def test_shared_expert_aggregation_and_routing_weights(family):
     rewire(ir, gather, 0, biased)
     assert status() == check_paths(ir)["expert_routing"] == "mismatch"
     rewire(ir, gather, 0, clean)
-  elif family == "qwen3_next":
+  elif family in ("qwen3_next", "qwen2_moe"):
     gate = find(ir, "shared_expert_gate.weight")
     sigmoid = parent(ir, shared)
     rewire(ir, shared, 0, gate)

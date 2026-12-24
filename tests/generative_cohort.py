@@ -17,6 +17,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
+from llm_dag_tracer.semantics import check_paths
 from llm_dag_tracer.verify import (
   attention_geometry,
   bind_layer_rows,
@@ -454,6 +455,17 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if prefill != decode:
         raise ValueError("inconsistent prefill and decode attention geometry")
       row["attention_geometry"] = prefill
+      if pin["family"] in ("deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe"):
+        row["stage"] = "router_policy"
+        required = ["expert_routing"]
+        if pin["family"] != "qwen3_moe":
+          required.append("shared_expert_aggregation")
+        for graph in traces:
+          paths = check_paths(graph, router_config=model.config)
+          for key in required:
+            if paths[key] != "match":
+              raise ValueError(f"{graph.trace.mode} {key}: {paths[key]}")
+        row["router_policy"] = required
       row["stage"] = "cache_step"
       if traces[1].trace.cache_len != 13:
         raise ValueError("wrong cache offset")

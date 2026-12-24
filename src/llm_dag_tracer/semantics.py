@@ -310,7 +310,116 @@ class _Paths:
       and any(n.op == "aten.silu.default" and self.parents(n) == [gate] for n in factors)
     )
 
-  def routing(self, prefix: str, total: OpNode) -> bool | None:
+  def router_policy(self, prefix: str, weights: OpNode, top: OpNode, cfg) -> bool | None:
+    """Check the score path that actually supplied the weighted expert sum."""
+    if self.family not in ("deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe"):
+      return None
+    if cfg.model_type != self.family or top.attrs.get("arg_1") != str(cfg.num_experts_per_tok):
+      return False
+    router = self.by_weight[prefix + "gate.weight"]
+    path = self.ancestors(weights, {router.id})
+    gate = [
+      n
+      for n in self.nodes.values()
+      if n.id in path and n.namespace.replace("/", ".") == prefix + "gate"
+    ]
+    v3 = self.family == "deepseek_v3"
+    v2 = self.family == "deepseek_v2"
+    scoring = "aten.sigmoid.default" if v3 else "aten.softmax.int"
+    scores = [n for n in gate if n.op == scoring]
+    if len(scores) != 1 or not scores[0].outputs:
+      return False
+    if not v3 and scores[0].attrs.get("arg_1") != "-1":
+      return False
+    for node in gate:
+      if node.op == "aten.topk.default" and (
+        node.attrs.get("arg_2", "-1") != "-1" or node.attrs.get("arg_3", "True") != "True"
+      ):
+        return False
+    experts = cfg.n_routed_experts if v2 or v3 else cfg.num_experts
+    if scores[0].outputs[0].shape[-1:] != [experts]:
+      return False
+    divisions = [n for n in gate if n.op == "aten.div_.Tensor"]
+    if len(divisions) != int(not v2 and cfg.norm_topk_prob):
+      return False
+    if divisions:
+      operands = self.parents(divisions[0])
+      if len(operands) != 2:
+        return False
+      values, denom = operands
+      if v3:
+        if (
+          denom.op != "aten.add.Tensor"
+          or denom.attrs.get("arg_1") != "1e-20"
+          or len(self.parents(denom)) != 1
+        ):
+          return False
+        denom = self.parents(denom)[0]
+      if (
+        denom.op != "aten.sum.dim_IntList"
+        or self.parents(denom) != [values]
+        or denom.attrs.get("arg_1") != "[-1]"
+        or denom.attrs.get("arg_2") != "True"
+      ):
+        return False
+    scales = [n.attrs.get("arg_1") for n in gate if n.op == "aten.mul.Tensor"]
+    if scales != ([str(cfg.routed_scaling_factor)] if v2 or v3 else []):
+      return False
+    grouped = v3 or (v2 and cfg.topk_method == "group_limited_greedy")
+    if not grouped:
+      return (not v2 or cfg.topk_method == "greedy") and self.parents(top) == scores
+    if (
+      type(cfg.n_group) is not int
+      or cfg.n_group <= 0
+      or type(cfg.topk_group) is not int
+      or experts % cfg.n_group
+      or not 0 < cfg.topk_group <= cfg.n_group
+      or cfg.num_experts_per_tok > cfg.topk_group * (experts // cfg.n_group)
+    ):
+      return False
+    masked = self.parents(top)
+    if len(masked) != 1 or masked[0].op != "aten.masked_fill.Scalar":
+      return False
+    if masked[0].attrs.get("arg_2") != ("-inf" if v3 else "0.0"):
+      return False
+    scatters = [n for n in gate if n.op == "aten.scatter_.value"]
+    if len(scatters) != 1 or len(self.parents(scatters[0])) != 2:
+      return False
+    group = self.parents(scatters[0])[1]
+    if (
+      group.op != "aten.topk.default"
+      or scatters[0].attrs.get("arg_3") != "1"
+      or scatters[0].attrs.get("arg_1") != "1"
+      or group.attrs.get("arg_1") != str(cfg.topk_group)
+      or scatters[0].inputs[1].source_output_index != 1
+      or len(self.parents(group)) != 1
+    ):
+      return False
+    reduction = self.parents(group)[0]
+    if reduction.op != ("aten.sum.dim_IntList" if v3 else "aten.max.dim") or reduction.attrs.get(
+      "arg_1"
+    ) != ("[-1]" if v3 else "-1"):
+      return False
+    if v3:
+      if len(self.parents(reduction)) != 1 or reduction.inputs[0].source_output_index != 0:
+        return False
+      reduction = self.parents(reduction)[0]
+      if reduction.op != "aten.topk.default" or reduction.attrs.get("arg_1") != "2":
+        return False
+    split = self.parents(reduction)
+    operands = self.parents(masked[0])
+    if len(split) != 1 or len(operands) != 2 or operands[1].op != "aten.bitwise_not.default":
+      return False
+    ranked = operands[0]
+    if v3 and (ranked.op != "aten.add.Tensor" or self.parents(ranked) != scores):
+      return False
+    return (
+      (v3 or ranked == scores[0])
+      and self.parents(split[0]) == [ranked]
+      and reduction.inputs[0].shape[-2:] == [cfg.n_group, experts // cfg.n_group]
+    )
+
+  def routing(self, prefix: str, total: OpNode, cfg=None) -> bool | None:
     router = self.by_weight[prefix + "gate.weight"]
     selected = []
     for name in ("gate_up_proj", "down_proj"):
@@ -341,6 +450,9 @@ class _Paths:
         return False
     else:
       tops = [n for n in local if n.op == "aten.topk.default"]
+      if self.family == "deepseek_v2" and len(tops) == 2:
+        # Group-limited greedy has one selection for groups, another for experts.
+        tops = [n for n in tops if any(p.op == "aten.masked_fill.Scalar" for p in self.parents(n))]
       if len(tops) != 1:
         return None
       top = tops[0]
@@ -360,6 +472,10 @@ class _Paths:
     for values, weights in (factors, factors[::-1]):
       if self.ports(values, top) != {1} or not banks <= self.ancestors(values, {top.id}):
         continue
+      if cfg is not None:
+        policy = self.router_policy(prefix, weights, top, cfg)
+        if not policy:
+          return policy
       if gather is None:
         return self.ports(weights, top) == {0}
       sources = banks | {gather.id}
@@ -367,7 +483,7 @@ class _Paths:
     return False
 
   def aggregation(self, prefix: str, total: OpNode) -> bool | None:
-    gated = self.family == "qwen3_next"
+    gated = self.family in ("qwen2_moe", "qwen3_next")
     shared = prefix + ("shared_expert." if gated else "shared_experts.")
     valid = self.swiglu(shared)
     if not valid:
@@ -660,7 +776,11 @@ class _Paths:
 
 
 def check_paths(
-  graph: GraphIR, *, image_token_id: int | None = None, audio_token_id: int | None = None
+  graph: GraphIR,
+  *,
+  image_token_id: int | None = None,
+  audio_token_id: int | None = None,
+  router_config=None,
 ) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
   paths = _Paths(graph)
@@ -692,9 +812,9 @@ def check_paths(
       for n in graph.nodes
       if n.op == "aten.sum.dim_IntList" and n.namespace.replace("/", ".") == prefix + "experts"
     ]
-    result = paths.routing(prefix, sums[0]) if len(sums) == 1 else None
+    result = paths.routing(prefix, sums[0], router_config) if len(sums) == 1 else None
     routing.append(result)
-    if family in {"deepseek_v2", "deepseek_v3", "qwen3_next"}:
+    if family in {"deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_next"}:
       aggregation.append(paths.aggregation(prefix, sums[0]) if result else result)
 
   return {

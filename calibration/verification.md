@@ -5373,3 +5373,25 @@ values and 276 buffer totals matched per build, including the separate
 51,200-element Phi-1.5 bias. Both builds passed 32 cohort tests and the
 final seven inventory checks. Ruff and Pyright passed on the changed files.
 This full-model check is separate from config-only verification.
+
+### T349 results
+
+On each build, copied the two P112 DeepSeek-V3 graphs into a temporary
+directory. In both summaries moved 1,000,000 from `dense_ffn` to
+`attention_or_ssm`, then repeated with `router` as the destination.
+For each pair ran `evidence export`, `evidence validate`, strict captured
+config verification and `check_inventory` against the pinned full model.
+Native structural validation and config comparison still pass as expected.
+The pre-T348 check at `46d53e4` accepted the attention transfer. The new
+one rejects both transfers and reports both affected counts. Attention
+changed from 11,413,422,080 to 11,414,422,080 and FFN from 1,189,085,184
+to 1,188,085,184. Clean reports matched P112. A swapped dense/routed
+representative still failed at layer 2. The layer-60 label is T351.
+
+Repeating the check exposed a separate issue. Casting the reference model
+during cached decode changed 59,392 persistent bytes to 29,696 on the next
+inventory. The cache control now casts an isolated meta copy. The original
+model passes repeated inventory checks. Both builds passed 33 cohort
+tests, including one-element transfers, all nine omissions and a changed
+tie flag on dense, MoE and alternating convolution/attention controls.
+Ruff and Pyright passed.

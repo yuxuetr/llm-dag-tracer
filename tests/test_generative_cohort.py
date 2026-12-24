@@ -96,6 +96,28 @@ def rotary_buffers(elements):
   }
 
 
+def check_inventory_mutations(model, item, source):
+  from generative_cohort import check_inventory
+
+  counts = item["parameters"]
+  groups = counts["breakdown"]
+  assert groups[source] > 0
+  for target in ("attention_or_ssm", "router", "other"):
+    moved = {**groups, source: groups[source] - 1, target: groups[target] + 1}
+    assert sum(moved.values()) == counts["unique"]
+    with pytest.raises(ValueError) as error:
+      check_inventory(model, dict(item, parameters=dict(counts, breakdown=moved)))
+    assert source in str(error.value) and target in str(error.value)
+  for key in groups:
+    missing = groups.copy()
+    del missing[key]
+    with pytest.raises(ValueError, match=key):
+      check_inventory(model, dict(item, parameters=dict(counts, breakdown=missing)))
+  alias = dict(counts, tie_word_embeddings=not counts["tie_word_embeddings"])
+  with pytest.raises(ValueError, match="tie_word_embeddings"):
+    check_inventory(model, dict(item, parameters=alias))
+
+
 @pytest.mark.parametrize("tied", [False, True])
 def test_inventory_counts_output_bias_and_rejects_unknown_ownership(tied):
   import torch
@@ -136,6 +158,7 @@ def test_inventory_counts_output_bias_and_rejects_unknown_ownership(tied):
   }
   item = {"resolved_class": "PhiForCausalLM", "architecture": {}, "parameters": counts}
   check_inventory(model, item)
+  check_inventory_mutations(model, item, "dense_ffn")
   groups["invented"] = 0
   with pytest.raises(ValueError, match="unknown.*invented"):
     check_inventory(model, item)
@@ -155,6 +178,30 @@ def test_inventory_counts_output_bias_and_rejects_unknown_ownership(tied):
   groups["other"] = 1
   with pytest.raises(ValueError, match="unknown.*unidentified"):
     check_inventory(model, item)
+
+
+def test_decode_check_preserves_the_full_inventory_between_mutations():
+  import torch
+  from transformers import Qwen2Config, Qwen2ForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  cfg = Qwen2Config(
+    hidden_size=32,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    vocab_size=64,
+    dtype="bfloat16",
+  )
+  with torch.device("meta"):
+    model = Qwen2ForCausalLM(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  before = [(id(b), b.nbytes) for b in model.buffers()]
+  assert before
+  check_cache_step(model, graph)
+  assert [(id(b), b.nbytes) for b in model.buffers()] == before
 
 
 def test_official_full_inventory_checks_each_bank_and_active_total():
@@ -217,6 +264,7 @@ def test_official_full_inventory_checks_each_bank_and_active_total():
     },
   }
   check_inventory(model, item)
+  check_inventory_mutations(model, item, "moe_routed")
   for width in (0, 512):
     raw = {"model_type": "qwen3_moe", "shared_expert_intermediate_size": width}
     doc = {"components": [dict(item, id="text")], "evidence": {}}
@@ -586,6 +634,7 @@ def test_inventory_rejects_adjustment_inputs_and_phantom_experts():
         num_attention_heads=4,
         num_key_value_heads=2,
         intermediate_size=50,
+        layer_types=["conv", "full_attention", "conv"],
         block_ffn_dim_multiplier=0.5,
         block_multiple_of=8,
       )
@@ -605,8 +654,8 @@ def test_inventory_rejects_adjustment_inputs_and_phantom_experts():
       "breakdown": {
         "embedding": 64 * 32,
         "output_head": 0,
-        "norm": 32 + 3 * (2 * 8 + 2 * 32),
-        "attention_or_ssm": 3 * 32 * 96,
+        "norm": 7 * 32 + 2 * 8,
+        "attention_or_ssm": 32 * 96 + 2 * 32 * (3 + 4 * 32),
         "dense_ffn": 3 * 3 * 32 * 16,
         "other": 0,
         "moe_routed": 0,
@@ -616,6 +665,7 @@ def test_inventory_rejects_adjustment_inputs_and_phantom_experts():
     },
   }
   check_inventory(model, item)
+  check_inventory_mutations(model, item, "dense_ffn")
   for key, value in (
     ("intermediate_size", 50),
     ("intermediate_size", None),

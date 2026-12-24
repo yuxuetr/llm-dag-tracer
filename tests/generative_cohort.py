@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -320,7 +321,8 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
       raise ValueError(f"unexpected or duplicate {prefix} state")
 
   with torch.device("meta"):
-    model.eval().to(dtype=getattr(torch, graph.model.dtype))
+    # Casting also replaces floating buffers. Keep the reference inventory reusable.
+    model = deepcopy(model).eval().to(dtype=getattr(torch, graph.model.dtype))
     ids = torch.ones((batch, graph.trace.cache_len), dtype=torch.long)
     initial = model(input_ids=ids, use_cache=True)
     compare(initial, "past_", graph.inputs)

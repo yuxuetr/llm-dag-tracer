@@ -179,12 +179,12 @@ def qwen_layout(tmp_path_factory):
   )
   graph = trace_model(index.parent, seq_len=8, enrich=False)
   assert graph.layer_folding.traced_num_layers == 1
-  return graph, json.loads(raw), archive.tensors
+  return graph, json.loads(raw), archive
 
 
 def test_qwen3_moe_layout_matching_all_original_layers(qwen_layout):
-  graph, cfg, tensors = qwen_layout
-  report = verify.qwen3_moe_layout(graph, cfg, tensors)
+  graph, cfg, archive = qwen_layout
+  report = verify.qwen3_moe_layout(graph, cfg, archive.tensors)
   assert report == {
     "layers": 48,
     "banks": 96,
@@ -200,8 +200,8 @@ def test_qwen3_moe_layout_matching_all_original_layers(qwen_layout):
 def test_qwen3_moe_layout_checks_last_expert(qwen_layout, fault):
   from dataclasses import replace
 
-  graph, cfg, tensors = qwen_layout
-  bad = tensors.copy()
+  graph, cfg, archive = qwen_layout
+  bad = archive.tensors.copy()
   key = "model.layers.47.mlp.experts.127.up_proj.weight"
   value = bad[key]
   if fault == "shape":
@@ -242,7 +242,7 @@ def test_qwen3_moe_layout_checks_last_expert(qwen_layout, fault):
   ],
 )
 def test_qwen3_moe_layout_rejects_wrong_graph(qwen_layout, fault):
-  graph, cfg, tensors = qwen_layout
+  graph, cfg, archive = qwen_layout
   bad = graph.model_copy(deep=True)
   bank = next(w for w in bad.weights if w.fqn.endswith(".experts.gate_up_proj"))
   if fault == "bank":
@@ -274,7 +274,7 @@ def test_qwen3_moe_layout_rejects_wrong_graph(qwen_layout, fault):
   else:
     cfg = dict(cfg, mlp_only_layers=[47])
   with pytest.raises(ValueError):
-    verify.qwen3_moe_layout(bad, cfg, tensors)
+    verify.qwen3_moe_layout(bad, cfg, archive.tensors)
 
 
 def test_qwen3_moe_layout_unfolded_cpu_reference(tmp_path):
@@ -328,3 +328,37 @@ def test_qwen3_moe_layout_unfolded_cpu_reference(tmp_path):
   observed = verify.qwen3_moe_layout(graph, cfg, tensors)
   assert observed["storage_bytes"] == offset == 24_576
   assert observed["storage_dtype"] == "float16" and graph.model.dtype == "float32"
+
+
+def test_reconcile_archived_graphs(qwen_layout):
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer.repo_probe import header_inventory_sha256
+
+  graph, cfg, archive = qwen_layout
+  coverage = {
+    "expected": 531,
+    "verified": 435,
+    "verified_params": 1_541_093_376,
+    "index_only": 0,
+    "unverified_layout": 96,
+    "missing": [],
+    "shape_mismatches": [],
+  }
+  inventory = {
+    "unique_params": 30_532_122_624,
+    "storage_bytes": 61_064_245_248,
+    "matched": 18_867,
+    "header_sha256": header_inventory_sha256(archive.tensors),
+  }
+  report = reconcile_layout(graph, cfg, archive, coverage, inventory)
+  assert report["banks"] == 96 and report["matrices"] == 18_432
+  assert all(w.checkpoint_status is None for w in graph.weights)
+  for field in ("verified", "verified_params", "unverified_layout"):
+    wrong = dict(coverage, **{field: coverage[field] + 1})
+    with pytest.raises(ValueError, match="direct coverage"):
+      reconcile_layout(graph, cfg, archive, wrong, inventory)
+  for field in inventory:
+    wrong = dict(inventory, **{field: 0})
+    with pytest.raises(ValueError, match="inventory"):
+      reconcile_layout(graph, cfg, archive, coverage, wrong)

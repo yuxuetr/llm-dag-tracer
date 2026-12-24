@@ -9,9 +9,11 @@ from tempfile import TemporaryDirectory
 
 from evidence_mutations import unavailable_pins
 from generative_cohort import check_inventory, load_pins
+from operator_gaps import replay
 from test_sharded_headers import BAMBA, QWEN, full_inventory, unpack_pair
 
-from llm_dag_tracer import verify
+from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer.repo_probe import audit_safetensors_against_ir, read_indexed_safetensors
 from llm_dag_tracer.schema import read_json_unique
 
 
@@ -86,7 +88,32 @@ def compare_replay(captured: dict, archived: dict) -> None:
     raise ValueError("missing or different archived weight evidence across modes")
 
 
-def pair_checkpoint(doc: dict, archived: dict) -> dict:
+def reconcile_layout(
+  graph: GraphIR, config: dict, archive, coverage: dict, inventory: dict
+) -> dict:
+  """Recompute the direct audit before accounting for any converted names."""
+  direct = audit_safetensors_against_ir(archive, graph.model_copy(deep=True))
+  if direct.coverage is None or direct.coverage.model_dump() != coverage:
+    raise ValueError("archived direct coverage differs from capture")
+  if direct.header_sha256 != inventory["header_sha256"]:
+    raise ValueError("different header inventory")
+  converted = {}
+  if config["model_type"] == "qwen3_moe":
+    converted = verify.qwen3_moe_layout(graph, config, archive.tensors)
+  # Both pinned releases store the non-expert parameters one-to-one.
+  direct_bytes = sum(v.nbytes for k, v in archive.tensors.items() if ".experts." not in k)
+  if (
+    coverage["unverified_layout"] != converted.get("banks", 0)
+    or coverage["verified"] + converted.get("banks", 0) != coverage["expected"]
+    or coverage["verified"] + converted.get("matrices", 0) != inventory["matched"]
+    or coverage["verified_params"] + converted.get("elements", 0) != inventory["unique_params"]
+    or direct_bytes + converted.get("storage_bytes", 0) != inventory["storage_bytes"]
+  ):
+    raise ValueError("direct and converted layouts disagree with the full inventory")
+  return converted
+
+
+def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = None) -> dict:
   import torch
   import transformers
 
@@ -123,7 +150,7 @@ def pair_checkpoint(doc: dict, archived: dict) -> dict:
       or weights["total_bytes"] != read_json_unique(index.read_bytes())["metadata"]["total_size"]
     ):
       raise ValueError(f"{repo}: inconsistent index or shard counts")
-    return {
+    report = {
       "identity": result["identity"],
       "index_sha256": lock["header"]["sha256"],
       "trace_dtype": {t["mode"]: t["dtype"] for t in traces},
@@ -131,9 +158,32 @@ def pair_checkpoint(doc: dict, archived: dict) -> dict:
       "coverage": weights["coverage"],
       "inventory": inventory,
     }
+    if graphs is not None:
+      if sorted(g.trace.mode for g in graphs) != ["decode", "prefill"]:
+        raise ValueError(f"{repo}: expected both graph modes")
+      spec = lock["header"]
+      archive = read_indexed_safetensors(
+        index,
+        index_sha256=spec["sha256"],
+        shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+      )
+      cfg = read_json_unique(raw)
+      first, second = (
+        reconcile_layout(g, cfg, archive, weights["coverage"], inventory) for g in graphs
+      )
+      if first != second:
+        raise ValueError(f"{repo}: converted layout differs between modes")
+      report["replayed_modes"] = sorted(g.trace.mode for g in graphs)
+      if first:
+        report["converted"] = first
+    return report
 
 
-def audit(binary: Path, first: Path, second: Path, paired: Path | None = None) -> dict:
+def audit(
+  binary: Path, first: Path, second: Path, paired: Path | None = None, graphs: Path | None = None
+) -> dict:
+  if graphs is not None and paired is None:
+    raise ValueError("--graphs requires --paired")
   rows = {}
   counts = {"prefill": Counter(), "decode": Counter()}
   excluded = {}
@@ -150,7 +200,8 @@ def audit(binary: Path, first: Path, second: Path, paired: Path | None = None) -
       if paired is not None and pin["repo"] in (QWEN, BAMBA):
         name = pin["repo"].split("/")[-1].lower()
         archived = validated(binary, paired / f"{name}.json")
-        rows[pin["repo"]]["archive"] = pair_checkpoint(doc, archived)
+        saved = [g for _, g in replay(binary, graphs, [path])] if graphs is not None else None
+        rows[pin["repo"]]["archive"] = pair_checkpoint(doc, archived, saved)
   return {
     "public": len(rows) + sum(v == "unresolved" for v in excluded.values()),
     "captured": len(rows),
@@ -166,7 +217,12 @@ if __name__ == "__main__":
   parser.add_argument("first", type=Path)
   parser.add_argument("second", type=Path)
   parser.add_argument("--paired", type=Path, help="Offline --paired-header output directory")
+  parser.add_argument("--graphs", type=Path, help="Captured TRACER_AUDIT_GRAPHS directory")
   args = parser.parse_args()
   if not __debug__:
     raise SystemExit("archive fixtures require enabled assertions")
-  print(json.dumps(audit(args.binary, args.first, args.second, args.paired), sort_keys=True))
+  print(
+    json.dumps(
+      audit(args.binary, args.first, args.second, args.paired, args.graphs), sort_keys=True
+    )
+  )

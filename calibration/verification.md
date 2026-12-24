@@ -4531,3 +4531,41 @@ layer, concatenated gate and up and compared the results with an
 unfolded FP32 graph. Storage remained 24,576 bytes. These checks leave
 native weight statuses intact. Both environments passed 275 focused
 tests, Ruff and Pyright.
+
+### T333 pairing and replay
+
+Use the optional graph directory saved by T323. Require byte-identical
+re-export of each original capture before loading its two graphs. Read
+the indexed archives with their manifest digests. Recompute direct
+coverage on graph copies, then reconcile the converted Qwen3 banks
+against the residual counts for names, elements, tensors and bytes.
+Bamba must reconcile with zero converted banks. Reject a falsified
+coverage subtotal, even when both archived modes agree. Compare the
+two graph modes and store a single conversion result per model to
+avoid counting the same stored weights twice.
+
+### T333 results
+
+Use the [saved inputs](#t323-results) and the paired command from T331.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/checkpoint_cohort.py "$BIN" "$FIRST/reports" "$SECOND/reports" --paired "$OUT/paired" --graphs "$TRACER_AUDIT_GRAPHS" > "$OUT/layouts.json"
+```
+
+The two JSON results matched byte for byte. Both Qwen3 traces gave
+435 direct names plus 96 converted banks. The direct 1,541,093,376
+elements and the 28,991,029,248 routed elements sum to the independently
+verified 30,532,122,624. The 435 direct tensors and 18,432 separate
+expert matrices reconcile with all 18,867 headers. The archived native
+status stays `unverified_layout` and the original capture stays `absent`.
+Bamba retained 407 direct names, zero conversions and an archived
+`complete` status in both modes. Removing the replay and conversion
+fields reproduced T331.
+
+Both environments rejected a one-element increase in the direct subtotal
+in **both** Qwen3 traces, despite successful document validation.
+Deleting one saved graph also failed. The P93 and current Rust readers
+accepted the 101 original documents plus the three native paired exports.
+Both readers agreed with Python on all 69 captured decode profiles in
+each build. Both passed 90 focused Python tests and Pyright on 49 files.
+Ruff lint and formatting passed. The public schemas did not change.

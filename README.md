@@ -445,6 +445,23 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
+To compare those two sharded captures with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
+batch runs. Use each build's own binary and archived replay.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/checkpoint_cohort.py "$tracer" "$FIRST/reports" "$SECOND/reports" \
+  --paired out/paired --graphs "$TRACER_AUDIT_GRAPHS" > out/checkpoints.json
+```
+
+`rows[repo].native` preserves the two original checkpoint statuses.
+For Qwen3 and Bamba, `archive` adds the pinned storage inventory and
+direct layout counts. Qwen3 also has `archive.converted` for the
+96 packed expert banks. The count covers both modes once. The
+[conversion check](calibration/verification.md#t332-conversion-check)
+compares geometry and storage only. It cannot verify learned values.
+Omit both flags to audit original coverage without a graph archive.
+
 For [Phi-3.5-MoE](calibration/verification.md#p97-phi-35-moe),
 `llm_dag_tracer.verify.phimoe_inventory(model)` reverses the built-in
 expert packing for comparison against the original 17 shards. The

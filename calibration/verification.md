@@ -6528,3 +6528,11 @@ SDPA schedule earns no geometry score. The six purely recurrent stacks
 and the remaining 312 hybrid positions have no standard attention
 projection to score. Zamba's 13 hybrid calls also execute Mamba. This
 work does not establish recurrent arithmetic or numerical equivalence.
+
+### T381 results
+
+Before the change all six new synthetic cases accepted invalid active
+groups. After the change both builds rejected all ten original model
+mutations above, including the existing Qwen3 Next control. All six
+inactive schedules still accepted the unused ratio with and without
+folding. Both builds passed 263 config tests, Ruff and focused Pyright.

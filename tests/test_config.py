@@ -1320,6 +1320,38 @@ def test_nested_linear_attention_groups(key, value):
     load_config({"model_type": "qwen3_5_moe", "text_config": text})
 
 
+@pytest.mark.parametrize(
+  "family,active,inactive",
+  [
+    ("lfm2", {"full_attn_idxs": [3]}, {"full_attn_idxs": []}),
+    ("lfm2_moe", {"layer_types": ["conv", "full_attention"] * 2}, {"layer_types": ["conv"] * 4}),
+    ("bamba", {"attn_layer_indices": [1]}, {"attn_layer_indices": []}),
+    (
+      "granitemoehybrid",
+      {"layer_types": ["mamba", "attention"] * 2},
+      {"layer_types": ["mamba"] * 4},
+    ),
+    ("nemotron_h", {"hybrid_override_pattern": "M-*M"}, {"hybrid_override_pattern": "M-MM"}),
+    ("zamba", {}, {"layers_block_type": ["linear_attention"] * 4}),
+  ],
+)
+def test_resolved_hybrid_heads_before_folding(family, active, inactive):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  raw = {"model_type": family, "num_hidden_layers": 4, "num_attention_heads": 8}
+  with pytest.raises(ValueError, match="num_key_value_heads"):
+    load_config(dict(raw, num_key_value_heads=3, **active))
+  cfg, _ = load_config(dict(raw, num_key_value_heads=2, **active))
+  other, _ = load_config(dict(raw, num_key_value_heads=3, **inactive))
+  for fold in (True, False):
+    plan_layer_folding(other, fold)
+    cfg.num_key_value_heads = 2
+    plan_layer_folding(cfg, fold)
+    cfg.num_key_value_heads = 3
+    with pytest.raises(ValueError, match="num_key_value_heads"):
+      plan_layer_folding(cfg, fold)
+
+
 def test_hybrid_group_validation_follows_the_active_schedule():
   from llm_dag_tracer.meta_loader import plan_layer_folding
 

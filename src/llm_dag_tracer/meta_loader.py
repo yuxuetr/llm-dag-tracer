@@ -81,7 +81,7 @@ from llm_dag_tracer.schema import (
   tensor_bytes,
   tensor_numel,
 )
-from llm_dag_tracer.semantics import SEPARATE_QKV_FAMILIES
+from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES, SEPARATE_QKV_FAMILIES
 
 ComponentKind = Literal[
   "text",
@@ -460,6 +460,18 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
   return tuple(k for k in candidates if aliases.get(k, k) in targets)
 
 
+def _check_hybrid_heads(config: PretrainedConfig) -> None:
+  # Bamba derives layer_types from indices, Nemotron H can decode a pattern,
+  # and legacy Granite names only become comparable after config construction.
+  active = HYBRID_ATTENTION_TYPES.get(config.model_type)
+  if active and active in (config.layer_types or ()):
+    n, kv = config.num_attention_heads, config.num_key_value_heads
+    if type(n) is not int or type(kv) is not int or min(n, kv) <= 0 or n % kv:
+      raise ValueError(
+        f"num_attention_heads={n!r} must be a multiple of num_key_value_heads={kv!r}."
+      )
+
+
 def _check_attention_groups(data: dict, family: str | None, prefix: str) -> None:
   # Only apply the rule to implementations that expand KV by integer repetition.
   hybrid = family in ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
@@ -691,6 +703,7 @@ def load_config(
 ) -> tuple[PretrainedConfig, str]:
   """Loads a Hugging Face PretrainedConfig without downloading model weights."""
   cfg, model_id, *_ = _load_config_with_source(model_source, trust_remote_code)
+  _check_hybrid_heads(cfg)
   return cfg, model_id
 
 
@@ -1650,6 +1663,7 @@ def plan_layer_folding(
   Whisper), only that specific stack attribute is read and folded.
   """
   _check_dimensions(vars(config), type(config))
+  _check_hybrid_heads(config)
   if getattr(config, "model_type", None) == "gpt_neo":
     config = copy.copy(config)
     config.layer_types = _gpt_neo_layer_types(config)

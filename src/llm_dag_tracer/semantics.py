@@ -4,6 +4,16 @@ from collections.abc import Iterable
 
 from .schema import GraphIR, OpNode
 
+# Only these effective layer types run SDPA in their respective mixed stacks.
+HYBRID_ATTENTION_TYPES = {
+  "lfm2": "full_attention",
+  "lfm2_moe": "full_attention",
+  "bamba": "full_attention",
+  "granitemoehybrid": "full_attention",
+  "nemotron_h": "full_attention",
+  "zamba": "hybrid",
+}
+
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
   {

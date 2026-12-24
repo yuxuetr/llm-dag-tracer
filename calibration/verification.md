@@ -5318,3 +5318,21 @@ second implementation. Keep new candidates outside the frozen cohort.
 [p119-xlstm]: https://github.com/NX-AI/xlstm/blob/b6ef486effc85e8160604a499c004abbd225b824/xlstm/xlstm_large/model.py
 [p119-kernels]: https://github.com/NX-AI/mlstm_kernels/blob/12b08679bafb36830d27f579717a0c35a42d4af7/mlstm_kernels/torch/__init__.py
 [p119-metal]: https://github.com/MLXPorts/xLSTM-metal/tree/42387cc0f7a05dd019485836067e2ce54e3a3275
+
+### T346 results
+
+On Transformers 5.26.0 and local 5.28.0.dev0 (`810061e9e7a4`, Torch
+2.15.0), `pytest -q tests/test_meta_loader.py -k rwkv_block_ownership`
+first produced the P112 discrepancy above. Removing the backbone name
+from mixer detection and recognizing `pre_ln` gave 28,357,632 attention,
+63,719,424 FFN and 39,936 norm elements. The 12-block control checks
+the released rescaling schedule and a foldable variant with rescaling
+disabled. An unidentified projection stays unassigned.
+
+Replayed the pinned RWKV config in both modes via
+`generative_cohort.replay`, Rust validation, strict evaluation and
+`check_cache_step`. Outside the breakdown the report exactly matches
+P112, including 169,342,464 unique parameters, 38,612,736 head elements
+and 184,320 fixed bytes per sequence. Both builds passed 12 targeted
+tests. Ruff and production Pyright passed. Comparing Pyright with
+`b57efe2` on the whole test file gave the same ten prior diagnostics.

@@ -2029,7 +2029,6 @@ _ATTN_SSM_TOKENS: frozenset[str] = frozenset(
     "temporal_mixer",
     "spatial_attn",
     "time_mix",
-    "rwkv",
     "gated_delta_net",
     "delta_net",
     "gla",
@@ -2086,7 +2085,18 @@ _DENSE_FFN_PROJ_TOKENS: frozenset[str] = frozenset(
 
 
 def _is_norm_segment(seg: str) -> bool:
-  if seg in ("norm", "ln", "ln_f", "ln_in", "ln_out", "ln_attn", "ln_mlp", "ln_q", "ln_k"):
+  if seg in (
+    "norm",
+    "ln",
+    "pre_ln",
+    "ln_f",
+    "ln_in",
+    "ln_out",
+    "ln_attn",
+    "ln_mlp",
+    "ln_q",
+    "ln_k",
+  ):
     return True
   if (
     "layernorm" in seg

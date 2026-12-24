@@ -740,6 +740,49 @@ def test_generic_seq2seq_decoder_and_encoder_folding_parity() -> None:
     prepare_meta_model(q2a_cfg, component="decoder")
 
 
+def test_rwkv_block_ownership_across_all_twelve_layers() -> None:
+  import torch
+  from transformers import RwkvConfig, RwkvForCausalLM
+
+  from llm_dag_tracer.meta_loader import classify_param_bucket
+
+  cfg = RwkvConfig(
+    hidden_size=768,
+    intermediate_size=3072,
+    num_hidden_layers=12,
+    vocab_size=50277,
+    attention_hidden_size=768,
+    tie_word_embeddings=False,
+    rescale_every=6,
+  )
+  with torch.device("meta"):
+    full = RwkvForCausalLM(cfg)
+
+  def count(module: torch.nn.Module) -> int:
+    return sum(p.numel() for p in module.parameters())
+
+  blocks = full.rwkv.blocks
+  attention = sum(count(b.get_submodule("attention")) for b in blocks)
+  ffn = sum(count(b.get_submodule("feed_forward")) for b in blocks)
+  norms = sum(count(m) for m in full.modules() if isinstance(m, torch.nn.LayerNorm))
+  assert (attention, ffn, norms) == (28_357_632, 63_719_424, 39_936)
+  for rescale, fold in ((6, False), (6, True), (0, True)):
+    cfg.rescale_every = rescale
+    prepared = prepare_meta_model(cfg, fold_layers=fold)
+    assert prepared.folding.folded == (fold and rescale == 0)
+    groups = prepared.param_breakdown
+    assert groups is not None
+    assert groups.total() == prepared.full_param_count == count(full)
+    assert groups.output_head == count(full.head)
+    assert groups.embedding == count(full.rwkv.embeddings)
+    assert (groups.attention_or_ssm, groups.dense_ffn, groups.norm) == (attention, ffn, norms)
+
+  # Losing a module name must not make the backbone itself evidence for attention.
+  assert classify_param_bucket("rwkv.blocks.11.key.weight") == "other"
+  assert classify_param_bucket("rwkv.blocks.11.attention.key.weight") == "attention_or_ssm"
+  assert classify_param_bucket("model.attention.mlp.fc1.weight") == "attention_or_ssm"
+
+
 def test_longformer_rwkv_zamba_and_bamba_folding_edge_cases() -> None:
   """Covers T65 real-HF folding bounds: attention_window, RWKV layer-0, Zamba tie_weights, Bamba."""
   from transformers import BambaConfig, LongformerConfig, RwkvConfig, ZambaConfig

@@ -4195,3 +4195,50 @@ builds, removing only the Transformers version from provenance gave
 identical results for all ten control documents and all three paired
 documents. The checks exercise selected metadata, local graphs and
 synthetic CPU examples. They do not test learned values or GPU kernels.
+
+## P104 Compare untested configuration keys
+
+### Design and acceptance checks
+
+At P103, [T322](#t322-results) lists five literal declarations without
+a comparison. The frozen graphs contain the relevant projections for
+Qwen4 and Granite. The two installed RWKV classes map one additional
+key. Keep the 98 components, 1,666 positions and four inactive controls
+fixed. Require a mismatch on a changed observation and unknown on
+removal for every additional comparison. Compare the effective scope
+of each key with the installed source in both builds. Do not infer
+missing declarations from a graph or count an unused key as a match.
+
+1. **T326**. Both builds label every Qwen4 text layer dense when given
+   one expert or a legacy all-dense `mlp_layer_types` list. The
+   [decoder](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py)
+   always builds the routed bank and a single gated shared branch.
+   Fix the folding choice and reuse the gated projection checks.
+   Require the full stack, router inventory, gate and both directions
+   of each projection. Compare only the two text widths. With 40 blocks,
+   hidden size 2,048, 256 experts and both widths 512, expect
+   32,212,254,720 routed, 20,971,520 router and 125,911,040 shared
+   elements. Test unequal widths, missing projections, incorrect
+   schedules, and a sibling vision declaration.
+2. **T327**. The [Granite Hybrid decoder](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/granitemoehybrid/modeling_granitemoehybrid.py)
+   keeps a shared MLP when routing is disabled. Compare its width
+   independently of the existing FFN config observation. Require
+   matching fused input and output shapes on every representative,
+   explicit zero routed and router buckets, no routed projection and
+   exact shared totals across modes. For Micro expect 40 × 3 ×
+   2,048 × 8,192 = 2,013,265,920. Leave the routed width absent.
+   Preserve Tiny and require a missing or transposed projection to
+   lose the derived fields. Both shared counts remain derived only.
+3. **T328**. Compare the [RWKV config](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/rwkv/configuration_rwkv.py)
+   single-forward position limit through its native alias. Exercise
+   conflicts, omitted keys, invalid values and a non-RWKV control.
+   Check the Qwen3 MoE zero-width literal against the actual block.
+   Keep it unscored if changing it leaves the complete module inventory
+   unchanged and the class does not read the key.
+4. **T329**. Raise the two mutation floors by the verified increments.
+   Replay both offline batches and the conformance set on both builds,
+   compare the original and current native documents by field, validate
+   reader compatibility, and report every remaining untested literal.
+   Reconcile the old and new scores, including the two observations
+   of one Granite declaration. No new protocol field, class override,
+   model promotion, or change to the 75-model denominator is planned.

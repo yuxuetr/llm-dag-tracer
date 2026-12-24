@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T323**. Verify new architectures from papers, first-party code
+with **T324**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1502,9 +1502,9 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P102 — Measure missing arithmetic by operator
 
-**Progress** — **0/2 engine tasks complete** (T323–T324). **P1**
+**Progress** — **1/2 engine tasks complete** (T323–T324). **P1**
 
-- [ ] **T323** *(TODO)* T303. Rank remaining arithmetic gaps on the 179 P93 traces by operator, affected paths and expanded tensor sizes. Separate shape work, fused or opaque kernels and unmeasured arithmetic. Include attention, softmax, normalization, RoPE, routing and recurrent updates. Publish denominators and a reproducible before/after comparison.
+- [x] **T323** *(DONE)* T303. Rank remaining arithmetic gaps on the 179 P93 traces by operator, affected paths and expanded tensor sizes. Separate shape work, fused or opaque kernels and unmeasured arithmetic. Include attention, softmax, normalization, RoPE, routing and recurrent updates. Publish denominators and a reproducible before/after comparison. — Both builds reproduced all 101 P93 reports and 179 paths. The 896 candidate nodes span 110 paths. Linear bias led with 1,162,253,995 expanded outputs on 50 paths. See [T323](calibration/verification.md#t323-results).
 - [ ] **T324** *(TODO)* T323. Implement the highest-impact measurable gap in `operator_work`. Check tiny CPU references and independent formulas in `tests/test_operator_work.py`, both modes, folded expansion and the Rust reader. Reject double counting inside fused operations. Keep MACs, scalar work and special functions separate and retain partial status for unknown work.
 
 ## P103 — Qualify new architectures and preserve strict results

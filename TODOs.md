@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P126–P129](#p126--restore-indexed-mla-history) — **2/5 tasks complete** (T375–T379).
+[P126–P129](#p126--restore-indexed-mla-history) — **3/5 tasks complete** (T375–T379).
 See the [design and checks](calibration/verification.md#p126p129-indexed-mla-and-packed-attention).
 
 [P123–P125](#p123--verify-the-remaining-decoder-masks) — **4/4 tasks complete** (T371–T374).
@@ -1763,9 +1763,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P127 — Verify contiguous QKV projections
 
-**Progress** — **0/1 engine tasks complete** (T377). **P0**
+**Progress** — **1/1 engine tasks complete** (T377). **P0**
 
-- [ ] **T377** *(TODO)* T376. Verify Phi-3 packed offsets, Q/K rotation, cache ownership and output projections. Reject equal-width slice swaps.
+- [x] **T377** *(DONE)* T376. Verify Phi-3 packed offsets, Q/K rotation, cache ownership and output projections. Reject equal-width slice swaps. — Verified three GQA releases and rejected K/V interval swaps on all six paths per build. [T377](calibration/verification.md#t377-results).
 
 ## P128 — Verify grouped QKV projections
 

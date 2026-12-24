@@ -264,7 +264,7 @@ def test_longrope_release_at_limit_and_return_to_short(tmp_path):
   settings = json.loads((index.parent / "config.json").read_bytes())["rope_scaling"]
   module = PhimoeRotaryEmbedding(cfg)
   powers = 10000.0 ** (torch.arange(0, 128, 2).float() / 128)
-  for total in (4096, 4097, 131072, 4096):
+  for total in (4096, 4097, 4098, 131072, 4096):
     ids = torch.tensor([[total - 1]])
     x = torch.empty(1, 1, 128)
     native = module(x, ids)
@@ -281,3 +281,81 @@ def test_longrope_release_at_limit_and_return_to_short(tmp_path):
     torch.testing.assert_close(module.inv_freq, inv)
     for actual, author in zip(native, reference, strict=True):
       assert torch.allclose(actual, author) == (total <= 4096)
+
+
+def _phi_port_rows(ids: torch.Tensor, k: int, runtime_limit: int):
+  """Reviewed source equations, with the long table represented at offset k."""
+  if not ids.numel() or ids.min() < 0:
+    raise ValueError("missing or invalid positions")
+  if ids.max() >= runtime_limit:
+    raise ValueError("position outside runtime limit")
+  return {
+    "vllm": ids + k if runtime_limit > k else ids,
+    "sglang": ids + k if torch.any(ids > k) else ids,
+    "mlx": ids + k,
+  }
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_phi_port_rows(tmp_path, cached):
+  raw, index, _ = unpack_pair(tmp_path, PHI)
+  cfg = json.loads(raw)
+  assert cfg["architectures"] == [DECLARED]
+  native = AutoConfig.from_pretrained(index.parent, local_files_only=True, trust_remote_code=False)
+  assert isinstance(native, PhimoeConfig)
+  settings = dict(native.rope_parameters or {})
+  assert settings["rope_type"] == cfg["rope_scaling"]["type"] == "longrope"
+  k = cfg["original_max_position_embeddings"]
+  limit = cfg["max_position_embeddings"]
+  assert settings["original_max_position_embeddings"] == k == 4096
+  assert limit == 131072
+  rope = cfg["rope_scaling"]
+  assert rope["short_mscale"] == rope["long_mscale"]
+  powers = cfg["rope_theta"] ** (torch.arange(64).float() / 64)
+  inv = {b: 1 / (powers * torch.tensor(rope[b + "_factor"])) for b in ("short", "long")}
+
+  # Reconstruct the concatenated tables only at the rows under test.
+  for end in (4096, 4097, 4098, 131072, 4096):
+    ids = torch.tensor([end - 1]) if cached else torch.arange(end)
+    rows = _phi_port_rows(ids, k, limit)
+    expected = ids + (k if end > k else 0)
+    for port, indices in rows.items():
+      assert torch.equal(indices, expected) == (end != 4097 if port == "sglang" else end > 4096)
+      row = indices[-1].item()
+      angle = (row - k) * inv["long"] if row >= k else row * inv["short"]
+      reference = (end - 1) * inv["long" if end > k else "short"]
+      assert torch.allclose(angle.cos(), reference.cos()) == torch.equal(indices, expected)
+    if end == 4097:
+      assert rows["sglang"][-1] == k  # First long row, phase zero.
+    if end == k:
+      assert torch.equal(_phi_port_rows(ids, k, k)["vllm"], ids)
+
+  # The SGLang decision covers the entire packed call. It cannot rewrite old keys.
+  short = torch.tensor([9])
+  mixed = _phi_port_rows(torch.tensor([9, 4097]), k, limit)
+  assert mixed["sglang"][0] == 9 + k
+  assert _phi_port_rows(short, k, limit)["sglang"][0] == 9
+  for port in ("mlx", "vllm"):
+    assert _phi_port_rows(short, k, limit)[port][0] == mixed[port][0]
+  with pytest.raises(ValueError, match="limit"):
+    _phi_port_rows(torch.tensor([k]), k, k)
+  with pytest.raises(ValueError, match="positions"):
+    _phi_port_rows(torch.tensor([]), k, limit)
+
+
+def test_phi_port_sparsemixer(tmp_path):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  cfg = json.loads(raw)
+  assert cfg["router_jitter_noise"] == 0.01
+  assert cfg["num_experts_per_tok"] == 2
+  scores = torch.tensor([[1.0, 0.99, 0.975], [-1.03, -1.0, -1.01]])
+  scores = torch.nn.functional.pad(scores, (0, cfg["num_local_experts"] - 3), value=-2.0)
+  weights, ids = sparsemixer(scores, jitter_eps=cfg["router_jitter_noise"], training=False)
+  # Each pass admits a different runner-up. No final top-two renormalization.
+  assert ids.tolist() == [[0, 1], [1, 2]]
+  expected = torch.sigmoid(torch.tensor([[0.01, 0.015], [0.01, 0.02]]))
+  torch.testing.assert_close(weights, expected)
+  assert not torch.allclose(weights, weights / weights.sum(dim=-1, keepdim=True))
+  # MLX uses the configured epsilon. The two serving callbacks use the fixed default.
+  narrow, _ = sparsemixer(scores, jitter_eps=0.001, training=False)
+  torch.testing.assert_close(narrow, torch.ones_like(weights))

@@ -5667,3 +5667,41 @@ Pyright. The full offline suite at T358 passed 1,182 tests per build.
 All 19 warnings matched the P112 baseline across eight tests. T359 and
 T360 added test controls and source records only. Neither changes the
 six unresolved native cases.
+
+### T361 results
+
+The [Microsoft config](#p97-phi-35-moe) declares `PhiMoEForCausalLM`.
+Raw SHA-256 `0b7d26ba176054d43f2b47012ec7cb01868ae7078693757f940e90c13e5bae15`.
+The [ten source files](../tests/fixtures/upstream/phi-3.5-moe-instruct/ports.sha256)
+passed the [T359](#t359-results) digest replay. Missing and changed inputs failed.
+The [vLLM class][p119-phi] and [SGLang EntryClass][p119-sphi]
+use that spelling. Their attention paths pass the normalized
+`rope_parameters` through `get_rope` to `Phi3LongRoPEScaledRotaryEmbedding`.
+On the release the normalized type is longrope, the threshold 4,096
+and both magnitudes equal. [MLX-LM][p119-mphi] consumes raw scaling.
+
+The [CPU controls](../tests/test_phimoe.py) compare prefill row indices
+and last-token lookups without extra offsets. S and L denote tables.
+The comparison is against the [author's total KV length](#t338-results).
+
+| Source | 4,096 | 4,097 | 4,098 | 131,072 | Back to 4,096 |
+| --- | --- | --- | --- | --- | --- |
+| Microsoft | S | L | L | L | S |
+| [vLLM][p119-vrope], runtime maximum 131,072 | L | L | L | L | L |
+| [SGLang][p119-srope] | S | S then L row 0 | L | L | S |
+| [MLX-LM][p119-mrope] | L | L | L | L | L |
+| Built-in PhimoeForCausalLM, actual output frequencies | S | S | S | S | S |
+
+A vLLM cap of 4,096 selects S and excludes longer requests.
+SGLang switches the entire call only when any zero-based position
+exceeds 4,096. Position 4,096 alone indexes phase zero in the concatenation.
+Packing positions 9 and 4,097 changes the row for 9. A later switch
+does not repair earlier keys. The author generation path rebuilds at
+the crossing. These checks give no evidence of scheduler or kernel execution.
+
+The three related SparseMixer implementations exclude the first winner
+and apply a second masked softmax without renormalizing the pair.
+Both serving callbacks fix epsilon at 0.01. MLX-LM and Microsoft read it
+from config. The built-in CPU path matched two independent signed-score
+examples and changed at 0.001. Both builds passed 34 Phi tests, Ruff
+and Pyright. The original class rejection remains.

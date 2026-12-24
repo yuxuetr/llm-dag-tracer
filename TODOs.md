@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P131–P134](#p131--check-hybrid-attention-schedules) — **1/5 tasks complete** (T381–T385).
+[P131–P134](#p131--check-hybrid-attention-schedules) — **2/5 tasks complete** (T381–T385).
 See the [hybrid design and checks](calibration/verification.md#p131p134-hybrid-attention-verification).
 
 [P130](#p130--verify-indexed-cache-reports) — **1/1 tasks complete** (T380).
@@ -1793,10 +1793,10 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P131 — Check hybrid attention schedules
 
-**Progress** — **1/2 engine tasks complete** (T381–T382). **P0**
+**Progress** — **2/2 engine tasks complete** (T381–T382). **P0**
 
 - [x] **T381** *(DONE)* T380. Reject incompatible active hybrid head groups before folding and preserve inactive schedules. — Both builds rejected all ten invalid active ratios and preserved six inactive controls. [T381](calibration/verification.md#t381-results).
-- [ ] **T382** *(TODO)* T381. Bind attention projections and paths to active LFM2, LFM2 MoE, Bamba, Granite MoE Hybrid and Nemotron H blocks.
+- [x] **T382** *(DONE)* T381. Bind attention projections and paths to active LFM2, LFM2 MoE, Bamba, Granite MoE Hybrid and Nemotron H blocks. — Verified 41 attention positions across eight hybrid releases in both modes. [T382](calibration/verification.md#t382-results).
 
 ## P132 — Verify gated queries
 

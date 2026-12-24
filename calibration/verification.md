@@ -5805,3 +5805,47 @@ equivalence. The full-width T340 controls remain separate. Removing
 epsilon from a bound callback previously passed. The checker now requires
 1e-6 and state return on all 32 blocks. Both builds passed 34 tests,
 Ruff and Pyright. No Triton or Metal kernel ran.
+
+### T365 results
+
+Replayed the unmodified [first](../tests/fixtures/generative-pins.json)
+and [expansion](../tests/fixtures/generative-expansion.json) snapshots
+for the six releases below. In each offline cache check that `refs/main`
+equals the manifest revision, then verify the raw config hash, family
+and first architecture before the two [T340 direct calls](#t340-results).
+Use the appropriate `HF_HUB_CACHE` in separate processes. All six pins
+matched each time. All 24 calls stopped before export (six releases ×
+two modes × Transformers 5.26.0 and 5.28.0.dev0 at `810061e9e7a4`,
+Torch 2.15.0). No new strict passes. This targeted replay leaves the
+[P112](#t345-results) reference at 69/75 with one gated exclusion.
+
+| Pin and inspected sources | Confirmed for this scope | Disagreement or limit | Original prefill and decode, lock / checkout |
+| --- | --- | --- | --- |
+| [OpenELM-270M](#t359-results) | Apple layout, MLX and GGML conversions agree on 16 layers and shared output | Key rotation occurs on opposite sides of the cache. Original task class and physical allocation unobserved | Unmapped openelm / same |
+| [DeepSeek-V4.1-Flash](#t360-results) | Author KV sources, 38 compressed layers, image span and three pre-block taps have related static controls | vLLM retains the parent spelling, SGLang rewrites it. MLX-LM rejects Engram. Parent and kernels unobserved | Unmapped deepseek_v41 / same |
+| [Phi-3.5-MoE-instruct](#t361-results) | Two-pass SparseMixer agrees at release epsilon. vLLM and SGLang retain the primary spelling | Built-in class spelling and long rotations diverge. vLLM and MLX can use long factors on short prompts. SGLang depends on packed positions | Unsupported PhiMoEForCausalLM / same |
+| [DeepSeek-OCR](#t362-results) | OCR1 fusion, crop order, 273 or 483 positions and insertion agree in the local examples | OCR2 uses a different encoder path. Raw head-first declaration cannot determine view order. No original parent observed | Unmapped deepseek_vl_v2 / rejected vision |
+| [Unlimited-SVG](#t363-results) | The documented processor change explains 1,057 visual positions | OCR fallback shares layout. It cannot verify UnlimitedSVGForCausalLM or the unmodified processor | Unmapped deepseek_vl_v2 / rejected vision |
+| [xLSTM-7b](#t364-results) | Native state recurrence agrees on the tested inputs. Metal requires m-axis normalization | Requested backend pads. Built-in dispatch uses a sequence tail. No Triton execution | Rejected chunkwise_kernel / same |
+
+Rechecked all 54 file references (53 distinct paths, shared vLLM
+registry). Use the [T359 digest command](#t359-results) for each
+`tests/fixtures/upstream/*/ports.sha256` against source files copied to
+the listed paths at their exact commits. A missing file or digest drift
+invalidates that file's claims. Review changes before updating a pin.
+The six reviews link the source symbols, versions and test conditions.
+Ports share the original designs, and the OCR and SVG controls share
+a parent implementation. Count these as related observations. Keep
+[header agreement](#six-remaining-pins-by-source), synthetic checks and
+native runs separate. No serving runtime was installed or executed.
+
+For a new architecture first freeze the author paper, release, raw
+config and inference code. Record the earliest failure in each mode.
+Choose a second implementation for a specific unresolved claim and
+follow its registry, effective defaults and called path. Test a matched
+case, a shape-preserving change and absent evidence. Preserve unknowns
+where source or execution is missing. If either original trace starts
+working, repeat [the cohort checks](../tests/generative_cohort.py).
+Promotion requires the same revision, raw digest, primary class and
+requested settings, both original exports and all strict checks in that
+build. A new candidate stays outside this fixed denominator.

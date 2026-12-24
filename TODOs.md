@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**11/16 tasks complete** (T330–T345). See the
+**12/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1610,9 +1610,9 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P110 — Extend measured operator arithmetic
 
-**Progress** — **0/2 engine tasks complete** (T341–T342). **P1**
+**Progress** — **1/2 engine tasks complete** (T341–T342). **P1**
 
-- [ ] **T341** *(TODO)* T340. Verify Conv1d bias additions on module and ATen traces with independent CPU cases. Preserve matrix work, reject ambiguous grouped or fused paths and replay all 179 traces.
+- [x] **T341** *(DONE)* T340. Verify Conv1d bias additions on module and ATen traces with independent CPU cases. Preserve matrix work, reject ambiguous grouped or fused paths and replay all 179 traces. — All 175 matching Conv1d nodes across 179 paths added 71,771,392 bias additions on each build. Recorded matrix work stayed unchanged. See [T341](calibration/verification.md#t341-results).
 - [ ] **T342** *(TODO)* T341. Re-rank the remaining gaps and verify the largest defensible arithmetic or comparison class. Separate data-dependent operations and retain partial coverage.
 
 ## P111 — Validate multimodal parents at multiple input sizes

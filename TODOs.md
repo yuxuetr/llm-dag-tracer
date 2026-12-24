@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P131–P134](#p131--check-hybrid-attention-schedules) — **4/5 tasks complete** (T381–T385).
+[P131–P134](#p131--check-hybrid-attention-schedules) — **5/5 tasks complete** (T381–T385).
 See the [hybrid design and checks](calibration/verification.md#p131p134-hybrid-attention-verification).
 
 [P130](#p130--verify-indexed-cache-reports) — **1/1 tasks complete** (T380).
@@ -1812,9 +1812,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P134 — Qualify hybrid attention
 
-**Progress** — **0/1 engine tasks complete** (T385). **P0**
+**Progress** — **1/1 engine tasks complete** (T385). **P0**
 
-- [ ] **T385** *(TODO)* T381–T384. Replay both public cohorts, compare against P129, mutate active representatives and run offline regression gates.
+- [x] **T385** *(DONE)* T381–T384. Replay both public cohorts, compare against P129, mutate active representatives and run offline regression gates. — Both builds checked 2,174 SDPA positions across 63 releases and rejected 466 geometry edits. All 101 reports matched P129. [T385](calibration/verification.md#t385-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

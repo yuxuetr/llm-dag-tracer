@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**19/25 tasks complete** (T346–T370). Check ownership and reject
+**20/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1694,7 +1694,7 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P119 — Cross-check six unresolved releases
 
-**Progress** — **6/7 engine tasks complete** (T359–T365). **P0**
+**Progress** — **7/7 engine tasks complete** (T359–T365). **P0**
 
 Use the [pinned implementation sources and test conditions](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
 This work can begin from T345 independently of additional header acquisition.
@@ -1707,7 +1707,7 @@ Do not add serving frameworks to the core or execute remote model code.
 - [x] **T362** *(DONE)* T359. Cross-check DeepSeek-OCR with author code, vLLM, SGLang and MLX-VLM. Verify fusion, crop order, row markers, separator and insertion on global and tiled prompts. Reject OCR2 and same-size reordered views. — Verified 273 and 483 slots against four related paths. Corrected a missed view swap on four local graphs. [T362](calibration/verification.md#t362-results).
 - [x] **T363** *(DONE)* T362. Audit Baidu's Unlimited-SVG recipe against its exact vLLM registry and processor. Separate patched 2,048-pixel preprocessing, 1,057 visual positions and primary class resolution. Reject OCR fallback as proof of SVG identity. — Confirmed 1,057 visual slots and rejected changed image sizes. vLLM 0.33.0 only matches the secondary OCR candidate. [T363](calibration/verification.md#t363-results).
 - [x] **T364** *(DONE)* T359. Verify xLSTM-7b chunk, sequence and step dispatch from NX-AI and mlstm_kernels. Check state updates around chunk size 64. Evaluate xLSTM-metal only for matching recurrence semantics. Record Triton execution independently. — Observed native dispatch and verified a padded CPU control against an independent recurrence. Triton and Metal execution remain unknown. [T364](calibration/verification.md#t364-results).
-- [ ] **T365** *(TODO)* T359–T364. Publish a per-claim comparison for all six pins with references, shared code ancestry, conflicts and gaps. Repeat original prefill and decode on each build. Require original class, configuration and runtime evidence for any promotion. Document how to assess the next new architecture.
+- [x] **T365** *(DONE)* T359–T364. Publish a per-claim comparison for all six pins with references, shared code ancestry, conflicts and gaps. Repeat original prefill and decode on each build. Require original class, configuration and runtime evidence for any promotion. Document how to assess the next new architecture. — Rechecked 54 source references and 24 original trace requests. No strict promotions. [T365](calibration/verification.md#t365-results).
 
 ## P120 — Verify generative component boundaries
 

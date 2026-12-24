@@ -688,6 +688,7 @@ def test_expert_width_and_shared_count_are_not_dense_width(pair):
     ("deepseek_v32", "moe_intermediate_size", "n_shared_experts"),
     ("dots1", "moe_intermediate_size", "n_shared_experts"),
     ("qwen2_moe", "moe_intermediate_size", "shared_expert_intermediate_size"),
+    ("qwen4_moe_text", "moe_intermediate_size", "shared_expert_intermediate_size"),
     ("lfm2_moe", "moe_intermediate_size", None),
     ("olmoe", "intermediate_size", None),
     ("granitemoe", "intermediate_size", None),
@@ -885,6 +886,30 @@ def test_granite_schedule_preserves_legacy_declarations_and_block_order(pair):
   assert fields((raw, doc))["layer_types"]["indices"] == [0, 1]
   layers[0]["type"], layers[1]["type"] = None, observed[1]
   assert fields((raw, doc))["layer_types"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_qwen4_expert_widths_use_the_text_config(pair, explicit):
+  _, doc = pair
+  cfg = json.loads((Path(__file__).parent / "fixtures/upstream/qwen4-35b-a3b.json").read_bytes())
+  text = cfg["text_config"]
+  if not explicit:
+    del text["model_type"]
+  text.update(shared_expert_intermediate_size=96, intermediate_size=128)
+  cfg["vision_config"]["moe_intermediate_size"] = 999
+  arch = doc["components"][0]["architecture"]
+  arch.update(moe_intermediate_size=512, shared_intermediate_size=96)
+  result = fields((cfg, doc))
+  assert result["moe_intermediate_size"]["source"] == "/text_config/moe_intermediate_size"
+  assert (
+    result["shared_intermediate_size"]["source"] == "/text_config/shared_expert_intermediate_size"
+  )
+  assert result["intermediate_size"]["expected"] is None
+  assert "num_shared_experts" not in result
+  for key in ("moe_intermediate_size", "shared_intermediate_size"):
+    assert result[key]["status"] == "match"
+  del text["moe_intermediate_size"]
+  assert fields((cfg, doc))["moe_intermediate_size"]["status"] == "unknown"
 
 
 def test_qwen4_declaration_and_effective_schedule(pair):

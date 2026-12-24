@@ -896,6 +896,8 @@ def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
     assert (layer.ple is not None) == (index == 1)
     mlp = layer.mlp
     assert mlp.gate.top_k == 8
+    assert mlp.experts.down_proj.shape == (256, 2048, 512)
+    assert mlp.shared_expert.down_proj.weight.shape == (2048, 512)
     for p in mlp.experts.parameters():
       assert p.shape[0] == 256
       inactive += p[mlp.gate.top_k :].numel()
@@ -907,6 +909,8 @@ def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
   assert s.full_param_count == sum(p.numel() for p in model.parameters()) == 55_518_065_792
   assert s.param_breakdown is not None
   assert s.param_breakdown.moe_shared == shared == 125_911_040
+  assert s.param_breakdown.moe_routed == 32_212_254_720
+  assert s.param_breakdown.router == 20_971_520
   assert s.param_breakdown.embedding == lookup.numel() + tokens.numel()
   assert s.active_param_count_incl_embedding is not None and s.sparse_ple_params is not None
   assert s.active_param_count_incl_embedding == s.full_param_count - inactive == 24_312_444_032

@@ -174,6 +174,10 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
     declarations["intermediate_size"] = ("channels", "n_inner")
   elif cls.model_type == "lfm2":
     declarations["intermediate_size"] = ("channels", "block_ff_dim", "intermediate_size")
+  elif cls.model_type == "qwen4_moe_text":
+    declarations["intermediate_size"] = ("channels",)
+    declarations["moe_intermediate_size"] = ("channels", "moe_intermediate_size")
+    declarations["shared_intermediate_size"] = ("channels", "shared_expert_intermediate_size")
   elif cls.model_type == "starcoder2":
     # Starcoder2MLP and both layer norms read only these two attributes.
     declarations["activation"] = ("function", "hidden_act")

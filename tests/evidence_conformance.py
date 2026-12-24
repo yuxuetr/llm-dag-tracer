@@ -122,6 +122,7 @@ def expected_fields(family: str, component: str) -> set[str]:
   if family == "qwen4_moe":
     dense.remove("intermediate_size")
     dense.update(("num_experts", "num_experts_per_tok", "layer_types"))
+    dense.update(("moe_intermediate_size", "shared_intermediate_size"))
   return dense
 
 

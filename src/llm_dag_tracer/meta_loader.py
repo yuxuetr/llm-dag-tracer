@@ -1457,7 +1457,7 @@ def _layer_ffn_kind(config: PretrainedConfig, idx: int) -> str:
     return "dense" if idx < config.first_k_dense_replace else "moe"
   if family == "lfm2_moe":
     return "dense" if idx < config.num_dense_layers else "moe"
-  if family in ("granitemoe", "granitemoehybrid", "mixtral", "olmoe", "phimoe"):
+  if family in ("granitemoe", "granitemoehybrid", "mixtral", "olmoe", "phimoe", "qwen4_moe_text"):
     return "dense" if granite_routing_disabled(family, vars(config)) else "moe"
   if family in _QWEN_SPARSE_STEPS:
     # These decoders instantiate a router even for one expert. Other families'
@@ -2554,6 +2554,9 @@ def build_model_metadata(
 
   if original_config.model_type == "distilbert":
     intermediate_size = _safe_cfg_int(original_config, "hidden_dim")
+  elif original_config.model_type == "qwen4_moe_text":
+    # Every block uses explicit routed and shared widths, even with one expert.
+    intermediate_size = None
   elif original_config.model_type == "lfm2" and original_config.block_auto_adjust_ff_dim:
     # The config retains the input to the adjustment. Only the model has the final width.
     intermediate_size = None

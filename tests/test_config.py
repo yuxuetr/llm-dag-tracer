@@ -898,6 +898,27 @@ def test_expert_schedule_follows_official_layers(family, expected):
       )
 
 
+@pytest.mark.parametrize("experts", [1, 4])
+def test_qwen4_uses_a_gated_expert_block_at_every_position(experts):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  raw = json.loads((Path(__file__).parent / "fixtures/upstream/qwen4-35b-a3b.json").read_bytes())
+  text = raw["text_config"]
+  text.update(num_experts=experts, num_experts_per_tok=1, shared_expert_intermediate_size=96)
+  if experts > 1:
+    text.update(mlp_layer_types=["dense"] * 40, mlp_only_layers=[0], decoder_sparse_step=3)
+  cfg = tf.Qwen4MoeTextConfig.from_dict(text)
+  with torch.device("meta"):
+    model = tf.Qwen4MoeForCausalLM(cfg)
+    for i in range(40):
+      prefix = f"model.layers.{i}.mlp."
+      assert model.get_parameter(prefix + "experts.down_proj").shape == (experts, 2048, 512)
+      assert model.get_parameter(prefix + "shared_expert.down_proj.weight").shape == (2048, 96)
+  for fold in (False, True):
+    _, plan = plan_layer_folding(cfg, fold)
+    assert sum(m.repeat_count for m in plan.mappings if m.archetype.endswith("|moe")) == 40
+
+
 @pytest.mark.parametrize("family", ["dots1", "deepseek_v32", "lfm2_moe"])
 def test_expert_schedule_validation_precedes_folding(family):
   from llm_dag_tracer.meta_loader import plan_layer_folding

@@ -4242,3 +4242,23 @@ missing declarations from a graph or count an unused key as a match.
    Reconcile the old and new scores, including the two observations
    of one Granite declaration. No new protocol field, class override,
    model promotion, or change to the 75-model denominator is planned.
+
+### T326 results
+
+The two builds initially failed five Python cases and the Rust projection
+check. The full meta model kept a routed expert in every block with one
+expert and with an unrelated dense schedule. Both folded and unfolded
+plans now agree on all 40 positions. The pinned text model matched all
+three predicted parameter buckets and both widths. The gated branch
+count is derived. An unrelated dense width is ignored.
+
+Run `python -m pytest -q tests/test_config.py tests/test_verify.py
+tests/test_upstream.py -k qwen4` and `cargo test --offline
+--manifest-path rust/Cargo.toml --features cli --test evidence expert_geometry`.
+The unequal-width Rust control gave 32 routed and 96 shared channels.
+Hiding a gate, up or down projection or moving router parameters to
+another bucket suppressed the result. Re-exporting the original
+Qwen4 graph added exactly three derived values with source pointers.
+All 18 declared checks matched and all 16 eligible removals were
+unknown. Both builds passed 410 focused Python cases, four Rust
+geometry tests, Ruff, Pyright and Clippy.

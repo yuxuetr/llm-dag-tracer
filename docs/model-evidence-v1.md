@@ -425,9 +425,9 @@ unknown. This check concerns the framework model only.
 For routed Granite MoE and Granite MoE Hybrid, Mixtral, OLMoE and Phi MoE,
 `intermediate_size` supplies the per-expert width. Dense Granite Hybrid
 uses `shared_intermediate_size` as the FFN width and has no routed width.
-For LFM2 MoE, Qwen2 MoE, Qwen3-MoE, Qwen3-Next, DeepSeek V2/V3/V3.2
+For LFM2 MoE, Qwen2 MoE, Qwen3-MoE, Qwen3-Next, Qwen4 MoE text, DeepSeek V2/V3/V3.2
 and Dots1, compare `moe_intermediate_size` separately. Use
-`shared_expert_intermediate_size` for Qwen2 MoE and Qwen3-Next and
+`shared_expert_intermediate_size` for Qwen2 MoE, Qwen3-Next and Qwen4 MoE text and
 `shared_intermediate_size` for routed Granite Hybrid. DeepSeek and Dots1
 require both `n_shared_experts` and the routed width to derive the
 aggregate shared width. Missing declarations leave the comparison unknown.
@@ -439,7 +439,7 @@ The following fields still require evidence beyond this configuration check.
 | Projection bias and QK normalization | Inspect projection biases and Q/K norm modules or complete checkpoint entries. No per-projection facts in v1. |
 | Sliding window length | A sliding layer type establishes a schedule, not the window size. |
 | Gating and norm kind | Verify producer paths and module classes. Activation and epsilon alone cannot establish either. |
-| Shared experts | DeepSeek V2/V3/V3.2 and Dots1 concatenate equal-width experts. Qwen2 MoE and Qwen3-Next each use one gated shared MLP. Routed Granite MoE Hybrid has one shared MLP with a fused input projection. Qwen3-MoE, Mixtral, LFM2 MoE, OLMoE, Phi MoE and Granite MoE need an explicit zero shared count. No routing policy follows from dimensions. |
+| Shared experts | DeepSeek V2/V3/V3.2 and Dots1 concatenate equal-width experts. Qwen2 MoE, Qwen3-Next and Qwen4 MoE text each use one gated shared MLP. Routed Granite MoE Hybrid has one shared MLP with a fused input projection. Qwen3-MoE, Mixtral, LFM2 MoE, OLMoE, Phi MoE and Granite MoE need an explicit zero shared count. No routing policy follows from dimensions. |
 | Weight tying | Before counting parameters, compare the official input embedding and output projection by object identity. GraphIR records `shared_parameter` or `distinct_parameters` for an observed compatible pair. A matching alias proves sharing. Missing aliases or a missing head alone cannot establish separation. |
 | Output head and MTP | Check the selected task, output roles and actual traced head. A declared architecture or MTP depth alone is insufficient. |
 

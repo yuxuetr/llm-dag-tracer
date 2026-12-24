@@ -586,10 +586,10 @@ def test_uncompared_keys_preserve_zero_and_component_scope(tmp_path, monkeypatch
   import evidence_mutations as mutations
 
   raw = {
-    "model_type": "qwen4_moe",
+    "model_type": "qwen3_moe",
     "text_config": {
-      "model_type": "qwen4_moe_text",
-      "moe_intermediate_size": 512,
+      "model_type": "qwen3_moe",
+      "num_shared_experts": 1,
       "shared_expert_intermediate_size": 0,
     },
     "vision_config": {"num_shared_experts": 2},
@@ -601,7 +601,7 @@ def test_uncompared_keys_preserve_zero_and_component_scope(tmp_path, monkeypatch
   (tmp_path / "local.json").write_text(json.dumps(doc))
   coverage = mutations.score(tmp_path, tmp_path)["coverage"]
   assert coverage["uncompared_keys"] == {
-    "qwen4_moe/moe_intermediate_size": {"/text_config/moe_intermediate_size": 1},
-    "qwen4_moe/shared_intermediate_size": {"/text_config/shared_expert_intermediate_size": 1},
+    "qwen3_moe/num_shared_experts": {"/text_config/num_shared_experts": 1},
+    "qwen3_moe/shared_intermediate_size": {"/text_config/shared_expert_intermediate_size": 1},
   }
   assert coverage["gap_counts"]["uncompared_declaration"] == 2

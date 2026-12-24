@@ -453,6 +453,48 @@ fn expert_geometry_matches_additional_official_blocks() {
 
 #[cfg(feature = "pyo3")]
 #[test]
+fn qwen4_expert_geometry_needs_the_entire_gated_bank() {
+  let config = json!({
+    "model_type":"qwen4_moe_text","hidden_size":64,"vocab_size":128,
+    "num_hidden_layers":3,"num_attention_heads":4,"num_key_value_heads":2,
+    "num_experts":4,"num_experts_per_tok":2,"moe_intermediate_size":32,
+    "shared_expert_intermediate_size":96,"intermediate_size":999,
+    "head_dim":16,"linear_key_head_dim":16,"linear_value_head_dim":16,
+    "linear_num_key_heads":2,"linear_num_value_heads":4
+  });
+  let g = upstream(&config.to_string(), TraceOptions::default());
+  let doc = export_evidence(std::slice::from_ref(&g)).unwrap();
+  let arch = &doc["components"][0]["architecture"];
+  assert_eq!(arch["moe_intermediate_size"], 32);
+  assert_eq!(arch["shared_intermediate_size"], 96);
+  assert_eq!(arch["num_shared_experts"], 1);
+  assert!(arch["intermediate_size"].is_null());
+  for suffix in [
+    "shared_expert_gate.weight",
+    "experts.down_proj",
+    "shared_expert.up_proj.weight",
+  ] {
+    let mut broken = g.clone();
+    let w = broken["weights"]
+      .as_array_mut()
+      .unwrap()
+      .iter_mut()
+      .find(|w| w["fqn"].as_str().unwrap().ends_with(suffix))
+      .unwrap();
+    w["fqn"] = json!("opaque.weight");
+    let bad = export_evidence(&[broken]).unwrap();
+    assert!(bad["components"][0]["architecture"]["shared_intermediate_size"].is_null());
+  }
+  let mut broken = g;
+  let counts = &mut broken["summary"]["param_breakdown"];
+  counts["router"] = json!(0);
+  counts["other"] = json!(counts["other"].as_u64().unwrap() + 3 * 4 * 64);
+  let bad = export_evidence(&[broken]).unwrap();
+  assert!(bad["components"][0]["architecture"]["moe_intermediate_size"].is_null());
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
 fn expert_geometry_requires_both_modes_and_explicit_inventory() {
   let config = r#"{"model_type":"qwen3_moe","hidden_size":64,"intermediate_size":128,
     "vocab_size":128,"num_hidden_layers":2,"num_attention_heads":4,"num_key_value_heads":2,

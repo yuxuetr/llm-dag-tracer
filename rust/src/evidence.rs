@@ -220,7 +220,7 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
     "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "dots1" => {
       ("mlp", "gate.weight", Some("shared_experts"))
     }
-    "qwen2_moe" | "qwen3_next" => ("mlp", "gate.weight", Some("shared_expert")),
+    "qwen2_moe" | "qwen3_next" | "qwen4_moe_text" => ("mlp", "gate.weight", Some("shared_expert")),
     "mixtral" | "qwen3_moe" | "olmoe" => ("mlp", "gate.weight", None),
     "phimoe" => ("mlp", "router.weight", None),
     "lfm2_moe" => ("feed_forward", "gate.weight", None),
@@ -323,6 +323,12 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
     .checked_mul(width)?;
   let shared = rows.checked_mul(size.checked_mul(3)?.checked_add(i64::from(gated))?)?;
   let counts = &raw["summary"]["param_breakdown"];
+  if family == "qwen4_moe_text"
+    && (depth != i64::try_from(ir.model.num_hidden_layers?).ok()?
+      || counts["router"].as_i64()? != rows.checked_mul(experts)?)
+  {
+    return None;
+  }
   if counts["moe_routed"].as_i64()? != routed || counts["moe_shared"].as_i64()? != shared {
     return None;
   }

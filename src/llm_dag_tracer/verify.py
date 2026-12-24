@@ -23,6 +23,7 @@ from llm_dag_tracer.schema import (
   granite_routing_disabled,
   read_json_unique,
 )
+from llm_dag_tracer.semantics import SEPARATE_QKV_FAMILIES, check_paths
 
 _T5_FAMILIES = ("t5", "mt5", "umt5", "longt5")
 
@@ -885,10 +886,13 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   cfg = model.config
   family = cfg.model_type
   mla = family in ("deepseek_v2", "deepseek_v3")
-  if not mla and family not in ("qwen2", "qwen3", "qwen3_moe", "llama"):
+  if not mla and family not in SEPARATE_QKV_FAMILIES:
     return None
   h, n, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
+  if type(n) is not int or type(kv) is not int or min(n, kv) <= 0 or n % kv:
+    raise ValueError("invalid attention head grouping")
   bias = getattr(cfg, "attention_bias", False)
+  output = "dense" if family == "phi" else "o_proj"
   shapes: dict[str, tuple[int, ...]] = {}
 
   def linear(name: str, rows: int, cols: int, biased: bool) -> None:
@@ -911,13 +915,27 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     linear("kv_b_proj", n * (plain + v), latent, False)
     slots = {"kv_latent": (1, latent), "k_rope": (1, rope)}
   else:
-    width = v = getattr(cfg, "head_dim", h // n)
+    width = v = getattr(cfg, "head_dim", None) or h // n
+    if family in ("qwen2", "qwen2_moe", "mistral", "mixtral"):
+      bias = False
+    elif family == "starcoder2":
+      bias = cfg.use_bias
+    elif family == "phi":
+      bias = True
+    qkv_bias = cfg.qkv_bias if family == "qwen2_moe" else family == "qwen2" or bias
     for key, heads in (("q", n), ("k", kv), ("v", kv)):
-      linear(f"{key}_proj", heads * width, h, family == "qwen2" or bias)
-    if family in ("qwen3", "qwen3_moe"):
+      linear(f"{key}_proj", heads * width, h, qkv_bias)
+    if family in ("qwen3", "qwen3_moe", "dots1"):
       shapes["q_norm.weight"] = shapes["k_norm.weight"] = (width,)
+    elif family in ("olmo2", "olmo3", "olmoe"):
+      # OLMo normalizes before splitting into heads.
+      shapes["q_norm.weight"] = (n * width,)
+      shapes["k_norm.weight"] = (kv * width,)
+    elif family == "phi" and cfg.qk_layernorm:
+      for name in ("q_layernorm", "k_layernorm"):
+        shapes[name + ".weight"] = shapes[name + ".bias"] = (width,)
     slots = {"key": (kv, width), "value": (kv, width)}
-  linear("o_proj", h, n * v, family != "qwen2" and bias)
+  linear(output, h, n * v, bias)
   for key in (
     "num_attention_heads",
     "num_key_value_heads",
@@ -952,11 +970,19 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       )
       raise ValueError(f"layer {i}: wrong {mismatch}")
 
-  _check_sdpa_sources(graph, cfg, shapes, slots)
-  from llm_dag_tracer.semantics import check_paths
-
+  rotary = {}
+  if family == "smollm3":
+    for group in graph.layer_folding.mappings:
+      if any(not 0 <= i < cfg.num_hidden_layers for i in group.original_layer_indices):
+        raise ValueError(f"representative {group.traced_layer_idx}: invalid rotary layer")
+      flags = {model.model.layers[i].self_attn.use_rope for i in group.original_layer_indices}
+      declared = {cfg.no_rope_layers[i] for i in group.original_layer_indices}
+      if len(flags) != 1 or flags != declared:
+        raise ValueError(f"representative {group.traced_layer_idx}: inconsistent rotary selection")
+      rotary[group.traced_layer_idx] = bool(flags.pop())
+  _check_sdpa_sources(graph, cfg, shapes, slots, output)
   branch = "mla_latent_rope" if mla else "qkv_rope"
-  if check_paths(graph)[branch] != "match":
+  if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
   if mla:
     return "mla"
@@ -965,7 +991,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   return "mqa" if kv == 1 else "gqa"
 
 
-def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict) -> None:
+def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: str) -> None:
   """Follow local parameter and cache origins, even when K and V have equal widths."""
   mla = "kv_latent" in slots
   n, width = cfg.num_attention_heads, graph.model.head_dim
@@ -991,6 +1017,35 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict) -> None:
     idx = group.traced_layer_idx
     root = f"model.layers.{idx}.self_attn."
     local = scopes.get(f"model/layers.{idx}", {})
+    # A flat projection and a per-head view have the same element count.
+    for role, heads in (("q", n), ("k", cfg.num_key_value_heads)):
+      norm = f"{role}_norm.weight"
+      if norm not in shapes:
+        continue
+      axes = [
+        t.shape[2:]
+        for op in local.values()
+        if any(weights.get(p.weight_id) == root + norm for p in op.inputs)
+        for t in op.inputs
+        if t.weight_id is None
+      ]
+      expected_axes = (
+        [heads, width] if cfg.model_type in ("qwen3", "qwen3_moe", "dots1") else [heads * width]
+      )
+      if axes != [expected_axes]:
+        raise ValueError(f"representative {idx}: wrong {norm} activation axes")
+    output_params = [root + k for k in shapes if k.startswith(output + ".")]
+    uses = [
+      op
+      for op in local.values()
+      if any(weights.get(t.weight_id) == output_params[0] for t in op.inputs)
+    ]
+    if (
+      len(uses) != 1
+      or uses[0].op not in ("nn.Linear", "aten.linear.default")
+      or [weights.get(t.weight_id) for t in uses[0].inputs[1:]] != output_params
+    ):
+      raise ValueError(f"representative {idx}: wrong output projection parameters")
     decode = graph.trace.mode == "decode"
     if decode:
       for slot, (heads, dim) in slots.items():

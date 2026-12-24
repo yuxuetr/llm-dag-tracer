@@ -160,6 +160,13 @@ def test_mla_uses_normalized_latent_and_rotated_key(family, mode):
   assert status() == "mismatch"
   rewire(ir, attn, 2, values, 1)
   projection = find(ir, "kv_a_proj_with_mqa.weight")
+  out = find(ir, "self_attn.o_proj.weight")
+  context = parent(ir, out)
+  # The residual and the merged context have the same width in this control.
+  rewire(ir, out, 0, parent(ir, projection))
+  assert status() == "mismatch"
+  rewire(ir, out, 0, context)
+  assert status() == "match"
   split = next(n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == projection.id)
   raw = next(
     n
@@ -621,12 +628,14 @@ def test_pinned_multimodal_injection(name):
     granularity="aten",
   )
   assert ir.outputs[0].shape == [1, 104, 3584 if omni else 8192]
-  tokens = {"image_token_id": 151655}
-  if omni:
-    tokens["audio_token_id"] = 151646
-  paths = check_paths(ir, **tokens)
+  audio_id = 151646 if omni else None
+
+  def status():
+    return check_paths(ir, image_token_id=151655, audio_token_id=audio_id)
+
+  paths = status()
   assert paths["visual_injection"] == "match"
-  assert_renumbering_preserves_paths(ir, **tokens)
+  assert_renumbering_preserves_paths(ir, image_token_id=151655, audio_token_id=audio_id)
   if not omni:
     return
   assert paths["audio_injection"] == "match"
@@ -636,14 +645,14 @@ def test_pinned_multimodal_injection(name):
   assert audio.inputs[2].shape == image.inputs[2].shape == [50, 3584]
   original = parent(ir, audio, 2)
   rewire(ir, audio, 2, parent(ir, image, 2))
-  assert check_paths(ir, **tokens)["audio_injection"] == "mismatch"
+  assert status()["audio_injection"] == "mismatch"
   rewire(ir, audio, 2, original)
   rewire(ir, image, 0, parent(ir, audio))
-  bypass = check_paths(ir, **tokens)
+  bypass = status()
   assert bypass["audio_injection"] == bypass["visual_injection"] == "mismatch"
   rewire(ir, image, 0, audio)
   rewire(ir, image, 2, original)
-  assert check_paths(ir, **tokens)["visual_injection"] == "mismatch"
+  assert status()["visual_injection"] == "mismatch"
 
 
 def test_observed_injection_boundary(dense):

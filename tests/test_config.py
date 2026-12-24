@@ -1254,7 +1254,28 @@ def test_attention_groups_follow_the_projection_shapes(kv_heads):
   assert attn.num_key_value_groups == q.shape[0] // k.shape[0]
 
 
-@pytest.mark.parametrize("family", ["qwen3", "qwen3_moe", "mixtral", "llama"])
+@pytest.mark.parametrize(
+  "family",
+  [
+    "qwen3",
+    "qwen3_moe",
+    "llama",
+    "granite",
+    "granitemoe",
+    "olmo",
+    "olmo2",
+    "olmoe",
+    "olmo3",
+    "dots1",
+    "qwen2_moe",
+    "smollm3",
+    "starcoder2",
+    "phi",
+    "nemotron",
+    "mistral",
+    "mixtral",
+  ],
+)
 def test_invalid_attention_groups_fail_before_folding(family):
   from llm_dag_tracer.meta_loader import plan_layer_folding
 

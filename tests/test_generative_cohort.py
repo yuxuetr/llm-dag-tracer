@@ -975,6 +975,100 @@ def test_full_layer_structure_and_late_mutations(family, folded):
     verify.layer_structure(model, graph)
 
 
+@pytest.mark.parametrize(
+  "family,options",
+  [
+    ("olmo2", {"head_dim": 12}),
+    ("olmo3", {"layer_types": ["full_attention", "sliding_attention"], "sliding_window": 4}),
+    ("olmoe", {"num_experts": 4, "num_experts_per_tok": 2}),
+    ("dots1", {"first_k_dense_replace": 2}),
+    (
+      "qwen2_moe",
+      {
+        "qkv_bias": False,
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "moe_intermediate_size": 16,
+        "shared_expert_intermediate_size": 16,
+      },
+    ),
+    ("smollm3", {"no_rope_layers": [1, 0]}),
+    ("phi", {"qk_layernorm": True}),
+    ("starcoder2", {"use_bias": True}),
+    ("mistral", {"attention_bias": True}),
+    ("granite", {"attention_bias": True}),
+  ],
+)
+def test_separate_projection_ownership(family, options):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    vocab_size=64,
+    num_hidden_layers=2,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  last = model.model.layers[-1].self_attn
+  last.num_key_value_groups = 1
+  with pytest.raises(ValueError, match="layer 1.*grouping"):
+    verify.attention_geometry(model, graph)
+  last.num_key_value_groups = 2
+  if family == "smollm3":
+    from llm_dag_tracer.semantics import check_paths
+
+    assert check_paths(graph)["qkv_rope"] == "unsupported"
+    assert check_paths(graph, rotary_by_layer={0: True, 1: True})["qkv_rope"] == "mismatch"
+    assert check_paths(graph, rotary_by_layer={0: False, 1: False})["qkv_rope"] == "mismatch"
+    last.use_rope = 1
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    last.use_rope = 0
+    indices = graph.layer_folding.mappings[-1].original_layer_indices
+    indices[0] = -1
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    indices[0] = 1
+  if hasattr(last, "q_norm"):
+    original = last.q_norm.weight
+    wrong = 32 if family == "dots1" else last.head_dim
+    last.q_norm.weight = torch.nn.Parameter(torch.empty(wrong, device="meta"))
+    with pytest.raises(ValueError, match="layer 1.*q_norm"):
+      verify.attention_geometry(model, graph)
+    last.q_norm.weight = original
+    norm = next(w.id for w in graph.weights if w.fqn.endswith("self_attn.q_norm.weight"))
+    norm_op = next(n for n in graph.nodes if any(t.weight_id == norm for t in n.inputs))
+    data = next(t for t in norm_op.inputs if t.weight_id != norm)
+    axes = data.shape
+    data.shape = [1, 1, 32] if family == "dots1" else [1, 1, 4, last.head_dim]
+    with pytest.raises(ValueError, match="q_norm"):
+      verify.attention_geometry(model, graph)
+    data.shape = axes
+  out = last.dense if family == "phi" else last.o_proj
+  suffix = "dense" if family == "phi" else "o_proj"
+  ids = {w.id for w in graph.weights if w.fqn.endswith(f"self_attn.{suffix}.weight")}
+  op = next(n for n in graph.nodes if any(t.weight_id in ids for t in n.inputs))
+  if out.bias is not None:
+    op.inputs.pop()
+  else:
+    op.inputs.append(op.inputs[-1])
+  with pytest.raises(ValueError, match="output projection"):
+    verify.attention_geometry(model, graph)
+
+
 @pytest.mark.parametrize("family", ["qwen3", "deepseek_v2", "deepseek_v3"])
 def test_projection_geometry_follows_sdpa_inputs(family):
   import torch
@@ -1012,7 +1106,13 @@ def test_projection_geometry_follows_sdpa_inputs(family):
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
-  verify.attention_geometry(model, graph)
+  assert verify.attention_geometry(model, graph) == ("mla" if mla else "gqa")
+  output_id = next(w.id for w in graph.weights if w.fqn.endswith("self_attn.o_proj.bias"))
+  output_bias = next(t for op in graph.nodes for t in op.inputs if t.weight_id == output_id)
+  output_bias.weight_id = None
+  with pytest.raises(ValueError, match="output projection"):
+    verify.attention_geometry(model, graph)
+  output_bias.weight_id = output_id
   rotary = next(
     n
     for n in graph.nodes

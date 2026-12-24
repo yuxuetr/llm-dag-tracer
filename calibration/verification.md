@@ -6143,3 +6143,32 @@ Added 62 Dots1, 24 Qwen2 MoE and 36 SmolLM3 positions to the P122 replay.
 Each build caught all 2,770 substitutions and 2,770 omissions, including
 these 122. Both passed 328 cohort and config tests and the final 11 focused
 controls. Ruff and focused Pyright passed.
+
+### T373 results
+
+Both builds missed removed output bias references on Qwen3 and DeepSeek
+V2/V3. They also accepted an MLA projection fed by the original input
+instead of the same-width merged context. Check the local linear inputs
+and follow layout operations back to the exact SDPA in each block.
+The attention tests also reject changed normalization axes at constant
+size, including the flat OLMo2, OLMo3 and OLMoE projections versus
+per-head Dots1. Phi uses a biased `dense` output. Qwen2 MoE selects
+`qkv_bias` independently of its unbiased output. Mixed SmolLM3
+requires each full module's rotary selector, including the absence of
+rotation on unrotated paths. Without those selectors the standalone
+graph check returns unsupported.
+
+The additional families are Granite, Granite MoE, OLMo, OLMo2, OLMo3,
+OLMoE, Dots1, Qwen2 MoE, SmolLM3, StarCoder2, Phi, Nemotron, Mistral
+and Mixtral. The loader rejects indivisible head groups before folding.
+On each build the P122 replay covered 48 of 69 pins, 1,875 logical
+layers and 110 representative operations in 96 graphs. Changed K/V
+weight IDs on 94 representatives and the MLA value port on 16, then
+removed 102 output weight references and eight output bias references
+individually. All 220 edits failed. The other 21 pins received no
+geometry score. The comparison checks the projection and rotary paths,
+without establishing frequency values or numerical equivalence.
+
+Both builds passed 618 config, cohort, semantics and verification tests,
+then 46 focused controls including a negative SmolLM3 index. Ruff and
+focused Pyright passed.

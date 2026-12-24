@@ -4,6 +4,30 @@ from collections.abc import Iterable
 
 from .schema import GraphIR, OpNode
 
+# These decoders project Q, K and V separately and expand KV by integer repetition.
+SEPARATE_QKV_FAMILIES = frozenset(
+  {
+    "llama",
+    "qwen2",
+    "qwen3",
+    "qwen3_moe",
+    "granite",
+    "granitemoe",
+    "olmo",
+    "olmo2",
+    "olmoe",
+    "olmo3",
+    "dots1",
+    "qwen2_moe",
+    "smollm3",
+    "starcoder2",
+    "phi",
+    "nemotron",
+    "mistral",
+    "mixtral",
+  }
+)
+
 
 def _status(results: Iterable[bool | None]) -> str:
   checks = list(results)
@@ -46,7 +70,7 @@ class _Paths:
           pending.extend(self.parents(current))
     return seen
 
-  def attention(self, prefix: str) -> bool | None:
+  def attention(self, prefix: str, *, use_rope: bool = True) -> bool | None:
     namespace = prefix.rstrip(".")
     # FQNs use dots for both module boundaries and layer indices.
     candidates = [
@@ -93,14 +117,17 @@ class _Paths:
       if cross:
         continue
       rotary = {self.nodes[i].op for i in branch if self.nodes[i].namespace.endswith("rotary_emb")}
-      if port == 2:
+      if port == 2 or not use_rope:
         if rotary:
           return False
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary:
         return False
     if cross:
       return True
-    out = self.by_weight.get(prefix + "o_proj.weight")
+    return self.attention_output(prefix, attn, stops)
+
+  def attention_output(self, prefix: str, attn: OpNode, stops: set[str]) -> bool | None:
+    out = self.by_weight.get(prefix + ("dense.weight" if self.family == "phi" else "o_proj.weight"))
     if out is None:
       return None
     # An earlier layer's SDPA is also an ancestor of this output. Follow
@@ -230,12 +257,14 @@ class _Paths:
     branch = [self.nodes[i] for i in self.ancestors(rotated, {split.id})]
     frequencies = {n.op for n in branch if n.namespace.endswith("rotary_emb")}
     if self.family == "deepseek_v2":
-      return "aten.polar.default" in frequencies and {
+      rotated_key = "aten.polar.default" in frequencies and {
         "aten.view_as_complex.default",
         "aten.view_as_real.default",
         "aten.mul.Tensor",
       } <= {n.op for n in branch if n.namespace.replace("/", ".") == prefix[:-1]}
-    return {"aten.sin.default", "aten.cos.default"} <= frequencies
+    else:
+      rotated_key = {"aten.sin.default", "aten.cos.default"} <= frequencies
+    return rotated_key and self.attention_output(prefix, attn, {projection.id})
 
   def residual(self, prefix: str) -> bool | None:
     roles = (
@@ -781,6 +810,7 @@ def check_paths(
   image_token_id: int | None = None,
   audio_token_id: int | None = None,
   router_config=None,
+  rotary_by_layer: dict[int, bool] | None = None,
 ) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
   paths = _Paths(graph)
@@ -792,6 +822,15 @@ def check_paths(
       return []
     prefixes = [w.removesuffix(suffix) for w in paths.by_weight if w.endswith("." + suffix)]
     return prefixes if len(prefixes) == graph.layer_folding.traced_num_layers else []
+
+  def qkv(prefix):
+    if family != "smollm3":
+      return paths.attention(prefix + "self_attn.")
+    # Two full-mask SmolLM3 blocks can have different rotary behavior.
+    index = prefix.rstrip(".").split(".")[-1]
+    if not index.isdecimal() or not rotary_by_layer or int(index) not in rotary_by_layer:
+      return None
+    return paths.attention(prefix + "self_attn.", use_rope=rotary_by_layer[int(index)])
 
   # Dense blocks in a mixed stack have no router. Account for each sparse
   # representative independently, even when a weight label is missing.
@@ -839,7 +878,6 @@ def check_paths(
       )
     ),
     "qkv_rope": _status(
-      paths.attention(p + "self_attn.")
-      for p in blocks("self_attn.q_proj.weight", dense or family == "qwen3_moe")
+      qkv(p) for p in blocks("self_attn.q_proj.weight", family in SEPARATE_QKV_FAMILIES)
     ),
   }

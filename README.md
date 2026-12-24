@@ -376,6 +376,8 @@ and [two-build replay](calibration/verification.md#elementwise-flops).
 Use `--with-operator-work` in the command above to write
 `operator_work.json`. This report checks explicit subtraction and true
 division, reductions, normalization, activations and special functions.
+For linear projections with a verified matrix-only counter and a bias
+vector, it counts one additional scalar addition per output element.
 It **already includes the add and multiply rows**. Adding both files'
 subtotals would count those nodes twice.
 
@@ -397,7 +399,8 @@ and cosine. The 92,160 explicit floating sign changes are listed under
 comparisons have separate units.
 The [formulas](docs/model-evidence-v1.md#operator-work)
 describe visible operators. They leave the original MAC counters and
-partial coverage unchanged. See the [full-depth check](calibration/verification.md#operator-work).
+partial coverage unchanged. See the [full-depth check](calibration/verification.md#operator-work)
+and the [179-path bias audit](calibration/verification.md#t324-results).
 
 ### Audit fused attention
 

@@ -9,6 +9,7 @@ import torch
 from llm_dag_tracer.schema import OpNode, normalize_dtype, read_json_unique
 
 ELEMENTWISE = {"aten.add.Tensor", "aten.mul.Tensor"}
+LINEAR = {"nn.Linear", "aten.linear.default"}
 BINARY = {
   "aten.add.Tensor": torch.add,
   "aten.mul.Tensor": torch.mul,
@@ -266,7 +267,7 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
   # GraphIR defaults an omitted legacy counter to zero.
   if "flops" not in node.model_fields_set or node.flops < 0:
     return "missing_or_invalid_counter"
-  if node.flops:
+  if node.flops and node.op not in LINEAR:
     return "already_counted"
   if node.repeat_count is None or node.repeat_count <= 0:
     return "missing_or_invalid_repeat"
@@ -292,6 +293,13 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
         return "invalid_scalar"
       if type(scalar) not in (int, float):
         return "invalid_scalar"
+  elif node.op in LINEAR:
+    if len(node.inputs) != 3:
+      return "invalid_arity"
+    if node.op == "nn.Linear" and attrs.pop("aten_op", None) != "aten.linear.default":
+      return "unsupported_attributes"
+    if attrs:
+      return "unsupported_attributes"
   elif node.op == "aten.layer_norm.default":
     if len(node.inputs) == 2:
       return "ambiguous_affine"
@@ -330,6 +338,22 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
       value, other = 0, {node.op.split(".")[1]: result.numel()}
     elif not operands[0].is_floating_point():
       return "unsupported_dtype"
+    elif node.op in LINEAR:
+      x, weight, bias = operands
+      if x.dtype != weight.dtype or x.dtype != bias.dtype:
+        return "unsupported_dtype"
+      if (
+        not x.ndim
+        or weight.ndim != 2
+        or bias.shape != weight.shape[:1]
+        or x.shape[-1] != weight.shape[1]
+      ):
+        return "invalid_operands"
+      result = torch.nn.functional.linear(x, weight, bias)
+      value = result.numel()
+      # Accept only a positive matrix-only counter. A fused total could include the bias.
+      if not node.flops or node.flops != 2 * x.size(-1) * value:
+        return "matrix_flops"
     elif node.op == "aten.layer_norm.default":
       result, value, other = _layer_norm(operands, attrs)
     else:

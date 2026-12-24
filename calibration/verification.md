@@ -4009,3 +4009,55 @@ digest within a build. Six audit controls cover matched and altered
 SDPA, an unknown positive counter, missing or duplicate evidence and
 invalid volumes. Both builds passed 239 focused tests, Ruff and Pyright.
 The native and standalone readers agreed on the original reports.
+
+### T324 design
+
+For the largest measured gap, accept a single ATen linear operation in
+either granularity. Require three operands, a matching floating dtype,
+a two-dimensional weight, a one-dimensional bias, a positive repeat
+and the exact existing matrix-only counter. Reproduce the output on
+meta before counting one addition per element. Skip bias-free pairs.
+Reject collapsed groups, other kernels, incomplete observations and
+counters already including extra work. Keep elementwise, SDPA and both
+public formats unchanged.
+
+Use a CPU linear pair with an explicit addition to expose double counts.
+For Qwen2 with three blocks, width 64 and two 16-channel KV heads,
+only Q, K and V add bias. Expect 384 additions per input token.
+Compare eager CPU projections, folded expansion and direct enumeration
+in both modes. Check every counted projection against input positions
+and bias length and compare native evidence and reader output to P93.
+
+### T324 results
+
+Both environments initially missed the biased projection in both
+granularities. A CPU pair with `[2,4,3]` inputs and five output channels
+gave 40 additions for the explicit branch alone. The corrected report
+gives 80. Its elementwise subset stays at 40 and the matrix count at
+480 FLOPs. A counter including 40 extra FLOPs, a multi-operation group,
+a swapped output shape or missing attributes all yield unknown.
+
+Run `python -m pytest -q tests/test_operator_work.py -k linear_bias`.
+On CPU the three-block Qwen2 reference checked nine biased outputs
+against matrix products plus the bias vectors. Folded and full-depth
+graphs gave 6,144 additions for two eight-token prompts and 384 for
+one decode step after 13 cached tokens. Both builds passed all six new
+cases and 250 focused tests. Ruff and Pyright passed.
+
+The [T323 replay](#t323-results) produced the following totals on the
+same inputs. All 238 biased nodes matched the independent input
+position count times the bias length. This recovered 1,155,220,139
+prefill and 7,033,856 decode additions on each build.
+
+| Expanded scalar FLOPs | Before | After |
+| --- | ---: | ---: |
+| 5.26.0 | 14,768,099,586 | 15,930,353,581 |
+| 5.28.0.dev0 | 14,767,968,642 | 15,930,222,637 |
+
+On both builds the 21,049,720,482,944 recorded matrix FLOPs, all
+special-function and comparison counts, SDPA references and other
+operator rows were unchanged. Each of the 101 native re-exports
+matched P93. Python and Rust readers agreed on all 69 captured
+decode profiles. No public fields changed. The remaining 658 candidate
+nodes cover 208,268,224 output elements on 64 paths, excluding opaque
+kernels. All 179 traces retain partial coverage.

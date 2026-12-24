@@ -1078,7 +1078,12 @@ def sdpa_work(graph: GraphIR) -> dict:
 def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   operations = arithmetic.ELEMENTWISE
   if not elementwise_only:
-    operations = set(arithmetic.BINARY) | arithmetic.REDUCTIONS | arithmetic.UNARY_AND_NORMS
+    operations = (
+      set(arithmetic.BINARY)
+      | arithmetic.REDUCTIONS
+      | arithmetic.UNARY_AND_NORMS
+      | arithmetic.LINEAR
+    )
   counts = {"counted": 0, "non_floating": 0, "unknown": 0, "already_counted": 0}
   traced_other: Counter[str] = Counter()
   expanded_other: Counter[str] = Counter()
@@ -1086,6 +1091,8 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   traced = expanded = 0
   for node in graph.nodes:
     if node.kind != "op" or node.op not in operations:
+      continue
+    if node.op in arithmetic.LINEAR and len(node.inputs) == 2:
       continue
     result = arithmetic.count(node)
     if isinstance(result, str):

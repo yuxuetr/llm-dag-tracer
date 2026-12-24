@@ -506,6 +506,7 @@ For pointwise operations, `N` is the output element count.
 | Explicit operation | Scalar FLOPs | Other work |
 | --- | ---: | --- |
 | Floating add or subtract with unit alpha, multiply or true divide | N | |
+| Linear bias with verified matrix work | N | |
 | Floating `aten.neg.default` | 0 | N neg |
 | Sum or sequential inclusive cumulative sum | N − G | |
 | Mean including division | N | |
@@ -518,6 +519,16 @@ For pointwise operations, `N` is the output element count.
 | GELU with erf or tanh approximation | 4N or 8N | N erf or N tanh |
 | ReLU | 0 | N comparisons |
 | Explicit sin, cos, log, sqrt, exp, tanh or rsqrt | 0 | N corresponding calls |
+
+For `aten.linear.default` or a single such operation in `nn.Linear`,
+require input `[..., K]`, weight `[O, K]`, bias `[O]` and output
+`[..., O]` in the same floating dtype. The recorded positive counter
+must equal `2 × K × N`. This is the only supported case where a
+positive matrix measurement also admits a separate scalar subtotal.
+Count the bias once, leaving the matrix measurement intact. Bias-free
+pairs have no row. Extra operations, invalid bias shapes and counters
+that could include the addition yield `unknown`. Addmm and convolution
+biases remain outside this count.
 
 For `aten.sub.Tensor` and `aten.div.Tensor`, count the broadcast output
 after type promotion. Integer subtraction contributes zero. True division

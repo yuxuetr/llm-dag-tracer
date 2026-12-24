@@ -760,13 +760,19 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
   calls: Counter[str] = Counter()
   expanded: Counter[str] = Counter()
   for node in graph.nodes:
-    if node.kind != "op" or not node.op.startswith("aten.") or not node.inputs:
+    if node.kind != "op" or not node.inputs:
       continue
     op = node.op
     shape = node.inputs[0].shape
     n = math.prod(shape)
     other = {}
-    if op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.div.Tensor"):
+    if op in ("nn.Linear", "aten.linear.default") and len(node.inputs) == 3:
+      _, weight, bias = node.inputs
+      assert weight.shape == [bias.shape[0], shape[-1]]
+      assert node.outputs[0].shape == shape[:-1] + bias.shape
+      assert node.flops == 2 * n * bias.shape[0]
+      value = math.prod(shape[:-1]) * bias.shape[0]
+    elif op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.div.Tensor"):
       value = math.prod(node.outputs[0].shape)
     elif op == "aten.sum.dim_IntList":
       value = n - math.prod(node.outputs[0].shape)
@@ -819,7 +825,11 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     row = next(rows, None)
     assert row and (row["node_id"], row["op"]) == (node.id, op), node.id
     repeat = node.repeat_count
-    assert repeat and repeat > 0 and node.flops == 0
+    assert repeat and repeat > 0
+    if op in ("nn.Linear", "aten.linear.default"):
+      counts["work_linear_bias"] += value * repeat
+    else:
+      assert node.flops == 0
     (out,) = node.outputs
     if out.dtype in ("int32", "int64", "bool"):
       assert op in (

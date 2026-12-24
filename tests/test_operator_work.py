@@ -673,3 +673,129 @@ def test_audit_rejects_missing_or_displaced_inputs(tmp_path, monkeypatch):
   report.write_bytes(b"changed")
   with pytest.raises(ValueError, match="changed export"):
     list(replay(tmp_path / "unused", root, [report]))
+
+
+@pytest.fixture(scope="module", params=["module", "aten"])
+def projections(request):
+  class Pair(torch.nn.Module):
+    def __init__(self):
+      super().__init__()
+      self.biased = torch.nn.Linear(3, 5)
+      self.bare = torch.nn.Linear(3, 5, bias=False)
+
+    def forward(self, x):
+      return self.biased(x), self.bare(x) + self.biased.bias
+
+  pair = Pair().eval()
+  x = torch.arange(24, dtype=torch.float32).reshape(2, 4, 3)
+  with torch.no_grad():
+    pair.bare.weight.copy_(pair.biased.weight)
+    fused, explicit = pair(x)
+    torch.testing.assert_close(fused, explicit)
+  return trace_nn_module(
+    pair.to("meta"), (x.to("meta"),), model_id="pair", granularity=request.param
+  )
+
+
+def test_linear_bias_counts_only_additions(projections):
+  before = projections.model_dump_json()
+  work = verify.operator_work(projections)
+  assert projections.model_dump_json() == before
+  assert projections.summary.full_flops == 2 * 2 * 4 * 3 * 5 * 2
+  assert verify.elementwise_flops(projections)["expanded_subtotal"] == 40
+  assert work["expanded_subtotal"] == 80
+  assert [r["traced_flops"] for r in work["rows"]] == [40, 40]
+  assert not work["expanded_other"]
+  assert not verify.sdpa_work(projections)["rows"]
+
+
+def test_linear_bias_requires_one_exact_matrix_counter(projections):
+  node = next(n for n in projections.nodes if len(n.inputs) == 3 and n.kind == "op")
+  raw = node.model_dump()
+  x, weight, bias = raw["inputs"]
+  (out,) = raw["outputs"]
+  assert_unknown(
+    projections,
+    [
+      dict(raw, flops=0),
+      dict(raw, flops=raw["flops"] + 40),
+      dict(raw, flops=-1),
+      dict(raw, repeat_count=None),
+      dict(raw, repeat_count=0),
+      dict(raw, attrs={"collapsed_ops": "aten.linear.default, aten.add.Tensor"}),
+      dict(raw, attrs={"aten_op": "aten.addmm.default"}),
+      dict(raw, inputs=[x, weight, bias, bias]),
+      dict(raw, inputs=[dict(x, shape=[2, -1, 3]), weight, bias]),
+      dict(raw, inputs=[x, dict(weight, shape=[3, 5]), bias]),
+      dict(raw, inputs=[x, weight, dict(bias, shape=[1])]),
+      dict(raw, inputs=[x, weight, dict(bias, shape=[1, 5])]),
+      dict(raw, inputs=[x, weight, dict(bias, dtype="float16")]),
+      dict(raw, outputs=[dict(out, dtype="float16")]),
+      dict(raw, outputs=[dict(out, shape=[4, 2, 5])]),
+      dict(
+        raw,
+        inputs=[dict(t, dtype="int32") for t in (x, weight, bias)],
+        outputs=[dict(out, dtype="int32")],
+      ),
+      *({k: v for k, v in raw.items() if k != field} for field in ("attrs", "flops")),
+    ],
+  )
+
+
+@pytest.mark.parametrize("tokens,prefix,batch", [(8, 0, 2), (1, 13, 1)])
+def test_qwen2_linear_bias_matches_cpu_and_full_depth(tokens, prefix, batch):
+  from transformers import Qwen2Config, Qwen2ForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  config = Qwen2Config(
+    vocab_size=128,
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=3,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    dtype="float32",
+  )
+  observed = []
+
+  def check_projection(layer, inputs, output):
+    (x,) = inputs
+    torch.testing.assert_close(output, (x @ layer.weight.T) + layer.bias)
+    observed.append(output.numel())
+
+  with torch.no_grad():
+    model = Qwen2ForCausalLM(config).eval()
+    past = None
+    if prefix:
+      past = model(torch.zeros(batch, prefix, dtype=torch.long), use_cache=True).cache
+    for module in model.modules():
+      if isinstance(module, torch.nn.Linear) and module.bias is not None:
+        module.register_forward_hook(check_projection)
+    model(torch.zeros(batch, tokens, dtype=torch.long), cache=past, use_cache=True)
+  expected = batch * tokens * 3 * (64 + 32 + 32)
+  assert len(observed) == 9 and sum(observed) == expected
+  folded, full = (
+    trace_model(
+      config,
+      mode="decode" if prefix else "prefill",
+      batch_size=batch,
+      seq_len=tokens,
+      cache_len=prefix,
+      enrich=False,
+      fold_layers=fold,
+    )
+    for fold in (True, False)
+  )
+  for graph, count in ((folded, 3), (full, 9)):
+    report = verify.operator_work(graph)
+    biases = [r for r in report["rows"] if r["op"] == "nn.Linear"]
+    assert len(biases) == count
+    assert sum(r["traced_flops"] for r in biases) == expected * count // 9
+    assert sum(r["expanded_flops"] for r in biases) == expected
+  assert (
+    verify.operator_work(folded)["expanded_subtotal"]
+    == verify.operator_work(full)["traced_subtotal"]
+  )
+  assert verify.sdpa_work(folded)["expanded"] == verify.sdpa_work(full)["traced"]
+  assert folded.summary.full_flops == full.summary.traced_flops

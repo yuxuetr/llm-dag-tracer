@@ -799,3 +799,49 @@ def test_qwen2_linear_bias_matches_cpu_and_full_depth(tokens, prefix, batch):
   )
   assert verify.sdpa_work(folded)["expanded"] == verify.sdpa_work(full)["traced"]
   assert folded.summary.full_flops == full.summary.traced_flops
+
+
+@pytest.mark.parametrize("granularity", ["module", "aten"])
+@pytest.mark.parametrize("groups,stride,dilation", [(1, 1, 1), (2, 2, 1), (4, 1, 2)])
+def test_conv1d_bias_and_matrix_are_separate(granularity, groups, stride, dilation):
+  layer = torch.nn.Conv1d(4, 8, 3, groups=groups, padding=2, stride=stride, dilation=dilation)
+  net = torch.nn.Sequential(layer)
+  x = torch.arange(2 * 4 * 9, dtype=torch.float32).reshape(2, 4, 9) / 32
+  no_bias = torch.nn.functional.conv1d(x, layer.weight, None, stride, 2, dilation, groups)
+  assert layer.bias is not None
+  torch.testing.assert_close(net(x), no_bias + layer.bias[None, :, None])
+  graph = trace_nn_module(net.to("meta"), (x.to("meta"),), model_id="conv", granularity=granularity)
+  node = next(n for n in graph.nodes if n.kind == "op")
+  assert node.op == ("nn.Conv1d" if granularity == "module" else "aten.conv1d.default")
+  additions = no_bias.numel()
+  assert graph.summary.full_flops == node.flops == 2 * (4 // groups) * 3 * additions
+  node.repeat_count = 3
+  before = graph.model_dump_json()
+  work = verify.operator_work(graph)
+  assert work["traced_subtotal"] == additions
+  assert work["expanded_subtotal"] == 3 * additions
+  assert graph.model_dump_json() == before and not verify.elementwise_flops(graph)["rows"]
+  raw = node.model_dump()
+  inputs = raw["inputs"]
+  out = raw["outputs"][0]
+  attrs = raw["attrs"]
+  assert_unknown(
+    graph,
+    [
+      dict(raw, flops=0),
+      dict(raw, flops=node.flops + additions),
+      dict(raw, inputs=[*inputs[:2], dict(inputs[2], shape=[1, 8])]),
+      dict(raw, inputs=[*inputs[:2], dict(inputs[2], dtype="float16")]),
+      dict(raw, attrs=dict(attrs, collapsed_ops="aten.conv1d.default, aten.relu.default")),
+      dict(raw, attrs=dict(attrs, arg_6="3")),
+      dict(raw, attrs=dict(attrs, arg_6="true")),
+      dict(raw, attrs=dict(attrs, arg_3="[0]")),
+      dict(raw, attrs=dict(attrs, arg_5="[1,2]")),
+      dict(raw, attrs=dict(attrs, arg_4="[-1]")),
+      dict(raw, outputs=[dict(out, shape=[2, 8, 99])]),
+    ],
+  )
+  if groups > 1:
+    assert_unknown(graph, [dict(raw, attrs={k: v for k, v in attrs.items() if k != "arg_6"})])
+  node.inputs.pop()
+  assert not verify.operator_work(graph)["rows"]

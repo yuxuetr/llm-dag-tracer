@@ -10,6 +10,8 @@ from llm_dag_tracer.schema import OpNode, normalize_dtype, read_json_unique
 
 ELEMENTWISE = {"aten.add.Tensor", "aten.mul.Tensor"}
 LINEAR = {"nn.Linear", "aten.linear.default"}
+CONV1D = {"nn.Conv1d", "aten.conv1d.default"}
+BIASED = LINEAR | CONV1D
 BINARY = {
   "aten.add.Tensor": torch.add,
   "aten.mul.Tensor": torch.mul,
@@ -262,12 +264,41 @@ def sdpa(node: OpNode) -> dict:
   return {"status": "match", "traced": work}
 
 
+def _conv1d(
+  x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, attrs: dict[str, str]
+) -> torch.Tensor:
+  def axis(index: int, default: str) -> int:
+    value = read_json_unique(attrs.pop(f"arg_{index}", default))
+    if not isinstance(value, list) or len(value) != 1 or type(value[0]) is not int:
+      raise ValueError("expected one explicit convolution axis")
+    return value[0]
+
+  stride, padding, dilation = axis(3, "[1]"), axis(4, "[0]"), axis(5, "[1]")
+  groups = read_json_unique(attrs.pop("arg_6", "1"))
+  if (
+    type(groups) is not int
+    or groups < 1
+    or stride < 1
+    or padding < 0
+    or dilation < 1
+    or x.ndim != 3
+    or weight.ndim != 3
+    or bias.shape != weight.shape[:1]
+    or min(*x.shape, *weight.shape) <= 0
+    or x.size(1) != groups * weight.size(1)
+    or weight.size(0) % groups
+    or x.size(2) + 2 * padding <= dilation * (weight.size(2) - 1)
+  ):
+    raise ValueError("invalid Conv1d geometry")
+  return torch.nn.functional.conv1d(x, weight, bias, stride, padding, dilation, groups)
+
+
 def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
   """Return scalar FLOPs and other work by unit, or a reason to omit the node."""
   # GraphIR defaults an omitted legacy counter to zero.
   if "flops" not in node.model_fields_set or node.flops < 0:
     return "missing_or_invalid_counter"
-  if node.flops and node.op not in LINEAR:
+  if node.flops and node.op not in BIASED:
     return "already_counted"
   if node.repeat_count is None or node.repeat_count <= 0:
     return "missing_or_invalid_repeat"
@@ -293,12 +324,14 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
         return "invalid_scalar"
       if type(scalar) not in (int, float):
         return "invalid_scalar"
-  elif node.op in LINEAR:
+  elif node.op in BIASED:
     if len(node.inputs) != 3:
       return "invalid_arity"
     if node.op == "nn.Linear" and attrs.pop("aten_op", None) != "aten.linear.default":
       return "unsupported_attributes"
-    if attrs:
+    if node.op == "nn.Conv1d" and attrs.pop("aten_op", None) != "aten.conv1d.default":
+      return "unsupported_attributes"
+    if node.op in LINEAR and attrs:
       return "unsupported_attributes"
   elif node.op == "aten.layer_norm.default":
     if len(node.inputs) == 2:
@@ -338,21 +371,24 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
       value, other = 0, {node.op.split(".")[1]: result.numel()}
     elif not operands[0].is_floating_point():
       return "unsupported_dtype"
-    elif node.op in LINEAR:
+    elif node.op in BIASED:
       x, weight, bias = operands
       if x.dtype != weight.dtype or x.dtype != bias.dtype:
         return "unsupported_dtype"
-      if (
+      if node.op in CONV1D:
+        result = _conv1d(x, weight, bias, attrs)
+      elif (
         not x.ndim
         or weight.ndim != 2
         or bias.shape != weight.shape[:1]
         or x.shape[-1] != weight.shape[1]
       ):
         return "invalid_operands"
-      result = torch.nn.functional.linear(x, weight, bias)
+      else:
+        result = torch.nn.functional.linear(x, weight, bias)
       value = result.numel()
       # Accept only a positive matrix-only counter. A fused total could include the bias.
-      if not node.flops or node.flops != 2 * x.size(-1) * value:
+      if not node.flops or node.flops != 2 * math.prod(weight.shape[1:]) * value:
         return "matrix_flops"
     elif node.op == "aten.layer_norm.default":
       result, value, other = _layer_norm(operands, attrs)

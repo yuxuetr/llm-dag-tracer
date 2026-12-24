@@ -376,7 +376,7 @@ and [two-build replay](calibration/verification.md#elementwise-flops).
 Use `--with-operator-work` in the command above to write
 `operator_work.json`. This report checks explicit subtraction and true
 division, reductions, normalization, activations and special functions.
-For linear projections with a verified matrix-only counter and a bias
+For linear projections and Conv1d with a verified matrix-only counter and a bias
 vector, it counts one additional scalar addition per output element.
 It **already includes the add and multiply rows**. Adding both files'
 subtotals would count those nodes twice.

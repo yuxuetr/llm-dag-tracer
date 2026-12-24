@@ -773,6 +773,20 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       assert node.outputs[0].shape == shape[:-1] + bias.shape
       assert node.flops == 2 * n * bias.shape[0]
       value = math.prod(shape[:-1]) * bias.shape[0]
+    elif op in ("nn.Conv1d", "aten.conv1d.default") and len(node.inputs) == 3:
+      _, weight, bias = node.inputs
+      channels, width, kernel = weight.shape
+      batch, inputs, length = shape
+      stride, pad, dilation = [
+        json.loads(node.attrs.get(f"arg_{k}", d))[0]
+        for k, d in [(3, "[1]"), (4, "[0]"), (5, "[1]")]
+      ]
+      groups = int(node.attrs.get("arg_6", "1"))
+      assert width * groups == inputs and channels % groups == 0 and bias.shape == [channels]
+      steps = (length + 2 * pad - dilation * (kernel - 1) - 1) // stride + 1
+      assert node.outputs[0].shape == [batch, channels, steps]
+      value = batch * channels * steps
+      assert node.flops == 2 * value * width * kernel
     elif op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.div.Tensor"):
       value = math.prod(node.outputs[0].shape)
     elif op == "aten.sum.dim_IntList":
@@ -829,6 +843,8 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     assert repeat and repeat > 0
     if op in ("nn.Linear", "aten.linear.default"):
       counts["work_linear_bias"] += value * repeat
+    elif op in ("nn.Conv1d", "aten.conv1d.default"):
+      counts["work_conv1d_bias"] += value * repeat
     else:
       assert node.flops == 0
     (out,) = node.outputs

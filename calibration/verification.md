@@ -4919,3 +4919,34 @@ checkpoint counts.
 
 The 70 xLSTM and OpenELM tests passed in each environment. Ruff
 and both Pyright runs passed.
+
+### T341 acceptance
+
+P108 retains 171 ATen and four module Conv1d bias candidates with
+71,771,392 expanded outputs. Count one addition per floating output
+only after validating input axes, groups, stride, padding, dilation,
+bias width and the existing matrix-only counter. Compare CPU convolutions
+with and without bias and check an independent length formula over
+saved graphs. Keep unrecognized layouts, collapsed work, an implicit
+group count inconsistent with the weights and an already fused
+counter outside the subtotal.
+
+### T341 results
+
+The six real CPU cases compared grouped, depthwise and regular
+convolutions to a bias-free convolution followed by broadcast addition
+at module and ATen granularities. Two batches of nine positions and
+eight output channels used stride one or two and dilation one or two.
+All six formerly returned zero bias work. Shape, group, attribute,
+dtype, repeat and counter mutations are now rejected. Removing the
+bias omits the row. Both builds passed the 43 operator tests and Ruff
+and Pyright.
+
+Run the P108 saved graphs through `tests/operator_gaps.py` and compare
+each Conv1d length with
+`1 + (length + 2*padding - 1 - dilation*(kernel-1)) // stride`.
+All 175 biased convolutions matched output shapes and recorded
+matrix work. Both 179-path audits added 71,771,392 scalar additions.
+Of these, 11,925,504 belong to the original 41 paths checked by
+`check_operator_work`. Matrix, SDPA, special functions, report digests
+and path counts stayed fixed. Four addmm candidates remain uncounted.

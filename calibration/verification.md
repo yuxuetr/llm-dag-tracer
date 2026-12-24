@@ -5395,3 +5395,20 @@ model passes repeated inventory checks. Both builds passed 33 cohort
 tests, including one-element transfers, all nine omissions and a changed
 tie flag on dense, MoE and alternating convolution/attention controls.
 Ruff and Pyright passed.
+
+### T350 results
+
+Both builds initially failed 20 controls. On a six-token eager CPU
+forward, Qwen2 and Qwen3 with a three-token window starting at layer 1
+expose six positions to the final query in layer 0 and three in layer 1.
+Qwen3 MoE exposes three in both, even with a supplied
+`max_window_layers=1`. Llama exposes six in both. The generic fallback
+had mislabeled Qwen3 MoE and Llama. Check every mask entry, including
+disabled, null and omitted windows. Reject a sliding Qwen layer without
+a positive window and conflicting schedules ignored by the forward.
+
+Compared all 69 saved stacks with full official modules in both builds.
+Verified 340 Qwen2, 196 Qwen3, 252 Qwen3 MoE and 158 Llama labels.
+The running total is 2,115/2,770, with 655 unknown. The config and
+cohort suites passed 289 tests per build, then the 24 focused tests,
+Ruff and Pyright passed on the final change.

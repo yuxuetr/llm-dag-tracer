@@ -230,6 +230,19 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
     ):
       # The eager CPU mask controls exercise this branch with and without a window.
       expected = "sliding_attention" if attn.config.sliding_window is not None else "full_attention"
+    elif attn is not None and kind in ("Qwen2Attention", "Qwen3Attention", "Qwen3MoeAttention"):
+      window = attn.sliding_window
+      if window is not None and (type(window) is not int or window <= 0):
+        raise ValueError(f"layer {i}: invalid sliding window")
+      expected = "sliding_attention" if window is not None else "full_attention"
+      if (
+        kind == "Qwen3MoeAttention" or window is not None
+      ) and window != attn.config.sliding_window:
+        raise ValueError(f"layer {i}: inconsistent stack window")
+      if kind != "Qwen3MoeAttention" and (
+        attn.layer_type != expected or attn.config.layer_types[attn.layer_idx] != expected
+      ):
+        raise ValueError(f"layer {i}: inconsistent mask selector")
     elif attn is not None and kind == "Olmo3Attention":
       expected = attn.attention_type
     elif (
@@ -237,6 +250,7 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
       in (
         "Lfm2Attention",
         "Lfm2MoeAttention",
+        "LlamaAttention",
         "Qwen3NextAttention",
         "BambaAttention",
         "GraniteMoeHybridAttention",

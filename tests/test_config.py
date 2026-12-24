@@ -1420,7 +1420,7 @@ def test_rwkv_recurrent_attention_preserves_first_layer_group():
   assert [m.original_layer_indices for m in plan.mappings] == [[0], [1, 2, 3]]
 
 
-@pytest.mark.parametrize("family", ["rwkv", "starcoder2", "phi3", "mixtral"])
+@pytest.mark.parametrize("family", ["rwkv", "starcoder2", "phi3", "mixtral", "llama", "qwen3_moe"])
 def test_unconsumed_layer_types_cannot_override_official_attention(family):
   from llm_dag_tracer.meta_loader import plan_layer_folding
 

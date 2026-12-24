@@ -915,6 +915,82 @@ def test_full_layer_structure_and_late_mutations(family, folded):
     verify.layer_structure(model, graph)
 
 
+def check_causal_masks(cfg, windows):
+  import torch
+  from generative_cohort import layer_semantics
+  from transformers import AutoModel
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  model = AutoModel.from_config(cfg, attn_implementation="eager").eval()
+  masks = []
+
+  def record(module, args, kwargs):
+    masks.append(kwargs["attention_mask"][0, 0] == 0)
+
+  for block in model.layers:
+    block.self_attn.register_forward_pre_hook(record, with_kwargs=True)
+  with torch.no_grad():
+    model(torch.tensor([[1, 2, 3, 4, 5, 6]]), use_cache=False)
+  positions = torch.arange(6)
+  distance = positions[:, None] - positions
+  labels = []
+  for mask, window in zip(masks, windows, strict=True):
+    assert torch.equal(mask, (distance >= 0) & (distance < (window or 6)))
+    labels.append("sliding_attention" if window else "full_attention")
+  rows = [{"index": i, "type": label} for i, label in enumerate(labels)]
+  for fold in (True, False):
+    _, plan = plan_layer_folding(cfg, fold)
+    for group in plan.mappings:
+      for i in group.original_layer_indices:
+        assert group.archetype.split("|")[0] == labels[i]
+  assert layer_semantics(model.layers, rows)["verified"] == len(rows)
+  for wrong in (None, "full_attention" if windows[-1] else "sliding_attention"):
+    rows[-1]["type"] = wrong
+    with pytest.raises(ValueError, match=f"layer {len(rows) - 1}"):
+      layer_semantics(model.layers, rows)
+
+
+@pytest.mark.parametrize("family", ["qwen2", "qwen3", "qwen3_moe", "llama"])
+@pytest.mark.parametrize("enabled,window", [(True, 3), (False, 3), (True, None), (None, None)])
+def test_qwen_and_llama_mask_dispatch(family, enabled, window):
+  from transformers import AutoConfig
+
+  options = (
+    {}
+    if enabled is None
+    else {"use_sliding_window": enabled, "sliding_window": window, "max_window_layers": 1}
+  )
+  if family == "qwen3_moe":
+    options.update(num_experts=4, num_experts_per_tok=2, moe_intermediate_size=16)
+  cfg = AutoConfig.for_model(
+    family,
+    vocab_size=64,
+    hidden_size=32,
+    intermediate_size=64,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=8,
+    num_hidden_layers=2,
+    **options,
+  )
+  active = window if enabled and family != "llama" else None
+  check_causal_masks(cfg, [active if family == "qwen3_moe" else None, active])
+
+
+@pytest.mark.parametrize("family", ["qwen2", "qwen3"])
+def test_qwen_sliding_label_requires_a_window(family):
+  from transformers import AutoConfig
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = AutoConfig.for_model(family, num_hidden_layers=2, use_sliding_window=False)
+  cfg.layer_types = ["full_attention", "sliding_attention"]
+  for fold in (True, False):
+    with pytest.raises(ValueError, match="sliding_window"):
+      plan_layer_folding(cfg, fold)
+
+
 def test_layer_labels_are_scored_only_with_independent_module_evidence():
   import torch
   import transformers as tf

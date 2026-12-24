@@ -1353,7 +1353,8 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
     raise ValueError("num_experts_per_tok exceeds the selected groups' capacity.")
 
 
-_UNIFORM_WINDOW_FAMILIES = ("mistral", "mixtral", "phi3", "starcoder2")
+_UNIFORM_WINDOW_FAMILIES = ("mistral", "mixtral", "phi3", "starcoder2", "qwen3_moe")
+_FULL_ATTENTION_FAMILIES = ("llama",)
 
 
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
@@ -1364,8 +1365,20 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
   if model_type == "rwkv":
     # Every block uses recurrent WKV. Only the first has an extra pre_ln.
     return "linear_attention_layer0" if idx == 0 else "linear_attention"
+  if model_type in _FULL_ATTENTION_FAMILIES:
+    return "full_attention"
+  if model_type in ("qwen2", "qwen3"):
+    # The decoder dispatches per layer. A sliding layer needs an effective window.
+    kind = config.layer_types[idx]
+    if kind == "full_attention":
+      return kind
+    if kind != "sliding_attention":
+      raise ValueError(f"Invalid {model_type} layer_types[{idx}]={kind!r}")
+    if type(config.sliding_window) is not int or config.sliding_window <= 0:
+      raise ValueError(f"Invalid {model_type} sliding_window for layer {idx}")
+    return kind
   if model_type in _UNIFORM_WINDOW_FAMILIES:
-    # These decoders select one mask for the whole stack, without a use_sliding_window flag.
+    # These decoders select one mask for the whole stack from the effective window.
     window = getattr(config, "sliding_window", None)
     if window is not None and (type(window) is not int or window <= 0):
       raise ValueError(f"Invalid {model_type} sliding_window={window!r}")
@@ -1622,7 +1635,7 @@ def plan_layer_folding(
     # override the observed per-layer label in the evidence export.
     if (
       schedule is not None
-      and config.model_type in (*_UNIFORM_WINDOW_FAMILIES, "rwkv")
+      and config.model_type in (*_UNIFORM_WINDOW_FAMILIES, *_FULL_ATTENTION_FAMILIES, "rwkv")
       and (
         not isinstance(schedule, (list, tuple))
         or any(label != _layer_attn_kind(config, i) for i, label in enumerate(schedule))

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**2/25 tasks complete** (T346–T370). Check ownership and reject
+**3/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1658,9 +1658,9 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P114 — Verify all nine parameter categories
 
-**Progress** — **0/2 engine tasks complete** (T348–T349). **P0**
+**Progress** — **1/2 engine tasks complete** (T348–T349). **P0**
 
-- [ ] **T348** *(TODO)* T347. Compare the nine categories with the full official meta inventory independently of the exporter. Cover shared and untied heads, Phi-1.5 bias, normalization, buffers and residual ownership. Report unverifiable categories explicitly.
+- [x] **T348** *(DONE)* T347. Compare the nine categories with the full official meta inventory independently of the exporter. Cover shared and untied heads, Phi-1.5 bias, normalization, buffers and residual ownership. Report unverifiable categories explicitly. — All 621 category values per build matched, including the Phi-1.5 output bias. [T348](calibration/verification.md#t348-results).
 - [ ] **T349** *(TODO)* T348. Reproduce the DeepSeek-V3 million-parameter FFN-to-attention transfer in both graph modes and reject it after export. Retain the router control and test equal-total transfers, omissions and alias changes across dense, MoE and hybrid models.
 
 ## P115 — Verify attention semantics and logical layers

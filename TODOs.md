@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T318**. Verify new architectures from papers, first-party code
+with **T319**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1482,9 +1482,9 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P99 — Verify xLSTM-7b recurrent state
 
-**Progress** — **0/2 engine tasks complete** (T318–T319). **P1**
+**Progress** — **1/2 engine tasks complete** (T318–T319). **P1**
 
-- [ ] **T318** *(TODO)* T303. Compare the [xLSTM 7B paper][xlstm-paper], [NX-AI code][xlstm-src] and [checkpoint config][xlstm-config]. Resolve 32 blocks, head widths, gates, FFN rounding and weight layout. Record chunk, sequence and step kernels separately. Reproduce rejection on both native-only builds. Check an available compatible backend without rewriting the pinned Triton settings.
+- [x] **T318** *(DONE)* T303. Compare the [xLSTM 7B paper][xlstm-paper], [NX-AI code][xlstm-src] and [checkpoint config][xlstm-config]. Resolve 32 blocks, head widths, gates, FFN rounding and weight layout. Record chunk, sequence and step kernels separately. Reproduce rejection on both native-only builds. Check an available compatible backend without rewriting the pinned Triton settings. — Both builds rejected all three Triton literals independently. The native control matched 483 FP32 tensors and 6,865,424,896 parameters across six shards. See [T318](calibration/verification.md#t318-results).
 - [ ] **T319** *(TODO)* T318. Verify full versus folded projection counts and the recurrent state shapes, dtypes and bytes. Compare a short sequence with one-token steps around the 64-token chunk boundary. Reject a missing state or a growing KV estimate. Label alternate-kernel observations separately from the requested backend.
 
 ## P100 — Preserve OpenELM-270M per-layer dimensions

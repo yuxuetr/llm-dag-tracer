@@ -79,5 +79,13 @@
       "model-00005-of-00006.safetensors": "00ea0e04f0f1b5d00939a22e68f5b1edddce86defb4bf6406ebe9a920a5a1301",
       "model-00006-of-00006.safetensors": "804b48417252732a17308c166d6d476f7728331cd9bbf2351e87bde3252771be"
     }
+  },
+  "Qwen/Qwen2.5-3B": {
+    "revision": "3aab1f1954e9cc14eb9509a215f9e5ca08227a9b",
+    "sha256": "bc8aaa0c87d4335177e01c765f1de0db81661c67c1a72fbfb0d521b09f5ddc56",
+    "shards": {
+      "model-00001-of-00002.safetensors": "b89eb10a7002683fcdf32b60271e6fc22018c0d4b91a4350371dc16d66379008",
+      "model-00002-of-00002.safetensors": "2446fadee67c4b309928ad4c1aa847f71bee1875f8b8253bbbf84c6f33b3e11a"
+    }
   }
 }

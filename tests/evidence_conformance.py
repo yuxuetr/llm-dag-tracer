@@ -1072,10 +1072,10 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
 def check_sharded_pairs(binary: Path, output: Path) -> None:
   from generative_cohort import check_inventory
   from test_phimoe import phi_pair
-  from test_sharded_headers import BAMBA, QWEN, full_inventory, ocr_interfaces, unpack_pair
+  from test_sharded_headers import PAIRED, QWEN, full_inventory, ocr_interfaces, unpack_pair
 
   modes = ("prefill", "decode")
-  for repo in (QWEN, BAMBA):
+  for repo in PAIRED:
     with TemporaryDirectory() as tmp, chdir(tmp):
       raw, index, lock = unpack_pair(Path(tmp), repo)
       model, tensors = full_inventory(index, repo)

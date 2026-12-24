@@ -5542,3 +5542,25 @@ Tied and untied heads agree folded and unfolded. Missing selections,
 invalid IDs, duplicate experts within a token and a wrong embedding
 convention fail. Both builds passed the 66 selected cohort and config
 tests, Ruff and targeted Pyright.
+
+### T357 results
+
+The [Qwen2.5-3B index](https://huggingface.co/Qwen/Qwen2.5-3B/blob/3aab1f1954e9cc14eb9509a215f9e5ca08227a9b/model.safetensors.index.json)
+and two [pinned header digests](../tests/fixtures/headers/pins.json)
+accompany the original raw configuration. Each shard used two exact
+HTTP 206 ranges for the eight-byte length and JSON header. The final
+offset agreed with the reported file size. No tensor data was requested.
+
+The full official model ties the input and output objects. Direct coverage
+has 435 names. The archive has 434 BF16 tensors, 3,085,938,688 unique
+parameters and 6,171,877,376 bytes. The old one-to-one comparison rejected
+this valid layout. The [paired audit](../tests/checkpoint_cohort.py)
+requires both alias directions and only the stored embedding table here.
+Missing shards, a changed revision, a false second table, a changed dtype
+and one-sided sharing fail.
+
+Both builds passed 55 checkpoint tests, Ruff and targeted Pyright.
+The paired replay and saved graph audit from T331 and T332 now cover
+three of the 69 public captures. Both modes pass complete archived
+coverage for Qwen2.5-3B. Removing just its archive entry reproduces
+the P112 audit, including all 138 native `absent` observations.

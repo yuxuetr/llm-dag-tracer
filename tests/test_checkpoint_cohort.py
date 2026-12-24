@@ -38,6 +38,31 @@ def capture():
   }
 
 
+def test_dense_storage_reconciles_both_sides_of_omitted_alias(tmp_path):
+  import json
+
+  from checkpoint_cohort import reconcile_layout
+  from test_sharded_headers import DENSE, full_inventory, unpack_pair
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.repo_probe import read_indexed_safetensors
+
+  raw, index, lock = unpack_pair(tmp_path, DENSE)
+  _, lock["header"]["tensors"] = full_inventory(index, DENSE)
+  inventory = verify._pinned_inventory(index, lock, "text")
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8)
+  cfg = json.loads(raw)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  assert coverage["verified"] == 435
+  assert reconcile_layout(graph, cfg, archive, coverage, inventory) == {}
+  embedding = next(w for w in graph.weights if w.fqn == "model.embed_tokens.weight")
+  embedding.tied_aliases = []
+  with pytest.raises(ValueError, match="alias"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+
+
 def test_capture_preserves_each_mode(capture):
   from checkpoint_cohort import check_capture
 

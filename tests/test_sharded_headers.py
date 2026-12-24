@@ -17,6 +17,8 @@ from llm_dag_tracer.repo_probe import read_indexed_safetensors
 HEADERS = Path(__file__).parent / "fixtures/headers"
 QWEN = "Qwen/Qwen3-30B-A3B"
 BAMBA = "ibm-ai-platform/Bamba-9B"
+DENSE = "Qwen/Qwen2.5-3B"
+PAIRED = (QWEN, BAMBA, DENSE)
 OCR = "deepseek-ai/DeepSeek-OCR"
 
 
@@ -59,6 +61,11 @@ def full_inventory(index: Path, repo: str):
   assert all(p.is_meta for p in model.parameters())
   if repo == QWEN:
     return model, verify.qwen3_moe_inventory(model)
+  if repo == DENSE:
+    assert type(model).__name__ == "Qwen2ForCausalLM" and cfg.dtype == torch.bfloat16
+    assert cfg.tie_word_embeddings and model.lm_head.weight is model.model.embed_tokens.weight
+    # The output head aliases the input table and has no separate storage entry.
+    return model, {k: [list(p.shape), "BF16"] for k, p in model.named_parameters()}
   assert repo == BAMBA and type(model).__name__ == "BambaForCausalLM"
   # Bamba does not declare a dtype. Test the archived FP16 storage hypothesis.
   return model, {k: [list(p.shape), "F16"] for k, p in model.named_parameters()}
@@ -101,6 +108,36 @@ def test_paired_full_inventory(tmp_path, repo, shards, count, unique):
   if repo == BAMBA:
     with pytest.raises(ValueError, match="Qwen3MoeForCausalLM"):
       verify.qwen3_moe_inventory(model)
+
+
+def test_tied_dense_header_omits_only_the_output_alias(tmp_path):
+  repo = DENSE
+  _, index, lock = unpack_pair(tmp_path, repo)
+  model, tensors = full_inventory(index, repo)
+  assert model.lm_head.weight is model.model.embed_tokens.weight
+  assert dict(model.named_parameters(remove_duplicate=False)).keys() - tensors.keys() == {
+    "lm_head.weight"
+  }
+  spec = lock["header"]
+  spec["tensors"] = tensors
+  result = verify._pinned_inventory(index, lock, "text")
+  assert result["issues"] == {} and result["shards"] == 2
+  assert result["matched"] == 434
+  assert result["unique_params"] == 3_085_938_688
+  assert result["storage_bytes"] == result["unique_params"] * 2
+  key = "model.embed_tokens.weight"
+  tensors["lm_head.weight"] = tensors[key]
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {"lm_head.weight": ["missing"]}
+  del tensors["lm_head.weight"]
+  tensors[key][1] = "F16"
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {key: ["dtype"]}
+  wrong = dict(lock, revision="0" * 40)
+  with pytest.raises(ValueError, match="header revision"):
+    verify._pinned_inventory(index, wrong, "text")
+  last = max(spec["shards"])
+  (index.parent / last).rename(index.parent / "absent")
+  with pytest.raises(ValueError, match="missing shard"):
+    verify._pinned_inventory(index, lock, "text")
 
 
 def ocr_interfaces(directory):

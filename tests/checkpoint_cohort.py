@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from evidence_mutations import unavailable_pins
 from generative_cohort import check_inventory, load_pins
 from operator_gaps import replay
-from test_sharded_headers import BAMBA, QWEN, full_inventory, unpack_pair
+from test_sharded_headers import PAIRED, full_inventory, unpack_pair
 
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.repo_probe import audit_safetensors_against_ir, read_indexed_safetensors
@@ -92,6 +92,18 @@ def reconcile_layout(
   graph: GraphIR, config: dict, archive, coverage: dict, inventory: dict
 ) -> dict:
   """Recompute the direct audit before accounting for any converted names."""
+  # Count the stored embedding once when the output projection is tied.
+  omitted = 0
+  if config.get("tie_word_embeddings") is True:
+    table, head = "model.embed_tokens.weight", "lm_head.weight"
+    aliases = {w.fqn: w.tied_aliases for w in graph.weights if w.tied_aliases}
+    if (
+      aliases != {table: [head], head: [table]}
+      or table not in archive.tensors
+      or head in archive.tensors
+    ):
+      raise ValueError("expected a reciprocal embedding alias and only one stored table")
+    omitted = 1
   direct = audit_safetensors_against_ir(archive, graph.model_copy(deep=True))
   if direct.coverage is None or direct.coverage.model_dump() != coverage:
     raise ValueError("archived direct coverage differs from capture")
@@ -100,12 +112,11 @@ def reconcile_layout(
   converted = {}
   if config["model_type"] == "qwen3_moe":
     converted = verify.qwen3_moe_layout(graph, config, archive.tensors)
-  # Both pinned releases store the non-expert parameters one-to-one.
   direct_bytes = sum(v.nbytes for k, v in archive.tensors.items() if ".experts." not in k)
   if (
     coverage["unverified_layout"] != converted.get("banks", 0)
     or coverage["verified"] + converted.get("banks", 0) != coverage["expected"]
-    or coverage["verified"] + converted.get("matrices", 0) != inventory["matched"]
+    or coverage["verified"] - omitted + converted.get("matrices", 0) != inventory["matched"]
     or coverage["verified_params"] + converted.get("elements", 0) != inventory["unique_params"]
     or direct_bytes + converted.get("storage_bytes", 0) != inventory["storage_bytes"]
   ):
@@ -197,7 +208,7 @@ def audit(
       for mode, status in states.items():
         counts[mode][status] += 1
       rows[pin["repo"]] = {"identity": doc["identity"], "native": states}
-      if paired is not None and pin["repo"] in (QWEN, BAMBA):
+      if paired is not None and pin["repo"] in PAIRED:
         name = pin["repo"].split("/")[-1].lower()
         archived = validated(binary, paired / f"{name}.json")
         saved = [g for _, g in replay(binary, graphs, [path])] if graphs is not None else None

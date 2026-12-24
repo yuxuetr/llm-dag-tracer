@@ -6566,3 +6566,19 @@ and a truncated late Q weight. The broadcast control initially passed
 until the product input widths were compared. The lock uses a second
 type_as input where the checkout uses a dtype cast. Both passed 19
 selected tests, Ruff and focused Pyright.
+
+### T384 results
+
+Both new controls returned no score at T383. Both builds now verify
+13 unfolded Zamba-7B-v1 calls per mode with 16 heads of width 464.
+The 3,712-wide state precedes the original embedding, giving 7,424
+inputs to each shared projection. The export lifts layer 73's weights
+for every call. Each role has one full-model parameter object and 13
+graph names. The history owners are still the 13 distinct call indices.
+
+Tests changed a shared parameter, tied different roles, removed an
+alias, reordered inputs and substituted an earlier query or cache.
+An isolated swap of two same-kind unfolded mappings initially passed
+the geometry check. Requiring the original index on each unfolded
+call caught it. Both builds passed 23 focused cases, Ruff and focused
+Pyright.

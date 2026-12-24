@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 
-from .schema import GraphIR, OpNode
+from .schema import GraphIR, OpNode, WeightSpec
 
 # Only these effective layer types run SDPA in their respective mixed stacks.
 HYBRID_ATTENTION_TYPES = {
@@ -45,6 +45,8 @@ def attention_module(family: str) -> str:
     return "self_attention"
   if family == "nemotron_h":
     return "mixer"
+  if family == "zamba":
+    return "shared_transf.self_attn"
   return "self_attn"
 
 
@@ -54,6 +56,16 @@ def attention_output_name(family: str) -> str:
   if family in ("lfm2", "lfm2_moe"):
     return "out_proj"
   return "o_proj"
+
+
+def weight_at_call(weight: WeightSpec, namespace: str) -> str:
+  # Export can lift the last shared projection for every Zamba call.
+  if weight.tied_aliases and namespace.endswith("/shared_transf/self_attn"):
+    prefix = namespace.replace("/", ".") + "."
+    for alias in weight.tied_aliases:
+      if alias.startswith(prefix):
+        return alias
+  return weight.fqn
 
 
 def _status(results: Iterable[bool | None]) -> str:
@@ -71,7 +83,10 @@ class _Paths:
     self.nodes = {n.id: n for n in graph.nodes}
     weights = {w.id: w for w in graph.weights}
     self.by_weight = {
-      weights[t.weight_id].fqn: n for n in graph.nodes for t in n.inputs if t.weight_id in weights
+      weight_at_call(weights[t.weight_id], n.namespace): n
+      for n in graph.nodes
+      for t in n.inputs
+      if t.weight_id in weights
     }
     # A tied LM head may supply the lifted weight for the embedding lookup.
     # Select the lookup by operation, even when the projection uses the same ID.
@@ -180,6 +195,37 @@ class _Paths:
     result[0] = queries[0].id
     return result
 
+  def zamba_input(self, prefix: str, projections: list[str]) -> bool:
+    sources = [self.parents(self.nodes[i]) for i in projections]
+    if len(sources[0]) != 1 or not all(p == sources[0] for p in sources):
+      return False
+    norm = sources[0][0]
+    join = self.nodes.get(self.norm_input(norm) or "")
+    hidden = self.model.hidden_size
+    if (
+      not hidden
+      or norm.namespace.replace("/", ".") != prefix.removesuffix("self_attn.") + "input_layernorm"
+      or not join
+      or join.op != "aten.concatenate.default"
+      or join.attrs != {"arg_1": "-1"}
+      or [t.shape[2:] for t in join.inputs] != [[hidden], [hidden]]
+      or [t.shape[2:] for t in join.outputs] != [[2 * hidden]]
+      or len(self.parents(join)) != 2
+    ):
+      return False
+    state, original = self.parents(join)
+    index = int(prefix.split(".")[2])
+    embedding = self.tables.get("model.embed_tokens.weight")
+    if not embedding or original != embedding:
+      return False
+    if index == 0:
+      return state == embedding
+    previous = f"model/layers.{index - 1}"
+    return state.op == "aten.add.Tensor" and state.namespace in (
+      previous,
+      previous + "/mamba_decoder",
+    )
+
   def attention(self, prefix: str, *, use_rope: bool = True) -> bool | None:
     namespace = prefix.rstrip(".")
     # FQNs use dots for both module boundaries and layer indices.
@@ -211,6 +257,8 @@ class _Paths:
       if not all(w in self.by_weight for w in weights):
         return None
       projections = [self.by_weight[w].id for w in weights]
+    if self.family == "zamba" and not self.zamba_input(prefix, projections):
+      return False
     cross = prefix.endswith("encoder_attn.")
     if cross:
       enc = {

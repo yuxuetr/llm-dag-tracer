@@ -29,6 +29,7 @@ from llm_dag_tracer.semantics import (
   attention_module,
   attention_output_name,
   check_paths,
+  weight_at_call,
 )
 
 _T5_FAMILIES = ("t5", "mt5", "umt5", "longt5")
@@ -980,6 +981,8 @@ def _hybrid_attention_owners(model, graph: GraphIR) -> dict[int, bool]:
   for i, (kind, block) in enumerate(zip(schedule, model.model.layers)):
     if family == "nemotron_h":
       present = type(block.mixer).__name__ == "NemotronHAttention"
+    elif family == "zamba":
+      present = hasattr(getattr(block, "shared_transf", None), "self_attn")
     else:
       present = getattr(block, "self_attn", None) is not None
     if (
@@ -989,7 +992,7 @@ def _hybrid_attention_owners(model, graph: GraphIR) -> dict[int, bool]:
     ):
       raise ValueError(f"layer {i}: wrong hybrid attention owner")
 
-  rotary = family != "nemotron_h"
+  rotary = family not in ("nemotron_h", "zamba")
   if family == "granitemoehybrid":
     rotary = cfg.position_embedding_type == "rope"
     if rotary != (model.model.rotary_emb is not None):
@@ -1001,6 +1004,8 @@ def _hybrid_attention_owners(model, graph: GraphIR) -> dict[int, bool]:
     indices = group.original_layer_indices
     if not indices or len(indices) != group.repeat_count:
       raise ValueError("invalid hybrid layer multiplicity")
+    if not folding.folded and indices != [group.traced_layer_idx]:
+      raise ValueError("wrong unfolded hybrid layer mapping")
     for i in indices:
       if i in seen or not 0 <= i < len(schedule) or schedule[i] != kind:
         raise ValueError(f"layer {i}: wrong hybrid schedule mapping")
@@ -1009,13 +1014,31 @@ def _hybrid_attention_owners(model, graph: GraphIR) -> dict[int, bool]:
       owners[group.traced_layer_idx] = rotary
   if len(seen) != len(schedule):
     raise ValueError("incomplete hybrid schedule")
-  expected = sorted(f"model/layers.{i}/{attention_module(family)}" for i in owners)
+  module = attention_module(family).replace(".", "/")
+  expected = sorted(f"model/layers.{i}/{module}" for i in owners)
   calls = sorted(
     n.namespace for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"
   )
   if calls != expected:
     raise ValueError("wrong hybrid SDPA owners")
   return owners
+
+
+def _check_zamba_sharing(model, graph: GraphIR, owners: dict[int, bool]) -> None:
+  if (
+    graph.layer_folding.folded or model.config.attention_hidden_size != 2 * model.config.hidden_size
+  ):
+    raise ValueError("expected unfolded Zamba calls with doubled input width")
+  weights = {w.fqn: w for w in graph.weights if w.kind == "param"}
+  params = dict(model.named_parameters(remove_duplicate=False))
+  for role in "qkvo":
+    names = {f"model.layers.{i}.shared_transf.self_attn.{role}_proj.weight" for i in owners}
+    if not names <= params.keys() or len({id(params[name]) for name in names}) != 1:
+      raise ValueError(f"expected shared Zamba {role}_proj")
+    for name in names:
+      weight = weights.get(name)
+      if weight is None or sorted(weight.tied_aliases) != sorted(names - {name}):
+        raise ValueError(f"wrong Zamba aliases for {name}")
 
 
 def attention_geometry(model, graph: GraphIR) -> str | None:
@@ -1030,11 +1053,11 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   active = HYBRID_ATTENTION_TYPES.get(family)
   rotary = {}
   if active:
-    if family == "zamba":
-      return None
     rotary = _hybrid_attention_owners(model, graph)
     if not rotary:
       return None
+    if family == "zamba":
+      _check_zamba_sharing(model, graph, rotary)
   elif not mla and family not in ("phi3", "falcon") and family not in SEPARATE_QKV_FAMILIES:
     return None
   h, n, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
@@ -1081,7 +1104,16 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     slots = {"key": (kv, width), "value": (kv, width)}
   else:
     width = v = getattr(cfg, "head_dim", None) or h // n
-    if family in ("qwen2", "qwen2_moe", "mistral", "mixtral", "lfm2", "lfm2_moe", "nemotron_h"):
+    if family in (
+      "qwen2",
+      "qwen2_moe",
+      "mistral",
+      "mixtral",
+      "lfm2",
+      "lfm2_moe",
+      "nemotron_h",
+      "zamba",
+    ):
       bias = False
     elif family == "starcoder2":
       bias = cfg.use_bias
@@ -1089,9 +1121,10 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       bias = True
     qkv_bias = cfg.qkv_bias if family == "qwen2_moe" else family == "qwen2" or bias
     q_width = 2 * width if family == "qwen3_next" else width
-    linear("q_proj", n * q_width, h, qkv_bias)
+    inputs = 2 * h if family == "zamba" else h
+    linear("q_proj", n * q_width, inputs, qkv_bias)
     for key in ("k", "v"):
-      linear(f"{key}_proj", kv * width, h, qkv_bias)
+      linear(f"{key}_proj", kv * width, inputs, qkv_bias)
     if family in ("qwen3", "qwen3_moe", "qwen3_next", "dots1"):
       shapes["q_norm.weight"] = shapes["k_norm.weight"] = (width,)
     elif family in ("olmo2", "olmo3", "olmoe"):
@@ -1120,7 +1153,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   for i, layer in enumerate(layers):
     if active and cfg.layer_types[i] != active:
       continue
-    attn = getattr(layer, attention_module(family))
+    attn = layer.get_submodule(attention_module(family))
     if falcon and (
       not attn.new_decoder_architecture
       or attn.num_heads != n
@@ -1128,7 +1161,9 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       or cfg.num_kv_heads != kv
     ):
       raise ValueError(f"layer {i}: wrong Falcon head grouping")
-    if attn.layer_idx != i or attn.num_key_value_groups != n // kv:
+    # Zamba passes the owner on each call and leaves the module's layer_idx unset.
+    owner = layer.mamba_decoder.layer_idx if family == "zamba" else attn.layer_idx
+    if owner != i or attn.num_key_value_groups != n // kv:
       raise ValueError(f"layer {i}: wrong cache owner or head grouping")
     if family == "phi3" and attn.num_key_value_heads != kv:
       raise ValueError(f"layer {i}: wrong packed KV head count")
@@ -1308,10 +1343,12 @@ def _check_sdpa_sources(
   falcon = cfg.model_type == "falcon"
   stack = "transformer/h" if falcon else "model/layers"
   module = attention_module(cfg.model_type)
+  marker_path = "/" + module.replace(".", "/")
+  shared = {w.id: w for w in graph.weights if w.tied_aliases} if cfg.model_type == "zamba" else {}
   for node in graph.nodes:
     if node.kind == "input" and node.label.startswith("past_"):
       origins[node.id] = {node.label}
-    scope, marker, tail = node.namespace.partition("/" + module)
+    scope, marker, tail = node.namespace.partition(marker_path)
     if marker and (not tail or tail.startswith("/")):
       scopes.setdefault(scope, {})[node.id] = node
   for group in graph.layer_folding.mappings:
@@ -1321,6 +1358,11 @@ def _check_sdpa_sources(
     scope = f"{stack}.{idx}"
     root = f"{scope.replace('/', '.')}.{module}."
     local = scopes.get(scope, {})
+    if shared:
+      for node in local.values():
+        for t in node.inputs:
+          if t.weight_id in shared:
+            weights[t.weight_id] = weight_at_call(shared[t.weight_id], node.namespace)
     # A flat projection and a per-head view have the same element count.
     for role, heads in (("q", n), ("k", cfg.num_key_value_heads)):
       lfm = cfg.model_type in ("lfm2", "lfm2_moe")

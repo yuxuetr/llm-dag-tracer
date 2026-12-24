@@ -1237,6 +1237,80 @@ def test_qwen3_next_gated_attention(mode):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_zamba_shared_attention_calls(mode):
+  import torch
+  from transformers import AutoModelForCausalLM, ZambaConfig
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = ZambaConfig(
+    hidden_size=64,
+    intermediate_size=128,
+    vocab_size=128,
+    num_hidden_layers=6,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    attn_layer_period=3,
+    attn_layer_offset=2,
+    mamba_d_state=8,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  assert not graph.layer_folding.folded
+  assert verify.attention_geometry(model, graph) == "mha"
+  first, last = [model.model.layers[i].shared_transf.self_attn for i in (2, 5)]
+  assert first.k_proj.weight is last.k_proj.weight
+  last.k_proj.weight = torch.nn.Parameter(first.k_proj.weight.clone())
+  with pytest.raises(ValueError, match="shared.*k_proj"):
+    verify.attention_geometry(model, graph)
+  last.k_proj.weight = first.k_proj.weight
+  original = first.k_proj.weight
+  first.k_proj.weight = last.k_proj.weight = first.q_proj.weight
+  with pytest.raises(ValueError, match="k_proj"):
+    verify.attention_geometry(model, graph)
+  first.k_proj.weight = last.k_proj.weight = original
+  q = next(w for w in graph.weights if w.fqn.endswith("shared_transf.self_attn.q_proj.weight"))
+  alias = q.tied_aliases.pop()
+  with pytest.raises(ValueError, match="alias"):
+    verify.attention_geometry(model, graph)
+  q.tied_aliases.append(alias)
+  a, b = graph.layer_folding.mappings[2], graph.layer_folding.mappings[5]
+  a.original_layer_indices, b.original_layer_indices = (
+    b.original_layer_indices,
+    a.original_layer_indices,
+  )
+  with pytest.raises(ValueError, match="mapping"):
+    verify.attention_geometry(model, graph)
+  a.original_layer_indices, b.original_layer_indices = (
+    b.original_layer_indices,
+    a.original_layer_indices,
+  )
+  joins = [n for n in graph.nodes if n.op == "aten.concatenate.default"]
+  assert len(joins) == 2
+  joins[-1].inputs.reverse()
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  joins[-1].inputs.reverse()
+  calls = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  assert len(calls) == 2
+  first_q, last_q = (call.inputs[0] for call in calls)
+  saved, last_q.source_node_id = last_q.source_node_id, first_q.source_node_id
+  with pytest.raises(ValueError, match="query|split"):
+    verify.attention_geometry(model, graph)
+  last_q.source_node_id = saved
+  if mode == "decode":
+    past = {n.label: n.id for n in graph.nodes if n.kind == "input"}
+    slot = next(t for n in graph.nodes for t in n.inputs if t.source_node_id == past["past_key_5"])
+    slot.source_node_id = past["past_key_2"]
+    with pytest.raises(ValueError, match="key"):
+      verify.attention_geometry(model, graph)
+    slot.source_node_id = past["past_key_5"]
+  assert verify.attention_geometry(model, graph) == "mha"
+
+
 def test_hybrid_attention_without_sdpa_is_unscored():
   import torch
   from transformers import AutoModelForCausalLM, Lfm2Config

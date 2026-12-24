@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**13/16 tasks complete** (T330–T345). See the
+**14/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1617,9 +1617,9 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P111 — Validate multimodal parents at multiple input sizes
 
-**Progress** — **0/2 engine tasks complete** (T343–T344). **P1**
+**Progress** — **1/2 engine tasks complete** (T343–T344). **P1**
 
-- [ ] **T343** *(TODO)* T342. Verify a pinned generative parent across two input sizes. Reconcile encoder, projector, inserted tokens and decoder geometry with independent references.
+- [x] **T343** *(DONE)* T342. Verify a pinned generative parent across two input sizes. Reconcile encoder, projector, inserted tokens and decoder geometry with independent references. — Full Qwen2.5-VL-72B meta inference matched 16, 32 and 64 image positions and 327,680 extra K/V bytes per token on both builds. See [T343](calibration/verification.md#t343-results).
 - [ ] **T344** *(TODO)* T343. Test shared parameters, task heads, missing components and changed interfaces. Preserve partial evidence and distinguish parent from child checks.
 
 ## P112 — Qualify verification depth

@@ -5,10 +5,12 @@ import json
 from pathlib import Path
 
 import pytest
+import torch
 from generative_cohort import load_pins
-from transformers import AutoConfig
+from transformers import AutoConfig, LlamaConfig
 
-from llm_dag_tracer.openelm import compare_release
+from llm_dag_tracer.meta_loader import classify_param_bucket, plan_layer_folding
+from llm_dag_tracer.openelm import _Attention, check_graph, compare_release, trace
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ROOT = FIXTURES / "upstream/openelm-270m"
@@ -130,3 +132,153 @@ def test_swapped_stored_projections():
   inv = report["inventory"]
   assert inv["issues"] == {a: ["shape"], b: ["shape"]}
   assert inv["storage_bytes"] == 1_086_108_672 and inv["unique_params"] is None
+
+
+def test_embedding_bucket():
+  assert classify_param_bucket("transformer.token_embeddings.weight") == "embedding"
+  assert classify_param_bucket("transformer.token_embeddings_aux.weight") == "other"
+
+
+@pytest.fixture(scope="module", params=["prefill", "decode"])
+def graphs(request):
+  return tuple(
+    trace(REV, RAW, HEADER, request.param, attention_only=part) for part in (False, True)
+  )
+
+
+def test_full_and_folded(graphs):
+  full, attn = graphs
+  assert not full.layer_folding.folded and full.layer_folding.traced_num_layers == 16
+  assert attn.layer_folding.folded
+  assert [m.original_layer_indices for m in attn.layer_folding.mappings] == [
+    list(range(5)),
+    list(range(5, 12)),
+    list(range(12, 16)),
+  ]
+  assert attn.summary.full_param_count == 51_609_600 + 16 * 128
+  assert full.summary.traced_param_count == full.summary.full_param_count == 271_527_168
+  b = full.summary.param_breakdown
+  assert (b.embedding, b.output_head, b.attention_or_ssm, b.dense_ffn, b.norm, b.other) == (
+    40_960_000,
+    0,
+    51_609_600,
+    178_913_280,
+    44_288,
+    0,
+  )
+  length = 8 if full.trace.mode == "prefill" else 14
+  assert full.outputs[0].shape == [1, full.trace.seq_len, 32000]
+  for graph in graphs:
+    assert graph.model.source_revision is graph.model.config_sha256 is None
+    assert graph.model.num_attention_heads is graph.model.num_key_value_heads is None
+    assert graph.model.intermediate_size is None
+    assert graph.summary.op_counts["aten.linear.default"] == (65 if graph is full else 6)
+    for m in graph.layer_folding.mappings:
+      j = m.traced_layer_idx
+      for i in m.original_layer_indices:
+        for k in (1, 2):
+          actual = graph.outputs[2 * j + k]
+          assert actual.shape == full.outputs[2 * i + k].shape == [1, KV[i], length, 64]
+          assert actual.dtype == "float32"
+    cache = graph.summary.kv_cache
+    if length == 8:
+      assert cache is None and len(graph.inputs) == 1
+    else:
+      assert cache.per_layer_elems_per_token == [128 * h for h in KV]
+      assert cache.total_bytes_per_token == 32_256 and cache.fixed_state_bytes == 0
+  keys = [t for t in full.outputs if t.name.startswith("present_key_")]
+  assert len(keys) == 16
+
+
+@pytest.mark.parametrize(
+  "field,value",
+  [
+    ("num_attention_heads", 16),
+    ("num_key_value_heads", 4),
+    ("intermediate_size", 2048),
+    ("source_revision", REV),
+    ("resolved_class", "OpenELMForCausalLM"),
+  ],
+)
+def test_scalar_or_official_identity_rejected(graphs, field, value):
+  graph = graphs[0].model_copy(deep=False)
+  graph.model = graph.model.model_copy(update={field: value})
+  with pytest.raises(ValueError, match="metadata"):
+    check_graph(graph)
+
+
+def test_mutations(graphs):
+  full, folded = graphs
+  for graph in graphs:
+    if graph.summary.kv_cache:
+      edited = graph.model_copy(deep=False)
+      edited.summary = graph.summary.model_copy(deep=True)
+      elems = edited.summary.kv_cache.per_layer_elems_per_token
+      elems[4], elems[5] = elems[5], elems[4]
+      with pytest.raises(ValueError, match="cache summary"):
+        check_graph(edited, attention_only=graph is folded)
+    for side in ["outputs"] + (["inputs"] if graph.trace.mode == "decode" else []):
+      edited = graph.model_copy(deep=False)
+      items = [t.model_copy(deep=True) for t in getattr(graph, side)]
+      setattr(edited, side, items)
+      items[1].shape[1], items[-1].shape[1] = items[-1].shape[1], items[1].shape[1]
+      with pytest.raises(ValueError, match="key_0"):
+        check_graph(edited, attention_only=graph is folded)
+  edited = folded.model_copy(deep=False)
+  edited.layer_folding = folded.layer_folding.model_copy(deep=True)
+  a, b, _ = edited.layer_folding.mappings
+  a.original_layer_indices[4], b.original_layer_indices[0] = 5, 4
+  with pytest.raises(ValueError, match="fold"):
+    check_graph(edited, attention_only=True)
+  edited = full.model_copy(deep=False)
+  edited.nodes = list(full.nodes)
+  idx = next(
+    i
+    for i, n in enumerate(full.nodes)
+    if n.op == "aten.linear.default" and n.inputs[1].name.endswith("token_embeddings.weight")
+  )
+  edited.nodes[idx] = full.nodes[idx].model_copy(deep=True)
+  edited.nodes[idx].inputs[1].weight_id = "untied"
+  with pytest.raises(ValueError, match="weight"):
+    check_graph(edited)
+
+
+@pytest.mark.parametrize("kv", [3, 4, 5])
+def test_unrotated_cache_and_query_suffix(kv):
+  # Synthetic projections exercise cache semantics that shape equality cannot distinguish.
+  with torch.random.fork_rng(devices=[]), torch.no_grad():
+    torch.default_generator.manual_seed(320)
+    layer = _Attention(4 * kv, kv).float().eval()
+    x = torch.randn(1, 14, 1280)
+    mask = torch.full((14, 14), float("-inf")).triu(1)
+    full, k, v = layer(x, mask, ())
+    _, past_k, past_v = layer(x[:, :13], mask[:13, :13], ())
+    last, keys, values = layer(x[:, 13:], mask[13:], (past_k, past_v))
+    fused = layer.qkv_proj(x).reshape(1, 14, 6 * kv, 64).transpose(1, 2)
+    raw_k = fused[:, 4 * kv : 5 * kv]
+    expected = raw_k * torch.rsqrt(raw_k.square().mean(-1, keepdim=True) + 1e-6)
+    torch.testing.assert_close(k, expected)
+    torch.testing.assert_close(v, fused[:, 5 * kv :])
+    torch.testing.assert_close(last, full[:, 13:], rtol=1e-5, atol=5e-6)
+    torch.testing.assert_close(keys, k, rtol=1e-5, atol=5e-6)
+    torch.testing.assert_close(values, v, rtol=1e-5, atol=5e-6)
+
+
+def test_no_unverified_replay():
+  with pytest.raises(ValueError, match="revision"):
+    trace("1" * 40, RAW, HEADER, "decode")
+  with pytest.raises(ValueError, match="header"):
+    trace(REV, RAW, None, "prefill")
+
+
+def test_uniform_gqa():
+  cfg = LlamaConfig(
+    num_hidden_layers=16,
+    hidden_size=1024,
+    num_attention_heads=16,
+    num_key_value_heads=4,
+    intermediate_size=2048,
+  )
+  small, info = plan_layer_folding(cfg)
+  assert info.folded and info.traced_num_layers == 1 and info.mappings[0].repeat_count == 16
+  assert small.num_attention_heads == 16 and small.num_key_value_heads == 4

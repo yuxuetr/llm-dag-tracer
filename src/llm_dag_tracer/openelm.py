@@ -3,7 +3,20 @@
 import hashlib
 import math
 
-from llm_dag_tracer.schema import read_json_unique
+import torch
+from torch import nn
+from torch.nn import functional as F
+from transformers.models.llama.modeling_llama import LlamaRMSNorm, rotate_half
+
+from llm_dag_tracer.schema import (
+  GraphIR,
+  LayerFoldingInfo,
+  LayerGroupMapping,
+  ModelMetadata,
+  TraceMode,
+  read_json_unique,
+)
+from llm_dag_tracer.tracer import trace_nn_module
 from llm_dag_tracer.verify import compare_header
 
 _REPO = "apple/OpenELM-270M"
@@ -136,3 +149,344 @@ def compare_release(revision: str, raw: bytes | None, header: bytes | None) -> d
   if status == "match":
     result.update(layers=layers, shared_embedding=cfg["share_input_output_layers"])
   return result
+
+
+class _Attention(nn.Module):
+  inv_freq: torch.Tensor
+
+  def __init__(self, q: int, kv: int):
+    super().__init__()
+    self.q, self.kv = q, kv
+    self.qkv_proj = nn.Linear(_DIM, (q + 2 * kv) * _HEAD, bias=False)
+    self.out_proj = nn.Linear(q * _HEAD, _DIM, bias=False)
+    self.q_norm = LlamaRMSNorm(_HEAD, eps=1e-6)
+    self.k_norm = LlamaRMSNorm(_HEAD, eps=1e-6)
+    freq = 10000.0 ** (-torch.arange(0, _HEAD, 2, dtype=torch.float32) / _HEAD)
+    self.register_buffer("inv_freq", freq, persistent=False)
+
+  def forward(self, x, mask, past):
+    b, n, _ = x.shape
+    fused = self.qkv_proj(x).view(b, n, -1, _HEAD).transpose(1, 2)
+    q, k, v = fused.split((self.q, self.kv, self.kv), dim=1)
+    q, k = self.q_norm(q), self.k_norm(k)
+    if past:
+      k = torch.cat((past[0], k), dim=2)
+      v = torch.cat((past[1], v), dim=2)
+    # Apple caches normalized keys before RoPE and before GQA expansion.
+    positions = torch.arange(k.shape[2], device=k.device, dtype=k.dtype)
+    angles = torch.outer(positions, self.inv_freq).repeat(1, 2)
+    cos, sin = angles.cos(), angles.sin()
+    q = q * cos[-n:] + rotate_half(q) * sin[-n:]
+    rotated = k * cos + rotate_half(k) * sin
+    out = F.scaled_dot_product_attention(
+      q, rotated.repeat_interleave(_GROUPS, 1), v.repeat_interleave(_GROUPS, 1), attn_mask=mask
+    )
+    return self.out_proj(out.transpose(1, 2).reshape(b, n, -1)), k, v
+
+
+class _FFN(nn.Module):
+  def __init__(self, width):
+    super().__init__()
+    self.proj_1 = nn.Linear(_DIM, 2 * width, bias=False)
+    self.proj_2 = nn.Linear(width, _DIM, bias=False)
+
+  def forward(self, x):
+    gate, up = self.proj_1(x).chunk(2, dim=-1)
+    return self.proj_2(F.silu(gate) * up)
+
+
+class _Block(nn.Module):
+  def __init__(self, profile, attention_only):
+    super().__init__()
+    self.attn = _Attention(profile["query_heads"], profile["kv_heads"])
+    self.attention_only = attention_only
+    if not attention_only:
+      self.attn_norm = LlamaRMSNorm(_DIM, eps=1e-6)
+      self.ffn_norm = LlamaRMSNorm(_DIM, eps=1e-6)
+      self.ffn = _FFN(profile["ffn_width"])
+
+  def forward(self, x, mask, past):
+    if self.attention_only:
+      return self.attn(x, mask, past)
+    y, k, v = self.attn(self.attn_norm(x), mask, past)
+    x = x + y
+    return x + self.ffn(self.ffn_norm(x)), k, v
+
+
+class _Decoder(nn.Module):
+  causal_mask: torch.Tensor
+
+  def __init__(self, profiles, attention_only):
+    super().__init__()
+    self.attention_only = attention_only
+    self.layers = nn.ModuleList(_Block(p, attention_only) for p in profiles)
+    if not attention_only:
+      self.token_embeddings = nn.Embedding(_VOCAB, _DIM)
+      self.norm = LlamaRMSNorm(_DIM, eps=1e-6)
+    self.register_buffer(
+      "causal_mask", torch.ones(2048, 2048, dtype=torch.bool).triu(1), persistent=False
+    )
+
+  def forward(self, tokens, *past):
+    x = tokens if self.attention_only else self.token_embeddings(tokens)
+    start = past[0].shape[2] if past else 0
+    end = start + x.shape[1]
+    mask = self.causal_mask[start:end, :end].to(x.dtype) * torch.finfo(x.dtype).min
+    present = []
+    for i, block in enumerate(self.layers):
+      x, k, v = block(x, mask, past[2 * i : 2 * i + 2])
+      present.extend((k, v))
+    return (x if self.attention_only else self.norm(x)), present
+
+
+class _Replay(nn.Module):
+  def __init__(self, profiles, attention_only):
+    super().__init__()
+    self.transformer = _Decoder(profiles, attention_only)
+
+  def forward(self, tokens, *past):
+    hidden, present = self.transformer(tokens, *past)
+    if not self.transformer.attention_only:
+      hidden = F.linear(hidden, self.transformer.token_embeddings.weight)
+    return (hidden, *present)
+
+
+def _plan(layers, attention_only):
+  groups: dict[str, list[int]] = {}
+  for i, p in enumerate(layers):
+    key = f"full_attention:q={p['query_heads']}:kv={p['kv_heads']}"
+    if not attention_only:
+      key += f"|dense:{p['ffn_width']}"
+    groups.setdefault(key, []).append(i)
+  return LayerFoldingInfo(
+    folded=len(groups) < len(layers),
+    original_num_layers=len(layers),
+    traced_num_layers=len(groups),
+    mappings=[
+      LayerGroupMapping(
+        traced_layer_idx=j,
+        archetype=key,
+        original_layer_indices=positions,
+        repeat_count=len(positions),
+      )
+      for j, (key, positions) in enumerate(groups.items())
+    ],
+  )
+
+
+def _metadata(attention_only):
+  model = ModelMetadata(
+    model_id="local/openelm-270m-" + ("attention" if attention_only else "replay"),
+    model_type="openelm",
+    component="attention" if attention_only else "text",
+    architectures=["OpenELMAttentionReplay" if attention_only else "OpenELMDecoderReplay"],
+    dtype="float32",
+    hidden_size=_DIM,
+    head_dim=_HEAD,
+    num_hidden_layers=_DEPTH,
+    rope_theta=10000.0,
+    norm_eps=1e-6,
+    layer_types=["full_attention"] * _DEPTH,
+    config_sources={
+      "head_dim": "config",
+      "hidden_size": "config",
+      "num_hidden_layers": "config",
+      "rope_theta": "config",
+      "norm_eps": "default",
+    },
+  )
+  if not attention_only:
+    model.activation = "swish"
+    model.vocab_size = _VOCAB
+    model.max_position_embeddings = 2048
+    model.config_sources.update(
+      activation="config",
+      vocab_size="config",
+      max_position_embeddings="config",
+      tie_word_embeddings="shared_parameter",
+    )
+  return model
+
+
+def trace(
+  revision: str, raw: bytes, header: bytes | None, mode: TraceMode, *, attention_only: bool = False
+) -> GraphIR:
+  """Trace the local decoder or its separate attention-only folding control."""
+  report = compare_release(revision, raw, header)
+  if report["status"] != "match":
+    raise ValueError(f"{_REPO} release mismatch: {report['issues']}")
+  if mode not in ("decode", "prefill"):
+    raise ValueError("expected prefill or decode")
+  layers = report["layers"]
+  plan = _plan(layers, attention_only)
+  profiles = [layers[m.original_layer_indices[0]] for m in plan.mappings]
+  n, start = (8, 0) if mode == "prefill" else (1, 13)
+  names = ["hidden_states" if attention_only else "input_ids"]
+  outputs = ["attention_output" if attention_only else "logits"]
+  with torch.device("meta"):
+    model = _Replay(profiles, attention_only).float().eval()
+
+    def tokens(length):
+      if attention_only:
+        return torch.empty(1, length, _DIM, dtype=torch.float32)
+      return torch.empty(1, length, dtype=torch.long)
+
+    inputs = [tokens(n)]
+    if start:
+      with torch.no_grad():
+        inputs.extend(t.clone() for t in model(tokens(start))[1:])
+    for i in range(len(profiles)):
+      for kind in ("key", "value"):
+        outputs.append(f"present_{kind}_{i}")
+        if start:
+          names.append(f"past_{kind}_{i}")
+  metadata = _metadata(attention_only)
+  graph = trace_nn_module(
+    model,
+    tuple(inputs),
+    model_id=metadata.model_id,
+    metadata=metadata,
+    mode=mode,
+    granularity="aten",
+    folding=plan,
+    seq_len=n,
+    cache_len=start,
+    input_names=names,
+    output_names=outputs,
+  )
+  check_graph(graph, attention_only=attention_only)
+  return graph
+
+
+def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
+  """Expand each representative to its release positions before comparing shapes."""
+  if graph.model != _metadata(attention_only):
+    raise ValueError("invalid OpenELM local metadata")
+  trace_cfg = graph.trace
+  lengths = {"prefill": (8, 0), "decode": (1, 13)}
+  n, start = trace_cfg.seq_len, trace_cfg.cache_len
+  if (
+    (n, start) != lengths.get(trace_cfg.mode)
+    or trace_cfg.batch_size != 1
+    or trace_cfg.export_strategy == "draft_export"
+  ):
+    raise ValueError("unexpected OpenELM trace")
+  layers, layout = _layout(_preset())
+  fold = graph.layer_folding
+  if fold != _plan(layers, attention_only) or trace_cfg.fold_layers != fold.folded:
+    raise ValueError("invalid OpenELM folding")
+  if attention_only:
+    layout = {name: t for name, t in layout.items() if ".attn." in name}
+  summary = graph.summary
+  total = sum(math.prod(shape) for shape, _ in layout.values())
+  params = [p for p in graph.weights if p.kind == "param"]
+  weights = {p.fqn: p for p in params}
+  traced = sum(math.prod(p.shape) for p in params)
+  if (
+    len(weights) != len(params)
+    or len({p.id for p in params}) != len(params)
+    or (summary.full_param_count, summary.full_param_bytes) != (total, 4 * total)
+    or (summary.traced_param_count, summary.traced_param_bytes) != (traced, 4 * traced)
+  ):
+    raise ValueError("OpenELM parameter count mismatch")
+  repeats = {}
+  origins = {str(m.traced_layer_idx): m.original_layer_indices for m in fold.mappings}
+  for name, p in weights.items():
+    names = [name]
+    if name.startswith("transformer.layers."):
+      _, _, idx, suffix = name.split(".", 3)
+      if idx not in origins:
+        raise ValueError(f"unknown OpenELM layer {idx}")
+      names = [f"transformer.layers.{i}.{suffix}" for i in origins[idx]]
+    repeats[name] = len(names)
+    for target in names:
+      if (
+        layout.pop(target, None) != (p.shape, "F32")
+        or p.dtype != "float32"
+        or p.numel != math.prod(p.shape)
+        or p.bytes != 4 * p.numel
+      ):
+        raise ValueError(f"invalid OpenELM weight {target}")
+  if layout:
+    raise ValueError(f"missing OpenELM weights {sorted(layout)}")
+
+  projections = {name for name, p in weights.items() if len(p.shape) == 2}
+  for node in graph.nodes:
+    if node.op != "aten.linear.default":
+      continue
+    x, w = node.inputs
+    if (
+      w.name not in projections
+      or w.weight_id != weights[w.name].id
+      or w.shape != weights[w.name].shape
+      or w.dtype != "float32"
+      or x.dtype != "float32"
+      or node.outputs[0].dtype != "float32"
+      or x.shape != [1, n, w.shape[1]]
+      or node.outputs[0].shape != [1, n, w.shape[0]]
+      or node.repeat_count != repeats[w.name]
+    ):
+      raise ValueError(f"invalid projection weight or shape {w.name}")
+    projections.remove(w.name)
+  if projections:
+    raise ValueError(f"missing OpenELM projections {sorted(projections)}")
+  embeddings = [
+    node.inputs[0].weight_id for node in graph.nodes if node.op == "aten.embedding.default"
+  ]
+  if embeddings != ([] if attention_only else [weights["transformer.token_embeddings.weight"].id]):
+    raise ValueError("input and output must use one weight")
+  if len(graph.outputs) != 1 + 2 * fold.traced_num_layers or len(graph.inputs) != (
+    len(graph.outputs) if start else 1
+  ):
+    raise ValueError("invalid OpenELM cache count")
+  if (
+    graph.inputs[0].shape != ([1, n, _DIM] if attention_only else [1, n])
+    or graph.inputs[0].dtype != ("float32" if attention_only else "int64")
+    or graph.outputs[0].shape != [1, n, _DIM if attention_only else _VOCAB]
+    or graph.outputs[0].dtype != "float32"
+  ):
+    raise ValueError("invalid OpenELM output")
+  sdpa = [node for node in graph.nodes if node.op == "aten.scaled_dot_product_attention.default"]
+  for m, node in zip(fold.mappings, sdpa, strict=True):
+    j = m.traced_layer_idx
+    for i in m.original_layer_indices:
+      heads = layers[i]["query_heads"]
+      q = [1, heads, n, _HEAD]
+      kv = [1, heads, n + start, _HEAD]
+      if (
+        [t.shape for t in node.inputs] != [q, kv, kv, [n, n + start]]
+        or any(t.dtype != "float32" for t in node.inputs + node.outputs)
+        or node.outputs[0].shape != q
+        or node.repeat_count != m.repeat_count
+        or node.namespace != f"transformer/layers.{j}/attn"
+      ):
+        raise ValueError(f"invalid attention at layer {i}")
+      for prefix, items, length in (
+        ("past", graph.inputs, start),
+        ("present", graph.outputs, n + start),
+      ):
+        if not length:
+          continue
+        for k, kind in enumerate(("key", "value"), 1):
+          t = items[2 * j + k]
+          name = f"{prefix}_{kind}_{j}"
+          if (
+            t.name != name
+            or t.shape != [1, layers[i]["kv_heads"], length, _HEAD]
+            or t.dtype != "float32"
+          ):
+            raise ValueError(f"invalid {name} at layer {i}")
+  cache = summary.kv_cache
+  elems = [2 * p["kv_heads"] * _HEAD for p in layers]
+  if start:
+    if (
+      cache is None
+      or cache.cache_kind != "standard_kv"
+      or cache.fixed_state_bytes != 0
+      or cache.per_layer_elems_per_token != elems
+      or cache.total_elems_per_token != sum(elems)
+      or cache.total_bytes_per_token != 4 * sum(elems)
+    ):
+      raise ValueError("invalid OpenELM cache summary")
+  elif cache is not None:
+    raise ValueError("unexpected prefill cache summary")

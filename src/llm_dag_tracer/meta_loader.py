@@ -1923,6 +1923,7 @@ _EMBEDDING_TOKENS: frozenset[str] = frozenset(
     "embed_positions",
     "embeddings",
     "word_embeddings",
+    "token_embeddings",
     "position_embeddings",
     "token_type_embeddings",
     "tok_embeddings",

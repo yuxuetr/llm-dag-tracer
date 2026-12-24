@@ -3705,3 +3705,101 @@ every unequal pair in each array. The 286 exchanges preserved totals.
 All 334 edits were localized independently of the digest failure.
 Both Transformers 5.26.0 and 5.28.0.dev0 passed the 538 focused
 checks, including the 19 OpenELM cases. Ruff and Pyright passed.
+
+### T321 design
+
+The header yields three distinct attention shapes and **16** distinct
+GLU widths. A three-block decoder would miscount 13 FFNs. Plan the
+whole decoder with both schedules and retain all 16 positions. In a
+separate attention-only control, fold the three Q/KV profiles with
+multiplicities 5, 7 and 4. Compare expanded tensor names, linear and
+attention shapes, parameter counts and cache inputs and outputs to
+the full meta pass for prefill 8 and decode 13 + 1. Exercise a uniform
+GQA neighbor to ensure ordinary folding still works.
+
+Use a reviewed local PyTorch replay with Transformers RMSNorm and
+half rotation. The release stores normalized unrotated K and unexpanded
+V. Apply RoPE to the query suffix and all keys after concatenation.
+Only SDPA sees the repeated heads. Check shared weight identity at
+both embedding lookup and logits. The current classifier places
+`transformer.token_embeddings.weight` in `other`. Add that exact
+embedding segment after a failing test. Keep the public scalar Q, KV
+and FFN widths unset and the local identity separate from the release.
+Reject reordered layers, incorrect multiplicities, lost sharing and
+constant or resized caches, including errors with unchanged totals.
+
+### T321 results
+
+Reproduce from the repository root in each environment with a fresh
+output directory. Use the matching [native CLI](../rust) with the
+`cli` feature. The [example](../examples/verify_openelm.py) reads only
+the offline T320 pair and writes four graphs, a decoder evidence
+document and a summary with the per-position profile and KV costs.
+
+```sh
+HF_HUB_OFFLINE=1 python examples/verify_openelm.py out/openelm-p100/locked --tracer "$BIN"
+HF_HUB_OFFLINE=1 python -m pytest -q tests/test_openelm.py
+```
+
+Transformers 5.26.0 and the 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8` used Python 3.12.9 and
+PyTorch 2.15.0. The replay uses Transformers' LlamaRMSNorm and
+rotate_half, explicit fused and gated projections, and PyTorch SDPA.
+For these unpadded batch-one traces it slices the triangular mask
+and constructs the active RoPE positions on demand. Apple's code
+caches trigonometric tables and slices them. The replay does not
+measure the author's temporary allocations or runtime arithmetic.
+
+| Zero-based layers | Query / KV heads | Traced attention blocks | FP32 bytes per token per layer |
+| --- | ---: | ---: | ---: |
+| 0–4 | 12 / 3 | 1 | 1,536 |
+| 5–11 | 16 / 4 | 1 | 2,048 |
+| 12–15 | 20 / 5 | 1 | 2,560 |
+
+Each full decoder kept all 16 layers and 65 linear operations. The
+separate attention graph has three SDPA and six linear operations.
+Its 9,830,784 parameters expand to 51,611,648, including 2,048 Q/K
+normalization parameters. Both modes matched all original positions.
+A uniform 16-layer Llama GQA configuration still folds to one block.
+The shared table has the same graph weight ID at the input and output.
+The 40,960,000 embedding parameters, 51,609,600 attention projections,
+178,913,280 FFN parameters and 44,288 normalization parameters sum to
+the exact T320 inventory.
+
+The 63 KV heads in total require 2 × 63 × 64 × 4 = **32,256 bytes**
+per token. The 32 prefill cache outputs at length 8 account for 258,048
+logical bytes. Decode used a separate 13-token meta prompt to produce
+419,328 bytes of past K/V and returned 451,584 bytes at length 14.
+Python and Rust independently rejected all 192 removals, dtype
+changes and altered head counts across the 32 inputs and 32 outputs
+of the decode cache. Both readers preserved the 16 per-layer element
+counts and reported partial compute and weak identity.
+
+For each profile a CPU test with synthetic FP32 projections and seed
+320 compared a single step after 13 tokens to the final output of
+a 14-token pass. It checked the unrotated normalized K and original
+V before head expansion. The largest absolute differences were
+5.67e-7 for outputs and 3.82e-6 for states. An independent FP64
+calculation grouped the queries by KV head, applied complex rotation
+to paired half-vectors and used explicit scaled scores and softmax.
+The largest errors against it were below 1.94e-6 for the full pass
+and 3.92e-7 for the final step. This checks synthetic attention only.
+
+The evidence document describes `local/openelm-270m-replay`. The
+three varying scalar fields and official task resolution stay unknown.
+The companion summary contains the input hashes and all per-layer
+widths. Binding the replay to Apple's release failed both with and
+without the independent lock. Excluding the Transformers version,
+the evidence documents and summaries matched between builds. A wheel
+replay from outside the source tree with an empty Hub cache and blocked
+socket connections reproduced both files byte for byte.
+
+Both builds passed `HF_HUB_OFFLINE=1 python tests/check_warnings.py -q -rs`
+with 968 tests including 39 OpenELM cases. The same 19 warnings
+came from the same eight tests as P93. Ruff checked and formatted
+70 files and Pyright passed on 46 per build. Both mutation summaries
+retained the 1,059 comparisons and were byte-identical to P93. The
+32 conformance reports matched P93 and both readers agreed. Both
+batches still exited 1, retaining the same 15/19 and 54/56 public
+passes, one gated exclusion and all P99 failure stages. All 69 reports
+matched P99 byte for byte. OpenELM still lacks a built-in mapping.

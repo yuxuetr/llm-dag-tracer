@@ -731,7 +731,7 @@ def _compute_active_param_counts(
   return active_incl - breakdown.embedding, active_incl
 
 
-_PAST_KV_RE = re.compile(r"^past_(key|value|kv_latent|k_rope)_(\d+)$")
+_PAST_KV_RE = re.compile(r"^past_(key|value|kv_latent|k_rope|indexer)_(\d+)$")
 _PAST_STATE_RE = re.compile(r"^past_(conv|recurrent|cross_key|cross_value)_(\d+)(?:_\d+)?$")
 
 
@@ -756,6 +756,13 @@ def _compute_kv_cache_summary(
     if m_kv is not None:
       kind_tok, idx = m_kv.group(1), int(m_kv.group(2))
       max_traced_idx = max(max_traced_idx, idx)
+      if kind_tok == "indexer":
+        if len(inp.shape) != 3 or inp.shape[-1] <= 0:
+          raise ValueError(f"Invalid indexer cache shape for {inp.name}.")
+        has_mla_kv = True
+        kv_elems_by_traced[idx] += inp.shape[-1]
+        kv_bytes_by_traced[idx] += tensor_bytes([inp.shape[-1]], inp.dtype)
+        continue
       if kind_tok in ("kv_latent", "k_rope"):
         has_mla_kv = True
       else:

@@ -6290,3 +6290,26 @@ correction over expanding the 48 projection scores.
 Reproduce the controls with `pytest -q tests/test_generative_cohort.py
 -k 'indexed or packed'` in each environment. A passing graph alone cannot
 establish numerical equivalence on a release.
+
+### T375 results
+
+On both builds the two-layer control previously counted 12 elements
+per token per layer instead of 20. The decode wrapper accepted four
+state tensors where native prefill produced six. All three new Python
+tests and the Rust integration test failed before the change.
+
+The CPU replay used two five-token sequences, then one new token each.
+Logits and all six returned tensors matched native execution. Inputs
+were unchanged. Folded and unfolded BF16 controls grew by 80 bytes per
+sequence per token. A missing input or a shortened output failed.
+The Rust graph validator now requires V3.2 indexer history. Re-export
+older V3.2 decode graphs before using this check. The evidence schema
+and the two-stream V2/V3 convention are unchanged.
+
+For the original DeepSeek-V3.2 pin, the two representative top-k inputs
+now see 14 keys on decode and eight on prefill on both builds. The
+independent native cache comparison covers 61 layers, 42,944 elements
+and 85,888 BF16 bytes per token, up from 70,272 bytes. The 15,616-byte
+increase is 61 × 128 × 2. Both strict two-mode replays passed, along
+with 59 targeted Python cases, the Rust integration control, Ruff,
+format checks and focused Pyright.

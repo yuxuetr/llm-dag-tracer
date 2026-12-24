@@ -939,6 +939,15 @@ impl GraphIr {
         )));
       }
     }
+    if self.model.model_type == "deepseek_v32" {
+      for i in 0..self.layer_folding.traced_num_layers {
+        if !present.contains_key(format!("indexer_{i}").as_str()) {
+          return Err(TracerError::IntegrityViolation(format!(
+            "missing present_indexer_{i}"
+          )));
+        }
+      }
+    }
     // Older input-only graphs have no present states to compare.
     if present.is_empty() {
       return Ok(());
@@ -949,7 +958,8 @@ impl GraphIr {
       };
       let fixed = slot.starts_with("conv_") || slot.starts_with("recurrent_");
       let mla = slot.starts_with("kv_latent_") || slot.starts_with("k_rope_");
-      if !fixed && !mla && !slot.starts_with("key_") && !slot.starts_with("value_") {
+      let indexer = slot.starts_with("indexer_");
+      if !fixed && !mla && !indexer && !slot.starts_with("key_") && !slot.starts_with("value_") {
         continue;
       }
       let output = present.remove(slot).ok_or_else(|| {
@@ -958,6 +968,13 @@ impl GraphIr {
       // A sliding window can saturate. Only the token axis may change.
       let axes_match = if fixed {
         input.shape == output.shape
+      } else if indexer {
+        self.model.model_type == "deepseek_v32"
+          && matches!((input.shape.as_slice(), output.shape.as_slice()),
+            ([b, t, w], [ob, ot, ow]) if b == ob && w == ow && *w > 0
+              && usize::try_from(*b) == Ok(self.trace.batch_size)
+              && usize::try_from(*t) == Ok(self.trace.cache_len)
+              && t.checked_add(1) == Some(*ot))
       } else {
         matches!((input.shape.as_slice(), output.shape.as_slice()),
           ([b, h, t, w], [ob, oh, ot, ow]) if b == ob && h == oh && w == ow
@@ -1207,25 +1224,29 @@ impl GraphIr {
         };
         if !matches!(
           kind,
-          "past_key" | "past_value" | "past_kv_latent" | "past_k_rope"
+          "past_key" | "past_value" | "past_kv_latent" | "past_k_rope" | "past_indexer"
         ) {
           continue;
         }
-        let (Ok(index), [_, heads, _, width]) = (suffix.parse::<usize>(), input.shape.as_slice())
-        else {
+        let (heads, width) = match (kind, input.shape.as_slice()) {
+          ("past_indexer", [_, _, width]) => (1, *width),
+          (_, [_, heads, _, width]) if kind != "past_indexer" => (*heads, *width),
+          _ => (0, 0),
+        };
+        let Ok(index) = suffix.parse::<usize>() else {
           return Err(TracerError::IntegrityViolation(format!(
             "invalid cache input {}",
             input.name
           )));
         };
-        if *heads <= 0 || *width <= 0 {
+        if heads <= 0 || width <= 0 {
           return Err(TracerError::IntegrityViolation(format!(
             "invalid cache dimensions for {}",
             input.name
           )));
         }
         let count = traced.entry(index).or_default();
-        *count = count.saturating_add((*heads as u64).saturating_mul(*width as u64));
+        *count = count.saturating_add((heads as u64).saturating_mul(width as u64));
       }
       if !traced.is_empty() {
         let folding = &self.layer_folding;

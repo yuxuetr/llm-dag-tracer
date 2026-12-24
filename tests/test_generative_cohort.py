@@ -1486,6 +1486,94 @@ def test_qwen_and_llama_mask_dispatch(family, enabled, window):
   check_causal_masks(cfg, [active if family == "qwen3_moe" else None, active])
 
 
+def indexed_config(**options):
+  from transformers import DeepseekV32Config
+
+  return DeepseekV32Config(
+    vocab_size=64,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    num_hidden_layers=2,
+    intermediate_size=64,
+    kv_lora_rank=8,
+    q_lora_rank=16,
+    qk_nope_head_dim=4,
+    qk_rope_head_dim=4,
+    v_head_dim=8,
+    first_k_dense_replace=2,
+    index_head_dim=8,
+    index_n_heads=2,
+    **options,
+  )
+
+
+def test_indexed_decode_matches_native_cpu_history():
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _build_decode_cache_plan
+
+  cfg = indexed_config(index_topk=3)
+  with torch.random.fork_rng(devices=[]), torch.no_grad():
+    torch.manual_seed(375)
+    model = AutoModelForCausalLM.from_config(cfg).eval()
+    ids = torch.arange(12).reshape(2, 6)
+    cache = model(input_ids=ids[:, :5], use_cache=True).cache
+    slots, _, names, outputs = _build_decode_cache_plan(model, cfg, 2, 2, 5, torch.float32)
+    states = [
+      t.clone()
+      for layer in cache.layers
+      for t in (layer.keys, layer.values, layer.compressed_states["indexer"])
+    ]
+    previous = [t.clone() for t in states]
+    step = model(input_ids=ids[:, 5:], cache=cache, use_cache=True)
+    wrapper = DecodeWrapper(model, cfg, slots, 5)
+    actual = wrapper(ids[:, 5:], torch.ones_like(ids), torch.tensor([[5]]), *states)
+    torch.testing.assert_close(actual[0], step.logits)
+    for i, layer in enumerate(step.cache.layers):
+      assert names[3 * i + 2] == f"past_indexer_{i}"
+      assert outputs[3 * i + 2] == f"present_indexer_{i}"
+      for j, t in enumerate((layer.keys, layer.values, layer.compressed_states["indexer"])):
+        torch.testing.assert_close(actual[1 + 3 * i + j], t)
+    for before, after in zip(previous, states, strict=True):
+      torch.testing.assert_close(before, after)
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_indexed_cache_includes_each_original_layer(folded):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  cfg = indexed_config(index_topk=9)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(
+    cfg,
+    mode="decode",
+    cache_len=5,
+    batch_size=2,
+    dtype="bfloat16",
+    fold_layers=folded,
+    enrich=False,
+  )
+  summary = graph.summary.kv_cache
+  assert summary and summary.per_layer_elems_per_token == [8 + 4 + 8] * 2
+  assert check_cache_step(model, graph)["total_bytes_per_token"] == 80
+  scores = [n.inputs[0].shape for n in graph.nodes if n.op == "aten.topk.default"]
+  assert scores == [[2, 1, 6]] * (1 if folded else 2)
+  state = next(t for t in graph.outputs if t.name == "present_indexer_0")
+  state.shape[1] -= 1
+  with pytest.raises(ValueError, match="present_indexer_0"):
+    check_cache_step(model, graph)
+  state.shape[1] += 1
+  graph.inputs = [t for t in graph.inputs if t.name != "past_indexer_0"]
+  with pytest.raises(ValueError, match="past_indexer_0"):
+    check_cache_step(model, graph)
+
+
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 def test_deepseek_mask_dispatch_is_independent_of_sparse_ffn(family):
   import torch

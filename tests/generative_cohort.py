@@ -448,6 +448,12 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
               size = t.shape[1] * t.shape[3]
               per_layer[i] += size
               growing += size * t.element_size()
+        if model.config.model_type == "deepseek_v32":
+          indexer = layer.compressed_states["indexer"]
+          slots[f"indexer_{owners[i]}"] = indexer
+          if prefix == "past_":
+            per_layer[i] += indexer.shape[-1]
+            growing += indexer.shape[-1] * indexer.element_size()
         for kind in ("conv", "recurrent"):
           for index, t in getattr(layer, f"{kind}_states", {}).items():
             if t is not None:

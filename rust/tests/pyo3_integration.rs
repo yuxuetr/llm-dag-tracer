@@ -497,6 +497,39 @@ fn qwen2_prefill_and_decode_over_pyo3() {
 }
 
 #[test]
+fn indexed_mla_cache_grows_by_one_per_sequence() {
+  let config = r#"{
+    "model_type": "deepseek_v32", "architectures": ["DeepseekV32ForCausalLM"],
+    "vocab_size":64, "hidden_size":32, "num_attention_heads":4, "num_key_value_heads":4,
+    "num_hidden_layers":2, "intermediate_size":64, "first_k_dense_replace":2,
+    "kv_lora_rank":8, "q_lora_rank":16, "qk_nope_head_dim":4, "qk_rope_head_dim":4,
+    "v_head_dim":8, "index_head_dim":8, "index_n_heads":2, "index_topk":3
+  }"#;
+  let opts = TraceOptions {
+    mode: TraceMode::Decode,
+    cache_len: 5,
+    ..TraceOptions::default()
+  };
+  let ir = extract_from_config_json(config, Some("ffi/v32"), &opts).expect("indexed MLA decode");
+  ir.validate_invariants().expect("valid indexed state");
+  let cache = ir.summary.kv_cache.as_ref().expect("cache");
+  assert_eq!(cache.per_layer_elems_per_token, [20, 20]);
+  let mut wrong = ir.clone();
+  let state = wrong
+    .outputs
+    .iter_mut()
+    .find(|t| t.name == "present_indexer_0")
+    .expect("indexer");
+  assert_eq!(state.shape, [1, 6, 8]);
+  state.shape[1] = 5;
+  assert!(wrong.validate_invariants().is_err());
+  let mut absent = ir;
+  absent.inputs.retain(|t| t.name != "past_indexer_0");
+  absent.outputs.retain(|t| t.name != "present_indexer_0");
+  assert!(absent.validate_invariants().is_err());
+}
+
+#[test]
 fn deepseek_v3_mla_decode_and_fp8_quantization_over_pyo3() {
   let config_json = r#"{
     "model_type": "deepseek_v3",

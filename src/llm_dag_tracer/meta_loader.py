@@ -2795,7 +2795,7 @@ class _DecodeCacheSlot:
   """Single cache state slot bound into a DecodeWrapper DynamicCache layer."""
 
   layer_idx: int
-  kind: Literal["kv", "conv", "recurrent"]
+  kind: Literal["kv", "indexer", "conv", "recurrent"]
   state_idx: int = 0
 
 
@@ -2861,6 +2861,13 @@ class DecodeWrapper(nn.Module):
           if isinstance(layer, DynamicSlidingWindowLayer):
             layer.cumulative_length = self.cache_len
             layer._sliding_window_tensor = layer._sliding_window_tensor.to(k.device)
+        elif slot.kind == "indexer":
+          # V3.2 scores a separate key for every past token, in addition to MLA.
+          states = getattr(layer, "compressed_states", None)
+          if states is None:
+            raise ValueError(f"Cache layer {slot.layer_idx} cannot bind indexer keys.")
+          states["indexer"] = state_tensors[cursor].clone()
+          cursor += 1
         elif not isinstance(layer, LinearAttentionLayer):
           raise ValueError(f"Cache layer {slot.layer_idx} cannot bind {slot.kind} tensors.")
         elif slot.kind == "conv":
@@ -2917,6 +2924,12 @@ class DecodeWrapper(nn.Module):
         if slot.kind == "kv":
           outputs.extend(_present_kv(layer, slot.layer_idx))
           continue
+        if slot.kind == "indexer":
+          keys = getattr(layer, "compressed_states", {}).get("indexer")
+          if keys is None:
+            raise ValueError(f"Missing indexer state for layer {slot.layer_idx}.")
+          outputs.append(keys)
+          continue
         if not isinstance(layer, LinearAttentionCacheLayerMixin):
           raise TypeError(f"Cache layer {slot.layer_idx} has no {slot.kind} state.")
         states = layer.conv_states if slot.kind == "conv" else layer.recurrent_states
@@ -2929,6 +2942,17 @@ class DecodeWrapper(nn.Module):
 
     cursor = 0
     for slot in self.cache_slots:
+      if slot.kind == "indexer":
+        source, result = state_tensors[cursor], outputs[cursor + 1]
+        batch, width = input_ids.shape[0], self.traced_cfg.index_head_dim
+        if (
+          source.shape != (batch, self.cache_len, width)
+          or result.shape != (batch, self.cache_len + 1, width)
+          or result.dtype != source.dtype
+        ):
+          raise ValueError(f"Invalid indexer cache step for layer {slot.layer_idx}.")
+        cursor += 1
+        continue
       if slot.kind != "kv":
         source, result = state_tensors[cursor], outputs[cursor + 1]
         if result.shape != source.shape or result.dtype != source.dtype:
@@ -4383,6 +4407,8 @@ def _build_decode_cache_plan(
 
   template = DynamicCache(config=traced_cfg)
   if len(template.layers) != traced_layers:
+    if traced_cfg.model_type == "deepseek_v32":
+      raise ValueError("Expected an indexer cache for every DeepSeek-V3.2 layer.")
     for i in range(traced_layers):
       num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(traced_cfg, layer_idx=i)
       k_prefix = "kv_latent" if is_mla_compressed else "key"
@@ -4433,6 +4459,16 @@ def _build_decode_cache_plan(
       )
       in_names.extend([f"past_{k_prefix}_{i}", f"past_{v_prefix}_{i}"])
       out_names.extend([f"present_{k_prefix}_{i}", f"present_{v_prefix}_{i}"])
+
+    if traced_cfg.model_type == "deepseek_v32":
+      slots.append(_DecodeCacheSlot(layer_idx=i, kind="indexer"))
+      state_tensors.append(
+        torch.empty(
+          (batch_size, cache_len, traced_cfg.index_head_dim), dtype=target_dtype, device="meta"
+        )
+      )
+      in_names.append(f"past_indexer_{i}")
+      out_names.append(f"present_indexer_{i}")
 
     if isinstance(layer, LinearAttentionCacheLayerMixin):
       conv_spec, rec_spec = _resolve_linear_state_specs(

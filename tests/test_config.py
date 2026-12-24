@@ -898,6 +898,26 @@ def test_expert_schedule_follows_official_layers(family, expected):
       )
 
 
+def test_rwkv_unrelated_sequence_length_cannot_claim_default_provenance():
+  from llm_dag_tracer import trace_model
+
+  raw = {
+    "model_type": "rwkv",
+    "num_hidden_layers": 2,
+    "hidden_size": 32,
+    "vocab_size": 64,
+    "seq_length": 7,
+  }
+  for extra, limit, source in [
+    ({}, 1024, "default"),
+    ({"context_length": 19}, 19, "declared:context_length"),
+    ({"max_position_embeddings": 17}, 17, "declared:max_position_embeddings"),
+  ]:
+    model = trace_model({**raw, **extra}, seq_len=4, enrich=False).model
+    assert model.max_position_embeddings == limit
+    assert model.config_sources["max_position_embeddings"] == source
+
+
 @pytest.mark.parametrize("experts", [1, 4])
 def test_qwen4_uses_a_gated_expert_block_at_every_position(experts):
   from llm_dag_tracer.meta_loader import plan_layer_folding

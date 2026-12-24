@@ -174,6 +174,12 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
     declarations["intermediate_size"] = ("channels", "n_inner")
   elif cls.model_type == "lfm2":
     declarations["intermediate_size"] = ("channels", "block_ff_dim", "intermediate_size")
+  elif cls.model_type == "rwkv":
+    declarations["max_position_embeddings"] = (
+      "positions",
+      "max_position_embeddings",
+      "context_length",
+    )
   elif cls.model_type == "qwen4_moe_text":
     declarations["intermediate_size"] = ("channels",)
     declarations["moe_intermediate_size"] = ("channels", "moe_intermediate_size")

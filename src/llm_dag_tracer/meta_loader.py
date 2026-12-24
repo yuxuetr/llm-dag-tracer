@@ -2420,6 +2420,8 @@ def _config_sources(
     scoped["intermediate_size"] = ("n_inner",)
   elif cfg.model_type == "lfm2":
     scoped["intermediate_size"] = ("block_ff_dim", "intermediate_size")
+  elif cfg.model_type == "rwkv":
+    scoped["max_position_embeddings"] = ("max_position_embeddings", "context_length")
   elif cfg.model_type == "starcoder2":
     scoped["activation"] = ("hidden_act",)
     scoped["norm_eps"] = ("norm_epsilon",)

@@ -920,6 +920,42 @@ def test_qwen4_expert_widths_use_the_text_config(pair, explicit):
   assert fields((cfg, doc))["moe_intermediate_size"]["status"] == "unknown"
 
 
+def test_rwkv_position_alias_is_scoped_to_the_single_forward_config(pair):
+  from llm_dag_tracer.meta_loader import load_config
+
+  _, doc = pair
+  key = "max_position_embeddings"
+  raw = {"model_type": "rwkv", "context_length": 768}
+  cfg, _ = load_config(raw)
+  arch = doc["components"][0]["architecture"]
+  arch[key] = cfg.max_position_embeddings
+  row = fields((raw, doc))[key]
+  assert row["status"] == "match" and row["source"] == "/context_length"
+  assert row["expected"] == 768
+  assert fields(({**raw, key: 768}, doc))[key]["status"] == "match"
+  assert fields(({**raw, key: 512}, doc))[key]["status"] == "conflict"
+  with pytest.raises(ValueError, match="Conflicting dimensions"):
+    load_config({**raw, key: 512})
+  assert fields(({"model_type": "rwkv", "seq_length": 768}, doc))[key]["expected"] is None
+  assert fields(({**raw, "model_type": "qwen3"}, doc))[key]["expected"] is None
+  arch[key] = 1024
+  assert fields((raw, doc))[key]["status"] == "mismatch"
+  del arch[key]
+  assert fields((raw, doc))[key]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("key", ["context_length", "max_position_embeddings"])
+@pytest.mark.parametrize("value", [0, True, None, [1024], -1])
+def test_rwkv_rejects_invalid_forward_limits(pair, key, value):
+  from llm_dag_tracer.meta_loader import load_config
+
+  data = {"model_type": "rwkv", "context_length": 1024, key: value}
+  with pytest.raises(ValueError, match=key):
+    load_config(data)
+  with pytest.raises(ValueError, match=key):
+    fields((data, pair[1]))
+
+
 def test_qwen4_declaration_and_effective_schedule(pair):
   from transformers import AutoConfig
 

@@ -89,6 +89,7 @@ def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypa
 
 def test_official_full_inventory_checks_each_bank_and_active_total():
   import torch
+  from evidence_mutations import measure
   from generative_cohort import check_inventory
   from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
@@ -106,6 +107,13 @@ def test_official_full_inventory_checks_each_bank_and_active_total():
   )
   with torch.device("meta"):
     model = Qwen3MoeForCausalLM(cfg)
+    # The Coder release stores a zero for an option this block never reads.
+    for width in (0, 512):
+      raw = dict(cfg.to_dict(), shared_expert_intermediate_size=width)
+      other = Qwen3MoeForCausalLM(Qwen3MoeConfig.from_dict(raw))
+      assert {k: p.shape for k, p in other.named_parameters()} == {
+        k: p.shape for k, p in model.named_parameters()
+      }
   # One tied embedding, two attention blocks with Q/K norms and four experts each.
   expert = 3 * 32 * 16
   fixed = 128 * 32 + 32 + 2 * (32 * (32 + 16 + 16 + 32) + 2 * 8 + 2 * 32 + 4 * 32)
@@ -128,6 +136,10 @@ def test_official_full_inventory_checks_each_bank_and_active_total():
     },
   }
   check_inventory(model, item)
+  for width in (0, 512):
+    raw = {"model_type": "qwen3_moe", "shared_expert_intermediate_size": width}
+    doc = {"components": [dict(item, id="text")], "evidence": {}}
+    assert measure(raw, doc, 0)["shared_intermediate_size"] == {"unchanged": "undeclared"}
   for section in (item, item["parameters"], item["parameters"]["breakdown"], item["architecture"]):
     for key, value in list(section.items()):
       if isinstance(value, dict):

@@ -191,6 +191,11 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if family == "rwkv":
+    # A null alias can overwrite the native limit during deserialization.
+    for key in ("context_length", "max_position_embeddings"):
+      if key in data and (type(data[key]) is not int or data[key] <= 0):
+        raise ValueError(f"Invalid {prefix}{key}")
   if family == "phimoe":
     # PhimoeConfig copies the nested limit over the root during validation.
     limit = "original_max_position_embeddings"

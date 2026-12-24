@@ -4284,3 +4284,31 @@ Micro gained one shared MLP with 8,192 channels, backed by 2,013,265,920
 parameters. The FFN and shared projection observations each detected
 a changed value and returned unknown after removal. They share one
 configuration key. No routed width was supplied.
+
+### T328 results
+
+RWKV previously returned unknown for a supplied `context_length`.
+A stray `seq_length=7` also claimed credit for a framework default
+of 1,024. Both builds now recognize the single-forward alias and
+preserve the default when the alias is absent. Both alias spellings
+reject nulls, lists, booleans and nonpositive limits. A conflict
+is visible in the comparator and fails loading. The offline
+`RWKV/rwkv-4-169m-pile` document matched P103 byte for byte. Its
+1,024-position claim passed, a modification failed and a removal
+returned unknown. No bound on recurrent generation was inferred.
+
+The [Qwen3 MoE block](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py)
+constructs a gate and routed experts. On the pinned
+`Qwen/Qwen3-Coder-480B-A35B-Instruct` config, remove
+`shared_expert_intermediate_size`, then repeat with zero and 512.
+Construct each official causal class on meta. All three variants
+had the same 875 named modules and 685 named parameters by name,
+shape and dtype, totaling 480,154,875,392 elements. Increasing
+`moe_intermediate_size` by one changed the inventory. Keep the
+unused zero literal visible without scoring it as an agreement.
+
+Run `python -m pytest -q tests/test_verify.py tests/test_config.py
+tests/test_generative_cohort.py tests/test_meta_loader.py -k
+"rwkv or expert or inventory or alias or qwen or declaration"`.
+Eight RWKV checks failed before the fix. Both builds passed all 140
+focused cases after the change. Ruff and Pyright passed.

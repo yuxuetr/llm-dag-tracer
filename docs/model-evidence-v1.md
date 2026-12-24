@@ -411,6 +411,11 @@ treats the same pair as a conflict and cannot derive its head width from it.
 DistilBERT uses its own positive integer `hidden_dim` for the FFN. Omitting it
 leaves a framework default, while an explicit null or zero fails validation.
 
+RWKV maps `max_position_embeddings` to `context_length`. This limit
+describes a single forward call. It does not cap the number of tokens
+processed across successive recurrent steps. A separate `seq_length`
+does not establish the limit. Both aliases must agree when supplied.
+
 T5, mT5, UMT5 and LongT5 read FFN width from `d_ff`. An omitted `d_kv`
 leaves head width independently unknown even when the hidden width divides
 evenly by the head count. For `feed_forward_proj`, strip the `gated-` prefix
@@ -434,6 +439,9 @@ and Dots1, compare `moe_intermediate_size` separately. Use
 Granite Hybrid uses `shared_intermediate_size`. DeepSeek and Dots1
 require both `n_shared_experts` and the routed width to derive the
 aggregate shared width. Missing declarations leave the comparison unknown.
+The Qwen3 MoE block ignores `shared_expert_intermediate_size` even
+when a release supplies zero. The projection inventory establishes
+the absence of the shared branch independently.
 
 The following fields still require evidence beyond this configuration check.
 

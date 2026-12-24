@@ -87,5 +87,15 @@
       "model-00001-of-00002.safetensors": "b89eb10a7002683fcdf32b60271e6fc22018c0d4b91a4350371dc16d66379008",
       "model-00002-of-00002.safetensors": "2446fadee67c4b309928ad4c1aa847f71bee1875f8b8253bbbf84c6f33b3e11a"
     }
+  },
+  "deepseek-ai/DeepSeek-V2-Lite": {
+    "revision": "604d5664dddd88a0433dbae533b7fe9472482de0",
+    "sha256": "d2cdb2f325f6682cf3ad1ad2526a9f979d857390b579380c0331d975136e0acf",
+    "shards": {
+      "model-00001-of-000004.safetensors": "056c53aae5fb756a78d357a49a4c307debbad90a71fd6c935df29baaed031397",
+      "model-00002-of-000004.safetensors": "b9214e84c2fcc4314a8d6fac30b806a2e176d62a315453c116c63e2bdc2749f0",
+      "model-00003-of-000004.safetensors": "da434d30c991ad4022120e71268a001bdfb90f30454c4747c06286695698b7ea",
+      "model-00004-of-000004.safetensors": "b4ac263aeef5f7a69c42779c5993afbeba72d99b9b75c8ad07ce47309c1580d6"
+    }
   }
 }

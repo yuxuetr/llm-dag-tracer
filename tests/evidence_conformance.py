@@ -1072,7 +1072,7 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
 def check_sharded_pairs(binary: Path, output: Path) -> None:
   from generative_cohort import check_inventory
   from test_phimoe import phi_pair
-  from test_sharded_headers import PAIRED, QWEN, full_inventory, ocr_interfaces, unpack_pair
+  from test_sharded_headers import MLA, PAIRED, QWEN, full_inventory, ocr_interfaces, unpack_pair
 
   modes = ("prefill", "decode")
   for repo in PAIRED:
@@ -1094,10 +1094,11 @@ def check_sharded_pairs(binary: Path, output: Path) -> None:
       assert inventory["header_sha256"] == result["native_header_sha256"]
       assert inventory["storage_bytes"] == json.loads(index.read_bytes())["metadata"]["total_size"]
       native = evaluate(result, strict=True, modes=modes, identity="pinned", checkpoint="complete")
-      if repo == QWEN:
+      if repo in (QWEN, MLA):
         assert native["failures"] == ["checkpoint:complete"]
         assert set(result["traces"].values()) == {"unverified_layout"}
-        assert all(t["weights"]["coverage"]["unverified_layout"] == 96 for t in item["traces"])
+        banks = 96 if repo == QWEN else 52
+        assert all(t["weights"]["coverage"]["unverified_layout"] == banks for t in item["traces"])
       else:
         assert native["passed"], native["failures"]
     (output / f"{repo.split('/')[-1].lower()}.json").write_bytes(data)

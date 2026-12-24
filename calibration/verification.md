@@ -5564,3 +5564,33 @@ The paired replay and saved graph audit from T331 and T332 now cover
 three of the 69 public captures. Both modes pass complete archived
 coverage for Qwen2.5-3B. Removing just its archive entry reproduces
 the P112 audit, including all 138 native `absent` observations.
+
+### T358 results
+
+The [DeepSeek-V2-Lite index](https://huggingface.co/deepseek-ai/DeepSeek-V2-Lite/blob/604d5664dddd88a0433dbae533b7fe9472482de0/model.safetensors.index.json)
+and four header prefixes used the T357 range checks. Both builds matched
+5,291 BF16 tensors, 15,706,484,224 unique parameters and 31,412,968,448
+bytes. All 27 layers have a 576 by 2,048 compressed projection, a
+512-element norm and a 4,096 by 512 expansion. The inventory has zero
+auxiliary scale bytes and no layers beyond index 26. This release cannot
+establish storage behavior for a quantized release or extra prediction
+layers.
+
+The first comparison found 26 dtype differences. Both Transformers
+builds explicitly keep the 26 router weights in FP32. The storage
+hypothesis uses the declared BF16 for those entries and checks it against
+the headers. The full model remains unchanged. The dense first layer has
+no bank. Each mode matched 299 direct names and independently reconciled
+52 packed banks to 4,992 matrices (14,394,851,328 elements). Changes to
+the last KV expansion, router dtype, routed suffix, final expert and
+extra tensor claims fail.
+
+Re-run the offline `--paired-header` export and T332 `--graphs` audit.
+Both builds passed 276 tests, Ruff and targeted Pyright. The four paired
+inventories cover 4/69. Qwen2.5 and Bamba have complete direct layouts
+(2/69). DeepSeek V2 Lite and Qwen3 MoE have partial direct layouts
+(2/69) plus complete independent conversions. The other 65 have no
+paired archive. Removing only the two new archive entries reproduces
+the P112 audit, including Qwen3 and Bamba and all 138 original native
+observations. The additional six unresolved releases and one gated
+release remain outside this paired denominator.

@@ -1045,32 +1045,54 @@ def qwen3_moe_inventory(model) -> dict[str, list]:
 
 def qwen3_moe_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
   """Compare all-routed Qwen3 graph banks to parsed headers. Callers bind source pins."""
+  if (
+    graph.model.model_type != "qwen3_moe"
+    or type(config.get("decoder_sparse_step")) is not int
+    or config.get("decoder_sparse_step") != 1
+    or config.get("mlp_only_layers") != []
+  ):
+    raise ValueError("expected all-routed Qwen3MoeForCausalLM")
+  return _expert_layout(graph, config, tensors, "Qwen3MoeForCausalLM", "num_experts", 0)
+
+
+def deepseek_v2_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
+  """Check DeepSeek V2 banks after the initial dense layers, with one MoE per layer."""
+  dense = config.get("first_k_dense_replace")
+  if (
+    graph.model.model_type != "deepseek_v2"
+    or type(dense) is not int
+    or not 0 <= dense < graph.layer_folding.original_num_layers
+    or type(config.get("moe_layer_freq")) is not int
+    or config.get("moe_layer_freq") != 1
+  ):
+    raise ValueError("expected DeepseekV2ForCausalLM with a routed suffix")
+  return _expert_layout(graph, config, tensors, "DeepseekV2ForCausalLM", "n_routed_experts", dense)
+
+
+def _expert_layout(
+  graph: GraphIR, config: dict, tensors: dict, task: str, count_key: str, dense: int
+) -> dict:
   from llm_dag_tracer.schema import tensor_bytes, tensor_numel
 
   model, folding = graph.model, graph.layer_folding
-  task = "Qwen3MoeForCausalLM"
   check_config_scalars(config)
   if (
-    model.model_type != "qwen3_moe"
-    or config.get("model_type") != model.model_type
+    config.get("model_type") != model.model_type
     or config.get("architectures") != [task]
     or model.architectures != [task]
     or model.resolved_class != task
     or model.component != "text"
     or model.quantization is not None
     or config.get("quantization_config") is not None
-    or type(config.get("decoder_sparse_step")) is not int
-    or config.get("decoder_sparse_step") != 1
-    or config.get("mlp_only_layers") != []
   ):
-    raise ValueError("expected unquantized all-routed Qwen3MoeForCausalLM")
+    raise ValueError(f"expected unquantized {task}")
 
   dims = [
     config.get(k, 0)
-    for k in ("num_hidden_layers", "num_experts", "hidden_size", "moe_intermediate_size")
+    for k in ("num_hidden_layers", count_key, "hidden_size", "moe_intermediate_size")
   ]
   if any(type(x) is not int or x <= 0 for x in dims):
-    raise ValueError("invalid Qwen3 expert dimensions")
+    raise ValueError("invalid expert dimensions")
   depth, n, h, width = dims
   if (model.num_hidden_layers, model.num_experts, model.hidden_size) != (depth, n, h):
     raise ValueError("graph and config disagree on expert dimensions")
@@ -1094,13 +1116,17 @@ def qwen3_moe_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
     or any(
       not g.original_layer_indices
       or g.repeat_count != len(g.original_layer_indices)
-      or not g.archetype.endswith("|moe")
+      or any(
+        not g.archetype.endswith("|dense" if i < dense else "|moe")
+        for i in g.original_layer_indices
+      )
       or (not folding.folded and g.original_layer_indices != [g.traced_layer_idx])
       for g in groups
     )
   ):
-    raise ValueError("invalid Qwen3 expert layer partition")
+    raise ValueError(f"invalid {task} expert layer partition")
 
+  groups = [g for g in groups if g.archetype.endswith("|moe")]
   banks = [w for w in graph.weights if ".experts." in w.fqn]
   by_name = {w.fqn: w for w in banks}
   if len(banks) != len(by_name) or len(banks) != 2 * len(groups):
@@ -1145,8 +1171,8 @@ def qwen3_moe_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
   if counts is None or counts.moe_routed != elements:
     raise ValueError("routed parameter total disagrees with expert banks")
   return {
-    "layers": depth,
-    "banks": 2 * depth,
+    "layers": depth - dense,
+    "banks": 2 * (depth - dense),
     "matrices": matrices,
     "elements": elements,
     "storage_bytes": size,

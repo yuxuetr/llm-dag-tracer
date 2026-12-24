@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from evidence_mutations import unavailable_pins
 from generative_cohort import check_inventory, load_pins
 from operator_gaps import replay
-from test_sharded_headers import PAIRED, full_inventory, unpack_pair
+from test_sharded_headers import MLA, PAIRED, full_inventory, unpack_pair
 
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.repo_probe import audit_safetensors_against_ir, read_indexed_safetensors
@@ -112,6 +112,8 @@ def reconcile_layout(
   converted = {}
   if config["model_type"] == "qwen3_moe":
     converted = verify.qwen3_moe_layout(graph, config, archive.tensors)
+  elif config["model_type"] == "deepseek_v2":
+    converted = verify.deepseek_v2_layout(graph, config, archive.tensors)
   direct_bytes = sum(v.nbytes for k, v in archive.tensors.items() if ".experts." not in k)
   if (
     coverage["unverified_layout"] != converted.get("banks", 0)
@@ -179,6 +181,19 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
         shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
       )
       cfg = read_json_unique(raw)
+      if repo == MLA:
+        for graph in graphs:
+          verify.layer_structure(model, graph)
+          if verify.attention_geometry(model, graph) != "mla":
+            raise ValueError("unverified MLA projections")
+        depth = cfg["num_hidden_layers"]
+        layer_ids = {int(k.split(".")[2]) for k in archive.tensors if k.startswith("model.layers.")}
+        report["mla"] = {
+          "compressed_layers": depth,
+          "additional_layer_indices": sorted(layer_ids - set(range(depth))),
+          "quant_aux_bytes": inventory["quant_aux_bytes"],
+          "fp32_routers_stored_bf16": depth - cfg["first_k_dense_replace"],
+        }
       first, second = (
         reconcile_layout(g, cfg, archive, weights["coverage"], inventory) for g in graphs
       )

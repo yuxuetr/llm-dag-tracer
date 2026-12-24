@@ -18,7 +18,8 @@ HEADERS = Path(__file__).parent / "fixtures/headers"
 QWEN = "Qwen/Qwen3-30B-A3B"
 BAMBA = "ibm-ai-platform/Bamba-9B"
 DENSE = "Qwen/Qwen2.5-3B"
-PAIRED = (QWEN, BAMBA, DENSE)
+MLA = "deepseek-ai/DeepSeek-V2-Lite"
+PAIRED = (QWEN, BAMBA, DENSE, MLA)
 OCR = "deepseek-ai/DeepSeek-OCR"
 
 
@@ -61,6 +62,19 @@ def full_inventory(index: Path, repo: str):
   assert all(p.is_meta for p in model.parameters())
   if repo == QWEN:
     return model, verify.qwen3_moe_inventory(model)
+  if repo == MLA:
+    assert type(model).__name__ == "DeepseekV2ForCausalLM" and cfg.dtype == torch.bfloat16
+    tensors = verify._unpack_experts(
+      model, cfg.n_routed_experts, cfg.moe_intermediate_size, ("gate_proj", "up_proj", "down_proj")
+    )
+    # Transformers keeps the router in FP32. Test the declared BF16 storage
+    # independently, without casting the model or reading the expected dtype from the header.
+    assert "gate.weight" in model._keep_in_fp32_modules_strict
+    for i in range(cfg.first_k_dense_replace, cfg.num_hidden_layers):
+      gate = tensors[f"model.layers.{i}.mlp.gate.weight"]
+      assert gate == [[cfg.n_routed_experts, cfg.hidden_size], "float32"]
+      gate[1] = "bfloat16"
+    return model, tensors
   if repo == DENSE:
     assert type(model).__name__ == "Qwen2ForCausalLM" and cfg.dtype == torch.bfloat16
     assert cfg.tie_word_embeddings and model.lm_head.weight is model.model.embed_tokens.weight
@@ -138,6 +152,61 @@ def test_tied_dense_header_omits_only_the_output_alias(tmp_path):
   (index.parent / last).rename(index.parent / "absent")
   with pytest.raises(ValueError, match="missing shard"):
     verify._pinned_inventory(index, lock, "text")
+
+
+def test_mla_header_binds_dense_prefix_and_final_compressed_layer(tmp_path):
+  from llm_dag_tracer import trace_model
+
+  repo = MLA
+  raw, index, lock = unpack_pair(tmp_path, repo)
+  cfg = json.loads(raw)
+  model, tensors = full_inventory(index, repo)
+  lock["header"]["tensors"] = tensors
+  result = verify._pinned_inventory(index, lock, "text")
+  assert result["issues"] == {} and result["shards"] == 4 and result["matched"] == 5291
+  assert result["unique_params"] == 15_706_484_224 == sum(p.numel() for p in model.parameters())
+  assert result["storage_bytes"] == 31_412_968_448 and result["quant_aux_bytes"] == 0
+  router = "model.layers.26.mlp.gate.weight"
+  assert dict(model.named_parameters())[router].dtype == torch.float32
+  tensors[router][1] = "float32"
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {router: ["dtype"]}
+  tensors[router][1] = "bfloat16"
+  archive = read_indexed_safetensors(index)
+  for i in range(27):
+    prefix = f"model.layers.{i}.self_attn."
+    assert archive.tensors[prefix + "kv_a_proj_with_mqa.weight"].shape == [576, 2048]
+    assert archive.tensors[prefix + "kv_a_layernorm.weight"].shape == [512]
+    assert archive.tensors[prefix + "kv_b_proj.weight"].shape == [4096, 512]
+  key = "model.layers.26.self_attn.kv_b_proj.weight"
+  tensors[key][0].reverse()
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {key: ["shape"]}
+  tensors[key][0].reverse()
+  for extra in (key + "_scale_inv", key.replace("layers.26", "layers.27")):
+    tensors[extra] = tensors[key]
+    assert verify._pinned_inventory(index, lock, "text")["issues"] == {extra: ["missing"]}
+    del tensors[extra]
+  graph = trace_model(index.parent, seq_len=8, enrich=False)
+  layout = verify.deepseek_v2_layout(graph, cfg, archive.tensors)
+  assert layout == {
+    "layers": 26,
+    "banks": 52,
+    "matrices": 4992,
+    "elements": 14_394_851_328,
+    "storage_bytes": 28_789_702_656,
+    "storage_dtype": "bfloat16",
+  }
+  for wrong in ({"first_k_dense_replace": 2}, {"moe_layer_freq": 2}, {"n_routed_experts": 63}):
+    with pytest.raises(ValueError):
+      verify.deepseek_v2_layout(graph, {**cfg, **wrong}, archive.tensors)
+  last = "model.layers.26.mlp.experts.63.up_proj.weight"
+  value = archive.tensors.pop(last)
+  with pytest.raises(ValueError, match="63.up_proj"):
+    verify.deepseek_v2_layout(graph, cfg, archive.tensors)
+  archive.tensors[last] = value
+  dense, sparse = graph.layer_folding.mappings
+  dense.original_layer_indices[0], sparse.original_layer_indices[-1] = 26, 0
+  with pytest.raises(ValueError, match="partition"):
+    verify.deepseek_v2_layout(graph, cfg, archive.tensors)
 
 
 def ocr_interfaces(directory):

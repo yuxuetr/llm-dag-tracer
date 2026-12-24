@@ -6435,3 +6435,22 @@ wasm32, three Clippy configurations, 91 CLI feature tests, 48 pure Rust
 tests and two reader example tests passed. Ruff, formatting and focused
 Pyright passed. Broad Pyright reproduced the same 26 diagnostics as P125
 in four files. Hosted CI and packaging were outside this run.
+
+## P130 Verify indexed decode reports offline
+
+At P129, run the strict source comparator on the P125 and P129 V3.2
+reports with the same original config. Both returned success on each
+build. The old 70,272-byte slope lacks all 61 index keys, so it cannot
+support a strict indexed decode claim. A current GraphIR validator can
+detect this, but a report consumer may no longer have the original graph.
+
+**T380**. Compare the declared V3.2 widths with all three past/present
+tensor pairs for every recorded representative in a text decode trace.
+Use the trace batch and cache length. Check the per-layer sequence,
+total elements and bytes against the original depth and observed dtype.
+Reject an incorrect declaration, missing owner or reordered axes, including
+the case where the aggregate was manually corrected. Keep absent evidence
+distinct from mismatches. Strict decode must require a positive result.
+Keep prefill and other families unchanged. Run the old and new strict
+comparisons, the fixed 69 passing inputs and focused tests on both builds.
+Do not change the wire format or the original 17-field audit denominator.

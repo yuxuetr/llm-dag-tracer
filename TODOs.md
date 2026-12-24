@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P130](#p130--verify-indexed-cache-reports) — **0/1 tasks complete** (T380).
+See the [strict replay design](calibration/verification.md#p130-verify-indexed-decode-reports-offline).
+
 [P126–P129](#p126--restore-indexed-mla-history) — **5/5 tasks complete** (T375–T379).
 See the [design and checks](calibration/verification.md#p126p129-indexed-mla-and-packed-attention).
 
@@ -1778,6 +1781,12 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T379). **P0**
 
 - [x] **T379** *(DONE)* T375–T378. Repeat P125 qualification, reconcile indexed cache and graph deltas and retest old and current readers. — Reconciled 101 reports and 179 paths with 53 geometry scores, 254 rejected geometry edits and unchanged strict counts. [T379](calibration/verification.md#t379-results).
+
+## P130 — Verify indexed cache reports
+
+**Progress** — **0/1 engine tasks complete** (T380). **P0**
+
+- [ ] **T380** *(TODO)* T379. Compare V3.2 decode cache claims against the original config and per-representative tensors. Reject stale reports in strict verification and preserve structural readability.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

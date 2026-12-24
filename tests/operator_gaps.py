@@ -142,6 +142,8 @@ def _category(node: OpNode, status: str | None) -> str:
     return "sdpa"
   if "collapsed_ops" in node.attrs:
     return "opaque"
+  if node.op == "aten.div_.Tensor" and node.inputs and node.inputs[0].role == "weight":
+    return "weight_update"
   if node.op in (
     "nn.Linear",
     "nn.Conv1d",

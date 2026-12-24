@@ -4950,3 +4950,31 @@ matrix work. Both 179-path audits added 71,771,392 scalar additions.
 Of these, 11,925,504 belong to the original 41 paths checked by
 `check_operator_work`. Matrix, SDPA, special functions, report digests
 and path counts stayed fixed. Four addmm candidates remain uncounted.
+
+### T342 acceptance
+
+After T341 the largest floating gap by output volume is in-place
+division. 70,778,880 of 70,821,310 elements target RWKV parameters.
+Keep these weight updates out of recurring forward arithmetic. The
+next gap is clamp. Whisper's finite bounds cover 61,440,000 elements.
+Count two logical comparisons for verified two-sided finite clamps,
+separately from floating additions and products. Retain nonfinite,
+ambiguous and data-dependent operations as unmeasured.
+
+### T342 results
+
+On both builds the P108 saved graphs retained the T341 scalar
+subtotal and native FLOPs. The Whisper FP16 clamp produced
+122,880,000 additional comparisons in `expanded_other`. The reference
+uses minimum and maximum separately on CPU. Integer index clamps
+are non-floating. Bounds outside the dtype, infinite or missing bounds
+and changed outputs remain unmeasured. The 48 in-place divisions on
+RWKV weights are classified separately as `weight_update`. Their
+70,778,880 elements cannot establish recurring forward work.
+
+Both 179-path audits now have 769 remaining arithmetic-gap nodes.
+Softplus accounts for 34,728,064 output elements and uses a value
+threshold, so no single exact branch count is reported. The next
+largest gaps are in-place addition and square. The two builds passed
+all 44 operator tests, the 41 original formula checks, Ruff and Pyright.
+The arithmetic report remains partial.

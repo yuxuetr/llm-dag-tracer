@@ -378,6 +378,8 @@ Use `--with-operator-work` in the command above to write
 division, reductions, normalization, activations and special functions.
 For linear projections and Conv1d with a verified matrix-only counter and a bias
 vector, it counts one additional scalar addition per output element.
+Two-sided floating clamps with finite bounds contribute two comparisons
+per element in `expanded_other`. The arithmetic subtotal excludes them.
 It **already includes the add and multiply rows**. Adding both files'
 subtotals would count those nodes twice.
 

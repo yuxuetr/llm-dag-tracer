@@ -845,3 +845,38 @@ def test_conv1d_bias_and_matrix_are_separate(granularity, groups, stride, dilati
     assert_unknown(graph, [dict(raw, attrs={k: v for k, v in attrs.items() if k != "arg_6"})])
   node.inputs.pop()
   assert not verify.operator_work(graph)["rows"]
+
+
+def test_clamp_comparisons_and_weight_updates():
+  class Clamp(torch.nn.Module):
+    def forward(self, x, i):
+      return x.clamp(-64504.0, 64504.0), i.clamp(0, 7)
+
+  x = torch.tensor([-65504.0, 0.0, 65504.0], dtype=torch.float16)
+  i = torch.tensor([-1, 3, 8], dtype=torch.int32)
+  bounded, ids = Clamp()(x, i)
+  expected = torch.minimum(torch.maximum(x, x.new_tensor(-64504.0)), x.new_tensor(64504.0))
+  torch.testing.assert_close(bounded, expected)
+  assert ids.tolist() == [0, 3, 7]
+  graph = trace_nn_module(Clamp(), (x.to("meta"), i.to("meta")), model_id="clamp")
+  node = next(n for n in graph.nodes if n.op == "aten.clamp.default")
+  node.repeat_count = 4
+  work = verify.operator_work(graph)
+  assert work["traced_other"] == {"comparisons": 6}
+  assert work["expanded_other"] == {"comparisons": 24}
+  assert work["expanded_subtotal"] == 0 and work["counts"]["non_floating"] == 1
+  raw = node.model_dump()
+  assert_unknown(
+    graph,
+    [
+      dict(raw, attrs={"arg_1": "-1", "arg_2": bound})
+      for bound in ("inf", "false", "65536", "-2", "null", "[1]")
+    ]
+    + [dict(raw, attrs={"arg_1": "0"}), dict(raw, outputs=[dict(raw["outputs"][0], shape=[1, 3])])],
+  )
+  node.op = "aten.div_.Tensor"
+  node.attrs = {"arg_1": "2"}
+  node.inputs[0].role = "weight"
+  assert audit([("control", graph)])["nodes"]["weight_update"] == 1
+  node.inputs[0].role = "activation"
+  assert audit([("control", graph)])["nodes"]["arithmetic_gap"] == 1

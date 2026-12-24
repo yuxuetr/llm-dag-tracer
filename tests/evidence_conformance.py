@@ -789,6 +789,14 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       assert node.flops == 2 * value * width * kernel
     elif op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.div.Tensor"):
       value = math.prod(node.outputs[0].shape)
+    elif op == "aten.clamp.default":
+      assert node.outputs[0].shape == shape
+      value = 0
+      if node.inputs[0].dtype == "float16":
+        assert node.attrs == {"arg_1": "-64504.0", "arg_2": "64504.0"}
+        other = {"comparisons": 2 * n}
+      else:
+        assert node.inputs[0].dtype == "int32" and node.attrs == {"arg_1": "0", "arg_2": "7"}
     elif op == "aten.sum.dim_IntList":
       value = n - math.prod(node.outputs[0].shape)
     elif op == "aten.mean.dim":
@@ -855,6 +863,7 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
         "aten.sub.Tensor",
         "aten.cumsum.default",
         "aten.neg.default",
+        "aten.clamp.default",
       )
       assert row["status"] == "non_floating", row
       value = 0

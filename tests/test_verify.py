@@ -2420,3 +2420,39 @@ def test_hybrid_explicit_schedule_precedes_generator(pair, family, key, ignored)
   cfg, _ = load_config(raw)
   assert cfg.layer_types == explicit
   assert fields((raw, pair[1]))["layer_types"]["expected"] == explicit
+
+
+@pytest.mark.parametrize("height,width", [(112, 112), (224, 224), (112, 224)])
+def test_qwen_vl_full_forward_geometry(height, width):
+  from test_upstream import public_config
+
+  from llm_dag_tracer import trace_model
+
+  raw = public_config("qwen2-5-vl-72b")
+  result = verify.qwen_vl_forward(raw, height=height, width=width)
+  patches = (height // 14) * (width // 14)
+  images = patches // 4
+  length = images + 3
+  assert result["patch_embeddings"] == [patches, 1280]
+  assert result["projector_input"] == [images, 5120]
+  assert result["image_features"] == [images, 8192]
+  assert result["image_tokens"] == images
+  assert result["rope_delta"] == max(height, width) // 28 - images
+  assert result["decoder_inputs"] == [[1, length, 8192], [1, 1, 8192]]
+  assert result["logits"] == [[1, length, 152064], [1, 1, 152064]]
+  assert result["cache_bytes"] == [n * 80 * 2 * 8 * 128 * 2 for n in (length, length + 1)]
+  graph = trace_model(raw, component="text", mode="decode", cache_len=length, enrich=False)
+  assert graph.outputs[0].shape == result["decoder_inputs"][1]
+  assert graph.summary.kv_cache is not None
+  assert (
+    graph.summary.kv_cache.total_bytes_per_token
+    == result["cache_bytes"][1] - result["cache_bytes"][0]
+  )
+
+
+@pytest.mark.parametrize("side", [0, 14, 113, True])
+def test_qwen_vl_rejects_incomplete_image_grids(side):
+  from test_upstream import public_config
+
+  with pytest.raises(ValueError, match="grid"):
+    verify.qwen_vl_forward(public_config("qwen2-5-vl-72b"), height=side, width=112)

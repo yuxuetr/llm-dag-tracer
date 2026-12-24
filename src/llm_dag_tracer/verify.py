@@ -1238,6 +1238,98 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
+def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
+  """Measure one packed image and one continuation with a full BF16 Qwen2.5-VL meta parent."""
+  import torch
+  from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
+  from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import (
+    Qwen2_5_VLTextConfig,
+    Qwen2_5_VLVisionConfig,
+  )
+
+  if config.get("model_type") != "qwen2_5_vl" or config.get("architectures", [])[:1] != [
+    Qwen2_5_VLForConditionalGeneration.__name__
+  ]:
+    raise ValueError("expected a Qwen2.5-VL conditional generation parent")
+  cfg = Qwen2_5_VLConfig.from_dict(config.copy())
+  vision, text = cfg.vision_config, cfg.text_config
+  if not isinstance(vision, Qwen2_5_VLVisionConfig) or not isinstance(text, Qwen2_5_VLTextConfig):
+    raise TypeError("expected Qwen2.5-VL vision and text configs")
+  patch, merge = vision.patch_size, vision.spatial_merge_size
+  temporal = vision.temporal_patch_size
+  if (
+    type(patch) is not int
+    or type(temporal) is not int
+    or any(type(v) is not int or v <= 0 for v in (patch, temporal, merge, height, width))
+    or height % (patch * merge)
+    or width % (patch * merge)
+  ):
+    raise ValueError("image grid must contain complete spatial merge groups")
+  h, w = height // patch, width // patch
+  tokens = h * w // (merge * merge)
+  if tokens + 4 > text.max_position_embeddings:
+    raise ValueError("image prompt plus continuation exceeds the context")
+  with torch.device("meta"):
+    parent: Any = Qwen2_5_VLForConditionalGeneration(cfg).eval().bfloat16()
+    pixels = torch.empty(h * w, vision.in_channels * temporal * patch**2, dtype=torch.bfloat16)
+  # Grid metadata must stay concrete for window lengths and the placeholder check.
+  grid = torch.tensor([[1, h, w]])
+  ids = torch.tensor(
+    [[cfg.vision_start_token_id, *([cfg.image_token_id] * tokens), cfg.vision_end_token_id, 7]]
+  )
+  types = (ids == cfg.image_token_id).long()
+  pos, delta = parent.model.get_rope_index(
+    input_ids=ids, image_grid_thw=grid, mm_token_type_ids=types
+  )
+  tower = parent.model.visual
+  tower.rotary_emb.register_forward_pre_hook(lambda _, args: (args[0], args[1].to(args[0].device)))
+  observed: dict[str, Any] = {
+    "image_tokens": int(types.sum()),
+    "rope_delta": int(delta.item()),
+    "decoder_inputs": [],
+    "logits": [],
+    "cache_bytes": [],
+  }
+
+  def projected(_, args, out):
+    observed["projector_input"] = list(args[0].shape)
+    observed["image_features"] = list(out.shape)
+
+  def patches(_, args, out):
+    observed["patch_embeddings"] = list(out.shape)
+
+  def decode(_, args, kwargs):
+    observed["decoder_inputs"].append(list(kwargs["inputs_embeds"].shape))
+
+  tower.patch_embed.register_forward_hook(patches)
+  tower.merger.mlp.register_forward_hook(projected)
+  parent.model.language_model.register_forward_pre_hook(decode, with_kwargs=True)
+  with torch.no_grad():
+    out = parent(
+      input_ids=ids,
+      pixel_values=pixels,
+      image_grid_thw=grid,
+      position_ids=pos.to("meta"),
+      use_cache=True,
+    )
+    for step in (0, 1):
+      if step:
+        next_pos = (ids.size(1) + delta).view(1, 1, 1).expand(3, 1, 1)
+        out = parent(
+          input_ids=ids[:, -1:], position_ids=next_pos.to("meta"), cache=out.cache, use_cache=True
+        )
+      observed["logits"].append(list(out.logits.shape))
+      length = ids.size(1) + step
+      shape = (1, text.num_key_value_heads, length, text.hidden_size // text.num_attention_heads)
+      cached = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
+      if len(cached) != 2 * text.num_hidden_layers or any(
+        t.shape != shape or t.dtype != torch.bfloat16 for t in cached
+      ):
+        raise ValueError("unexpected Qwen2.5-VL parent cache")
+      observed["cache_bytes"].append(sum(t.nbytes for t in cached))
+  return observed
+
+
 def _trace_conditions(graph: GraphIR) -> dict:
   return {
     "config_sha256": graph.model.config_sha256,

@@ -4978,3 +4978,41 @@ threshold, so no single exact branch count is reported. The next
 largest gaps are in-place addition and square. The two builds passed
 all 44 operator tests, the 41 original formula checks, Ruff and Pyright.
 The arithmetic report remains partial.
+
+### T343 acceptance
+
+P71 could establish the final projection width from tower results.
+It did not execute image injection or the head. A direct full Qwen2.5-VL
+meta call failed because the CPU patch grid supplies rotary positions
+to a meta embedding. Place only those position indices on the consuming
+device. Keep the small grid, token IDs and multimodal position schedule
+on CPU for checks. Exercise an unpadded single image at 112×112 and
+224×224 through the official parent and a cached continuation. Compare
+patch counts, merger widths, image placeholders, decoder, logits and
+all 80 cache layers with independent formulas. This observation stays
+outside the original tower reports and does not measure numeric output.
+
+### T343 results
+
+Run `python -m pytest -q tests/test_verify.py -k 'qwen or image_grid'`.
+Both environments passed 25 cases and Ruff and Pyright checks. The
+[public fixture](../tests/fixtures/upstream/qwen2-5-vl-72b.json) was
+digest-checked before constructing the full official conditional model.
+The only device adjustment moves the vision rotary coordinates to
+the device of the embeddings. Placeholder checks run on concrete
+token IDs. The language model receives the parent's merged embeddings.
+
+| Image | Patch rows | Image positions | Total prompt | RoPE delta | Cached after step |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 112×112 | 64 | 16 | 19 | −12 | 20 |
+| 112×224 | 128 | 32 | 35 | −24 | 36 |
+| 224×224 | 256 | 64 | 67 | −56 | 68 |
+
+Each input row has 1,176 elements. The encoder produced width 1,280,
+the merger consumed 5,120 channels and emitted 8,192 per visual
+position. The prompt adds two delimiters and one ordinary token.
+The task head returned 152,064 logits per position. Each step added
+327,680 bytes across 80 BF16 K/V pairs and matched the independent
+text decode graph. Incomplete grids failed. This is a scoped meta
+forward with synthetic packed inputs. No new graph was included
+in the 179-path subtotal.

@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P113–P122](#p113--correct-parameter-attribution) are in progress.
-**24/25 tasks complete** (T346–T370). Check ownership and reject
+[P113–P122](#p113--correct-parameter-attribution) are complete.
+**25/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1725,9 +1725,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P122 — Qualify generative verification against P112
 
-**Progress** — **0/1 engine tasks complete** (T370). **P0**
+**Progress** — **1/1 engine tasks complete** (T370). **P0**
 
-- [ ] **T370** *(TODO)* T346–T369. Repeat [P112 qualification](calibration/verification.md#t345-results) on both builds. Check CI, readers, schemas, drift, warnings, 101 reports, 179 paths, field and layer mutations, paired coverage, all 75 public candidates and the gated exclusion. Explain changes and publish remaining unknowns separately from cross-runtime controls.
+- [x] **T370** *(DONE)* T346–T369. Repeat [P112 qualification](calibration/verification.md#t345-results) on both builds. Check CI, readers, schemas, drift, warnings, 101 reports, 179 paths, field and layer mutations, paired coverage, all 75 public candidates and the gated exclusion. Explain changes and publish remaining unknowns separately from cross-runtime controls. — Both builds passed 69/75 public pins. Reconciled 101 reports and 179 paths, with 2,324 of 2,770 labels verified independently. [T370](calibration/verification.md#t370-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

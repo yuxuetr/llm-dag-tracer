@@ -315,6 +315,42 @@ def test_parent_graphs(pair, grid):
     )
     assert sum("topk" in node.op for node in graph.nodes) == 11
   scatter = next(node for node in prefill.nodes if "masked_scatter" in node.op)
+  by_id = {node.id: node for node in prefill.nodes}
+  source = next(e for e in prefill.edges if e.dst_node == scatter.id and e.dst_port == 2)
+  packed = by_id[source.src_node]
+  views = sorted((e for e in prefill.edges if e.dst_node == packed.id), key=lambda e: e.dst_port)
+  # Swapping local/global (or global/separator) preserves the entire prompt size.
+  a, b = views[:2]
+  a.dst_port, b.dst_port = b.dst_port, a.dst_port
+  packed.inputs[0], packed.inputs[1] = packed.inputs[1], packed.inputs[0]
+  with pytest.raises(ValueError, match="view order"):
+    model.check_prompt(prefill)
+  packed.inputs[0], packed.inputs[1] = packed.inputs[1], packed.inputs[0]
+  a.dst_port, b.dst_port = b.dst_port, a.dst_port
+  lower = next(
+    node for node in prefill.nodes if node.op == "aten.ge.Scalar" and node.attrs.get("arg_1") == "2"
+  )
+  lower.attrs["arg_1"] = "1"
+  with pytest.raises(ValueError, match="image insertion bounds"):
+    model.check_prompt(prefill)
+  lower.attrs["arg_1"] = "2"
+  sep = by_id[views[-1].src_node].inputs[0]
+  old_name, sep.name = sep.name, "vision.image_newline"
+  with pytest.raises(ValueError, match="separator"):
+    model.check_prompt(prefill)
+  sep.name = old_name
+  marker = next(
+    node for node in prefill.nodes if any(t.name == "vision.image_newline" for t in node.inputs)
+  )
+  marker.inputs[0].name = "vision.view_seperator"
+  with pytest.raises(ValueError, match="newline"):
+    model.check_prompt(prefill)
+  marker.inputs[0].name = "vision.image_newline"
+  prefill.edges.remove(source)
+  with pytest.raises(ValueError, match="image insertion"):
+    model.check_prompt(prefill)
+  prefill.edges.append(source)
+  model.check_prompt(prefill)
   for slot, shape in zip(
     scatter.inputs, ([1, n + 1, 1280], [n - 1, 1], [length, 1279]), strict=True
   ):
@@ -430,3 +466,38 @@ def test_evidence_compares_mha_with_disabled_latent_dimensions(pair, component):
   config["model_type"] = "deepseek_v2"
   with pytest.raises(ValueError, match="MLA"):
     compare_config(config, doc, component)
+
+
+def test_ocr2_is_not_an_ocr1_control(tmp_path):
+  raw, _, lock = unpack_pair(tmp_path, OCR)
+  for section, key, value in (
+    ("vision_config", "model_name", "DeepEncoderV2"),
+    ("projector_config", "input_dim", 896),
+  ):
+    cfg = json.loads(raw)
+    cfg[section][key] = value
+    result = compare_release(OCR, lock["revision"], json.dumps(cfg).encode())
+    assert result["issues"][f"/{section}/{key}"]["status"] == "conflict"
+
+
+@pytest.mark.parametrize("tiled", [False, True])
+def test_ocr_release_prompt_order(tiled):
+  base = torch.arange(256).reshape(1, 256, 1)
+  tiles = torch.arange(200).reshape(2, 100, 1) + 256 if tiled else None
+  packed = pack_views(
+    base, tiles, (2, 1) if tiled else (1, 1), torch.tensor([-1]), torch.tensor([-2])
+  )
+  # Enumerate each crop's row independently before appending the global grid.
+  reference = []
+  if tiled:
+    for row in range(10):
+      for start in (256, 356):
+        reference.extend(range(start + 10 * row, start + 10 * (row + 1)))
+      reference.append(-1)
+  for start in range(0, 256, 16):
+    reference.extend(range(start, start + 16))
+    reference.append(-1)
+  reference.append(-2)
+  assert len(reference) == (483 if tiled else 273)
+  text = torch.full((1, len(reference) + 4, 1), -3)
+  assert insert_image(text, packed).flatten().tolist() == [-3, -3, *reference, -3, -3]

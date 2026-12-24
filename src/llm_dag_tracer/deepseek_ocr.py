@@ -435,10 +435,6 @@ class ParentReplay(DecoderReplay):
       or graph.model.model_id != self.metadata.model_id
     ):
       raise ValueError("primary task does not match the local replay")
-    paths = check_fusion(graph)
-    expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
-    if paths != expected:
-      raise ValueError("unexpected local and global path order")
     n, width = self.slots + 4, self.config.hidden_size
     merged = [1, n, width]
     nodes = [node for node in graph.nodes if node.op == "aten.masked_scatter.default"]
@@ -450,6 +446,10 @@ class ParentReplay(DecoderReplay):
       or [(t.shape, t.dtype) for t in nodes[0].outputs] != [(merged, "bfloat16")]
     ):
       raise ValueError("image insertion disagrees with the reserved prompt span")
+    paths = check_fusion(graph, nodes[0])
+    expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
+    if paths != expected:
+      raise ValueError("unexpected local and global path order")
 
   def trace(self, cache_len: int = 0) -> GraphIR:
     if type(cache_len) is not int or not 0 <= cache_len < self.config.max_position_embeddings:

@@ -9,7 +9,7 @@ from transformers import CLIPVisionConfig, SamVisionConfig
 from transformers.models.clip.modeling_clip import CLIPMLP, CLIPVisionEmbeddings
 from transformers.models.sam.modeling_sam import SamVisionLayer, SamVisionNeck
 
-from llm_dag_tracer.schema import GraphIR
+from llm_dag_tracer.schema import GraphIR, OpNode
 
 
 def _resize(pos: torch.Tensor, side: int) -> torch.Tensor:
@@ -144,13 +144,17 @@ class DeepEncoder(nn.Module):
     return pack_views(self.project(base), local, self.grid, self.image_newline, self.view_seperator)
 
 
-def check_fusion(graph: GraphIR) -> list[int]:
+def check_fusion(graph: GraphIR, insertion: OpNode | None = None) -> list[int]:
   """Verify the order and common source of the equally wide projector inputs."""
   nodes = {n.id: n for n in graph.nodes}
   parents = {}
   for edge in graph.edges:
-    parents.setdefault(edge.dst_node, {})[edge.dst_port] = edge.src_node
+    ports = parents.setdefault(edge.dst_node, {})
+    if edge.dst_port in ports:
+      raise ValueError("ambiguous image graph input")
+    ports[edge.dst_port] = edge.src_node
   result = []
+  projections = []
   for projection in graph.nodes:
     if projection.op != "aten.linear.default" or not any(
       t.name.endswith("projector.weight") for t in projection.inputs
@@ -177,6 +181,57 @@ def check_fusion(graph: GraphIR) -> list[int]:
     if sam.id not in seen or sum("scaled_dot_product_attention" in nodes[k].op for k in seen) != 24:
       raise ValueError("CLIP must receive the same SAM features")
     result.append(cat.outputs[0].shape[1])
+    projections.append(projection.id)
   if not result:
     raise ValueError("missing CLIP and SAM fusion")
+  if insertion is not None:
+    # The two independent projections can be correct even when the final cat is reversed.
+    def source(node: OpNode, port: int, op: str, claim: str = "view order") -> OpNode:
+      key = parents.get(node.id, {}).get(port)
+      producer = nodes.get(key)
+      if (
+        producer is None
+        or producer.op != "aten." + op
+        or port >= len(node.inputs)
+        or node.inputs[port].source_node_id != key
+      ):
+        raise ValueError(f"unexpected {claim} at {node.id} port {port}")
+      return producer
+
+    weights = {w.id: w.fqn for w in graph.weights}
+
+    def check_marker(node: OpNode, name: str, claim: str) -> None:
+      if (
+        len(node.inputs) != 1
+        or node.inputs[0].name != name
+        or node.inputs[0].weight_id is None
+        or weights.get(node.inputs[0].weight_id) != name
+      ):
+        raise ValueError(f"incorrect {claim}")
+
+    source(insertion, 0, "embedding.default", "image insertion")
+    mask = source(insertion, 1, "unsqueeze.default", "image insertion")
+    bounds = source(mask, 0, "__and__.Tensor", "image insertion")
+    for port, op, bound in ((0, "ge.Scalar", 2), (1, "lt.Scalar", graph.trace.seq_len - 2)):
+      if source(bounds, port, op, "image insertion").attrs.get("arg_1") != str(bound):
+        raise ValueError("wrong image insertion bounds")
+    packed = source(insertion, 2, "cat.default", "image insertion")
+    if len(packed.inputs) != len(projections) + 1 or packed.attrs.get("arg_1", "0") != "0":
+      raise ValueError("incorrect view order or count")
+    for i, expected in enumerate(projections):
+      flat = source(packed, i, "flatten.using_ints")
+      lines = source(flat, 0, "cat.default")
+      marker = source(lines, 1, "expand.default", "newline")
+      check_marker(marker, "vision.image_newline", "newline")
+      raster = source(lines, 0, "reshape.default")
+      axes = source(raster, 0, "transpose.int")
+      tiles = source(axes, 0, "reshape.default")
+      if (
+        source(tiles, 0, "linear.default").id != expected
+        or (axes.attrs.get("arg_1"), axes.attrs.get("arg_2")) != ("1", "2")
+        or lines.attrs.get("arg_1") != "1"
+      ):
+        raise ValueError("incorrect view order or row layout")
+    sep = source(packed, len(projections), "unsqueeze.default", "separator")
+    check_marker(sep, "vision.view_seperator", "separator")
   return result

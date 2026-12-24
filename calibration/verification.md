@@ -5705,3 +5705,34 @@ Both serving callbacks fix epsilon at 0.01. MLX-LM and Microsoft read it
 from config. The built-in CPU path matched two independent signed-score
 examples and changed at 0.001. Both builds passed 34 Phi tests, Ruff
 and Pyright. The original class rejection remains.
+
+### T362 results
+
+Compared the [OCR pin](#t339-results) with the [author port][p119-docr],
+[vLLM][p119-vocr], [SGLang][p119-socr] and [MLX-VLM][p119-mocr].
+All [nine static sources](../tests/fixtures/upstream/deepseek-ocr/ports.sha256)
+matched their hashes. Missing and wrong-digest probes failed. The four
+paths share the DeepEncoder design. They concatenate CLIP without CLS
+then flattened SAM, project 2,048 to 1,280, and insert the tiled rows
+before the global rows and one separator. vLLM can compute the global
+features first. Execution order alone does not identify packing order.
+MLX-VLM `sanitize` maps the stored `model.view_seperator` spelling
+to `view_separator`.
+
+The author calls `merge_multimodal_embeddings`. vLLM's
+`SupportsMultiModal.embed_input_ids` writes at placeholder indices.
+SGLang forward uses `general_mm_embed_routine` and ordered masked
+insertion. Its `is_ocr2_config` selects a different path for DeepEncoderV2
+or projector width 896. MLX-VLM writes the ordered positions in
+`images_seq_mask`. Repeating the same placeholder ID can verify counts
+but cannot establish which view supplied each position.
+
+The [local controls](../tests/test_deepseek_ocr.py) enumerated all
+16 × 17 + 1 = 273 positions and the extra 10 × 21 = 210 for a pair
+of horizontal crops. Four graph replays previously accepted reordered
+views. The checker now follows the insertion inputs through each row
+marker and raster transform to the corresponding projection. It rejects
+coherent input and edge swaps, wrong marker names, changed mask bounds
+and a missing image edge. Both OCR2 selectors conflicted individually.
+Both builds passed the 61 OCR/SVG tests, targeted reruns, Ruff and Pyright.
+Only local CPU and meta controls ran. External kernels remain unmeasured.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T321**. Verify new architectures from papers, first-party code
+with **T322**. Verify new architectures from papers, first-party code
 and model repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
@@ -1489,10 +1489,10 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P100 — Preserve OpenELM-270M per-layer dimensions
 
-**Progress** — **1/2 engine tasks complete** (T320–T321). **P1**
+**Progress** — **2/2 engine tasks complete** (T320–T321). **P1**
 
 - [x] **T320** *(DONE)* T303. Check the [layer-wise scaling paper][elm-paper] and [Apple implementation][elm-src] against all 16 positions. Reconstruct fused QKV rows as `(Q + 2 × KV) × head_dim`, apply the official FFN rounding and verify embedding sharing. Detect a truncated array or swapped profiles that preserve the aggregate count. — The 16 profiles matched 130 FP32 tensors with 271,527,168 unique parameters. Both builds passed 538 checks. All 334 positional edits were localized. See [T320](calibration/verification.md#t320-results).
-- [ ] **T321** *(TODO)* T320. Compare folded and full-depth meta shapes, parameters and cache bytes per position in both modes. Keep distinct profiles when Q/KV heads change from 12/3 to 16/4 to 20/5. Test a uniform GQA neighbor and reject broadcasting one head count to every OpenELM layer.
+- [x] **T321** *(DONE)* T320. Compare folded and full-depth meta shapes, parameters and cache bytes per position in both modes. Keep distinct profiles when Q/KV heads change from 12/3 to 16/4 to 20/5. Test a uniform GQA neighbor and reject broadcasting one head count to every OpenELM layer. — The decoder retained 16 distinct blocks. Three attention profiles expanded to the same 51,611,648 parameters and 32,256 FP32 KV bytes per token. Both builds passed 968 tests. See [T321](calibration/verification.md#t321-results).
 
 ## P101 — Explain the 603 positions without comparable declarations
 

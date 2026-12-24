@@ -517,14 +517,15 @@ For pointwise operations, `N` is the output element count.
 | Explicit operation | Scalar FLOPs | Other work |
 | --- | ---: | --- |
 | Floating add or subtract with unit alpha, multiply or true divide | N | |
-| Linear bias with verified matrix work | N | |
+| In-place floating addition to a verified contraction result | N | |
+| Linear or Conv1d bias with verified matrix work | N | |
 | Floating `aten.neg.default` | 0 | N neg |
 | Sum or sequential inclusive cumulative sum | N − G | |
 | Mean including division | N | |
 | LayerNorm without affine parameters | 5N + G | G rsqrt |
 | LayerNorm with weight and bias | 7N + G | G rsqrt |
 | L2 vector norm | 2N − G | G sqrt |
-| Square or cube | N or 2N | |
+| Explicit square, or scalar power of two or three | N or 2N | |
 | Stable softmax | 3N − G | N exp, N − G comparisons |
 | Sigmoid or SiLU | 2N or 3N | N exp |
 | GELU with erf or tanh approximation | 4N or 8N | N erf or N tanh |
@@ -534,12 +535,19 @@ For pointwise operations, `N` is the output element count.
 For `aten.linear.default` or a single such operation in `nn.Linear`,
 require input `[..., K]`, weight `[O, K]`, bias `[O]` and output
 `[..., O]` in the same floating dtype. The recorded positive counter
-must equal `2 × K × N`. This is the only supported case where a
-positive matrix measurement also admits a separate scalar subtotal.
+must equal `2 × K × N`. For Conv1d, K is the per-group input width
+times kernel length. Check the group and output geometry first.
 Count the bias once, leaving the matrix measurement intact. Bias-free
 pairs have no row. Extra operations, invalid bias shapes and counters
-that could include the addition yield `unknown`. Addmm and convolution
-biases remain outside this count.
+that could include the addition yield `unknown`. Addmm remains outside
+this count.
+
+For `aten.add_.Tensor` require a writable activation from an identified
+matrix product or multi-input einsum with positive contraction work.
+Check the destination port, shape and dtype. Count the write once even
+if multiple outputs alias the result. Exclude weight and buffer updates
+and leave unverified floating destinations unknown. A separate
+`aten.square.default` costs one multiplication per floating element.
 
 For `aten.sub.Tensor` and `aten.div.Tensor`, count the broadcast output
 after type promotion. Integer subtraction contributes zero. True division

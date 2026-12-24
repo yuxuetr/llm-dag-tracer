@@ -1716,12 +1716,16 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   expanded_other: Counter[str] = Counter()
   rows = []
   traced = expanded = 0
+  sources = {n.id: n for n in graph.nodes if n.kind == "op"}
   for node in graph.nodes:
     if node.kind != "op" or node.op not in operations:
       continue
     if node.op in arithmetic.BIASED and len(node.inputs) == 2:
       continue
-    result = arithmetic.count(node)
+    destination = None
+    if node.op == "aten.add_.Tensor" and node.inputs:
+      destination = sources.get(node.inputs[0].source_node_id or "")
+    result = arithmetic.count(node, destination=destination)
     if isinstance(result, str):
       status = result if result in counts else "unknown"
       value, other = (0 if status == "non_floating" else None), {}

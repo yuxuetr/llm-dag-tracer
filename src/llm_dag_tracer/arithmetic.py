@@ -14,6 +14,7 @@ CONV1D = {"nn.Conv1d", "aten.conv1d.default"}
 BIASED = LINEAR | CONV1D
 BINARY = {
   "aten.add.Tensor": torch.add,
+  "aten.add_.Tensor": torch.Tensor.add_,
   "aten.mul.Tensor": torch.mul,
   "aten.sub.Tensor": torch.sub,
   "aten.div.Tensor": torch.div,
@@ -37,6 +38,7 @@ UNARY_CALLS = {
 }
 UNARY_AND_NORMS = {
   *UNARY_CALLS,
+  "aten.square.default",
   "aten.clamp.default",
   "aten.layer_norm.default",
   "aten.linalg_vector_norm.default",
@@ -139,6 +141,8 @@ def _nonlinear(
   op: str, x: torch.Tensor, attrs: dict[str, str]
 ) -> tuple[torch.Tensor, int, dict[str, int]]:
   n = x.numel()
+  if op == "aten.square.default":
+    return x.square(), n, {}
   if op == "aten.linalg_vector_norm.default":
     if read_json_unique(attrs.pop("arg_1", "2")) != 2:
       raise ValueError("expected L2 norm")
@@ -294,7 +298,7 @@ def _conv1d(
   return torch.nn.functional.conv1d(x, weight, bias, stride, padding, dilation, groups)
 
 
-def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
+def count(node: OpNode, *, destination: OpNode | None = None) -> tuple[int, dict[str, int]] | str:
   """Return scalar FLOPs and other work by unit, or a reason to omit the node."""
   # GraphIR defaults an omitted legacy counter to zero.
   if "flops" not in node.model_fields_set or node.flops < 0:
@@ -310,7 +314,28 @@ def count(node: OpNode) -> tuple[int, dict[str, int]] | str:
   if node.op in BINARY:
     if len(node.inputs) > 2:
       return "invalid_arity"
-    if node.op in ("aten.add.Tensor", "aten.sub.Tensor") and attrs.pop("alpha", "1") not in (
+    if node.op == "aten.add_.Tensor":
+      target = node.inputs[0]
+      if target.role != "activation" or target.weight_id is not None:
+        return "state_update"
+      # A view can refer to a weight or overlap itself. Only charge floating writes
+      # to a fresh contraction result with an identified output port.
+      if target.dtype.startswith(("float", "bfloat")) and (
+        destination is None
+        or destination.op
+        not in ("aten.matmul.default", "aten.mm.default", "aten.bmm.default", "aten.einsum.default")
+        or destination.flops <= 0
+        or len(destination.inputs) < 2
+        or target.source_node_id != destination.id
+        or target.source_output_index != 0
+        or len(destination.outputs) != 1
+        or destination.outputs[0].shape != target.shape
+        or destination.outputs[0].dtype != target.dtype
+      ):
+        return "unverified_destination"
+    if node.op in ("aten.add.Tensor", "aten.add_.Tensor", "aten.sub.Tensor") and attrs.pop(
+      "alpha", "1"
+    ) not in (
       "1",
       "1.0",
     ):

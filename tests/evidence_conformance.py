@@ -789,6 +789,13 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       assert node.flops == 2 * value * width * kernel
     elif op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.div.Tensor"):
       value = math.prod(node.outputs[0].shape)
+    elif op in ("aten.square.default", "aten.add_.Tensor"):
+      assert node.outputs[0].shape == shape and node.outputs[0].dtype == node.inputs[0].dtype
+      if op == "aten.add_.Tensor":
+        assert node.inputs[0].role == "activation"
+        if node.inputs[0].dtype != "int64":
+          assert len(node.inputs) == 2 and node.inputs[1].shape == shape
+      value = n
     elif op == "aten.clamp.default":
       assert node.outputs[0].shape == shape
       value = 0
@@ -859,6 +866,7 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     if out.dtype in ("int32", "int64", "bool"):
       assert op in (
         "aten.add.Tensor",
+        "aten.add_.Tensor",
         "aten.mul.Tensor",
         "aten.sub.Tensor",
         "aten.cumsum.default",

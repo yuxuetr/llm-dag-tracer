@@ -5901,3 +5901,26 @@ Tokenization, prompt expansion, numerical conditioning, scheduler
 iterations, VAE and image generation remain unobserved. Both builds
 passed all six explicit tests including Wan, Stable Audio and XVLA,
 plus Ruff and Pyright.
+
+### T368 results
+
+Ranked P112 by expanded output elements on both saved builds. The
+largest arithmetic candidates were Softplus (34,728,064), in-place
+addition (12,664,832), square (6,513,984) and unresolved multiply
+(2,361,888). Four addmm bias sites cover 5,529,600 elements. The 48
+RWKV weight updates cover 70,778,880 and remain outside forward work.
+
+The [arithmetic check](../src/llm_dag_tracer/arithmetic.py) counts
+28 explicit squares and five floating writes to verified contraction
+outputs, three Falcon matmuls and two LongT5 einsums. The 95 integer
+writes are non-floating. CPU FP32 and BF16 controls checked a residual
+whose two returned tensors alias. Only the original write contributes.
+Missing provenance, an expanded view, changed dtype, invalid in-place
+broadcast, state updates and a prior positive counter were challenged.
+
+The [179-path replay](../tests/operator_gaps.py) re-exported the same
+101 reports in each build. Matrix work, SDPA and other units stayed
+unchanged. The scalar gain was 19,178,816, reaching 16,021,317,613
+on the lock and 16,021,186,669 on the checkout. There are 736 arithmetic
+gaps and four bias gaps. All 41 independent formula checks and 46
+targeted tests passed in each environment, along with Ruff and Pyright.

@@ -880,3 +880,57 @@ def test_clamp_comparisons_and_weight_updates():
   assert audit([("control", graph)])["nodes"]["weight_update"] == 1
   node.inputs[0].role = "activation"
   assert audit([("control", graph)])["nodes"]["arithmetic_gap"] == 1
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_square_and_inplace_residual(dtype):
+  class Residual(torch.nn.Module):
+    def forward(self, x, w):
+      product = x @ w
+      return product.add_(x.square()), product
+
+  x = torch.arange(6, dtype=dtype).reshape(2, 3)
+  w = torch.eye(3, dtype=dtype)
+  result, alias = Residual()(x, w)
+  assert result.data_ptr() == alias.data_ptr()
+  torch.testing.assert_close(result, x + x * x)
+  graph = trace_nn_module(
+    Residual(), (x.to("meta"), w.to("meta")), model_id="residual", granularity="aten"
+  )
+  square = next(n for n in graph.nodes if n.op == "aten.square.default")
+  add = next(n for n in graph.nodes if n.op == "aten.add_.Tensor")
+  square.repeat_count = add.repeat_count = 3
+  work = verify.operator_work(graph)
+  assert [r["traced_flops"] for r in work["rows"]] == [6, 6]
+  assert work["expanded_subtotal"] == 36 and not work["expanded_other"]
+  assert not verify.elementwise_flops(graph)["rows"]
+  add.flops = 6
+  assert verify.operator_work(graph)["counts"]["already_counted"] == 1
+  add.flops = 0
+  dest, other = add.inputs
+  for field, bad in (
+    ("role", "weight"),
+    ("role", "buffer"),
+    ("weight_id", "w"),
+    ("source_node_id", None),
+  ):
+    old = getattr(dest, field)
+    setattr(dest, field, bad)
+    assert verify.operator_work(graph)["rows"][-1]["status"] == "unknown"
+    setattr(dest, field, old)
+  producer = next(n for n in graph.nodes if n.id == dest.source_node_id)
+  old_op, producer.op = producer.op, "aten.expand.default"
+  assert verify.operator_work(graph)["rows"][-1]["status"] == "unknown"
+  producer.op = old_op
+  other.shape = [2, 2, 3]
+  add.outputs[0].shape = [2, 2, 3]
+  assert verify.operator_work(graph)["rows"][-1]["status"] == "unknown"
+  raw = square.model_dump()
+  assert_unknown(
+    graph,
+    [
+      dict(raw, attrs={"arg_1": "3"}),
+      dict(raw, outputs=[dict(raw["outputs"][0], dtype="float16")]),
+      dict(raw, inputs=[dict(raw["inputs"][0], dtype="bool")]),
+    ],
+  )

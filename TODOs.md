@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**1/25 tasks complete** (T346–T370). Check ownership and reject
+**2/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1647,14 +1647,14 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P113 — Correct parameter attribution
 
-**Progress** — **1/2 engine tasks complete** (T346–T347). **P0**
+**Progress** — **2/2 engine tasks complete** (T346–T347). **P0**
 
 Follow the [P113–P122 design](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence).
 For each change demonstrate the failure first, then check the clean case,
 a targeted mutation and missing evidence on both Transformers builds.
 
 - [x] **T346** *(DONE)* T345. Correct RWKV FFN and pre-normalization attribution. Independently count attention, FFN and norms in all 12 blocks. Preserve unique totals, head, cache and unrelated model results. — Both builds recovered 63,719,424 FFN and 1,536 pre-normalization elements. [T346](calibration/verification.md#t346-results).
-- [ ] **T347** *(TODO)* T346. Trace the four LFM2 ShortConv inventories and Zamba projections to their owning modules. Reclassify only proven roles. Preserve ambiguous weights in `other` and test unrelated convolution and linear layers.
+- [x] **T347** *(DONE)* T346. Trace the four LFM2 ShortConv inventories and Zamba projections to their owning modules. Reclassify only proven roles. Preserve ambiguous weights in `other` and test unrelated convolution and linear layers. — Reclassified 881,141,760 mixer parameters across four pins. Zamba bridges stay separate. [T347](calibration/verification.md#t347-results).
 
 ## P114 — Verify all nine parameter categories
 

@@ -23,7 +23,13 @@ from llm_dag_tracer.schema import (
   granite_routing_disabled,
   read_json_unique,
 )
-from llm_dag_tracer.semantics import SEPARATE_QKV_FAMILIES, check_paths
+from llm_dag_tracer.semantics import (
+  HYBRID_ATTENTION_TYPES,
+  SEPARATE_QKV_FAMILIES,
+  attention_module,
+  attention_output_name,
+  check_paths,
+)
 
 _T5_FAMILIES = ("t5", "mt5", "umt5", "longt5")
 
@@ -957,6 +963,61 @@ def layer_structure(model, graph: GraphIR) -> dict:
   return {"stack": stack, "layers": depth, "signatures": len(signatures), "representatives": count}
 
 
+def _hybrid_attention_owners(model, graph: GraphIR) -> dict[int, bool]:
+  """Bind each traced SDPA call to its original layers and effective rotary policy."""
+  cfg = model.config
+  family = cfg.model_type
+  active = HYBRID_ATTENTION_TYPES[family]
+  schedule = cfg.layer_types
+  folding = graph.layer_folding
+  if (
+    graph.model.layer_types != schedule
+    or len(schedule) != cfg.num_hidden_layers
+    or len(model.model.layers) != len(schedule)
+    or folding.original_num_layers != len(schedule)
+  ):
+    raise ValueError("wrong hybrid attention schedule")
+  for i, (kind, block) in enumerate(zip(schedule, model.model.layers)):
+    if family == "nemotron_h":
+      present = type(block.mixer).__name__ == "NemotronHAttention"
+    else:
+      present = getattr(block, "self_attn", None) is not None
+    if (
+      present != (kind == active)
+      or getattr(block, "is_attention_layer", present) != present
+      or getattr(block, "block_type", kind) != kind
+    ):
+      raise ValueError(f"layer {i}: wrong hybrid attention owner")
+
+  rotary = family != "nemotron_h"
+  if family == "granitemoehybrid":
+    rotary = cfg.position_embedding_type == "rope"
+    if rotary != (model.model.rotary_emb is not None):
+      raise ValueError("wrong hybrid rotary selection")
+  owners = {}
+  seen = set()
+  for group in folding.mappings:
+    kind = group.archetype.partition("|")[0]
+    indices = group.original_layer_indices
+    if not indices or len(indices) != group.repeat_count:
+      raise ValueError("invalid hybrid layer multiplicity")
+    for i in indices:
+      if i in seen or not 0 <= i < len(schedule) or schedule[i] != kind:
+        raise ValueError(f"layer {i}: wrong hybrid schedule mapping")
+      seen.add(i)
+    if kind == active:
+      owners[group.traced_layer_idx] = rotary
+  if len(seen) != len(schedule):
+    raise ValueError("incomplete hybrid schedule")
+  expected = sorted(f"model/layers.{i}/{attention_module(family)}" for i in owners)
+  calls = sorted(
+    n.namespace for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"
+  )
+  if calls != expected:
+    raise ValueError("wrong hybrid SDPA owners")
+  return owners
+
+
 def attention_geometry(model, graph: GraphIR) -> str | None:
   """Check the full projections and their folded SDPA inputs for supported causal stacks."""
   cfg = model.config
@@ -966,13 +1027,21 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   falcon = family == "falcon"
   if falcon and (not cfg.new_decoder_architecture or cfg.alibi or cfg.bias):
     return None
-  if not mla and family not in ("phi3", "falcon") and family not in SEPARATE_QKV_FAMILIES:
+  active = HYBRID_ATTENTION_TYPES.get(family)
+  rotary = {}
+  if active:
+    if family == "zamba":
+      return None
+    rotary = _hybrid_attention_owners(model, graph)
+    if not rotary:
+      return None
+  elif not mla and family not in ("phi3", "falcon") and family not in SEPARATE_QKV_FAMILIES:
     return None
   h, n, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
   if type(n) is not int or type(kv) is not int or min(n, kv) <= 0 or n % kv:
     raise ValueError("invalid attention head grouping")
   bias = getattr(cfg, "attention_bias", False)
-  output = "dense" if family in ("phi", "falcon") else "o_proj"
+  output = attention_output_name(family)
   shapes: dict[str, tuple[int, ...]] = {}
 
   def linear(name: str, rows: int, cols: int, biased: bool) -> None:
@@ -1012,7 +1081,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     slots = {"key": (kv, width), "value": (kv, width)}
   else:
     width = v = getattr(cfg, "head_dim", None) or h // n
-    if family in ("qwen2", "qwen2_moe", "mistral", "mixtral"):
+    if family in ("qwen2", "qwen2_moe", "mistral", "mixtral", "lfm2", "lfm2_moe", "nemotron_h"):
       bias = False
     elif family == "starcoder2":
       bias = cfg.use_bias
@@ -1027,6 +1096,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       # OLMo normalizes before splitting into heads.
       shapes["q_norm.weight"] = (n * width,)
       shapes["k_norm.weight"] = (kv * width,)
+    elif family in ("lfm2", "lfm2_moe"):
+      shapes["q_layernorm.weight"] = shapes["k_layernorm.weight"] = (width,)
     elif family == "phi" and cfg.qk_layernorm:
       for name in ("q_layernorm", "k_layernorm"):
         shapes[name + ".weight"] = shapes[name + ".bias"] = (width,)
@@ -1045,7 +1116,9 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   if graph.model.head_dim != width or len(layers) != cfg.num_hidden_layers:
     raise ValueError("wrong head_dim or incomplete attention stack")
   for i, layer in enumerate(layers):
-    attn = layer.self_attention if falcon else layer.self_attn
+    if active and cfg.layer_types[i] != active:
+      continue
+    attn = getattr(layer, attention_module(family))
     if falcon and (
       not attn.new_decoder_architecture
       or attn.num_heads != n
@@ -1091,7 +1164,6 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       )
       raise ValueError(f"layer {i}: wrong {mismatch}")
 
-  rotary = {}
   if family == "smollm3":
     for group in graph.layer_folding.mappings:
       if any(not 0 <= i < cfg.num_hidden_layers for i in group.original_layer_indices):
@@ -1101,7 +1173,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       if len(flags) != 1 or flags != declared:
         raise ValueError(f"representative {group.traced_layer_idx}: inconsistent rotary selection")
       rotary[group.traced_layer_idx] = bool(flags.pop())
-  _check_sdpa_sources(graph, cfg, shapes, slots, output)
+  _check_sdpa_sources(graph, cfg, shapes, slots, output, rotary.keys() if active else None)
   branch = "mla_latent_rope" if mla else "qkv_rope"
   if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
@@ -1213,7 +1285,9 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa) -> None:
     raise ValueError(f"{error} mask path")
 
 
-def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: str) -> None:
+def _check_sdpa_sources(
+  graph: GraphIR, cfg, shapes: dict, slots: dict, output: str, owners=None
+) -> None:
   """Follow local parameter and cache origins, even when K and V have equal widths."""
   mla = "kv_latent" in slots
   n, width = cfg.num_attention_heads, graph.model.head_dim
@@ -1230,7 +1304,8 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
   scopes = {}
   origins = {}
   falcon = cfg.model_type == "falcon"
-  stack, module = ("transformer/h", "self_attention") if falcon else ("model/layers", "self_attn")
+  stack = "transformer/h" if falcon else "model/layers"
+  module = attention_module(cfg.model_type)
   for node in graph.nodes:
     if node.kind == "input" and node.label.startswith("past_"):
       origins[node.id] = {node.label}
@@ -1239,12 +1314,15 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
       scopes.setdefault(scope, {})[node.id] = node
   for group in graph.layer_folding.mappings:
     idx = group.traced_layer_idx
+    if owners is not None and idx not in owners:
+      continue
     scope = f"{stack}.{idx}"
     root = f"{scope.replace('/', '.')}.{module}."
     local = scopes.get(scope, {})
     # A flat projection and a per-head view have the same element count.
     for role, heads in (("q", n), ("k", cfg.num_key_value_heads)):
-      norm = f"{role}_norm.weight"
+      lfm = cfg.model_type in ("lfm2", "lfm2_moe")
+      norm = f"{role}_layernorm.weight" if lfm else f"{role}_norm.weight"
       if norm not in shapes:
         continue
       axes = [
@@ -1255,7 +1333,9 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict, output: 
         if t.weight_id is None
       ]
       expected_axes = (
-        [heads, width] if cfg.model_type in ("qwen3", "qwen3_moe", "dots1") else [heads * width]
+        [heads, width]
+        if lfm or cfg.model_type in ("qwen3", "qwen3_moe", "dots1")
+        else [heads * width]
       )
       if axes != [expected_axes]:
         raise ValueError(f"representative {idx}: wrong {norm} activation axes")

@@ -6536,3 +6536,18 @@ groups. After the change both builds rejected all ten original model
 mutations above, including the existing Qwen3 Next control. All six
 inactive schedules still accepted the unused ratio with and without
 folding. Both builds passed 263 config tests, Ruff and focused Pyright.
+
+### T382 results
+
+Five positive synthetic controls returned no geometry at T381.
+Both builds now pass those cases, the convolution-only unscored
+control and 36 adjacent projection, hybrid and packed checks. Mutations
+covered late owners, schedule changes, extra and missing SDPA calls,
+swapped K/V inputs, LFM2 norm axes and Granite rotary selection.
+Focused Pyright and Ruff passed.
+
+On the original eight pins each installation returned GQA for both
+modes. There are 41 attention positions across 254 logical layers and
+eight SDPA calls per mode. The two Granite releases disable RoPE. A
+synthetic Granite case enabled it. The graph-only path comparator
+requires the full-model owner's rotary selection for a positive result.

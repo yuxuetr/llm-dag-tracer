@@ -1069,6 +1069,117 @@ def test_separate_projection_ownership(family, options):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize(
+  "family,options,fold",
+  [
+    ("lfm2", {"layer_types": ["conv", "full_attention"] * 2, "block_multiple_of": 8}, False),
+    (
+      "lfm2_moe",
+      {
+        "layer_types": ["conv", "full_attention"] * 2,
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "moe_intermediate_size": 16,
+      },
+      True,
+    ),
+    ("bamba", {"attn_layer_indices": [1, 3], "mamba_n_heads": 8, "attention_bias": True}, True),
+    (
+      "granitemoehybrid",
+      {
+        "layer_types": ["mamba", "attention"] * 2,
+        "mamba_n_heads": 4,
+        "num_local_experts": 0,
+        "num_experts_per_tok": 0,
+        "position_embedding_type": "rope",
+      },
+      True,
+    ),
+    (
+      "nemotron_h",
+      {
+        "hybrid_override_pattern": "M*-*",
+        "head_dim": 16,
+        "mamba_num_heads": 8,
+        "mamba_head_dim": 16,
+      },
+      True,
+    ),
+  ],
+)
+def test_hybrid_attention_owners(family, options, fold):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=64,
+    num_hidden_layers=4,
+    intermediate_size=128,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, fold_layers=fold, enrich=False)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  block = model.model.layers[3]
+  attn = block.mixer if family == "nemotron_h" else block.self_attn
+  attn.layer_idx = 1
+  with pytest.raises(ValueError, match="layer 3.*owner"):
+    verify.attention_geometry(model, graph)
+  attn.layer_idx = 3
+  if family == "granitemoehybrid":
+    cfg.position_embedding_type = "nope"
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    cfg.position_embedding_type = "rope"
+  if family.startswith("lfm2"):
+    weight = next(w for w in graph.weights if w.fqn.endswith("self_attn.k_layernorm.weight"))
+    op = next(n for n in graph.nodes if any(t.weight_id == weight.id for t in n.inputs))
+    data = next(t for t in op.inputs if not t.weight_id)
+    axes, data.shape = data.shape, [1, 1, 32]
+    with pytest.raises(ValueError, match="k_layernorm"):
+      verify.attention_geometry(model, graph)
+    data.shape = axes
+  graph.model.layer_types[3] = graph.model.layer_types[0]
+  with pytest.raises(ValueError, match="schedule"):
+    verify.attention_geometry(model, graph)
+  graph.model.layer_types[3] = "full_attention"
+  calls = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  last = calls[-1]
+  last.inputs[1], last.inputs[2] = last.inputs[2], last.inputs[1]
+  with pytest.raises(ValueError, match="key"):
+    verify.attention_geometry(model, graph)
+  last.inputs[1], last.inputs[2] = last.inputs[2], last.inputs[1]
+  extra = last.model_copy(update={"namespace": "model/layers.0/self_attn", "id": "extra"})
+  graph.nodes.append(extra)
+  with pytest.raises(ValueError, match="SDPA"):
+    verify.attention_geometry(model, graph)
+  graph.nodes.pop()
+  assert verify.attention_geometry(model, graph) == "gqa"
+  last.op = "opaque"
+  with pytest.raises(ValueError, match="SDPA"):
+    verify.attention_geometry(model, graph)
+
+
+def test_hybrid_attention_without_sdpa_is_unscored():
+  import torch
+  from transformers import AutoModelForCausalLM, Lfm2Config
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = Lfm2Config(num_hidden_layers=2, layer_types=["conv"] * 2)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, seq_len=4, enrich=False)
+  assert verify.attention_geometry(model, graph) is None
+
+
 @pytest.mark.parametrize("mode,kv", [("prefill", 4), ("decode", 2), ("decode", 1)])
 def test_packed_phi3_projection(mode, kv):
   import torch

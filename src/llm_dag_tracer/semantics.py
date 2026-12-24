@@ -39,6 +39,22 @@ SEPARATE_QKV_FAMILIES = frozenset(
 )
 
 
+def attention_module(family: str) -> str:
+  if family == "falcon":
+    return "self_attention"
+  if family == "nemotron_h":
+    return "mixer"
+  return "self_attn"
+
+
+def attention_output_name(family: str) -> str:
+  if family in ("phi", "falcon"):
+    return "dense"
+  if family in ("lfm2", "lfm2_moe"):
+    return "out_proj"
+  return "o_proj"
+
+
 def _status(results: Iterable[bool | None]) -> str:
   checks = list(results)
   if False in checks:
@@ -241,9 +257,7 @@ class _Paths:
     if self.family == "falcon":
       out = self.falcon_linear(prefix + "dense")
     else:
-      out = self.by_weight.get(
-        prefix + ("dense.weight" if self.family == "phi" else "o_proj.weight")
-      )
+      out = self.by_weight.get(prefix + attention_output_name(self.family) + ".weight")
     if out is None:
       return None
     # An earlier layer's SDPA is also an ancestor of this output. Follow
@@ -981,6 +995,24 @@ def check_paths(
     "phi3": "self_attn.qkv_proj.weight",
     "falcon": "self_attention.query_key_value.weight",
   }.get(family, "self_attn.q_proj.weight")
+  if family in HYBRID_ATTENTION_TYPES:
+    # Only a full-model comparison can supply the active owners and rotary policy.
+    owners = {
+      m.traced_layer_idx
+      for m in graph.layer_folding.mappings
+      if m.archetype.partition("|")[0] == HYBRID_ATTENTION_TYPES[family]
+    }
+    qkv_status = "unsupported"
+    if rotary_by_layer and rotary_by_layer.keys() == owners:
+      qkv_status = _status(
+        paths.attention(f"model.layers.{i}.{attention_module(family)}.", use_rope=rotary)
+        for i, rotary in rotary_by_layer.items()
+      )
+  else:
+    qkv_status = _status(
+      qkv(p)
+      for p in blocks(suffix, family in ("phi3", "falcon") or family in SEPARATE_QKV_FAMILIES)
+    )
   return {
     "pre_norm_residual": _status(
       paths.residual(p) for p in blocks("input_layernorm.weight", dense)
@@ -1003,8 +1035,5 @@ def check_paths(
         family in {"deepseek_v2", "deepseek_v3", "deepseek_v32"},
       )
     ),
-    "qkv_rope": _status(
-      qkv(p)
-      for p in blocks(suffix, family in ("phi3", "falcon") or family in SEPARATE_QKV_FAMILIES)
-    ),
+    "qkv_rope": qkv_status,
   }

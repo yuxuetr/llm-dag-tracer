@@ -4,7 +4,7 @@
 generative model verification, then completeness and breadth.
 [P104](#p104--compare-untested-configuration-keys) follows the five
 untested literal keys in the [T322 audit](calibration/verification.md#t322-results).
-Continue with **T327**. Retain the original 1,666 positions.
+Continue with **T328**. Retain the original 1,666 positions.
 [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
 are complete (**22/22**). The [T325 qualification](calibration/verification.md#t325-results)
 retains **69/75** strict public passes. Six additional inventories have
@@ -1552,12 +1552,12 @@ A partial component result cannot promote a parent or a missing trace.
 
 ## P104 — Compare untested configuration keys
 
-**Progress** — **1/4 engine tasks complete** (T326–T329). **P0**
+**Progress** — **2/4 engine tasks complete** (T326–T329). **P0**
 
 Follow the [design and acceptance checks](calibration/verification.md#p104-compare-untested-configuration-keys).
 
 - [x] **T326** *(DONE)* T325. Verify Qwen4 MoE text folding and gated expert geometry against the full official model. Compare the two declared widths independently. Reject bad routing totals, incomplete projections and foreign schedules. — The 40-layer text model matched both 512-channel widths on both builds. All 410 focused Python cases and four Rust geometry tests passed. See [T326](calibration/verification.md#t326-results).
-- [ ] **T327** *(TODO)* T326. Derive the Granite Hybrid shared projection width when routing is disabled. Preserve the routed Tiny control and the distinction between shared width, FFN width and absent routed width.
+- [x] **T327** *(DONE)* T326. Derive the Granite Hybrid shared projection width when routing is disabled. Preserve the routed Tiny control and the distinction between shared width, FFN width and absent routed width. — Both Micro replays recovered one 8,192-channel shared branch. Tiny remained byte-identical. Both builds passed 65 focused Python and five Rust cases. See [T327](calibration/verification.md#t327-results).
 - [ ] **T328** *(TODO)* T327. Resolve the RWKV single-forward context alias. Test the unused shared width on Qwen3 MoE against the official implementation and retain unconsumed keys in the audit.
 - [ ] **T329** *(TODO)* T326–T328. Tighten the mutation gates. Run both builds, compare the 101 original reports with P103 and check old and new readers, the strict cohort, and the remaining field gaps.
 

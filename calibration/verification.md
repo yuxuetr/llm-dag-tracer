@@ -5016,3 +5016,31 @@ The task head returned 152,064 logits per position. Each step added
 text decode graph. Incomplete grids failed. This is a scoped meta
 forward with synthetic packed inputs. No new graph was included
 in the 179-path subtotal.
+
+### T344 acceptance
+
+The T343 probe records dimensions but only checks the K/V tensors
+at runtime. Check the other observed ports against the declared
+geometry, reject missing vision configuration and conflicting image
+markers, and compare the identity of the input and output tables
+after BF16 conversion with the declared tie. Compare distinct
+parameters with the independent parent inventory on the released
+model and a synthetic tied control. Missing child evidence must
+remain unknown, even after a successful full forward.
+
+### T344 results
+
+Both environments reproduced six failing cases before the fix.
+In particular, a meta forward succeeded with the image token ID
+equal to the vocabulary size. The probe now checks prompt indices
+and distinct markers, projector width, visual merge and decoder
+shapes, the RoPE delta, logit dimensions and actual parameter
+sharing. Removing the vision config fails before construction.
+
+The public 72B config has 73,410,777,344 distinct parameters,
+including 1,245,708,288 exclusive to its output head. The tied
+control has 72,165,069,056 with the same logit dimensions. Both
+matched the independently constructed inventory. Removing vision
+evidence kept the child comparison unknown and the parent count
+available. An incorrect text count still produced a mismatch.
+Both builds passed all 220 verification tests, Ruff and Pyright.

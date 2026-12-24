@@ -2456,3 +2456,47 @@ def test_qwen_vl_rejects_incomplete_image_grids(side):
 
   with pytest.raises(ValueError, match="grid"):
     verify.qwen_vl_forward(public_config("qwen2-5-vl-72b"), height=side, width=112)
+
+
+@pytest.mark.parametrize("tied", [False, True])
+def test_qwen_vl_parent_head_and_partial_children(tied):
+  from test_upstream import public_config
+
+  raw = public_config("qwen2-5-vl-72b")
+  raw["tie_word_embeddings"] = tied
+  result = verify.qwen_vl_forward(raw, height=112, width=112)
+  head = 0 if tied else 1_245_708_288
+  assert result["tie_word_embeddings"] is tied
+  assert result["head_only"] == head
+  assert result["parent_unique"] == 72_165_069_056 + head
+  assert result["logits"] == [[1, 19, 152064], [1, 1, 152064]]
+  children = [
+    {"id": "text", "parameters": {"unique": 71_460_495_360}},
+    {"id": "vision", "parameters": {"unique": 704_573_696}},
+  ]
+  inventory = verify.qwen_vl_inventory(raw, {"components": children})
+  assert inventory["parent"] == result["parent_unique"]
+  assert inventory["untraced_lm_head"] == head
+  assert inventory["status"] == "match"
+  partial = verify.qwen_vl_inventory(raw, {"components": children[:1]})
+  assert partial["status"] == partial["projection_widths"]["vision"] == "unknown"
+  assert partial["parent"] == result["parent_unique"]
+  children[0]["parameters"]["unique"] += 1
+  assert verify.qwen_vl_inventory(raw, {"components": children[:1]})["status"] == "mismatch"
+
+
+@pytest.mark.parametrize("change", ["vision_config", "projector", "markers", "vocabulary"])
+def test_qwen_vl_parent_invalid_interfaces(change):
+  from test_upstream import public_config
+
+  raw = public_config("qwen2-5-vl-72b")
+  if change == "vision_config":
+    del raw["vision_config"]
+  elif change == "projector":
+    raw["vision_config"]["out_hidden_size"] //= 2
+  elif change == "markers":
+    raw["image_token_id"] = raw["vision_end_token_id"]
+  else:
+    raw["vocab_size"] = raw["image_token_id"]
+  with pytest.raises(ValueError, match=change):
+    verify.qwen_vl_forward(raw, height=112, width=112)

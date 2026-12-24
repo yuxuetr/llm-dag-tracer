@@ -1251,10 +1251,21 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     Qwen2_5_VLForConditionalGeneration.__name__
   ]:
     raise ValueError("expected a Qwen2.5-VL conditional generation parent")
+  if not isinstance(config.get("vision_config"), dict) or not config["vision_config"]:
+    raise ValueError("expected an explicit vision_config for the image probe")
   cfg = Qwen2_5_VLConfig.from_dict(config.copy())
   vision, text = cfg.vision_config, cfg.text_config
   if not isinstance(vision, Qwen2_5_VLVisionConfig) or not isinstance(text, Qwen2_5_VLTextConfig):
     raise TypeError("expected Qwen2.5-VL vision and text configs")
+  if vision.out_hidden_size != text.hidden_size:
+    raise ValueError("vision projector width differs from the text embedding width")
+  # Meta embeddings can accept out-of-range indices. Check the concrete prompt first.
+  ordinary = 7
+  markers = (cfg.vision_start_token_id, cfg.image_token_id, cfg.vision_end_token_id)
+  if any(type(i) is not int or not 0 <= i < text.vocab_size for i in (*markers, ordinary)):
+    raise ValueError("prompt token outside the text vocabulary")
+  if len(set(markers)) != 3 or ordinary in markers or cfg.video_token_id in (*markers, ordinary):
+    raise ValueError("ambiguous vision markers in the image prompt")
   patch, merge = vision.patch_size, vision.spatial_merge_size
   temporal = vision.temporal_patch_size
   if (
@@ -1275,7 +1286,14 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   # Grid metadata must stay concrete for window lengths and the placeholder check.
   grid = torch.tensor([[1, h, w]])
   ids = torch.tensor(
-    [[cfg.vision_start_token_id, *([cfg.image_token_id] * tokens), cfg.vision_end_token_id, 7]]
+    [
+      [
+        cfg.vision_start_token_id,
+        *([cfg.image_token_id] * tokens),
+        cfg.vision_end_token_id,
+        ordinary,
+      ]
+    ]
   )
   types = (ids == cfg.image_token_id).long()
   pos, delta = parent.model.get_rope_index(
@@ -1283,7 +1301,12 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   )
   tower = parent.model.visual
   tower.rotary_emb.register_forward_pre_hook(lambda _, args: (args[0], args[1].to(args[0].device)))
+  head = parent.get_output_embeddings()
+  body = {id(p) for p in parent.model.parameters()}
   observed: dict[str, Any] = {
+    "tie_word_embeddings": head.weight is parent.get_input_embeddings().weight,
+    "parent_unique": sum(p.numel() for p in parent.parameters()),
+    "head_only": sum(p.numel() for p in head.parameters() if id(p) not in body),
     "image_tokens": int(types.sum()),
     "rope_delta": int(delta.item()),
     "decoder_inputs": [],
@@ -1327,6 +1350,20 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
       ):
         raise ValueError("unexpected Qwen2.5-VL parent cache")
       observed["cache_bytes"].append(sum(t.nbytes for t in cached))
+  expected = {
+    "tie_word_embeddings": cfg.tie_word_embeddings,
+    "head_only": 0 if cfg.tie_word_embeddings else text.vocab_size * text.hidden_size,
+    "image_tokens": tokens,
+    "rope_delta": max(h, w) // merge - tokens,
+    "patch_embeddings": [h * w, vision.hidden_size],
+    "projector_input": [tokens, vision.hidden_size * merge**2],
+    "image_features": [tokens, text.hidden_size],
+    "decoder_inputs": [[1, n, text.hidden_size] for n in (tokens + 3, 1)],
+    "logits": [[1, n, text.vocab_size] for n in (tokens + 3, 1)],
+  }
+  for name, value in expected.items():
+    if observed.get(name) != value:
+      raise ValueError(f"Qwen2.5-VL {name} expected {value}, got {observed.get(name)}")
   return observed
 
 

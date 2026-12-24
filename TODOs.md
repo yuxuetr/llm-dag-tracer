@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P131–P134](#p131--check-hybrid-attention-schedules) — **0/5 tasks complete** (T381–T385).
+See the [hybrid design and checks](calibration/verification.md#p131p134-hybrid-attention-verification).
+
 [P130](#p130--verify-indexed-cache-reports) — **1/1 tasks complete** (T380).
 See the [strict replay design](calibration/verification.md#p130-verify-indexed-decode-reports-offline).
 
@@ -1787,6 +1790,31 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T380). **P0**
 
 - [x] **T380** *(DONE)* T379. Compare V3.2 decode cache claims against the original config and per-representative tensors. Reject stale reports in strict verification and preserve structural readability. — Rejected the P125 report and accepted all 69 current two-mode pins in both builds. [T380](calibration/verification.md#t380-results).
+
+## P131 — Check hybrid attention schedules
+
+**Progress** — **0/2 engine tasks complete** (T381–T382). **P0**
+
+- [ ] **T381** *(TODO)* T380. Reject incompatible active hybrid head groups before folding and preserve inactive schedules.
+- [ ] **T382** *(TODO)* T381. Bind attention projections and paths to active LFM2, LFM2 MoE, Bamba, Granite MoE Hybrid and Nemotron H blocks.
+
+## P132 — Verify gated queries
+
+**Progress** — **0/1 engine tasks complete** (T383). **P0**
+
+- [ ] **T383** *(TODO)* T382. Verify Qwen3 Next query and output gate ports and normalized per-head widths.
+
+## P133 — Verify shared attention calls
+
+**Progress** — **0/1 engine tasks complete** (T384). **P0**
+
+- [ ] **T384** *(TODO)* T383. Verify Zamba input concatenation, shared QKV and output ownership and per-call history.
+
+## P134 — Qualify hybrid attention
+
+**Progress** — **0/1 engine tasks complete** (T385). **P0**
+
+- [ ] **T385** *(TODO)* T381–T384. Replay both public cohorts, compare against P129, mutate active representatives and run offline regression gates.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

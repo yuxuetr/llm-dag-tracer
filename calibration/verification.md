@@ -6481,3 +6481,50 @@ byte for byte. This adds a trace-specific check outside the fixed
 1,666-position audit. Each environment passed the 639 config, cohort,
 semantics and verification tests, Ruff and focused Pyright. The complete
 offline and Rust suites ran at T379 before this Python comparator change.
+
+## P131–P134 Hybrid attention verification
+
+At `ca681af`, replay both P129 graph sets with the pinned original
+full-depth meta models. All ten hybrid releases return no geometry
+score. Group the effective layer types by full attention (or Zamba
+hybrid) and check the corresponding modules and SDPA namespaces in
+each export. Both builds give the following counts.
+
+| Release group | Logical layers | With SDPA | SDPA calls per mode |
+| --- | ---: | ---: | ---: |
+| LFM2 and LFM2 MoE | 86 | 26 | 4 |
+| Bamba | 32 | 3 | 1 |
+| Granite MoE Hybrid | 80 | 8 | 2 |
+| Nemotron H | 56 | 4 | 1 |
+| Qwen3 Next | 48 | 12 | 1 |
+| Zamba | 76 | 13 | 13 |
+
+Set `model.config.num_key_value_heads` to three (five for the 12-head
+Granite) and repeat `plan_layer_folding(model.config)`. Only Qwen3 Next
+rejects the invalid group on either build. The original inputs use
+integer KV repetition. Resolve each architecture's native schedule
+before applying that rule.
+
+1. **T381**. Reject incompatible grouping on active hybrid schedules
+   before folding, including native index lists, aliases and legacy
+   names normalized by Transformers. Preserve all-recurrent controls.
+2. **T382**. Check the first eight releases against the complete
+   schedule, actual attention modules and representative graph. Require
+   exactly the expected SDPA owners, projection and normalization axes,
+   rotary policy and cache inputs. Include folded and unfolded paths,
+   changed late owners, missing calls and equal-shape swaps.
+3. **T383**. Check Qwen3 Next's per-head double-width Q projection.
+   Require chunk zero for the normalized query and chunk one for the
+   sigmoid multiplier before the output. Mutate the ports and gate.
+4. **T384**. Check Zamba's concatenated input, doubled width and tied
+   projection identities across calls. Verify the cache at each actual
+   call site even when the export lifts just one shared weight.
+5. **T385**. Replay the original public pins and compare the baseline
+   under both installations. Count actual attention layers separately
+   from logical depth, test isolated graph edits and run offline gates.
+
+Retain the existing geometry result and graph/report formats. A missing
+SDPA schedule earns no geometry score. The six purely recurrent stacks
+and the remaining 312 hybrid positions have no standard attention
+projection to score. Zamba's 13 hybrid calls also execute Mamba. This
+work does not establish recurrent arithmetic or numerical equivalence.

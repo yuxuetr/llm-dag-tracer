@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P126–P129](#p126--restore-indexed-mla-history) — **0/5 tasks complete** (T375–T379).
+See the [design and checks](calibration/verification.md#p126p129-indexed-mla-and-packed-attention).
+
 [P123–P125](#p123--verify-the-remaining-decoder-masks) — **4/4 tasks complete** (T371–T374).
 See the [design and checks](calibration/verification.md#p123p125-decoder-attention-evidence).
 
@@ -1750,6 +1753,31 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T374). **P0**
 
 - [x] **T374** *(DONE)* T373. Repeat both public batches and the offline suites on the two builds. Compare against P122 and publish layer and projection mutation coverage separately. — Both builds retained 69/75 strict passes, with 101 unchanged reports and all 179 paths reconciled. [T374](calibration/verification.md#t374-results).
+
+## P126 — Restore indexed MLA history
+
+**Progress** — **0/2 engine tasks complete** (T375–T376). **P0**
+
+- [ ] **T375** *(TODO)* T374. Restore DeepSeek-V3.2 indexer state and validate the cache slope against native prefill and decode in Python and Rust.
+- [ ] **T376** *(TODO)* T375. Verify indexed MLA projections and the top-k mask path in both modes, including missing or misrouted evidence.
+
+## P127 — Verify contiguous QKV projections
+
+**Progress** — **0/1 engine tasks complete** (T377). **P0**
+
+- [ ] **T377** *(TODO)* T376. Verify Phi-3 packed offsets, Q/K rotation, cache ownership and output projections. Reject equal-width slice swaps.
+
+## P128 — Verify grouped QKV projections
+
+**Progress** — **0/1 engine tasks complete** (T378). **P0**
+
+- [ ] **T378** *(TODO)* T377. Verify Falcon grouped QKV selection, matrix products and cache origins. Test alternative layouts separately.
+
+## P129 — Qualify the new attention checks
+
+**Progress** — **0/1 engine tasks complete** (T379). **P0**
+
+- [ ] **T379** *(TODO)* T375–T378. Repeat P125 qualification, reconcile indexed cache and graph deltas and retest old and current readers.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

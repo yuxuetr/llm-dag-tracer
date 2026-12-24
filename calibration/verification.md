@@ -6246,3 +6246,47 @@ passed. Ruff, formatting, tab checks and focused Pyright passed. Full
 Pyright reproduced all 26 pre-existing diagnostics in the same four
 files listed under [P122](#t370-results). Hosted CI and a fresh package
 build were outside this run.
+
+## P126–P129 Indexed MLA and packed attention
+
+P125 (`bf697b4`) supplied a counterexample on both builds. In the
+DeepSeek-V3.2 decode graph, find the first indexer `aten.topk.default`
+and inspect its score input. The last axis is 1 even though SDPA sees
+14 keys. The wrapper restored the 13 previous latent and rotary entries
+but skipped `DynamicCompressedLayer.compressed_states["indexer"]`.
+The full-model comparison also skipped this dictionary. Agreement on
+that incomplete inventory let the defect through. Prioritize this
+correction over expanding the 48 projection scores.
+
+1. **T375**. Replay a tiny official CPU prefill and one decode step,
+   retaining the indexer history. Compare logits and all cache streams.
+   Bind the actual rank-three indexer tensor per representative, validate
+   growth and include it in the per-sequence cache summary. For the pin,
+   expect 61 × (512 + 64 + 128) BF16 elements per token. Reject a missing
+   stream and a wrong token axis. Verify Rust invariant checks, previously
+   emitted reports and the unchanged V2/V3 layout.
+2. **T376**. Require full MLA and indexer projection shapes, head counts
+   and layer ownership on V3.2. Follow the scored history and top-k
+   indices to the SDPA mask. Test both sides of the selection budget,
+   wrong ports, projection or mask substitutions and absent history.
+   Account for the two official locations of the selector weight.
+3. **T377**. Check Phi-3's three contiguous slices against the packed
+   linear output and each SDPA branch. For four query heads and two KV
+   heads of width eight the boundaries are 0, 32, 48 and 64. An exchange
+   of K and V preserves shapes. Require the original intervals, rotary,
+   output and cache paths on both modes.
+4. **T378**. Check Falcon-40B's grouped layout. Each group contains its
+   query heads followed by key and value. Verify the actual transposed
+   weights, local matrix products and group selectors. Keep unsupported
+   Falcon variants separate unless directly tested. Do not infer group
+   order from the total packed width.
+5. **T379**. Repeat both offline suites and both public batches. Compare
+   the 101 reports and 179 graphs to P125, isolate the V3.2 decode
+   differences and check geometry mutations on both builds. Retain the
+   original public denominator, exclusions and partial compute status.
+   Check current and older readers separately. No model payloads,
+   remote code or downstream changes.
+
+Reproduce the controls with `pytest -q tests/test_generative_cohort.py
+-k 'indexed or packed'` in each environment. A passing graph alone cannot
+establish numerical equivalence on a release.

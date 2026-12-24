@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**21/25 tasks complete** (T346–T370). Check ownership and reject
+**22/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1711,10 +1711,10 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P120 — Verify generative component boundaries
 
-**Progress** — **1/2 engine tasks complete** (T366–T367). **P1**
+**Progress** — **2/2 engine tasks complete** (T366–T367). **P1**
 
 - [x] **T366** *(DONE)* T352, T362. Follow a Qwen2.5-Omni Thinker input from encoder through projection, insertion, decoder and cache at two sizes. Check shared parameters and missing child evidence. Retain the Qwen2.5-VL control. — Verified 16 and 32 image positions, decoder entry and 57,344 KV bytes per additional token. [T366](calibration/verification.md#t366-results).
-- [ ] **T367** *(TODO)* T366. Verify one pinned FLUX producer-to-transformer connection at two latent sizes. Reject an equal-width conditioning swap and an absent producer. Keep Wan and Stable Audio controls and report unobserved pipeline stages.
+- [x] **T367** *(DONE)* T366. Verify one pinned FLUX producer-to-transformer connection at two latent sizes. Reject an equal-width conditioning swap and an absent producer. Keep Wan and Stable Audio controls and report unobserved pipeline stages. — Checked both encoder outputs at the transformer projections for eight and 16 packed latent tokens. [T367](calibration/verification.md#t367-results).
 
 ## P121 — Reduce arithmetic gaps
 

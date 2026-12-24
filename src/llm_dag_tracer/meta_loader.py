@@ -2855,6 +2855,31 @@ class DecodeWrapper(nn.Module):
             f"Missing {slot.kind} state {slot.state_idx} for layer {slot.layer_idx}."
           )
         outputs.append(state)
+
+    cursor = 0
+    for slot in self.cache_slots:
+      if slot.kind != "kv":
+        cursor += 1
+        continue
+      layer = cache.layers[slot.layer_idx]
+      before, after = self.cache_len, self.cache_len + 1
+      if isinstance(layer, DynamicSlidingWindowLayer) and layer.sliding_window > 1:
+        limit = layer.sliding_window - 1
+        before, after = min(before, limit), min(after, limit)
+      for member in ("key", "value"):
+        source, result = state_tensors[cursor], outputs[cursor + 1]
+        cursor += 1
+        if (
+          source.ndim != 4
+          or source.shape[0] != input_ids.shape[0]
+          or source.shape[2] != before
+          or result.shape != (source.shape[0], source.shape[1], after, source.shape[3])
+          or result.dtype != source.dtype
+        ):
+          raise ValueError(
+            f"Invalid {member} cache step for layer {slot.layer_idx}. "
+            f"Expected lengths {before} -> {after} with stable batch, heads, width and dtype."
+          )
     return tuple(outputs)
 
 

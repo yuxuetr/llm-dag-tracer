@@ -1024,6 +1024,42 @@ def test_decode_inputs_match_upstream_cache_growth(cls, kind, options) -> None:
   assert folded.summary.active_param_count_excl_embedding == total - embedding
   assert folded.summary.kv_cache == summary
   assert sizes[1] - sizes[0] == 8 * summary.total_bytes_per_token
+  if kind in ("standard_kv", "mla_compressed"):
+    names = ("key", "value") if kind == "standard_kv" else ("kv_latent", "k_rope")
+    for length, batch, dtype, fold in [
+      (1, 2, torch.float32, False),
+      (5, 2, torch.float32, True),
+      (13, 1, torch.bfloat16, True),
+    ]:
+      with torch.device("meta"), torch.no_grad():
+        model.to(dtype=dtype)
+        ids = torch.ones((batch, length), dtype=torch.long)
+        cache = model(input_ids=ids, use_cache=True).cache
+        pairs = [(layer.keys, layer.values) for layer in cache.layers]
+        step = model(input_ids=ids[:, :1], cache=cache, use_cache=True).cache
+      graph = trace_model(
+        cfg,
+        mode="decode",
+        cache_len=length,
+        batch_size=batch,
+        dtype=str(dtype).split(".")[-1],
+        fold_layers=fold,
+        enrich=False,
+      )
+      measured = graph.summary.kv_cache
+      assert measured is not None and measured.cache_kind == kind
+      assert measured.total_bytes_per_token == summary.total_bytes_per_token * dtype.itemsize // 2
+      past = {x.name: x for x in graph.inputs if x.name.startswith("past_")}
+      present = {x.name: x for x in graph.outputs if x.name.startswith("present_")}
+      assert len(past) == len(present) == (2 if fold else 8)
+      for i, (pair, layer) in enumerate(zip(pairs, step.layers, strict=True)):
+        delta = 0
+        for name, before, after in zip(names, pair, (layer.keys, layer.values), strict=True):
+          for specs, prefix, ref in ((past, "past", before), (present, "present", after)):
+            spec = specs[f"{prefix}_{name}_{0 if fold else i}"]
+            assert (spec.shape, spec.dtype) == (list(ref.shape), str(ref.dtype).split(".")[-1])
+          delta += after.nbytes - before.nbytes
+        assert delta == batch * measured.per_layer_elems_per_token[i] * dtype.itemsize
   if kind == "hybrid":
     assert per_layer == [0, 64, 0, 64] and fixed == 5_632
     assert [m.original_layer_indices for m in folded.layer_folding.mappings] == [[0, 2], [1, 3]]

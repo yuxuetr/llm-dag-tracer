@@ -4661,3 +4661,30 @@ matched apart from the audit digest.
 One subsequent cache check found that RWKV had returned an unchanged
 13-position K/V pair. The old 73,728-byte growth claim must not be
 used for sizing. T336 and T337 address state ownership and growth.
+
+### T336 acceptance
+
+An unchanged K/V pair currently passes the legacy wrapper test and
+escaped the RWKV public replay. Check both members at the decode
+boundary against the requested offset and the next token, including
+batch, heads, width and dtype. Use the actual cache layer's retention
+limit for sliding attention. Compare folded and full graphs to independent
+full-depth prefill and incremental forwards on GQA and compressed MLA.
+Use BF16 and FP32 and divide the observed byte deltas by batch size.
+An unchanged, shifted or recast pair must fail with its layer index.
+
+### T336 results
+
+Run `python -m pytest -q tests/test_config.py tests/test_upstream.py -k 'cache or decode'`.
+Both environments passed 53 cases with clean Ruff and Pyright checks.
+Both dynamic and tuple interfaces originally accepted all seven corrupt
+steps. Each now rejects an offset mismatch, stale or extra value, dtype
+change and changed batch, head count or width. The RWKV fallback will
+therefore fail closed until its state interface is bound in T337.
+
+On four-layer Qwen3 the official per-layer delta was 64 elements per
+sequence and on DeepSeek-V3 it was 24 (16 latent and eight rotary).
+The respective full-depth increments were 1,024 and 384 bytes at FP32
+and 512 and 192 bytes at BF16. Graph inputs and returned pairs matched
+official steps 1→2 and 5→6 at FP32 batch two and 13→14 at BF16 batch
+one, including folded representatives. These are tiny meta controls.

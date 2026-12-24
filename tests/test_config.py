@@ -1111,7 +1111,10 @@ def test_decode_legacy_cache_requires_complete_kv_pairs():
 
     def forward(self, input_ids, past_key_values, **kwargs):
       layer = past_key_values.layers[0]
-      pair = (layer.keys, None if self.incomplete else layer.values)
+      pair = (
+        torch.cat([layer.keys, layer.keys[:, :, :1]], dim=2),
+        None if self.incomplete else torch.cat([layer.values, layer.values[:, :, :1]], dim=2),
+      )
       return SimpleNamespace(logits=input_ids, past_key_values=(pair,))
 
   cfg = tf.Qwen2Config(num_hidden_layers=1)
@@ -1119,13 +1122,50 @@ def test_decode_legacy_cache_requires_complete_kv_pairs():
   wrapper = DecodeWrapper(model, cfg, [_DecodeCacheSlot(0, "kv")], cache_len=2)
   ids = torch.empty((1, 1), dtype=torch.long, device="meta")
   k, v = (torch.empty((1, 1, 2, 8), device="meta") for _ in range(2))
-  assert wrapper(ids, ids, ids, k, v) == (ids, k, v)
+  logits, key, value = wrapper(ids, ids, ids, k, v)
+  assert logits is ids and key.shape == value.shape == (1, 1, 3, 8)
   with pytest.raises(ValueError, match="cache.*tensors"):
     wrapper(ids, ids, ids, k)
   with pytest.raises(ValueError, match="cache.*tensors"):
     wrapper(ids, ids, ids, k, v, v)
   model.incomplete = True
   with pytest.raises(TypeError, match="legacy cache"):
+    wrapper(ids, ids, ids, k, v)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("change", ["shift", "stale", "long", "dtype", "width", "heads", "batch"])
+def test_decode_rejects_invalid_cache_step(legacy, change):
+  from types import SimpleNamespace
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _DecodeCacheSlot
+
+  class Model(torch.nn.Module):
+    def forward(self, input_ids, cache, **kwargs):
+      layer = cache.layers[0]
+      layer.keys = layer.keys.new_empty((2, 1, 3, 8))
+      layer.values = layer.values.new_empty((2, 1, 3, 4))
+      if change == "dtype":
+        layer.keys = layer.keys.bfloat16()
+      elif change != "shift":
+        dims = {
+          "stale": (2, 1, 2, 4),
+          "long": (2, 1, 4, 4),
+          "width": (2, 1, 3, 8),
+          "heads": (2, 2, 3, 4),
+          "batch": (1, 1, 3, 4),
+        }
+        layer.values = layer.values.new_empty(dims[change])
+      return SimpleNamespace(
+        logits=input_ids, cache=((layer.keys, layer.values),) if legacy else cache
+      )
+
+  cfg = tf.Qwen2Config(num_hidden_layers=1)
+  wrapper = DecodeWrapper(Model(), cfg, [_DecodeCacheSlot(0, "kv")], cache_len=2)
+  ids = torch.empty((2, 1), dtype=torch.long, device="meta")
+  k = torch.empty((2, 1, 1 if change == "shift" else 2, 8), device="meta")
+  v = torch.empty((2, 1, 2, 4), device="meta")
+  with pytest.raises(ValueError, match="cache.*layer 0"):
     wrapper(ids, ids, ids, k, v)
 
 

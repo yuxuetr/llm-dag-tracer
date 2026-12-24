@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P126–P129](#p126--restore-indexed-mla-history) — **3/5 tasks complete** (T375–T379).
+[P126–P129](#p126--restore-indexed-mla-history) — **4/5 tasks complete** (T375–T379).
 See the [design and checks](calibration/verification.md#p126p129-indexed-mla-and-packed-attention).
 
 [P123–P125](#p123--verify-the-remaining-decoder-masks) — **4/4 tasks complete** (T371–T374).
@@ -1769,9 +1769,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P128 — Verify grouped QKV projections
 
-**Progress** — **0/1 engine tasks complete** (T378). **P0**
+**Progress** — **1/1 engine tasks complete** (T378). **P0**
 
-- [ ] **T378** *(TODO)* T377. Verify Falcon grouped QKV selection, matrix products and cache origins. Test alternative layouts separately.
+- [x] **T378** *(DONE)* T377. Verify Falcon grouped QKV selection, matrix products and cache origins. Test alternative layouts separately. — Checked both Falcon-40B paths and kept alternate layouts unscored. [T378](calibration/verification.md#t378-results).
 
 ## P129 — Qualify the new attention checks
 

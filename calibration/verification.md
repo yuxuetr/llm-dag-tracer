@@ -3803,3 +3803,86 @@ retained the 1,059 comparisons and were byte-identical to P93. The
 batches still exited 1, retaining the same 15/19 and 54/56 public
 passes, one gated exclusion and all P99 failure stages. All 69 reports
 matched P99 byte for byte. OpenELM still lacks a built-in mapping.
+
+## P101 Evidence gaps
+
+### T322 design
+
+The two P100 mutation reports reproduce the P93 denominator. The
+current `measure` function records only `undeclared` when it has no
+reference value. That hides whether the report supplied a framework
+default, a derived value, a graph schedule or nothing. Of 603 such
+positions, 415 concern routing, expert widths or shared experts.
+
+Keep all existing scores and thresholds. Add a breakdown of those
+positions to the offline scorer by family, field and reason. Use the
+most specific evidence pointer for every layer, including overrides
+of an otherwise known parent. Keep framework defaults, effective
+configuration, derivations and untested config aliases distinct.
+For missing expert fields show whether a separately sourced parameter
+inventory reports zero, nonzero or no reliable count. Granite Micro
+has no router but a nonempty shared branch, so a missing router alone
+cannot establish absence of the shared branch.
+
+Keep all observed zeros and missing declarations inside the denominator.
+Only the existing disabled-routing controls can count as inapplicable.
+Require both the raw disabled schedule or explicit settings and the
+independent framework inventory. Reject missing or conflicting proof.
+Check reconciliation against every family/field tally, both batches
+and all 17 positions per component. Exercise the same reports on both
+builds without changing the public document or the comparator.
+
+### T322 results
+
+Run [both mutation gates](#p82-expansion-mutation-gate) on the P100
+reports. The [offline scorer](../tests/evidence_mutations.py) adds
+`coverage` only to its evaluation JSON. The two environments produced
+byte-identical files for each batch. Removing this new section
+reproduced every P93 score, issue list and missing pin.
+
+| Cohort | Components | Positions | Matched | No comparable reference | Proven inapplicable |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original and first batch | 44 | 748 | 460 | 288 | 0 |
+| Second batch | 54 | 918 | 599 | 315 | 4 |
+| Total | 98 | 1,666 | 1,059 | 603 | 4 |
+
+The `coverage.gaps_by_family_field` map uses the same parent family
+and field keys as `by_family_field`. Each position contributes once.
+For example, read the breakdown for `qwen4_moe/moe_intermediate_size`.
+Summing the two `coverage.gap_counts` maps gives the following reasons
+across 49 families.
+
+| Reason | Positions | Observation without a comparable reference |
+| --- | ---: | --- |
+| zero_inventory | 389 | Relevant expert parameter buckets were zero |
+| nonzero_inventory | 5 | At least one relevant expert bucket was positive |
+| missing_declaration | 73 | No matching reference, scalar observation or relevant inventory |
+| graph | 57 | Layer types came from the folding map |
+| effective_config | 27 | The effective model configuration supplied the layer schedule |
+| derived | 38 | 17 KV head counts and 21 shared-expert quantities |
+| framework_default | 12 | 5 RoPE bases, 2 KV head counts, 2 activations, 2 position limits and 1 normalization epsilon |
+| config | 2 | BART decoder attention heads as KV heads and RWKV context length as a position limit |
+
+The 415 expert-related gaps include 154 router dimensions, 80 routed
+widths, 92 shared counts and 89 shared widths. The five nonzero
+inventories are three expert fields on Qwen4 MoE text and two shared
+fields on Granite Micro. A zero bucket has no effect on eligibility.
+Only Granite Micro and Nemotron Nano have the checked configuration
+evidence disabling routing plus separately sourced zero counts for
+both router and routed weights. This proves two inactive fields each.
+All four controls still rejected an unexpected positive dimension
+and returned unknown when the router count was removed.
+
+`coverage.uncompared_keys` is a second view of the same gaps. It
+lists literal scoped keys and candidate aliases, including explicit
+zeros. Qwen4 text has both widths set to 512. Granite Micro has
+`shared_intermediate_size` 8192. One Qwen3 MoE input has
+`shared_expert_intermediate_size` zero. RWKV has `context_length`
+1024. The keys alone do not establish equivalent field semantics.
+None became a new comparison. Their counts do not add to 603.
+
+Both builds passed the two batch gates and 443 focused tests from
+`test_generative_cohort.py`, `test_verify.py`, `test_config.py` and
+`test_openelm.py`. The controls rejected changed denominators, displaced
+family counts, missing proof, false boolean zeros and config-only
+inventory claims. Ruff and Pyright passed.

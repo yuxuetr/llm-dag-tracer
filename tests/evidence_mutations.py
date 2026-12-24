@@ -10,7 +10,7 @@ from generative_cohort import load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from test_upstream import SOURCES, public_config
 
-from llm_dag_tracer.verify import _config_scope, bind_source, compare_config
+from llm_dag_tracer.verify import _DECLARATIONS, _config_scope, bind_source, compare_config
 
 FIELDS = (
   "hidden_size",
@@ -33,6 +33,13 @@ SEMANTIC_FIELDS = (
   "num_shared_experts",
   "shared_intermediate_size",
 )
+
+# Literal candidates only. A matching name cannot establish the consuming class or semantics.
+_EXTRA_KEYS = {
+  "shared_intermediate_size": ("shared_expert_intermediate_size",),
+  "num_shared_experts": ("n_shared_experts",),
+  "max_position_embeddings": ("context_length",),
+}
 
 
 def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
@@ -126,14 +133,106 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
   return results
 
 
+def _sources(doc: dict, pointer: str) -> set[str]:
+  evidence = doc["evidence"]
+  while pointer and pointer not in evidence:
+    pointer = pointer.rpartition("/")[0]
+  entry = evidence.get(pointer, {})
+  if entry.get("state") != "known":
+    return set()
+  return {source.get("kind", "") for source in entry.get("sources", [])}
+
+
+def _expert_inventory(doc: dict, index: int, field: str) -> str:
+  # A disabled router says nothing about the presence of a shared FFN.
+  buckets = {
+    "num_experts": ("router", "moe_routed"),
+    "num_experts_per_tok": ("router", "moe_routed"),
+    "moe_intermediate_size": ("moe_routed",),
+    "num_shared_experts": ("moe_shared",),
+    "shared_intermediate_size": ("moe_shared",),
+  }.get(field, ())
+  counts = doc["components"][index].get("parameters", {}).get("breakdown", {})
+  for key in buckets:
+    value = counts.get(key)
+    path = f"/components/{index}/parameters/breakdown/{key}"
+    if type(value) is not int or value < 0 or _sources(doc, path) != {"framework_model"}:
+      return "missing_declaration"
+  if not buckets:
+    return "missing_declaration"
+  return "nonzero_inventory" if any(counts[k] for k in buckets) else "zero_inventory"
+
+
+def gap_reason(doc: dict, index: int, field: str) -> str:
+  """Describe the observation when the comparator has no reference for this position."""
+  component = doc["components"][index]
+  path = f"/components/{index}"
+  if field == "layer_types":
+    layers = component.get("layers", [])
+    if not layers:
+      return "missing_declaration"
+    # A child can override a graph-level schedule with a default or an unknown.
+    kinds = set()
+    for i, layer in enumerate(layers):
+      sources = _sources(doc, f"{path}/layers/{i}/type")
+      if not layer.get("type") or not sources:
+        return "unverified_observation"
+      kinds.update(sources)
+  else:
+    if component.get("architecture", {}).get(field) is None:
+      return _expert_inventory(doc, index, field)
+    kinds = _sources(doc, f"{path}/architecture/{field}")
+  if not kinds or "" in kinds:
+    return "unverified_observation"
+  return next(iter(kinds)) if len(kinds) == 1 else "mixed_sources"
+
+
+def coverage_matches(report: dict) -> bool:
+  """Require one reason per undeclared position, with no movement across families."""
+  coverage = report.get("coverage")
+  if not coverage:
+    return False
+  positions = coverage["positions"]
+  actual = Counter()
+  gaps = coverage["gaps_by_family_field"]
+  expected = {
+    key: trials["unchanged.undeclared"]
+    for key, trials in report["by_family_field"].items()
+    if trials.get("unchanged.undeclared")
+  }
+  if expected.keys() != gaps.keys():
+    return False
+  for key, reasons in gaps.items():
+    if (
+      any(type(n) is not int or n < 1 for n in reasons.values())
+      or sum(reasons.values()) != expected[key]
+    ):
+      return False
+    actual.update(reasons)
+  totals = Counter(report["counts"])
+  totals.update(report["semantic_counts"])
+  return (
+    positions == coverage["components"] * (len(FIELDS) + len(SEMANTIC_FIELDS))
+    and positions == sum(v for k, v in totals.items() if k.startswith("unchanged."))
+    and actual.total() == totals["unchanged.undeclared"]
+    and dict(actual) == coverage["gap_counts"]
+  )
+
+
 def score(original: Path | None, extra: Path) -> dict:
   """Score the second expansion alone when no original cohort is supplied."""
   counts = Counter()
   semantic_counts = Counter()
   groups = defaultdict(Counter)
+  gaps = defaultdict(Counter)
+  gap_counts = Counter()
+  uncompared_keys = defaultdict(Counter)
+  components = 0
   issues, unavailable = [], []
 
   def collect(name: str, config: dict, doc: dict) -> None:
+    nonlocal components
+    components += len(doc["components"])
     family = config["model_type"]
     dense = (
       family == "granitemoehybrid"
@@ -146,7 +245,23 @@ def score(original: Path | None, extra: Path) -> dict:
       and config.get("layer_types") is None
     )
     for index, component in enumerate(doc["components"]):
+      scope, prefix = _config_scope(config, component["id"])
       for field, trials in measure(config, doc, index).items():
+        if trials["unchanged"] == "undeclared":
+          reason = gap_reason(doc, index, field)
+          group = f"{family}/{field}"
+          candidates = {field, *_DECLARATIONS.get(field, ())[1:], *_EXTRA_KEYS.get(field, ())}
+          for key in candidates:
+            if scope.get(key) is not None:
+              uncompared_keys[group][f"{prefix}/{key}"] += 1
+              if reason == "missing_declaration":
+                reason = "uncompared_declaration"
+          gaps[group][reason] += 1
+          gap_counts[reason] += 1
+        if trials["unchanged"] == "not_applicable" and (
+          not dense or _expert_inventory(doc, index, field) != "zero_inventory"
+        ):
+          trials["unchanged"] = "unknown"
         for case, status in trials.items():
           label = f"{case}.{status}"
           tally = semantic_counts if field in SEMANTIC_FIELDS else counts
@@ -183,6 +298,13 @@ def score(original: Path | None, extra: Path) -> dict:
       raise ValueError(f"expected one text component for {name}")
     collect(name, config, doc)
   return {
+    "coverage": {
+      "components": components,
+      "positions": components * (len(FIELDS) + len(SEMANTIC_FIELDS)),
+      "gap_counts": gap_counts,
+      "gaps_by_family_field": gaps,
+      "uncompared_keys": uncompared_keys,
+    },
     "counts": counts,
     "semantic_counts": semantic_counts,
     "by_family_field": groups,
@@ -226,6 +348,8 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   }
   return (
     not report["issues"]
+    and coverage_matches(report)
+    and report["coverage"]["components"] >= (54 if expansion else 44)
     and all(report["counts"].get(key, 0) >= limit for key, limit in minimum.items())
     and all(report["semantic_counts"].get(key, 0) >= limit for key, limit in semantic.items())
   )

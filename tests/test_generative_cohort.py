@@ -252,6 +252,33 @@ def test_semantic_changes_preserve_nested_inputs_and_detect_conflicts():
   assert measure(config, doc, 0)["rope_theta"] == {"unchanged": "conflict"}
 
 
+def add_synthetic_coverage(report, components):
+  from evidence_mutations import FIELDS, SEMANTIC_FIELDS
+
+  gaps = {}
+  for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
+    counts = report[tally]
+    n = (
+      components * len(fields)
+      - counts["unchanged.match"]
+      - counts.get("unchanged.not_applicable", 0)
+    )
+    counts["unchanged.undeclared"] = n
+    for field in fields:
+      if n:
+        gaps[f"synthetic/{field}"] = {"missing_declaration": min(components, n)}
+        n -= min(components, n)
+  report["by_family_field"] = {
+    key: {"unchanged.undeclared": v["missing_declaration"]} for key, v in gaps.items()
+  }
+  report["coverage"] = {
+    "components": components,
+    "positions": 17 * components,
+    "gap_counts": {"missing_declaration": sum(v["missing_declaration"] for v in gaps.values())},
+    "gaps_by_family_field": gaps,
+  }
+
+
 def test_mutation_gate_rejects_lost_coverage():
   from evidence_mutations import passed
 
@@ -275,7 +302,9 @@ def test_mutation_gate_rejects_lost_coverage():
     "issues": [],
     "unavailable": ["NX-AI/xLSTM-7b", "meta-llama/Llama-3.1-8B-Instruct"],
   }
+  add_synthetic_coverage(report, 44)
   assert passed(report)
+  assert not passed({**report, "coverage": {}})
   assert not passed({**report, "issues": [["unexpected"]]})
   assert not passed({**report, "unavailable": ["LiquidAI/LFM2-8B-A1B"]})
   for key, limit in counts.items():
@@ -308,6 +337,7 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
     "issues": [],
     "unavailable": ["microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"],
   }
+  add_synthetic_coverage(report, 54)
   assert passed(report, expansion=True)
   assert not passed({**report, "issues": [["unexpected"]]}, expansion=True)
   assert not passed({**report, "unavailable": ["bigcode/starcoder2-3b"]}, expansion=True)
@@ -346,6 +376,13 @@ def test_expansion_scoring_binds_snapshot_and_requires_text_only(tmp_path, monke
   report = mutations.score(None, tmp_path)
   assert not report["issues"] and not report["unavailable"]
   assert report["semantic_counts"]["changed.mismatch"] == 1
+  assert report["coverage"]["components"] == 1
+  assert report["coverage"]["positions"] == 17
+  assert report["coverage"]["gap_counts"] == {"missing_declaration": 16}
+  assert report["coverage"]["gaps_by_family_field"]["starcoder2/num_experts"] == {
+    "missing_declaration": 1
+  }
+  assert report["coverage"]["uncompared_keys"] == {}
   doc["components"] *= 2
   path.write_text(json.dumps(doc))
   with pytest.raises(ValueError, match="text"):
@@ -432,3 +469,139 @@ def test_mutations_require_proof_for_inactive_routing(raw):
       "unexpected": "mismatch",
       "missing_router": "unknown",
     }
+
+
+def test_gap_sources_include_each_schedule_position():
+  from evidence_mutations import gap_reason
+
+  item = {
+    "layers": [{"type": "full_attention"}, {"type": "full_attention"}],
+    "architecture": {"num_key_value_heads": 4, "num_shared_experts": 0},
+  }
+  doc = {"components": [item], "evidence": {}}
+  evidence = doc["evidence"]
+
+  def known(kind):
+    return {"state": "known", "sources": [{"kind": kind}]}
+
+  evidence["/components/0/layers"] = known("graph")
+  assert gap_reason(doc, 0, "layer_types") == "graph"
+  for i in range(2):
+    evidence[f"/components/0/layers/{i}/type"] = known("effective_config")
+  assert gap_reason(doc, 0, "layer_types") == "effective_config"
+  evidence["/components/0/layers/1/type"] = {"state": "unknown"}
+  assert gap_reason(doc, 0, "layer_types") == "unverified_observation"
+  pointer = "/components/0/architecture/num_key_value_heads"
+  for kind in ("config", "derived", "framework_default", "effective_config"):
+    evidence[pointer] = known(kind)
+    assert gap_reason(doc, 0, "num_key_value_heads") == kind
+  evidence[pointer]["sources"].append({"kind": "framework_default"})
+  assert gap_reason(doc, 0, "num_key_value_heads") == "mixed_sources"
+  evidence["/components/0/architecture/num_shared_experts"] = known("derived")
+  assert gap_reason(doc, 0, "num_shared_experts") == "derived"
+
+
+def test_inventory_does_not_exclude_an_undeclared_expert():
+  from evidence_mutations import gap_reason
+
+  counts = {"router": 0, "moe_routed": 0, "moe_shared": 2013265920}
+  doc = {
+    "components": [{"parameters": {"breakdown": counts}, "architecture": {}}],
+    "evidence": {
+      "/components/0/parameters": {"state": "known", "sources": [{"kind": "framework_model"}]}
+    },
+  }
+  for field in ("num_experts", "num_experts_per_tok", "moe_intermediate_size"):
+    assert gap_reason(doc, 0, field) == "zero_inventory"
+  for field in ("num_shared_experts", "shared_intermediate_size"):
+    assert gap_reason(doc, 0, field) == "nonzero_inventory"
+  counts["router"] = False
+  assert gap_reason(doc, 0, "num_experts") == "missing_declaration"
+  del counts["moe_routed"]
+  assert gap_reason(doc, 0, "moe_intermediate_size") == "missing_declaration"
+  doc["evidence"]["/components/0/parameters/breakdown/moe_shared"] = {"state": "unknown"}
+  assert gap_reason(doc, 0, "shared_intermediate_size") == "missing_declaration"
+
+
+def test_gap_reconciliation_rejects_displaced_counts():
+  from evidence_mutations import coverage_matches
+
+  report = {
+    "counts": {"unchanged.match": 8, "unchanged.undeclared": 1},
+    "semantic_counts": {"unchanged.match": 7, "unchanged.undeclared": 1},
+    "by_family_field": {
+      "a/num_experts": {"unchanged.undeclared": 1},
+      "a/layer_types": {"unchanged.undeclared": 1},
+    },
+    "coverage": {
+      "components": 1,
+      "positions": 17,
+      "gap_counts": {"graph": 1, "zero_inventory": 1},
+      "gaps_by_family_field": {
+        "a/num_experts": {"zero_inventory": 1},
+        "a/layer_types": {"graph": 1},
+      },
+    },
+  }
+  assert coverage_matches(report)
+  report["coverage"]["positions"] = 16
+  assert not coverage_matches(report)
+  report["coverage"]["positions"] = 17
+  report["coverage"]["gap_counts"]["zero_inventory"] = 2
+  assert not coverage_matches(report)
+  report["coverage"]["gap_counts"]["zero_inventory"] = 1
+  gaps = report["coverage"]["gaps_by_family_field"]
+  gaps["b/num_experts"] = gaps.pop("a/num_experts")
+  assert not coverage_matches(report)
+
+
+def test_inapplicability_needs_independent_counts(tmp_path, monkeypatch):
+  import evidence_mutations as mutations
+
+  raw = {"model_type": "granitemoehybrid", "num_local_experts": 0, "num_experts_per_tok": 0}
+  monkeypatch.setattr(mutations, "SOURCES", ["micro"])
+  monkeypatch.setattr(mutations, "load_pins", lambda **kwargs: [])
+  monkeypatch.setattr(mutations, "public_config", lambda name: raw)
+  counts = {"router": 0, "moe_routed": 0}
+  source = {"kind": "framework_model"}
+  doc = {
+    "components": [{"id": "text", "architecture": {}, "parameters": {"breakdown": counts}}],
+    "evidence": {"/components/0/parameters": {"state": "known", "sources": [source]}},
+  }
+
+  def score():
+    (tmp_path / "micro.json").write_text(json.dumps(doc))
+    return mutations.score(tmp_path, tmp_path)
+
+  baseline = score()
+  assert not baseline["issues"] and baseline["counts"]["unchanged.not_applicable"] == 2
+  source["kind"] = "config"
+  assert len(score()["issues"]) == 2
+  source["kind"] = "framework_model"
+  counts["router"] = False
+  assert len(score()["issues"]) == 2
+
+
+def test_uncompared_keys_preserve_zero_and_component_scope(tmp_path, monkeypatch):
+  import evidence_mutations as mutations
+
+  raw = {
+    "model_type": "qwen4_moe",
+    "text_config": {
+      "model_type": "qwen4_moe_text",
+      "moe_intermediate_size": 512,
+      "shared_expert_intermediate_size": 0,
+    },
+    "vision_config": {"num_shared_experts": 2},
+  }
+  monkeypatch.setattr(mutations, "SOURCES", ["local"])
+  monkeypatch.setattr(mutations, "load_pins", lambda **kwargs: [])
+  monkeypatch.setattr(mutations, "public_config", lambda name: raw)
+  doc = {"components": [{"id": "text", "architecture": {}}], "evidence": {}}
+  (tmp_path / "local.json").write_text(json.dumps(doc))
+  coverage = mutations.score(tmp_path, tmp_path)["coverage"]
+  assert coverage["uncompared_keys"] == {
+    "qwen4_moe/moe_intermediate_size": {"/text_config/moe_intermediate_size": 1},
+    "qwen4_moe/shared_intermediate_size": {"/text_config/shared_expert_intermediate_size": 1},
+  }
+  assert coverage["gap_counts"]["uncompared_declaration"] == 2

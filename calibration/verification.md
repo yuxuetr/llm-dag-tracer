@@ -5618,3 +5618,52 @@ packed width, a missing Q norm and duplicate storage were detected.
 Each Transformers build passed 41 tests, Ruff and targeted Pyright.
 These ports share the Apple design. This evidence does not establish
 native execution of either port or resolve the original mapping failure.
+
+### T360 results
+
+The [16 source digests](../tests/fixtures/upstream/deepseek-v41-flash/ports.sha256)
+use the T359 check. All matched. An absent or substituted MLX-LM model
+file failed the check. The [reviewed DeepSeek pair](#t338-results)
+remains bound to its two original digests and revision. Comparisons
+below use static inspection and [local controls](../tests/test_deepseek_v41.py).
+No external framework, hash table, GPU kernel or draft engine ran.
+
+* [vLLM's parent][p119-v41] keeps the declared class and contains
+  `DeepseekV41LLMForCausalLM`, ViT and an aligner. Its
+  [config](https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/transformers_utils/configs/deepseek_v41.py#L32-L62)
+  sets text fields before the base initializer and vision fields after it.
+  [SGLang][p119-s41] rewrites the singleton class to
+  `DeepseekV4ForCausalLM`. Its flat fields take precedence. The original
+  text and vision widths are 5,120 and 1,024. With conflicting top-level
+  widths 4,096, 800 (`vision_dim`) and 900 (`vision_hidden_size`), the
+  local precedence controls yield 4,096/1,024 for vLLM, 4,096/800 for
+  SGLang and 4,096/900 for [MLX-VLM](https://github.com/Blaizzy/mlx-vlm/blob/3786ac2fe3112c4e424bcfde8126ab1b061a898f/mlx_vlm/models/deepseek_v41/config.py#L87-L114).
+  The base Transformers initializer was separately exercised in both builds.
+* [MLX-LM ModelArgs](https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/deepseek_v41/config.py#L57-L68)
+  retains the nested text width and explicitly rejects Engram layers 1
+  and 14. Its [shared-read rules][p119-kv] still provide a static
+  comparison for 38 compressed backbone positions. The eight index
+  producers read keys from four KV owners. Layer 20 produces candidates,
+  then 24, 28, 32 and 36 read them. The MLX-VLM config trims the 43
+  declared ratios to the 40 backbone layers. Changed, repeated, absent
+  and out-of-scope source IDs were challenged separately.
+* [MLX-VLM's merge][p119-mm] agreed with the author span for a 560 by
+  574 image, 196 aligner rows and 16 delimiters. A reversed span failed.
+  The [Engram lookback](https://github.com/Blaizzy/mlx-vlm/blob/3786ac2fe3112c4e424bcfde8126ab1b061a898f/mlx_vlm/models/deepseek_v41/engram.py#L246-L263)
+  stops at the image. The [vLLM mask](https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/models/deepseek_v41/common/mm_preprocess.py#L47-L56)
+  tests equality to 129264. Treating adjacent token 129265 as an image
+  incorrectly removed a text token from history.
+* [vLLM DSpark](https://github.com/vllm-project/vllm/blob/5df63a7203cdb9328d824a27b682e77c7b9928be/vllm/v1/worker/gpu/spec_decode/eagle/eagle3_utils.py#L113-L123)
+  preserves V4.1 target IDs. SGLang defaults to
+  `hc_pre_from_prev_sublayer=True`, selecting the
+  [pre-attention capture](https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/models/deepseek_v4.py#L4234-L4239)
+  through its [dispatch](https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/models/deepseek_v4.py#L4468-L4489).
+  The [post-block branch][p119-dspark] from the initial review is a
+  separate path. Synthetic four-stream inputs at 37, 38 and 39 matched
+  the author taps. Moving every boundary by one failed.
+
+Both builds passed 136 OpenELM and DeepSeek tests, Ruff and targeted
+Pyright. The full offline suite at T358 passed 1,182 tests per build.
+All 19 warnings matched the P112 baseline across eight tests. T359 and
+T360 added test controls and source records only. Neither changes the
+six unresolved native cases.

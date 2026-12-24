@@ -168,6 +168,110 @@ def test_neighbor_cannot_claim_this_release():
     compare(neighbor)
 
 
+def port_fields(root):
+  """Static precedence controls for the reviewed paths, including a config-stage rejection."""
+  text, image = root["text_config"], root["vision_config"]
+  (declared,) = root["architectures"]
+  mapped = "DeepseekV4ForCausalLM" if declared == "DeepseekV41ForCausalLM" else declared
+  width = root.get("hidden_size", text["hidden_size"])
+  # vLLM sets vision fields after the base initializer. SGLang uses setdefault.
+  return {
+    "vllm": (declared, width, image["hidden_size"]),
+    "sglang": (mapped, width, root.get("vision_dim", image["hidden_size"])),
+    "mlx_vlm": ("Model", width, root.get("vision_hidden_size", image["hidden_size"])),
+    "mlx_lm": (
+      "engram_rejected" if text["engram_layer_ids"] else "text_only",
+      text["hidden_size"],
+      None,
+    ),
+  }
+
+
+def test_reviewed_config_paths_preserve_upstream_disagreements():
+  root = json.loads(ROOT)
+  assert port_fields(root) == {
+    "vllm": ("DeepseekV41ForCausalLM", 5120, 1024),
+    "sglang": ("DeepseekV4ForCausalLM", 5120, 1024),
+    "mlx_vlm": ("Model", 5120, 1024),
+    "mlx_lm": ("engram_rejected", 5120, None),
+  }
+  assert root == json.loads(ROOT)
+  changed = {**root, "hidden_size": 4096, "vision_dim": 800, "vision_hidden_size": 900}
+  assert port_fields(changed) == {
+    "vllm": ("DeepseekV41ForCausalLM", 4096, 1024),
+    "sglang": ("DeepseekV4ForCausalLM", 4096, 800),
+    "mlx_vlm": ("Model", 4096, 900),
+    "mlx_lm": ("engram_rejected", 5120, None),
+  }
+  root["architectures"] = ["Other"]
+  assert port_fields(root)["sglang"][0] == "Other"
+  root["text_config"]["engram_layer_ids"] = []
+  assert port_fields(root)["mlx_lm"][0] == "text_only"
+  assert compare(json.dumps(root).encode())["status"] == "conflict"
+  del root["vision_config"]
+  with pytest.raises(KeyError, match="vision_config"):
+    port_fields(root)
+
+
+def check_shared_reads(text, rows):
+  """Compare MLX's latest eligible producers with the independent author state machine."""
+  for field in ("kv_source_layer_ids", "index_source_layer_ids"):
+    ids = text[field]
+    if ids != sorted(set(ids)) or any(
+      type(i) is not int or not 0 <= i < text["num_hidden_layers"] or not text["compress_ratios"][i]
+      for i in ids
+    ):
+      raise ValueError(f"invalid source in {field}")
+  kv = set(text["kv_source_layer_ids"])
+  index = set(text["index_source_layer_ids"])
+  source = text["candidate_source_layer_id"]
+  compressed = rescored = reused_candidates = 0
+  for i, (ratio, row) in enumerate(zip(text["compress_ratios"], rows, strict=True)):
+    if row["layer"] != i or row["ratio"] != ratio:
+      raise ValueError(f"wrong layer or compression ratio at {i}")
+    if not ratio:
+      if any(row[k] is not None for k in ("kv_source", "index_source", "candidate_source")):
+        raise ValueError(f"unexpected source at {i}")
+      continue
+    compressed += 1
+    written = max((j for j in kv if j <= i and text["compress_ratios"][j]), default=None)
+    scored = max((j for j in index if j <= i), default=None)
+    if written != row["kv_source"] or scored != row["index_source"]:
+      raise ValueError(f"wrong KV or index source at {i}")
+    if i in index:
+      rescored += 1
+      keys = max((j for j in kv & index if j <= i), default=None)
+      if keys != written:
+        raise ValueError(f"wrong index key source at {i}")
+      # The producer itself has no cross-layer read. Later reindexers consume it.
+      candidates = source if 0 <= source <= i and text["candidate_topk_blocks"] > 0 else None
+      if candidates != row["candidate_source"]:
+        raise ValueError(f"wrong candidate source at {i}")
+      reused_candidates += int(candidates is not None and source < i)
+  return compressed, rescored, reused_candidates
+
+
+@pytest.mark.parametrize(
+  "key", ["kv_source_layer_ids", "index_source_layer_ids", "candidate_source_layer_id"]
+)
+def test_mlx_shared_reads_against_each_author_layer(key):
+  text = json.loads(ROOT)["text_config"]
+  rows = compare()["schedule"]["layers"]
+  assert check_shared_reads(text, rows) == (38, 8, 4)
+  if isinstance(text[key], list):
+    for extra in (text[key][-1], 41):
+      with pytest.raises(ValueError, match="source"):
+        check_shared_reads({**text, key: [*text[key], extra]}, rows)
+    text[key][-1] -= 1
+  else:
+    text[key] += 1
+  with pytest.raises(ValueError, match="source"):
+    check_shared_reads(text, rows)
+  del text[key]
+  with pytest.raises(KeyError, match=key):
+    check_shared_reads(text, rows)
+
+
 def test_schedule_keeps_vision_and_draft_out_of_the_backbone():
   schedule = compare()["schedule"]
   layers = schedule["layers"]
@@ -549,6 +653,30 @@ def test_vision_span_routes_and_decode_after_multiple_images():
   assert vision.plan_prompt(args, [129264], [], start_pos=1)["types"] == [-1]
 
 
+def test_mlx_span_merge_and_engram_barrier():
+  args = json.loads(INFERENCE)
+  prompt = vision.plan_prompt(args, [129263, 129264, 129265], [(560, 574)])
+  codes = torch.tensor(prompt["types"][1:-1])
+  rows, cols = prompt["spans"][0]["features"]
+  features = torch.arange(rows * cols)
+  # The MLX-VLM gather uses a prefix count, then replaces delimiters.
+  order = (codes == 1).int().cumsum(0) - 1
+  merged = features[order.clamp(0, len(features) - 1)]
+  merged[codes == 0], merged[codes == 2], merged[codes == 3] = -1, -2, -3
+  expected = vision.image_span(
+    features[:, None], (rows, cols), torch.tensor([-1]), torch.tensor([-2]), torch.tensor([-3])
+  )
+  assert torch.equal(merged, expected.flatten())
+  assert not torch.equal(merged, expected.flatten().flip(0))
+  ids = torch.tensor([prompt["ids"] + [9, 10]])
+  mask = ids == args["image_token_id"]
+  assert torch.equal(mask[0], torch.tensor(prompt["types"] + [-1, -1]) >= 0)
+  history = engram_history(ids, mask, pad_id=2)
+  assert history[0, -1].tolist() == [10, 9, 129265, 2]
+  assert history[0, 1:-3].eq(2).all()
+  assert not torch.equal(history, engram_history(ids, mask | (ids == 129265), pad_id=2))
+
+
 def test_vision_coordinate_markers_detect_wrong_order_and_zero_padding():
   rgb = torch.arange(3 * 56 * 70).reshape(3, 56, 70)
   patches = vision.patchify(rgb, 14)
@@ -625,8 +753,11 @@ def test_dspark_pre_block_taps_and_ordinary_output():
   # Boundary i is the input to i and the output of i-1. Vary every stream.
   states = torch.arange(41 * 4, dtype=torch.float32).reshape(41, 1, 1, 4, 1)
   taps = draft.draft_inputs(states)
+  targets = json.loads(ROOT)["text_config"]["dspark_target_layer_ids"]
+  # The V4.1 capture runs before attention. The adjacent post-block branch reads L+1.
+  assert torch.equal(taps, states[targets].mean(dim=3).view_as(taps))
+  assert not torch.equal(taps, states[[i + 1 for i in targets]].mean(dim=3).view_as(taps))
   assert taps.tolist() == [[[149.5, 153.5, 157.5]]]
-  assert not torch.equal(taps, states[38:41].mean(dim=3).view_as(taps))
   model = draft.DSpark(json.loads(INFERENCE))
   states = torch.empty(41, 1, 2, 4, 5120, device="meta", dtype=torch.bfloat16)
   normed = torch.empty(1, 2, 5120, device="meta", dtype=torch.bfloat16)

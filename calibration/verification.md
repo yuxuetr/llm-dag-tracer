@@ -3553,3 +3553,89 @@ Both untied vocabulary tables have 50,304 rows. Using 50,257 instead
 would lose 385,024 parameters. The measured 6,865,424,896 parameters
 agree with the paper total and occupy 27,461,699,584 storage bytes.
 The BF16 autocast setting supplies no evidence of BF16 storage.
+
+### T319 native folding
+
+Before the change `plan_layer_folding` labeled this schedule
+`full_attention|dense`. The parameter classifier put 2,149,581,312
+mLSTM parameters in `other`. Folding now defaults to `mlstm` for xLSTM
+without an explicit schedule. The classifier recognizes `mlstm_layer`
+in the recurrent bucket. Explicit schedules and normalization weights
+retain their existing priority.
+
+### T319 results
+
+Run the [offline example](../examples/verify_xlstm.py) on the native-only
+builds from T318 with a new output directory.
+
+```sh
+HF_HUB_OFFLINE=1 python examples/verify_xlstm.py out/xlstm --tracer "$TRACER_BIN"
+```
+
+The installed [xLSTMForCausalLM, xLSTMCache and xLSTMBackend](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/xlstm/modeling_xlstm.py)
+and [xLSTMConfig](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/xlstm/configuration_xlstm.py)
+files had identical hashes across the two builds. Both ran the full
+meta model for 8 tokens and one step after a 13-token prompt. The
+representative graph exposed 11 linear calls in each mode. Its seven
+mLSTM and three FFN projections expand to 320 calls. The untied output
+head runs once. The 613,761,040 traced parameters expand to 6,865,424,896.
+Both graphs show 2,149,581,312 recurrent projection parameters including
+biases, 4,303,355,904 FFN parameters, 397,312 normalization parameters
+and 206,045,184 parameters per vocabulary table.
+
+Each original block has three independent FP32 tensors. At batch one
+the matrix C has shape [1,8,256,512], the normalizer n [1,8,256] and
+the maximum m [1,8,1]. The paper's matrix-only formula gives
+134,217,728 bytes across all 32 blocks. Adding 262,144 bytes for n and
+1,024 for m gives **134,480,896 bytes per sequence**. The payload
+doubled at batch two. The additional 8-byte position counter belongs
+to the cache object. All 32 per-token KV entries are zero. The state
+check rejects missing slots, extra axes, repeated storage and reduced
+precision. The folded check also rejects a growing KV estimate.
+
+The numerical control used one native mLSTM backend on CPU with
+seed 731, FP32 projected inputs and nonzero initial states. Each
+comparison covers all outputs and all three final states. The absolute
+tolerance is 1e-6 with no relative tolerance. The recorded inference
+calls confirm the native dispatch at each boundary.
+
+| Tokens | Native route | Maximum output error | Maximum state error |
+| --- | --- | ---: | ---: |
+| 63 | Sequence of 63 | 0 | 0 |
+| 64 | One chunk | 2.98e-8 | 2.76e-7 |
+| 65 | One chunk then a sequence of 1 | 2.98e-8 | 2.83e-7 |
+
+A separate chain of 65 single-token calls used the step kernel.
+The native sequence path calls this same step function. An
+independent FP64 calculation checked the same inputs using equations
+2–5 and 7–8 of the [paper](https://arxiv.org/pdf/2503.13427v1).
+It converted the FP32 inputs to doubles, scaled Q by 1/16,
+used the outer product of K and V for each head and added the
+release epsilon of 1e-6 to the equation 5 denominator. The largest
+absolute errors against native outputs and final states stayed
+below 2.55e-8 and 2.94e-7 respectively.
+
+These synthetic comparisons do not test trained logits, BF16
+autocast or the Triton kernels. The local graphs intentionally lack
+a captured release digest and revision. The summary binds the archived
+inputs separately. The strict verifier rejected binding the control to
+the release both with and without the independent lock.
+
+The Rust CLI exported and validated both graphs. Both readers reported
+weak identity and partial arithmetic coverage. Python and Rust rejected
+all 18 mutations that removed, resized or changed the dtype of one
+decode state on either side. The two evidence documents and summaries
+agree after excluding the Transformers version. Running the built
+wheel outside the source tree with an empty Hub cache and blocked
+socket connections reproduced both output files byte for byte.
+
+With `HF_HUB_OFFLINE=1 python tests/check_warnings.py -q -rs` both
+builds passed 929 tests including 29 xLSTM cases. The same 19 reviewed
+warnings came from the same eight tests as P93. Ruff checked and
+formatted 67 files and Pyright passed on 43 files per environment.
+The 32 conformance reports and the two mutation summaries covering
+1,059 comparable fields matched P93 byte for byte. The strict batches
+kept all P98 rows, with 15 and 54 passes among 19 and 56 public
+candidates respectively and one gated exclusion. Both batches still
+exit 1. All 69 passing reports are byte-identical to P93 and P98.
+xLSTM remains at `official_config` on both builds.

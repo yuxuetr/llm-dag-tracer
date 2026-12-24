@@ -1374,6 +1374,8 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
       if isinstance(fullatt_indexes, (list, tuple, set)) and fullatt_indexes:
         base_kind = "full_attention" if idx in fullatt_indexes else "window_attention"
         break
+  if base_kind is None and model_type == "xlstm":
+    base_kind = "mlstm"
   if base_kind is None:
     if _safe_cfg_getattr(config, "use_sliding_window", False):
       max_window_layers = _safe_cfg_int(config, "max_window_layers")
@@ -1994,6 +1996,7 @@ _ATTN_SSM_TOKENS: frozenset[str] = frozenset(
     "linear_attn",
     "mamba",
     "mamba2",
+    "mlstm_layer",
     "ssm",
     "temporal_mixer",
     "spatial_attn",

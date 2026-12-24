@@ -7,7 +7,9 @@ import torch
 from huggingface_hub.errors import StrictDataclassFieldValidationError
 from test_sharded_headers import BAMBA, unpack_pair
 from transformers import AutoConfig, xLSTMConfig
+from transformers.models.xlstm.modeling_xlstm import xLSTMCache
 
+from llm_dag_tracer.meta_loader import classify_param_bucket, plan_layer_folding
 from llm_dag_tracer.xlstm import NativeControl, compare_release
 
 REPO = "NX-AI/xLSTM-7b"
@@ -132,3 +134,122 @@ def test_wrong_header(pair):
   shard.write_bytes(data.replace(b'"F32"', b'"F16"', 1))
   with pytest.raises(ValueError, match="digest"):
     NativeControl(lock["revision"], raw).inventory(index)
+
+
+@pytest.fixture()
+def native(pair):
+  raw, _, lock = pair
+  return NativeControl(lock["revision"], raw)
+
+
+def test_native_states_across_boundary(native):
+  errors = native.compare_steps()
+  assert set(errors) == {63, 64, 65}
+  for case in errors.values():
+    assert set(case) == {"output", "C", "n", "m"}
+    assert max(case.values()) < 1e-6
+
+
+def test_native_folding_labels(native):
+  _, fold = plan_layer_folding(native.model.config)
+  assert fold.mappings[0].archetype == "mlstm|dense"
+  assert classify_param_bucket("backbone.blocks.0.mlstm_layer.q.weight") == "attention_or_ssm"
+  assert classify_param_bucket("backbone.blocks.0.mlstm_layer.multihead_norm.weight") == "norm"
+  assert classify_param_bucket("backbone.blocks.0.ffn.proj_up.weight") == "dense_ffn"
+
+
+def test_full_states_and_geometry(native):
+  for batch in (1, 2):
+    ids = torch.zeros(batch, 8, device="meta", dtype=torch.long)
+    first = native.model(ids, use_cache=True)
+    assert native.state_bytes(first.cache, batch) == 134_480_896 * batch
+    nxt = native.model(ids[:, :1], cache=first.cache, use_cache=True)
+    assert nxt.cache is first.cache
+    assert native.state_bytes(nxt.cache, batch) == 134_480_896 * batch
+    assert nxt.logits.shape == (batch, 1, 50304)
+    assert nxt.cache.seqlen_offset.nbytes == 8
+
+
+@pytest.mark.parametrize(
+  "change", ["missing", "dtype", "axis", "shared", "view", "incomplete", "absent"]
+)
+def test_reject_state_damage(native, change):
+  cache = xLSTMCache(native.model.config, 1, dtype=torch.float32, device="meta")
+  states: dict = cache.rnn_state
+  c, n, m = states[31]
+  if change == "missing":
+    del states[31]
+  elif change == "dtype":
+    states[31] = (c, n.bfloat16(), m)
+  elif change == "axis":
+    states[31] = (c.unsqueeze(2), n, m)
+  elif change == "shared":
+    states[31] = (c, n, states[0][2])
+  elif change == "view":
+    states[31] = (c, n, states[0][2].view_as(m))
+  elif change == "incomplete":
+    states[31] = (c, n)
+  else:
+    states[31] = (c, None, m)
+  with pytest.raises(ValueError, match=r"state.*31"):
+    native.state_bytes(cache, 1)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_folded_projections_and_state(native, mode):
+  graph = native.trace(mode)
+  assert graph.model.model_id == "local/xlstm-7b-native-control"
+  assert graph.model.source_revision is None and graph.model.config_sha256 is None
+  assert graph.model.config_sources["step_kernel"] == "native"
+  assert graph.model.num_key_value_heads is None and graph.model.num_attention_heads is None
+  assert graph.trace.mode == mode and graph.trace.export_strategy != "draft_export"
+  fold = graph.layer_folding
+  assert fold.folded and fold.traced_num_layers == 1 and fold.original_num_layers == 32
+  assert fold.mappings[0].archetype == "mlstm|dense"
+  assert fold.mappings[0].original_layer_indices == list(range(32))
+  linear = [node for node in graph.nodes if node.op == "aten.linear.default"]
+  assert len(linear) == 11
+  assert sum(node.repeat_count or 1 for node in linear) == 321
+  # Two half-width projections, three full-width projections, two scalar gates and SwiGLU.
+  projection = 4 * 4096**2 + 16 * (4096 + 1) + 3 * 10944 * 4096
+  fixed = 2 * 50304 * 4096 + 4096
+  assert graph.summary.traced_param_count == fixed + projection + 3 * 4096
+  assert graph.summary.full_param_count == fixed + 32 * (projection + 3 * 4096) == 6_865_424_896
+  assert graph.summary.full_param_bytes == 27_461_699_584
+  assert graph.summary.param_breakdown.attention_or_ssm == 32 * (4 * 4096**2 + 16 * (4096 + 1))
+  assert graph.summary.param_breakdown.other == 0
+  assert [o.shape for o in graph.outputs[1:]] == [[1, 8, 256, 512], [1, 8, 256], [1, 8, 1]]
+  assert all(o.dtype == "float32" for o in graph.outputs)
+  cache = graph.summary.kv_cache
+  if mode == "decode":
+    assert graph.trace.cache_len == 13 and graph.trace.seq_len == 1
+    assert cache and cache.cache_kind == "linear_state"
+    assert cache.fixed_state_bytes == 134_480_896
+    assert cache.total_bytes_per_token == cache.total_elems_per_token == 0
+    assert cache.per_layer_elems_per_token == [0] * 32
+    assert [s.shape for s in graph.inputs[1:]] == [s.shape for s in graph.outputs[1:]]
+    cache.total_bytes_per_token = 1
+    with pytest.raises(ValueError, match="cache"):
+      native.check_graph(graph)
+    cache.total_bytes_per_token = 0
+    graph.inputs[2].dtype = "bfloat16"
+    with pytest.raises(ValueError, match="past_recurrent_0_1"):
+      native.check_graph(graph)
+    graph.inputs[2].dtype = "float32"
+  else:
+    assert cache is None and len(graph.inputs) == 1 and graph.trace.seq_len == 8
+  linear[1].repeat_count = 1
+  with pytest.raises(ValueError, match="projection"):
+    native.check_graph(graph)
+  linear[1].repeat_count = 32
+  graph.model.config_sources["step_kernel"] = "triton"
+  with pytest.raises(ValueError, match="native"):
+    native.check_graph(graph)
+  graph.model.config_sources["step_kernel"] = "native"
+  graph.trace.cache_len += 1
+  with pytest.raises(ValueError, match="length"):
+    native.check_graph(graph)
+  graph.trace.cache_len -= 1
+  graph.outputs.pop()
+  with pytest.raises(ValueError, match="state"):
+    native.check_graph(graph)

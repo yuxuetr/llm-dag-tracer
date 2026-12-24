@@ -469,6 +469,21 @@ executed `ParentReplay` class. A complete storage match leaves
 `parent_verified` false. See the [image layouts](calibration/verification.md#t316-results)
 for how row markers and the final separator affect context length.
 
+To replay [xLSTM-7b](calibration/verification.md#t319-results), use the
+native Transformers implementation with the development dependencies
+and a new output directory.
+
+```sh
+HF_HUB_OFFLINE=1 python examples/verify_xlstm.py out/xlstm --tracer "$tracer"
+```
+
+`summary.json` records the requested Triton kernels, the native
+alternatives, the six-shard inventory and a synthetic CPU comparison
+at 63, 64 and 65 tokens. The two graphs and `model.evidence.json`
+identify the local native control. Its 32 recurrent blocks require
+134,480,896 fixed state bytes per sequence with no token-growing KV
+storage. The original Triton backend remains unverified.
+
 For an ordinary weight, `matched` with a header requires the exact shape in
 axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists
 the name in `missing_traced_weights` so strict validation fails. A missing

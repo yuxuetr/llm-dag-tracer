@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P123–P125](#p123--verify-the-remaining-decoder-masks) — **1/4 tasks complete** (T371–T374).
+[P123–P125](#p123--verify-the-remaining-decoder-masks) — **2/4 tasks complete** (T371–T374).
 See the [design and checks](calibration/verification.md#p123p125-decoder-attention-evidence).
 
 [P113–P122](#p113--correct-parameter-attribution) are complete.
@@ -1734,10 +1734,10 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P123 — Verify the remaining decoder masks
 
-**Progress** — **1/2 engine tasks complete** (T371–T372). **P0**
+**Progress** — **2/2 engine tasks complete** (T371–T372). **P0**
 
 - [x] **T371** *(DONE)* T370. Check the 324 fixed causal positions against eight official implementations. Reject unused sliding schedules and test Falcon with and without ALiBi. — Both builds verified 2,648 of 2,770 labels and detected every corresponding edit. [T371](calibration/verification.md#t371-results).
-- [ ] **T372** *(TODO)* T371. Check the remaining 122 positions for Dots1, Qwen2 MoE and SmolLM3. Verify mixed schedules, invalid windows and rotary representatives independently.
+- [x] **T372** *(DONE)* T371. Check the remaining 122 positions for Dots1, Qwen2 MoE and SmolLM3. Verify mixed schedules, invalid windows and rotary representatives independently. — Verified all 2,770 original labels on both builds and retained distinct rotary groups. [T372](calibration/verification.md#t372-results).
 
 ## P124 — Expand projection checks
 

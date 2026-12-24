@@ -6582,3 +6582,99 @@ An isolated swap of two same-kind unfolded mappings initially passed
 the geometry check. Requiring the original index on each unfolded
 call caught it. Both builds passed 23 focused cases, Ruff and focused
 Pyright.
+
+### T385 results
+
+At `53a7c22` on 2026-12-24, repeated the [P129 replay](#t379-results)
+in offline mode. Both builds used Python 3.12.9 and Torch 2.15.0. The
+locked Transformers version was 5.26.0. The clean source checkout was
+5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+
+Use the [two public batches](#p73-generative-cohort) with separate graph
+roots as in [P122](#t370-results). Both commands returned 1 per build.
+Both retained 15/19 and 54/56 strict passes, with the same
+[six unresolved pins](#t365-results). One gated Llama release remains
+outside the 75. The lock has two failures and four unsupported inputs.
+The checkout has four failures and two unsupported inputs.
+
+#### Projection coverage
+
+For each passing pin use the two captured graphs, batch one, eight
+prefill tokens and one decode token after 13 cached tokens. Collect
+each SDPA node's layer index from its namespace. Require exactly one
+call per active representative. Expand the indices through
+`original_layer_indices` and require the identical set in both modes.
+For the ten hybrids, independently enumerate full blocks containing
+query and value projections and check against the effective schedule.
+
+| Per build | Releases | Logical depth | Positions executing SDPA | SDPA calls over both modes |
+| --- | ---: | ---: | ---: | ---: |
+| Attention at every layer | 53 | 2,108 | 2,108 | 122 |
+| Mixed schedules | 10 | 378 | 66 | 44 |
+| Mamba, Falcon Mamba and RWKV | 6 | 284 | 0 | 0 |
+| Total | 69 | 2,770 | 2,174 | 166 |
+
+The 63 scored releases comprise 48 GQA, ten MHA and five MLA.
+Every observed SDPA representative passed projection verification.
+The 596 positions without SDPA include convolution, recurrent and MLP
+blocks. Zamba's hybrid layers also use recurrence. These numbers give
+no additional coverage of recurrent arithmetic.
+
+Both builds rejected **466** isolated geometry changes each. Repeated
+the 254 [P129 edits](#t379-results). For each of 44 additional calls
+exchange K/V weight IDs, remove the output weight and suppress the call
+individually. Change the history owner for each of the 22 decode calls.
+For Qwen3 Next change either chunk port or replace sigmoid with tanh
+in each mode. For all 26 Zamba calls remove a Q alias or reverse the
+concatenation. Restore the original graph and require its score again.
+The adjacent checks also rejected 13,850 report edits, 2,770 changed
+labels, 2,770 omissions, 12 schedule reorders, 17 group swaps, 52
+duplicate indices and 207 cache edits per build.
+
+#### Synthetic controls
+
+Separately ran tiny CPU attention modules with FP32, seed 385 and
+random local parameters. For Qwen3 Next use four 16-wide heads, two
+KV heads, a biased projection, two sequences of five tokens, identity
+rotation and a causal mask. Compare eager output with an independent
+SDPA calculation using even and odd slices of the projection reshaped
+to eight 16-wide vectors. The maximum absolute difference on each
+build was 5.96e-8. Swapping query and gate gave 0.393 and taking the
+first four vectors as queries gave 0.305.
+
+For Zamba, use the six-layer configuration from
+[the shared-call test](../tests/test_generative_cohort.py).
+Feed independent 128-wide inputs to the shared attention weights
+at layers 2 and 5. After five tokens and after one additional token,
+compare each cache key with the concatenation of that owner's direct
+K projections. Each matched its own history and differed from the
+other owner's history. These controls use no checkpoint payloads.
+
+#### P129 differences and reader checks
+
+Only the ten `attention_geometry` scores changed across the batch rows.
+Both builds reproduced all 101 v1 reports byte for byte, including the
+corrected DeepSeek-V3.2 history. Of 179 graphs, 155 were byte-identical
+on the lock and 154 on the checkout. Checked 192 source line shifts
+against identical source text in each build. One local fixture changed
+temporary paths. The checkout's OLMo3 prefill also changed the order of
+its two rotary frequency branches. Replayed hash seeds 1 and 2 and
+matched each branch to its mask, frequencies and scale. Both rejected
+a substituted scale.
+
+The two field audits were identical to P129, with 1,063 matches, 599
+unknown and four inactive positions. The arithmetic audit also matched
+on 108 prefill and 71 decode graphs. All 179 remain partial, with 736
+arithmetic gaps and four bias gaps. The four paired layouts and seven
+artifacts matched the earlier controls. The current and P93 Rust readers
+accepted all 101 reports and five paired exports, and agreed with Python
+on all 69 decode profiles.
+
+Each build passed 1,298 offline tests and six additional generation
+tests. The 19 warnings in eight cases matched P129 after normalizing
+the ordering of tensor attribute names. Rustfmt, wasm32 and all three
+Clippy runs passed, as did 91 CLI-feature tests, 48 pure Rust tests
+and two reader example tests. Ruff and focused Pyright passed. The
+broad Pyright run reproduced all 26 existing diagnostics in four
+files. No hosted CI, fresh packaging, serving runtime, remote model
+code or checkpoint payload was used.

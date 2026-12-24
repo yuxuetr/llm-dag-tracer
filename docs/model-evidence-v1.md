@@ -1016,6 +1016,27 @@ weights, scoring operands and selected positions reaching the SDPA mask.
 It requires a full official model on the meta device and the corresponding
 operator graph for each mode.
 
+For hybrid decoders, run `verify.layer_structure(model, graph)` and
+`verify.attention_geometry(model, graph)` together. The latter checks
+the active projections against the original schedule, including the
+rotary selection for each representative. A standalone `check_paths`
+without that selection leaves `qkv_rope` unsupported. A geometry result
+such as `gqa` describes only the SDPA calls. A stack without any such
+calls receives no geometry score.
+
+| Hybrid | Additional evidence |
+| --- | --- |
+| LFM2 and LFM2 MoE | Per-head Q/K normalization and the attention branch's `out_proj` |
+| Bamba and Granite MoE Hybrid | Attention positions among Mamba layers and the effective rotary policy |
+| Nemotron H | Attention calls inside `mixer`, excluding MLP and recurrent calls |
+| Qwen3 Next | Within each head, port zero supplies Q and port one gates the context through sigmoid |
+| Zamba | Original embeddings follow the previous state in the concatenation. Shared projection aliases must resolve to the local call and its own cache |
+
+These checks require the original modules and the operator graph. A
+standalone v1 report cannot establish the connections or prove the
+arithmetic of the other branches. See the [two-build replay](../calibration/verification.md#t385-results)
+for counts by layer and call.
+
 The [joint controls](../tests/test_semantics.py) use pinned configs with
 representative layers, a static patch grid and one full audio chunk. They
 retain the official towers and parent scatter operations. Dynamic padding,

@@ -287,12 +287,14 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t379-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t385-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
-2,770 layer labels. [Projection checks](calibration/verification.md#t379-results)
-covered 53 of the 69 models, including 2,108 logical layers. The other
-16 comprise ten hybrids and six recurrent models without SDPA. The
+2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
+covered all 63 models that use scaled dot-product attention (SDPA).
+Their 2,174 attention layers include 66 of the 378 layers in ten hybrid
+models. The six remaining verified models use recurrent stacks without
+SDPA. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 separate source comparisons. The
 [field checks](calibration/verification.md#independent-field-checks)

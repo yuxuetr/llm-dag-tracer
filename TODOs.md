@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**23/25 tasks complete** (T346–T370). Check ownership and reject
+**24/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1718,10 +1718,10 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P121 — Reduce arithmetic gaps
 
-**Progress** — **1/2 engine tasks complete** (T368–T369). **P1**
+**Progress** — **2/2 engine tasks complete** (T368–T369). **P1**
 
 - [x] **T368** *(DONE)* T345. Re-rank the 769 arithmetic and four bias gaps on the saved paths. Verify square and in-place additions with independent CPU references, alias and dtype controls. Exclude weight updates and double counting. — Closed 33 arithmetic gaps, adding 19,178,816 scalar operations per build with unchanged matrix work. [T368](calibration/verification.md#t368-results).
-- [ ] **T369** *(TODO)* T368. Test both Softplus threshold branches and preserve unknown branch counts without values. Replay all 179 paths. Report scalar, matrix and comparison deltas separately and retain partial coverage where needed.
+- [x] **T369** *(DONE)* T368. Test both Softplus threshold branches and preserve unknown branch counts without values. Replay all 179 paths. Report scalar, matrix and comparison deltas separately and retain partial coverage where needed. — Verified 34,728,064 additional comparisons. All 327 branch counts stay unknown. [T369](calibration/verification.md#t369-results).
 
 ## P122 — Qualify generative verification against P112
 

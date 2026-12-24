@@ -760,3 +760,36 @@ def test_full_layer_structure_and_late_mutations(family, folded):
   graph.layer_folding.mappings[-1].repeat_count += 1
   with pytest.raises(ValueError, match="mapping"):
     verify.layer_structure(model, graph)
+
+
+def test_layer_labels_are_scored_only_with_independent_module_evidence():
+  import torch
+  import transformers as tf
+  from generative_cohort import layer_semantics
+
+  with torch.device("meta"):
+    model = tf.Lfm2ForCausalLM(
+      tf.Lfm2Config(
+        num_hidden_layers=4,
+        layer_types=["conv", "full_attention"] * 2,
+        hidden_size=32,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        vocab_size=64,
+        intermediate_size=64,
+        block_multiple_of=8,
+      )
+    )
+  rows = [{"index": i, "type": label} for i, label in enumerate(["conv", "full_attention"] * 2)]
+  assert layer_semantics(model.model.layers, rows) == {"observed": 4, "verified": 4, "unknown": 0}
+  rows[2]["type"], rows[3]["type"] = rows[3]["type"], rows[2]["type"]
+  with pytest.raises(ValueError, match="layer 2"):
+    layer_semantics(model.model.layers, rows)
+  rows[2]["type"] = None
+  with pytest.raises(ValueError, match="layer 2"):
+    layer_semantics(model.model.layers, rows)
+  assert layer_semantics([torch.nn.Identity()], rows[:1]) == {
+    "observed": 1,
+    "verified": 0,
+    "unknown": 1,
+  }

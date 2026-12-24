@@ -1314,3 +1314,77 @@ def test_hybrid_schedule_with_explicit_head_dim_and_invalid_routing() -> None:
   assert [m.original_layer_indices for m in prep.folding.mappings] == [[0, 1], [2]]
   with pytest.raises(ValueError, match="num_experts"):
     prepare_meta_model(tf.Qwen3MoeConfig(num_experts=0, num_experts_per_tok=2))
+
+
+@pytest.mark.parametrize("family", ["mistral", "mixtral", "starcoder2", "phi3", "qwen2"])
+@pytest.mark.parametrize("window", [None, 3])
+def test_uniform_window_matches_cpu_mask(family, window):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  options: dict = {"use_sliding_window": False} if family == "qwen2" else {}
+  if family == "mixtral":
+    options.update(num_local_experts=4, num_experts_per_tok=2)
+  cfg = tf.AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=8,
+    vocab_size=64,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    sliding_window=window,
+    **options,
+  )
+  model = tf.AutoModel.from_config(cfg, attn_implementation="eager").eval()
+  masks = []
+
+  def record(module, args, kwargs):
+    masks.append(kwargs["attention_mask"])
+
+  model.layers[0].self_attn.register_forward_pre_hook(record, with_kwargs=True)
+  with torch.no_grad():
+    model(torch.tensor([[1, 2, 3, 4, 5, 6]]), use_cache=False)
+  (mask,) = masks
+  visible = torch.nonzero(mask[0, 0, -1] == 0).flatten().tolist()
+  assert visible == ([3, 4, 5] if window and family != "qwen2" else [0, 1, 2, 3, 4, 5])
+  expected = "sliding_attention" if len(visible) == 3 else "full_attention"
+  for fold in (False, True):
+    _, plan = plan_layer_folding(cfg, fold_layers=fold)
+    assert {group.archetype.split("|")[0] for group in plan.mappings} == {expected}
+
+
+@pytest.mark.parametrize("window", [0, -1, True, 1.5])
+def test_uniform_window_rejects_invalid_limits(window):
+  from huggingface_hub.errors import StrictDataclassFieldValidationError
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  with pytest.raises((ValueError, StrictDataclassFieldValidationError), match="sliding_window"):
+    cfg = tf.Starcoder2Config(sliding_window=window)
+    plan_layer_folding(cfg)
+
+
+def test_rwkv_recurrent_attention_preserves_first_layer_group():
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.RwkvConfig(num_hidden_layers=4, hidden_size=32, vocab_size=64)
+  _, plan = plan_layer_folding(cfg)
+  assert [m.archetype for m in plan.mappings] == [
+    "linear_attention_layer0|dense",
+    "linear_attention|dense",
+  ]
+  assert [m.original_layer_indices for m in plan.mappings] == [[0], [1, 2, 3]]
+
+
+@pytest.mark.parametrize("family", ["rwkv", "starcoder2", "phi3", "mixtral"])
+def test_unconsumed_layer_types_cannot_override_official_attention(family):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.AutoConfig.for_model(family, num_hidden_layers=2)
+  cfg.layer_types = ["full_attention", "sliding_attention"]
+  with pytest.raises(ValueError, match="layer_types"):
+    plan_layer_folding(cfg)

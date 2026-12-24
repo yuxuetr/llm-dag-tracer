@@ -142,6 +142,61 @@ def check_inventory(model, item: dict) -> None:
       require(item["architecture"], "intermediate_size", shape[1])
 
 
+def layer_semantics(blocks, rows: list[dict]) -> dict:
+  """Check only labels supported by the full modules or a tested mask selector."""
+  verified = observed = 0
+  for i, (block, row) in enumerate(zip(blocks, rows, strict=True)):
+    label = row.get("type")
+    observed += int(bool(label))
+    expected = None
+    attn = getattr(block, "self_attn", None)
+    kind = type(attn).__name__
+    mixer = type(getattr(block, "mixer", None)).__name__
+    if attn is not None and kind in (
+      "MistralAttention",
+      "MixtralAttention",
+      "Phi3Attention",
+      "Starcoder2Attention",
+    ):
+      # The eager CPU mask controls exercise this branch with and without a window.
+      expected = "sliding_attention" if attn.config.sliding_window is not None else "full_attention"
+    elif attn is not None and kind == "Olmo3Attention":
+      expected = attn.attention_type
+    elif (
+      kind
+      in (
+        "Lfm2Attention",
+        "Lfm2MoeAttention",
+        "Qwen3NextAttention",
+        "BambaAttention",
+        "GraniteMoeHybridAttention",
+      )
+      or mixer == "NemotronHAttention"
+    ):
+      expected = "full_attention"
+    elif type(getattr(block, "conv", None)).__name__ in ("Lfm2ShortConv", "Lfm2MoeShortConv"):
+      expected = "conv"
+    elif type(block).__name__ == "RwkvBlock" and hasattr(block.attention, "time_decay"):
+      expected = "linear_attention_layer0" if hasattr(block, "pre_ln") else "linear_attention"
+    elif type(block).__name__ == "ZambaHybridLayer":
+      expected = "hybrid"
+    elif mixer == "NemotronHMLP":
+      expected = "mlp"
+    elif (
+      mixer in ("MambaMixer", "FalconMambaMixer", "NemotronHMamba2Mixer")
+      or type(getattr(block, "mamba", None)).__name__
+      in ("BambaMixer", "GraniteMoeHybridMambaLayer", "ZambaMambaMixer")
+      or type(getattr(block, "linear_attn", None)).__name__ == "Qwen3NextGatedDeltaNet"
+    ):
+      expected = "linear_attention"
+    elif kind == "DeepseekV32Attention" and hasattr(attn, "indexer"):
+      expected = "indexed_attention"
+    if i != row["index"] or (expected is not None and expected != label):
+      raise ValueError(f"layer {i}: expected {expected}, observed {label}")
+    verified += int(expected is not None)
+  return {"observed": observed, "verified": verified, "unknown": len(rows) - verified}
+
+
 def replay(pin: dict, raw: bytes, binary: Path) -> tuple[bytes, list[GraphIR]]:
   if not HF_HUB_OFFLINE:
     raise RuntimeError("set HF_HUB_OFFLINE=1")
@@ -209,8 +264,11 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       (item,) = json.loads(data)["components"]
       check_inventory(model, item)
       row["stage"] = "layer_structure"
-      for graph in traces:
-        layer_structure(model, graph)
+      first, second = (layer_structure(model, graph) for graph in traces)
+      if first != second:
+        raise ValueError("prefill and decode layer structure differs")
+      blocks = model.get_submodule(first["stack"])
+      row["layer_structure"] = {**first, **layer_semantics(blocks, item["layers"])}
       row["stage"] = "full_inventory"
       (reports / f"{name}.json").write_bytes(data)
       row["status"] = "passed"

@@ -1353,11 +1353,23 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
     raise ValueError("num_experts_per_tok exceeds the selected groups' capacity.")
 
 
+_UNIFORM_WINDOW_FAMILIES = ("mistral", "mixtral", "phi3", "starcoder2")
+
+
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
   model_type = str(_safe_cfg_getattr(config, "model_type", ""))
   # Standard T5/mT5/LongT5/Pop2Piano instantiate relative_attention_bias exclusively on block 0.
   if model_type in ("t5", "mt5", "longt5", "pop2piano"):
     return "relative_bias_attention" if idx == 0 else "full_attention"
+  if model_type == "rwkv":
+    # Every block uses recurrent WKV. Only the first has an extra pre_ln.
+    return "linear_attention_layer0" if idx == 0 else "linear_attention"
+  if model_type in _UNIFORM_WINDOW_FAMILIES:
+    # These decoders select one mask for the whole stack, without a use_sliding_window flag.
+    window = getattr(config, "sliding_window", None)
+    if window is not None and (type(window) is not int or window <= 0):
+      raise ValueError(f"Invalid {model_type} sliding_window={window!r}")
+    return "sliding_attention" if window is not None else "full_attention"
   base_kind: str | None = None
   for seq_attr in ("layer_types", "layers_block_type", "attn_layers"):
     seq = _safe_cfg_getattr(config, seq_attr, None)
@@ -1414,7 +1426,7 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     # entry can instantiate a distinct hashed n-gram embedding table & multiplier seed.
     ple_pos = list(ple_ids).index(idx + 1)
     base_kind = f"{base_kind}:ple={ple_pos}"
-  # ModernBERT omits attn_norm on layer 0; RWKV adds pre_ln on layer 0; stacked-frame ASR expands layer-0 input dim;
+  # ModernBERT omits attn_norm on layer 0. Stacked-frame ASR expands the layer-0 input dim.
   # Zaya omits router_states_scale (`use_eda`) on layer 0; Inkling2 omits `attention_input` on layer 0;
   # GraniteSpeech runs a mid-stack CTC auxiliary head at `idx == num_layers // 2` (skipped if folded to 1 layer).
   if idx == 0 and (
@@ -1423,7 +1435,6 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
       "modernbert",
       "modernvbert",
       "modernbert-decoder",
-      "rwkv",
       "zaya",
       "inkling2",
       "inkling2_text",
@@ -1602,6 +1613,17 @@ def plan_layer_folding(
     schedule = _safe_cfg_getattr(config, "layer_types")
     if isinstance(schedule, (list, tuple)) and num_layers and len(schedule) != num_layers:
       raise ValueError(f"layer_types has {len(schedule)} entries for {num_layers} layers.")
+    # These forwards never dispatch on layer_types, but a supplied list would
+    # override the observed per-layer label in the evidence export.
+    if (
+      schedule is not None
+      and config.model_type in (*_UNIFORM_WINDOW_FAMILIES, "rwkv")
+      and (
+        not isinstance(schedule, (list, tuple))
+        or any(label != _layer_attn_kind(config, i) for i, label in enumerate(schedule))
+      )
+    ):
+      raise ValueError(f"{config.model_type} layer_types disagrees with the executed attention.")
   _get_num_experts_per_tok(config)
   if num_layers <= 0:
     return traced_cfg, LayerFoldingInfo(

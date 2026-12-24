@@ -4622,3 +4622,42 @@ and unfolded LFM2 controls. The verifier detected a transposed final
 key projection, changed module order, swapped representative members,
 wrong repeat count and an ambiguous second stack. Both builds passed
 231 focused tests, Ruff and Pyright.
+
+### T335 results
+
+The [two batches](#p73-generative-cohort) now include a
+`layer_structure` result on each success. The first and second batches
+retained 15 and 54 passes. All 2,770 positions passed the independent
+structural checks. The separate semantic checks use recognized module
+types or an official mask branch tested on CPU. They confirmed 224 of
+717 labels in the first batch and 945 of 2,053 in the second. The
+remaining 1,601 labels are observations without that independent check.
+No config mutation score changed.
+
+For each verified position, compare its block against a one-row list
+with index zero using `tests/generative_cohort.py::layer_semantics`.
+Both replacing the label and removing it failed at all 1,169 positions.
+Swapping the first and last differing labels failed on all 12 mixed
+schedules. On the saved prefill graphs, exchange the last members of
+the first and last groups where possible, otherwise duplicate the first
+member in the last position. `layer_structure` rejected all 19 swaps
+and 50 duplicates. The full-depth model and the clean decode path
+remained unchanged.
+
+Run `python -m pytest -q tests/test_config.py tests/test_generative_cohort.py`.
+Both environments passed 243 cases. For a six-token CPU input and a
+three-token window, the final eager attention mask allowed only the
+last three positions on Mistral, Mixtral, Phi-3 and StarCoder2. An
+absent window and the disabled Qwen2 control allowed all six. Invalid
+limits and conflicting layer lists were rejected. Ruff and Pyright passed.
+
+Across all 101 reports, 93 matched P104 byte for byte. In the public
+batches 174 labels now report sliding attention and twelve RWKV labels
+report linear attention, retaining the first-layer distinction. The
+original Mistral-7B-v0.1 and Phi-3-mini-4k each corrected 32 sliding
+labels. Only these 250 layer types changed. All 179 operator paths
+matched apart from the audit digest.
+
+One subsequent cache check found that RWKV had returned an unchanged
+13-position K/V pair. The old 73,728-byte growth claim must not be
+used for sizing. T336 and T337 address state ownership and growth.

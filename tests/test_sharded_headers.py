@@ -164,3 +164,167 @@ def test_paired_ocr_interfaces(tmp_path):
   assert report["checked"] == 90
   assert report["storage_bytes"] == 6_672_212_480
   assert report["full_inventory"] == "unknown"
+
+
+@pytest.fixture(scope="module")
+def qwen_layout(tmp_path_factory):
+  from llm_dag_tracer import trace_model
+
+  raw, index, lock = unpack_pair(tmp_path_factory.mktemp("qwen-banks"), QWEN)
+  spec = lock["header"]
+  archive = read_indexed_safetensors(
+    index,
+    index_sha256=spec["sha256"],
+    shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+  )
+  graph = trace_model(index.parent, seq_len=8, enrich=False)
+  assert graph.layer_folding.traced_num_layers == 1
+  return graph, json.loads(raw), archive.tensors
+
+
+def test_qwen3_moe_layout_matching_all_original_layers(qwen_layout):
+  graph, cfg, tensors = qwen_layout
+  report = verify.qwen3_moe_layout(graph, cfg, tensors)
+  assert report == {
+    "layers": 48,
+    "banks": 96,
+    "matrices": 18_432,
+    "elements": 28_991_029_248,
+    "storage_bytes": 57_982_058_496,
+    "storage_dtype": "bfloat16",
+  }
+  assert all(w.checkpoint_status is None for w in graph.weights)
+
+
+@pytest.mark.parametrize("fault", ["shape", "missing", "name", "bytes", "dtype", "extra"])
+def test_qwen3_moe_layout_checks_last_expert(qwen_layout, fault):
+  from dataclasses import replace
+
+  graph, cfg, tensors = qwen_layout
+  bad = tensors.copy()
+  key = "model.layers.47.mlp.experts.127.up_proj.weight"
+  value = bad[key]
+  if fault == "shape":
+    bad[key] = replace(value, shape=value.shape[::-1])
+  elif fault == "bytes":
+    bad[key] = replace(value, nbytes=value.nbytes - 2)
+  elif fault == "dtype":
+    bad[key] = replace(value, dtype="float16")
+  elif fault == "missing":
+    del bad[key]
+  elif fault == "name":
+    bad[key.replace(".127.", ".128.")] = bad.pop(key)
+  else:
+    key = "model.layers.47.mlp.experts.gate_up_proj"
+    bad[key] = value
+  with pytest.raises(ValueError) as error:
+    verify.qwen3_moe_layout(graph, cfg, bad)
+  assert key in str(error.value)
+
+
+@pytest.mark.parametrize(
+  "fault",
+  [
+    "bank",
+    "numel",
+    "bytes",
+    "dtype",
+    "missing",
+    "extra",
+    "partition",
+    "repeat",
+    "routed",
+    "task",
+    "vl",
+    "quantized",
+    "dense",
+    "step",
+  ],
+)
+def test_qwen3_moe_layout_rejects_wrong_graph(qwen_layout, fault):
+  graph, cfg, tensors = qwen_layout
+  bad = graph.model_copy(deep=True)
+  bank = next(w for w in bad.weights if w.fqn.endswith(".experts.gate_up_proj"))
+  if fault == "bank":
+    bank.shape[1:] = bank.shape[1:][::-1]
+  elif fault == "numel":
+    bank.numel += 1
+  elif fault == "bytes":
+    bank.bytes += 2
+  elif fault == "dtype":
+    bank.dtype = "float16"
+  elif fault == "missing":
+    bad.weights.remove(bank)
+  elif fault == "extra":
+    bad.weights.append(bank)
+  elif fault == "partition":
+    bad.layer_folding.mappings[0].original_layer_indices[-1] = 0
+  elif fault == "repeat":
+    bad.layer_folding.mappings[0].repeat_count -= 1
+  elif fault == "routed":
+    bad.summary.param_breakdown.moe_routed -= 1
+  elif fault == "task":
+    bad.model.resolved_class = None
+  elif fault == "vl":
+    bad.model.model_type = "qwen3_vl_moe"
+  elif fault == "quantized":
+    cfg = dict(cfg, quantization_config={"quant_method": "fp8"})
+  elif fault == "step":
+    cfg = dict(cfg, decoder_sparse_step=True)
+  else:
+    cfg = dict(cfg, mlp_only_layers=[47])
+  with pytest.raises(ValueError):
+    verify.qwen3_moe_layout(bad, cfg, tensors)
+
+
+def test_qwen3_moe_layout_unfolded_cpu_reference(tmp_path):
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.repo_probe import read_local_safetensors_header
+
+  cfg = {
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "model_type": "qwen3_moe",
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "hidden_size": 32,
+    "head_dim": 8,
+    "intermediate_size": 64,
+    "moe_intermediate_size": 16,
+    "num_experts": 4,
+    "num_experts_per_tok": 2,
+    "mlp_only_layers": [],
+    "decoder_sparse_step": 1,
+    "torch_dtype": "float16",
+    "vocab_size": 128,
+  }
+  graph = trace_model(cfg, dtype="float32", seq_len=4, fold_layers=False, enrich=False)
+  assert not graph.layer_folding.folded
+  weights = {w.fqn: w for w in graph.weights}
+  header = {}
+  offset = 0
+  for layer in range(2):
+    stem = f"model.layers.{layer}.mlp.experts"
+    parts = {}
+    for name, shape in (("gate", [16, 32]), ("up", [16, 32]), ("down", [32, 16])):
+      matrices = [torch.zeros(shape, dtype=torch.float16) for _ in range(4)]
+      parts[name] = torch.stack(matrices)
+      for i, matrix in enumerate(matrices):
+        header[f"{stem}.{i}.{name}_proj.weight"] = {
+          "shape": list(matrix.shape),
+          "dtype": "F16",
+          "data_offsets": [offset, offset + matrix.nbytes],
+        }
+        offset += matrix.nbytes
+    gate_up = torch.cat((parts["gate"], parts["up"]), dim=1)
+    for name, packed in (("gate_up_proj", gate_up), ("down_proj", parts["down"])):
+      bank = weights[f"{stem}.{name}"]
+      assert tuple(bank.shape) == tuple(packed.shape)
+      assert bank.bytes == packed.float().nbytes
+  raw = json.dumps(header).encode()
+  path = tmp_path / "model.safetensors"
+  path.write_bytes(len(raw).to_bytes(8, "little") + raw)
+  tensors, _ = read_local_safetensors_header(path)
+  observed = verify.qwen3_moe_layout(graph, cfg, tensors)
+  assert observed["storage_bytes"] == offset == 24_576
+  assert observed["storage_dtype"] == "float16" and graph.model.dtype == "float32"

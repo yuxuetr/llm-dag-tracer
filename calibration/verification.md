@@ -4492,3 +4492,42 @@ passed native document validation and failed the new comparison at
 Transformers 5.26.0 and 5.28.0.dev0. Four paired artifacts matched
 P103. The Phi inventory added only a BF16 group for all 1,957 tensors.
 Both builds passed 310 focused tests, Ruff and Pyright.
+
+### T332 conversion check
+
+At P105, a direct match is impossible because one GraphIR weight can
+correspond to 256 different matrices in the checkpoint. For the
+unquantized all-routed Qwen3 causal layout, the pinned
+[Transformers conversion](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py#L1560)
+stacks experts on axis 0, then concatenates gate and up along axis 1.
+Each group of 128 experts has two banks with shapes [128,1536,2048]
+and [128,2048,768]. A [2048,768] matrix in an up slot must fail
+even though its element count is unchanged.
+
+Add a geometry-only comparison in the existing verifier. Check the
+original layer partition, both representative banks and the exact set
+of physical expert names, including projection order by name. Compare
+bank elements and byte counts against the routed bucket and every
+header span. Restrict the check to the observed uniform floating layout.
+Compare storage and tracing dtypes separately and reject quantization.
+T333 binds the inputs to the authenticated archive and re-exported
+graphs. Neither step can detect swapped learned values in identically
+shaped matrices. Keep direct shape coverage unchanged.
+
+### T332 results
+
+Run `HF_HUB_OFFLINE=1 python -m pytest -q tests/test_sharded_headers.py -k qwen3_moe_layout`.
+The local prefill graph used one representative for 48 layers. Both
+builds reconciled all 18,432 BF16 expert matrices with the 96 banks,
+28,991,029,248 routed elements and 57,982,058,496 stored bytes. A late
+axis swap, missing or extra key, expert 128 replacing 127, an FP16
+substitution and a shortened span each located the affected matrix.
+Graph mutations included a repeated layer, absent or duplicate bank,
+stale routed total and unsupported layouts. A boolean sparse step
+initially passed integer equality and is now rejected.
+
+An independent two-layer CPU control stacked four FP16 experts per
+layer, concatenated gate and up and compared the results with an
+unfolded FP32 graph. Storage remained 24,576 bytes. These checks leave
+native weight statuses intact. Both environments passed 275 focused
+tests, Ruff and Pyright.

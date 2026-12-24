@@ -765,6 +765,117 @@ def qwen3_moe_inventory(model) -> dict[str, list]:
   )
 
 
+def qwen3_moe_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
+  """Compare all-routed Qwen3 graph banks to parsed headers. Callers bind source pins."""
+  from llm_dag_tracer.schema import tensor_bytes, tensor_numel
+
+  model, folding = graph.model, graph.layer_folding
+  task = "Qwen3MoeForCausalLM"
+  check_config_scalars(config)
+  if (
+    model.model_type != "qwen3_moe"
+    or config.get("model_type") != model.model_type
+    or config.get("architectures") != [task]
+    or model.architectures != [task]
+    or model.resolved_class != task
+    or model.component != "text"
+    or model.quantization is not None
+    or config.get("quantization_config") is not None
+    or type(config.get("decoder_sparse_step")) is not int
+    or config.get("decoder_sparse_step") != 1
+    or config.get("mlp_only_layers") != []
+  ):
+    raise ValueError("expected unquantized all-routed Qwen3MoeForCausalLM")
+
+  dims = [
+    config.get(k, 0)
+    for k in ("num_hidden_layers", "num_experts", "hidden_size", "moe_intermediate_size")
+  ]
+  if any(type(x) is not int or x <= 0 for x in dims):
+    raise ValueError("invalid Qwen3 expert dimensions")
+  depth, n, h, width = dims
+  if (model.num_hidden_layers, model.num_experts, model.hidden_size) != (depth, n, h):
+    raise ValueError("graph and config disagree on expert dimensions")
+  storage = config.get("dtype", config.get("torch_dtype"))
+  floats = ("float16", "bfloat16", "float32")
+  if (
+    model.dtype not in floats
+    or storage not in floats
+    or config.get("torch_dtype", storage) != storage
+  ):
+    raise ValueError("unsupported or ambiguous expert dtype")
+
+  groups = folding.mappings
+  origins = sorted(i for group in groups for i in group.original_layer_indices)
+  if (
+    folding.original_num_layers != depth
+    or len(origins) != depth
+    or any(i != index for i, index in enumerate(origins))
+    or len(groups) != folding.traced_num_layers
+    or sorted(g.traced_layer_idx for g in groups) != list(range(len(groups)))
+    or any(
+      not g.original_layer_indices
+      or g.repeat_count != len(g.original_layer_indices)
+      or not g.archetype.endswith("|moe")
+      or (not folding.folded and g.original_layer_indices != [g.traced_layer_idx])
+      for g in groups
+    )
+  ):
+    raise ValueError("invalid Qwen3 expert layer partition")
+
+  banks = [w for w in graph.weights if ".experts." in w.fqn]
+  by_name = {w.fqn: w for w in banks}
+  if len(banks) != len(by_name) or len(banks) != 2 * len(groups):
+    raise ValueError("expected two unique expert banks per representative")
+  remaining = {k for k in tensors if ".experts." in k}
+  matrices = len(remaining)
+  elements = size = 0
+  for group in groups:
+    stem = f"model.layers.{group.traced_layer_idx}.mlp.experts"
+    for bank, parts, shape in (
+      ("gate_up_proj", ("gate_proj", "up_proj"), [width, h]),
+      ("down_proj", ("down_proj",), [h, width]),
+    ):
+      name = f"{stem}.{bank}"
+      weight = by_name.get(name)
+      # Stack along the expert axis, then concatenate gate and up on axis one.
+      packed = [n, len(parts) * shape[0], shape[1]]
+      if (
+        weight is None
+        or weight.kind != "param"
+        or weight.tied_aliases
+        or weight.shape != packed
+        or weight.dtype != model.dtype
+        or weight.numel != tensor_numel(packed)
+        or weight.bytes != tensor_bytes(packed, model.dtype)
+      ):
+        raise ValueError(f"invalid expert bank {name}")
+      span = tensor_bytes(shape, storage)
+      for layer in group.original_layer_indices:
+        elements += weight.numel
+        for expert in range(n):
+          for part in parts:
+            key = f"model.layers.{layer}.mlp.experts.{expert}.{part}.weight"
+            t = tensors.get(key)
+            if t is None or t.shape != shape or t.dtype != storage or t.nbytes != span:
+              raise ValueError(f"missing or incompatible matrix {key}")
+            remaining.remove(key)
+            size += t.nbytes
+  if remaining:
+    raise ValueError(f"unexpected expert tensor {min(remaining)}")
+  counts = graph.summary.param_breakdown
+  if counts is None or counts.moe_routed != elements:
+    raise ValueError("routed parameter total disagrees with expert banks")
+  return {
+    "layers": depth,
+    "banks": 2 * depth,
+    "matrices": matrices,
+    "elements": elements,
+    "storage_bytes": size,
+    "storage_dtype": storage,
+  }
+
+
 def phimoe_inventory(model) -> dict[str, list]:
   """Map a full built-in meta model to Microsoft's storage names, preserving task identity."""
   from transformers import PhimoeForCausalLM

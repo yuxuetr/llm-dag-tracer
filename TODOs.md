@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P131–P134](#p131--check-hybrid-attention-schedules) — **2/5 tasks complete** (T381–T385).
+[P131–P134](#p131--check-hybrid-attention-schedules) — **3/5 tasks complete** (T381–T385).
 See the [hybrid design and checks](calibration/verification.md#p131p134-hybrid-attention-verification).
 
 [P130](#p130--verify-indexed-cache-reports) — **1/1 tasks complete** (T380).
@@ -1800,9 +1800,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P132 — Verify gated queries
 
-**Progress** — **0/1 engine tasks complete** (T383). **P0**
+**Progress** — **1/1 engine tasks complete** (T383). **P0**
 
-- [ ] **T383** *(TODO)* T382. Verify Qwen3 Next query and output gate ports and normalized per-head widths.
+- [x] **T383** *(DONE)* T382. Verify Qwen3 Next query and output gate ports and normalized per-head widths. — Both builds verified 12 Qwen3 Next full-attention blocks and rejected gate and normalization edits. [T383](calibration/verification.md#t383-results).
 
 ## P133 — Verify shared attention calls
 

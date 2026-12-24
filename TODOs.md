@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**11/25 tasks complete** (T346–T370). Check ownership and reject
+**12/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1687,9 +1687,9 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P118 — Expand paired checkpoint coverage
 
-**Progress** — **0/2 engine tasks complete** (T357–T358). **P1**
+**Progress** — **1/2 engine tasks complete** (T357–T358). **P1**
 
-- [ ] **T357** *(TODO)* T349. Pair a dense release from the original 69 with a revision-matched header archive and both captures. Reconcile aliases, omitted tied weights, head storage and dtype. Reject swapped revisions and missing shards.
+- [x] **T357** *(DONE)* T349. Pair a dense release from the original 69 with a revision-matched header archive and both captures. Reconcile aliases, omitted tied weights, head storage and dtype. Reject swapped revisions and missing shards. — Paired Qwen2.5-3B with both captures and reconciled 435 names to 434 BF16 tensors. [T357](calibration/verification.md#t357-results).
 - [ ] **T358** *(TODO)* T353, T357. Pair an MLA release and verify compressed projections, auxiliary scales and any extra prediction layers separately. Re-run the Qwen3 and Bamba controls. Report exact paired, partial and unavailable counts without changing native observations.
 
 ## P119 — Cross-check six unresolved releases

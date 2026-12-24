@@ -4784,3 +4784,48 @@ Run `python tests/check_warnings.py -q -rs`. Transformers 5.26.0 and
 passed 1,107 tests under Torch 2.15.0. The same eight P104 cases
 produced all 19 reviewed warnings. Ruff passed and both Pyright runs
 reported zero errors or warnings across 49 files.
+
+### T338 acceptance
+
+The DeepSeek component checker compares output shapes but accepts
+a changed DSpark boundary, an invalid cache window, a different
+routing history width and recast logits. Check ordered input and
+output signatures for the five existing local paths. Derive shapes
+from the release and the fixed prompt. Compare the author's parent
+and six kernel interfaces statically at the T304 and T306 hashes.
+Do not import author files. For Phi compare actual release settings
+through the maximum position, including reuse after a long request.
+Keep the original class names and record both modes separately.
+
+### T338 results
+
+The pinned [parent](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1186),
+[kernel definitions](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py)
+and [Phi implementation](https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/modeling_phimoe.py#L222)
+matched the T304, T306 and T313 SHA-256 values. Parse as text with
+`ast.parse`. For each imported kernel construct an `inspect.Signature`
+from its declared parameters and defaults and bind the call's positional
+and keyword nodes. All 15 sites bound. Adding an unknown keyword failed
+at all 15. There were seven calls to `act_quant`, three to `fp4_act_quant`,
+two to `sparse_attn` and one each to `fp4_gemm`, `fp8_gemm` and
+`hc_split_sinkhorn`. This check covers static signatures only.
+
+The inference parent is `Transformer`. Its forward consumes token IDs,
+a start position and optional images and token types. It returns sampled
+IDs, FP32 logits and concatenated pre-block features for DSpark. It
+does not declare the requested `DeepseekV41ForCausalLM`. Both dependency
+builds failed class mapping in both modes. The three local exports
+remained byte-identical to P103. The checker now rejects a missing
+backbone boundary, shortened window or history, wrong seed dtype and
+recast logits. The earlier output-only check accepted a 40-boundary
+input where 41 were required.
+
+For Phi the original class failed resolution in both modes on both
+builds. The CPU control used the actual release factors and magnitudes
+in a single module at lengths 4,096, 4,097, 131,072 and 4,096 again.
+Both long calls populated the long frequency buffer but returned
+rotations different from the author's formula. Both short calls agreed.
+The specialized tracer matched the installed implementation throughout.
+No release received a strict pass. Both builds passed 121 tests in
+`tests/test_deepseek_v41.py` and `tests/test_phimoe.py`, plus Ruff
+and Pyright.

@@ -255,3 +255,29 @@ def test_phi_rejects_inconsistent_routing_and_position_limit(tmp_path):
   for field, value in (("num_experts_per_tok", 1), ("original_max_position_embeddings", 4095)):
     with pytest.raises(ValueError, match=field):
       meta_loader.prepare_meta_model({**config, field: value})
+
+
+def test_longrope_release_at_limit_and_return_to_short(tmp_path):
+  _, index, _ = unpack_pair(tmp_path, PHI)
+  cfg = AutoConfig.from_pretrained(index.parent, local_files_only=True, trust_remote_code=False)
+  assert isinstance(cfg, PhimoeConfig)
+  settings = json.loads((index.parent / "config.json").read_bytes())["rope_scaling"]
+  module = PhimoeRotaryEmbedding(cfg)
+  powers = 10000.0 ** (torch.arange(0, 128, 2).float() / 128)
+  for total in (4096, 4097, 131072, 4096):
+    ids = torch.tensor([[total - 1]])
+    x = torch.empty(1, 1, 128)
+    native = module(x, ids)
+    traced = PhimoeRotaryEmbedding(cfg)
+    meta_loader._specialize_phimoe_longrope(traced, total - 1, 1)
+    torch.testing.assert_close(traced(x, ids), native)
+    branch = "long" if total > 4096 else "short"
+    inv = 1 / (powers * torch.tensor(settings[branch + "_factor"]))
+    angle = torch.outer(ids.flatten().float(), inv).repeat(1, 2)[None]
+    reference = (
+      angle.cos() * settings[branch + "_mscale"],
+      angle.sin() * settings[branch + "_mscale"],
+    )
+    torch.testing.assert_close(module.inv_freq, inv)
+    for actual, author in zip(native, reference, strict=True):
+      assert torch.allclose(actual, author) == (total <= 4096)

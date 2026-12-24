@@ -873,9 +873,32 @@ def test_component_export_catches_same_size_layer_change(monkeypatch):
 def test_component_observations_reject_wrong_draft_and_missing_outputs():
   # Isolate local cross-checks after native validation. The full CLI uses the real exporter.
   def trace(mode, **shapes):
+    n = 214 if mode == "prefill" else 1
+    if "updated_windows" in shapes:
+      inputs = [("seed", "int64", [1]), ("boundaries", "bfloat16", [41, 1, n, 4, 5120])]
+      if mode == "decode":
+        inputs.append(("windows", "bfloat16", [3, 1, 128, 512]))
+    else:
+      h = [1, 214 if mode == "prefill" else 4]
+      inputs = [
+        ("scores", "float32", [1, n, 384]),
+        ("compressed_ids", "int64", h),
+        ("token_types", "int64", h),
+      ]
+    dtypes = {
+      "updated_windows": "bfloat16",
+      "draft_ids": "int64",
+      "experts": "int64",
+      "history": "int64",
+      "merged": "bfloat16",
+    }
     return {
       "mode": mode,
-      "outputs": [{"name": name, "shape": shape} for name, shape in shapes.items()],
+      "inputs": [{"name": name, "shape": shape, "dtype": dtype} for name, dtype, shape in inputs],
+      "outputs": [
+        {"name": name, "shape": shape, "dtype": dtypes.get(name, "float32")}
+        for name, shape in shapes.items()
+      ],
     }
 
   window = [3, 1, 128, 512]
@@ -900,6 +923,16 @@ def test_component_observations_reject_wrong_draft_and_missing_outputs():
   }
   cfg = json.loads(ROOT)
   assert check_component(cfg, item, 214) == []
+  for key, index, field, value in (
+    ("inputs", 1, "shape", [40, 1, 1, 4, 5120]),
+    ("inputs", 2, "shape", [3, 1, 127, 512]),
+    ("inputs", 0, "dtype", "float32"),
+    ("outputs", 2, "dtype", "bfloat16"),
+  ):
+    slot = item["traces"][1][key][index]
+    old, slot[field] = slot[field], value
+    assert check_component(cfg, item, 214)[0]["field"] == "dspark/decode/" + key
+    slot[field] = old
   item["architecture"]["num_experts_per_tok"] = 6
   issues = check_component(cfg, item, 214)
   assert len(issues) == 1 and issues[0]["expected"] == 3 and issues[0]["observed"] == 6
@@ -916,6 +949,9 @@ def test_component_observations_reject_wrong_draft_and_missing_outputs():
     ],
   }
   assert check_component(cfg, gate, 214) == []
+  gate["traces"][1]["inputs"][1]["shape"] = [1, 3]
+  assert check_component(cfg, gate, 214)[0]["field"] == "routing_history/decode/inputs"
+  gate["traces"][1]["inputs"][1]["shape"] = [1, 4]
   gate["traces"][1]["outputs"][1]["shape"] = [1, 1, 3]
   assert check_component(cfg, gate, 214)[0]["field"] == "routing_history/decode/outputs"
   gate["traces"].pop()

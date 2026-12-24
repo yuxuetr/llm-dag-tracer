@@ -22,6 +22,8 @@ from llm_dag_tracer.schema import (
 )
 from llm_dag_tracer.tracer import trace_nn_module
 
+_IMAGE_HW = (574, 560)
+
 
 class RoutingHistory(nn.Module):
   """A single post-projection gate and pre-hash Engram history with the same image mask."""
@@ -105,7 +107,8 @@ def trace_release(
   )
   if static_only:
     return report, {}
-  ids, sizes = [8, args["image_token_id"], 9], [(560, 574)]
+  height, width = _IMAGE_HW
+  ids, sizes = [8, args["image_token_id"], 9], [(width, height)]
   tower = VisionPrefill(args, ids, sizes, folded=True)
   prefix = len(tower.plan["ids"])
   report.update(
@@ -222,7 +225,7 @@ def trace_release(
       path,
       "vision",
       "prefill",
-      (tensor(1, prefix, path.dim), tensor(3, 574, 560)),
+      (tensor(1, prefix, path.dim), tensor(3, *_IMAGE_HW)),
       ["embeddings", "pixels"],
       ["merged"],
       folding=folding,
@@ -283,8 +286,10 @@ def check_component(root: dict, item: dict, prefix: int) -> list[dict]:
 
   check("resolved_class", classes[name], item.get("resolved_class"))
   text = root["text_config"]
+  inputs: dict[str, dict[str, list[int]]] = {}
   expected_shapes: dict[str, dict[str, list[int]]] = {}
   if name == "vision":
+    inputs["prefill"] = {"embeddings": [1, prefix, text["hidden_size"]], "pixels": [3, *_IMAGE_HW]}
     expected_shapes["prefill"] = {"merged": [1, prefix, text["hidden_size"]]}
   elif name == "dspark":
     depth = text["num_nextn_predict_layers"]
@@ -300,14 +305,31 @@ def check_component(root: dict, item: dict, prefix: int) -> list[dict]:
       check("architecture/" + field, text[key], item["architecture"].get(field))
     block = text["dspark_block_size"]
     for mode, length in (("prefill", prefix), ("decode", prefix + 1)):
+      inputs[mode] = {
+        "seed": [1],
+        "boundaries": [
+          text["num_hidden_layers"] + 1,
+          1,
+          prefix if mode == "prefill" else 1,
+          text["hc_mult"],
+          text["hidden_size"],
+        ],
+      }
       expected_shapes[mode] = {
         "updated_windows": [depth, 1, min(text["sliding_window"], length), text["head_dim"]]
       }
+    inputs["decode"]["windows"] = expected_shapes["prefill"]["updated_windows"]
     expected_shapes["decode"].update(
       draft_ids=[1, block + 1], logits=[1, block, text["vocab_size"]], confidence=[1, block]
     )
   else:
     for mode, n in (("prefill", prefix), ("decode", 1)):
+      history = [1, n if mode == "prefill" else text["engram_max_ngram_size"]]
+      inputs[mode] = {
+        "scores": [1, n, text["n_routed_experts"]],
+        "compressed_ids": history,
+        "token_types": history,
+      }
       selected = [1, n, text["num_experts_per_tok"]]
       expected_shapes[mode] = {
         "weights": selected,
@@ -315,9 +337,21 @@ def check_component(root: dict, item: dict, prefix: int) -> list[dict]:
         "history": [1, n, text["engram_max_ngram_size"]],
       }
   traces = {t["mode"]: t for t in item["traces"]}
+
+  def dtype(slot: str) -> str:
+    if slot in ("scores", "weights", "logits", "confidence"):
+      return "float32"
+    if slot in ("seed", "draft_ids", "compressed_ids", "token_types", "experts", "history"):
+      return "int64"
+    return "bfloat16"
+
   for mode in sorted(expected_shapes.keys() | traces.keys()):
-    observed = None
-    if mode in traces:
-      observed = {o["name"]: o["shape"] for o in traces[mode]["outputs"]}
-    check(mode + "/outputs", expected_shapes.get(mode), observed)
+    for side, shapes in (("inputs", inputs), ("outputs", expected_shapes)):
+      expected = [(k, v, dtype(k)) for k, v in shapes[mode].items()] if mode in shapes else None
+      observed = (
+        [(x["name"], x["shape"], x["dtype"]) for x in traces[mode][side]]
+        if mode in traces
+        else None
+      )
+      check(f"{mode}/{side}", expected, observed)
   return issues

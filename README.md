@@ -612,10 +612,13 @@ their respective towers. Strict verification of either tower requires an
 observed output width that agrees with the official projection and text
 embedding. Equal widths alone cannot establish the injection path.
 
-To check one Qwen2.5-VL image through the full official meta model, run
+To check one image through the official Qwen2.5-VL or Omni Thinker meta model, run
 `verify.qwen_vl_forward(config, height=112, width=224)` with the raw parent
 config. It measures BF16 patch embeddings, merger input and output, the
 decoder and LM head, and cache sizes before and after a one-token step.
+It checks the merger output through image insertion and reports the
+half-open token interval in `image_span`. The [Thinker probe](calibration/verification.md#t366-results)
+excludes audio, video, the Talker and waveform synthesis.
 Use dimensions divisible by the patch and merge factors. The
 [pinned examples](calibration/verification.md#t343-results) exercise
 packed inputs with synthetic tokens. These observations are separate

@@ -1472,24 +1472,45 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
 
 
 def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
-  """Measure one packed image and one continuation with a full BF16 Qwen2.5-VL meta parent."""
+  """Measure an image and one continuation on a BF16 Qwen2.5-VL or Omni Thinker meta parent."""
   import torch
+  from torch.utils._python_dispatch import TorchDispatchMode
   from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
   from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import (
     Qwen2_5_VLTextConfig,
     Qwen2_5_VLVisionConfig,
   )
 
-  if config.get("model_type") != "qwen2_5_vl" or config.get("architectures", [])[:1] != [
-    Qwen2_5_VLForConditionalGeneration.__name__
-  ]:
-    raise ValueError("expected a Qwen2.5-VL conditional generation parent")
-  if not isinstance(config.get("vision_config"), dict) or not config["vision_config"]:
-    raise ValueError("expected an explicit vision_config for the image probe")
-  cfg = Qwen2_5_VLConfig.from_dict(config.copy())
+  omni = config.get("model_type") == "qwen2_5_omni"
+  cfg: Any
+  if omni:
+    from transformers import Qwen2_5OmniThinkerForConditionalGeneration
+    from transformers.models.qwen2_5_omni.configuration_qwen2_5_omni import (
+      Qwen2_5OmniThinkerConfig,
+    )
+
+    thinker = config.get("thinker_config")
+    if not isinstance(thinker, dict) or thinker.get("model_type") != "qwen2_5_omni_thinker":
+      raise ValueError("expected Qwen2.5-Omni thinker_config")
+    for key in ("vision_config", "audio_config", "text_config"):
+      if not isinstance(thinker.get(key), dict) or not thinker[key]:
+        raise ValueError(f"expected an explicit Thinker {key}")
+    cfg = Qwen2_5OmniThinkerConfig.from_dict(thinker.copy())
+    task = Qwen2_5OmniThinkerForConditionalGeneration
+  else:
+    task = Qwen2_5_VLForConditionalGeneration
+    if config.get("model_type") != "qwen2_5_vl" or config.get("architectures", [])[:1] != [
+      task.__name__
+    ]:
+      raise ValueError("expected a Qwen2.5-VL conditional generation parent")
+    if not isinstance(config.get("vision_config"), dict) or not config["vision_config"]:
+      raise ValueError("expected an explicit vision_config for the image probe")
+    cfg = Qwen2_5_VLConfig.from_dict(config.copy())
+    if not isinstance(cfg.vision_config, Qwen2_5_VLVisionConfig) or not isinstance(
+      cfg.text_config, Qwen2_5_VLTextConfig
+    ):
+      raise TypeError("expected Qwen2.5-VL vision and text configs")
   vision, text = cfg.vision_config, cfg.text_config
-  if not isinstance(vision, Qwen2_5_VLVisionConfig) or not isinstance(text, Qwen2_5_VLTextConfig):
-    raise TypeError("expected Qwen2.5-VL vision and text configs")
   if vision.out_hidden_size != text.hidden_size:
     raise ValueError("vision projector width differs from the text embedding width")
   # Meta embeddings can accept out-of-range indices. Check the concrete prompt first.
@@ -1499,6 +1520,11 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     raise ValueError("prompt token outside the text vocabulary")
   if len(set(markers)) != 3 or ordinary in markers or cfg.video_token_id in (*markers, ordinary):
     raise ValueError("ambiguous vision markers in the image prompt")
+  if omni and any(
+    i in (*markers, ordinary)
+    for i in (cfg.audio_token_id, cfg.audio_start_token_id, cfg.audio_end_token_id)
+  ):
+    raise ValueError("ambiguous audio markers in the image prompt")
   patch, merge = vision.patch_size, vision.spatial_merge_size
   temporal = vision.temporal_patch_size
   if (
@@ -1514,7 +1540,7 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   if tokens + 4 > text.max_position_embeddings:
     raise ValueError("image prompt plus continuation exceeds the context")
   with torch.device("meta"):
-    parent: Any = Qwen2_5_VLForConditionalGeneration(cfg).eval().bfloat16()
+    parent: Any = task(cfg).eval().bfloat16()
     pixels = torch.empty(h * w, vision.in_channels * temporal * patch**2, dtype=torch.bfloat16)
   # Grid metadata must stay concrete for window lengths and the placeholder check.
   grid = torch.tensor([[1, h, w]])
@@ -1529,14 +1555,15 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     ]
   )
   types = (ids == cfg.image_token_id).long()
-  pos, delta = parent.model.get_rope_index(
-    input_ids=ids, image_grid_thw=grid, mm_token_type_ids=types
-  )
+  extra = {} if omni else {"mm_token_type_ids": types}
+  pos, delta = parent.model.get_rope_index(input_ids=ids, image_grid_thw=grid, **extra)
   tower = parent.model.visual
   tower.rotary_emb.register_forward_pre_hook(lambda _, args: (args[0], args[1].to(args[0].device)))
   head = parent.get_output_embeddings()
   body = {id(p) for p in parent.model.parameters()}
   observed: dict[str, Any] = {
+    "scope": "thinker" if omni else "qwen2_5_vl",
+    "resolved_class": type(parent).__name__,
     "tie_word_embeddings": head.weight is parent.get_input_embeddings().weight,
     "parent_unique": sum(p.numel() for p in parent.parameters()),
     "head_only": sum(p.numel() for p in head.parameters() if id(p) not in body),
@@ -1547,7 +1574,39 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     "cache_bytes": [],
   }
 
+  class ImageInsertion(TorchDispatchMode):
+    # Keep actual tensors alive. Shape and even reused Python IDs cannot identify a producer.
+    feature = mask = merged = None
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      out = func(*args, **(kwargs or {}))
+      if self.feature is None:
+        return out
+      if func is torch.ops.aten.index.Tensor and args[0] is self.feature:
+        self.feature = out
+      elif func is torch.ops.aten.split_with_sizes.default and args[0] is self.feature:
+        (self.feature,) = out
+      elif func is torch.ops.aten.cat.default and len(args[0]) == 1 and args[0][0] is self.feature:
+        self.feature = out
+      elif (
+        func is torch.ops.aten._to_copy.default
+        and args[0].device.type == "cpu"
+        and args[0].dtype == torch.bool
+      ):
+        if torch.equal(args[0], expected_mask):
+          self.mask = out
+      elif func is torch.ops.aten.masked_scatter.default:
+        if args[2] is not self.feature or args[1] is not self.mask or self.merged is not None:
+          raise ValueError("unexpected image source or placeholder mask")
+        self.merged = out
+        observed["image_span"] = [1, tokens + 1]
+      return out
+
+  expected_mask = (ids == cfg.image_token_id).unsqueeze(-1)
+  insertion = ImageInsertion()
+
   def projected(_, args, out):
+    insertion.feature = out
     observed["projector_input"] = list(args[0].shape)
     observed["image_features"] = list(out.shape)
 
@@ -1555,12 +1614,14 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     observed["patch_embeddings"] = list(out.shape)
 
   def decode(_, args, kwargs):
+    if not observed["decoder_inputs"] and kwargs["inputs_embeds"] is not insertion.merged:
+      raise ValueError("missing image insertion at the decoder")
     observed["decoder_inputs"].append(list(kwargs["inputs_embeds"].shape))
 
   tower.patch_embed.register_forward_hook(patches)
   tower.merger.mlp.register_forward_hook(projected)
   parent.model.language_model.register_forward_pre_hook(decode, with_kwargs=True)
-  with torch.no_grad():
+  with torch.no_grad(), insertion:
     out = parent(
       input_ids=ids,
       pixel_values=pixels,
@@ -1581,7 +1642,7 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
       if len(cached) != 2 * text.num_hidden_layers or any(
         t.shape != shape or t.dtype != torch.bfloat16 for t in cached
       ):
-        raise ValueError("unexpected Qwen2.5-VL parent cache")
+        raise ValueError("unexpected Qwen2.5 parent cache")
       observed["cache_bytes"].append(sum(t.nbytes for t in cached))
   expected = {
     "tie_word_embeddings": cfg.tie_word_embeddings,
@@ -1596,7 +1657,7 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   }
   for name, value in expected.items():
     if observed.get(name) != value:
-      raise ValueError(f"Qwen2.5-VL {name} expected {value}, got {observed.get(name)}")
+      raise ValueError(f"Qwen2.5 {name} expected {value}, got {observed.get(name)}")
   return observed
 
 

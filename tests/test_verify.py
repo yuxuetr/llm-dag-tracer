@@ -2500,3 +2500,65 @@ def test_qwen_vl_parent_invalid_interfaces(change):
     raw["vocab_size"] = raw["image_token_id"]
   with pytest.raises(ValueError, match=change):
     verify.qwen_vl_forward(raw, height=112, width=112)
+
+
+@pytest.mark.parametrize("width,tied", [(112, False), (224, False), (112, True)])
+def test_omni_image_forward(width, tied):
+  from test_upstream import public_config
+
+  raw = public_config("qwen2-5-omni-7b")
+  if tied:
+    raw["thinker_config"]["tie_word_embeddings"] = True
+  result = verify.qwen_vl_forward(raw, height=112, width=width)
+  images = 4 * (width // 28)
+  length = images + 3
+  assert result["scope"] == "thinker"
+  assert result["resolved_class"] == "Qwen2_5OmniThinkerForConditionalGeneration"
+  assert result["patch_embeddings"] == [images * 4, 1280]
+  assert result["projector_input"] == [images, 5120]
+  assert result["image_features"] == [images, 3584]
+  assert result["image_span"] == [1, 1 + images]
+  assert result["decoder_inputs"] == [[1, length, 3584], [1, 1, 3584]]
+  assert result["logits"] == [[1, length, 152064], [1, 1, 152064]]
+  assert result["cache_bytes"] == [n * 28 * 2 * 4 * 128 * 2 for n in (length, length + 1)]
+  assert result["tie_word_embeddings"] is tied
+  assert result["head_only"] == (0 if tied else 544_997_376)
+  assert result["parent_unique"] == 8_386_816_512 + result["head_only"]
+  partial = verify.qwen_vl_inventory(
+    raw, {"components": [{"id": "text", "parameters": {"unique": 7_070_619_136}}]}
+  )
+  assert partial["parent"] == result["parent_unique"]
+  assert partial["status"] == partial["projection_widths"]["vision"] == "unknown"
+
+
+@pytest.mark.parametrize("field", ["vision_config", "text_config", "audio_config"])
+def test_omni_image_requires_declared_children(field):
+  from test_upstream import public_config
+
+  raw = public_config("qwen2-5-omni-7b")
+  del raw["thinker_config"][field]
+  with pytest.raises(ValueError, match=field):
+    verify.qwen_vl_forward(raw, height=112, width=112)
+
+
+@pytest.mark.parametrize("change", ["features", "mask"])
+def test_omni_image_rejects_unrelated_features(monkeypatch, change):
+  from typing import Any
+
+  import torch
+  from test_upstream import public_config
+  from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniThinkerModel
+
+  name = "get_image_features" if change == "features" else "get_placeholder_mask"
+  original = getattr(Qwen2_5OmniThinkerModel, name)
+
+  def replace(self, *args, **kwargs):
+    output: Any = original(self, *args, **kwargs)
+    if change == "mask":
+      return torch.roll(output[0], 1, dims=1), *output[1:]
+    output.pooler_output = tuple(torch.empty_like(x) for x in output.pooler_output)
+    return output
+
+  monkeypatch.setattr(Qwen2_5OmniThinkerModel, name, replace)
+  with pytest.raises(ValueError, match="image source"):
+    verify.qwen_vl_forward(public_config("qwen2-5-omni-7b"), height=112, width=112)

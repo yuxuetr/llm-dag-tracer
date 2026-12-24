@@ -5849,3 +5849,33 @@ working, repeat [the cohort checks](../tests/generative_cohort.py).
 Promotion requires the same revision, raw digest, primary class and
 requested settings, both original exports and all strict checks in that
 build. A new candidate stays outside this fixed denominator.
+
+### T366 results
+
+Ran [the image probe](../src/llm_dag_tracer/verify.py) on the
+[digest-checked fixture](../tests/test_upstream.py) at
+[ae9e1690](https://huggingface.co/Qwen/Qwen2.5-Omni-7B/blob/ae9e1690543ffd5c0221dc27f79834d0294cba00/config.json).
+The raw parent declares `Qwen2_5OmniModel` and the child declares
+`Qwen2OmniNaViTThinkerForConditionalGeneration`. The observed official
+class is `Qwen2_5OmniThinkerForConditionalGeneration`. This verifies a
+Thinker image path, without certifying the root or rewriting either name.
+
+| Packed image | Patches × 1,280 | Merger rows, 5,120 → 3,584 | Image positions | Prefill → next KV bytes |
+| --- | ---: | ---: | --- | ---: |
+| 112 × 112 | 64 | 16 | [1,17) | 1,089,536 → 1,146,880 |
+| 112 × 224 | 128 | 32 | [1,33) | 2,007,040 → 2,064,384 |
+
+Batch one, BF16 meta tensors, one image plus three text markers/tokens.
+The probe follows the actual merger output through reindexing, split
+and concatenate. It checks the concrete placeholder mask before its
+meta transfer, both scatter sources and the scatter result at decoder
+entry. The LM head emits 152,064 logits per position. Each new token
+adds 28 × 2 × 4 × 128 × 2 = 57,344 KV bytes. The Thinker inventory
+includes its unused audio tower. Sharing the output table in a synthetic
+control removes 544,997,376 from 8,931,813,888 unique parameters.
+
+Missing child configurations failed. A text-only evidence document
+retained unknown vision coverage. Equal-shape replacement features and
+a shifted mask both failed. Both builds passed 23 [targeted tests](../tests/test_verify.py)
+including the VL control, Ruff and Pyright. No pixel processing, audio,
+video, Talker, waveform synthesis or numerical model output was tested.

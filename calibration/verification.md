@@ -6454,3 +6454,30 @@ distinct from mismatches. Strict decode must require a positive result.
 Keep prefill and other families unchanged. Run the old and new strict
 comparisons, the fixed 69 passing inputs and focused tests on both builds.
 Do not change the wire format or the original 17-field audit denominator.
+
+### T380 results
+
+On both builds the P125 and P129 V3.2 reports originally returned 0
+for the following command. Use the same pinned config file for both.
+
+```sh
+python -m llm_dag_tracer.verify "$REPORT" "$CONFIG" --tracer "$BIN" \
+  --component text --strict --require-mode decode
+```
+
+After the change P125 returns 1 with `field:indexed_cache` and P129
+returns 0. The original bytes and the reported 85,888 bytes per token
+agree in both current exports. The check compares logical layer growth
+and representative inputs and outputs separately. A corrected total
+alone cannot conceal a missing indexer. The folded and unfolded controls
+also rejected a duplicate input, changed sequence length, wrong axes,
+owner and dtype, and inconsistent layer, element and fixed byte counts.
+Missing cache or unknown input evidence failed strict replay and stayed
+unknown in exploratory mode. The prefill-only control passed.
+
+Both environments repeated strict config and identity checks for the
+69 passing two-mode pins and reproduced the two P129 field audit files
+byte for byte. This adds a trace-specific check outside the fixed
+1,666-position audit. Each environment passed the 639 config, cohort,
+semantics and verification tests, Ruff and focused Pyright. The complete
+offline and Rust suites ran at T379 before this Python comparator change.

@@ -482,12 +482,88 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         row.update(status="unknown", reason="missing_layer_type")
   rows.append(row)
   rows.extend(_rope_rows(doc, scope, prefix, architecture, path + "/architecture"))
+  if component == "text" and family == "deepseek_v32":
+    for i, trace in enumerate(item.get("traces", [])):
+      if trace["mode"] == "decode":
+        rows.append(_indexed_cache_row(doc, scope, item, trace, f"{path}/traces/{i}"))
   if component in ("audio", "audio_encoder", "encoder") and (
     family in ("whisper", "qwen2_audio_encoder")
     or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
   ):
     rows.extend(_mel_rows(doc, scope, prefix, item, path))
   return rows
+
+
+def _indexed_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str) -> dict:
+  """Check V3.2 decode evidence even when only the portable report survives."""
+  depth = cfg.get("num_hidden_layers")
+  widths: list[int] = []
+  for key in ("kv_lora_rank", "qk_rope_head_dim", "index_head_dim"):
+    value = cfg.get(key)
+    if value is not None:
+      if type(value) is not int or value <= 0:
+        raise ValueError(f"invalid indexed cache dimension {key}")
+      widths.append(value)
+  cache = trace.get("cache") or {}
+  dtype = trace.get("dtype", "")
+  size = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}.get(dtype)
+  width = sum(widths)
+  expected = depth * width * size if depth and len(widths) == 3 and size else None
+  row = _row(
+    doc,
+    "indexed_cache",
+    path + "/cache/total_bytes_per_token",
+    cache.get("total_bytes_per_token"),
+    expected,
+    "derived:num_hidden_layers*(kv_lora_rank+qk_rope_head_dim+index_head_dim)*dtype_bytes",
+    "bytes/token/sequence",
+  )
+  if row["status"] != "match" or depth is None:
+    return row
+  layers = item.get("layers", [])
+  batch, past, step = trace.get("batch_size"), trace.get("cache_len"), trace.get("seq_len")
+  if (
+    len(layers) != depth
+    or past is None
+    or step is None
+    or batch is None
+    or trace.get("folded") is None
+  ):
+    return dict(row, status="unknown", reason="missing_decode_layout")
+  owners = {layer.get("representative" if trace["folded"] else "index") for layer in layers}
+  if None in owners or owners != set(range(len(owners))):
+    return dict(row, status="mismatch", reason="invalid_cache_owner")
+  if (
+    cache.get("cache_kind") != "mla_compressed"
+    or cache.get("fixed_state_bytes") != 0
+    or cache.get("total_elems_per_token") != depth * width
+    or cache.get("per_layer_elems_per_token") != [width] * depth
+  ):
+    return dict(row, status="mismatch", reason="wrong_cache_growth")
+
+  latent, rotary, index = widths
+  for key, prefix, length in (("inputs", "past_", past), ("outputs", "present_", past + step)):
+    if not trace.get(key):
+      return dict(row, status="unknown", reason="missing_" + key)
+    slots = [t for t in trace[key] if t["name"].startswith(prefix)]
+    actual = {t["name"]: (t["shape"], t["dtype"]) for t in slots}
+    required = {
+      f"{prefix}{kind}_{i}": (shape, dtype)
+      for i in owners
+      for kind, shape in (
+        ("kv_latent", [batch, 1, length, latent]),
+        ("k_rope", [batch, 1, length, rotary]),
+        ("indexer", [batch, length, index]),
+      )
+    }
+    observed = _row(
+      doc, "indexed_cache", f"{path}/{key}", actual, required, row["source"], "tensors"
+    )
+    if observed["status"] not in ("match", "mismatch"):
+      return observed
+    if len(actual) != len(slots) or actual != required:
+      return dict(observed, status="mismatch", reason="wrong_cache_" + key)
+  return row
 
 
 def _mel_rows(doc: dict, scope: dict, prefix: str, item: dict, path: str) -> list[dict]:
@@ -2397,6 +2473,8 @@ def evaluate(
     statuses.setdefault(row["field"], set()).add(row["status"])
     if row["status"] in {"mismatch", "conflict"}:
       failures.add("field:" + row["field"])
+    if strict and row["field"] == "indexed_cache" and row["status"] != "match":
+      failures.add("field:indexed_cache")
   if result.get("task") and result["task"]["status"] != "match":
     failures.add("task:" + result["task"]["requested"])
   if (result.get("multimodal") or {}).get("status") == "mismatch":

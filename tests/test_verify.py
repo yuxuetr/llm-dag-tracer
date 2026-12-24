@@ -1329,6 +1329,105 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
     check()
 
 
+@pytest.mark.parametrize("folded", [True, False])
+def test_indexed_cache_report_requires_the_original_history(folded):
+  import hashlib
+
+  cfg = {
+    "model_type": "deepseek_v32",
+    "num_hidden_layers": 2,
+    "hidden_size": 32,
+    "kv_lora_rank": 8,
+    "qk_rope_head_dim": 4,
+    "index_head_dim": 8,
+  }
+  raw = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
+  cache = {
+    "cache_kind": "mla_compressed",
+    "total_bytes_per_token": 80,
+    "total_elems_per_token": 40,
+    "per_layer_elems_per_token": [20, 20],
+    "fixed_state_bytes": 0,
+  }
+  trace = {
+    "mode": "decode",
+    "cache_len": 5,
+    "batch_size": 2,
+    "seq_len": 1,
+    "dtype": "bfloat16",
+    "folded": folded,
+    "cache": cache,
+  }
+  layers = [{"index": i, "type": "indexed_attention"} for i in range(2)]
+  if folded:
+    for layer in layers:
+      layer["representative"] = 0
+  for key, prefix, length in (("inputs", "past", 5), ("outputs", "present", 6)):
+    trace[key] = [
+      {"name": f"{prefix}_{kind}_{i}", "shape": shape, "dtype": "bfloat16"}
+      for i in range(1 if folded else 2)
+      for kind, shape in (
+        ("kv_latent", [2, 1, length, 8]),
+        ("k_rope", [2, 1, length, 4]),
+        ("indexer", [2, length, 8]),
+      )
+    ]
+  item = {
+    "id": "text",
+    "model_type": "deepseek_v32",
+    "layers": layers,
+    "traces": [trace],
+    "architecture": {"num_hidden_layers": 2, "hidden_size": 32},
+  }
+  doc = {
+    "identity": {"config_origin": "declared", "config_sha256": hashlib.sha256(raw).hexdigest()},
+    "components": [item],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+
+  def check(strict=True):
+    result = verify.verify_sources(raw, doc, "text")
+    return verify.evaluate(result, strict=strict, modes=(trace["mode"],))
+
+  assert check()["passed"]
+  trace["seq_len"] = 2
+  assert check()["failures"] == ["field:indexed_cache"]
+  trace["seq_len"] = 1
+  key = "/components/0/traces/0/inputs"
+  doc["evidence"][key] = {"state": "unknown", "reason": "unavailable_metadata"}
+  assert check()["failures"] == ["field:indexed_cache"]
+  assert check(False)["passed"]
+  del doc["evidence"][key]
+  trace["inputs"].append(trace["inputs"][-1])
+  assert check()["failures"] == ["field:indexed_cache"]
+  trace["inputs"].pop()
+  past = trace["inputs"].pop()
+  assert check()["failures"] == ["field:indexed_cache"]
+  trace["inputs"].append(past)
+  state = trace["outputs"][-1]
+  for key, value in (("shape", [2, 8, 6]), ("name", "present_indexer_42"), ("dtype", "float16")):
+    original = state[key]
+    state[key] = value
+    assert check()["failures"] == ["field:indexed_cache"]
+    state[key] = original
+  for key, value in (
+    ("total_bytes_per_token", 48),
+    ("per_layer_elems_per_token", [19, 21]),
+    ("total_elems_per_token", 24),
+    ("fixed_state_bytes", 8),
+  ):
+    original = cache[key]
+    cache[key] = value
+    assert check()["failures"] == ["field:indexed_cache"]
+    cache[key] = original
+  assert check()["passed"]
+  del trace["cache"]
+  assert check()["failures"] == ["field:indexed_cache"]
+  assert check(False)["passed"]
+  trace["mode"] = "prefill"
+  assert check()["passed"]
+
+
 def test_required_trace_and_fields(pair):
   cfg, doc = pair
   raw = json.dumps(cfg).encode()

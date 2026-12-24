@@ -872,6 +872,14 @@ for complete native coverage on every selected trace or `inventory` for the
 separately pinned `--header` check. The example has no checkpoint or revision.
 It must fail either checkpoint requirement.
 
+For DeepSeek-V3.2 text reports that include decode, strict replay also
+requires `indexed_cache` to match. The check uses the original config,
+trace dtype, batch and sequence lengths, layer representatives and all
+three state pairs. Missing evidence stays unknown during exploratory
+replay. Incorrect cache growth or tensor layout fails both modes. An
+older report can pass structural validation and still fail this check.
+See [migrating older graphs](#migrating-older-graphs).
+
 When both `--require-identity captured` and `--require-checkpoint complete`
 are selected, every trace must also supply the same full native header
 digest. The comparison reports it as `native_header_sha256`. Different

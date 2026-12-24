@@ -239,6 +239,8 @@ DeepSeek-V3.2 also stores one 128-wide indexer key per layer and token.
 Its `past_indexer_i` and `present_indexer_i` tensors use batch, sequence
 and width axes. Regenerate older V3.2 decode graphs that lack this history
 and use the updated Rust reader to validate them. The report schema is unchanged.
+[Strict source replay](docs/model-evidence-v1.md#strict-and-exploratory-replay)
+flags incomplete V3.2 decode reports with `field:indexed_cache`.
 Its 61 main layers therefore add 35,136 elements per token per sequence.
 The decode tests compare each input shape and dtype with the official cache
 after 5 and 13 tokens. For hybrid models, the recurrent and convolution states

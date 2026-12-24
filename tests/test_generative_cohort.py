@@ -4,7 +4,7 @@ import hashlib
 import json
 
 import pytest
-from generative_cohort import batch, load_pins
+from generative_cohort import batch, check_cache_step, load_pins
 from test_upstream import SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
 
@@ -793,3 +793,88 @@ def test_layer_labels_are_scored_only_with_independent_module_evidence():
     "verified": 0,
     "unknown": 1,
   }
+
+
+@pytest.mark.parametrize(
+  "family,options",
+  [
+    ("falcon_mamba", {"state_size": 8, "expand": 2, "conv_kernel": 4}),
+    ("zamba", {"mamba_d_state": 8, "attn_layer_period": 3, "attn_layer_offset": 2}),
+    (
+      "bamba",
+      {
+        "attn_layer_indices": [1, 3],
+        "mamba_n_heads": 8,
+        "mamba_d_head": 16,
+        "mamba_d_state": 8,
+        "mamba_n_groups": 1,
+        "mamba_expand": 2,
+      },
+    ),
+    (
+      "granitemoehybrid",
+      {
+        "layer_types": ["mamba", "attention"] * 2,
+        "mamba_n_heads": 4,
+        "mamba_d_state": 8,
+        "mamba_chunk_size": 8,
+        "shared_intermediate_size": 64,
+        "num_local_experts": 0,
+        "num_experts_per_tok": 0,
+        "position_embedding_type": "nope",
+      },
+    ),
+    (
+      "nemotron_h",
+      {
+        "hybrid_override_pattern": "M-*-",
+        "head_dim": 16,
+        "mamba_num_heads": 8,
+        "mamba_head_dim": 16,
+        "n_groups": 2,
+        "ssm_state_size": 8,
+        "chunk_size": 8,
+      },
+    ),
+  ],
+)
+def test_hybrid_cache_owners_match_official_state(family, options):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=64,
+    num_hidden_layers=8 if family == "zamba" else 4,
+    intermediate_size=128,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    vocab_size=128,
+    dtype="bfloat16",
+    **options,
+  )
+  with torch.device("meta"), torch.no_grad():
+    model = AutoModelForCausalLM.from_config(cfg).eval().bfloat16()
+    layers = model(input_ids=torch.ones((1, 5), dtype=torch.long), use_cache=True).cache.layers
+  fixed = sum(
+    t.nbytes
+    for layer in layers
+    for kind in ("conv_states", "recurrent_states")
+    for t in getattr(layer, kind, {}).values()
+    if t is not None
+  )
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  summary = graph.summary.kv_cache
+  assert summary is not None and summary.fixed_state_bytes == fixed > 0
+  assert check_cache_step(model, graph)["fixed_state_bytes"] == fixed
+  state = next(x for x in graph.inputs if x.name.startswith("past_recurrent_"))
+  name = state.name
+  state.name = "past_recurrent_42"
+  with pytest.raises(ValueError, match="past_recurrent"):
+    check_cache_step(model, graph)
+  state.name = name
+  summary.fixed_state_bytes += 1
+  with pytest.raises(ValueError, match="fixed_state_bytes"):
+    check_cache_step(model, graph)

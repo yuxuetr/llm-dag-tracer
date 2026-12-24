@@ -1625,3 +1625,95 @@ def test_gpt_neo_attention_representatives_match_the_upstream_blocks() -> None:
   data["layer_types"] = ["full_attention"] * 12
   with pytest.raises(ValueError, match="attention_layers"):
     prepare_meta_model(data)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@torch.no_grad()
+def test_rwkv_fixed_state_decode_matches_official_step(dtype):
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  cfg = tf.RwkvConfig(
+    num_hidden_layers=4,
+    hidden_size=32,
+    intermediate_size=64,
+    vocab_size=64,
+    rescale_every=2,
+    dtype=dtype,
+  )
+  prep = prepare_meta_model(cfg, mode="decode", batch_size=2, cache_len=5)
+  assert prep.folding.traced_num_layers == 4
+  slots = [f"recurrent_{i}_{j}" for i in range(4) for j in range(5)]
+  assert prep.input_names == ["input_ids", *(f"past_{s}" for s in slots)]
+  assert prep.output_names == ["logits", *(f"present_{s}" for s in slots)]
+  model = tf.RwkvForCausalLM(cfg).eval()
+  if dtype == torch.bfloat16:
+    model.bfloat16()
+  prep.wrapper.m = model
+  ids = torch.arange(12).reshape(2, 6)
+  state = model(input_ids=ids[:, :-1], use_cache=True).state
+  inputs = [s[:, :, i].clone() for i in range(4) for s in state]
+  originals = [s.clone() for s in inputs]
+  expected = model(input_ids=ids[:, -1:], state=state, use_cache=True)
+  logits, *outputs = prep.wrapper(ids[:, -1:], *inputs)
+  torch.testing.assert_close(logits, expected.logits)
+  assert len(outputs) == len(inputs)
+  for index, out in enumerate(outputs):
+    i, j = divmod(index, 5)
+    torch.testing.assert_close(out, expected.state[j][:, :, i])
+    torch.testing.assert_close(inputs[index], originals[index])
+  with pytest.raises(ValueError, match="RWKV"):
+    prep.wrapper(ids[:, -1:], *inputs[:-1])
+  with pytest.raises(ValueError, match="RWKV"):
+    prep.wrapper(ids[:, -1:], inputs[0][:, :1], *inputs[1:])
+
+  for length in (1, 5, 13):
+    graph = trace_model(cfg, mode="decode", cache_len=length, batch_size=2, enrich=False)
+    assert [x.name for x in graph.inputs] == prep.input_names
+    assert [x.name for x in graph.outputs] == prep.output_names
+    summary = graph.summary.kv_cache
+    assert summary is not None and summary.cache_kind == "linear_state"
+    assert summary.total_bytes_per_token == summary.total_elems_per_token == 0
+    assert summary.per_layer_elems_per_token == [0] * 4
+    assert summary.fixed_state_bytes == sum(s.nbytes for s in state) // 2
+    for before, after, ref in zip(graph.inputs[1:], graph.outputs[1:], inputs, strict=True):
+      assert before.shape == after.shape == list(ref.shape)
+      assert before.dtype == after.dtype == str(ref.dtype).split(".")[-1]
+
+
+@torch.no_grad()
+def test_decode_sliding_boundary_matches_official_retained_state():
+  from llm_dag_tracer import trace_model
+
+  cfg = tf.Qwen3Config(
+    num_hidden_layers=2,
+    hidden_size=32,
+    intermediate_size=64,
+    vocab_size=64,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=8,
+    layer_types=["sliding_attention", "full_attention"],
+    sliding_window=4,
+    use_sliding_window=True,
+    dtype="float32",
+  )
+  model = tf.Qwen3ForCausalLM(cfg).eval()
+  for length in (1, 2, 3, 4, 9):
+    ids = torch.arange(length + 1)[None]
+    cache = model(input_ids=ids[:, :-1], use_cache=True).cache
+    pairs = [(layer.keys, layer.values) for layer in cache.layers]
+    step = model(input_ids=ids[:, -1:], cache=cache, use_cache=True).cache
+    graph = trace_model(cfg, mode="decode", cache_len=length, enrich=False)
+    assert graph.summary.kv_cache is not None
+    assert graph.summary.kv_cache.total_bytes_per_token == 256
+    past = {x.name: x for x in graph.inputs}
+    present = {x.name: x for x in graph.outputs}
+    for i, layer in enumerate(step.layers):
+      retained = min(length + 1, 3) if i == 0 else length + 1
+      for name, source, out in zip(
+        ("key", "value"), pairs[i], (layer.keys, layer.values), strict=True
+      ):
+        assert past[f"past_{name}_{i}"].shape == list(source.shape)
+        assert present[f"present_{name}_{i}"].shape == list(out.shape) == [1, 2, retained, 8]
+        torch.testing.assert_close(out[:, :, :-1], source[:, :, int(length >= 3 and i == 0) :])

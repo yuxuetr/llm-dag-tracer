@@ -197,6 +197,87 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
   return {"observed": observed, "verified": verified, "unknown": len(rows) - verified}
 
 
+@torch.no_grad()
+def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
+  """Match each original layer to official prefill and one-step state, including folded owners."""
+  summary = graph.summary.kv_cache
+  if graph.trace.mode != "decode" or summary is None:
+    raise ValueError("missing decode cache")
+  batch = graph.trace.batch_size
+  owners = {
+    i: g.traced_layer_idx for g in graph.layer_folding.mappings for i in g.original_layer_indices
+  }
+  names = (
+    ("kv_latent", "k_rope") if getattr(model.config, "kv_lora_rank", None) else ("key", "value")
+  )
+  per_layer = [0] * len(owners)
+  fixed = growing = 0
+
+  def compare(output, prefix, specs):
+    nonlocal fixed, growing
+    expected = set()
+    actual = {x.name: x for x in specs if x.name.startswith(prefix)}
+    state = getattr(output, "state", None)
+    layers = output.cache.layers if state is None else [None] * state[0].shape[-1]
+    if len(layers) != len(owners):
+      raise ValueError("wrong cache layer count")
+    for i, layer in enumerate(layers):
+      slots = {}
+      if state is not None:
+        slots = {f"recurrent_{owners[i]}_{j}": x[:, :, i] for j, x in enumerate(state)}
+      else:
+        if getattr(layer, "keys", None) is not None:
+          for name, t in zip(names, (layer.keys, layer.values), strict=True):
+            slots[f"{name}_{owners[i]}"] = t
+            if prefix == "past_":
+              size = t.shape[1] * t.shape[3]
+              per_layer[i] += size
+              growing += size * t.element_size()
+        for kind in ("conv", "recurrent"):
+          for index, t in getattr(layer, f"{kind}_states", {}).items():
+            if t is not None:
+              if index != 0:
+                raise ValueError(f"unsupported {kind} state index {index}")
+              slots[f"{kind}_{owners[i]}"] = t
+      for slot, t in slots.items():
+        name = prefix + slot
+        expected.add(name)
+        x = actual.get(name)
+        if x is None or x.shape != list(t.shape) or x.dtype != str(t.dtype).split(".")[-1]:
+          raise ValueError(f"wrong {name} for layer {i}")
+        if prefix == "past_" and slot.startswith(("conv_", "recurrent_")):
+          fixed += t.nbytes // batch
+    if expected != set(actual) or len(actual) != sum(x.name.startswith(prefix) for x in specs):
+      raise ValueError(f"unexpected or duplicate {prefix} state")
+
+  with torch.device("meta"):
+    model.eval().to(dtype=getattr(torch, graph.model.dtype))
+    ids = torch.ones((batch, graph.trace.cache_len), dtype=torch.long)
+    initial = model(input_ids=ids, use_cache=True)
+    compare(initial, "past_", graph.inputs)
+    kwargs = {"state": initial.state} if hasattr(initial, "state") else {"cache": initial.cache}
+    step = model(input_ids=ids[:, :1], use_cache=True, **kwargs)
+    compare(step, "present_", graph.outputs)
+  if fixed != summary.fixed_state_bytes:
+    raise ValueError("wrong fixed_state_bytes")
+  kind = (
+    "hybrid"
+    if fixed and growing
+    else "linear_state"
+    if fixed
+    else ("mla_compressed" if names[0] == "kv_latent" else "standard_kv")
+  )
+  if summary.cache_kind != kind:
+    raise ValueError("wrong cache kind")
+  if (
+    per_layer != summary.per_layer_elems_per_token
+    or sum(per_layer) != summary.total_elems_per_token
+    or growing != summary.total_bytes_per_token
+  ):
+    raise ValueError("wrong cache slope")
+  return {"layers": len(owners), "fixed_state_bytes": fixed, "total_bytes_per_token": growing}
+
+
 def replay(pin: dict, raw: bytes, binary: Path) -> tuple[bytes, list[GraphIR]]:
   if not HF_HUB_OFFLINE:
     raise RuntimeError("set HF_HUB_OFFLINE=1")
@@ -269,6 +350,10 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         raise ValueError("prefill and decode layer structure differs")
       blocks = model.get_submodule(first["stack"])
       row["layer_structure"] = {**first, **layer_semantics(blocks, item["layers"])}
+      row["stage"] = "cache_step"
+      if traces[1].trace.cache_len != 13:
+        raise ValueError("wrong cache offset")
+      row["cache_step"] = check_cache_step(model, traces[1])
       row["stage"] = "full_inventory"
       (reports / f"{name}.json").write_bytes(data)
       row["status"] = "passed"

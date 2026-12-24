@@ -1428,3 +1428,69 @@ def test_unconsumed_layer_types_cannot_override_official_attention(family):
   cfg.layer_types = ["full_attention", "sliding_attention"]
   with pytest.raises(ValueError, match="layer_types"):
     plan_layer_folding(cfg)
+
+
+def test_rwkv_decode_requires_matching_state_width_and_preserves_folding():
+  from llm_dag_tracer import trace_model
+
+  cfg = tf.RwkvConfig(num_hidden_layers=4, hidden_size=32, vocab_size=64, rescale_every=0)
+  graph = trace_model(cfg, mode="decode", cache_len=7, dtype="bfloat16", enrich=False)
+  assert graph.layer_folding.traced_num_layers == 2
+  assert graph.summary.kv_cache is not None
+  assert graph.summary.kv_cache.fixed_state_bytes == 4 * 32 * (2 * 2 + 3 * 4)
+  cfg.attention_hidden_size = 16
+  with pytest.raises(ValueError, match="attention_hidden_size"):
+    prepare_meta_model(cfg, mode="decode")
+
+
+def test_decode_sliding_cache_replacement_and_stale_pair():
+  from types import SimpleNamespace
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _DecodeCacheSlot
+
+  cfg = tf.Qwen3Config(
+    num_hidden_layers=1,
+    sliding_window=4,
+    use_sliding_window=True,
+    layer_types=["sliding_attention"],
+  )
+
+  class Model(torch.nn.Module):
+    stale = False
+
+    def forward(self, input_ids, cache, **kwargs):
+      if self.stale:
+        return SimpleNamespace(logits=input_ids)
+      other = tf.DynamicCache(config=cfg)
+      layer = cache.layers[0]
+      other.update(layer.keys + 1, layer.values + 2, 0)
+      return SimpleNamespace(logits=input_ids, cache=other)
+
+  model = Model()
+  wrapper = DecodeWrapper(model, cfg, [_DecodeCacheSlot(0, "kv")], cache_len=9)
+  ids = torch.ones((1, 1), dtype=torch.long)
+  k, v = (torch.zeros((1, 1, 3, 4)) for _ in range(2))
+  _, key, value = wrapper(ids, ids, ids, k, v)
+  assert torch.equal(key, k + 1) and torch.equal(value, v + 2)
+  model.stale = True
+  with pytest.raises(ValueError, match="cache.*layer 0"):
+    wrapper(ids, ids, ids, k, v)
+
+
+@pytest.mark.parametrize("change", ["dtype", "shape"])
+def test_decode_rejects_broken_recurrent_state(change):
+  from types import SimpleNamespace
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _DecodeCacheSlot
+
+  class Model(torch.nn.Module):
+    def forward(self, input_ids, cache, **kwargs):
+      state = cache.layers[0].recurrent_states
+      state[0] = state[0].bfloat16() if change == "dtype" else state[0][:, :-1]
+      return SimpleNamespace(logits=input_ids, cache=cache)
+
+  cfg = tf.MambaConfig(num_hidden_layers=1)
+  wrapper = DecodeWrapper(Model(), cfg, [_DecodeCacheSlot(0, "recurrent")], cache_len=5)
+  ids = torch.ones((1, 1), dtype=torch.long)
+  with pytest.raises(ValueError, match="recurrent.*layer 0"):
+    wrapper(ids, ids, ids, torch.zeros(1, 16, 4))

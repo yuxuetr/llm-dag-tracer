@@ -4688,3 +4688,99 @@ The respective full-depth increments were 1,024 and 384 bytes at FP32
 and 512 and 192 bytes at BF16. Graph inputs and returned pairs matched
 official steps 1→2 and 5→6 at FP32 batch two and 13→14 at BF16 batch
 one, including folded representatives. These are tiny meta controls.
+
+### T337 acceptance
+
+The pinned 12-layer RWKV has hidden width 768, FP32 and a six-layer
+rescale period. Its official forward reads five state planes, mutates
+them and returns `state`. Represent each plane by indexed recurrent
+slots per layer. Stack into private storage before the call. Keep the
+full stack if folding would skip a periodic rescale. Require 184,320
+fixed bytes per sequence, zero token growth and match CPU logits and
+every state plane against official incremental inference. Check mixed
+precision, ownership and immutable inputs. Compare sliding and full
+attention at the same offsets on either side of saturation. Check
+replacement cache objects, unchanged saturated inputs and altered
+fixed states. Replay both public batches and the independent readers.
+
+### T337 additional fixed-state checks
+
+The independent full model returned FP32 recurrent states for all 76
+Zamba and 64 Falcon-Mamba layers. The P107 graphs lacked both sets.
+Two Granite Hybrid pins and one Nemotron-H pin exposed BF16 state
+where official prefill returned FP32. Check actual state owners,
+shapes and dtypes at both sides of an official step independently of
+the trace wrapper and reconcile byte counts. Include a BF16 Bamba
+control, since the public FP32 capture cannot distinguish this fault.
+
+### T337 results
+
+Both public batches now run `check_cache_step` after the independent
+model inventory and layer map. Reuse the T335 replay commands.
+The full causal class takes 13 tokens and one incremental token with
+the graph's requested dtype on meta. Compare inputs before advancing
+the official cache because it mutates in place. Check returned slots
+against every mapped original layer, including hybrid layers with
+both K/V and fixed state. The runtime check measures geometry, not
+pretrained values. A differently named cache format or another
+indexed state requires an explicit reference before inclusion.
+
+On each build the 69 successful replays covered 2,770 original layers.
+Of these models 63 had token-growing storage, 16 had fixed state and
+ten had both. The new check independently rejected all six affected
+P107 graphs at layer zero. All six passed after the corrections below.
+Values are bytes per sequence at the pinned runtime dtype.
+
+| Model | P107 fixed | T337 fixed | T337 bytes per token |
+| --- | ---: | ---: | ---: |
+| RWKV-4-169m-pile | 0 | 184,320 | 0 |
+| Zamba-7B-v1 | 4,513,792 | 40,624,128 | 386,048 |
+| Falcon-Mamba-7B | 4,194,304 | 37,748,736 | 0 |
+| Granite-4.0-H-Tiny | 29,270,016 | 57,581,568 | 8,192 |
+| Granite-4.0-H-Micro | 39,002,112 | 76,750,848 | 8,192 |
+| Nemotron-Nano-9B-v2 | 73,433,088 | 144,211,968 | 16,384 |
+
+RWKV formerly claimed 73,728 bytes per token. The new graph contains
+60 state inputs and 60 state outputs. Both traces retain divisions at
+blocks six and twelve. Small four-layer CPU tests matched all updated
+states and logits at FP32 and BF16 with batch two. Inputs were preserved.
+The two shift planes follow the runtime dtype. The three recurrent
+accumulators stay FP32. With scaling disabled the two representatives
+still produce the correct expanded byte count.
+
+In a two-layer Qwen3 control with a four-token window, offsets
+1, 2, 3, 4 and 9 retained at most three positions on the sliding layer
+while the full layer kept growing. The summary reports the unclipped
+per-token rate. The boundary checks accepted a replacement cache
+and rejected the original unchanged pair even at saturation. The
+BF16 Bamba control also confirmed FP32 recurrence. These measurements
+cover the installed PyTorch reference paths. Fused kernels may use
+different layouts.
+
+For each saved public decode graph, change the last returned state's
+dtype, then restore it and append `_99` to the last input state's
+owner. On a clean copy increment the cache offset by one for the 63
+growing models or the fixed byte count by one for the six fixed-only
+models. The full model rejected all 207 changes per build. Each of
+the 69 original GraphIR cache summaries matched its native evidence
+export. The original six strict failures are separate from the six
+successful replays with corrected cache measurements.
+
+The first batch retained 15 passes in 19 accessible releases, plus
+one gated exclusion. The second retained 54 passes in 56. The 32
+original reports and 63 public captures were byte-identical to P107.
+All six changed captures preserved parameters and layer types. RWKV
+now has twelve direct layers instead of two folded representatives.
+The 179 paths retained 21,049,720,482,944 recorded FLOPs. Separately
+the explicit scalar subtotal gained 13,824 operations per build, matching
+two divisions of width 768 at eight prefill and one decode positions.
+Arithmetic coverage remains partial. Field and mutation scores and the
+paired checkpoint audit matched P107 and P106 respectively. The P93
+and current Rust readers validated 104 documents and agreed with
+Python on all 69 decode profiles in both environments.
+
+Run `python tests/check_warnings.py -q -rs`. Transformers 5.26.0 and
+5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8` each
+passed 1,107 tests under Torch 2.15.0. The same eight P104 cases
+produced all 19 reviewed warnings. Ruff passed and both Pyright runs
+reported zero errors or warnings across 49 files.

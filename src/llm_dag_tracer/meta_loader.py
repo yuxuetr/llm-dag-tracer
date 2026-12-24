@@ -1516,6 +1516,11 @@ def _is_non_uniform_layer_stack(
   config: PretrainedConfig, *, layer_attr: str | None, num_layers: int = 0
 ) -> bool:
   """Returns True for hierarchical, weight-shared, looped, or dual unsplit stacks."""
+  # A two-block RWKV representative skips periodic divisions of the hidden state.
+  if (
+    config.model_type == "rwkv" and 0 < (_safe_cfg_int(config, "rescale_every") or 0) <= num_layers
+  ):
+    return True
   hidden_sizes = _safe_cfg_getattr(config, "hidden_sizes", None)
   if (
     isinstance(hidden_sizes, (list, tuple)) and len(hidden_sizes) > 1 and len(set(hidden_sizes)) > 1
@@ -2859,6 +2864,9 @@ class DecodeWrapper(nn.Module):
     cursor = 0
     for slot in self.cache_slots:
       if slot.kind != "kv":
+        source, result = state_tensors[cursor], outputs[cursor + 1]
+        if result.shape != source.shape or result.dtype != source.dtype:
+          raise ValueError(f"Invalid {slot.kind} state step for layer {slot.layer_idx}.")
         cursor += 1
         continue
       layer = cache.layers[slot.layer_idx]
@@ -2873,6 +2881,7 @@ class DecodeWrapper(nn.Module):
           source.ndim != 4
           or source.shape[0] != input_ids.shape[0]
           or source.shape[2] != before
+          or result is source
           or result.shape != (source.shape[0], source.shape[1], after, source.shape[3])
           or result.dtype != source.dtype
         ):
@@ -2881,6 +2890,40 @@ class DecodeWrapper(nn.Module):
             f"Expected lengths {before} -> {after} with stable batch, heads, width and dtype."
           )
     return tuple(outputs)
+
+
+class _RwkvDecodeWrapper(nn.Module):
+  """Bind RWKV's two shifts and three FP32 accumulators to per-layer graph slots."""
+
+  def __init__(self, model: nn.Module, layers: int, width: int, dtype: torch.dtype):
+    super().__init__()
+    self.m = model
+    self.layers = layers
+    self.width = width
+    self.dtypes = (dtype, dtype, torch.float32, torch.float32, torch.float32)
+
+  def forward(self, input_ids: torch.Tensor, *slots: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    shape = (input_ids.shape[0], self.width)
+    if len(slots) != 5 * self.layers or any(
+      x.shape != shape or x.dtype != self.dtypes[i % 5] for i, x in enumerate(slots)
+    ):
+      raise ValueError("Expected five RWKV state tensors per layer with matching width and dtype.")
+    # The official blocks update slices in-place. Stack into private storage.
+    state = [torch.stack(slots[i::5], dim=-1) for i in range(5)]
+    out = self.m(input_ids=input_ids, state=state, use_cache=True)
+    result = getattr(out, "state", None)
+    if (
+      result is None
+      or len(result) != 5
+      or any(
+        x.shape != (*shape, self.layers) or x.dtype != self.dtypes[i] for i, x in enumerate(result)
+      )
+    ):
+      raise ValueError("Invalid RWKV output state.")
+    return (
+      _extract_primary_output_tensor(out),
+      *(plane[:, :, i] for i in range(self.layers) for plane in result),
+    )
 
 
 class VisionWrapper(nn.Module):
@@ -4190,9 +4233,14 @@ def _resolve_linear_state_specs(
 
   recurrent_spec: tuple[tuple[int, ...], torch.dtype] | None = None
   layer_type = _layer_attn_kind(config, layer_idx)
-  if config.model_type == "mamba" and conv_spec is not None:
+  if config.model_type in ("mamba", "falcon_mamba") and conv_spec is not None:
     # The reference selective scan accumulates FP32 state even for BF16 convolutions.
     recurrent_spec = ((batch_size, conv_spec[0][1], config.state_size), torch.float32)
+  elif config.model_type == "zamba" and conv_spec is not None:
+    # Zamba stacks one selective scan per Mamba head, including hybrid blocks.
+    heads = config.n_mamba_heads
+    width = conv_spec[0][1] // heads
+    recurrent_spec = ((batch_size, heads, width, config.mamba_d_state), torch.float32)
   elif config.model_type == "mamba2":
     # The reference chunk scan stores one FP32 state matrix per head.
     shape = (batch_size, config.num_heads, config.head_dim, config.state_size)
@@ -4210,7 +4258,12 @@ def _resolve_linear_state_specs(
         or _safe_cfg_int(config, "state_size")
       )
       if m_heads and m_head_dim and m_state:
-        recurrent_spec = ((batch_size, m_heads, m_head_dim, m_state), target_dtype)
+        # These reference chunk scans keep their final state in FP32.
+        fp32 = config.model_type in ("bamba", "granitemoehybrid", "nemotron_h")
+        recurrent_spec = (
+          (batch_size, m_heads, m_head_dim, m_state),
+          torch.float32 if fp32 else target_dtype,
+        )
 
   return conv_spec, recurrent_spec
 
@@ -5146,21 +5199,38 @@ def prepare_meta_model(
   if mode == "decode":
     traced_layers = folding.traced_num_layers
     input_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
-    attention_mask = torch.empty((batch_size, cache_len + 1), dtype=torch.long, device="meta")
-    position_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
-    cache_slots, state_tensors, cache_in_names, cache_out_names = _build_decode_cache_plan(
-      model,
-      traced_cfg,
-      traced_layers,
-      batch_size,
-      cache_len,
-      target_dtype,
-    )
-    input_names = ["input_ids", "attention_mask", "position_ids", *cache_in_names]
-    output_names = [text_output, *cache_out_names]
+    if traced_cfg.model_type == "rwkv":
+      width = traced_cfg.hidden_size
+      if traced_cfg.attention_hidden_size != width:
+        raise ValueError("RWKV state requires attention_hidden_size to equal hidden_size.")
+      decoder = _RwkvDecodeWrapper(model, traced_layers, width, target_dtype)
+      states = [
+        torch.empty((batch_size, width), dtype=dtype, device="meta")
+        for _ in range(traced_layers)
+        for dtype in decoder.dtypes
+      ]
+      names = [f"recurrent_{i}_{j}" for i in range(traced_layers) for j in range(5)]
+      inputs = (input_ids, *states)
+      input_names = ["input_ids", *(f"past_{name}" for name in names)]
+      output_names = [text_output, *(f"present_{name}" for name in names)]
+    else:
+      attention_mask = torch.empty((batch_size, cache_len + 1), dtype=torch.long, device="meta")
+      position_ids = torch.empty((batch_size, 1), dtype=torch.long, device="meta")
+      cache_slots, state_tensors, cache_in_names, cache_out_names = _build_decode_cache_plan(
+        model,
+        traced_cfg,
+        traced_layers,
+        batch_size,
+        cache_len,
+        target_dtype,
+      )
+      decoder = DecodeWrapper(model, traced_cfg, cache_slots, cache_len)
+      inputs = (input_ids, attention_mask, position_ids, *state_tensors)
+      input_names = ["input_ids", "attention_mask", "position_ids", *cache_in_names]
+      output_names = [text_output, *cache_out_names]
     return PreparedModel(
-      wrapper=DecodeWrapper(model, traced_cfg, cache_slots, cache_len),
-      example_inputs=(input_ids, attention_mask, position_ids, *state_tensors),
+      wrapper=decoder,
+      example_inputs=inputs,
       input_names=input_names,
       output_names=output_names,
       metadata=metadata,

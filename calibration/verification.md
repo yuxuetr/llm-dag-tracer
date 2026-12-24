@@ -4371,3 +4371,69 @@ Each Rust run passed 48 no-default tests, 90 CLI-feature tests, two
 reader tests and the 48 plus two packaged checks outside the checkout.
 Rustfmt, three Clippy configurations, wasm32, tab and production
 unwrap/expect checks passed.
+
+## P105–P112 Verification depth
+
+### Design and acceptance
+
+At P104, all 138 traces in the 69 passing public reports have
+`weights.status=absent`. The [sharded controls](#t312-paired-sharded-controls)
+already cover two of those exact releases. In both cases the captured
+and archived text components match after excluding only trace weights.
+The archive lacks a captured revision. The [source guard](../src/llm_dag_tracer/repo_probe.py)
+correctly rejects treating a local directory as the captured Hub source.
+Keep that guard and the existing public formats. Use the two documents
+as separate inputs to an offline audit, without altering a capture or
+making the original batch depend on checkpoint availability.
+
+1. **P105**. Freeze the P104 population using both manifests and the
+   existing exclusion sets. Require the exact successful reports, native
+   validation, declared raw identity, class, text component and the two
+   batch-one profiles (prefill 8, decode 1 after 13). Count per-mode
+   weight states including absence. Keep the six unresolved pins and
+   the gated exclusion visible. Pair Qwen3-30B-A3B and Bamba-9B with
+   independently pinned archived replays. Recheck configs, versions,
+   inventories from the full official meta classes, index and shard
+   digests, header totals and both modes. Separate trace dtype, stored
+   dtype, archived direct layouts and matched inventory. Reject stale,
+   missing, duplicate and cross-model inputs. Keep 67 unpaired models.
+2. **P106**. Verify the conversion of the 96 Qwen3 expert banks across
+   48 layers against all 18,432 stored matrices. Bind folded graph names,
+   bank axes, expert indices, dtypes and byte spans to the actual headers.
+   Check a late transpose, substitution, missing key and unsupported
+   layout. Show converted geometry separately from direct native shape
+   coverage. Retain the independent full-depth inventory and Bamba
+   control. No weight values or learned equivalence can be inferred.
+3. **P107**. Of 599 positions without a comparable declaration, 57
+   schedules come from the graph and 27 from effective config. Compare
+   per-position module structure against full official stacks, including
+   hybrid and MoE transitions, then test order and folding mutations.
+   Preserve unknowns for semantics that module structure cannot prove.
+4. **P108**. A single offset cannot establish a cache slope. Measure
+   multiple offsets and a family-specific boundary with official meta
+   or tiny CPU references. Separate growing K/V, fixed state, windowing
+   and cache replacement. Reject off-by-one and changed-state controls.
+5. **P109**. Reassess the [six outstanding models](#six-remaining-pins-by-source)
+   against pinned papers, inference code, model files and the framework.
+   Start with V4.1 parent interfaces and Phi LongRoPE, then the two
+   vision parents, xLSTM and OpenELM. Re-run the original strict check
+   before counting any new success. Keep custom replays separately scored.
+6. **P110**. The 175 Conv1d bias candidates span 71,771,392 expanded
+   output elements. Count once only with proven shapes and matrix work.
+   Re-rank remaining arithmetic on the saved graphs. Compare independent
+   formulas, tiny CPU references and folded traces. No data-dependent
+   exact counts or automatic promotion to complete coverage.
+7. **P111**. Reconcile encoder, projection, token expansion, decoder
+   and task heads on a pinned multimodal parent at two input sizes.
+   Check aliases, missing children and boundary mutations. Do not sum
+   overlapping children or generalize a component pass to its parent.
+8. **P112**. Compare with P104 on both dependency builds. Require the
+   original public denominator, field mutation gates, source exclusions,
+   legacy readers and the 101 exports. Record changes on 179 paths,
+   accepted warnings, new controls and limitations. Separate any extra
+   probes from those totals. No merge, push, tag or release.
+
+Run each engine change first against a failing case, then on the
+locked and local Transformers builds. Keep the scope generative. Revisit
+schema changes only when a verified result cannot be conveyed without
+ambiguity using existing evidence plus the independent comparison.

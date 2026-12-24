@@ -2,6 +2,12 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
+checkpoint evidence, layer order, cache growth, six unresolved releases,
+operator arithmetic, multimodal parents and two-build qualification.
+**0/16 tasks complete** (T330–T345). See the
+[design](calibration/verification.md#p105p112-verification-depth).
+
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
 The [T329 results](calibration/verification.md#t329-results) cover
 **1,063** matches, **599** positions without a comparable reference
@@ -1563,6 +1569,64 @@ Follow the [design and acceptance checks](calibration/verification.md#p104-compa
 - [x] **T327** *(DONE)* T326. Derive the Granite Hybrid shared projection width when routing is disabled. Preserve the routed Tiny control and the distinction between shared width, FFN width and absent routed width. — Both Micro replays recovered one 8,192-channel shared branch. Tiny remained byte-identical. Both builds passed 65 focused Python and five Rust cases. See [T327](calibration/verification.md#t327-results).
 - [x] **T328** *(DONE)* T327. Resolve the RWKV single-forward context alias. Test the unused shared width on Qwen3 MoE against the official implementation and retain unconsumed keys in the audit. — Both builds passed 140 focused cases. RWKV matched the 1,024-position declaration. The Qwen3-Coder literal stayed unscored after a three-way full inventory comparison. See [T328](calibration/verification.md#t328-results).
 - [x] **T329** *(DONE)* T326–T328. Tighten the mutation gates. Run both builds, compare the 101 original reports with P103 and check old and new readers, the strict cohort, and the remaining field gaps. — Both builds passed 1,003 Python tests. All 1,063 comparisons detected changes and removals. The 69/75 strict result and every operator measure stayed unchanged. See [T329](calibration/verification.md#t329-results).
+
+## P105 — Audit checkpoint evidence in the strict cohort
+
+**Progress** — **0/2 engine tasks complete** (T330–T331). **P0**
+
+Follow the [P105–P112 design and acceptance checks](calibration/verification.md#p105p112-verification-depth).
+
+- [ ] **T330** *(TODO)* T329. Audit both original public batches by immutable identity and mode. Reject missing, extra, stale and substituted reports. Keep native weight states and excluded models visible.
+- [ ] **T331** *(TODO)* T330. Pair the two eligible captures with pinned Qwen3 and Bamba archives. Require independent full inventories, matching component observations and storage evidence in both modes. Preserve the native reports and distinguish storage from tracing dtype.
+
+## P106 — Verify converted MoE checkpoint geometry
+
+**Progress** — **0/2 engine tasks complete** (T332–T333). **P0**
+
+- [ ] **T332** *(TODO)* T331. Check each folded Qwen3 expert bank against every original shard matrix. Verify axes, names, dtype, bytes and conversion scope. Fail closed on missing or malformed late experts and unsupported layouts.
+- [ ] **T333** *(TODO)* T332. Include converted layout results in the two-build checkpoint audit. Reconcile all 96 banks with the independent inventory, retain direct shape coverage and verify Bamba and legacy readers.
+
+## P107 — Verify full layer order and folding
+
+**Progress** — **0/2 engine tasks complete** (T334–T335). **P0**
+
+- [ ] **T334** *(TODO)* T333. Compare per-layer module signatures and representative assignments with the full official model on dense, routed and hybrid stacks. Identify a changed late layer with unchanged global counts.
+- [ ] **T335** *(TODO)* T334. Exercise order and folding mutations across both batches. Report observed, independently verified and unknown layer semantics separately from config declarations.
+
+## P108 — Measure cache growth and fixed state
+
+**Progress** — **0/2 engine tasks complete** (T336–T337). **P0**
+
+- [ ] **T336** *(TODO)* T335. Reconcile standard KV and MLA cache slopes at multiple offsets with independent references. Check per-layer bytes, dtype and token boundaries.
+- [ ] **T337** *(TODO)* T336. Check hybrid and recurrent fixed states, sliding windows and cache replacement at relevant boundaries. Reject shifted lengths and incorrect state ownership.
+
+## P109 — Deepen verification for the six remaining releases
+
+**Progress** — **0/3 engine tasks complete** (T338–T340). **P1**
+
+- [ ] **T338** *(TODO)* T337. Recheck DeepSeek-V4.1-Flash parent and kernel interfaces and Phi-3.5-MoE LongRoPE equivalence against pinned first-party sources. Preserve strict failure reasons.
+- [ ] **T339** *(TODO)* T338. Test DeepSeek-OCR and Unlimited-SVG vision configuration, prompt alignment and primary parent identity independently on both builds.
+- [ ] **T340** *(TODO)* T339. Recheck xLSTM-7b kernel requirements and OpenELM-270M class resolution. Record the original two-mode strict results and separate author-code controls for all six.
+
+## P110 — Extend measured operator arithmetic
+
+**Progress** — **0/2 engine tasks complete** (T341–T342). **P1**
+
+- [ ] **T341** *(TODO)* T340. Verify Conv1d bias additions on module and ATen traces with independent CPU cases. Preserve matrix work, reject ambiguous grouped or fused paths and replay all 179 traces.
+- [ ] **T342** *(TODO)* T341. Re-rank the remaining gaps and verify the largest defensible arithmetic or comparison class. Separate data-dependent operations and retain partial coverage.
+
+## P111 — Validate multimodal parents at multiple input sizes
+
+**Progress** — **0/2 engine tasks complete** (T343–T344). **P1**
+
+- [ ] **T343** *(TODO)* T342. Verify a pinned generative parent across two input sizes. Reconcile encoder, projector, inserted tokens and decoder geometry with independent references.
+- [ ] **T344** *(TODO)* T343. Test shared parameters, task heads, missing components and changed interfaces. Preserve partial evidence and distinguish parent from child checks.
+
+## P112 — Qualify verification depth
+
+**Progress** — **0/1 engine tasks complete** (T345). **P0**
+
+- [ ] **T345** *(TODO)* T330–T344. Run CI and both offline builds against P104. Check strict cohorts, paired evidence, mutations, graph arithmetic, drift, exclusions and reader compatibility. Document results and remaining unknowns.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

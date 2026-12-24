@@ -5879,3 +5879,25 @@ retained unknown vision coverage. Equal-shape replacement features and
 a shifted mask both failed. Both builds passed 23 [targeted tests](../tests/test_verify.py)
 including the VL control, Ruff and Pyright. No pixel processing, audio,
 video, Talker, waveform synthesis or numerical model output was tested.
+
+### T367 results
+
+The [offline component tests](../tests/generation_components.py) verify
+the [locked FLUX.1-schnell](diffusers-lock.json) index, both text
+configurations and transformer config at
+`169573f54945f633efbe126a40a5676b4228363c`. With Diffusers 0.43.0,
+batch one and eight synthetic token IDs, the BF16 meta CLIPTextModel
+pooler produced [1,768] and T5EncoderModel produced [1,8,4096].
+Following the installed FluxPipeline port assignments, the full
+FluxTransformer2DModel consumed those same objects at
+`time_text_embed.text_embedder` and `context_embedder` respectively.
+Using CLIP token zero instead of its pooler, substituting unrelated
+T5 states and omitting either source failed at both sizes.
+
+The pipeline packer transformed synthetic [1,16,8,4] and [1,16,8,8]
+latents into [1,8,64] and [1,16,64]. The transformer returned those
+shapes. This covers one explicit handoff and forward at each size.
+Tokenization, prompt expansion, numerical conditioning, scheduler
+iterations, VAE and image generation remain unobserved. Both builds
+passed all six explicit tests including Wan, Stable Audio and XVLA,
+plus Ruff and Pyright.

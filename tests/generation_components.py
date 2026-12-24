@@ -137,3 +137,83 @@ def test_pinned_generation_component(repo, tmp_path):
   assert all(p.is_meta for p in reference.parameters())
   assert graph.summary.full_param_count == sum(p.numel() for p in reference.parameters())
   assert [t.shape for t in graph.outputs] == [list(output.shape)]
+
+
+def _check_flux_inputs(transformer, clip, t5, inputs):
+  # A same-width token or another encoder's output would pass a shape-only check.
+  ports = {
+    "pooled_projections": (clip.pooler_output, transformer.time_text_embed.text_embedder),
+    "encoder_hidden_states": (t5.last_hidden_state, transformer.context_embedder),
+  }
+  handles = []
+  seen = {}
+  try:
+    for name, (tensor, layer) in ports.items():
+      if tensor is None or inputs.get(name) is not tensor:
+        raise ValueError(f"missing or substituted {name} producer")
+      handles.append(
+        layer.register_forward_pre_hook(lambda layer, args: seen.update({layer: args[0]}))
+      )
+    output = transformer(**inputs, return_dict=False)[0]
+    for name, (tensor, layer) in ports.items():
+      if seen.get(layer) is not tensor:
+        raise ValueError(f"wrong {name} projection source")
+    return output.shape
+  finally:
+    for handle in handles:
+      handle.remove()
+
+
+@pytest.mark.parametrize("height,width", [(64, 32), (64, 64)])
+def test_flux_text_producers(height, width):
+  from diffusers.models.transformers.transformer_flux import FluxTransformer2DModel
+  from diffusers.pipelines.flux.pipeline_flux import FluxPipeline
+  from transformers import CLIPTextConfig, CLIPTextModel, T5Config, T5EncoderModel
+
+  assert HF_HUB_OFFLINE
+  pin = PINS[FLUX]
+  root = Path(HF_HUB_CACHE) / ("models--" + FLUX.replace("/", "--")) / "snapshots" / pin["revision"]
+
+  def read(name):
+    data = (root / name).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == pin["files"][name]
+    return json.loads(data)
+
+  index = read("model_index.json")
+  assert index["_class_name"] == "FluxPipeline"
+  assert index["text_encoder"] == ["transformers", "CLIPTextModel"]
+  assert index["text_encoder_2"] == ["transformers", "T5EncoderModel"]
+  assert index["transformer"] == ["diffusers", "FluxTransformer2DModel"]
+  with torch.no_grad(), torch.device("meta"):
+    clip = (
+      CLIPTextModel(CLIPTextConfig.from_dict(read("text_encoder/config.json"))).eval().bfloat16()
+    )
+    t5 = T5EncoderModel(T5Config.from_dict(read("text_encoder_2/config.json"))).eval().bfloat16()
+    transformer = FluxTransformer2DModel.from_config(read("transformer/config.json"))
+    assert isinstance(transformer, FluxTransformer2DModel)
+    transformer.eval().bfloat16()
+    ids = torch.zeros(1, 8, dtype=torch.long)
+    first = clip(input_ids=ids)
+    second = t5(input_ids=ids)
+    assert first.pooler_output.shape == first.last_hidden_state[:, 0].shape == (1, 768)
+    assert second.last_hidden_state.shape == (1, 8, 4096)
+    latents = torch.empty(1, 16, height // 8, width // 8, dtype=torch.bfloat16)
+    packed = FluxPipeline._pack_latents(latents, 1, 16, height // 8, width // 8)
+    assert packed.shape == (1, height * width // 256, 64)
+    data = {
+      "hidden_states": packed,
+      "timestep": torch.zeros(1, dtype=torch.bfloat16),
+      "img_ids": torch.zeros(packed.size(1), 3),
+      "txt_ids": torch.zeros(8, 3),
+      "pooled_projections": first.pooler_output,
+      "encoder_hidden_states": second.last_hidden_state,
+    }
+    assert _check_flux_inputs(transformer, first, second, data) == packed.shape
+    for field, replacement in (
+      ("pooled_projections", first.last_hidden_state[:, 0]),
+      ("encoder_hidden_states", torch.empty_like(second.last_hidden_state)),
+    ):
+      with pytest.raises(ValueError, match=field):
+        _check_flux_inputs(transformer, first, second, {**data, field: replacement})
+      with pytest.raises(ValueError, match=field):
+        _check_flux_inputs(transformer, first, second, {**data, field: None})

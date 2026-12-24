@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**10/25 tasks complete** (T346–T370). Check ownership and reject
+**11/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1680,10 +1680,10 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P117 — Verify routing and active parameters
 
-**Progress** — **1/2 engine tasks complete** (T355–T356). **P0**
+**Progress** — **2/2 engine tasks complete** (T355–T356). **P0**
 
 - [x] **T355** *(DONE)* T354. Compare DeepSeek grouped routing and Qwen top-k routing with small official CPU controls. Check group capacity, selected IDs, normalization, scaling and shared branches. Alter scores and policies without changing parameter counts. — Both modes for nine pins matched, including ten graphs with shared experts. [T355](calibration/verification.md#t355-results).
-- [ ] **T356** *(TODO)* T355. Reconcile dense, shared, routed and router work per layer with unique active parameters including and excluding embeddings. Test repeated versus distinct experts across tokens, moved dense layers and tied heads.
+- [x] **T356** *(DONE)* T355. Reconcile dense, shared, routed and router work per layer with unique active parameters including and excluding embeddings. Test repeated versus distinct experts across tokens, moved dense layers and tied heads. — Verified 477 routed and eight dense positions across nine pins, detecting 34 schedule changes per build. [T356](calibration/verification.md#t356-results).
 
 ## P118 — Expand paired checkpoint coverage
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P123–P125](#p123--verify-the-remaining-decoder-masks) — **2/4 tasks complete** (T371–T374).
+[P123–P125](#p123--verify-the-remaining-decoder-masks) — **3/4 tasks complete** (T371–T374).
 See the [design and checks](calibration/verification.md#p123p125-decoder-attention-evidence).
 
 [P113–P122](#p113--correct-parameter-attribution) are complete.
@@ -1741,9 +1741,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P124 — Expand projection checks
 
-**Progress** — **0/1 engine tasks complete** (T373). **P0**
+**Progress** — **1/1 engine tasks complete** (T373). **P0**
 
-- [ ] **T373** *(TODO)* T372. Check additional separate Q/K/V layouts from full modules to both SDPA graphs. Reject wrong head groups, normalization axes, bias and equal-shape substitutions.
+- [x] **T373** *(DONE)* T372. Check additional separate Q/K/V layouts from full modules to both SDPA graphs. Reject wrong head groups, normalization axes, bias and equal-shape substitutions. — Both builds checked 48 pins and rejected 220 projection and path edits. [T373](calibration/verification.md#t373-results).
 
 ## P125 — Qualify the decoder checks
 

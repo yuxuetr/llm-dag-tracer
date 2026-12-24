@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**6/25 tasks complete** (T346–T370). Check ownership and reject
+**7/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1665,11 +1665,11 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P115 — Verify attention semantics and logical layers
 
-**Progress** — **2/3 engine tasks complete** (T350–T352). **P0**
+**Progress** — **3/3 engine tasks complete** (T350–T352). **P0**
 
 - [x] **T350** *(DONE)* T349. Check Qwen2, Qwen3, Qwen3 MoE and Llama attention using full modules and small official mask controls. Challenge enabled, disabled and absent windows. Score the 946 candidate labels only where supported. — Verified all 946 candidates with module and mask controls, reaching 2,115/2,770. [T350](calibration/verification.md#t350-results).
 - [x] **T351** *(DONE)* T350. Check the 209 DeepSeek V2/V3 candidate labels against actual attention behavior. Reject a sliding label at position 60 in DeepSeek-V3. Keep V3.2 indexed attention and dense-to-MoE transitions distinct. — Verified 209 additional labels and rejected the layer-60 substitution. [T351](calibration/verification.md#t351-results).
-- [ ] **T352** *(TODO)* T351. Bind each exported stack, index, label and representative to both source graphs. Reject a report-only late substitution and mismatched modes. Repeat label mutation and removal across 2,770 positions and publish remaining unknowns by family.
+- [x] **T352** *(DONE)* T351. Bind each exported stack, index, label and representative to both source graphs. Reject a report-only late substitution and mismatched modes. Repeat label mutation and removal across 2,770 positions and publish remaining unknowns by family. — All 13,850 report edits detected per build. Semantics verified for 2,324 positions, unknown for 446. [T352](calibration/verification.md#t352-results).
 
 ## P116 — Check attention geometry and boundaries
 

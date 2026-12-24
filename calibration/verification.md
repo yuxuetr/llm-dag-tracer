@@ -4437,3 +4437,22 @@ Run each engine change first against a failing case, then on the
 locked and local Transformers builds. Keep the scope generative. Revisit
 schema changes only when a verified result cannot be conveyed without
 ambiguity using existing evidence plus the independent comparison.
+
+### T330 results
+
+Use the two report directories from the [original batches](#p73-generative-cohort)
+with their corresponding binary. The command reads the saved documents
+only. It checks cohort membership and native validation without rerunning
+the official model or granting a fresh strict pass.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/checkpoint_cohort.py "$BIN" "$FIRST/reports" "$SECOND/reports" > "$OUT/native.json"
+```
+
+Both P104 builds yielded identical JSON. Each of 69 prefill and 69
+decode observations was `absent`. The six unresolved public pins remain
+in the denominator of 75. One gated pin is listed outside it. Tests
+rejected substitutions of identity, task, profile, filename and missing
+or duplicate modes. Each build passed 74 focused tests, Ruff and Pyright.
+Reusing the same membership check in the operator audit reproduced the
+P104 output byte for byte on all 101 reports and 179 paths.

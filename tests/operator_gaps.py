@@ -254,21 +254,15 @@ def replay(binary: Path, saved: Path, reports: list[Path]) -> Iterator[tuple[str
 
 
 if __name__ == "__main__":
-  from evidence_mutations import unavailable_pins
-  from generative_cohort import load_pins
+  from checkpoint_cohort import batch_reports
   from test_upstream import SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
   binary, saved, original, first, second = map(Path, sys.argv[1:])
   reports = sorted(original.rglob("*.json"))
   if len(reports) != 32 or {p.stem for p in reports} != set(SOURCES | SPEECH_CONFIGS | T5_VARIANTS):
     raise SystemExit("expected the 32 original reports")
-  for directory, size in ((first, 15), (second, 54)):
-    files = sorted(directory.glob("*.json"))
-    expansion = directory == second
-    names = {p["repo"] for p in load_pins(expansion=expansion)} - unavailable_pins(expansion)
-    if len(files) != size or {p.stem for p in files} != {n.replace("/", "--") for n in names}:
-      raise SystemExit(f"expected {size} pinned successes in {directory}")
-    reports.extend(files)
+  reports.extend(sorted(batch_reports(first, False)))
+  reports.extend(sorted(batch_reports(second, True)))
   result = audit(replay(binary, saved, reports))
   result["reports"] = len(reports)
   result["evidence_sha256"] = hashlib.sha256(b"".join(p.read_bytes() for p in reports)).hexdigest()

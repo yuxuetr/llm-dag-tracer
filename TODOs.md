@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**10/16 tasks complete** (T330–T345). See the
+**11/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1602,11 +1602,11 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P109 — Deepen verification for the six remaining releases
 
-**Progress** — **2/3 engine tasks complete** (T338–T340). **P1**
+**Progress** — **3/3 engine tasks complete** (T338–T340). **P1**
 
 - [x] **T338** *(DONE)* T337. Recheck DeepSeek-V4.1-Flash parent and kernel interfaces and Phi-3.5-MoE LongRoPE equivalence against pinned first-party sources. Preserve strict failure reasons. — All 15 kernel call signatures bound. Both builds rejected the original classes and reproduced the Phi long-context disagreement through 131,072. See [T338](calibration/verification.md#t338-results).
 - [x] **T339** *(DONE)* T338. Test DeepSeek-OCR and Unlimited-SVG vision configuration, prompt alignment and primary parent identity independently on both builds. — Both pins retained their primary class and 2,710 matched inventory entries. Two builds rejected misaligned local inputs and preserved the original strict blockers. See [T339](calibration/verification.md#t339-results).
-- [ ] **T340** *(TODO)* T339. Recheck xLSTM-7b kernel requirements and OpenELM-270M class resolution. Record the original two-mode strict results and separate author-code controls for all six.
+- [x] **T340** *(DONE)* T339. Recheck xLSTM-7b kernel requirements and OpenELM-270M class resolution. Record the original two-mode strict results and separate author-code controls for all six. — All 24 original mode and build combinations stopped before a strict export. Both native control inventories matched. See [T340](calibration/verification.md#t340-results).
 
 ## P110 — Extend measured operator arithmetic
 

@@ -5044,3 +5044,90 @@ matched the independently constructed inventory. Removing vision
 evidence kept the child comparison unknown and the parent count
 available. An incorrect text count still produced a mismatch.
 Both builds passed all 220 verification tests, Ruff and Pyright.
+
+### T345 results
+
+Compare P104 (`25aca63`) with the implementation through `783824f`.
+Run the [CI commands](../.github/workflows/ci.yml) locally using
+the installed locked environment and the clean Transformers checkout
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Repeat the
+[two offline batches](#p73-generative-cohort) with graph capture
+enabled, the [paired replay](#t333-results), [field mutations](#t329-results)
+and [operator audit](#t323-results). Both runs used Python 3.12.9
+and PyTorch 2.15.0. These checks used no pretrained weight payloads
+and did not execute remote model code.
+
+| Per build | Transformers 5.26.0 | Transformers 5.28.0.dev0 |
+| --- | ---: | ---: |
+| First batch, accessible | 15/19 | 15/19 |
+| Expansion, accessible | 54/56 | 54/56 |
+| Independent layer structures | 2,770 | 2,770 |
+| Independently verified labels | 1,169 | 1,169 |
+| Changed reports relative to P104 | 13/101 | 13/101 |
+| Recorded FLOPs on 179 paths | 21,049,720,482,944 | 21,049,720,482,944 |
+| Separate expanded scalar FLOPs | 16,002,138,797 | 16,002,007,853 |
+
+Both strict batch commands returned 1 as expected. Removing only the
+new layer and cache diagnostics reproduced the respective P104 results,
+including the gated Llama exclusion. Direct attempts at prefill and
+decode reproduced the [six unresolved releases and their causes](#t340-results)
+on each build. The additional controls and Qwen2.5-VL parent probes
+remain outside the strict denominator.
+
+#### Evidence and mutations
+
+The 88 unchanged documents matched byte for byte. The other 13
+contain the [250 corrected labels](#t335-results) and the
+[six state fixes](#t337-results), with RWKV in both groups. All
+101 documents matched P108 exactly. All 69 decode exports agreed with
+their graph cache summaries. The two environments each rejected
+207 state mutations, 1,169 changed and 1,169 missing verified
+labels, and 12 reordered mixed schedules. Swapping members on 17
+folded models with multiple groups and duplicating an index on the
+other 52 failed the full model checks. The remaining 1,601 observed
+labels still lack an independent semantic check.
+
+Both field score files matched P104 exactly. Of 1,666 positions,
+1,063 matched, became mismatches on change and became unknown on
+removal. Another 599 lack a comparable reference and four are
+inactive. All five archived artifacts matched P105. Replaying the
+graphs reproduced the two archived layout checks, including 96
+converted Qwen3 banks and 407 directly matched Bamba tensors.
+The 138 native traces still report absent weights. The other 67
+models have no paired archive in this audit.
+
+#### Arithmetic and compatibility
+
+The fresh audit matched the [T342 replay](#t342-results) byte for
+byte on each build. The 41 original formula checks passed. Relative
+to P104, the expanded scalar subtotal gained 71,771,392 Conv1d bias
+additions across 175 nodes and 13,824 RWKV divisions. The independent
+comparison count gained 122,880,000. The 31-path diagnostic gained
+16,896 traced and 405,504 expanded additions, with one additional
+non-floating classification on the locked build. All 179 paths remain
+partial. There are 769 arithmetic gaps and four bias gaps. The 48
+weight updates remain separate.
+
+All seven cached snapshots matched P104. The two environments
+retained ten original, eight batch and two cached measurement
+differences. Nemotron's full and traced prefill activation bytes rose
+by 212,336,640 and 7,864,320 respectively on both builds, preserving
+the inter-build deltas. The effective UMT5 comparison again returned
+1 solely for `/identity/config_sha256`. No coverage was gained or lost
+between builds.
+
+The P93 and current Rust readers validated the 101 reports and three
+paired exports. Both agreed with Python on all 69 decode profiles.
+The current reader also passed on the P104 reports. Generated GraphIR
+and checked-in Model Evidence schemas were unchanged.
+
+#### Local CI checks
+
+Each environment passed 1,130 Python tests and four additional
+generation checks. All 19 warnings matched P104 by test and normalized
+message across eight cases. Pyright passed on 49 files. Ruff lint
+and formatting, tab and production Rust unwrap/expect checks passed.
+Each build passed rustfmt, wasm32, all three Clippy configurations,
+90 CLI-feature tests, 48 no-default tests and two standalone reader
+tests. The unpacked crate passed the 48 plus two tests outside the
+checkout. These are local results. Hosted CI was not triggered.

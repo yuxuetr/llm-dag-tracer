@@ -299,17 +299,41 @@ class NativeControl:
 
   def check_graph(self, graph: GraphIR) -> None:
     """Expand actual linear calls by path and compare them to the full module tree."""
+    from transformers.models.xlstm import modeling_xlstm as native
+
     fold = graph.layer_folding
-    depth = self.model.config.num_blocks
+    cfg = self.model.config
+    depth = cfg.num_blocks
+    task = type(self.model).__name__
     if (
       graph.model.model_id != "local/xlstm-7b-native-control"
+      or graph.model.resolved_class != task
+      or graph.model.architectures != [task]
+      or graph.model.model_type != cfg.model_type
       or graph.model.source_revision is not None
       or graph.model.config_sha256 is not None
-      or any(
-        graph.model.config_sources.get(k) != v for k, v in self.report["native_kernels"].items()
-      )
+      or self.report["native_kernels"] != {k: getattr(cfg, k) for k in _KERNELS}
+      or any(graph.model.config_sources.get(k) != getattr(cfg, k) for k in _KERNELS)
     ):
       raise ValueError("invalid native xLSTM control identity")
+    # Inference captures its callables in partials. Later attribute changes need not affect them.
+    for i, block in enumerate(self.model.backbone.blocks):
+      dispatch = block.mlstm_layer.mlstm_backend._inference_fn
+      args = getattr(dispatch, "keywords", {})
+      step = args.get("mlstm_step_kernel")
+      sequence = args.get("mlstm_sequence_kernel")
+      if (
+        getattr(dispatch, "func", None) is not native.wrap_chunkwise_arbitrary_sequence_length
+        or args.get("mlstm_chunkwise_kernel") is not native.mlstm_chunkwise_native_autograd
+        or getattr(sequence, "func", None) is not native.mlstm_recurrent_sequence_native
+        or getattr(step, "func", None) is not native.mlstm_recurrent_step_native
+        or any(
+          getattr(fn, "keywords", {}).get("dtype_state") != torch.float32 for fn in (step, sequence)
+        )
+        or args.get("chunk_size") != 64
+        or args.get("autocast_kernel_dtype") != torch.bfloat16
+      ):
+        raise ValueError(f"unexpected xLSTM inference kernel at block {i}")
     lengths = {"prefill": (8, 0), "decode": (1, 13)}
     if (graph.trace.seq_len, graph.trace.cache_len) != lengths.get(graph.trace.mode):
       raise ValueError("invalid xLSTM trace lengths")

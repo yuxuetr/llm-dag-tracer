@@ -99,6 +99,13 @@ def test_positional_declarations(key):
     ("ffn_dim_divisor", 128),
     ("qkv_multipliers", [0.5, True]),
     ("architectures", ["LlamaForCausalLM"]),
+    (
+      "auto_map",
+      {
+        "AutoConfig": "configuration_openelm.OpenELMConfig",
+        "AutoModelForCausalLM": "modeling_openelm.OpenELMDecoderReplay",
+      },
+    ),
     ("model_type", "llama"),
     ("num_transformer_layers", 15),
   ],

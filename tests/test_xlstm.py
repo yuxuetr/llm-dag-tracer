@@ -142,6 +142,39 @@ def native(pair):
   return NativeControl(lock["revision"], raw)
 
 
+def test_native_binding_is_independent_of_report_labels(native):
+  graph = native.trace("decode")
+  for field, value in (
+    ("resolved_class", "Other"),
+    ("architectures", ["Other"]),
+    ("model_type", "other"),
+  ):
+    altered = graph.model_copy(update={"model": graph.model.model_copy(update={field: value})})
+    with pytest.raises(ValueError, match="identity"):
+      native.check_graph(altered)
+  bound = native.model.backbone.blocks[-1].mlstm_layer.mlstm_backend._inference_fn.keywords
+  for name in (
+    "mlstm_step_kernel",
+    "mlstm_sequence_kernel",
+    "mlstm_chunkwise_kernel",
+    "chunk_size",
+  ):
+    old, bound[name] = bound[name], None
+    with pytest.raises(ValueError, match="block 31"):
+      native.check_graph(graph)
+    bound[name] = old
+  settings = bound["mlstm_step_kernel"].keywords
+  settings["dtype_state"] = torch.bfloat16
+  with pytest.raises(ValueError, match="block 31"):
+    native.check_graph(graph)
+  settings["dtype_state"] = torch.float32
+  native.check_graph(graph)
+  native.report["native_kernels"]["step_kernel"] = "triton"
+  graph.model.config_sources["step_kernel"] = "triton"
+  with pytest.raises(ValueError, match="identity"):
+    native.check_graph(graph)
+
+
 def test_native_states_across_boundary(native):
   errors = native.compare_steps()
   assert set(errors) == {63, 64, 65}

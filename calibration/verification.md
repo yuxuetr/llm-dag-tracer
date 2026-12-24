@@ -4871,3 +4871,51 @@ failed independently.
 
 Run the T317 offline commands. Both builds passed the 265 OCR and
 verification tests and the edited files passed Ruff and Pyright.
+
+### T340 acceptance
+
+A native xLSTM graph currently accepts a different resolved class.
+Changing a callable in the last block also escapes the kernel checks,
+which only inspect names in the report. Require the declared and
+executed local task and the actual inference bindings at every block.
+Keep requested Triton kernels separate. Challenge the OpenELM custom
+mapping and repeat both direct trace requests on all six release pins
+using only their saved configs.
+
+### T340 results
+
+Trace each unedited, digest-checked pin directly with
+`trace_model(repo, mode=mode, seq_len=8, cache_len=13, enrich=False)`
+for both modes, even when the standard batch stops at configuration
+or prefill. The two modes stopped at the same point for each release
+on each build. All 24 direct attempts failed before a strict export.
+
+| Release | 5.26.0 | 5.28.0.dev0 | Separate control |
+| --- | --- | --- | --- |
+| DeepSeek-V4.1-Flash | Unmapped root | Unmapped root | Five vision, history and draft paths, plus static signatures |
+| Phi-3.5-MoE | Unsupported primary class | Unsupported primary class | Built-in class diverges at long positions |
+| DeepSeek-OCR | Unmapped root | Rejected vision config | Local OCR prompt and direct step |
+| Unlimited-SVG | Unmapped root | Rejected vision config | Local SVG prompt and direct step |
+| xLSTM-7b | Rejected chunk kernel | Rejected chunk kernel | Native substitute kernels only |
+| OpenELM-270M | Unmapped root | Unmapped root | Local full decoder and folded attention |
+
+Both builds rejected the three xLSTM choices independently. The
+requested values are `chunkwise--triton_xl_chunk`,
+`native_sequence__triton` and `triton`. The control selects
+`chunkwise--native_autograd`, `native_sequence__native` and `native`.
+The native checker now examines the bound inference functions on
+all 32 blocks, chunk size 64, BF16 autocast and FP32 recurrent state.
+Changes to the last block, substituted classes and matching false
+kernel labels in graph and report failed. The native class name
+matches the release while the requested backend remains unverified.
+
+OpenELM selects custom code through `AutoConfig` and
+`AutoModelForCausalLM`. Replacing the latter with the replay class
+or removing the mapping failed the pin check. Neither author module
+was loaded. The two offline examples matched 483 and 130 entries
+respectively and reproduced their P103 exports on both builds.
+See the [six inventories](#six-remaining-pins-by-source) for separate
+checkpoint counts.
+
+The 70 xLSTM and OpenELM tests passed in each environment. Ruff
+and both Pyright runs passed.

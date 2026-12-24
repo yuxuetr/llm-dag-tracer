@@ -6551,3 +6551,18 @@ modes. There are 41 attention positions across 254 logical layers and
 eight SDPA calls per mode. The two Granite releases disable RoPE. A
 synthetic Granite case enabled it. The graph-only path comparator
 requires the full-model owner's rotary selection for a positive result.
+
+### T383 results
+
+The two new controls returned no score at T382. On the original
+Qwen3-Next-80B-A3B-Instruct pin both builds now verify GQA at 12 of
+48 positions using one full-attention call per mode. For 16 heads the
+projection emits 16 × 2 × 256 = 8,192 values per token. Separate the
+query and gate within each head before flattening the gate to 4,096.
+
+Both builds rejected either swapped port, a different split axis, a
+changed sigmoid, addition, a broadcast gate, a flattened norm input
+and a truncated late Q weight. The broadcast control initially passed
+until the product input widths were compared. The lock uses a second
+type_as input where the checkout uses a dtype cast. Both passed 19
+selected tests, Ruff and focused Pyright.

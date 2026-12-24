@@ -11,6 +11,7 @@ HYBRID_ATTENTION_TYPES = {
   "bamba": "full_attention",
   "granitemoehybrid": "full_attention",
   "nemotron_h": "full_attention",
+  "qwen3_next": "full_attention",
   "zamba": "hybrid",
 }
 
@@ -253,6 +254,47 @@ class _Paths:
       return True
     return self.attention_output(prefix, attn, stops)
 
+  def gated_context(self, prefix: str, attn: OpNode, out: OpNode) -> OpNode | None:
+    # Each head is split independently. Both ports have identical shapes.
+    n, width = self.model.num_attention_heads, self.model.head_dim
+    if not n or not width or len(self.parents(out)) != 1:
+      return None
+    product = self.parents(out)[0]
+    if (
+      product.op != "aten.mul.Tensor"
+      or len(self.parents(product)) != 2
+      or product.inputs[0].shape != product.inputs[1].shape
+      or product.inputs[0].shape[2:] != [n * width]
+    ):
+      return None
+    context, gate = self.parents(product)
+    for op in ("aten.sigmoid.default", "aten.reshape.default"):
+      if gate.op != op or len(self.parents(gate)) != 1:
+        return None
+      if op == "aten.reshape.default" and gate.inputs[0].source_output_index != 1:
+        return None
+      gate = self.parents(gate)[0]
+    chunk = gate
+    if (
+      chunk.op != "aten.chunk.default"
+      or chunk.attrs != {"arg_1": "2", "arg_2": "-1"}
+      or [t.shape[2:] for t in chunk.outputs] != [[n, width], [n, width]]
+      or len(self.parents(chunk)) != 1
+    ):
+      return None
+    view = self.parents(chunk)[0]
+    query = self.nodes.get(attn.inputs[0].source_node_id or "")
+    if (
+      view.op != "aten.view.default"
+      or len(view.outputs) != 1
+      or view.outputs[0].shape[2:] != [n, 2 * width]
+      or self.parents(view) != [self.by_weight.get(prefix + "q_proj.weight")]
+      or query is None
+      or self.ports(query, chunk) != {0}
+    ):
+      return None
+    return context
+
   def attention_output(self, prefix: str, attn: OpNode, stops: set[str]) -> bool | None:
     if self.family == "falcon":
       out = self.falcon_linear(prefix + "dense")
@@ -260,6 +302,10 @@ class _Paths:
       out = self.by_weight.get(prefix + attention_output_name(self.family) + ".weight")
     if out is None:
       return None
+    if self.family == "qwen3_next":
+      out = self.gated_context(prefix, attn, out)
+      if out is None or out.op != "aten.reshape.default":
+        return False
     # An earlier layer's SDPA is also an ancestor of this output. Follow
     # the local context through layout changes only, stopping at the first op.
     seen = set()

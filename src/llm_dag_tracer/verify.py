@@ -1088,9 +1088,11 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     elif family == "phi":
       bias = True
     qkv_bias = cfg.qkv_bias if family == "qwen2_moe" else family == "qwen2" or bias
-    for key, heads in (("q", n), ("k", kv), ("v", kv)):
-      linear(f"{key}_proj", heads * width, h, qkv_bias)
-    if family in ("qwen3", "qwen3_moe", "dots1"):
+    q_width = 2 * width if family == "qwen3_next" else width
+    linear("q_proj", n * q_width, h, qkv_bias)
+    for key in ("k", "v"):
+      linear(f"{key}_proj", kv * width, h, qkv_bias)
+    if family in ("qwen3", "qwen3_moe", "qwen3_next", "dots1"):
       shapes["q_norm.weight"] = shapes["k_norm.weight"] = (width,)
     elif family in ("olmo2", "olmo3", "olmoe"):
       # OLMo normalizes before splitting into heads.
@@ -1324,6 +1326,19 @@ def _check_sdpa_sources(
       lfm = cfg.model_type in ("lfm2", "lfm2_moe")
       norm = f"{role}_layernorm.weight" if lfm else f"{role}_norm.weight"
       if norm not in shapes:
+        continue
+      if cfg.model_type == "qwen3_next":
+        # RMSNorm casts its weight separately. Read the input at the module
+        # boundary, including builds that also reuse it for type_as.
+        incoming = {
+          (t.source_node_id, tuple(t.shape[2:]))
+          for op in local.values()
+          if op.namespace == f"{scope}/{module}/{role}_norm"
+          for t in op.inputs
+          if t.source_node_id in local and local[t.source_node_id].namespace != op.namespace
+        }
+        if len(incoming) != 1 or next(iter(incoming))[1] != (heads, width):
+          raise ValueError(f"representative {idx}: wrong {norm} activation axes")
         continue
       axes = [
         t.shape[2:]

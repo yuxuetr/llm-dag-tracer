@@ -1167,6 +1167,76 @@ def test_hybrid_attention_owners(family, options, fold):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_qwen3_next_gated_attention(mode):
+  import torch
+  from transformers import AutoModelForCausalLM, Qwen3NextConfig
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = Qwen3NextConfig(
+    hidden_size=64,
+    intermediate_size=128,
+    vocab_size=128,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=16,
+    linear_num_key_heads=2,
+    linear_num_value_heads=4,
+    linear_key_head_dim=16,
+    linear_value_head_dim=16,
+    num_experts=4,
+    num_experts_per_tok=2,
+    moe_intermediate_size=32,
+    shared_expert_intermediate_size=32,
+    layer_types=["linear_attention", "full_attention"] * 2,
+    attention_bias=True,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  nodes = [n for n in graph.nodes if n.namespace.endswith("/self_attn")]
+  chunk = next(n for n in nodes if n.op == "aten.chunk.default")
+  ports = [t for n in nodes for t in n.inputs if t.source_node_id == chunk.id]
+  assert {t.source_output_index for t in ports} == {0, 1}
+  for t in ports:
+    saved = t.source_output_index
+    t.source_output_index = int(saved == 0)
+    with pytest.raises(ValueError, match="split"):
+      verify.attention_geometry(model, graph)
+    t.source_output_index = saved
+  chunk.attrs["arg_2"] = "2"
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  chunk.attrs["arg_2"] = "-1"
+  sigmoid = next(n for n in nodes if n.op == "aten.sigmoid.default")
+  sigmoid.op = "aten.tanh.default"
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  sigmoid.op = "aten.sigmoid.default"
+  gate = next(n for n in nodes if any(t.source_node_id == sigmoid.id for t in n.inputs))
+  axes, gate.inputs[1].shape = gate.inputs[1].shape, [1, 1, 1]
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  gate.inputs[1].shape = axes
+  gate.op = "aten.add.Tensor"
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  gate.op = "aten.mul.Tensor"
+  norm = next(n for n in graph.nodes if n.namespace.endswith("self_attn/q_norm"))
+  axes, norm.inputs[0].shape = norm.inputs[0].shape, [1, 1, 64]
+  with pytest.raises(ValueError, match="q_norm"):
+    verify.attention_geometry(model, graph)
+  norm.inputs[0].shape = axes
+  assert verify.attention_geometry(model, graph) == "gqa"
+  attn = model.model.layers[3].self_attn
+  attn.q_proj.weight = torch.nn.Parameter(attn.q_proj.weight[:64])
+  with pytest.raises(ValueError, match="layer 3.*q_proj"):
+    verify.attention_geometry(model, graph)
+
+
 def test_hybrid_attention_without_sdpa_is_unscored():
   import torch
   from transformers import AutoModelForCausalLM, Lfm2Config

@@ -2,9 +2,12 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-Continue [P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
-with **T325**. Verify new architectures from papers, first-party code
-and model repositories even when Transformers has no built-in mapping.
+[P94–P103](#p94--verify-deepseek-v41-flash-from-official-sources)
+are complete (**22/22**). The [T325 qualification](calibration/verification.md#t325-results)
+retains **69/75** strict public passes. Six additional inventories have
+separate evidence. All 179 original paths retain partial compute coverage.
+Verify new architectures from papers, first-party code and model
+repositories even when Transformers has no built-in mapping.
 
 | Order | Priority | Tasks | Deliverable |
 | --- | --- | --- | --- |
@@ -1509,9 +1512,9 @@ next independent task if an input is unavailable. Leave blocked work open.
 
 ## P103 — Qualify new architectures and preserve strict results
 
-**Progress** — **0/1 engine tasks complete** (T325). **Release verification**
+**Progress** — **1/1 engine tasks complete** (T325). **Release verification**
 
-- [ ] **T325** *(TODO)* T304–T324. Run the [CI checks](.github/workflows/ci.yml), [two batches](calibration/verification.md#p73-generative-cohort), [mutation gates](calibration/verification.md#p82-expansion-mutation-gate) and [reader checks](calibration/verification.md#model-evidence-v1-conformance) with the lock and local Transformers checkout. Compare against P93, record drift, failure stages and per-source coverage for all six pins. Review class equivalence and any public contract changes independently. No merge, push, tag or release.
+- [x] **T325** *(DONE)* T304–T324. Run the [CI checks](.github/workflows/ci.yml), [two batches](calibration/verification.md#p73-generative-cohort), [mutation gates](calibration/verification.md#p82-expansion-mutation-gate) and [reader checks](calibration/verification.md#model-evidence-v1-conformance) with the lock and local Transformers checkout. Compare against P93, record drift, failure stages and per-source coverage for all six pins. Review class equivalence and any public contract changes independently. No merge, push, tag or release. — Both builds passed 985 Python tests. The same 69/75 strict successes and all 101 P93 reports were preserved. Both reader versions accepted 121 documents per build. The six remaining pins have separate evidence. See [T325](calibration/verification.md#t325-results).
 
 Preserve the original **69/75** strict cohort and gated exclusion for
 comparison. A new pass needs captured identity, exact class, prefill 8,

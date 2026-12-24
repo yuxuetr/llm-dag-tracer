@@ -5412,3 +5412,18 @@ Verified 340 Qwen2, 196 Qwen3, 252 Qwen3 MoE and 158 Llama labels.
 The running total is 2,115/2,770, with 655 unknown. The config and
 cohort suites passed 289 tests per build, then the 24 focused tests,
 Ruff and Pyright passed on the final change.
+
+### T351 results
+
+Both builds previously left V2/V3 labels unscored and allowed an
+inconsistent V3.2 schedule. Small eager forwards show full causal masks
+on both sides of the dense-to-MoE transition for V2 and V3, even with
+injected sliding-window options. The V3.2 control requires the official
+indexer and rejects its removal. Its 61 indexed positions remain distinct.
+
+Repeated T349 with 60 full labels followed by one sliding label in the
+metadata of both DeepSeek-V3 graphs. On both builds the cohort rejects
+the exported report at layer 60. Clean and parameter controls still
+behave as in T349. The full-model replay verifies 87 V2 and 122 V3 labels,
+bringing the total to 2,324/2,770. Both builds passed 64 targeted tests,
+Ruff and Pyright.

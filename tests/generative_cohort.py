@@ -273,7 +273,13 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
       or type(getattr(block, "linear_attn", None)).__name__ == "Qwen3NextGatedDeltaNet"
     ):
       expected = "linear_attention"
-    elif kind == "DeepseekV32Attention" and hasattr(attn, "indexer"):
+    elif attn is not None and kind in ("DeepseekV2Attention", "DeepseekV3Attention"):
+      if not attn.is_causal or hasattr(attn, "indexer"):
+        raise ValueError(f"layer {i}: inconsistent MLA attention")
+      expected = "full_attention"
+    elif attn is not None and kind == "DeepseekV32Attention":
+      if type(getattr(attn, "indexer", None)).__name__ != "DeepseekV32Indexer":
+        raise ValueError(f"layer {i}: missing MLA indexer")
       expected = "indexed_attention"
     if i != row["index"] or (expected is not None and expected != label):
       raise ValueError(f"layer {i}: expected {expected}, observed {label}")

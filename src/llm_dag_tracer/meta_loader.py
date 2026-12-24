@@ -1354,7 +1354,7 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
 
 
 _UNIFORM_WINDOW_FAMILIES = ("mistral", "mixtral", "phi3", "starcoder2", "qwen3_moe")
-_FULL_ATTENTION_FAMILIES = ("llama",)
+_FULL_ATTENTION_FAMILIES = ("llama", "deepseek_v2", "deepseek_v3")
 
 
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
@@ -1367,6 +1367,8 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     return "linear_attention_layer0" if idx == 0 else "linear_attention"
   if model_type in _FULL_ATTENTION_FAMILIES:
     return "full_attention"
+  if model_type == "deepseek_v32":
+    return "indexed_attention"
   if model_type in ("qwen2", "qwen3"):
     # The decoder dispatches per layer. A sliding layer needs an effective window.
     kind = config.layer_types[idx]
@@ -1635,7 +1637,8 @@ def plan_layer_folding(
     # override the observed per-layer label in the evidence export.
     if (
       schedule is not None
-      and config.model_type in (*_UNIFORM_WINDOW_FAMILIES, *_FULL_ATTENTION_FAMILIES, "rwkv")
+      and config.model_type
+      in (*_UNIFORM_WINDOW_FAMILIES, *_FULL_ATTENTION_FAMILIES, "deepseek_v32", "rwkv")
       and (
         not isinstance(schedule, (list, tuple))
         or any(label != _layer_attn_kind(config, i) for i, label in enumerate(schedule))

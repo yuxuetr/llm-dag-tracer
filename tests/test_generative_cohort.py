@@ -978,6 +978,66 @@ def test_qwen_and_llama_mask_dispatch(family, enabled, window):
   check_causal_masks(cfg, [active if family == "qwen3_moe" else None, active])
 
 
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
+def test_deepseek_mask_dispatch_is_independent_of_sparse_ffn(family):
+  import torch
+  from generative_cohort import layer_semantics
+  from transformers import AutoConfig, AutoModel
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  indexed = family == "deepseek_v32"
+  options = {"index_head_dim": 8, "index_n_heads": 2, "index_topk": 2} if indexed else {}
+  cfg = AutoConfig.for_model(
+    family,
+    vocab_size=64,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    num_hidden_layers=2,
+    intermediate_size=64,
+    kv_lora_rank=8,
+    q_lora_rank=16,
+    qk_nope_head_dim=4,
+    qk_rope_head_dim=4,
+    v_head_dim=8,
+    n_routed_experts=4,
+    n_shared_experts=1,
+    num_experts_per_tok=2,
+    n_group=2,
+    topk_group=1,
+    moe_intermediate_size=16,
+    first_k_dense_replace=1,
+    **options,
+  )
+  with torch.device("meta"):
+    layers = AutoModel.from_config(cfg).layers
+  assert [hasattr(b.mlp, "experts") for b in layers] == [False, True]
+  if not indexed:
+    check_causal_masks(cfg, [None, None])
+    cfg.use_sliding_window = True
+    cfg.sliding_window = 3
+    cfg.max_window_layers = 1
+    check_causal_masks(cfg, [None, None])
+  expected = "indexed_attention" if indexed else "full_attention"
+  rows = [{"type": expected, "index": i} for i in range(2)]
+  assert layer_semantics(layers, rows)["verified"] == 2
+  rows[1]["type"] = "full_attention" if indexed else "indexed_attention"
+  with pytest.raises(ValueError, match="layer 1"):
+    layer_semantics(layers, rows)
+  rows[1]["type"] = expected
+  if indexed:
+    layers[1].self_attn.indexer = None
+  else:
+    layers[1].self_attn.is_causal = False
+  with pytest.raises(ValueError, match="layer 1"):
+    layer_semantics(layers, rows)
+  cfg.layer_types = [expected, "sliding_attention"]
+  for folded in (False, True):
+    with pytest.raises(ValueError, match="layer_types"):
+      plan_layer_folding(cfg, folded)
+
+
 @pytest.mark.parametrize("family", ["qwen2", "qwen3"])
 def test_qwen_sliding_label_requires_a_window(family):
   from transformers import AutoConfig

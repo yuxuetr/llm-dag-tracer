@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**14/25 tasks complete** (T346–T370). Check ownership and reject
+**15/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1694,7 +1694,7 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P119 — Cross-check six unresolved releases
 
-**Progress** — **1/7 engine tasks complete** (T359–T365). **P0**
+**Progress** — **2/7 engine tasks complete** (T359–T365). **P0**
 
 Use the [pinned implementation sources and test conditions](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
 This work can begin from T345 independently of additional header acquisition.
@@ -1702,7 +1702,7 @@ Keep source inspection, local controls and native execution separate.
 Do not add serving frameworks to the core or execute remote model code.
 
 - [x] **T359** *(DONE)* T345. Verify OpenELM-270M against MLX-LM and llama.cpp. Reconcile all 16 variable-width layers, QKV packing, Q/K norms, shared output and cache growth with the Apple pin. Test source drift, late head changes and duplicate storage. — All 16 layers and both cache conventions checked against pinned source and CPU controls. External execution remains unknown. [T359](calibration/verification.md#t359-results).
-- [ ] **T360** *(TODO)* T359. Compare DeepSeek-V4.1-Flash with vLLM, SGLang, MLX-LM and MLX-VLM. Trace the parent class rewrite, nested config precedence, KV and index sources, Engram, visual insertion and DSpark capture boundaries. Flag substituted sources and unexecuted kernels.
+- [x] **T360** *(DONE)* T359. Compare DeepSeek-V4.1-Flash with vLLM, SGLang, MLX-LM and MLX-VLM. Trace the parent class rewrite, nested config precedence, KV and index sources, Engram, visual insertion and DSpark capture boundaries. Flag substituted sources and unexecuted kernels. — Compared four implementation paths and verified the pre-block taps. MLX-LM rejects the release's Engram settings. [T360](calibration/verification.md#t360-results).
 - [ ] **T361** *(TODO)* T359. Compare Phi-3.5-MoE-instruct SparseMixer and LongRoPE with vLLM, SGLang and MLX-LM. Test lengths 4,096, 4,097, 4,098 and 131,072, cached steps and mixed batches. Retain per-runtime disagreements and the original class spelling.
 - [ ] **T362** *(TODO)* T359. Cross-check DeepSeek-OCR with author code, vLLM, SGLang and MLX-VLM. Verify fusion, crop order, row markers, separator and insertion on global and tiled prompts. Reject OCR2 and same-size reordered views.
 - [ ] **T363** *(TODO)* T362. Audit Baidu's Unlimited-SVG recipe against its exact vLLM registry and processor. Separate patched 2,048-pixel preprocessing, 1,057 visual positions and primary class resolution. Reject OCR fallback as proof of SVG identity.

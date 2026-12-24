@@ -1354,7 +1354,19 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
 
 
 _UNIFORM_WINDOW_FAMILIES = ("mistral", "mixtral", "phi3", "starcoder2", "qwen3_moe")
-_FULL_ATTENTION_FAMILIES = ("llama", "deepseek_v2", "deepseek_v3")
+_FULL_ATTENTION_FAMILIES = (
+  "llama",
+  "deepseek_v2",
+  "deepseek_v3",
+  "granite",
+  "granitemoe",
+  "olmo",
+  "olmo2",
+  "olmoe",
+  "falcon",
+  "nemotron",
+  "phi",
+)
 
 
 def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:

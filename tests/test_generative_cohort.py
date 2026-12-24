@@ -1169,20 +1169,25 @@ def check_causal_masks(cfg, windows):
   from llm_dag_tracer.meta_loader import plan_layer_folding
 
   model = AutoModel.from_config(cfg, attn_implementation="eager").eval()
+  falcon = cfg.model_type == "falcon"
+  blocks = model.h if falcon else model.layers
   masks = []
 
   def record(module, args, kwargs):
-    masks.append(kwargs["attention_mask"][0, 0] == 0)
+    # Falcon can add a positive ALiBi bias to every reachable position.
+    masks.append(kwargs["attention_mask"][0] >= 0)
 
-  for block in model.layers:
-    block.self_attn.register_forward_pre_hook(record, with_kwargs=True)
+  for block in blocks:
+    attention = block.self_attention if falcon else block.self_attn
+    attention.register_forward_pre_hook(record, with_kwargs=True)
   with torch.no_grad():
     model(torch.tensor([[1, 2, 3, 4, 5, 6]]), use_cache=False)
   positions = torch.arange(6)
   distance = positions[:, None] - positions
   labels = []
   for mask, window in zip(masks, windows, strict=True):
-    assert torch.equal(mask, (distance >= 0) & (distance < (window or 6)))
+    expected = (distance >= 0) & (distance < (window or 6))
+    assert torch.equal(mask, expected.expand_as(mask))
     labels.append("sliding_attention" if window else "full_attention")
   rows = [{"index": i, "type": label} for i, label in enumerate(labels)]
   for fold in (True, False):
@@ -1190,11 +1195,56 @@ def check_causal_masks(cfg, windows):
     for group in plan.mappings:
       for i in group.original_layer_indices:
         assert group.archetype.split("|")[0] == labels[i]
-  assert layer_semantics(model.layers, rows)["verified"] == len(rows)
+  assert layer_semantics(blocks, rows)["verified"] == len(rows)
   for wrong in (None, "full_attention" if windows[-1] else "sliding_attention"):
     rows[-1]["type"] = wrong
     with pytest.raises(ValueError, match=f"layer {len(rows) - 1}"):
-      layer_semantics(model.layers, rows)
+      layer_semantics(blocks, rows)
+  return blocks
+
+
+@pytest.mark.parametrize(
+  "family", ["granite", "granitemoe", "olmo", "olmo2", "olmoe", "falcon", "nemotron", "phi"]
+)
+@pytest.mark.parametrize("extra", [False, True])
+def test_fixed_causal_mask_ignores_foreign_flags(family, extra):
+  from generative_cohort import layer_semantics
+  from transformers import AutoConfig
+
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  options = {}
+  if family == "falcon":
+    options.update(new_decoder_architecture=True, num_kv_heads=2, alibi=extra)
+  elif family == "nemotron":
+    options["num_key_value_heads"] = 2
+  elif family in ("olmoe", "granitemoe"):
+    options.update(num_experts_per_tok=2)
+    options["num_experts" if family == "olmoe" else "num_local_experts"] = 4
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    intermediate_size=64,
+    vocab_size=64,
+    num_hidden_layers=2,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  if extra:
+    cfg.use_sliding_window = True
+    cfg.sliding_window = 3
+    cfg.max_window_layers = 1
+  blocks = check_causal_masks(cfg, [None, None])
+  last = blocks[1].self_attention if family == "falcon" else blocks[1].self_attn
+  last.is_causal = False
+  with pytest.raises(ValueError, match="layer 1"):
+    layer_semantics(blocks, [{"index": i, "type": "full_attention"} for i in range(2)])
+  cfg.layer_types = ["full_attention", "sliding_attention"]
+  for fold in (False, True):
+    with pytest.raises(ValueError, match="layer_types"):
+      plan_layer_folding(cfg, fold)
 
 
 @pytest.mark.parametrize("family", ["qwen2", "qwen3", "qwen3_moe", "llama"])

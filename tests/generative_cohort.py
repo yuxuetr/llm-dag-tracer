@@ -316,6 +316,8 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
     observed += int(bool(label))
     expected = None
     attn = getattr(block, "self_attn", None)
+    if type(block).__name__ == "FalconDecoderLayer":
+      attn = block.self_attention
     kind = type(attn).__name__
     mixer = type(getattr(block, "mixer", None)).__name__
     if attn is not None and kind in (
@@ -341,6 +343,20 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
         raise ValueError(f"layer {i}: inconsistent mask selector")
     elif attn is not None and kind == "Olmo3Attention":
       expected = attn.attention_type
+    elif attn is not None and kind in (
+      "GraniteAttention",
+      "GraniteMoeAttention",
+      "OlmoAttention",
+      "Olmo2Attention",
+      "OlmoeAttention",
+      "FalconAttention",
+      "NemotronAttention",
+      "PhiAttention",
+    ):
+      # The fixed decoder mask is separate from DynamicCache retention.
+      if not attn.is_causal:
+        raise ValueError(f"layer {i}: expected causal attention")
+      expected = "full_attention"
     elif (
       kind
       in (

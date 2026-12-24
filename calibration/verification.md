@@ -6094,3 +6094,26 @@ conflicting list on a decoder that constructs just one causal mask.
    geometry. Run the warning guard, Ruff and focused Pyright. Keep the
    75 public inputs, the gated exclusion and the separate field, layer
    and geometry denominators. No protocol changes or new dependencies.
+
+### T371 results
+
+Both builds initially failed 16 CPU controls. Eight had no independent
+score. The other eight mislabeled the second layer when an extra
+`use_sliding_window=True`, `sliding_window=3` and `max_window_layers=1`
+were present. All eight eager decoders used full causal masks on six
+tokens without cache. Falcon's ALiBi changes the allowed scores while
+preserving reachability. Tested all heads in the supplied masks, both
+folding modes, missing and replaced labels, loss of causality and
+conflicting lists. The release replay verified 324 more original labels
+and rejected 2,648 changes and 2,648 removals per build.
+
+This label describes the mask selector. Cache retention has its own
+evidence. With an explicit `DynamicCache(config=cfg)` and six tokens,
+then one more, all eight unmodified small controls held six then seven
+keys per layer. Injecting the three-token window without a layer list
+left two keys in both layers after prefill. Seven retained two after the
+step. In the synthetic Falcon ALiBi control the official decode failed
+combining widths three and seven on both builds. None of the ten real
+pins uses this injected window. No FlashAttention behavior was inferred
+from the CPU controls. Each build passed 317 cohort and configuration
+tests plus focused Pyright. Ruff passed.

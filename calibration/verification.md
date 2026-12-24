@@ -5427,3 +5427,26 @@ the exported report at layer 60. Clean and parameter controls still
 behave as in T349. The full-model replay verifies 87 V2 and 122 V3 labels,
 bringing the total to 2,324/2,770. Both builds passed 64 targeted tests,
 Ruff and Pyright.
+
+### T352 results
+
+Run `verify.bind_layer_rows(doc, [prefill, decode])` on a validated
+single-stack causal report, then `layer_structure` on each graph and
+`generative_cohort.layer_semantics` on the full official stack. The cohort
+now requires all three checks. The first verifies agreement with the two
+source graphs and their identity, profile and folding metadata. The others
+compare structure and supported semantics against independent modules.
+
+Replayed 69 original P112 report/graph pairs on each build. Both modes
+matched. At each of the 2,770 logical positions, changed the stack, index,
+representative or label, then separately removed the label. All 13,850
+report-only changes per build were detected, including the last DeepSeek-V3
+representative. Both folded and unfolded tests reject duplicate modes,
+profile changes, graph substitutions and wrong source digests.
+
+Independent semantic checks caught changed and missing labels at 2,324
+positions each (83.9%, previously 42.2%). The other 446 remain unknown.
+The unresolved counts are Granite 80, OLMo2 72, Dots1 62, Falcon 60,
+SmolLM3 36, Nemotron 32, Qwen2 MoE 24, Granite MoE 24, Phi 24, OLMo 16
+and OLMoE 16. Raw configuration coverage was not rescored. Both builds
+passed 276 verification and cohort tests, Ruff and Pyright.

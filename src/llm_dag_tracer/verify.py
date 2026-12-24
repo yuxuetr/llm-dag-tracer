@@ -17,6 +17,7 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConf
 from llm_dag_tracer import arithmetic
 from llm_dag_tracer.schema import (
   GraphIR,
+  _mapping_token_prefix,
   check_config_scalars,
   declared_label_count,
   granite_routing_disabled,
@@ -749,6 +750,63 @@ def _compare_inventory(
     "buffer_bytes": sum(tensors[k].nbytes for k in buffers) if complete else None,
     "quant_aux_bytes": sum(tensors[k].nbytes for k in aux) if complete else None,
   }
+
+
+def bind_layer_rows(doc: dict, graphs: list[GraphIR]) -> None:
+  """Bind a validated single-stack text report to both original causal graphs."""
+  (item,) = doc["components"]
+  profiles = {t["mode"]: t for t in item["traces"]}
+  if (
+    len(item["traces"]) != 2
+    or profiles.keys() != {"prefill", "decode"}
+    or sorted(g.trace.mode for g in graphs) != ["decode", "prefill"]
+  ):
+    raise ValueError("expected one prefill and one decode mode")
+  first, second = graphs
+  model, folding = first.model, first.layer_folding
+  if model != second.model or folding != second.layer_folding:
+    raise ValueError("model or layer mapping differs between modes")
+  if item["id"] != "text" or model.component != "text":
+    raise ValueError("expected a text stack")
+  for key in ("model_type", "resolved_class"):
+    if item.get(key) != getattr(model, key):
+      raise ValueError(f"wrong layer component {key}")
+  for key in ("model_id", "source_revision", "config_sha256"):
+    if doc["identity"].get(key) != getattr(model, key):
+      raise ValueError(f"wrong layer source {key}")
+  for graph in graphs:
+    trace = graph.trace
+    if profiles[trace.mode].get("folded") is not folding.folded:
+      raise ValueError(f"wrong {trace.mode} folded flag")
+    for key in ("batch_size", "seq_len", "cache_len"):
+      actual = profiles[trace.mode].get(key)
+      if type(actual) is not int or actual != getattr(trace, key):
+        raise ValueError(f"wrong {trace.mode} {key}")
+
+  rows = item["layers"]
+  labels = model.layer_types
+  if not rows or len(rows) != folding.original_num_layers or (labels and len(labels) != len(rows)):
+    raise ValueError("inconsistent layer count")
+  seen = set()
+  for group in folding.mappings:
+    prefix, _, suffix = group.archetype.partition("|")
+    explicit = _mapping_token_prefix(group.archetype) is not None
+    for i in group.original_layer_indices:
+      if not 0 <= i < len(rows) or i in seen:
+        raise ValueError(f"invalid layer mapping at {i}")
+      seen.add(i)
+      kind = suffix if explicit else (labels[i] if labels else prefix)
+      expected = {"stack": prefix if explicit else "layers", "index": i, "type": kind}
+      if folding.folded:
+        expected["representative"] = group.traced_layer_idx
+      elif "representative" in rows[i]:
+        raise ValueError(f"layer {i}: unexpected representative")
+      for key, value in expected.items():
+        actual = rows[i].get(key)
+        if type(actual) is not type(value) or actual != value:
+          raise ValueError(f"layer {i}: wrong {key}, expected {value}, observed {actual}")
+  if len(seen) != len(rows):
+    raise ValueError("incomplete layer mapping")
 
 
 def layer_structure(model, graph: GraphIR) -> dict:

@@ -915,6 +915,81 @@ def test_full_layer_structure_and_late_mutations(family, folded):
     verify.layer_structure(model, graph)
 
 
+@pytest.mark.parametrize("folded", [False, True])
+def test_report_layers_must_match_both_source_graphs(folded):
+  from transformers import Qwen2Config
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = Qwen2Config(
+    hidden_size=32,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    vocab_size=64,
+  )
+  graphs = [
+    trace_model(cfg, mode=mode, seq_len=4, cache_len=4, fold_layers=folded, enrich=False)
+    for mode in ("prefill", "decode")
+  ]
+  rows = [{"stack": "layers", "index": i, "type": "full_attention"} for i in range(4)]
+  if folded:
+    for row in rows:
+      row["representative"] = 0
+  identity = graphs[0].model.model_dump(include={"model_id", "config_sha256", "source_revision"})
+  profiles = [dict(g.trace.model_dump(), folded=g.layer_folding.folded) for g in graphs]
+  item = {
+    "id": "text",
+    "layers": rows,
+    "traces": profiles,
+    "model_type": "qwen2",
+    "resolved_class": "Qwen2ForCausalLM",
+  }
+  doc = {"identity": identity, "components": [item]}
+  verify.bind_layer_rows(doc, graphs[::-1])
+  original = rows[-1].copy()
+  for key, value in (
+    ("stack", "blocks"),
+    ("index", 2),
+    ("type", "sliding_attention"),
+    ("representative", 1),
+    ("representative", False),
+  ):
+    rows[-1][key] = value
+    with pytest.raises(ValueError, match=f"layer 3.*{key}"):
+      verify.bind_layer_rows(doc, graphs)
+    rows[-1] = original.copy()
+  for key in original:
+    del rows[-1][key]
+    with pytest.raises(ValueError, match=f"layer 3.*{key}"):
+      verify.bind_layer_rows(doc, graphs)
+    rows[-1] = original.copy()
+  for broken in (graphs[:1], [graphs[1], graphs[1]]):
+    with pytest.raises(ValueError, match="mode"):
+      verify.bind_layer_rows(doc, broken)
+  profiles[1]["cache_len"] += 1
+  with pytest.raises(ValueError, match="cache_len"):
+    verify.bind_layer_rows(doc, graphs)
+  profiles[1]["cache_len"] -= 1
+  profiles[0]["folded"] = not folded
+  with pytest.raises(ValueError, match="folded"):
+    verify.bind_layer_rows(doc, graphs)
+  profiles[0]["folded"] = folded
+  identity["config_sha256"] = "a" * 64
+  with pytest.raises(ValueError, match="config_sha256"):
+    verify.bind_layer_rows(doc, graphs)
+  identity["config_sha256"] = graphs[0].model.config_sha256
+  for graph in graphs:
+    graph.model.layer_types[-1] = "sliding_attention"
+    with pytest.raises(ValueError, match="layer|mode"):
+      verify.bind_layer_rows(doc, graphs)
+    graph.model.layer_types[-1] = "full_attention"
+  graphs[1].model.source_revision = "b" * 40
+  with pytest.raises(ValueError, match="revision|mode"):
+    verify.bind_layer_rows(doc, graphs)
+
+
 def check_causal_masks(cfg, windows):
   import torch
   from generative_cohort import layer_semantics

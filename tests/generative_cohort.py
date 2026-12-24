@@ -17,7 +17,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
-from llm_dag_tracer.verify import evaluate, layer_structure, verify_sources
+from llm_dag_tracer.verify import bind_layer_rows, evaluate, layer_structure, verify_sources
 
 
 def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> list[dict]:
@@ -433,9 +433,11 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       with torch.device("meta"):
         model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
         model.tie_weights()
-      (item,) = json.loads(data)["components"]
+      doc = json.loads(data)
+      (item,) = doc["components"]
       check_inventory(model, item)
       row["stage"] = "layer_structure"
+      bind_layer_rows(doc, traces)
       first, second = (layer_structure(model, graph) for graph in traces)
       if first != second:
         raise ValueError("prefill and decode layer structure differs")

@@ -4061,3 +4061,137 @@ matched P93. Python and Rust readers agreed on all 69 captured
 decode profiles. No public fields changed. The remaining 658 candidate
 nodes cover 208,268,224 output elements on 64 paths, excluding opaque
 kernels. All 179 traces retain partial coverage.
+
+## P103 Integrated verification
+
+### T325 design
+
+Compare the completed P94–P102 work to P93 at `fcc5af8`. Use the
+frozen environment and the local Transformers checkout in separate
+processes with independent Cargo targets. Run the offline CI commands,
+both cohorts, mutation gates, paired headers, component controls,
+reader comparisons and inter-build drift checks. Bind each additional
+result to its source and scope. Check class and backend equivalence
+before considering any change to strict eligibility. Review public
+fields independently of the Python arithmetic and scoring diagnostics.
+
+Require the same P93 identities, modes, failure stages and denominator.
+Expect the new per-source breakdown in the mutation scores and the
+linear bias changes in the conformance diagnostic. Compare the remaining
+keys and all original reports exactly. A different observation must be
+explained before closing the plan. No publication is part of this run.
+
+### T325 results
+
+On 2026-12-24 the local qualification ran with Python 3.12.9 and
+PyTorch 2.15.0. The lock used Transformers 5.26.0. The second process
+loaded 5.28.0.dev0 from the clean local checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. The [CI](../.github/workflows/ci.yml)
+checks ran locally with the [offline conformance](#model-evidence-v1-conformance),
+[batches](#p73-generative-cohort), [mutation gates](#p82-expansion-mutation-gate)
+and [operator comparison](#t323-results). The lock check covered 68
+packages after refreshing the editable project metadata. No online
+snapshot refresh, weight payload or downloaded implementation was used.
+
+| Gate | Locked | Local checkout |
+| --- | ---: | ---: |
+| Python tests passed | 985 | 985 |
+| Additional generation component checks passed | 4 | 4 |
+| Reviewed warnings across eight tests | 19 | 19 |
+| Pyright files without errors or warnings | 47 | 47 |
+| Rust tests without default features | 48 | 48 |
+| Rust tests with CLI features | 88 | 88 |
+| Standalone reader tests | 2 | 2 |
+| Extracted crate tests plus reader tests | 48 + 2 | 48 + 2 |
+| Byte-identical P93 reports | 101/101 | 101/101 |
+| Original traces with partial compute coverage | 179/179 | 179/179 |
+
+Ruff lint and formatting passed on 71 files. Rustfmt, all three Clippy
+configurations, wasm32, tab and production unwrap/expect checks passed.
+After sorting the tensor attribute names, every warning matched the
+P93 message and originating test. No filters changed.
+
+Both batch commands exited 1. The first retained 15/19 public passes
+and one gated skip for Llama-3.1-8B-Instruct. The second retained 54/56.
+The combined strict result is **69/75**. Each success has captured
+identity, exact class, eight-token prefill, one token after 13 cached
+tokens and an independent full official parameter inventory. The 25
+earlier generative inputs have different scopes. They are outside this
+denominator. All batch rows, including failures, match P93 within
+each build.
+
+#### Six remaining pins by source
+
+Each release revision and raw config digest matched the original
+manifests. The table separates storage metadata from execution.
+Header entries include auxiliary tensors where applicable. The
+parameter column counts unique logical elements. The two OCR-family
+inventories were checked independently. The stage pair gives the
+lock first and the checkout second.
+
+| Pin | Strict stage | Matched header entries | Parameters | Execution and class review |
+| --- | --- | ---: | ---: | --- |
+| [DeepSeek-V4.1-Flash](#t311-v41-flash-physical-and-logical-inventories) | mapping / mapping | 96,085 | 763,205,315,794 | All 64 inference arguments matched the model config. The 48 shards include packed experts and scales. Five local vision, history and DSpark paths leave the declared DeepseekV41ForCausalLM parent and its kernels unverified. |
+| [Phi-3.5-MoE-instruct](#t314-results) | replay / replay | 1,957 | 41,873,153,344 | The 17-shard inventory matches after unpacking expert banks. The release selects PhiMoEForCausalLM. The built-in PhimoeForCausalLM uses short factors at length 4,097 where the author code selects long ones. Relabeling changes the config digest. |
+| [DeepSeek-OCR](#t317-results) | mapping / official_config | 2,710 | 3,336,106,240 | The pinned DeepseekOCRForCausalLM declaration and local ParentReplay differ. The local 277-token image prompt and direct decode matched 12 of 17 declarations with five unknowns. |
+| [Unlimited-SVG](#t317-results) | mapping / official_config | 2,710 | 3,336,106,240 | UnlimitedSVGForCausalLM is primary even though OCR appears second. The local 1,061-token image prompt and decode also matched 12 of 17 with five unknowns. The source build rejected the vision subconfig for both releases. |
+| [xLSTM-7b](#t319-results) | official_config / official_config | 483 | 6,865,424,896 | The task name matches xLSTMForCausalLM. The control replaces three requested Triton kernels and uses local identity. The native fixed state is 134,480,896 bytes. |
+| [OpenELM-270M](#t321-results) | mapping / mapping | 130 | 271,527,168 | The local decoder reproduces the 16-layer schedule and both cache paths. Its native report has no resolved OpenELMForCausalLM class or captured config identity. |
+
+The pinned [V4.1 component checks](#t310-offline-v41-component-evidence)
+and OCR/SVG graph documents carry release metadata. Their executed
+classes remain local. The Phi built-in control uses its own digest.
+xLSTM and OpenELM have weak local identities. None of these results
+establishes equivalence to the original request. The separate ten
+control documents contain 19 partial traces. Their counts do not
+enter the 101 reports or the 179 paths above.
+
+#### Drift and reader compatibility
+
+The two [mutation outputs](#t322-results) matched P101 byte for byte.
+Removing the new coverage breakdown reproduced P93. All 1,059 comparable
+positions became mismatches when changed and unknown when removed.
+The 603 gaps and four independently proven inactive positions remain
+visible. Both builds detected 69 conflicting rotary bases, 110 swapped
+attention fields, 182 substitutions preserving total width and 13
+reordered schedules.
+
+The 31-path conformance diagnostic gained 113 counted rows, 3,180,203
+traced and 55,419,563 expanded bias additions in each environment.
+Every other pre-existing conformance measure matched P93. Running
+the T322 and current packages on fresh captures reproduced both
+[T324 totals](#t324-results). All seven cached snapshots and the
+original paired Qwen2.5 report also matched P93.
+
+Across builds the same ten original measurement differences remain
+on BART, BLOOM, GPT-Neo and Qwen4. The eight batch differences are
+activation byte counts on DeepSeek-V3.2 and Nemotron Nano. The two
+cached differences are Qwen4 activation counts. The separate effective
+UMT5 comparison again exited 1 solely on `/identity/config_sha256`.
+No fields, components or modes were gained or lost.
+
+The generated GraphIR JSON schema matched P93 in each environment.
+The Model Evidence schema file also matched byte for byte. The
+existing rotary settings map now preserves both LongRoPE magnitudes.
+Phi expert geometry and the E8M0 dtype mapping use existing fields.
+The arithmetic and mutation reports are separate Python diagnostics.
+No public version changed.
+
+For an independent reader check, extract `rust` from `fcc5af8` with
+`git archive`, use the same Cargo dependency lock and build the
+`read_evidence` example with no default features in a separate target.
+Both old and current Rust readers accepted 121 documents per build
+with `--validate-only`. These comprise the 101 original and batch
+reports, seven cached snapshots, three paired native reports and
+ten control documents. Both readers agreed with the Python decode
+reader on all 69 captured profiles. The current readers also accepted
+the previous reports and retained the negative controls.
+
+An isolated wheel run used an empty Hub cache and rejected Python
+DNS and socket connections. It reproduced the five local or native
+control summaries and seven documents, the V4.1 checkpoint inventory
+and three Phi boundary documents from the previous phases. Across
+builds, removing only the Transformers version from provenance gave
+identical results for all ten control documents and all three paired
+documents. The checks exercise selected metadata, local graphs and
+synthetic CPU examples. They do not test learned values or GPU kernels.

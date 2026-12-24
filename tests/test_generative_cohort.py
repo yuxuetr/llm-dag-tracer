@@ -394,6 +394,58 @@ def test_expansion_scoring_binds_snapshot_and_requires_text_only(tmp_path, monke
     mutations.score(None, tmp_path)
 
 
+def test_granite_shared_inventory_without_routing():
+  import torch
+  from generative_cohort import check_inventory
+  from transformers import GraniteMoeHybridConfig, GraniteMoeHybridForCausalLM
+
+  with torch.device("meta"):
+    model = GraniteMoeHybridForCausalLM(
+      GraniteMoeHybridConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=48,
+        shared_intermediate_size=80,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        layer_types=["full_attention"] * 2,
+        num_local_experts=0,
+        num_experts_per_tok=0,
+        mamba_n_heads=4,
+        position_embedding_type="nope",
+        tie_word_embeddings=True,
+      )
+    )
+    model.tie_weights()
+  total = sum(p.numel() for p in model.parameters())
+  arch = {"intermediate_size": 80, "shared_intermediate_size": 80, "num_shared_experts": 1}
+  item = {
+    "resolved_class": "GraniteMoeHybridForCausalLM",
+    "architecture": arch,
+    "parameters": {
+      "unique": total,
+      "active_incl_embedding": total,
+      "active_excl_embedding": total - 64 * 32,
+      "tie_word_embeddings": True,
+      "breakdown": {"moe_routed": 0, "moe_shared": 2 * 3 * 32 * 80, "router": 0},
+    },
+  }
+  check_inventory(model, item)
+  for key, value in (
+    ("shared_intermediate_size", 48),
+    ("num_shared_experts", 2),
+    ("moe_intermediate_size", 48),
+    ("intermediate_size", 48),
+  ):
+    with pytest.raises(ValueError, match=key):
+      check_inventory(model, {**item, "architecture": {**arch, key: value}})
+  output = model.get_submodule("model.layers.1.shared_mlp.output_linear")
+  output.weight = torch.nn.Parameter(output.get_parameter("weight").T)
+  with pytest.raises(ValueError, match="layers.1.shared_mlp"):
+    check_inventory(model, item)
+
+
 def test_inventory_rejects_adjustment_inputs_and_phantom_experts():
   import torch
   from generative_cohort import check_inventory

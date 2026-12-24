@@ -832,6 +832,14 @@ def test_granite_disabled_router_requires_inventory_and_rejects_positive_counts(
   result = fields((raw, doc))
   assert result["intermediate_size"]["status"] == "match"
   assert "moe_intermediate_size" not in result
+  assert result["shared_intermediate_size"]["status"] == "unknown"
+  arch["shared_intermediate_size"] = 1024
+  assert fields((raw, doc))["shared_intermediate_size"]["status"] == "match"
+  arch["shared_intermediate_size"] = 512
+  changed = fields((raw, doc))
+  assert changed["shared_intermediate_size"]["status"] == "mismatch"
+  assert changed["intermediate_size"] == result["intermediate_size"]
+  del arch["shared_intermediate_size"]
   assert result["intermediate_size"]["source"] == "/shared_intermediate_size"
   assert (
     fields(({**raw, "shared_intermediate_size": 512}, doc))["intermediate_size"]["status"]

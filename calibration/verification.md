@@ -4262,3 +4262,25 @@ Qwen4 graph added exactly three derived values with source pointers.
 All 18 declared checks matched and all 16 eligible removals were
 unknown. Both builds passed 410 focused Python cases, four Rust
 geometry tests, Ruff, Pyright and Clippy.
+
+### T327 results
+
+Before the change, the native Micro export omitted the shared width
+and the full inventory check accepted a wrong value of 48 for an
+80-channel control. The corrected export requires a uniform shared
+projection pair, the complete stack and matching parameter totals.
+Both the input and output transpose controls lose the observation
+even when only decode changes. Missing inventory buckets, a hidden
+projection, an unexpected routed weight and a one-element transfer
+to another parameter bucket also suppress the derived measurements.
+
+Run `python -m pytest -q tests/test_config.py tests/test_verify.py
+tests/test_generative_cohort.py -k "granite or expert or inventory or inactive or mutation"`
+and the [geometry tests](#t326-results). Both builds passed 65 Python
+checks and five Rust tests, Ruff, Pyright and Clippy. The offline
+expansion replay matched the entire independent inventory for both
+Granite 4.0 Hybrid pins. Tiny remained byte-identical to P103.
+Micro gained one shared MLP with 8,192 channels, backed by 2,013,265,920
+parameters. The FFN and shared projection observations each detected
+a changed value and returned unknown after removal. They share one
+configuration key. No routed width was supplied.

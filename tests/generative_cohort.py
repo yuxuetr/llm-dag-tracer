@@ -113,9 +113,22 @@ def check_inventory(model, item: dict) -> None:
   require(counts["breakdown"], "moe_shared", shared)
   require(counts["breakdown"], "router", routers)
   if not routed:
-    for key in ("num_experts", "num_experts_per_tok"):
+    for key in ("num_experts", "num_experts_per_tok", "moe_intermediate_size"):
       if item["architecture"].get(key) is not None:
         raise ValueError(f"{key} reported without an expert bank")
+    if model.config.model_type == "granitemoehybrid":
+      arch = item["architecture"]
+      require(arch, "num_shared_experts", 1)
+      for i in range(model.config.num_hidden_layers):
+        prefix = f"model.layers.{i}.shared_mlp"
+        h, size = params[f"{prefix}.output_linear.weight"].shape
+        if h != embedding.shape[1] or params[f"{prefix}.input_linear.weight"].shape != (
+          2 * size,
+          h,
+        ):
+          raise ValueError(f"inconsistent projections at {prefix}")
+        require(arch, "shared_intermediate_size", size)
+        require(arch, "intermediate_size", size)
   if model.config.model_type == "lfm2":
     for i in range(model.config.num_hidden_layers):
       prefix = f"model.layers.{i}.feed_forward"

@@ -308,6 +308,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   concatenated = family in {"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"}
   if dense_granite:
     declarations["intermediate_size"] = ("channels", "shared_intermediate_size")
+    declarations["shared_intermediate_size"] = ("channels", "shared_intermediate_size")
   elif family in {"mixtral", "olmoe", "phimoe", "granitemoe", "granitemoehybrid"}:
     declarations["moe_intermediate_size"] = ("channels", "intermediate_size")
     if family == "granitemoehybrid":

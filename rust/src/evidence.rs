@@ -214,7 +214,7 @@ fn measurements(raw: &Value, keys: &[&str], path: &str, evidence: &mut Value) ->
 
 // Read only known Transformers layouts. A fused gate/up must agree with the
 // reverse projection on every sparse representative, including hybrid stacks.
-fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
+fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[Option<i64>; 3]> {
   let family = ir.model.model_type.as_str();
   let (block, router, shared) = match family {
     "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "dots1" => {
@@ -228,21 +228,31 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
     _ => return None,
   };
   let hidden = i64::try_from(ir.model.hidden_size.filter(|&h| h > 0)?).ok()?;
-  let experts = i64::try_from(ir.model.num_experts.filter(|&n| n > 0)?).ok()?;
+  // Granite Micro keeps the fused shared MLP in every block. A missing
+  // expert count still needs both zero inventory checks below.
+  let experts = match ir.model.num_experts {
+    Some(n) if n > 0 => i64::try_from(n).ok()?,
+    None if family == "granitemoehybrid" && ir.model.num_experts_per_tok.is_none() => 0,
+    _ => return None,
+  };
   let mut weights = BTreeMap::new();
   for w in ir
     .weights
     .iter()
     .filter(|w| w.kind == crate::WeightKind::Param)
   {
-    if weights.insert(w.fqn.as_str(), w.shape.as_slice()).is_some() {
+    if (experts == 0 && w.fqn.contains(".block_sparse_moe."))
+      || weights.insert(w.fqn.as_str(), w.shape.as_slice()).is_some()
+    {
       return None;
     }
   }
   let mut found = None;
   let mut depth = 0_i64;
   let gated = shared == Some("shared_expert");
-  let suffix = if family == "deepseek_v32" {
+  let suffix = if experts == 0 {
+    "|dense"
+  } else if family == "deepseek_v32" {
     "|sparse"
   } else {
     "|moe"
@@ -258,17 +268,22 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
         .get(format!("{prefix}.{block}.{key}").as_str())
         .copied()
     };
-    let &[n, h, width] = shape("experts.down_proj")? else {
-      return None;
+    let width = if experts == 0 {
+      0
+    } else {
+      let &[n, h, width] = shape("experts.down_proj")? else {
+        return None;
+      };
+      if n != experts
+        || h != hidden
+        || width <= 0
+        || shape(router)? != [n, h]
+        || shape("experts.gate_up_proj")? != [n, width.checked_mul(2)?, h]
+      {
+        return None;
+      }
+      width
     };
-    if n != experts
-      || h != hidden
-      || width <= 0
-      || shape(router)? != [n, h]
-      || shape("experts.gate_up_proj")? != [n, width.checked_mul(2)?, h]
-    {
-      return None;
-    }
     let (size, count) = if family == "granitemoehybrid" {
       let shared = |key: &str| {
         weights
@@ -315,7 +330,7 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
   }
   // A missing bucket in an older graph must not imply a measured zero.
   // Check all expanded layers, including the scalar gate on Qwen's shared path.
-  let [width, size, _] = found?;
+  let [width, size, count] = found?;
   let rows = depth.checked_mul(hidden)?;
   let routed = rows
     .checked_mul(3)?
@@ -323,8 +338,9 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
     .checked_mul(width)?;
   let shared = rows.checked_mul(size.checked_mul(3)?.checked_add(i64::from(gated))?)?;
   let counts = &raw["summary"]["param_breakdown"];
-  if family == "qwen4_moe_text"
+  if matches!(family, "qwen4_moe_text" | "granitemoehybrid")
     && (depth != i64::try_from(ir.model.num_hidden_layers?).ok()?
+      || depth != i64::try_from(ir.layer_folding.original_num_layers).ok()?
       || counts["router"].as_i64()? != rows.checked_mul(experts)?)
   {
     return None;
@@ -332,7 +348,7 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[i64; 3]> {
   if counts["moe_routed"].as_i64()? != routed || counts["moe_shared"].as_i64()? != shared {
     return None;
   }
-  found
+  Some([(experts > 0).then_some(width), Some(size), Some(count)])
 }
 
 fn router_bias_elements(ir: &GraphIr) -> Result<Option<u64>, TracerError> {
@@ -821,6 +837,7 @@ pub fn export_evidence(inputs: &[Value]) -> Result<Value, TracerError> {
       .into_iter()
       .zip(dims)
       {
+        let Some(value) = value else { continue };
         component["architecture"][key] = json!(value);
         evidence[format!("{path}/architecture/{key}")] =
           known("derived", "weights.expert_projections");

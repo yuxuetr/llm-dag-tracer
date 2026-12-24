@@ -495,6 +495,75 @@ fn qwen4_expert_geometry_needs_the_entire_gated_bank() {
 
 #[cfg(feature = "pyo3")]
 #[test]
+fn granite_expert_geometry_survives_disabled_routing() {
+  let cfg = json!({
+    "model_type":"granitemoehybrid","hidden_size":32,"vocab_size":128,
+    "num_hidden_layers":3,"num_attention_heads":4,"num_key_value_heads":2,
+    "layer_types":["mamba","attention","mamba"],"mamba_n_heads":4,
+    "mamba_d_state":8,"mamba_chunk_size":8,"position_embedding_type":"nope",
+    "num_local_experts":0,"num_experts_per_tok":0,"intermediate_size":48,
+    "shared_intermediate_size":80
+  })
+  .to_string();
+  let a = upstream(&cfg, TraceOptions::default());
+  let b = upstream(
+    &cfg,
+    TraceOptions {
+      mode: llm_dag_tracer_rs::TraceMode::Decode,
+      ..Default::default()
+    },
+  );
+  let doc = export_evidence(&[a.clone(), b.clone()]).unwrap();
+  let arch = &doc["components"][0]["architecture"];
+  assert_eq!(arch["shared_intermediate_size"], 80);
+  assert_eq!(arch["num_shared_experts"], 1);
+  assert!(arch.get("moe_intermediate_size").is_none());
+  let absent = |graphs: &[Value]| {
+    let bad = export_evidence(graphs).unwrap();
+    let arch = &bad["components"][0]["architecture"];
+    assert!(arch.get("shared_intermediate_size").is_none());
+    assert!(arch.get("num_shared_experts").is_none());
+  };
+  for key in ["moe_routed", "router"] {
+    let mut missing = a.clone();
+    missing["summary"]["param_breakdown"]
+      .as_object_mut()
+      .unwrap()
+      .remove(key);
+    absent(&[missing]);
+  }
+  let mut changed = a.clone();
+  let counts = &mut changed["summary"]["param_breakdown"];
+  counts["moe_shared"] = json!(3 * 3 * 32 * 80 - 1);
+  counts["other"] = json!(counts["other"].as_u64().unwrap() + 1);
+  absent(&[changed]);
+  for name in ["input_linear", "output_linear"] {
+    let mut broken = b.clone();
+    let w = broken["weights"]
+      .as_array_mut()
+      .unwrap()
+      .iter_mut()
+      .find(|w| w["fqn"] == format!("model.layers.1.shared_mlp.{name}.weight"))
+      .unwrap();
+    w["shape"].as_array_mut().unwrap().swap(0, 1);
+    absent(&[a.clone(), broken]);
+  }
+  let mut missing = a.clone();
+  let input = missing["weights"]
+    .as_array_mut()
+    .unwrap()
+    .iter_mut()
+    .find(|w| w["fqn"] == "model.layers.0.shared_mlp.input_linear.weight")
+    .unwrap();
+  input["fqn"] = json!("opaque.weight");
+  absent(&[missing]);
+  let mut unexpected = a;
+  unexpected["weights"][0]["fqn"] = json!("model.layers.0.block_sparse_moe.router.weight");
+  absent(&[unexpected]);
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
 fn expert_geometry_requires_both_modes_and_explicit_inventory() {
   let config = r#"{"model_type":"qwen3_moe","hidden_size":64,"intermediate_size":128,
     "vocab_size":128,"num_hidden_layers":2,"num_attention_heads":4,"num_key_value_heads":2,

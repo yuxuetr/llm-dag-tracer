@@ -281,7 +281,11 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates and lists the unresolved cases. The
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t370-results)
+verified 69 of 75 public candidates in both modes and independently
+checked 2,324 of 2,770 layer labels. The
+[six unresolved releases](calibration/verification.md#t365-results) have
+separate source comparisons. The
 [field checks](calibration/verification.md#independent-field-checks)
 cover 17 fields. The [checkpoint comparisons](calibration/verification.md#t312-paired-sharded-controls)
 replay original headers for dense, MoE, hybrid and vision-language models.
@@ -693,7 +697,7 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [latest results](calibration/verification.md#p93-integrated-verification)
+order from compact declarations. The [latest results](calibration/verification.md#t370-results)
 keep unsupported, failed and gated inputs visible.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use

@@ -1,5 +1,9 @@
 # Offline architecture verification
 
+The [P122 replay](#t370-results) covers parameter ownership, layer
+semantics, paired headers and compute gaps on both builds. See the
+[six-release comparison](#t365-results) for the remaining strict failures.
+
 The [P88 verification](#p88-integrated-verification) covers 100 generative
 candidates across two framework builds, including [full-depth inventories](#p87-full-depth-inventories)
 on the 69 successful causal expansions. See [P74](#p74-attention-and-cache-scaling) for attention
@@ -5139,7 +5143,7 @@ checkout. These are local results. Hosted CI was not triggered.
 Start from [P112](#t345-results) at `1c6b7f1`. The
 [task list](../TODOs.md#p113--correct-parameter-attribution) owns progress.
 This section records the observed failures, comparison sources and acceptance
-criteria. The engine changes and cross-runtime tests are pending.
+criteria. See [T370](#t370-results) for the final comparison.
 
 * **RWKV-4-169m-pile**. On both P112 builds the full official meta model
   has 28,357,632 self-attention, 63,719,424 feed-forward and 39,936
@@ -5943,3 +5947,115 @@ respectively. Known exp, log and SDPA counts did not change. All paths
 retain partial coverage with 736 arithmetic and four bias gaps in total.
 Both builds passed 48 operator tests, 41 independent formula checks,
 Ruff and Pyright.
+
+### T370 results
+
+On 2026-12-24, repeated [P112](#t345-results) at `cf2dd93` using Python
+3.12.9, PyTorch 2.15.0 and the clean Transformers checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8` alongside the lock.
+Use the [two offline batches](#p73-generative-cohort) and
+[conformance export](../tests/evidence_conformance.py) with a fresh
+`TRACER_AUDIT_GRAPHS` directory per build. Keep the same graph root for
+the [operator audit](#t323-results) and [paired checks](#t333-results).
+
+| Per build | Transformers 5.26.0 | Transformers 5.28.0.dev0 |
+| --- | ---: | ---: |
+| First public batch, prefill and decode | 15/19 | 15/19 |
+| Expansion, prefill and decode | 54/56 | 54/56 |
+| Strict passes / failed / unsupported | 69 / 2 / 4 | 69 / 4 / 2 |
+| Independently verified layer labels | 2,324/2,770 | 2,324/2,770 |
+| Reports with changed parameter breakdowns | 5/101 | 5/101 |
+| Paired checkpoint inventories | 4/69 | 4/69 |
+| Recorded FLOPs on 179 paths | 21,049,720,482,944 | 21,049,720,482,944 |
+| Separate expanded scalar FLOPs | 16,021,317,613 | 16,021,186,669 |
+| Separate expanded comparisons outside SDPA | 175,094,695 | 175,065,127 |
+
+Both batch commands returned 1 on each build. Every release retained
+its P112 status. Llama-3.1-8B-Instruct remains gated outside the 75.
+The checkout reaches vision validation for OCR and SVG where the lock
+stops at mapping. The [six original release checks](#t365-results)
+explain all 24 unsuccessful mode requests. Cross-runtime source review,
+local CPU controls, the [Omni image path](#t366-results) and the
+[FLUX text handoff](#t367-results) are separate evidence. No serving
+runtime, remote model code or pretrained weight payload was used.
+
+#### Inventory and mutation checks
+
+All 32 original and 64 of 69 additional reports matched P112 byte for
+byte. Only 11 breakdown values changed. [RWKV](#t346-results) moved
+63,719,424 elements to the FFN and 1,536 to normalization. The four
+[LFM2 models](#t347-results) moved 881,141,760 ShortConv elements from
+`other` to `attention_or_ssm`. Zamba retained its bridge projections.
+All unique and active totals held. The full-model checks covered 621
+category values and 276 buffer totals. The 69 decode summaries agreed
+with their graphs. Each build rejected 207 cache edits covering 69
+dtypes, 69 owners, 63 offsets and six fixed state sizes.
+
+Both [field score files](#t329-results) matched P112 exactly. Of 1,666
+positions, 1,063 matched, disagreed on change and became unknown on
+removal. Another 599 lacked a comparison and four were inactive.
+All [13,850 report edits](#t352-results) failed graph binding. Independent
+checks caught 2,324 changes and 2,324 omissions, up from 1,169 each.
+The [446 remaining labels](#t352-results) still lack an independent
+interpretation. All 12 mixed schedule reorders, 17 group swaps and
+52 duplicate indices failed. Projection checks covered 22 GQA, one MHA
+and four MLA models. The other 42 have no geometry score. Nine routing
+checks covered 477 routed and eight dense layers. Batch visits remain
+unknown on the release traces.
+
+All seven paired artifacts matched [T358](#t358-results). The five
+earlier artifacts matched P112. Removing just the two new archive entries
+reproduced the P112 layout audit. Two direct layouts and two partial
+layouts with independent conversions leave 65 without paired archives.
+All 138 native weight observations remain `absent`.
+
+#### Graph and arithmetic differences
+
+Compared all 108 prefill and 71 decode graphs per build. In addition to
+the five breakdown corrections, 192 source locations shifted by 34 lines
+in `meta_loader.py` and the embedding fixture used a fresh temporary
+directory. The checkout also reversed the order of two OLMo 3 rotary
+branches. Its `Olmo3Model.forward` iterates over a set of layer types.
+Running `generative_cohort.replay` for `allenai/Olmo-3-1025-7B` in fresh
+processes with `PYTHONHASHSEED=1` and `2` reproduced both orders in each
+build with identical reports. In both modes the cosine and sine edges
+retained the matching frequency buffer and scale at each consumer,
+1.0 for sliding and 1.2079441541679836 for full attention. Substituting
+the full scale in the sliding branch failed this local comparison.
+
+The fresh audit matched [T369](#t369-results) except for the digest
+of the corrected reports. Relative to P112, [squares and residuals](#t368-results)
+added 19,178,816 scalar operations and Softplus added 34,728,064
+comparisons. Recorded work and SDPA subtotals were unchanged. All
+41 formula checks passed. The original 31-path diagnostic gained
+36,352 traced and 1,163,264 expanded operations, one non-floating
+classification and 302,592 comparisons across three unknown Softplus
+sites. All 179 paths retain partial coverage. There are 736 arithmetic
+gaps including 327 unknown Softplus branches, four bias gaps and 48
+separately classified weight updates.
+
+#### Compatibility and local tests
+
+All seven cached snapshots and all six drift comparisons matched P112.
+The ten original, eight batch and two cached measurement differences
+persisted without gains or losses in coverage. Only effective UMT5
+returned 1 for `/identity/config_sha256`. Generated GraphIR and checked-in
+Model Evidence schemas were unchanged. Both P93 and current Rust readers
+validated 101 reports and five paired exports and agreed with Python
+on the 69 decode profiles. The current reader also read the P112 reports.
+
+Each build passed 1,211 offline Python tests and six additional generation
+checks. The 19 warnings matched P112 by normalized message and test across
+eight cases. Ruff lint, formatting, tab and production Rust checks passed.
+Each build passed rustfmt, wasm32, three Clippy configurations, 90 CLI
+feature tests, 48 pure Rust tests and two reader example tests. The unpacked
+crate passed the latter 48 plus two outside the checkout. Hosted CI was
+not triggered.
+
+The focused type check passed. A broader Pyright 1.1.414 run on
+`src tests scripts examples/read_evidence.py` found 26 diagnostics in
+four of 60 files. Running the same command on `1c6b7f1` in each
+environment reproduced every diagnostic by file, source text and message.
+They remain in `diffusers_loader.py` (5), `test_calibration_offline.py`
+(9), `test_meta_loader.py` (10) and `test_tracer.py` (2). A separate run
+on the other 56 files passed in each build.

@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**2/16 tasks complete** (T330–T345). See the
+**3/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1581,9 +1581,9 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P106 — Verify converted MoE checkpoint geometry
 
-**Progress** — **0/2 engine tasks complete** (T332–T333). **P0**
+**Progress** — **1/2 engine tasks complete** (T332–T333). **P0**
 
-- [ ] **T332** *(TODO)* T331. Check each folded Qwen3 expert bank against every original shard matrix. Verify axes, names, dtype, bytes and conversion scope. Fail closed on missing or malformed late experts and unsupported layouts.
+- [x] **T332** *(DONE)* T331. Check each folded Qwen3 expert bank against every original shard matrix. Verify axes, names, dtype, bytes and conversion scope. Fail closed on missing or malformed late experts and unsupported layouts. — Both builds matched 18,432 BF16 matrices and 28,991,029,248 routed elements, with an unfolded mixed-dtype CPU control. See [T332](calibration/verification.md#t332-results).
 - [ ] **T333** *(TODO)* T332. Include converted layout results in the two-build checkpoint audit. Reconcile all 96 banks with the independent inventory, retain direct shape coverage and verify Bamba and legacy readers.
 
 ## P107 — Verify full layer order and folding

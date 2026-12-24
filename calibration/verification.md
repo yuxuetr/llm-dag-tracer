@@ -4829,3 +4829,45 @@ The specialized tracer matched the installed implementation throughout.
 No release received a strict pass. Both builds passed 121 tests in
 `tests/test_deepseek_v41.py` and `tests/test_phimoe.py`, plus Ruff
 and Pyright.
+
+### T339 acceptance
+
+Both OCR-family configs declare a vision subconfig named `vision`,
+a projector type named `mlp_projector` and a head-first global view.
+The local comparator does not locate changes to these keys. The two
+authors actually concatenate crop features first in the tiled paths.
+Keep these declarations separate from prompt observations. Reject
+an empty image span, a displaced task, a missing insertion, and a
+changed mask or image width even when the final logits still fit.
+
+### T339 results
+
+The two [OCR](https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/modeling_deepseekocr.py#L463)
+and [SVG](https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/modeling_unlimitedsvg.py#L463)
+sources each place local views before the global features and separator.
+Both configs declare a 1,024-square resolution and a head-first view.
+These declarations do not determine the runtime prompt order or
+the SVG example size. The comparison now locates changes to seven
+additional declarations, including the exact model types that select
+the vision and projector subconfigs.
+
+The original prefill and decode each failed at the missing
+`deepseek_vl_v2` mapping on 5.26.0. The checkout recognized the root
+and rejected the `vision` model type. Replacing this tower with a
+different class would invalidate the pin. Neither path executed
+remote code. The independent examples revalidated 2,710 stored
+entries per release and reproduced both P103 evidence files byte
+for byte on both builds. The local `ParentReplay` retains a separate
+class identity. A second-position OCR declaration cannot select the
+SVG task.
+
+OCR and SVG reserved 273 and 1,057 positions respectively. For a
+two-column tiled input both reserved 483. Four text tokens bring
+the prefill lengths to 277, 1,061 and 487. The exported insertion
+now requires one BF16 source matrix of width 1,280 and a broadcast
+Boolean mask spanning exactly the text-plus-image sequence. A missing
+node, empty image span, swapped primary class or changed input axis
+failed independently.
+
+Run the T317 offline commands. Both builds passed the 265 OCR and
+verification tests and the edited files passed Ruff and Pyright.

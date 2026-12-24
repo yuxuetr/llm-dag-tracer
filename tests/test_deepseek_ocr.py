@@ -282,6 +282,8 @@ def test_insert_image():
   for bad in [image[:2], image.repeat(2, 1)]:
     with pytest.raises(ValueError, match="image slots"):
       insert_image(text, bad)
+  with pytest.raises(ValueError, match="image slots"):
+    insert_image(text[:, :4], image[:0])
 
 
 @pytest.mark.parametrize("grid", [(1, 1), (2, 1)])
@@ -312,6 +314,23 @@ def test_parent_graphs(pair, grid):
       t.dtype == "bfloat16" for t in graph.outputs[1:]
     )
     assert sum("topk" in node.op for node in graph.nodes) == 11
+  scatter = next(node for node in prefill.nodes if "masked_scatter" in node.op)
+  for slot, shape in zip(
+    scatter.inputs, ([1, n + 1, 1280], [n - 1, 1], [length, 1279]), strict=True
+  ):
+    old, slot.shape = slot.shape, shape
+    with pytest.raises(ValueError, match="image insertion"):
+      model.check_prompt(prefill)
+    slot.shape = old
+  prefill.model.architectures = [
+    "DeepseekOCRForCausalLM" if pair[2]["model_id"] == SVG else "UnlimitedSVGForCausalLM"
+  ]
+  with pytest.raises(ValueError, match="primary task"):
+    model.check_prompt(prefill)
+  prefill.model.architectures = json.loads(pair[0])["architectures"]
+  prefill.nodes.remove(scatter)
+  with pytest.raises(ValueError, match="image insertion"):
+    model.check_prompt(prefill)
 
 
 def test_parent_cache_boundaries(pair):
@@ -351,11 +370,28 @@ def test_vision_declarations(pair):
   cfg = json.loads(raw)
   path = "/vision_config/width/"
   towers = cfg["vision_config"]["width"]
+  cfg["vision_config"]["model_type"] = "clip_vision_model"
+  del cfg["vision_config"]["model_name"]
+  cfg["vision_config"]["mlp_ratio"] = 4
+  cfg["projector_config"]["model_type"] = "linear"
+  cfg["tile_tag"] = "1D"
+  cfg["global_view_pos"] = "tail"
+  cfg["candidate_resolutions"] = [[2048, 2048]]
   towers["sam_vit_b"]["global_attn_indexes"] = [2, 5, 9, 11]
   del towers["clip-l-14-224"]["patch_size"]
   report = compare_release(lock["model_id"], lock["revision"], json.dumps(cfg).encode())
   assert report["issues"][path + "sam_vit_b/global_attn_indexes"]["status"] == "conflict"
   assert report["issues"][path + "clip-l-14-224/patch_size"]["status"] == "unknown"
+  assert report["issues"]["/vision_config/model_name"]["status"] == "unknown"
+  for field in (
+    "vision_config/model_type",
+    "vision_config/mlp_ratio",
+    "projector_config/model_type",
+    "tile_tag",
+    "global_view_pos",
+    "candidate_resolutions",
+  ):
+    assert report["issues"]["/" + field]["status"] == "conflict"
 
 
 @pytest.mark.parametrize("component", ["model", "text"])

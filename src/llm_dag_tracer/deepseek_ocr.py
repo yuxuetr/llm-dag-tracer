@@ -124,10 +124,14 @@ def compare_release(repo: str, revision: str, raw: bytes | None) -> dict:
     mapping["AutoModelForCausalLM"] = mapping["AutoModel"]
   check(root, "", "architectures", classes)
   check(root, "", "auto_map", mapping)
+  check(root, "", "tile_tag", "2D")
+  check(root, "", "global_view_pos", "head")
+  check(root, "", "candidate_resolutions", [[1024, 1024]])
   projector = root.get("projector_config", {})
   if not isinstance(projector, dict):
     raise TypeError("expected an object at /projector_config")
   # Both authors construct this exact linear layer independently of the config.
+  check(projector, "/projector_config", "model_type", "mlp_projector")
   check(projector, "/projector_config", "projector_type", "linear")
   check(projector, "/projector_config", "input_dim", 2048)
   check(projector, "/projector_config", "n_embed", 1280)
@@ -135,6 +139,9 @@ def compare_release(repo: str, revision: str, raw: bytes | None) -> dict:
   if not isinstance(vision, dict) or not isinstance(vision.get("width", {}), dict):
     raise TypeError("expected objects at /vision_config and /vision_config/width")
   check(vision, "/vision_config", "image_size", 1024)
+  check(vision, "/vision_config", "model_type", "vision")
+  check(vision, "/vision_config", "model_name", "deeplip_b_l")
+  check(vision, "/vision_config", "mlp_ratio", 3.7362)
   # DeepEncoder's two builders set these independently of vision_config.
   for tower, fields in {
     "sam_vit_b": {
@@ -329,7 +336,12 @@ class DecoderReplay(nn.Module):
 
 def insert_image(text: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
   """Specialize images_seq_mask to one image between two pairs of prompt tokens."""
-  if text.ndim != 3 or text.size(0) != 1 or image.shape != (text.size(1) - 4, text.size(2)):
+  if (
+    text.ndim != 3
+    or text.size(0) != 1
+    or text.size(1) <= 4
+    or image.shape != (text.size(1) - 4, text.size(2))
+  ):
     raise ValueError("feature count or width disagrees with image slots")
   positions = torch.arange(text.size(1), device=text.device)
   mask = (positions >= 2) & (positions < text.size(1) - 2)
@@ -364,6 +376,7 @@ class ParentReplay(DecoderReplay):
     super().__init__(repo, revision, raw)
     if task_class != self.metadata.architectures[0]:
       raise ValueError(f"{repo} task_class must be {self.metadata.architectures[0]}")
+    self.task_class = task_class
     self.metadata.component = "model"
     self.vision = DeepEncoder(grid)
     self.side = 2048 if repo == _SVG and grid == (1, 1) else 1024
@@ -414,6 +427,30 @@ class ParentReplay(DecoderReplay):
     result["status"] = "mismatch" if matched["issues"] else "matched_inventory"
     return result
 
+  def check_prompt(self, graph: GraphIR) -> None:
+    """Bind the local image insertion to the release task and the reserved token span."""
+    if (
+      graph.model.architectures[:1] != [self.task_class]
+      or graph.model.resolved_class != "ParentReplay"
+      or graph.model.model_id != self.metadata.model_id
+    ):
+      raise ValueError("primary task does not match the local replay")
+    paths = check_fusion(graph)
+    expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
+    if paths != expected:
+      raise ValueError("unexpected local and global path order")
+    n, width = self.slots + 4, self.config.hidden_size
+    merged = [1, n, width]
+    nodes = [node for node in graph.nodes if node.op == "aten.masked_scatter.default"]
+    if (
+      graph.trace.seq_len != n
+      or len(nodes) != 1
+      or [(t.shape, t.dtype) for t in nodes[0].inputs]
+      != [(merged, "bfloat16"), ([n, 1], "bool"), ([self.slots, width], "bfloat16")]
+      or [(t.shape, t.dtype) for t in nodes[0].outputs] != [(merged, "bfloat16")]
+    ):
+      raise ValueError("image insertion disagrees with the reserved prompt span")
+
   def trace(self, cache_len: int = 0) -> GraphIR:
     if type(cache_len) is not int or not 0 <= cache_len < self.config.max_position_embeddings:
       raise ValueError("invalid cache length")
@@ -435,10 +472,7 @@ class ParentReplay(DecoderReplay):
         names.append("tiles")
     graph = self._capture(tuple(inputs), names, cache_len)
     if not cache_len:
-      paths = check_fusion(graph)
-      expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
-      if paths != expected:
-        raise ValueError("unexpected local and global path order")
+      self.check_prompt(graph)
     # The full inventory includes a bypassed convolution and a conditional vision path.
     graph.summary.param_breakdown = None
     graph.summary.active_param_count_incl_embedding = None

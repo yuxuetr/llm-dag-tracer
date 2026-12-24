@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P126–P129](#p126--restore-indexed-mla-history) — **4/5 tasks complete** (T375–T379).
+[P126–P129](#p126--restore-indexed-mla-history) — **5/5 tasks complete** (T375–T379).
 See the [design and checks](calibration/verification.md#p126p129-indexed-mla-and-packed-attention).
 
 [P123–P125](#p123--verify-the-remaining-decoder-masks) — **4/4 tasks complete** (T371–T374).
@@ -1775,9 +1775,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P129 — Qualify the new attention checks
 
-**Progress** — **0/1 engine tasks complete** (T379). **P0**
+**Progress** — **1/1 engine tasks complete** (T379). **P0**
 
-- [ ] **T379** *(TODO)* T375–T378. Repeat P125 qualification, reconcile indexed cache and graph deltas and retest old and current readers.
+- [x] **T379** *(DONE)* T375–T378. Repeat P125 qualification, reconcile indexed cache and graph deltas and retest old and current readers. — Reconciled 101 reports and 179 paths with 53 geometry scores, 254 rejected geometry edits and unchanged strict counts. [T379](calibration/verification.md#t379-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

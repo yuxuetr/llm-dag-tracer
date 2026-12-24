@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 [P105–P112](#p105--audit-checkpoint-evidence-in-the-strict-cohort) cover
 checkpoint evidence, layer order, cache growth, six unresolved releases,
 operator arithmetic, multimodal parents and two-build qualification.
-**15/16 tasks complete** (T330–T345). See the
+**16/16 tasks complete** (T330–T345). See the
 [design](calibration/verification.md#p105p112-verification-depth).
 
 [P104](#p104--compare-untested-configuration-keys) is complete (**4/4**).
@@ -1624,9 +1624,9 @@ Follow the [P105–P112 design and acceptance checks](calibration/verification.m
 
 ## P112 — Qualify verification depth
 
-**Progress** — **0/1 engine tasks complete** (T345). **P0**
+**Progress** — **1/1 engine tasks complete** (T345). **P0**
 
-- [ ] **T345** *(TODO)* T330–T344. Run CI and both offline builds against P104. Check strict cohorts, paired evidence, mutations, graph arithmetic, drift, exclusions and reader compatibility. Document results and remaining unknowns.
+- [x] **T345** *(DONE)* T330–T344. Run CI and both offline builds against P104. Check strict cohorts, paired evidence, mutations, graph arithmetic, drift, exclusions and reader compatibility. Document results and remaining unknowns. — Both environments passed 1,130 tests and four extra generation checks. Strict coverage stayed at 69/75. The 101 reports, 179 paths and remaining gaps are documented in [T345](calibration/verification.md#t345-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

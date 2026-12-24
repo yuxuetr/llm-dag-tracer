@@ -991,6 +991,7 @@ or execution of every folded layer. Fused operators can hide these paths.
 
 | Path | Evidence required in the trace |
 | --- | --- |
+| `qkv_rope` | Check separate projections or the exact Phi-3 intervals and Falcon grouped selectors. Follow Q/K rotary branches and the unrotated value to their SDPA ports and the context to its output projection. |
 | `expert_routing` | Top-k output ports, indexed expert banks and weighted reduction for each sparse representative. DeepSeek V3 gathers uncorrected scores with the final selected indices. |
 | `shared_expert_aggregation` | The routed sum joins the shared SwiGLU output and reaches the residual. Qwen3-Next also requires a sigmoid gate. DeepSeek V2 and V3 use the shared output directly. |
 | `mla_latent_rope` | DeepSeek compressed KV splits into normalized latent and rotary branches. Check which outputs reach attention and, in decode, the cache. |
@@ -999,6 +1000,13 @@ or execution of every folded layer. Fused operators can hide these paths.
 | `action_prediction` | For a LeRobot X-VLA policy, require noisy action dimensions, domain-selected projection and bias, visual and language features, proprioception and timestep to reach the predicted action. |
 | `visual_injection` | A connected scatter with explicit text, mask and image inputs. For a joint Qwen2.5-VL or Omni Thinker trace pass the configured `image_token_id` to check the image mask, merger and downstream text projection. |
 | `audio_injection` | On the joint Omni Thinker graph pass `audio_token_id` to check the input features, convolutions, first attention projections, final norm, projection and audio mask. With both inputs, the audio scatter must feed the image scatter on its text port before the first text query. |
+
+For DeepSeek-V3.2, `mla_latent_rope` covers the main MLA path. The
+[full-model comparison](../tests/generative_cohort.py) also calls
+`verify.attention_geometry(model, graph)` to check the indexer projection
+weights, scoring operands and selected positions reaching the SDPA mask.
+It requires a full official model on the meta device and the corresponding
+operator graph for each mode.
 
 The [joint controls](../tests/test_semantics.py) use pinned configs with
 representative layers, a static patch grid and one full audio chunk. They
@@ -1047,6 +1055,13 @@ An unusable manifest, CLI invocation or validator is an execution error
 (exit 2). A successful comparison does not imply checkpoint coverage.
 
 ### Migrating older graphs
+
+DeepSeek-V3.2 decode graphs need one `past_indexer_i` and one
+`present_indexer_i` per representative, along with the latent and rotary
+states. The indexer shape is `[batch, tokens, index_head_dim]`. Its
+width contributes once per logical layer to `mla_compressed` growth.
+Re-trace older graphs that lack these tensors. Editing a cache total
+cannot restore the missing candidates in the scoring operation.
 
 Keep the original GraphIR files. Validate and export each separately when
 their recorded identities differ. A common basename or parameter count

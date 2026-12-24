@@ -6365,3 +6365,73 @@ controls received no geometry score. The first standalone check marked
 ALiBi as a conflict. It now leaves an absent rotary branch unscored,
 while the full RoPE check still requires both rotations. Each build
 passed 59 focused tests, Ruff and focused Pyright.
+
+### T379 results
+
+Replayed [P125](#t374-results) at `bfa7a77` with Python 3.12.9,
+Torch 2.15.0, Transformers 5.26.0 and the clean 5.28.0.dev0 checkout
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. The two offline public
+batches returned 1 with 15/19 and 54/56 passes in each environment.
+The same [six releases](#t365-results) remain unresolved. The lock
+reported two failures and four unsupported configurations. The checkout
+reported four failures and two unsupported configurations. One gated
+Llama release remains outside the denominator. No weights or remote
+code were used.
+
+| Per build | P125 | P129 |
+| --- | ---: | ---: |
+| Strict public passes | 69/75 | 69/75 |
+| Independently checked layer labels | 2,770/2,770 | 2,770/2,770 |
+| Releases with projection checks | 48/69 | 53/69 |
+| Logical layers in those releases | 1,875 | 2,108 |
+| Representative SDPA operations in both modes | 110 | 122 |
+| Comparable positions in the fixed field audit | 1,063/1,666 | 1,063/1,666 |
+
+Geometry covered 39 GQA, nine MHA and five MLA releases. The 16 others
+are ten hybrids (378 layers) and six recurrent stacks without SDPA
+(284 layers). Repeated T374's 13,850 report edits, 2,770 label changes,
+2,770 omissions, 12 schedule reorders, 17 group swaps, 52 duplicate
+indices and 207 cache edits. Both builds detected them all.
+
+Each build also rejected **254** geometry edits on the 106 fresh graphs.
+For every representative, exchange separate K/V weights (94), change
+the MLA value port (20), exchange Phi intervals (6) or exchange Falcon
+selectors (2). Then remove the output weight (114) or bias (8). On V3.2
+replace the selected indices with scores (4), remove the mask (4) or
+exchange the two decode history owners (2). Restore each edit in isolation
+and require the original score again.
+
+#### P125 differences
+
+Only the DeepSeek-V3.2 decode trace changed in the 101 reports. Of 179
+graphs, 154 were byte-identical. Besides the corrected decode graph,
+24 graphs differed only in temporary fixture paths or 192 source line
+locations with unchanged source text. Both OLMo3 rotary order controls
+and the scale mutation passed. The two field audit files stayed identical,
+with 599 unknown and four inactive positions.
+
+For the original V3.2 pin (`a7e62ac04ecb2c0a54d736dc46601c5606cf10a6`),
+replay decode at batch one with 13 past tokens. The additional query-key
+products and head reductions cost 2 × 61 × 13 × 64 × (128 + 1) =
+13,094,016 matrix FLOPs. This raises the expanded count from
+101,631,843,968 to 101,644,937,984. The separate scalar and comparison
+counts each grow by 50,752. SDPA work stays constant. Expanded activation
+bytes increase by 2,114,748 on the lock and 1,505,724 on the checkout.
+The two traced index writes remain opaque. All 179 compute paths remain
+partial, including 736 arithmetic gaps and four bias gaps.
+
+The seven paired artifacts and four layout checks matched T358. Current
+and P93 Rust example readers agreed with Python on 69 decode profiles.
+Both read all 101 reports and the five paired exports. The current Rust
+graph validator rejected the P125 V3.2 decode graph with
+`missing present_indexer_0` and accepted the corrected graph. Both
+reports passed structural document validation. Replaying the older
+report through the Python source comparator also passed strict mode
+despite its missing history. This last result motivates T380.
+
+Each environment passed 1,280 offline tests with the same 19 normalized
+warnings in eight cases, and six additional generation tests. Rustfmt,
+wasm32, three Clippy configurations, 91 CLI feature tests, 48 pure Rust
+tests and two reader example tests passed. Ruff, formatting and focused
+Pyright passed. Broad Pyright reproduced the same 26 diagnostics as P125
+in four files. Hosted CI and packaging were outside this run.

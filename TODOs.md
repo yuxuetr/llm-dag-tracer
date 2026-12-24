@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 [P113–P122](#p113--correct-parameter-attribution) are in progress.
-**8/25 tasks complete** (T346–T370). Check ownership and reject
+**9/25 tasks complete** (T346–T370). Check ownership and reject
 incorrect breakdowns and attention labels even when
 totals match. See the [design and acceptance checks](calibration/verification.md#p113p122-parameter-accuracy-and-independent-evidence)
 and [six-model source review](calibration/verification.md#p119-sources-for-the-six-unresolved-releases).
@@ -1673,10 +1673,10 @@ a targeted mutation and missing evidence on both Transformers builds.
 
 ## P116 — Check attention geometry and boundaries
 
-**Progress** — **1/2 engine tasks complete** (T353–T354). **P0**
+**Progress** — **2/2 engine tasks complete** (T353–T354). **P0**
 
 - [x] **T353** *(DONE)* T352. Check GQA and MLA projection axes, low ranks, rotary and non-rotary widths, Q/K normalization, bias and compressed cache against official modules. Detect shape-preserving head regrouping and wrong K/V ownership. — Checked 54 graphs from 27 pins and detected 46 K/V swaps plus eight MLA split changes per build. [T353](calibration/verification.md#t353-results).
-- [ ] **T354** *(TODO)* T353. Compare rotary positions and mask reachability at window and scaling boundaries in prefill and cached decode. Include adjacent offsets, short reuse and a disabled control. Keep declared limits separate from observed behavior.
+- [x] **T354** *(DONE)* T353. Compare rotary positions and mask reachability at window and scaling boundaries in prefill and cached decode. Include adjacent offsets, short reuse and a disabled control. Keep declared limits separate from observed behavior. — Checked dynamic RoPE, sliding masks, cached positions and short reuse. [T354](calibration/verification.md#t354-results).
 
 ## P117 — Verify routing and active parameters
 

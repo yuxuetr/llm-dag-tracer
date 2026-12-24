@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -141,6 +142,71 @@ def test_swapped_stored_projections():
   assert inv["storage_bytes"] == 1_086_108_672 and inv["unique_params"] is None
 
 
+def port_inventory(cfg, header):
+  """Compare the MLX packed matrices and llama.cpp GGML axes with the Apple header."""
+  shapes = {k: v["shape"] for k, v in header.items() if k != "__metadata__"}
+  h, d, divisor = cfg["model_dim"], cfg["head_dim"], cfg["ffn_dim_divisor"]
+  if not cfg["share_input_output_layers"] or "lm_head.weight" in shapes:
+    raise ValueError("expected one shared token table")
+  if not cfg["normalize_qk_projections"] or not cfg["ffn_with_glu"]:
+    raise ValueError("expected Q/K norms and gated FFN")
+  ggml = [(h, cfg["vocab_size"]), (h,)]
+  for i, (q, kv, factor) in enumerate(
+    zip(cfg["num_query_heads"], cfg["num_kv_heads"], cfg["ffn_multipliers"], strict=True)
+  ):
+    if (q, kv) != (4 * KV[i], KV[i]):
+      raise ValueError(f"wrong QKV split at layer {i}")
+    requested = h * factor
+    width = max(1, math.floor(requested / divisor + 0.5)) * divisor
+    if width < 0.9 * requested:
+      width += divisor
+    if width != FFN[i]:
+      raise ValueError(f"wrong FFN width at layer {i}")
+    # GGML puts input features first and separates the gate and up projections.
+    prefix = f"transformer.layers.{i}."
+    matrices = {
+      "attn.qkv_proj": (h, (q + 2 * kv) * d),
+      "attn.out_proj": (q * d, h),
+      "attn.q_norm": (d,),
+      "attn.k_norm": (d,),
+      "attn_norm": (h,),
+      "ffn_norm": (h,),
+      "ffn.proj_2": (width, h),
+    }
+    ggml.extend(matrices.values())
+    ggml.extend([(h, width), (h, width)])
+    matrices["ffn.proj_1"] = (h, 2 * width)
+    for name, axes in matrices.items():
+      key = prefix + name + ".weight"
+      if shapes.pop(key, None) != list(reversed(axes)):
+        raise ValueError(f"incompatible projection {key}")
+  if shapes != {
+    "transformer.token_embeddings.weight": [cfg["vocab_size"], h],
+    "transformer.norm.weight": [h],
+  }:
+    raise ValueError("wrong global tensors")
+  return len(header) - 1, len(ggml), sum(map(math.prod, ggml))
+
+
+def test_openelm_port_inventory():
+  cfg = json.loads(RAW)
+  header = json.loads(HEADER)
+  assert port_inventory(cfg, header) == (130, 146, 271_527_168)
+  # Preserve packed rows while changing the final Q/K/V split.
+  cfg["num_query_heads"][-1] -= 2
+  cfg["num_kv_heads"][-1] += 1
+  with pytest.raises(ValueError, match="layer 15"):
+    port_inventory(cfg, header)
+  cfg = json.loads(RAW)
+  header["lm_head.weight"] = header["transformer.token_embeddings.weight"]
+  with pytest.raises(ValueError, match="shared"):
+    port_inventory(cfg, header)
+  del header["lm_head.weight"]
+  del header["transformer.layers.15.attn.q_norm.weight"]
+  with pytest.raises(ValueError, match="q_norm"):
+    port_inventory(cfg, header)
+
+
 def test_embedding_bucket():
   assert classify_param_bucket("transformer.token_embeddings.weight") == "embedding"
   assert classify_param_bucket("transformer.token_embeddings_aux.weight") == "other"
@@ -250,6 +316,28 @@ def test_mutations(graphs):
     check_graph(edited)
 
 
+def rotated_cache_step(layer, fused, offset):
+  """Replay MLX's rotate-before-append convention using synthetic projections."""
+
+  def rotate(x, start):
+    x = torch.nn.functional.rms_norm(x, (64,), eps=1e-6)
+    pos = torch.arange(start, start + x.shape[2])
+    angle = pos[:, None] * (10000.0 ** (-torch.arange(32) / 32))
+    left, right = x.chunk(2, dim=-1)
+    return torch.cat(
+      (left * angle.cos() - right * angle.sin(), right * angle.cos() + left * angle.sin()), dim=-1
+    )
+
+  q, k, v = fused.split((layer.q, layer.kv, layer.kv), dim=1)
+  past = rotate(k[:, :, :-1], 0)
+  keys = torch.cat((past, rotate(k[:, :, -1:], offset)), dim=2)
+  assert keys.shape[2] == past.shape[2] + 1 == 14
+  query = rotate(q[:, :, -1:], offset)
+  scores = (query @ keys.repeat_interleave(4, 1).transpose(-1, -2)) / 8
+  output = scores.softmax(-1) @ v.repeat_interleave(4, 1)
+  return layer.out_proj(output.transpose(1, 2).flatten(2))
+
+
 @pytest.mark.parametrize("kv", [3, 4, 5])
 def test_unrotated_cache_and_query_suffix(kv):
   # Synthetic projections exercise cache semantics that shape equality cannot distinguish.
@@ -269,6 +357,9 @@ def test_unrotated_cache_and_query_suffix(kv):
     torch.testing.assert_close(last, full[:, 13:], rtol=1e-5, atol=5e-6)
     torch.testing.assert_close(keys, k, rtol=1e-5, atol=5e-6)
     torch.testing.assert_close(values, v, rtol=1e-5, atol=5e-6)
+    rotated = rotated_cache_step(layer, fused, 13)
+    torch.testing.assert_close(rotated, last, rtol=1e-5, atol=5e-6)
+    assert not torch.allclose(rotated_cache_step(layer, fused, 12), last, rtol=1e-5, atol=5e-6)
 
 
 def test_no_unverified_replay():

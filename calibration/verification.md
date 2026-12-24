@@ -5594,3 +5594,27 @@ paired archive. Removing only the two new archive entries reproduces
 the P112 audit, including Qwen3 and Bamba and all 138 original native
 observations. The additional six unresolved releases and one gated
 release remain outside this paired denominator.
+
+### T359 results
+
+For [Apple's pin](#p100-openelm-270m), the
+[reviewed file digests](../tests/fixtures/upstream/openelm-270m/ports.sha256)
+bind each path to a repository and commit. From a directory containing
+those paths, run `shasum -a 256 -c "$MANIFEST"` with the absolute
+manifest path. All five files matched. Removing or substituting MLX's
+layers file returned nonzero. No external model code was imported.
+
+| Claim | Pinned source and outcome |
+| --- | --- |
+| QKV and norms | [MLX ModelArgs](https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/openelm/config.py), [Attention][p119-elm] and [llama.cpp load_arch_tensors][p119-ggml] use per-layer heads. At width 64, Q/KV counts 12/3, 16/4 and 20/5 give 1,152, 1,536 and 1,920 packed rows. Both Q/K norms have 64 elements. |
+| FFN and output | [MLX MLP][p119-elm], [Model.__call__][p119-elm-head] and [llama.cpp OpenELMModel.modify_tensors](https://github.com/ggml-org/llama.cpp/blob/0e0a8c2e4f414ba22a5ce609c2d89dd62c0e7976/conversion/openelm.py) agree on rounded widths 768 through 5,120. Separating the gate and up matrices adds 16 logical entries, yielding 146 from 130. GGML input-first axes and reuse of the input table preserve 271,527,168 unique elements. This is a conversion calculation. No GGUF file was measured. |
+| Cache | [MLX Attention](https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/openelm/layers.py#L60-L78) rotates keys before cache update. The Apple control retains unrotated keys. [llama.cpp graph](https://github.com/ggml-org/llama.cpp/blob/0e0a8c2e4f414ba22a5ce609c2d89dd62c0e7976/src/models/openelm.cpp#L84-L118) rotates before the attention call. Physical cache allocation is unknown. |
+
+The [local controls](../tests/test_openelm.py) cover batch one, prefill
+eight and decode 13+1 with 32,256 FP32 bytes of logical KV growth per
+token. Synthetic last-token results matched for all three KV widths
+with offset 13 and differed at 12. A changed layer-15 split with equal
+packed width, a missing Q norm and duplicate storage were detected.
+Each Transformers build passed 41 tests, Ruff and targeted Pyright.
+These ports share the Apple design. This evidence does not establish
+native execution of either port or resolve the original mapping failure.

@@ -5470,3 +5470,26 @@ Detected every edit. Synthetic checks cover equal-product head changes,
 compressed cache width, Q/K normalization, bias, projection axes and
 both query layouts. Both builds passed nine targeted tests and Pyright.
 Ruff passed. The other 84 graphs remain outside this geometry check.
+
+### T354 results
+
+Both builds failed dynamic Qwen3 export at the data-dependent frequency
+update. For a fresh, contiguous trace only, run the official Qwen3 rotary
+module on CPU at the last known position. Trace its original rotation with
+that frequency table. Reject missing, shifted or malformed concrete position
+IDs. GraphIR warnings state the assumed range and fresh state. This does
+not model arbitrary padding, supplied positions or a previously enlarged
+frequency cache.
+
+A two-layer CPU control with window 4 and original context 8 compared
+every allowed key and both rotary outputs against an independent formula
+at lengths 3–5 and 7–9 in prefill and one-step decode, then returned to
+3. A disabled control used full attention and fixed frequencies. After
+length 10, a reused official rotary module keeps its grown table at 8
+and resets at 7. A fresh module at 8 uses the original table. The graph
+at 9 still reports the declared limit 8. These are synthetic controls.
+
+The geometry check now uses the existing rotary and MLA path checks in
+`semantics.check_paths`, including split ports and both key writes.
+Removing a rotary operator fails. All T353 graph and mutation counts were
+reproduced on both builds. Seven targeted tests, Pyright and Ruff passed.

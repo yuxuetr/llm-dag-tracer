@@ -3285,6 +3285,39 @@ class NaViTVisionWrapper(nn.Module):
     return out[0]
 
 
+def _specialize_qwen3_dynamic(rotary: nn.Module, offset: int, length: int) -> str:
+  """Resolve the upstream data-dependent frequency update for one fresh contiguous trace."""
+  from transformers.models.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding
+
+  if type(rotary) is not Qwen3RotaryEmbedding or rotary.rope_type != "dynamic":
+    raise ValueError("Expected the built-in Qwen3 dynamic RoPE module.")
+  if type(offset) is not int or offset < 0 or type(length) is not int or length < 1:
+    raise ValueError("Qwen3 dynamic RoPE requires known positions.")
+  end = offset + length
+  rotate = getattr(Qwen3RotaryEmbedding.forward, "__wrapped__", None)
+  if rotate is None:
+    raise ValueError("Unsupported Qwen3 dynamic RoPE implementation.")
+  # Only max(position_ids) selects the frequency table. Exercise the original
+  # decorator on CPU, then trace the same underlying rotation with that table.
+  with torch.device("cpu"), torch.no_grad():
+    reference = Qwen3RotaryEmbedding(rotary.config)
+    reference(torch.empty(1, 1, 1), torch.tensor([[end - 1]]))
+    rotary.register_buffer("inv_freq", reference.inv_freq, persistent=False)
+    rotary.attention_scaling = reference.attention_scaling
+
+  def forward(self, x, position_ids=None):
+    if position_ids is None or position_ids.ndim != 2 or position_ids.shape[-1] != length:
+      raise ValueError("Missing or inconsistent Qwen3 position_ids.")
+    if not position_ids.is_meta:
+      expected = torch.arange(offset, end, device=position_ids.device)
+      if not torch.equal(position_ids, expected.expand_as(position_ids)):
+        raise ValueError("Qwen3 position_ids differ from the trace range.")
+    return rotate(self, x, position_ids)
+
+  rotary.forward = types.MethodType(forward, rotary)
+  return f"Qwen3 dynamic RoPE assumes fresh state and contiguous positions [{offset}, {end})."
+
+
 def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> str:
   """Specialize the built-in forward for a contiguous, unpadded trace."""
   from transformers.modeling_rope_utils import dynamic_rope_update
@@ -4751,6 +4784,10 @@ def prepare_meta_model(
 
   identity = _embedding_identity(model) if resolved_component in ("text", "decoder") else None
   _cast_floating_params_inplace(model, target_dtype)
+  if traced_cfg.model_type == "qwen3" and traced_cfg.rope_parameters["rope_type"] == "dynamic":
+    offset, length = (cache_len, 1) if mode == "decode" else (0, seq_len)
+    rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")
+    warnings.append(_specialize_qwen3_dynamic(rotary, offset, length))
   if traced_cfg.model_type == "phimoe" and traced_cfg.rope_parameters["rope_type"] == "longrope":
     offset, length = (cache_len, 1) if mode == "decode" else (0, seq_len)
     rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")

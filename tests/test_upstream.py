@@ -1682,6 +1682,101 @@ def test_rwkv_fixed_state_decode_matches_official_step(dtype):
 
 
 @torch.no_grad()
+def _window_config(dynamic):
+  rope = (
+    {"rope_type": "dynamic", "factor": 2.0, "rope_theta": 10000.0}
+    if dynamic
+    else {"rope_type": "default", "rope_theta": 10000.0}
+  )
+  return tf.Qwen3Config(
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=8,
+    vocab_size=64,
+    max_position_embeddings=8,
+    rope_parameters=rope,
+    sliding_window=4,
+    use_sliding_window=dynamic,
+    layer_types=["sliding_attention" if dynamic else "full_attention", "full_attention"],
+  )
+
+
+@pytest.mark.parametrize("dynamic", [True, False])
+@torch.no_grad()
+def test_window_and_rotary_positions_at_adjacent_lengths(dynamic):
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = _window_config(dynamic)
+  model = tf.AutoModel.from_config(cfg, attn_implementation="eager").eval()
+  observed = []
+
+  def capture(module, args, kwargs):
+    observed.append((kwargs["attention_mask"][0, 0] == 0, kwargs["position_embeddings"]))
+
+  for layer in model.layers:
+    layer.self_attn.register_forward_pre_hook(capture, with_kwargs=True)
+
+  def compare(total, offset):
+    q = torch.arange(offset, total)
+    base = 10000 * (max(1, 2 * total / 8 - 1) ** (8 / 6) if dynamic else 1)
+    angles = torch.outer(q.float(), base ** (-torch.arange(4) / 4)).repeat(1, 2)[None]
+    assert len(observed) == 2
+    for i, (mask, rotation) in enumerate(observed):
+      window = 4 if dynamic and i == 0 else total
+      k = torch.arange(max(0, offset - window + 1), total)
+      distance = q[:, None] - k
+      assert torch.equal(mask, (0 <= distance) & (distance < window))
+      torch.testing.assert_close(rotation, (angles.cos(), angles.sin()))
+    observed.clear()
+
+  # Advance across both boundaries and reset below the original context length.
+  for total in (3, 4, 5, 7, 8, 9, 3):
+    ids = torch.arange(total)[None]
+    cache = model(input_ids=ids[:, :-1], use_cache=True).cache
+    compare(total - 1, 0)
+    model(input_ids=ids[:, -1:], cache=cache, use_cache=True)
+    compare(total, total - 1)
+    model(input_ids=ids, use_cache=False)
+    compare(total, 0)
+  for mode in ("prefill", "decode"):
+    graph = trace_model(cfg, mode=mode, seq_len=9, cache_len=8, enrich=False)
+    assert graph.model.max_position_embeddings == 8
+    assert check_paths(graph)["qkv_rope"] == "match"
+    assert any("dynamic RoPE" in note for note in graph.trace.warnings) == dynamic
+
+
+@torch.no_grad()
+def test_dynamic_rotary_specialization_is_scoped_to_a_fresh_range():
+  from transformers.models.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding
+
+  from llm_dag_tracer.meta_loader import _specialize_qwen3_dynamic
+
+  cfg = _window_config(True)
+  reused = Qwen3RotaryEmbedding(cfg)
+  for total, cached in ((7, 8), (8, 8), (9, 9), (10, 10), (8, 10), (7, 8)):
+    for offset in (0, total - 1):
+      positions = torch.arange(offset, total)[None]
+      hidden = torch.empty(1, total - offset, 32)
+      native = Qwen3RotaryEmbedding(cfg)
+      expected = native(hidden, positions)
+      fixed = Qwen3RotaryEmbedding(cfg)
+      _specialize_qwen3_dynamic(fixed, offset, total - offset)
+      torch.testing.assert_close(fixed(hidden, positions), expected)
+      torch.testing.assert_close(fixed.inv_freq, native.inv_freq)
+      with pytest.raises(ValueError, match="position"):
+        fixed(hidden, positions + 1)
+      with pytest.raises(ValueError, match="position"):
+        fixed(hidden, None)
+    reused(hidden, positions)
+    # After growth, the upstream module resets only *below* the original length.
+    assert reused.max_seq_len_cached == cached
+    assert torch.equal(reused.inv_freq, native.inv_freq) == (cached == max(8, total))
+
+
 def test_decode_sliding_boundary_matches_official_retained_state():
   from llm_dag_tracer import trace_model
 

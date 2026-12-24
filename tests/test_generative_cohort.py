@@ -953,6 +953,16 @@ def test_projection_geometry_follows_sdpa_inputs(family):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   verify.attention_geometry(model, graph)
+  rotary = next(
+    n
+    for n in graph.nodes
+    if n.namespace.endswith("rotary_emb") and n.op in ("aten.cos.default", "aten.polar.default")
+  )
+  original = rotary.op
+  rotary.op = "missing"
+  with pytest.raises(ValueError, match="rotary"):
+    verify.attention_geometry(model, graph)
+  rotary.op = original
   mappings = graph.layer_folding.mappings
   graph.layer_folding.mappings = []
   with pytest.raises(ValueError, match="representative"):

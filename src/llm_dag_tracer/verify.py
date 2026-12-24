@@ -953,6 +953,11 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       raise ValueError(f"layer {i}: wrong {mismatch}")
 
   _check_sdpa_sources(graph, cfg, shapes, slots)
+  from llm_dag_tracer.semantics import check_paths
+
+  branch = "mla_latent_rope" if mla else "qkv_rope"
+  if check_paths(graph)[branch] != "match":
+    raise ValueError(f"unverified rotary or split path in {branch}")
   if mla:
     return "mla"
   if n == kv:
@@ -1007,34 +1012,6 @@ def _check_sdpa_sources(graph: GraphIR, cfg, shapes: dict, slots: dict) -> None:
       found += 1
       if len(op.inputs) < 3:
         raise ValueError(f"representative {idx}: missing attention inputs")
-      if mla:
-        # Keys are written into slices of an empty tensor. Follow both writes,
-        # including the split port, which is invisible in the weight names.
-        key, value = op.inputs[1:3]
-        split = local.get(value.source_node_id)
-        writes = [
-          node.inputs[1]
-          for node in local.values()
-          if node.op == "aten.copy_.default"
-          and len(node.inputs) == 2
-          and (dest := local.get(node.inputs[0].source_node_id)) is not None
-          and dest.op == "aten.slice.Tensor"
-          and dest.inputs
-          and dest.inputs[0].source_node_id == key.source_node_id
-        ]
-        if (
-          split is None
-          or split.op != "aten.split_with_sizes.default"
-          or value.source_output_index != 1
-          or len(writes) != 2
-          or writes[0].source_node_id != split.id
-          or writes[0].source_output_index != 0
-          or writes[0].shape[-1:] != [cfg.qk_nope_head_dim]
-          or writes[1].shape[-1:] != [cfg.qk_rope_head_dim]
-        ):
-          raise ValueError(f"representative {idx}: wrong MLA key/value split")
-        if decode and f"past_k_rope_{idx}" not in origins.get(writes[1].source_node_id, set()):
-          raise ValueError(f"representative {idx}: wrong rotary cache source")
       for port, role in enumerate(("query", "key", "value")):
         prefix = "kv_" if mla and port else role[0] + "_"
         expected = {root + k for k in shapes if k.startswith(prefix)}

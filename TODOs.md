@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P123–P125](#p123--verify-the-remaining-decoder-masks) — **3/4 tasks complete** (T371–T374).
+[P123–P125](#p123--verify-the-remaining-decoder-masks) — **4/4 tasks complete** (T371–T374).
 See the [design and checks](calibration/verification.md#p123p125-decoder-attention-evidence).
 
 [P113–P122](#p113--correct-parameter-attribution) are complete.
@@ -1747,9 +1747,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P125 — Qualify the decoder checks
 
-**Progress** — **0/1 engine tasks complete** (T374). **P0**
+**Progress** — **1/1 engine tasks complete** (T374). **P0**
 
-- [ ] **T374** *(TODO)* T373. Repeat both public batches and the offline suites on the two builds. Compare against P122 and publish layer and projection mutation coverage separately.
+- [x] **T374** *(DONE)* T373. Repeat both public batches and the offline suites on the two builds. Compare against P122 and publish layer and projection mutation coverage separately. — Both builds retained 69/75 strict passes, with 101 unchanged reports and all 179 paths reconciled. [T374](calibration/verification.md#t374-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

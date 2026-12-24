@@ -313,19 +313,21 @@ def score(original: Path | None, extra: Path) -> dict:
   }
 
 
+def unavailable_pins(expansion: bool) -> set[str]:
+  if expansion:
+    return {"microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"}
+  return {
+    "NX-AI/xLSTM-7b",
+    "baidu/Unlimited-SVG",
+    "deepseek-ai/DeepSeek-OCR",
+    "deepseek-ai/DeepSeek-V4.1-Flash",
+    "meta-llama/Llama-3.1-8B-Instruct",
+  }
+
+
 def passed(report: dict, *, expansion: bool = False) -> bool:
   """Do not let missing samples or fewer eligible fields improve the score."""
-  if expansion:
-    remaining = {"microsoft/Phi-3.5-MoE-instruct", "apple/OpenELM-270M"}
-  else:
-    remaining = {
-      "NX-AI/xLSTM-7b",
-      "baidu/Unlimited-SVG",
-      "deepseek-ai/DeepSeek-OCR",
-      "deepseek-ai/DeepSeek-V4.1-Flash",
-      "meta-llama/Llama-3.1-8B-Instruct",
-    }
-  if not set(report["unavailable"]) <= remaining:
+  if not set(report["unavailable"]) <= unavailable_pins(expansion):
     return False
   dimensions, semantics = (379, 220) if expansion else (298, 162)
   minimum = {

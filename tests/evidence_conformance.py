@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
+from operator_gaps import capture
 from test_upstream import (
   FIXTURES,
   SOURCES,
@@ -942,6 +943,7 @@ def export_pair(binary: Path, report: Path, repo: str, raw: bytes, source, compo
       files.append(path)
     data = subprocess.check_output([binary, "evidence", "export", *files])
     assert temp.encode() not in data
+    capture(files, data)
   report.parent.mkdir(parents=True, exist_ok=True)
   report.write_bytes(data)
   subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
@@ -1293,6 +1295,7 @@ def replay(binary: Path, output: Path) -> Counter[str]:
         path.write_text(graph.model_dump_json())
         files.append(path)
       raw = export(files)
+      capture(files, raw)
       if name == "qwen2-5-vl-72b":
         check_vl_decode(binary, json.loads(raw), json.loads(export(files[:1])))
       assert raw == export(files[::-1]), name

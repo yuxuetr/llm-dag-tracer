@@ -3886,3 +3886,126 @@ Both builds passed the two batch gates and 443 focused tests from
 `test_openelm.py`. The controls rejected changed denominators, displaced
 family counts, missing proof, false boolean zeros and config-only
 inventory claims. Ruff and Pyright passed.
+
+## P102 Visible arithmetic on the P93 paths
+
+### T323 design
+
+The current 1.1 reports retain MAC estimates and a coverage flag.
+They omit the per-node operands needed for a scalar count. A pilot
+re-exported the two batches offline and reproduced all 69 P93 reports.
+In those graphs, expert indexing alone exposed over 900 billion
+expanded output elements. Counting every zero-counter tensor as a
+candidate would put indexing ahead of arithmetic. Conversely, a linear
+projection with bias has a positive MAC counter and can still omit
+one addition per output.
+
+Keep the original conformance and batch entry points. Opt in to saving
+their exact GraphIR inputs under the digest of the exported bytes.
+Score only the original 32 reports and the 15 and 54 strict successes.
+Re-export each group with the native binary and require byte equality.
+Check distinct report/component/mode paths, the 179-trace denominator
+and positive multiplicities. Reject missing measurements or dynamic
+sizes in this fixed audit instead of silently shrinking the denominator.
+
+Partition each visible node once. Keep data movement, layout, integer
+and mask work apart from unmeasured arithmetic and opaque kernels.
+Report matched SDPA separately from explicit operators. Track possible
+missing bias work even when MACs are present. Preserve the original
+counters, paths and module namespaces. Rank by expanded output elements
+with path and node counts beside them. This measures exposed volume,
+not runtime. Compare both implementations on the same saved inputs
+and check that the original denominators and matrix totals survive.
+
+### T323 results
+
+Each build reproduced all 101 P93 reports byte for byte. The 41 original
+paths plus 138 strict batch paths give 108 prefill and 71 decode traces.
+All 179 remain partial. Each operator contributes to exactly one category.
+A matrix with a possible extra bias appears in the bias row. All recorded
+FLOPs still contribute once to the unchanged GraphIR total.
+
+| Traced nodes | 5.26.0 | 5.28.0.dev0 |
+| --- | ---: | ---: |
+| Layout and shape | 26,984 | 26,991 |
+| Data movement, creation, lookup, casts and inactive dropout | 11,226 | 11,215 |
+| Mask and selection | 780 | 790 |
+| Other integer operations | 160 | 150 |
+| Explicit non-floating rows | 555 | 559 |
+| Counted explicit floating rows | 16,870 | 16,864 |
+| Recorded matrix work without a bias candidate | 3,933 | 3,928 |
+| Matched fused SDPA references | 198 | 201 |
+| Opaque or algorithm-dependent | 74 | 73 |
+| Potential extra bias | 417 | 417 |
+| Other arithmetic gaps | 479 | 479 |
+| Total | 61,676 | 61,667 |
+| Total after expansion | 663,974 | 663,232 |
+
+On each build 896 nodes across 110 paths exposed 1,370,522,219 output
+elements in the last two gap categories. The table lists every operator
+above five million elements. Each path is a report, component and mode.
+The JSON includes all 23 candidates and their per-path volumes. Sizes
+sum every output port times the recorded layer multiplicity. The same
+tensor can appear in several operators. These totals measure neither
+memory nor a percentage of total FLOPs.
+
+| Candidate | Traced | Expanded | Paths | Expanded elements |
+| --- | ---: | ---: | ---: | ---: |
+| Linear bias | 238 | 6,593 | 50 | 1,162,253,995 |
+| Floating clamp | 5 | 160 | 5 | 61,529,600 |
+| ATen Conv1d bias | 171 | 976 | 21 | 60,251,392 |
+| Softplus | 327 | 1,230 | 24 | 34,728,064 |
+| In-place add | 5 | 164 | 4 | 12,664,832 |
+| In-place divide | 35 | 1,294 | 25 | 11,838,910 |
+| Module Conv1d bias | 4 | 4 | 2 | 11,520,000 |
+| Square | 8 | 138 | 6 | 6,513,984 |
+| Addmm bias | 4 | 192 | 1 | 5,529,600 |
+
+Linear bias leads by both volume and affected paths. Whisper and
+Qwen2-Audio encoders account for 491,520,000 elements each. Decode
+accounts for 7,033,856. Softplus leads by traced frequency and includes
+recurrent updates. RWKV contributes 11,796,480 in-place divisions.
+Some routing paths also divide in place. The 68 top-k nodes on 37
+paths and five searchsorted nodes on three paths remain opaque.
+The locked build also exposes one scaled batched add-matrix product.
+
+Matched SDPA covers 156 and 158 paths respectively. Explicit softmax
+appears 57 and 54 times. Keep the SDPA matrix subtotal within the
+original GraphIR total and its dense softmax reference separate.
+Both builds counted 122 LayerNorm nodes and 131 explicit sine nodes.
+The four complex polar nodes and 20 complex multiply nodes on rotary
+paths remain gaps. Expanding the visible sign changes gives 152,606,944
+on both builds. No internal arithmetic was assigned to an opaque kernel.
+
+For each environment use a fresh local directory and the two offline
+Hub caches from [P73](#p73-generative-cohort). Both batches must still
+return 1 with the original failure rows. Graph inputs can contain local
+paths. Keep them private. To compare versions on identical inputs, use
+the current test driver with the pre-change Python package from T322.
+
+```sh
+export HF_HUB_OFFLINE=1
+run=$(mktemp -d)
+export TRACER_AUDIT_GRAPHS="$run/graphs"
+python tests/evidence_conformance.py "$BIN" "$run/base"
+HF_HUB_CACHE="$FIRST_CACHE" python tests/generative_cohort.py "$BIN" "$run/first" > "$run/first.json" || test "$?" = 1
+HF_HUB_CACHE="$SECOND_CACHE" python tests/generative_cohort.py "$BIN" "$run/second" --expansion > "$run/second.json" || test "$?" = 1
+git archive 76b48e1 src | tar -x -C "$run"
+for version in before after
+do
+  package="$PWD/src"
+  if test "$version" = before
+  then
+    package="$run/src"
+  fi
+  PYTHONPATH="$package" python tests/operator_gaps.py "$BIN" "$run/graphs" \
+    "$run/base" "$run/first" "$run/second" > "$run/$version.json"
+done
+```
+
+The [audit](../tests/operator_gaps.py) checks the pinned sets and
+re-exports the saved inputs before scoring them. Compare the evidence
+digest within a build. Six audit controls cover matched and altered
+SDPA, an unknown positive counter, missing or duplicate evidence and
+invalid volumes. Both builds passed 239 focused tests, Ruff and Pyright.
+The native and standalone readers agreed on the original reports.

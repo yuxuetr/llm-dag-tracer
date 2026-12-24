@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from operator_gaps import audit, capture, replay
 
 from llm_dag_tracer import GraphIR, trace_nn_module, verify
 
@@ -611,3 +612,64 @@ def test_layer_norm_float_affine_with_reduced_precision_inputs(nonlinear):
     report = verify.operator_work(graph)
     assert report["traced_subtotal"] == 44
     assert report["traced_other"] == {"rsqrt": 2}
+
+
+def test_audit_partitions_paths_repeats_and_fused_work(attention):
+  graph = attention.model_copy(deep=True)
+  nodes = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  nodes[0].repeat_count = 3
+  nodes[1].flops += 2
+  graph.nodes = [n for n in graph.nodes if n.kind == "op"]
+  extra = graph.nodes[0].model_copy(deep=True)
+  extra.op, extra.id, extra.flops, extra.repeat_count = "custom.kernel", "opaque", 12, 2
+  graph.nodes.append(extra)
+  graph.summary.num_ops = len(graph.nodes)
+  measured = audit([("tiny", graph)])
+  assert measured["paths"] == 1
+  assert sum(measured["nodes"].values()) == len(graph.nodes)
+  assert measured["nodes"]["layout"] > 0
+  assert measured["nodes"]["opaque"] == 2
+  assert measured["nodes"]["sdpa"] == 3
+  assert measured["sdpa"]["exp"] == 5 * 30
+  assert measured["scalar_flops"] == 0
+  row = next(r for r in measured["operators"] if r["category"] == "sdpa")
+  assert row["paths"] == {f"tiny/{graph.model.component}/prefill": 5 * 36}
+  assert row["expanded_outputs"] == 5 * 36
+  assert row["expanded_nodes"] == 5
+  assert row["nodes"] == 3
+  with pytest.raises(ValueError, match="duplicate"):
+    audit([("tiny", graph), ("tiny", graph)])
+
+
+@pytest.mark.parametrize("missing", ["repeat", "counter", "size", "output"])
+def test_audit_requires_complete_denominator(attention, missing):
+  graph = attention.model_copy(deep=True)
+  node = next(n for n in graph.nodes if n.kind == "op")
+  if missing == "repeat":
+    node.repeat_count = 0
+  elif missing == "counter":
+    node.model_fields_set.discard("flops")
+  elif missing == "size":
+    node.outputs[0].shape[-1] = -1
+  else:
+    node.outputs.clear()
+  with pytest.raises(ValueError, match=node.id):
+    audit([("tiny", graph)])
+
+
+def test_audit_rejects_missing_or_displaced_inputs(tmp_path, monkeypatch):
+  graph = tmp_path / "input.json"
+  report = tmp_path / "report.json"
+  graph.write_bytes(b"graph")
+  report.write_bytes(b"report")
+  root = tmp_path / "inputs"
+  monkeypatch.delenv("TRACER_AUDIT_GRAPHS", raising=False)
+  capture([graph], report.read_bytes())
+  assert not root.exists()
+  monkeypatch.setenv("TRACER_AUDIT_GRAPHS", str(root))
+  capture([graph], report.read_bytes())
+  (saved,) = root.glob("*/*.json")
+  assert saved.read_bytes() == graph.read_bytes()
+  report.write_bytes(b"changed")
+  with pytest.raises(ValueError, match="changed export"):
+    list(replay(tmp_path / "unused", root, [report]))

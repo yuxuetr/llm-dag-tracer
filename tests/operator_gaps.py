@@ -1,0 +1,277 @@
+"""Measure operator coverage on the exact inputs to the P93 evidence exports."""
+
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+
+from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer.schema import OpNode
+
+
+def capture(files: list[Path], evidence: bytes) -> None:
+  """Keep optional local replay inputs separate from published reports."""
+  if root := os.getenv("TRACER_AUDIT_GRAPHS"):
+    group = Path(root) / hashlib.sha256(evidence).hexdigest()
+    group.mkdir(parents=True, exist_ok=True)
+    for i, file in enumerate(files):
+      (group / f"{i}.json").write_bytes(file.read_bytes())
+
+
+# These are observed overloads only. Unknown operators stay opaque.
+_LAYOUT = {
+  "atleast_2d.default",
+  "chunk.default",
+  "contiguous.default",
+  "detach_.default",
+  "expand.default",
+  "expand_as.default",
+  "flatten.using_ints",
+  "numpy_T.default",
+  "permute.default",
+  "reshape.default",
+  "reshape_as.default",
+  "select.int",
+  "slice.Tensor",
+  "split.Tensor",
+  "split_with_sizes.default",
+  "squeeze.default",
+  "squeeze.dim",
+  "tensor_split.indices",
+  "transpose.int",
+  "unflatten.int",
+  "unsqueeze.default",
+  "view.default",
+  "view_as_complex.default",
+  "view_as_real.default",
+}
+_DATA = {
+  "arange.default",
+  "arange.start",
+  "arange.start_step",
+  "cat.default",
+  "concatenate.default",
+  "copy_.default",
+  "embedding.default",
+  "eye.default",
+  "full.default",
+  "full_like.default",
+  "gather.default",
+  "index.Tensor",
+  "index_select.default",
+  "new_empty.default",
+  "new_full.default",
+  "new_ones.default",
+  "new_zeros.default",
+  "ones.default",
+  "ones_like.default",
+  "pad.default",
+  "repeat.default",
+  "repeat_interleave.self_int",
+  "stack.default",
+  "to.device",
+  "to.dtype",
+  "to.dtype_layout",
+  "type_as.default",
+  "zeros.default",
+  "zeros_like.default",
+}
+_MASK = {
+  "__and__.Tensor",
+  "__or__.Tensor",
+  "any.dim",
+  "bitwise_not.default",
+  "bitwise_xor.Tensor",
+  "eq.Scalar",
+  "eq.Tensor",
+  "ge.Scalar",
+  "ge.Tensor",
+  "gt.Scalar",
+  "gt.Tensor",
+  "le.Tensor",
+  "lt.Scalar",
+  "lt.Tensor",
+  "logical_and.default",
+  "masked_fill.Scalar",
+  "ne.Scalar",
+  "scatter_.value",
+  "tril.default",
+  "triu.default",
+  "where.Scalar",
+  "where.ScalarOther",
+  "where.self",
+}
+_GAPS = {
+  "abs.default",
+  "add_.Tensor",
+  "amax.default",
+  "avg_pool1d.default",
+  "clamp.default",
+  "clamp_min.default",
+  "cummax.default",
+  "diff.default",
+  "div_.Tensor",
+  "floor_divide.default",
+  "max.default",
+  "max.dim",
+  "maximum.default",
+  "min.other",
+  "polar.default",
+  "pow.Scalar",
+  "pow.Tensor_Tensor",
+  "reciprocal.default",
+  "remainder.Tensor",
+  "rsub.Scalar",
+  "scatter_add_.default",
+  "sign.default",
+  "softplus.default",
+  "square.default",
+  "sub_.Tensor",
+}
+
+
+def _category(node: OpNode, status: str | None) -> str:
+  if status in ("counted", "non_floating"):
+    return status
+  if status == "match":
+    return "sdpa"
+  if "collapsed_ops" in node.attrs:
+    return "opaque"
+  if node.op in (
+    "nn.Linear",
+    "nn.Conv1d",
+    "aten.linear.default",
+    "aten.conv1d.default",
+    "aten.addmm.default",
+  ):
+    if len(node.inputs) == 3:
+      return "bias_gap"
+    return "matrix" if node.flops else "opaque"
+  op = node.op.removeprefix("aten.")
+  if not node.op.startswith("aten."):
+    return "data" if node.op == "nn.Embedding" else "opaque"
+  if op in {"bmm.default", "mm.default", "matmul.default", "einsum.default"} and node.flops:
+    return "matrix"
+  if node.flops or op == "scaled_dot_product_attention.default":
+    return "opaque"
+  if op in _LAYOUT:
+    return "layout"
+  if op in _DATA or (op == "dropout.default" and node.attrs.get("arg_2") == "False"):
+    return "data"
+  if op in _MASK:
+    return "mask"
+  if op in _GAPS or status == "unknown":
+    if all(t.dtype in {"int32", "int64", "bool"} for t in node.outputs):
+      return "integer"
+    return "arithmetic_gap"
+  return "opaque"
+
+
+def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
+  paths = set()
+  rows: dict[tuple[str, str], dict] = {}
+  counts: Counter[str] = Counter()
+  modes: Counter[str] = Counter()
+  other: Counter[str] = Counter()
+  sdpa: Counter[str] = Counter()
+  scalar = recorded = 0
+  for name, graph in graphs:
+    path = f"{name}/{graph.model.component}/{graph.trace.mode}"
+    if path in paths:
+      raise ValueError(f"duplicate path {path}")
+    paths.add(path)
+    modes[graph.trace.mode] += 1
+    nodes = [node for node in graph.nodes if node.kind == "op"]
+    if len(nodes) != graph.summary.num_ops or len({n.id for n in nodes}) != len(nodes):
+      raise ValueError(f"missing or duplicate nodes at {path}")
+    explicit = verify.operator_work(graph)
+    fused = verify.sdpa_work(graph)
+    scalar += explicit["expanded_subtotal"]
+    other.update(explicit["expanded_other"])
+    sdpa.update(fused["expanded"])
+    statuses = {r["node_id"]: r["status"] for r in explicit["rows"] + fused["rows"]}
+    for node in nodes:
+      repeat = node.repeat_count
+      if (
+        not repeat
+        or repeat < 0
+        or "flops" not in node.model_fields_set
+        or node.flops < 0
+        or not node.outputs
+        or any(d < 0 for t in node.outputs for d in t.shape)
+      ):
+        raise ValueError(f"incomplete observation {path}/{node.id}")
+      kind = _category(node, statuses.get(node.id))
+      counts[kind] += 1
+      recorded += node.flops * repeat
+      row = rows.setdefault(
+        (kind, node.op),
+        {
+          "category": kind,
+          "op": node.op,
+          "nodes": 0,
+          "expanded_nodes": 0,
+          "expanded_outputs": 0,
+          "paths": Counter(),
+          "namespaces": set(),
+        },
+      )
+      row["nodes"] += 1
+      row["expanded_nodes"] += repeat
+      size = repeat * sum(math.prod(t.shape) for t in node.outputs)
+      row["expanded_outputs"] += size
+      row["paths"][path] += size
+      row["namespaces"].add(node.namespace)
+  for row in rows.values():
+    row["namespaces"] = sorted(row["namespaces"])
+  return {
+    "paths": len(paths),
+    "modes": modes,
+    "nodes": counts,
+    "recorded_flops": recorded,
+    "scalar_flops": scalar,
+    "other": other,
+    "sdpa": sdpa,
+    "operators": sorted(
+      rows.values(), key=lambda r: (-r["expanded_outputs"], r["op"], r["category"])
+    ),
+  }
+
+
+def replay(binary: Path, saved: Path, reports: list[Path]) -> Iterator[tuple[str, GraphIR]]:
+  for report in reports:
+    raw = report.read_bytes()
+    files = sorted((saved / hashlib.sha256(raw).hexdigest()).glob("*.json"))
+    if not files or subprocess.check_output([binary, "evidence", "export", *files]) != raw:
+      raise ValueError(f"missing or changed export for {report.stem}")
+    for file in files:
+      yield report.stem, GraphIR.model_validate_json(file.read_bytes())
+
+
+if __name__ == "__main__":
+  from evidence_mutations import unavailable_pins
+  from generative_cohort import load_pins
+  from test_upstream import SOURCES, SPEECH_CONFIGS, T5_VARIANTS
+
+  binary, saved, original, first, second = map(Path, sys.argv[1:])
+  reports = sorted(original.rglob("*.json"))
+  if len(reports) != 32 or {p.stem for p in reports} != set(SOURCES | SPEECH_CONFIGS | T5_VARIANTS):
+    raise SystemExit("expected the 32 original reports")
+  for directory, size in ((first, 15), (second, 54)):
+    files = sorted(directory.glob("*.json"))
+    expansion = directory == second
+    names = {p["repo"] for p in load_pins(expansion=expansion)} - unavailable_pins(expansion)
+    if len(files) != size or {p.stem for p in files} != {n.replace("/", "--") for n in names}:
+      raise SystemExit(f"expected {size} pinned successes in {directory}")
+    reports.extend(files)
+  result = audit(replay(binary, saved, reports))
+  result["reports"] = len(reports)
+  result["evidence_sha256"] = hashlib.sha256(b"".join(p.read_bytes() for p in reports)).hexdigest()
+  if result["modes"] != {"prefill": 108, "decode": 71}:
+    raise SystemExit(f"unexpected P93 paths {result['modes']}")
+  print(json.dumps(result, sort_keys=True))

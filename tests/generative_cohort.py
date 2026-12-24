@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 from huggingface_hub.constants import HF_HUB_CACHE, HF_HUB_OFFLINE
+from operator_gaps import capture
 from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
@@ -143,6 +144,7 @@ def replay(pin: dict, raw: bytes, binary: Path) -> bytes:
       path.write_text(graph.model_dump_json())
       graphs.append(path)
     data = subprocess.check_output([binary, "evidence", "export", *graphs])
+    capture(graphs, data)
   subprocess.run(
     [binary, "evidence", "validate", "-"], input=data, check=True, stdout=subprocess.DEVNULL
   )

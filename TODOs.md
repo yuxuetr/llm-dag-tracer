@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P197–P199](#p197--verify-causal-prefill) — **0/3 tasks complete** (T448–T450).
+See the [design and acceptance checks](calibration/verification.md#p197p199-causal-text-verification).
+
 [P193–P196](#p193--verify-fixed-speech-encoders) — **4/4 tasks complete** (T444–T447).
 See the [design and acceptance checks](calibration/verification.md#p193p196-speech-evidence-verification).
 
@@ -2228,6 +2231,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T447). **P1**
 
 - [x] **T447** *(DONE)* T446. Replay strict speech mutations, both installations and existing readers. — Each build passed 1,555 tests and nine generation checks, rejected 29 edits and retained 69/75 strict public passes. [T447](calibration/verification.md#t447-results).
+
+## P197 — Verify causal prefill
+
+**Progress** — **0/1 engine tasks complete** (T448). **P0**
+
+- [ ] **T448** *(TODO)* T447. Check prompt tokens, masks and full-sequence logits against the causal text wrapper and selected vocabulary.
+
+## P198 — Verify causal decode context
+
+**Progress** — **0/1 engine tasks complete** (T449). **P0**
+
+- [ ] **T449** *(TODO)* T448. Check decode mask and position geometry against history and the single-token step, preserving RWKV.
+
+## P199 — Qualify causal text evidence
+
+**Progress** — **0/1 engine tasks complete** (T450). **P1**
+
+- [ ] **T450** *(TODO)* T449. Replay native-valid changes and compare both environments, public reports and readers with T447.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

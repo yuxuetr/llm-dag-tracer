@@ -9633,3 +9633,39 @@ Ruff and both Pyright runs passed for 62 files. Both Rust builds passed
 rustfmt, wasm32, three Clippy configurations, 91 CLI-feature tests,
 48 pure Rust tests and two reader example tests. No accelerator,
 weight values, remote model code or downstream integration was used.
+
+## P197–P199 Causal text verification
+
+At `52dd4c2` both T447 installations accepted six original documents
+and 56 native-valid single edits under isolated strict replay. Four
+reports (Qwen3-8B, GPT2-XL, Qwen4-35B-A3B and Mamba-130M) each accepted
+12 edits to prompt IDs, masks and logits. Qwen3 also accepted eight
+decode mask and position edits. The other controls were Qwen2.5-VL
+and the Qwen3 embedding pipeline, using the exact reserialized config
+from `write_sentence_repo` for the latter. The original Hub bytes
+correctly failed its raw digest check. These are local checks on
+stored reports, not additional public models.
+
+1. **T448** Extend the existing causal comparison to prefill. Require
+   ordered int64 token IDs and attention mask [B, S] and one floating
+   logits tensor [B, S, V]. Take V from the selected config, including
+   nested text configs. Include GPT2LMHeadModel. Preserve pooled
+   embedding, classifier, masked LM and headless tower semantics. Check
+   both modes independently, unequal batch and time, swapped or extra
+   tensors, missing evidence and known errors next to dynamic axes.
+2. **T449** Check the decode wrapper's int64 mask [B, H+1] and positions
+   [B, 1] independently of the one-token inputs and logits. At H=13
+   the mask must span 14 positions. RWKV carries recurrent states
+   directly and must not acquire synthetic mask or position ports.
+   Keep cache verification separate and exercise missing history,
+   duplicate roles and changed ordering.
+3. **T450** Replay the 56 isolated edits, add lasting native and strict
+   regression checks, and rerun both installations, public cohorts and
+   existing readers against T447. Distinguish newly rejected edits
+   from changes to the original reports. Record exact totals and gaps.
+
+Reuse the verifier's shape rows and strict policy. Contradictions
+must fail in either mode. Incomplete evidence must never be a strict
+match. Verify only wrapper tensor metadata. This does not establish
+attention values, actual mask use inside each model or numerical
+logits. Leave GraphIR, Model Evidence v1 and downstream code unchanged.

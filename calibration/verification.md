@@ -9189,3 +9189,19 @@ divisor and restored the original result in each.
 With 13 historical slots and one new token the official CPU cache
 matched direct physical compaction on all 16,384 binary masks. Both
 installations passed 24 focused tests, Ruff and focused Pyright.
+
+### T436 results
+
+The CPU test runs both official indexers with identity query and key
+projections, identity rotary coefficients and signed head weights of
+two and minus one. It records the input to top-k without replacing
+any operator. Omitting the head-count normalization from the scalar
+reference failed on 14 of 36 entries on each build. With both scales
+the masked scores and ordered physical columns agreed for all six
+queries and for a new token following five cached positions, including
+an interior padding slot. Doubling the official scale changed the
+scores and left every selected index unchanged. This checks synthetic
+FP32 arithmetic, not learned parameters or specialized FP8 kernels.
+
+Each build passed the 25 focused tests and the final targeted rerun.
+Ruff and both focused Pyright checks passed.

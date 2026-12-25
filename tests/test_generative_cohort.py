@@ -2739,6 +2739,81 @@ def test_indexed_binary_masks_against_physical_tokens(keys, length):
     assert torch.equal(mask, torch.tensor(expected_mask).reshape(len(masks), length, keys))
 
 
+def test_indexed_scores_against_scalar_reference():
+  import math
+
+  import torch
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers.cache_utils import DynamicCache
+  from transformers.models.deepseek_v32.modeling_deepseek_v32 import DeepseekV32Indexer
+
+  captured = []
+
+  class CaptureScores(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      if func == torch.ops.aten.topk.default:
+        captured.append(args[0].clone())
+      return func(*args, **(kwargs or {}))
+
+  # Zero-mean keys [a,b,-a,-b,0,0,0,0] let us compute LayerNorm by hand.
+  pairs = [(-2, 1), (1, -1), (1, 3), (4, 1), (-1, 2), (1, 2)]
+  mask = [1, 0, 1, 1, 1, 1]
+  counts = torch.tensor([[0, *mask]]).cumsum(1)
+  hidden = torch.zeros(1, 6, 32)
+  residual = torch.zeros(1, 6, 16)
+  residual[..., 0] = residual[..., 9] = 1
+  for i, (a, b) in enumerate(pairs):
+    hidden[0, i, :4] = torch.tensor([a, b, -a, -b])
+  hidden[..., 8:10] = torch.tensor([2, -1])
+  cfg = indexed_config(index_topk=2)
+  with torch.random.fork_rng(devices=[]), torch.no_grad():
+    indexer = DeepseekV32Indexer(cfg, 0).eval()
+    selector = getattr(indexer, "selector", indexer)
+    indexer.wq_b.weight.copy_(torch.eye(16))
+    indexer.wk.weight.copy_(torch.eye(8, 32))
+    selector.get_parameter("weights_proj.weight").copy_(torch.eye(32)[8:10])
+
+  def run(start, end, cache=None):
+    cos = torch.ones(1, end - start, 4)
+    with CaptureScores():
+      indices = indexer(
+        hidden[:, start:end],
+        residual[:, start:end],
+        (cos, torch.zeros_like(cos)),
+        counts[:, : end + 1],
+        cache=cache,
+      )
+    (scores,) = captured
+    captured.clear()
+    return scores[0], indices[0]
+
+  def score(a, b):
+    norm = math.sqrt((a * a + b * b) / 4 + 1e-6)
+    return (2 * max(a, 0) - max(b, 0)) / (norm * math.sqrt(8) * math.sqrt(2))
+
+  expected = torch.full((6, 6), -math.inf)
+  selected = []
+  for q, valid in enumerate(mask):
+    visible = [(score(*pairs[i]), i) for i in range(q + 1) if valid and mask[i]]
+    for rank, (value, _) in enumerate(visible):
+      expected[q, rank] = value
+    best = [i for _, i in sorted(visible, reverse=True)[:2]]
+    selected.append(best + [-1] * (2 - len(best)))
+  scores, indices = run(0, 6)
+  torch.testing.assert_close(scores, expected)
+  assert indices.tolist() == selected
+  cache = DynamicCache(config=cfg)
+  run(0, 5, cache)
+  step, chosen = run(5, 6, cache)
+  torch.testing.assert_close(step, expected[-1:])
+  assert chosen.tolist() == selected[-1:]
+  # A positive scaling error preserves all ranks. Check the actual scores too.
+  selector.softmax_scale = 2 * cfg.index_head_dim**-0.5
+  doubled, unchanged = run(0, 6)
+  torch.testing.assert_close(doubled, 2 * expected)
+  assert torch.equal(unchanged, indices) and not torch.allclose(doubled, expected)
+
+
 def test_indexed_nonbinary_mask_can_overflow_compaction():
   import torch
   from transformers.models.deepseek_v32.modeling_deepseek_v32 import prepare_indexer_keys

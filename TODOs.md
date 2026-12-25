@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **3/4 tasks complete** (T415–T418).
+[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **4/4 tasks complete** (T415–T418).
 See the [design and acceptance checks](calibration/verification.md#p164p167-moe-release-layouts).
 
 [P156–P163](#p156--audit-remaining-release-indexes) — **8/8 tasks complete** (T407–T414).
@@ -2030,9 +2030,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P167 — Replay the expanded MoE cohort
 
-**Progress** — **0/1 engine tasks complete** (T418). **P1**
+**Progress** — **1/1 engine tasks complete** (T418). **P1**
 
-- [ ] **T418** *(TODO)* T417. Repeat offline tests, archive comparisons and reader checks on both installations. Compare against the T414 captures and report residual gaps.
+- [x] **T418** *(DONE)* T417. Repeat offline tests, archive comparisons and reader checks on both installations. Compare against the T414 captures and report residual gaps. — Each installation passed 1,503 tests and nine generation checks. Both readers validated 160 reports per build. Archive matches rose to 57/69 and strict coverage stayed at 69/75. [T418](calibration/verification.md#t418-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

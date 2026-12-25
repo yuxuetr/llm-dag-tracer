@@ -16,6 +16,7 @@ from transformers.models.xlstm.modeling_xlstm import xLSTMCache
 from llm_dag_tracer.meta_loader import plan_layer_folding
 from llm_dag_tracer.repo_probe import read_indexed_safetensors
 from llm_dag_tracer.schema import GraphIR, ModelMetadata, read_json_unique
+from llm_dag_tracer.semantics import _Paths
 from llm_dag_tracer.tracer import trace_nn_module
 from llm_dag_tracer.verify import _compare_inventory
 
@@ -148,6 +149,61 @@ def _layout(cfg, width: int) -> dict[str, tuple[int, ...]]:
       for name, shape in block.items()
     },
   }
+
+
+def _decode_state(paths: _Paths) -> bool:
+  """Match the native update and its readout before expanding the folded block."""
+  source = paths.source
+  prefix = "model.backbone.blocks.0.mlstm_layer."
+  q, k, v, incoming, forget, out = (
+    paths.by_weight[prefix + name + ".weight"]
+    for name in ("q", "k", "v", "igate_preact", "fgate_preact", "out_proj")
+  )
+  past = [paths.slot("input", f"past_recurrent_0_{i}") for i in range(3)]
+  roots = {node.id for node in (q, k, v, incoming, forget, *past)}
+  updates = []
+  for i, (op, inputs) in enumerate(
+    (
+      ("aten.add.Tensor", (past[0], past[2], k, v, incoming, forget)),
+      ("aten.add.Tensor", (past[1], past[2], k, incoming, forget)),
+      ("aten.max.other", (past[2], incoming, forget)),
+    )
+  ):
+    write = source(paths.slot("output", f"present_recurrent_0_{i}"))
+    if write.op != "aten.copy_.default" or source(source(write)) is not past[i]:
+      return False
+    update = source(write, 1)
+    # C is also cast for the readout. n and m only have the state cast.
+    for _ in range(2 if i == 0 else 1):
+      if update.op != "aten.to.dtype":
+        return False
+      update = source(update)
+    if update.op != op or paths.ancestors(update, roots) & roots != {node.id for node in inputs}:
+      return False
+    updates.append(update)
+
+  # The query must read the same C, n and stabilizer m that the cache receives.
+  c, n, m = updates
+  read = paths.ancestors(out, roots)
+  divide = paths.unique(
+    paths.nodes[i]
+    for i in read
+    if paths.nodes[i].op == "aten.div.Tensor" and len(paths.nodes[i].inputs) == 2
+  )
+  denom = source(source(divide, 1))
+  if denom.op != "aten.add.Tensor" or denom.attrs != {"arg_1": "1e-06"}:
+    return False
+  maximum = source(denom)
+  stops = roots | {node.id for node in updates}
+  return (
+    maximum.op == "aten.maximum.default"
+    and paths.ancestors(source(divide), stops) & stops == {q.id, c.id}
+    and paths.ancestors(source(maximum), stops) & stops == {q.id, n.id}
+    and source(maximum, 1).op == "aten.exp.default"
+    and source(source(maximum, 1)).op == "aten.neg.default"
+    and source(source(source(maximum, 1))) is m
+    and all(m.id in paths.ancestors(node, roots) for node in (c, n))
+  )
 
 
 class NativeControl:
@@ -391,6 +447,12 @@ class NativeControl:
     cache = summary.kv_cache
     fixed = depth * 4 * sum(math.prod(s) for s in self._states)
     if decode:
+      try:
+        valid = _decode_state(_Paths(graph))
+      except (KeyError, IndexError):
+        valid = False
+      if not valid:
+        raise ValueError("invalid native xLSTM decode state path")
       if (
         cache is None
         or cache.cache_kind != "linear_state"

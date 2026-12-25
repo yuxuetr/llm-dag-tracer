@@ -1,6 +1,7 @@
 """Pinned Microsoft declarations and separate built-in Phi MoE controls."""
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,12 @@ import torch
 from test_sharded_headers import unpack_pair
 from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache, PhimoeConfig
 from transformers.conversion_mapping import get_checkpoint_conversion_mapping
-from transformers.models.phimoe.modeling_phimoe import PhimoeRotaryEmbedding, sparsemixer
+from transformers.models.phimoe.modeling_phimoe import (
+  PhimoeRotaryEmbedding,
+  PhimoeSparseMoeBlock,
+  apply_rotary_pos_emb,
+  sparsemixer,
+)
 
 from llm_dag_tracer import meta_loader, trace_model, verify
 from llm_dag_tracer.meta_loader import _text_auto_order
@@ -90,6 +96,19 @@ def test_phi_reject_late_changes(tmp_path):
   with pytest.raises(ValueError, match=r"layers.31.*top"):
     verify.phimoe_inventory(model)
   block.router.top_k = 2
+  for field, bad in (
+    ("num_experts", 15),
+    ("weight", torch.nn.Parameter(torch.empty(15, 4096, device="meta"))),
+  ):
+    old = getattr(block.router, field)
+    setattr(block.router, field, bad)
+    with pytest.raises(ValueError, match=r"layers.31.*router"):
+      verify.phimoe_inventory(model)
+    setattr(block.router, field, old)
+  block.router.train()
+  with pytest.raises(ValueError, match=r"layers.31.*router"):
+    verify.phimoe_inventory(model)
+  block.router.eval()
   attn = model.model.layers[-1].self_attn
   attn.layer_idx = 0
   with pytest.raises(ValueError, match=r"layers.31.*cache"):
@@ -98,6 +117,55 @@ def test_phi_reject_late_changes(tmp_path):
   block.experts.down_proj = torch.nn.Parameter(block.experts.down_proj.transpose(1, 2))
   with pytest.raises(ValueError, match=r"layers.31.*down_proj"):
     verify.phimoe_inventory(model)
+
+
+@pytest.mark.parametrize("implementation", ["eager", "batched_mm"])
+@torch.no_grad()
+def test_expert_dispatch(tmp_path, implementation):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  cfg = PhimoeConfig.from_dict(json.loads(raw))
+  cfg.hidden_size, cfg.intermediate_size = 16, 7
+  cfg._experts_implementation = implementation
+  block = PhimoeSparseMoeBlock(cfg).float().eval()
+  gen = torch.Generator().manual_seed(399)
+  logits = torch.tensor(
+    [[1.0, 0.99, 0.975], [-1.03, -1.0, -1.01], [0.0, 0.0, 0.0], [1.0, 0.98, 0.98]]
+  )
+  scores = torch.stack(
+    [row.roll(5 * i) for i, row in enumerate(torch.nn.functional.pad(logits, (0, 13), value=-2))]
+  )
+  block.router.weight[:, :4].copy_(scores.T)
+  hidden = torch.eye(16)[:4]
+  gate, up, down = (
+    torch.randn(16, *shape, generator=gen) * 0.2 for shape in [(7, 16), (7, 16), (16, 7)]
+  )
+  packed = block.get_parameter("experts.gate_up_proj")
+  packed.copy_(torch.cat((gate, up), 1))
+  block.get_parameter("experts.down_proj").copy_(down)
+  _, weights, ids = block.router(hidden)
+  outputs = []
+  for token, row in enumerate(scores.tolist()):
+    candidates = list(range(len(row)))
+    out = torch.zeros(16)
+    for rank in range(2):
+      winner = max(candidates, key=row.__getitem__)
+      peak = row[winner]
+      kept = [
+        row[j]
+        for j in candidates
+        if peak - row[j] <= 2 * cfg.router_jitter_noise * max(peak, abs(row[j]))
+      ]
+      weight = 1 / sum(math.exp(x - peak) for x in kept)
+      assert ids[token, rank].item() == winner
+      assert weights[token, rank].item() == pytest.approx(weight)
+      active = torch.nn.functional.silu(gate[winner] @ hidden[token]) * (up[winner] @ hidden[token])
+      out += weight * (down[winner] @ active)
+      candidates.remove(winner)
+    outputs.append(out)
+  expected = torch.stack(outputs).view(2, 2, 16)
+  torch.testing.assert_close(block(hidden.view(2, 2, 16)), expected)
+  packed.copy_(torch.cat((up, gate), 1))
+  assert not torch.allclose(block(hidden.view(2, 2, 16)), expected)
 
 
 def test_phi_cache_and_routing(tmp_path):
@@ -208,6 +276,48 @@ def test_longrope_builtin_trace(tmp_path, mode, total):
   assert f"length {total}" in notes and "short_factor" in notes
   assert ("long_mscale" if total > 4096 else "short_mscale") in notes
   assert ("rebuild" in notes) == (mode == "decode" and total == 4097)
+
+
+@torch.no_grad()
+def test_longrope_attention_rebuild(tmp_path):
+  raw, index, _ = unpack_pair(tmp_path, PHI)
+  cfg = AutoConfig.from_pretrained(index.parent, local_files_only=True, trust_remote_code=False)
+  assert isinstance(cfg, PhimoeConfig)
+  rope = json.loads(raw)["rope_scaling"]
+  native = PhimoeRotaryEmbedding(cfg)
+  gen = torch.Generator().manual_seed(399)
+  q, k, v = torch.randn(3, 1, 1, 4098, 128, generator=gen)
+  powers = 10000.0 ** (torch.arange(64).float() / 64)
+  previous = None
+  for end in (4096, 4097, 4098):
+    pos = torch.arange(end)[None]
+    cos, sin = native(k[:, :, :end], pos)
+    query, keys = apply_rotary_pos_emb(q[:, :, :end], k[:, :, :end], cos, sin)
+    observed = torch.nn.functional.scaled_dot_product_attention(
+      query[:, :, -1:], keys, v[:, :, :end]
+    )
+    branch = "long" if end > 4096 else "short"
+    angle = torch.outer(pos[0].float(), 1 / (powers * torch.tensor(rope[branch + "_factor"])))
+    phase = torch.polar(torch.full_like(angle, rope[branch + "_mscale"]), angle)
+
+    def rotate(x, phase=phase):
+      x = torch.complex(*x[:, :, : phase.size(0)].chunk(2, dim=-1)) * phase
+      return torch.cat((x.real, x.imag), -1)
+
+    final = rotate(q)[:, :, -1:] / math.sqrt(128)
+    rebuilt = rotate(k)
+
+    def read(cache, final=final):
+      return (final @ cache.transpose(-1, -2)).softmax(-1) @ v[:, :, : cache.size(2)]
+
+    if end == 4096:
+      torch.testing.assert_close(observed, read(rebuilt))
+    else:
+      assert not torch.allclose(observed, read(rebuilt), atol=1e-5)
+      assert previous is not None
+      mixed = torch.cat((previous, rebuilt[:, :, -1:]), 2)
+      assert torch.allclose(read(mixed), read(rebuilt), atol=1e-5) == (end == 4098)
+    previous = rebuilt
 
 
 def test_phi_generation_rebuilds_cache_once(tmp_path):

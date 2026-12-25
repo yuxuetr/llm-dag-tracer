@@ -177,6 +177,38 @@ def test_native_binding_is_independent_of_report_labels(native):
     native.check_graph(graph)
 
 
+def test_decode_state_sources(native):
+  graph = native.trace("decode")
+  for fault in ("C", "n", "m", "query", "forget", "epsilon", "missing"):
+    edited = graph.model_copy(deep=True)
+    nodes = {n.id: n for n in edited.nodes}
+    if fault in ("C", "n", "m", "missing"):
+      index = ("C", "n", "m", "missing").index(fault) % 3
+      output = next(n for n in edited.nodes if n.label == f"present_recurrent_0_{index}")
+      if fault == "missing":
+        edited.nodes.remove(output)
+      else:
+        write = nodes[output.inputs[0].source_node_id]
+        write.inputs[1] = write.inputs[0]
+    elif fault == "query":
+      q, k = [n for n in edited.nodes if n.op == "aten.squeeze.dim"][:2]
+      q.inputs, k.inputs = k.inputs, q.inputs
+    elif fault == "epsilon":
+      denom = next(
+        n
+        for n in edited.nodes
+        if n.op == "aten.add.Tensor"
+        and nodes[n.inputs[0].source_node_id].op == "aten.maximum.default"
+      )
+      denom.attrs["arg_1"] = "0"
+    else:
+      forget = next(n for n in edited.nodes if n.op == "aten.log_sigmoid.default")
+      update = next(n for n in edited.nodes if n.op == "aten.max.other")
+      forget.inputs[0] = update.inputs[1]
+    with pytest.raises(ValueError, match="state path"):
+      native.check_graph(edited)
+
+
 def test_native_states_across_boundary(native):
   errors = native.compare_steps()
   assert set(errors) == {63, 64, 65}
@@ -297,6 +329,7 @@ def test_folded_projections_and_state(native, mode):
     (63, [("sequence", 63)]),
     (64, [("chunkwise", 64)]),
     (65, [("chunkwise", 64), ("sequence", 1)]),
+    (129, [("chunkwise", 128), ("sequence", 1)]),
   ],
 )
 def test_inference_dispatch_and_padding(native, length, dispatch):
@@ -359,3 +392,18 @@ def test_inference_dispatch_and_padding(native, length, dispatch):
       torch.testing.assert_close(result, expected.float(), rtol=0, atol=1e-6)
 
   assert native.report["requested_backend_verified"] is False
+  if length == 129:
+    for padded_calls in (False, True):
+      carry = initial
+      chunks = []
+      for left, right in ((0, 63), (63, 64), (64, 129)):
+        pad = (-(right - left)) % 64 if padded_calls and right - left > 1 else 0
+        fields = [torch.nn.functional.pad(x[:, :, left:right], (0, 0, 0, pad)) for x in (q, k, v)]
+        fields.extend(
+          torch.nn.functional.pad(x[:, :, left:right], (0, pad), value=fill)
+          for x, fill in ((i, -25), (f, 25))
+        )
+        result, carry = backend(*fields, *carry)
+        chunks.append(result[:, :, : right - left])
+      for observed, expected in zip((torch.cat(chunks, 2), *carry), reference, strict=True):
+        torch.testing.assert_close(observed, expected.float(), rtol=0, atol=1e-6)

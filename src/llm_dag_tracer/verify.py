@@ -2035,7 +2035,7 @@ def _expert_layout(
 def phimoe_inventory(model) -> dict[str, list]:
   """Map a full built-in meta model to Microsoft's storage names, preserving task identity."""
   from transformers import PhimoeForCausalLM
-  from transformers.models.phimoe.modeling_phimoe import PhimoeDecoderLayer
+  from transformers.models.phimoe.modeling_phimoe import PhimoeDecoderLayer, PhimoeTopKRouter
 
   if type(model) is not PhimoeForCausalLM:
     raise ValueError("expected PhimoeForCausalLM")
@@ -2055,6 +2055,16 @@ def phimoe_inventory(model) -> dict[str, list]:
     if type(layer) is not PhimoeDecoderLayer:
       raise ValueError(f"model.layers.{i} must be a PhimoeDecoderLayer")
     router = layer.mlp.router
+    if (
+      type(router) is not PhimoeTopKRouter
+      or router.training
+      or router.bias is not None
+      or router.weight is None
+      or router.weight.shape != (cfg.num_local_experts, cfg.hidden_size)
+      or router.num_experts != cfg.num_local_experts
+      or layer.mlp.experts.num_experts != cfg.num_local_experts
+    ):
+      raise ValueError(f"model.layers.{i}.mlp.router requires one inference score per expert")
     # Microsoft's inference code selects two experts even if a config says otherwise.
     if not (router.top_k == cfg.num_experts_per_tok == 2):
       raise ValueError(f"model.layers.{i}.mlp.router requires top-2 routing")

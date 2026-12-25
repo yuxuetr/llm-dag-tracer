@@ -7220,3 +7220,44 @@ pytest. Both T389 builds initially failed ten cases. Both now pass
 These local CPU and meta replays exclude learned checkpoint values,
 DeepSeek FP4 kernels, full parent execution and native port runtimes.
 Neither release gains an original strict pass.
+
+### T399 replay design
+
+At T398 the Phi tests stop at router scores and rotation tables.
+Compare actual eager and batched expert outputs with a scalar two-pass
+selection and independent gate/up projections. Cross 4,096 with a final
+query and all keys, isolating a stale short cache from a full rebuild.
+Check the last router in the original inventory. For the native xLSTM
+control, verify the three decode writes against the actual inputs and
+readout. Carry the [T364](#t364-results) FP64 reference through a second
+chunk boundary with split calls and the emulated padding convention.
+Challenge wrong states and gates without changing their shapes. Keep
+both original releases outside strict success.
+
+### T399 results
+
+Both T389 installations initially accepted a changed Phi router and
+a stale xLSTM write. Both now pass 73 tests across `tests/test_phimoe.py`
+and `tests/test_xlstm.py`, Ruff and focused Pyright. The 20 port file
+references and the [Microsoft source](#p97-phi-35-moe) matched their pins.
+
+* Phi's 16-expert CPU control used width 16, intermediate width 7,
+  four synthetic tokens, signed and tied scores, and two passes with
+  epsilon 0.01. Eager and batched matrix multiplication matched the
+  scalar selection, weights and projected output. Swapping gate and
+  up changed both outputs. The full meta check requires one score per
+  expert and an inference router at every layer.
+* With one synthetic 128-wide head, built-in rotation plus SDPA agreed
+  with the author's long-context formula at length 4,096 and diverged
+  at 4,097 and 4,098. Reusing 4,096 short keys at the crossing also
+  disagreed with a full rebuild. After rebuilding, appending the next
+  long key matched. The [T361](#t361-results) discrepancy affects
+  attention outputs even when the two magnitudes agree.
+* Native xLSTM decode rejected seven mutations covering stale C, n
+  and m, Q/K exchange, forget input, denominator epsilon and missing
+  output. A 63 + 1 + 65 split with and without emulated padding matched
+  the FP64 recurrence across 129 positions for output and all states
+  to 1e-6 absolute on the [T364](#t364-results) small CPU geometry.
+  The requested Triton kernels and Metal remained unexecuted.
+
+The original task and kernel restrictions are unchanged.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **13/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **14/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1907,9 +1907,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P148 — Reconcile routing and kernels
 
-**Progress** — **0/1 engine tasks complete** (T399). **P1**
+**Progress** — **1/1 engine tasks complete** (T399). **P1**
 
-- [ ] **T399** *(TODO)* T398. Replay Phi-3.5-MoE routing and rotation and xLSTM-7b state transitions against executable references. Identify backend differences.
+- [x] **T399** *(DONE)* T398. Replay Phi-3.5-MoE routing and rotation and xLSTM-7b state transitions against executable references. Identify backend differences. — Both builds verified both expert implementations and seven xLSTM path edits. Phi attention diverged at lengths 4,097 and 4,098. [T399](calibration/verification.md#t399-results).
 
 ## P149 — Check visual parent inputs
 

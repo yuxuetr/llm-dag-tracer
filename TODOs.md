@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P174–P176](#p174--verify-qwen3-next-predictor-storage) — **2/3 tasks complete** (T425–T427).
+[P174–P176](#p174--verify-qwen3-next-predictor-storage) — **3/3 tasks complete** (T425–T427).
 See the [design and acceptance checks](calibration/verification.md#p174p176-qwen3-next-release-verification).
 
 [P171–P173](#p171--verify-zamba-shared-storage) — **3/3 tasks complete** (T422–T424).
@@ -2093,9 +2093,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P176 — Replay Qwen3 Next release evidence
 
-**Progress** — **0/1 engine tasks complete** (T427). **P1**
+**Progress** — **1/1 engine tasks complete** (T427). **P1**
 
-- [ ] **T427** *(TODO)* T426. Recalculate storage independently and compare both offline builds and readers with T424.
+- [x] **T427** *(DONE)* T426. Recalculate storage independently and compare both offline builds and readers with T424. — Each build passed 1,518 tests and nine generation checks. Both readers validated 166 reports per build. Matched inventories reached 62/69 and original strict passes stayed at 69/75. [T427](calibration/verification.md#t427-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

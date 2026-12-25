@@ -389,6 +389,18 @@ report leaves the comparison unknown. Settings describe configuration.
 Which frequencies contribute to a forward must be tested separately,
 as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
+For the [supplemental field audit](../calibration/verification.md#t396-results),
+call `compare_framework_fields(model, doc, component)` from the same module.
+Build an independent, full-depth Transformers meta backbone from the paired
+original config in the recorded Transformers version. Pass both towers for
+BART and T5 and select one by component ID. The comparator checks supported
+module attributes and projection shapes. For example, Falcon's packed
+projection must fit the actual key/value head count even in multi-query
+mode. ALiBi leaves the rotary base unscored. An unsupported field has no
+row. A missing observation for a supported field is unknown. An inconsistent
+reference or version raises `ValueError`. Keep these comparisons separate
+from the raw declaration score and the portable strict check.
+
 For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
 the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
 attention. Changes at the same total depth are reported by logical index.

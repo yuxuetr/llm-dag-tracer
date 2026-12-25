@@ -10,7 +10,13 @@ from generative_cohort import load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from test_upstream import SOURCES, public_config
 
-from llm_dag_tracer.verify import _DECLARATIONS, _config_scope, bind_source, compare_config
+from llm_dag_tracer.verify import (
+  _DECLARATIONS,
+  _config_scope,
+  bind_source,
+  compare_config,
+  compare_framework_fields,
+)
 
 FIELDS = (
   "hidden_size",
@@ -219,11 +225,50 @@ def coverage_matches(report: dict) -> bool:
   )
 
 
+_FRAMEWORK_GAPS = {"config", "derived", "framework_default"}
+
+
+def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
+  """Use a fresh official backbone for fields lacking an independent raw comparison."""
+  import torch
+  from transformers import AutoModel
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+  cfg = CONFIG_MAPPING[scope["model_type"]].from_dict(deepcopy(scope))
+  with torch.device("meta"):
+    model = AutoModel.from_config(cfg, trust_remote_code=False)
+  component = doc["components"][index]["id"]
+
+  def compare(data):
+    return {r["field"]: r for r in compare_framework_fields(model, data, component)}
+
+  rows = compare(doc)
+  for field in fields:
+    row = rows.get(field)
+    if not row or row["status"] != "match":
+      yield field, "unchanged", row["status"] if row else "unsupported"
+      continue
+    yield field, "unchanged", "match"
+    value = row["expected"]
+    wrong = ("gelu" if value == "silu" else "silu") if field == "activation" else value + 1
+    for case, edit in (("changed", wrong), ("absent", None)):
+      changed = deepcopy(doc)
+      changed["components"][index]["architecture"][field] = edit
+      if edit is None:
+        changed["evidence"][row["pointer"]] = {"state": "unknown", "reason": "unavailable_metadata"}
+      after = compare(changed)
+      result = after.pop(field)
+      if after != {k: r for k, r in rows.items() if k != field}:
+        raise ValueError(f"unrelated framework result changed for {component} {field}")
+      yield field, case, result["status"]
+
+
 def score(original: Path | None, extra: Path) -> dict:
   """Score the second expansion alone when no original cohort is supplied."""
   counts = Counter()
   semantic_counts = Counter()
   groups = defaultdict(Counter)
+  framework_checks = defaultdict(Counter)
   gaps = defaultdict(Counter)
   gap_counts = Counter()
   uncompared_keys = defaultdict(Counter)
@@ -246,6 +291,7 @@ def score(original: Path | None, extra: Path) -> dict:
     )
     for index, component in enumerate(doc["components"]):
       scope, prefix = _config_scope(config, component["id"])
+      targets = []
       for field, trials in measure(config, doc, index).items():
         if trials["unchanged"] == "undeclared":
           reason = gap_reason(doc, index, field)
@@ -258,6 +304,8 @@ def score(original: Path | None, extra: Path) -> dict:
                 reason = "uncompared_declaration"
           gaps[group][reason] += 1
           gap_counts[reason] += 1
+          if field != "layer_types" and reason in _FRAMEWORK_GAPS:
+            targets.append(field)
         if trials["unchanged"] == "not_applicable" and (
           not dense or _expert_inventory(doc, index, field) != "zero_inventory"
         ):
@@ -277,6 +325,11 @@ def score(original: Path | None, extra: Path) -> dict:
             expected = "not_applicable"
           if status not in (expected, "inapplicable", "undeclared"):
             issues.append([name, component["id"], field, case, status])
+      if targets:
+        for field, case, status in measure_framework(scope, doc, index, targets):
+          framework_checks[f"{family}/{field}"][f"{case}.{status}"] += 1
+          if status != {"unchanged": "match", "changed": "mismatch", "absent": "unknown"}[case]:
+            issues.append([name, component["id"], field, f"framework.{case}", status])
 
   if original is not None:
     for name in SOURCES:
@@ -308,6 +361,7 @@ def score(original: Path | None, extra: Path) -> dict:
     "counts": counts,
     "semantic_counts": semantic_counts,
     "by_family_field": groups,
+    "framework_checks": framework_checks,
     "issues": issues,
     "unavailable": unavailable,
   }
@@ -328,6 +382,17 @@ def unavailable_pins(expansion: bool) -> set[str]:
 def passed(report: dict, *, expansion: bool = False) -> bool:
   """Do not let missing samples or fewer eligible fields improve the score."""
   if not set(report["unavailable"]) <= unavailable_pins(expansion):
+    return False
+  if not coverage_matches(report):
+    return False
+  required_checks = {}
+  for key, reasons in report["coverage"]["gaps_by_family_field"].items():
+    n = sum(reasons.get(kind, 0) for kind in _FRAMEWORK_GAPS)
+    if n and not key.endswith("/layer_types"):
+      required_checks[key] = {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n}
+  if report.get("framework_checks") != required_checks or sum(
+    group["unchanged.match"] for group in required_checks.values()
+  ) < (18 if expansion else 35):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)
   # Aggregate gains elsewhere cannot replace the two Granite controls
@@ -368,7 +433,6 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   }
   return (
     not report["issues"]
-    and coverage_matches(report)
     and report["coverage"]["components"] >= (54 if expansion else 44)
     and all(report["counts"].get(key, 0) >= limit for key, limit in minimum.items())
     and all(report["semantic_counts"].get(key, 0) >= limit for key, limit in semantic.items())

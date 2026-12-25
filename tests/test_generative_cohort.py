@@ -478,13 +478,23 @@ def add_synthetic_coverage(report, components):
       if n:
         gaps[f"synthetic/{field}"] = {"missing_declaration": min(components, n)}
         n -= min(components, n)
+  n = 35 if components == 44 else 18
+  key = "synthetic/hidden_size"
+  gaps[key]["missing_declaration"] -= n
+  gaps[key]["derived"] = n
+  report["framework_checks"] = {
+    key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n}
+  }
   report["by_family_field"] = {
-    key: {"unchanged.undeclared": v["missing_declaration"]} for key, v in gaps.items()
+    key: {"unchanged.undeclared": sum(v.values())} for key, v in gaps.items()
   }
   report["coverage"] = {
     "components": components,
     "positions": 17 * components,
-    "gap_counts": {"missing_declaration": sum(v["missing_declaration"] for v in gaps.values())},
+    "gap_counts": {
+      "missing_declaration": sum(v["missing_declaration"] for v in gaps.values()),
+      "derived": n,
+    },
     "gaps_by_family_field": gaps,
   }
 
@@ -525,6 +535,12 @@ def test_mutation_gate_rejects_lost_coverage():
       "absent.unknown": 1,
     }
   assert passed(report)
+  checks = report["framework_checks"]["synthetic/hidden_size"]
+  assert not passed({**report, "framework_checks": {"other/hidden_size": checks}})
+  for case in checks:
+    checks[case] -= 1
+    assert not passed(report)
+    checks[case] += 1
   for key in required:
     report["by_family_field"][key]["absent.unknown"] = 0
     assert not passed(report)
@@ -566,6 +582,7 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
   shared = {"unchanged.match": 2, "changed.mismatch": 2, "absent.unknown": 2}
   report["by_family_field"]["granitemoehybrid/shared_intermediate_size"] = shared
   assert passed(report, expansion=True)
+  assert not passed({**report, "framework_checks": {}}, expansion=True)
   shared["changed.mismatch"] = 1
   assert not passed(report, expansion=True)
   shared["changed.mismatch"] = 2

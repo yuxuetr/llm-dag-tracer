@@ -511,6 +511,148 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   return rows
 
 
+def _module_kv_heads(stack, family: str, depth: int) -> int:
+  """Recover K/V head counts from every self-attention projection in the selected stack."""
+  counts = []
+  for name, module in stack.named_modules():
+    if name.endswith(("encoder_attn", "EncDecAttention")) or getattr(
+      module, "is_cross_attention", False
+    ):
+      continue
+    dim = next(
+      (
+        getattr(module, k)
+        for k in ("head_dim", "attention_head_size", "head_size", "key_value_proj_dim")
+        if hasattr(module, k)
+      ),
+      None,
+    )
+    if not dim:
+      continue
+    if hasattr(module, "query_key_value"):
+      packed = module.query_key_value.weight.shape[0]
+      if family == "falcon":
+        if packed != (module.num_heads + 2 * module.num_kv_heads) * dim:
+          raise ValueError(f"wrong packed KV width at {name}")
+        counts.append((module.num_kv_heads, 0))
+      elif family in ("gpt_neox", "bloom"):
+        counts.append(divmod(packed, 3 * dim))
+    elif family == "gpt2" and hasattr(module, "c_attn"):
+      # GPT-2 stores its Conv1D projection with output channels last.
+      counts.append(divmod(module.c_attn.weight.shape[1], 3 * dim))
+    else:
+      for key, value in (("k_proj", "v_proj"), ("key", "value"), ("k_lin", "v_lin"), ("k", "v")):
+        if hasattr(module, key) and hasattr(module, value):
+          k, v = getattr(module, key), getattr(module, value)
+          if k.weight.shape != v.weight.shape:
+            raise ValueError(f"unequal KV widths at {name}")
+          counts.append(divmod(k.weight.shape[0], dim))
+          break
+  if len(counts) != depth or len(set(counts)) != 1 or counts[0][0] <= 0 or counts[0][1]:
+    raise ValueError("incomplete or inconsistent KV projections")
+  return counts[0][0]
+
+
+def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
+  """Supplement raw declarations with an independent full Transformers meta backbone."""
+  import transformers
+  from transformers.activations import ACT2FN
+
+  if doc.get("provenance", {}).get("transformers_version") != transformers.__version__:
+    raise ValueError("wrong Transformers version for module comparison")
+  cfg = model.config
+  family = cfg.model_type
+  matches = [(i, c) for i, c in enumerate(doc["components"]) if c["id"] == component]
+  if (
+    len(matches) != 1
+    or matches[0][1]["model_type"] != family
+    or any(not p.is_meta for p in model.parameters())
+  ):
+    raise ValueError("expected a matching full meta backbone")
+  index, item = matches[0]
+  stack = model.base_model
+  depth = getattr(cfg, "num_hidden_layers", None)
+  if family in ("bart", "t5"):
+    if component not in ("text_encoder", "decoder"):
+      return []
+    stack = stack.decoder if component == "decoder" else stack.encoder
+    if family == "bart":
+      depth = cfg.decoder_layers if component == "decoder" else cfg.encoder_layers
+    else:
+      depth = cfg.num_decoder_layers if component == "decoder" else cfg.num_layers
+  elif component != "text":
+    return []
+  expected = {}
+  if family in (
+    "bart",
+    "bert",
+    "bloom",
+    "distilbert",
+    "electra",
+    "falcon",
+    "gpt2",
+    "gpt_neo",
+    "gpt_neox",
+    "gptj",
+    "opt",
+    "phi",
+    "roberta",
+    "t5",
+    "xlm-roberta",
+  ):
+    if not isinstance(depth, int) or depth <= 0:
+      raise ValueError("missing stack depth for KV projections")
+    expected["num_key_value_heads"] = (_module_kv_heads(stack, family, depth), "heads")
+  if family == "t5":
+    layers = [m for name, m in stack.named_modules() if name.endswith(".DenseReluDense.act")]
+    if len(layers) != depth or any(type(m) != type(ACT2FN[cfg.dense_act_fn]) for m in layers):
+      raise ValueError("wrong T5 activation")
+    expected["activation"] = (cfg.dense_act_fn, "function")
+  if family in ("gpt_neox", "falcon", "bamba") and not getattr(cfg, "alibi", False):
+    rotary = getattr(stack, "rotary_emb", None)
+    active = family != "bamba" or any(hasattr(layer, "self_attn") for layer in stack.layers)
+    if active and rotary is not None and rotary.rope_type == "default" and rotary.inv_freq.numel():
+      expected["rope_theta"] = (rotary.config.rope_parameters["rope_theta"], "base")
+      if family == "falcon":
+        expected["max_position_embeddings"] = (rotary.max_seq_len_cached, "positions")
+  if family == "olmoe":
+    norms = {m.variance_epsilon for m in stack.modules() if hasattr(m, "variance_epsilon")}
+    if norms != {cfg.rms_norm_eps}:
+      raise ValueError("inconsistent OLMoE normalization")
+    expected["norm_eps"] = (cfg.rms_norm_eps, "epsilon")
+  if family in ("lfm2_moe", "mixtral", "qwen3_moe", "olmoe", "granitemoe"):
+    if len(stack.layers) != depth or not any(hasattr(m, "experts") for m in stack.modules()):
+      raise ValueError("missing routed expert modules")
+    if any(
+      name.rsplit(".", 1)[-1] in ("shared_mlp", "shared_expert", "shared_experts")
+      for name, _ in stack.named_modules()
+    ):
+      raise ValueError("unexpected shared expert")
+    expected["num_shared_experts"] = (0, "experts")
+    expected["shared_intermediate_size"] = (0, "channels")
+  elif family in ("qwen2_moe", "qwen3_next", "qwen4_moe_text", "granitemoehybrid"):
+    granite = family == "granitemoehybrid"
+    blocks = (
+      list(stack.layers) if granite else [b.mlp for b in stack.layers if hasattr(b.mlp, "experts")]
+    )
+    shared = [getattr(b, "shared_mlp" if granite else "shared_expert", None) for b in blocks]
+    if len(stack.layers) != depth or not shared or any(m is None for m in shared):
+      raise ValueError("missing shared expert")
+    expected["num_shared_experts"] = (1, "experts")
+  return [
+    _row(
+      doc,
+      field,
+      f"/components/{index}/architecture/{field}",
+      item.get("architecture", {}).get(field),
+      value,
+      f"framework_model:{type(stack).__name__}",
+      unit,
+    )
+    for field, (value, unit) in expected.items()
+  ]
+
+
 def _decode_rows(doc: dict, trace: dict, path: str, vocab: int | None, prefix: str) -> list[dict]:
   """A cached causal step must consume and predict exactly one position per sequence."""
   batch = trace.get("batch_size")

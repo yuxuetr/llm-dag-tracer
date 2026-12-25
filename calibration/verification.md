@@ -7086,3 +7086,45 @@ T389 audit exactly. Its seven exported artifacts were byte-identical.
 Both builds passed 102 targeted tests, Ruff and focused Pyright.
 Current and P93 Rust readers validated all eight paired reports per
 build, including the separate Qwen2.5-0.5B control.
+
+### T396 results
+
+The initial comparator tests failed in both builds. Moving a whole
+field group to a different family or dropping the expansion checks
+also passed the old gate. The replay now checks each supplemental
+group against the original family and field gap counts.
+
+Use the two T389 `tests/evidence_mutations.py` commands in the matching
+installation. For scalar observations without a raw comparison, the
+driver constructs an independent full-depth meta backbone using the
+same original configuration. It compares self-attention K/V projections
+at every layer, the selected T5 feed-forward activations, rotary module
+settings, OLMoE normalization and the presence of shared expert branches
+on the audited implementations. A changed final packed projection, a
+spurious shared branch and a different Transformers version failed.
+The ALiBi control left RoPE unscored.
+
+| Supplemental field | Original and first cohort | Expansion |
+| --- | ---: | ---: |
+| K/V heads | 19 | 1 |
+| Shared expert count | 6 | 8 |
+| Shared intermediate width | 4 | 5 |
+| Rotary base | 3 | 2 |
+| Activation | 2 | 0 |
+| Maximum positions | 1 | 1 |
+| Normalization epsilon | 0 | 1 |
+| Total | 35 | 18 |
+
+In each build, 40 derived values, 12 framework defaults and one
+configuration observation matched. All 53 single changes mismatched
+and all 53 omissions returned unknown. Unrelated results were stable.
+Removing `framework_checks` reproduced both T389 score reports exactly.
+
+Of 1,666 positions across 98 components, the original raw comparisons
+still account for 1,063 matches and four inactive positions. The
+supplement takes combined matches to 1,116. The remaining 546 positions
+comprise 389 zero inventories, 73 missing declarations and 84 layer
+schedules (57 graph and 27 effective config). Keep separate layer tests
+out of this scalar score. Zero inventory alone cannot prove inactivity.
+The portable strict verdict and v1 document are unchanged. Both builds
+passed 383 verifier and cohort tests, Ruff and focused Pyright.

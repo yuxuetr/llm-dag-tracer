@@ -41,6 +41,102 @@ def test_declared_field_mutation(pair, field, wrong):
   assert after[field]["pointer"] == f"/components/0/architecture/{field}"
 
 
+def test_framework_fields_require_full_matching_modules(pair):
+  import torch
+  import transformers as tf
+
+  _, doc = pair
+  item = doc["components"][0]
+  item["model_type"] = "falcon"
+  item["architecture"].update(num_key_value_heads=1, max_position_embeddings=2048, rope_theta=10000)
+  doc["provenance"]["transformers_version"] = tf.__version__
+  cfg = tf.FalconConfig(
+    hidden_size=32,
+    num_attention_heads=4,
+    num_hidden_layers=2,
+    vocab_size=64,
+    multi_query=True,
+    new_decoder_architecture=False,
+  )
+  with torch.device("meta"):
+    model = tf.FalconModel(cfg)
+
+  def check():
+    return {r["field"]: r for r in verify.compare_framework_fields(model, doc, "text")}
+
+  rows = check()
+  assert set(rows) == {"num_key_value_heads", "max_position_embeddings", "rope_theta"}
+  for name, row in rows.items():
+    assert row["status"] == "match" and row["source"].startswith("framework_model:")
+    arch = item["architecture"]
+    value = arch[name]
+    arch[name] = value + 1
+    assert check()[name]["status"] == "mismatch"
+    arch[name] = None
+    assert check()[name]["status"] == "unknown"
+    arch[name] = value
+  packed = model.get_submodule("h.1.self_attention.query_key_value")
+  packed.register_parameter("weight", torch.nn.Parameter(torch.empty(64, 32, device="meta")))
+  with pytest.raises(ValueError, match="KV"):
+    check()
+  doc["provenance"]["transformers_version"] = "0.0"
+  with pytest.raises(ValueError, match="version"):
+    check()
+
+
+def test_framework_fields_exclude_inactive_rope(pair):
+  import torch
+  import transformers as tf
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  doc["components"][0]["model_type"] = "falcon"
+  with torch.device("meta"):
+    model = tf.FalconModel(
+      tf.FalconConfig(
+        hidden_size=32, num_attention_heads=4, num_hidden_layers=2, vocab_size=64, alibi=True
+      )
+    )
+  rows = verify.compare_framework_fields(model, doc, "text")
+  assert "rope_theta" not in {r["field"] for r in rows}
+
+
+def test_framework_fields_verify_absent_shared_experts(pair):
+  import torch
+  import transformers as tf
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item["model_type"] = "qwen3_moe"
+  with torch.device("meta"):
+    model = tf.Qwen3MoeModel(
+      tf.Qwen3MoeConfig(
+        hidden_size=32,
+        num_attention_heads=4,
+        num_hidden_layers=2,
+        vocab_size=64,
+        num_experts=4,
+        num_experts_per_tok=2,
+        moe_intermediate_size=16,
+      )
+    )
+  for name in ("num_shared_experts", "shared_intermediate_size"):
+    item["architecture"][name] = 0
+    doc["evidence"]["/components/0/architecture/" + name] = {
+      "state": "known",
+      "sources": [{"kind": "derived"}],
+    }
+  rows = verify.compare_framework_fields(model, doc, "text")
+  assert {r["field"]: r["status"] for r in rows} == {
+    "num_shared_experts": "match",
+    "shared_intermediate_size": "match",
+  }
+  model.get_submodule("layers.1.mlp").add_module("shared_expert", torch.nn.Identity())
+  with pytest.raises(ValueError, match="shared"):
+    verify.compare_framework_fields(model, doc, "text")
+
+
 def test_unknown_conflict_and_missing_component(pair):
   config, doc = pair
   del config["rms_norm_eps"]

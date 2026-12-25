@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **2/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **3/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1841,9 +1841,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P137 — Replay consecutive generation steps
 
-**Progress** — **0/1 engine tasks complete** (T388). **P0**
+**Progress** — **1/1 engine tasks complete** (T388). **P0**
 
-- [ ] **T388** *(TODO)* T387. Compare repeated wrapper steps, logits and every returned state with official CPU forwards. Include a wrong-history control and input immutability.
+- [x] **T388** *(DONE)* T387. Compare repeated wrapper steps, logits and every returned state with official CPU forwards. Include a wrong-history control and input immutability. — Both builds matched three successive steps for Mamba, Falcon Mamba and Qwen2. [T388](calibration/verification.md#t388-results).
 
 ## P138 — Qualify corrected decode
 

@@ -1,8 +1,9 @@
 # Offline architecture verification
 
-The [P122 replay](#t370-results) covers parameter ownership, layer
-semantics, paired headers and compute gaps on both builds. See the
-[six-release comparison](#t365-results) for the remaining strict failures.
+The [P152 replay](#t403-results) covers 69 strict passes across 75
+public releases on both builds. The [six-release comparison](#t365-results)
+lists the remaining blockers. The [P122 replay](#t370-results) describes
+how to capture the reports and graphs offline.
 
 The [P88 verification](#p88-integrated-verification) covers 100 generative
 candidates across two framework builds, including [full-depth inventories](#p87-full-depth-inventories)
@@ -730,7 +731,8 @@ pytest after normal filtering. It preserves the pytest summary and returns
 1 for an otherwise passing suite with an unreviewed warning. Existing
 pytest failures retain their exit codes. The check covers warnings emitted
 in the pytest process. Subprocess logs and GraphIR diagnostics have
-separate checks.
+separate checks. Since [T402](#t402-results), additional copies beyond
+each test's reviewed count for a warning category also fail the run.
 
 | Reviewed cause | Occurrences | Independent control |
 | --- | ---: | --- |
@@ -902,7 +904,7 @@ identical bytes.
 
 ## Upstream reference type checks
 
-The [focused command](../README.md#offline-configuration-and-counting-gate)
+The [type check](../README.md#offline-configuration-and-counting-gate)
 first added `tests/test_upstream.py` to the seven files covering
 configuration, verification, arithmetic and conformance. With Pyright
 1.1.414, both builds reported 110 errors in the reference tests at
@@ -7384,3 +7386,70 @@ visible during export. The guard rejects changed paths, unknown
 origins and counts above the reviewed per-test, per-category maxima.
 Fewer warnings are allowed. These observations do not establish
 runtime state equivalence for an exported module.
+
+### T403 results
+
+On 2026-12-25 at `f492d1d`, repeated the [offline captures](#t370-results)
+with Python 3.12.9, Torch 2.15.0, locked Transformers 5.26.0 and a clean
+5.28.0.dev0 checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+For each public pin, use the original task class, batch one, eight
+prefill tokens and one decode token after 13 cached tokens.
+
+| Check | Locked | Checkout |
+| --- | ---: | ---: |
+| First batch | 15/19 | 15/19 |
+| Expansion | 54/56 | 54/56 |
+| Strict passes / failed / unsupported | 69 / 2 / 4 | 69 / 4 / 2 |
+| Layer labels verified | 2,770/2,770 | 2,770/2,770 |
+| Paired checkpoint inventories | 7/69 | 7/69 |
+| Recorded FLOPs across 179 paths | 20,729,688,668,416 | 20,729,688,668,416 |
+| Separate scalar FLOPs outside SDPA | 14,451,723,914 | 14,451,592,970 |
+
+Both public commands returned 1 in each environment. All 24 direct
+requests for the [six unresolved releases](#t365-results) reproduced
+their earlier errors. The checkout stops at vision validation on OCR
+and SVG where the lock stops at model mapping. Keep gated
+Llama-3.1-8B-Instruct outside the 75. The local [OpenELM and V4.1](#t398-results),
+[Phi and xLSTM](#t399-results) and [OCR and SVG](#t400-results) controls
+do not establish original parent execution.
+
+#### Coverage and regression checks
+
+* [Parameter and alias checks](#t397-results) agreed with both graphs
+  for all 69 releases, including 834 expert banks and 136 additional
+  parameter names. The [paired replay](#t395-results) reproduced all
+  ten artifacts byte for byte. Seven releases have paired inventories.
+  The extra Qwen2.5-0.5B control and the Phi inventory and OCR interface
+  files are separate. Physical storage remains unknown for the other 62.
+* [Field comparisons](#t396-results) reproduced 1,116 matches, four
+  inactive positions and 546 unscored positions out of 1,666. Each
+  build rejected 13,850 report edits, 2,770 changed and 2,770 omitted
+  layer labels, 12 schedule reorders, 17 group swaps, 52 duplicate
+  indices, 466 attention edits, 207 cache edits and 690 decode I/O edits.
+* The [state checks](#t394-results) matched 237 decode slots on 16
+  releases and 584 layer positions, including 13 hybrid positions.
+  The [five Mamba work comparisons](#t389-results) matched full-depth
+  meta execution for both batch and history pairs.
+* All 101 reports matched T389 byte for byte within each installation.
+  Graph differences were temporary directory names on the Qwen3
+  embedding and two OLMo3 rotary traces on the checkout. Hash seeds
+  1 and 2 reproduced both orders. Following sine and cosine back to
+  their frequency buffers preserved the sliding and full layer
+  assignments in both modes. All four controls rejected a unit scale
+  substituted for the full-attention factor.
+* The [operator audit](#t401-results) matched on all 108 prefill and
+  71 decode paths. Comparing the two builds by report, component and
+  mode localized the scalar difference to BLOOM (95,232) and GPT-Neo
+  (35,712) prefill. The checkout uses SDPA for those operations.
+  Recorded FLOPs were identical on each path. All 179 measurements
+  remain partial, with 336 arithmetic gaps and 48 excluded weight updates.
+* P93 and current Rust readers each accepted 101 reports plus eight
+  paired exports and matched Python on all 69 text decode profiles.
+
+Each environment passed 1,380 offline Python tests and six additional
+generation checks. The [19 warnings](#t402-results) matched the prior
+eight test origins and normalized messages. Ruff and Pyright passed
+on 60 files. Rustfmt, wasm32, all three Clippy runs, 91 CLI-feature
+tests, 48 pure Rust tests and two reader example tests passed per build.
+No hosted CI, packaging, checkpoint payloads, remote model code or
+accelerator kernels were used.

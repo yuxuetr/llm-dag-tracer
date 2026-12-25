@@ -686,33 +686,20 @@ local Transformers checkout with both CLIs.
 
 Run `uv run --no-sync python tests/check_warnings.py -q` after syncing the
 locked environment with all extras. This runs the offline pytest suite and
-fails on a warning outside the [reviewed cases](calibration/verification.md#export-warning-review).
+fails on a warning outside the [reviewed cases](calibration/verification.md#export-warning-review)
+or above the reviewed count for its test and category.
 The original warnings remain visible. This CI check is separate from
 `validate --strict-warnings`, which inspects warnings recorded in GraphIR.
 
-For changes to config loading or independent verification, run the focused
-type check from the repository root. Pyright 1.1.414 was used for the
-[two-build comparison](calibration/verification.md#upstream-reference-type-checks).
+Run the full type check from the repository root. Pyright 1.1.414 was
+used for the [two-build comparison](calibration/verification.md#t402-results).
 Set `PYTHON` to the Python executable of each environment in turn. The first
 command shows which Transformers checkout the interpreter actually loads.
 
 ```sh
 PYTHON=${PYTHON:-.venv/bin/python}
 "$PYTHON" -I -c 'import transformers as t; print(t.__version__, t.__file__)'
-pyright --pythonpath "$PYTHON" \
-  src/llm_dag_tracer/meta_loader.py src/llm_dag_tracer/verify.py src/llm_dag_tracer/schema.py \
-  src/llm_dag_tracer/tracer.py src/llm_dag_tracer/repo_probe.py tests/test_repo_probe.py \
-  src/llm_dag_tracer/semantics.py tests/test_semantics.py \
-  src/llm_dag_tracer/deepseek_v41.py tests/test_deepseek_v41.py \
-  src/llm_dag_tracer/deepseek_v41_attention.py \
-  src/llm_dag_tracer/deepseek_v41_backbone.py \
-  src/llm_dag_tracer/lerobot_loader.py tests/test_lerobot_vla.py \
-  tests/generation_components.py tests/generative_cohort.py \
-  tests/test_generative_cohort.py tests/evidence_mutations.py \
-  src/llm_dag_tracer/arithmetic.py tests/test_operator_work.py \
-  tests/test_config.py tests/test_verify.py tests/evidence_conformance.py \
-  tests/test_upstream.py tests/test_evidence_reader.py tests/evidence_readers.py \
-  tests/evidence_drift.py tests/check_warnings.py examples/read_evidence.py
+pyright --pythonpath "$PYTHON" src tests scripts examples/read_evidence.py
 ```
 
 The optional [causal model replays](calibration/verification.md#p87-full-depth-inventories)
@@ -721,7 +708,7 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [latest results](calibration/verification.md#t370-results)
+order from compact declarations. The [latest results](calibration/verification.md#t403-results)
 keep unsupported, failed and gated inputs visible.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use

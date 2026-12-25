@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **6/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **7/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -1997,9 +1997,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P162 — Expand generation reference cases
 
-**Progress** — **0/1 engine tasks complete** (T413). **P1**
+**Progress** — **1/1 engine tasks complete** (T413). **P1**
 
-- [ ] **T413** *(TODO)* T412. Check additional pinned image, video and audio generator configurations and real component boundaries against official implementations.
+- [x] **T413** *(DONE)* T412. Check additional pinned image, video and audio generator configurations and real component boundaries against official implementations. — Three more pinned denoisers matched full meta execution. All rejected wrong widths, wiring and missing entries. Both builds passed 63 tests. [T413](calibration/verification.md#t413-results).
 
 ## P163 — Requalify evidence and compatibility
 

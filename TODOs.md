@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **10/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **11/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1889,9 +1889,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P145 — Resolve comparable fields
 
-**Progress** — **0/1 engine tasks complete** (T396). **P1**
+**Progress** — **1/1 engine tasks complete** (T396). **P1**
 
-- [ ] **T396** *(TODO)* T395. Reaudit the 599 unscored fields. Check provable defaults and derivations against independent sources, with missing, inactive and changed controls.
+- [x] **T396** *(DONE)* T395. Reaudit the 599 unscored fields. Check provable defaults and derivations against independent sources, with missing, inactive and changed controls. — Both builds matched 53 additional fields and detected all 53 changes and 53 omissions. Combined matches reached 1,116 of 1,666 with four inactive. [T396](calibration/verification.md#t396-results).
 
 ## P146 — Verify active and stored parameters
 

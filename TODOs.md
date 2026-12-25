@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **1/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **2/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2261,9 +2261,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P201 — Recount standard cache storage
 
-**Progress** — **0/1 engine tasks complete** (T452). **P0**
+**Progress** — **1/1 engine tasks complete** (T452). **P0**
 
-- [ ] **T452** *(TODO)* T451. Reconcile ordered per-layer growth with per-sequence totals and fixed bytes.
+- [x] **T452** *(DONE)* T451. Reconcile ordered per-layer growth with per-sequence totals and fixed bytes. — Both installations rejected all 384 native-valid edits and retained the 48 original passes. [T452](calibration/verification.md#t452-results).
 
 ## P202 — Verify sliding histories
 

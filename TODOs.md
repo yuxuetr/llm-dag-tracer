@@ -2242,7 +2242,7 @@ Do not add serving frameworks to the core or execute remote model code.
 
 **Progress** — **1/1 engine tasks complete** (T449). **P0**
 
-- [x] **T449** *(DONE)* T448. Check decode mask and position geometry against history and the single-token step, preserving RWKV. — undefined [T449](calibration/verification.md#t449-results).
+- [x] **T449** *(DONE)* T448. Check decode mask and position geometry against history and the single-token step, preserving RWKV. — Both builds matched 481 ports across 69 public reports and rejected all eight decode edits. [T449](calibration/verification.md#t449-results).
 
 ## P199 — Qualify causal text evidence
 

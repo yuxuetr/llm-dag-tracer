@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P168–P170](#p168--verify-mixtral-expert-storage) — **0/3 tasks complete** (T419–T421).
+[P168–P170](#p168--verify-mixtral-expert-storage) — **1/3 tasks complete** (T419–T421).
 See the [design and acceptance checks](calibration/verification.md#p168p170-mixtral-and-granite-release-verification).
 
 [P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **4/4 tasks complete** (T415–T418).
@@ -2039,9 +2039,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P168 — Verify Mixtral expert storage
 
-**Progress** — **0/1 engine tasks complete** (T419). **P0**
+**Progress** — **1/1 engine tasks complete** (T419). **P0**
 
-- [ ] **T419** *(TODO)* T418. Audit both Mixtral releases against their original shard headers, check all routed matrices and recount active parameters.
+- [x] **T419** *(DONE)* T418. Audit both Mixtral releases against their original shard headers, check all routed matrices and recount active parameters. — Both builds verified 2,112 expert matrices in 88 layers across both modes. Each passed 610 tests. [T419](calibration/verification.md#t419-results).
 
 ## P169 — Verify Granite 3.0 MoE sharing
 

@@ -9898,3 +9898,29 @@ group grew to eight, the second retained five and the unclipped
 rate stayed at 147,456 bytes. Changing the second group to full
 attention and lengthening its tensors passed native validation
 but failed both strict cache port comparisons.
+
+### T454 results
+
+At T453 both builds accepted all 21 other original reports. On each
+one we increased the last past tensor's final dimension by one, set
+the last output dtype to int64, increased fixed bytes by one and
+set its final output dimension to -1, each on a separate copy.
+DeepSeek-V3.2 rejected its four edits at `indexed_cache`. The other
+20 reports accepted all 80 edits, including four compressed MLA,
+ten hybrid and six linear-state releases in the original set.
+
+The new layouts use raw source schedules, state sizes, trace precision
+and original layer counts. Six new unit cases first failed on T453.
+A separate run of the T438 scorecards exposed a duplicate diagnostic
+on declared layer labels. Two additional controls reproduced that
+failure. The verifier now checks declared labels separately and
+requires the result in strict replay. With no declaration it compares
+the labels directly against the effective cache schedule.
+
+Both installations passed 479 verifier and generative cohort tests,
+Ruff and focused Pyright. The 1,666-position scorecards reproduced
+T450 exactly. Each installation accepted all 21 originals and rejected
+84 native-valid edits including the four V3.2 controls. Expected
+depth, fixed bytes and growth for the 20 newly checked reports matched
+T450's official meta checks over 871 original layers in 12 families.
+Other architectures, including Qwen4 PLE, are outside this check.

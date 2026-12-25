@@ -2601,6 +2601,117 @@ def test_cache_window_respects_disabled_and_default_windows(pair):
     fields(pair)
 
 
+@pytest.mark.parametrize(
+  "family", ["deepseek_v2", "deepseek_v3", "falcon_mamba", "qwen3_next", "lfm2", "rwkv"]
+)
+def test_specialized_decode_layouts(pair, family):
+  _, doc = pair
+  cfg = {
+    "model_type": family,
+    "num_hidden_layers": 2,
+    "hidden_size": 16,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+  }
+  item = doc["components"][0]
+  trace = item["traces"][0]
+  trace.update(folded=False, batch_size=2, cache_len=5)
+  schedule = ["full_attention"] * 2
+  rates, fixed, kind = [0, 0], 0, "linear_state"
+  if family.startswith("deepseek"):
+    cfg.update(kv_lora_rank=8, qk_rope_head_dim=2)
+    rates, kind = [10, 10], "mla_compressed"
+  elif family == "rwkv":
+    schedule = ["linear_attention_layer0", "linear_attention"]
+    fixed = 2 * 16 * (2 * 2 + 3 * 4)
+  elif family == "falcon_mamba":
+    cfg.update(intermediate_size=32, expand=16, conv_kernel=3, state_size=8)
+    schedule = ["linear_attention"] * 2
+    fixed = 2 * 32 * (3 * 2 + 8 * 4)
+  else:
+    rates, kind = [0, 16], "hybrid"
+    if family == "qwen3_next":
+      cfg.update(
+        full_attention_interval=2,
+        linear_num_key_heads=2,
+        linear_num_value_heads=4,
+        linear_key_head_dim=3,
+        linear_value_head_dim=5,
+        linear_conv_kernel_dim=4,
+      )
+      schedule[0] = "linear_attention"
+      fixed = 32 * 4 * 2 + 4 * 3 * 5 * 4
+    else:
+      cfg.update(full_attn_idxs=[1], conv_L_cache=3)
+      schedule[0] = "conv"
+      fixed = 16 * 3 * 2
+  item["layers"] = [{"stack": "layers", "index": i, "type": k} for i, k in enumerate(schedule)]
+  trace["cache"] = {
+    "cache_kind": kind,
+    "fixed_state_bytes": fixed,
+    "per_layer_elems_per_token": rates,
+    "total_elems_per_token": sum(rates),
+    "total_bytes_per_token": 2 * sum(rates),
+  }
+  for side, prefix, length in (("inputs", "past", 5), ("outputs", "present", 6)):
+    slots = trace[side]
+    del slots[-2:]
+
+    def add(name, axes, dtype="bfloat16", slots=slots, prefix=prefix):
+      slots.append({"name": f"{prefix}_{name}", "shape": [2, *axes], "dtype": dtype})
+
+    for i, label in enumerate(schedule):
+      if kind == "mla_compressed":
+        add(f"kv_latent_{i}", [1, length, 8])
+        add(f"k_rope_{i}", [1, length, 2])
+      elif label == "full_attention":
+        add(f"key_{i}", [2, length, 4])
+        add(f"value_{i}", [2, length, 4])
+      elif family == "rwkv":
+        for j in range(5):
+          add(f"recurrent_{i}_{j}", [16], "bfloat16" if j < 2 else "float32")
+      elif family == "qwen3_next":
+        add("conv_0", [32, 4])
+        add("recurrent_0", [4, 3, 5], "float32")
+      elif family == "lfm2":
+        add("conv_0", [16, 3])
+      else:
+        add(f"conv_{i}", [32, 3])
+        add(f"recurrent_{i}", [32, 8], "float32")
+
+  def check():
+    return fields((cfg, doc))
+
+  for field in ("cache_input", "cache_output", "cache_storage"):
+    assert check()[field]["status"] == "match"
+  if family in ("lfm2", "qwen3_next"):
+    # The layer declaration owns label errors. A lost label must still fail strict replay.
+    item["layers"][0]["type"] = None
+    rows = check()
+    assert rows["layer_types"]["status"] == "unknown"
+    assert rows["cache_input"]["status"] == "match"
+    result = {
+      "rows": list(rows.values()),
+      "conflicts": [],
+      "checkpoint": {"status": "absent"},
+      "traces": {"decode": "absent"},
+    }
+    assert "field:layer_types" in verify.evaluate(result, strict=True)["failures"]
+    item["layers"][0]["type"] = schedule[0]
+  trace["inputs"][-1]["shape"][-1] += 1
+  trace["outputs"][-1]["shape"][1] = -1
+  trace["cache"]["fixed_state_bytes"] += 1
+  rows = check()
+  assert rows["cache_input"]["status"] == "mismatch"
+  assert rows["cache_output"]["status"] == "unknown"
+  assert rows["cache_storage"]["status"] == "mismatch"
+  trace["outputs"][-1]["dtype"] = "int64"
+  assert check()["cache_output"]["status"] == "mismatch"
+  if family == "qwen3_next":
+    del cfg["linear_key_head_dim"]
+    assert check()["cache_input"]["status"] != "match"
+
+
 def test_cache_port_layout_and_evidence(pair):
   _, doc = pair
   item = doc["components"][0]

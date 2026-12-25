@@ -1035,6 +1035,25 @@ Multiply the sum by bytes per trace element, without multiplying by batch
 size or clipping to a sliding window. This rate describes unbounded
 growth before saturation. It cannot predict total device memory.
 
+The same three cache comparisons cover the following specialized
+layouts. The layer schedule selects which planes exist. A declared
+schedule is checked by `layer_types` separately. Missing required
+dimensions or an unresolved hybrid schedule cannot pass strict replay.
+
+| Family | Per-token growth and fixed state |
+| --- | --- |
+| DeepSeek V2 and V3 | One compressed latent and one rotary key per layer, with widths `kv_lora_rank` and `qk_rope_head_dim`. |
+| Mamba and Falcon Mamba | Convolution at trace dtype and FP32 selective state. |
+| LFM2 and LFM2 MoE | Short convolution on conv layers, KV on attention layers. |
+| Qwen3-Next | Projected convolution and an FP32 matrix per value head on linear layers, KV on full attention layers. |
+| Bamba, Granite MoE Hybrid and Nemotron-H | Grouped convolution and FP32 scan state on recurrent layers. Standalone MLP and MoE layers have no cache. |
+| Zamba | Recurrent state on every layer and additional KV on hybrid positions. |
+| RWKV | Two shift vectors at trace dtype and three FP32 accumulator vectors on each original layer. |
+
+Fixed storage uses each plane's own element size. Only the growing
+planes contribute to per-token counts. These checks do not establish
+state values or kernel equivalence.
+
 For DeepSeek-V3.2 text reports that include decode, strict replay also
 requires `indexed_cache` to match. The check uses the original config,
 trace dtype, batch and sequence lengths, layer representatives and all

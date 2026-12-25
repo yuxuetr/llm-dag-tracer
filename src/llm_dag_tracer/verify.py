@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import subprocess
 from collections import Counter
@@ -516,8 +517,13 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         rows.extend(_causal_rows(doc, trace, location, scope, prefix))
       if decode and family == "deepseek_v32":
         rows.append(_indexed_cache_row(doc, scope, item, trace, location))
-      elif decode and (family in SEPARATE_QKV_FAMILIES or family in ("phi3", "falcon", "gpt2")):
-        rows.extend(_cache_rows(doc, scope, dimensions, item, trace, location))
+      elif decode and (
+        family in SEPARATE_QKV_FAMILIES
+        or family in HYBRID_ATTENTION_TYPES
+        or family
+        in ("phi3", "falcon", "gpt2", "deepseek_v2", "deepseek_v3", "mamba", "falcon_mamba", "rwkv")
+      ):
+        rows.extend(_cache_rows(doc, scope, dimensions, declared, item, trace, location))
   if component in ("audio", "audio_encoder", "encoder") and (
     family in ("whisper", "qwen2_audio_encoder")
     or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
@@ -906,7 +912,61 @@ def _attention_schedule(cfg: dict, depth: int) -> tuple[list[str], int | None]:
   return kinds, window
 
 
-def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path: str) -> list[dict]:
+def _fixed_states(cfg: dict, dtype: str | None) -> list[tuple]:
+  """Fixed planes per recurrent block, without the batch axis."""
+  family = cfg["model_type"]
+
+  def dim(key: str) -> int | None:
+    value = cfg.get(key)
+    if value is not None and (type(value) is not int or value <= 0):
+      raise ValueError(f"invalid {family} state dimension {key}")
+    return value
+
+  if family == "rwkv":
+    return [
+      (f"recurrent_{{}}_{j}", dtype if j < 2 else "float32", [dim("hidden_size")]) for j in range(5)
+    ]
+  if family in ("lfm2", "lfm2_moe"):
+    return [("conv_{}", dtype, [dim("hidden_size"), dim("conv_L_cache")])]
+  if family in ("mamba", "falcon_mamba"):
+    # A serialized intermediate_size overrides expand, e.g. Falcon Mamba.
+    channels = dim("intermediate_size")
+    if channels is None and dim("hidden_size") and dim("expand"):
+      channels = cfg["hidden_size"] * cfg["expand"]
+    kernel, state = dim("conv_kernel"), [channels, dim("state_size")]
+  elif family == "zamba":
+    heads, kernel = dim("n_mamba_heads"), dim("mamba_d_conv")
+    hidden, expand = dim("hidden_size"), dim("mamba_expand")
+    channels = hidden * expand if hidden and expand else None
+    if heads and channels and channels % heads:
+      raise ValueError("invalid Zamba head grouping")
+    state = [heads, channels // heads if heads and channels else None, dim("mamba_d_state")]
+  elif family == "qwen3_next":
+    keys, values = dim("linear_num_key_heads"), dim("linear_num_value_heads")
+    k, v = dim("linear_key_head_dim"), dim("linear_value_head_dim")
+    if keys and values and values % keys:
+      raise ValueError("invalid Qwen3-Next head grouping")
+    channels = 2 * keys * k + values * v if keys and values and k and v else None
+    kernel, state = dim("linear_conv_kernel_dim"), [values, k, v]
+  elif family in ("bamba", "granitemoehybrid", "nemotron_h"):
+    if family == "nemotron_h":
+      heads, width, size = dim("mamba_num_heads"), dim("mamba_head_dim"), dim("ssm_state_size")
+      groups, kernel = dim("n_groups"), dim("conv_kernel")
+    else:
+      heads, width, size = dim("mamba_n_heads"), dim("mamba_d_head"), dim("mamba_d_state")
+      groups, kernel = dim("mamba_n_groups"), dim("mamba_d_conv")
+    if heads and groups and heads % groups:
+      raise ValueError("invalid recurrent grouping")
+    channels = heads * width + 2 * groups * size if heads and width and groups and size else None
+    state = [heads, width, size]
+  else:
+    return []
+  return [("conv_{}", dtype, [channels, kernel]), ("recurrent_{}", "float32", state)]
+
+
+def _cache_rows(
+  doc: dict, cfg: dict, dims: dict, declared: list[str] | None, item: dict, trace: dict, path: str
+) -> list[dict]:
   """Reconstruct the state ports from source dimensions and original layer ownership."""
   family = cfg["model_type"]
   heads, width = dims.get("num_key_value_heads"), dims.get("head_dim")
@@ -922,8 +982,23 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
   owners = {}
   missing = not layers or folded is None or depth is None
   invalid = bool(layers and depth and len(layers) != depth)
-  schedule, window = _attention_schedule(cfg, len(layers)) if layers and not invalid else ([], None)
+  window = None
+  if family in HYBRID_ATTENTION_TYPES:
+    if declared is None:
+      return [_row(doc, "cache_storage", path + "/cache", trace.get("cache"), None, None, "cache")]
+    schedule = declared
+  elif family in ("mamba", "falcon_mamba", "rwkv"):
+    schedule = ["linear_attention"] * len(layers)
+    if family == "rwkv" and schedule:
+      schedule[0] = "linear_attention_layer0"
+  else:
+    schedule, window = (
+      _attention_schedule(cfg, len(layers)) if layers and not invalid else ([], None)
+    )
   invalid |= len(schedule) != len(layers)
+  invalid |= declared is not None and schedule != declared
+  growing = {"full_attention", "sliding_attention", "hybrid"}
+  recurrent = {"linear_attention", "linear_attention_layer0", "conv", "hybrid"}
   for i, layer in enumerate(layers):
     owner = layer.get("representative") if folded else i
     if (
@@ -936,10 +1011,15 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
       missing = True
       continue
     kind = schedule[i] if i < len(schedule) else None
-    if layer.get("type") is None:
-      missing = True
-    elif kind != layer["type"] or kind not in ("full_attention", "sliding_attention"):
+    if kind not in growing | recurrent | {"moe", "mlp"}:
       invalid = True
+    # Explicit label edits are diagnosed once by layer_types. In its absence
+    # check the observed label here against the effective source schedule.
+    if declared is None:
+      if layer.get("type") is None:
+        missing = True
+      elif layer["type"] != kind:
+        invalid = True
     if owners.setdefault(owner, kind) != kind:
       invalid = True
   if list(owners) != list(range(len(owners))):
@@ -947,15 +1027,27 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
 
   rows = []
   batch, past, dtype = trace.get("batch_size"), trace.get("cache_len"), trace.get("dtype")
-  source = "derived:KV heads,head_dim,batch_size,cache_len,dtype,layer ownership"
+  states = _fixed_states(cfg, dtype)
+  mla = family in ("deepseek_v2", "deepseek_v3")
+  pairs = {"key": width, "value": width}
+  if mla:
+    heads = 1
+    pairs = {"kv_latent": cfg.get("kv_lora_rank"), "k_rope": cfg.get("qk_rope_head_dim")}
+    if any(v is not None and (type(v) is not int or v <= 0) for v in pairs.values()):
+      raise ValueError("invalid compressed cache width")
+  source = f"derived:{family} state dimensions,batch_size,cache_len,dtype,layer ownership"
   for side, prefix, step in (("inputs", "past_", 0), ("outputs", "present_", 1)):
     ports = []
     for owner, kind in owners.items():
       length = past + step if past is not None else None
       if kind == "sliding_attention" and length is not None and window and window > 1:
         length = min(length, window - 1)
-      for role in ("key", "value"):
-        ports.append((f"{prefix}{role}_{owner}", dtype, [batch, heads, length, width]))
+      if kind in growing:
+        for role, dim in pairs.items():
+          ports.append((f"{prefix}{role}_{owner}", dtype, [batch, heads, length, dim]))
+      if kind in recurrent:
+        for role, precision, axes in states:
+          ports.append((prefix + role.format(owner), precision, [batch, *axes]))
     tensors = [t for t in trace.get(side) or [] if t["name"].startswith(prefix)]
     row = _ordered_ports(doc, "cache_" + side[:-1], f"{path}/{side}", tensors, ports, source)
     if invalid:
@@ -964,17 +1056,30 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
       row.update(status="unknown", reason="missing_decode_layout")
     rows.append(row)
   # Slopes are per sequence and expand the original layers even in a folded graph.
-  rate = 2 * heads * width if heads and width else None
-  total = depth * rate if depth and rate else None
+  first, second = pairs.values()
+  rate = heads * (first + second) if heads and first and second else None
+  rates = [rate if k in growing else 0 for k in schedule]
+  known = len(rates) == depth and None not in rates
+  total = sum(r for r in rates if r is not None) if known else None
+  count = sum(k in recurrent for k in schedule)
+  fixed = 0
+  for _, precision, axes in states:
+    if None in axes or precision not in _CACHE_BYTES:
+      fixed = None
+      break
+    fixed += count * math.prod(axes) * _CACHE_BYTES[precision]
+  kind = "mla_compressed" if mla else "standard_kv"
+  if count:
+    kind = "hybrid" if any(k in growing for k in schedule) else "linear_state"
   size = _CACHE_BYTES.get(dtype or "")
   expected = {
-    "cache_kind": "standard_kv",
-    "per_layer_elems_per_token": [rate] * len(layers) if rate and len(layers) == depth else None,
+    "cache_kind": kind,
+    "per_layer_elems_per_token": rates if known else None,
     "total_elems_per_token": total,
-    "total_bytes_per_token": total * size if total and size else None,
-    "fixed_state_bytes": 0,
+    "total_bytes_per_token": total * size if total is not None and size else None,
+    "fixed_state_bytes": fixed,
   }
-  origin = "derived:2*KV heads*head_dim per layer,num_hidden_layers,dtype_bytes"
+  origin = f"derived:{family} per-layer growth and fixed states,dtype_bytes"
   row = _row(doc, "cache_storage", path + "/cache", trace.get("cache"), expected, origin, "cache")
   rows.append(_cache_measurements(row))
   return rows
@@ -3971,6 +4076,11 @@ def evaluate(
   if result["checkpoint"]["status"] in {"conflict", "mismatch"}:
     failures.add("checkpoint")
   if strict:
+    if "cache_input" in statuses and any(
+      r["field"] == "layer_types" and r["expected"] is not None and r["status"] != "match"
+      for r in result["rows"]
+    ):
+      failures.add("field:layer_types")
     if not result["traces"]:
       failures.add("no_traces")
     if identity == "pinned" and not result["pinned"]:

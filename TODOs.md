@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **3/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **4/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -1979,9 +1979,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P159 — Review the six unresolved releases
 
-**Progress** — **0/1 engine tasks complete** (T410). **P0**
+**Progress** — **1/1 engine tasks complete** (T410). **P0**
 
-- [ ] **T410** *(TODO)* T409. Check original execution and alternative implementation evidence for all six. Cover new architecture behavior without promoting substitute paths.
+- [x] **T410** *(DONE)* T409. Check original execution and alternative implementation evidence for all six. Cover new architecture behavior without promoting substitute paths. — Reproduced all 24 original blockers and verified 54 source pins. Each build rejected 96 attention edits across four local graph pairs and passed 339 tests. [T410](calibration/verification.md#t410-results).
 
 ## P160 — Cross-check parameter scopes
 

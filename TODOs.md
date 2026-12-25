@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P168–P170](#p168--verify-mixtral-expert-storage) — **0/3 tasks complete** (T419–T421).
+See the [design and acceptance checks](calibration/verification.md#p168p170-mixtral-and-granite-release-verification).
+
 [P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **4/4 tasks complete** (T415–T418).
 See the [design and acceptance checks](calibration/verification.md#p164p167-moe-release-layouts).
 
@@ -2033,6 +2036,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T418). **P1**
 
 - [x] **T418** *(DONE)* T417. Repeat offline tests, archive comparisons and reader checks on both installations. Compare against the T414 captures and report residual gaps. — Each installation passed 1,503 tests and nine generation checks. Both readers validated 160 reports per build. Archive matches rose to 57/69 and strict coverage stayed at 69/75. [T418](calibration/verification.md#t418-results).
+
+## P168 — Verify Mixtral expert storage
+
+**Progress** — **0/1 engine tasks complete** (T419). **P0**
+
+- [ ] **T419** *(TODO)* T418. Audit both Mixtral releases against their original shard headers, check all routed matrices and recount active parameters.
+
+## P169 — Verify Granite 3.0 MoE sharing
+
+**Progress** — **0/1 engine tasks complete** (T420). **P0**
+
+- [ ] **T420** *(TODO)* T419. Verify the original Granite 3.0 expert banks and separate a tied parameter from both FP32 storage entries.
+
+## P170 — Replay the three additional releases
+
+**Progress** — **0/1 engine tasks complete** (T421). **P1**
+
+- [ ] **T421** *(TODO)* T420. Compare both installations against T418, reconcile all new archives and validate reader compatibility.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

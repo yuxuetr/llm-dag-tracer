@@ -8158,3 +8158,38 @@ Pyright on 60 files, rustfmt, wasm32, three Clippy configurations,
 91 CLI-feature tests, 48 pure Rust tests and two reader example tests.
 Repository Ruff checks passed on 73 files. All runs were local, without
 hosted CI, accelerators, remote model code or weight payloads.
+
+## P168–P170 Mixtral and Granite release verification
+
+At `136a42b` the [T418](#t418-results) audit lacks 11 checkpoint
+pairs. On both installations, replaying the original graphs with all
+80 pinned headers leaves 96 of 291 names missing for Mixtral 8x7B
+Instruct, 168 of 507 for Mixtral 8x22B and 72 of 219 for Granite
+3.0 1B A400M. Transformers' reverse conversion on the full meta
+state dictionaries reproduces every stored name, shape and dtype.
+The existing expert and alias checks can cover these releases without
+a new backend or evidence field.
+
+1. **T419**. Follow the [Mixtral conversion](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py#L1533-L1559)
+   for text graphs only. Check routers directly. Leave both banks per
+   layer unverified in native shape coverage. Independently require
+   all eight sets of w1, w3 and w2 at each original layer, with the
+   configured width, orientation and byte span. Recount top-two
+   parameters. Reject missing or extra experts, conflicting namespaces,
+   an invalid last matrix and incorrect top-k.
+2. **T420**. Apply the [Granite renames](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py#L1013-L1026)
+   to the original Granite MoE family. Check 24 layers, packed axes,
+   eight of 32 experts and the two stored names of one tied table.
+   Distinguish an omitted dtype from the observed FP32. Exercise the
+   last layer, wrong family, missing evidence and broken sharing.
+3. **T421**. Run the offline suite and archive replay in both builds,
+   compare each result with T418 and validate the reports with both
+   readers. Keep the original 75 public outcomes separate from the
+   69 successful captures and retain all discrepancies. Verify exact
+   index membership, offsets and byte totals without reading payloads.
+
+Use the [checkpoint replay commands](../README.md#checkpoint-shape-and-sharing-evidence)
+with the T418 profiles. For focused regression run
+`python -m pytest tests/test_sharded_headers.py tests/test_checkpoint_cohort.py`.
+Only add a release after its fixed metadata and independent full model
+agree in both modes. Never infer equal values from an alias or shape.

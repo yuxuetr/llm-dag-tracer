@@ -97,5 +97,32 @@
       "model-00003-of-000004.safetensors": "da434d30c991ad4022120e71268a001bdfb90f30454c4747c06286695698b7ea",
       "model-00004-of-000004.safetensors": "b4ac263aeef5f7a69c42779c5993afbeba72d99b9b75c8ad07ce47309c1580d6"
     }
+  },
+  "ibm-granite/granite-4.0-h-micro": {
+    "revision": "d5f01a3ea75f088947be3aae039f4ad52837dfde",
+    "sha256": "9e95a8cefa9c290636f44f5cf39ddcfbb4531c201506ebe9cae7b5c746c60a09",
+    "shards": {
+      "model-00001-of-00002.safetensors": "55875ddc97ab843fb3bfc277f57042d5030662af573d0851a2517f4246c6bd6f",
+      "model-00002-of-00002.safetensors": "91ca6bf6c07b95541b5ea9012c8ab8947eefa871448ad533446cbe5b1d578507"
+    }
+  },
+  "tiiuae/falcon-mamba-7b": {
+    "revision": "080ad94b3619e2c2d0afa59bafdc6113465b7006",
+    "sha256": "d2973ec3095af21f7d14b092512b4f146366df1090ff632ddf0f9eb05c30d209",
+    "shards": {
+      "model-00001-of-00003.safetensors": "ffb7a608c23e7928995b297cf3e9cbdcbd84c2a50afa2dda0ef16d83f58394ea",
+      "model-00002-of-00003.safetensors": "89faf690c9803b2e1e8291915e18a3269b5ab1696eb8d0b3c3a0170279190e24",
+      "model-00003-of-00003.safetensors": "d63a4f51f8b8db0bc08c86d1a1e8ede9305d0ebe0638d9439d887988d86e256c"
+    }
+  },
+  "nvidia/NVIDIA-Nemotron-Nano-9B-v2": {
+    "revision": "6533e8de2c68e4536bf7c411d7a3ce5734111476",
+    "sha256": "d9ef253cc311f57c1029f1551a64a2c034efb0d9d468e0bcc780846a4ee26e6e",
+    "shards": {
+      "model-00001-of-00004.safetensors": "e064ccf6900d89cad69dcab23e3bfee80ab8e56471c4c76e4a5cf2e5b2971934",
+      "model-00002-of-00004.safetensors": "bfba3629b8847bcb4585cac4e7f1470f138c71e0abda34435782795f1b6ae100",
+      "model-00003-of-00004.safetensors": "eb88bf9a6c6aa409ee39c3efe9df650cca14e76c742a4916d0b1ff4c64d8b468",
+      "model-00004-of-00004.safetensors": "6506622194ba2b52fa8d01df29a1826bf8ea57e7ac8847b71ce6896655d7c3cd"
+    }
   }
 }

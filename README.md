@@ -298,8 +298,10 @@ SDPA. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 separate source comparisons. The
 [field checks](calibration/verification.md#independent-field-checks)
-cover 17 fields. The [checkpoint comparisons](calibration/verification.md#t312-paired-sharded-controls)
-replay original headers for dense, MoE, hybrid and vision-language models.
+cover 17 fields. [Recurrent decode checks](calibration/verification.md#t394-results)
+cover 584 positions on 103 traced representatives. Thirteen Zamba
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t395-results)
+pair seven of the 69 public passes with complete archived header sets.
 
 **Re-export earlier Mamba and Falcon Mamba decode reports** if one
 input token produced multiple output positions. A history mask could
@@ -463,8 +465,10 @@ with the native binary and development dependencies from the repository root.
 HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --paired-header
 ```
 
-The command exports Qwen2.5-0.5B, Qwen3-30B-A3B and Bamba-9B in both
-modes. For Qwen3, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
+The command exports Qwen2.5-0.5B and seven sharded releases in both modes.
+The latter include Qwen2.5-3B, Qwen3-30B-A3B, DeepSeek-V2-Lite, Bamba-9B,
+Granite 4.0 H Micro, Falcon Mamba 7B and Nemotron Nano 9B v2.
+For Qwen3, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
 builds the `header.tensors` map from a full-depth Transformers meta
 model. The independent comparison checks each expert matrix. The native
 graph still labels the packed banks `unverified_layout`. Bamba uses
@@ -472,7 +476,7 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
-To compare those two sharded captures with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+To compare the seven sharded archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
 set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
 batch runs. Use each build's own binary and archived replay.
 
@@ -482,9 +486,9 @@ HF_HUB_OFFLINE=1 python tests/checkpoint_cohort.py "$tracer" "$FIRST/reports" "$
 ```
 
 `rows[repo].native` preserves the two original checkpoint statuses.
-For Qwen3 and Bamba, `archive` adds the pinned storage inventory and
-direct layout counts. Qwen3 also has `archive.converted` for the
-96 packed expert banks. The count covers both modes once. The
+For each pair, `archive` adds the pinned storage inventory and direct
+layout counts. Qwen3 and DeepSeek-V2-Lite also have `archive.converted`
+for 96 and 52 packed expert banks respectively. The count covers both modes once. The
 [conversion check](calibration/verification.md#t332-conversion-check)
 compares geometry and storage only. It cannot verify learned values.
 Omit both flags to audit original coverage without a graph archive.

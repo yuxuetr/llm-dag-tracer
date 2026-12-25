@@ -19,7 +19,10 @@ QWEN = "Qwen/Qwen3-30B-A3B"
 BAMBA = "ibm-ai-platform/Bamba-9B"
 DENSE = "Qwen/Qwen2.5-3B"
 MLA = "deepseek-ai/DeepSeek-V2-Lite"
-PAIRED = (QWEN, BAMBA, DENSE, MLA)
+GRANITE = "ibm-granite/granite-4.0-h-micro"
+FALCON = "tiiuae/falcon-mamba-7b"
+NEMOTRON = "nvidia/NVIDIA-Nemotron-Nano-9B-v2"
+PAIRED = (QWEN, BAMBA, DENSE, MLA, GRANITE, FALCON, NEMOTRON)
 OCR = "deepseek-ai/DeepSeek-OCR"
 
 
@@ -75,11 +78,18 @@ def full_inventory(index: Path, repo: str):
       assert gate == [[cfg.n_routed_experts, cfg.hidden_size], "float32"]
       gate[1] = "bfloat16"
     return model, tensors
-  if repo == DENSE:
-    assert type(model).__name__ == "Qwen2ForCausalLM" and cfg.dtype == torch.bfloat16
-    assert cfg.tie_word_embeddings and model.lm_head.weight is model.model.embed_tokens.weight
-    # The output head aliases the input table and has no separate storage entry.
-    return model, {k: [list(p.shape), "BF16"] for k, p in model.named_parameters()}
+  if repo in (DENSE, GRANITE, FALCON, NEMOTRON):
+    assert cfg.architectures == [type(model).__name__] and cfg.dtype == torch.bfloat16
+    tied = model.get_input_embeddings().weight is model.get_output_embeddings().weight
+    assert tied == cfg.tie_word_embeddings == (repo in (DENSE, GRANITE))
+    # Invert the official Nemotron H rename for the independent storage inventory.
+    tensors = {}
+    for name, p in model.named_parameters():
+      if repo == NEMOTRON and name.startswith("model."):
+        name = "backbone." + name.removeprefix("model.")
+      assert name not in tensors and p.dtype == torch.bfloat16
+      tensors[name] = [list(p.shape), "bfloat16"]
+    return model, tensors
   assert repo == BAMBA and type(model).__name__ == "BambaForCausalLM"
   # Bamba does not declare a dtype. Test the archived FP16 storage hypothesis.
   return model, {k: [list(p.shape), "F16"] for k, p in model.named_parameters()}
@@ -122,6 +132,68 @@ def test_paired_full_inventory(tmp_path, repo, shards, count, unique):
   if repo == BAMBA:
     with pytest.raises(ValueError, match="Qwen3MoeForCausalLM"):
       verify.qwen3_moe_inventory(model)
+
+
+@pytest.mark.parametrize(
+  "repo,shards,count,unique,key",
+  [
+    (GRANITE, 2, 466, 3_191_396_096, "model.layers.39.mamba.in_proj.weight"),
+    (FALCON, 3, 643, 7_272_665_088, "backbone.layers.63.mixer.in_proj.weight"),
+    (NEMOTRON, 4, 341, 8_888_227_328, "backbone.layers.54.mixer.in_proj.weight"),
+  ],
+)
+def test_recurrent_pair(tmp_path, repo, shards, count, unique, key):
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.repo_probe import audit_safetensors_against_ir
+
+  assert repo in PAIRED
+  _, index, lock = unpack_pair(tmp_path, repo)
+  model, tensors = full_inventory(index, repo)
+  spec = lock["header"]
+  spec["tensors"] = tensors
+  inventory = verify._pinned_inventory(index, lock, "text")
+  assert inventory["issues"] == {} and inventory["shards"] == shards
+  assert inventory["matched"] == len(tensors) == count
+  assert inventory["unique_params"] == sum(t.numel() for t in model.parameters()) == unique
+  assert inventory["storage_bytes"] == sum(t.nbytes for t in model.parameters()) == 2 * unique
+  assert inventory["storage_bytes"] == json.loads(index.read_bytes())["metadata"]["total_size"]
+  aliases = (
+    dict(model.named_parameters(remove_duplicate=False)).keys()
+    - dict(model.named_parameters()).keys()
+  )
+  assert aliases == ({"lm_head.weight"} if model.config.tie_word_embeddings else set())
+  tensors[key][1] = "float16"
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {key: ["dtype"]}
+  tensors[key][1] = "bfloat16"
+  tensors[key][0].reverse()
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {key: ["shape"]}
+  tensors[key][0].reverse()
+  shard = spec["shards"][max(spec["shards"])]
+  digest, shard["sha256"] = shard["sha256"], "0" * 64
+  with pytest.raises(ValueError, match="shard digest"):
+    verify._pinned_inventory(index, lock, "text")
+  shard["sha256"] = digest
+  graph = trace_model(index.parent, mode="decode", cache_len=13, enrich=False)
+  archive = read_indexed_safetensors(index)
+
+  def audit():
+    coverage = audit_safetensors_against_ir(archive, graph).coverage
+    assert coverage is not None
+    return coverage
+
+  full = audit()
+  assert full.verified == full.expected == count + len(aliases)
+  assert full.verified_params == unique
+  if model.config.model_type == "nemotron_h":
+    graph.model.model_type = "nemotron"
+    assert audit().missing
+    graph.model.model_type = "nemotron_h"
+    native = key.replace("backbone.", "model.")
+    archive.tensors[native] = archive.tensors[key]
+    assert audit().missing
+    del archive.tensors[native]
+  archive.tensors[key].shape.reverse()
+  assert len(audit().shape_mismatches) == 1
 
 
 def test_tied_dense_header_omits_only_the_output_alias(tmp_path):

@@ -7048,3 +7048,41 @@ cohort tests plus three targeted RWKV upstream and configuration tests,
 Ruff and focused Pyright. This reuses the T389 graphs. It does not
 rerun the full suite, qualify fused kernels or change the six unresolved
 public inputs.
+
+### T395 results
+
+The three new controls failed against the original four pairs. Each
+[archive](../tests/fixtures/headers/pins.json) includes the exact raw
+config, original index and just the length and JSON prefix of each
+shard. Use the T357 two-range procedure. All nine shards returned
+HTTP 206 for both ranges. The final offset plus the prefix matched the
+file size. No tensor payload or repository code was fetched.
+
+| Original index | Shards | BF16 tensors | Unique parameters | Stored bytes |
+| --- | ---: | ---: | ---: | ---: |
+| [Granite 4.0 H Micro](https://huggingface.co/ibm-granite/granite-4.0-h-micro/blob/d5f01a3ea75f088947be3aae039f4ad52837dfde/model.safetensors.index.json) | 2 | 466 | 3,191,396,096 | 6,382,792,192 |
+| [Falcon Mamba 7B](https://huggingface.co/tiiuae/falcon-mamba-7b/blob/080ad94b3619e2c2d0afa59bafdc6113465b7006/model.safetensors.index.json) | 3 | 643 | 7,272,665,088 | 14,545,330,176 |
+| [Nemotron Nano 9B v2](https://huggingface.co/nvidia/NVIDIA-Nemotron-Nano-9B-v2/blob/6533e8de2c68e4536bf7c411d7a3ce5734111476/model.safetensors.index.json) | 4 | 341 | 8,888,227,328 | 17,776,454,656 |
+
+Full, uncast meta parameters agree on every name, shape, dtype and byte
+count after accounting for two details. Granite has 467 logical names
+but stores its tied table once. Its index metadata reports zero for
+`total_parameters`. The independent counts above come from framework
+objects and the tensor shapes. Nemotron matched only the head (1/341)
+until the check inverted the official `backbone.` to `model.` rename
+in both Transformers builds. Require a uniform legacy namespace on a
+Nemotron H text graph. A mixed-name substitution and a neighboring
+family failed. Changed dtype, transposed shape and corrupt shard digest
+failed on each pin. The LFM2-2.6B revision returned HTTP 404 for the
+sharded index. It is outside this archive set.
+
+Replay the [two offline commands](../README.md) with
+the T389 captures. Both modes passed direct layout checks on all three
+additions. Seven of 69 now have paired inventories. Five have complete
+direct coverage and two retain separate expert conversions. The other
+62 have no paired archive here. The 138 original native observations
+remain absent. Removing the three new archive entries reproduced the
+T389 audit exactly. Its seven exported artifacts were byte-identical.
+Both builds passed 102 targeted tests, Ruff and focused Pyright.
+Current and P93 Rust readers validated all eight paired reports per
+build, including the separate Qwen2.5-0.5B control.

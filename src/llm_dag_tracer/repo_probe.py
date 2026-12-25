@@ -1707,11 +1707,21 @@ def audit_safetensors_against_ir(
     if (seg := find_folded_layer_segment(w.fqn)) and seg[1] >= ir.layer_folding.traced_num_layers
   }
   originals = {}
+  # Transformers renames Nemotron H's backbone to model on load. Invert
+  # only a uniform checkpoint namespace, leaving the top-level head alone.
+  nemotron_backbone = (
+    ir.model.model_type == "nemotron_h"
+    and ir.model.component == "text"
+    and any(k.startswith("backbone.") for k in all_ckpt_keys)
+    and not any(k.startswith("model.") for k in all_ckpt_keys)
+  )
   for w in param_weights:
     seg = find_folded_layer_segment(w.fqn)
     originals[w.id] = (
       [w.fqn] if seg and seg[0] in unfolded else _original_fqns(w.fqn, ir.layer_folding)
     )
+    if nemotron_backbone and w.fqn.startswith("model."):
+      originals[w.id] = ["backbone." + k.removeprefix("model.") for k in originals[w.id]]
   remapped_pairs = [(w, originals[w.id][0]) for w in param_weights]
   prefix = _detect_checkpoint_prefix([rm for _, rm in remapped_pairs], all_ckpt_keys)
 

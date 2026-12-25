@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **0/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **1/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2255,9 +2255,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P200 — Verify standard cache ports
 
-**Progress** — **0/1 engine tasks complete** (T451). **P0**
+**Progress** — **1/1 engine tasks complete** (T451). **P0**
 
-- [ ] **T451** *(TODO)* T450. Check MHA, MQA and GQA cache roles, order, shapes, owners and dtype during strict decode replay.
+- [x] **T451** *(DONE)* T450. Check MHA, MQA and GQA cache roles, order, shapes, owners and dtype during strict decode replay. — Both builds passed 304 verifier tests and isolated 336 port edits on 48 standard reports. [T451](calibration/verification.md#t451-results).
 
 ## P201 — Recount standard cache storage
 

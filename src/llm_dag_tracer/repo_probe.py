@@ -1554,7 +1554,7 @@ def _detect_checkpoint_prefix(
 
 def _granite_storage_key(ir: GraphIR, name: str) -> str | None:
   # The Granite conversion only renames these tensors. It never splits or transposes them.
-  if ir.model.model_type != "granitemoehybrid" or ir.model.component != "text":
+  if ir.model.model_type not in ("granitemoe", "granitemoehybrid") or ir.model.component != "text":
     return None
   layer, sep, part = name.rpartition(".block_sparse_moe.")
   if not sep:

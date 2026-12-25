@@ -21,6 +21,7 @@ DENSE = "Qwen/Qwen2.5-3B"
 MLA = "deepseek-ai/DeepSeek-V2-Lite"
 GRANITE = "ibm-granite/granite-4.0-h-micro"
 TINY = "ibm-granite/granite-4.0-h-tiny"
+GRANITE_MOE = "ibm-granite/granite-3.0-1b-a400m-base"
 FALCON = "tiiuae/falcon-mamba-7b"
 NEMOTRON = "nvidia/NVIDIA-Nemotron-Nano-9B-v2"
 OCR = "deepseek-ai/DeepSeek-OCR"
@@ -52,6 +53,7 @@ INDEXED = (
   "bigcode/starcoder2-15b",
   "bigcode/starcoder2-7b",
   "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+  GRANITE_MOE,
   "ibm-granite/granite-3.1-2b-instruct",
   "ibm-granite/granite-3.1-8b-instruct",
   "microsoft/Phi-3-medium-4k-instruct",
@@ -88,6 +90,7 @@ PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, TINY, FALCON, NEMOTRON, *SINGLE, *IND
 
 # Both names have storage even though the official model ties the two objects.
 STORED_TWICE = {
+  GRANITE_MOE: "model.embed_tokens.weight",
   QWEN3: "model.embed_tokens.weight",
   "Qwen/Qwen3-1.7B": "model.embed_tokens.weight",
   "tiiuae/falcon-40b": "transformer.word_embeddings.weight",
@@ -284,12 +287,13 @@ def full_inventory(index: Path, repo: str):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()
   assert all(p.is_meta for p in model.parameters())
-  if repo in MIXTRAL:
+  if repo in (*MIXTRAL, GRANITE_MOE):
     from transformers.core_model_loading import revert_weight_conversion
 
     assert cfg.architectures == [type(model).__name__]
     assert len(model.model.layers) == cfg.num_hidden_layers
-    assert model.lm_head.weight is not model.get_input_embeddings().weight
+    tied = model.lm_head.weight is model.get_input_embeddings().weight
+    assert tied == cfg.tie_word_embeddings == (repo == GRANITE_MOE)
     # Derive the independent inventory from the framework's own serialization rules.
     state = revert_weight_conversion(model, model.state_dict())
     return model, {
@@ -488,13 +492,20 @@ def test_recurrent_pair(tmp_path, repo, shards, count, unique, key):
   assert len(audit().shape_mismatches) == 1
 
 
-def test_granite_hybrid_rename_scope(tmp_path):
+@pytest.mark.parametrize(
+  "repo,expected,unique,inactive,active_excl",
+  [
+    (TINY, 587, 6_939_037_248, 40 * 58 * 3 * 512 * 1536, 1_311_329_856),
+    (GRANITE_MOE, 219, 1_334_625_280, 24 * 24 * 3 * 512 * 1024, 378_323_968),
+  ],
+)
+def test_granite_rename_scope(tmp_path, repo, expected, unique, inactive, active_excl):
   from checkpoint_cohort import reconcile_layout
 
   from llm_dag_tracer import trace_model
   from llm_dag_tracer.repo_probe import _build_candidate_key_hints, audit_safetensors_against_ir
 
-  raw, index, lock = unpack_pair(tmp_path, TINY)
+  raw, index, lock = unpack_pair(tmp_path, repo)
   archive = read_indexed_safetensors(index)
   graph = trace_model(index.parent, seq_len=8, enrich=False)
   cfg = json.loads(raw)
@@ -505,27 +516,35 @@ def test_granite_hybrid_rename_scope(tmp_path):
     return coverage
 
   full = audit()
-  assert full.verified == full.expected == 587
-  assert full.verified_params == 6_939_037_248
-  assert graph.summary.active_param_count_incl_embedding == 6_939_037_248 - 40 * 58 * 3 * 512 * 1536
-  assert graph.summary.active_param_count_excl_embedding == 1_311_329_856
+  assert full.verified == full.expected == expected
+  assert full.verified_params == unique
+  assert graph.summary.active_param_count_incl_embedding == unique - inactive
+  assert graph.summary.active_param_count_excl_embedding == active_excl
   hints = _build_candidate_key_hints(graph)
-  for i in (0, 5):
+  for i in (0, 5) if repo == TINY else (0,):
     for suffix in ("input_linear.weight", "output_linear.weight", "router.layer.weight"):
       assert f"model.layers.{i}.block_sparse_moe.{suffix}" in hints
-  _, lock["header"]["tensors"] = full_inventory(index, TINY)
+  _, lock["header"]["tensors"] = full_inventory(index, repo)
   inventory = verify._pinned_inventory(index, lock, "text")
+  assert reconcile_layout(graph, cfg, archive, full.model_dump(), inventory) == {}
+  if repo == GRANITE_MOE:
+    assert "dtype" not in cfg and "torch_dtype" not in cfg
+    assert inventory["matched"] == 219 and inventory["shards"] == 2
+    assert inventory["unique_params"] == unique
+    assert inventory["storage_bytes"] == 4 * (unique + 49152 * 1024) == 5_539_827_712
+    assert {t.dtype for t in archive.tensors.values()} == {"float32"}
+    assert archive.tensors["lm_head.weight"].shape == [49152, 1024]
   for change in (
     {"num_experts_per_tok": 7},
-    {"num_local_experts": 32},
+    {"num_local_experts": cfg["num_local_experts"] // 2},
     {"intermediate_size": 1024},
   ):
     with pytest.raises(ValueError, match="expert|top-k"):
       reconcile_layout(graph, {**cfg, **change}, archive, full.model_dump(), inventory)
   graph.model.model_type = "mixtral"
-  assert len(audit().missing) == 120
-  graph.model.model_type = "granitemoehybrid"
-  prefix = "model.layers.39.block_sparse_moe."
+  assert len(audit().missing) == 3 * cfg["num_hidden_layers"]
+  graph.model.model_type = cfg["model_type"]
+  prefix = f"model.layers.{cfg['num_hidden_layers'] - 1}.block_sparse_moe."
   old, native = prefix + "router.layer.weight", prefix + "router.weight"
   archive.tensors[native] = archive.tensors.pop(old)
   shard = archive.weight_map.pop(old)

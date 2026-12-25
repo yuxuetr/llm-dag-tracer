@@ -71,6 +71,7 @@ def test_dense_storage_reconciles_both_sides_of_omitted_alias(tmp_path):
     "LiquidAI/LFM2-350M",
     "Qwen/Qwen3-1.7B",
     "tiiuae/falcon-40b",
+    "ibm-granite/granite-3.0-1b-a400m-base",
   ],
 )
 def test_layout_requires_both_aliases(tmp_path, repo):
@@ -172,8 +173,8 @@ def test_paired_replays_cover_all_pinned_public_passes():
   }
   pinned = json.loads((HEADERS / "pins.json").read_bytes())
   assert eligible.intersection(pinned) == {*PAIRED, SMOL}
-  assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 59
-  assert len(eligible - pinned.keys()) == 9
+  assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 60
+  assert len(eligible - pinned.keys()) == 8
 
 
 @pytest.mark.parametrize("expansion,count", [(False, 15), (True, 54)])

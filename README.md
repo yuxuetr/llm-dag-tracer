@@ -302,9 +302,9 @@ cover 17 fields across 98 components. Of 1,666 positions, 1,116 match,
 239 are independently inactive and 311 remain unscored.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t419-results)
-match 59 of the 69 public passes against archived inventories. One more
-has a storage dtype mismatch. The other nine lack a verified pairing here.
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t420-results)
+match 60 of the 69 public passes against archived inventories. One more
+has a storage dtype mismatch. The other eight lack a verified pairing here.
 
 **Re-export earlier Mamba and Falcon Mamba decode reports** if one
 input token produced multiple output positions. A history mask could
@@ -471,7 +471,7 @@ HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --pai
 ```
 
 The command exports the Qwen2.5-0.5B control, 16 single-file releases
-and 44 indexed releases in both modes. The [header pins](tests/fixtures/headers/pins.json)
+and 45 indexed releases in both modes. The [header pins](tests/fixtures/headers/pins.json)
 record the revision, index or header digest and individual shard digests.
 For Qwen3 MoE, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
 builds the `header.tensors` map from a full-depth Transformers meta
@@ -481,7 +481,7 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
-To compare the 60 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+To compare the 61 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
 set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
 batch runs. Use each build's own binary and archived replay.
 
@@ -493,9 +493,10 @@ HF_HUB_OFFLINE=1 python tests/checkpoint_cohort.py "$tracer" "$FIRST/reports" "$
 `rows[repo].native` preserves the two original checkpoint statuses.
 For each match, `archive` adds the pinned storage inventory and direct
 layout counts. Single files have `raw_header_sha256` and indexed releases
-have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B and Falcon-40B store both
-the embedding and the output table for one shared parameter.
-For [23 expert, hybrid and recurrent releases](calibration/verification.md#t419-results),
+have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B, Falcon-40B and
+[Granite 3.0 1B A400M](calibration/verification.md#t420-results)
+store both the embedding and the output table for one shared parameter.
+For [24 expert, hybrid and recurrent releases](calibration/verification.md#t420-results),
 the replay also counts parameters by role directly from the archived
 shapes and checks the active total for one token with and without embeddings.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
@@ -509,7 +510,8 @@ four Qwen3 MoE, two DeepSeek-V2, [Qwen1.5 MoE and OLMoE](calibration/verificatio
 checks each original expert matrix against its graph bank. Each bank
 counts once across both modes. LFM2 reports routing corrections under
 `buffer_bytes` separately from expert matrix storage. [Granite 4.0 H Tiny](calibration/verification.md#t417-results)
-stores the banks intact under older names, allowing direct shape checks.
+and Granite 3.0 1B A400M store the banks intact under older names,
+allowing direct shape checks.
 These checks establish geometry and storage. Learned values remain untested.
 Omit both flags to audit original coverage without a graph archive.
 

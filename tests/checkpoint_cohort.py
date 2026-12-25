@@ -112,6 +112,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     "olmoe",
     "qwen3_moe",
     "bamba",
+    "granitemoe",
     "granitemoehybrid",
     "mixtral",
     "nemotron_h",

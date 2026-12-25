@@ -8225,3 +8225,26 @@ rejected a mixed namespace, incorrect family, wrong top-k, altered
 width, an extra expert and a missing or transposed final projection.
 An index-only last router stayed unverified. Each environment passed 610
 focused tests and Pyright. Ruff passed.
+
+### T420 results
+
+The two [Granite 3.0 1B A400M shards](https://huggingface.co/ibm-granite/granite-3.0-1b-a400m-base/tree/d91cbed802d85eb1b32374623331f6ab2b37403a)
+store 219 FP32 tensors. Neither `dtype` nor `torch_dtype` appears in
+the config. The full Transformer model shares its 49,152 × 1,024 input
+table with the output head. Its reverse-converted state dictionary
+and the headers both include the two names. One additional table
+accounts for 201,326,592 of the 5,539,827,712 stored bytes. The
+1,334,625,280 unique parameters count that object once.
+
+Both builds failed two checks with just 147 of 219 verified names.
+Reusing the three shape-preserving renames on the original Granite MoE
+family raised this to 219/219 in prefill and decode. Removing
+`24 × (32 − 8) × 3 × 512 × 1,024` inactive parameters leaves
+428,655,616 per token including embeddings and 378,323,968 without.
+Matched archives now cover 60 public passes. Storage recounts cover 24.
+
+Both builds rejected a broken graph alias, conflicting router names,
+swapped expert axes and a wrong top-k. Omitting the storage alias
+increased the inventory count by exactly 50,331,648. An absent last
+router and an index-only entry remained distinct. Each installation
+passed 613 focused tests and Pyright. Ruff passed.

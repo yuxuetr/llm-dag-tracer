@@ -1146,5 +1146,13 @@
       "model-00058-of-00059.safetensors": "bbb2f3f6079b0e36e6ae0525af24583a961435ab4933f2813496d1e1e3a68362",
       "model-00059-of-00059.safetensors": "f37d4531f22d0ad2ef438b4914887f45ef01e72506598be7dcd6e184cf527ee7"
     }
+  },
+  "ibm-granite/granite-3.0-1b-a400m-base": {
+    "revision": "d91cbed802d85eb1b32374623331f6ab2b37403a",
+    "sha256": "4175df20c70ccd95367fb57390012d21ebc8d90d3cadc09d78ad8943698984cc",
+    "shards": {
+      "model-00001-of-00002.safetensors": "361b049b7e31f492cb8a19e5035b8a1f09c6cb588785b8c124fdce51f35fb32c",
+      "model-00002-of-00002.safetensors": "8b7beca3518f281e1440812a32c28862f8302256bcecc1e095583ccbb451954d"
+    }
   }
 }

@@ -25,6 +25,13 @@ GRANITE_MOE = "ibm-granite/granite-3.0-1b-a400m-base"
 FALCON = "tiiuae/falcon-mamba-7b"
 NEMOTRON = "nvidia/NVIDIA-Nemotron-Nano-9B-v2"
 ZAMBA = "Zyphra/Zamba-7B-v1"
+# Separate release with the same config as the original rednote-hilab capture.
+DOTS = "dots-studio/dots.llm1.base"
+DOTS_PIN = {
+  "repo": DOTS,
+  "revision": "e73576bb6d3b810e616a949aa8f785d6940cbe51",
+  "sha256": "981616c106166bae536a32635d9cc42b37a34ca6c82363f186e2221d86cb768e",
+}
 OCR = "deepseek-ai/DeepSeek-OCR"
 
 SMOL = "HuggingFaceTB/SmolLM-135M"
@@ -219,12 +226,13 @@ def test_single_inventory_binding(tmp_path):
 
 
 def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
-  pins = load_pins() + load_pins(expansion=True)
+  pins = load_pins() + load_pins(expansion=True) + [DOTS_PIN]
   pin = next(p for p in pins if p["repo"] == repo)
   header = json.loads((HEADERS / "pins.json").read_bytes())[repo]
   assert header["revision"] == pin["revision"]
   root = directory / repo
-  with tarfile.open(HEADERS / (repo.split("/")[-1].lower() + ".tar.xz")) as archive:
+  name = repo.replace("/", "--") if repo == DOTS else repo.split("/")[-1].lower()
+  with tarfile.open(HEADERS / (name + ".tar.xz")) as archive:
     archive.extractall(root, filter="data")
   raw = (root / "config.json").read_bytes()
   assert hashlib.sha256(raw).hexdigest() == pin["sha256"]
@@ -240,6 +248,13 @@ def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
   }
   if repo in STORED_TWICE:
     lock["header"]["aliases"] = {"lm_head.weight": STORED_TWICE[repo]}
+  if repo == DOTS:
+    cfg = json.loads(raw)
+    lock["header"]["model_id"] = DOTS
+    lock["header"]["buffers"] = [
+      f"model.layers.{i}.mlp.gate.e_score_correction_bias"
+      for i in range(cfg["first_k_dense_replace"], cfg["num_hidden_layers"])
+    ]
   if repo == LFM_MOE:
     cfg = json.loads(raw)
     lock["header"]["buffers"] = [
@@ -297,7 +312,7 @@ def full_inventory(index: Path, repo: str):
       assert p.dtype == (torch.float32 if name.endswith(".mamba.A_log") else cfg.dtype)
       tensors[name] = [list(p.shape), "bfloat16"]
     return model, tensors
-  if repo in (*MIXTRAL, GRANITE_MOE):
+  if repo in (*MIXTRAL, GRANITE_MOE, DOTS):
     from transformers.core_model_loading import revert_weight_conversion
 
     assert cfg.architectures == [type(model).__name__]
@@ -306,6 +321,12 @@ def full_inventory(index: Path, repo: str):
     assert tied == cfg.tie_word_embeddings == (repo == GRANITE_MOE)
     # Derive the independent inventory from the framework's own serialization rules.
     state = revert_weight_conversion(model, model.state_dict())
+    if repo == DOTS:
+      assert cfg.dtype == torch.bfloat16
+      assert {"gate.weight", "e_score_correction_bias"} <= set(model._keep_in_fp32_modules_strict)
+      for name, t in state.items():
+        assert t.dtype == (torch.float32 if ".mlp.gate." in name else cfg.dtype)
+      return model, {name: [list(t.shape), "bfloat16"] for name, t in state.items()}
     return model, {
       name: [list(t.shape), str(t.dtype).removeprefix("torch.")] for name, t in state.items()
     }
@@ -879,6 +900,104 @@ def test_mixtral_original_experts(tmp_path, repo):
     verify.stacked_expert_layout(graph, cfg, tensors)
   tensors[last] = tensors[last.replace("7.w2", "8.w2")] = down
   with pytest.raises(ValueError, match="unexpected expert"):
+    verify.stacked_expert_layout(graph, cfg, tensors)
+
+
+def test_dots1_separate_release(tmp_path):
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer import trace_model
+
+  raw, index, lock = unpack_pair(tmp_path, DOTS)
+  original = next(p for p in load_pins() if p["family"] == "dots1")
+  assert DOTS not in PAIRED and original["repo"] not in PAIRED
+  assert original["sha256"] == lock["raw_sha256"] and original["revision"] != lock["revision"]
+  with pytest.raises(ValueError, match="model_id"):
+    verify.bind_source(raw, {"identity": {"model_id": original["repo"]}}, lock)
+  cfg = json.loads(raw)
+  model, tensors = full_inventory(index, DOTS)
+  spec = lock["header"]
+  spec["tensors"] = tensors
+  inventory = verify._pinned_inventory(index, lock, "text")
+  assert inventory["issues"] == {} and inventory["shards"] == 67
+  with pytest.raises(ValueError, match="model_id"):
+    verify._pinned_inventory(index, dict(lock, model_id=original["repo"]), "text")
+  with pytest.raises(ValueError, match="revision"):
+    verify._pinned_inventory(index, dict(lock, revision=original["revision"]), "text")
+  assert inventory["matched"] == len(tensors) == 24_231
+  assert inventory["buffer_bytes"] == 61 * 128 * 2
+  assert inventory["unique_params"] == sum(p.numel() for p in model.parameters()) == 142_774_373_888
+  assert inventory["storage_bytes"] == 2 * inventory["unique_params"] + inventory["buffer_bytes"]
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  result = reconcile_layout(graph, cfg, archive, coverage, inventory)
+  assert coverage["verified"] == 746 and coverage["expected"] == 868
+  assert result["banks"] == coverage["unverified_layout"] == 122
+  assert result["matrices"] == 61 * 128 * 3
+  assert result["elements"] == 135_090_143_232
+  assert result["buffers"] == 61 and result["buffer_bytes"] == 15_616
+  assert graph.summary.buffers and graph.summary.buffers.persistent_bytes == 31_232
+  assert graph.summary.active_param_count_incl_embedding == 14_016_581_120
+  assert graph.summary.active_param_count_excl_embedding == 13_393_726_976
+  spec["buffers"].pop()
+  wrong = verify._pinned_inventory(index, lock, "text")
+  assert wrong["unique_params"] == inventory["unique_params"] + 128
+  with pytest.raises(ValueError, match="buffer"):
+    reconcile_layout(graph, cfg, archive, coverage, wrong)
+  with pytest.raises(ValueError, match="top-k"):
+    reconcile_layout(graph, dict(cfg, num_experts_per_tok=5), archive, coverage, inventory)
+
+
+def test_dots1_routing_and_correction_storage(tmp_path):
+  from dataclasses import replace
+
+  from llm_dag_tracer import trace_model
+
+  raw, index, _ = unpack_pair(tmp_path, DOTS)
+  cfg = json.loads(raw)
+  graph = trace_model(index.parent, mode="decode", cache_len=13, enrich=False)
+  tensors = read_indexed_safetensors(index).tensors
+  assert verify.stacked_expert_layout(graph, cfg, tensors)["layers"] == 61
+  for change in (
+    {"first_k_dense_replace": 0},
+    {"moe_layer_freq": 2},
+    {"moe_layer_freq": True},
+    {"n_shared_experts": 1},
+    {"num_experts_per_tok": 5},
+  ):
+    with pytest.raises(ValueError):
+      verify.stacked_expert_layout(graph, {**cfg, **change}, tensors)
+  prefix = "model.layers.61.mlp."
+  bias = prefix + "gate.e_score_correction_bias"
+  for key in (
+    bias,
+    prefix + "gate.weight",
+    prefix + "experts.127.down_proj.weight",
+    prefix + "shared_experts.up_proj.weight",
+    "model.layers.0.mlp.gate_proj.weight",
+  ):
+    original = tensors.pop(key)
+    with pytest.raises(ValueError, match=key):
+      verify.stacked_expert_layout(graph, cfg, tensors)
+    for bad in (replace(original, dtype="float32"), replace(original, shape=[1])):
+      tensors[key] = bad
+      with pytest.raises(ValueError, match=key):
+        verify.stacked_expert_layout(graph, cfg, tensors)
+    tensors[key] = original
+  extra = bias.replace(".61.", ".0.")
+  tensors[extra] = tensors[bias]
+  with pytest.raises(ValueError, match="unexpected"):
+    verify.stacked_expert_layout(graph, cfg, tensors)
+  del tensors[extra]
+  extra_gate = "model.layers.0.mlp.gate.weight"
+  tensors[extra_gate] = tensors[prefix + "gate.weight"]
+  with pytest.raises(ValueError, match="unexpected"):
+    verify.stacked_expert_layout(graph, cfg, tensors)
+  del tensors[extra_gate]
+  next(w for w in graph.weights if w.fqn.endswith("e_score_correction_bias")).kind = "param"
+  with pytest.raises(ValueError, match="e_score_correction_bias"):
     verify.stacked_expert_layout(graph, cfg, tensors)
 
 

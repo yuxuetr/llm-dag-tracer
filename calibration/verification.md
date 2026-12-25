@@ -8390,3 +8390,43 @@ excluding embeddings. Recounted all roles from storage including
 duplicated or relocated storage owner, broken alias, shared bridge,
 altered schedule, wrong role count, dtype or shape failed. Both builds
 passed 18 focused tests, Pyright and the T421 graph pairing. Ruff passed.
+
+### T423 results
+
+The original rednote-hilab pin `da55f63a92cbe602f2d8afc04d24b6383b928d9e`
+remains unpaired. Its index named 67 missing files during this check.
+The separate [dots-studio release](https://huggingface.co/dots-studio/dots.llm1.base/tree/e73576bb6d3b810e616a949aa8f785d6940cbe51)
+provided all 67 headers. The two raw configs and the two index files
+were byte-identical, with SHA-256 digests
+`981616c106166bae536a32635d9cc42b37a34ca6c82363f186e2221d86cb768e`
+and `709cbeb2c162a514819a14c28f73221d5e84195547d26ac7f48593f916d878ba`
+respectively. Binding the second archive to the first ID or revision
+fails. The paired command exports `dots-studio--dots.llm1.base.json`
+outside the original cohort.
+
+The initial archive and layout tests failed on both builds. An extra
+mutation exposed an unchecked shared projection. The verifier now
+checks the dense FFN, 61 routers and 61 concatenated shared FFNs along
+with the 23,424 routed matrices. Each routed layer selects six of 128
+experts and always uses both shared experts. Official reverse conversion
+on the full meta state supplied the independent shapes. The declared
+BF16 hypothesis covered every tensor, including the FP32-in-memory
+router weights and correction buffers.
+
+| Observation | Both builds, both modes |
+| --- | ---: |
+| Direct names / graph names | 746 / 868 |
+| Independently verified banks | 122 |
+| Matched release tensors | 24,231 |
+| Stored bytes including buffers | 285,548,763,392 |
+| Buffer bytes on disk / in memory | 15,616 / 31,232 |
+| Unique parameters | 142,774,373,888 |
+| Active including / excluding embedding | 14,016,581,120 / 13,393,726,976 |
+
+Native shape coverage retains `unverified_layout`. The independent
+`inventory` gate passes, and requiring native `complete` fails. A
+missing buffer classification adds 128 elements to the unique total
+and fails reconciliation. A malformed last expert, dense or shared
+projection, invalid routing schedule, incorrect top-k, extra router
+or bad correction also fails. Both installations passed 42 focused
+checks and Pyright. Ruff passed.

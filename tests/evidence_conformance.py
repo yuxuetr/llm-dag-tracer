@@ -1132,9 +1132,11 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
 
 
 def check_cohort_pairs(binary: Path, output: Path) -> None:
+  from checkpoint_cohort import reconcile_layout
   from generative_cohort import check_inventory
   from test_phimoe import phi_pair
   from test_sharded_headers import (
+    DOTS,
     PAIRED,
     SMOL,
     STACKED,
@@ -1144,8 +1146,11 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
     unpack_pair,
   )
 
+  from llm_dag_tracer.repo_probe import read_indexed_safetensors
+  from llm_dag_tracer.verify import layer_structure
+
   modes = ("prefill", "decode")
-  for repo in (*PAIRED, SMOL):
+  for repo in (*PAIRED, SMOL, DOTS):
     with TemporaryDirectory() as tmp, chdir(tmp):
       raw, path, lock = unpack_pair(Path(tmp), repo)
       header = paired_header(path, lock)
@@ -1185,16 +1190,31 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
       native = evaluate(result, strict=True, modes=modes, identity="pinned", checkpoint="complete")
       if repo == SMOL:
         assert native["failures"] == ["checkpoint"]
-      elif repo in STACKED:
+      elif repo in STACKED or repo == DOTS:
         assert native["failures"] == ["checkpoint:complete"]
         assert set(result["traces"].values()) == {"unverified_layout"}
         cfg = json.loads(raw)
         dense = cfg.get("first_k_dense_replace", cfg.get("num_dense_layers", 0))
         banks = 2 * (cfg["num_hidden_layers"] - dense)
         assert all(t["weights"]["coverage"]["unverified_layout"] == banks for t in item["traces"])
+        if repo == DOTS:
+          # This additional release has no matching original capture to replay later.
+          archive = read_indexed_safetensors(path)
+          layouts = []
+          for mode in modes:
+            graph = GraphIR.model_validate_json(Path(f"graph_ir_{mode}.json").read_bytes())
+            assert (
+              layer_structure(model, graph)["parameters"]["unique"] == inventory["unique_params"]
+            )
+            trace = next(t for t in item["traces"] if t["mode"] == mode)
+            layouts.append(
+              reconcile_layout(graph, cfg, archive, trace["weights"]["coverage"], inventory)
+            )
+          assert layouts[0] == layouts[1] and layouts[0]["banks"] == banks
       else:
         assert native["passed"], native["failures"]
-    (output / f"{repo.split('/')[-1].lower()}.json").write_bytes(data)
+    name = repo.replace("/", "--") if repo == DOTS else repo.split("/")[-1].lower()
+    (output / f"{name}.json").write_bytes(data)
     print(repo, lock["revision"], result["identity"], result["traces"], inventory)
 
   with TemporaryDirectory() as tmp:

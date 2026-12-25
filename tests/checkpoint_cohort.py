@@ -108,6 +108,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
   """Recount complete release matrices independently of the meta module roles."""
   if config["model_type"] not in {
     "deepseek_v2",
+    "dots1",
     "qwen2_moe",
     "olmoe",
     "qwen3_moe",
@@ -134,7 +135,9 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       role = "output_head"
     elif name in {"model.embed_tokens.weight", "backbone.embeddings.weight"}:
       role = "embedding"
-    elif name.endswith(".feed_forward.expert_bias") and config["model_type"] == "lfm2_moe":
+    elif (config["model_type"] == "lfm2_moe" and name.endswith(".feed_forward.expert_bias")) or (
+      config["model_type"] == "dots1" and name.endswith(".mlp.gate.e_score_correction_bias")
+    ):
       continue
     elif name.endswith(
       (
@@ -251,6 +254,7 @@ def reconcile_layout(
     "olmoe",
     "qwen3_moe",
     "deepseek_v2",
+    "dots1",
     "lfm2_moe",
     "mixtral",
   ):

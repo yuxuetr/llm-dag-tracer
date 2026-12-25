@@ -22,6 +22,7 @@ from llm_dag_tracer.schema import (
   declared_label_count,
   granite_routing_disabled,
   read_json_unique,
+  tensor_bytes,
 )
 from llm_dag_tracer.semantics import (
   HYBRID_ATTENTION_TYPES,
@@ -2064,6 +2065,51 @@ def deepseek_v2_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
   return _expert_layout(graph, config, tensors, "DeepseekV2ForCausalLM", "n_routed_experts", dense)
 
 
+def _dots1_projections(graph: GraphIR, config: dict, tensors: dict, layout: dict) -> None:
+  """Check the dense prefix and the projections outside the packed banks."""
+  n, h = config["n_routed_experts"], config["hidden_size"]
+  top = config.get("num_experts_per_tok")
+  if type(top) is not int or not 0 < top <= n or top != graph.model.num_experts_per_tok:
+    raise ValueError("Dots1 top-k disagrees with graph")
+  shared = config.get("n_shared_experts")
+  dense_width = config.get("intermediate_size")
+  if type(shared) is not int or shared <= 0 or type(dense_width) is not int or dense_width <= 0:
+    raise ValueError("invalid Dots1 FFN dimensions")
+  shared_width = shared * config["moe_intermediate_size"]
+  dense = config["first_k_dense_replace"]
+  counts = graph.summary.param_breakdown
+  if (
+    counts is None
+    or counts.router != n * h * layout["layers"]
+    or counts.moe_shared != 3 * shared_width * h * layout["layers"]
+    or counts.dense_ffn != 3 * dense_width * h * dense
+  ):
+    raise ValueError("wrong Dots1 router or FFN totals")
+  dtype = layout["storage_dtype"]
+  remaining = {
+    k for k in tensors if ".mlp." in k and ".experts." not in k and k.endswith(".weight")
+  }
+
+  def require(key: str, shape: list[int]) -> None:
+    t = tensors.get(key)
+    if t is None or (t.shape, t.dtype, t.nbytes) != (shape, dtype, tensor_bytes(shape, dtype)):
+      raise ValueError(f"missing or incompatible projection {key}")
+    remaining.remove(key)
+
+  for i in range(config["num_hidden_layers"]):
+    prefix = f"model.layers.{i}.mlp."
+    width = dense_width
+    if i >= dense:
+      require(prefix + "gate.weight", [n, h])
+      prefix += "shared_experts."
+      width = shared_width
+    require(prefix + "gate_proj.weight", [width, h])
+    require(prefix + "up_proj.weight", [width, h])
+    require(prefix + "down_proj.weight", [h, width])
+  if remaining:
+    raise ValueError(f"unexpected Dots1 projection {min(remaining)}")
+
+
 def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
   """Check the original matrices behind the supported Transformers expert banks."""
   family = graph.model.model_type
@@ -2081,7 +2127,21 @@ def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
     return _expert_layout(graph, config, tensors, "OlmoeForCausalLM", "num_experts", 0)
   if family == "mixtral":
     return _expert_layout(graph, config, tensors, "MixtralForCausalLM", "num_local_experts", 0)
-  if family == "lfm2_moe":
+  if family == "dots1":
+    dense = config.get("first_k_dense_replace")
+    if (
+      type(dense) is not int
+      or not 0 <= dense < graph.layer_folding.original_num_layers
+      or type(config.get("moe_layer_freq")) is not int
+      or config["moe_layer_freq"] != 1
+    ):
+      raise ValueError("expected a Dots1 routed suffix")
+    layout = _expert_layout(graph, config, tensors, "Dots1ForCausalLM", "n_routed_experts", dense)
+    _dots1_projections(graph, config, tensors, layout)
+    n = config["n_routed_experts"]
+    dtype = layout["storage_dtype"]
+    suffix = "mlp.gate.e_score_correction_bias"
+  elif family == "lfm2_moe":
     dense = config.get("num_dense_layers")
     if (
       type(dense) is not int
@@ -2090,43 +2150,49 @@ def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
     ):
       raise ValueError("expected an LFM2 routed suffix with expert_bias")
     layout = _expert_layout(graph, config, tensors, "Lfm2MoeForCausalLM", "num_experts", dense)
-    # Routing corrections persist in the checkpoint but are not trainable matrices.
     n = config["num_experts"]
-    elements = n * layout["layers"]
-    stats = graph.summary.buffers
-    if stats is None or (stats.persistent_elements, stats.persistent_bytes) != (
-      elements,
-      4 * elements,
-    ):
-      raise ValueError("wrong LFM2 persistent buffer totals")
-    biases = [w for w in graph.weights if w.fqn.endswith(".expert_bias")]
-    expected = {
-      f"model.layers.{g.traced_layer_idx}.feed_forward.expert_bias"
-      for g in graph.layer_folding.mappings
-      if g.archetype.endswith("|moe")
-    }
-    if len(biases) != len(expected) or {w.fqn for w in biases} != expected:
-      raise ValueError("wrong LFM2 expert_bias representatives")
-    for w in biases:
-      if (w.kind, w.shape, w.dtype, w.numel, w.bytes) != ("buffer", [n], "float32", n, 4 * n):
-        raise ValueError(f"invalid buffer {w.fqn}")
-    stored = {k for k in tensors if k.endswith(".expert_bias")}
-    for i in range(dense, config["num_hidden_layers"]):
-      key = f"model.layers.{i}.feed_forward.expert_bias"
-      t = tensors.get(key)
-      if t is None or (t.shape, t.dtype, t.nbytes) != ([n], "float32", 4 * n):
-        raise ValueError(f"missing or incompatible buffer {key}")
-      stored.remove(key)
-    if stored:
-      raise ValueError(f"unexpected expert_bias {min(stored)}")
-    return dict(layout, buffers=layout["layers"], buffer_bytes=4 * elements)
-  raise ValueError(f"unsupported expert layout for {family}")
+    dtype = "float32"
+    suffix = "feed_forward.expert_bias"
+  else:
+    raise ValueError(f"unsupported expert layout for {family}")
+
+  # Both routers keep FP32 correction buffers in memory. Their release dtypes differ.
+  elements = n * layout["layers"]
+  stats = graph.summary.buffers
+  if stats is None or (stats.persistent_elements, stats.persistent_bytes) != (
+    elements,
+    4 * elements,
+  ):
+    raise ValueError(f"wrong {family} persistent buffer totals")
+  leaf = suffix.split(".")[-1]
+  biases = [w for w in graph.weights if w.fqn.endswith("." + leaf)]
+  expected = {
+    f"model.layers.{g.traced_layer_idx}.{suffix}"
+    for g in graph.layer_folding.mappings
+    if g.archetype.endswith("|moe")
+  }
+  if len(biases) != len(expected) or {w.fqn for w in biases} != expected:
+    raise ValueError(f"wrong {family} {leaf} representatives")
+  for w in biases:
+    if (w.kind, w.shape, w.dtype, w.numel, w.bytes) != ("buffer", [n], "float32", n, 4 * n):
+      raise ValueError(f"invalid buffer {w.fqn}")
+  stored = {k for k in tensors if k.endswith("." + leaf)}
+  span = tensor_bytes([n], dtype)
+  for i in range(dense, config["num_hidden_layers"]):
+    key = f"model.layers.{i}.{suffix}"
+    t = tensors.get(key)
+    if t is None or (t.shape, t.dtype, t.nbytes) != ([n], dtype, span):
+      raise ValueError(f"missing or incompatible buffer {key}")
+    stored.remove(key)
+  if stored:
+    raise ValueError(f"unexpected {leaf} {min(stored)}")
+  return dict(layout, buffers=layout["layers"], buffer_bytes=span * layout["layers"])
 
 
 def _expert_layout(
   graph: GraphIR, config: dict, tensors: dict, task: str, count_key: str, dense: int
 ) -> dict:
-  from llm_dag_tracer.schema import tensor_bytes, tensor_numel
+  from llm_dag_tracer.schema import tensor_numel
 
   model, folding = graph.model, graph.layer_folding
   check_config_scalars(config)

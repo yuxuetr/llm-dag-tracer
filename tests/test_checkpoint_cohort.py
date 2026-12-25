@@ -163,7 +163,7 @@ def test_paired_replays_cover_all_pinned_public_passes():
   import json
 
   from evidence_mutations import unavailable_pins
-  from test_sharded_headers import DOTS, HEADERS, PAIRED, SMOL
+  from test_sharded_headers import DEEPSEEK_FP8, DOTS, HEADERS, PAIRED, SMOL
 
   eligible = {
     pin["repo"]
@@ -174,9 +174,10 @@ def test_paired_replays_cover_all_pinned_public_passes():
   pinned = json.loads((HEADERS / "pins.json").read_bytes())
   assert DOTS in pinned and DOTS not in eligible
   assert "rednote-hilab/dots.llm1.base" not in pinned
-  assert eligible.intersection(pinned) == {*PAIRED, SMOL}
+  assert eligible.intersection(pinned) == {*PAIRED, SMOL, *DEEPSEEK_FP8}
+  assert set(PAIRED).isdisjoint(DEEPSEEK_FP8)
   assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 62
-  assert len(eligible - pinned.keys()) == 6
+  assert len(eligible - pinned.keys()) == 3
 
 
 @pytest.mark.parametrize("expansion,count", [(False, 15), (True, 54)])

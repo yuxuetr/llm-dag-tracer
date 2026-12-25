@@ -302,9 +302,10 @@ cover 17 fields across 98 components. Of 1,666 positions, 1,116 match,
 239 are independently inactive and 311 remain unscored.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t427-results)
-match 62 of the 69 public passes against archived inventories. One more
-has a storage dtype mismatch. Six lack a verified pairing at the original revision.
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t429-results)
+match 62 of the 69 public passes against archived inventories. Three have
+conflicting index sizes and one has a storage dtype mismatch. Three lack
+an archive at the original revision.
 
 **Re-export earlier Mamba and Falcon Mamba decode reports** if one
 input token produced multiple output positions. A history mask could
@@ -499,7 +500,7 @@ have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B, Falcon-40B and
 store both the embedding and the output table for one shared parameter.
 [Zamba 7B](calibration/verification.md#t422-results) stores the nine shared
 transformer tensors once for 13 calls. Each call has its own linear projection.
-For [26 expert, hybrid and recurrent releases](calibration/verification.md#t427-results),
+For [29 expert, hybrid and recurrent releases](calibration/verification.md#t429-results),
 the replay also counts parameters by role directly from the archived
 shapes and checks the active total for one token with and without embeddings.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
@@ -520,6 +521,11 @@ layers and one separately stored multi-token predictor. Its
 `archive.inventory.mtp` records 1,553 tensors outside the decoder's
 unique and active counts. The full archive includes their 3,300,942,848
 bytes. No predictor execution was measured.
+The three [DeepSeek FP8 releases](calibration/verification.md#t429-results)
+have `archive_conflict`. Their full decoder shapes and counts agree with
+the headers. Their declared index byte totals exceed the sum of all
+tensor spans. The replay retains both numbers, checks the 116 stacked
+expert banks per model and reports predictor storage separately.
 The additional `dots-studio--dots.llm1.base.json` replay checks 23,424
 routed matrices and accounts for BF16 correction buffers separately
 from the FP32 buffers in memory. Its repository and revision differ

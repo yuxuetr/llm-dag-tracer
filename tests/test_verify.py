@@ -1331,6 +1331,156 @@ def test_storage_accounting():
     verify.compare_header(json.dumps(raw).encode(), specs, aliases={"lm_head": "bias"})
 
 
+@pytest.mark.parametrize("family", ["deepseek_v3", "deepseek_v32"])
+def test_deepseek_fp8_scope(pair, family):
+  import hashlib
+  import math
+
+  import torch
+  from test_sharded_headers import deepseek_release
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  indexed = family == "deepseek_v32"
+  task = "DeepseekV32ForCausalLM" if indexed else "DeepseekV3ForCausalLM"
+  quant = {
+    "quant_method": "fp8",
+    "fmt": "e4m3",
+    "activation_scheme": "dynamic",
+    "weight_block_size": [128, 128],
+  }
+  cfg = {
+    "architectures": [task],
+    "hidden_size": 128,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 4,
+    "num_hidden_layers": 2,
+    "first_k_dense_replace": 1,
+    "moe_layer_freq": 1,
+    "intermediate_size": 256,
+    "vocab_size": 256,
+    "n_shared_experts": 1,
+    "n_routed_experts": 4,
+    "num_experts_per_tok": 2,
+    "moe_intermediate_size": 32,
+    "num_nextn_predict_layers": 1,
+    "q_lora_rank": 32,
+    "kv_lora_rank": 128,
+    "qk_rope_head_dim": 8,
+    "qk_nope_head_dim": 16,
+    "v_head_dim": 16,
+    "tie_word_embeddings": False,
+    "attention_bias": False,
+    "dtype": "bfloat16",
+    "n_group": 1,
+    "topk_group": 1,
+  }
+  if indexed:
+    quant.update(scale_fmt="ue8m0")
+    cfg.update(index_n_heads=2, index_head_dim=16, index_topk=8)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(AutoConfig.for_model(family, **cfg))
+  tensors = deepseek_release(model)
+  buffers = [k for k in tensors if k.endswith("correction_bias")]
+  cfg.update(model_type=family, quantization_config=quant)
+  _, doc = pair
+  item = doc["components"][0]
+  item.update(model_type=family, resolved_class=task)
+  unique = sum(p.numel() for p in model.parameters())
+  item["parameters"]["unique"] = unique
+  doc["identity"]["model_id"] = doc["identity"]["source"] = "test/fp8"
+
+  def check(data, *, changes=None, owners=buffers, aliases=None):
+    raw = json.dumps({**cfg, **(changes or {})}, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    doc["identity"].update(raw_config_sha256=digest, config_sha256=digest)
+    rows = {}
+    offset = 0
+    for name, (shape, dtype) in data.items():
+      end = offset + math.prod(shape) * {"F8_E4M3": 1, "BF16": 2, "F32": 4}[dtype]
+      rows[name] = {"shape": shape, "dtype": dtype, "data_offsets": [offset, end]}
+      offset = end
+    header = json.dumps(rows).encode()
+    spec = {
+      "component": "text",
+      "sha256": hashlib.sha256(header).hexdigest(),
+      "tensors": data,
+      "buffers": owners,
+      "aliases": aliases,
+    }
+    lock = {"model_id": "test/fp8", "revision": "a" * 40, "raw_sha256": digest, "header": spec}
+    return verify.verify_sources(raw, doc, "text", lock, header)["checkpoint"]
+
+  result = check(tensors)
+  assert result["status"] == "matched_inventory" and result["unique_params"] == unique
+  assert result["buffer_bytes"] == 32 and result["mtp"]["buffer_bytes"] == 16
+  native = {
+    "all_shards_parsed": True,
+    "quant_aux_tensor_count": sum(k.endswith("_scale_inv") for k in tensors),
+    "quant_aux_bytes": result["quant_aux_bytes"],
+    "quant_aux_elements": result["quant_aux_bytes"] // 4,
+  }
+  trace = item["traces"][0]
+  original = trace["weights"]
+  trace["weights"] = native
+  assert check(tensors)["status"] == "matched_inventory"
+  for field in ("quant_aux_tensor_count", "quant_aux_bytes", "quant_aux_elements"):
+    trace["weights"] = {**native, field: native[field] + 1}
+    with pytest.raises(ValueError, match=field):
+      check(tensors)
+  trace["weights"] = original
+  assert result["mtp"]["elements"] == sum(
+    math.prod(v[0])
+    for k, v in tensors.items()
+    if k.startswith("model.layers.2.") and not k.endswith(("correction_bias", "_inv"))
+  )
+  scale = "model.layers.0.self_attn.kv_a_proj_with_mqa.weight_scale_inv"
+  assert tensors[scale] == [[2, 1], "F32"]
+  # Mutate the lock and header together. Merely comparing the two cannot catch these.
+  keys = [
+    scale,
+    "model.layers.1.mlp.experts.3.gate_proj.weight",
+    "model.layers.2.eh_proj.weight",
+    "model.layers.2.mlp.experts.3.down_proj.weight_scale_inv",
+    "model.layers.2.shared_head.head.weight",
+  ]
+  if indexed:
+    keys.extend(
+      ["model.layers.0.self_attn.indexer.wk.weight", "model.layers.2.self_attn.indexer.k_norm.bias"]
+    )
+  for key in keys:
+    shape, dtype = tensors[key]
+    for bad in (
+      None,
+      [[shape[0] + 1, *shape[1:]], dtype],
+      [shape, "BF16" if dtype != "BF16" else "F32"],
+    ):
+      changed = tensors.copy()
+      if bad is None:
+        del changed[key]
+      else:
+        changed[key] = bad
+      with pytest.raises(ValueError, match=key):
+        check(changed)
+  with pytest.raises(ValueError, match="extra"):
+    check({**tensors, "extra.weight_scale_inv": tensors[scale]})
+  with pytest.raises(ValueError, match="ownership"):
+    check(tensors, owners=buffers[:-1])
+  with pytest.raises(ValueError, match="ownership"):
+    check(tensors, aliases={"model.layers.2.embed_tokens.weight": "model.embed_tokens.weight"})
+  for change in (
+    {"num_nextn_predict_layers": True},
+    {"num_nextn_predict_layers": 0},
+    {"moe_layer_freq": 2},
+    {"num_experts_per_tok": 5},
+    {"n_shared_experts": 2},
+    {"quantization_config": dict(quant, weight_block_size=[64, 128])},
+    {"quantization_config": dict(quant, fmt="e5m2")},
+    {"quantization_config": None},
+  ):
+    with pytest.raises(ValueError):
+      check(tensors, changes=change)
+
+
 def test_qwen3_next_mtp_scope(pair):
   import hashlib
   import math

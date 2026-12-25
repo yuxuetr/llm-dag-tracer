@@ -1558,7 +1558,14 @@ def _detect_checkpoint_prefix(
   return best_prefix if best_hits > 0 else ""
 
 
-def _granite_storage_key(ir: GraphIR, name: str) -> str | None:
+def _alternate_storage_key(ir: GraphIR, name: str) -> str | None:
+  if ir.model.model_type == "deepseek_v32" and ir.model.component == "text":
+    # Transformers moved this projection into the selector without changing its axes.
+    base, sep, part = name.rpartition(".self_attn.indexer.")
+    if sep and part in ("selector.weights_proj.weight", "weights_proj.weight"):
+      return (
+        base + sep + ("selector." if part == "weights_proj.weight" else "") + "weights_proj.weight"
+      )
   # The Granite conversion only renames these tensors. It never splits or transposes them.
   if ir.model.model_type not in ("granitemoe", "granitemoehybrid") or ir.model.component != "text":
     return None
@@ -1583,7 +1590,7 @@ def _build_candidate_key_hints(ir: GraphIR) -> set[str]:
       legacy = remapped.replace(".mlp.", ".block_sparse_moe.")
       hints.add(legacy)
       hints.update(_candidate_unstacked_moe_keys(legacy))
-    if original := _granite_storage_key(ir, remapped):
+    if original := _alternate_storage_key(ir, remapped):
       hints.add(original)
     for prefix in _COMPONENT_PREFIX_CANDIDATES:
       for cand in _expand_lookup_forms(remapped, prefix):
@@ -1759,12 +1766,12 @@ def audit_safetensors_against_ir(
       originals[w.id] = ["backbone." + k.removeprefix("model.") for k in originals[w.id]]
     if mixtral_legacy and ".mlp." in w.fqn:
       originals[w.id] = [k.replace(".mlp.", ".block_sparse_moe.") for k in originals[w.id]]
-    if ".block_sparse_moe." in w.fqn:
+    if ".block_sparse_moe." in w.fqn or ".indexer." in w.fqn:
       for i, name in enumerate(originals[w.id]):
-        original = _granite_storage_key(ir, name)
+        original = _alternate_storage_key(ir, name)
         if original and original in all_ckpt_keys:
           if name in all_ckpt_keys:
-            raise ValueError(f"ambiguous Granite checkpoint names {name} and {original}")
+            raise ValueError(f"ambiguous checkpoint names {name} and {original}")
           originals[w.id][i] = original
   remapped_pairs = [(w, originals[w.id][0]) for w in param_weights]
   prefix = _detect_checkpoint_prefix([rm for _, rm in remapped_pairs], all_ckpt_keys)

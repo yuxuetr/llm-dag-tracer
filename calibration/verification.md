@@ -8790,3 +8790,55 @@ including a fractional byte count, fail before comparison. The
 ordinary unpinned probe also stops truncating fractional counts.
 Both installations passed 299 verifier and repository tests and
 focused Pyright. Ruff and whitespace checks passed.
+
+### T429 results
+
+Replayed all three original public snapshots. Each compressed fixture
+contains the pinned config and index plus 163 length prefixes and
+JSON headers. Two bounded HTTP 206 reads per shard retrieved 11,888,393
+bytes for each of V3 and R1, and 11,941,929 for V3.2. Each reported file
+length equalled its prefix, JSON and final tensor offset. V3 and R1
+have byte-identical indexes and headers at these pins. The config
+hashes and revisions remain separate. No weight contents were read.
+
+| Release and pinned revision | Entries | Index bytes | Header payload bytes |
+| --- | ---: | ---: | ---: |
+| [V3](https://huggingface.co/deepseek-ai/DeepSeek-V3/tree/e815299b0bcbac849fa540c768ef21845365c9eb) | 91,991 | 1,369,062,772,000 | 688,574,839,360 |
+| [R1](https://huggingface.co/deepseek-ai/DeepSeek-R1/tree/56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad) | 91,991 | 1,369,062,772,000 | 688,574,839,360 |
+| [V3.2](https://huggingface.co/deepseek-ai/DeepSeek-V3.2/tree/a7e62ac04ecb2c0a54d736dc46601c5606cf10a6) | 92,425 | 1,370,793,842,752 | 689,471,107,200 |
+
+Every individual tensor matched the independent full meta serialization
+and configuration geometry. The three byte contradictions remain
+`archive_conflict`. All three fail a strict pinned inventory requirement.
+
+| Count | V3 or R1 | V3.2 |
+| --- | ---: | ---: |
+| Decoder unique | 671,026,404,352 | 671,877,929,216 |
+| Active including embedding | 37,552,282,624 | 38,403,807,488 |
+| Active excluding embedding | 36,625,603,584 | 37,477,128,448 |
+| Predictor tensors | 1,564 | 1,571 |
+| Predictor stored parameter elements | 13,463,426,048 | 13,477,385,472 |
+| Predictor total bytes | 15,424,227,552 | 15,438,725,568 |
+| Archive scale tensors | 45,808 | 45,932 |
+| Archive scale bytes | 166,161,984 | 166,366,336 |
+
+Parameter elements in the last block include the two physical table
+copies. No logical sharing or equality of their values was inferred
+from identical shapes. All 59 FP32 correction buffers use 60,416
+bytes per archive, including 1,024 in the predictor. The V3.2 norms
+are FP32 and the indexer scoring projection is BF16. The declared
+`ue8m0` scale format does not establish the numeric contents of FP32
+scale tensors.
+
+The first replay exposed 61 missing V3.2 projections on the source
+build. Inverting the selector rename restored all 1,098 directly
+verified parameters by name, compared with 793 for V3 and R1.
+Each model retains 116 native `unverified_layout` banks in both modes.
+The separate conversion checks 44,544 FP8 routed matrices per decoder.
+All roles and active counts agree in prefill and decode on both builds.
+
+Both builds passed 30 focused tests and Pyright on eight changed files.
+Negative cases include a corrupted lock and header in agreement,
+missing scales, a truncated last block, misplaced buffers, mixed selector
+names, conflicting quantization, changed native auxiliary totals and a
+wrong expert partition. Ruff and whitespace checks passed.

@@ -906,6 +906,24 @@ digest, matched tensor count and physical totals include MTP.
 `checkpoint.unique_params` counts only the text model. The traces provide
 no evidence of predictor execution or its active parameter count.
 
+For the [DeepSeek V3, R1 and V3.2 FP8 layouts](../calibration/verification.md#t429-results),
+include every stored tensor. List each routed block's
+`mlp.gate.e_score_correction_bias` in `buffers`, including the predictor.
+Leave `aliases` empty. The Python verifier checks each E4M3 projection
+and its FP32 inverse scales with both matrix axes rounded up to 128-wide
+blocks. Fully parsed traces must agree on any reported auxiliary counts,
+elements and bytes. V3.2 has additional indexer projections and stores
+normalization tensors in FP32.
+
+The appended block at `model.layers.<num_hidden_layers>` has its own
+physical subtotal under `checkpoint.mtp`. Its `elements` count includes
+stored copies of the embedding and head, excluding scale and buffer
+elements. The block's `storage_bytes` include its `quant_aux_bytes` and
+`buffer_bytes`. All three are subsets of the corresponding archive totals.
+Only the main decoder contributes to `unique_params`. The published
+indexes disagree with the actual tensor spans, so an accurate decoder
+count still yields `conflict`.
+
 For a dtype mismatch, the Python verifier groups affected stored tensors
 by normalized `expected` and `stored` types in `checkpoint.dtype_mismatches`.
 Each group reports `tensor_count` and `storage_bytes` from the header

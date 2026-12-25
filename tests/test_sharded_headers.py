@@ -94,6 +94,7 @@ SINGLE = (
 )
 QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
 DEEPSEEK_MLA = (MLA, V2)
+DEEPSEEK_FP8 = ("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "deepseek-ai/DeepSeek-V3.2")
 STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE, *MIXTRAL, NEXT)
 PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, TINY, FALCON, NEMOTRON, ZAMBA, *SINGLE, *INDEXED)
 
@@ -249,6 +250,12 @@ def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
   }
   if repo in STORED_TWICE:
     lock["header"]["aliases"] = {"lm_head.weight": STORED_TWICE[repo]}
+  if repo in DEEPSEEK_FP8:
+    cfg = json.loads(raw)
+    lock["header"]["buffers"] = [
+      f"model.layers.{i}.mlp.gate.e_score_correction_bias"
+      for i in range(cfg["first_k_dense_replace"], cfg["num_hidden_layers"] + 1)
+    ]
   if repo == DOTS:
     cfg = json.loads(raw)
     lock["header"]["model_id"] = DOTS
@@ -321,12 +328,56 @@ def qwen_next_release(model):
   return tensors
 
 
+def deepseek_release(model):
+  """Reverse the framework conversion, then apply the published mixed storage layout."""
+  from transformers.core_model_loading import revert_weight_conversion
+
+  cfg = model.config
+  assert cfg.architectures == [type(model).__name__] and cfg.dtype == torch.bfloat16
+  assert not cfg.tie_word_embeddings and model.lm_head.weight is not model.model.embed_tokens.weight
+  assert len(model.model.layers) == cfg.num_hidden_layers and cfg.num_nextn_predict_layers == 1
+  state = revert_weight_conversion(model, model.state_dict())
+  assert set(state).intersection(dict(model.named_buffers())) == {
+    f"model.layers.{i}.mlp.gate.e_score_correction_bias"
+    for i in range(cfg.first_k_dense_replace, cfg.num_hidden_layers)
+  }
+  shapes = {name: list(t.shape) for name, t in state.items()}
+  source = f"model.layers.{cfg.num_hidden_layers - 1}."
+  dest = f"model.layers.{cfg.num_hidden_layers}."
+  assert not any(k.startswith(dest) for k in shapes)
+  shapes.update({dest + k[len(source) :]: v for k, v in shapes.items() if k.startswith(source)})
+  shapes[dest + "embed_tokens.weight"] = shapes["model.embed_tokens.weight"]
+  shapes[dest + "shared_head.head.weight"] = shapes["lm_head.weight"]
+  for norm in ("enorm", "hnorm", "shared_head.norm"):
+    shapes[dest + norm + ".weight"] = shapes["model.norm.weight"]
+  shapes[dest + "eh_proj.weight"] = [cfg.hidden_size, 2 * cfg.hidden_size]
+  tensors = {}
+  bf16 = (
+    "embed_tokens.weight",
+    "head.weight",
+    "eh_proj.weight",
+    ".gate.weight",
+    ".weights_proj.weight",
+  )
+  for name, shape in shapes.items():
+    if len(shape) == 2 and not name.endswith(bf16):
+      tensors[name] = [shape, "F8_E4M3"]
+      tensors[name + "_scale_inv"] = [[math.ceil(axis / 128) for axis in shape], "F32"]
+    elif name.endswith("correction_bias") or (cfg.model_type == "deepseek_v32" and "norm" in name):
+      tensors[name] = [shape, "F32"]
+    else:
+      tensors[name] = [shape, "BF16"]
+  return tensors
+
+
 def full_inventory(index: Path, repo: str):
   cfg = AutoConfig.from_pretrained(index.parent, local_files_only=True, trust_remote_code=False)
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()
   assert all(p.is_meta for p in model.parameters())
+  if repo in DEEPSEEK_FP8:
+    return model, deepseek_release(model)
   if repo == NEXT:
     return model, qwen_next_release(model)
   if repo == ZAMBA:
@@ -927,6 +978,76 @@ def test_mixtral_original_experts(tmp_path, repo):
   tensors[last] = tensors[last.replace("7.w2", "8.w2")] = down
   with pytest.raises(ValueError, match="unexpected expert"):
     verify.stacked_expert_layout(graph, cfg, tensors)
+
+
+@pytest.mark.parametrize("repo", DEEPSEEK_FP8)
+def test_deepseek_fp8_release(tmp_path, repo):
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.repo_probe import audit_safetensors_against_ir
+
+  raw, index, lock = unpack_pair(tmp_path, repo)
+  cfg = json.loads(raw)
+  indexed = cfg["model_type"] == "deepseek_v32"
+  model, tensors = full_inventory(index, repo)
+  lock["header"]["tensors"] = tensors
+  physical = verify._pinned_inventory(index, lock, "text")
+  assert not physical["issues"] and physical["shards"] == 163
+  assert physical["matched"] == (92_425 if indexed else 91_991)
+  assert physical["index_total_size"] == (1_370_793_842_752 if indexed else 1_369_062_772_000)
+  assert physical["storage_bytes"] == (689_471_107_200 if indexed else 688_574_839_360)
+  assert physical["quant_aux_bytes"] == (166_366_336 if indexed else 166_161_984)
+  assert physical["buffer_bytes"] == 59 * 256 * 4
+  unique = sum(p.numel() for p in model.parameters())
+  assert unique == (671_877_929_216 if indexed else 671_026_404_352)
+  mtp = {
+    "tensors": 1_571 if indexed else 1_564,
+    "elements": 13_477_385_472 if indexed else 13_463_426_048,
+    "storage_bytes": 15_438_725_568 if indexed else 15_424_227_552,
+    "buffer_bytes": 1024,
+    "quant_aux_bytes": 2_812_352 if indexed else 2_809_056,
+  }
+  assert physical["unique_params"] == unique + mtp["elements"]
+  inventory: dict = dict(physical, unique_params=unique, mtp=mtp, status="conflict")
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  assert coverage["verified"] == (1098 if indexed else 793)
+  assert coverage["verified_params"] == unique - 653_908_770_816
+  result = reconcile_layout(graph, cfg, archive, coverage, inventory)
+  assert result["banks"] == coverage["unverified_layout"] == 116
+  assert result["matrices"] == 58 * 256 * 3
+  assert result["storage_bytes"] == result["elements"] == 653_908_770_816
+  assert graph.summary.active_param_count_incl_embedding == unique - 58 * 248 * 3 * 7168 * 2048
+  if indexed:
+    # Both name variants must work independent of the installed Transformers revision.
+    key = "model.layers.0.self_attn.indexer.weights_proj.weight"
+    renamed = key.replace("indexer.", "indexer.selector.")
+    weight = next(w for w in graph.weights if w.fqn in (key, renamed))
+    weight.fqn = renamed
+    audit = audit_safetensors_against_ir(archive, graph)
+    assert audit.coverage and audit.coverage.model_dump() == coverage
+    archive.tensors[renamed] = archive.tensors[key]
+    for name in (renamed, key):
+      weight.fqn = name
+      with pytest.raises(ValueError, match="ambiguous"):
+        audit_safetensors_against_ir(archive, graph)
+    del archive.tensors[renamed]
+  if repo != DEEPSEEK_FP8[0]:
+    return
+  for field in ("buffer_bytes", "quant_aux_bytes", "storage_bytes"):
+    with pytest.raises(ValueError, match="inventory"):
+      reconcile_layout(graph, cfg, archive, coverage, {**inventory, field: inventory[field] + 1})
+  assert graph.model.quantization
+  graph.model.quantization.bits = 4
+  with pytest.raises(ValueError, match="quantization"):
+    verify.stacked_expert_layout(graph, cfg, archive.tensors)
+  graph.model.quantization.bits = 8
+  graph.layer_folding.mappings[-1].archetype = "full_attention|dense"
+  with pytest.raises(ValueError, match="partition"):
+    verify.stacked_expert_layout(graph, cfg, archive.tensors)
 
 
 def test_qwen3_next_hybrid_inventory(tmp_path):

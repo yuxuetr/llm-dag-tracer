@@ -1136,6 +1136,7 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
   from generative_cohort import check_inventory
   from test_phimoe import phi_pair
   from test_sharded_headers import (
+    DEEPSEEK_FP8,
     DOTS,
     PAIRED,
     SMOL,
@@ -1150,7 +1151,7 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
   from llm_dag_tracer.verify import layer_structure
 
   modes = ("prefill", "decode")
-  for repo in (*PAIRED, SMOL, DOTS):
+  for repo in (*PAIRED, SMOL, DOTS, *DEEPSEEK_FP8):
     with TemporaryDirectory() as tmp, chdir(tmp):
       raw, path, lock = unpack_pair(Path(tmp), repo)
       header = paired_header(path, lock)
@@ -1167,7 +1168,13 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
       )
       inventory = result["checkpoint"]
       assert inventory["header_sha256"] == result["native_header_sha256"]
-      if isinstance(header, Path):
+      if repo in DEEPSEEK_FP8:
+        declared = json.loads(path.read_bytes())["metadata"]["total_size"]
+        assert inventory["index_total_size"] == declared != inventory["storage_bytes"]
+        assert inventory["status"] == "conflict" and not inventory["issues"]
+        assert inventory["unique_params"] == inventory["framework_unique"]
+        assert checked["failures"] == ["checkpoint", "checkpoint:inventory"]
+      elif isinstance(header, Path):
         assert (
           inventory["storage_bytes"] == json.loads(header.read_bytes())["metadata"]["total_size"]
         )
@@ -1184,14 +1191,15 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
             "storage_bytes": 538_060_032,
           }
         ]
-      else:
+      elif repo not in DEEPSEEK_FP8:
         assert checked["passed"], checked["failures"]
         assert "dtype_mismatches" not in inventory
       native = evaluate(result, strict=True, modes=modes, identity="pinned", checkpoint="complete")
       if repo == SMOL:
         assert native["failures"] == ["checkpoint"]
-      elif repo in STACKED or repo == DOTS:
-        assert native["failures"] == ["checkpoint:complete"]
+      elif repo in (*STACKED, DOTS, *DEEPSEEK_FP8):
+        expected = ["checkpoint"] if repo in DEEPSEEK_FP8 else []
+        assert native["failures"] == [*expected, "checkpoint:complete"]
         assert set(result["traces"].values()) == {"unverified_layout"}
         cfg = json.loads(raw)
         dense = cfg.get("first_k_dense_replace", cfg.get("num_dense_layers", 0))

@@ -14,7 +14,7 @@ from typing import Any
 
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConfig
 
-from llm_dag_tracer import arithmetic
+from llm_dag_tracer import arithmetic, deepseek_fp8
 from llm_dag_tracer.schema import (
   GraphIR,
   _mapping_token_prefix,
@@ -1159,6 +1159,9 @@ def _compare_inventory(
       {"expected": requested, "stored": stored, **counts}
       for (requested, stored), counts in sorted(dtype_mismatches.items())
     ]
+  if complete and aux:
+    result["quant_aux_tensor_count"] = len(aux)
+    result["quant_aux_elements"] = sum(tensor_numel(tensors[k].shape) for k in aux)
   return result
 
 
@@ -2181,6 +2184,23 @@ def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
     return _qwen3_next_layout(graph, config, tensors)
   if family == "deepseek_v2":
     return deepseek_v2_layout(graph, config, tensors)
+  if family in deepseek_fp8.TASKS:
+    if config.get("model_type") != family:
+      raise ValueError("wrong DeepSeek FP8 model family")
+    storage = deepseek_fp8.verify_storage(config, tensors)
+    prefix = f"model.layers.{config['num_hidden_layers']}."
+    decoder = {
+      k: v for k, v in tensors.items() if not k.startswith(prefix) and not k.endswith("_scale_inv")
+    }
+    layout = _expert_layout(
+      graph,
+      config,
+      decoder,
+      deepseek_fp8.TASKS[family],
+      "n_routed_experts",
+      config["first_k_dense_replace"],
+    )
+    return {**layout, **storage}
   if family == "qwen2_moe":
     # Earlier Qwen releases omit the empty list of dense exceptions.
     step = config.get("decoder_sparse_step")
@@ -2266,9 +2286,17 @@ def _expert_layout(
     or model.architectures != [task]
     or model.resolved_class != task
     or model.component != "text"
-    or model.quantization is not None
-    or config.get("quantization_config") is not None
   ):
+    raise ValueError(f"expected {task}")
+  fp8 = model.model_type in deepseek_fp8.TASKS
+  if fp8:
+    from llm_dag_tracer.repo_probe import parse_quantization_dict
+
+    if model.quantization != parse_quantization_dict(config["quantization_config"]):
+      raise ValueError("DeepSeek quantization disagrees with graph")
+    if model.num_experts_per_tok != config["num_experts_per_tok"]:
+      raise ValueError("DeepSeek top-k disagrees with graph")
+  elif model.quantization is not None or config.get("quantization_config") is not None:
     raise ValueError(f"expected unquantized {task}")
 
   width_key = (
@@ -2290,6 +2318,7 @@ def _expert_layout(
     raise ValueError("unsupported or ambiguous expert dtype")
 
   groups = folding.mappings
+  routed = "|sparse" if model.model_type == "deepseek_v32" else "|moe"
   origins = sorted(i for group in groups for i in group.original_layer_indices)
   if (
     folding.original_num_layers != depth
@@ -2301,7 +2330,7 @@ def _expert_layout(
       not g.original_layer_indices
       or g.repeat_count != len(g.original_layer_indices)
       or any(
-        not g.archetype.endswith("|dense" if i < dense else "|moe")
+        not g.archetype.endswith("|dense" if i < dense else routed)
         for i in g.original_layer_indices
       )
       or (not folding.folded and g.original_layer_indices != [g.traced_layer_idx])
@@ -2310,7 +2339,9 @@ def _expert_layout(
   ):
     raise ValueError(f"invalid {task} expert layer partition")
 
-  groups = [g for g in groups if g.archetype.endswith("|moe")]
+  if fp8:
+    storage = "float8_e4m3fn"
+  groups = [g for g in groups if g.archetype.endswith(routed)]
   banks = [w for w in graph.weights if ".experts." in w.fqn]
   by_name = {w.fqn: w for w in banks}
   if len(banks) != len(by_name) or len(banks) != 2 * len(groups):
@@ -3374,6 +3405,24 @@ def verify_sources(
   checkpoint: dict = {"status": "absent"}
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)
+    if cfg.get("model_type") in deepseek_fp8.TASKS and lock and not checkpoint["issues"]:
+      spec = lock["header"]
+      quant = cfg.get("quantization_config")
+      if (isinstance(quant, dict) and quant.get("quant_method") == "fp8") or any(
+        k.endswith(".weight_scale_inv") for k in spec["tensors"]
+      ):
+        storage = deepseek_fp8.verify_storage(cfg, spec["tensors"])
+        buffers = {k for k in spec["tensors"] if k.endswith(".mlp.gate.e_score_correction_bias")}
+        if (
+          component != "text"
+          or item["model_type"] != cfg["model_type"]
+          or item["resolved_class"] != deepseek_fp8.TASKS[cfg["model_type"]]
+          or spec.get("aliases")
+          or set(spec.get("buffers", [])) != buffers
+        ):
+          raise ValueError("incompatible DeepSeek FP8 ownership")
+        checkpoint["mtp"] = storage["mtp"]
+        checkpoint["unique_params"] -= storage["mtp"]["elements"]
     if cfg.get("model_type") == "qwen3_next" and lock and not checkpoint["issues"]:
       spec = lock["header"]
       mtp = _qwen3_next_mtp(cfg, {k: v for k, v in spec["tensors"].items() if k.startswith("mtp.")})
@@ -3426,6 +3475,9 @@ def verify_sources(
         "total_params": sum(row["param_count"] for row in stats),
         "dtype_breakdown": stats,
       }
+      if not checkpoint["issues"]:
+        for key in ("quant_aux_tensor_count", "quant_aux_elements", "quant_aux_bytes"):
+          totals[key] = checkpoint.get(key, 0)
       for field, expected in totals.items():
         if field not in weights:
           continue

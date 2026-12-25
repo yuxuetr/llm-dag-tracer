@@ -12,6 +12,7 @@ from evidence_mutations import unavailable_pins
 from generative_cohort import check_inventory, load_pins
 from operator_gaps import replay
 from test_sharded_headers import (
+  DEEPSEEK_FP8,
   DEEPSEEK_MLA,
   PAIRED,
   SMOL,
@@ -108,6 +109,8 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
   """Recount complete release matrices independently of the meta module roles."""
   if config["model_type"] not in {
     "deepseek_v2",
+    "deepseek_v3",
+    "deepseek_v32",
     "dots1",
     "qwen2_moe",
     "olmoe",
@@ -128,7 +131,14 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
   top = config.get("num_experts_per_tok")
   totals = Counter()
   inactive = 0
+  fp8 = config["model_type"] in ("deepseek_v3", "deepseek_v32")
+  predictor = f"model.layers.{config['num_hidden_layers']}."
   for name, tensor in tensors.items():
+    if fp8 and (
+      name.startswith(predictor)
+      or name.endswith((".weight_scale_inv", ".mlp.gate.e_score_correction_bias"))
+    ):
+      continue
     if config["model_type"] == "qwen3_next" and name.startswith("mtp."):
       continue
     size = math.prod(tensor.shape)
@@ -260,29 +270,39 @@ def reconcile_layout(
     "qwen3_moe",
     "qwen3_next",
     "deepseek_v2",
+    "deepseek_v3",
+    "deepseek_v32",
     "dots1",
     "lfm2_moe",
     "mixtral",
   ):
     converted = verify.stacked_expert_layout(graph, config, archive.tensors)
-  if converted.get("buffer_bytes", 0) != inventory.get("buffer_bytes", 0):
-    raise ValueError("stored buffers disagree with the full inventory")
   mtp = converted.pop("mtp", {})
   if mtp != inventory.get("mtp", {}):
     raise ValueError("MTP storage disagrees with the full inventory")
+  for key in ("buffer_bytes", "quant_aux_bytes"):
+    if converted.get(key, 0) + mtp.get(key, 0) != inventory.get(key, 0):
+      raise ValueError(f"stored {key} disagrees with the full inventory")
+  predictor = (
+    "mtp."
+    if config["model_type"] == "qwen3_next"
+    else f"model.layers.{graph.model.num_hidden_layers}."
+  )
   direct_bytes = sum(
     v.nbytes
     for k, v in archive.tensors.items()
-    if ".experts." not in k and not (mtp and k.startswith("mtp."))
+    if ".experts." not in k
+    and not (mtp and k.startswith(predictor))
+    and not k.endswith(".weight_scale_inv")
   )
   if (
     coverage["unverified_layout"] != converted.get("banks", 0)
     or coverage["verified"] + converted.get("banks", 0) != coverage["expected"]
     or coverage["verified"] - omitted + converted.get("matrices", 0) + converted.get("buffers", 0)
-    != inventory["matched"] - mtp.get("tensors", 0)
+    != inventory["matched"] - mtp.get("tensors", 0) - converted.get("scales", 0)
     or coverage["verified_params"] + converted.get("elements", 0) != inventory["unique_params"]
     or direct_bytes + converted.get("storage_bytes", 0) + mtp.get("storage_bytes", 0)
-    != inventory["storage_bytes"]
+    != inventory["storage_bytes"] - converted.get("quant_aux_bytes", 0)
   ):
     raise ValueError("direct and converted layouts disagree with the full inventory")
   _check_storage_counts(graph, config, archive.tensors)
@@ -311,7 +331,7 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
     result = verify.verify_sources(raw, archived, "text", lock, header)
     for report, origin in ((captured, "captured"), (result, "archived")):
       checked = verify.evaluate(report, strict=True, modes=("prefill", "decode"))
-      expected = ["checkpoint"] if origin == "archived" and repo == SMOL else []
+      expected = ["checkpoint"] if origin == "archived" and repo in (SMOL, *DEEPSEEK_FP8) else []
       if report["identity"] != origin or checked["failures"] != expected:
         raise ValueError(f"{repo}: invalid {origin} evidence {checked['failures']}")
     inventory = result["checkpoint"]
@@ -322,6 +342,14 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
         k: ["dtype"] for k in tensors
       }:
         raise ValueError(f"{repo}: changed storage discrepancy")
+    elif repo in DEEPSEEK_FP8:
+      if (
+        inventory["status"] != "conflict"
+        or inventory["issues"]
+        or inventory["framework_unique"] != inventory["unique_params"]
+        or "mtp" not in inventory
+      ):
+        raise ValueError(f"{repo}: expected only an index size conflict")
     elif inventory["status"] != "matched_inventory":
       raise ValueError(f"{repo}: incomplete inventory")
     traces = archived["components"][0]["traces"]
@@ -333,6 +361,10 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
       if indexed
       else spec["file_size"] - path.stat().st_size
     )
+    if repo in DEEPSEEK_FP8:
+      if size != inventory.get("index_total_size") or size == inventory["storage_bytes"]:
+        raise ValueError(f"{repo}: changed index size conflict")
+      size = inventory["storage_bytes"]
     if (
       not weights.get("dtype_breakdown")
       or weights["num_shards"] != inventory.get("shards", 1)
@@ -371,7 +403,7 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
       if first_layout != second_layout or first_layout["unique"] != inventory["framework_unique"]:
         raise ValueError(f"{repo}: inconsistent parameter inventory")
       report["parameters"] = first_layout
-      if repo in DEEPSEEK_MLA:
+      if repo in (*DEEPSEEK_MLA, *DEEPSEEK_FP8):
         for graph in graphs:
           if verify.attention_geometry(model, graph) != "mla":
             raise ValueError("unverified MLA projections")
@@ -412,14 +444,16 @@ def audit(
       for mode, status in states.items():
         counts[mode][status] += 1
       rows[pin["repo"]] = {"identity": doc["identity"], "native": states}
-      if paired is not None and pin["repo"] in (*PAIRED, SMOL):
+      if paired is not None and pin["repo"] in (*PAIRED, SMOL, *DEEPSEEK_FP8):
         name = pin["repo"].split("/")[-1].lower()
         archived = validated(binary, paired / f"{name}.json")
         saved = [g for _, g in replay(binary, graphs, [path])] if graphs is not None else None
         result = pair_checkpoint(doc, archived, saved)
-        key = (
-          "archive" if result["inventory"]["status"] == "matched_inventory" else "archive_mismatch"
-        )
+        key = {
+          "matched_inventory": "archive",
+          "mismatch": "archive_mismatch",
+          "conflict": "archive_conflict",
+        }[result["inventory"]["status"]]
         rows[pin["repo"]][key] = result
   return {
     "public": len(rows) + sum(v == "unresolved" for v in excluded.values()),

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P197–P199](#p197--verify-causal-prefill) — **2/3 tasks complete** (T448–T450).
+[P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
 See the [design and acceptance checks](calibration/verification.md#p197p199-causal-text-verification).
 
 [P193–P196](#p193--verify-fixed-speech-encoders) — **4/4 tasks complete** (T444–T447).
@@ -2246,9 +2246,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P199 — Qualify causal text evidence
 
-**Progress** — **0/1 engine tasks complete** (T450). **P1**
+**Progress** — **1/1 engine tasks complete** (T450). **P1**
 
-- [ ] **T450** *(TODO)* T449. Replay native-valid changes and compare both environments, public reports and readers with T447.
+- [x] **T450** *(DONE)* T449. Replay native-valid changes and compare both environments, public reports and readers with T447. — Both builds passed 1,575 tests and nine generation checks, isolated 962 public edits and retained 69/75 strict passes. [T450](calibration/verification.md#t450-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **4/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **5/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1853,9 +1853,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P139 — Trace selective state updates
 
-**Progress** — **0/1 engine tasks complete** (T390). **P0**
+**Progress** — **1/1 engine tasks complete** (T390). **P0**
 
-- [ ] **T390** *(TODO)* T389. Bind Mamba and Falcon Mamba history, current token, convolution and selective update to their returned states. Mutate a source, an update and an owner.
+- [x] **T390** *(DONE)* T389. Bind Mamba and Falcon Mamba history, current token, convolution and selective update to their returned states. Mutate a source, an update and an owner. — Both builds checked five representatives covering 272 positions, rejected 35 rewires and detected ten missing outputs. [T390](calibration/verification.md#t390-results).
 
 ## P140 — Verify grouped recurrent paths
 

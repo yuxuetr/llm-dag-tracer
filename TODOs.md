@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **1/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **2/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1835,9 +1835,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P136 — Check causal output evidence
 
-**Progress** — **0/1 engine tasks complete** (T387). **P0**
+**Progress** — **1/1 engine tasks complete** (T387). **P0**
 
-- [ ] **T387** *(TODO)* T386. Bind the main text output to the actual step, batch, output width and floating type in the graph and strict report. Reject stale and incomplete evidence.
+- [x] **T387** *(DONE)* T386. Bind the main text output to the actual step, batch, output width and floating type in the graph and strict report. Reject stale and incomplete evidence. — Replaying P134 rejected exactly five stale decode reports and 640 isolated edits per build. [T387](calibration/verification.md#t387-results).
 
 ## P137 — Replay consecutive generation steps
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **3/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **4/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1847,9 +1847,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P138 — Qualify corrected decode
 
-**Progress** — **0/1 engine tasks complete** (T389). **P0**
+**Progress** — **1/1 engine tasks complete** (T389). **P0**
 
-- [ ] **T389** *(TODO)* T388. Replay P134 on both builds. Reconcile all changed reports, operator counts, strict checks and reader compatibility. Reject the five stale reports.
+- [x] **T389** *(DONE)* T388. Replay P134 on both builds. Reconcile all changed reports, operator counts, strict checks and reader compatibility. Reject the five stale reports. — Each build matched five full-model counters at two batch sizes. Exactly five of 101 reports changed and 69/75 public pins passed. [T389](calibration/verification.md#t389-results).
 
 ## P139 — Trace selective state updates
 

@@ -11,13 +11,18 @@ from llm_dag_tracer.schema import OpNode, normalize_dtype, read_json_unique
 ELEMENTWISE = {"aten.add.Tensor", "aten.mul.Tensor"}
 LINEAR = {"nn.Linear", "aten.linear.default"}
 CONV1D = {"nn.Conv1d", "aten.conv1d.default"}
-BIASED = LINEAR | CONV1D
+BIASED = LINEAR | CONV1D | {"aten.addmm.default"}
 BINARY = {
   "aten.add.Tensor": torch.add,
   "aten.add_.Tensor": torch.Tensor.add_,
   "aten.mul.Tensor": torch.mul,
   "aten.sub.Tensor": torch.sub,
   "aten.div.Tensor": torch.div,
+  "aten.div_.Tensor": torch.Tensor.div_,
+  "aten.rsub.Scalar": torch.rsub,
+  "aten.maximum.default": torch.maximum,
+  "aten.pow.Tensor_Tensor": torch.pow,
+  "aten.polar.default": torch.polar,
 }
 REDUCTIONS = {
   "aten.sum.dim_IntList",
@@ -27,6 +32,8 @@ REDUCTIONS = {
   "aten.cumsum.default",
 }
 UNARY_CALLS = {
+  "aten.abs.default": torch.abs,
+  "aten.sign.default": torch.sign,
   "aten.neg.default": torch.neg,
   "aten.sin.default": torch.sin,
   "aten.cos.default": torch.cos,
@@ -38,6 +45,11 @@ UNARY_CALLS = {
 }
 UNARY_AND_NORMS = {
   *UNARY_CALLS,
+  "aten.avg_pool1d.default",
+  "aten.max.dim",
+  "aten.reciprocal.default",
+  "aten.clamp_min.default",
+  "aten.pow.Scalar",
   "aten.square.default",
   "aten.softplus.default",
   "aten.clamp.default",
@@ -142,6 +154,21 @@ def _nonlinear(
   op: str, x: torch.Tensor, attrs: dict[str, str]
 ) -> tuple[torch.Tensor, int | None, dict[str, int]]:
   n = x.numel()
+  if op == "aten.avg_pool1d.default":
+    (width,) = _axes(attrs.pop("arg_1", ""))
+    (stride,) = _axes(attrs.pop("arg_2", f"[{width}]"))
+    if width <= 0 or stride <= 0 or x.ndim not in (2, 3) or x.size(-1) < width:
+      raise ValueError("invalid pooling window")
+    result = torch.nn.functional.avg_pool1d(x, width, stride)
+    # Each full, unpadded window uses width-1 adds and one division.
+    return result, result.numel() * width, {}
+  if op == "aten.reciprocal.default":
+    return x.reciprocal(), n, {}
+  if op == "aten.pow.Scalar":
+    base = read_json_unique(attrs.pop("arg_0", ""))
+    if type(base) not in (int, float):
+      raise ValueError("invalid power base")
+    return torch.pow(base, x), 0, {"pow": n}
   if op == "aten.softplus.default":
     beta = read_json_unique(attrs.pop("arg_1", "1"))
     threshold = read_json_unique(attrs.pop("arg_2", "20"))
@@ -318,30 +345,49 @@ def count(
     return "already_counted"
   if node.repeat_count is None or node.repeat_count <= 0:
     return "missing_or_invalid_repeat"
-  if len(node.outputs) != 1 or not node.inputs:
+  if len(node.outputs) != (2 if node.op == "aten.max.dim" else 1) or not node.inputs:
     return "invalid_arity"
   attrs = node.attrs.copy()
   scalar = None
   if node.op in BINARY:
     if len(node.inputs) > 2:
       return "invalid_arity"
-    if node.op == "aten.add_.Tensor":
+    if node.op == "aten.rsub.Scalar" and (len(node.inputs) != 1 or node.inputs[0].dtype == "bool"):
+      return "invalid_operands"
+    if (
+      node.op in ("aten.maximum.default", "aten.polar.default", "aten.pow.Tensor_Tensor")
+      and len(node.inputs) != 2
+    ):
+      return "invalid_arity"
+    if node.op in ("aten.add_.Tensor", "aten.div_.Tensor"):
       target = node.inputs[0]
       if target.role != "activation" or target.weight_id is not None:
         return "state_update"
-      # A view can refer to a weight or overlap itself. Only charge floating writes
-      # to a fresh contraction result with an identified output port.
+      # A view can refer to a weight or overlap itself. Only charge fresh results.
       if target.dtype.startswith(("float", "bfloat")) and (
+        destination is None
+        or target.source_node_id != destination.id
+        or target.source_output_index != 0
+        or len(destination.outputs) != (2 if destination.op == "aten.topk.default" else 1)
+        or destination.outputs[0].shape != target.shape
+        or destination.outputs[0].dtype != target.dtype
+      ):
+        return "unverified_destination"
+      if node.op == "aten.div_.Tensor":
+        if (
+          destination is None
+          or destination.op not in ("aten.topk.default", "aten.gather.default")
+          or not destination.inputs
+          or len(node.inputs) != 2
+          or not target.dtype.startswith(("float", "bfloat"))
+        ):
+          return "unverified_destination"
+      elif target.dtype.startswith(("float", "bfloat")) and (
         destination is None
         or destination.op
         not in ("aten.matmul.default", "aten.mm.default", "aten.bmm.default", "aten.einsum.default")
         or destination.flops <= 0
         or len(destination.inputs) < 2
-        or target.source_node_id != destination.id
-        or target.source_output_index != 0
-        or len(destination.outputs) != 1
-        or destination.outputs[0].shape != target.shape
-        or destination.outputs[0].dtype != target.dtype
       ):
         return "unverified_destination"
     if node.op in ("aten.add.Tensor", "aten.add_.Tensor", "aten.sub.Tensor") and attrs.pop(
@@ -368,7 +414,7 @@ def count(
       return "unsupported_attributes"
     if node.op == "nn.Conv1d" and attrs.pop("aten_op", None) != "aten.conv1d.default":
       return "unsupported_attributes"
-    if node.op in LINEAR and attrs:
+    if node.op not in CONV1D and attrs:
       return "unsupported_attributes"
   elif node.op == "aten.layer_norm.default":
     if len(node.inputs) == 2:
@@ -382,7 +428,14 @@ def count(
   tensors = [*node.inputs, *node.outputs]
   if any(d < 0 for t in tensors for d in t.shape):
     return "dynamic_shape"
-  if any(t.dtype not in _DTYPES for t in tensors):
+  complex_types = {"complex64", "complex128"}
+  if any(t.dtype in complex_types for t in tensors):
+    if node.op == "aten.mul.Tensor":
+      if tensors[0].dtype not in complex_types or any(t.dtype != tensors[0].dtype for t in tensors):
+        return "unsupported_dtype"
+    elif node.op != "aten.polar.default":
+      return "unsupported_dtype"
+  if any(t.dtype not in _DTYPES and t.dtype not in complex_types for t in tensors):
     return "unsupported_dtype"
   # Meta accepts a Boolean accumulator that eager CPU rejects. Boolean input
   # with the default promotion to int64 remains valid.
@@ -394,16 +447,45 @@ def count(
     ]
     other = {}
     if node.op in BINARY:
+      if node.op == "aten.polar.default" and (
+        operands[0].dtype not in (torch.float32, torch.float64)
+        or operands[0].dtype != operands[1].dtype
+      ):
+        return "unsupported_dtype"
+      if node.op == "aten.pow.Tensor_Tensor" and (
+        not operands[0].is_floating_point() or operands[1].dtype == torch.bool
+      ):
+        return "unsupported_dtype"
       result = BINARY[node.op](operands[0], operands[1] if scalar is None else scalar)
       if node.attrs.get("alpha") == "1.0" and not result.is_floating_point():
         return "unsupported_attributes"
       value = result.numel()
+      if node.op == "aten.polar.default":
+        value, other = 2 * value, {"cos": value, "sin": value}
+      elif result.is_complex():
+        # (a+bi)(c+di) uses four real products and two sums. A real scale uses two products.
+        value *= 2 if scalar is not None else 6
+      elif node.op == "aten.maximum.default":
+        value, other = 0, {"comparisons": value}
+      elif node.op == "aten.pow.Tensor_Tensor":
+        value, other = 0, {"pow": value}
+    elif node.op == "aten.max.dim":
+      x = operands[0]
+      axis = read_json_unique(attrs.pop("arg_1", ""))
+      keep = _boolean(attrs.pop("arg_2", "False"))
+      if type(axis) is not int or not x.ndim or not x.size(axis):
+        return "invalid_operands"
+      result, indices = x.max(axis, keepdim=keep)
+      if node.outputs[1].dtype != "int64" or node.outputs[1].shape != list(indices.shape):
+        return "output_mismatch"
+      value, other = 0, {"comparisons": x.numel() - result.numel()}
     elif node.op in REDUCTIONS:
       result, value = _reduction(node.op, operands[0], attrs)
-    elif node.op == "aten.clamp.default":
+    elif node.op in ("aten.clamp.default", "aten.clamp_min.default"):
       x = operands[0]
       low = read_json_unique(attrs.pop("arg_1", ""))
-      high = read_json_unique(attrs.pop("arg_2", ""))
+      one_bound = node.op == "aten.clamp_min.default"
+      high = low if one_bound else read_json_unique(attrs.pop("arg_2", ""))
       if x.dtype == torch.bool:
         return "unsupported_dtype"
       floating = x.is_floating_point()
@@ -413,8 +495,8 @@ def count(
         or not bounds.min <= low <= high <= bounds.max
       ):
         return "invalid_operands"
-      result = x.clamp(low, high)
-      value, other = 0, {"comparisons": 2 * x.numel()}
+      result = x.clamp_min(low) if one_bound else x.clamp(low, high)
+      value, other = 0, {"comparisons": x.numel() * (1 if one_bound else 2)}
     elif node.op in UNARY_CALLS:
       # Explicit sign changes have their own unit. Integer negation stays integral.
       if node.op == "aten.neg.default" and operands[0].dtype == torch.bool:
@@ -423,6 +505,21 @@ def count(
       value, other = 0, {node.op.split(".")[1]: result.numel()}
     elif not operands[0].is_floating_point():
       return "unsupported_dtype"
+    elif node.op == "aten.addmm.default":
+      bias, left, right = operands
+      if (
+        left.ndim != 2
+        or right.ndim != 2
+        or left.size(1) != right.size(0)
+        or bias.shape != right.shape[1:]
+        or left.dtype != right.dtype
+        or bias.dtype != left.dtype
+      ):
+        return "invalid_operands"
+      result = torch.addmm(bias, left, right)
+      value = result.numel()
+      if not node.flops or node.flops != 2 * left.size(1) * value:
+        return "matrix_flops"
     elif node.op in BIASED:
       x, weight, bias = operands
       if x.dtype != weight.dtype or x.dtype != bias.dtype:
@@ -453,6 +550,6 @@ def count(
   output = node.outputs[0]
   if list(result.shape) != output.shape or normalize_dtype(result.dtype) != output.dtype:
     return "output_mismatch"
-  if not result.is_floating_point():
+  if not result.is_floating_point() and not result.is_complex():
     return "non_floating"
   return value, other

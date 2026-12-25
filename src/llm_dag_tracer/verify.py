@@ -2582,10 +2582,10 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   for node in graph.nodes:
     if node.kind != "op" or node.op not in operations:
       continue
-    if node.op in arithmetic.BIASED and len(node.inputs) == 2:
+    if node.op in arithmetic.BIASED and node.op != "aten.addmm.default" and len(node.inputs) == 2:
       continue
     destination = None
-    if node.op == "aten.add_.Tensor" and node.inputs:
+    if node.op in ("aten.add_.Tensor", "aten.div_.Tensor") and node.inputs:
       destination = sources.get(node.inputs[0].source_node_id or "")
     result = arithmetic.count(node, destination=destination)
     if isinstance(result, str):

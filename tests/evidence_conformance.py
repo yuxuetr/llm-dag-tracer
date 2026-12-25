@@ -799,6 +799,36 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       assert node.outputs[0].shape == [batch, channels, steps]
       value = batch * channels * steps
       assert node.flops == 2 * value * width * kernel
+    elif op == "aten.addmm.default":
+      bias, left, right = node.inputs
+      tokens, inner = left.shape
+      assert right.shape == [inner, bias.shape[0]] and not node.attrs
+      assert node.outputs[0].shape == [tokens, *bias.shape]
+      value = tokens * bias.shape[0]
+      assert node.flops == 2 * inner * value
+    elif op == "aten.avg_pool1d.default":
+      assert node.attrs == {"arg_1": "[2]", "arg_2": "[2]"} and shape[-1] % 2 == 0
+      assert node.outputs[0].shape == [*shape[:-1], shape[-1] // 2]
+      value = n
+    elif op in (
+      "aten.abs.default",
+      "aten.sign.default",
+      "aten.pow.Tensor_Tensor",
+      "aten.pow.Scalar",
+    ):
+      value = 0
+      if node.outputs[0].dtype not in ("int32", "int64"):
+        other = {op.split(".")[1]: math.prod(node.outputs[0].shape)}
+    elif op in ("aten.clamp_min.default", "aten.maximum.default"):
+      value = 0
+      if node.outputs[0].dtype not in ("int32", "int64"):
+        other = {"comparisons": math.prod(node.outputs[0].shape)}
+    elif op == "aten.div_.Tensor":
+      assert node.inputs[0].role == "activation" and node.inputs[0].source_output_index == 0
+      assert node.inputs[1].shape == [*shape[:-1], 1]
+      value = n
+    elif op in ("aten.rsub.Scalar", "aten.reciprocal.default"):
+      value = n
     elif op in ("aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor", "aten.div.Tensor"):
       value = math.prod(node.outputs[0].shape)
     elif op in ("aten.square.default", "aten.add_.Tensor"):
@@ -874,6 +904,8 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     assert repeat and repeat > 0
     if op in ("nn.Linear", "aten.linear.default"):
       counts["work_linear_bias"] += value * repeat
+    elif op == "aten.addmm.default":
+      counts["work_addmm_bias"] += value * repeat
     elif op in ("nn.Conv1d", "aten.conv1d.default"):
       counts["work_conv1d_bias"] += value * repeat
     else:
@@ -890,6 +922,8 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
         "aten.sub.Tensor",
         "aten.cumsum.default",
         "aten.neg.default",
+        "aten.abs.default",
+        "aten.clamp_min.default",
         "aten.clamp.default",
       )
       assert row["status"] == "non_floating", row

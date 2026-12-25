@@ -974,3 +974,162 @@ def test_softplus_unknown_branch_work(beta, threshold):
       dict(raw, inputs=[dict(raw["inputs"][0], dtype="int64")]),
     ],
   )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_addmm_and_pool_work(dtype):
+  from torch.utils.flop_counter import FlopCounterMode
+
+  class Project(torch.nn.Module):
+    def forward(self, bias, x, w, audio):
+      return torch.addmm(bias, x, w), torch.nn.functional.avg_pool1d(audio, 2, 2)
+
+  args = tuple(
+    torch.arange(n, dtype=dtype).view(shape)
+    for n, shape in [(5, (5,)), (6, (2, 3)), (15, (3, 5)), (24, (2, 3, 4))]
+  )
+  bias, x, w, audio = args
+  with FlopCounterMode(display=False) as counter:
+    matrix, pooled = Project()(*args)
+  assert counter.get_total_flops() == 60
+  torch.testing.assert_close(matrix, x @ w + bias)
+  torch.testing.assert_close(pooled, (audio[:, :, ::2] + audio[:, :, 1::2]) / 2)
+  graph = trace_nn_module(
+    Project(), tuple(t.to("meta") for t in args), model_id="addmm", granularity="aten"
+  )
+  nodes = [n for n in graph.nodes if n.kind == "op"]
+  add, pool = nodes
+  assert add.flops == 60 and pool.flops == 0
+  add.repeat_count = 4
+  report = verify.operator_work(graph)
+  assert [r["traced_flops"] for r in report["rows"]] == [10, 24]
+  assert report["expanded_subtotal"] == 64 and graph.summary.full_flops == 60
+  a, p = (node.model_dump() for node in nodes)
+  # A different window and stride can preserve the output length while changing the work.
+  pool.attrs = {"arg_1": "[3]", "arg_2": "[1]"}
+  assert verify.operator_work(graph)["expanded_subtotal"] == 76
+  assert_unknown(
+    graph,
+    [
+      dict(a, flops=70),
+      dict(a, flops=0),
+      dict(a, attrs={"beta": "0"}),
+      dict(a, attrs={"alpha": "2"}),
+      dict(a, inputs=a["inputs"][1:]),
+      dict(a, inputs=[dict(a["inputs"][0], shape=[1, 5]), *a["inputs"][1:]]),
+      dict(a, inputs=[a["inputs"][0], a["inputs"][2], a["inputs"][1]]),
+      dict(p, attrs={**p["attrs"], "arg_3": "[1]"}),
+      dict(p, attrs={"arg_1": "[0]"}),
+      dict(p, attrs={"arg_1": "[4]", "arg_2": "[1]"}),
+      {k: v for k, v in p.items() if k != "attrs"},
+    ],
+  )
+
+
+@pytest.mark.parametrize("gather", [True, False])
+def test_routing_division(gather):
+  class Route(torch.nn.Module):
+    def forward(self, x):
+      values, ids = x.topk(2, dim=-1)
+      scores = x.gather(1, ids) if gather else values
+      return scores.div_(scores.sum(-1, keepdim=True))
+
+  scores = torch.tensor([[1.0, 3.0, 2.0], [2.0, 1.0, 5.0]])
+  torch.testing.assert_close(Route()(scores), torch.tensor([[3 / 5, 2 / 5], [5 / 7, 2 / 7]]))
+  graph = trace_nn_module(Route(), (scores.to("meta"),), model_id="route", granularity="aten")
+  op = next(n for n in graph.nodes if n.op == "aten.div_.Tensor")
+  op.repeat_count = 3
+  assert verify.operator_work(graph)["expanded_subtotal"] == 14
+  target = op.inputs[0]
+  for key, bad in (
+    ("source_output_index", 1),
+    ("source_node_id", None),
+    ("role", "weight"),
+    ("shape", [2, 1]),
+  ):
+    old = getattr(target, key)
+    setattr(target, key, bad)
+    assert verify.operator_work(graph)["counts"]["unknown"] == 1
+    setattr(target, key, old)
+
+
+def test_rotary_complex_work():
+  class Rotate(torch.nn.Module):
+    def forward(self, r, angle, x):
+      phase = torch.polar(r, angle)
+      return x * (phase * 1.25)
+
+  r = torch.tensor([0.5, 1.5, 2.0])
+  a = torch.tensor([-0.5, 0.0, 0.2])
+  x = torch.complex(torch.arange(6.0).reshape(2, 3), torch.ones(2, 3))
+  c, s = r * a.cos() * 1.25, r * a.sin() * 1.25
+  ref = torch.complex(x.real * c - x.imag * s, x.imag * c + x.real * s)
+  torch.testing.assert_close(Rotate()(r, a, x), ref)
+  graph = trace_nn_module(
+    Rotate(), tuple(t.to("meta") for t in (r, a, x)), model_id="rotate", granularity="aten"
+  )
+  report = verify.operator_work(graph)
+  assert [row["traced_flops"] for row in report["rows"]] == [6, 6, 36]
+  assert report["expanded_other"] == {"sin": 3, "cos": 3}
+  polar, scale, mul = [n.model_dump() for n in graph.nodes if n.kind == "op"]
+  assert_unknown(
+    graph,
+    [
+      dict(polar, inputs=polar["inputs"][:1]),
+      dict(polar, outputs=[dict(polar["outputs"][0], dtype="complex128")]),
+      dict(scale, attrs={}),
+      dict(scale, attrs={"arg_1": "false"}),
+      dict(mul, inputs=[dict(mul["inputs"][0], dtype="float32"), mul["inputs"][1]]),
+      dict(mul, outputs=[dict(mul["outputs"][0], shape=[3])]),
+    ],
+  )
+
+
+def test_recurrent_and_router_work():
+  class Ops(torch.nn.Module):
+    def forward(self, x, y):
+      return (
+        1 - x,
+        torch.maximum(x, y),
+        torch.max(x, -1),
+        x.abs(),
+        x.sign(),
+        x.clamp_min(0.5),
+        x.reciprocal(),
+        2.0**x,
+        torch.pow(x, y),
+      )
+
+  x = torch.tensor([[1.0, 2.0, 3.0], [-3.0, -1.0, -2.0]])
+  y = torch.tensor([1.0, 0.0, 2.0])
+  rev, peak, (maxima, indices), absolute, sign, lower, inverse, pow2, powers = Ops()(x, y)
+  torch.testing.assert_close(rev + x, torch.ones_like(x))
+  torch.testing.assert_close(peak, torch.where(x > y, x, y))
+  assert maxima.tolist() == [3, -1] and indices.tolist() == [2, 1]
+  torch.testing.assert_close(sign * absolute, x)
+  torch.testing.assert_close(lower, torch.where(x < 0.5, 0.5, x))
+  torch.testing.assert_close(inverse * x, torch.ones_like(x))
+  torch.testing.assert_close(pow2, torch.exp2(x))
+  torch.testing.assert_close(powers, torch.stack((x[:, 0], torch.ones(2), x[:, 2].square()), 1))
+  graph = trace_nn_module(
+    Ops(), (x.to("meta"), y.to("meta")), model_id="comparisons", granularity="aten"
+  )
+  report = verify.operator_work(graph)
+  assert report["counts"]["counted"] == 9
+  assert report["expanded_subtotal"] == 12
+  assert report["expanded_other"] == {"comparisons": 16, "abs": 6, "sign": 6, "pow": 12}
+  nodes = [n.model_dump() for n in graph.nodes if n.kind == "op"]
+  reverse, maximum, reduce = nodes[:3]
+  assert_unknown(
+    graph,
+    [
+      dict(reverse, attrs={}),
+      dict(reverse, attrs={"arg_1": "1", "alpha": "2"}),
+      dict(maximum, inputs=maximum["inputs"][:1]),
+      dict(reduce, outputs=reduce["outputs"][:1]),
+      dict(reduce, outputs=[reduce["outputs"][0], dict(reduce["outputs"][1], dtype="float32")]),
+      dict(reduce, attrs={"arg_1": "2"}),
+      dict(nodes[-2], attrs={"arg_0": "inf"}),
+      *(dict(node, outputs=[dict(node["outputs"][0], shape=[1])]) for node in nodes),
+    ],
+  )

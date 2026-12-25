@@ -492,15 +492,17 @@ Counting arithmetic does not measure data movement or latency.
 
 The Python diagnostic `verify.elementwise_flops(graph)` reads the original
 GraphIR. It replays `aten.add.Tensor` with unit alpha and `aten.mul.Tensor`
-on PyTorch meta tensors. Each operand must have a known real dtype and
-static shape. A single tensor requires a finite numeric `arg_1` literal.
+on PyTorch meta tensors. Each operand needs a static shape and known
+dtype. Alongside real inputs, multiplication supports matching complex64
+or complex128 tensors and a real scalar multiplying a complex tensor.
+A single tensor requires a finite numeric `arg_1` literal.
 Both the broadcast shape and the promoted dtype must agree with the
 recorded output. A floating output contributes one FLOP per element.
 A scalar contributes one and an empty tensor contributes zero.
 
 | Row status | Contribution to the two subtotals |
 | --- | --- |
-| `counted` | Output element count for the trace, multiplied by `repeat_count` for the expanded graph |
+| `counted` | Real scalar operations for the trace, multiplied by `repeat_count` for the expanded graph |
 | `non_floating` | Zero for an integral or Boolean output |
 | `unknown` | Excluded with a reason, including missing counters, attributes or repeats, unsupported scaling and inconsistent tensor metadata |
 | `already_counted` | Excluded because the node already has a positive counter |
@@ -530,7 +532,14 @@ For pointwise operations, `N` is the output element count.
 | --- | ---: | --- |
 | Floating add or subtract with unit alpha, multiply or true divide | N | |
 | In-place floating addition to a verified contraction result | N | |
-| Linear or Conv1d bias with verified matrix work | N | |
+| Linear, Conv1d or addmm bias with verified matrix work | N | |
+| Complex product or real scaling of a complex tensor | 6N or 2N | |
+| Polar coordinates to complex values | 2N | N sin, N cos |
+| Unpadded average pooling over complete windows of width K | K per output | |
+| Reverse subtraction, reciprocal or verified in-place routing division | N | |
+| Pointwise maximum or finite lower clamp | 0 | N comparisons |
+| Maximum along one axis with index output | 0 | N − G comparisons |
+| Absolute value, sign or power with tensor exponent | 0 | N corresponding calls |
 | Floating `aten.neg.default` | 0 | N neg |
 | Sum or sequential inclusive cumulative sum | N − G | |
 | Mean including division | N | |
@@ -552,8 +561,10 @@ must equal `2 × K × N`. For Conv1d, K is the per-group input width
 times kernel length. Check the group and output geometry first.
 Count the bias once, leaving the matrix measurement intact. Bias-free
 pairs have no row. Extra operations, invalid bias shapes and counters
-that could include the addition yield `unknown`. Addmm remains outside
-this count.
+that could include the addition yield `unknown`. The addmm case requires
+default scaling, a bias vector [O], and matrices [M, K] and [K, O].
+Complex multiplication uses four real products and two additions.
+Scaling both components by a real scalar uses two products.
 
 For `aten.add_.Tensor` require a writable activation from an identified
 matrix product or multi-input einsum with positive contraction work.
@@ -567,8 +578,10 @@ after type promotion. Integer subtraction contributes zero. True division
 of two integer tensors normally produces floating results and contributes
 one FLOP per element. Boolean subtraction stays unknown because CPU eager
 execution rejects inputs that meta can promote. Scalar literals must be
-finite. In-place variants, floor division and rounding-mode overloads are
-outside this report. One special function call per output element is a
+finite. For in-place division require a fresh activation from the
+values port of top-k or a gather output, with matching shape and dtype.
+Floor division and rounding-mode overloads are outside this report.
+One special function call per output element is a
 shape-based estimate. It makes no claim about the values of the operands.
 
 For `aten.softplus.default` with positive beta and finite threshold,

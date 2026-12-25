@@ -7305,3 +7305,49 @@ then repeated [T340](#t340-results) in both modes and compared all 24
 diagnostics with [T365](#t365-results). All stopped at the same stages.
 The six original releases remain unverified. The last public strict
 baseline remains 69/75 with one separate gated exclusion.
+
+### T401 counting design
+
+Rank the 179 T389 paths by expanded output size. Softplus leads with
+17,901,696 elements at 327 sites. Its branch is unknown. The next
+candidates are four GPT-2 XL addmm biases (5,529,600), complex products
+(2,361,888), Qwen2-Audio average pooling (960,000) and RWKV maxima
+(165,888). Check explicit unit-scale addmm with a verified 2MKN
+matrix count, real expansions of rotary arithmetic and complete pooling
+windows. Keep comparisons and named functions separate. Only read
+static shapes, operands, overloads and counters. Require independent CPU
+identities, invalid inputs and omitted evidence. Retain unknown writes
+and nonfinite clamp bounds. Replay the original evidence byte for byte
+and reconcile changes against hand totals before accepting the audit.
+
+### T401 results
+
+Replayed the T389 captures via `tests/operator_gaps.py` on each
+installation. All 101 evidence exports matched byte for byte. The
+179 paths retain their original matrix and SDPA counters. The separate
+[operator diagnostic](../docs/model-evidence-v1.md#operator-work)
+resolved 400 of the 736 arithmetic sites and all four bias sites.
+The 48 weight updates remain excluded.
+
+| Additional work | Expanded real scalar operations per installation |
+| --- | ---: |
+| Four GPT-2 XL bias additions | 5,529,600 |
+| 2,361,312 complex products at six each | 14,167,872 |
+| 576 real scales and 576 polar pairs at two each | 2,304 |
+| Qwen2-Audio pooling over pairs | 1,920,000 |
+| RWKV reverse subtraction | 92,160 |
+| Division of top-k values or gathered activations | 42,430 |
+| Reciprocal | 96 |
+| Total increase | 21,754,462 |
+
+The new scalar subtotals are 14,451,723,914 on the lock and
+14,451,592,970 on the checkout. The separate units gained 246,634
+comparisons, 576 sine and cosine calls each, 112 powers and 32 each
+of abs and sign. The remaining 336 gaps are 327 data-dependent Softplus
+sites, five scatter additions with unverified index values and four
+nonfinite clamp upper bounds. All traces retain partial coverage.
+
+Both builds passed 296 operator and verifier tests, 41 independent
+formula replays, the aggregate delta checks above, Ruff and focused
+Pyright. The pool controls include two legal width/stride pairs (2/2
+and 3/1) with equal output size and different costs.

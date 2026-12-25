@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **17/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **18/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1931,9 +1931,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P152 — Requalify both installations
 
-**Progress** — **0/1 engine tasks complete** (T403). **P2**
+**Progress** — **1/1 engine tasks complete** (T403). **P2**
 
-- [ ] **T403** *(TODO)* T402. Reconcile both public cohorts, paired artifacts, compute gaps, six unresolved releases, Python and Rust tests, old readers and all remaining exclusions.
+- [x] **T403** *(DONE)* T402. Reconcile both public cohorts, paired artifacts, compute gaps, six unresolved releases, Python and Rust tests, old readers and all remaining exclusions. — Both builds passed 1,380 tests plus six generation checks each. Strict passes remain 69/75 with seven paired inventories and one gated exclusion. [T403](calibration/verification.md#t403-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

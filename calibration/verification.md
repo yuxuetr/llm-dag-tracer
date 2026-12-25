@@ -6784,3 +6784,16 @@ length. Strict replay rejected 640 edits per build. The two builds
 passed 250 tests, the Qwen3 loss checks with Rust validation, Ruff
 and focused Pyright. The fixed 17-field configuration audit retains
 its original denominator.
+
+### T388 results
+
+Ran the new CPU test first against `git archive f71249d src` in
+separate temporary directories. Both Mamba cases failed on step one
+and Qwen2 passed in each installation. The corrected implementation
+passes all three with seed 388, two independent sequences, five initial
+tokens and three further steps. Each step feeds back the prior wrapper
+outputs and checks logits against both an uncached prefix and native
+incremental execution. All four returned states match the native cache,
+the input history remains unchanged, and swapping batch histories
+changes the logits. All eight selected tests passed in both installations
+along with Ruff and focused Pyright. These are random tiny FP32 controls.

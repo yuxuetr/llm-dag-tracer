@@ -2008,6 +2008,64 @@ def test_mamba_decode_has_constant_single_token_work(family, fold):
   assert short.summary.full_flops == long.summary.full_flops > 0
 
 
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "qwen2"])
+def test_consecutive_decode_matches_full_prefix(family):
+  import torch
+  from transformers import AutoModelForCausalLM, Qwen2Config
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _build_decode_cache_plan
+
+  def states(cache):
+    return [
+      tensor
+      for layer in cache.layers
+      for tensor in (
+        (layer.keys, layer.values)
+        if family == "qwen2"
+        else (layer.conv_states[0], layer.recurrent_states[0])
+      )
+    ]
+
+  cfg = (
+    Qwen2Config(
+      vocab_size=128,
+      hidden_size=32,
+      intermediate_size=64,
+      num_hidden_layers=2,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+    )
+    if family == "qwen2"
+    else mamba_config(family)
+  )
+  with torch.random.fork_rng(devices=[]), torch.no_grad():
+    torch.manual_seed(388)
+    model = AutoModelForCausalLM.from_config(cfg).eval().float()
+    ids = torch.randint(1, 128, (2, 8))
+    native = model(input_ids=ids[:, :5], use_cache=True)
+    history = [t.clone() for t in states(native.cache)]
+    for past in range(5, 8):
+      prefix = ids[:, : past + 1]
+      token = prefix[:, -1:]
+      slots, _, _, _ = _build_decode_cache_plan(model, cfg, 2, 2, past, torch.float32)
+      wrapper = DecodeWrapper(model, cfg, slots, past)
+      inputs = token, torch.ones_like(prefix), torch.full_like(token, past)
+      before = [t.clone() for t in history]
+      logits, *updated = wrapper(*inputs, *history)
+      native = model(input_ids=token, cache=native.cache, use_cache=True)
+      full = model(input_ids=prefix, use_cache=False)
+      torch.testing.assert_close(logits, full.logits[:, -1:])
+      torch.testing.assert_close(logits, native.logits)
+      for current, expected in zip(updated, states(native.cache), strict=True):
+        torch.testing.assert_close(current, expected)
+      for original, consumed in zip(before, history, strict=True):
+        torch.testing.assert_close(original, consumed, rtol=0, atol=0)
+      # A second sequence supplies a different history with identical dimensions.
+      swapped = wrapper(*inputs, *(t.flip(0) for t in history))
+      assert not torch.allclose(swapped[0], logits)
+      history = updated
+
+
 def test_indexed_decode_matches_native_cpu_history():
   import torch
   from transformers import AutoModelForCausalLM

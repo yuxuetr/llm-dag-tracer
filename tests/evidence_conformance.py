@@ -1359,6 +1359,48 @@ def check_cached_snapshots(binary: Path, output: Path) -> None:
     print(name, component, revision, result["identity"])
 
 
+def check_speech_ports(binary: Path, raw: bytes, original: dict, component: str) -> int:
+  """Each edit must pass native validation and fail one model-specific requirement."""
+  doc = deepcopy(original)
+  (trace,) = next(c for c in doc["components"] if c["id"] == component)["traces"]
+  assert evaluate(verify_sources(raw, doc, component), strict=True)["passed"]
+  inputs, output = trace["inputs"], trace["outputs"][0]
+  batch, length, width = output["shape"]
+  edits = [
+    (output, "name", "unexpected", "speech_output"),
+    (output, "dtype", "int64", "speech_output"),
+    (output, "shape", [batch * length, width], "speech_output"),
+    (output, "shape", [batch, length + 1, width], "speech_output"),
+    (output, "shape", [batch, -1, width], "speech_output"),
+    (inputs[0], "shape", [batch + 1, *inputs[0]["shape"][1:]], "speech_input"),
+  ]
+  if component == "decoder":
+    edits.append((inputs[1], "shape", [batch, 750, 1280], "speech_input"))
+    if trace["mode"] == "decode":
+      edits.extend(
+        [
+          (trace["cache"], "fixed_state_bytes", 0, "whisper_cache"),
+          (inputs[4], "shape", inputs[2]["shape"], "speech_input"),
+          (trace["outputs"][1], "shape", inputs[2]["shape"], "speech_output"),
+        ]
+      )
+  for target, key, value, field in edits:
+    saved = target[key]
+    target[key] = value
+    subprocess.run(
+      [binary, "evidence", "validate", "-"],
+      input=json.dumps(doc).encode(),
+      check=True,
+      stdout=subprocess.DEVNULL,
+    )
+    report = evaluate(verify_sources(raw, doc, component), strict=True)
+    assert report["failures"] == [f"field:{field}"], (component, key, value, report["failures"])
+    status = "unknown" if key == "shape" and -1 in value else "mismatch"
+    assert [r["status"] for r in report["rows"] if r["field"] == field] == [status]
+    target[key] = saved
+  return len(edits)
+
+
 def check_speech(binary: Path, output: Path) -> Counter[str]:
   counts: Counter[str] = Counter()
   for name, (repo, revision, digest) in SPEECH_CONFIGS.items():
@@ -1377,6 +1419,27 @@ def check_speech(binary: Path, output: Path) -> Counter[str]:
     encoder = components[0]
     fields = ("num_mel_bins", "input_frames")
     result = verify_sources(raw, doc, encoder, lock)
+    counts["speech_port_rejections"] += check_speech_ports(binary, raw, doc, encoder)
+    if name == "whisper-large-v3":
+      counts["speech_port_rejections"] += check_speech_ports(binary, raw, doc, "decoder")
+      # Keep the extra cached step separate from the archived prefill pair.
+      graph = trace_model(
+        FIXTURES / f"{name}.json",
+        component="decoder",
+        mode="decode",
+        cache_len=13,
+        batch_size=2,
+        enrich=False,
+      )
+      data = subprocess.check_output(
+        [binary, "evidence", "export", "-"], input=graph.model_dump_json().encode()
+      )
+      subprocess.run(
+        [binary, "evidence", "validate", "-"], input=data, check=True, stdout=subprocess.DEVNULL
+      )
+      counts["speech_port_rejections"] += check_speech_ports(
+        binary, raw, json.loads(data), "decoder"
+      )
     inventory = result["multimodal"]
     assert inventory["status"] == inventory["role_status"] == inventory["buffer_status"] == "match"
     if encoder == "audio":
@@ -1412,7 +1475,12 @@ def check_speech(binary: Path, output: Path) -> Counter[str]:
         expected[field] = "unknown" if value == -1 else "mismatch"
         assert statuses == expected
         counts["speech_losses" if value == -1 else "speech_mutations"] += 1
-  assert counts == {"speech_reports": 2, "speech_mutations": 4, "speech_losses": 4}
+  assert counts == {
+    "speech_reports": 2,
+    "speech_mutations": 4,
+    "speech_losses": 4,
+    "speech_port_rejections": 29,
+  }
   return counts
 
 

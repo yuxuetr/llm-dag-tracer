@@ -9570,3 +9570,66 @@ and 13 respectively. Each accepted its original and rejected seven
 native-valid changes. Two further edits per graph failed native
 validation first. The original FP16 Large v3 decode still passes and
 the three remaining T443-based cache edits fail strict verification.
+
+### T447 results
+
+On 2026-12-25 the [T443](#t443-results) environments used Python 3.12.9
+and PyTorch 2.15.0 with Transformers 5.26.0 and the clean 5.28.0.dev0
+checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The [main CI run](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/51795636690)
+passed at `61af268`, before the speech changes. The results below are
+local to the new branch.
+
+Each build reproduced the same strict CLI results with two isolated
+`python -I -m llm_dag_tracer.verify --batch` runs. The original batch
+returned zero. The mutation batch returned one. Each changed document
+passed native validation and failed exactly one source check.
+
+| Path | Original | Mismatch | Unknown |
+| --- | ---: | ---: | ---: |
+| Qwen2-Audio encoder | 1 | 5 | 1 |
+| Whisper encoder | 1 | 5 | 1 |
+| Whisper decoder prefill | 1 | 6 | 1 |
+| Whisper decoder decode | 1 | 9 | 1 |
+
+The four unknowns were dynamic output lengths. Of the 25 contradictions,
+seven concerned inputs, 17 concerned outputs and one concerned fixed
+storage. The [offline replay](#t370-results) now runs these checks in
+`tests/evidence_conformance.py`. The new `speech_port_rejections` counter
+is 29 on both builds. Running this test with the published verifier
+failed on the first renamed Whisper hidden state. Other conformance
+counters were unchanged.
+
+A separate two-mode Whisper Large v3 report had logits [2, 13, 51866]
+and [2, 1, 51866]. Both file orders produced identical bytes. Changing
+the time axis of either output to -1 affected only its own row. The
+combined report, the isolated decode and the two smaller exports each
+passed validation in both Rust readers. These are controls outside
+the 32-report reference cohort.
+
+The two public batches reproduced 15/19 and 54/56 strict passes, with
+the same six blockers and separate gated exclusion. Both returned one
+per installation. All 2,770 layer labels matched. Each build matched
+its own T443 results byte for byte on 32 reference reports, 69 public
+reports, 70 archive artifacts and the 115,295-byte layout inventory.
+Of 66 paired releases, 62 matched, three had FP8 index conflicts and
+one had a dtype mismatch. The 138 public traces used no weights.
+All seven cached snapshot checks passed.
+
+Cross-version drift checks retained ten known measurement differences
+on 27 reports and none on two speech and two archived T5 reports.
+The remaining effective UMT5 config comparison returned one solely
+for its version-dependent digest, which matched each build separately.
+The 179-path operator audit was unchanged. Raw graphs differed from
+T443 in the Qwen3 embedding temporary path on both builds and OLMo3
+rotary order on the source build. Saved seeds reproduced both rotary
+orders and rejected incorrect scaling.
+
+Current and P93 Rust readers validated 169 cohort reports per build
+and agreed with Python on all 137 public and archived decode profiles.
+Each build passed 1,555 Python tests plus nine generation checks.
+All 19 warnings matched T443 by test, category and normalized message.
+Ruff and both Pyright runs passed for 62 files. Both Rust builds passed
+rustfmt, wasm32, three Clippy configurations, 91 CLI-feature tests,
+48 pure Rust tests and two reader example tests. No accelerator,
+weight values, remote model code or downstream integration was used.

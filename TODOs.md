@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P183–P192](#p183--verify-indexed-attention-scores) — **7/10 tasks complete** (T434–T443).
+[P183–P192](#p183--verify-indexed-attention-scores) — **8/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
@@ -2186,9 +2186,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P190 — Bound conditional Softplus work
 
-**Progress** — **0/1 engine tasks complete** (T441). **P1**
+**Progress** — **1/1 engine tasks complete** (T441). **P1**
 
-- [ ] **T441** *(TODO)* T440. Check data-dependent operator ranges and preserve unconditional totals.
+- [x] **T441** *(DONE)* T440. Check data-dependent operator ranges and preserve unconditional totals. — Both builds reproduced bounds for 327 Softplus sites on 24 paths. Branch counts remain unknown. [T441](calibration/verification.md#t441-results).
 
 ## P191 — Verify generative component boundaries
 

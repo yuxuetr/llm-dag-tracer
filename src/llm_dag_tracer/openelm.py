@@ -13,9 +13,11 @@ from llm_dag_tracer.schema import (
   LayerFoldingInfo,
   LayerGroupMapping,
   ModelMetadata,
+  OpNode,
   TraceMode,
   read_json_unique,
 )
+from llm_dag_tracer.semantics import _Paths
 from llm_dag_tracer.tracer import trace_nn_module
 from llm_dag_tracer.verify import compare_header
 
@@ -358,6 +360,99 @@ def trace(
   return graph
 
 
+def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) -> bool:
+  source = paths.source
+  prefix = f"transformer.layers.{layer}.attn."
+  split = paths.unique(
+    node
+    for node in paths.nodes.values()
+    if node.namespace == sdpa.namespace and node.op == "aten.split_with_sizes.default"
+  )
+  q, k = (paths.by_weight[prefix + role + "_norm.weight"] for role in "qk")
+  if (
+    source(source(source(split))) is not paths.by_weight[prefix + "qkv_proj.weight"]
+    or paths.ports(q, split) != {0}
+    or paths.ports(k, split) != {1}
+  ):
+    return False
+
+  key_out, value_out = (
+    paths.slot("output", f"present_{role}_{layer}") for role in ("key", "value")
+  )
+  key, value = source(key_out), source(value_out)
+  if start:
+    for cache, role in ((key, "key"), (value, "value")):
+      if (
+        cache.op != "aten.cat.default"
+        or cache.attrs != {"arg_1": "2"}
+        or source(cache) is not paths.slot("input", f"past_{role}_{layer}")
+      ):
+        return False
+  v_edge = value.inputs[1] if start else value_out.inputs[0]
+  if (source(key, 1) if start else key) is not k or (
+    v_edge.source_node_id,
+    v_edge.source_output_index,
+  ) != (split.id, 2):
+    return False
+  keys, values = source(sdpa, 1), source(sdpa, 2)
+  if (
+    any(
+      node.op != "aten.repeat_interleave.self_int" or node.attrs != {"arg_1": "4", "arg_2": "1"}
+      for node in (keys, values)
+    )
+    or values.inputs[0] != value_out.inputs[0]
+  ):
+    return False
+
+  # Q uses the suffix of the same angle table that rotates the entire normalized K cache.
+  table = paths.unique(
+    node
+    for node in paths.nodes.values()
+    if node.namespace == sdpa.namespace and node.op == "aten.outer.default"
+  )
+  if (
+    table.inputs[1].name != prefix + "inv_freq"
+    or source(table).op != "aten.arange.default"
+    or source(table).attrs.get("arg_0") != str(n + start)
+  ):
+    return False
+  stop = str(2**63 - 1)
+  for addition, raw in ((source(sdpa), q), (source(keys), key)):
+    if addition.op != "aten.add.Tensor":
+      return False
+    for port, fn in enumerate(("cos", "sin")):
+      product = source(addition, port)
+      phase = source(product, 1)
+      if raw is q:
+        if phase.op != "aten.slice.Tensor" or phase.attrs != {
+          "arg_1": "0",
+          "arg_2": str(-n),
+          "arg_3": stop,
+        }:
+          return False
+        phase = source(phase)
+      if (
+        product.op != "aten.mul.Tensor"
+        or phase.op != f"aten.{fn}.default"
+        or source(phase).op != "aten.repeat.default"
+        or source(source(phase)) is not table
+      ):
+        return False
+    if source(source(addition)) is not raw:
+      return False
+    halves = source(source(addition, 1))
+    if halves.op != "aten.cat.default" or source(halves).op != "aten.neg.default":
+      return False
+    for part, lo, hi in ((source(source(halves)), "32", stop), (source(halves, 1), "0", "32")):
+      if (
+        part.op != "aten.slice.Tensor"
+        or source(part) is not raw
+        or part.attrs != {"arg_1": "3", "arg_2": lo, "arg_3": hi}
+      ):
+        return False
+  return True
+
+
 def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
   """Expand each representative to its release positions before comparing shapes."""
   if graph.model != _metadata(attention_only):
@@ -447,6 +542,7 @@ def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
   ):
     raise ValueError("invalid OpenELM output")
   sdpa = [node for node in graph.nodes if node.op == "aten.scaled_dot_product_attention.default"]
+  paths = _Paths(graph)
   for m, node in zip(fold.mappings, sdpa, strict=True):
     j = m.traced_layer_idx
     for i in m.original_layer_indices:
@@ -476,6 +572,12 @@ def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
             or t.dtype != "float32"
           ):
             raise ValueError(f"invalid {name} at layer {i}")
+    try:
+      valid = _rotary_path(paths, node, j, n, start)
+    except (KeyError, IndexError):
+      valid = False
+    if not valid:
+      raise ValueError(f"invalid OpenELM rotary or cache path at layer {j}")
   cache = summary.kv_cache
   elems = [2 * p["kv_heads"] * _HEAD for p in layers]
   if start:

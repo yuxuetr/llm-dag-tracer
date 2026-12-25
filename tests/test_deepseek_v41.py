@@ -418,6 +418,88 @@ def test_cache_replay_uses_shared_rows_and_carries_odd_groups(prefix):
       )
 
 
+@pytest.mark.parametrize("ratio", [1, 2])
+@pytest.mark.parametrize("prefix", [1, 5, 6, 127])
+def test_compressed_history_before_fp4(ratio, prefix):
+  # Full-prefix reference. The release's YaRN breakpoints are floor(15.45), ceil(24.71).
+  gen = torch.Generator().manual_seed(398)
+  length = prefix + 5
+  values = torch.randn(2, length, 512, generator=gen)
+  gate = torch.randn(values.shape, generator=gen) * 4
+  projection = torch.randn(128, 512, generator=gen).bfloat16()
+  norm = torch.rand(512, generator=gen).bfloat16()
+  k_norm = torch.rand(128, generator=gen).bfloat16()
+  bank = attention._Bank(2, length, ratio, projection, norm, k_norm)
+  if ratio == 2:
+    with pytest.raises(ValueError, match="gate"):
+      bank.append(values[:, :1], 0, None)
+  bands = torch.arange(32)
+  freq = 160000.0 ** (-bands / 32) * (1 - 15 / 16 * ((bands - 15) / 10).clamp(0, 1))
+
+  def rotate(x, positions):
+    pairs = torch.view_as_complex(x[..., -64:].float().unflatten(-1, (32, 2)))
+    phase = torch.outer(positions.float(), freq)
+    rotated = torch.view_as_real(pairs * torch.polar(torch.ones_like(phase), phase)).flatten(-2)
+    return torch.cat((x[..., :-64], rotated.bfloat16()), -1)
+
+  def normalize(x, weight):
+    return torch.nn.functional.rms_norm(x.float(), weight.shape, weight.float(), 1e-20).bfloat16()
+
+  start = 0
+  for end in range(prefix, length + 1):
+    chunk = values[:, start:end]
+    written = bank.append(
+      chunk if ratio == 2 else chunk.bfloat16(), start, gate[:, start:end] if ratio == 2 else None
+    )
+    rows, pending = divmod(end, ratio)
+    assert written == rows - start // ratio
+    assert (bank.rows, bank.pending) == (rows, pending)
+    start = end
+    if pending:
+      assert torch.equal(bank.values[:, 0], values[:, end - 1])
+      assert torch.equal(bank.scores[:, 0], gate[:, end - 1])
+    if not rows:
+      continue
+    pooled = values[:, : rows * ratio]
+    if ratio == 2:
+      # Two-way softmax is a sigmoid of the logit difference.
+      share = (gate[:, 1 : 2 * rows : 2] - gate[:, : 2 * rows : 2]).sigmoid()
+      pooled = torch.lerp(pooled[:, ::2], pooled[:, 1::2], share)
+    latent = normalize(pooled.bfloat16(), norm)
+    key = normalize(latent @ projection.T, k_norm)
+    positions = torch.arange(rows) * ratio
+    for actual, raw in ((bank.main, latent), (bank.keys, key)):
+      torch.testing.assert_close(actual[:, :rows], rotate(raw, positions), atol=0.02, rtol=0.01)
+      assert not torch.equal(actual[:, :rows], rotate(raw, positions + 1))
+    if rows > 1:
+      wrong = normalize(rotate(latent, positions) @ projection.T, k_norm)
+      assert not torch.allclose(bank.keys[:, :rows], rotate(wrong, positions), atol=0.02, rtol=0.01)
+  with pytest.raises(ValueError, match="prefix"):
+    bank.append(values[:, :1], length - 1, None)
+
+
+@pytest.mark.parametrize(
+  "key",
+  [
+    "rope_head_dim",
+    "original_seq_len",
+    "compress_rope_theta",
+    "rope_factor",
+    "beta_fast",
+    "beta_slow",
+    "norm_eps",
+  ],
+)
+def test_compression_settings(key):
+  args = json.loads(INFERENCE)
+  args[key] *= 2
+  with pytest.raises(ValueError, match=key):
+    attention.replay_attention(args, prefix_length=1, capacity=2)
+  del args[key]
+  with pytest.raises(ValueError, match=key):
+    attention.replay_attention(args, prefix_length=1, capacity=2)
+
+
 def test_cache_oracle_rejects_consumer_charges_and_dropped_pending_state():
   step = attention.replay_attention(json.loads(INFERENCE), prefix_length=127, capacity=128)[
     "prefill"
@@ -747,6 +829,24 @@ def test_vision_inputs_require_the_reviewed_release():
     vision.plan_prompt(args, [129264], [])
   with pytest.raises(ValueError, match="size"):
     vision.plan_prompt(args, [129264], [(True, 12)])
+
+
+def test_streaming_draft_taps():
+  args = json.loads(INFERENCE)
+  increments = torch.randn(40, 2, 9, 4, 8, generator=torch.Generator().manual_seed(398))
+  state = torch.zeros_like(increments[0])
+  taps, boundaries = [], [state]
+  for index, update in enumerate(increments):
+    if index in args["dspark_target_layer_ids"]:
+      taps.append(sum(state.unbind(2)) / args["hc_mult"])
+    state = state.roll(1, dims=2) + update
+    boundaries.append(state)
+  states = torch.stack(boundaries)
+  chunks = [draft.draft_inputs(chunk) for chunk in states.split([6, 1, 1, 1], dim=2)]
+  torch.testing.assert_close(torch.cat(chunks, dim=1), torch.cat(taps, dim=-1))
+  assert not torch.equal(draft.draft_inputs(states.roll(-1, 0)), torch.cat(taps, dim=-1))
+  with pytest.raises(ValueError, match="boundaries"):
+    draft.draft_inputs(states[:-1])
 
 
 def test_dspark_pre_block_taps_and_ordinary_output():

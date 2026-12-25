@@ -1,49 +1,84 @@
 """Zero-weight replay of the V4.1-Flash shared cache, starting at projected tensors."""
 
+import math
+
 import torch
 from torch.nn import functional as F
 
 from llm_dag_tracer.deepseek_v41 import attention_schedule
 
 
+def _rotate_rows(x: torch.Tensor, angles: torch.Tensor) -> torch.Tensor:
+  left, right = x[..., -64:].float().unflatten(-1, (32, 2)).unbind(-1)
+  c, s = angles.cos(), angles.sin()
+  pairs = torch.stack((left * c - right * s, right * c + left * s), -1)
+  return torch.cat((x[..., :-64], pairs.flatten(-2).to(x.dtype)), -1)
+
+
 class _Bank:
   """One Full layer owns both caches and any unfinished compression group."""
 
-  def __init__(self, batch: int, capacity: int, ratio: int, width: int, index_width: int):
+  def __init__(
+    self,
+    batch: int,
+    capacity: int,
+    ratio: int,
+    projection: torch.Tensor,
+    norm: torch.Tensor,
+    key_norm: torch.Tensor,
+  ):
     self.ratio = ratio
-    self.main = torch.empty(batch, capacity // ratio, width, device="meta", dtype=torch.bfloat16)
+    index_width, width = projection.shape
+    self.projection, self.norm, self.key_norm = projection, norm, key_norm
+    self.main = projection.new_empty(batch, capacity // ratio, width)
     self.keys = self.main.new_empty(batch, capacity // ratio, index_width)
+    # YaRN for this pin's compressed layers only. Sliding windows use a different base.
+    bands = torch.arange(32, device=projection.device, dtype=torch.float32)
+    low, high = (32 * math.log(65536 / (turns * math.tau)) / math.log(160000) for turns in (32, 1))
+    ramp = ((bands - math.floor(low)) / (math.ceil(high) - math.floor(low))).clamp(0, 1)
+    self.freq = (1 - ramp + ramp / 16) / (160000.0 ** (bands / 32))
     slots = ratio if ratio > 1 else 0
     self.values = self.main.new_empty(batch, slots, width, dtype=torch.float32)
     self.scores = torch.empty_like(self.values)
     self.pending = 0
     self.rows = 0
 
-  def append(self, projected: torch.Tensor, start: int) -> int:
+  def append(self, projected: torch.Tensor, start: int, gate: torch.Tensor | None) -> int:
     if self.rows * self.ratio + self.pending != start:
       raise ValueError("compressor prefix lost cached rows or a partial group")
     latent = projected
     if self.ratio > 1:
       # The gate and value projections have identical FP32 shapes. Carry both.
+      if gate is None or gate.shape != projected.shape:
+        raise ValueError("missing or invalid compression gate")
       values = torch.cat((self.values[:, : self.pending], projected.float()), dim=1)
-      scores = torch.cat(
-        (self.scores[:, : self.pending], torch.empty_like(projected, dtype=torch.float32)), dim=1
-      )
+      scores = torch.cat((self.scores[:, : self.pending], gate.float()), dim=1)
       groups, self.pending = divmod(values.size(1), self.ratio)
       cut = groups * self.ratio
       self.values[:, : self.pending] = values[:, cut:]
       self.scores[:, : self.pending] = scores[:, cut:]
       shape = (groups, self.ratio)
       weights = scores[:, :cut].unflatten(1, shape).softmax(dim=2)
-      latent = (values[:, :cut].unflatten(1, shape) * weights).sum(dim=2).to(projected.dtype)
+      latent = (values[:, :cut].unflatten(1, shape) * weights).sum(dim=2)
 
     # The indexer projects the latent before the main cache applies RoPE.
     count = latent.size(1)
     end = self.rows + count
     if count:
-      projection = latent.new_empty(self.keys.size(-1), latent.size(-1))
-      self.keys[:, self.rows : end] = F.linear(latent, projection)
-      self.main[:, self.rows : end] = latent
+
+      def normalize(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        x = x.to(self.main.dtype).float()
+        return (scale * (x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-20))).to(
+          self.main.dtype
+        )
+
+      latent = normalize(latent, self.norm)
+      keys = normalize(F.linear(latent, self.projection), self.key_norm)
+      # Each group takes its first token's position, including across a decode boundary.
+      positions = torch.arange(self.rows, end, device=latent.device) * self.ratio
+      angles = torch.outer(positions.float(), self.freq)
+      self.keys[:, self.rows : end] = _rotate_rows(keys, angles)
+      self.main[:, self.rows : end] = _rotate_rows(latent, angles)
     self.rows = end
     return count
 
@@ -138,7 +173,11 @@ def _step(
     if i in banks:
       bank = banks[i]
       kv_owner = i
-      written = bank.append(windows.new_empty(batch, queries, width), start)
+      dtype = torch.float32 if bank.ratio > 1 else windows.dtype
+      projected = windows.new_empty(batch, queries, width, dtype=dtype)
+      written = bank.append(
+        projected, start, torch.empty_like(projected) if bank.ratio > 1 else None
+      )
       packed = batch * bank.rows * row_bytes
       pending = bank.pending
     if bank is not None:
@@ -205,13 +244,20 @@ def replay_attention(args: dict, *, prefix_length: int, capacity: int, batch_siz
   for key, value in (
     ("window_size", 128),
     ("head_dim", 512),
+    ("rope_head_dim", 64),
+    ("original_seq_len", 65536),
+    ("compress_rope_theta", 160000),
+    ("rope_factor", 16),
+    ("beta_fast", 32),
+    ("beta_slow", 1),
+    ("norm_eps", 1e-20),
     ("index_head_dim", 128),
     ("index_n_heads", 32),
     ("index_topk", 512),
     ("candidate_topk_blocks", 2048),
     ("candidate_block_size", 8),
   ):
-    if type(args.get(key)) is not int or args[key] != value:
+    if type(args.get(key)) is not type(value) or args[key] != value:
       raise ValueError(f"inference/config.json#/{key}: expected {value}")
   width, index_width = args["head_dim"], args["index_head_dim"]
   layers = schedule["layers"][: args["n_layers"]]
@@ -224,7 +270,14 @@ def replay_attention(args: dict, *, prefix_length: int, capacity: int, batch_siz
     device="meta",
   )
   banks = {
-    i: _Bank(batch_size, capacity, args["compress_ratios"][i], width, index_width)
+    i: _Bank(
+      batch_size,
+      capacity,
+      args["compress_ratios"][i],
+      windows.new_empty(index_width, width),
+      windows.new_empty(width),
+      windows.new_empty(index_width),
+    )
     for i in args["kv_source_layers"]
   }
   # FP4 pairs plus one one-byte scale per 16 main or 32 index elements.

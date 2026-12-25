@@ -316,11 +316,44 @@ def test_mutations(graphs):
     check_graph(edited)
 
 
+def test_rotary_edges(graphs):
+  for graph in graphs:
+    for fault in ("swap", "missing", "rotated_cache", "offset", "value_port", "wrong_half"):
+      edited = graph.model_copy(deep=True)
+      nodes = {n.id: n for n in edited.nodes}
+      sdpa = next(n for n in edited.nodes if "scaled_dot_product" in n.op)
+      key = next(n for n in edited.nodes if n.label == "present_key_0")
+      value = next(n for n in edited.nodes if n.label == "present_value_0")
+      if fault == "swap":
+        sdpa.inputs[1], sdpa.inputs[2] = sdpa.inputs[2], sdpa.inputs[1]
+      elif fault == "missing":
+        edited.nodes.remove(key)
+      elif fault == "rotated_cache":
+        key.inputs[0] = nodes[sdpa.inputs[1].source_node_id].inputs[0]
+      elif fault == "offset":
+        suffix = next(
+          n
+          for n in edited.nodes
+          if n.op == "aten.slice.Tensor" and n.attrs.get("arg_2") == str(-graph.trace.seq_len)
+        )
+        suffix.attrs["arg_2"] = str(-graph.trace.seq_len - 1)
+      elif fault == "value_port":
+        edge = value.inputs[0]
+        if graph.trace.cache_len:
+          edge = nodes[edge.source_node_id].inputs[1]
+        edge.source_output_index = 1
+      else:
+        half = next(n for n in edited.nodes if n.op == "aten.neg.default")
+        nodes[half.inputs[0].source_node_id].attrs["arg_2"] = "0"
+      with pytest.raises(ValueError, match="rotary"):
+        check_graph(edited, attention_only=graph.layer_folding.folded)
+
+
 def rotated_cache_step(layer, fused, offset):
   """Replay MLX's rotate-before-append convention using synthetic projections."""
 
-  def rotate(x, start):
-    x = torch.nn.functional.rms_norm(x, (64,), eps=1e-6)
+  def rotate(x, start, weight):
+    x = torch.nn.functional.rms_norm(x, (64,), weight, eps=1e-6)
     pos = torch.arange(start, start + x.shape[2])
     angle = pos[:, None] * (10000.0 ** (-torch.arange(32) / 32))
     left, right = x.chunk(2, dim=-1)
@@ -329,10 +362,9 @@ def rotated_cache_step(layer, fused, offset):
     )
 
   q, k, v = fused.split((layer.q, layer.kv, layer.kv), dim=1)
-  past = rotate(k[:, :, :-1], 0)
-  keys = torch.cat((past, rotate(k[:, :, -1:], offset)), dim=2)
-  assert keys.shape[2] == past.shape[2] + 1 == 14
-  query = rotate(q[:, :, -1:], offset)
+  past = rotate(k[:, :, :-1], 0, layer.k_norm.weight)
+  keys = torch.cat((past, rotate(k[:, :, -1:], offset, layer.k_norm.weight)), dim=2)
+  query = rotate(q[:, :, -1:], offset, layer.q_norm.weight)
   scores = (query @ keys.repeat_interleave(4, 1).transpose(-1, -2)) / 8
   output = scores.softmax(-1) @ v.repeat_interleave(4, 1)
   return layer.out_proj(output.transpose(1, 2).flatten(2))
@@ -344,22 +376,27 @@ def test_unrotated_cache_and_query_suffix(kv):
   with torch.random.fork_rng(devices=[]), torch.no_grad():
     torch.default_generator.manual_seed(320)
     layer = _Attention(4 * kv, kv).float().eval()
-    x = torch.randn(1, 14, 1280)
-    mask = torch.full((14, 14), float("-inf")).triu(1)
+    layer.q_norm.weight.copy_(torch.linspace(0.5, 1.5, 64))
+    layer.k_norm.weight.copy_(torch.linspace(1.7, 0.3, 64))
+    x = torch.randn(2, 17, 1280)
+    mask = torch.full((17, 17), float("-inf")).triu(1)
     full, k, v = layer(x, mask, ())
-    _, past_k, past_v = layer(x[:, :13], mask[:13, :13], ())
-    last, keys, values = layer(x[:, 13:], mask[13:], (past_k, past_v))
-    fused = layer.qkv_proj(x).reshape(1, 14, 6 * kv, 64).transpose(1, 2)
+    fused = layer.qkv_proj(x).reshape(2, 17, 6 * kv, 64).transpose(1, 2)
     raw_k = fused[:, 4 * kv : 5 * kv]
     expected = raw_k * torch.rsqrt(raw_k.square().mean(-1, keepdim=True) + 1e-6)
-    torch.testing.assert_close(k, expected)
+    torch.testing.assert_close(k, expected * layer.k_norm.weight)
     torch.testing.assert_close(v, fused[:, 5 * kv :])
-    torch.testing.assert_close(last, full[:, 13:], rtol=1e-5, atol=5e-6)
-    torch.testing.assert_close(keys, k, rtol=1e-5, atol=5e-6)
-    torch.testing.assert_close(values, v, rtol=1e-5, atol=5e-6)
-    rotated = rotated_cache_step(layer, fused, 13)
-    torch.testing.assert_close(rotated, last, rtol=1e-5, atol=5e-6)
-    assert not torch.allclose(rotated_cache_step(layer, fused, 12), last, rtol=1e-5, atol=5e-6)
+    _, keys, values = layer(x[:, :13], mask[:13, :13], ())
+    for offset in range(13, 17):
+      end = offset + 1
+      last, keys, values = layer(x[:, offset:end], mask[offset:end, :end], (keys, values))
+      torch.testing.assert_close(last, full[:, offset:end], rtol=1e-5, atol=5e-6)
+      torch.testing.assert_close(keys, k[:, :, :end], rtol=1e-5, atol=5e-6)
+      torch.testing.assert_close(values, v[:, :, :end], rtol=1e-5, atol=5e-6)
+      rotated = rotated_cache_step(layer, fused[:, :, :end], offset)
+      torch.testing.assert_close(rotated, last, rtol=1e-5, atol=5e-6)
+      wrong = rotated_cache_step(layer, fused[:, :, :end], offset - 1)
+      assert not torch.allclose(wrong, last, rtol=1e-5, atol=5e-6)
 
 
 def test_no_unverified_replay():

@@ -7178,3 +7178,45 @@ DeepSeek stores BF16 routers and Bamba stores FP16 weights. The Bamba
 config omits a dtype. No estimate of checkpoint storage is assigned to
 the other 62 releases. Both builds passed 444 verifier, cohort and
 checkpoint tests, Ruff and focused Pyright.
+
+### T398 replay design
+
+At T397 the meta cache writes unnormalized latent rows and placeholders
+for the projection and gate. A same-shape K/V substitution also survives
+OpenELM's shape checks. Keep the existing component boundaries. Feed
+projected values and gates to the V4.1 cache and compare both BF16 stores
+before FP4 with a full-prefix CPU calculation. A ratio-two group ending
+at token 5 must rotate at 4. Compare sequential pre-block captures to
+the DSpark input. Check Apple's cache outputs and attention sources on
+full and folded graphs and compare nonuniform Q/K norms over consecutive
+updates with an independent rotate-before-append path. Require rejection
+of displaced, missing and swapped sources. These controls use local
+implementations of the [T304](#t304-results) and [T320](#t320-results)
+sources and never import author files.
+
+### T398 results
+
+The two author source hashes and all 21 [port](#t359-results)
+[references](#t360-results) matched. Run the two test files
+`tests/test_deepseek_v41.py` and `tests/test_openelm.py` with offline
+pytest. Both T389 builds initially failed ten cases. Both now pass
+154 cases, Ruff and focused Pyright.
+
+* For DeepSeek, batches of two used prefixes 1, 5, 6 and 127, then five
+  single-token updates per ratio (1 and 2). A full-prefix sigmoid
+  calculation and complex rotation agreed with the streaming 512-wide
+  main and 128-wide index stores at BF16 tolerances (atol 0.02, rtol
+  0.01). Pending FP32 pairs matched exactly. Moving the group position
+  and projecting an already rotated latent changed the results. Missing
+  gates, broken continuity and changes or omissions in seven settings
+  failed. The 37/38/39 four-stream taps matched a sequential capture
+  over a six-token prefix plus three steps with synthetic residuals.
+* For OpenELM, all three KV widths matched full causal attention and
+  an independent rotate-before-append calculation on two sequences at
+  offsets 13–16. A one-token offset error changed every comparison.
+  Full and folded prefill and decode each rejected six path edits,
+  including a rotated returned key and an incorrect split port.
+
+These local CPU and meta replays exclude learned checkpoint values,
+DeepSeek FP4 kernels, full parent execution and native port runtimes.
+Neither release gains an original strict pass.

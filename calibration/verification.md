@@ -9039,3 +9039,75 @@ contributes 62,464 prefill and 7,808 decode additions. Qwen4 MoE
 contributes 20,480 prefill additions. The 90,752 source elements differ
 from 100,992 destination elements. Actual mask values remain unavailable,
 so these five rows are unknown and contribute no unconditional subtotal.
+
+### T433 results
+
+#### Independent physical positions
+
+The [CPU controls](../tests/test_generative_cohort.py) enumerate all 256
+binary masks for eight prefill positions and 16,384 masks for one new
+token after 13 cached positions. For each query enumerate the visible
+physical columns directly. Rank them by distinct synthetic scores with
+budgets of three and two more than the key count. Both builds returned
+the expected ordered indices, including every unavailable slot, and
+the expected Boolean mask. Reversing the reference ordering caused
+both checks to fail. Nonzero synthetic states also recovered the exact
+valid keys and Qwen4 groups and tails. Changing just the final cumulative
+count from two to three on a two-slot control caused an out-of-bounds
+write in both builds. This is why the conditional work stays separate.
+
+A second CPU run used the release budget of 2,048 and batches of 128
+masks. With zero queries and keys and identity values, SDPA returned
+the normalized visible columns, including all-zero padded queries.
+Changing the search to left-sided lookup while retaining all valid
+ranks changed the visible set on 1,024 of 2,048 prefill queries and
+8,192 of 16,384 decode queries. A Torch dispatch check observed
+BF16 source and destination sizes, a zero destination and in-range
+indices at every floating write for 128-channel DeepSeek keys and
+256-channel Qwen4 states. Half the source elements across the complete
+binary set were zero after masking. They still participate in the
+explicit additions.
+
+In each installation, 22 individual mutations per original T430
+DeepSeek-V3.2 graph failed at the indexer. Reverting each edit restored
+the full-model check. These CPU and meta tests establish mask behavior
+under controlled inputs. They do not establish the ranking of learned
+scores.
+
+#### Replay against T430
+
+The CLI with `--with-operator-work --with-elementwise-flops` reproduced
+the three T432 counts in both environments. The elementwise file had
+no scatter rows. The only reference conformance counter change was
+`work_unknown` from three to four as the Qwen4 scatter became visible.
+The 179-path operator audit already classified this operation as an
+arithmetic gap. That audit remained byte-identical in each build, with
+327 data-dependent Softplus sites and five conditional scatter sites.
+All 108 prefill and 71 decode paths retain partial coverage.
+
+Both public batch results were byte-identical to T430. They exited 1
+at 15/19 and 54/56, with gated Llama excluded. The [six original
+blockers](#t410-results) remain. All 2,770 layer labels passed. The
+two reader versions validated 169 reports per installation and agreed
+with Python on 137 public and paired decode profiles. All 32 reference
+reports, 69 public reports and 70 archive artifacts were unchanged.
+The 66 paired releases still have 62 matches, three conflicting index
+sizes and one dtype mismatch. All 138 native observations still have
+absent weights.
+
+Among 179 graphs per build, the Qwen3 embedding temporary directory
+changed in each. The source checkout also produced the other observed
+OLMo3 rotary ordering in both modes. Both old and fresh exports matched
+the saved seed 1 or 2 controls byte for byte. Both orderings used the
+correct full and sliding frequency sources and rejected a unit scale
+on full attention in each mode.
+
+Both builds ran on Python 3.12.9 and Torch 2.15.0, with Transformers
+5.26.0 and the clean 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Each passed 1,532 tests
+and nine generation checks. All 19 warnings matched T430 by test,
+category and normalized message. Ruff and both Pyright checks passed
+on 62 files. Both Rust builds passed rustfmt, the wasm32 check, three
+Clippy configurations, 91 CLI-feature tests, 48 pure Rust tests and
+two reader example tests. No accelerator, hosted CI, remote model
+code or published weights were used.

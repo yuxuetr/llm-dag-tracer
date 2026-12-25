@@ -2563,6 +2563,64 @@ def test_indexed_shared_prefix_in_unfolded_layers():
   assert [r["reason"] for r in rows] == ["requires_binary_attention_mask", "unverified_compaction"]
 
 
+@pytest.mark.parametrize("keys,length", [(8, 8), (14, 1)])
+def test_indexed_binary_masks_against_physical_tokens(keys, length):
+  from itertools import product
+
+  import torch
+  from transformers.masking_utils import build_selection_mask
+  from transformers.models.deepseek_v32.modeling_deepseek_v32 import (
+    prepare_indexer_keys,
+    select_indexer_tokens,
+  )
+  from transformers.models.qwen4_moe.modeling_qwen4_moe import prepare_compression_groups
+
+  masks = list(product((0, 1), repeat=keys))
+  counts = torch.nn.functional.pad(torch.tensor(masks).cumsum(1), (1, 0))
+  # Nonzero token IDs make writes from padded positions observable.
+  states = (
+    torch.arange(1, length + 1, dtype=torch.float32).view(1, length, 1).expand(len(masks), -1, -1)
+  )
+  compact = [[i + 1 for i, bit in enumerate(row[-length:]) if bit] for row in masks]
+  expected = torch.tensor([row + [0] * (length - len(row)) for row in compact])
+  assert torch.equal(prepare_indexer_keys(states, counts).squeeze(-1), expected)
+  if length == keys:
+    groups, tail = prepare_compression_groups(states, counts, 4)
+    assert torch.equal(groups.reshape(len(masks), -1), expected)
+    tails = [row[len(row) // 4 * 4 :] for row in compact]
+    assert torch.equal(
+      tail.squeeze(-1), torch.tensor([row + [0] * (4 - len(row)) for row in tails])
+    )
+
+  # Distinct, nonmonotonic scores. Enumerate physical columns without prefix searches.
+  scores = [(5 * i + 3) % keys for i in range(keys)]
+  logits = torch.tensor(scores, dtype=torch.float32).repeat(len(masks), length, 1)
+  for budget in (3, keys + 2):
+    expected_indices = []
+    expected_mask = []
+    for row in masks:
+      for q in range(keys - length, keys):
+        visible = [i for i in range(q + 1) if row[i]] if row[q] else []
+        ranked = sorted(enumerate(visible), key=lambda pair: scores[pair[0]], reverse=True)
+        selected = [i for _, i in ranked[:budget]]
+        expected_indices.append(selected + [-1] * (budget - len(selected)))
+        expected_mask.append([i in selected for i in range(keys)])
+    indices = select_indexer_tokens(logits, counts, budget)
+    assert torch.equal(indices, torch.tensor(expected_indices).reshape(len(masks), length, budget))
+    mask = build_selection_mask(indices, keys)
+    assert torch.equal(mask, torch.tensor(expected_mask).reshape(len(masks), length, keys))
+
+
+def test_indexed_nonbinary_mask_can_overflow_compaction():
+  import torch
+  from transformers.models.deepseek_v32.modeling_deepseek_v32 import prepare_indexer_keys
+
+  states = torch.ones(1, 2, 1)
+  assert torch.equal(prepare_indexer_keys(states, torch.tensor([[0, 1, 2]])), states)
+  with pytest.raises(RuntimeError, match="out of bounds"):
+    prepare_indexer_keys(states, torch.tensor([[0, 1, 3]]))
+
+
 def mamba_config(family):
   from transformers import AutoConfig
 

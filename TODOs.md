@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P183–P192](#p183--verify-indexed-attention-scores) — **9/10 tasks complete** (T434–T443).
+[P183–P192](#p183--verify-indexed-attention-scores) — **10/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
@@ -2198,9 +2198,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P192 — Qualify the architecture checks
 
-**Progress** — **0/1 engine tasks complete** (T443). **P1**
+**Progress** — **1/1 engine tasks complete** (T443). **P1**
 
-- [ ] **T443** *(TODO)* T442. Replay both builds and readers against T433 and reconcile coverage changes.
+- [x] **T443** *(DONE)* T442. Replay both builds and readers against T433 and reconcile coverage changes. — Both builds passed 1,548 tests plus nine generation checks. 69/75 strict passes, 169 documents per reader and unchanged warnings. [T443](calibration/verification.md#t443-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

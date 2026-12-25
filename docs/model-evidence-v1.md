@@ -1011,6 +1011,16 @@ exact output dtype with a native cached step. Re-export older Mamba and
 Falcon Mamba graphs with multiple output positions per decode token.
 Trimming the logits cannot undo a broadcast inside the recurrence.
 
+For standard text decode in the separate-QKV families, Phi-3, Falcon
+and GPT-2, strict replay also requires `cache_input` and `cache_output`.
+For each traced owner, the wrapper takes ordered `past_key_i` and
+`past_value_i` and returns `present_key_i` and `present_value_i`.
+Both have the trace dtype and shape [batch, KV heads, physical length,
+head width]. The verifier uses the selected source dimensions, including
+Falcon's single-head multi-query mode. A missing tensor or dynamic axis
+leaves the comparison unknown. A duplicate, wrong role, wrong dtype or
+contradictory static axis fails even exploratory replay.
+
 For DeepSeek-V3.2 text reports that include decode, strict replay also
 requires `indexed_cache` to match. The check uses the original config,
 trace dtype, batch and sequence lengths, layer representatives and all

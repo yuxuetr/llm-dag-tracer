@@ -515,6 +515,8 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         rows.extend(_causal_rows(doc, trace, location, scope, prefix))
       if decode and family == "deepseek_v32":
         rows.append(_indexed_cache_row(doc, scope, item, trace, location))
+      elif decode and (family in SEPARATE_QKV_FAMILIES or family in ("phi3", "falcon", "gpt2")):
+        rows.extend(_cache_rows(doc, scope, dimensions, item, trace, location))
   if component in ("audio", "audio_encoder", "encoder") and (
     family in ("whisper", "qwen2_audio_encoder")
     or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
@@ -870,6 +872,65 @@ def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) ->
   return rows
 
 
+def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path: str) -> list[dict]:
+  """Reconstruct the state ports from source dimensions and original layer ownership."""
+  family = cfg["model_type"]
+  heads, width = dims.get("num_key_value_heads"), dims.get("head_dim")
+  if (
+    family == "falcon" and not cfg.get("new_decoder_architecture") and cfg.get("multi_query", True)
+  ):
+    heads = 1
+  elif heads is None and family in ("phi", "llama", "gpt2", "falcon"):
+    heads = dims.get("num_attention_heads")
+  depth = dims.get("num_hidden_layers")
+  layers = item.get("layers") or []
+  folded = trace.get("folded")
+  owners = {}
+  missing = not layers or folded is None or depth is None
+  invalid = bool(layers and depth and len(layers) != depth)
+  for i, layer in enumerate(layers):
+    owner = layer.get("representative") if folded else i
+    if (
+      layer.get("index") != i
+      or layer.get("stack") != "layers"
+      or (folded is False and layer.get("representative") is not None)
+    ):
+      invalid = True
+    if owner is None:
+      missing = True
+      continue
+    kind = layer.get("type")
+    if kind is None:
+      missing = True
+    elif kind not in ("full_attention", "sliding_attention"):
+      invalid = True
+    if owners.setdefault(owner, kind) != kind:
+      invalid = True
+  if list(owners) != list(range(len(owners))):
+    invalid = True
+
+  rows = []
+  batch, past, dtype = trace.get("batch_size"), trace.get("cache_len"), trace.get("dtype")
+  source = "derived:KV heads,head_dim,batch_size,cache_len,dtype,layer ownership"
+  for side, prefix, step in (("inputs", "past_", 0), ("outputs", "present_", 1)):
+    ports = []
+    for owner, kind in owners.items():
+      length = past + step if past is not None else None
+      window = cfg.get("sliding_window")
+      if kind == "sliding_attention" and length is not None and window and window > 1:
+        length = min(length, window - 1)
+      for role in ("key", "value"):
+        ports.append((f"{prefix}{role}_{owner}", dtype, [batch, heads, length, width]))
+    tensors = [t for t in trace.get(side) or [] if t["name"].startswith(prefix)]
+    row = _ordered_ports(doc, "cache_" + side[:-1], f"{path}/{side}", tensors, ports, source)
+    if invalid:
+      row.update(status="mismatch", reason="invalid_cache_owner")
+    elif missing and (row["status"] == "match" or not owners and row["status"] == "mismatch"):
+      row.update(status="unknown", reason="missing_decode_layout")
+    rows.append(row)
+  return rows
+
+
 def _indexed_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str) -> dict:
   """Check V3.2 decode evidence even when only the portable report survives."""
   depth = cfg.get("num_hidden_layers")
@@ -942,19 +1003,22 @@ def _indexed_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
   return row
 
 
-def _speech_ports(
-  doc: dict, trace: dict, path: str, side: str, ports: list[tuple], source: str
+def _ordered_ports(
+  doc: dict, field: str, path: str, tensors: list[dict], ports: list[tuple], source: str
 ) -> dict:
   """Compare ordered wrapper arguments, retaining contradictions beside dynamic axes."""
   expected = [{"name": name, "dtype": dtype, "shape": shape} for name, dtype, shape in ports]
-  tensors = trace.get(side) or []
-  field = "speech_input" if side == "inputs" else "speech_output"
-  row = _row(doc, field, f"{path}/{side}", tensors, expected, source, "tensors")
+  row = _row(doc, field, path, tensors, expected, source, "tensors")
   if row["status"] not in ("match", "mismatch"):
     return row
   if len(tensors) > len(ports):
     return dict(row, status="mismatch", reason="unexpected_tensor")
   missing = len(tensors) < len(ports)
+  if missing:
+    supplied = {t["name"] for t in tensors}
+    ports = [port for port in ports if port[0] in supplied]
+    if len(ports) != len(tensors):
+      return dict(row, status="mismatch", reason="wrong_role")
   for tensor, (name, dtype, shape) in zip(tensors, ports):
     if tensor.get("name") != name:
       return dict(row, status="mismatch", reason="wrong_role", tensor=name)
@@ -1061,7 +1125,9 @@ def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
       ("inputs", inputs, "derived:/max_source_positions,/d_model"),
       ("outputs", outputs, "/vocab_size"),
     ):
-      row = _speech_ports(doc, trace, location, side, ports, source)
+      row = _ordered_ports(
+        doc, "speech_" + side[:-1], f"{location}/{side}", trace.get(side) or [], ports, source
+      )
       if decode and step not in (1, None):
         row.update(status="mismatch", reason="not_single_token")
       elif step is None and row["status"] == "match":
@@ -1088,13 +1154,22 @@ def _mel_rows(doc: dict, scope: dict, prefix: str, item: dict, path: str) -> lis
     batch, dtype = trace.get("batch_size"), trace.get("dtype")
     features = [("input_features", dtype, [batch, bins, frames])]
     hidden = [("last_hidden_state", dtype, [batch, length, scope.get("d_model")])]
-    entry = _speech_ports(
-      doc, trace, location, "inputs", features, f"derived:2*{prefix}/max_source_positions"
+    entry = _ordered_ports(
+      doc,
+      "speech_input",
+      path_in,
+      trace.get("inputs") or [],
+      features,
+      f"derived:2*{prefix}/max_source_positions",
     )
     if trace.get("mode") == "decode":
       entry.update(status="mismatch", reason="encoder_requires_prefill")
     rows.append(entry)
-    rows.append(_speech_ports(doc, trace, location, "outputs", hidden, source))
+    rows.append(
+      _ordered_ports(
+        doc, "speech_output", location + "/outputs", trace.get("outputs") or [], hidden, source
+      )
+    )
     inputs = trace.get("inputs", [])
     found = [j for j, t in enumerate(inputs) if t["name"] == "input_features"]
     shape = inputs[found[0]]["shape"] if len(found) == 1 else []
@@ -3805,6 +3880,8 @@ def evaluate(
       and row["field"]
       in (
         "indexed_cache",
+        "cache_input",
+        "cache_output",
         "prefill_input",
         "prefill_mask",
         "prefill_output",

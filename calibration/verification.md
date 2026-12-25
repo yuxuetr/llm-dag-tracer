@@ -9843,3 +9843,21 @@ integration or weight download is needed to reproduce the failures.
 For each change require an unmodified control, a contradiction and a
 loss of evidence. Run both builds and update this record before closing
 the task. Downstream card presentation remains external.
+
+### T451 results
+
+All 13 new cases failed on the baseline in both T450 installations.
+Each now passes 304 verifier tests, Ruff and focused Pyright. Strict
+replay accepted all 48 original standard reports. It rejected the 336
+tensor edits, each at exactly one of `cache_input` or `cache_output`.
+The 48 mask controls still failed only at `decode_mask`. The 48
+equal-total transfers still passed at this stage.
+
+Independent official meta models and exported graphs agreed at batch
+two, history seven and one new token. Qwen3-8B used eight KV heads
+of width 128 over 36 layers. Falcon-7B used one of width 64 over
+32 layers. GPT2-XL used 25 of width 64 over 48 layers. Both builds
+matched every past and present state with `check_cache_step`. The
+temporary source environment lost its path files at midnight. Restored
+its local Python paths and checked the same 5.28.0.dev0 checkout
+at `810061e9e7a4` before repeating the checks.

@@ -1475,8 +1475,8 @@ def test_declaration_replay_rejects_wrong_or_lost_field(pair):
 
   raw, doc = pair
   counts = check_declarations(raw, doc)
-  assert counts["mutations"] == counts["match"] == 17
-  assert counts["loss_mutations"] == 15
+  assert counts["mutations"] == counts["match"] == 19
+  assert counts["loss_mutations"] == 17
   assert counts["loss_ineligible"] == 2
   assert counts["unknown"] == 4
   doc["components"][0]["architecture"]["vocab_size"] += 1
@@ -1938,6 +1938,9 @@ def test_storage_mismatch_preserves_declarations_and_mode_overrides(pair, declar
   item = doc["components"][0]
   item["parameters"]["unique"] = 2
   item["traces"][0]["dtype"] = "float32"
+  for tensor in item["traces"][0]["inputs"] + item["traces"][0]["outputs"]:
+    if tensor["name"].startswith(("past_", "present_")):
+      tensor["dtype"] = "float32"
   add_causal_prompt(pair)["dtype"] = "bfloat16"
   header = b'{"w":{"shape":[2],"dtype":"F32","data_offsets":[0,8]}}'
   lock = {
@@ -2444,6 +2447,94 @@ def test_decode_context_contract(pair, index, role, edit):
   assert check()["failures"] == ["field:" + field]
 
 
+@pytest.mark.parametrize(
+  "side,index,edit",
+  [
+    ("inputs", 3, {"shape": [1, 9, 13, 128]}),
+    ("inputs", 4, {"shape": [1, 8, 12, 128]}),
+    ("inputs", 4, {"dtype": "int64"}),
+    ("inputs", 3, {"name": "past_key_999"}),
+    ("outputs", 1, {"shape": [1, 8, -1, 129]}),
+    ("outputs", 2, {"shape": [1, 8, 15, 128]}),
+    ("outputs", 1, {"dtype": "float16"}),
+    ("outputs", 2, {"shape": [2, 8, 14, 128]}),
+    ("outputs", 2, {"shape": [8, 14, 128]}),
+  ],
+)
+def test_cache_port_replay_is_independent_of_reported_kind(pair, side, index, edit):
+  cfg, doc = pair
+  trace = doc["components"][0]["traces"][0]
+  ports = trace[side]
+  field = "cache_" + side[:-1]
+
+  def check(strict=True):
+    result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+    return verify.evaluate(result, strict=strict, fields=("hidden_size",))
+
+  assert check()["passed"]
+  original = ports[index]
+  ports[index] = {**original, **edit}
+  assert check(False)["failures"] == ["field:" + field]
+  trace["cache"]["cache_kind"] = "hybrid"
+  assert fields(pair)[field]["status"] == "mismatch"
+  trace["cache"]["cache_kind"] = "standard_kv"
+  ports.pop(index)
+  assert check(False)["passed"]
+  assert check()["failures"] == ["field:" + field]
+  ports.insert(index, original)
+  original["shape"][2] = -1
+  assert check(False)["passed"]
+  assert check()["failures"] == ["field:" + field]
+
+
+def test_cache_port_layout_and_evidence(pair):
+  _, doc = pair
+  item = doc["components"][0]
+  trace = item["traces"][0]
+  ports = trace["inputs"]
+  ports[-2:] = reversed(ports[-2:])
+  assert fields(pair)["cache_input"]["status"] == "mismatch"
+  ports[-2:] = reversed(ports[-2:])
+  ports.append(ports[-1])
+  assert fields(pair)["cache_input"]["status"] == "mismatch"
+  ports.pop()
+  layer = item["layers"][-1]
+  layer["representative"] = 2
+  assert fields(pair)["cache_output"]["status"] == "mismatch"
+  layer["representative"] = None
+  assert fields(pair)["cache_output"]["status"] == "unknown"
+  layer["representative"] = 0
+  trace["folded"] = False
+  assert fields(pair)["cache_input"]["status"] == "mismatch"
+  trace["folded"] = True
+  doc["evidence"]["/components/0/traces/0/inputs"] = {"state": "unknown"}
+  assert fields(pair)["cache_input"]["status"] == "unknown"
+  assert fields(pair)["cache_output"]["status"] == "match"
+
+
+@pytest.mark.parametrize("family,heads", [("phi", 32), ("falcon", 1), ("qwen3", 8)])
+def test_unfolded_standard_cache_uses_original_config(pair, family, heads):
+  cfg, doc = pair
+  cfg.update(model_type=family, num_hidden_layers=2)
+  if family != "qwen3":
+    del cfg["num_key_value_heads"]
+  if family == "falcon":
+    cfg.update(multi_query=True, new_decoder_architecture=False)
+  item = doc["components"][0]
+  item["layers"] = [{"stack": "layers", "index": i, "type": "full_attention"} for i in range(2)]
+  trace = item["traces"][0]
+  trace.update(folded=False, cache_len=0, batch_size=2)
+  for side, length in (("inputs", 0), ("outputs", 1)):
+    slots = trace[side]
+    for p in slots[-2:]:
+      p["shape"] = [2, heads, length, 128]
+    slots.extend([{**p, "name": p["name"][:-1] + "1"} for p in slots[-2:]])
+    field = "cache_" + side[:-1]
+    assert fields(pair)[field]["status"] == "match"
+    slots[-1]["shape"] = [2, heads + 1, length, 128]
+    assert fields(pair)[field]["status"] == "mismatch"
+
+
 def test_decode_context_history_order_and_rwkv(pair):
   cfg, doc = pair
   trace = doc["components"][0]["traces"][0]
@@ -2733,7 +2824,7 @@ def test_distinct_coverage(pair):
   planned = {result["model_id"], "not/run"}
   counts = verify.coverage([result], planned)
   assert counts["models"] == {"compared": 1, "planned": 2}
-  assert counts["fields"]["applicable"] == 22
+  assert counts["fields"]["applicable"] == 24
   assert counts["fields"]["compared"] < counts["fields"]["applicable"]
   assert counts["sources"] == {"config": 1, "pinned": 0, "captured": 0, "checkpoint": 0}
   result["rows"] *= 100

@@ -129,6 +129,9 @@ def expected_fields(family: str, component: str) -> set[str]:
 
 def causal_shape(item: dict, field: str) -> list[int]:
   mode, role = field.split("_")
+  if mode == "cache":
+    trace = next(t for t in item["traces"] if t["mode"] == "decode")
+    return trace[role + "s"][-1]["shape"]
   trace = next(t for t in item["traces"] if t["mode"] == mode)
   key = "outputs" if role == "output" else "inputs"
   index = {"mask": 1, "position": 2}.get(role, 0)
@@ -167,6 +170,8 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
         expected.update(("prefill_input", "prefill_mask", "prefill_output"))
       if "decode" in modes:
         expected.update(("decode_input", "decode_mask", "decode_position", "decode_output"))
+        if config["model_type"] == "qwen3":
+          expected.update(("cache_input", "cache_output"))
     rows = compare_config(config, doc, component["id"])
     declared = Counter(r["field"] for r in rows if r["expected"] is not None)
     assert declared == Counter(expected), (expected - declared.keys(), declared - Counter(expected))
@@ -179,7 +184,7 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       candidate = deepcopy(doc)
       item = candidate["components"][i]
       field = row["field"]
-      port = field.startswith(("prefill_", "decode_"))
+      port = field.startswith(("prefill_", "decode_", "cache_"))
       if port:
         causal_shape(item, field)[1] += 1
       elif field == "layer_types":

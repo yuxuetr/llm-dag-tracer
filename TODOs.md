@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **1/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **2/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -1967,9 +1967,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P157 — Diagnose the SmolLM storage conflict
 
-**Progress** — **0/1 engine tasks complete** (T408). **P0**
+**Progress** — **1/1 engine tasks complete** (T408). **P0**
 
-- [ ] **T408** *(TODO)* T407. Check the SmolLM-135M dtype declaration, framework parameters and stored tensor layout independently. Test the discrepancy and its strict verdict.
+- [x] **T408** *(DONE)* T407. Check the SmolLM-135M dtype declaration, framework parameters and stored tensor layout independently. Test the discrepancy and its strict verdict. — Both builds isolated 272 BF16 versus FP32 discrepancies totaling 538,060,032 stored bytes. The strict failure remains. Each passed 552 tests. [T408](calibration/verification.md#t408-results).
 
 ## P158 — Recheck missing scalar comparisons
 

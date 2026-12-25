@@ -119,6 +119,8 @@ def expected_fields(family: str, component: str) -> set[str]:
     dense.add("rope_scaling")
   if family == "qwen2_5_vl":
     dense.remove("model_type")
+  if family == "qwen3":
+    dense.update(("decode_input", "decode_output"))
   if family == "qwen4_moe":
     dense.remove("intermediate_size")
     dense.update(("num_experts", "num_experts_per_tok", "layer_types"))
@@ -143,7 +145,11 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       candidate = deepcopy(doc)
       item = candidate["components"][i]
       field = row["field"]
-      if field == "layer_types":
+      if field in ("decode_input", "decode_output"):
+        trace = next(t for t in item["traces"] if t["mode"] == "decode")
+        key = "inputs" if field == "decode_input" else "outputs"
+        trace[key][0]["shape"][1] = 14
+      elif field == "layer_types":
         item["layers"][0]["type"] = "wrong"
       elif field == "rope_scaling":
         # Change a declared member, leaving additional framework defaults alone.
@@ -166,12 +172,17 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       missing = deepcopy(doc)
       item = missing["components"][i]
       path = row["pointer"]
-      if field == "layer_types":
+      if field in ("decode_input", "decode_output"):
+        trace = next(t for t in item["traces"] if t["mode"] == "decode")
+        key = "inputs" if field == "decode_input" else "outputs"
+        trace[key][0]["shape"][1] = -1
+      elif field == "layer_types":
         item["layers"][0]["type"] = None
         path += "/0/type"
       else:
         item["architecture"][field] = None
-      missing["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
+      if field not in ("decode_input", "decode_output"):
+        missing["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
       if binary:
         subprocess.run(
           [binary, "evidence", "validate", "-"],

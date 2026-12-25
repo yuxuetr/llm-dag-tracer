@@ -489,15 +489,74 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         row.update(status="unknown", reason="missing_layer_type")
   rows.append(row)
   rows.extend(_rope_rows(doc, scope, prefix, architecture, path + "/architecture"))
-  if component == "text" and family == "deepseek_v32":
+  if component == "text":
+    primary = (scope.get("architectures") or [""])[0]
+    causal = any(
+      isinstance(cls, str) and cls.endswith("ForCausalLM")
+      for cls in (primary, item.get("resolved_class"))
+    )
     for i, trace in enumerate(item.get("traces", [])):
-      if trace["mode"] == "decode":
-        rows.append(_indexed_cache_row(doc, scope, item, trace, f"{path}/traces/{i}"))
+      if trace["mode"] != "decode":
+        continue
+      location = f"{path}/traces/{i}"
+      if causal:
+        rows.extend(_decode_rows(doc, trace, location, scope.get("vocab_size"), prefix))
+      if family == "deepseek_v32":
+        rows.append(_indexed_cache_row(doc, scope, item, trace, location))
   if component in ("audio", "audio_encoder", "encoder") and (
     family in ("whisper", "qwen2_audio_encoder")
     or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
   ):
     rows.extend(_mel_rows(doc, scope, prefix, item, path))
+  return rows
+
+
+def _decode_rows(doc: dict, trace: dict, path: str, vocab: int | None, prefix: str) -> list[dict]:
+  """A cached causal step must consume and predict exactly one position per sequence."""
+  batch = trace.get("batch_size")
+  rows = []
+  for key, field, name, shape, source in (
+    ("inputs", "decode_input", "input_ids", [batch, 1], "derived:single_token"),
+    ("outputs", "decode_output", "logits", [batch, 1, vocab], f"{prefix}/vocab_size"),
+  ):
+    tensors = trace.get(key) or []
+    matches = [t for t in tensors if t["name"] == name]
+    tensor = matches[0] if matches else {}
+    observed = tensor.get("shape")
+    row = _row(
+      doc,
+      field,
+      f"{path}/{key}",
+      observed,
+      shape if None not in shape else None,
+      source,
+      "shape",
+    )
+    # Some causal heads promote reduced-precision activations to FP32.
+    allowed = ("int64",) if key == "inputs" else ("float16", "bfloat16", "float32", "float64")
+    if trace.get("seq_len") not in (1, None):
+      row.update(status="mismatch", reason="not_single_token")
+    elif len(matches) > 1 or (matches and tensors[0]["name"] != name):
+      row.update(status="mismatch", reason="invalid_primary_tensor")
+    elif (
+      not matches and key == "outputs" and any(t["name"] == "last_hidden_state" for t in tensors)
+    ):
+      row.update(status="mismatch", reason="wrong_output_role")
+    elif matches and tensor.get("dtype") not in allowed:
+      row.update(status="mismatch", reason="wrong_dtype")
+    elif observed is not None and (
+      len(observed) != len(shape)
+      or any(
+        want is not None and got not in (want, -1)
+        for got, want in zip(observed, shape, strict=True)
+      )
+    ):
+      row.update(status="mismatch", reason="wrong_shape")
+    elif row["status"] == "mismatch" and observed and -1 in observed:
+      row.update(status="unknown", reason="dynamic_axis")
+    elif row["status"] == "match" and trace.get("seq_len") is None:
+      row.update(status="unknown", reason="missing_step_length")
+    rows.append(row)
   return rows
 
 
@@ -2610,8 +2669,12 @@ def evaluate(
     statuses.setdefault(row["field"], set()).add(row["status"])
     if row["status"] in {"mismatch", "conflict"}:
       failures.add("field:" + row["field"])
-    if strict and row["field"] == "indexed_cache" and row["status"] != "match":
-      failures.add("field:indexed_cache")
+    if (
+      strict
+      and row["field"] in ("indexed_cache", "decode_input", "decode_output")
+      and row["status"] != "match"
+    ):
+      failures.add("field:" + row["field"])
   if result.get("task") and result["task"]["status"] != "match":
     failures.add("task:" + result["task"]["requested"])
   if (result.get("multimodal") or {}).get("status") == "mismatch":

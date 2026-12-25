@@ -872,6 +872,15 @@ for complete native coverage on every selected trace or `inventory` for the
 separately pinned `--header` check. The example has no checkpoint or revision.
 It must fail either checkpoint requirement.
 
+For causal text decode, strict replay checks `decode_input` and
+`decode_output`. The first tensors must be unique int64 `input_ids`
+of shape [batch, 1] and floating `logits` of shape [batch, 1, vocab_size].
+The vocabulary comes from the source configuration. A symbolic dimension
+leaves that comparison unknown. The public cohort also compares the
+exact output dtype with a native cached step. Re-export older Mamba and
+Falcon Mamba graphs with multiple output positions per decode token.
+Trimming the logits cannot undo a broadcast inside the recurrence.
+
 For DeepSeek-V3.2 text reports that include decode, strict replay also
 requires `indexed_cache` to match. The check uses the original config,
 trace dtype, batch and sequence lengths, layer representatives and all

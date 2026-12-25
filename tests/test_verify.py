@@ -981,8 +981,8 @@ def test_declaration_replay_rejects_wrong_or_lost_field(pair):
 
   raw, doc = pair
   counts = check_declarations(raw, doc)
-  assert counts["mutations"] == counts["match"] == 13
-  assert counts["loss_mutations"] == 11
+  assert counts["mutations"] == counts["match"] == 15
+  assert counts["loss_mutations"] == 13
   assert counts["loss_ineligible"] == 2
   assert counts["unknown"] == 4
   doc["components"][0]["architecture"]["vocab_size"] += 1
@@ -1428,6 +1428,56 @@ def test_indexed_cache_report_requires_the_original_history(folded):
   assert check()["passed"]
 
 
+@pytest.mark.parametrize(
+  "key,edit",
+  [
+    ("outputs", {"shape": [1, 14, 151936]}),
+    ("outputs", {"shape": [2, 1, 151936]}),
+    ("outputs", {"shape": [1, 1, 151935]}),
+    ("outputs", {"dtype": "int64"}),
+    ("outputs", {"name": "last_hidden_state"}),
+    ("inputs", {"shape": [1, 14]}),
+    ("inputs", {"dtype": "float32"}),
+  ],
+)
+def test_decode_output_contract(pair, key, edit):
+  cfg, doc = pair
+  raw = json.dumps(cfg).encode()
+  item = doc["components"][0]
+  trace = item["traces"][0]
+
+  def check(strict=True):
+    return verify.evaluate(verify.verify_sources(raw, doc, "text"), strict=strict)
+
+  trace["outputs"][0]["dtype"] = "float32"  # A reduced-precision model can promote logits.
+  assert check()["passed"]
+  tensor = trace[key][0]
+  trace[key][0] = {**tensor, **edit}
+  assert not check()["passed"]
+  trace[key][0] = tensor
+  trace[key].append(tensor.copy())
+  assert not check()["passed"]
+  trace[key].pop()
+  trace[key].pop(0)
+  assert not check()["passed"]
+  assert check(False)["passed"]
+
+
+def test_decode_output_requires_one_step_and_known_evidence(pair):
+  cfg, doc = pair
+  trace = doc["components"][0]["traces"][0]
+  trace["seq_len"] = 14
+  trace["inputs"][0]["shape"][1] = 14
+  trace["outputs"][0]["shape"][1] = 14
+  assert fields(pair)["decode_output"]["status"] == "mismatch"
+  trace["seq_len"] = trace["inputs"][0]["shape"][1] = trace["outputs"][0]["shape"][1] = 1
+  doc["evidence"]["/components/0/traces/0/outputs"] = {"state": "unknown"}
+  assert fields(pair)["decode_output"]["status"] == "unknown"
+  assert not verify.evaluate(
+    verify.verify_sources(json.dumps(cfg).encode(), doc, "text"), strict=True
+  )["passed"]
+
+
 def test_required_trace_and_fields(pair):
   cfg, doc = pair
   raw = json.dumps(cfg).encode()
@@ -1451,7 +1501,8 @@ def test_complete_modes_require_consistent_checkpoint_identity(pair):
   doc["identity"]["source_revision"] = "a" * 40
   traces = doc["components"][0]["traces"]
   weights = {"status": "complete", "header_sha256": "b" * 64, "all_shards_parsed": True}
-  traces[:] = [{"mode": m, "weights": weights.copy()} for m in ("prefill", "decode")]
+  traces[0]["weights"] = weights.copy()
+  traces.append({"mode": "prefill", "weights": weights.copy()})
 
   def check():
     report = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
@@ -1695,8 +1746,8 @@ def test_distinct_coverage(pair):
   planned = {result["model_id"], "not/run"}
   counts = verify.coverage([result], planned)
   assert counts["models"] == {"compared": 1, "planned": 2}
-  assert counts["fields"]["applicable"] == 18
-  assert counts["fields"]["compared"] < 18
+  assert counts["fields"]["applicable"] == 20
+  assert counts["fields"]["compared"] < 20
   assert counts["sources"] == {"config": 1, "pinned": 0, "captured": 0, "checkpoint": 0}
   result["rows"] *= 100
   assert verify.coverage([result, result], planned) == counts

@@ -202,6 +202,13 @@ def test_decode_check_preserves_the_full_inventory_between_mutations():
   assert before
   check_cache_step(model, graph)
   assert [(id(b), b.nbytes) for b in model.buffers()] == before
+  graph.outputs[0].shape[1] = 6
+  with pytest.raises(ValueError, match="logits"):
+    check_cache_step(model, graph)
+  graph.outputs[0].shape[1] = 1
+  graph.outputs[0].dtype = "float32"
+  with pytest.raises(ValueError, match="logits"):
+    check_cache_step(model, graph)
 
 
 @pytest.mark.parametrize("tied", [True, False])

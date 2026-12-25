@@ -6765,3 +6765,22 @@ histories of 5 and 13, [2, 1, 32] mixer projection inputs and [2, 1, 128]
 logits. Recorded matrix work and cache summaries stayed constant between
 lengths. Both installations passed 11 focused cases, Ruff and focused
 Pyright.
+
+### T387 results
+
+Nine new checks failed on both builds before this change. The
+[portable comparison](../docs/model-evidence-v1.md#strict-and-exploratory-replay)
+checks the declared or resolved causal class and the original vocabulary.
+The full-model cohort also checks the actual native dtype, including
+FP32 promotion. The independent Qwen3 controls now challenge 15 fields,
+including two trace checks. Unknown dimensions failed as mismatches
+until a separate symbolic-axis case was added.
+
+Replayed the P134 public reports in each installation. Exactly the
+five affected reports failed with `field:decode_output`. For each of
+the other 64, independently duplicate the primary input or output,
+set its length to 14, change dtype to int8, remove it or use a symbolic
+length. Strict replay rejected 640 edits per build. The two builds
+passed 250 tests, the Qwen3 loss checks with Rust validation, Ruff
+and focused Pyright. The fixed 17-field configuration audit retains
+its original denominator.

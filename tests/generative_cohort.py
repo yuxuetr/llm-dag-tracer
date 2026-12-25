@@ -479,6 +479,19 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
     compare(initial, "past_", graph.inputs)
     kwargs = {"state": initial.state} if hasattr(initial, "state") else {"cache": initial.cache}
     step = model(input_ids=ids[:, :1], use_cache=True, **kwargs)
+    if graph.trace.seq_len != 1 or list(step.logits.shape[:2]) != [batch, 1]:
+      raise ValueError("expected a single decode step")
+    for name, specs, reference in (
+      ("input_ids", graph.inputs, ids[:, :1]),
+      ("logits", graph.outputs, step.logits),
+    ):
+      if (
+        sum(t.name == name for t in specs) != 1
+        or specs[0].name != name
+        or specs[0].shape != list(reference.shape)
+        or specs[0].dtype != str(reference.dtype).split(".")[-1]
+      ):
+        raise ValueError(f"wrong decode {name}")
     compare(step, "present_", graph.outputs)
   if fixed != summary.fixed_state_bytes:
     raise ValueError("wrong fixed_state_bytes")

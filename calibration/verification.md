@@ -7507,3 +7507,39 @@ Meta tracing cannot establish its stored values.
 With the T403 builds, `python -m pytest -q tests/test_openelm.py
 tests/test_semantics.py` passed 128 tests each. Ruff and focused
 Pyright passed. This remains a local path with no original task promotion.
+
+### T405 results
+
+Probed `model.safetensors` at 20 [public revisions](../tests/fixtures/generative-expansion.json).
+For each of 15 successful requests, both byte ranges returned 206
+and the same total length. Saved only the exact config and eight-byte
+prefix plus JSON header. Compare the [header pins](../tests/fixtures/headers/pins.json)
+with `https://huggingface.co/<repo>/resolve/<revision>/model.safetensors`.
+The prefix, header length and contiguous offsets account for every byte
+of the remote length. The two Granite 3.1 releases (2B and 8B), Mamba
+1.4B and 2.8B and Qwen3-1.7B returned 404 at this single-file path.
+That observation does not exclude sharded files.
+
+The uncast official meta models matched 3,842 stored tensors across
+14 releases, accounting for 38,220,854,144 bytes. This includes all
+three LFM2 releases. The [2.6B snapshot](https://huggingface.co/LiquidAI/LFM2-2.6B/tree/36ed799f7024ef169ba92ffe184821835e15cc66)
+has 266 tensors and 2,569,272,320 unique parameters. Two cases deserve
+separate interpretation.
+
+* [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B/tree/c1899de289a04d12100db370d81485cdf75e47ca)
+  stores both the embedding and output table. The official model ties
+  the objects. Its 596,049,920 unique parameters correspond to 751,632,384
+  stored BF16 elements. Dropping the logical alias adds 155,582,464
+  false unique parameters. Values cannot be compared from headers.
+* [SmolLM-135M](https://huggingface.co/HuggingFaceTB/SmolLM-135M/tree/1d461723eec654e65efdc40cf49301c89c0c92f4)
+  declares BF16. The uncast meta model has 134,515,008 parameters.
+  All 272 names and shapes agree, but every header entry is FP32.
+  Preserve 538,060,032 observed bytes and a dtype mismatch, withhold
+  the matched inventory and do not cast the model to force agreement.
+
+All 16 new [tests](../tests/test_sharded_headers.py) initially stopped at
+the missing shard map. Both builds passed 192 tests across the header,
+Phi, xLSTM and visual parent suites. Rechecked the 16 new cases after a
+type correction. Truncated, extended, missing and changed headers, wrong
+revision or remote length, transposed and omitted tensors all failed as
+expected. Ruff and focused Pyright passed.

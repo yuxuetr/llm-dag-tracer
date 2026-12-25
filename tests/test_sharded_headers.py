@@ -1,4 +1,4 @@
-"""Offline replay of the P96 config, index and raw length-prefixed header pairs."""
+"""Offline replay of config and length-prefixed headers with or without an index."""
 
 import hashlib
 import json
@@ -12,7 +12,7 @@ from generative_cohort import load_pins
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from llm_dag_tracer import verify
-from llm_dag_tracer.repo_probe import read_indexed_safetensors
+from llm_dag_tracer.repo_probe import read_indexed_safetensors, read_local_safetensors_header
 
 HEADERS = Path(__file__).parent / "fixtures/headers"
 QWEN = "Qwen/Qwen3-30B-A3B"
@@ -25,6 +25,89 @@ NEMOTRON = "nvidia/NVIDIA-Nemotron-Nano-9B-v2"
 PAIRED = (QWEN, BAMBA, DENSE, MLA, GRANITE, FALCON, NEMOTRON)
 OCR = "deepseek-ai/DeepSeek-OCR"
 
+SMOL = "HuggingFaceTB/SmolLM-135M"
+QWEN3 = "Qwen/Qwen3-0.6B"
+SINGLE = (
+  "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "HuggingFaceTB/SmolLM2-360M",
+  "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+  "LiquidAI/LFM2-350M",
+  "LiquidAI/LFM2-1.2B",
+  "LiquidAI/LFM2-2.6B",
+  "Qwen/Qwen2.5-1.5B-Instruct",
+  QWEN3,
+  "allenai/OLMo-1B-hf",
+  "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+  "microsoft/phi-1_5",
+  "state-spaces/mamba-370m-hf",
+  "state-spaces/mamba-790m-hf",
+  "tiiuae/Falcon3-1B-Base",
+)
+
+
+@pytest.mark.parametrize("repo", (*SINGLE, SMOL))
+def test_single_inventory(tmp_path, repo):
+  _, path, lock = unpack_pair(tmp_path, repo)
+  model, tensors = full_inventory(path, repo)
+  spec = lock["header"]
+  spec["tensors"] = tensors
+  header = paired_header(path, lock)
+  assert isinstance(header, bytes) and "shards" not in spec
+  report = verify._pinned_inventory(header, lock, "text")
+  assert report["storage_bytes"] + len(header) + 8 == spec["file_size"]
+  unique = sum(p.numel() for p in model.parameters())
+  if repo == SMOL:
+    assert report["issues"] == {name: ["dtype"] for name in tensors}
+    assert report["unique_params"] is None and report["matched"] == 0
+    assert report["storage_bytes"] == 4 * unique
+    assert {row["dtype"] for row in report["dtype_breakdown"]} == {"float32"}
+    return
+  assert report["issues"] == {} and report["unique_params"] == unique
+  assert report["matched"] == len(tensors)
+  stored = sum(p.nbytes for p in model.parameters())
+  if repo == QWEN3:
+    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert len(tensors) == 311 and unique == 596_049_920
+    stored += model.lm_head.weight.nbytes
+    untied = dict(lock, header=dict(spec, aliases={}))
+    assert (
+      verify._pinned_inventory(header, untied, "text")["unique_params"] == unique + 151936 * 1024
+    )
+  assert report["storage_bytes"] == stored
+  key = next(
+    name
+    for name, (shape, _) in tensors.items()
+    if len(shape) == 2
+    and shape[0] != shape[1]
+    and name not in {"model.embed_tokens.weight", "lm_head.weight"}
+  )
+  tensors[key][0].reverse()
+  assert verify._pinned_inventory(header, lock, "text")["issues"] == {key: ["shape"]}
+  del tensors[key]
+  assert verify._pinned_inventory(header, lock, "text")["issues"] == {key: ["unexpected"]}
+
+
+def test_single_inventory_binding(tmp_path):
+  _, path, lock = unpack_pair(tmp_path, QWEN3)
+  _, lock["header"]["tensors"] = full_inventory(path, QWEN3)
+  header = paired_header(path, lock)
+  with pytest.raises(ValueError, match="revision"):
+    verify._pinned_inventory(header, dict(lock, revision="a" * 40), "text")
+  spec = lock["header"]
+  with pytest.raises(ValueError, match="size"):
+    paired_header(path, dict(lock, header=dict(spec, file_size=spec["file_size"] + 1)))
+  original = path.read_bytes()
+  for change in (original[:-1], original + b"x", bytes(8) + original[8:]):
+    path.write_bytes(change)
+    with pytest.raises(ValueError, match="length"):
+      paired_header(path, lock)
+  path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+  with pytest.raises(ValueError, match="digest"):
+    paired_header(path, lock)
+  path.unlink()
+  with pytest.raises(FileNotFoundError):
+    paired_header(path, lock)
+
 
 def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
   pins = load_pins() + load_pins(expansion=True)
@@ -36,10 +119,6 @@ def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
     archive.extractall(root, filter="data")
   raw = (root / "config.json").read_bytes()
   assert hashlib.sha256(raw).hexdigest() == pin["sha256"]
-  for name in header["shards"]:
-    path = root / name
-    with path.open("rb") as file:
-      assert path.stat().st_size == 8 + int.from_bytes(file.read(8), "little")
   lock = {
     "model_id": repo,
     "revision": pin["revision"],
@@ -48,13 +127,40 @@ def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
       "component": "text",
       "revision": header["revision"],
       "sha256": header["sha256"],
-      "shards": {
-        name: {"revision": header["revision"], "sha256": digest}
-        for name, digest in header["shards"].items()
-      },
     },
   }
+  if repo in SINGLE or repo == SMOL:
+    assert set(header) == {"revision", "sha256", "file_size"}
+    assert {p.name for p in root.iterdir()} == {"config.json", "model.safetensors"}
+    lock["header"]["file_size"] = header["file_size"]
+    # Both names have physical storage here, but the official model ties their objects.
+    if repo == QWEN3:
+      lock["header"]["aliases"] = {"lm_head.weight": "model.embed_tokens.weight"}
+    return raw, root / "model.safetensors", lock
+  for name in header["shards"]:
+    path = root / name
+    with path.open("rb") as file:
+      assert path.stat().st_size == 8 + int.from_bytes(file.read(8), "little")
+  lock["header"]["shards"] = {
+    name: {"revision": header["revision"], "sha256": digest}
+    for name, digest in header["shards"].items()
+  }
   return raw, root / "model.safetensors.index.json", lock
+
+
+def paired_header(path: Path, lock: dict) -> bytes | Path:
+  """The verifier takes an index path or just the pinned JSON of a single file."""
+  spec = lock["header"]
+  if "shards" in spec:
+    return path
+  tensors, _ = read_local_safetensors_header(path, sha256=spec["sha256"])
+  with path.open("rb") as stream:
+    length = int.from_bytes(stream.read(8), "little")
+    if path.stat().st_size != 8 + length:
+      raise ValueError("archive exceeds header length")
+    if spec["file_size"] != 8 + length + sum(t.nbytes for t in tensors.values()):
+      raise ValueError("release file size mismatch")
+    return stream.read(length)
 
 
 def full_inventory(index: Path, repo: str):
@@ -63,6 +169,16 @@ def full_inventory(index: Path, repo: str):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()
   assert all(p.is_meta for p in model.parameters())
+  if repo in SINGLE or repo == SMOL:
+    assert cfg.architectures == [type(model).__name__]
+    tied = model.get_input_embeddings().weight is model.get_output_embeddings().weight
+    assert tied == cfg.tie_word_embeddings
+    if repo == QWEN3:
+      assert tied
+    return model, {
+      name: [list(p.shape), str(p.dtype).removeprefix("torch.")]
+      for name, p in model.named_parameters(remove_duplicate=repo != QWEN3)
+    }
   if repo == QWEN:
     return model, verify.qwen3_moe_inventory(model)
   if repo == MLA:

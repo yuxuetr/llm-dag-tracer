@@ -175,8 +175,8 @@ def test_paired_replays_cover_all_pinned_public_passes():
   assert DOTS in pinned and DOTS not in eligible
   assert "rednote-hilab/dots.llm1.base" not in pinned
   assert eligible.intersection(pinned) == {*PAIRED, SMOL}
-  assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 61
-  assert len(eligible - pinned.keys()) == 7
+  assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 62
+  assert len(eligible - pinned.keys()) == 6
 
 
 @pytest.mark.parametrize("expansion,count", [(False, 15), (True, 54)])

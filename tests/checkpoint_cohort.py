@@ -112,6 +112,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     "qwen2_moe",
     "olmoe",
     "qwen3_moe",
+    "qwen3_next",
     "bamba",
     "granitemoe",
     "granitemoehybrid",
@@ -128,6 +129,8 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
   totals = Counter()
   inactive = 0
   for name, tensor in tensors.items():
+    if config["model_type"] == "qwen3_next" and name.startswith("mtp."):
+      continue
     size = math.prod(tensor.shape)
     if name == "lm_head.weight":
       if config["tie_word_embeddings"]:
@@ -184,7 +187,9 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       or name.endswith((".mixer.up_proj.weight", ".mixer.down_proj.weight"))
     ):
       role = "dense_ffn"
-    elif any(path in name for path in (".self_attn.", ".mamba.", ".mixer.", ".conv.")):
+    elif any(
+      path in name for path in (".self_attn.", ".linear_attn.", ".mamba.", ".mixer.", ".conv.")
+    ):
       role = "attention_or_ssm"
     else:
       raise ValueError(f"unknown storage role for {name}")
@@ -253,6 +258,7 @@ def reconcile_layout(
     "qwen2_moe",
     "olmoe",
     "qwen3_moe",
+    "qwen3_next",
     "deepseek_v2",
     "dots1",
     "lfm2_moe",
@@ -261,14 +267,22 @@ def reconcile_layout(
     converted = verify.stacked_expert_layout(graph, config, archive.tensors)
   if converted.get("buffer_bytes", 0) != inventory.get("buffer_bytes", 0):
     raise ValueError("stored buffers disagree with the full inventory")
-  direct_bytes = sum(v.nbytes for k, v in archive.tensors.items() if ".experts." not in k)
+  mtp = converted.pop("mtp", {})
+  if mtp != inventory.get("mtp", {}):
+    raise ValueError("MTP storage disagrees with the full inventory")
+  direct_bytes = sum(
+    v.nbytes
+    for k, v in archive.tensors.items()
+    if ".experts." not in k and not (mtp and k.startswith("mtp."))
+  )
   if (
     coverage["unverified_layout"] != converted.get("banks", 0)
     or coverage["verified"] + converted.get("banks", 0) != coverage["expected"]
     or coverage["verified"] - omitted + converted.get("matrices", 0) + converted.get("buffers", 0)
-    != inventory["matched"]
+    != inventory["matched"] - mtp.get("tensors", 0)
     or coverage["verified_params"] + converted.get("elements", 0) != inventory["unique_params"]
-    or direct_bytes + converted.get("storage_bytes", 0) != inventory["storage_bytes"]
+    or direct_bytes + converted.get("storage_bytes", 0) + mtp.get("storage_bytes", 0)
+    != inventory["storage_bytes"]
   ):
     raise ValueError("direct and converted layouts disagree with the full inventory")
   _check_storage_counts(graph, config, archive.tensors)

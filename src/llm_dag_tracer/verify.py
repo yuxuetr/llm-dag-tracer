@@ -2110,11 +2110,75 @@ def _dots1_projections(graph: GraphIR, config: dict, tensors: dict, layout: dict
     raise ValueError(f"unexpected Dots1 projection {min(remaining)}")
 
 
+def _qwen3_next_layout(graph: GraphIR, cfg: dict, tensors: dict) -> dict:
+  """Bind the hybrid decoder and independent predictor to disjoint storage."""
+  decoder = {}
+  predictor = {}
+  for name, t in tensors.items():
+    if name.startswith("mtp."):
+      if t.nbytes != tensor_bytes(t.shape, t.dtype):
+        raise ValueError(f"invalid MTP byte span {name}")
+      predictor[name] = (t.shape, t.dtype)
+    else:
+      decoder[name] = t
+  layout = _expert_layout(graph, cfg, decoder, "Qwen3NextForCausalLM", "num_experts", 0)
+  _, schedule = _declared_schedule(cfg)
+  if (
+    not schedule
+    or schedule != graph.model.layer_types
+    or len(schedule) != layout["layers"]
+    or set(schedule) - {"linear_attention", "full_attention"}
+    or any(
+      group.archetype != schedule[i] + "|moe"
+      for group in graph.layer_folding.mappings
+      for i in group.original_layer_indices
+    )
+    or type(cfg.get("decoder_sparse_step")) is not int
+    or cfg["decoder_sparse_step"] != 1
+    or cfg.get("mlp_only_layers") != []
+  ):
+    raise ValueError("wrong Qwen3 Next expert schedule")
+  for field in ("num_attention_heads", "num_key_value_heads", "head_dim"):
+    if type(cfg.get(field)) is not int or cfg[field] != getattr(graph.model, field):
+      raise ValueError(f"Qwen3 Next {field} disagrees with graph")
+  n, h = cfg["num_experts"], cfg["hidden_size"]
+  top = cfg.get("num_experts_per_tok")
+  shared = cfg.get("shared_expert_intermediate_size", 0)
+  if type(top) is not int or not 0 < top <= n or top != graph.model.num_experts_per_tok:
+    raise ValueError("Qwen3 Next top-k disagrees with graph")
+  if type(shared) is not int or shared <= 0:
+    raise ValueError("invalid Qwen3 Next shared expert width")
+  dtype = layout["storage_dtype"]
+  shapes = {
+    "gate": [n, h],
+    "shared_expert_gate": [1, h],
+    "shared_expert.gate_proj": [shared, h],
+    "shared_expert.up_proj": [shared, h],
+    "shared_expert.down_proj": [h, shared],
+  }
+  remaining = {k for k in decoder if ".mlp." in k and ".experts." not in k}
+  for i in range(layout["layers"]):
+    for part, shape in shapes.items():
+      name = f"model.layers.{i}.mlp.{part}.weight"
+      t = decoder.get(name)
+      if t is None or (t.shape, t.dtype, t.nbytes) != (shape, dtype, tensor_bytes(shape, dtype)):
+        raise ValueError(f"missing or incompatible projection {name}")
+      remaining.remove(name)
+  if remaining:
+    raise ValueError(f"unexpected Qwen3 Next projection {min(remaining)}")
+  mtp = _qwen3_next_mtp(cfg, predictor)
+  if mtp:
+    layout["mtp"] = mtp
+  return layout
+
+
 def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
   """Check the original matrices behind the supported Transformers expert banks."""
   family = graph.model.model_type
   if family == "qwen3_moe":
     return qwen3_moe_layout(graph, config, tensors)
+  if family == "qwen3_next":
+    return _qwen3_next_layout(graph, config, tensors)
   if family == "deepseek_v2":
     return deepseek_v2_layout(graph, config, tensors)
   if family == "qwen2_moe":
@@ -3184,22 +3248,17 @@ def _pinned_inventory(header: bytes | Path, lock: dict, component: str) -> dict:
   return compare_header(header, expected, aliases=aliases, buffers=buffers)
 
 
-def _qwen3_next_mtp(cfg: dict, item: dict, spec: dict) -> dict | None:
-  """Scope one vLLM-style predictor only after the entire header matched the lock."""
+def _qwen3_next_mtp(cfg: dict, mtp: dict) -> dict | None:
+  """Consume the exact set of stored tensors for one vLLM-style predictor."""
   from llm_dag_tracer.schema import normalize_safetensors_dtype, tensor_numel
 
-  mtp = {k: v for k, v in spec["tensors"].items() if k.startswith("mtp.")}
   declared = cfg.get("num_nextn_predict_layers", 0)
   if not mtp and type(declared) is int and declared == 0:
     return None
-  task = "Qwen3NextForCausalLM"
   depth = cfg.get("num_nextn_predict_layers", 1)
   dtype = cfg.get("dtype", cfg.get("torch_dtype"))
   if (
-    item["id"] != "text"
-    or item["model_type"] != "qwen3_next"
-    or item["resolved_class"] != task
-    or cfg.get("architectures") != [task]
+    cfg.get("architectures") != ["Qwen3NextForCausalLM"]
     or type(depth) is not int
     or depth != 1
     or type(cfg.get("decoder_sparse_step")) is not int
@@ -3210,8 +3269,6 @@ def _qwen3_next_mtp(cfg: dict, item: dict, spec: dict) -> dict | None:
     or cfg.get("tie_word_embeddings") is not False
     or dtype != "bfloat16"
     or cfg.get("torch_dtype", dtype) != dtype
-    or spec.get("aliases")
-    or spec.get("buffers")
   ):
     raise ValueError("unsupported Qwen3 Next MTP scope")
   dims = [
@@ -3313,8 +3370,17 @@ def verify_sources(
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)
     if cfg.get("model_type") == "qwen3_next" and lock and not checkpoint["issues"]:
-      mtp = _qwen3_next_mtp(cfg, item, lock["header"])
+      spec = lock["header"]
+      mtp = _qwen3_next_mtp(cfg, {k: v for k, v in spec["tensors"].items() if k.startswith("mtp.")})
       if mtp:
+        if (
+          component != "text"
+          or item["model_type"] != "qwen3_next"
+          or item["resolved_class"] != "Qwen3NextForCausalLM"
+          or spec.get("aliases")
+          or spec.get("buffers")
+        ):
+          raise ValueError("incompatible Qwen3 Next MTP ownership")
         checkpoint["mtp"] = mtp
         checkpoint["unique_params"] -= mtp["elements"]
     if "dtype_mismatches" in checkpoint:

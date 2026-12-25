@@ -8580,3 +8580,32 @@ model contributes 79,674,391,296 unique parameters. The [Python inventory
 result](../docs/model-evidence-v1.md#strict-and-exploratory-replay) keeps
 the complete digest and storage. Both builds passed all 256 verifier
 tests and Pyright. Ruff passed.
+
+### T426 results
+
+Both installations initially failed the three checks for the
+[release](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/tree/9c7f2fbe84465e40164a94cc16cd30b6999b0cc7),
+its layout and the paired set. An additional test caught a spurious
+router at position 48. The two graph representatives own 36 linear
+attention positions and 12 full-attention positions respectively.
+An incorrect interval or swapped owners now fail even if every
+position has the same expert shape.
+
+| Observation | Both installations and modes |
+| --- | ---: |
+| Graph names verified directly / expected | 663 / 759 |
+| Decoder banks / original routed matrices | 96 / 73,728 |
+| Routed elements | 77,309,411,328 |
+| Unique text parameters | 79,674,391,296 |
+| Active including / excluding embeddings | 3,874,929,408 / 3,563,764,480 |
+| Decoder / predictor tensors | 74,391 / 1,553 |
+| Decoder / predictor bytes | 159,348,782,592 / 3,300,942,848 |
+
+Replayed the original prefill and decode graphs with the pinned files.
+All main model roles and both active totals agree independently.
+The predictor's 1,536 routed matrices are outside the 96 banks.
+Native layouts retain `unverified_layout` for both modes.
+Wrong top-k, a missing last matrix in either scope, a transposed
+projection, an incorrect byte span or shifting predictor elements
+into decoder activity fails. Both builds passed 69 focused tests
+and Pyright. Ruff passed.

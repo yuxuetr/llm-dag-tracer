@@ -470,7 +470,7 @@ with the native binary and development dependencies from the repository root.
 HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --paired-header
 ```
 
-The command exports both modes for 16 single-file and 46 indexed cohort
+The command exports both modes for 16 single-file and 47 indexed cohort
 releases, plus Qwen2.5-0.5B and a [separate Dots1 release](calibration/verification.md#t423-results).
 The [header pins](tests/fixtures/headers/pins.json)
 record the revision, index or header digest and individual shard digests.
@@ -482,7 +482,7 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
-To compare the 62 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+To compare the 63 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
 set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
 batch runs. Use each build's own binary and archived replay.
 
@@ -499,15 +499,15 @@ have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B, Falcon-40B and
 store both the embedding and the output table for one shared parameter.
 [Zamba 7B](calibration/verification.md#t422-results) stores the nine shared
 transformer tensors once for 13 calls. Each call has its own linear projection.
-For [25 expert, hybrid and recurrent releases](calibration/verification.md#t424-results),
+For [26 expert, hybrid and recurrent releases](calibration/verification.md#t426-results),
 the replay also counts parameters by role directly from the archived
 shapes and checks the active total for one token with and without embeddings.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
 with the declared BF16 dtype. Its [dtype comparison](calibration/verification.md#t408-results)
 groups all 272 tensors under `archive_mismatch.inventory.dtype_mismatches`.
 Its shape coverage alone cannot establish a matching inventory.
-Eleven releases have `archive.converted` for stacked experts. These include
-four Qwen3 MoE, two DeepSeek-V2, [Qwen1.5 MoE and OLMoE](calibration/verification.md#t415-results),
+Twelve releases have `archive.converted` for stacked experts. These include
+four Qwen3 MoE, Qwen3 Next, two DeepSeek-V2, [Qwen1.5 MoE and OLMoE](calibration/verification.md#t415-results),
 [LFM2 MoE](calibration/verification.md#t416-results) and [two Mixtral releases](calibration/verification.md#t419-results).
 `llm_dag_tracer.verify.stacked_expert_layout(graph, config, tensors)`
 checks each original expert matrix against its graph bank. Each bank
@@ -515,6 +515,11 @@ counts once across both modes. LFM2 reports routing corrections under
 `buffer_bytes` separately from expert matrix storage. [Granite 4.0 H Tiny](calibration/verification.md#t417-results)
 and Granite 3.0 1B A400M store the banks intact under older names,
 allowing direct shape checks.
+[Qwen3 Next](calibration/verification.md#t426-results) has 48 decoder
+layers and one separately stored multi-token predictor. Its
+`archive.inventory.mtp` records 1,553 tensors outside the decoder's
+unique and active counts. The full archive includes their 3,300,942,848
+bytes. No predictor execution was measured.
 The additional `dots-studio--dots.llm1.base.json` replay checks 23,424
 routed matrices and accounts for BF16 correction buffers separately
 from the FP32 buffers in memory. Its repository and revision differ

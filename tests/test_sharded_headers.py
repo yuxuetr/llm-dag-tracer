@@ -16,6 +16,7 @@ from llm_dag_tracer.repo_probe import read_indexed_safetensors, read_local_safet
 
 HEADERS = Path(__file__).parent / "fixtures/headers"
 QWEN = "Qwen/Qwen3-30B-A3B"
+NEXT = "Qwen/Qwen3-Next-80B-A3B-Instruct"
 BAMBA = "ibm-ai-platform/Bamba-9B"
 DENSE = "Qwen/Qwen2.5-3B"
 MLA = "deepseek-ai/DeepSeek-V2-Lite"
@@ -93,7 +94,7 @@ SINGLE = (
 )
 QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
 DEEPSEEK_MLA = (MLA, V2)
-STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE, *MIXTRAL)
+STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE, *MIXTRAL, NEXT)
 PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, TINY, FALCON, NEMOTRON, ZAMBA, *SINGLE, *INDEXED)
 
 # Both names have storage even though the official model ties the two objects.
@@ -326,6 +327,8 @@ def full_inventory(index: Path, repo: str):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()
   assert all(p.is_meta for p in model.parameters())
+  if repo == NEXT:
+    return model, qwen_next_release(model)
   if repo == ZAMBA:
     assert cfg.architectures == [type(model).__name__] == ["ZambaForCausalLM"]
     assert cfg.dtype == torch.bfloat16 and model.lm_head.weight is model.model.embed_tokens.weight
@@ -923,6 +926,96 @@ def test_mixtral_original_experts(tmp_path, repo):
     verify.stacked_expert_layout(graph, cfg, tensors)
   tensors[last] = tensors[last.replace("7.w2", "8.w2")] = down
   with pytest.raises(ValueError, match="unexpected expert"):
+    verify.stacked_expert_layout(graph, cfg, tensors)
+
+
+def test_qwen3_next_hybrid_inventory(tmp_path):
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer import trace_model
+
+  raw, index, lock = unpack_pair(tmp_path, NEXT)
+  cfg = json.loads(raw)
+  model, tensors = full_inventory(index, NEXT)
+  lock["header"]["tensors"] = tensors
+  physical = verify._pinned_inventory(index, lock, "text")
+  assert not physical["issues"] and physical["shards"] == 41
+  assert physical["matched"] == len(tensors) == 75_944
+  assert physical["storage_bytes"] == 162_649_725_440 == 2 * physical["unique_params"]
+  assert physical["buffer_bytes"] == physical["quant_aux_bytes"] == 0
+  unique = sum(p.numel() for p in model.parameters())
+  assert unique == 79_674_391_296
+  mtp = {"tensors": 1_553, "elements": 1_650_471_424, "storage_bytes": 3_300_942_848}
+  assert physical["unique_params"] == unique + mtp["elements"]
+  inventory = dict(physical, unique_params=unique, mtp=mtp)
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  assert coverage["verified"] == 663 and coverage["expected"] == 759
+  result = reconcile_layout(graph, cfg, archive, coverage, inventory)
+  assert result["banks"] == coverage["unverified_layout"] == 96
+  assert result["matrices"] == 48 * 512 * 3
+  assert result["elements"] == 77_309_411_328
+  assert graph.summary.active_param_count_incl_embedding == 3_874_929_408
+  assert graph.summary.active_param_count_excl_embedding == 3_563_764_480
+  for field, value in mtp.items():
+    wrong = dict(inventory, mtp={**mtp, field: value + 1})
+    with pytest.raises(ValueError, match="MTP"):
+      reconcile_layout(graph, cfg, archive, coverage, wrong)
+  with pytest.raises(ValueError, match="MTP"):
+    reconcile_layout(graph, cfg, archive, coverage, physical)
+  graph.summary.active_param_count_incl_embedding += mtp["elements"]
+  with pytest.raises(ValueError, match="active_param_count_incl_embedding"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+
+
+def test_qwen3_next_expert_owners(tmp_path):
+  from dataclasses import replace
+
+  from llm_dag_tracer import trace_model
+
+  raw, index, _ = unpack_pair(tmp_path, NEXT)
+  cfg = json.loads(raw)
+  graph = trace_model(index.parent, mode="decode", cache_len=13, enrich=False)
+  tensors = read_indexed_safetensors(index).tensors
+  assert verify.stacked_expert_layout(graph, cfg, tensors)["layers"] == 48
+  for change in (
+    {"full_attention_interval": 3},
+    {"decoder_sparse_step": 2},
+    {"mlp_only_layers": [47]},
+    {"num_experts_per_tok": 9},
+    {"shared_expert_intermediate_size": 1024},
+  ):
+    with pytest.raises(ValueError):
+      verify.stacked_expert_layout(graph, {**cfg, **change}, tensors)
+  for name in (
+    "model.layers.47.mlp.experts.511.down_proj.weight",
+    "mtp.layers.0.mlp.experts.511.down_proj.weight",
+    "model.layers.47.mlp.shared_expert_gate.weight",
+    "model.layers.46.mlp.gate.weight",
+  ):
+    t = tensors.pop(name)
+    with pytest.raises(ValueError, match=name):
+      verify.stacked_expert_layout(graph, cfg, tensors)
+    tensors[name] = replace(t, shape=t.shape[::-1])
+    with pytest.raises(ValueError, match=name):
+      verify.stacked_expert_layout(graph, cfg, tensors)
+    tensors[name] = replace(t, nbytes=t.nbytes + 2)
+    with pytest.raises(ValueError, match=name):
+      verify.stacked_expert_layout(graph, cfg, tensors)
+    tensors[name] = t
+  extra = "model.layers.48.mlp.gate.weight"
+  tensors[extra] = tensors["model.layers.47.mlp.gate.weight"]
+  with pytest.raises(ValueError, match=extra):
+    verify.stacked_expert_layout(graph, cfg, tensors)
+  del tensors[extra]
+  # Keep the query projection's element count unchanged while altering head ownership.
+  with pytest.raises(ValueError, match="head"):
+    verify.stacked_expert_layout(graph, dict(cfg, num_attention_heads=8, head_dim=512), tensors)
+  linear, full = [group.original_layer_indices for group in graph.layer_folding.mappings]
+  linear[-1], full[-1] = full[-1], linear[-1]
+  with pytest.raises(ValueError, match="schedule"):
     verify.stacked_expert_layout(graph, cfg, tensors)
 
 

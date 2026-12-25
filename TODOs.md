@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P153–P155](#p153--check-the-openelm-decoder-path) — **1/3 tasks complete** (T404–T406).
+[P153–P155](#p153--check-the-openelm-decoder-path) — **2/3 tasks complete** (T404–T406).
 See the [design and acceptance checks](calibration/verification.md#p153p155-decoder-paths-and-single-file-checkpoints).
 
 [P135–P152](#p135--correct-recurrent-decode) — **18/18 tasks complete** (T386–T403).
@@ -1946,9 +1946,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P154 — Verify single-file storage
 
-**Progress** — **0/1 engine tasks complete** (T405). **P1**
+**Progress** — **1/1 engine tasks complete** (T405). **P1**
 
-- [ ] **T405** *(TODO)* T404. Pair single-file release headers with original configs and full official meta inventories. Test corrupted pins, missing evidence, aliases and storage totals.
+- [x] **T405** *(DONE)* T404. Pair single-file release headers with original configs and full official meta inventories. Test corrupted pins, missing evidence, aliases and storage totals. — Matched 14 single-file inventories and retained one dtype mismatch. Both builds passed 192 tests each. [T405](calibration/verification.md#t405-results).
 
 ## P155 — Reconcile paired releases
 

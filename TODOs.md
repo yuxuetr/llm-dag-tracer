@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **14/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **15/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1913,9 +1913,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P149 — Check visual parent inputs
 
-**Progress** — **0/1 engine tasks complete** (T400). **P1**
+**Progress** — **1/1 engine tasks complete** (T400). **P1**
 
-- [ ] **T400** *(TODO)* T399. Check DeepSeek-OCR and Unlimited-SVG processor output, crop order, visual token insertion and parent boundaries. Retry all six original releases.
+- [x] **T400** *(DONE)* T399. Check DeepSeek-OCR and Unlimited-SVG processor output, crop order, visual token insertion and parent boundaries. Retry all six original releases. — Both builds checked eight synthetic prompts and four graph pairs. All 24 original attempts reproduced their earlier failures. [T400](calibration/verification.md#t400-results).
 
 ## P150 — Reconcile operator gaps
 

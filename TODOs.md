@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **12/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **13/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1901,9 +1901,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P147 — Replay new decoder implementations
 
-**Progress** — **0/1 engine tasks complete** (T398). **P1**
+**Progress** — **1/1 engine tasks complete** (T398). **P1**
 
-- [ ] **T398** *(TODO)* T397. Compare executable DeepSeek-V4.1-Flash and OpenELM paths with pinned author references, including compressed history, taps and rotary placement.
+- [x] **T398** *(DONE)* T397. Compare executable DeepSeek-V4.1-Flash and OpenELM paths with pinned author references, including compressed history, taps and rotary placement. — Both builds checked both compressed stores and pre-block taps and rejected 24 OpenELM path edits apiece. [T398](calibration/verification.md#t398-results).
 
 ## P148 — Reconcile routing and kernels
 

@@ -7993,3 +7993,40 @@ Repository Ruff checks, rustfmt, wasm32, all three Clippy configurations,
 91 CLI-feature tests, 48 pure Rust tests and two reader example tests
 passed per build. This was local verification without hosted CI, weight
 payloads, remote model code or accelerator execution.
+
+## P164–P167 MoE release layouts
+
+At T414, 15 of the 69 public passes lack a paired checkpoint. Four have
+complete header ranges from [T407](#t407-results) and load on meta in
+both installations. Replaying their headers against the saved prefill
+graphs leaves 48, 32 and 44 unverified expert banks on Qwen1.5 MoE,
+OLMoE and LFM2 respectively. Granite H Tiny misses 120 original names.
+Use the existing offline inventory and layer expansion checks. Keep the
+same original captures, required evidence, GraphIR and Model Evidence.
+No weights, remote code or downstream data are needed.
+
+1. **T415.** Qwen2 MoE and OLMoE use the stack and concatenate
+   operations in the [pinned conversion rules](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py).
+   Check 24 × 60 and 16 × 64 expert triplets. Qwen uses
+   `moe_intermediate_size`, OLMoE uses `intermediate_size`. Count
+   Qwen's shared branch and its scalar gate on every token. Reject
+   incomplete layers, incorrect widths, an altered final expert and
+   a moved parameter even when the total is unchanged.
+2. **T416.** For LFM2 verify 2 dense layers followed by 22 routed
+   layers. Check w1/w3 then w2 on 32 experts per routed layer. Compare
+   the stored FP32 corrections against the persistent meta buffers and
+   expanded graph. Expect 22 × 32 × 4 bytes in addition to BF16
+   parameter storage. Reject an omitted correction, a wrong dtype or
+   a correction counted as a parameter.
+3. **T417.** Granite's three official suffix renames preserve shapes.
+   Bind them to the correct model and layer, including the last Mamba
+   block. Test a missing tensor, an ambiguous duplicate, a transposed
+   bank and an unrelated family. Cross-check 6 of 64 experts per token
+   and the always-active shared MLP. Leave unrelated layouts unchanged.
+4. **T418.** On the locked and source builds, reproduce the paired
+   exports in fresh directories. Reconcile them with both modes of
+   the T414 public captures. Require all previous rows to agree,
+   including the SmolLM dtype conflict. Check both Rust readers,
+   Python tests, warnings, types and formatting. Report the archive
+   and strict denominators separately. Do not infer numerical behavior
+   or an original strict pass from a converted layout.

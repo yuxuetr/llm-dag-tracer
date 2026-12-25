@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **0/4 tasks complete** (T415–T418).
+See the [design and acceptance checks](calibration/verification.md#p164p167-moe-release-layouts).
+
 [P156–P163](#p156--audit-remaining-release-indexes) — **8/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
@@ -2006,6 +2009,30 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T414). **P2**
 
 - [x] **T414** *(DONE)* T413. Run both installations, original cohorts, storage and field audits, Python and Rust suites and legacy readers. Reconcile all changes and exclusions. — Each build passed 1,495 Python and nine generation tests with 19 reviewed warnings. Both readers validated 156 reports. The strict score remains 69/75. [T414](calibration/verification.md#t414-results).
+
+## P164 — Verify Qwen1.5 MoE and OLMoE
+
+**Progress** — **0/1 engine tasks complete** (T415). **P0**
+
+- [ ] **T415** *(TODO)* T414. Reconcile both routed stacks with fixed release headers and full models. Verify the correct width, shared gates, top-k counts and last expert.
+
+## P165 — Separate LFM2 routing buffers
+
+**Progress** — **0/1 engine tasks complete** (T416). **P0**
+
+- [ ] **T416** *(TODO)* T415. Verify the dense prefix and the routed suffix in LFM2-8B-A1B. Reconcile persistent biases separately from parameters and embedding aliases.
+
+## P166 — Check Granite hybrid release names
+
+**Progress** — **0/1 engine tasks complete** (T417). **P0**
+
+- [ ] **T417** *(TODO)* T416. Verify Granite 4.0 H Tiny's original packed projections and router names against both stacks. Reject ambiguous or incorrect mappings and verify active counts.
+
+## P167 — Replay the expanded MoE cohort
+
+**Progress** — **0/1 engine tasks complete** (T418). **P1**
+
+- [ ] **T418** *(TODO)* T417. Repeat offline tests, archive comparisons and reader checks on both installations. Compare against the T414 captures and report residual gaps.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

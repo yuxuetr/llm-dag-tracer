@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **2/4 tasks complete** (T415–T418).
+[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **3/4 tasks complete** (T415–T418).
 See the [design and acceptance checks](calibration/verification.md#p164p167-moe-release-layouts).
 
 [P156–P163](#p156--audit-remaining-release-indexes) — **8/8 tasks complete** (T407–T414).
@@ -2024,9 +2024,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P166 — Check Granite hybrid release names
 
-**Progress** — **0/1 engine tasks complete** (T417). **P0**
+**Progress** — **1/1 engine tasks complete** (T417). **P0**
 
-- [ ] **T417** *(TODO)* T416. Verify Granite 4.0 H Tiny's original packed projections and router names against both stacks. Reject ambiguous or incorrect mappings and verify active counts.
+- [x] **T417** *(DONE)* T416. Verify Granite 4.0 H Tiny's original packed projections and router names against both stacks. Reject ambiguous or incorrect mappings and verify active counts. — Both builds matched all 587 logical names to 586 stored tensors, checked 6-of-64 routing and passed 567 tests. [T417](calibration/verification.md#t417-results).
 
 ## P167 — Replay the expanded MoE cohort
 

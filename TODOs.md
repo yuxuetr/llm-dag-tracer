@@ -2,6 +2,17 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P135–P152](#p135--correct-recurrent-decode) — **0/18 tasks complete** (T386–T403).
+See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
+
+| Order | Priority | Tasks | Outcome |
+| --- | --- | --- | --- |
+| 1 | P0 | T386–T389 | Correct and verify single-token generation |
+| 2 | P0 | T390–T394 | Trace recurrent and convolutional state updates |
+| 3 | P1 | T395–T397 | Expand independent parameter and configuration evidence |
+| 4 | P1 | T398–T400 | Exercise the six unresolved releases |
+| 5 | P2 | T401–T403 | Reconcile operator gaps, diagnostics and both installations |
+
 [P131–P134](#p131--check-hybrid-attention-schedules) — **5/5 tasks complete** (T381–T385).
 See the [hybrid design and checks](calibration/verification.md#p131p134-hybrid-attention-verification).
 
@@ -1815,6 +1826,114 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T385). **P0**
 
 - [x] **T385** *(DONE)* T381–T384. Replay both public cohorts, compare against P129, mutate active representatives and run offline regression gates. — Both builds checked 2,174 SDPA positions across 63 releases and rejected 466 geometry edits. All 101 reports matched P129. [T385](calibration/verification.md#t385-results).
+
+## P135 — Correct recurrent decode
+
+**Progress** — **0/1 engine tasks complete** (T386). **P0**
+
+- [ ] **T386** *(TODO)* T385. Fix the cached Mamba and Falcon Mamba mask. Require one position, history-independent matrix work and stable state layouts in folded and full traces.
+
+## P136 — Check causal output evidence
+
+**Progress** — **0/1 engine tasks complete** (T387). **P0**
+
+- [ ] **T387** *(TODO)* T386. Bind the main text output to the actual step, batch, output width and floating type in the graph and strict report. Reject stale and incomplete evidence.
+
+## P137 — Replay consecutive generation steps
+
+**Progress** — **0/1 engine tasks complete** (T388). **P0**
+
+- [ ] **T388** *(TODO)* T387. Compare repeated wrapper steps, logits and every returned state with official CPU forwards. Include a wrong-history control and input immutability.
+
+## P138 — Qualify corrected decode
+
+**Progress** — **0/1 engine tasks complete** (T389). **P0**
+
+- [ ] **T389** *(TODO)* T388. Replay P134 on both builds. Reconcile all changed reports, operator counts, strict checks and reader compatibility. Reject the five stale reports.
+
+## P139 — Trace selective state updates
+
+**Progress** — **0/1 engine tasks complete** (T390). **P0**
+
+- [ ] **T390** *(TODO)* T389. Bind Mamba and Falcon Mamba history, current token, convolution and selective update to their returned states. Mutate a source, an update and an owner.
+
+## P140 — Verify grouped recurrent paths
+
+**Progress** — **0/1 engine tasks complete** (T391). **P0**
+
+- [ ] **T391** *(TODO)* T390. Check Bamba, Granite MoE Hybrid and Nemotron H grouped state widths, schedule and updates against full modules. Preserve MLP-only controls.
+
+## P141 — Verify Gated DeltaNet
+
+**Progress** — **0/1 engine tasks complete** (T392). **P0**
+
+- [ ] **T392** *(TODO)* T391. Check Qwen3 Next decay, gating and recurrent matrix axes and owners. Reject same-shape substitutions.
+
+## P142 — Verify short convolutions
+
+**Progress** — **0/1 engine tasks complete** (T393). **P0**
+
+- [ ] **T393** *(TODO)* T392. Check LFM2 and LFM2 MoE convolution histories, gating and current-token output, including folded ownership and an inactive block.
+
+## P143 — Separate shared and per-layer state
+
+**Progress** — **0/1 engine tasks complete** (T394). **P0**
+
+- [ ] **T394** *(TODO)* T393. Check RWKV shifts and accumulators and Zamba recurrent calls with shared attention. Reject swaps, stale state and unintended aliasing. Replay all 16 releases.
+
+## P144 — Expand paired checkpoints
+
+**Progress** — **0/1 engine tasks complete** (T395). **P1**
+
+- [ ] **T395** *(TODO)* T394. Add digest-pinned metadata from additional architectures where available. Check unique names, shapes, dtype and storage totals against the framework.
+
+## P145 — Resolve comparable fields
+
+**Progress** — **0/1 engine tasks complete** (T396). **P1**
+
+- [ ] **T396** *(TODO)* T395. Reaudit the 599 unscored fields. Check provable defaults and derivations against independent sources, with missing, inactive and changed controls.
+
+## P146 — Verify active and stored parameters
+
+**Progress** — **0/1 engine tasks complete** (T397). **P1**
+
+- [ ] **T397** *(TODO)* T396. Cross-check routed and shared expert counts, tied objects and mixed precision layouts. Separate logical activity, unique parameters and physical storage.
+
+## P147 — Replay new decoder implementations
+
+**Progress** — **0/1 engine tasks complete** (T398). **P1**
+
+- [ ] **T398** *(TODO)* T397. Compare executable DeepSeek-V4.1-Flash and OpenELM paths with pinned author references, including compressed history, taps and rotary placement.
+
+## P148 — Reconcile routing and kernels
+
+**Progress** — **0/1 engine tasks complete** (T399). **P1**
+
+- [ ] **T399** *(TODO)* T398. Replay Phi-3.5-MoE routing and rotation and xLSTM-7b state transitions against executable references. Identify backend differences.
+
+## P149 — Check visual parent inputs
+
+**Progress** — **0/1 engine tasks complete** (T400). **P1**
+
+- [ ] **T400** *(TODO)* T399. Check DeepSeek-OCR and Unlimited-SVG processor output, crop order, visual token insertion and parent boundaries. Retry all six original releases.
+
+## P150 — Reconcile operator gaps
+
+**Progress** — **0/1 engine tasks complete** (T401). **P2**
+
+- [ ] **T401** *(TODO)* T400. Rank remaining arithmetic and bias sites on corrected graphs. Count only work with independent formulas and preserve data-dependent unknowns.
+
+## P151 — Review diagnostics
+
+**Progress** — **0/1 engine tasks complete** (T402). **P2**
+
+- [ ] **T402** *(TODO)* T401. Resolve reproducible Pyright diagnostics and classify remaining test warnings by cause. Reject new warnings without blanket suppression.
+
+## P152 — Requalify both installations
+
+**Progress** — **0/1 engine tasks complete** (T403). **P2**
+
+- [ ] **T403** *(TODO)* T402. Reconcile both public cohorts, paired artifacts, compute gaps, six unresolved releases, Python and Rust tests, old readers and all remaining exclusions.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

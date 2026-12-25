@@ -6678,3 +6678,79 @@ and two reader example tests. Ruff and focused Pyright passed. The
 broad Pyright run reproduced all 26 existing diagnostics in four
 files. No hosted CI, fresh packaging, serving runtime, remote model
 code or checkpoint payload was used.
+
+## P135–P152 Generative model verification
+
+### P135–P138 Single-step generation
+
+At `f71249d`, group the P134 decode graphs by the leading dimensions of
+`input_ids` and the primary output. Five of 71 graphs (five of the 69
+public passes) turn one token into 14 logits positions after 13 cached
+tokens. The other 66 have matching axes. Both installations reproduce
+this. For the four state-spaces Mamba releases and Falcon Mamba,
+`prepare_inputs_for_generation` clears the mask on cached steps. The
+tracer passes the full history mask into an elementwise product,
+broadcasting a single token. Omitting it in a local control reduces
+recorded matrix work by a factor of 13.99–14.00. The existing cache
+check accepts both. On tiny CPU models the last logit and both states
+also differ. Treat these five P134 decode measurements as invalid.
+
+1. T386. Match the two official cached calls. Keep prefill padding and
+   other families' masks. Compare short and long histories, folded and
+   full exports. Check intermediate widths and work before the head.
+2. T387. Verify the primary input and output for single-token causal
+   decode, using official full-model outputs as an independent oracle
+   and raw declarations where available for portable evidence. Test
+   wrong batch, step, width, dtype, duplicate, stale and missing data.
+   Preserve base models, scoring tasks and old structural readers.
+3. T388. Use tiny seeded FP32 models for two or more cached calls.
+   Compare full-prefix logits, native state, consumed history and
+   returned tensors. Include a corrupted history with unchanged shape.
+4. T389. Repeat the T385 qualification on both installations. Inspect
+   the five deltas and every unrelated change. Compare the new graph
+   totals with independent mask-free calls. Preserve the 75 public
+   inputs and the separate gated exclusion. Test the old reports
+   through both structural and strict checks.
+
+### P139–P143 Recurrent computation
+
+On the 69 P134 public decode graphs, group past convolution and
+recurrent slots by representative and expand their layer maps.
+There are 237 slots on 103 representatives and 584 logical positions
+across 16 releases. Thirteen Zamba positions also have SDPA. Exclude
+25 MLP-only positions. Keep these denominators separate from the
+2,174 attention positions. A fixed byte count cannot prove an update.
+
+Follow the called tensor ports from the original state and new input
+through the update to each returned state. Check the native module,
+schedule and folded indices. Distinguish in-place writes from returning
+unchanged storage. T390 covers selective updates, T391 grouped SSMs,
+T392 gated delta updates, T393 short convolutions and T394 RWKV and
+Zamba. For each, require the original, an isolated same-shape edit and
+an omission. Use local CPU controls when aliasing obscures provenance.
+Keep unsupported paths unscored. Keep the existing graph format while
+the observed ports suffice.
+
+### P144–P149 Independent sources
+
+T395–T397 start with four paired public releases, 599 unknown field
+positions and the existing expert activity checks. Prefer different
+architectures with pinned complete header sets. Validate configuration
+digests, tied identities and packed axes before comparing counts.
+Record unavailable metadata and inactive values separately.
+
+T398–T400 start from the [six original releases](#t365-results).
+For each unresolved claim compare two executable paths or document
+the precise unavailable operation. Use local reviewed code and tiny
+inputs. Keep adaptations, static source evidence, optional runtimes
+and original framework passes separate. Re-run both original trace
+commands before any promotion. No model weights or remote code.
+
+### P150–P152 Qualification
+
+T401 uses the corrected operator audit, with separate matrix,
+elementwise, comparison and state-write totals. T402 compares broad
+Pyright and per-test warning baselines with T385. T403 repeats the
+offline gates in both builds and records remaining differences,
+partial coverage and reader compatibility. Keep downstream presentation
+and unrelated classical networks outside this work.

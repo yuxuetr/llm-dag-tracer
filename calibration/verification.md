@@ -6978,3 +6978,23 @@ tensors. Swapped histories changed the output.
 Both T389 environments passed 179 targeted tests, Ruff, focused
 Pyright and all four T391 public controls. No claim is made about
 the chunked prefill or fused accelerator path.
+
+### T393 results
+
+Both T389 environments initially failed the two LFM2 path tests and
+the attention-only control. Check each original ShortConv module and
+its cache index against the effective schedule. The trace must append
+the product of chunks zero and two to the same history that receives
+the tail. Only the final depthwise position can feed the chunk-one
+gate and output projection. A pure attention stack is unscored and
+has zero fixed state bytes.
+
+Use `check_cache_step` and `short_conv` with the four T389 LFM2 decode
+graphs. The 350M, 1.2B and 2.6B pins cover 10, 10 and 22 positions.
+8B-A1B adds two dense and 16 routed positions on distinct convolution
+representatives. In each installation all five representatives matched.
+Reject seven substitutions per representative (B, x, C, bypass, current
+token, stale return and stale write), five first-position edits and
+two cross-owner edits on 8B-A1B. Five omissions gave unsupported.
+Both builds passed 182 semantic and cohort tests, Ruff and focused
+Pyright. No prefill convolution or accelerated kernel is scored.

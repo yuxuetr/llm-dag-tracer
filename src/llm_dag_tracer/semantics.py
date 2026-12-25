@@ -755,6 +755,40 @@ class _Paths:
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
       return None
 
+  def short_conv(self, i: int) -> bool | None:
+    """LFM2 convolves B * x, then gates only the current position with C."""
+    layer = f"model.layers.{i}."
+    prefix = layer + "conv."
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
+    source = self.source
+    try:
+      step = self.conv_step(i, local, prefix + "conv.weight")
+      if not step:
+        return False
+      join, last = step
+      project = self.by_weight[prefix + "in_proj.weight"]
+      norm = self.by_weight[layer + "operator_norm.weight"]
+      out = self.by_weight[prefix + "out_proj.weight"]
+      chunk = self.unique(n for n in local if n.op == "aten.chunk.default")
+      left, right = source(join, 1), source(source(out))
+      return (
+        norm.id in self.ancestors(project, {norm.id})
+        and source(source(chunk)) == project
+        and chunk.attrs == {"arg_1": "3", "arg_2": "-2"}
+        and left.op == right.op == "aten.mul.Tensor"
+        and self.parents(left) == [chunk, chunk]
+        and [t.source_output_index for t in left.inputs] == [0, 2]
+        and source(right) == chunk
+        and right.inputs[0].source_output_index == 1
+        and source(right, 1).op == "aten.to.dtype"
+        and source(source(right, 1)) == last
+        and source(out).op == "aten.transpose.int"
+        and source(out).attrs == {"arg_1": "-1", "arg_2": "-2"}
+        and out.id in self.ancestors(self.slot("output", "logits"), {out.id})
+      )
+    except (KeyError, IndexError, ValueError):
+      return None
+
   def mla(self, prefix: str, decode: bool) -> bool | None:
     try:
       projection, norm, expansion = [
@@ -1494,6 +1528,13 @@ def check_paths(
       if family == "qwen3_next"
       and graph.trace.mode == "decode"
       and m.archetype.startswith("linear_attention|")
+    ),
+    "short_conv": _status(
+      paths.short_conv(m.traced_layer_idx)
+      for m in graph.layer_folding.mappings
+      if family in ("lfm2", "lfm2_moe")
+      and graph.trace.mode == "decode"
+      and m.archetype.startswith("conv|")
     ),
     "mla_latent_rope": _status(
       paths.mla(p + "self_attn.", graph.trace.mode == "decode")

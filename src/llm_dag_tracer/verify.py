@@ -1158,22 +1158,39 @@ def _delta_widths(cfg, module, i: int) -> tuple[list[int], list[int]]:
   return [channels, kernel], [values, k, v]
 
 
+def _short_conv_widths(cfg, module, i: int) -> tuple[list[int], list[int]]:
+  width, kernel = cfg.hidden_size, cfg.conv_L_cache
+  if (
+    module.conv_kernel_size != kernel
+    or module.conv.groups != width
+    or tuple(module.conv.weight.shape) != (width, 1, kernel)
+    or tuple(module.in_proj.weight.shape) != (3 * width, width)
+    or tuple(module.out_proj.weight.shape) != (width, width)
+  ):
+    raise ValueError(f"layer {i}: wrong short convolution width")
+  return [width, kernel], []
+
+
 def recurrent_geometry(model, graph: GraphIR) -> str | None:
   """Check effective state widths and each full-depth owner before scoring decode paths."""
   cfg = model.config
   family = cfg.model_type
-  if graph.trace.mode != "decode" or family not in (
-    "bamba",
-    "granitemoehybrid",
-    "nemotron_h",
-    "qwen3_next",
-  ):
+  if graph.trace.mode != "decode":
+    return None
+  if family in ("lfm2", "lfm2_moe"):
+    path, attr, widths = "short_conv", "conv", _short_conv_widths
+  elif family == "qwen3_next":
+    path, attr, widths = "delta_state", "linear_attn", _delta_widths
+  elif family in ("bamba", "granitemoehybrid", "nemotron_h"):
+    path, attr, widths = (
+      "grouped_state",
+      "mixer" if family == "nemotron_h" else "mamba",
+      _grouped_widths,
+    )
+  else:
     return None
   _hybrid_attention_owners(model, graph)
-  delta = family == "qwen3_next"
-  attr = "linear_attn" if delta else "mixer" if family == "nemotron_h" else "mamba"
-  path = "delta_state" if delta else "grouped_state"
-  widths = _delta_widths if delta else _grouped_widths
+  active_type, kernel = ("conv", "conv") if path == "short_conv" else ("linear_attention", "conv1d")
   slots = {n.label: n for n in graph.nodes if n.kind == "input"}
   batch = graph.trace.batch_size
   active = False
@@ -1182,18 +1199,20 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
     for i in group.original_layer_indices:
       block = model.model.layers[i]
       module = getattr(block, attr, None)
-      if cfg.layer_types[i] != "linear_attention":
-        if hasattr(module, "conv1d"):
+      if cfg.layer_types[i] != active_type:
+        if hasattr(module, kernel):
           raise ValueError(f"layer {i}: unexpected recurrent owner")
         continue
       active = True
-      if module is None or getattr(module, "layer_idx", None) != i or not hasattr(module, "conv1d"):
+      if module is None or getattr(module, "layer_idx", None) != i or not hasattr(module, kernel):
         raise ValueError(f"layer {i}: wrong recurrent owner")
       conv, state = widths(cfg, module, i)
-      for kind, shape in (("conv", [batch, *conv]), ("recurrent", [batch, *state])):
+      for kind, axes in (("conv", conv), ("recurrent", state)):
+        if not axes:
+          continue
         name = f"past_{kind}_{owner}"
         node = slots.get(name)
-        if not node or not node.outputs or node.outputs[0].shape != shape:
+        if not node or not node.outputs or node.outputs[0].shape != [batch, *axes]:
           raise ValueError(f"layer {i}: wrong {name} axes")
   if not active:
     return None

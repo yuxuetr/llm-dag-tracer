@@ -1397,6 +1397,105 @@ def test_zamba_shared_attention_calls(mode):
   assert verify.attention_geometry(model, graph) == "mha"
 
 
+@pytest.mark.parametrize("family,fold", [("lfm2", False), ("lfm2_moe", True)])
+def test_short_conv_paths(family, fold):
+  import torch
+  from test_semantics import assert_renumbering_preserves_paths, parent, reject_rewire
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  options = (
+    {"block_multiple_of": 8}
+    if family == "lfm2"
+    else {
+      "num_experts": 4,
+      "num_experts_per_tok": 2,
+      "moe_intermediate_size": 16,
+      "num_dense_layers": 0,
+    }
+  )
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+    conv_L_cache=5,
+    layer_types=["conv", "full_attention"] * 2,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=7, fold_layers=fold, enrich=False)
+  key = "short_conv"
+  assert verify.recurrent_geometry(model, graph) == key
+  assert check_cache_step(model, graph)["layers"] == 4
+  assert_renumbering_preserves_paths(graph)
+  model.model.layers[2].conv.layer_idx = 0
+  with pytest.raises(ValueError, match="layer 2.*owner"):
+    verify.recurrent_geometry(model, graph)
+  model.model.layers[2].conv.layer_idx = 2
+  model.model.layers[1].conv = model.model.layers[2].conv
+  with pytest.raises(ValueError, match="layer 1.*owner"):
+    verify.recurrent_geometry(model, graph)
+  del model.model.layers[1].conv
+  i = 0 if fold else 2
+  local = [n for n in graph.nodes if n.namespace == f"model/layers.{i}/conv"]
+  io = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+  past, save = io[f"past_conv_{i}"], io[f"present_conv_{i}"]
+  chunk = next(n for n in local if n.op == "aten.chunk.default")
+  left, right = [n for n in local if n.op == "aten.mul.Tensor"]
+  cat = next(n for n in local if n.op == "aten.cat.default")
+  reject_rewire(graph, key, left, 0, chunk, 1)
+  reject_rewire(graph, key, left, 1, chunk, 0)
+  reject_rewire(graph, key, right, 0, chunk, 2)
+  reject_rewire(graph, key, right, 1, left)
+  reject_rewire(graph, key, cat, 1, chunk, 0)
+  reject_rewire(graph, key, save, 0, past)
+  reject_rewire(graph, key, parent(graph, save), 1, past)
+  if not fold:
+    reject_rewire(graph, key, cat, 0, io["past_conv_0"])
+    reject_rewire(graph, key, save, 0, parent(graph, io["present_conv_0"]))
+  last = next(
+    n for n in local if n.op == "aten.slice.Tensor" and parent(graph, n).op == "aten.conv1d.default"
+  )
+  last.attrs["arg_2"] = "0"
+  assert check_paths(graph)[key] == "mismatch"
+  last.attrs["arg_2"] = "-1"
+  assert check_paths(graph)[key] == "match"
+  graph.nodes.remove(save)
+  assert check_paths(graph)[key] == "unsupported"
+
+
+def test_short_conv_inactive():
+  import torch
+  from transformers import AutoModelForCausalLM, Lfm2Config
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = Lfm2Config(
+    num_hidden_layers=2,
+    layer_types=["full_attention"] * 2,
+    hidden_size=32,
+    intermediate_size=64,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    block_multiple_of=8,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  assert verify.recurrent_geometry(model, graph) is None
+  assert check_paths(graph)["short_conv"] == "unsupported"
+  assert check_cache_step(model, graph)["fixed_state_bytes"] == 0
+
+
 def test_hybrid_attention_without_sdpa_is_unscored():
   import torch
   from transformers import AutoModelForCausalLM, Lfm2Config

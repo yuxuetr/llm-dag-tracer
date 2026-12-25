@@ -7584,3 +7584,49 @@ remote model code or new original task captures were involved. This
 targeted replay carries forward the [T403 result](#t403-results) of
 69/75 with six unresolved tasks and one gated exclusion outside the 75.
 It does not repeat the full Python and Rust suites.
+
+## P156–P163 release evidence and coverage
+
+At T406 the 69 strict passes include 21 independent inventory matches,
+one storage conflict and 47 without paired storage. T403 still has six
+unresolved originals, 546 unscored scalar positions and 336 arithmetic
+gaps. Work from those exact denominators on both installations. Keep
+the existing formats and compare archived replays to original captures.
+A passing local substitute cannot change an original release score.
+
+### T407 design
+
+Subtract both archive outcomes from the T406 public rows. Probe the
+canonical index at each pinned revision and check single-file alternatives
+where appropriate. Use only original config bytes, indexes and exact
+HTTP 206 ranges for the eight-byte prefix and JSON. Verify remote sizes,
+pin digests, shard membership and offsets. Use full-depth, uncast official
+meta models for directly comparable names, shapes, dtypes and sharing.
+Reject faulty or missing shard evidence and mutated dimensions. Recheck
+both archived modes against the original reports and GraphIR. Require the
+old artifacts and native observations to stay unchanged. Keep index-only
+cases, unresolved conversions and storage conflicts out of the match count.
+
+### T408–T414 acceptance
+
+* T408. Separate raw dtype, effective default, parameter objects and
+  physical bytes. Compare both modes against the pinned conflict, a
+  consistent sibling and changed or missing declarations. Keep strict
+  storage failure when the bytes contradict expectations.
+* T409. Group outstanding fields by implementation and source. Only
+  score an observation when a separate reference can reject both a
+  single edit and an omission. Preserve inactive and unknown fields.
+* T410. Retry each original task in both modes. Check the precise
+  blocker against a pinned implementation or released metadata and
+  test executable differences independently of any local port.
+* T411. Use the resulting evidence for routed, shared, recurrent and
+  parent parameter totals. Test alias loss and incomplete inventories.
+* T412. Reproduce the operator census, verify counts against small
+  independent examples and keep runtime predicates explicit.
+* T413. Exercise released generator configurations on meta. Verify
+  actual interfaces and component counts, including a wrong dimension
+  and an absent component for each supported path.
+* T414. Repeat T403 with the expanded evidence, compare the previous
+  artifacts in both readers, and record versions, warnings, failures
+  and remaining gaps. Revisit formats only if an exercised case cannot
+  be represented or a reader rejects a valid output.

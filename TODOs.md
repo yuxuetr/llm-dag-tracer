@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P156–P163](#p156--audit-remaining-release-indexes) — **0/8 tasks complete** (T407–T414).
+See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
+
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
 See the [design and acceptance checks](calibration/verification.md#p153p155-decoder-paths-and-single-file-checkpoints).
 
@@ -1955,6 +1958,54 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T406). **P1**
 
 - [x] **T406** *(DONE)* T405. Reconcile paired archives against both original graph modes and T403 captures. Check previous results, reader compatibility, coverage and exclusions on both builds. — Both builds matched 21/69 inventories with one dtype mismatch and 47 unpaired. Each passed 495 tests and both readers accepted 23 reports. [T406](calibration/verification.md#t406-results).
+
+## P156 — Audit remaining release indexes
+
+**Progress** — **0/1 engine tasks complete** (T407). **P0**
+
+- [ ] **T407** *(TODO)* T406. Probe the 47 unpaired public revisions for indexed storage. Pin complete, independently reproducible inventories and replay both modes. Keep partial metadata separate.
+
+## P157 — Diagnose the SmolLM storage conflict
+
+**Progress** — **0/1 engine tasks complete** (T408). **P0**
+
+- [ ] **T408** *(TODO)* T407. Check the SmolLM-135M dtype declaration, framework parameters and stored tensor layout independently. Test the discrepancy and its strict verdict.
+
+## P158 — Recheck missing scalar comparisons
+
+**Progress** — **0/1 engine tasks complete** (T409). **P0**
+
+- [ ] **T409** *(TODO)* T408. Classify all 546 outstanding positions. Add independent field evidence where applicable and reject changes and omissions.
+
+## P159 — Review the six unresolved releases
+
+**Progress** — **0/1 engine tasks complete** (T410). **P0**
+
+- [ ] **T410** *(TODO)* T409. Check original execution and alternative implementation evidence for all six. Cover new architecture behavior without promoting substitute paths.
+
+## P160 — Cross-check parameter scopes
+
+**Progress** — **0/1 engine tasks complete** (T411). **P1**
+
+- [ ] **T411** *(TODO)* T410. Reconcile expert routing, hybrid layers and multimodal parent totals against independent inventories. Check sharing and partial layouts.
+
+## P161 — Audit remaining arithmetic sites
+
+**Progress** — **0/1 engine tasks complete** (T412). **P1**
+
+- [ ] **T412** *(TODO)* T411. Recount the 336 open sites. Verify any additional work with independent formulas and keep data-dependent totals partial.
+
+## P162 — Expand generation reference cases
+
+**Progress** — **0/1 engine tasks complete** (T413). **P1**
+
+- [ ] **T413** *(TODO)* T412. Check additional pinned image, video and audio generator configurations and real component boundaries against official implementations.
+
+## P163 — Requalify evidence and compatibility
+
+**Progress** — **0/1 engine tasks complete** (T414). **P2**
+
+- [ ] **T414** *(TODO)* T413. Run both installations, original cohorts, storage and field audits, Python and Rust suites and legacy readers. Reconcile all changes and exclusions.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

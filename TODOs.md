@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P183–P192](#p183--verify-indexed-attention-scores) — **0/10 tasks complete** (T434–T443).
+[P183–P192](#p183--verify-indexed-attention-scores) — **1/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
@@ -2144,9 +2144,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P183 — Verify indexed attention scores
 
-**Progress** — **0/1 engine tasks complete** (T434). **P0**
+**Progress** — **1/1 engine tasks complete** (T434). **P0**
 
-- [ ] **T434** *(TODO)* T433. Check the score and selector paths against both official DeepSeek-V3.2 implementations.
+- [x] **T434** *(DONE)* T433. Check the score and selector paths against both official DeepSeek-V3.2 implementations. — Both builds rejected 12 scoring edits per mode and passed 22 focused tests. [T434](calibration/verification.md#t434-results).
 
 ## P184 — Verify indexed cache writes
 

@@ -2384,6 +2384,7 @@ def test_qwen_audio_projector_and_head_have_distinct_scopes():
   assert result["projector"] == result["parent_only"] == 5_246_976
   assert result["parent"] == result["text"] + result["audio"] + result["projector"]
   assert result["output_head"] == result["token_embedding"] == size
+  assert result["projection_widths"] == {"audio": "unknown"}
   roles.update(embedding=size + 1, output_head=size - 1)
   bad = verify.qwen_audio_inventory(cfg, doc)
   assert bad["status"] == bad["role_status"] == "mismatch"
@@ -2392,6 +2393,23 @@ def test_qwen_audio_projector_and_head_have_distinct_scopes():
   del text["tie_word_embeddings"]
   assert verify.qwen_audio_inventory(cfg, doc)["role_status"] == "unknown"
   doc["components"].pop()
+  assert verify.qwen_audio_inventory(cfg, doc)["status"] == "unknown"
+
+
+def test_qwen_audio_missing_counts_do_not_prove_agreement():
+  from test_upstream import public_config
+
+  cfg = public_config("qwen2-audio-7b")
+  roles = {"embedding": None, "output_head": 639_107_072}
+  text = {"unique": 7_754_878_976, "breakdown": roles, "tie_word_embeddings": False}
+  audio: dict = {"unique": None}
+  doc = {"components": [{"id": "text", "parameters": text}, {"id": "audio", "parameters": audio}]}
+  result = verify.qwen_audio_inventory(cfg, doc)
+  assert result["status"] == result["role_status"] == "unknown"
+  audio["unique"] = 636_968_960
+  assert verify.qwen_audio_inventory(cfg, doc)["status"] == "match"
+  del audio["unique"]
+  audio["buffers"] = {}
   assert verify.qwen_audio_inventory(cfg, doc)["status"] == "unknown"
 
 
@@ -2596,6 +2614,18 @@ def test_whisper_parent_and_head_inventory(tied):
   assert bad["status"] == bad["buffer_status"] == "mismatch"
   assert bad["differences"] == {"decoder.buffers.persistent_elements": 1}
   params["buffers"]["persistent_elements"] -= 1
+  params["buffers"]["persistent_bytes"] = None
+  partial = verify.whisper_inventory(cfg, doc)
+  assert partial["buffer_status"] == "unknown" and partial["status"] == "match"
+  params["breakdown"]["output_head"] = None
+  partial = verify.whisper_inventory(cfg, doc)
+  assert partial["role_status"] == partial["status"] == "unknown"
+  params["breakdown"]["output_head"] = result["output_head"]
+  doc["parent_parameters"]["shared"] = None
+  assert verify.whisper_inventory(cfg, doc)["status"] == "unknown"
+  doc["parent_parameters"]["shared"] = False
+  assert verify.whisper_inventory(cfg, doc)["status"] == "mismatch"
+  doc["parent_parameters"]["shared"] = result["shared"]
   params["breakdown"]["output_head"] = 16_384 if tied else 0
   bad = verify.whisper_inventory(cfg, doc)
   assert bad["differences"] == {"decoder.output_head": 16_384 if tied else -16_384}

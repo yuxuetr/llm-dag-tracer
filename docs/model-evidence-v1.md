@@ -1066,6 +1066,17 @@ report with full FLOPs below traced FLOPs fails native validation before
 comparison and the Python verifier exits 2. Packed audio and raw
 waveforms use different input conventions.
 
+For Qwen2-Audio the audio tower returns a hidden state **before** the
+parent projection. Strict audio verification checks the observed last
+dimension against the input width of that projection. For the pinned
+7B release the map takes 1,280 channels to 4,096, with 5,246,976
+parent-only parameters including bias. A missing or dynamic width
+cannot satisfy `projection_width`. A tower trace alone does not establish
+that the parent executed this projection. Qwen2.5-Omni includes its
+projection inside the tower, so its observed width is checked on the
+output side. Missing counts keep the corresponding inventory, role or
+buffer check unknown, even when the expected count is zero.
+
 The following observations use batch 1, eight text positions and a second
 run with 16 past positions and one new token. Text entries give the output
 role and final dimension for both modes. Vision and audio entries are

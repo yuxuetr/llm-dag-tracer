@@ -2522,21 +2522,25 @@ def _parent_inventory(
 
   counts = {key: total(ids) for key, ids in groups.items()}
   params = {c["id"]: c["parameters"] for c in doc["components"] if c.get("parameters")}
-  observed = {key: p["unique"] for key, p in params.items()}
+  observed = {key: p.get("unique") for key, p in params.items()}
   differences = {}
-  complete = counts.keys() <= observed.keys()
+  complete = True
   buffer_complete = True
 
-  def check(path, actual, expected):
-    if actual is not None and actual != expected:
+  def check(path, actual, expected) -> bool:
+    if actual is None:
+      return False
+    if type(actual) is not int:
+      differences[path] = "invalid_count"
+    elif actual != expected:
       differences[path] = actual - expected
+    return True
 
   for key, module in towers.items():
-    check(key + ".unique", observed.get(key), counts[key])
-    measured = params.get(key, {}).get("buffers", {})
+    complete &= check(key + ".unique", observed.get(key), counts[key])
+    measured = params.get(key, {}).get("buffers") or {}
     for name, expected in buffers(module).items():
-      buffer_complete &= name in measured
-      check(f"{key}.buffers.{name}", measured.get(name), expected)
+      buffer_complete &= check(f"{key}.buffers.{name}", measured.get(name), expected)
   parent = sum(sizes.values())
   parent_only = total(sizes.keys() - covered)
   # The token tables belong to the language tower. Whisper also
@@ -2545,10 +2549,10 @@ def _parent_inventory(
   embedding = inputs.weight.numel()
   tied = inputs.weight is head.weight
   measured_roles = params.get(language, {})
-  breakdown = measured_roles.get("breakdown", {})
+  breakdown = measured_roles.get("breakdown") or {}
   expected_roles = {"embedding": embedding, "output_head": 0}
   observed_tie = measured_roles.get("tie_word_embeddings")
-  role_complete = expected_roles.keys() <= breakdown.keys()
+  role_complete = True
   if language == "decoder":
     expected_roles["embedding"] += towers[language].embed_positions.weight.numel()
   if head_component:
@@ -2559,16 +2563,16 @@ def _parent_inventory(
   elif observed_tie is not None:
     differences["text.tie_word_embeddings"] = "head_not_traced"
   for role, count in expected_roles.items():
-    check(f"{language}.{role}", breakdown.get(role), count)
+    role_complete &= check(f"{language}.{role}", breakdown.get(role), count)
   role_error = any(
     f"{language}.{role}" in differences for role in (*expected_roles, "tie_word_embeddings")
   )
   if "decoder" in groups:
-    measured = doc.get("parent_parameters", {})
+    measured = doc.get("parent_parameters") or {}
     expected_parent = dict(counts, unique=parent, parent_only=parent_only, shared=total(shared))
     for key, expected in expected_parent.items():
-      check("parent." + key, measured.get(key), expected)
-    complete &= expected_parent.keys() <= measured.keys() and "output_head" in breakdown
+      complete &= check("parent." + key, measured.get(key), expected)
+    complete &= breakdown.get("output_head") is not None
   else:
     check("parent.unassigned", parent_only, projector if head_component else total(extra_head))
   buffer_error = any(".buffers." in key for key in differences)
@@ -2606,6 +2610,26 @@ def whisper_inventory(config: dict, doc: dict) -> dict:
   )
 
 
+def _projection_width(doc: dict, tower: str, width: int, differences: dict) -> str:
+  states = set()
+  for i, item in enumerate(doc["components"]):
+    if item["id"] != tower:
+      continue
+    for j, trace in enumerate(item.get("traces", [])):
+      outputs = trace.get("outputs") or []
+      shape = outputs[0].get("shape") if len(outputs) == 1 else None
+      if not shape or shape[-1] == -1 or not doc.get("evidence"):
+        states.add("unknown")
+        continue
+      path = f"/components/{i}/traces/{j}/outputs/0/shape/{len(shape) - 1}"
+      state = _row(doc, tower, path, shape[-1], width, None, "channels")["status"]
+      if state == "mismatch":
+        differences[f"{tower}.output_width"] = shape[-1] - width
+        return "mismatch"
+      states.add(state)
+  return "match" if states == {"match"} else "unknown"
+
+
 def qwen_audio_inventory(config: dict, doc: dict) -> dict:
   """The text trace includes the LM head. The audio-to-text projection is parent-only."""
   import torch
@@ -2617,9 +2641,23 @@ def qwen_audio_inventory(config: dict, doc: dict) -> dict:
     model = Qwen2AudioForConditionalGeneration(Qwen2AudioConfig.from_dict(config.copy()))
     model.tie_weights()
   towers = {"text": model.model.language_model, "audio": model.model.audio_tower}
-  projector = sum(p.numel() for p in model.model.multi_modal_projector.parameters())
+  bridge = model.model.multi_modal_projector
+  projector = sum(p.numel() for p in bridge.parameters())
   result = _parent_inventory(model, towers, doc, head_component="text", projector=projector)
-  return {**result, "projector": projector}
+  # The audio trace ends before the parent projection, unlike the Omni tower.
+  source = model.model.audio_tower.layer_norm.weight.shape[0]
+  target = model.get_input_embeddings().get_parameter("weight").shape[1]
+  linear = bridge.linear
+  if (
+    linear.weight.shape != (target, source) or linear.bias is None or linear.bias.shape != (target,)
+  ):
+    result["differences"]["audio.projector_shape"] = "incompatible_ports"
+    state = "mismatch"
+  else:
+    state = _projection_width(doc, "audio", source, result["differences"])
+  if state == "mismatch":
+    result["status"] = state
+  return {**result, "projector": projector, "projection_widths": {"audio": state}}
 
 
 def qwen_vl_inventory(config: dict, doc: dict) -> dict:
@@ -2662,25 +2700,8 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
     if projection.out_features != width:
       widths[key] = "mismatch"
       result["differences"][f"{key}.projector_width"] = projection.out_features - width
-  for i, item in enumerate(doc["components"]):
-    tower = item["id"]
-    if tower not in widths or widths[tower] == "mismatch":
-      continue
-    states = set()
-    for j, trace in enumerate(item.get("traces", [])):
-      outputs = trace.get("outputs") or []
-      shape = outputs[0].get("shape") if len(outputs) == 1 else None
-      if not shape or shape[-1] == -1 or not doc.get("evidence"):
-        states.add("unknown")
-        continue
-      path = f"/components/{i}/traces/{j}/outputs/0/shape/{len(shape) - 1}"
-      state = _row(doc, tower, path, shape[-1], width, None, "channels")["status"]
-      states.add(state)
-      if state == "mismatch":
-        result["differences"][f"{tower}.output_width"] = shape[-1] - width
-        widths[tower] = "mismatch"
-    if states == {"match"}:
-      widths[tower] = "match"
+    else:
+      widths[key] = _projection_width(doc, key, width, result["differences"])
   if result["differences"]:
     result["status"] = "mismatch"
   if omni:

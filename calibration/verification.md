@@ -9389,3 +9389,33 @@ are each 0 to 17,901,696. The actual branch counts remain unknown.
 The independent full operator checker is specific to the reference
 set. Some public graphs use other floating clamp limits, so the
 public replay checked Softplus directly without relaxing that checker.
+
+### T442 design
+
+In both T433 speech reports, transposing the last two dimensions of
+Qwen2-Audio's [1, 750, 1280] hidden state left the parent comparison
+unchanged. The parent-only linear map consumes 1,280 channels and
+writes 4,096. Check the input against the audio tower and the output
+against the language embedding width. Reuse the existing strict
+projection check with the correct side of the map for each tower.
+Keep a missing or dynamic observation unknown. Exercise the archived
+report and a same-size transpose. The standalone tower cannot establish
+that the parent ran.
+
+A null component total or embedding count also gave a match. Require
+observed integer counts for the corresponding inventory, role and buffer
+checks. Test missing counts and the shared and untied Whisper controls.
+Keep optional checks independent of the component total.
+
+### T442 results
+
+Four unit checks and the speech replay failed before the fix. Both
+installations then passed all 381 verifier and upstream tests, the two
+speech exports, Ruff and focused Pyright. Strict audio verification now
+rejects a transposed output as mismatch and a dynamic width as unknown.
+In a separate process, transposing only the official meta projector
+weight preserved the parent total of 8,397,094,912 and projector count
+of 5,246,976. Both installations reported `audio.projector_shape`.
+The Whisper controls cover tied and untied heads, null buffer bytes,
+missing parent counts and a boolean in place of a zero. Neither the
+portable schema nor the traced component boundaries changed.

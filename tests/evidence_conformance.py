@@ -1382,6 +1382,16 @@ def check_speech(binary: Path, output: Path) -> Counter[str]:
     if encoder == "audio":
       assert inventory["parent"] == 8_397_094_912
       assert inventory["parent_only"] == inventory["projector"] == 5_246_976
+      assert inventory["projection_widths"] == {"audio": "match"}
+      changed = deepcopy(doc)
+      audio = next(c for c in changed["components"] if c["id"] == "audio")
+      hidden = audio["traces"][0]["outputs"][0]
+      assert hidden["shape"] == [1, 750, 1280]
+      for shape, state in (([1, 1280, 750], "mismatch"), ([1, 750, -1], "unknown")):
+        hidden["shape"] = shape
+        checked = verify_sources(raw, changed, encoder, lock)
+        assert checked["multimodal"]["projection_widths"]["audio"] == state
+        assert "projection_width" in evaluate(checked, strict=True, fields=fields)["failures"]
     assert evaluate(result, strict=True, identity="pinned", fields=fields)["passed"], result
     counts["speech_reports"] += 1
     for axis, field in enumerate(fields, 1):

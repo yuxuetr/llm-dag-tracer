@@ -8577,7 +8577,7 @@ For the release, both installations compared all 75,944 BF16 tensors
 and found 81,324,862,720 physical elements. The predictor contributes
 1,553 tensors, 1,650,471,424 elements and 3,300,942,848 bytes. The text
 model contributes 79,674,391,296 unique parameters. The [Python inventory
-result](../docs/model-evidence-v1.md#strict-and-exploratory-replay) keeps
+result](../docs/model-evidence-v1.md#source-binding-and-storage) keeps
 the complete digest and storage. Both builds passed all 256 verifier
 tests and Pyright. Ruff passed.
 
@@ -8609,3 +8609,132 @@ Wrong top-k, a missing last matrix in either scope, a transposed
 projection, an incorrect byte span or shifting predictor elements
 into decoder activity fails. Both builds passed 69 focused tests
 and Pyright. Ruff passed.
+
+### T427 results
+
+#### Independent shape and routing checks
+
+The 41 prefixes and JSON headers occupy 9,436,088 bytes before
+compression. Their 75,944 BF16 tensors span 162,649,725,440 bytes.
+A second pass checked every digest, indexed name, shard assignment,
+contiguous offset and byte span. The index SHA-256 is
+`0e5274f538d750abdd7fd55a36bad64100f9e881d59c65f6a59f364d2f8b6dd7`.
+All 67 previous manifest entries stayed unchanged.
+
+An independent calculation used only the [raw config](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/blob/9c7f2fbe84465e40164a94cc16cd30b6999b0cc7/config.json)
+and Python's standard library. It reproduced every stored shape and
+the parameter breakdown in each build.
+
+- Let H = 2,048, K = 16 × 128 = 2,048 and V = 32 × 128 = 4,096.
+  Each linear layer has a (2K + 2V) × H projection, a 64 × H
+  projection, a [2K + V, 1, 4] depthwise convolution, an H × V output,
+  two vectors of length 32 and one norm of width 128.
+- Every fourth decoder layer uses full attention. Its gated query has
+  width 2 × 16 × 256 and each KV projection has width 2 × 256.
+  The output consumes 16 × 256 channels. Both Q/K norms have width
+  256. The single predictor has the same block geometry plus a
+  2,048 × 4,096 projection and three norms of width 2,048. The
+  [vLLM implementation](https://docs.vllm.ai/en/v0.15.1/api/vllm/model_executor/models/qwen3_next_mtp/)
+  supplies the default depth. The pinned names and shapes support
+  this reading without establishing runtime sharing or draft behavior.
+- Every decoder block uses 512 routed experts of width 512, one
+  shared expert of width 512, a 512 × H router and a 1 × H shared gate.
+  Subtract 48 × (512 − 10) × 3 × 512 × H from the unique text total
+  for the one-token active count. Excluding input embeddings removes
+  151,936 × H more. The output head is independent.
+
+Changing the convolution kernel to five, halving the shared width,
+or halving the attention head dimension changed exactly 36, 147 or
+78 shapes respectively. Reducing top-k to nine left the stored shapes
+unchanged and reduced the active count by 150,994,944.
+
+A synthetic CPU test ran the official conversion and eager
+[Qwen3 Next MoE](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen3_next/modeling_qwen3_next.py#L875-L960)
+on three tokens with H = 8, expert widths 3 and 5, seed 427,
+512 experts and top ten. It exercised expert 511. The manually
+weighted sum with a sigmoid-gated shared branch agreed within
+1.50e-8 on both builds. Swapping gate and up, dropping the shared
+gate or omitting the shared expert raised maximum errors to 0.0491,
+0.0204 and 0.0192 respectively. All inputs were synthetic.
+
+With the release widths on meta, a separate CPU check marked each
+projected channel by its index and compared the [GatedDeltaNet split](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen3_next/modeling_qwen3_next.py#L688-L715)
+with explicit indices in 16 groups. Within each group Q, K, V and Z
+occupy 128, 128, 256 and 256 channels, with two entries each for B
+and A in the other projection. All 12,352 entries for one token and
+98,816 for eight tokens agreed on both builds. Splitting by role
+across the whole projection instead of per group changed all six
+outputs without changing any shape.
+
+#### Strict CLI controls
+
+Both CLI replays used the archived release, the independent lock,
+`--strict --require-identity pinned --require-mode prefill --require-mode decode`
+and the index as `--header`. The two checkpoint requirements distinguish
+the exhaustive external inventory from native graph coverage.
+
+| Check | Exit | Observation |
+| --- | ---: | --- |
+| `--require-checkpoint inventory` | 0 | All tensors matched |
+| `--require-checkpoint complete` | 1 | 96 packed banks remain unresolved natively |
+| Remove the last predictor expert's down projection from the lock | 1 | Unexpected tensor |
+| Transpose its expected shape | 1 | Shape mismatch |
+| Reclassify that parameter as a buffer | 2 | Invalid MTP ownership |
+| Alter shard 41's digest | 2 | Pin verification failed |
+
+Neither mismatched inventory emitted a unique count or predictor
+subtotal. The paired document retained archived identity.
+Both traces bind to the normalized header digest
+`3177233711fa48e0ee1fb0a227723a94d4131af84081a45fc056dd8141166022`.
+The 2,364,979,968 parameters covered directly plus the 77,309,411,328
+routed elements equal the official decoder total.
+
+#### Offline replay against T424
+
+Both builds reproduced the 15/19 and 54/56 public outcomes, including
+the [six unresolved releases](#t410-results). The gated Llama snapshot
+remained excluded. Both public commands exited 1 as expected. Every
+original trace still lacks native checkpoint evidence. All 2,770
+layer labels matched. The 32 reference reports and 69 public reports
+in each build matched T424 byte for byte. In the 179 raw graphs per
+build, only the Qwen3 embedding temporary source directory differed.
+The isolated Python and Rust reader tests agreed on all 69 public
+decode profiles and retained the old-format checks.
+
+| Evidence | Transformers 5.26.0 | Source 5.28.0.dev0 |
+| --- | ---: | ---: |
+| Strict passes / public candidates | 69 / 75 | 69 / 75 |
+| Failed / unsupported | 2 / 4 | 4 / 2 |
+| Matched inventories / strict passes | 62 / 69 | 62 / 69 |
+| Direct / independently converted | 50 / 12 | 50 / 12 |
+| Dtype discrepancy / unpaired | 1 / 6 | 1 / 6 |
+| Recounted roles and active totals | 26 | 26 |
+
+The two archive audits are byte-identical. Both contain 16 single-file
+and 47 indexed releases, including the [SmolLM dtype conflict](#t408-results).
+The 12 converted layouts cover 535 decoder layers, 1,070 banks and
+221,376 matrices. Only Qwen3 Next gained a pairing. All 66 earlier
+archive artifacts matched T424 exactly. Qwen2.5-0.5B and dots-studio
+remain separate controls.
+
+The six unpaired releases among the 69 passes are DeepSeek R1, V3
+and V3.2, RWKV-4-169M, Nemotron Mini and rednote-hilab Dots1.
+The three DeepSeek releases need independent verification of the
+additional prediction layer, FP8 scales and storage totals. The
+last three retain their [earlier limitations](#t424-results).
+
+Each of the current and P93 readers validated 166 reports per
+build and matched Python on all 134 public and paired decode
+profiles. The [179-path audit](#t414-results) matched T424 in
+each installation, including the 327 Softplus and five scatter-add
+arithmetic gaps. Computation coverage remains partial.
+
+Both installations used Python 3.12.9 and Torch 2.15.0. The clean
+Transformers checkout was at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Each passed 1,518 offline tests and nine generation checks. All
+19 warnings matched T424 by [test, category and normalized message](#t402-results).
+Ruff formatting, lint and both Pyright runs passed on 60 files.
+Both builds passed rustfmt, wasm32, three Clippy configurations,
+91 CLI-feature tests, 48 pure Rust tests and two reader example
+tests. These were local CPU and meta checks. Hosted CI, accelerators,
+model weights and remote code were outside the run.

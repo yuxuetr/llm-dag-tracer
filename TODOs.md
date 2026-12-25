@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **0/4 tasks complete** (T415–T418).
+[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **1/4 tasks complete** (T415–T418).
 See the [design and acceptance checks](calibration/verification.md#p164p167-moe-release-layouts).
 
 [P156–P163](#p156--audit-remaining-release-indexes) — **8/8 tasks complete** (T407–T414).
@@ -2012,9 +2012,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P164 — Verify Qwen1.5 MoE and OLMoE
 
-**Progress** — **0/1 engine tasks complete** (T415). **P0**
+**Progress** — **1/1 engine tasks complete** (T415). **P0**
 
-- [ ] **T415** *(TODO)* T414. Reconcile both routed stacks with fixed release headers and full models. Verify the correct width, shared gates, top-k counts and last expert.
+- [x] **T415** *(DONE)* T414. Reconcile both routed stacks with fixed release headers and full models. Verify the correct width, shared gates, top-k counts and last expert. — Both builds matched 7,392 expert matrices across 40 layers in both modes and passed 377 tests. [T415](calibration/verification.md#t415-results).
 
 ## P165 — Separate LFM2 routing buffers
 

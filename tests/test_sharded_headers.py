@@ -26,6 +26,39 @@ OCR = "deepseek-ai/DeepSeek-OCR"
 
 SMOL = "HuggingFaceTB/SmolLM-135M"
 QWEN3 = "Qwen/Qwen3-0.6B"
+CODER = "Qwen/Qwen3-Coder-30B-A3B-Instruct"
+QWEN_LARGE = "Qwen/Qwen3-235B-A22B"
+CODER_LARGE = "Qwen/Qwen3-Coder-480B-A35B-Instruct"
+V2 = "deepseek-ai/DeepSeek-V2"
+INDEXED = (
+  "HuggingFaceTB/SmolLM3-3B",
+  "Qwen/Qwen2-7B",
+  "Qwen/Qwen2.5-14B-Instruct",
+  "Qwen/Qwen2.5-32B",
+  "Qwen/Qwen2.5-72B-Instruct",
+  "Qwen/Qwen2.5-7B-Instruct",
+  "Qwen/Qwen3-1.7B",
+  "Qwen/Qwen3-14B",
+  "Qwen/Qwen3-32B",
+  "Qwen/Qwen3-4B",
+  "allenai/OLMo-2-1124-13B",
+  "allenai/OLMo-2-1124-7B",
+  "allenai/Olmo-3-1025-7B",
+  "bigcode/starcoder2-15b",
+  "bigcode/starcoder2-7b",
+  "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+  "ibm-granite/granite-3.1-2b-instruct",
+  "ibm-granite/granite-3.1-8b-instruct",
+  "microsoft/Phi-3-medium-4k-instruct",
+  "microsoft/Phi-4-mini-instruct",
+  "microsoft/phi-4",
+  "mistralai/Mistral-7B-Instruct-v0.3",
+  "mistralai/Mistral-Nemo-Base-2407",
+  "mistralai/Mistral-Small-24B-Base-2501",
+  "state-spaces/mamba-1.4b-hf",
+  "state-spaces/mamba-2.8b-hf",
+  "tiiuae/falcon-40b",
+)
 SINGLE = (
   "HuggingFaceTB/SmolLM2-1.7B-Instruct",
   "HuggingFaceTB/SmolLM2-360M",
@@ -36,25 +69,40 @@ SINGLE = (
   "Qwen/Qwen2.5-1.5B-Instruct",
   QWEN3,
   "allenai/OLMo-1B-hf",
+  "bigcode/starcoder2-3b",
   "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
   "microsoft/phi-1_5",
   "state-spaces/mamba-370m-hf",
   "state-spaces/mamba-790m-hf",
   "tiiuae/Falcon3-1B-Base",
 )
-PAIRED = (QWEN, BAMBA, DENSE, MLA, GRANITE, FALCON, NEMOTRON, *SINGLE)
+QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
+DEEPSEEK_MLA = (MLA, V2)
+PAIRED = (*QWEN_MOE, *DEEPSEEK_MLA, BAMBA, DENSE, GRANITE, FALCON, NEMOTRON, *SINGLE, *INDEXED)
+
+# Both names have storage even though the official model ties the two objects.
+STORED_TWICE = {
+  QWEN3: "model.embed_tokens.weight",
+  "Qwen/Qwen3-1.7B": "model.embed_tokens.weight",
+  "tiiuae/falcon-40b": "transformer.word_embeddings.weight",
+}
 
 
-@pytest.mark.parametrize("repo", (*SINGLE, SMOL))
-def test_single_inventory(tmp_path, repo):
+@pytest.mark.parametrize("repo", (*SINGLE, *INDEXED, SMOL))
+def test_direct_inventory(tmp_path, repo):
   _, path, lock = unpack_pair(tmp_path, repo)
   model, tensors = full_inventory(path, repo)
   spec = lock["header"]
   spec["tensors"] = tensors
   header = paired_header(path, lock)
-  assert isinstance(header, bytes) and "shards" not in spec
   report = verify._pinned_inventory(header, lock, "text")
-  assert report["storage_bytes"] + len(header) + 8 == spec["file_size"]
+  if repo in INDEXED:
+    assert isinstance(header, Path)
+    assert report["shards"] == len(spec["shards"]) > 1
+    assert report["storage_bytes"] == json.loads(header.read_bytes())["metadata"]["total_size"]
+  else:
+    assert isinstance(header, bytes) and "shards" not in spec
+    assert report["storage_bytes"] + len(header) + 8 == spec["file_size"]
   unique = sum(p.numel() for p in model.parameters())
   if repo == SMOL:
     assert report["issues"] == {name: ["dtype"] for name in tensors}
@@ -65,26 +113,43 @@ def test_single_inventory(tmp_path, repo):
   assert report["issues"] == {} and report["unique_params"] == unique
   assert report["matched"] == len(tensors)
   stored = sum(p.nbytes for p in model.parameters())
-  if repo == QWEN3:
-    assert model.lm_head.weight is model.model.embed_tokens.weight
-    assert len(tensors) == 311 and unique == 596_049_920
+  if repo in STORED_TWICE:
+    assert model.lm_head.weight is model.get_input_embeddings().weight
     stored += model.lm_head.weight.nbytes
     untied = dict(lock, header=dict(spec, aliases={}))
     assert (
-      verify._pinned_inventory(header, untied, "text")["unique_params"] == unique + 151936 * 1024
+      verify._pinned_inventory(header, untied, "text")["unique_params"]
+      == unique + model.config.vocab_size * model.config.hidden_size
     )
+  if repo == QWEN3:
+    assert len(tensors) == 311 and unique == 596_049_920
+  assert repo in PAIRED
   assert report["storage_bytes"] == stored
   key = next(
     name
     for name, (shape, _) in tensors.items()
     if len(shape) == 2
     and shape[0] != shape[1]
-    and name not in {"model.embed_tokens.weight", "lm_head.weight"}
+    and name not in {STORED_TWICE.get(repo), "lm_head.weight"}
   )
   tensors[key][0].reverse()
   assert verify._pinned_inventory(header, lock, "text")["issues"] == {key: ["shape"]}
   del tensors[key]
   assert verify._pinned_inventory(header, lock, "text")["issues"] == {key: ["unexpected"]}
+
+
+def test_indexed_dual_storage_requires_last_shard(tmp_path):
+  repo = "Qwen/Qwen3-1.7B"
+  _, index, lock = unpack_pair(tmp_path, repo)
+  _, lock["header"]["tensors"] = full_inventory(index, repo)
+  last = index.parent / max(lock["header"]["shards"])
+  original = last.read_bytes()
+  last.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+  with pytest.raises(ValueError, match="digest"):
+    verify._pinned_inventory(index, lock, "text")
+  last.unlink()
+  with pytest.raises(ValueError, match="missing shard"):
+    verify._pinned_inventory(index, lock, "text")
 
 
 def test_single_inventory_binding(tmp_path):
@@ -129,14 +194,18 @@ def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
       "sha256": header["sha256"],
     },
   }
+  if repo in STORED_TWICE:
+    lock["header"]["aliases"] = {"lm_head.weight": STORED_TWICE[repo]}
   if repo in SINGLE or repo == SMOL:
     assert set(header) == {"revision", "sha256", "file_size"}
     assert {p.name for p in root.iterdir()} == {"config.json", "model.safetensors"}
     lock["header"]["file_size"] = header["file_size"]
-    # Both names have physical storage here, but the official model ties their objects.
-    if repo == QWEN3:
-      lock["header"]["aliases"] = {"lm_head.weight": "model.embed_tokens.weight"}
     return raw, root / "model.safetensors", lock
+  assert {p.name for p in root.iterdir()} == {
+    "config.json",
+    "model.safetensors.index.json",
+    *header["shards"],
+  }
   for name in header["shards"]:
     path = root / name
     with path.open("rb") as file:
@@ -169,19 +238,19 @@ def full_inventory(index: Path, repo: str):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()
   assert all(p.is_meta for p in model.parameters())
-  if repo in SINGLE or repo == SMOL:
+  if repo in (*SINGLE, *INDEXED, SMOL):
     assert cfg.architectures == [type(model).__name__]
     tied = model.get_input_embeddings().weight is model.get_output_embeddings().weight
     assert tied == cfg.tie_word_embeddings
-    if repo == QWEN3:
-      assert tied
+    if repo in STORED_TWICE:
+      assert tied and model.get_parameter(STORED_TWICE[repo]) is model.lm_head.weight
     return model, {
       name: [list(p.shape), str(p.dtype).removeprefix("torch.")]
-      for name, p in model.named_parameters(remove_duplicate=repo != QWEN3)
+      for name, p in model.named_parameters(remove_duplicate=repo not in STORED_TWICE)
     }
-  if repo == QWEN:
+  if repo in QWEN_MOE:
     return model, verify.qwen3_moe_inventory(model)
-  if repo == MLA:
+  if repo in DEEPSEEK_MLA:
     assert type(model).__name__ == "DeepseekV2ForCausalLM" and cfg.dtype == torch.bfloat16
     tensors = verify._unpack_experts(
       model, cfg.n_routed_experts, cfg.moe_intermediate_size, ("gate_proj", "up_proj", "down_proj")
@@ -215,6 +284,10 @@ def full_inventory(index: Path, repo: str):
   "repo,shards,count,unique",
   [
     (QWEN, 16, 18_867, 30_532_122_624),
+    (CODER, 16, 18_867, 30_532_122_624),
+    (QWEN_LARGE, 118, 36_945, 235_093_634_560),
+    (CODER_LARGE, 241, 30_321, 480_154_875_392),
+    (V2, 55, 29_102, 235_741_434_880),
     (BAMBA, 4, 407, 9_780_235_392),
   ],
 )
@@ -231,11 +304,13 @@ def test_paired_full_inventory(tmp_path, repo, shards, count, unique):
     == 2 * unique
     == json.loads(index.read_bytes())["metadata"]["total_size"]
   )
-  key = (
-    "model.layers.47.mlp.experts.127.up_proj.weight"
-    if repo == QWEN
-    else "model.layers.31.mamba.in_proj.weight"
-  )
+  if repo == BAMBA:
+    key = "model.layers.31.mamba.in_proj.weight"
+  else:
+    cfg = model.config
+    last_layer = cfg.num_hidden_layers - 1
+    experts = cfg.n_routed_experts if repo == V2 else cfg.num_experts
+    key = f"model.layers.{last_layer}.mlp.experts.{experts - 1}.up_proj.weight"
   tensors[key][0].reverse()
   assert verify._pinned_inventory(index, lock, "text")["issues"] == {key: ["shape"]}
   del tensors[key]

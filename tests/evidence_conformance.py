@@ -1135,9 +1135,9 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
   from generative_cohort import check_inventory
   from test_phimoe import phi_pair
   from test_sharded_headers import (
-    MLA,
+    DEEPSEEK_MLA,
     PAIRED,
-    QWEN,
+    QWEN_MOE,
     SMOL,
     full_inventory,
     ocr_interfaces,
@@ -1175,10 +1175,11 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
       native = evaluate(result, strict=True, modes=modes, identity="pinned", checkpoint="complete")
       if repo == SMOL:
         assert native["failures"] == ["checkpoint"]
-      elif repo in (QWEN, MLA):
+      elif repo in (*QWEN_MOE, *DEEPSEEK_MLA):
         assert native["failures"] == ["checkpoint:complete"]
         assert set(result["traces"].values()) == {"unverified_layout"}
-        banks = 96 if repo == QWEN else 52
+        cfg = json.loads(raw)
+        banks = 2 * (cfg["num_hidden_layers"] - cfg.get("first_k_dense_replace", 0))
         assert all(t["weights"]["coverage"]["unverified_layout"] == banks for t in item["traces"])
       else:
         assert native["passed"], native["failures"]

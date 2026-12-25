@@ -10,7 +10,14 @@ from tempfile import TemporaryDirectory
 from evidence_mutations import unavailable_pins
 from generative_cohort import check_inventory, load_pins
 from operator_gaps import replay
-from test_sharded_headers import MLA, PAIRED, SMOL, full_inventory, paired_header, unpack_pair
+from test_sharded_headers import (
+  DEEPSEEK_MLA,
+  PAIRED,
+  SMOL,
+  full_inventory,
+  paired_header,
+  unpack_pair,
+)
 
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.repo_probe import (
@@ -104,11 +111,10 @@ def reconcile_layout(
   omitted = 0
   aliases = {w.fqn: w.tied_aliases for w in graph.weights if w.tied_aliases}
   if config["tie_word_embeddings"]:
-    table = (
-      "backbone.embeddings.weight"
-      if config["model_type"] == "mamba"
-      else "model.embed_tokens.weight"
-    )
+    table = {
+      "mamba": "backbone.embeddings.weight",
+      "falcon": "transformer.word_embeddings.weight",
+    }.get(config["model_type"], "model.embed_tokens.weight")
     head = "lm_head.weight"
     if aliases != {table: [head], head: [table]} or table not in archive.tensors:
       raise ValueError("expected a reciprocal embedding alias and stored input table")
@@ -218,7 +224,7 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
         if archive is None or archive.sharded:
           raise ValueError(f"{repo}: missing single-file archive")
       cfg = read_json_unique(raw)
-      # LFM2 and Mamba omit the standard key. Use the verified object identity.
+      # Some releases omit the standard key. Use the verified object identity.
       cfg.setdefault(
         "tie_word_embeddings", doc["components"][0]["parameters"]["tie_word_embeddings"]
       )
@@ -227,7 +233,7 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
       if first_layout != second_layout or first_layout["unique"] != inventory["framework_unique"]:
         raise ValueError(f"{repo}: inconsistent parameter inventory")
       report["parameters"] = first_layout
-      if repo == MLA:
+      if repo in DEEPSEEK_MLA:
         for graph in graphs:
           if verify.attention_geometry(model, graph) != "mla":
             raise ValueError("unverified MLA projections")

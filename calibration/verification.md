@@ -7630,3 +7630,65 @@ cases, unresolved conversions and storage conflicts out of the match count.
   artifacts in both readers, and record versions, warnings, failures
   and remaining gaps. Revisit formats only if an exercised case cannot
   be represented or a reader rejects a valid output.
+
+### T407 results
+
+Probed all 47 previously unpaired revisions from the two public batches.
+The canonical path `model.safetensors.index.json` returned 44 indexes.
+Of the other three, StarCoder2-3B had a single Safetensors file.
+The pinned listings for [RWKV](https://huggingface.co/RWKV/rwkv-4-169m-pile/tree/46bdc280eb97b6141d5d51a935e0c4870ecaefcc)
+and [Nemotron Mini](https://huggingface.co/nvidia/Nemotron-Mini-4B-Instruct/tree/791833e92ebddb0bc2c1007f6d2b6764f886a2ae)
+had no Safetensors release. Did not read their PyTorch binaries.
+
+To reproduce a [pinned archive](../tests/fixtures/headers/pins.json), use
+`https://huggingface.co/<repo>/resolve/<revision>/<name>` and the exact
+config digest in the [first batch](../tests/fixtures/generative-pins.json)
+or [expansion](../tests/fixtures/generative-expansion.json). Check the raw
+index digest, then each named shard. For a single file use
+`model.safetensors`. Require HTTP 206 for bytes 0–7 and 8 through
+7 + the little-endian header length. Both totals must equal 8 plus
+the header length plus the last data offset. Hash only the JSON range
+including padding. The compressed fixtures contain the original config,
+the index where applicable and only those prefixes and JSON ranges.
+
+The 32 additions include all five [single-file misses](#t405-results).
+The 624 indexed headers and one single-file header contain 127,526
+tensors (124,477 BF16 and 3,049 FP32). They describe 2,825,013,748,736
+physical bytes. The two new double-stored tables on Qwen3-1.7B and
+Falcon-40B each correspond to one shared object in the full meta model.
+The expanded tests rejected a lost alias, changed dimension, omitted
+tensor, altered last shard and missing last shard. Before implementation
+the two builds failed on all 32 missing archives. The cohort check also
+detected an omitted 480B pin before the last archive was added.
+
+The [two archive commands](../README.md#checkpoint-shape-and-sharing-evidence)
+on both T403 installations produced identical audits against the original
+captures. Of 69 public passes, 47 matched directly and six matched with
+independent expert conversions. SmolLM-135M retained its dtype mismatch.
+The four new conversion cases account for another 526 packed banks.
+The native graph still reports those banks as `unverified_layout`.
+
+| Release | Shards | Routed layers | Expert matrices | Unique parameters |
+| --- | ---: | ---: | ---: | ---: |
+| DeepSeek-V2 | 55 | 59 | 28,320 | 235,741,434,880 |
+| Qwen3-235B-A22B | 118 | 94 | 36,096 | 235,093,634,560 |
+| Qwen3-Coder-30B-A3B-Instruct | 16 | 48 | 18,432 | 30,532,122,624 |
+| Qwen3-Coder-480B-A35B-Instruct | 241 | 62 | 29,760 | 480,154,875,392 |
+
+For DeepSeek-V2 the BF16 storage expectation comes from config. All 59
+router objects are FP32 in the uncast model. Checked MLA on all 60 layers.
+There were no extra layer indices or quantization auxiliaries.
+
+Of the 15 unpaired releases, two lacked Safetensors and 13 require
+separate layout or dtype work. These include LFM2 MoE, Qwen1.5 MoE,
+Qwen3 Next, Zamba, OLMoE, R1, V3, V3.2, Granite 3.0 MoE, Granite
+4.0 H Tiny, both Mixtrals and dots.llm1. Only candidates with established
+independent conversions or direct checks were admitted. An accessible
+index alone cannot verify storage.
+
+The two builds each passed 546 tests across sharded headers, checkpoint
+and generative cohorts, verification and repository probing. Ruff and
+focused Pyright passed. The P93 and current readers accepted 55 evidence
+reports per installation. All 25 prior artifacts were byte-identical to
+T406 and all 138 native observations were unchanged. Original strict
+coverage remains 69/75 with the same gated exclusion.

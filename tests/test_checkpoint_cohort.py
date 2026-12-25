@@ -64,9 +64,16 @@ def test_dense_storage_reconciles_both_sides_of_omitted_alias(tmp_path):
 
 
 @pytest.mark.parametrize(
-  "repo", ["Qwen/Qwen3-0.6B", "state-spaces/mamba-370m-hf", "LiquidAI/LFM2-350M"]
+  "repo",
+  [
+    "Qwen/Qwen3-0.6B",
+    "state-spaces/mamba-370m-hf",
+    "LiquidAI/LFM2-350M",
+    "Qwen/Qwen3-1.7B",
+    "tiiuae/falcon-40b",
+  ],
 )
-def test_single_layout_requires_both_aliases(tmp_path, repo):
+def test_layout_requires_both_aliases(tmp_path, repo):
   import json
 
   from checkpoint_cohort import reconcile_layout
@@ -149,6 +156,24 @@ def test_capture_checks_profiles(capture, change):
     traces[1][change] = 2 if change != "mode" else "prefill"
   with pytest.raises(ValueError, match="profile"):
     check_capture(pin, doc)
+
+
+def test_paired_replays_cover_all_pinned_public_passes():
+  import json
+
+  from evidence_mutations import unavailable_pins
+  from test_sharded_headers import HEADERS, PAIRED, SMOL
+
+  eligible = {
+    pin["repo"]
+    for expansion in (False, True)
+    for pin in load_pins(expansion=expansion)
+    if pin["repo"] not in unavailable_pins(expansion)
+  }
+  pinned = json.loads((HEADERS / "pins.json").read_bytes())
+  assert eligible.intersection(pinned) == {*PAIRED, SMOL}
+  assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 53
+  assert len(eligible - pinned.keys()) == 15
 
 
 @pytest.mark.parametrize("expansion,count", [(False, 15), (True, 54)])

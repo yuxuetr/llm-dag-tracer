@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P183–P192](#p183--verify-indexed-attention-scores) — **3/10 tasks complete** (T434–T443).
+[P183–P192](#p183--verify-indexed-attention-scores) — **4/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
@@ -2162,9 +2162,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P186 — Audit related attention paths
 
-**Progress** — **0/1 engine tasks complete** (T437). **P0**
+**Progress** — **1/1 engine tasks complete** (T437). **P0**
 
-- [ ] **T437** *(TODO)* T436. Probe grouped Qwen4, MLA and hybrid paths with isolated edits and close demonstrated gaps.
+- [x] **T437** *(DONE)* T436. Probe grouped Qwen4, MLA and hybrid paths with isolated edits and close demonstrated gaps. — Each build passed 473 tests and checked ten Qwen4 indexed layers and two CPU budgets. [T437](calibration/verification.md#t437-results).
 
 ## P187 — Reconcile remaining configuration fields
 

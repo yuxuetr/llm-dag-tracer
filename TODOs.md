@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **0/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **1/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -1961,9 +1961,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P156 — Audit remaining release indexes
 
-**Progress** — **0/1 engine tasks complete** (T407). **P0**
+**Progress** — **1/1 engine tasks complete** (T407). **P0**
 
-- [ ] **T407** *(TODO)* T406. Probe the 47 unpaired public revisions for indexed storage. Pin complete, independently reproducible inventories and replay both modes. Keep partial metadata separate.
+- [x] **T407** *(DONE)* T406. Probe the 47 unpaired public revisions for indexed storage. Pin complete, independently reproducible inventories and replay both modes. Keep partial metadata separate. — All 47 checked. Both builds matched 32 more inventories, reaching 53/69 with one conflict and 15 unpaired. Each passed 546 tests and both readers accepted 55 reports. [T407](calibration/verification.md#t407-results).
 
 ## P157 — Diagnose the SmolLM storage conflict
 

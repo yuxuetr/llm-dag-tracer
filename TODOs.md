@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **0/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **1/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1829,9 +1829,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P135 — Correct recurrent decode
 
-**Progress** — **0/1 engine tasks complete** (T386). **P0**
+**Progress** — **1/1 engine tasks complete** (T386). **P0**
 
-- [ ] **T386** *(TODO)* T385. Fix the cached Mamba and Falcon Mamba mask. Require one position, history-independent matrix work and stable state layouts in folded and full traces.
+- [x] **T386** *(DONE)* T385. Fix the cached Mamba and Falcon Mamba mask. Require one position, history-independent matrix work and stable state layouts in folded and full traces. — Both families now produce one position at either history length in both builds. [T386](calibration/verification.md#t386-results).
 
 ## P136 — Check causal output evidence
 

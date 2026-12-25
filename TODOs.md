@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **15/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **16/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1919,9 +1919,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P150 — Reconcile operator gaps
 
-**Progress** — **0/1 engine tasks complete** (T401). **P2**
+**Progress** — **1/1 engine tasks complete** (T401). **P2**
 
-- [ ] **T401** *(TODO)* T400. Rank remaining arithmetic and bias sites on corrected graphs. Count only work with independent formulas and preserve data-dependent unknowns.
+- [x] **T401** *(DONE)* T400. Rank remaining arithmetic and bias sites on corrected graphs. Count only work with independent formulas and preserve data-dependent unknowns. — Arithmetic gaps fell from 736 to 336 and bias gaps from four to zero. All 101 evidence exports stayed identical on each build. [T401](calibration/verification.md#t401-results).
 
 ## P151 — Review diagnostics
 

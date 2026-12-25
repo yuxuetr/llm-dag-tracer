@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **11/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **12/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1895,9 +1895,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P146 — Verify active and stored parameters
 
-**Progress** — **0/1 engine tasks complete** (T397). **P1**
+**Progress** — **1/1 engine tasks complete** (T397). **P1**
 
-- [ ] **T397** *(TODO)* T396. Cross-check routed and shared expert counts, tied objects and mixed precision layouts. Separate logical activity, unique parameters and physical storage.
+- [x] **T397** *(DONE)* T396. Cross-check routed and shared expert counts, tied objects and mixed precision layouts. Separate logical activity, unique parameters and physical storage. — Both builds checked 138 graphs, 834 routed banks and 136 aliases, separating seven mixed native layouts from seven paired storage inventories. [T397](calibration/verification.md#t397-results).
 
 ## P147 — Replay new decoder implementations
 

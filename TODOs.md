@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **6/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **7/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1865,9 +1865,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P141 — Verify Gated DeltaNet
 
-**Progress** — **0/1 engine tasks complete** (T392). **P0**
+**Progress** — **1/1 engine tasks complete** (T392). **P0**
 
-- [ ] **T392** *(TODO)* T391. Check Qwen3 Next decay, gating and recurrent matrix axes and owners. Reject same-shape substitutions.
+- [x] **T392** *(DONE)* T391. Check Qwen3 Next decay, gating and recurrent matrix axes and owners. Reject same-shape substitutions. — Both builds verified 36 Qwen3 Next positions, rejected 16 edits and detected three omissions. Three tiny CPU steps matched native generation. [T392](calibration/verification.md#t392-results).
 
 ## P142 — Verify short convolutions
 

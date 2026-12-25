@@ -1034,9 +1034,9 @@ def _parse_index_total_size(raw_meta: Any) -> int | None:
   val = raw_meta.get("total_size")
   if isinstance(val, bool):
     return None
-  if isinstance(val, (int, float)) and val >= 0:
-    return int(val)
-  if isinstance(val, str) and val.isdigit():
+  if isinstance(val, int) and val >= 0:
+    return val
+  if isinstance(val, str) and val.isdecimal():
     return int(val)
   return None
 
@@ -1135,6 +1135,12 @@ def read_indexed_safetensors(
   raw_index = read_json_unique(data)
   weight_map = raw_index.get("weight_map", {}) if isinstance(raw_index, dict) else {}
   members = _indexed_members(weight_map)
+  metadata = raw_index.get("metadata", {})
+  total = _parse_index_total_size(metadata)
+  if shard_digests is not None and (
+    not isinstance(metadata, dict) or ("total_size" in metadata and total is None)
+  ):
+    raise ValueError("invalid pinned index metadata.total_size")
   shard_names = sorted(members)
   if shard_digests is not None and set(shard_names) != shard_digests.keys():
     raise ValueError("wrong pinned shard set")
@@ -1170,7 +1176,7 @@ def read_indexed_safetensors(
     all_shards_parsed=bool(shard_names) and parsed_shards == len(shard_names),
     weight_map=weight_map,
     tensors=tensors,
-    index_total_size=_parse_index_total_size(raw_index.get("metadata")),
+    index_total_size=total,
     format_metadata=format_meta,
     files_loaded=files_loaded,
     parsed_shard_names=parsed_shard_names,

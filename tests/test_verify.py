@@ -1628,8 +1628,8 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
   }
   doc["components"][0]["parameters"]["unique"] = 4
 
-  def write_index(weight_map):
-    data = json.dumps({"weight_map": weight_map}).encode()
+  def write_index(weight_map, **metadata):
+    data = json.dumps({"weight_map": weight_map, "metadata": metadata}).encode()
     index.write_bytes(data)
     spec["sha256"] = hashlib.sha256(data).hexdigest()
 
@@ -1648,6 +1648,30 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
     write_shard(part, key)
   assert check()["status"] == "matched_inventory"
   assert check()["storage_bytes"] == 16
+  mapping = dict(zip("ab", parts, strict=True))
+  for total in (0, 15, 17):
+    write_index(mapping, total_size=total)
+    report = verify.verify_sources(raw, doc, "text", lock, index)
+    result = report["checkpoint"]
+    assert result["status"] == "conflict"
+    assert result["index_total_size"] == total and result["storage_bytes"] == 16
+    assert result["unique_params"] == 4 and not result["issues"]
+    assert verify.evaluate(report, strict=True, checkpoint="inventory")["failures"] == [
+      "checkpoint",
+      "checkpoint:inventory",
+    ]
+  write_shard(parts[1], "b", [1, 2])
+  result = check()
+  assert result["issues"] == {"b": ["shape"]} and result["index_total_size"] == 17
+  assert result["status"] == "mismatch" and result["unique_params"] is None
+  write_shard(parts[1], "b")
+  for bad in (16.5, True, -1, None, "16.0"):
+    write_index(mapping, total_size=bad)
+    with pytest.raises(ValueError, match="total_size"):
+      check()
+  for total in (16, "16"):
+    write_index(mapping, total_size=total)
+    assert check()["status"] == "matched_inventory"
   trace = doc["components"][0]["traces"][0]
   original = trace["weights"]
   trace["weights"] = {"all_shards_parsed": True, "num_shards": 2, "parsed_shards": 2}

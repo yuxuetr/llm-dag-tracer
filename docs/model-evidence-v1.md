@@ -882,6 +882,13 @@ the parsed shard count. It cannot establish the presence or contents of
 any tensor payload. Use `--strict --require-checkpoint inventory` to require
 a comparable and complete inventory.
 
+A pinned index may omit `metadata.total_size`. When present it must
+be a nonnegative integer or a decimal digit string. The Python verifier
+compares it with the sum of tensor payload spans, excluding headers.
+Even a one-byte difference blocks an inventory match. The verifier
+retains the conflicting `checkpoint.index_total_size` alongside the measured
+`checkpoint.storage_bytes`. Tensor mismatches still take precedence.
+
 The report separates physical storage, buffer bytes, quantization auxiliaries
 and unique parameter elements. Missing tensors and extra names prevent a
 complete inventory. A matched inventory verifies only the supplied metadata

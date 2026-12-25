@@ -3234,6 +3234,11 @@ def _pinned_inventory(header: bytes | Path, lock: dict, component: str) -> dict:
     archive = read_indexed_safetensors(header, index_sha256=spec["sha256"], shard_digests=digests)
     checkpoint = _compare_inventory(archive.tensors, expected, aliases, buffers)
     checkpoint["shards"] = archive.parsed_shards
+    if (
+      archive.index_total_size is not None
+      and archive.index_total_size != checkpoint["storage_bytes"]
+    ):
+      checkpoint["index_total_size"] = archive.index_total_size
     return checkpoint
 
   if isinstance(header, Path):
@@ -3398,6 +3403,8 @@ def verify_sources(
     checkpoint["status"] = "unknown"
     if checkpoint["issues"]:
       checkpoint["status"] = "mismatch"
+    elif "index_total_size" in checkpoint:
+      checkpoint["status"] = "conflict"
     elif unique is not None:
       checkpoint["status"] = (
         "matched_inventory" if unique == checkpoint["unique_params"] else "conflict"

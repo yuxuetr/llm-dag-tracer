@@ -8778,3 +8778,15 @@ also specifies indexer projections. Metadata cannot establish equal
 shared values, the numerical scale encoding, or predictor execution.
 Test only this published layout. Reassess other quantization methods
 when a complete pinned case fails the offline layout tests.
+
+### T428 results
+
+The 16-byte two-shard control returned `matched_inventory` for a
+zero-byte declaration on both T427 builds. Now omitted and exact
+totals pass. Declarations of 0, 15 and 17 retain both numbers and
+fail strict inventory. A concurrent shape error still identifies the
+tensor and suppresses unique parameters. Invalid declarations,
+including a fractional byte count, fail before comparison. The
+ordinary unpinned probe also stops truncating fractional counts.
+Both installations passed 299 verifier and repository tests and
+focused Pyright. Ruff and whitespace checks passed.

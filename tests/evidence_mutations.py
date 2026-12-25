@@ -424,7 +424,7 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   if (
     report.get("framework_checks") != required_checks
     or totals["unchanged.match"] < (18 if expansion else 35)
-    or totals["unchanged.not_applicable"] < (185 if expansion else 50)
+    or totals["unchanged.not_applicable"] < (190 if expansion else 80)
   ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)

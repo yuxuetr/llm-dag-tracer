@@ -9242,3 +9242,40 @@ mask only.
 
 Both builds passed 473 tests in the generative cohort, verification
 and operator suites. Ruff and both focused Pyright checks passed.
+
+### T438 design
+
+T409 left 154 zero inventories, 73 missing declarations and 84
+schedules. Inspection of the 98 components shows seven BLOOM, Falcon,
+GPT-Neo, GPT-NeoX and GPT-J backbones with the same two-projection
+dense pattern. This covers 35 previously unscored expert positions
+with the existing inventory check. Validate default and explicit widths,
+Falcon's own linear class, biases and the full-depth stack. Preserve
+the existing raw field ledger. Require the new checks on both passes
+of the mutation scorer and compare the unchanged groups to T409.
+Missing declarations and schedule labels need distinct evidence.
+
+### T438 results
+
+Five new cases initially had no supplemental expert checks.
+Full-depth projection and ownership checks now prove the absence of
+routing for seven more backbones. The two mutation commands from T409
+passed on T433 reports in each environment, with byte-identical results
+between builds. Removing the new comparison groups reproduced the
+T409 ledgers exactly. All 30 original and five expansion additions
+detected a changed expert field and became unknown without the
+positive dense total. Each build passed 421 tests in the verifier
+and generative cohort suites. Ruff and focused Pyright passed.
+
+| Outcome | Positions |
+| --- | ---: |
+| Numeric or semantic match | 1,116 |
+| Independently inactive | 274 |
+| Zero inventories without sufficient structural checks | 119 |
+| Missing declarations | 73 |
+| Schedules outside this supplemental comparison | 84 |
+| Total | 1,666 |
+
+The remaining 276 positions include all 84 schedules even where
+separate model and layer checks exist. The original reports and their
+null fields are unchanged.

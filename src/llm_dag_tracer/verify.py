@@ -569,6 +569,9 @@ _DENSE_PROJECTIONS = {
   "nemotron": ("up_proj", "down_proj"),
   "starcoder2": ("c_fc", "c_proj"),
   "lfm2": ("w1", "w3", "w2"),
+  **dict.fromkeys(("bloom", "falcon", "gpt_neox"), ("dense_h_to_4h", "dense_4h_to_h")),
+  "gpt_neo": ("c_fc", "c_proj"),
+  "gptj": ("fc_in", "fc_out"),
 }
 _INACTIVE_EXPERT_FIELDS = (
   "num_experts",
@@ -584,7 +587,22 @@ def _dense_ffn_elements(stack, cfg) -> int:
 
   family = cfg.model_type
   projections = _DENSE_PROJECTIONS[family]
-  layers = stack.layers
+  layers = stack.h if family in ("bloom", "falcon", "gpt_neo", "gptj") else stack.layers
+  linear = nn.Linear
+  biased = True if family in ("bloom", "gpt_neo", "gpt_neox", "gptj") else None
+  if family == "falcon":
+    from transformers.models.falcon.modeling_falcon import FalconLinear
+
+    linear = FalconLinear
+    biased = cfg.bias
+    expected_width = cfg.ffn_hidden_size
+  elif family == "bloom":
+    expected_width = 4 * cfg.hidden_size
+  elif family in ("gpt_neo", "gptj"):
+    inner = cfg.n_inner if family == "gptj" else cfg.intermediate_size
+    expected_width = 4 * cfg.hidden_size if inner is None else inner
+  else:
+    expected_width = cfg.intermediate_size
   if not layers or len(layers) != cfg.num_hidden_layers:
     raise ValueError("incomplete dense stack")
   if any(
@@ -600,18 +618,19 @@ def _dense_ffn_elements(stack, cfg) -> int:
     if block is None or not type(block).__name__.endswith("MLP"):
       raise ValueError(f"missing dense MLP at layer {i}")
     modules = dict(block.named_children())
-    if any(type(modules.get(k)) is not nn.Linear for k in projections):
+    if any(type(modules.get(k)) is not linear for k in projections):
       raise ValueError(f"missing dense projection at layer {i}")
     # LFM2 adjusts the declared width before constructing the linear layers.
     width = modules[projections[-1]].in_features
-    if width <= 0 or (family != "lfm2" and width != cfg.intermediate_size):
+    if width <= 0 or (family != "lfm2" and width != expected_width):
       raise ValueError(f"wrong dense width at layer {i}")
     shapes = {}
     up = 2 * width if family == "phi3" else width
     for name in projections:
       shape = (cfg.hidden_size, width) if name == projections[-1] else (up, cfg.hidden_size)
       shapes[f"{name}.weight"] = shape
-      if modules[name].bias is not None:
+      has_bias = modules[name].bias is not None if biased is None else biased
+      if has_bias:
         shapes[f"{name}.bias"] = (shape[0],)
     params = dict(block.named_parameters(remove_duplicate=False))
     if {k: tuple(p.shape) for k, p in params.items()} != shapes:

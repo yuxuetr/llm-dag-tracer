@@ -541,7 +541,7 @@ def add_synthetic_coverage(report, components):
 
   from llm_dag_tracer.verify import _INACTIVE_EXPERT_FIELDS
 
-  dense = 10 if components == 44 else 37
+  dense = 16 if components == 44 else 38
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
     counts = report[tally]

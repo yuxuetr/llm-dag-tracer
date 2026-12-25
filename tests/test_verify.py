@@ -65,6 +65,8 @@ def test_framework_fields_require_full_matching_modules(pair):
     return {r["field"]: r for r in verify.compare_framework_fields(model, doc, "text")}
 
   rows = check()
+  for field in verify._INACTIVE_EXPERT_FIELDS:
+    assert rows.pop(field)["status"] == "mismatch"
   assert set(rows) == {"num_key_value_heads", "max_position_embeddings", "rope_theta"}
   for name, row in rows.items():
     assert row["status"] == "match" and row["source"].startswith("framework_model:")
@@ -135,6 +137,57 @@ def test_framework_fields_verify_absent_shared_experts(pair):
   model.get_submodule("layers.1.mlp").add_module("shared_expert", torch.nn.Identity())
   with pytest.raises(ValueError, match="shared"):
     verify.compare_framework_fields(model, doc, "text")
+
+
+@pytest.mark.parametrize(
+  "family,options,stack,down,width,bias",
+  [
+    ("bloom", {}, "h", "dense_4h_to_h", 128, True),
+    ("falcon", {"ffn_hidden_size": 48}, "h", "dense_4h_to_h", 48, False),
+    ("gpt_neox", {"intermediate_size": 48}, "layers", "dense_4h_to_h", 48, True),
+    ("gpt_neo", {"attention_types": [[["global", "local"], 1]]}, "h", "c_proj", 128, True),
+    ("gptj", {"n_inner": 48, "rotary_dim": 8}, "h", "fc_out", 48, True),
+  ],
+)
+def test_dense_two_projection_ownership(pair, family, options, stack, down, width, bias):
+  import torch
+  import transformers as tf
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  cfg = tf.AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_hidden_layers=2,
+    vocab_size=64,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+  item = doc["components"][0]
+  item["model_type"] = family
+  counts = item["parameters"]["breakdown"]
+  counts["dense_ffn"] = 2 * (2 * 32 * width + (32 + width if bias else 0))
+
+  def statuses():
+    return [
+      r["status"]
+      for r in verify.compare_framework_fields(model, doc, "text")
+      if r["field"] in verify._INACTIVE_EXPERT_FIELDS
+    ]
+
+  assert statuses() == ["not_applicable"] * 5
+  counts["dense_ffn"] -= 1
+  assert statuses() == ["mismatch"] * 5
+  del counts["dense_ffn"]
+  assert statuses() == ["unknown"] * 5
+  last = model.get_submodule(f"{stack}.1.mlp")
+  last.add_module(down, model.get_submodule(f"{stack}.0.mlp.{down}"))
+  with pytest.raises(ValueError, match="shared dense"):
+    statuses()
 
 
 def test_dense_framework_fields_require_positive_ffn_evidence(pair):

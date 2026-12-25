@@ -2396,6 +2396,63 @@ def test_indexed_projection_and_selection(mode, budget):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("mode,budget,batch", [("prefill", 3, 1), ("decode", 9, 2)])
+def test_indexed_rank_to_physical_mask(mode, budget, batch):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = indexed_config(index_topk=budget)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, batch_size=batch, seq_len=6, cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "mla"
+
+  def pick(op, **attrs):
+    return next(
+      n
+      for n in graph.nodes
+      if n.op == "aten." + op and all(n.attrs.get(k) == v for k, v in attrs.items())
+    )
+
+  write = next(n for n in graph.nodes if "scatter" in n.op and "/indexer" not in n.namespace)
+  edits = [
+    (pick("topk.default"), "arg_3", "False"),
+    (pick("masked_fill.Scalar", arg_2="-inf"), "arg_2", "0"),
+    (pick("eq.Scalar", arg_1="-inf"), "arg_1", "0"),
+    (pick("masked_fill.Scalar", arg_2="-1"), "arg_2", "0"),
+    (pick("searchsorted.Tensor"), "right", "False"),
+    (pick("lt.Scalar", arg_1="6"), "arg_1", "7"),
+    (write, "arg_1", "1"),
+  ]
+  if budget > 6:
+    edits.append((pick("pad.default", arg_3="-1.0"), "arg_3", "0.0"))
+  if write.op == "aten.scatter_.value":
+    edits.extend([(write, "arg_3", "False"), (pick("where.ScalarOther", arg_2="6"), "arg_2", "0")])
+  else:
+    edits.extend([(pick("clamp.default"), "arg_2", "6"), (pick("ne.Scalar"), "arg_1", "1")])
+  for node, key, wrong in edits:
+    old = node.attrs.copy()
+    node.attrs[key] = wrong
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    node.attrs = old
+
+  # Equal shapes can hide a different causal limit or the wrong output port.
+  top_values = pick("eq.Scalar", arg_1="-inf").inputs[0]
+  top_values.source_output_index = 1
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+  top_values.source_output_index = 0
+  upper, lower = pick("ge.Tensor"), pick("lt.Tensor")
+  upper.inputs[1], lower.inputs[1] = lower.inputs[1], upper.inputs[1]
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+  upper.inputs[1], lower.inputs[1] = lower.inputs[1], upper.inputs[1]
+  assert verify.attention_geometry(model, graph) == "mla"
+
+
 def mamba_config(family):
   from transformers import AutoConfig
 

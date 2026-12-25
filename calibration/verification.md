@@ -9000,3 +9000,20 @@ nonbinary counterexample. Replay both installations against the T430
 graphs and reports, compare both readers and review warning identities.
 Record conditional and unconditional results separately. No changes to
 GraphIR, Model Evidence, native support or the downstream consumer.
+
+### T431 results
+
+In both T430 environments the two new prefill and decode cases failed
+before the change. Afterward the verifier rejected 11 separate edits
+in prefill and 12 in decode per installation. The two-row decode case
+has six keys and nine requested ranks. The source build discards a
+seventh Boolean column. The lock accumulates integer flags into six
+columns. Changes to the validity range, selected port, score mask,
+causal bound, padding value or lookup side now fail at the indexer.
+
+Both installations passed 403 tests in the generative cohort and
+verifier suites, then all 11 indexed checks after retaining the original
+uniqueness checks. Both T430 DeepSeek-V3.2 exports agreed with the
+61-layer full meta model in each environment. Focused Ruff and Pyright
+checks passed. This verifies the selection structure given a count
+table. T432 checks the source of that table and the compacted keys.

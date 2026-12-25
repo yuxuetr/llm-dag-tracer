@@ -14,7 +14,7 @@ from typing import Any
 
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConfig
 
-from llm_dag_tracer import arithmetic, deepseek_fp8
+from llm_dag_tracer import arithmetic, deepseek_fp8, indexed_attention
 from llm_dag_tracer.schema import (
   GraphIR,
   _mapping_token_prefix,
@@ -1855,46 +1855,28 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa) -> None:
   ):
     raise ValueError(f"{error} budget or mask")
 
-  # The values on port zero also reach the mask through the -inf check.
-  # Follow the index operand specifically through padding and rank lookup.
   search = unique("aten.searchsorted.Tensor")
-  if len(search.inputs) != 2 or search.inputs[1].shape != [batch, length * cfg.index_topk]:
-    raise ValueError(f"{error} rank lookup")
-  edge = search.inputs[1]
-  for op in ("aten.flatten.using_ints", "aten.pad.default", "aten.masked_fill.Scalar"):
-    if op == "aten.pad.default" and budget == cfg.index_topk:
-      continue
-    current = local.get(edge.source_node_id)
-    if current is None or current.op != op or not current.inputs:
-      raise ValueError(f"{error} selection")
-    edge = current.inputs[0]
-  if edge.source_node_id != top.id or edge.source_output_index != 1:
-    raise ValueError(f"{error} top-k indices")
-
-  def feeds(source, target):
-    seen = {source.id}
-    for node in local.values():
-      if any(t.source_node_id in seen for t in node.inputs):
-        seen.add(node.id)
-    return target in seen
-
-  # The validity flag in scatter_add_ also depends on the lookup. Only
-  # operand one proves that selected positions determine the mask indices.
   writes = [
     n
     for n in local.values()
     if n.namespace == sdpa.namespace
     and n.op in ("aten.scatter_add_.default", "aten.scatter_.value")
   ]
-  if (
-    len(writes) != 1
-    or len(writes[0].inputs) < 2
-    or not feeds(score, reduce_heads.inputs[1].source_node_id)
-    or not feeds(reduce_heads, top.id)
-    or not feeds(search, writes[0].inputs[1].source_node_id)
-    or not feeds(writes[0], sdpa.inputs[3].source_node_id)
-  ):
-    raise ValueError(f"{error} mask path")
+  if len(writes) != 1:
+    raise ValueError(f"{error} mask writes")
+  try:
+    indexed_attention.check_selection(
+      local, sdpa.inputs[3], top, reduce_heads, cfg.index_topk, search, writes[0]
+    )
+  except ValueError as exc:
+    raise ValueError(f"{error} mask path: {exc}") from exc
+
+  seen = {score.id}
+  for node in local.values():
+    if any(t.source_node_id in seen for t in node.inputs):
+      seen.add(node.id)
+  if reduce_heads.inputs[1].source_node_id not in seen:
+    raise ValueError(f"{error} scoring path")
 
 
 def _check_sdpa_sources(

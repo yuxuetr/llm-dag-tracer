@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **2/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **3/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2267,9 +2267,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P202 — Verify sliding histories
 
-**Progress** — **0/1 engine tasks complete** (T453). **P0**
+**Progress** — **1/1 engine tasks complete** (T453). **P0**
 
-- [ ] **T453** *(TODO)* T452. Compare mixed and uniform physical windows, logical history and saturation boundaries with official caches.
+- [x] **T453** *(DONE)* T452. Compare mixed and uniform physical windows, logical history and saturation boundaries with official caches. — Both builds passed 315 verifier tests and matched native Mistral and mixed Qwen3 histories. [T453](calibration/verification.md#t453-results).
 
 ## P203 — Reconcile nonstandard decode states
 

@@ -2330,6 +2330,32 @@ def test_hybrid_cache_owners_match_official_state(family, options):
   summary = graph.summary.kv_cache
   assert summary is not None and summary.fixed_state_bytes == fixed > 0
   assert check_cache_step(model, graph)["fixed_state_bytes"] == fixed
+  if family in ("bamba", "granitemoehybrid", "nemotron_h"):
+    from llm_dag_tracer import verify
+
+    assert verify.recurrent_geometry(model, graph) == "grouped_state"
+    i = 0 if family == "nemotron_h" else 2
+    layer = model.model.layers[i]
+    module = layer.mixer if family == "nemotron_h" else layer.mamba
+    module.layer_idx = 1
+    with pytest.raises(ValueError, match=f"layer {i}.*owner"):
+      verify.recurrent_geometry(model, graph)
+    module.layer_idx = i
+    module.n_groups *= 2
+    with pytest.raises(ValueError, match=f"layer {i}.*width"):
+      verify.recurrent_geometry(model, graph)
+    module.n_groups //= 2
+    if family == "nemotron_h":
+      graph.layer_folding.mappings[1].archetype = "linear_attention|dense"
+      with pytest.raises(ValueError, match="schedule"):
+        verify.recurrent_geometry(model, graph)
+      graph.layer_folding.mappings[1].archetype = "mlp|dense"
+    io = {n.label: n for n in graph.nodes if n.kind in ("output", "input")}
+    edge = io["present_recurrent_0"].inputs[0]
+    previous, edge.source_node_id = edge.source_node_id, io["past_recurrent_0"].id
+    with pytest.raises(ValueError, match="grouped_state"):
+      check_cache_step(model, graph)
+    edge.source_node_id = previous
   state = next(x for x in graph.inputs if x.name.startswith("past_recurrent_"))
   name = state.name
   state.name = "past_recurrent_42"

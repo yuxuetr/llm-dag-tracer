@@ -401,31 +401,61 @@ class _Paths:
       if t.source_node_id == source.id
     }
 
+  def source(self, node: OpNode, port: int = 0) -> OpNode:
+    return self.nodes[node.inputs[port].source_node_id or ""]
+
+  @staticmethod
+  def unique(nodes: Iterable[OpNode]) -> OpNode:
+    found = list(nodes)
+    if len(found) != 1:
+      raise KeyError("missing or ambiguous state path")
+    return found[0]
+
+  def slot(self, kind: str, label: str) -> OpNode:
+    return self.unique(n for n in self.nodes.values() if n.kind == kind and n.label == label)
+
+  def conv_step(self, i: int, local: list[OpNode], weight: str) -> tuple[OpNode, OpNode] | None:
+    """The cache tail and depthwise kernel must consume the same history plus one token."""
+    source = self.source
+    conv = self.slot("input", f"past_conv_{i}")
+    save = source(self.slot("output", f"present_conv_{i}"))
+    kernel = self.unique(n for n in local if n.op == "aten.conv1d.default")
+    if save.op != "aten.copy_.default" or save not in local or source(save) != conv:
+      return None
+    tail, window = source(save, 1), source(kernel)
+    join = source(window)
+    last = self.unique(n for n in local if n.op == "aten.slice.Tensor" and source(n) == kernel)
+    batch, channels, width = conv.outputs[0].shape
+    if (
+      tail.op != "aten.slice.Tensor"
+      or source(tail) != window
+      or tail.attrs.get("arg_1") != "2"
+      or tail.attrs.get("arg_2") != str(-width)
+      or window.op != "aten.to.dtype"
+      or join.op != "aten.cat.default"
+      or join.attrs.get("arg_1") != "-1"
+      or len(join.inputs) != 2
+      or source(join) != conv
+      or join.inputs[1].shape != [batch, channels, 1]
+      or kernel.attrs.get("arg_6") != str(channels)
+      or kernel.inputs[1].shape != [channels, 1, width]
+      or self.by_weight[weight].id not in self.ancestors(source(kernel, 1), set())
+      or last.attrs.get("arg_1") != "2"
+      or last.attrs.get("arg_2") != "-1"
+    ):
+      return None
+    return join, last
+
   def selective_state(self, i: int) -> bool | None:
     """Check the explicit single-token Mamba update and both cache writes."""
     prefix = f"backbone.layers.{i}.mixer."
     local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
-
-    def source(node: OpNode, port: int = 0) -> OpNode:
-      return self.nodes[node.inputs[port].source_node_id or ""]
-
-    def unique(nodes: Iterable[OpNode]) -> OpNode:
-      found = list(nodes)
-      if len(found) != 1:
-        raise KeyError("missing or ambiguous state path")
-      return found[0]
-
-    def slot(kind: str, name: str) -> OpNode:
-      return unique(n for n in self.nodes.values() if n.kind == kind and n.label == f"{name}_{i}")
-
+    source, unique = self.source, self.unique
     try:
-      conv = slot("input", "past_conv")
-      state = slot("input", "past_recurrent")
-      save_conv = source(slot("output", "present_conv"))
-      save_state = source(slot("output", "present_recurrent"))
+      state = self.slot("input", f"past_recurrent_{i}")
+      save_state = source(self.slot("output", f"present_recurrent_{i}"))
       chunk = unique(n for n in local if n.op == "aten.chunk.default")
       split = unique(n for n in local if n.op == "aten.split_with_sizes.default")
-      kernel = unique(n for n in local if n.op == "aten.conv1d.default")
       dt = unique(n for n in local if n.op == "aten.softplus.default")
       read = unique(n for n in local if n.op == "aten.matmul.default" and len(self.parents(n)) == 2)
       project = self.by_weight[prefix + "in_proj.weight"]
@@ -444,33 +474,16 @@ class _Paths:
         )
         if out.id not in self.ancestors(logits, {out.id}):
           return False
-      if any(n.op != "aten.copy_.default" or n not in local for n in (save_conv, save_state)):
+      step = self.conv_step(i, local, prefix + "conv1d.weight")
+      if not step or save_state.op != "aten.copy_.default" or save_state not in local:
         return False
-
-      # The saved convolution tail and the convolution itself must use
-      # the same history followed by chunk zero of this layer's projection.
-      tail = source(save_conv, 1)
-      window = source(kernel)
-      join = source(window)
-      last = unique(n for n in local if n.op == "aten.slice.Tensor" and source(n) == kernel)
+      join, last = step
       if (
-        source(save_conv) != conv
-        or tail.op != "aten.slice.Tensor"
-        or source(tail) != window
-        or tail.attrs.get("arg_1") != "2"
-        or tail.attrs.get("arg_2") != str(-conv.outputs[0].shape[-1])
-        or window.op != "aten.to.dtype"
-        or join.op != "aten.cat.default"
-        or join.attrs.get("arg_1") != "-1"
-        or self.parents(join) != [conv, chunk]
+        source(join, 1) != chunk
         or join.inputs[1].source_output_index != 0
         or chunk.attrs != {"arg_1": "2", "arg_2": "1"}
         or source(source(chunk)) != project
-        or self.by_weight[prefix + "conv1d.weight"].id
-        not in self.ancestors(source(kernel, 1), set())
-        or last.attrs.get("arg_1") != "2"
-        or last.attrs.get("arg_2") != "-1"
-        or last.id not in self.ancestors(x, {kernel.id})
+        or last.id not in self.ancestors(x, {last.id})
         or source(split) != x
       ):
         return False
@@ -500,13 +513,111 @@ class _Paths:
         and drive.op == "aten.mul.Tensor"
         and dt.id in self.ancestors(source(drive), {split.id})
         and self.ports(source(drive, 1), split) == {1}
-        and last.id in self.ancestors(source(added, 1), {split.id, kernel.id})
+        and last.id in self.ancestors(source(added, 1), {split.id, last.id})
         and source(source(read)) == value
         and self.ports(source(read, 1), split) == {2}
         and gate.inputs[0].source_output_index == 1
         and {read.id, gate.id} <= self.ancestors(out, {read.id, chunk.id})
       )
-    except (KeyError, IndexError):
+    except (KeyError, IndexError, ValueError):
+      return None
+
+  def grouped_state(self, i: int) -> bool | None:
+    """Follow the one-token Mamba2 update, including the grouped B and C branches."""
+    layer = f"model.layers.{i}."
+    nemotron = self.family == "nemotron_h"
+    prefix = layer + ("mixer." if nemotron else "mamba.")
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
+    source, unique = self.source, self.unique
+    try:
+      state = self.slot("input", f"past_recurrent_{i}")
+      save = source(self.slot("output", f"present_recurrent_{i}"))
+      step = self.conv_step(i, local, prefix + "conv1d.weight")
+      if not step or save.op != "aten.copy_.default" or save not in local or source(save) != state:
+        return False
+      join, last = step
+      project = self.by_weight[prefix + "in_proj.weight"]
+      norm = self.by_weight[layer + ("norm.weight" if nemotron else "input_layernorm.weight")]
+      splits = [n for n in local if n.op == "aten.split_with_sizes.default"]
+      packed = source(source(join, 1))
+      split = unique(n for n in splits if n != packed)
+      batch, heads, dim, size = state.outputs[0].shape
+      width = heads * dim
+      channels = join.inputs[1].shape[1]
+      groups, remainder = divmod(channels - width, 2 * size)
+      if (
+        groups <= 0
+        or remainder
+        or heads % groups
+        or packed not in splits
+        or source(packed) != project
+        or norm.id not in self.ancestors(project, {norm.id})
+        or source(join, 1).inputs[0].source_output_index != 1
+        or last.id not in self.ancestors(split, {last.id})
+      ):
+        return False
+      for node, widths in (
+        (packed, [width, channels, heads]),
+        (split, [width, groups * size, groups * size]),
+      ):
+        if node.attrs != {"arg_1": str(widths), "arg_2": "-1"} or [
+          t.shape for t in node.outputs
+        ] != [[batch, 1, w] for w in widths]:
+          return False
+
+      write = source(save, 1)
+      if write.op != "aten.copy_.default" or source(write) != state:
+        return False
+      value = source(write, 1)
+      if value.op != "aten.to.dtype":
+        return False
+      update = source(value)
+      if update.op != "aten.add.Tensor" or len(update.inputs) != 2:
+        return False
+      retained, added = source(update), source(source(update, 1))
+      if (
+        retained.op != "aten.mul.Tensor"
+        or source(retained) != state
+        or added.op != "aten.mul.Tensor"
+      ):
+        return False
+      decay, drive = source(source(retained, 1)), source(added)
+      dt = unique(n for n in local if n.op == "aten.softplus.default")
+      read = unique(n for n in local if n.op == "aten.bmm.default")
+      # B drives the update and C reads it back. Both repeat within each group.
+      for branch, port in ((source(drive, 1), 1), (source(source(read, 1)), 2)):
+        expand = source(source(branch))
+        view = source(source(expand))
+        if (
+          expand.op != "aten.expand.default"
+          or expand.outputs[0].shape != [batch, groups, heads // groups, size]
+          or view.outputs[0].shape != [batch, groups, size]
+          or source(view) != split
+          or view.inputs[0].source_output_index != port
+        ):
+          return False
+      out = self.by_weight[prefix + "out_proj.weight"]
+      gate = unique(
+        n
+        for n in self.nodes.values()
+        if n.namespace.replace("/", ".") == prefix + "norm" and n.op == "aten.silu.default"
+      )
+      return (
+        decay.op == "aten.exp.default"
+        and source(decay).op == "aten.mul.Tensor"
+        and {dt.id, self.by_weight[prefix + "A_log"].id} <= self.ancestors(decay, {packed.id})
+        and self.ports(dt, packed) == {2}
+        and self.by_weight[prefix + "dt_bias"].id in self.ancestors(dt, {packed.id})
+        and drive.op == "aten.mul.Tensor"
+        and dt.id in self.ancestors(source(drive), {packed.id})
+        and self.ports(source(added, 1), split) == {0}
+        and source(source(source(read))) == value
+        and self.ports(gate, packed) == {0}
+        and {read.id, gate.id, self.by_weight[prefix + "D"].id}
+        <= self.ancestors(out, {read.id, split.id})
+        and out.id in self.ancestors(self.slot("output", "logits"), {out.id})
+      )
+    except (KeyError, IndexError, ValueError, ZeroDivisionError):
       return None
 
   def mla(self, prefix: str, decode: bool) -> bool | None:
@@ -1234,6 +1345,13 @@ def check_paths(
       paths.selective_state(i)
       for i in range(paths.depth)
       if family in ("mamba", "falcon_mamba") and graph.trace.mode == "decode"
+    ),
+    "grouped_state": _status(
+      paths.grouped_state(m.traced_layer_idx)
+      for m in graph.layer_folding.mappings
+      if family in ("bamba", "granitemoehybrid", "nemotron_h")
+      and graph.trace.mode == "decode"
+      and m.archetype.startswith("linear_attention|")
     ),
     "mla_latent_rope": _status(
       paths.mla(p + "self_attn.", graph.trace.mode == "decode")

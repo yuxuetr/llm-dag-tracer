@@ -1100,6 +1100,79 @@ def _check_zamba_sharing(model, graph: GraphIR, owners: dict[int, bool]) -> None
         raise ValueError(f"wrong Zamba aliases for {name}")
 
 
+def recurrent_geometry(model, graph: GraphIR) -> str | None:
+  """Check effective state widths and each full-depth owner before scoring decode paths."""
+  cfg = model.config
+  family = cfg.model_type
+  if graph.trace.mode != "decode" or family not in ("bamba", "granitemoehybrid", "nemotron_h"):
+    return None
+  _hybrid_attention_owners(model, graph)
+  nemotron = family == "nemotron_h"
+  if nemotron:
+    heads, dim, size, groups = (
+      cfg.mamba_num_heads,
+      cfg.mamba_head_dim,
+      cfg.ssm_state_size,
+      cfg.n_groups,
+    )
+  else:
+    heads, dim, size, groups = (
+      cfg.mamba_n_heads,
+      cfg.mamba_d_head,
+      cfg.mamba_d_state,
+      cfg.mamba_n_groups,
+    )
+  kernel = cfg.conv_kernel if nemotron else cfg.mamba_d_conv
+  width = heads * dim
+  channels = width + 2 * groups * size
+  if min(heads, dim, size, groups, kernel) <= 0 or heads % groups:
+    raise ValueError("invalid recurrent grouping")
+  slots = {n.label: n for n in graph.nodes if n.kind == "input"}
+  batch = graph.trace.batch_size
+  active = False
+  for group in graph.layer_folding.mappings:
+    owner = group.traced_layer_idx
+    for i in group.original_layer_indices:
+      block = model.model.layers[i]
+      module = block.mixer if nemotron else getattr(block, "mamba", None)
+      if cfg.layer_types[i] != "linear_attention":
+        if hasattr(module, "ssm_state_size"):
+          raise ValueError(f"layer {i}: unexpected recurrent owner")
+        continue
+      active = True
+      if (
+        module is None
+        or getattr(module, "layer_idx", None) != i
+        or not hasattr(module, "ssm_state_size")
+      ):
+        raise ValueError(f"layer {i}: wrong recurrent owner")
+      if (
+        (module.num_heads, module.head_dim, module.ssm_state_size, module.n_groups)
+        != (heads, dim, size, groups)
+        or module.intermediate_size != width
+        or module.conv_dim != channels
+        or module.conv1d.groups != channels
+        or tuple(module.conv1d.weight.shape) != (channels, 1, kernel)
+        or tuple(module.in_proj.weight.shape) != (width + channels + heads, cfg.hidden_size)
+        or tuple(module.out_proj.weight.shape) != (cfg.hidden_size, width)
+      ):
+        raise ValueError(f"layer {i}: wrong grouped state width")
+      for kind, shape in (
+        ("conv", [batch, channels, kernel]),
+        ("recurrent", [batch, heads, dim, size]),
+      ):
+        name = f"past_{kind}_{owner}"
+        node = slots.get(name)
+        if not node or not node.outputs or node.outputs[0].shape != shape:
+          raise ValueError(f"layer {i}: wrong {name} axes")
+  if not active:
+    return None
+  status = check_paths(graph)["grouped_state"]
+  if status != "match":
+    raise ValueError(f"grouped_state: {status}")
+  return "grouped_state"
+
+
 def attention_geometry(model, graph: GraphIR) -> str | None:
   """Check the full projections and their folded SDPA inputs for supported causal stacks."""
   cfg = model.config

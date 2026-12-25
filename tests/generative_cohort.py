@@ -23,6 +23,7 @@ from llm_dag_tracer.verify import (
   bind_layer_rows,
   evaluate,
   layer_structure,
+  recurrent_geometry,
   verify_sources,
 )
 
@@ -418,6 +419,7 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
   summary = graph.summary.kv_cache
   if graph.trace.mode != "decode" or summary is None:
     raise ValueError("missing decode cache")
+  recurrent_geometry(model, graph)
   if model.config.model_type in ("mamba", "falcon_mamba"):
     status = check_paths(graph)["selective_state"]
     if status != "match":

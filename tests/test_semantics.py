@@ -37,6 +37,14 @@ def parent(ir, node, port=0):
   return next(n for n in ir.nodes if n.id == node.inputs[port].source_node_id)
 
 
+def reject_rewire(graph, path, node, port, replacement, output=0):
+  old, index = parent(graph, node, port), node.inputs[port].source_output_index
+  assert index is not None
+  rewire(graph, node, port, replacement, output)
+  assert check_paths(graph)[path] == "mismatch"
+  rewire(graph, node, port, old, index)
+
+
 def assert_renumbering_preserves_paths(graph, **kwargs):
   ir = graph.model_copy(deep=True)
   ids = {n.id: f"node_{i}" for i, n in enumerate(reversed(ir.nodes))}
@@ -76,11 +84,7 @@ def test_selective_state_paths(family, granularity, fold):
   tail, state = (io[f"present_{k}_{owner}"] for k in ("conv", "recurrent"))
 
   def reject(node, port, source, output=0):
-    old = parent(graph, node, port)
-    previous = node.inputs[port].source_output_index
-    rewire(graph, node, port, source, output)
-    assert check_paths(graph)["selective_state"] == "mismatch"
-    rewire(graph, node, port, old, previous)
+    reject_rewire(graph, "selective_state", node, port, source, output)
 
   cat = next(n for n in local if n.op == "aten.cat.default")
   reject(cat, 1, parent(graph, cat, 1), 1)
@@ -119,6 +123,77 @@ def test_selective_state_paths(family, granularity, fold):
   assert check_paths(graph)["selective_state"] == "match"
   graph.nodes.remove(state)
   assert check_paths(graph)["selective_state"] == "unsupported"
+
+
+@pytest.mark.parametrize("granularity,fold", [("module", True), ("aten", False)])
+def test_grouped_state_paths(granularity, fold):
+  from transformers import BambaConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = BambaConfig(
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+    attn_layer_indices=[1, 3],
+    mamba_n_heads=8,
+    mamba_d_head=16,
+    mamba_d_state=8,
+    mamba_n_groups=2,
+  )
+  graph = trace_model(
+    cfg, mode="decode", cache_len=5, fold_layers=fold, granularity=granularity, enrich=False
+  )
+  assert check_paths(graph)["grouped_state"] == "match"
+  assert_renumbering_preserves_paths(graph)
+  assert check_paths(trace_model(cfg, enrich=False))["grouped_state"] == "unsupported"
+  i = 0 if fold else 2
+  local = [n for n in graph.nodes if n.namespace == f"model/layers.{i}/mamba"]
+  io = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+  state, saved = io[f"past_recurrent_{i}"], io[f"present_recurrent_{i}"]
+  conv, tail = io[f"past_conv_{i}"], io[f"present_conv_{i}"]
+  packed, split = [n for n in local if n.op == "aten.split_with_sizes.default"]
+  read = next(n for n in local if n.op == "aten.bmm.default")
+  write = parent(graph, parent(graph, saved), 1)
+  update = parent(graph, parent(graph, write, 1))
+  assert update.op == "aten.add.Tensor"
+
+  def reject(node, port, replacement, output=0):
+    reject_rewire(graph, "grouped_state", node, port, replacement, output)
+
+  reject(saved, 0, state)
+  reject(write, 1, state)
+  reject(tail, 0, conv)
+  reject(update, 1, parent(graph, update))
+  reject(parent(graph, parent(graph, read)), 0, state)
+  b, c = [
+    n
+    for n in local
+    if n.inputs and n.inputs[0].source_node_id == split.id and n.inputs[0].source_output_index
+  ]
+  reject(b, 0, split, 2)
+  reject(c, 0, split, 1)
+  if not fold:
+    reject(write, 0, io["past_recurrent_0"])
+    reject(saved, 0, parent(graph, io["present_recurrent_0"]))
+    reject(packed, 0, find(graph, "layers.0.mamba.in_proj.weight"))
+  b.outputs[0].shape[1:] = [1, 16]
+  assert check_paths(graph)["grouped_state"] == "mismatch"
+  b.outputs[0].shape[1:] = [2, 8]
+  dt = next(n for n in local if n.op == "aten.softplus.default")
+  dt.op = "aten.relu.default"
+  assert check_paths(graph)["grouped_state"] == "unsupported"
+  dt.op = "aten.softplus.default"
+  shape = split.outputs[1].shape
+  shape[-1] += 1
+  assert check_paths(graph)["grouped_state"] == "mismatch"
+  shape[-1] -= 1
+  assert check_paths(graph)["grouped_state"] == "match"
+  graph.nodes.remove(tail)
+  assert check_paths(graph)["grouped_state"] == "unsupported"
 
 
 def test_qkv_and_rope(dense):

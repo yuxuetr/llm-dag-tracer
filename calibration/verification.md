@@ -6927,3 +6927,29 @@ layer's normalized input. Both builds passed 174 semantic and cohort
 tests plus Ruff and focused Pyright. The full T389 offline run predates
 these graph-only checks. This establishes connectivity on the explicit
 reference path. Fused accelerator kernels remain unobserved.
+
+### T391 results
+
+The T390 cache comparison did not check B/C source ports, grouping or
+the value written back on these mixed stacks. Both builds failed five
+new tests before implementation. A second control preserved the B width
+by changing two groups of eight to one of sixteen. Both accepted it until
+the group and repeated head axes were checked explicitly.
+
+Use the T389 public graphs and corresponding full models with
+`check_cache_step` and [`grouped_state`](../docs/model-evidence-v1.md#operator-path-checks).
+Check input and output projections, depthwise kernel and state width
+from the effective head count, head dimension, group count and state
+size. Check every original module index against the schedule. The four
+decode representatives cover 29 Bamba, 36 Granite 4.0 H Micro, 36 Granite
+4.0 H Tiny and 27 Nemotron Nano 9B v2 positions. Exclude 25 pure MLP
+positions. Per installation, all 28 separate substitutions (history
+for each returned state, stale write, lost drive, stale readout and
+either B/C swap) failed. So did four full-module group edits. Eight
+missing outputs stayed unsupported.
+
+Both T389 environments passed 176 semantic and cohort tests, Ruff and
+focused Pyright. The shared window check also passed the five T390
+replays and their negative controls. These are explicit reference
+decode paths with separate full-depth shape checks. No fused kernel or
+prefill update is scored.

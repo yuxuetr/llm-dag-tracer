@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P180–P182](#p180--verify-indexed-token-selection) — **1/3 tasks complete** (T431–T433).
+[P180–P182](#p180--verify-indexed-token-selection) — **2/3 tasks complete** (T431–T433).
 See the [design and acceptance checks](calibration/verification.md#p180p182-indexed-attention-masks-and-compaction).
 
 [P177–P179](#p177--check-pinned-index-sizes) — **3/3 tasks complete** (T428–T430).
@@ -2129,9 +2129,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P181 — Verify key compaction
 
-**Progress** — **0/1 engine tasks complete** (T432). **P0**
+**Progress** — **1/1 engine tasks complete** (T432). **P0**
 
-- [ ] **T432** *(TODO)* T431. Check binary mask compaction paths and report conditional scatter additions separately from known work.
+- [x] **T432** *(DONE)* T431. Check binary mask compaction paths and report conditional scatter additions separately from known work. — Both builds passed 464 tests and isolated 90,752 conditional additions across five sites. [T432](calibration/verification.md#t432-results).
 
 ## P182 — Replay indexed masks and work
 

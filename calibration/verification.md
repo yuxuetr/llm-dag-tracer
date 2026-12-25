@@ -8327,3 +8327,42 @@ expert count. Compare the physical shapes separately, including both
 stored tables. The formulas reproduced every shape and all parameter
 roles. Setting K equal to H broke exactly the key and value projections
 with 64 mismatches for 8x7B, 112 for 8x22B and 48 for Granite 3.0.
+
+## P171–P173 Zamba and Dots1 verification
+
+At `24c498b`, both T421 builds resolve all 893 Zamba logical names
+from 784 stored tensors. The archive comparison rejects the nine
+cross-layer alias groups because it accepts only an embedding pair.
+The 76 FP32 A_log parameters explain the 18,055,168 byte difference
+between the uncast full model and BF16 storage.
+
+For the original rednote-hilab dots.llm1.base pin the index lists
+67 shards, but the pinned requests failed and the single-file response
+has only 338 tensors. The [dots-studio release](https://huggingface.co/dots-studio/dots.llm1.base/tree/e73576bb6d3b810e616a949aa8f785d6940cbe51)
+has the same raw config and index digests and a different revision.
+A new release can verify the Dots1 architecture independently. It
+cannot certify the original storage. Keep the original 75 and 69
+denominators and never substitute one repository for the other.
+
+1. **T422**. Check the [Zamba shared transformer](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/zamba/modeling_zamba.py)
+   at every scheduled call, including FFN and norms. Require reciprocal
+   aliases and one physical owner for each group. Check every A_log,
+   the input/output tie, the private linear bridges and the independent
+   role and active totals. Reject missing and extra names, changed
+   shapes or dtypes, wrong owners and a broken tie.
+2. **T423**. Pin dots-studio separately. Use the [official Dots1 model](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/dots1/modeling_dots1.py)
+   and its reverse conversion to compare the dense prefix, stacked
+   experts, router and persistent correction buffers against the
+   independent graph and original matrices. Separate storage from
+   native dtype and parameter counts. Reject wrong identity, layer
+   schedule, top-k, matrix geometry and missing or misclassified buffers.
+3. **T424**. Replay both builds and readers offline. Compare T421
+   outcomes and previous artifacts, verify pinned digests, offsets,
+   shapes and byte totals, and report the additional Dots1 control
+   separately. Retain all conflicts and missing evidence.
+
+Use the [archive commands](../README.md#checkpoint-shape-and-sharing-evidence)
+and `python -m pytest tests/test_sharded_headers.py tests/test_checkpoint_cohort.py`.
+Reuse the existing header, alias and buffer fields. Expand the original
+cohort only when its own pinned headers, full model and both graphs
+agree. No weight payloads, remote code, new protocol or consumer changes.

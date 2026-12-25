@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P171–P173](#p171--verify-zamba-shared-storage) — **0/3 tasks complete** (T422–T424).
+See the [design and acceptance checks](calibration/verification.md#p171p173-zamba-and-dots1-verification).
+
 [P168–P170](#p168--verify-mixtral-expert-storage) — **3/3 tasks complete** (T419–T421).
 See the [design and acceptance checks](calibration/verification.md#p168p170-mixtral-and-granite-release-verification).
 
@@ -2054,6 +2057,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T421). **P1**
 
 - [x] **T421** *(DONE)* T420. Compare both installations against T418, reconcile all new archives and validate reader compatibility. — Each build passed 1,512 tests and nine generation checks. Readers validated 163 reports per build. Archives reached 60/69 and strict coverage stayed at 69/75. [T421](calibration/verification.md#t421-results).
+
+## P171 — Verify Zamba shared storage
+
+**Progress** — **0/1 engine tasks complete** (T422). **P0**
+
+- [ ] **T422** *(TODO)* T421. Verify Zamba's shared calls, private bridges and A_log storage against the pinned release and recount unique and active parameters.
+
+## P172 — Verify the separate Dots1 release
+
+**Progress** — **0/1 engine tasks complete** (T423). **P0**
+
+- [ ] **T423** *(TODO)* T422. Verify the independently pinned dots-studio expert banks, routers and correction buffers without changing the original rednote-hilab result.
+
+## P173 — Replay Zamba and Dots1 evidence
+
+**Progress** — **0/1 engine tasks complete** (T424). **P1**
+
+- [ ] **T424** *(TODO)* T423. Compare offline results and both readers with T421, keeping the additional release distinct from the public cohort.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **7/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **8/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -2003,9 +2003,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P163 — Requalify evidence and compatibility
 
-**Progress** — **0/1 engine tasks complete** (T414). **P2**
+**Progress** — **1/1 engine tasks complete** (T414). **P2**
 
-- [ ] **T414** *(TODO)* T413. Run both installations, original cohorts, storage and field audits, Python and Rust suites and legacy readers. Reconcile all changes and exclusions.
+- [x] **T414** *(DONE)* T413. Run both installations, original cohorts, storage and field audits, Python and Rust suites and legacy readers. Reconcile all changes and exclusions. — Each build passed 1,495 Python and nine generation tests with 19 reviewed warnings. Both readers validated 156 reports. The strict score remains 69/75. [T414](calibration/verification.md#t414-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

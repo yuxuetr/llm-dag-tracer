@@ -113,6 +113,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     "qwen3_moe",
     "bamba",
     "granitemoehybrid",
+    "mixtral",
     "nemotron_h",
     "lfm2",
     "lfm2_moe",
@@ -134,7 +135,12 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     elif name.endswith(".feed_forward.expert_bias") and config["model_type"] == "lfm2_moe":
       continue
     elif name.endswith(
-      (".mlp.gate.weight", ".feed_forward.gate.weight", ".block_sparse_moe.router.layer.weight")
+      (
+        ".mlp.gate.weight",
+        ".feed_forward.gate.weight",
+        ".block_sparse_moe.gate.weight",
+        ".block_sparse_moe.router.layer.weight",
+      )
     ):
       role = "router"
     elif ".experts." in name or ".block_sparse_moe." in name:
@@ -145,7 +151,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       ):
         raise ValueError("storage top-k disagrees with graph")
       # All expert shapes have already matched. Any k give the same per-token budget.
-      if ".block_sparse_moe." in name:
+      if ".experts." not in name:
         n = config["num_local_experts"]
         h, width = config["hidden_size"], config["intermediate_size"]
         shape = {
@@ -221,7 +227,14 @@ def reconcile_layout(
       raise ValueError("incomplete geometry for mismatched inventory")
     return {}
   converted = {}
-  if config["model_type"] in ("qwen2_moe", "olmoe", "qwen3_moe", "deepseek_v2", "lfm2_moe"):
+  if config["model_type"] in (
+    "qwen2_moe",
+    "olmoe",
+    "qwen3_moe",
+    "deepseek_v2",
+    "lfm2_moe",
+    "mixtral",
+  ):
     converted = verify.stacked_expert_layout(graph, config, archive.tensors)
   if converted.get("buffer_bytes", 0) != inventory.get("buffer_bytes", 0):
     raise ValueError("stored buffers disagree with the full inventory")

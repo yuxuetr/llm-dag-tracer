@@ -2060,6 +2060,8 @@ def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
     return _expert_layout(graph, config, tensors, "Qwen2MoeForCausalLM", "num_experts", 0)
   if family == "olmoe":
     return _expert_layout(graph, config, tensors, "OlmoeForCausalLM", "num_experts", 0)
+  if family == "mixtral":
+    return _expert_layout(graph, config, tensors, "MixtralForCausalLM", "num_local_experts", 0)
   if family == "lfm2_moe":
     dense = config.get("num_dense_layers")
     if (
@@ -2120,7 +2122,9 @@ def _expert_layout(
   ):
     raise ValueError(f"expected unquantized {task}")
 
-  width_key = "intermediate_size" if model.model_type == "olmoe" else "moe_intermediate_size"
+  width_key = (
+    "intermediate_size" if model.model_type in ("olmoe", "mixtral") else "moe_intermediate_size"
+  )
   dims = [config.get(k, 0) for k in ("num_hidden_layers", count_key, "hidden_size", width_key)]
   if any(type(x) is not int or x <= 0 for x in dims):
     raise ValueError("invalid expert dimensions")
@@ -2165,10 +2169,12 @@ def _expert_layout(
   remaining = {k for k in tensors if ".experts." in k}
   matrices = len(remaining)
   elements = size = 0
-  if model.model_type == "lfm2_moe":
-    module, gate_up, down = "feed_forward", ("w1", "w3"), "w2"
+  module = "feed_forward" if model.model_type == "lfm2_moe" else "mlp"
+  stored_module = "block_sparse_moe" if model.model_type == "mixtral" else module
+  if model.model_type in ("lfm2_moe", "mixtral"):
+    gate_up, down = ("w1", "w3"), "w2"
   else:
-    module, gate_up, down = "mlp", ("gate_proj", "up_proj"), "down_proj"
+    gate_up, down = ("gate_proj", "up_proj"), "down_proj"
   for group in groups:
     stem = f"model.layers.{group.traced_layer_idx}.{module}.experts"
     for bank, parts, shape in (
@@ -2194,7 +2200,7 @@ def _expert_layout(
         elements += weight.numel
         for expert in range(n):
           for part in parts:
-            key = f"model.layers.{layer}.{module}.experts.{expert}.{part}.weight"
+            key = f"model.layers.{layer}.{stored_module}.experts.{expert}.{part}.weight"
             t = tensors.get(key)
             if t is None or t.shape != shape or t.dtype != storage or t.nbytes != span:
               raise ValueError(f"missing or incompatible matrix {key}")

@@ -8193,3 +8193,35 @@ with the T418 profiles. For focused regression run
 `python -m pytest tests/test_sharded_headers.py tests/test_checkpoint_cohort.py`.
 Only add a release after its fixed metadata and independent full model
 agree in both modes. Never infer equal values from an alias or shape.
+
+### T419 results
+
+Both installations initially failed four Mixtral checks while the two
+independent inventories already matched. For these releases the archive
+test now calls Transformers' own `revert_weight_conversion` on a full
+meta state dictionary. The graph check separately expands the folded
+layers, maps `mlp` to `block_sparse_moe` and verifies the original w1
+and w3 matrices against the gate/up bank and w2 against the down bank.
+
+| Pinned release | Shards | Direct / logical names | Matrices | Unique parameters | Active including embeddings |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [8x7B Instruct](https://huggingface.co/mistralai/Mixtral-8x7B-Instruct-v0.1/tree/602298b38fe326f77cfaa480a57cd0494aaf3bfb) | 19 | 227/291 | 768 | 46,702,792,704 | 12,879,925,248 |
+| [8x22B](https://huggingface.co/mistralai/Mixtral-8x22B-v0.1/tree/e1cd34ff1747406fb2277635ed25242803009bc2) | 59 | 395/507 | 1,344 | 140,620,634,112 | 39,152,031,744 |
+
+On both builds, replaying both T418 modes left exactly two
+`unverified_layout` banks per layer in native coverage. The 995 and
+1,739 stored BF16 tensors matched the two complete inventories. For
+each layer, subtracting six of eight expert triplets removes
+`6 × 3 × hidden_size × intermediate_size` parameters. Excluding input
+embeddings gives 12,748,853,248 and 38,955,423,744 active parameters.
+The two additions bring matched archives to 59 and independent storage
+recounts to 23.
+
+For a separate order check, supplied integer-tagged w3 before w1 for
+eight 3 × 4 matrices each. Both versions of the official conversion
+produced an 8 × 6 × 4 bank with w1 first on each expert. This checks
+the loading convention, without inspecting trained values. Tests
+rejected a mixed namespace, incorrect family, wrong top-k, altered
+width, an extra expert and a missing or transposed final projection.
+An index-only last router stayed unverified. Each environment passed 610
+focused tests and Pyright. Ruff passed.

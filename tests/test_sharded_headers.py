@@ -34,6 +34,7 @@ V2 = "deepseek-ai/DeepSeek-V2"
 QWEN15 = "Qwen/Qwen1.5-MoE-A2.7B"
 OLMOE = "allenai/OLMoE-1B-7B-0924"
 LFM_MOE = "LiquidAI/LFM2-8B-A1B"
+MIXTRAL = ("mistralai/Mixtral-8x7B-Instruct-v0.1", "mistralai/Mixtral-8x22B-v0.1")
 INDEXED = (
   "HuggingFaceTB/SmolLM3-3B",
   "Qwen/Qwen2-7B",
@@ -82,7 +83,7 @@ SINGLE = (
 )
 QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
 DEEPSEEK_MLA = (MLA, V2)
-STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE)
+STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE, *MIXTRAL)
 PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, TINY, FALCON, NEMOTRON, *SINGLE, *INDEXED)
 
 # Both names have storage even though the official model ties the two objects.
@@ -283,6 +284,17 @@ def full_inventory(index: Path, repo: str):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()
   assert all(p.is_meta for p in model.parameters())
+  if repo in MIXTRAL:
+    from transformers.core_model_loading import revert_weight_conversion
+
+    assert cfg.architectures == [type(model).__name__]
+    assert len(model.model.layers) == cfg.num_hidden_layers
+    assert model.lm_head.weight is not model.get_input_embeddings().weight
+    # Derive the independent inventory from the framework's own serialization rules.
+    state = revert_weight_conversion(model, model.state_dict())
+    return model, {
+      name: [list(t.shape), str(t.dtype).removeprefix("torch.")] for name, t in state.items()
+    }
   if repo in (*SINGLE, *INDEXED, SMOL):
     assert cfg.architectures == [type(model).__name__]
     tied = model.get_input_embeddings().weight is model.get_output_embeddings().weight
@@ -359,6 +371,8 @@ def full_inventory(index: Path, repo: str):
     (V2, 55, 29_102, 235_741_434_880),
     (QWEN15, 8, 4_659, 14_315_784_192),
     (OLMOE, 3, 3_219, 6_919_161_856),
+    (MIXTRAL[0], 19, 995, 46_702_792_704),
+    (MIXTRAL[1], 59, 1_739, 140_620_634_112),
     (BAMBA, 4, 407, 9_780_235_392),
   ],
 )
@@ -377,6 +391,8 @@ def test_paired_full_inventory(tmp_path, repo, shards, count, unique):
   )
   if repo == BAMBA:
     key = "model.layers.31.mamba.in_proj.weight"
+  elif repo in MIXTRAL:
+    key = f"model.layers.{model.config.num_hidden_layers - 1}.block_sparse_moe.experts.7.w3.weight"
   else:
     cfg = model.config
     last_layer = cfg.num_hidden_layers - 1
@@ -682,6 +698,8 @@ def test_paired_ocr_interfaces(tmp_path):
     (QWEN15, 24, 60, 1408, 4, 2_689_173_504),
     (OLMOE, 16, 64, 1024, 8, 1_282_017_280),
     (LFM_MOE, 22, 32, 1792, 4, 1_557_740_288),
+    (MIXTRAL[0], 32, 8, 14336, 2, 12_879_925_248),
+    (MIXTRAL[1], 56, 8, 16384, 2, 39_152_031_744),
   ],
 )
 def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, active):
@@ -701,16 +719,17 @@ def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, acti
   result = reconcile_layout(graph, cfg, archive, coverage, inventory)
   assert result["banks"] == 2 * layers == coverage["unverified_layout"]
   assert result["matrices"] == 3 * layers * experts
-  assert result["elements"] == 3 * layers * experts * width * 2048
+  hidden = cfg["hidden_size"]
+  assert result["elements"] == 3 * layers * experts * width * hidden
   assert result["storage_bytes"] == 2 * result["elements"]
   assert graph.summary.active_param_count_incl_embedding == active
   assert (
     sum(p.numel() for p in model.parameters()) - active
-    == 3 * layers * (experts - top) * width * 2048
+    == 3 * layers * (experts - top) * width * hidden
   )
   counts = graph.summary.param_breakdown
   assert counts and counts.moe_shared == (layers * (3 * 5632 + 1) * 2048 if repo == QWEN15 else 0)
-  key = "intermediate_size" if repo == OLMOE else "moe_intermediate_size"
+  key = "intermediate_size" if repo in (OLMOE, *MIXTRAL) else "moe_intermediate_size"
   with pytest.raises(ValueError, match="expert"):
     reconcile_layout(graph, {**cfg, key: width + 1}, archive, coverage, inventory)
   if repo == QWEN15:
@@ -722,6 +741,61 @@ def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, acti
   counts.moe_shared += 1
   with pytest.raises(ValueError, match="storage (router|moe_shared)"):
     reconcile_layout(graph, cfg, archive, coverage, inventory)
+
+
+@pytest.mark.parametrize("repo", MIXTRAL)
+def test_mixtral_original_experts(tmp_path, repo):
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.repo_probe import _build_candidate_key_hints, audit_safetensors_against_ir
+
+  raw, index, _ = unpack_pair(tmp_path, repo)
+  cfg = json.loads(raw)
+  graph = trace_model(index.parent, seq_len=8, enrich=False)
+  archive = read_indexed_safetensors(index)
+  depth = cfg["num_hidden_layers"]
+  prefix = f"model.layers.{depth - 1}.block_sparse_moe."
+
+  def audit():
+    coverage = audit_safetensors_against_ir(archive, graph).coverage
+    assert coverage is not None
+    return coverage
+
+  full = audit()
+  assert full.verified == 7 * depth + 3 and full.unverified_layout == 2 * depth
+  assert not full.missing
+  hints = _build_candidate_key_hints(graph)
+  for suffix in (
+    "gate.weight",
+    "experts.0.w1.weight",
+    "experts.0.w2.weight",
+    "experts.0.w3.weight",
+  ):
+    assert f"model.layers.0.block_sparse_moe.{suffix}" in hints
+  graph.model.model_type = "olmoe"
+  assert len(audit().missing) == 3 * depth
+  graph.model.model_type = "mixtral"
+  gate = prefix + "gate.weight"
+  native = gate.replace(".block_sparse_moe.", ".mlp.")
+  archive.tensors[native] = archive.tensors[gate]
+  with pytest.raises(ValueError, match="ambiguous Mixtral"):
+    audit()
+  del archive.tensors[native]
+  router = archive.tensors.pop(gate)
+  assert audit().index_only == 1
+  del archive.weight_map[gate]
+  assert len(audit().missing) == 1
+  archive.tensors[gate] = router
+  tensors = archive.tensors.copy()
+  last = prefix + "experts.7.w2.weight"
+  down = tensors.pop(last)
+  with pytest.raises(ValueError, match="7.w2.weight"):
+    verify.stacked_expert_layout(graph, cfg, tensors)
+  tensors[last] = tensors[last.replace("w2", "w1")]
+  with pytest.raises(ValueError, match="7.w2.weight"):
+    verify.stacked_expert_layout(graph, cfg, tensors)
+  tensors[last] = tensors[last.replace("7.w2", "8.w2")] = down
+  with pytest.raises(ValueError, match="unexpected expert"):
+    verify.stacked_expert_layout(graph, cfg, tensors)
 
 
 def test_lfm2_expert_bias_is_persistent_storage(tmp_path):

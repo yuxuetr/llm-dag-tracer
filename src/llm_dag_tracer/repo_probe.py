@@ -1573,6 +1573,10 @@ def _build_candidate_key_hints(ir: GraphIR) -> set[str]:
     if w.kind != "param":
       continue
     remapped = _remap_folded_fqn(w.fqn, ir.layer_folding)
+    if ir.model.model_type == "mixtral" and ir.model.component == "text" and ".mlp." in remapped:
+      legacy = remapped.replace(".mlp.", ".block_sparse_moe.")
+      hints.add(legacy)
+      hints.update(_candidate_unstacked_moe_keys(legacy))
     if original := _granite_storage_key(ir, remapped):
       hints.add(original)
     for prefix in _COMPONENT_PREFIX_CANDIDATES:
@@ -1732,6 +1736,14 @@ def audit_safetensors_against_ir(
     and any(k.startswith("backbone.") for k in all_ckpt_keys)
     and not any(k.startswith("model.") for k in all_ckpt_keys)
   )
+  # Mixtral renames the whole MoE module before stacking the individual experts.
+  mixtral_legacy = (
+    ir.model.model_type == "mixtral"
+    and ir.model.component == "text"
+    and any(k.startswith("model.layers.") and ".block_sparse_moe." in k for k in all_ckpt_keys)
+  )
+  if mixtral_legacy and any(k.startswith("model.layers.") and ".mlp." in k for k in all_ckpt_keys):
+    raise ValueError("ambiguous Mixtral checkpoint with both mlp and block_sparse_moe")
   for w in param_weights:
     seg = find_folded_layer_segment(w.fqn)
     originals[w.id] = (
@@ -1739,6 +1751,8 @@ def audit_safetensors_against_ir(
     )
     if nemotron_backbone and w.fqn.startswith("model."):
       originals[w.id] = ["backbone." + k.removeprefix("model.") for k in originals[w.id]]
+    if mixtral_legacy and ".mlp." in w.fqn:
+      originals[w.id] = [k.replace(".mlp.", ".block_sparse_moe.") for k in originals[w.id]]
     if ".block_sparse_moe." in w.fqn:
       for i, name in enumerate(originals[w.id]):
         original = _granite_storage_key(ir, name)

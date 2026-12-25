@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P177–P179](#p177--check-pinned-index-sizes) — **1/3 tasks complete** (T428–T430).
+[P177–P179](#p177--check-pinned-index-sizes) — **2/3 tasks complete** (T428–T430).
 See the [design and acceptance checks](calibration/verification.md#p177p179-deepseek-fp8-release-verification).
 
 [P174–P176](#p174--verify-qwen3-next-predictor-storage) — **3/3 tasks complete** (T425–T427).
@@ -2108,9 +2108,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P178 — Verify DeepSeek FP8 releases
 
-**Progress** — **0/1 engine tasks complete** (T429). **P0**
+**Progress** — **1/1 engine tasks complete** (T429). **P0**
 
-- [ ] **T429** *(TODO)* T428. Verify V3, R1 and V3.2 decoder and predictor storage, scales, buffers and expert layouts against both graph modes.
+- [x] **T429** *(DONE)* T428. Verify V3, R1 and V3.2 decoder and predictor storage, scales, buffers and expert layouts against both graph modes. — Both builds reconciled all 489 headers and 44,544 decoder expert matrices per release. Three index conflicts stay outside matches. [T429](calibration/verification.md#t429-results).
 
 ## P179 — Replay DeepSeek release evidence
 

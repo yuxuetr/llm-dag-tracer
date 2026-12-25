@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P168–P170](#p168--verify-mixtral-expert-storage) — **2/3 tasks complete** (T419–T421).
+[P168–P170](#p168--verify-mixtral-expert-storage) — **3/3 tasks complete** (T419–T421).
 See the [design and acceptance checks](calibration/verification.md#p168p170-mixtral-and-granite-release-verification).
 
 [P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **4/4 tasks complete** (T415–T418).
@@ -2051,9 +2051,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P170 — Replay the three additional releases
 
-**Progress** — **0/1 engine tasks complete** (T421). **P1**
+**Progress** — **1/1 engine tasks complete** (T421). **P1**
 
-- [ ] **T421** *(TODO)* T420. Compare both installations against T418, reconcile all new archives and validate reader compatibility.
+- [x] **T421** *(DONE)* T420. Compare both installations against T418, reconcile all new archives and validate reader compatibility. — Each build passed 1,512 tests and nine generation checks. Readers validated 163 reports per build. Archives reached 60/69 and strict coverage stayed at 69/75. [T421](calibration/verification.md#t421-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

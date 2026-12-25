@@ -7867,3 +7867,34 @@ fields in both modes and unsupported activity claims on both grids.
 All 54 paired results per build matched T408, including the storage
 conflict. Each installation passed 190 tests and focused Pyright.
 Repository Ruff checks passed.
+
+### T412 design
+
+T403 has four explicit two-bound clamps with floating inputs, a finite
+lower bound and the exact ATen attribute string `inf` for the upper
+bound. The scalar JSON parser correctly rejects nonfinite numbers.
+Handle this one exported string locally, testing minimum after maximum
+against eager PyTorch. Count both comparisons of the explicit formula
+even if a kernel could remove the upper one. Keep malformed values,
+overflow, integral inputs and nonfinite lower bounds unsupported.
+Recount the 179 paths and require unchanged scalar, matrix and SDPA
+subtotals. Keep the 327 Softplus branches and five scatter operations
+open unless the trace proves the values or index ranges.
+
+### T412 results
+
+The explicit clamps on Bamba, two Granite releases and Nemotron H
+expand to 128 calls on 89,600 elements per installation. The CPU
+minimum-of-maximum reference agreed on FP16, BF16 and FP32 inputs
+including infinities and NaN. All three new tests failed before the
+change. Afterward both builds passed 312 operator and verifier tests,
+focused Pyright and repository Ruff.
+
+Replaying 101 exports and 179 paths added exactly 179,200 comparisons
+on each build. Every other unit and every other operator stayed equal
+to T403. The remaining 332 sites comprise 327 Softplus calls and five
+floating scatter additions. The former expand to 1,230 calls over
+17,901,696 elements. The latter expand to 132 calls with 90,752 source
+elements and 100,992 destination elements. Neither the actual Softplus
+branches nor scatter index validity follow from these shapes. Coverage
+remains partial.

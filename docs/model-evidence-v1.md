@@ -547,6 +547,7 @@ For pointwise operations, `N` is the output element count.
 | Unpadded average pooling over complete windows of width K | K per output | |
 | Reverse subtraction, reciprocal or verified in-place routing division | N | |
 | Pointwise maximum or finite lower clamp | 0 | N comparisons |
+| Explicit two-bound floating clamp | 0 | 2N comparisons |
 | Maximum along one axis with index output | 0 | N − G comparisons |
 | Absolute value, sign or power with tensor exponent | 0 | N corresponding calls |
 | Floating `aten.neg.default` | 0 | N neg |
@@ -587,7 +588,10 @@ after type promotion. Integer subtraction contributes zero. True division
 of two integer tensors normally produces floating results and contributes
 one FLOP per element. Boolean subtraction stays unknown because CPU eager
 execution rejects inputs that meta can promote. Scalar literals must be
-finite. For in-place division require a fresh activation from the
+finite. A floating `aten.clamp.default` also accepts the exact exported
+upper attribute string `inf` with a finite, representable lower bound.
+The reference counts the explicit maximum and minimum even if an
+optimized kernel can omit the latter. For in-place division require a fresh activation from the
 values port of top-k or a gather output, with matching shape and dtype.
 Floor division and rounding-mode overloads are outside this report.
 One special function call per output element is a

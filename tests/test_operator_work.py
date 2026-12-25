@@ -847,6 +847,41 @@ def test_conv1d_bias_and_matrix_are_separate(granularity, groups, stride, dilati
   assert not verify.operator_work(graph)["rows"]
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32, torch.float16])
+def test_clamp_positive_infinity_attribute(dtype):
+  class Bound(torch.nn.Module):
+    def forward(self, x):
+      return x.clamp(0.0, float("inf"))
+
+  x = torch.tensor([-torch.inf, -1, 0, 1, torch.inf, torch.nan], dtype=dtype)
+  expected = torch.minimum(torch.maximum(x, x.new_tensor(0)), x.new_tensor(torch.inf))
+  torch.testing.assert_close(Bound()(x), expected, equal_nan=True)
+  graph = trace_nn_module(Bound(), (x.to("meta"),), model_id="bound", granularity="aten")
+  node = next(n for n in graph.nodes if n.op == "aten.clamp.default")
+  assert node.attrs == {"arg_1": "0.0", "arg_2": "inf"}
+  node.repeat_count = 3
+  work = verify.operator_work(graph)
+  assert work["traced_other"] == {"comparisons": 12}
+  assert work["expanded_other"] == {"comparisons": 36}
+  assert work["expanded_subtotal"] == 0 and work["counts"]["counted"] == 1
+  raw = node.model_dump()
+  assert_unknown(
+    graph,
+    [
+      dict(raw, attrs={"arg_1": value, "arg_2": "inf"})
+      for value in ("inf", "-inf", "1e999", "1e39", "null")
+    ]
+    + [
+      dict(
+        raw,
+        inputs=[dict(raw["inputs"][0], dtype="int32")],
+        outputs=[dict(raw["outputs"][0], dtype="int32")],
+        attrs={"arg_1": "0", "arg_2": "inf"},
+      )
+    ],
+  )
+
+
 def test_clamp_comparisons_and_weight_updates():
   class Clamp(torch.nn.Module):
     def forward(self, x, i):
@@ -870,7 +905,18 @@ def test_clamp_comparisons_and_weight_updates():
     graph,
     [
       dict(raw, attrs={"arg_1": "-1", "arg_2": bound})
-      for bound in ("inf", "false", "65536", "-2", "null", "[1]")
+      for bound in (
+        "-inf",
+        "+inf",
+        "Infinity",
+        "nan",
+        "1e999",
+        "false",
+        "65536",
+        "-2",
+        "null",
+        "[1]",
+      )
     ]
     + [dict(raw, attrs={"arg_1": "0"}), dict(raw, outputs=[dict(raw["outputs"][0], shape=[1, 3])])],
   )

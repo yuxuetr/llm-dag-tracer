@@ -485,14 +485,21 @@ def count(
       x = operands[0]
       low = read_json_unique(attrs.pop("arg_1", ""))
       one_bound = node.op == "aten.clamp_min.default"
-      high = low if one_bound else read_json_unique(attrs.pop("arg_2", ""))
       if x.dtype == torch.bool:
         return "unsupported_dtype"
       floating = x.is_floating_point()
       bounds = torch.finfo(x.dtype) if floating else torch.iinfo(x.dtype)
+      upper = None if one_bound else attrs.pop("arg_2", "")
+      # The exporter spells a disabled upper limit as a string, not a JSON number.
+      if floating and upper == "inf":
+        high = math.inf
+      else:
+        high = low if upper is None else read_json_unique(upper)
       if (
         any(type(v) is not int and not (floating and type(v) is float) for v in (low, high))
-        or not bounds.min <= low <= high <= bounds.max
+        or not bounds.min <= low <= bounds.max
+        or high < low
+        or (high != math.inf and high > bounds.max)
       ):
         return "invalid_operands"
       result = x.clamp_min(low) if one_bound else x.clamp(low, high)

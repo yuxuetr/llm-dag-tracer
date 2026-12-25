@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P177–P179](#p177--check-pinned-index-sizes) — **0/3 tasks complete** (T428–T430).
+See the [design and acceptance checks](calibration/verification.md#p177p179-deepseek-fp8-release-verification).
+
 [P174–P176](#p174--verify-qwen3-next-predictor-storage) — **3/3 tasks complete** (T425–T427).
 See the [design and acceptance checks](calibration/verification.md#p174p176-qwen3-next-release-verification).
 
@@ -2096,6 +2099,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T427). **P1**
 
 - [x] **T427** *(DONE)* T426. Recalculate storage independently and compare both offline builds and readers with T424. — Each build passed 1,518 tests and nine generation checks. Both readers validated 166 reports per build. Matched inventories reached 62/69 and original strict passes stayed at 69/75. [T427](calibration/verification.md#t427-results).
+
+## P177 — Check pinned index sizes
+
+**Progress** — **0/1 engine tasks complete** (T428). **P0**
+
+- [ ] **T428** *(TODO)* T427. Reject contradictory pinned index byte totals without losing tensor-level diagnostics.
+
+## P178 — Verify DeepSeek FP8 releases
+
+**Progress** — **0/1 engine tasks complete** (T429). **P0**
+
+- [ ] **T429** *(TODO)* T428. Verify V3, R1 and V3.2 decoder and predictor storage, scales, buffers and expert layouts against both graph modes.
+
+## P179 — Replay DeepSeek release evidence
+
+**Progress** — **0/1 engine tasks complete** (T430). **P1**
+
+- [ ] **T430** *(TODO)* T429. Recount release storage independently and compare both builds and both readers with T427.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

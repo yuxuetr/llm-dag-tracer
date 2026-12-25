@@ -8738,3 +8738,43 @@ Both builds passed rustfmt, wasm32, three Clippy configurations,
 91 CLI-feature tests, 48 pure Rust tests and two reader example
 tests. These were local CPU and meta checks. Hosted CI, accelerators,
 model weights and remote code were outside the run.
+
+## P177–P179 DeepSeek FP8 release verification
+
+### Design and acceptance checks
+
+In T427 three public captures had a full built-in decoder but no
+independent storage inventory. On both builds, reversing Transformers'
+weight conversion on meta gives 45,395 V3 or 45,700 V3.2 main state
+entries, including router buffers. The V3 pin has 91,991 entries.
+The first 163 complete header ranges describe 688,574,839,360 bytes,
+while its pinned index declares 1,369,062,772,000. At T427 a clean
+tensor lock could hide this discrepancy. A separate risk is counting
+the extra layer as part of the 61 executed layers.
+
+* **T428**. Compare a complete pinned index's optional byte declaration
+  with the actual spans. Test 16 bytes against 16, 15 and 17, an omitted
+  total, malformed totals and simultaneous tensor issues. Keep the two
+  numbers and reject a contradiction even when unique counts agree.
+* **T429**. Bind the original V3, R1 and V3.2 config, index and every
+  shard digest. Derive independent lock shapes from built-in full meta
+  serialization, then check against configuration equations, including
+  the V3.2 indexer. A 576-row FP8 matrix requires five 128-row blocks.
+  Distinguish scales, correction buffers, physically stored prediction
+  weights and decoder parameters. Test corruptions shared by the lock
+  and headers. Reconcile both graphs and count active and unique
+  parameters independently. Preserve native coverage and classify
+  index conflicts separately from matches and dtype mismatches.
+* **T430**. Recount from original ranges without the verifier. Replay
+  both installations offline, compare existing reports and graph
+  coverage with T427, and exercise current and earlier evidence readers.
+  Keep conflicts out of the matched numerator. No new wire fields.
+
+The [official weight guide](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/README_WEIGHTS.md)
+and [technical report](https://arxiv.org/abs/2412.19437) describe
+the appended predictor and shared tables. [R1](https://huggingface.co/deepseek-ai/DeepSeek-R1)
+uses the V3 architecture. The [V3.2 inference implementation](https://huggingface.co/deepseek-ai/DeepSeek-V3.2/blob/a7e62ac04ecb2c0a54d736dc46601c5606cf10a6/inference/model.py)
+also specifies indexer projections. Metadata cannot establish equal
+shared values, the numerical scale encoding, or predictor execution.
+Test only this published layout. Reassess other quantization methods
+when a complete pinned case fails the offline layout tests.

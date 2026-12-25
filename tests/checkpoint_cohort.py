@@ -105,7 +105,7 @@ def compare_replay(captured: dict, archived: dict) -> None:
 
 
 def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
-  """Use complete, unpacked release matrices independently of the meta module roles."""
+  """Recount complete release matrices independently of the meta module roles."""
   if config["model_type"] not in {
     "deepseek_v2",
     "qwen2_moe",
@@ -133,7 +133,11 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       role = "embedding"
     elif name.endswith(".feed_forward.expert_bias") and config["model_type"] == "lfm2_moe":
       continue
-    elif ".mlp.experts." in name or ".feed_forward.experts." in name:
+    elif name.endswith(
+      (".mlp.gate.weight", ".feed_forward.gate.weight", ".block_sparse_moe.router.layer.weight")
+    ):
+      role = "router"
+    elif ".experts." in name or ".block_sparse_moe." in name:
       if (
         type(top) is not int
         or top != graph.model.num_experts_per_tok
@@ -141,11 +145,19 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       ):
         raise ValueError("storage top-k disagrees with graph")
       # All expert shapes have already matched. Any k give the same per-token budget.
-      if int(name.split(".experts.")[1].split(".")[0]) >= top:
+      if ".block_sparse_moe." in name:
+        n = config["num_local_experts"]
+        h, width = config["hidden_size"], config["intermediate_size"]
+        shape = {
+          "input_linear.weight": [n, 2 * width, h],
+          "output_linear.weight": [n, h, width],
+        }.get(name.split(".block_sparse_moe.")[1])
+        if n != graph.model.num_experts or shape != tensor.shape:
+          raise ValueError(f"wrong packed expert axes for {name}")
+        inactive += (n - top) * math.prod(tensor.shape[1:])
+      elif int(name.split(".experts.")[1].split(".")[0]) >= top:
         inactive += size
       role = "moe_routed"
-    elif name.endswith((".mlp.gate.weight", ".feed_forward.gate.weight")):
-      role = "router"
     elif any(
       path in name
       for path in (".shared_expert.", ".shared_expert_gate.", ".shared_experts.", ".shared_mlp.")

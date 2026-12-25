@@ -8071,3 +8071,25 @@ incorrect graph buffer roles or totals. The original layout reconciliation
 failed both new cases. Each installation passed 416 tests covering
 headers, the checkpoint cohort, verification and PhiMoE. Focused Pyright
 and Ruff passed.
+
+### T417 results
+
+Before the change both builds matched only 467 of 587 logical parameter
+names in Granite 4.0 H Tiny. The [official Granite renames](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/conversion_mapping.py#L1013-L1026)
+preserve the three axes on both expert banks and the two router axes.
+The text audit now applies them to each of 40 original layers and
+requests the corresponding representative shard names. Seeing both
+names for one tensor raises an ambiguity error before annotating weights.
+
+Three archived shards contain 586 BF16 tensors and 13,878,074,496 bytes.
+The tied output accounts for the extra logical name. Both archived modes
+reached complete shape coverage. The 6,939,037,248 unique parameters
+include 6,039,797,760 routed parameters. Subtracting 58 of 64 experts
+in each layer gives 1,465,470,528 active parameters with embeddings and
+1,311,329,856 without. All shared MLPs stay active.
+
+Both installations rejected the wrong family, conflicting names, swapped
+bank axes and incorrect router or expert dimensions. An index entry alone
+remained unverified and an absent last router remained missing. Each
+build passed 567 tests across headers, model and checkpoint cohorts,
+repository probing and verification. Focused Pyright and Ruff passed.

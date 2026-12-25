@@ -1047,5 +1047,14 @@
       "model-00003-of-00004.safetensors": "4d41cb6098b86fb181c6506bbcc3490f35aaf41dbf81b81160e5dc1a2c5a0861",
       "model-00004-of-00004.safetensors": "571fefabb2dab7f9a8d4674f92861348b707b28f7dfb201d2bf2aae9a3a1b44c"
     }
+  },
+  "ibm-granite/granite-4.0-h-tiny": {
+    "revision": "791e0d3d28c86e106c9b6e0b4cecdee0375b6124",
+    "sha256": "a6cb7ba94a194b5c16c2f2fb4d1abce97e84fa75c2db011bbb0a6ba4b16c8904",
+    "shards": {
+      "model-00001-of-00003.safetensors": "d3952906f25389f016d20c258001a1c041eee84467a4c9d5bb84e419b5e84b5c",
+      "model-00002-of-00003.safetensors": "f24eb1df710d6619e814ab75ce17ab79f721c5ac6b20570f71bf674ac51743a9",
+      "model-00003-of-00003.safetensors": "520ba3c2a5e307f2add09123386a2f4be9b434ace7b0fe07e126f1f3f6ce3809"
+    }
   }
 }

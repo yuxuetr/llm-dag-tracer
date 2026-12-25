@@ -20,6 +20,7 @@ BAMBA = "ibm-ai-platform/Bamba-9B"
 DENSE = "Qwen/Qwen2.5-3B"
 MLA = "deepseek-ai/DeepSeek-V2-Lite"
 GRANITE = "ibm-granite/granite-4.0-h-micro"
+TINY = "ibm-granite/granite-4.0-h-tiny"
 FALCON = "tiiuae/falcon-mamba-7b"
 NEMOTRON = "nvidia/NVIDIA-Nemotron-Nano-9B-v2"
 OCR = "deepseek-ai/DeepSeek-OCR"
@@ -82,7 +83,7 @@ SINGLE = (
 QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
 DEEPSEEK_MLA = (MLA, V2)
 STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE)
-PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, FALCON, NEMOTRON, *SINGLE, *INDEXED)
+PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, TINY, FALCON, NEMOTRON, *SINGLE, *INDEXED)
 
 # Both names have storage even though the official model ties the two objects.
 STORED_TWICE = {
@@ -321,10 +322,10 @@ def full_inventory(index: Path, repo: str):
       assert gate == [[cfg.n_routed_experts, cfg.hidden_size], "float32"]
       gate[1] = "bfloat16"
     return model, tensors
-  if repo in (DENSE, GRANITE, FALCON, NEMOTRON):
+  if repo in (DENSE, GRANITE, TINY, FALCON, NEMOTRON):
     assert cfg.architectures == [type(model).__name__] and cfg.dtype == torch.bfloat16
     tied = model.get_input_embeddings().weight is model.get_output_embeddings().weight
-    assert tied == cfg.tie_word_embeddings == (repo in (DENSE, GRANITE))
+    assert tied == cfg.tie_word_embeddings == (repo in (DENSE, GRANITE, TINY))
     # Invert the official Nemotron H rename for the independent storage inventory.
     tensors = {}
     for name, p in model.named_parameters():
@@ -332,6 +333,16 @@ def full_inventory(index: Path, repo: str):
         name = "backbone." + name.removeprefix("model.")
       assert name not in tensors and p.dtype == torch.bfloat16
       tensors[name] = [list(p.shape), "bfloat16"]
+    if repo == TINY:
+      for i in range(cfg.num_hidden_layers):
+        prefix = f"model.layers.{i}.block_sparse_moe."
+        for original, current in (
+          ("input_linear.weight", "experts.gate_up_proj"),
+          ("output_linear.weight", "experts.down_proj"),
+          ("router.layer.weight", "router.weight"),
+        ):
+          assert prefix + original not in tensors
+          tensors[prefix + original] = tensors.pop(prefix + current)
     return model, tensors
   assert repo == BAMBA and type(model).__name__ == "BambaForCausalLM"
   # Bamba does not declare a dtype. Test the archived FP16 storage hypothesis.
@@ -389,6 +400,7 @@ def test_paired_full_inventory(tmp_path, repo, shards, count, unique):
   "repo,shards,count,unique,key",
   [
     (GRANITE, 2, 466, 3_191_396_096, "model.layers.39.mamba.in_proj.weight"),
+    (TINY, 3, 586, 6_939_037_248, "model.layers.39.block_sparse_moe.input_linear.weight"),
     (FALCON, 3, 643, 7_272_665_088, "backbone.layers.63.mixer.in_proj.weight"),
     (NEMOTRON, 4, 341, 8_888_227_328, "backbone.layers.54.mixer.in_proj.weight"),
   ],
@@ -458,6 +470,62 @@ def test_recurrent_pair(tmp_path, repo, shards, count, unique, key):
     del archive.tensors[native]
   archive.tensors[key].shape.reverse()
   assert len(audit().shape_mismatches) == 1
+
+
+def test_granite_hybrid_rename_scope(tmp_path):
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.repo_probe import _build_candidate_key_hints, audit_safetensors_against_ir
+
+  raw, index, lock = unpack_pair(tmp_path, TINY)
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8, enrich=False)
+  cfg = json.loads(raw)
+
+  def audit():
+    coverage = audit_safetensors_against_ir(archive, graph).coverage
+    assert coverage is not None
+    return coverage
+
+  full = audit()
+  assert full.verified == full.expected == 587
+  assert full.verified_params == 6_939_037_248
+  assert graph.summary.active_param_count_incl_embedding == 6_939_037_248 - 40 * 58 * 3 * 512 * 1536
+  assert graph.summary.active_param_count_excl_embedding == 1_311_329_856
+  hints = _build_candidate_key_hints(graph)
+  for i in (0, 5):
+    for suffix in ("input_linear.weight", "output_linear.weight", "router.layer.weight"):
+      assert f"model.layers.{i}.block_sparse_moe.{suffix}" in hints
+  _, lock["header"]["tensors"] = full_inventory(index, TINY)
+  inventory = verify._pinned_inventory(index, lock, "text")
+  for change in (
+    {"num_experts_per_tok": 7},
+    {"num_local_experts": 32},
+    {"intermediate_size": 1024},
+  ):
+    with pytest.raises(ValueError, match="expert|top-k"):
+      reconcile_layout(graph, {**cfg, **change}, archive, full.model_dump(), inventory)
+  graph.model.model_type = "mixtral"
+  assert len(audit().missing) == 120
+  graph.model.model_type = "granitemoehybrid"
+  prefix = "model.layers.39.block_sparse_moe."
+  old, native = prefix + "router.layer.weight", prefix + "router.weight"
+  archive.tensors[native] = archive.tensors.pop(old)
+  shard = archive.weight_map.pop(old)
+  assert audit() == full
+  archive.weight_map[old] = shard
+  with pytest.raises(ValueError, match="ambiguous.*router"):
+    audit()
+  router = archive.tensors.pop(native)
+  assert audit().index_only == 1
+  del archive.weight_map[old]
+  assert audit().missing == [native]
+  archive.tensors[old] = router
+  key = prefix + "output_linear.weight"
+  shape = archive.tensors[key].shape
+  shape[1], shape[2] = shape[2], shape[1]
+  assert audit().shape_mismatches == [key]
 
 
 def test_tied_dense_header_omits_only_the_output_alias(tmp_path):

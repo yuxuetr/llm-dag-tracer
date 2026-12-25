@@ -353,7 +353,12 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
       else spec["file_size"] - path.stat().st_size
     )
     if repo in DEEPSEEK_FP8:
-      if size != inventory.get("index_total_size") or size == inventory["storage_bytes"]:
+      if (
+        size != inventory.get("index_total_size")
+        or size == inventory["storage_bytes"]
+        or inventory.get("index_bytes_per_element") != 2
+        or size != 2 * sum(math.prod(shape) for shape, _ in tensors.values())
+      ):
         raise ValueError(f"{repo}: changed index size conflict")
       size = inventory["storage_bytes"]
     if (

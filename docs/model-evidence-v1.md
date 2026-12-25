@@ -925,6 +925,12 @@ compares it with the sum of tensor payload spans, excluding headers.
 Even a one-byte difference blocks an inventory match. The verifier
 retains the conflicting `checkpoint.index_total_size` alongside the measured
 `checkpoint.storage_bytes`. Tensor mismatches still take precedence.
+If every tensor agrees with the lock and the conflicting total divided
+by the number of stored elements is a positive integer, the diagnostic
+`checkpoint.index_bytes_per_element` gives that quotient. Both sides
+include stored copies, buffers and scales. The quotient describes the
+index only. It cannot establish a dtype or clear the contradiction.
+See the [mixed FP8 controls](../calibration/verification.md#t457-results).
 
 The report separates physical storage, buffer bytes, quantization auxiliaries
 and unique parameter elements. Missing tensors and extra names prevent a

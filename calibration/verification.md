@@ -10046,3 +10046,65 @@ without a supported full-stack selector.
 This gives 1,181 matches and 211 unscored positions. The 65 checks
 reuse full meta evidence and do not add any new public releases.
 No report, schema or portable strict requirement was added.
+
+### T457 design
+
+The seven affected T455 releases still resolve to the pinned config
+digests. The original Dots1 revision lists one incompatible single
+file alongside an index referring to 67 absent files. Compare that
+standalone header with the expected shapes as a negative control.
+Do not count it as the indexed checkpoint. For the three DeepSeek
+conflicts, an independent count of all original tensor shapes gives
+exactly half of each index total. The current result only gives the
+two different byte totals. Show an exact positive integer ratio of
+index bytes to physical elements when all tensors agree with the
+lock. Include scales, buffers and stored copies. Never round a ratio,
+infer a dtype or allow arithmetic agreement to clear a conflict.
+Test zero, omitted and off-by-one totals, a simultaneous shape
+disagreement and the three complete archives. Compare all 489 shard
+sizes against the revision-specific release listings. Repeat the
+SmolLM header and uncast full-model comparison in both builds.
+
+### T457 results
+
+Queried the Hub model API at each of the seven original revisions with
+`blobs=true`. Checked repository ID, revision, raw config digest, every
+available index digest and file membership. Only the single-file headers
+needed two additional HTTP 206 ranges each. No payload was read.
+
+- [RWKV](https://huggingface.co/RWKV/rwkv-4-169m-pile/tree/46bdc280eb97b6141d5d51a935e0c4870ecaefcc)
+  and [Nemotron Mini](https://huggingface.co/nvidia/Nemotron-Mini-4B-Instruct/tree/791833e92ebddb0bc2c1007f6d2b6764f886a2ae)
+  have no Safetensors files at these pins.
+- [Dots1](https://huggingface.co/rednote-hilab/dots.llm1.base/tree/da55f63a92cbe602f2d8afc04d24b6383b928d9e)
+  still lacks all 67 indexed shards. The separate 38,312-byte JSON
+  header has digest `ddfa4c136dee76145f6a41cf33048587bf0715018c2f81cf4e1a9d180a901b82`.
+  Compared its 338 FP32 entries with the 24,231 expected names using
+  the [T423](#t423-results) serialization of the identical config.
+  Of 173 shared names, all differ in shape and dtype. Its input table
+  is [151936,1536] against [152064,4096]. There are 165 unexpected
+  and 24,058 missing names. No original pair was added.
+- [SmolLM](https://huggingface.co/HuggingFaceTB/SmolLM-135M/tree/1d461723eec654e65efdc40cf49301c89c0c92f4)
+  reproduced the archived prefix and JSON byte for byte. The
+  [272 FP32 versus BF16 differences](#t408-results) remain.
+
+For each [T429 DeepSeek revision](#t429-results) all 163 published
+file sizes agreed individually with prefix + JSON + final offset.
+Recalculated the following directly from all stored shapes, including
+prediction heads, buffers and scales. Every tensor span had the expected
+width and every name belonged to its declared shard.
+
+| Release | Stored elements | Index minus payload bytes |
+| --- | ---: | ---: |
+| V3 and R1, each | 684,531,386,000 | 680,487,932,640 |
+| V3.2 | 685,396,921,376 | 681,322,735,552 |
+
+All three indexes equal two bytes times the stored elements. Thus the
+excess equals FP8 elements minus twice FP32 elements. This equality
+does not establish how the publisher computed the total. The 8-byte
+index over four FP32 elements failed the new diagnostic test before
+the change. It now reports a quotient of two and still fails strict
+inventory. Both T455 builds passed 52 focused tests, Ruff and focused
+Pyright. The full paired graph audit reproduced T455 exactly after
+removing the three new quotients. Among 69 original public passes,
+62 inventories match, three conflict, one differs in dtype and three
+remain unpaired.

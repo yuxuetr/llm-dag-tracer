@@ -1034,6 +1034,8 @@ def test_deepseek_fp8_release(tmp_path, repo):
   assert not physical["issues"] and physical["shards"] == 163
   assert physical["matched"] == (92_425 if indexed else 91_991)
   assert physical["index_total_size"] == (1_370_793_842_752 if indexed else 1_369_062_772_000)
+  assert physical["index_bytes_per_element"] == 2
+  assert physical["index_total_size"] == 2 * sum(math.prod(shape) for shape, _ in tensors.values())
   assert physical["storage_bytes"] == (689_471_107_200 if indexed else 688_574_839_360)
   assert physical["quant_aux_bytes"] == (166_366_336 if indexed else 166_161_984)
   assert physical["buffer_bytes"] == 59 * 256 * 4

@@ -3896,6 +3896,12 @@ def _pinned_inventory(header: bytes | Path, lock: dict, component: str) -> dict:
       and archive.index_total_size != checkpoint["storage_bytes"]
     ):
       checkpoint["index_total_size"] = archive.index_total_size
+      # This ratio describes the index arithmetic, never the mixed storage dtypes.
+      elements = sum(row["param_count"] for row in checkpoint["dtype_breakdown"])
+      if not checkpoint["issues"] and elements and archive.index_total_size > 0:
+        width, remainder = divmod(archive.index_total_size, elements)
+        if not remainder:
+          checkpoint["index_bytes_per_element"] = width
     return checkpoint
 
   if isinstance(header, Path):

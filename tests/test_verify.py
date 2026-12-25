@@ -2166,21 +2166,25 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
     write_shard(part, key)
   assert check()["status"] == "matched_inventory"
   assert check()["storage_bytes"] == 16
+  assert "index_bytes_per_element" not in check()
   mapping = dict(zip("ab", parts, strict=True))
-  for total in (0, 15, 17):
+  for total in (0, 7, 8, 9, 15, 17):
     write_index(mapping, total_size=total)
     report = verify.verify_sources(raw, doc, "text", lock, index)
     result = report["checkpoint"]
     assert result["status"] == "conflict"
     assert result["index_total_size"] == total and result["storage_bytes"] == 16
+    assert result.get("index_bytes_per_element") == (2 if total == 8 else None)
     assert result["unique_params"] == 4 and not result["issues"]
     assert verify.evaluate(report, strict=True, checkpoint="inventory")["failures"] == [
       "checkpoint",
       "checkpoint:inventory",
     ]
+  write_index(mapping, total_size=8)
   write_shard(parts[1], "b", [1, 2])
   result = check()
-  assert result["issues"] == {"b": ["shape"]} and result["index_total_size"] == 17
+  assert result["issues"] == {"b": ["shape"]} and result["index_total_size"] == 8
+  assert "index_bytes_per_element" not in result
   assert result["status"] == "mismatch" and result["unique_params"] is None
   write_shard(parts[1], "b")
   for bad in (16.5, True, -1, None, "16.0"):
@@ -2190,6 +2194,7 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
   for total in (16, "16"):
     write_index(mapping, total_size=total)
     assert check()["status"] == "matched_inventory"
+    assert "index_bytes_per_element" not in check()
   trace = doc["components"][0]["traces"][0]
   original = trace["weights"]
   trace["weights"] = {"all_shards_parsed": True, "num_shards": 2, "parsed_shards": 2}

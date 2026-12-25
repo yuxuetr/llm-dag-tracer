@@ -310,7 +310,7 @@ cover 17 fields across 98 components. Of 1,666 positions, 1,181 match,
 274 are independently inactive and 211 remain unscored.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t429-results)
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t457-results)
 match 62 of the 69 public passes against archived inventories. Three have
 conflicting index sizes and one has a storage dtype mismatch. Three lack
 an archive at the original revision.

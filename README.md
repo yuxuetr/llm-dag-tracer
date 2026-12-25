@@ -287,7 +287,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t385-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t389-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -300,6 +300,13 @@ separate source comparisons. The
 [field checks](calibration/verification.md#independent-field-checks)
 cover 17 fields. The [checkpoint comparisons](calibration/verification.md#t312-paired-sharded-controls)
 replay original headers for dense, MoE, hybrid and vision-language models.
+
+**Re-export earlier Mamba and Falcon Mamba decode reports** if one
+input token produced multiple output positions. A history mask could
+broadcast that token inside the mixer. The cached generation path now
+matches the [official single-step work](calibration/verification.md#independent-work-comparison).
+Strict causal replay checks the input and output axes even when the
+cache dimensions and byte counts agree.
 
 The **native Rust CLI** exports a single [Model Evidence report](docs/model-evidence-v1.md)
 from compatible GraphIR files. Its `evidence` commands run without initializing

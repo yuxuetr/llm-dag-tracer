@@ -976,6 +976,15 @@ def test_qwen4_declaration_and_effective_schedule(pair):
   assert fields((cfg, doc))["layer_types"]["indices"] == [3]
 
 
+def test_prefill_replay_has_no_decode_obligations(pair):
+  from evidence_conformance import check_declarations
+
+  raw, doc = pair
+  doc["components"][0]["traces"][0]["mode"] = "prefill"
+  counts = check_declarations(raw, doc)
+  assert counts["mutations"] == counts["match"] == 13
+
+
 def test_declaration_replay_rejects_wrong_or_lost_field(pair):
   from evidence_conformance import check_declarations
 

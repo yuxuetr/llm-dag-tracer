@@ -6797,3 +6797,103 @@ incremental execution. All four returned states match the native cache,
 the input history remains unchanged, and swapping batch histories
 changes the logits. All eight selected tests passed in both installations
 along with Ruff and focused Pyright. These are random tiny FP32 controls.
+
+### T389 results
+
+Repeated the [P134 offline gates](#t385-results) on 2026-12-25
+at `d81d9e1` with Python 3.12.9, Torch 2.15.0 and Transformers
+5.26.0 and 5.28.0.dev0 (clean checkout
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`). Each build kept
+15/19 and 54/56 strict public passes. The same
+[six releases](#t365-results) remain unresolved and one gated pin
+remains separate. The first and second batches each return 1 because
+they include unresolved inputs.
+
+#### Independent work comparison
+
+Use each digest-checked original config in the
+[expansion](../tests/fixtures/generative-expansion.json) with its full
+layer count, the trace dtype and no weights. The following control
+runs on meta with `cfg` loaded from that local snapshot. The counter
+covers only the new step. The exported graph uses layer folding.
+
+```python
+import torch
+from torch.utils.flop_counter import FlopCounterMode
+from transformers import AutoModelForCausalLM
+from llm_dag_tracer import trace_model
+
+for batch, past in [(1, 13), (2, 128)]:
+  graph = trace_model(cfg, mode="decode", batch_size=batch, cache_len=past, enrich=False)
+  with torch.device("meta"), torch.no_grad():
+    model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
+    model.eval().requires_grad_(False).to(dtype=getattr(torch, graph.model.dtype))
+    ids = torch.ones((batch, past), dtype=torch.long)
+    cache = model(input_ids=ids, use_cache=True).cache
+    step = model.prepare_inputs_for_generation(
+      ids[:, :1], cache=cache, use_cache=True, is_first_iteration=False,
+      attention_mask=torch.ones((batch, past + 1), dtype=torch.long),
+    )
+    assert step.get("attention_mask") is None
+    with FlopCounterMode(display=False) as counter:
+      logits = model(**step).logits
+  assert graph.outputs[0].shape == list(logits.shape) == [batch, 1, cfg.vocab_size]
+  assert graph.summary.full_flops == counter.get_total_flops()
+```
+
+| Release | P134 batch 1 | Corrected batch 1 | Corrected batch 2 |
+| --- | ---: | ---: | ---: |
+| Mamba-370M | 10,398,302,208 | 743,129,088 | 1,486,258,176 |
+| Mamba-790M | 22,203,482,112 | 1,586,552,832 | 3,173,105,664 |
+| Mamba-1.4B | 38,412,681,216 | 2,744,549,376 | 5,489,098,752 |
+| Mamba-2.8B | 77,499,842,560 | 5,537,013,760 | 11,074,027,520 |
+| Falcon-Mamba-7B | 196,155,015,168 | 14,013,169,664 | 28,026,339,328 |
+
+Both builds matched every counter exactly. These are recorded FLOPs
+at two per MAC. Elementwise work remains separate. The 69 current
+decode reports passed the new input and output checks. Repeating the
+[T387 edits](#t387-results) rejected 690 changes per build. Both Rust
+readers and the CLI could still read the five stale reports, which
+failed strict source comparison.
+
+#### P134 differences
+
+Of 101 reports, 96 remained byte-identical per installation. Only
+the five decode results above changed. Each had five changed fields,
+the output sequence dimension, traced and expanded FLOPs, and traced
+and expanded activation bytes. Inputs, weights, state layouts, cache
+summaries and layer maps were unchanged. Of 179 graphs, 172 on the
+lock and 170 on the checkout remained identical. The other differences
+were 65 line offsets to identical code per build, temporary paths
+and the checkout's two OLMo3 rotary orders. Rechecked hash seeds
+1 and 2 and the wrong-scale control as in T385.
+
+The 108 prefill and 71 decode paths remain partial. Recorded FLOPs
+fell by 320,044,908,544 to 20,729,688,668,416 in each build.
+Scalar subtotals are 14,429,969,452 and 14,429,838,508 respectively.
+Removing the five decode paths from each audit reconciled the node
+categories, recorded and scalar counts and other operation totals.
+SDPA counts were unchanged. There are still 736 arithmetic gaps
+(including 327 Softplus sites) and four bias gaps. These totals
+describe the test corpus at its measured input sizes.
+
+Both builds repeated the T385 layer, attention and cache mutations
+with the same outcomes. The 1,666 field positions, four paired layouts
+and seven paired artifacts matched P134. Conformance now checks
+327 matches, 327 changes and 270 losses. A first pass incorrectly
+required decode controls for the prefill-only Qwen3 embedding fixture.
+After scoping the test to actual decode traces, both complete replays
+passed, including the embedding and causal controls. Both P93 and
+current Rust readers accepted 101 reports plus five paired exports
+and agreed with Python on 69 decode profiles.
+
+#### Test runs
+
+Per installation, 1,313 offline tests and six additional generation
+tests passed. The 19 warnings across eight cases matched P134.
+The prefill regression case was added after collection. Re-ran all
+239 verifier tests including this case in both installations. Ruff,
+focused Pyright, Rustfmt, wasm32, three Clippy runs, 91 CLI-feature
+tests, 48 pure Rust tests and two reader example tests passed. Broad
+Pyright still has the 26 earlier diagnostics. No hosted CI, packaging,
+remote model code, checkpoint payloads or accelerator kernels were used.

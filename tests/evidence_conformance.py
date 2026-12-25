@@ -119,8 +119,6 @@ def expected_fields(family: str, component: str) -> set[str]:
     dense.add("rope_scaling")
   if family == "qwen2_5_vl":
     dense.remove("model_type")
-  if family == "qwen3":
-    dense.update(("decode_input", "decode_output"))
   if family == "qwen4_moe":
     dense.remove("intermediate_size")
     dense.update(("num_experts", "num_experts_per_tok", "layer_types"))
@@ -133,6 +131,9 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
   counts: Counter[str] = Counter()
   for i, component in enumerate(doc["components"]):
     expected = expected_fields(config["model_type"], component["id"])
+    # The Qwen3 embedding fixture declares a causal class but runs prefill only.
+    if config["model_type"] == "qwen3" and any(t["mode"] == "decode" for t in component["traces"]):
+      expected.update(("decode_input", "decode_output"))
     rows = compare_config(config, doc, component["id"])
     declared = Counter(r["field"] for r in rows if r["expected"] is not None)
     assert declared == Counter(expected), (expected - declared.keys(), declared - Counter(expected))

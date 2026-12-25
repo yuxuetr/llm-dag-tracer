@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **5/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **6/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -1991,9 +1991,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P161 — Audit remaining arithmetic sites
 
-**Progress** — **0/1 engine tasks complete** (T412). **P1**
+**Progress** — **1/1 engine tasks complete** (T412). **P1**
 
-- [ ] **T412** *(TODO)* T411. Recount the 336 open sites. Verify any additional work with independent formulas and keep data-dependent totals partial.
+- [x] **T412** *(DONE)* T411. Recount the 336 open sites. Verify any additional work with independent formulas and keep data-dependent totals partial. — Replayed 179 paths and recovered 179,200 explicit comparisons. Left 327 Softplus and five scatter sites open. Both builds passed 312 tests. [T412](calibration/verification.md#t412-results).
 
 ## P162 — Expand generation reference cases
 

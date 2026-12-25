@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P183–P192](#p183--verify-indexed-attention-scores) — **1/10 tasks complete** (T434–T443).
+[P183–P192](#p183--verify-indexed-attention-scores) — **2/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
@@ -2150,9 +2150,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P184 — Verify indexed cache writes
 
-**Progress** — **0/1 engine tasks complete** (T435). **P0**
+**Progress** — **1/1 engine tasks complete** (T435). **P0**
 
-- [ ] **T435** *(TODO)* T434. Bind compacted keys, cache slots, past states and returned states to the same layer.
+- [x] **T435** *(DONE)* T434. Bind compacted keys, cache slots, past states and returned states to the same layer. — Both builds rejected 27 write edits and verified all 16,384 binary histories. [T435](calibration/verification.md#t435-results).
 
 ## P185 — Recompute sparse attention scores
 

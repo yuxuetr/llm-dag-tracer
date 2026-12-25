@@ -8248,3 +8248,82 @@ swapped expert axes and a wrong top-k. Omitting the storage alias
 increased the inventory count by exactly 50,331,648. An absent last
 router and an index-only entry remained distinct. Each installation
 passed 613 focused tests and Pyright. Ruff passed.
+
+### T421 results
+
+Replayed [T418](#t418-results) at `940af77` on 2026-12-25 with
+Python 3.12.9 and PyTorch 2.15.0. Used Transformers 5.26.0 and the
+clean 5.28.0.dev0 checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The public profiles use batch one, eight prefill tokens and one
+decode token after 13 cached tokens.
+
+| Evidence | Lock | Checkout |
+| --- | ---: | ---: |
+| Original strict passes | 69/75 | 69/75 |
+| Passed / failed / unsupported | 69 / 2 / 4 | 69 / 4 / 2 |
+| Original traces with absent storage evidence | 138 | 138 |
+| Matched archives among strict passes | 60/69 | 60/69 |
+| Direct / independently converted | 49 / 11 | 49 / 11 |
+| Dtype conflict / unpaired | 1 / 8 | 1 / 8 |
+| Role and active counts from storage | 24 | 24 |
+| Verified layer labels | 2,770 | 2,770 |
+
+Both batches returned 1 as expected with 15/19 and 54/56 passing.
+The [six unresolved releases](#t410-results) kept their individual
+outcomes. The gated Llama-3.1-8B-Instruct stays outside the 75.
+Both builds produced byte-identical checkpoint audits. Only three
+rows changed from T418, each by adding an archive. The 11 independently
+converted layouts cover 487 routed layers, 974 banks and 147,648
+matrices counted once across modes. [SmolLM-135M](#t408-results)
+retains its dtype conflict. The eight unpaired releases are Qwen3 Next
+80B, Zamba 7B, DeepSeek R1, V3 and V3.2, dots.llm1.base and the
+[two without Safetensors](#t407-results), RWKV-4-169M and Nemotron Mini.
+
+Within each installation the 32 reference reports, 69 public reports
+and 61 previous archive artifacts were byte-identical to T418. The
+current and P93 Rust readers each validated 163 reports per build,
+including 62 paired reports with the Qwen2.5 control. Both readers
+agreed with Python on all 131 public and paired decode profiles.
+
+The [179-path audit](#t414-results) was unchanged, including 327
+Softplus and five scatter-add arithmetic gaps. Both runs changed only
+the temporary path on the Qwen3 embedding graph. The lock also used
+the other OLMo3 rotary frequency ordering in both modes. Both orderings
+matched the T414 seed controls and rejected a unit full-attention scale.
+
+Both installations passed 1,512 offline tests and nine generation checks.
+All 19 warnings matched T418 by test, category and normalized message
+across the [eight reviewed origins](#t402-results). Pyright passed on
+60 files per build and Ruff on 73. Both passed rustfmt, wasm32, three
+Clippy configurations, 91 CLI-feature tests, 48 pure Rust tests and
+two reader example tests. All runs were local, without hosted CI,
+accelerators, remote model code or weight payloads.
+
+#### Independent checks on the three new archives
+
+The 80 pinned shard prefixes and JSON headers total 379,576 bytes.
+Recomputed each digest and checked that every offset starts at the
+previous end, each span agrees with its dtype and shape, and the
+mapping and total agree with the index. The 2,734 BF16 and 219 FP32
+tensors describe 380,186,681,344 physical bytes.
+
+As a separate check without Transformers, derive the three inventories
+from the raw configs. Let H be hidden size, V vocabulary size, D depth,
+E the number of local experts, W intermediate width and K the KV width
+(`num_key_value_heads × H / num_attention_heads`). These three models
+have bias-free projections, two norms per layer and one final norm.
+
+| Parameter role | Unique elements |
+| --- | ---: |
+| Input embedding | V × H |
+| Output projection | V × H for Mixtral, zero additional for Granite |
+| Norms | (2D + 1) × H |
+| Attention | 2D × H × (H + K) |
+| Router | D × H × E |
+| Routed experts | 3D × H × W × E |
+
+For active counts replace E in the **expert row only** by the selected
+expert count. Compare the physical shapes separately, including both
+stored tables. The formulas reproduced every shape and all parameter
+roles. Setting K equal to H broke exactly the key and value projections
+with 64 mismatches for 8x7B, 112 for 8x22B and 48 for Granite 3.0.

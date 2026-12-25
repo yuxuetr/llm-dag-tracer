@@ -287,7 +287,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t418-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t421-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -302,7 +302,7 @@ cover 17 fields across 98 components. Of 1,666 positions, 1,116 match,
 239 are independently inactive and 311 remain unscored.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t420-results)
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t421-results)
 match 60 of the 69 public passes against archived inventories. One more
 has a storage dtype mismatch. The other eight lack a verified pairing here.
 
@@ -496,7 +496,7 @@ layout counts. Single files have `raw_header_sha256` and indexed releases
 have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B, Falcon-40B and
 [Granite 3.0 1B A400M](calibration/verification.md#t420-results)
 store both the embedding and the output table for one shared parameter.
-For [24 expert, hybrid and recurrent releases](calibration/verification.md#t420-results),
+For [24 expert, hybrid and recurrent releases](calibration/verification.md#t421-results),
 the replay also counts parameters by role directly from the archived
 shapes and checks the active total for one token with and without embeddings.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts

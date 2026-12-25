@@ -7351,3 +7351,36 @@ Both builds passed 296 operator and verifier tests, 41 independent
 formula replays, the aggregate delta checks above, Ruff and focused
 Pyright. The pool controls include two legal width/stride pairs (2/2
 and 3/1) with equal output size and different costs.
+
+### T402 diagnostic design
+
+Both full Pyright runs at T401 reproduced 26 errors in four files.
+Resolve the five production errors by narrowing valid layer counts
+and callable methods. Check malformed Boolean counts and absent
+methods. Use concrete test config/output types and literal case tables
+to remove the 21 fixture diagnostics. Keep the 19 T389 runtime warnings
+visible. Limit repeats by reviewed test and warning category, allowing
+a warning to disappear. Confirm that extra copies, altered origins and
+attributes still fail without changing Python's warning filters.
+
+### T402 results
+
+Both builds went from 26 errors to zero diagnostics across all 60
+files with `pyright --pythonpath "$VIRTUAL_ENV/bin/python" src tests
+scripts examples/read_evidence.py`. Ruff check and format passed.
+The two new tests failed before the change. A Boolean can no longer
+enter a layer count as an integer. A single stream with three layers
+still maps to three repeats. An absent or tensor-valued codec method
+fails at the method boundary. Serialized FP8, AWQ and YaRN fields go
+through the framework configuration reader.
+
+Each installation passed 60 focused tests. Comparing by test, warning
+category and message after sorting tensor names reproduced all 19
+warnings across eight cases from T389. Twelve assignments involve
+LSTM flat weights, three Mimi codebooks, two Oobleck convolution
+weights and one RG-LRU state. The nineteenth is the Oobleck dependency
+calling the deprecated Torch weight normalization API. Keep these
+visible during export. The guard rejects changed paths, unknown
+origins and counts above the reviewed per-test, per-category maxima.
+Fewer warnings are allowed. These observations do not establish
+runtime state equivalence for an exported module.

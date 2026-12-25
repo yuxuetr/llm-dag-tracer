@@ -83,6 +83,24 @@ def test_list_components_and_missing_diffusers_hint() -> None:
   assert "llm-dag-tracer[diffusers]" in msg
 
 
+def test_layer_counts_and_method_binding():
+  import torch
+
+  for key in ("num_layers", "num_single_layers"):
+    with pytest.raises(TypeError, match=key):
+      plan_diffusers_layer_folding({key: True}, "FluxTransformer2DModel", fold_layers=True)
+  _, plan = plan_diffusers_layer_folding(
+    {"num_single_layers": 3}, "FluxTransformer2DModel", fold_layers=True
+  )
+  assert plan.original_num_layers == 3 and plan.mappings[0].repeat_count == 3
+  module = torch.nn.Module()
+  with pytest.raises(TypeError, match="decode"):
+    diffusers_loader._KwargsForwardWrapper(module, ["x"], method="decode")(torch.ones(1))
+  module.register_buffer("encode", torch.ones(1))
+  with pytest.raises(TypeError, match="encode"):
+    diffusers_loader._KwargsForwardWrapper(module, ["x"], method="encode")(torch.ones(1))
+
+
 def test_flux_dual_stream_mmdit_exact_folding_parity() -> None:
   cfg = {
     "patch_size": 1,

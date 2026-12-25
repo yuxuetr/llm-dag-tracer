@@ -272,20 +272,22 @@ def plan_diffusers_layer_folding(
   - Heterogeneous UNet / ControlNet / VAE pyramids: left unfolded (`folded=False`).
   """
   traced = copy.deepcopy(cfg_dict)
-  num_layers = cfg_dict.get("num_layers")
-  num_single = cfg_dict.get("num_single_layers")
-  has_num_layers = isinstance(num_layers, int) and num_layers > 0
-  has_num_single = isinstance(num_single, int) and num_single > 0
 
-  if not has_num_layers and not has_num_single:
+  def depth(key: str) -> int:
+    value = cfg_dict.get(key)
+    if isinstance(value, bool):
+      raise TypeError(f"{key} must be a layer count, got {value!r}")
+    return value if isinstance(value, int) and value > 0 else 0
+
+  orig_joint = depth("num_layers")
+  orig_single = depth("num_single_layers")
+  if not orig_joint and not orig_single:
     return traced, LayerFoldingInfo(
       folded=False, original_num_layers=0, traced_num_layers=0, mappings=[]
     )
 
   # Dual-stream + single-stream MMDiT (FLUX.1, FLUX.2, HunyuanVideo).
-  if has_num_single:
-    orig_joint = int(num_layers) if has_num_layers else 0
-    orig_single = int(num_single)
+  if orig_single:
     orig_total = orig_joint + orig_single
     if not fold_layers or (orig_joint <= 1 and orig_single <= 1):
       mappings: list[LayerGroupMapping] = [
@@ -341,7 +343,7 @@ def plan_diffusers_layer_folding(
       mappings=mappings,
     )
 
-  n = int(num_layers)  # type: ignore[arg-type]
+  n = orig_joint
 
   # SD3 / SD3.5: final layer sets context_pre_only=True (drops text FFN & to_add_out),
   # and `dual_attention_layers` add a secondary self-attention branch on image tokens.
@@ -734,11 +736,9 @@ class _KwargsForwardWrapper(nn.Module):
     for target_kw, (first_k, second_k) in self._tuple_outputs.items():
       kwargs[target_kw] = (bound.pop(first_k), bound.pop(second_k))
     kwargs.update(bound)
-    fn = (
-      self.m.encode
-      if self._method == "encode"
-      else (self.m.decode if self._method == "decode" else self.m)
-    )
+    fn = self.m if self._method == "forward" else getattr(self.m, self._method, None)
+    if not callable(fn):
+      raise TypeError(f"Diffusers {self._method} must be callable")
     out = fn(**kwargs)
     if self._output_index is not None and isinstance(out, (tuple, list)):
       return _unwrap_diffusers_output(out[self._output_index])

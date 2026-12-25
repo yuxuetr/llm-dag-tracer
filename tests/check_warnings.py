@@ -2,6 +2,7 @@
 
 import re
 import sys
+from collections import Counter
 
 import pytest
 
@@ -9,22 +10,36 @@ ENCODER = r"self\.m\.encoder\.layers\.13\.lstm\._flat_weights\[\d+\]"
 DECODER = r"self\.m\.decoder\.layers\.1\.lstm\._flat_weights\[\d+\]"
 MIMI = r"self\.m\.quantizer\.(acoustic|semantic)_residual_vector_quantizer\.layers\.\d+\.codebook\._embed"
 OOBLECK = "tests/test_diffusers.py::test_audio_diffusion_stable_audio_oobleck_and_audioldm_unet"
-ATTRIBUTES = {
-  "tests/test_audio.py::test_encodec_static_export_and_legacy_weight_norm_audit": (ENCODER,),
-  "tests/test_audio.py::test_mimi_codec_and_musicgen_audio_encoder_resolution": (ENCODER, MIMI),
+# Maximum observed assignments per test and the permitted tensor paths.
+ATTRIBUTES: dict[str, tuple[int, tuple[str, ...]]] = {
+  "tests/test_audio.py::test_encodec_static_export_and_legacy_weight_norm_audit": (1, (ENCODER,)),
+  "tests/test_audio.py::test_mimi_codec_and_musicgen_audio_encoder_resolution": (
+    2,
+    (ENCODER, MIMI),
+  ),
   "tests/test_audio.py::test_encodec_and_mimi_encode_decode_exact_folding_parity": (
-    ENCODER,
-    DECODER,
-    MIMI,
+    4,
+    (ENCODER, DECODER, MIMI),
   ),
-  "tests/test_audio.py::test_musicgen_all_subcomponents_and_t5_exact_folding": (ENCODER, DECODER),
-  "tests/test_calibration_offline.py::test_flops_exact_parity_with_flop_counter_mode": (DECODER,),
+  "tests/test_audio.py::test_musicgen_all_subcomponents_and_t5_exact_folding": (
+    2,
+    (ENCODER, DECODER),
+  ),
+  "tests/test_calibration_offline.py::test_flops_exact_parity_with_flop_counter_mode": (
+    1,
+    (DECODER,),
+  ),
   "tests/test_calibration_offline.py::test_all_estimate_op_flops_branches_against_flop_counter_mode": (
-    r"self\.lstm\._flat_weights\[\d+\]",
+    5,
+    (r"self\.lstm\._flat_weights\[\d+\]",),
   ),
-  OOBLECK: (r"self\.m\.(encoder|decoder)\.(block\.\d+\.(res_unit[123]\.)?)?conv(_t)?[12]\.weight",),
+  OOBLECK: (
+    2,
+    (r"self\.m\.(encoder|decoder)\.(block\.\d+\.(res_unit[123]\.)?)?conv(_t)?[12]\.weight",),
+  ),
   "tests/test_meta_loader.py::test_folding_readonly_properties_and_heterogeneous_configs": (
-    r"self\.m\.model\.layers\.\d+\.temporal_block\.rg_lru\.recurrent_states",
+    1,
+    (r"self\.m\.model\.layers\.\d+\.temporal_block\.rg_lru\.recurrent_states",),
   ),
 }
 
@@ -35,7 +50,7 @@ def reviewed(nodeid: str, category: type[Warning], message: str) -> bool:
       "`torch.nn.utils.weight_norm` is deprecated in favor of "
       "`torch.nn.utils.parametrizations.weight_norm`."
     )
-  patterns = ATTRIBUTES.get(nodeid)
+  _, patterns = ATTRIBUTES.get(nodeid, (0, ()))
   if category is not UserWarning or not patterns:
     return False
   match = re.fullmatch(
@@ -52,11 +67,17 @@ def reviewed(nodeid: str, category: type[Warning], message: str) -> bool:
 class WarningCheck:
   def __init__(self):
     self.unexpected = set()
+    self.counts = Counter()
 
   def pytest_warning_recorded(self, warning_message, when, nodeid):
     category = warning_message.category
     if when != "runtest" or not reviewed(nodeid, category, str(warning_message.message)):
       self.unexpected.add(f"{nodeid or when} ({category.__name__})")
+      return
+    limit = 1 if category is FutureWarning else ATTRIBUTES[nodeid][0]
+    self.counts[nodeid, category] += 1
+    if self.counts[nodeid, category] > limit:
+      self.unexpected.add(f"{nodeid} ({category.__name__} exceeded {limit})")
 
 
 if __name__ == "__main__":

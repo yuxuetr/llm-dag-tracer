@@ -27,6 +27,23 @@ def test_warning_guard_checks_every_attribute_and_origin():
   assert not reviewed(test, UserWarning, "unrelated warning")
 
 
+def test_warning_guard_rejects_additional_copies():
+  from warnings import WarningMessage
+
+  from check_warnings import OOBLECK, WarningCheck
+
+  message = FutureWarning(
+    "`torch.nn.utils.weight_norm` is deprecated in favor of "
+    "`torch.nn.utils.parametrizations.weight_norm`."
+  )
+  warning = WarningMessage(message, FutureWarning, "weight_norm.py", 145)
+  check = WarningCheck()
+  check.pytest_warning_recorded(warning, "runtest", OOBLECK)
+  assert not check.unexpected
+  check.pytest_warning_recorded(warning, "runtest", OOBLECK)
+  assert check.unexpected
+
+
 def test_warning_guard_exit_status(tmp_path):
   guard = Path(__file__).with_name("check_warnings.py")
   test = tmp_path / "test_probe.py"

@@ -14,13 +14,15 @@ from typing import Any
 
 import pytest
 import torch
-from diffusers import AutoencoderKL, FluxTransformer2DModel
+from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
+from diffusers.models.transformers.transformer_flux import FluxTransformer2DModel
 from torch.utils.flop_counter import FlopCounterMode
 from transformers import (
   AutoConfig,
   AutoModelForCausalLM,
   EncodecConfig,
   EncodecModel,
+  WhisperConfig,
   WhisperForConditionalGeneration,
 )
 from transformers.cache_utils import DynamicCache
@@ -246,6 +248,7 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
     "decoder_start_token_id": 1,
   }
   w_cfg = AutoConfig.for_model(**{k: v for k, v in whisper_dict.items() if k != "architectures"})
+  assert isinstance(w_cfg, WhisperConfig)
   w_mod = WhisperForConditionalGeneration(w_cfg).eval()
   fm_w_enc = _cpu_flop_count(w_mod.model.encoder, input_features=torch.zeros(1, 80, 100))
   ir_w_enc = trace_model(whisper_dict, component="encoder", fold_layers=True, dtype="float32")
@@ -281,7 +284,7 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
   assert any(n.op == "aten.lstm.input" and n.flops > 0 for n in ir_ec_dec.nodes)
   ec_codes = torch.zeros(*ir_ec_dec.inputs[0].shape, dtype=torch.long)
   ec_scales = torch.ones(*ir_ec_dec.inputs[1].shape)
-  fm_ec_total = _cpu_flop_count(lambda: ec_mod.decode(audio_codes=ec_codes, audio_scales=ec_scales))
+  fm_ec_total = _cpu_flop_count(ec_mod.decode, audio_codes=ec_codes, audio_scales=ec_scales)
   assert ir_ec_dec.summary.full_flops == fm_ec_total
 
   # 4. Diffusers AutoencoderKL encoder/decoder (Conv2d) + FluxTransformer2DModel folding parity.
@@ -325,13 +328,15 @@ def test_flops_exact_parity_with_flop_counter_mode(tmp_path: Path) -> None:
   (pipe_dir / "vae" / "config.json").write_text(json.dumps(vae_cfg), encoding="utf-8")
   (pipe_dir / "transformer" / "config.json").write_text(json.dumps(tx_cfg), encoding="utf-8")
 
-  vae = AutoencoderKL.from_config(vae_cfg).eval()
+  vae = AutoencoderKL.from_config(vae_cfg)
+  assert isinstance(vae, AutoencoderKL)
+  vae.eval()
   ir_ve = trace_model(pipe_dir, component="vae_encoder", height=64, width=64, dtype="float32")
-  fm_ve = _cpu_flop_count(lambda x: vae.encode(x).latent_dist.parameters, torch.zeros(1, 3, 64, 64))
+  fm_ve = _cpu_flop_count(vae.encode, torch.zeros(1, 3, 64, 64))
   assert ir_ve.summary.full_flops == fm_ve
 
   ir_vd = trace_model(pipe_dir, component="vae_decoder", height=64, width=64, dtype="float32")
-  fm_vd = _cpu_flop_count(lambda z: vae.decode(z).sample, torch.zeros(1, 4, 32, 32))
+  fm_vd = _cpu_flop_count(vae.decode, torch.zeros(1, 4, 32, 32))
   assert ir_vd.summary.full_flops == fm_vd
 
   ir_tx_folded = trace_model(
@@ -549,6 +554,7 @@ def test_unfolded_full_param_count_tied_weights_and_lora(tmp_path: Path) -> None
   (flux_dir / "transformer" / "config.json").write_text(json.dumps(tx_cfg), encoding="utf-8")
   with torch.device("meta"):
     tx_mod = FluxTransformer2DModel.from_config(tx_cfg)
+  assert isinstance(tx_mod, FluxTransformer2DModel)
   ir_tx = trace_model(
     flux_dir, component="transformer", seq_len=8, height=128, width=128, fold_layers=True
   )
@@ -783,10 +789,12 @@ def test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode() -> None:
   )
   bloom_mod = BloomForCausalLM(bloom_cfg).eval()
   bloom_ir = trace_model(bloom_cfg, seq_len=8, granularity="aten", dtype="float32", enrich=False)
+  backend = bloom_mod.config._attn_implementation
+  assert backend in ("eager", "sdpa")
   attention_ops = {
     "eager": {"aten.baddbmm.default": 8192, "aten.bmm.default": 8192},
     "sdpa": {"aten.scaled_dot_product_attention.default": 16384},
-  }[bloom_mod.config._attn_implementation]
+  }[backend]
   assert {n.op: n.flops for n in bloom_ir.nodes if n.op in attention_ops} == attention_ops
   bloom_fm = _cpu_flop_count(
     lambda x: bloom_mod(input_ids=x, use_cache=False).logits,

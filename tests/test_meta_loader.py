@@ -5,7 +5,12 @@ from pathlib import Path
 
 from transformers import DeepseekV3Config, Gemma3TextConfig, Qwen2Config, SiglipVisionConfig
 
-from llm_dag_tracer.meta_loader import plan_layer_folding, prepare_meta_model
+from llm_dag_tracer.meta_loader import (
+  BuiltinArchFamily,
+  ComponentKind,
+  plan_layer_folding,
+  prepare_meta_model,
+)
 
 
 def test_homogeneous_folding_preserves_width_and_exact_param_count() -> None:
@@ -144,20 +149,25 @@ def test_vision_component_prepare() -> None:
 
 
 def test_quantization_metadata_and_storage_estimate() -> None:
-  cfg_fp8 = Qwen2Config(
-    hidden_size=512,
-    intermediate_size=1024,
-    num_hidden_layers=4,
-    num_attention_heads=8,
-    num_key_value_heads=2,
-    vocab_size=2048,
-    dtype="bfloat16",
-    quantization_config={
-      "quant_method": "fp8",
-      "fmt": "e4m3",
-      "activation_scheme": "dynamic",
-      "weight_block_size": [128, 128],
-    },
+  common = {
+    "hidden_size": 512,
+    "intermediate_size": 1024,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 8,
+    "num_key_value_heads": 2,
+    "vocab_size": 2048,
+  }
+  cfg_fp8 = Qwen2Config.from_dict(
+    dict(
+      **common,
+      dtype="bfloat16",
+      quantization_config={
+        "quant_method": "fp8",
+        "fmt": "e4m3",
+        "activation_scheme": "dynamic",
+        "weight_block_size": [128, 128],
+      },
+    )
   )
   prep_fp8 = prepare_meta_model(cfg_fp8, fold_layers=True)
   q = prep_fp8.metadata.quantization
@@ -172,20 +182,17 @@ def test_quantization_metadata_and_storage_estimate() -> None:
   # Embeddings/lm_head remain bfloat16 while transformer linear weights drop to 1 byte/param.
   assert prep_fp8.estimated_quantized_param_bytes > prep_fp8.full_param_bytes // 2
 
-  cfg_awq = Qwen2Config(
-    hidden_size=512,
-    intermediate_size=1024,
-    num_hidden_layers=4,
-    num_attention_heads=8,
-    num_key_value_heads=2,
-    vocab_size=2048,
-    dtype="float16",
-    quantization_config={
-      "quant_method": "awq",
-      "bits": 4,
-      "group_size": 128,
-      "modules_to_not_convert": ["lm_head"],
-    },
+  cfg_awq = Qwen2Config.from_dict(
+    dict(
+      **common,
+      dtype="float16",
+      quantization_config={
+        "quant_method": "awq",
+        "bits": 4,
+        "group_size": 128,
+        "modules_to_not_convert": ["lm_head"],
+      },
+    )
   )
   prep_awq = prepare_meta_model(cfg_awq, fold_layers=True)
   assert prep_awq.metadata.quantization is not None
@@ -362,8 +369,8 @@ def test_multifamily_routing_package_fallback_and_layer_folding_parity() -> None
   from llm_dag_tracer import resolve_builtin_arch_config, trace_model
   from llm_dag_tracer.meta_loader import select_component_config
 
-  def full_params(cfg, *, component: str = "auto") -> int:
-    return prepare_meta_model(cfg, component=component, fold_layers=False).full_param_count
+  def full_params(cfg) -> int:
+    return prepare_meta_model(cfg, component="auto", fold_layers=False).full_param_count
 
   # 1. Singular `.layer.<idx>.` folding parity on MaskedLM (`BertForMaskedLM`) and Vision (`Dinov2`).
   bert_cfg, _ = resolve_builtin_arch_config("bert", family="masked-lm")
@@ -409,7 +416,8 @@ def test_multifamily_routing_package_fallback_and_layer_folding_parity() -> None
     assert all(-1 not in t.shape for n in v_ir.nodes for t in n.outputs), mt
 
   # 3. Package fallback for nested sub-configs missing from AutoModel (blip, emu3).
-  for mt, fam in (("blip", "vlm"), ("emu3", "causal-lm")):
+  nested: tuple[tuple[str, BuiltinArchFamily], ...] = (("blip", "vlm"), ("emu3", "causal-lm"))
+  for mt, fam in nested:
     p_cfg, _ = resolve_builtin_arch_config(mt, family=fam)
     p_ir = trace_model(p_cfg, component="auto", seq_len=8, fold_layers=True, enrich=False)
     assert p_ir.model.component == "text", mt
@@ -474,7 +482,7 @@ def test_v5_moe_folding_parity_and_seq2seq_encoder_routing() -> None:
   from llm_dag_tracer import resolve_builtin_arch_config, trace_model
 
   # 1. Exact folded vs unfolded parameter parity across v5 MoE & special layer stacks.
-  parity_cases = (
+  parity_cases: tuple[tuple[BuiltinArchFamily, str, bool], ...] = (
     ("causal-lm", "deepseek_v32", True),
     ("causal-lm", "glm4_moe_lite", True),
     ("causal-lm", "afmoe", True),
@@ -516,7 +524,7 @@ def test_v5_moe_folding_parity_and_seq2seq_encoder_routing() -> None:
   )
 
   # 2. Seq2Seq `.get_encoder()` extraction and composite `(encoder, decoder)` auto-routing.
-  enc_dec_cases = (
+  enc_dec_cases: tuple[tuple[BuiltinArchFamily, str, str], ...] = (
     ("seq2seq", "m2m_100", "text"),
     ("seq2seq", "pegasus_x", "text"),
     ("seq2seq", "t5gemma", "text"),
@@ -558,11 +566,12 @@ def test_shared_looped_and_aligner_stacks_skip_folding() -> None:
   assert albert_f.summary.full_param_count == albert_u.summary.full_param_count
 
   # 2. Looped inner span (`loop_num_passes > 1`) & periodic aligner (`aligner_num_add_layers > 0`).
-  for fam, mt in (
+  loop_cases: tuple[tuple[BuiltinArchFamily, str], ...] = (
     ("causal-lm", "inkling2_loop_text"),
     ("vlm", "inkling2_loop"),
     ("vlm", "evolla"),
-  ):
+  )
+  for fam, mt in loop_cases:
     cfg, _ = resolve_builtin_arch_config(mt, family=fam)
     pf = prepare_meta_model(cfg, component="auto", fold_layers=True)
     pu = prepare_meta_model(cfg, component="auto", fold_layers=False)
@@ -698,7 +707,7 @@ def test_generic_seq2seq_decoder_and_encoder_folding_parity() -> None:
   )
 
   # 1. Exact folded vs unfolded param and FLOPs parity across flat & composite seq2seq models.
-  cases = (
+  cases: tuple[tuple[BuiltinArchFamily, str, ComponentKind], ...] = (
     ("seq2seq", "t5", "decoder"),
     ("seq2seq", "t5", "encoder"),
     ("seq2seq", "bart", "decoder"),
@@ -1208,6 +1217,7 @@ def test_fold_parity_global_attn_indexes_layer0_and_last_layer() -> None:
       mlp_dim=128,
     )
   )
+  assert isinstance(got_cfg.vision_config, GotOcr2VisionConfig)
   got_traced_cfg, got_fold = plan_layer_folding(got_cfg.vision_config, fold_layers=True)
   assert got_fold.folded is True
   assert got_fold.traced_num_layers == 2
@@ -1235,6 +1245,7 @@ def test_fold_parity_global_attn_indexes_layer0_and_last_layer() -> None:
       decoder_hidden_size=64,
     )
   )
+  assert isinstance(ppf_cfg.vision_config, PPFormulaNetVisionConfig)
   ppf_traced_cfg, ppf_fold = plan_layer_folding(ppf_cfg.vision_config, fold_layers=True)
   assert ppf_fold.traced_num_layers == 2
   assert ppf_traced_cfg.global_attn_indexes == [1]

@@ -16,7 +16,7 @@ from transformers import (
   SiglipVisionConfig,
 )
 
-from llm_dag_tracer.schema import GraphIR
+from llm_dag_tracer.schema import GraphIR, TraceMode
 from llm_dag_tracer.tracer import trace_model
 
 
@@ -440,10 +440,10 @@ def test_trace_model_is_thread_safe_under_concurrent_calls() -> None:
     dtype="bfloat16",
   )
 
-  def _run(mode: str) -> GraphIR:
+  def _run(mode: TraceMode) -> GraphIR:
     return trace_model(cfg, mode=mode, seq_len=8, cache_len=16, fold_layers=True)
 
-  modes = ["prefill", "decode", "prefill", "decode"]
+  modes: list[TraceMode] = ["prefill", "decode", "prefill", "decode"]
   with ThreadPoolExecutor(max_workers=4) as pool:
     results = list(pool.map(_run, modes))
 
@@ -865,34 +865,36 @@ def test_context_rope_and_kv_cache_summaries() -> None:
   assert kv_q3.fixed_state_bytes == 0
 
   # 2. MLA DeepSeek-V3 (full 61 layers + YaRN scaling): 576 elems/L/tok, 8.58 GiB @ 128K.
-  ds_cfg = DeepseekV3Config(
-    hidden_size=7168,
-    intermediate_size=18432,
-    moe_intermediate_size=2048,
-    num_hidden_layers=61,
-    first_k_dense_replace=3,
-    num_attention_heads=128,
-    num_key_value_heads=128,
-    kv_lora_rank=512,
-    q_lora_rank=1536,
-    qk_rope_head_dim=64,
-    v_head_dim=128,
-    qk_nope_head_dim=128,
-    n_routed_experts=256,
-    num_experts_per_tok=8,
-    n_shared_experts=1,
-    max_position_embeddings=163840,
-    rope_scaling={
-      "type": "yarn",
-      "factor": 40,
-      "mscale": 1.0,
-      "mscale_all_dim": 1.0,
-      "original_max_position_embeddings": 4096,
-      "beta_fast": 32,
-      "beta_slow": 1,
-    },
-    vocab_size=129280,
-    dtype="bfloat16",
+  ds_cfg = DeepseekV3Config.from_dict(
+    {
+      "hidden_size": 7168,
+      "intermediate_size": 18432,
+      "moe_intermediate_size": 2048,
+      "num_hidden_layers": 61,
+      "first_k_dense_replace": 3,
+      "num_attention_heads": 128,
+      "num_key_value_heads": 128,
+      "kv_lora_rank": 512,
+      "q_lora_rank": 1536,
+      "qk_rope_head_dim": 64,
+      "v_head_dim": 128,
+      "qk_nope_head_dim": 128,
+      "n_routed_experts": 256,
+      "num_experts_per_tok": 8,
+      "n_shared_experts": 1,
+      "max_position_embeddings": 163840,
+      "rope_scaling": {
+        "type": "yarn",
+        "factor": 40,
+        "mscale": 1.0,
+        "mscale_all_dim": 1.0,
+        "original_max_position_embeddings": 4096,
+        "beta_fast": 32,
+        "beta_slow": 1,
+      },
+      "vocab_size": 129280,
+      "dtype": "bfloat16",
+    }
   )
   ds_dec = trace_model(ds_cfg, mode="decode", cache_len=128, fold_layers=True)
   assert ds_dec.model.max_position_embeddings == 163840

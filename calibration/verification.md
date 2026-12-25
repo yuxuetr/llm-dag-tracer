@@ -9993,3 +9993,56 @@ message. Ruff formatting, lint and both Pyright checks passed across
 as did 91 CLI-feature tests, 48 pure Rust tests and two reader
 examples in each installation. No hosted CI, accelerator execution,
 downstream integration or numerical weight check was performed.
+
+### T456 design
+
+The T455 scorecards in both builds still have 90 + 29 zero-inventory
+gaps and 41 + 32 missing declarations. The first group includes
+SSM blocks without a positive dense projection inventory and component
+layouts that do not use the audited projection ownership rule.
+The second includes absent position, head, activation and normalization
+observations. Neither a zero nor an omitted value proves inactivity.
+Keep these 192 positions unscored until a positive ownership check
+or an independent observation and its negative controls are available.
+
+For the remaining 39 + 45 schedule gaps, the existing public cohort
+checker reproduced 20 + 45 complete schedules on fresh official meta
+backbones (2,572 layers) per installation. T455's framework field
+comparison returned no schedule for any of these. Share the existing
+per-block selector with the verifier and check all original positions,
+including the last one. Require a version-matched full stack, reject
+a changed label or owner, and leave lost labels unknown. Record a
+supplemental match only where no raw schedule was scored. Removing
+these groups from both new scorecards must reproduce T455. The other
+19 components lack a supported selector or require a different stack
+or tower. Do not infer full attention from depth alone.
+
+### T456 results
+
+Both T455 builds passed all 480 verifier and cohort tests, Ruff and
+focused Pyright. The new Qwen3 control initially found no framework
+schedule. An additional control showed that a known stack could hide
+a conflicting child. Each original position now checks its label source
+and index. Framework checks also require the canonical portable stack.
+
+Both scorecards added exactly 20 + 45 matching schedules, each with
+a rejected final-label edit and an unknown result after removing that
+label. Omitting just these new framework groups reproduced both T455
+scorecards exactly. Separately, for each of the 2,572 positions change
+one label to a different attention type and then remove it, restoring
+the original between positions. All edits isolated the correct index
+and all removals were unknown in both runs. The 19 remaining schedules
+include six positions in separate towers or wrappers and thirteen
+without a supported full-stack selector.
+
+| Outcome across 98 components | Positions |
+| --- | ---: |
+| Original declaration comparisons | 1,063 |
+| Additional framework matches | 53 + 65 |
+| Independently inactive | 274 |
+| Unscored zero inventories, missing declarations and schedules | 119 + 73 + 19 |
+| Total | 1,666 |
+
+This gives 1,181 matches and 211 unscored positions. The 65 checks
+reuse full meta evidence and do not add any new public releases.
+No report, schema or portable strict requirement was added.

@@ -14,6 +14,7 @@ from llm_dag_tracer.verify import (
   _DECLARATIONS,
   _DENSE_PROJECTIONS,
   _INACTIVE_EXPERT_FIELDS,
+  _SCHEDULE_FAMILIES,
   _config_scope,
   bind_source,
   compare_config,
@@ -228,6 +229,7 @@ def coverage_matches(report: dict) -> bool:
 
 
 _FRAMEWORK_GAPS = {"config", "derived", "framework_default"}
+_SCHEDULE_GAPS = {"graph", "effective_config"}
 
 
 def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
@@ -254,7 +256,9 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     yield field, "unchanged", row["status"]
     inactive = row["status"] == "not_applicable"
     value = row["expected"]
-    if field == "activation":
+    if field == "layer_types":
+      wrong = "wrong"
+    elif field == "activation":
       wrong = "gelu" if value == "silu" else "silu"
     else:
       wrong = 1 if inactive else value + 1
@@ -268,9 +272,15 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
         yield field, case, without_ffn[field]["status"]
         continue
       changed = deepcopy(doc)
-      changed["components"][index]["architecture"][field] = edit
+      pointer = row["pointer"]
+      if field == "layer_types":
+        layers = changed["components"][index]["layers"]
+        layers[-1]["type"] = edit
+        pointer += f"/{len(layers) - 1}/type"
+      else:
+        changed["components"][index]["architecture"][field] = edit
       if edit is None:
-        changed["evidence"][row["pointer"]] = {"state": "unknown", "reason": "unavailable_metadata"}
+        changed["evidence"][pointer] = {"state": "unknown", "reason": "unavailable_metadata"}
       after = compare(changed)
       result = after.pop(field)
       if after != {k: r for k, r in rows.items() if k != field}:
@@ -319,8 +329,12 @@ def score(original: Path | None, extra: Path) -> dict:
                 reason = "uncompared_declaration"
           gaps[group][reason] += 1
           gap_counts[reason] += 1
-          if (field != "layer_types" and reason in _FRAMEWORK_GAPS) or (
-            reason == "zero_inventory" and family in _DENSE_PROJECTIONS
+          if (
+            (field != "layer_types" and reason in _FRAMEWORK_GAPS)
+            or (
+              field == "layer_types" and family in _SCHEDULE_FAMILIES and reason in _SCHEDULE_GAPS
+            )
+            or (reason == "zero_inventory" and family in _DENSE_PROJECTIONS)
           ):
             targets.append(field)
         if trials["unchanged"] == "not_applicable" and (
@@ -405,9 +419,15 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   if not coverage_matches(report):
     return False
   required_checks = {}
+  schedules = 0
   for key, reasons in report["coverage"]["gaps_by_family_field"].items():
     family, _, field = key.partition("/")
     n = sum(reasons.get(kind, 0) for kind in _FRAMEWORK_GAPS)
+    if field == "layer_types":
+      if family not in _SCHEDULE_FAMILIES:
+        continue
+      n = sum(reasons.get(kind, 0) for kind in _SCHEDULE_GAPS)
+      schedules += n
     if family in _DENSE_PROJECTIONS and field in _INACTIVE_EXPERT_FIELDS:
       n = reasons.get("zero_inventory", 0)
       if n:
@@ -416,14 +436,15 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
           "changed.mismatch": n,
           "absent.unknown": n,
         }
-    elif n and field != "layer_types":
+    elif n:
       required_checks[key] = {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n}
   totals = Counter()
   for group in required_checks.values():
     totals.update(group)
   if (
     report.get("framework_checks") != required_checks
-    or totals["unchanged.match"] < (18 if expansion else 35)
+    or schedules < (45 if expansion else 20)
+    or totals["unchanged.match"] - schedules < (18 if expansion else 35)
     or totals["unchanged.not_applicable"] < (190 if expansion else 80)
   ):
     return False

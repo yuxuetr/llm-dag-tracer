@@ -505,7 +505,9 @@ def test_semantic_changes_preserve_nested_inputs_and_detect_conflicts():
     "components": [
       {
         "id": "text",
-        "layers": [{"stack": "text", "type": k} for k in text["layer_types"]],
+        "layers": [
+          {"stack": "layers", "index": i, "type": k} for i, k in enumerate(text["layer_types"])
+        ],
         "architecture": {
           "rope_theta": 10000,
           "rope_scaling": {"rope_theta": 10000},
@@ -542,7 +544,9 @@ def add_synthetic_coverage(report, components):
   from llm_dag_tracer.verify import _INACTIVE_EXPERT_FIELDS
 
   dense = 16 if components == 44 else 38
+  schedules = 20 if components == 44 else 45
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
+  gaps["qwen3/layer_types"] = {"graph": schedules}
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
     counts = report[tally]
     n = (
@@ -552,6 +556,8 @@ def add_synthetic_coverage(report, components):
     )
     counts["unchanged.undeclared"] = n
     n -= dense * len(set(fields).intersection(_INACTIVE_EXPERT_FIELDS))
+    if "layer_types" in fields:
+      n -= schedules
     for field in fields:
       if n:
         gaps[f"synthetic/{field}"] = {"missing_declaration": min(components, n)}
@@ -570,6 +576,11 @@ def add_synthetic_coverage(report, components):
       for field in _INACTIVE_EXPERT_FIELDS
     },
     key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n},
+    "qwen3/layer_types": {
+      "unchanged.match": schedules,
+      "changed.mismatch": schedules,
+      "absent.unknown": schedules,
+    },
   }
   report["by_family_field"] = {
     key: {"unchanged.undeclared": sum(v.values())} for key, v in gaps.items()
@@ -581,6 +592,7 @@ def add_synthetic_coverage(report, components):
       "missing_declaration": sum(v.get("missing_declaration", 0) for v in gaps.values()),
       "zero_inventory": dense * len(_INACTIVE_EXPERT_FIELDS),
       "derived": n,
+      "graph": schedules,
     },
     "gaps_by_family_field": gaps,
   }
@@ -630,6 +642,13 @@ def test_mutation_gate_rejects_lost_coverage():
       },
     }
   )
+  schedules = report["framework_checks"].pop("qwen3/layer_types")
+  assert not passed(report)
+  report["framework_checks"]["qwen3/layer_types"] = schedules
+  for case in schedules:
+    schedules[case] -= 1
+    assert not passed(report)
+    schedules[case] += 1
   checks = report["framework_checks"]["synthetic/hidden_size"]
   assert not passed({**report, "framework_checks": {"other/hidden_size": checks}})
   for case in checks:

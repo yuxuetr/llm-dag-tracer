@@ -22,6 +22,7 @@ from llm_dag_tracer.verify import (
   attention_geometry,
   bind_layer_rows,
   evaluate,
+  framework_layer_type,
   layer_structure,
   recurrent_geometry,
   verify_sources,
@@ -329,98 +330,7 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
   for i, (block, row) in enumerate(zip(blocks, rows, strict=True)):
     label = row.get("type")
     observed += int(bool(label))
-    expected = None
-    attn = getattr(block, "self_attn", None)
-    if type(block).__name__ == "FalconDecoderLayer":
-      attn = block.self_attention
-    kind = type(attn).__name__
-    mixer = type(getattr(block, "mixer", None)).__name__
-    if attn is not None and kind in (
-      "MistralAttention",
-      "MixtralAttention",
-      "Phi3Attention",
-      "Starcoder2Attention",
-    ):
-      # The eager CPU mask controls exercise this branch with and without a window.
-      expected = "sliding_attention" if attn.config.sliding_window is not None else "full_attention"
-    elif attn is not None and kind in (
-      "Qwen2Attention",
-      "Qwen3Attention",
-      "Qwen3MoeAttention",
-      "Qwen2MoeAttention",
-      "Dots1Attention",
-      "SmolLM3Attention",
-    ):
-      # Qwen2 MoE only creates the window attribute for sliding layers.
-      window = getattr(attn, "sliding_window", None)
-      if window is not None and (type(window) is not int or window <= 0):
-        raise ValueError(f"layer {i}: invalid sliding window")
-      expected = "sliding_attention" if window is not None else "full_attention"
-      if (
-        kind == "Qwen3MoeAttention" or window is not None
-      ) and window != attn.config.sliding_window:
-        raise ValueError(f"layer {i}: inconsistent stack window")
-      if kind != "Qwen3MoeAttention" and attn.config.layer_types[attn.layer_idx] != expected:
-        raise ValueError(f"layer {i}: inconsistent mask selector")
-      if (
-        kind in ("Qwen2Attention", "Qwen3Attention", "Dots1Attention")
-        and attn.layer_type != expected
-      ):
-        raise ValueError(f"layer {i}: inconsistent mask selector")
-      if kind == "SmolLM3Attention" and attn.use_rope != attn.config.no_rope_layers[attn.layer_idx]:
-        raise ValueError(f"layer {i}: inconsistent rotary selector")
-    elif attn is not None and kind == "Olmo3Attention":
-      expected = attn.attention_type
-    elif attn is not None and kind in (
-      "GraniteAttention",
-      "GraniteMoeAttention",
-      "OlmoAttention",
-      "Olmo2Attention",
-      "OlmoeAttention",
-      "FalconAttention",
-      "NemotronAttention",
-      "PhiAttention",
-    ):
-      # The fixed decoder mask is separate from DynamicCache retention.
-      if not attn.is_causal:
-        raise ValueError(f"layer {i}: expected causal attention")
-      expected = "full_attention"
-    elif (
-      kind
-      in (
-        "Lfm2Attention",
-        "Lfm2MoeAttention",
-        "LlamaAttention",
-        "Qwen3NextAttention",
-        "BambaAttention",
-        "GraniteMoeHybridAttention",
-      )
-      or mixer == "NemotronHAttention"
-    ):
-      expected = "full_attention"
-    elif type(getattr(block, "conv", None)).__name__ in ("Lfm2ShortConv", "Lfm2MoeShortConv"):
-      expected = "conv"
-    elif type(block).__name__ == "RwkvBlock" and hasattr(block.attention, "time_decay"):
-      expected = "linear_attention_layer0" if hasattr(block, "pre_ln") else "linear_attention"
-    elif type(block).__name__ == "ZambaHybridLayer":
-      expected = "hybrid"
-    elif mixer == "NemotronHMLP":
-      expected = "mlp"
-    elif (
-      mixer in ("MambaMixer", "FalconMambaMixer", "NemotronHMamba2Mixer")
-      or type(getattr(block, "mamba", None)).__name__
-      in ("BambaMixer", "GraniteMoeHybridMambaLayer", "ZambaMambaMixer")
-      or type(getattr(block, "linear_attn", None)).__name__ == "Qwen3NextGatedDeltaNet"
-    ):
-      expected = "linear_attention"
-    elif attn is not None and kind in ("DeepseekV2Attention", "DeepseekV3Attention"):
-      if not attn.is_causal or hasattr(attn, "indexer"):
-        raise ValueError(f"layer {i}: inconsistent MLA attention")
-      expected = "full_attention"
-    elif attn is not None and kind == "DeepseekV32Attention":
-      if type(getattr(attn, "indexer", None)).__name__ != "DeepseekV32Indexer":
-        raise ValueError(f"layer {i}: missing MLA indexer")
-      expected = "indexed_attention"
+    expected = framework_layer_type(block, i)
     if i != row["index"] or (expected is not None and expected != label):
       raise ValueError(f"layer {i}: expected {expected}, observed {label}")
     verified += int(expected is not None)

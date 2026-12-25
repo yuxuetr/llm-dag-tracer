@@ -401,6 +401,15 @@ row. A missing observation for a supported field is unknown. An inconsistent
 reference or version raises `ValueError`. Keep these comparisons separate
 from the raw declaration score and the portable strict check.
 
+On [supported text backbones](../calibration/verification.md#t456-results),
+the supplemental `layer_types` row reads every original block, including
+folded copies. The expected schedule comes from the attention, mask or
+state modules. Compare it to the portable `layers` stack in index order.
+A shortened reference raises `ValueError`. An unrecognized selector or
+missing label leaves the schedule unknown. A conflicting label source
+overrides a covering source. Count the supplemental check only once,
+where the raw declaration was absent.
+
 For [verified dense text stacks](../calibration/verification.md#t409-results),
 five expert fields can receive `not_applicable`. The check requires the
 full set of independent dense projections at every layer and framework

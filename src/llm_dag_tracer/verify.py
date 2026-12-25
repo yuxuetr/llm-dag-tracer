@@ -266,6 +266,46 @@ def _declared_schedule(scope: dict) -> tuple[str, list[str] | None]:
   return key, declared
 
 
+def _schedule_row(
+  doc: dict, item: dict, path: str, declared: list | None, source: str | None
+) -> dict:
+  layers = item.get("layers", [])
+  ordered = [layer.get("type") for layer in layers]
+  row = _row(
+    doc,
+    "layer_types",
+    path + "/layers",
+    ordered or None,
+    declared,
+    source,
+    "schedule",
+  )
+  if declared is not None and row["status"] in ("match", "mismatch"):
+    if len({layer.get("stack") for layer in layers}) != 1:
+      row.update(status="unsupported", reason="multiple_stacks")
+    else:
+      entries = [
+        _field_evidence(doc, f"{path}/layers/{i}/type", kind) for i, kind in enumerate(ordered)
+      ]
+      indices = [
+        i
+        for i, kind in enumerate(ordered)
+        if i >= len(declared)
+        or layers[i].get("index") != i
+        or (kind is not None and kind != declared[i])
+      ]
+      indices.extend(range(len(ordered), len(declared)))
+      if any(entry.get("state") == "conflict" for entry in entries):
+        row.update(status="conflict", reason="conflicting_layer_type")
+      elif indices:
+        row.update(status="mismatch", reason="different_schedule", indices=indices)
+      elif None in ordered or any(
+        entry.get("state") != "known" or not entry.get("sources") for entry in entries
+      ):
+        row.update(status="unknown", reason="missing_layer_type")
+  return row
+
+
 def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   """Compare a selected component without promoting framework defaults to declarations."""
   found = [(i, c) for i, c in enumerate(doc["components"]) if c["id"] == component]
@@ -467,33 +507,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   ):
     raise ValueError("num_experts_per_tok exceeds num_experts")
   key, declared = schedule_key, schedule
-  layers = item.get("layers", [])
-  ordered = [layer.get("type") for layer in layers]
-  row = _row(
-    doc,
-    "layer_types",
-    path + "/layers",
-    ordered or None,
-    declared,
-    f"{prefix}/{key}" if declared is not None else None,
-    "schedule",
-  )
+  source = f"{prefix}/{key}" if declared is not None else None
+  row = _schedule_row(doc, item, path, declared, source)
   if declared != scope.get(key):
     row["declared"] = scope[key]
-  if declared is not None and row["status"] in ("match", "mismatch"):
-    if len({layer["stack"] for layer in layers}) != 1:
-      row.update(status="unsupported", reason="multiple_stacks")
-    else:
-      indices = [
-        i
-        for i, kind in enumerate(ordered)
-        if i >= len(declared) or (kind is not None and kind != declared[i])
-      ]
-      indices.extend(range(len(ordered), len(declared)))
-      if indices:
-        row.update(status="mismatch", reason="different_schedule", indices=indices)
-      elif None in ordered:
-        row.update(status="unknown", reason="missing_layer_type")
   rows.append(row)
   rows.extend(_rope_rows(doc, scope, prefix, architecture, path + "/architecture"))
   if component == "text":
@@ -667,6 +684,112 @@ def _dense_ffn_elements(stack, cfg) -> int:
   return sum(p.numel() for p in seen)
 
 
+_SCHEDULE_FAMILIES = SEPARATE_QKV_FAMILIES | {
+  "falcon",
+  "phi3",
+  "deepseek_v2",
+  "deepseek_v3",
+  "deepseek_v32",
+  "mamba",
+  "falcon_mamba",
+  "rwkv",
+}
+
+
+def framework_layer_type(block, i: int) -> str | None:
+  """Read one official block's attention or state type and check its mask selector."""
+  expected = None
+  attn = getattr(block, "self_attn", None)
+  if type(block).__name__ == "FalconDecoderLayer":
+    attn = block.self_attention
+  kind = type(attn).__name__
+  mixer = type(getattr(block, "mixer", None)).__name__
+  if attn is not None and kind in (
+    "MistralAttention",
+    "MixtralAttention",
+    "Phi3Attention",
+    "Starcoder2Attention",
+  ):
+    # The eager CPU mask controls exercise this branch with and without a window.
+    expected = "sliding_attention" if attn.config.sliding_window is not None else "full_attention"
+  elif attn is not None and kind in (
+    "Qwen2Attention",
+    "Qwen3Attention",
+    "Qwen3MoeAttention",
+    "Qwen2MoeAttention",
+    "Dots1Attention",
+    "SmolLM3Attention",
+  ):
+    # Qwen2 MoE only creates the window attribute for sliding layers.
+    window = getattr(attn, "sliding_window", None)
+    if window is not None and (type(window) is not int or window <= 0):
+      raise ValueError(f"layer {i}: invalid sliding window")
+    expected = "sliding_attention" if window is not None else "full_attention"
+    if (kind == "Qwen3MoeAttention" or window is not None) and window != attn.config.sliding_window:
+      raise ValueError(f"layer {i}: inconsistent stack window")
+    if kind != "Qwen3MoeAttention" and attn.config.layer_types[attn.layer_idx] != expected:
+      raise ValueError(f"layer {i}: inconsistent mask selector")
+    if (
+      kind in ("Qwen2Attention", "Qwen3Attention", "Dots1Attention") and attn.layer_type != expected
+    ):
+      raise ValueError(f"layer {i}: inconsistent mask selector")
+    if kind == "SmolLM3Attention" and attn.use_rope != attn.config.no_rope_layers[attn.layer_idx]:
+      raise ValueError(f"layer {i}: inconsistent rotary selector")
+  elif attn is not None and kind == "Olmo3Attention":
+    expected = attn.attention_type
+  elif attn is not None and kind in (
+    "GraniteAttention",
+    "GraniteMoeAttention",
+    "OlmoAttention",
+    "Olmo2Attention",
+    "OlmoeAttention",
+    "FalconAttention",
+    "NemotronAttention",
+    "PhiAttention",
+  ):
+    # The fixed decoder mask is separate from DynamicCache retention.
+    if not attn.is_causal:
+      raise ValueError(f"layer {i}: expected causal attention")
+    expected = "full_attention"
+  elif (
+    kind
+    in (
+      "Lfm2Attention",
+      "Lfm2MoeAttention",
+      "LlamaAttention",
+      "Qwen3NextAttention",
+      "BambaAttention",
+      "GraniteMoeHybridAttention",
+    )
+    or mixer == "NemotronHAttention"
+  ):
+    expected = "full_attention"
+  elif type(getattr(block, "conv", None)).__name__ in ("Lfm2ShortConv", "Lfm2MoeShortConv"):
+    expected = "conv"
+  elif type(block).__name__ == "RwkvBlock" and hasattr(block.attention, "time_decay"):
+    expected = "linear_attention_layer0" if hasattr(block, "pre_ln") else "linear_attention"
+  elif type(block).__name__ == "ZambaHybridLayer":
+    expected = "hybrid"
+  elif mixer == "NemotronHMLP":
+    expected = "mlp"
+  elif (
+    mixer in ("MambaMixer", "FalconMambaMixer", "NemotronHMamba2Mixer")
+    or type(getattr(block, "mamba", None)).__name__
+    in ("BambaMixer", "GraniteMoeHybridMambaLayer", "ZambaMambaMixer")
+    or type(getattr(block, "linear_attn", None)).__name__ == "Qwen3NextGatedDeltaNet"
+  ):
+    expected = "linear_attention"
+  elif attn is not None and kind in ("DeepseekV2Attention", "DeepseekV3Attention"):
+    if not attn.is_causal or hasattr(attn, "indexer"):
+      raise ValueError(f"layer {i}: inconsistent MLA attention")
+    expected = "full_attention"
+  elif attn is not None and kind == "DeepseekV32Attention":
+    if type(getattr(attn, "indexer", None)).__name__ != "DeepseekV32Indexer":
+      raise ValueError(f"layer {i}: missing MLA indexer")
+    expected = "indexed_attention"
+  return expected
+
+
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   """Supplement raw declarations with an independent full Transformers meta backbone."""
   import transformers
@@ -807,6 +930,19 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
         else:
           row.update(status=status, reason=reason)
       rows.append(row)
+  if component == "text" and family in _SCHEDULE_FAMILIES:
+    attr = {"falcon": "h", "rwkv": "blocks"}.get(family, "layers")
+    blocks = getattr(stack, attr, ())
+    if not depth or len(blocks) != depth:
+      raise ValueError("incomplete framework layer schedule")
+    kinds = [framework_layer_type(block, i) for i, block in enumerate(blocks)]
+    origin = f"framework_model:{type(stack).__name__}.{attr}"
+    row = _schedule_row(doc, item, f"/components/{index}", None if None in kinds else kinds, origin)
+    if None in kinds and row["status"] == "unknown":
+      row.update(reason="unknown_framework_layer")
+    if row["status"] == "match" and item["layers"][0].get("stack") != "layers":
+      row.update(status="mismatch", reason="wrong_layer_stack")
+    rows.append(row)
   return rows
 
 

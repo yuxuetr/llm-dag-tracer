@@ -41,6 +41,53 @@ def test_declared_field_mutation(pair, field, wrong):
   assert after[field]["pointer"] == f"/components/0/architecture/{field}"
 
 
+def test_framework_schedule_requires_full_depth_and_known_labels(pair):
+  import torch
+  import transformers as tf
+  from evidence_mutations import measure_framework
+
+  cfg, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  with torch.device("meta"):
+    model = tf.Qwen3Model(tf.Qwen3Config.from_dict(cfg))
+  layers = doc["components"][0]["layers"]
+
+  def schedule():
+    return next(
+      r for r in verify.compare_framework_fields(model, doc, "text") if r["field"] == "layer_types"
+    )
+
+  assert fields(pair)["layer_types"]["status"] == "unknown"
+  assert schedule()["status"] == "match"
+  entry = doc["evidence"]["/components/0/layers/0/type"]
+  entry["state"] = "conflict"
+  assert schedule()["status"] == "conflict"
+  entry["state"] = "unknown"
+  assert schedule()["status"] == "unknown"
+  entry["state"] = "known"
+  for layer in layers:
+    layer["stack"] = "other"
+  assert schedule()["status"] == "mismatch"
+  for layer in layers:
+    layer["stack"] = "layers"
+  assert list(measure_framework(cfg, doc, 0, ["layer_types"])) == [
+    ("layer_types", "unchanged", "match"),
+    ("layer_types", "changed", "mismatch"),
+    ("layer_types", "absent", "unknown"),
+  ]
+  layers[-1]["type"] = "sliding_attention"
+  layers[0]["type"] = None
+  assert schedule()["indices"] == [35]
+  layers[-1]["type"] = "full_attention"
+  assert schedule()["status"] == "unknown"
+  layers[0]["type"] = "full_attention"
+  layers[-1]["index"] = 0
+  assert schedule()["status"] == "mismatch"
+  layers[-1]["index"] = 35
+  model.layers[-1].self_attn = torch.nn.Identity()
+  assert schedule()["status"] == "unknown"
+
+
 def test_framework_fields_require_full_matching_modules(pair):
   import torch
   import transformers as tf
@@ -65,6 +112,7 @@ def test_framework_fields_require_full_matching_modules(pair):
     return {r["field"]: r for r in verify.compare_framework_fields(model, doc, "text")}
 
   rows = check()
+  assert rows.pop("layer_types")["indices"] == list(range(2, 36))
   for field in verify._INACTIVE_EXPERT_FIELDS:
     assert rows.pop(field)["status"] == "mismatch"
   assert set(rows) == {"num_key_value_heads", "max_position_embeddings", "rope_theta"}
@@ -111,6 +159,7 @@ def test_framework_fields_verify_absent_shared_experts(pair):
   doc["provenance"]["transformers_version"] = tf.__version__
   item = doc["components"][0]
   item["model_type"] = "qwen3_moe"
+  item["layers"] = item["layers"][:2]
   with torch.device("meta"):
     model = tf.Qwen3MoeModel(
       tf.Qwen3MoeConfig(
@@ -133,6 +182,7 @@ def test_framework_fields_verify_absent_shared_experts(pair):
   assert {r["field"]: r["status"] for r in rows} == {
     "num_shared_experts": "match",
     "shared_intermediate_size": "match",
+    "layer_types": "match",
   }
   model.get_submodule("layers.1.mlp").add_module("shared_expert", torch.nn.Identity())
   with pytest.raises(ValueError, match="shared"):
@@ -210,7 +260,9 @@ def test_dense_framework_fields_require_positive_ffn_evidence(pair):
   ]
 
   def check():
-    return {r["field"]: r["status"] for r in verify.compare_framework_fields(model, doc, "text")}
+    rows = {r["field"]: r["status"] for r in verify.compare_framework_fields(model, doc, "text")}
+    assert rows.pop("layer_types") == "match"
+    return rows
 
   assert check() == dict.fromkeys(expert_fields, "not_applicable")
   assert set(measure_framework(cfg, doc, 0, expert_fields)) == {

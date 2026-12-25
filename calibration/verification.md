@@ -8030,3 +8030,22 @@ No weights, remote code or downstream data are needed.
    Python tests, warnings, types and formatting. Report the archive
    and strict denominators separately. Do not infer numerical behavior
    or an original strict pass from a converted layout.
+
+### T415 results
+
+Both T414 environments failed the two layout checks after the independent
+inventories already matched. The new `verify.stacked_expert_layout`
+reconciled all 7,392 matrices with 80 banks in both prefill and decode.
+The archived traces retain `unverified_layout` for those banks.
+
+| Release | Shards | Tensors | Unique parameters | Active per token including embeddings |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen1.5-MoE-A2.7B | 8 | 4,659 | 14,315,784,192 | 2,689,173,504 |
+| OLMoE-1B-7B-0924 | 3 | 3,219 | 6,919,161,856 | 1,282,017,280 |
+
+Qwen's 830,521,344 shared parameters include 24 scalar gates with 2,048
+inputs each. The tests independently subtract 56 of 60 or 56 of 64
+expert triplets per layer. Wrong expert widths, dense exceptions, top-k
+changes, a moved router parameter, an altered or omitted final expert
+and a last-shard revision change were detected. Both builds passed 377
+header, checkpoint and verifier tests, focused Pyright and Ruff.

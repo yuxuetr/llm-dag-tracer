@@ -1014,5 +1014,28 @@
       "model-00240-of-00241.safetensors": "2b099f80c8f956e9709c70216c4e43acdb7a1ba3310a6e8feb5a01aa82ef6c20",
       "model-00241-of-00241.safetensors": "eedf7c114900de308fcfbf3a45dfe5c8d233f8bf7790acd3cb67cba602cb2c77"
     }
+  },
+  "Qwen/Qwen1.5-MoE-A2.7B": {
+    "revision": "1a758c50ecb6350748b9ce0a99d2352fd9fc11c9",
+    "sha256": "ece1b223efe32f4349d0dfa2a522249ac10bcb89369ed25b222c35175cd90b53",
+    "shards": {
+      "model-00001-of-00008.safetensors": "e50d8a1a5e1aa8f9bafe637659dc7ec31d07e58b720205ba002547f12773ba2f",
+      "model-00002-of-00008.safetensors": "61c3fd719c7434355ba7cd40700f247f9d2226fe53d6bf7e912e4db5229104fe",
+      "model-00003-of-00008.safetensors": "b8301be7894c7d9b3a8e12e2e28f0b57cd1030c0bfe71a746032575451d44820",
+      "model-00004-of-00008.safetensors": "20f629770693bfdac68f75cd855b3a298775eb3d262f709ad71072cde2360af1",
+      "model-00005-of-00008.safetensors": "247ad1fd8519ffa89ee9c68c86cb8f4455258a3edc823779123e4656b12aa2a4",
+      "model-00006-of-00008.safetensors": "39b91691395941e553fb1d0b57716b17cf38c6a720bf5288570ca3ed3c98c170",
+      "model-00007-of-00008.safetensors": "f0d83c34f65aeebb7075926b9d58179fb7f1008e4d5c188ef9fa80a4cedf9fa8",
+      "model-00008-of-00008.safetensors": "46bac60b9f592c76ac17d7b7b81247ec3470acb6a3ff6e78dff1da1f667a838f"
+    }
+  },
+  "allenai/OLMoE-1B-7B-0924": {
+    "revision": "6d84c48581ece794365f2b8e9cfb043c68ade9c5",
+    "sha256": "0e2e1e0d8d357ac7af817cff28410c3dbad398f060c517a433e4076b2aae5579",
+    "shards": {
+      "model-00001-of-00003.safetensors": "f9e6e03aefba711c3b41815c69cf192dbb3cf11dcb1bd20fd2c9b59020524b96",
+      "model-00002-of-00003.safetensors": "c706319e89da08f7f9da533cfe4815b143105f431103926f0e9bbd2f0e43dd35",
+      "model-00003-of-00003.safetensors": "ff4cdc437da412bfc099adeedd6a12017ceec674453e7ba66a98b9d0757674c7"
+    }
   }
 }

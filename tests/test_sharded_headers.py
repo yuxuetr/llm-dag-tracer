@@ -30,6 +30,8 @@ CODER = "Qwen/Qwen3-Coder-30B-A3B-Instruct"
 QWEN_LARGE = "Qwen/Qwen3-235B-A22B"
 CODER_LARGE = "Qwen/Qwen3-Coder-480B-A35B-Instruct"
 V2 = "deepseek-ai/DeepSeek-V2"
+QWEN15 = "Qwen/Qwen1.5-MoE-A2.7B"
+OLMOE = "allenai/OLMoE-1B-7B-0924"
 INDEXED = (
   "HuggingFaceTB/SmolLM3-3B",
   "Qwen/Qwen2-7B",
@@ -78,7 +80,8 @@ SINGLE = (
 )
 QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
 DEEPSEEK_MLA = (MLA, V2)
-PAIRED = (*QWEN_MOE, *DEEPSEEK_MLA, BAMBA, DENSE, GRANITE, FALCON, NEMOTRON, *SINGLE, *INDEXED)
+STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE)
+PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, FALCON, NEMOTRON, *SINGLE, *INDEXED)
 
 # Both names have storage even though the official model ties the two objects.
 STORED_TWICE = {
@@ -284,6 +287,13 @@ def full_inventory(index: Path, repo: str):
     }
   if repo in QWEN_MOE:
     return model, verify.qwen3_moe_inventory(model)
+  if repo in (QWEN15, OLMOE):
+    assert cfg.architectures == [type(model).__name__]
+    assert len(model.model.layers) == cfg.num_hidden_layers
+    width = cfg.intermediate_size if repo == OLMOE else cfg.moe_intermediate_size
+    return model, verify._unpack_experts(
+      model, cfg.num_experts, width, ("gate_proj", "up_proj", "down_proj")
+    )
   if repo in DEEPSEEK_MLA:
     assert type(model).__name__ == "DeepseekV2ForCausalLM" and cfg.dtype == torch.bfloat16
     tensors = verify._unpack_experts(
@@ -322,6 +332,8 @@ def full_inventory(index: Path, repo: str):
     (QWEN_LARGE, 118, 36_945, 235_093_634_560),
     (CODER_LARGE, 241, 30_321, 480_154_875_392),
     (V2, 55, 29_102, 235_741_434_880),
+    (QWEN15, 8, 4_659, 14_315_784_192),
+    (OLMOE, 3, 3_219, 6_919_161_856),
     (BAMBA, 4, 407, 9_780_235_392),
   ],
 )
@@ -580,6 +592,52 @@ def test_paired_ocr_interfaces(tmp_path):
   assert report["checked"] == 90
   assert report["storage_bytes"] == 6_672_212_480
   assert report["full_inventory"] == "unknown"
+
+
+@pytest.mark.parametrize(
+  "repo,layers,experts,width,top,active",
+  [
+    (QWEN15, 24, 60, 1408, 4, 2_689_173_504),
+    (OLMOE, 16, 64, 1024, 8, 1_282_017_280),
+  ],
+)
+def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, active):
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer import trace_model
+
+  raw, index, lock = unpack_pair(tmp_path, repo)
+  cfg = json.loads(raw)
+  model, lock["header"]["tensors"] = full_inventory(index, repo)
+  inventory = verify._pinned_inventory(index, lock, "text")
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  result = reconcile_layout(graph, cfg, archive, coverage, inventory)
+  assert result["banks"] == 2 * layers == coverage["unverified_layout"]
+  assert result["matrices"] == 3 * layers * experts
+  assert result["elements"] == 3 * layers * experts * width * 2048
+  assert result["storage_bytes"] == 2 * result["elements"]
+  assert graph.summary.active_param_count_incl_embedding == active
+  assert (
+    sum(p.numel() for p in model.parameters()) - active
+    == 3 * layers * (experts - top) * width * 2048
+  )
+  counts = graph.summary.param_breakdown
+  assert counts and counts.moe_shared == (layers * (3 * 5632 + 1) * 2048 if repo == QWEN15 else 0)
+  key = "moe_intermediate_size" if repo == QWEN15 else "intermediate_size"
+  with pytest.raises(ValueError, match="expert"):
+    reconcile_layout(graph, {**cfg, key: width + 1}, archive, coverage, inventory)
+  if repo == QWEN15:
+    with pytest.raises(ValueError, match="routed"):
+      reconcile_layout(graph, dict(cfg, mlp_only_layers=[23]), archive, coverage, inventory)
+  with pytest.raises(ValueError, match="top-k"):
+    reconcile_layout(graph, dict(cfg, num_experts_per_tok=top + 1), archive, coverage, inventory)
+  counts.router -= 1
+  counts.moe_shared += 1
+  with pytest.raises(ValueError, match="storage (router|moe_shared)"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
 
 
 @pytest.fixture(scope="module")

@@ -2045,6 +2045,24 @@ def deepseek_v2_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
   return _expert_layout(graph, config, tensors, "DeepseekV2ForCausalLM", "n_routed_experts", dense)
 
 
+def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
+  """Check the original matrices behind the supported Transformers expert banks."""
+  family = graph.model.model_type
+  if family == "qwen3_moe":
+    return qwen3_moe_layout(graph, config, tensors)
+  if family == "deepseek_v2":
+    return deepseek_v2_layout(graph, config, tensors)
+  if family == "qwen2_moe":
+    # Earlier Qwen releases omit the empty list of dense exceptions.
+    step = config.get("decoder_sparse_step")
+    if type(step) is not int or step != 1 or config.get("mlp_only_layers", []) != []:
+      raise ValueError("expected all-routed Qwen2MoeForCausalLM")
+    return _expert_layout(graph, config, tensors, "Qwen2MoeForCausalLM", "num_experts", 0)
+  if family == "olmoe":
+    return _expert_layout(graph, config, tensors, "OlmoeForCausalLM", "num_experts", 0)
+  raise ValueError(f"unsupported expert layout for {family}")
+
+
 def _expert_layout(
   graph: GraphIR, config: dict, tensors: dict, task: str, count_key: str, dense: int
 ) -> dict:
@@ -2063,10 +2081,8 @@ def _expert_layout(
   ):
     raise ValueError(f"expected unquantized {task}")
 
-  dims = [
-    config.get(k, 0)
-    for k in ("num_hidden_layers", count_key, "hidden_size", "moe_intermediate_size")
-  ]
+  width_key = "intermediate_size" if model.model_type == "olmoe" else "moe_intermediate_size"
+  dims = [config.get(k, 0) for k in ("num_hidden_layers", count_key, "hidden_size", width_key)]
   if any(type(x) is not int or x <= 0 for x in dims):
     raise ValueError("invalid expert dimensions")
   depth, n, h, width = dims

@@ -108,6 +108,8 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
   """Use complete, unpacked release matrices independently of the meta module roles."""
   if config["model_type"] not in {
     "deepseek_v2",
+    "qwen2_moe",
+    "olmoe",
     "qwen3_moe",
     "bamba",
     "granitemoehybrid",
@@ -141,7 +143,10 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       role = "moe_routed"
     elif name.endswith(".mlp.gate.weight"):
       role = "router"
-    elif ".shared_experts." in name or ".shared_mlp." in name:
+    elif any(
+      path in name
+      for path in (".shared_expert.", ".shared_expert_gate.", ".shared_experts.", ".shared_mlp.")
+    ):
       role = "moe_shared"
     elif "norm" in name:
       role = "norm"
@@ -201,10 +206,8 @@ def reconcile_layout(
       raise ValueError("incomplete geometry for mismatched inventory")
     return {}
   converted = {}
-  if config["model_type"] == "qwen3_moe":
-    converted = verify.qwen3_moe_layout(graph, config, archive.tensors)
-  elif config["model_type"] == "deepseek_v2":
-    converted = verify.deepseek_v2_layout(graph, config, archive.tensors)
+  if config["model_type"] in ("qwen2_moe", "olmoe", "qwen3_moe", "deepseek_v2"):
+    converted = verify.stacked_expert_layout(graph, config, archive.tensors)
   direct_bytes = sum(v.nbytes for k, v in archive.tensors.items() if ".experts." not in k)
   if (
     coverage["unverified_layout"] != converted.get("banks", 0)

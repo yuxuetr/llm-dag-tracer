@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P183–P192](#p183--verify-indexed-attention-scores) — **0/10 tasks complete** (T434–T443).
+See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
+
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
 See the [design and acceptance checks](calibration/verification.md#p180p182-indexed-attention-masks-and-compaction).
 
@@ -2138,6 +2141,66 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T433). **P1**
 
 - [x] **T433** *(DONE)* T432. Compare independent CPU masks and replay both builds and readers against T430. — Each build checked 16,640 masks, passed 1,532 tests and nine generation checks and preserved all 69/75 original passes. [T433](calibration/verification.md#t433-results).
+
+## P183 — Verify indexed attention scores
+
+**Progress** — **0/1 engine tasks complete** (T434). **P0**
+
+- [ ] **T434** *(TODO)* T433. Check the score and selector paths against both official DeepSeek-V3.2 implementations.
+
+## P184 — Verify indexed cache writes
+
+**Progress** — **0/1 engine tasks complete** (T435). **P0**
+
+- [ ] **T435** *(TODO)* T434. Bind compacted keys, cache slots, past states and returned states to the same layer.
+
+## P185 — Recompute sparse attention scores
+
+**Progress** — **0/1 engine tasks complete** (T436). **P0**
+
+- [ ] **T436** *(TODO)* T435. Check CPU scores and token choices with independent signed examples.
+
+## P186 — Audit related attention paths
+
+**Progress** — **0/1 engine tasks complete** (T437). **P0**
+
+- [ ] **T437** *(TODO)* T436. Probe grouped Qwen4, MLA and hybrid paths with isolated edits and close demonstrated gaps.
+
+## P187 — Reconcile remaining configuration fields
+
+**Progress** — **0/1 engine tasks complete** (T438). **P1**
+
+- [ ] **T438** *(TODO)* T437. Classify the 311 outstanding positions and extend independently supported checks.
+
+## P188 — Expand independent parameter recounts
+
+**Progress** — **0/1 engine tasks complete** (T439). **P1**
+
+- [ ] **T439** *(TODO)* T438. Check additional storage-backed role and activation totals.
+
+## P189 — Reassess the six unresolved releases
+
+**Progress** — **0/1 engine tasks complete** (T440). **P1**
+
+- [ ] **T440** *(TODO)* T439. Replay original failures and review independent implementation evidence.
+
+## P190 — Bound conditional Softplus work
+
+**Progress** — **0/1 engine tasks complete** (T441). **P1**
+
+- [ ] **T441** *(TODO)* T440. Check data-dependent operator ranges and preserve unconditional totals.
+
+## P191 — Verify generative component boundaries
+
+**Progress** — **0/1 engine tasks complete** (T442). **P1**
+
+- [ ] **T442** *(TODO)* T441. Check cross-component projection, sharing or activity with controlled edits.
+
+## P192 — Qualify the architecture checks
+
+**Progress** — **0/1 engine tasks complete** (T443). **P1**
+
+- [ ] **T443** *(TODO)* T442. Replay both builds and readers against T433 and reconcile coverage changes.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

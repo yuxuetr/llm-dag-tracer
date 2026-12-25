@@ -9111,3 +9111,54 @@ on 62 files. Both Rust builds passed rustfmt, the wasm32 check, three
 Clippy configurations, 91 CLI-feature tests, 48 pure Rust tests and
 two reader example tests. No accelerator, hosted CI, remote model
 code or published weights were used.
+
+## P183–P192 Generative architecture verification
+
+### T434 design
+
+Both T433 installations accepted three separate DeepSeek-V3.2 edits
+per mode. Negation replaced ReLU or one of the two scales became
+negative. Changing the top-k direction did fail. Validate the operands
+of the actual reduction, following the query-key product through
+inverse square root scaling by head width and ReLU, and the projected
+head weights through scaling by head count. Check FP32 computation,
+the official matmul and einsum layouts, missing attributes and
+alternate ports. Compare against the full meta model and replay both
+pinned exports. No public schema or consumer changes.
+
+### T435 design
+
+Changing the cache position divisor from one to two passed in both
+exports. In a CPU control the new key overwrote slot six instead of
+appending at 13. Follow the keys consumed by the score to the actual
+compacted states. For decode verify that the write targets padded
+history for the same layer using the previous valid count from the
+same mask, explicit batch and sequence indices, and the returned
+cache. Exercise one and two rows, padding and multiple representatives.
+
+### T436–T443 acceptance
+
+- T436. Check the official CPU scoring path against an independent
+  scalar calculation with signed inputs, uneven head weights, padding,
+  nontrivial selection and history. Detect wrong scales even when
+  rank is unchanged. These synthetic inputs do not predict trained scores.
+- T437. Probe Qwen4 grouped attention, MLA and hybrid attention with
+  single-operand edits. Fix reproducible gaps within existing checks,
+  keep unsupported paths explicit and rerun adjacent positive controls.
+- T438. Reconcile 154 unproved zero inventories, 73 missing declarations
+  and 84 schedules against available independent evidence. Count only
+  fields with a matching positive and a failing negative control.
+- T439. Extend the 29 role and active recounts on an additional
+  compatible archive family. Require independent storage evidence,
+  exact ownership, and total-preserving negative controls.
+- T440. Recheck the six original failures and pinned implementation
+  evidence. Separate controlled ports from native execution and record
+  any changes to the blockers. Do not execute remote code.
+- T441. Bound data-dependent Softplus work with explicit assumptions
+  and CPU boundary controls. Keep unconditional totals unchanged.
+- T442. Test a generative parent across component boundaries. Check a
+  concrete projection, sharing or activity discrepancy with an isolated
+  edit and preserve unknowns where inputs are insufficient.
+- T443. Replay both installations, compare the public and reference
+  reports, archive evidence, reader compatibility, warnings and
+  operator audit with T433. Record version-specific differences.

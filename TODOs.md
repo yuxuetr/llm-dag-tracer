@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **9/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **10/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1883,9 +1883,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P144 — Expand paired checkpoints
 
-**Progress** — **0/1 engine tasks complete** (T395). **P1**
+**Progress** — **1/1 engine tasks complete** (T395). **P1**
 
-- [ ] **T395** *(TODO)* T394. Add digest-pinned metadata from additional architectures where available. Check unique names, shapes, dtype and storage totals against the framework.
+- [x] **T395** *(DONE)* T394. Add digest-pinned metadata from additional architectures where available. Check unique names, shapes, dtype and storage totals against the framework. — Both builds verified 1,450 BF16 tensors across nine new shards. Seven of 69 public passes now have paired inventories. [T395](calibration/verification.md#t395-results).
 
 ## P145 — Resolve comparable fields
 

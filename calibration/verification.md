@@ -6831,7 +6831,10 @@ for batch, past in [(1, 13), (2, 128)]:
     ids = torch.ones((batch, past), dtype=torch.long)
     cache = model(input_ids=ids, use_cache=True).cache
     step = model.prepare_inputs_for_generation(
-      ids[:, :1], cache=cache, use_cache=True, is_first_iteration=False,
+      ids[:, :1],
+      cache=cache,
+      use_cache=True,
+      is_first_iteration=False,
       attention_mask=torch.ones((batch, past + 1), dtype=torch.long),
     )
     assert step.get("attention_mask") is None
@@ -6897,3 +6900,30 @@ focused Pyright, Rustfmt, wasm32, three Clippy runs, 91 CLI-feature
 tests, 48 pure Rust tests and two reader example tests passed. Broad
 Pyright still has the 26 earlier diagnostics. No hosted CI, packaging,
 remote model code, checkpoint payloads or accelerator kernels were used.
+
+### T390 results
+
+At T389 a same-shape edge from the recurrent history directly to
+the returned state passed the original cache check. The five new cases
+failed in both installations. An additional wrong gate port still
+passed until the readout check followed the gate back to the second
+chunk. The [operator checks](../docs/model-evidence-v1.md#operator-path-checks)
+now require convolution history plus chunk zero, the same window for
+the tail and kernel, the final convolution position, time step and
+B/C split ports, prior state times decay plus the new input term,
+the stored update and the gated readout. Only the value port of a
+write proves its source. The wrapper clones inputs before state writes.
+
+Replayed the two T389 graph sets against the corresponding original
+full models with `check_cache_step`. Five decode representatives cover
+272 positions through the existing folding maps. For each model,
+replace either output with its history, write back the unchanged
+recurrent value, replace the new input term with the retained term,
+exchange B for C, or change the gate or convolution chunk port.
+Both installations rejected all 35 edits per build. Removing each
+output separately gave ten unsupported checks. Prefill stays unscored.
+Tiny unfolded controls also exchanged layers and bypassed the current
+layer's normalized input. Both builds passed 174 semantic and cohort
+tests plus Ruff and focused Pyright. The full T389 offline run predates
+these graph-only checks. This establishes connectivity on the explicit
+reference path. Fused accelerator kernels remain unobserved.

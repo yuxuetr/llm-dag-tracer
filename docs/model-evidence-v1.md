@@ -1012,6 +1012,7 @@ or execution of every folded layer. Fused operators can hide these paths.
 | `expert_routing` | Top-k output ports, indexed expert banks and weighted reduction for each sparse representative. DeepSeek V3 gathers uncorrected scores with the final selected indices. |
 | `shared_expert_aggregation` | The routed sum joins the shared SwiGLU output and reaches the residual. Qwen3-Next also requires a sigmoid gate. DeepSeek V2 and V3 use the shared output directly. |
 | `mla_latent_rope` | DeepSeek compressed KV splits into normalized latent and rotary branches. Check which outputs reach attention and, in decode, the cache. |
+| `selective_state` | On explicit Mamba and Falcon Mamba decode graphs, check each representative's history, convolution tail, time step, state update, readout and gate. Prefill and opaque kernels remain unsupported. |
 | `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
 | `diffusion_conditioning` | FLUX joint attention, Wan text cross-attention and Stable Audio cross-attention require separate latent and encoder streams. Each observed block must connect its Q/K/V projections to the correct SDPA ports, then reach the sample through its output projection. |
 | `action_prediction` | For a LeRobot X-VLA policy, require noisy action dimensions, domain-selected projection and bias, visual and language features, proprioception and timestep to reach the predicted action. |

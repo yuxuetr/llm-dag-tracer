@@ -418,6 +418,10 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
   summary = graph.summary.kv_cache
   if graph.trace.mode != "decode" or summary is None:
     raise ValueError("missing decode cache")
+  if model.config.model_type in ("mamba", "falcon_mamba"):
+    status = check_paths(graph)["selective_state"]
+    if status != "match":
+      raise ValueError(f"selective_state: {status}")
   batch = graph.trace.batch_size
   owners = {
     i: g.traced_layer_idx for g in graph.layer_folding.mappings for i in g.original_layer_indices

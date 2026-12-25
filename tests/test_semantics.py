@@ -52,6 +52,75 @@ def assert_renumbering_preserves_paths(graph, **kwargs):
   assert check_paths(ir, **kwargs) == check_paths(graph, **kwargs)
 
 
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+@pytest.mark.parametrize("granularity,fold", [("module", True), ("aten", False)])
+def test_selective_state_paths(family, granularity, fold):
+  from transformers import AutoConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = AutoConfig.for_model(
+    family, hidden_size=32, num_hidden_layers=2, state_size=8, conv_kernel=4, vocab_size=128
+  )
+  graph = trace_model(
+    cfg, mode="decode", cache_len=5, fold_layers=fold, granularity=granularity, enrich=False
+  )
+  assert check_paths(graph)["selective_state"] == "match"
+  assert_renumbering_preserves_paths(graph)
+  assert check_paths(trace_model(cfg, enrich=False))["selective_state"] == "unsupported"
+  owner = 0 if fold else 1
+  prefix = f"backbone/layers.{owner}/mixer"
+  local = [n for n in graph.nodes if n.namespace == prefix]
+  io = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+  conv, rec = (io[f"past_{k}_{owner}"] for k in ("conv", "recurrent"))
+  tail, state = (io[f"present_{k}_{owner}"] for k in ("conv", "recurrent"))
+
+  def reject(node, port, source, output=0):
+    old = parent(graph, node, port)
+    previous = node.inputs[port].source_output_index
+    rewire(graph, node, port, source, output)
+    assert check_paths(graph)["selective_state"] == "mismatch"
+    rewire(graph, node, port, old, previous)
+
+  cat = next(n for n in local if n.op == "aten.cat.default")
+  reject(cat, 1, parent(graph, cat, 1), 1)
+  chunk = parent(graph, cat, 1)
+  gate = next(n for n in local if n.op == "aten.select.int" and parent(graph, n) == chunk)
+  reject(gate, 0, chunk)
+  last = next(
+    n for n in local if n.op == "aten.slice.Tensor" and parent(graph, n).op == "aten.conv1d.default"
+  )
+  last.attrs["arg_2"] = "0"
+  assert check_paths(graph)["selective_state"] == "mismatch"
+  last.attrs["arg_2"] = "-1"
+  reject(tail, 0, conv)
+  reject(state, 0, rec)
+  reject(parent(graph, state), 1, rec)
+  update = next(
+    n for n in local if n.op == "aten.add.Tensor" and n.outputs[0].shape == rec.outputs[0].shape
+  )
+  reject(update, 1, parent(graph, update))
+  update.op = "aten.sub.Tensor"
+  assert check_paths(graph)["selective_state"] == "mismatch"
+  update.op = "aten.add.Tensor"
+  split = next(n for n in local if n.op == "aten.split_with_sizes.default")
+  b = next(
+    n
+    for n in graph.nodes
+    if any(t.source_node_id == split.id and t.source_output_index == 1 for t in n.inputs)
+  )
+  reject(b, 0, split, 2)
+  if not fold:
+    reject(cat, 0, io["past_conv_0"])
+    project = find(graph, "layers.1.mixer.in_proj.weight")
+    reject(project, 0, parent(graph, find(graph, "layers.0.mixer.in_proj.weight")))
+    reject(state, 0, parent(graph, io["present_recurrent_0"]))
+    reject(parent(graph, state), 0, io["past_recurrent_0"])
+  assert check_paths(graph)["selective_state"] == "match"
+  graph.nodes.remove(state)
+  assert check_paths(graph)["selective_state"] == "unsupported"
+
+
 def test_qkv_and_rope(dense):
   assert check_paths(dense)["qkv_rope"] == "match"
   ir = dense.model_copy(deep=True)

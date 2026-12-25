@@ -2066,6 +2066,24 @@ def test_consecutive_decode_matches_full_prefix(family):
       history = updated
 
 
+def test_native_cache_check_rejects_stale_selective_output():
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  cfg = mamba_config("mamba")
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  check_cache_step(model, graph)
+  before = next(n for n in graph.nodes if n.label == "past_recurrent_0")
+  result = next(n for n in graph.nodes if n.label == "present_recurrent_0")
+  result.inputs[0].source_node_id = before.id
+  with pytest.raises(ValueError, match="selective_state"):
+    check_cache_step(model, graph)
+
+
 def test_indexed_decode_matches_native_cpu_history():
   import torch
   from transformers import AutoModelForCausalLM

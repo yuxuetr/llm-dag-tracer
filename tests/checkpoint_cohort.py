@@ -120,6 +120,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     "lfm2_moe",
     "mamba",
     "falcon_mamba",
+    "zamba",
   }:
     return
   top = config.get("num_experts_per_tok")
@@ -172,6 +173,8 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       role = "moe_shared"
     elif "norm" in name:
       role = "norm"
+    elif config["model_type"] == "zamba" and name.endswith(".linear.weight"):
+      role = "other"
     elif (
       ".feed_forward." in name
       or ".mlp." in name
@@ -203,6 +206,21 @@ def reconcile_layout(
   # Logical sharing does not determine whether both names have physical storage.
   omitted = 0
   aliases = {w.fqn: w.tied_aliases for w in graph.weights if w.tied_aliases}
+  if config["model_type"] == "zamba":
+    _, schedule = verify._declared_schedule(config)
+    if not schedule or graph.layer_folding.folded or schedule != graph.model.layer_types:
+      raise ValueError("wrong Zamba owner schedule")
+    owners = [i for i, kind in enumerate(schedule) if kind == "hybrid"]
+    if not owners:
+      raise ValueError("missing Zamba hybrid owner")
+    for suffix in verify._ZAMBA_SHARED:
+      names = [f"model.layers.{i}.shared_transf.{suffix}" for i in owners]
+      if archive.tensors.keys() & set(names) != {names[0]}:
+        raise ValueError(f"wrong Zamba storage owner for {suffix}")
+      for name in names:
+        if aliases.pop(name, []) != sorted(set(names) - {name}):
+          raise ValueError(f"wrong Zamba aliases for {name}")
+      omitted += len(names) - 1
   if config["tie_word_embeddings"]:
     table = {
       "mamba": "backbone.embeddings.weight",
@@ -211,7 +229,7 @@ def reconcile_layout(
     head = "lm_head.weight"
     if aliases != {table: [head], head: [table]} or table not in archive.tensors:
       raise ValueError("expected a reciprocal embedding alias and stored input table")
-    omitted = int(head not in archive.tensors)
+    omitted += int(head not in archive.tensors)
   elif aliases:
     raise ValueError("unexpected embedding alias")
   direct = audit_safetensors_against_ir(archive, graph.model_copy(deep=True))

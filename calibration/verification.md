@@ -8366,3 +8366,27 @@ and `python -m pytest tests/test_sharded_headers.py tests/test_checkpoint_cohort
 Reuse the existing header, alias and buffer fields. Expand the original
 cohort only when its own pinned headers, full model and both graphs
 agree. No weight payloads, remote code, new protocol or consumer changes.
+
+### T422 results
+
+The pinned [Zamba 7B release](https://huggingface.co/Zyphra/Zamba-7B-v1/tree/b8c9e7ede2f60ef36c21328bcf578932318db771)
+stores 784 BF16 tensors in three shards (14,464,980,992 bytes).
+Both T421 graphs expanded 893 names. The previous check rejected
+the extra alias groups and missed a broken FFN or norm tie in the
+hybrid geometry check. Both builds reproduced four failing tests.
+
+The 13 hybrid positions share four attention projections, three FFN
+projections and two norms through the first owner at layer 2. Each
+has its own 3,712 × 3,712 bridge. The release omits 9 × 12 repeated
+names and the tied output head. All 76 A_log matrices are FP32 in
+the uncast full model and BF16 on disk, explaining the extra
+76 × 2 × 3,712 × 16 × 2 bytes in the framework. The raw `mamba`
+schedule uses the existing `linear_attention` normalization.
+
+Both modes on both builds verified all 893 logical names and
+7,232,490,496 unique and active parameters, or 7,113,706,496 active
+excluding embeddings. Recounted all roles from storage including
+179,126,272 private bridge parameters under `other`. A missing,
+duplicated or relocated storage owner, broken alias, shared bridge,
+altered schedule, wrong role count, dtype or shape failed. Both builds
+passed 18 focused tests, Pyright and the T421 graph pairing. Ruff passed.

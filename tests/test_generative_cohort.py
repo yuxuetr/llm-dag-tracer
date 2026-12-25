@@ -1481,6 +1481,22 @@ def test_zamba_shared_attention_calls(mode):
   with pytest.raises(ValueError, match="alias"):
     verify.attention_geometry(model, graph)
   q.tied_aliases.append(alias)
+  for suffix in (
+    "feed_forward.down_proj.weight",
+    "input_layernorm.weight",
+    "pre_ff_layernorm.weight",
+  ):
+    shared = next(w for w in graph.weights if w.fqn == f"model.layers.5.shared_transf.{suffix}")
+    alias = shared.tied_aliases.pop()
+    with pytest.raises(ValueError, match="Zamba aliases"):
+      verify.attention_geometry(model, graph)
+    shared.tied_aliases.append(alias)
+  bridge = model.model.layers[5].linear
+  private = bridge.weight
+  bridge.weight = model.model.layers[2].linear.weight
+  with pytest.raises(ValueError, match="bridge"):
+    verify.attention_geometry(model, graph)
+  bridge.weight = private
   a, b = graph.layer_folding.mappings[2], graph.layer_folding.mappings[5]
   a.original_layer_indices, b.original_layer_indices = (
     b.original_layer_indices,

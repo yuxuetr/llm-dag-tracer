@@ -1154,5 +1154,14 @@
       "model-00001-of-00002.safetensors": "361b049b7e31f492cb8a19e5035b8a1f09c6cb588785b8c124fdce51f35fb32c",
       "model-00002-of-00002.safetensors": "8b7beca3518f281e1440812a32c28862f8302256bcecc1e095583ccbb451954d"
     }
+  },
+  "Zyphra/Zamba-7B-v1": {
+    "revision": "b8c9e7ede2f60ef36c21328bcf578932318db771",
+    "sha256": "3aba091be9cf66e2e271c8132fe56bb2690961844a69487f34446a17aa445449",
+    "shards": {
+      "model-00001-of-00003.safetensors": "b0526886646d2fad7850dfcf5e21d20a59250a406c4f8825507f212ef1b89700",
+      "model-00002-of-00003.safetensors": "ed91f0ac3f11062255f3b81b11f4ad2e902a0244a7f999df83137302fe6a3e00",
+      "model-00003-of-00003.safetensors": "0d9f06aa5b1d37450b64ffb7709056dd916b6bb98d44a28f95b44c4adb6406df"
+    }
   }
 }

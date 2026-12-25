@@ -173,8 +173,8 @@ def test_paired_replays_cover_all_pinned_public_passes():
   }
   pinned = json.loads((HEADERS / "pins.json").read_bytes())
   assert eligible.intersection(pinned) == {*PAIRED, SMOL}
-  assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 60
-  assert len(eligible - pinned.keys()) == 8
+  assert SMOL not in PAIRED and len(set(PAIRED)) == len(PAIRED) == 61
+  assert len(eligible - pinned.keys()) == 7
 
 
 @pytest.mark.parametrize("expansion,count", [(False, 15), (True, 54)])

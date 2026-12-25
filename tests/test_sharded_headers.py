@@ -24,6 +24,7 @@ TINY = "ibm-granite/granite-4.0-h-tiny"
 GRANITE_MOE = "ibm-granite/granite-3.0-1b-a400m-base"
 FALCON = "tiiuae/falcon-mamba-7b"
 NEMOTRON = "nvidia/NVIDIA-Nemotron-Nano-9B-v2"
+ZAMBA = "Zyphra/Zamba-7B-v1"
 OCR = "deepseek-ai/DeepSeek-OCR"
 
 SMOL = "HuggingFaceTB/SmolLM-135M"
@@ -86,7 +87,7 @@ SINGLE = (
 QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
 DEEPSEEK_MLA = (MLA, V2)
 STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE, *MIXTRAL)
-PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, TINY, FALCON, NEMOTRON, *SINGLE, *INDEXED)
+PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, TINY, FALCON, NEMOTRON, ZAMBA, *SINGLE, *INDEXED)
 
 # Both names have storage even though the official model ties the two objects.
 STORED_TWICE = {
@@ -287,6 +288,15 @@ def full_inventory(index: Path, repo: str):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()
   assert all(p.is_meta for p in model.parameters())
+  if repo == ZAMBA:
+    assert cfg.architectures == [type(model).__name__] == ["ZambaForCausalLM"]
+    assert cfg.dtype == torch.bfloat16 and model.lm_head.weight is model.model.embed_tokens.weight
+    # A_log is initialized in FP32 even when the release declares BF16 storage.
+    tensors = {}
+    for name, p in model.named_parameters():
+      assert p.dtype == (torch.float32 if name.endswith(".mamba.A_log") else cfg.dtype)
+      tensors[name] = [list(p.shape), "bfloat16"]
+    return model, tensors
   if repo in (*MIXTRAL, GRANITE_MOE):
     from transformers.core_model_loading import revert_weight_conversion
 
@@ -414,6 +424,61 @@ def test_paired_full_inventory(tmp_path, repo, shards, count, unique):
   if repo == BAMBA:
     with pytest.raises(ValueError, match="Qwen3MoeForCausalLM"):
       verify.qwen3_moe_inventory(model)
+
+
+def test_zamba_shared_storage(tmp_path):
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer import trace_model
+
+  raw, index, lock = unpack_pair(tmp_path, ZAMBA)
+  model, tensors = full_inventory(index, ZAMBA)
+  cfg = dict(json.loads(raw), tie_word_embeddings=model.config.tie_word_embeddings)
+  lock["header"]["tensors"] = tensors
+  inventory = verify._pinned_inventory(index, lock, "text")
+  assert inventory["issues"] == {} and inventory["shards"] == 3
+  assert inventory["matched"] == len(tensors) == 784
+  assert inventory["unique_params"] == 7_232_490_496
+  assert inventory["storage_bytes"] == 2 * inventory["unique_params"]
+  assert sum(p.nbytes for p in model.parameters()) == inventory["storage_bytes"] + 18_055_168
+  assert sum(1 for _ in model.named_parameters(remove_duplicate=False)) == 893
+  key = "model.layers.75.mamba.A_log"
+  tensors[key][1] = "float32"
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {key: ["dtype"]}
+  tensors[key][1] = "bfloat16"
+  tensors[key][0].reverse()
+  assert verify._pinned_inventory(index, lock, "text")["issues"] == {key: ["shape"]}
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  assert coverage["expected"] == coverage["verified"] == 893
+  assert coverage["verified_params"] == 7_232_490_496
+  assert reconcile_layout(graph, cfg, archive, coverage, inventory) == {}
+  altered = dict(cfg, layers_block_type=cfg["layers_block_type"].copy())
+  altered["layers_block_type"][2] = "mamba"
+  with pytest.raises(ValueError, match="schedule"):
+    reconcile_layout(graph, altered, archive, coverage, inventory)
+  assert graph.summary.param_breakdown
+  graph.summary.param_breakdown.other -= 1
+  with pytest.raises(ValueError, match="storage other"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+  graph.summary.param_breakdown.other += 1
+  owner = "model.layers.2.shared_transf.feed_forward.up_proj.weight"
+  duplicate = owner.replace(".2.", ".73.")
+  archive.tensors[duplicate] = archive.tensors[owner]
+  with pytest.raises(ValueError, match="owner"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+  del archive.tensors[owner]
+  with pytest.raises(ValueError, match="owner"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+  stored = archive.tensors.pop(duplicate)
+  with pytest.raises(ValueError, match="owner"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+  archive.tensors[owner] = stored
+  next(w for w in graph.weights if w.fqn == duplicate).tied_aliases.remove(owner)
+  with pytest.raises(ValueError, match="alias"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
 
 
 @pytest.mark.parametrize(

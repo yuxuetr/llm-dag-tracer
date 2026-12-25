@@ -1421,6 +1421,14 @@ def _hybrid_attention_owners(model, graph: GraphIR) -> dict[int, bool]:
   return owners
 
 
+_ZAMBA_SHARED = (
+  *(f"self_attn.{role}_proj.weight" for role in "qkvo"),
+  *(f"feed_forward.{role}_proj.weight" for role in ("gate", "up", "down")),
+  "input_layernorm.weight",
+  "pre_ff_layernorm.weight",
+)
+
+
 def _check_zamba_sharing(model, graph: GraphIR, owners: dict[int, bool]) -> None:
   if (
     graph.layer_folding.folded or model.config.attention_hidden_size != 2 * model.config.hidden_size
@@ -1428,14 +1436,25 @@ def _check_zamba_sharing(model, graph: GraphIR, owners: dict[int, bool]) -> None
     raise ValueError("expected unfolded Zamba calls with doubled input width")
   weights = {w.fqn: w for w in graph.weights if w.kind == "param"}
   params = dict(model.named_parameters(remove_duplicate=False))
-  for role in "qkvo":
-    names = {f"model.layers.{i}.shared_transf.self_attn.{role}_proj.weight" for i in owners}
-    if not names <= params.keys() or len({id(params[name]) for name in names}) != 1:
-      raise ValueError(f"expected shared Zamba {role}_proj")
+  by_param: dict[Any, set[str]] = {}
+  for name, p in params.items():
+    by_param.setdefault(p, set()).add(name)
+  for suffix in _ZAMBA_SHARED:
+    names = {f"model.layers.{i}.shared_transf.{suffix}" for i in owners}
+    actual = by_param.get(params.get(min(names)), set())
+    if actual != names:
+      raise ValueError(f"expected shared Zamba {suffix}, differing name {min(actual ^ names)}")
     for name in names:
       weight = weights.get(name)
       if weight is None or sorted(weight.tied_aliases) != sorted(names - {name}):
         raise ValueError(f"wrong Zamba aliases for {name}")
+  # Only the transformer is tied. Each hybrid position projects its output separately.
+  for i in owners:
+    name = f"model.layers.{i}.linear.weight"
+    if (
+      by_param.get(params.get(name)) != {name} or name not in weights or weights[name].tied_aliases
+    ):
+      raise ValueError(f"expected private Zamba bridge at {name}")
 
 
 def _grouped_widths(cfg, module, i: int) -> tuple[list[int], list[int]]:

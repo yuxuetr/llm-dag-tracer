@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P180–P182](#p180--verify-indexed-token-selection) — **2/3 tasks complete** (T431–T433).
+[P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
 See the [design and acceptance checks](calibration/verification.md#p180p182-indexed-attention-masks-and-compaction).
 
 [P177–P179](#p177--check-pinned-index-sizes) — **3/3 tasks complete** (T428–T430).
@@ -2135,9 +2135,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P182 — Replay indexed masks and work
 
-**Progress** — **0/1 engine tasks complete** (T433). **P1**
+**Progress** — **1/1 engine tasks complete** (T433). **P1**
 
-- [ ] **T433** *(TODO)* T432. Compare independent CPU masks and replay both builds and readers against T430.
+- [x] **T433** *(DONE)* T432. Compare independent CPU masks and replay both builds and readers against T430. — Each build checked 16,640 masks, passed 1,532 tests and nine generation checks and preserved all 69/75 original passes. [T433](calibration/verification.md#t433-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

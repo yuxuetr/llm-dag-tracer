@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P171–P173](#p171--verify-zamba-shared-storage) — **1/3 tasks complete** (T422–T424).
+[P171–P173](#p171--verify-zamba-shared-storage) — **2/3 tasks complete** (T422–T424).
 See the [design and acceptance checks](calibration/verification.md#p171p173-zamba-and-dots1-verification).
 
 [P168–P170](#p168--verify-mixtral-expert-storage) — **3/3 tasks complete** (T419–T421).
@@ -2066,9 +2066,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P172 — Verify the separate Dots1 release
 
-**Progress** — **0/1 engine tasks complete** (T423). **P0**
+**Progress** — **1/1 engine tasks complete** (T423). **P0**
 
-- [ ] **T423** *(TODO)* T422. Verify the independently pinned dots-studio expert banks, routers and correction buffers without changing the original rednote-hilab result.
+- [x] **T423** *(DONE)* T422. Verify the independently pinned dots-studio expert banks, routers and correction buffers without changing the original rednote-hilab result. — Both builds checked 23,424 routed matrices, 61 correction buffers and 142,774,373,888 unique parameters in a separate release. Each passed 42 focused tests. [T423](calibration/verification.md#t423-results).
 
 ## P173 — Replay Zamba and Dots1 evidence
 

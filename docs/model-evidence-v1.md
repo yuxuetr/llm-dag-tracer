@@ -1038,7 +1038,15 @@ check unknown. Qwen2.5-VL text has no traced output projection. Attributing
 the parent head or its tying status to this tower fails verification, even
 when the total stays constant.
 
-Whisper decoder prefill receives encoder hidden states. For cached decode,
+The strict Whisper conditional decoder checks `speech_input` and
+`speech_output` against the ordered tensors. Integer `decoder_input_ids`
+and floating `logits` share the batch and target length. Logits span
+the declared vocabulary. The separate `encoder_hidden_states` tensor
+spans `max_source_positions` by `d_model` per sequence in both modes.
+The target length is the reported prompt length for prefill and exactly
+one for cached decode.
+
+For cached decode,
 the wrapper reuses cross-attention keys and values and appends one position
 to each self-attention cache. Per-sequence fixed bytes include the cross K/V
 tensors only once per decoder layer, independent of decode length. For the

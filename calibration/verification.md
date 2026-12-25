@@ -9545,3 +9545,13 @@ unavailable evidence, duplicate tensors, wrong dtypes and a known
 contradiction beside a dynamic axis. The broader verifier and audio
 run passed 277 tests before the last integer-dtype control. Ruff and
 both focused Pyright runs passed.
+
+### T445 results
+
+All three new checks initially lacked speech comparisons. Each
+installation then passed 269 verifier tests and rejected all seven
+primary tensor edits per Whisper mode after native validation. Both
+the T443 prefill and the new batch-two, 13-token history retained
+strict passes. A missing source extent leaves only the memory side
+incomplete. The BART control did not activate speech checks. Ruff and
+both focused Pyright runs passed.

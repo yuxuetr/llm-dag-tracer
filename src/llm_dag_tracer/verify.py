@@ -513,6 +513,16 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
   ):
     rows.extend(_mel_rows(doc, scope, prefix, item, path))
+  if (
+    component == "decoder"
+    and family == "whisper"
+    and (
+      scope.get("architectures", []) == ["WhisperForConditionalGeneration"]
+      or item.get("resolved_class") == "WhisperForConditionalGeneration"
+      or any(t.get("mode") == "decode" for t in item.get("traces", []))
+    )
+  ):
+    rows.extend(_whisper_decoder_rows(doc, scope, item, path))
   return rows
 
 
@@ -922,7 +932,9 @@ def _speech_ports(
     if tensor.get("name") != name:
       return dict(row, status="mismatch", reason="wrong_role", tensor=name)
     actual = tensor.get("dtype")
-    allowed = ("float16", "bfloat16", "float32", "float64")
+    allowed = (
+      ("int64",) if name == "decoder_input_ids" else ("float16", "bfloat16", "float32", "float64")
+    )
     if actual is not None and (actual not in allowed or dtype is not None and actual != dtype):
       return dict(row, status="mismatch", reason="wrong_dtype", tensor=name)
     axes = tensor.get("shape")
@@ -937,6 +949,42 @@ def _speech_ports(
   if missing:
     return dict(row, status="unknown", reason="incomplete_ports")
   return dict(row, status="match", reason="exact")
+
+
+def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[dict]:
+  """The decoder prompt and the fixed encoder memory have different time axes."""
+  positions, width = cfg.get("max_source_positions"), cfg.get("d_model")
+  if positions is not None and (type(positions) is not int or positions <= 0):
+    raise ValueError("invalid dimension max_source_positions")
+  rows = []
+  for i, trace in enumerate(item.get("traces", [])):
+    location = f"{path}/traces/{i}"
+    batch, dtype = trace.get("batch_size"), trace.get("dtype")
+    decode = trace.get("mode") == "decode"
+    step = trace.get("seq_len")
+    tokens = 1 if decode else step
+    inputs = [
+      ("decoder_input_ids", "int64", [batch, tokens]),
+      ("encoder_hidden_states", dtype, [batch, positions, width]),
+    ]
+    outputs = [("logits", dtype, [batch, tokens, cfg.get("vocab_size")])]
+    if decode:
+      # The cache arguments follow the two primary inputs and the logits.
+      trace = {
+        "inputs": (trace.get("inputs") or [])[:2],
+        "outputs": (trace.get("outputs") or [])[:1],
+      }
+    for side, ports, source in (
+      ("inputs", inputs, "derived:/max_source_positions,/d_model"),
+      ("outputs", outputs, "/vocab_size"),
+    ):
+      row = _speech_ports(doc, trace, location, side, ports, source)
+      if decode and step not in (1, None):
+        row.update(status="mismatch", reason="not_single_token")
+      elif step is None and row["status"] == "match":
+        row.update(status="unknown", reason="missing_step_length")
+      rows.append(row)
+  return rows
 
 
 def _mel_rows(doc: dict, scope: dict, prefix: str, item: dict, path: str) -> list[dict]:

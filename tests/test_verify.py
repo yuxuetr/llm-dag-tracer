@@ -785,6 +785,82 @@ def test_fixed_speech_ports_match_odd_length_official_encoder(qwen):
   assert check()["speech_output"]["status"] == "unknown"
 
 
+@pytest.fixture
+def whisper_decoder_report():
+  cfg = json.loads((Path(__file__).parents[1] / "examples/configs/whisper_mini.json").read_text())
+  trace = {
+    "mode": "prefill",
+    "batch_size": 2,
+    "seq_len": 3,
+    "dtype": "float16",
+    "inputs": [
+      {"name": "decoder_input_ids", "shape": [2, 3], "dtype": "int64"},
+      {"name": "encoder_hidden_states", "shape": [2, 50, 64], "dtype": "float16"},
+    ],
+    "outputs": [{"name": "logits", "shape": [2, 3, 256], "dtype": "float16"}],
+  }
+  doc = speech_report("decoder", trace)
+  doc["components"][0].update(
+    architecture={"hidden_size": 64}, resolved_class="WhisperForConditionalGeneration"
+  )
+  return cfg, doc, trace
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_whisper_decoder_requires_memory_tokens_and_logits(whisper_decoder_report, mode):
+  cfg, doc, trace = whisper_decoder_report
+  ids, memory = trace["inputs"]
+  logits = trace["outputs"][0]
+  trace["mode"] = mode
+  if mode == "decode":
+    ids["shape"][1] = logits["shape"][1] = trace["seq_len"] = 1
+
+  def check():
+    rows = fields((cfg, doc), "decoder")
+    return {k: rows[k] for k in ("hidden_size", "speech_input", "speech_output")}
+
+  assert strict_speech(check()) == []
+  for tensor, change, field in (
+    (ids, {"name": "input_ids"}, "speech_input"),
+    (ids, {"dtype": "float16"}, "speech_input"),
+    (ids, {"shape": [1, trace["seq_len"]]}, "speech_input"),
+    (memory, {"shape": [2, 64, 50]}, "speech_input"),
+    (memory, {"dtype": "float32"}, "speech_input"),
+    (logits, {"name": "last_hidden_state"}, "speech_output"),
+    (logits, {"shape": [2, trace["seq_len"], 64]}, "speech_output"),
+    (logits, {"dtype": "int64"}, "speech_output"),
+  ):
+    original = tensor.copy()
+    tensor.update(change)
+    assert check()[field]["status"] == "mismatch"
+    assert strict_speech(check()) == ["field:" + field]
+    tensor.update(original)
+  memory["shape"][1] = -1
+  assert check()["speech_input"]["status"] == "unknown"
+  assert strict_speech(check()) == ["field:speech_input"]
+  memory["shape"][1] = 50
+  trace["seq_len"] = None
+  assert check()["speech_output"]["status"] == "unknown"
+  trace["seq_len"] = 2
+  assert strict_speech(check()) == ["field:speech_input", "field:speech_output"]
+  if mode == "decode":
+    ids["shape"][1] = logits["shape"][1] = 2
+    assert check()["speech_input"]["status"] == "mismatch"
+
+
+def test_whisper_decoder_memory_requires_its_own_source_extent(whisper_decoder_report):
+  cfg, doc, _ = whisper_decoder_report
+  del cfg["max_source_positions"]
+  rows = fields((cfg, doc), "decoder")
+  assert rows["speech_input"]["status"] == "unknown"
+  assert rows["speech_output"]["status"] == "match"
+  cfg["max_source_positions"] = False
+  with pytest.raises(ValueError, match="max_source_positions"):
+    fields((cfg, doc), "decoder")
+  cfg["model_type"] = "bart"
+  assert "speech_input" not in fields((cfg, doc), "decoder")
+
+
 def test_speech_strict_fields_require_observations():
   cfg = {"model_type": "whisper", "num_mel_bins": 128}
   trace = {"mode": "prefill"}

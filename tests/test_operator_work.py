@@ -259,6 +259,7 @@ def assert_unknown(graph, candidates):
     report = verify.operator_work(GraphIR.model_validate(dict(raw, nodes=[candidate])))
     (row,) = report["rows"]
     assert row["status"] == "unknown" and row["reason"], candidate
+    assert "softplus_bounds" not in row
     assert row["traced_flops"] is None and row["expanded_flops"] is None
     assert report["traced_subtotal"] == report["expanded_subtotal"] == 0
     assert not report.get("traced_other") and not report.get("expanded_other")
@@ -1007,12 +1008,25 @@ def test_softplus_unknown_branch_work(beta, threshold):
   assert row["traced_flops"] is row["expanded_flops"] is None
   assert work["traced_other"] == {"comparisons": 3}
   assert work["expanded_other"] == {"comparisons": 12}
+  for name, n in (("traced", 3), ("expanded", 12)):
+    bounds = row["softplus_bounds"][name]
+    assert bounds["exp"] == bounds["log1p"] == [0, n]
+    assert bounds["scalar_flops"] == ([0, 0] if beta == 1 else [n, 2 * n])
+    for offset, count in ((2, 0), (0, 2), (-2, 3)):
+      inputs = x + offset
+      outputs = Softplus()(inputs)
+      nonlinear = int((outputs != inputs).sum()) * (n // 3)
+      assert nonlinear == count * (n // 3)
+      flops = 0 if beta == 1 else n + nonlinear
+      assert bounds["scalar_flops"][0] <= flops <= bounds["scalar_flops"][1]
   assert audit([("control", graph)])["nodes"]["arithmetic_gap"] == 1
   raw = node.model_dump()
   assert_unknown(
     graph,
     [
       dict(raw, attrs={"arg_1": "0"}),
+      dict(raw, repeat_count=0),
+      {k: v for k, v in raw.items() if k != "attrs"},
       dict(raw, attrs={"arg_1": "true"}),
       dict(raw, attrs={"arg_2": "1e999"}),
       dict(raw, attrs={"arg_3": "4"}),

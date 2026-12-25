@@ -410,8 +410,9 @@ output element. Complex rotary products use six real operations per
 element and real scaling of a complex tensor uses two.
 Two-sided floating clamps with finite bounds contribute two comparisons
 per element in `expanded_other`. The arithmetic subtotal excludes them.
-Softplus contributes one threshold comparison per element. Branch work
-remains unknown without input values. Explicit squares and verified
+Softplus contributes one threshold comparison per element. The optional
+`softplus_bounds` gives inclusive scalar FLOP and special function ranges
+while the actual branch work remains unknown. Explicit squares and verified
 in-place residual additions contribute one scalar FLOP per element.
 DeepSeek-V3.2 key compaction and Qwen4 MoE grouped prefill can report
 conditional scatter additions under `if_binary_attention_mask`.

@@ -3010,6 +3010,19 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
     }
     if status == "unknown":
       row["reason"] = result if isinstance(result, str) else "data_dependent_softplus"
+      if row["reason"] == "data_dependent_softplus" and node.repeat_count:
+        # Reuse beta*x for the threshold and the exponential. Only the
+        # nonlinear branch divides by beta. Omit both identity scalings.
+        scale = read_json_unique(node.attrs.get("arg_1", "1")) != 1
+        n = other["comparisons"]
+        row["softplus_bounds"] = {
+          mode: {
+            "scalar_flops": [size, 2 * size] if scale else [0, 0],
+            "exp": [0, size],
+            "log1p": [0, size],
+          }
+          for mode, size in (("traced", n), ("expanded", n * node.repeat_count))
+        }
     if result == "requires_binary_attention_mask" and node.repeat_count:
       # Padded and repeated indices still add once per source element.
       size = tensor_numel(node.inputs[2].shape)

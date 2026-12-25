@@ -580,6 +580,18 @@ For pointwise operations, `N` is the output element count.
 | ReLU | 0 | N comparisons |
 | Explicit sin, cos, log, sqrt, exp, tanh or rsqrt | 0 | N corresponding calls |
 
+For valid, nonempty Softplus inputs, the optional operator diagnostic
+includes `softplus_bounds` for `traced` and `expanded` work. Each pair
+is an inclusive [minimum, maximum]. For N elements let M be the number
+that take the nonlinear branch. The linear branch requires
+`beta * x > threshold`, so equality takes the nonlinear branch. In
+`log1p(exp(beta * x)) / beta` count M calls to each special function
+and reuse the product from the comparison. For nonunit beta, N products
+and M divisions give [N, 2N] scalar FLOPs. For unit beta both scalings
+are omitted. Both special functions have range [0, N] with the same
+unknown M. This is a mathematical work model. Kernel instructions and
+branch outcomes are unobserved. Only the comparisons enter known totals.
+
 For `aten.linear.default` or a single such operation in `nn.Linear`,
 require input `[..., K]`, weight `[O, K]`, bias `[O]` and output
 `[..., O]` in the same floating dtype. The recorded positive counter

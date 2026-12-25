@@ -933,6 +933,13 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     elif op == "aten.softplus.default":
       assert row["status"] == "unknown" and row["reason"] == "data_dependent_softplus"
       assert row["traced_flops"] is row["expanded_flops"] is None
+      for mode, size in (("traced", out.shape), ("expanded", [*out.shape, repeat])):
+        limit = math.prod(size)
+        assert row["softplus_bounds"][mode] == {
+          "scalar_flops": [0, 0],
+          "exp": [0, limit],
+          "log1p": [0, limit],
+        }
     elif out.dtype in ("int32", "int64", "bool"):
       assert op in (
         "aten.add.Tensor",

@@ -9364,3 +9364,28 @@ Both builds then passed 120 OpenELM and Phi tests and focused Pyright.
 Ruff passed. The expanded manifests verified 61 references across
 60 distinct pinned paths. Changing a digest failed the check. These
 are CPU controls and source comparisons only. No new strict passes.
+
+### T441 design
+
+T433 contains 327 Softplus sites on 24 paths in each installation.
+They expand to 1,230 calls and 17,901,696 elements, all with default
+attributes. Report inclusive per-site ranges in the optional operator
+diagnostic. For N elements and M nonlinear evaluations, use the
+mathematical expression with a reused beta product. M is between
+zero and N. Count M calls each to exp and log1p. If beta differs from
+one count N multiplications and M divisions, otherwise omit both unit
+scalings. Retain N comparisons and the unknown unconditional branch
+cost. Validate the threshold, both extremes, repeats, missing metadata
+and invalid inputs. Do not infer executed GPU instructions.
+
+### T441 results
+
+Two missing-range assertions failed before implementation. Both builds
+then passed 57 tests, Ruff and focused Pyright. Recomputing every
+Softplus row from input dimensions and repeats on the 24 affected
+T433 paths per build confirmed 327 sites, 1,230 expanded calls and
+17,901,696 comparisons. With default beta the exp and log1p ranges
+are each 0 to 17,901,696. The actual branch counts remain unknown.
+The independent full operator checker is specific to the reference
+set. Some public graphs use other floating clamp limits, so the
+public replay checked Softplus directly without relaxing that checker.

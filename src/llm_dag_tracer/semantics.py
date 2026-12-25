@@ -1566,7 +1566,79 @@ class _Paths:
     ancestors = self.ancestors(features, set())
     return all(inputs[name].id in ancestors for name in required)
 
+  def _condition_input(self, graph: GraphIR, label: str, projection: OpNode) -> bool:
+    ports = [t for t in graph.inputs if t.name == label]
+    if len(ports) != 1 or len(projection.inputs) < 2:
+      return False
+    source = self.slot("input", label)
+    x, weight = projection.inputs[:2]
+    return (
+      x.source_node_id == source.id
+      and x.source_output_index == 0
+      and len(source.outputs) == 1
+      and len(weight.shape) == 2
+      and len(x.shape) == (2 if label == "class_labels" else 3)
+      and x.shape == source.outputs[0].shape == ports[0].shape
+      and x.dtype == source.outputs[0].dtype == ports[0].dtype
+      and x.shape[-1] == weight.shape[1]
+    )
+
+  def _class_conditioning(self, graph: GraphIR) -> bool | None:
+    # AudioLDM concatenates time and class embeddings before each residual projection.
+    if {t.name for t in graph.inputs} != {"sample", "class_labels", "timestep"}:
+      return None
+    source = self.source
+    cls = self.by_weight["class_embedding.weight"]
+    time = self.by_weight["time_embedding.linear_2.weight"]
+    start = self.by_weight["conv_in.weight"]
+    end = self.by_weight["conv_out.weight"]
+    if (
+      not self._condition_input(graph, "class_labels", cls)
+      or self.slot("input", "timestep").id not in self.ancestors(time, set())
+      or source(start) is not self.slot("input", "sample")
+      or source(self.slot("output", "sample")) is not end
+    ):
+      return False
+    active = self.ancestors(end, set())
+    blocks = {
+      k.removesuffix("conv1.weight")
+      for k in self.by_weight
+      if ".resnets." in k and k.endswith(".conv1.weight")
+    }
+    if (
+      not blocks
+      or start.id not in active
+      or {
+        k.removesuffix("time_emb_proj.weight")
+        for k in self.by_weight
+        if k.endswith(".time_emb_proj.weight")
+      }
+      != blocks
+    ):
+      return False
+    for block in blocks:
+      projection = self.by_weight[block + "time_emb_proj.weight"]
+      activation = source(projection)
+      join = source(activation)
+      if (
+        projection.id not in active
+        or activation.op != "aten.silu.default"
+        or join.op != "aten.cat.default"
+        or join.attrs.get("arg_1") != "-1"
+        or len(join.inputs) != 2
+        or source(join) is not time
+        or source(join, 1).op != "aten.to.dtype"
+        or source(source(join, 1)) is not cls
+      ):
+        return False
+    return True
+
   def diffusion_conditioning(self, graph: GraphIR) -> bool | None:
+    if self.family == "UNet2DConditionModel":
+      try:
+        return self._class_conditioning(graph)
+      except (KeyError, IndexError):
+        return None
     joint = self.family == "FluxTransformer2DModel"
     if joint:
       embed, block = "context_embedder", "transformer_blocks.{}.attn."
@@ -1581,6 +1653,12 @@ class _Paths:
       )
     elif self.family == "StableAudioDiTModel":
       embed, block, depth = "cross_attention_proj.2", "transformer_blocks.{}.attn2.", self.depth
+    elif self.family == "PixArtTransformer2DModel":
+      embed, block, depth = (
+        "caption_projection.linear_2",
+        "transformer_blocks.{}.attn2.",
+        self.depth,
+      )
     else:
       return None
     inputs = {n.label: n.id for n in self.nodes.values() if n.kind == "input"}
@@ -1591,6 +1669,17 @@ class _Paths:
       return None
     if not {"encoder_hidden_states", "hidden_states"} <= inputs.keys():
       return None
+    if self.family in ("WanTransformer3DModel", "PixArtTransformer2DModel"):
+      first = self.by_weight.get(embed.rsplit(".", 1)[0] + ".linear_1.weight")
+      if first is None:
+        return None
+      try:
+        if not self._condition_input(graph, "encoder_hidden_states", first):
+          return False
+      except KeyError:
+        return None
+      if first.id not in self.ancestors(context, {first.id}):
+        return False
     if inputs["encoder_hidden_states"] not in self.ancestors(context, set()):
       return False
     if end.id not in self.ancestors(outputs[0], {end.id}):

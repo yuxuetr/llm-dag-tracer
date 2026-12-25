@@ -139,6 +139,102 @@ def test_pinned_generation_component(repo, tmp_path):
   assert [t.shape for t in graph.outputs] == [list(output.shape)]
 
 
+PIXART = "PixArt-alpha/PixArt-Sigma-XL-2-1024-MS"
+WAN14 = "Wan-AI/Wan2.1-T2V-14B-Diffusers"
+AUDIOLDM = "cvssp/audioldm-s-full-v2"
+
+
+@pytest.mark.parametrize(
+  "repo,revision,index_digest,config_digest",
+  [
+    (
+      PIXART,
+      "e102b3591cc82e97071b8b4cb90d834d0c487207",
+      "48717b6754c57ffc40baafd747dafaa3ddfbc4b4c6b7932ab7f472c88665cd06",
+      "0177a2e8a9480c52ba339d1bcdc89c2ec63f2f846c49f8aae24dd1ae1654f939",
+    ),
+    (
+      WAN14,
+      "38ec498cb3208fb688890f8cc7e94ede2cbd7f68",
+      "b8b28e022329acf975e027579a1d2dc3de44dba28f4c909b98a880fbf5b0de7d",
+      "2992fe554957b20824172ebcb91070286fa4a35d94bd9a1c806cee136539719c",
+    ),
+    (
+      AUDIOLDM,
+      "feeb3d14203495a4b6ac0893cbdedb2159b4819c",
+      "66f90a3cc3640a52739671cf91b9b09ba8ac706b0dc0101c015d1ffbe700e0bf",
+      "ba61a2d78df750b7f646f38854d253a7d4fb72b0ea04ce177cc6628ee0ac89bc",
+    ),
+  ],
+)
+def test_release_conditioning(repo, revision, index_digest, config_digest, tmp_path):
+  import diffusers
+  from test_semantics import parent, reject_rewire
+
+  assert HF_HUB_OFFLINE
+  role = "unet" if repo == AUDIOLDM else "transformer"
+  root = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
+  for name, digest in (("model_index.json", index_digest), (f"{role}/config.json", config_digest)):
+    raw = (root / name).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_bytes(raw)
+
+  def trace():
+    return trace_model(
+      tmp_path, component=role, seq_len=8, height=64, width=128, num_frames=5, enrich=False
+    )
+
+  graph = trace()
+  index = tmp_path / "model_index.json"
+  pipeline = json.loads(index.read_bytes())
+  del pipeline[role]
+  index.write_text(json.dumps(pipeline))
+  with pytest.raises(ValueError, match=f"Component '{role}' not found"):
+    trace()
+
+  cfg = json.loads((root / role / "config.json").read_bytes())
+  condition = "class_labels" if repo == AUDIOLDM else "encoder_hidden_states"
+  extra = {}
+  if repo == AUDIOLDM:
+    expected_class = "UNet2DConditionModel"
+    shapes = {"sample": [1, 8, 8, 16], "timestep": [1], condition: [1, 512]}
+    extra = {"encoder_hidden_states": None}
+    channels, count = [1, 8, 8, 16], 185_036_552
+  elif repo == PIXART:
+    expected_class = "PixArtTransformer2DModel"
+    shapes = {"hidden_states": [1, 4, 8, 16], "timestep": [1], condition: [1, 8, 4096]}
+    extra = {"added_cond_kwargs": {"resolution": None, "aspect_ratio": None}}
+    channels, count = [1, 8, 8, 16], 610_856_096
+  else:
+    expected_class = "WanTransformer3DModel"
+    shapes = {"hidden_states": [1, 16, 2, 8, 16], "timestep": [1], condition: [1, 8, 4096]}
+    channels, count = [1, 16, 2, 8, 16], 14_288_491_584
+  assert {t.name: t.shape for t in graph.inputs} == shapes
+  assert graph.model.resolved_class == expected_class
+  with torch.device("meta"):
+    model = getattr(diffusers, expected_class).from_config(cfg).eval()
+    inputs = {t.name: torch.empty(t.shape, dtype=getattr(torch, t.dtype)) for t in graph.inputs}
+    sample = model(**inputs, **extra, return_dict=False)[0]
+  assert [t.shape for t in graph.outputs] == [list(sample.shape)] == [channels]
+  assert graph.summary.full_param_count == sum(p.numel() for p in model.parameters()) == count
+  key = "diffusion_conditioning"
+  assert check_paths(graph)[key] == "match"
+  port = next(t for t in graph.inputs if t.name == condition)
+  port.shape[-1] += 1
+  assert check_paths(graph)[key] == "mismatch"
+  port.shape[-1] -= 1
+  if repo == AUDIOLDM:
+    join = next(
+      n for n in graph.nodes if n.op == "aten.cat.default" and n.outputs[0].shape == [1, 1024]
+    )
+    reject_rewire(graph, key, join, 1, parent(graph, join))
+  else:
+    call = next(n for n in graph.nodes if n.namespace.endswith("/attn2") and "scaled_dot" in n.op)
+    reject_rewire(graph, key, call, 2, parent(graph, call, 1))
+  assert check_paths(graph)[key] == "match"
+
+
 def _check_flux_inputs(transformer, clip, t5, inputs):
   # A same-width token or another encoder's output would pass a shape-only check.
   ports = {

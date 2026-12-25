@@ -7898,3 +7898,43 @@ floating scatter additions. The former expand to 1,230 calls over
 elements and 100,992 destination elements. Neither the actual Softplus
 branches nor scatter index validity follow from these shapes. Coverage
 remains partial.
+
+### T413 design
+
+On each installation the pinned PixArt-Sigma XL, Wan 2.1 T2V 14B and
+AudioLDM S configurations exported on meta. The path check returned
+unsupported for PixArt and AudioLDM. Use PixArt's resolved class and
+caption projection to reuse the existing cross-attention port checks.
+For AudioLDM follow the class and timestep concatenation to the residual
+projections and output. Check the conditioning width against the real
+input and projection. Run full Diffusers forwards for one rectangular
+latent size, compare unique parameters and shapes, and reject wrong
+widths, rewiring and missing components. Exclude the rest of the pipeline
+from these measurements.
+
+### T413 results
+
+All three new cases failed the original path checks on both installations.
+PixArt and AudioLDM had no positive path evidence. Wan accepted a changed
+condition width. The updated [offline tests](../tests/generation_components.py)
+pin the index and component configuration digests for each revision.
+Each full-depth Diffusers meta forward and trace agreed at batch one.
+
+| Released component | Condition | Output | Unique parameters |
+| --- | --- | --- | ---: |
+| PixArt-Sigma XL 2 1024 MS | 8 × 4,096 | [1, 8, 8, 16] | 610,856,096 |
+| Wan 2.1 T2V 14B | 8 × 4,096 | [1, 16, 2, 8, 16] | 14,288,491,584 |
+| AudioLDM S Full v2 UNet | 512 class features | [1, 8, 8, 16] | 185,036,552 |
+
+The PixArt configuration uses the legacy Transformer2DModel name.
+Diffusers resolved PixArtTransformer2DModel and ignored four legacy
+options. The test keeps the eight-channel output distinct from the
+four-channel input. The two transformers checked cross-attention
+on the traced representative. AudioLDM checked the order of time
+and class conditioning at 22 residual projections. Wrong widths,
+one wrong connection and a missing pipeline entry failed in all
+three cases. These tests cover one denoising component per release.
+They do not verify decoding, numerical output or end-to-end generation.
+
+The generation, semantics and Diffusers suites passed 63 tests with
+three reviewed warnings per build. Focused Pyright and Ruff passed.

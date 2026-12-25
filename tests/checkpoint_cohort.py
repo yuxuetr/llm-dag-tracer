@@ -107,32 +107,11 @@ def compare_replay(captured: dict, archived: dict) -> None:
 
 def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
   """Recount complete release matrices independently of the meta module roles."""
-  if config["model_type"] not in {
-    "deepseek_v2",
-    "deepseek_v3",
-    "deepseek_v32",
-    "dots1",
-    "qwen2_moe",
-    "olmoe",
-    "qwen3_moe",
-    "qwen3_next",
-    "bamba",
-    "granitemoe",
-    "granitemoehybrid",
-    "mixtral",
-    "nemotron_h",
-    "lfm2",
-    "lfm2_moe",
-    "mamba",
-    "falcon_mamba",
-    "zamba",
-  }:
-    return
   top = config.get("num_experts_per_tok")
   totals = Counter()
   inactive = 0
   fp8 = config["model_type"] in ("deepseek_v3", "deepseek_v32")
-  predictor = f"model.layers.{config['num_hidden_layers']}."
+  predictor = f"model.layers.{config['num_hidden_layers']}." if fp8 else ""
   for name, tensor in tensors.items():
     if fp8 and (
       name.startswith(predictor)
@@ -142,11 +121,15 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     if config["model_type"] == "qwen3_next" and name.startswith("mtp."):
       continue
     size = math.prod(tensor.shape)
-    if name == "lm_head.weight":
-      if config["tie_word_embeddings"]:
+    if name in ("lm_head.weight", "lm_head.bias"):
+      if name == "lm_head.weight" and config["tie_word_embeddings"]:
         continue
       role = "output_head"
-    elif name in {"model.embed_tokens.weight", "backbone.embeddings.weight"}:
+    elif name in {
+      "model.embed_tokens.weight",
+      "backbone.embeddings.weight",
+      "transformer.word_embeddings.weight",
+    }:
       role = "embedding"
     elif (config["model_type"] == "lfm2_moe" and name.endswith(".feed_forward.expert_bias")) or (
       config["model_type"] == "dots1" and name.endswith(".mlp.gate.e_score_correction_bias")
@@ -187,7 +170,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       for path in (".shared_expert.", ".shared_expert_gate.", ".shared_experts.", ".shared_mlp.")
     ):
       role = "moe_shared"
-    elif "norm" in name:
+    elif "norm" in name or any(part in name for part in (".ln_attn.", ".ln_mlp.", ".ln_f.")):
       role = "norm"
     elif config["model_type"] == "zamba" and name.endswith(".linear.weight"):
       role = "other"
@@ -198,7 +181,15 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     ):
       role = "dense_ffn"
     elif any(
-      path in name for path in (".self_attn.", ".linear_attn.", ".mamba.", ".mixer.", ".conv.")
+      path in name
+      for path in (
+        ".self_attn.",
+        ".self_attention.",
+        ".linear_attn.",
+        ".mamba.",
+        ".mixer.",
+        ".conv.",
+      )
     ):
       role = "attention_or_ssm"
     else:

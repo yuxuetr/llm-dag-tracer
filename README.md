@@ -503,9 +503,10 @@ have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B, Falcon-40B and
 store both the embedding and the output table for one shared parameter.
 [Zamba 7B](calibration/verification.md#t422-results) stores the nine shared
 transformer tensors once for 13 calls. Each call has its own linear projection.
-For [29 expert, hybrid and recurrent releases](calibration/verification.md#t429-results),
-the replay also counts parameters by role directly from the archived
-shapes and checks the active total for one token with and without embeddings.
+For [65 releases](calibration/verification.md#t439-results) the replay
+counts parameters by role directly from archived shapes and checks the
+active total for one token with and without embeddings. These include
+36 dense releases and the three FP8 releases with index size conflicts.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
 with the declared BF16 dtype. Its [dtype comparison](calibration/verification.md#t408-results)
 groups all 272 tensors under `archive_mismatch.inventory.dtype_mismatches`.

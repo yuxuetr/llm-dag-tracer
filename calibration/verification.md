@@ -9279,3 +9279,33 @@ and generative cohort suites. Ruff and focused Pyright passed.
 The remaining 276 positions include all 84 schedules even where
 separate model and layer checks exist. The original reports and their
 null fields are unchanged.
+
+### T439 design
+
+The T433 archives contain 36 more dense releases across 13 families
+with matched inventories. Moving one parameter from the feed-forward
+role to attention passed the independent storage check on all 72
+graphs because these families returned early. Apply the existing
+recount to every reconciled layout. Account for Falcon's packed
+attention, norms and tied vocabulary and Phi's output bias. Compare
+both active totals and all roles. Keep the SmolLM dtype mismatch and
+three missing archives outside the recount. Retain all index conflicts.
+
+### T439 results
+
+All four new tests failed on the baseline. Falcon-40B omits the tie
+key. Its official embedding and output weights are the same object
+and both names have storage. The positive control uses that identity,
+as in the paired replay. Phi-1.5 has a distinct output bias. The
+recount includes it independently of whether the table is tied.
+
+Checked 36 more releases across 13 families in each environment.
+For every one of the 72 graphs, a one-element transfer between
+attention and dense FFN and two separate changes to active totals
+failed. Restoring the original values passed all 72. Replaying
+`tests/checkpoint_cohort.py` on T433 with `--paired` and `--graphs`
+reproduced the 115,295-byte layout audit exactly for each installation.
+The independent role and activity check now covers 65 of 69 original
+passes. That includes three FP8 index conflicts. One incompatible
+inventory and three unpaired releases remain outside. Both builds
+passed 110 header tests, Ruff and focused Pyright.

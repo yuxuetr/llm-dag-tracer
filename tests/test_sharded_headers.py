@@ -726,6 +726,44 @@ def test_granite_rename_scope(tmp_path, repo, expected, unique, inactive, active
   assert audit().shape_mismatches == [key]
 
 
+@pytest.mark.parametrize("repo", [DENSE, QWEN3, "microsoft/phi-1_5", "tiiuae/falcon-40b"])
+def test_dense_storage_roles(tmp_path, repo):
+  from checkpoint_cohort import _check_storage_counts
+
+  from llm_dag_tracer import trace_model
+
+  raw, path, lock = unpack_pair(tmp_path, repo)
+  spec = lock["header"]
+  if "shards" in spec:
+    tensors = read_indexed_safetensors(
+      path,
+      index_sha256=spec["sha256"],
+      shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+    ).tensors
+  else:
+    tensors, _ = read_local_safetensors_header(path, sha256=spec["sha256"])
+  config = json.loads(raw)
+  if "tie_word_embeddings" not in config:
+    model, _ = full_inventory(path, repo)
+    config["tie_word_embeddings"] = model.lm_head.weight is model.get_input_embeddings().weight
+  graph = trace_model(path.parent, seq_len=8, enrich=False)
+  _check_storage_counts(graph, config, tensors)
+  counts = graph.summary.param_breakdown
+  assert counts is not None
+  counts.attention_or_ssm -= 1
+  counts.dense_ffn += 1
+  with pytest.raises(ValueError, match="storage attention_or_ssm"):
+    _check_storage_counts(graph, config, tensors)
+  counts.attention_or_ssm += 1
+  counts.dense_ffn -= 1
+  for field in ("active_param_count_incl_embedding", "active_param_count_excl_embedding"):
+    value = getattr(graph.summary, field)
+    setattr(graph.summary, field, value + 1)
+    with pytest.raises(ValueError, match=field):
+      _check_storage_counts(graph, config, tensors)
+    setattr(graph.summary, field, value)
+
+
 def test_tied_dense_header_omits_only_the_output_alias(tmp_path):
   repo = DENSE
   _, index, lock = unpack_pair(tmp_path, repo)

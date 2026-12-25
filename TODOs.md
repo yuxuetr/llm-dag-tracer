@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P171–P173](#p171--verify-zamba-shared-storage) — **0/3 tasks complete** (T422–T424).
+[P171–P173](#p171--verify-zamba-shared-storage) — **1/3 tasks complete** (T422–T424).
 See the [design and acceptance checks](calibration/verification.md#p171p173-zamba-and-dots1-verification).
 
 [P168–P170](#p168--verify-mixtral-expert-storage) — **3/3 tasks complete** (T419–T421).
@@ -2060,9 +2060,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P171 — Verify Zamba shared storage
 
-**Progress** — **0/1 engine tasks complete** (T422). **P0**
+**Progress** — **1/1 engine tasks complete** (T422). **P0**
 
-- [ ] **T422** *(TODO)* T421. Verify Zamba's shared calls, private bridges and A_log storage against the pinned release and recount unique and active parameters.
+- [x] **T422** *(DONE)* T421. Verify Zamba's shared calls, private bridges and A_log storage against the pinned release and recount unique and active parameters. — Both builds matched 893 names to 784 tensors, verified 7,232,490,496 unique parameters and passed 18 focused tests. [T422](calibration/verification.md#t422-results).
 
 ## P172 — Verify the separate Dots1 release
 

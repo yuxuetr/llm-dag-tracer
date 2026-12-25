@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P177–P179](#p177--check-pinned-index-sizes) — **0/3 tasks complete** (T428–T430).
+[P177–P179](#p177--check-pinned-index-sizes) — **1/3 tasks complete** (T428–T430).
 See the [design and acceptance checks](calibration/verification.md#p177p179-deepseek-fp8-release-verification).
 
 [P174–P176](#p174--verify-qwen3-next-predictor-storage) — **3/3 tasks complete** (T425–T427).
@@ -2102,9 +2102,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P177 — Check pinned index sizes
 
-**Progress** — **0/1 engine tasks complete** (T428). **P0**
+**Progress** — **1/1 engine tasks complete** (T428). **P0**
 
-- [ ] **T428** *(TODO)* T427. Reject contradictory pinned index byte totals without losing tensor-level diagnostics.
+- [x] **T428** *(DONE)* T427. Reject contradictory pinned index byte totals without losing tensor-level diagnostics. — Both builds passed 299 tests. A one-byte index discrepancy blocks a match and retains the physical count. [T428](calibration/verification.md#t428-results).
 
 ## P178 — Verify DeepSeek FP8 releases
 

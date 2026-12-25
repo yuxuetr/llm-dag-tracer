@@ -9861,3 +9861,18 @@ matched every past and present state with `check_cache_step`. The
 temporary source environment lost its path files at midnight. Restored
 its local Python paths and checked the same 5.28.0.dev0 checkout
 at `810061e9e7a4` before repeating the checks.
+
+### T452 results
+
+Six new tests first failed per build. Both installations now pass
+310 verifier tests, Ruff and focused Pyright. For the three official
+batch-two controls from T451, the per-sequence slopes were 147,456
+(Qwen3), 8,192 (Falcon) and 614,400 (GPT-2) bytes per token.
+
+Using T450 captured configs and exported reports, all 48 originals
+passed native and strict replay. All 384 modified reports passed
+native validation but failed exactly one strict comparison per edit.
+There were 192 cache input, 144 output and 48 storage failures per
+installation. The separate 48 wrong-mask controls remained isolated.
+The combined Qwen3 reference passed 23 independent contradiction
+checks and 21 loss checks including null per-layer increments.

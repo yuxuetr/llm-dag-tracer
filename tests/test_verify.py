@@ -1475,8 +1475,8 @@ def test_declaration_replay_rejects_wrong_or_lost_field(pair):
 
   raw, doc = pair
   counts = check_declarations(raw, doc)
-  assert counts["mutations"] == counts["match"] == 19
-  assert counts["loss_mutations"] == 17
+  assert counts["mutations"] == counts["match"] == 20
+  assert counts["loss_mutations"] == 18
   assert counts["loss_ineligible"] == 2
   assert counts["unknown"] == 4
   doc["components"][0]["architecture"]["vocab_size"] += 1
@@ -1938,6 +1938,7 @@ def test_storage_mismatch_preserves_declarations_and_mode_overrides(pair, declar
   item = doc["components"][0]
   item["parameters"]["unique"] = 2
   item["traces"][0]["dtype"] = "float32"
+  item["traces"][0]["cache"]["total_bytes_per_token"] = 294912
   for tensor in item["traces"][0]["inputs"] + item["traces"][0]["outputs"]:
     if tensor["name"].startswith(("past_", "present_")):
       tensor["dtype"] = "float32"
@@ -2487,6 +2488,59 @@ def test_cache_port_replay_is_independent_of_reported_kind(pair, side, index, ed
   assert check()["failures"] == ["field:" + field]
 
 
+@pytest.mark.parametrize(
+  "key,bad",
+  [
+    ("cache_kind", "hybrid"),
+    ("per_layer_elems_per_token", [2047, 2049] + [2048] * 34),
+    ("total_elems_per_token", 73727),
+    ("total_bytes_per_token", 294912),
+    ("fixed_state_bytes", 1),
+  ],
+)
+def test_cache_storage_recounts_every_original_layer(pair, key, bad):
+  cfg, doc = pair
+  trace = doc["components"][0]["traces"][0]
+  cache = trace["cache"]
+
+  def check(strict=True):
+    result = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")
+    return verify.evaluate(result, strict=strict, fields=("vocab_size",))
+
+  assert check()["passed"]
+  trace["batch_size"] = 2
+  for tensor in trace["inputs"] + trace["outputs"]:
+    tensor["shape"][0] = 2
+  assert check()["passed"]
+  cache[key] = bad
+  assert check(False)["failures"] == ["field:cache_storage"]
+  assert fields(pair)["cache_storage"]["measurement"] == key
+  cache[key] = None
+  assert check(False)["passed"]
+  assert check()["failures"] == ["field:cache_storage"]
+  cache["fixed_state_bytes"] = 10
+  assert check(False)["failures"] == ["field:cache_storage"]
+  trace["cache"] = None
+  assert check(False)["passed"]
+  assert check()["failures"] == ["field:cache_storage"]
+
+
+def test_cache_storage_requires_independent_geometry(pair):
+  cfg, doc = pair
+  trace = doc["components"][0]["traces"][0]
+  del cfg["num_key_value_heads"]
+  assert fields(pair)["cache_storage"]["status"] == "unknown"
+  cfg["num_key_value_heads"] = 8
+  trace["dtype"] = "float32"
+  row = fields(pair)["cache_storage"]
+  assert row["status"] == "mismatch"
+  assert row["expected"]["total_bytes_per_token"] == 294912
+  trace["cache"]["total_bytes_per_token"] = 294912
+  assert fields(pair)["cache_storage"]["status"] == "match"
+  trace["dtype"] = None
+  assert fields(pair)["cache_storage"]["status"] == "unknown"
+
+
 def test_cache_port_layout_and_evidence(pair):
   _, doc = pair
   item = doc["components"][0]
@@ -2824,7 +2878,7 @@ def test_distinct_coverage(pair):
   planned = {result["model_id"], "not/run"}
   counts = verify.coverage([result], planned)
   assert counts["models"] == {"compared": 1, "planned": 2}
-  assert counts["fields"]["applicable"] == 24
+  assert counts["fields"]["applicable"] == 25
   assert counts["fields"]["compared"] < counts["fields"]["applicable"]
   assert counts["sources"] == {"config": 1, "pinned": 0, "captured": 0, "checkpoint": 0}
   result["rows"] *= 100

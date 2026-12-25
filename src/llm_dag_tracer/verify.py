@@ -34,6 +34,7 @@ from llm_dag_tracer.semantics import (
 )
 
 _T5_FAMILIES = ("t5", "mt5", "umt5", "longt5")
+_CACHE_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}
 
 # Read the source directly. A faulty export must not choose its own expected key.
 _DECLARATIONS = {
@@ -928,6 +929,20 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
     elif missing and (row["status"] == "match" or not owners and row["status"] == "mismatch"):
       row.update(status="unknown", reason="missing_decode_layout")
     rows.append(row)
+  # Slopes are per sequence and expand the original layers even in a folded graph.
+  rate = 2 * heads * width if heads and width else None
+  total = depth * rate if depth and rate else None
+  size = _CACHE_BYTES.get(dtype or "")
+  expected = {
+    "cache_kind": "standard_kv",
+    "per_layer_elems_per_token": [rate] * len(layers) if rate and len(layers) == depth else None,
+    "total_elems_per_token": total,
+    "total_bytes_per_token": total * size if total and size else None,
+    "fixed_state_bytes": 0,
+  }
+  origin = "derived:2*KV heads*head_dim per layer,num_hidden_layers,dtype_bytes"
+  row = _row(doc, "cache_storage", path + "/cache", trace.get("cache"), expected, origin, "cache")
+  rows.append(_cache_measurements(row))
   return rows
 
 
@@ -943,7 +958,7 @@ def _indexed_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
       widths.append(value)
   cache = trace.get("cache") or {}
   dtype = trace.get("dtype", "")
-  size = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}.get(dtype)
+  size = _CACHE_BYTES.get(dtype)
   width = sum(widths)
   expected = depth * width * size if depth and len(widths) == 3 and size else None
   row = _row(
@@ -1046,7 +1061,7 @@ def _whisper_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
   """Count self K/V per new token and cross K/V once per sequence over the full depth."""
   depth, width = cfg.get("decoder_layers"), cfg.get("d_model")
   positions = cfg.get("max_source_positions")
-  size = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}.get(trace.get("dtype", ""))
+  size = _CACHE_BYTES.get(trace.get("dtype", ""))
   growth = 2 * width * depth if width and depth else None
   layers = item.get("layers") or []
   folded = trace.get("folded")
@@ -1077,7 +1092,15 @@ def _whisper_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
       return dict(row, status="mismatch", reason="invalid_cache_owner", layer=i)
     if layer.get("type") is None or (folded and owner is None):
       missing = True
-  for key, want in expected.items():
+  return _cache_measurements(row, missing)
+
+
+def _cache_measurements(row: dict, missing: bool = False) -> dict:
+  """Compare each measurement so a missing value cannot hide a contradiction."""
+  if row["status"] not in ("match", "mismatch"):
+    return row
+  cache = row["observed"]
+  for key, want in row["expected"].items():
     got = cache.get(key)
     if got is None or want is None:
       missing = True
@@ -1085,7 +1108,7 @@ def _whisper_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
       return dict(row, status="mismatch", reason="wrong_cache_storage", measurement=key)
   if missing:
     return dict(row, status="unknown", reason="incomplete_cache")
-  return row
+  return dict(row, status="match", reason="exact")
 
 
 def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[dict]:
@@ -3882,6 +3905,7 @@ def evaluate(
         "indexed_cache",
         "cache_input",
         "cache_output",
+        "cache_storage",
         "prefill_input",
         "prefill_mask",
         "prefill_output",

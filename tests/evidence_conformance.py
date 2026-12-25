@@ -171,7 +171,7 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       if "decode" in modes:
         expected.update(("decode_input", "decode_mask", "decode_position", "decode_output"))
         if config["model_type"] == "qwen3":
-          expected.update(("cache_input", "cache_output"))
+          expected.update(("cache_input", "cache_output", "cache_storage"))
     rows = compare_config(config, doc, component["id"])
     declared = Counter(r["field"] for r in rows if r["expected"] is not None)
     assert declared == Counter(expected), (expected - declared.keys(), declared - Counter(expected))
@@ -184,9 +184,14 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       candidate = deepcopy(doc)
       item = candidate["components"][i]
       field = row["field"]
-      port = field.startswith(("prefill_", "decode_", "cache_"))
+      port = field.startswith(("prefill_", "decode_")) or field in ("cache_input", "cache_output")
       if port:
         causal_shape(item, field)[1] += 1
+      elif field == "cache_storage":
+        trace = next(t for t in item["traces"] if t["mode"] == "decode")
+        widths = trace["cache"]["per_layer_elems_per_token"]
+        widths[0] -= 1
+        widths[1] += 1
       elif field == "layer_types":
         item["layers"][0]["type"] = "wrong"
       elif field == "rope_scaling":
@@ -212,6 +217,10 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       path = row["pointer"]
       if port:
         causal_shape(item, field)[1] = -1
+      elif field == "cache_storage":
+        trace = next(t for t in item["traces"] if t["mode"] == "decode")
+        trace["cache"]["per_layer_elems_per_token"] = None
+        path += "/per_layer_elems_per_token"
       elif field == "layer_types":
         item["layers"][0]["type"] = None
         path += "/0/type"

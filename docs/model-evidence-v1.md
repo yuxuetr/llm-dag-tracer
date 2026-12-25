@@ -1021,6 +1021,13 @@ Falcon's single-head multi-query mode. A missing tensor or dynamic axis
 leaves the comparison unknown. A duplicate, wrong role, wrong dtype or
 contradictory static axis fails even exploratory replay.
 
+The separate `cache_storage` comparison checks `standard_kv`, zero
+fixed bytes, the ordered per-layer rates and both totals. Each original
+layer adds 2 × KV heads × head width elements per token per sequence.
+Multiply the sum by bytes per trace element, without multiplying by batch
+size or clipping to a sliding window. This rate describes unbounded
+growth before saturation. It cannot predict total device memory.
+
 For DeepSeek-V3.2 text reports that include decode, strict replay also
 requires `indexed_cache` to match. The check uses the original config,
 trace dtype, batch and sequence lengths, layer representatives and all

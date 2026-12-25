@@ -1174,14 +1174,10 @@ def test_hybrid_attention_owners(family, options, fold):
     verify.attention_geometry(model, graph)
 
 
-@pytest.mark.parametrize("mode", ["prefill", "decode"])
-def test_qwen3_next_gated_attention(mode):
-  import torch
-  from transformers import AutoModelForCausalLM, Qwen3NextConfig
+def qwen3_next_config(value_dim=16):
+  from transformers import Qwen3NextConfig
 
-  from llm_dag_tracer import trace_model, verify
-
-  cfg = Qwen3NextConfig(
+  return Qwen3NextConfig(
     hidden_size=64,
     intermediate_size=128,
     vocab_size=128,
@@ -1192,7 +1188,7 @@ def test_qwen3_next_gated_attention(mode):
     linear_num_key_heads=2,
     linear_num_value_heads=4,
     linear_key_head_dim=16,
-    linear_value_head_dim=16,
+    linear_value_head_dim=value_dim,
     num_experts=4,
     num_experts_per_tok=2,
     moe_intermediate_size=32,
@@ -1200,6 +1196,89 @@ def test_qwen3_next_gated_attention(mode):
     layer_types=["linear_attention", "full_attention"] * 2,
     attention_bias=True,
   )
+
+
+@pytest.mark.parametrize("fold", [True, False])
+def test_delta_state_paths(fold):
+  import torch
+  from test_semantics import assert_renumbering_preserves_paths, parent, reject_rewire
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = qwen3_next_config(8)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", batch_size=2, fold_layers=fold, cache_len=5, enrich=False)
+  key = "delta_state"
+  assert verify.recurrent_geometry(model, graph) == key
+  assert check_cache_step(model, graph)["layers"] == 4
+  assert_renumbering_preserves_paths(graph)
+  module = model.model.layers[2].linear_attn
+  module.layer_idx = 0
+  with pytest.raises(ValueError, match="layer 2.*owner"):
+    verify.recurrent_geometry(model, graph)
+  module.layer_idx = 2
+  owner = 0 if fold else 2
+  io = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+  state, saved = io[f"past_recurrent_{owner}"], io[f"present_recurrent_{owner}"]
+  assert state.outputs[0].shape == [2, 4, 16, 8]
+  state.outputs[0].shape[-2:] = [8, 16]
+  with pytest.raises(ValueError, match="past_recurrent"):
+    verify.recurrent_geometry(model, graph)
+  state.outputs[0].shape[-2:] = [16, 8]
+  local = [n for n in graph.nodes if n.namespace == f"model/layers.{owner}/linear_attn"]
+  qkvz, ba, qkv = [n for n in local if n.op == "aten.split_with_sizes.default"]
+
+  def reject(n, port, other, index=0):
+    reject_rewire(graph, key, n, port, other, index)
+
+  for split, outputs in ((qkvz, [1, 0, 3, 2]), (ba, [1, 0]), (qkv, [1, 0])):
+    for pos, replacement in enumerate(outputs):
+      branch = next(
+        n
+        for n in local
+        if n.inputs
+        and n.inputs[0].source_node_id == split.id
+        and n.inputs[0].source_output_index == pos
+      )
+      reject(branch, 0, split, replacement)
+  write = parent(graph, saved)
+  update = parent(graph, write, 1)
+  previous = parent(graph, update)
+  reject(saved, 0, state)
+  reject(write, 1, previous)
+  reject(update, 1, previous)
+  if not fold:
+    reject(saved, 0, parent(graph, io["present_recurrent_0"]))
+  sub = next(n for n in local if n.op == "aten.sub.Tensor")
+  read = next(n for n in local if n.op == "aten.copy_.default" and n.outputs[0].shape == [2, 4, 8])
+  reject(read, 1, parent(graph, sub, 1))
+  reject(sub, 1, parent(graph, sub))
+  for op in ("aten.neg.default", "aten.repeat_interleave.self_int"):
+    changed = next(n for n in local if n.op == op)
+    changed.op = "aten.abs.default"
+    assert check_paths(graph)[key] == "mismatch"
+    changed.op = op
+  for n in local:
+    if n.op == "aten.sum.dim_IntList" and n.attrs.get("arg_1") == "[-2]":
+      n.attrs["arg_1"] = "[-1]"
+      assert check_paths(graph)[key] == "mismatch"
+      n.attrs["arg_1"] = "[-2]"
+  assert check_paths(graph)[key] == "match"
+  graph.nodes.remove(read)
+  assert check_paths(graph)[key] == "unsupported"
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_qwen3_next_gated_attention(mode):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = qwen3_next_config()
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
@@ -2008,7 +2087,7 @@ def test_mamba_decode_has_constant_single_token_work(family, fold):
   assert short.summary.full_flops == long.summary.full_flops > 0
 
 
-@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "qwen2"])
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "qwen2", "qwen3_next"])
 def test_consecutive_decode_matches_full_prefix(family):
   import torch
   from transformers import AutoModelForCausalLM, Qwen2Config
@@ -2021,7 +2100,7 @@ def test_consecutive_decode_matches_full_prefix(family):
       for layer in cache.layers
       for tensor in (
         (layer.keys, layer.values)
-        if family == "qwen2"
+        if getattr(layer, "keys", None) is not None
         else (layer.conv_states[0], layer.recurrent_states[0])
       )
     ]
@@ -2036,6 +2115,8 @@ def test_consecutive_decode_matches_full_prefix(family):
       num_key_value_heads=2,
     )
     if family == "qwen2"
+    else qwen3_next_config(8)
+    if family == "qwen3_next"
     else mamba_config(family)
   )
   with torch.random.fork_rng(devices=[]), torch.no_grad():
@@ -2047,7 +2128,9 @@ def test_consecutive_decode_matches_full_prefix(family):
     for past in range(5, 8):
       prefix = ids[:, : past + 1]
       token = prefix[:, -1:]
-      slots, _, _, _ = _build_decode_cache_plan(model, cfg, 2, 2, past, torch.float32)
+      slots, _, _, _ = _build_decode_cache_plan(
+        model, cfg, cfg.num_hidden_layers, 2, past, torch.float32
+      )
       wrapper = DecodeWrapper(model, cfg, slots, past)
       inputs = token, torch.ones_like(prefix), torch.full_like(token, past)
       before = [t.clone() for t in history]

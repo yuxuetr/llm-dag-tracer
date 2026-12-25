@@ -6953,3 +6953,28 @@ focused Pyright. The shared window check also passed the five T390
 replays and their negative controls. These are explicit reference
 decode paths with separate full-depth shape checks. No fused kernel or
 prefill update is scored.
+
+### T392 results
+
+The T391 checks left the recurrent part of Qwen3 Next unscored. The
+two new folded and unfolded controls failed on both installations.
+An additional sign mutation passed a dependency-only check. Verify the
+negative exponential and the per-head softplus term explicitly. Check
+the Q/K replication factor, value correction, both key-axis reductions
+and the selected write into the same output buffer consumed by the
+gated norm. Verify the full model and `delta_state` together using
+`check_cache_step` on the T389 Qwen3-Next-80B-A3B-Instruct graph.
+
+One decode representative covers 36 original linear layers. Both builds
+rejected 14 same-shape substitutions per graph (eight split ports, two
+stale states, dropped drive, retained-only write, memory and readout),
+two reduction axis changes and three omissions. The public head widths
+are both 128. The two-sequence test deliberately uses a rectangular
+16 by 8 matrix, swaps its axes, and changes a folded owner's index.
+On a seeded CPU model three successive steps matched full-prefix and
+native incremental logits, all updated states and unchanged input
+tensors. Swapped histories changed the output.
+
+Both T389 environments passed 179 targeted tests, Ruff, focused
+Pyright and all four T391 public controls. No claim is made about
+the chunked prefill or fused accelerator path.

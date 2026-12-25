@@ -620,6 +620,141 @@ class _Paths:
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
       return None
 
+  def delta_state(self, i: int) -> bool | None:
+    """Follow the explicit one-token Gated DeltaNet recurrence and readout buffer."""
+    prefix = f"model.layers.{i}.linear_attn."
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
+    source, unique = self.source, self.unique
+    try:
+      state = self.slot("input", f"past_recurrent_{i}")
+      save = source(self.slot("output", f"present_recurrent_{i}"))
+      step = self.conv_step(i, local, prefix + "conv1d.weight")
+      if not step or save.op != "aten.copy_.default" or save not in local:
+        return False
+      join, last = step
+      qkvz, ba, qkv = (
+        unique(
+          n for n in local if n.op == "aten.split_with_sizes.default" and len(n.outputs) == count
+        )
+        for count in (4, 2, 3)
+      )
+      project = self.by_weight[prefix + "in_proj_qkvz.weight"]
+      gates = self.by_weight[prefix + "in_proj_ba.weight"]
+      norm = self.by_weight[f"model.layers.{i}.input_layernorm.weight"]
+      concat = source(source(join, 1))
+      batch, heads, k, v = state.outputs[0].shape
+      keys = qkvz.outputs[0].shape[2]
+      ratio, remainder = divmod(heads, keys)
+      if (
+        remainder
+        or not ratio
+        or source(source(qkvz)) != project
+        or source(source(ba)) != gates
+        or source(project) != source(gates)
+        or norm.id not in self.ancestors(project, {norm.id})
+        or concat.op != "aten.cat.default"
+        or [self.ports(n, qkvz) for n in self.parents(concat)] != [{0}, {1}, {2}]
+        or last.id not in self.ancestors(qkv, {last.id})
+      ):
+        return False
+      for split, dims, widths, axis in (
+        (qkvz, [batch, 1, keys], [k, k, v * ratio, v * ratio], "3"),
+        (ba, [batch, 1, keys], [ratio, ratio], "3"),
+        (qkv, [batch, 1], [keys * k, keys * k, heads * v], "-1"),
+      ):
+        if split.attrs != {"arg_1": str(widths), "arg_2": axis} or [
+          t.shape for t in split.outputs
+        ] != [[*dims, w] for w in widths]:
+          return False
+
+      previous, update = source(save), source(save, 1)
+      if (
+        previous.op != "aten.to.device"
+        or source(previous) != state
+        or update.op != "aten.add.Tensor"
+      ):
+        return False
+      retained, outer = source(update), source(update, 1)
+      if (
+        retained.op != "aten.mul.Tensor"
+        or source(retained) != previous
+        or outer.op != "aten.mul.Tensor"
+      ):
+        return False
+      decay = source(source(source(retained, 1)))
+      rate = unique(n for n in local if n.op == "aten.softplus.default")
+      beta = unique(n for n in local if n.op == "aten.sigmoid.default")
+      key, delta = source(source(outer)), source(source(outer, 1))
+      if delta.op != "aten.mul.Tensor" or source(delta).op != "aten.sub.Tensor":
+        return False
+      value, memory = source(source(delta)), source(source(delta), 1)
+      # The returned attention buffer aliases the selected destination of copy_.
+      write = unique(
+        n for n in local if n.op == "aten.copy_.default" and source(n).op == "aten.select.int"
+      )
+      buffer, read = source(source(write)), source(write, 1)
+      out = self.by_weight[prefix + "out_proj.weight"]
+      gate = unique(
+        n
+        for n in self.nodes.values()
+        if n.namespace.replace("/", ".") == prefix + "norm" and n.op == "aten.silu.default"
+      )
+      for reduced, matrix in ((memory, retained), (read, update)):
+        if reduced.op != "aten.sum.dim_IntList" or reduced.attrs.get("arg_1") != "[-2]":
+          return False
+        product = source(reduced)
+        if (
+          product.op != "aten.mul.Tensor"
+          or source(product) != matrix
+          or source(product, 1).attrs.get("arg_1") != "-1"
+        ):
+          return False
+      query = source(source(source(read), 1))
+      for vector in (query, key):
+        repeats = [
+          self.nodes[j]
+          for j in self.ancestors(vector, {qkv.id})
+          if self.nodes[j].op == "aten.repeat_interleave.self_int"
+        ]
+        if ratio > 1 and (
+          len(repeats) != 1 or repeats[0].attrs != {"arg_1": str(ratio), "arg_2": "2"}
+        ):
+          return False
+        if ratio == 1 and repeats:
+          return False
+      # Per-head log decay is -exp(A_log) * softplus(a + dt_bias).
+      log_decay = source(source(source(source(decay))))
+      if log_decay.op != "aten.mul.Tensor" or source(log_decay, 1) != rate:
+        return False
+      negative = source(log_decay)
+      return (
+        decay.op == "aten.exp.default"
+        and negative.op == "aten.neg.default"
+        and source(negative).op == "aten.exp.default"
+        and source(source(negative)) == self.by_weight[prefix + "A_log"]
+        and source(rate).op == "aten.add.Tensor"
+        and source(rate) == self.by_weight[prefix + "dt_bias"]
+        and self.ports(rate, ba) == {1}
+        and self.ports(beta, ba) == {0}
+        and beta.id in self.ancestors(source(delta, 1), {ba.id})
+        and source(outer).attrs.get("arg_1") == "-1"
+        and source(outer, 1).attrs.get("arg_1") == "-2"
+        and source(source(source(memory), 1)) == key
+        and self.ports(key, qkv) == {1}
+        and self.ports(query, qkv) == {0}
+        and self.ports(value, qkv) == {2}
+        and source(query).op == "aten.div.Tensor"
+        and source(query).attrs.get("arg_1") == str(k**0.5)
+        and buffer.op == "aten.zeros_like.default"
+        and source(buffer) == source(value)
+        and source(write).attrs == {"arg_1": "2", "arg_2": "0"}
+        and self.ports(gate, qkvz) == {3}
+        and {gate.id, buffer.id} <= self.ancestors(out, {qkv.id, buffer.id})
+        and out.id in self.ancestors(self.slot("output", "logits"), {out.id})
+      )
+    except (KeyError, IndexError, ValueError, ZeroDivisionError):
+      return None
+
   def mla(self, prefix: str, decode: bool) -> bool | None:
     try:
       projection, norm, expansion = [
@@ -1350,6 +1485,13 @@ def check_paths(
       paths.grouped_state(m.traced_layer_idx)
       for m in graph.layer_folding.mappings
       if family in ("bamba", "granitemoehybrid", "nemotron_h")
+      and graph.trace.mode == "decode"
+      and m.archetype.startswith("linear_attention|")
+    ),
+    "delta_state": _status(
+      paths.delta_state(m.traced_layer_idx)
+      for m in graph.layer_folding.mappings
+      if family == "qwen3_next"
       and graph.trace.mode == "decode"
       and m.archetype.startswith("linear_attention|")
     ),

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P153–P155](#p153--check-the-openelm-decoder-path) — **2/3 tasks complete** (T404–T406).
+[P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
 See the [design and acceptance checks](calibration/verification.md#p153p155-decoder-paths-and-single-file-checkpoints).
 
 [P135–P152](#p135--correct-recurrent-decode) — **18/18 tasks complete** (T386–T403).
@@ -1952,9 +1952,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P155 — Reconcile paired releases
 
-**Progress** — **0/1 engine tasks complete** (T406). **P1**
+**Progress** — **1/1 engine tasks complete** (T406). **P1**
 
-- [ ] **T406** *(TODO)* T405. Reconcile paired archives against both original graph modes and T403 captures. Check previous results, reader compatibility, coverage and exclusions on both builds.
+- [x] **T406** *(DONE)* T405. Reconcile paired archives against both original graph modes and T403 captures. Check previous results, reader compatibility, coverage and exclusions on both builds. — Both builds matched 21/69 inventories with one dtype mismatch and 47 unpaired. Each passed 495 tests and both readers accepted 23 reports. [T406](calibration/verification.md#t406-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -1189,7 +1189,8 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
         assert native["failures"] == ["checkpoint:complete"]
         assert set(result["traces"].values()) == {"unverified_layout"}
         cfg = json.loads(raw)
-        banks = 2 * (cfg["num_hidden_layers"] - cfg.get("first_k_dense_replace", 0))
+        dense = cfg.get("first_k_dense_replace", cfg.get("num_dense_layers", 0))
+        banks = 2 * (cfg["num_hidden_layers"] - dense)
         assert all(t["weights"]["coverage"]["unverified_layout"] == banks for t in item["traces"])
       else:
         assert native["passed"], native["failures"]

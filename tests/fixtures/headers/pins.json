@@ -1037,5 +1037,15 @@
       "model-00002-of-00003.safetensors": "c706319e89da08f7f9da533cfe4815b143105f431103926f0e9bbd2f0e43dd35",
       "model-00003-of-00003.safetensors": "ff4cdc437da412bfc099adeedd6a12017ceec674453e7ba66a98b9d0757674c7"
     }
+  },
+  "LiquidAI/LFM2-8B-A1B": {
+    "revision": "7ed1404fdf502a5446c1b67d4fe1533158d6f2ad",
+    "sha256": "7793fd9fe5355a7b24c7fd8c4cc74cf547dc5643f145bbd91c3bfa0834d5171e",
+    "shards": {
+      "model-00001-of-00004.safetensors": "91cdf391cc50c23c45b4d4bcd1aa3278c34ea66fa497313f4fcb5e122cebd108",
+      "model-00002-of-00004.safetensors": "3078498c5f83253a4fef18c1a4df6123b86efc65161ac4c6e16372412eef386e",
+      "model-00003-of-00004.safetensors": "4d41cb6098b86fb181c6506bbcc3490f35aaf41dbf81b81160e5dc1a2c5a0861",
+      "model-00004-of-00004.safetensors": "571fefabb2dab7f9a8d4674f92861348b707b28f7dfb201d2bf2aae9a3a1b44c"
+    }
   }
 }

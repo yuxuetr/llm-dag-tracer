@@ -8049,3 +8049,25 @@ expert triplets per layer. Wrong expert widths, dense exceptions, top-k
 changes, a moved router parameter, an altered or omitted final expert
 and a last-shard revision change were detected. Both builds passed 377
 header, checkpoint and verifier tests, focused Pyright and Ruff.
+
+### T416 results
+
+Both builds replayed LFM2-8B-A1B in both modes. The full model has
+8,339,929,856 unique parameters. The four archived headers include
+2,302 tensors and 16,679,862,528 bytes. The input and output tables
+share one object with only the input stored. The two dense layers
+precede 44 packed banks backed by 2,112 matrices. Four of 32 experts
+per routed layer yield 1,557,740,288 active parameters including
+embeddings and 1,423,522,560 without.
+
+The [official router](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/lfm2_moe/modeling_lfm2_moe.py#L196-L214)
+uses a persistent correction on each routed layer. The 704 FP32
+elements account for 2,816 bytes outside parameter storage. The
+non-persistent rotary buffers remain outside the inventory. Counting
+even the last bias as a parameter added 32 to the independent count
+and failed reconciliation. Tests also rejected a swapped w2 projection,
+a changed dense prefix, a missing or misplaced bias, a wrong dtype and
+incorrect graph buffer roles or totals. The original layout reconciliation
+failed both new cases. Each installation passed 416 tests covering
+headers, the checkpoint cohort, verification and PhiMoE. Focused Pyright
+and Ruff passed.

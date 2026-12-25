@@ -32,6 +32,7 @@ CODER_LARGE = "Qwen/Qwen3-Coder-480B-A35B-Instruct"
 V2 = "deepseek-ai/DeepSeek-V2"
 QWEN15 = "Qwen/Qwen1.5-MoE-A2.7B"
 OLMOE = "allenai/OLMoE-1B-7B-0924"
+LFM_MOE = "LiquidAI/LFM2-8B-A1B"
 INDEXED = (
   "HuggingFaceTB/SmolLM3-3B",
   "Qwen/Qwen2-7B",
@@ -80,7 +81,7 @@ SINGLE = (
 )
 QWEN_MOE = (QWEN, CODER, QWEN_LARGE, CODER_LARGE)
 DEEPSEEK_MLA = (MLA, V2)
-STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE)
+STACKED = (*QWEN_MOE, *DEEPSEEK_MLA, QWEN15, OLMOE, LFM_MOE)
 PAIRED = (*STACKED, BAMBA, DENSE, GRANITE, FALCON, NEMOTRON, *SINGLE, *INDEXED)
 
 # Both names have storage even though the official model ties the two objects.
@@ -233,6 +234,12 @@ def unpack_pair(directory: Path, repo: str) -> tuple[bytes, Path, dict]:
   }
   if repo in STORED_TWICE:
     lock["header"]["aliases"] = {"lm_head.weight": STORED_TWICE[repo]}
+  if repo == LFM_MOE:
+    cfg = json.loads(raw)
+    lock["header"]["buffers"] = [
+      f"model.layers.{i}.feed_forward.expert_bias"
+      for i in range(cfg["num_dense_layers"], cfg["num_hidden_layers"])
+    ]
   if repo in SINGLE or repo == SMOL:
     assert set(header) == {"revision", "sha256", "file_size"}
     assert {p.name for p in root.iterdir()} == {"config.json", "model.safetensors"}
@@ -287,13 +294,20 @@ def full_inventory(index: Path, repo: str):
     }
   if repo in QWEN_MOE:
     return model, verify.qwen3_moe_inventory(model)
-  if repo in (QWEN15, OLMOE):
+  if repo in (QWEN15, OLMOE, LFM_MOE):
     assert cfg.architectures == [type(model).__name__]
     assert len(model.model.layers) == cfg.num_hidden_layers
     width = cfg.intermediate_size if repo == OLMOE else cfg.moe_intermediate_size
-    return model, verify._unpack_experts(
-      model, cfg.num_experts, width, ("gate_proj", "up_proj", "down_proj")
-    )
+    parts = ("w1", "w3", "w2") if repo == LFM_MOE else ("gate_proj", "up_proj", "down_proj")
+    tensors = verify._unpack_experts(model, cfg.num_experts, width, parts)
+    if repo == LFM_MOE:
+      state = model.state_dict(keep_vars=True)
+      for name, buf in model.named_buffers():
+        if name in state:
+          assert state[name] is buf and buf.is_meta and buf.dtype == torch.float32
+          assert name.endswith(".feed_forward.expert_bias") and name not in tensors
+          tensors[name] = [list(buf.shape), "float32"]
+    return model, tensors
   if repo in DEEPSEEK_MLA:
     assert type(model).__name__ == "DeepseekV2ForCausalLM" and cfg.dtype == torch.bfloat16
     tensors = verify._unpack_experts(
@@ -599,6 +613,7 @@ def test_paired_ocr_interfaces(tmp_path):
   [
     (QWEN15, 24, 60, 1408, 4, 2_689_173_504),
     (OLMOE, 16, 64, 1024, 8, 1_282_017_280),
+    (LFM_MOE, 22, 32, 1792, 4, 1_557_740_288),
   ],
 )
 def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, active):
@@ -609,6 +624,7 @@ def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, acti
   raw, index, lock = unpack_pair(tmp_path, repo)
   cfg = json.loads(raw)
   model, lock["header"]["tensors"] = full_inventory(index, repo)
+  cfg.setdefault("tie_word_embeddings", model.config.tie_word_embeddings)
   inventory = verify._pinned_inventory(index, lock, "text")
   archive = read_indexed_safetensors(index)
   graph = trace_model(index.parent, seq_len=8)
@@ -626,7 +642,7 @@ def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, acti
   )
   counts = graph.summary.param_breakdown
   assert counts and counts.moe_shared == (layers * (3 * 5632 + 1) * 2048 if repo == QWEN15 else 0)
-  key = "moe_intermediate_size" if repo == QWEN15 else "intermediate_size"
+  key = "intermediate_size" if repo == OLMOE else "moe_intermediate_size"
   with pytest.raises(ValueError, match="expert"):
     reconcile_layout(graph, {**cfg, key: width + 1}, archive, coverage, inventory)
   if repo == QWEN15:
@@ -638,6 +654,64 @@ def test_release_expert_counts(tmp_path, repo, layers, experts, width, top, acti
   counts.moe_shared += 1
   with pytest.raises(ValueError, match="storage (router|moe_shared)"):
     reconcile_layout(graph, cfg, archive, coverage, inventory)
+
+
+def test_lfm2_expert_bias_is_persistent_storage(tmp_path):
+  from dataclasses import replace
+
+  from checkpoint_cohort import reconcile_layout
+
+  from llm_dag_tracer import trace_model
+
+  raw, index, lock = unpack_pair(tmp_path, LFM_MOE)
+  cfg = json.loads(raw)
+  model, tensors = full_inventory(index, LFM_MOE)
+  cfg["tie_word_embeddings"] = model.config.tie_word_embeddings
+  assert model.get_input_embeddings().weight is model.lm_head.weight
+  spec = lock["header"]
+  spec["tensors"] = tensors
+  inventory = verify._pinned_inventory(index, lock, "text")
+  assert inventory["shards"] == 4 and inventory["matched"] == 2302
+  assert inventory["buffer_bytes"] == 22 * 32 * 4
+  assert inventory["unique_params"] == 8_339_929_856
+  assert inventory["storage_bytes"] == 2 * inventory["unique_params"] + inventory["buffer_bytes"]
+  archive = read_indexed_safetensors(index)
+  graph = trace_model(index.parent, seq_len=8)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  assert reconcile_layout(graph, cfg, archive, coverage, inventory)["layers"] == 22
+  for change in ({"num_dense_layers": 1}, {"use_expert_bias": False}):
+    with pytest.raises(ValueError, match="expert"):
+      verify.stacked_expert_layout(graph, {**cfg, **change}, archive.tensors)
+  matrix = "model.layers.23.feed_forward.experts.31.w2.weight"
+  swapped = dict(archive.tensors)
+  swapped[matrix] = swapped[matrix.replace("w2", "w3")]
+  with pytest.raises(ValueError, match="31.w2.weight"):
+    verify.stacked_expert_layout(graph, cfg, swapped)
+  last = "model.layers.23.feed_forward.expert_bias"
+  bad = dict(archive.tensors)
+  bias = bad.pop(last)
+  with pytest.raises(ValueError, match="expert_bias"):
+    verify.stacked_expert_layout(graph, cfg, bad)
+  bad[last] = replace(bias, dtype="bfloat16")
+  with pytest.raises(ValueError, match="expert_bias"):
+    verify.stacked_expert_layout(graph, cfg, bad)
+  bad[last] = bad["model.layers.1.feed_forward.expert_bias"] = bias
+  with pytest.raises(ValueError, match="unexpected expert_bias"):
+    verify.stacked_expert_layout(graph, cfg, bad)
+  spec["buffers"].remove(last)
+  miscounted = verify._pinned_inventory(index, lock, "text")
+  assert miscounted["unique_params"] == inventory["unique_params"] + 32
+  with pytest.raises(ValueError, match="buffer"):
+    reconcile_layout(graph, cfg, archive, coverage, miscounted)
+  assert graph.summary.buffers
+  graph.summary.buffers.persistent_elements -= 32
+  with pytest.raises(ValueError, match="buffer"):
+    verify.stacked_expert_layout(graph, cfg, archive.tensors)
+  graph.summary.buffers.persistent_elements += 32
+  next(w for w in graph.weights if w.fqn.endswith("expert_bias")).kind = "param"
+  with pytest.raises(ValueError, match="expert_bias"):
+    verify.stacked_expert_layout(graph, cfg, archive.tensors)
 
 
 @pytest.fixture(scope="module")

@@ -115,6 +115,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     "granitemoehybrid",
     "nemotron_h",
     "lfm2",
+    "lfm2_moe",
     "mamba",
     "falcon_mamba",
   }:
@@ -130,7 +131,9 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       role = "output_head"
     elif name in {"model.embed_tokens.weight", "backbone.embeddings.weight"}:
       role = "embedding"
-    elif ".mlp.experts." in name:
+    elif name.endswith(".feed_forward.expert_bias") and config["model_type"] == "lfm2_moe":
+      continue
+    elif ".mlp.experts." in name or ".feed_forward.experts." in name:
       if (
         type(top) is not int
         or top != graph.model.num_experts_per_tok
@@ -141,7 +144,7 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
       if int(name.split(".experts.")[1].split(".")[0]) >= top:
         inactive += size
       role = "moe_routed"
-    elif name.endswith(".mlp.gate.weight"):
+    elif name.endswith((".mlp.gate.weight", ".feed_forward.gate.weight")):
       role = "router"
     elif any(
       path in name
@@ -206,13 +209,16 @@ def reconcile_layout(
       raise ValueError("incomplete geometry for mismatched inventory")
     return {}
   converted = {}
-  if config["model_type"] in ("qwen2_moe", "olmoe", "qwen3_moe", "deepseek_v2"):
+  if config["model_type"] in ("qwen2_moe", "olmoe", "qwen3_moe", "deepseek_v2", "lfm2_moe"):
     converted = verify.stacked_expert_layout(graph, config, archive.tensors)
+  if converted.get("buffer_bytes", 0) != inventory.get("buffer_bytes", 0):
+    raise ValueError("stored buffers disagree with the full inventory")
   direct_bytes = sum(v.nbytes for k, v in archive.tensors.items() if ".experts." not in k)
   if (
     coverage["unverified_layout"] != converted.get("banks", 0)
     or coverage["verified"] + converted.get("banks", 0) != coverage["expected"]
-    or coverage["verified"] - omitted + converted.get("matrices", 0) != inventory["matched"]
+    or coverage["verified"] - omitted + converted.get("matrices", 0) + converted.get("buffers", 0)
+    != inventory["matched"]
     or coverage["verified_params"] + converted.get("elements", 0) != inventory["unique_params"]
     or direct_bytes + converted.get("storage_bytes", 0) != inventory["storage_bytes"]
   ):

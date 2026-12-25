@@ -2060,6 +2060,45 @@ def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
     return _expert_layout(graph, config, tensors, "Qwen2MoeForCausalLM", "num_experts", 0)
   if family == "olmoe":
     return _expert_layout(graph, config, tensors, "OlmoeForCausalLM", "num_experts", 0)
+  if family == "lfm2_moe":
+    dense = config.get("num_dense_layers")
+    if (
+      type(dense) is not int
+      or not 0 <= dense < graph.layer_folding.original_num_layers
+      or config.get("use_expert_bias") is not True
+    ):
+      raise ValueError("expected an LFM2 routed suffix with expert_bias")
+    layout = _expert_layout(graph, config, tensors, "Lfm2MoeForCausalLM", "num_experts", dense)
+    # Routing corrections persist in the checkpoint but are not trainable matrices.
+    n = config["num_experts"]
+    elements = n * layout["layers"]
+    stats = graph.summary.buffers
+    if stats is None or (stats.persistent_elements, stats.persistent_bytes) != (
+      elements,
+      4 * elements,
+    ):
+      raise ValueError("wrong LFM2 persistent buffer totals")
+    biases = [w for w in graph.weights if w.fqn.endswith(".expert_bias")]
+    expected = {
+      f"model.layers.{g.traced_layer_idx}.feed_forward.expert_bias"
+      for g in graph.layer_folding.mappings
+      if g.archetype.endswith("|moe")
+    }
+    if len(biases) != len(expected) or {w.fqn for w in biases} != expected:
+      raise ValueError("wrong LFM2 expert_bias representatives")
+    for w in biases:
+      if (w.kind, w.shape, w.dtype, w.numel, w.bytes) != ("buffer", [n], "float32", n, 4 * n):
+        raise ValueError(f"invalid buffer {w.fqn}")
+    stored = {k for k in tensors if k.endswith(".expert_bias")}
+    for i in range(dense, config["num_hidden_layers"]):
+      key = f"model.layers.{i}.feed_forward.expert_bias"
+      t = tensors.get(key)
+      if t is None or (t.shape, t.dtype, t.nbytes) != ([n], "float32", 4 * n):
+        raise ValueError(f"missing or incompatible buffer {key}")
+      stored.remove(key)
+    if stored:
+      raise ValueError(f"unexpected expert_bias {min(stored)}")
+    return dict(layout, buffers=layout["layers"], buffer_bytes=4 * elements)
   raise ValueError(f"unsupported expert layout for {family}")
 
 
@@ -2126,11 +2165,15 @@ def _expert_layout(
   remaining = {k for k in tensors if ".experts." in k}
   matrices = len(remaining)
   elements = size = 0
+  if model.model_type == "lfm2_moe":
+    module, gate_up, down = "feed_forward", ("w1", "w3"), "w2"
+  else:
+    module, gate_up, down = "mlp", ("gate_proj", "up_proj"), "down_proj"
   for group in groups:
-    stem = f"model.layers.{group.traced_layer_idx}.mlp.experts"
+    stem = f"model.layers.{group.traced_layer_idx}.{module}.experts"
     for bank, parts, shape in (
-      ("gate_up_proj", ("gate_proj", "up_proj"), [width, h]),
-      ("down_proj", ("down_proj",), [h, width]),
+      ("gate_up_proj", gate_up, [width, h]),
+      ("down_proj", (down,), [h, width]),
     ):
       name = f"{stem}.{bank}"
       weight = by_name.get(name)
@@ -2151,7 +2194,7 @@ def _expert_layout(
         elements += weight.numel
         for expert in range(n):
           for part in parts:
-            key = f"model.layers.{layer}.mlp.experts.{expert}.{part}.weight"
+            key = f"model.layers.{layer}.{module}.experts.{expert}.{part}.weight"
             t = tensors.get(key)
             if t is None or t.shape != shape or t.dtype != storage or t.nbytes != span:
               raise ValueError(f"missing or incompatible matrix {key}")
@@ -2229,7 +2272,7 @@ def _unpack_experts(
     if not p.is_meta:
       raise ValueError("expected meta parameters")
     dtype = str(p.dtype).removeprefix("torch.")
-    if ".mlp.experts." not in key:
+    if ".mlp.experts." not in key and ".feed_forward.experts." not in key:
       result[key] = [list(p.shape), dtype]
       continue
     prefix, kind = key.rsplit(".", 1)

@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P180–P182](#p180--verify-indexed-token-selection) — **0/3 tasks complete** (T431–T433).
+See the [design and acceptance checks](calibration/verification.md#p180p182-indexed-attention-masks-and-compaction).
+
 [P177–P179](#p177--check-pinned-index-sizes) — **3/3 tasks complete** (T428–T430).
 See the [design and acceptance checks](calibration/verification.md#p177p179-deepseek-fp8-release-verification).
 
@@ -2117,6 +2120,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T430). **P1**
 
 - [x] **T430** *(DONE)* T429. Recount release storage independently and compare both builds and both readers with T427. — Each build passed 1,523 tests and nine generation checks. Both readers validated 169 reports per build. Archives reached 66/69 with 62 matches and four discrepancies. [T430](calibration/verification.md#t430-results).
+
+## P180 — Verify indexed token selection
+
+**Progress** — **0/1 engine tasks complete** (T431). **P0**
+
+- [ ] **T431** *(TODO)* T430. Bind DeepSeek-V3.2 causal selection and padded rank lookup to the physical SDPA mask in both implementations.
+
+## P181 — Verify key compaction
+
+**Progress** — **0/1 engine tasks complete** (T432). **P0**
+
+- [ ] **T432** *(TODO)* T431. Check binary mask compaction paths and report conditional scatter additions separately from known work.
+
+## P182 — Replay indexed masks and work
+
+**Progress** — **0/1 engine tasks complete** (T433). **P1**
+
+- [ ] **T433** *(TODO)* T432. Compare independent CPU masks and replay both builds and readers against T430.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

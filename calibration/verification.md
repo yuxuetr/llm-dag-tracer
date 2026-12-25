@@ -8952,3 +8952,51 @@ passed rustfmt, the wasm32 check, three Clippy configurations, 91
 CLI-feature tests, 48 pure Rust tests and two reader example tests.
 These were local CPU and meta runs. Hosted CI, accelerators, remote
 model code and published weights were outside the run.
+
+## P180–P182 Indexed attention masks and compaction
+
+At `c58f020` both T430 installations accepted four separate edits to
+a two-layer DeepSeek-V3.2 export in prefill (six tokens) and decode
+(five cached tokens). Left rank lookup, smallest-first top-k, clamping
+the first slot to one and testing validity against one all returned
+`mla`. Operand ancestry alone cannot establish the selected positions.
+The same paths contain four of the five floating scatter gaps. Qwen4
+MoE contributes the fifth. Both builds still have the [T410 blockers](#t410-results).
+Keep original task identities and strict criteria intact.
+
+### T431 design
+
+Check the released rank convention against both installed Transformers
+implementations. Follow the edges from SDPA through the Boolean selection
+mask to the exact top-k index and value ports, masked scores, padding,
+right-sided search and boundary adjustment. Verify the causal and padding
+limits use the same cumulative counts as the rank lookup. For counts
+`[0,0,1,2,2,3]` the physical columns for ranks zero and two must be
+one and four. An unavailable rank must not make column zero visible.
+Check both the integer scatter-add with validity flags and the Boolean
+scatter with a discarded column. Exercise budgets above and below the
+key count, a second batch row and single changes to ports and literals.
+
+### T432 design
+
+Verify that the two-dimensional mask feeds padded cumulative counts
+and that the fresh scatter destination, relative slots, valid-token
+filter and key source agree. Bind the DeepSeek compaction to scoring
+and selection. Check the grouped Qwen4 prefill form separately.
+For binary input each increment is zero or one, so subtracting the
+previous prefix and one, then clamping at zero, gives a slot below
+the query length. The grouped form can retain up to one group minus
+one more slots. Validate the destination capacity and use the source
+element count including zero writes. Show this conditional count only
+on proven paths in the optional operator diagnostic. Leave the actual
+mask values unknown and the unconditional FLOP totals untouched.
+Reject wrong offsets, nonzero padding, missing evidence and state writes.
+
+### T433 design
+
+Use CPU inputs to check physical selections, repeated slots, padding
+and bounds independently against the official helpers. Include a
+nonbinary counterexample. Replay both installations against the T430
+graphs and reports, compare both readers and review warning identities.
+Record conditional and unconditional results separately. No changes to
+GraphIR, Model Evidence, native support or the downstream consumer.

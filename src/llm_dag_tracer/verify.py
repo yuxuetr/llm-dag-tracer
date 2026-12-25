@@ -1063,6 +1063,8 @@ def bind_layer_rows(doc: dict, graphs: list[GraphIR]) -> None:
     trace = graph.trace
     if profiles[trace.mode].get("folded") is not folding.folded:
       raise ValueError(f"wrong {trace.mode} folded flag")
+    if profiles[trace.mode].get("dtype") != model.dtype:
+      raise ValueError(f"wrong {trace.mode} dtype")
     for key in ("batch_size", "seq_len", "cache_len"):
       actual = profiles[trace.mode].get(key)
       if type(actual) is not int or actual != getattr(trace, key):
@@ -1092,6 +1094,70 @@ def bind_layer_rows(doc: dict, graphs: list[GraphIR]) -> None:
           raise ValueError(f"layer {i}: wrong {key}, expected {value}, observed {actual}")
   if len(seen) != len(rows):
     raise ValueError("incomplete layer mapping")
+
+
+def _parameter_layout(model, graph: GraphIR, stack: str) -> dict:
+  """Project full parameter identities onto the validated representatives before casting."""
+  from llm_dag_tracer.schema import normalize_dtype
+
+  width = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}.get(graph.model.dtype)
+  if width is None:
+    raise ValueError("unsupported graph parameter dtype")
+  representatives = {
+    min(group.original_layer_indices): group.traced_layer_idx
+    for group in graph.layer_folding.mappings
+  }
+  expected, aliases = {}, {}
+  elements = Counter()
+  seen = set()
+  native_bytes = names = 0
+  for name, param in model.named_parameters(remove_duplicate=False):
+    names += 1
+    if param not in seen:
+      if not param.is_floating_point():
+        raise ValueError(f"unsupported non-floating parameter {name}")
+      seen.add(param)
+      elements[normalize_dtype(param.dtype)] += param.numel()
+      native_bytes += param.nbytes
+    if name.startswith(stack + "."):
+      layer, _, suffix = name[len(stack) + 1 :].partition(".")
+      if int(layer) not in representatives:
+        continue
+      name = f"{stack}.{representatives[int(layer)]}.{suffix}"
+    expected[name] = param
+    aliases.setdefault(param, set()).add(name)
+  for weight in graph.weights:
+    if weight.kind != "param":
+      continue
+    param = expected.pop(weight.fqn, None)
+    if (
+      param is None
+      or weight.shape != list(param.shape)
+      or weight.numel != param.numel()
+      or weight.dtype != graph.model.dtype
+      or weight.bytes != width * param.numel()
+      or weight.tied_aliases != sorted(aliases[param] - {weight.fqn})
+    ):
+      raise ValueError(f"invalid parameter layout at {weight.fqn}")
+  if expected:
+    raise ValueError(f"missing graph parameter {min(expected)}")
+  unique = elements.total()
+  traced = sum(p.numel() for p in aliases)
+  for key, value in (
+    ("traced_param_count", traced),
+    ("traced_param_bytes", width * traced),
+    ("full_param_count", unique),
+    ("full_param_bytes", width * unique),
+  ):
+    if getattr(graph.summary, key) != value:
+      raise ValueError(f"incorrect {key}")
+  return {
+    "unique": unique,
+    "aliases": names - len(seen),
+    "framework_elements": dict(elements),
+    "framework_bytes": native_bytes,
+    "graph_bytes": width * unique,
+  }
 
 
 def layer_structure(model, graph: GraphIR) -> dict:
@@ -1162,7 +1228,13 @@ def layer_structure(model, graph: GraphIR) -> dict:
       raise ValueError(
         f"wrong representative at {stack}.{i}: expected {expected}, got {representatives[i]}"
       )
-  return {"stack": stack, "layers": depth, "signatures": len(signatures), "representatives": count}
+  return {
+    "stack": stack,
+    "layers": depth,
+    "signatures": len(signatures),
+    "representatives": count,
+    "parameters": _parameter_layout(model, graph, stack),
+  }
 
 
 def _hybrid_attention_owners(model, graph: GraphIR) -> dict[int, bool]:

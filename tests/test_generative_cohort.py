@@ -271,11 +271,62 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
     expert_activity(model, graph)
 
 
+@pytest.mark.parametrize("folded", [True, False])
+def test_full_parameter_layout_binds_aliases_and_native_dtypes(folded):
+  from pathlib import Path
+
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = AutoConfig.from_pretrained(Path(__file__).parent / "fixtures/configs/deepseek_v2.json")
+  cfg.tie_word_embeddings = True
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  graph = trace_model(cfg, seq_len=2, fold_layers=folded, enrich=False)
+  layout = verify.layer_structure(model, graph)["parameters"]
+  unique = sum(p.numel() for p in model.parameters())
+  routers = 3 * 4 * 128
+  assert layout == {
+    "unique": unique,
+    "aliases": 1,
+    "framework_elements": {"bfloat16": unique - routers, "float32": routers},
+    "framework_bytes": 2 * unique + 2 * routers,
+    "graph_bytes": 2 * unique,
+  }
+  head = next(w for w in graph.weights if w.fqn == "lm_head.weight")
+  for key, changed in (
+    ("tied_aliases", []),
+    ("tied_aliases", ["unrelated.weight"]),
+    ("dtype", "float16"),
+    ("bytes", head.bytes + 1),
+    ("numel", head.numel - 1),
+  ):
+    original = getattr(head, key)
+    setattr(head, key, changed)
+    with pytest.raises(ValueError, match="lm_head"):
+      verify.layer_structure(model, graph)
+    setattr(head, key, original)
+  for key in ("traced_param_bytes", "traced_param_count", "full_param_count", "full_param_bytes"):
+    original = getattr(graph.summary, key)
+    setattr(graph.summary, key, original + 1)
+    with pytest.raises(ValueError, match=key):
+      verify.layer_structure(model, graph)
+    setattr(graph.summary, key, original)
+  graph.weights.remove(head)
+  with pytest.raises(ValueError, match="lm_head"):
+    verify.layer_structure(model, graph)
+
+
 def test_official_full_inventory_checks_each_bank_and_active_total():
   import torch
   from evidence_mutations import measure
   from generative_cohort import check_inventory
   from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+
+  from llm_dag_tracer import trace_model
 
   cfg = Qwen3MoeConfig(
     hidden_size=32,
@@ -332,6 +383,29 @@ def test_official_full_inventory_checks_each_bank_and_active_total():
   }
   check_inventory(model, item)
   check_inventory_mutations(model, item, "moe_routed")
+  graph = trace_model(cfg, seq_len=2, enrich=False)
+  check_inventory(model, item, [graph])
+  summary = graph.summary
+  breakdown = summary.param_breakdown
+  assert breakdown is not None
+  breakdown.moe_shared += expert
+  breakdown.moe_routed -= expert
+  with pytest.raises(ValueError, match="breakdown"):
+    check_inventory(model, item, [graph])
+  breakdown.moe_shared -= expert
+  breakdown.moe_routed += expert
+  for target, key, wrong in (
+    (graph.model, "num_experts_per_tok", 3),
+    (graph.model, "num_experts", 8),
+    (summary, "active_param_count_incl_embedding", active + 1),
+    (summary, "active_param_count_excl_embedding", None),
+    (summary, "param_breakdown", None),
+  ):
+    original = getattr(target, key)
+    setattr(target, key, wrong)
+    with pytest.raises(ValueError, match=key):
+      check_inventory(model, item, [graph])
+    setattr(target, key, original)
   for width in (0, 512):
     raw = {"model_type": "qwen3_moe", "shared_expert_intermediate_size": width}
     doc = {"components": [dict(item, id="text")], "evidence": {}}
@@ -1903,7 +1977,9 @@ def test_report_layers_must_match_both_source_graphs(folded):
     for row in rows:
       row["representative"] = 0
   identity = graphs[0].model.model_dump(include={"model_id", "config_sha256", "source_revision"})
-  profiles = [dict(g.trace.model_dump(), folded=g.layer_folding.folded) for g in graphs]
+  profiles = [
+    dict(g.trace.model_dump(), folded=g.layer_folding.folded, dtype=g.model.dtype) for g in graphs
+  ]
   item = {
     "id": "text",
     "layers": rows,
@@ -1913,6 +1989,12 @@ def test_report_layers_must_match_both_source_graphs(folded):
   }
   doc = {"identity": identity, "components": [item]}
   verify.bind_layer_rows(doc, graphs[::-1])
+  dtype = profiles[1]["dtype"]
+  for wrong in (None, "float16" if dtype != "float16" else "bfloat16"):
+    profiles[1]["dtype"] = wrong
+    with pytest.raises(ValueError, match="decode dtype"):
+      verify.bind_layer_rows(doc, graphs)
+  profiles[1]["dtype"] = dtype
   original = rows[-1].copy()
   for key, value in (
     ("stack", "blocks"),

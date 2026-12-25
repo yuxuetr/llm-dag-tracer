@@ -1058,6 +1058,19 @@ without that selection leaves `qkv_rope` unsupported. A geometry result
 such as `gqa` describes only the SDPA calls. A stack without any such
 calls receives no geometry score.
 
+For these single-stack causal graphs, `layer_structure` also reports
+`parameters` from the full floating-point meta model. Pass it before
+casting the weights. `unique` counts elements once per parameter object
+and `aliases` counts additional names for those objects. The verifier
+checks the projected names and tied aliases against every representative.
+`framework_elements` groups native elements by dtype and `framework_bytes`
+sums their sizes. `graph_bytes` applies the trace dtype at full depth.
+Use the separate paired header inventory for actual stored bytes.
+For example, [T397](../calibration/verification.md#t397-results) found
+FP32 router objects stored as BF16 and an FP32 trace with FP16 storage.
+The cohort checks per-token activity separately using each bank's
+top-k and full shared branches. Batch visits require observed expert IDs.
+
 | Hybrid | Additional evidence |
 | --- | --- |
 | LFM2 and LFM2 MoE | Per-head Q/K normalization and the attention branch's `out_proj` |

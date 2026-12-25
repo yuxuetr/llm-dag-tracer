@@ -7128,3 +7128,53 @@ schedules (57 graph and 27 effective config). Keep separate layer tests
 out of this scalar score. Zero inventory alone cannot prove inactivity.
 The portable strict verdict and v1 document are unchanged. Both builds
 passed 383 verifier and cohort tests, Ruff and focused Pyright.
+
+### T397 design
+
+In the T389 captures, seven native full meta models contain BF16 and
+FP32 parameters. The traced weights are uniformly BF16. The current
+shape comparison does not bind graph dtypes, aliases or bytes to the
+full parameter objects. For example, the 26 FP32 routers in DeepSeek
+V2 Lite add 26 × 64 × 2,048 × 2 = 6,815,744 bytes over the cast graph.
+
+Extend the existing single-stack comparison to project original names
+onto representatives, checking identity before counting distinct
+parameters. Bind both graph summaries to the independently verified
+expert banks and shared branches. Compare native, cast and header byte
+totals separately for the seven paired releases. Test wrong aliases,
+same-size dtype changes, displaced expert counts and missing evidence.
+Leave quantized storage unknown without matching headers.
+
+### T397 results
+
+Five new folded, unfolded and inventory controls failed on each build
+before the changes. Both T389 graphs now agree with the independent
+full model on all 69 releases in each environment. The comparison
+covers 834 routed banks across 18 releases, 10 releases with shared
+branches, 28 with tied embeddings and 136 additional parameter names.
+Zamba accounts for 109 of those names. Count aliases per original model
+once across both modes. Missing heads or reciprocal names, unexpected
+aliases, FP16 substituted for BF16, changed sizes and displaced expert
+counts all failed. The per-token total includes all shared parameters,
+the routers and the selected slices. Public batch selections remain
+unknown.
+
+Seven models had mixed native dtypes. The cast graph removed two bytes
+per FP32 element on Zamba, DeepSeek V2 Lite, V2, V3, V3.2, R1 and dots1.
+These are floating-point graph measurements even for configs with
+quantization settings. Physical sizes need an independent inventory.
+
+Replay the T395 paired audit with `--graphs`. Removing the additional
+`archive.parameters` entries reproduced its full result on both builds.
+Five pairs have identical native, graph and stored sizes. The other two
+illustrate why none of the three can substitute for the others.
+
+| Pair | Unique parameters | Active incl. embeddings | Native bytes | Graph bytes | Stored tensor bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DeepSeek V2 Lite | 15,706,484,224 | 2,661,150,208 | 31,419,784,192 | 31,412,968,448 | 31,412,968,448 |
+| Bamba 9B | 9,780,235,392 | 9,780,235,392 | 39,120,941,568 | 39,120,941,568 | 19,560,470,784 |
+
+DeepSeek stores BF16 routers and Bamba stores FP16 weights. The Bamba
+config omits a dtype. No estimate of checkpoint storage is assigned to
+the other 62 releases. Both builds passed 444 verifier, cohort and
+checkpoint tests, Ruff and focused Pyright.

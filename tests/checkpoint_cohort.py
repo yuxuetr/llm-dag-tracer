@@ -141,7 +141,7 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
   with TemporaryDirectory() as tmp:
     raw, index, lock = unpack_pair(Path(tmp), repo)
     model, tensors = full_inventory(index, repo)
-    check_inventory(model, doc["components"][0])
+    check_inventory(model, doc["components"][0], graphs)
     lock["header"]["tensors"] = tensors
     captured = verify.verify_sources(raw, doc, "text", lock)
     result = verify.verify_sources(raw, archived, "text", lock, index)
@@ -181,9 +181,13 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
         shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
       )
       cfg = read_json_unique(raw)
+      verify.bind_layer_rows(doc, graphs)
+      first_layout, second_layout = (verify.layer_structure(model, g)["parameters"] for g in graphs)
+      if first_layout != second_layout or first_layout["unique"] != inventory["unique_params"]:
+        raise ValueError(f"{repo}: inconsistent parameter inventory")
+      report["parameters"] = first_layout
       if repo == MLA:
         for graph in graphs:
-          verify.layer_structure(model, graph)
           if verify.attention_geometry(model, graph) != "mla":
             raise ValueError("unverified MLA projections")
         depth = cfg["num_hidden_layers"]

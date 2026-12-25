@@ -117,7 +117,7 @@ def _check_ownership(model, counts: dict, routed: set, routers: set) -> None:
     raise ValueError(", ".join(discrepancies))
 
 
-def check_inventory(model, item: dict) -> None:
+def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> None:
   """Compare folded evidence with unique objects from the full official causal model."""
 
   def require(section: dict, key: str, expected: int | str) -> None:
@@ -175,6 +175,20 @@ def check_inventory(model, item: dict) -> None:
   require(counts, "active_incl_embedding", full - inactive)
   require(counts, "active_excl_embedding", full - inactive - embedding.numel())
   _check_ownership(model, counts, routed, routers)
+  for graph in graphs or ():
+    stats = graph.summary
+    if stats.param_breakdown is None or stats.param_breakdown.model_dump() != counts["breakdown"]:
+      raise ValueError(f"wrong {graph.trace.mode} param_breakdown")
+    for key in ("num_experts", "num_experts_per_tok"):
+      if getattr(graph.model, key) != item["architecture"].get(key):
+        raise ValueError(f"wrong {graph.trace.mode} {key}")
+    for key, value in (
+      ("full_param_count", full),
+      ("active_param_count_incl_embedding", full - inactive),
+      ("active_param_count_excl_embedding", full - inactive - embedding.numel()),
+    ):
+      if getattr(stats, key) != value:
+        raise ValueError(f"wrong {graph.trace.mode} {key}")
   buffers = counts.get("buffers")
   if not isinstance(buffers, dict) or not buffers:
     raise ValueError("missing buffers")
@@ -585,7 +599,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         model.tie_weights()
       doc = json.loads(data)
       (item,) = doc["components"]
-      check_inventory(model, item)
+      check_inventory(model, item, traces)
       row["stage"] = "layer_structure"
       bind_layer_rows(doc, traces)
       first, second = (layer_structure(model, graph) for graph in traces)

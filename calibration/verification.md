@@ -9309,3 +9309,58 @@ The independent role and activity check now covers 65 of 69 original
 passes. That includes three FP8 index conflicts. One incompatible
 inventory and three unpaired releases remain outside. Both builds
 passed 110 header tests, Ruff and focused Pyright.
+
+### T440 design
+
+Inspect changes to upstream auto mappings and the T365 ports at
+specific commits. A separate MLX-VLM implementation of PhiMoE uses
+the maximum offset plus call length for its rotary decision. Pin that
+call chain and the OpenELM path. Compare single sequences and mixed
+offsets to the author at the boundary in the existing CPU controls.
+No MLX or server execution, no change to native acceptance criteria.
+
+### T440 results
+
+Repeated the T365 pin and invocation checks. Both installations
+reproduced all 12 original failures. Only the order of two names in
+the locked Phi warning changed. The 339 controlled tests passed per
+build. The [26 upstream commits](https://github.com/huggingface/transformers/compare/810061e9e7a4f93ba6278e33b05e996a84d1a4e8...f49b28caecaa62d8ada68f639d06aad8b2aea7b6)
+changed auto mappings for unrelated models. This was a static review
+of the file list and mappings. Only the original two installations
+were executed.
+
+The 54 original references matched their digests. Compared the
+pinned paths with GitHub trees for four changed repositories.
+The two llama.cpp and six MLX-VLM files were identical. Fourteen
+of 15 vLLM paths and nine of ten SGLang paths differed, counting
+separately the historical vLLM pins at different commits. Reviewed
+the changed call sites without running the downloaded sources.
+
+- [vLLM registration](https://github.com/vllm-project/vllm/blob/999a4e760afe903c0e887dbf1969166fb621f077/vllm/model_executor/models/registry.py#L392-L401)
+  still distinguishes the two OCR classes and the V4.1 parent.
+  No UnlimitedSVG class was found there. The
+  [V4.1 decoder](https://github.com/vllm-project/vllm/blob/999a4e760afe903c0e887dbf1969166fb621f077/vllm/models/deepseek_v41/nvidia/model.py#L400-L418)
+  selects Engram using the layer layout. [SGLang](https://github.com/sgl-project/sglang/blob/cd38544cc221367e73af2c1e362c609351f170c1/python/sglang/srt/configs/deepseek_v41.py#L32-L40)
+  still rewrites the V4.1 class. Neither observation establishes an
+  original Transformers export.
+- MLX-LM, the two NX-AI repositories, xLSTM-metal and the OCR and
+  SVG author repositories retained their reviewed commits. The
+  [additional OpenELM path](https://github.com/Blaizzy/mlx-vlm/blob/a1d023773434adafc01e065689e3ad566d53497d/mlx_vlm/models/openelm/language.py#L74-L83)
+  rotates keys before updating the cache and uses the input table
+  as the shared output. Treat this as related evidence.
+- [MLX-VLM PhiMoE](https://github.com/Blaizzy/mlx-vlm/blob/a1d023773434adafc01e065689e3ad566d53497d/mlx_vlm/models/phimoe/language.py#L32-L66)
+  applies [SuScaledRoPE](https://github.com/Blaizzy/mlx-vlm/blob/a1d023773434adafc01e065689e3ad566d53497d/mlx_vlm/models/rope_utils.py#L170-L189)
+  before cache update. The maximum offset plus query length selects
+  the table for the entire call. Its contiguous row choices on the
+  T361 inputs are S, L, L, L, S, matching the author. For single-token
+  offsets 9 and 4,096 together both rows select L, whereas 9 alone
+  selects S. This does not prove earlier cached keys are rebuilt.
+  The [SGLang test](https://github.com/sgl-project/sglang/blob/cd38544cc221367e73af2c1e362c609351f170c1/python/sglang/srt/layers/rotary_embedding/rope_variant.py#L150-L166)
+  uses a different boundary. [vLLM](https://github.com/vllm-project/vllm/blob/999a4e760afe903c0e887dbf1969166fb621f077/vllm/model_executor/layers/rotary_embedding/phi3_long_rope_scaled_rope.py#L46-L55)
+  still uses the runtime maximum.
+
+The two new row checks failed before adding the MLX-VLM rule.
+Both builds then passed 120 OpenELM and Phi tests and focused Pyright.
+Ruff passed. The expanded manifests verified 61 references across
+60 distinct pinned paths. Changing a digest failed the check. These
+are CPU controls and source comparisons only. No new strict passes.

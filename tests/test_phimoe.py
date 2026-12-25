@@ -403,6 +403,9 @@ def _phi_port_rows(ids: torch.Tensor, k: int, runtime_limit: int):
     "vllm": ids + k if runtime_limit > k else ids,
     "sglang": ids + k if torch.any(ids > k) else ids,
     "mlx": ids + k,
+    # Contiguous queries or one token per row. The largest offset plus
+    # the query length is the maximum zero-based position plus one.
+    "mlx_vlm": ids + k if ids.max() + 1 > k else ids,
   }
 
 
@@ -429,6 +432,7 @@ def test_phi_port_rows(tmp_path, cached):
     ids = torch.tensor([end - 1]) if cached else torch.arange(end)
     rows = _phi_port_rows(ids, k, limit)
     expected = ids + (k if end > k else 0)
+    assert torch.equal(rows.pop("mlx_vlm"), expected)
     for port, indices in rows.items():
       assert torch.equal(indices, expected) == (end != 4097 if port == "sglang" else end > 4096)
       row = indices[-1].item()
@@ -443,6 +447,11 @@ def test_phi_port_rows(tmp_path, cached):
   # The SGLang decision covers the entire packed call. It cannot rewrite old keys.
   short = torch.tensor([9])
   mixed = _phi_port_rows(torch.tensor([9, 4097]), k, limit)
+  # A new call can switch the table for every row without rotating old cached keys.
+  crossing = _phi_port_rows(torch.tensor([9, k]), k, limit)
+  assert crossing["mlx_vlm"].tolist() == [9 + k, 2 * k]
+  assert crossing["sglang"].tolist() == [9, k]
+  assert _phi_port_rows(short, k, limit)["mlx_vlm"][0] == 9
   assert mixed["sglang"][0] == 9 + k
   assert _phi_port_rows(short, k, limit)["sglang"][0] == 9
   for port in ("mlx", "vllm"):

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **8/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **9/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1877,9 +1877,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P143 — Separate shared and per-layer state
 
-**Progress** — **0/1 engine tasks complete** (T394). **P0**
+**Progress** — **1/1 engine tasks complete** (T394). **P0**
 
-- [ ] **T394** *(TODO)* T393. Check RWKV shifts and accumulators and Zamba recurrent calls with shared attention. Reject swaps, stale state and unintended aliasing. Replay all 16 releases.
+- [x] **T394** *(DONE)* T393. Check RWKV shifts and accumulators and Zamba recurrent calls with shared attention. Reject swaps, stale state and unintended aliasing. Replay all 16 releases. — Both builds matched 237 slots on 103 representatives for 584 logical layers across 16 releases. RWKV and Zamba rejected 272 edits and detected 68 omissions per build. [T394](calibration/verification.md#t394-results).
 
 ## P144 — Expand paired checkpoints
 

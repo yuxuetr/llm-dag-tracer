@@ -574,6 +574,20 @@ class ParentReplay(DecoderReplay):
       or length != (1 if offset else self.slots + 4)
     ):
       raise ValueError("invalid parent identity or trace")
+    # Both modes describe the entire parent, including the vision path skipped in decode.
+    stats = graph.summary
+    count = sum(p.numel() for p in self.parameters())
+    size = sum(p.nbytes for p in self.parameters())
+    if (
+      stats.full_param_count != count
+      or stats.traced_param_count != count
+      or stats.full_param_bytes != size
+      or stats.traced_param_bytes != size
+      or stats.param_breakdown is not None
+      or stats.active_param_count_incl_embedding is not None
+      or stats.active_param_count_excl_embedding is not None
+    ):
+      raise ValueError("invalid parent parameter scope")
     depth = self.config.num_hidden_layers
     if len(graph.outputs) != 1 + 2 * depth or len(graph.inputs) != (
       1 + 2 * depth if offset else 2 + int(self.vision.grid != (1, 1))
@@ -655,12 +669,12 @@ class ParentReplay(DecoderReplay):
         )
         names.append("tiles")
     graph = self._capture(tuple(inputs), names, cache_len)
-    if not cache_len:
-      self.check_prompt(graph)
-    else:
-      self.check_boundary(graph)
     # The full inventory includes a bypassed convolution and a conditional vision path.
     graph.summary.param_breakdown = None
     graph.summary.active_param_count_incl_embedding = None
     graph.summary.active_param_count_excl_embedding = None
+    if not cache_len:
+      self.check_prompt(graph)
+    else:
+      self.check_boundary(graph)
     return graph

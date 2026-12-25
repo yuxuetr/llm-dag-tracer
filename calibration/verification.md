@@ -7835,3 +7835,35 @@ The six releases remain outside the 69/75 strict passes.
 
 Each build passed 339 tests across the five affected suites and
 focused Pyright. Repository Ruff checks passed.
+
+### T411 design
+
+The paired replay checks whole-inventory equality and the number of
+converted expert elements. It does not check the ownership of those
+physical elements independently of the framework report. Recount the
+router, shared, active and attention or recurrent totals directly from
+the audited storage names. Use one equal-sized subset of experts for
+the per-token count only after every bank and its packing are proved.
+Check a total-preserving transfer between roles, loss of a tied name,
+an incomplete bank and a false active count. For OCR and SVG, bind the
+reported full counts and bytes to all distinct parent objects even
+when vision is bypassed. Require partial activity to stay unknown.
+
+### T411 results
+
+All eight new controls failed on the baseline in each build. The
+corrected replay checked 17 complete archives in both modes. Four
+Qwen3 MoE and two DeepSeek-V2 releases have equal-sized routed banks.
+The other 11 cover Bamba, Granite Micro, Nemotron H, Falcon Mamba,
+four Mamba releases and three LFM2 releases. Counting one subset of k
+matrices per projection after checking every expert gives the per-token
+parameter budget. It cannot identify the selected experts or a batch
+union. Shared MLPs, routers, recurrent projections, normalization and
+tied tables were counted separately. Invalid top-k, lost aliases,
+incomplete experts and transfers between roles were rejected.
+
+The two local image parents rejected changes to both count and byte
+fields in both modes and unsupported activity claims on both grids.
+All 54 paired results per build matched T408, including the storage
+conflict. Each installation passed 190 tests and focused Pyright.
+Repository Ruff checks passed.

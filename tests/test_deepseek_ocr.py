@@ -451,6 +451,20 @@ def test_parent_graphs(pair, grid):
     graph.outputs.append(missing)
     model.check_boundary(graph)
     check_attention_mutations(model, graph)
+    for name in (
+      "full_param_count",
+      "traced_param_count",
+      "full_param_bytes",
+      "traced_param_bytes",
+      "active_param_count_incl_embedding",
+      "active_param_count_excl_embedding",
+    ):
+      saved = getattr(graph.summary, name)
+      setattr(graph.summary, name, 1)
+      with pytest.raises(ValueError, match="parent parameter"):
+        model.check_boundary(graph)
+      setattr(graph.summary, name, saved)
+    model.check_boundary(graph)
   stem = next(node for node in prefill.nodes if node.namespace == "vision/sam_model/patch_embed")
   original = stem.inputs[0].source_node_id
   stem.inputs[0].source_node_id = None

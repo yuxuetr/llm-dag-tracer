@@ -495,6 +495,9 @@ For each match, `archive` adds the pinned storage inventory and direct
 layout counts. Single files have `raw_header_sha256` and indexed releases
 have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B and Falcon-40B store both
 the embedding and the output table for one shared parameter.
+For [17 expert, hybrid and recurrent releases](calibration/verification.md#t411-results),
+the replay also counts parameters by role directly from the archived
+shapes and checks the active total for one token with and without embeddings.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
 with the declared BF16 dtype. Its [dtype comparison](calibration/verification.md#t408-results)
 groups all 272 tensors under `archive_mismatch.inventory.dtype_mismatches`.

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -103,6 +104,71 @@ def compare_replay(captured: dict, archived: dict) -> None:
     raise ValueError("archived head sharing differs from the full model")
 
 
+def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
+  """Use complete, unpacked release matrices independently of the meta module roles."""
+  if config["model_type"] not in {
+    "deepseek_v2",
+    "qwen3_moe",
+    "bamba",
+    "granitemoehybrid",
+    "nemotron_h",
+    "lfm2",
+    "mamba",
+    "falcon_mamba",
+  }:
+    return
+  top = config.get("num_experts_per_tok")
+  totals = Counter()
+  inactive = 0
+  for name, tensor in tensors.items():
+    size = math.prod(tensor.shape)
+    if name == "lm_head.weight":
+      if config["tie_word_embeddings"]:
+        continue
+      role = "output_head"
+    elif name in {"model.embed_tokens.weight", "backbone.embeddings.weight"}:
+      role = "embedding"
+    elif ".mlp.experts." in name:
+      if (
+        type(top) is not int
+        or top != graph.model.num_experts_per_tok
+        or not 0 < top <= (graph.model.num_experts or 0)
+      ):
+        raise ValueError("storage top-k disagrees with graph")
+      # All expert shapes have already matched. Any k give the same per-token budget.
+      if int(name.split(".experts.")[1].split(".")[0]) >= top:
+        inactive += size
+      role = "moe_routed"
+    elif name.endswith(".mlp.gate.weight"):
+      role = "router"
+    elif ".shared_experts." in name or ".shared_mlp." in name:
+      role = "moe_shared"
+    elif "norm" in name:
+      role = "norm"
+    elif (
+      ".feed_forward." in name
+      or ".mlp." in name
+      or name.endswith((".mixer.up_proj.weight", ".mixer.down_proj.weight"))
+    ):
+      role = "dense_ffn"
+    elif any(path in name for path in (".self_attn.", ".mamba.", ".mixer.", ".conv.")):
+      role = "attention_or_ssm"
+    else:
+      raise ValueError(f"unknown storage role for {name}")
+    totals[role] += size
+  summary = graph.summary
+  if summary.param_breakdown is None or summary.full_param_count != totals.total():
+    raise ValueError("incomplete storage parameter breakdown")
+  for key, count in summary.param_breakdown.model_dump().items():
+    if totals[key] != count:
+      raise ValueError(f"storage {key} expected {totals[key]}, observed {count}")
+  active = totals.total() - inactive
+  if summary.active_param_count_incl_embedding != active:
+    raise ValueError("storage disagrees with active_param_count_incl_embedding")
+  if summary.active_param_count_excl_embedding != active - totals["embedding"]:
+    raise ValueError("storage disagrees with active_param_count_excl_embedding")
+
+
 def reconcile_layout(
   graph: GraphIR, config: dict, archive, coverage: dict, inventory: dict
 ) -> dict:
@@ -148,6 +214,7 @@ def reconcile_layout(
     or direct_bytes + converted.get("storage_bytes", 0) != inventory["storage_bytes"]
   ):
     raise ValueError("direct and converted layouts disagree with the full inventory")
+  _check_storage_counts(graph, config, archive.tensors)
   return converted
 
 

@@ -409,6 +409,19 @@ def test_recurrent_pair(tmp_path, repo, shards, count, unique, key):
   full = audit()
   assert full.verified == full.expected == count + len(aliases)
   assert full.verified_params == unique
+  from checkpoint_cohort import reconcile_layout
+
+  raw = json.loads((index.parent / "config.json").read_bytes())
+  raw.setdefault("tie_word_embeddings", model.config.tie_word_embeddings)
+  assert reconcile_layout(graph, raw, archive, full.model_dump(), inventory) == {}
+  counts = graph.summary.param_breakdown
+  assert counts is not None
+  counts.attention_or_ssm -= 1
+  counts.norm += 1
+  with pytest.raises(ValueError, match="storage.*attention_or_ssm"):
+    reconcile_layout(graph, raw, archive, full.model_dump(), inventory)
+  counts.attention_or_ssm += 1
+  counts.norm -= 1
   if model.config.model_type == "nemotron_h":
     graph.model.model_type = "nemotron"
     assert audit().missing
@@ -756,6 +769,23 @@ def test_reconcile_archived_graphs(qwen_layout):
   }
   report = reconcile_layout(graph, cfg, archive, coverage, inventory)
   assert report["banks"] == 96 and report["matrices"] == 18_432
+  counts = graph.summary.param_breakdown
+  assert counts is not None
+  counts.router -= 1
+  counts.moe_shared += 1
+  with pytest.raises(ValueError, match="storage (router|moe_shared)"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+  counts.router += 1
+  counts.moe_shared -= 1
+  for field in ("active_param_count_incl_embedding", "active_param_count_excl_embedding"):
+    saved = getattr(graph.summary, field)
+    setattr(graph.summary, field, None)
+    with pytest.raises(ValueError, match=field):
+      reconcile_layout(graph, cfg, archive, coverage, inventory)
+    setattr(graph.summary, field, saved)
+  for top in (1, None, True, cfg["num_experts"] + 1):
+    with pytest.raises(ValueError, match="top-k"):
+      reconcile_layout(graph, dict(cfg, num_experts_per_tok=top), archive, coverage, inventory)
   assert all(w.checkpoint_status is None for w in graph.weights)
   for field in ("verified", "verified_params", "unverified_layout"):
     wrong = dict(coverage, **{field: coverage[field] + 1})

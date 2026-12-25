@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **7/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **8/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1871,9 +1871,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P142 — Verify short convolutions
 
-**Progress** — **0/1 engine tasks complete** (T393). **P0**
+**Progress** — **1/1 engine tasks complete** (T393). **P0**
 
-- [ ] **T393** *(TODO)* T392. Check LFM2 and LFM2 MoE convolution histories, gating and current-token output, including folded ownership and an inactive block.
+- [x] **T393** *(DONE)* T392. Check LFM2 and LFM2 MoE convolution histories, gating and current-token output, including folded ownership and an inactive block. — Both builds checked five convolution representatives covering 60 positions across four releases. Each rejected 42 edits and detected five omissions. [T393](calibration/verification.md#t393-results).
 
 ## P143 — Separate shared and per-layer state
 

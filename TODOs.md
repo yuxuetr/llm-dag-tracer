@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P153–P155](#p153--check-the-openelm-decoder-path) — **0/3 tasks complete** (T404–T406).
+See the [design and acceptance checks](calibration/verification.md#p153p155-decoder-paths-and-single-file-checkpoints).
+
 [P135–P152](#p135--correct-recurrent-decode) — **18/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
@@ -1934,6 +1937,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T403). **P2**
 
 - [x] **T403** *(DONE)* T402. Reconcile both public cohorts, paired artifacts, compute gaps, six unresolved releases, Python and Rust tests, old readers and all remaining exclusions. — Both builds passed 1,380 tests plus six generation checks each. Strict passes remain 69/75 with seven paired inventories and one gated exclusion. [T403](calibration/verification.md#t403-results).
+
+## P153 — Check the OpenELM decoder path
+
+**Progress** — **0/1 engine tasks complete** (T404). **P0**
+
+- [ ] **T404** *(TODO)* T403. Verify the local OpenELM path from input through normalization, masking, attention, residuals and gated projections to the shared head. Reject altered edges in both modes.
+
+## P154 — Verify single-file storage
+
+**Progress** — **0/1 engine tasks complete** (T405). **P1**
+
+- [ ] **T405** *(TODO)* T404. Pair single-file release headers with original configs and full official meta inventories. Test corrupted pins, missing evidence, aliases and storage totals.
+
+## P155 — Reconcile paired releases
+
+**Progress** — **0/1 engine tasks complete** (T406). **P1**
+
+- [ ] **T406** *(TODO)* T405. Reconcile paired archives against both original graph modes and T403 captures. Check previous results, reader compatibility, coverage and exclusions on both builds.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

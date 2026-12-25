@@ -7453,3 +7453,40 @@ on 60 files. Rustfmt, wasm32, all three Clippy runs, 91 CLI-feature
 tests, 48 pure Rust tests and two reader example tests passed per build.
 No hosted CI, packaging, checkpoint payloads, remote model code or
 accelerator kernels were used.
+
+## P153–P155 Decoder paths and single-file checkpoints
+
+### T404 design
+
+At T403, changing the first OpenELM SiLU input from chunk output 0
+to output 1 passes `check_graph` on the full prefill graph. Shapes,
+parameter totals and rotary paths cannot tell the two halves apart.
+Use the [reviewed decoder](#t398-results) and the exported tensor edges
+to check token lookup, each residual and its RMS normalization, SDPA
+mask selection and output projection, gated FFN and tied logits.
+Check the folded attention control separately. Follow producer ports,
+including Torch's reused FP32 casts. Require failures for a swapped
+gate, skipped layer, missing operation, and changed mask or norm in both
+modes. Keep the local identity and the original strict denominator.
+
+### T405 design
+
+The T403 cohort pairs seven indexed releases. The verifier already accepts
+raw JSON headers but the cohort runner requires an index. LFM2-2.6B
+returned 404 for that index at T395. Check its single-file release and
+other small pinned dense and hybrid models. Request only the length
+and header ranges as in [T357](#t357-results). Require a matching config
+digest and pin each JSON header and full file size. Reject missing or
+changed metadata and any extra archive bytes. Compare all tensor names,
+shapes, dtypes, tied objects and byte totals with full uncast meta models.
+Keep one file distinct from an indexed checkpoint. Reuse the existing
+strict verifier and native header reader without changing public schemas.
+
+### T406 design
+
+On both installations, export paired evidence offline and join against
+the saved T403 captures and graphs. Compare the previous seven results
+and all native observations, validate both modes and run current and P93
+readers. Test mismatched archive metadata and loss of coverage. Record
+successful pairs and explicit gaps separately from the six unresolved
+original tasks. Run the affected Python tests, Ruff and Pyright.

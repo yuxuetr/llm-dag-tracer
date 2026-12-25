@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P193–P196](#p193--verify-fixed-speech-encoders) — **3/4 tasks complete** (T444–T447).
+[P193–P196](#p193--verify-fixed-speech-encoders) — **4/4 tasks complete** (T444–T447).
 See the [design and acceptance checks](calibration/verification.md#p193p196-speech-evidence-verification).
 
 [P183–P192](#p183--verify-indexed-attention-scores) — **10/10 tasks complete** (T434–T443).
@@ -2225,9 +2225,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P196 — Qualify speech evidence
 
-**Progress** — **0/1 engine tasks complete** (T447). **P1**
+**Progress** — **1/1 engine tasks complete** (T447). **P1**
 
-- [ ] **T447** *(TODO)* T446. Replay strict speech mutations, both installations and existing readers.
+- [x] **T447** *(DONE)* T446. Replay strict speech mutations, both installations and existing readers. — Each build passed 1,555 tests and nine generation checks, rejected 29 edits and retained 69/75 strict public passes. [T447](calibration/verification.md#t447-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

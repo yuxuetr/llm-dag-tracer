@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P183–P192](#p183--verify-indexed-attention-scores) — **5/10 tasks complete** (T434–T443).
+[P183–P192](#p183--verify-indexed-attention-scores) — **6/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
@@ -2174,9 +2174,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P188 — Expand independent parameter recounts
 
-**Progress** — **0/1 engine tasks complete** (T439). **P1**
+**Progress** — **1/1 engine tasks complete** (T439). **P1**
 
-- [ ] **T439** *(TODO)* T438. Check additional storage-backed role and activation totals.
+- [x] **T439** *(DONE)* T438. Check additional storage-backed role and activation totals. — Both builds recounted 65/69 releases and rejected all 216 new isolated changes. [T439](calibration/verification.md#t439-results).
 
 ## P189 — Reassess the six unresolved releases
 

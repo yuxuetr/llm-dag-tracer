@@ -1016,6 +1016,15 @@ or execution of every folded layer. Fused operators can hide these paths.
 | `grouped_state` | For Bamba, Granite MoE Hybrid and Nemotron H decode, check grouped B/C expansion, decay, update, readout, gate and both cache writes. Use `verify.recurrent_geometry(model, graph)` with the original full model to check the schedule, widths and owner indices as well. |
 | `delta_state` | Qwen3 Next decode splits Q/K/V/Z and beta/decay, repeats Q/K by value head, applies the gated correction and reads the updated matrix along the key axis. Check the selected output buffer write and Z gate as well as the returned state. |
 | `short_conv` | LFM2 and LFM2 MoE decode must append B × x to this block's history, save the tail, and gate the last depthwise convolution position with C before output projection. Full-attention blocks are excluded. |
+| `rwkv_state` | Follow the separate feed-forward and attention shifts, the current weighted output and the next numerator, denominator and maximum. Check the layer index in each stacked plane, selected write and return. |
+| `zamba_state` | Each head must update a different slice of this layer's FP32 cache. Check head order, convolution and gate, B/C ports, selective readout and the shared attention contribution on hybrid calls. |
+
+Run [`check_cache_step`](../tests/generative_cohort.py) on the original
+full-depth meta model and the matching decode graph to combine the checks
+with native input and output layouts. In-place updates can leave an
+output edge pointing to a history or buffer node. The explicit reference
+graphs require the corresponding writes. Storage isolation is tested
+separately on small CPU models.
 | `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
 | `diffusion_conditioning` | FLUX joint attention, Wan text cross-attention and Stable Audio cross-attention require separate latent and encoder streams. Each observed block must connect its Q/K/V projections to the correct SDPA ports, then reach the sample through its output projection. |
 | `action_prediction` | For a LeRobot X-VLA policy, require noisy action dimensions, domain-selected projection and bias, visual and language features, proprioception and timestep to reach the predicted action. |

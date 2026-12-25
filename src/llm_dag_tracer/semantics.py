@@ -1,6 +1,7 @@
 """Conservative path checks on validated, operator-level GraphIR."""
 
 from collections.abc import Iterable
+from functools import cached_property
 
 from .schema import GraphIR, OpNode, WeightSpec
 
@@ -414,6 +415,10 @@ class _Paths:
   def slot(self, kind: str, label: str) -> OpNode:
     return self.unique(n for n in self.nodes.values() if n.kind == kind and n.label == label)
 
+  @cached_property
+  def logits_path(self) -> set[str]:
+    return self.ancestors(self.slot("output", "logits"), set())
+
   def conv_step(self, i: int, local: list[OpNode], weight: str) -> tuple[OpNode, OpNode] | None:
     """The cache tail and depthwise kernel must consume the same history plus one token."""
     source = self.source
@@ -615,7 +620,7 @@ class _Paths:
         and self.ports(gate, packed) == {0}
         and {read.id, gate.id, self.by_weight[prefix + "D"].id}
         <= self.ancestors(out, {read.id, split.id})
-        and out.id in self.ancestors(self.slot("output", "logits"), {out.id})
+        and out.id in self.logits_path
       )
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
       return None
@@ -750,7 +755,7 @@ class _Paths:
         and source(write).attrs == {"arg_1": "2", "arg_2": "0"}
         and self.ports(gate, qkvz) == {3}
         and {gate.id, buffer.id} <= self.ancestors(out, {qkv.id, buffer.id})
-        and out.id in self.ancestors(self.slot("output", "logits"), {out.id})
+        and out.id in self.logits_path
       )
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
       return None
@@ -784,9 +789,236 @@ class _Paths:
         and source(source(right, 1)) == last
         and source(out).op == "aten.transpose.int"
         and source(out).attrs == {"arg_1": "-1", "arg_2": "-2"}
-        and out.id in self.ancestors(self.slot("output", "logits"), {out.id})
+        and out.id in self.logits_path
       )
     except (KeyError, IndexError, ValueError):
+      return None
+
+  def rwkv_state(self, i: int) -> bool | None:
+    """RWKV writes two shifts and three accumulator planes through selected views."""
+    base = f"rwkv.blocks.{i}."
+    local = [n for n in self.nodes.values() if n.namespace.startswith(f"rwkv/blocks.{i}/")]
+    source = self.source
+    try:
+      reads, values = [], []
+      for plane in range(5):
+        label = f"recurrent_{i}_{plane}"
+        result = source(self.slot("output", "present_" + label))
+        if result.op != "aten.select.int" or result.attrs != {"arg_1": "2", "arg_2": str(i)}:
+          return False
+        stack = source(result)
+        if (
+          stack.op != "aten.stack.default"
+          or stack.attrs.get("arg_1") != "-1"
+          or len(stack.inputs) != self.depth
+          or source(stack, i) != self.slot("input", "past_" + label)
+        ):
+          return False
+        selects = [n for n in local if n.op == "aten.select.int" and source(n) == stack]
+        if any(n.attrs != result.attrs for n in selects):
+          return False
+        write = self.unique(
+          n for n in local if n.op == "aten.copy_.default" and source(n) in selects
+        )
+        reads.append(self.unique(n for n in selects if n != source(write)))
+        values.append(source(write, 1))
+
+      for plane, role, norm in ((0, "feed_forward", "ln2"), (1, "attention", "ln1")):
+        hidden = self.by_weight[base + norm + ".weight"]
+        shift = values[plane]
+        if (
+          shift.op != "aten.select.int"
+          or source(shift) != hidden
+          or shift.attrs != {"arg_1": "1", "arg_2": "-1"}
+        ):
+          return False
+        for name in ("key", "receptance") if plane == 0 else ("key", "receptance", "value"):
+          mix = source(self.by_weight[base + role + "." + name + ".weight"])
+          if (
+            mix.op != "aten.add.Tensor"
+            or source(source(mix)) != hidden
+            or source(source(mix, 1)) != reads[plane]
+          ):
+            return False
+
+      # The current output uses time_first. Only the next state uses time_decay.
+      key = self.by_weight[base + "attention.key.weight"]
+      value = self.by_weight[base + "attention.value.weight"]
+      decay = self.by_weight[base + "attention.time_decay"]
+      first = self.by_weight[base + "attention.time_first"]
+      buffer = self.unique(
+        n for n in local if n.op == "aten.zeros_like.default" and source(n) == key
+      )
+      write = self.unique(
+        n for n in local if n.op == "aten.copy_.default" and source(source(n)) == buffer
+      )
+      ratio = source(source(write, 1))
+      if ratio.op != "aten.div.Tensor" or buffer.id not in self.logits_path:
+        return False
+      if values[4].op != "aten.maximum.default":
+        return False
+      current = source(values[4], 1)
+      if source(source(current)) != key or decay.op != "aten.exp.default":
+        return False
+      for numerator, denominator, maximum in (
+        (source(ratio), source(ratio, 1), None),
+        tuple(values[2:]),
+      ):
+        if numerator.op != "aten.add.Tensor" or denominator.op != "aten.add.Tensor":
+          return False
+        old, new = source(numerator), source(numerator, 1)
+        weight, increment = source(old), source(new)
+        if (
+          old.op != "aten.mul.Tensor"
+          or new.op != "aten.mul.Tensor"
+          or weight.op != "aten.exp.default"
+          or increment.op != "aten.exp.default"
+          or source(denominator).op != "aten.mul.Tensor"
+          or source(weight).op != "aten.sub.Tensor"
+          or source(increment).op != "aten.sub.Tensor"
+          or source(old, 1) != reads[2]
+          or source(source(new, 1)) != value
+          or self.parents(source(denominator)) != [weight, reads[3]]
+          or source(denominator, 1) != increment
+        ):
+          return False
+        peak = source(source(weight), 1)
+        if peak.op != "aten.maximum.default" or source(source(increment), 1) != peak:
+          return False
+        for left, right in (
+          (source(peak), source(peak, 1)),
+          (source(source(weight)), source(source(increment))),
+        ):
+          if maximum is None:
+            if (
+              left != reads[4]
+              or right.op != "aten.add.Tensor"
+              or source(right) != current
+              or right.inputs[1].weight_id != first.inputs[1].weight_id
+            ):
+              return False
+          elif (
+            peak != maximum
+            or right != current
+            or left.op != "aten.add.Tensor"
+            or source(left) != reads[4]
+            or source(left, 1).op != "aten.neg.default"
+            or source(source(left, 1)) != decay
+          ):
+            return False
+      return True
+    except (KeyError, IndexError):
+      return None
+
+  def zamba_state(self, i: int, hybrid: bool) -> bool | None:
+    """Each Zamba head updates a slice of its own state, including at shared attention calls."""
+    layer = f"model.layers.{i}." + ("mamba_decoder." if hybrid else "")
+    prefix = layer + "mamba."
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
+    source, unique = self.source, self.unique
+    try:
+      state = self.slot("input", f"past_recurrent_{i}")
+      step = self.conv_step(i, local, prefix + "conv1d.weight")
+      if not step or source(self.slot("output", f"present_recurrent_{i}")) != state:
+        return False
+      join, last = step
+      heads = state.outputs[0].shape[1]
+      chunk = unique(n for n in local if n.op == "aten.chunk.default")
+      split = unique(n for n in local if n.op == "aten.split_with_sizes.default")
+      merged = unique(
+        n for n in local if n.op == "aten.cat.default" and n.attrs.get("arg_1") == "1"
+      )
+      project = self.by_weight[prefix + "in_proj.weight"]
+      out = self.by_weight[prefix + "out_proj.weight"]
+      norm = self.by_weight[layer + "input_layernorm.weight"]
+      if (
+        source(project) != norm
+        or project.id not in self.ancestors(chunk, {norm.id})
+        or self.ports(source(join, 1), chunk) != {0}
+        or {last.id, self.by_weight[prefix + "x_proj_weight"].id} - self.ancestors(split, {last.id})
+        or len(merged.inputs) != heads
+        or out.id not in self.logits_path
+        or merged.id not in self.ancestors(out, {merged.id})
+      ):
+        return False
+      if hybrid:
+        attention = self.by_weight[f"model.layers.{i}.shared_transf.self_attn.o_proj.weight"]
+        linear = self.by_weight[f"model.layers.{i}.linear.weight"]
+        if linear.id not in self.ancestors(norm, {linear.id}) or attention.id not in self.ancestors(
+          linear, {attention.id}
+        ):
+          return False
+      writes = [n for n in local if n.op == "aten.copy_.default" and source(n) != source(join)]
+      if len(writes) != heads:
+        return None
+      for head in range(heads):
+        readout = source(merged, head)
+        branch = self.ancestors(readout, {split.id, last.id, chunk.id})
+        reads = [
+          self.nodes[j]
+          for j in branch
+          if self.nodes[j].op == "aten.matmul.default"
+          and len(self.parents(self.nodes[j])) == 2
+          and source(self.nodes[j]).op == "aten.to.dtype"
+        ]
+        read = unique(reads)
+        value = source(source(read))
+        write = next((w for w in writes if source(w, 1) == value), None)
+        if write is None or value.op != "aten.to.dtype" or source(value).op != "aten.add.Tensor":
+          return False
+        previous = source(write)
+        if (
+          previous.op != "aten.to.dtype"
+          or previous.attrs.get("arg_1") != "float32"
+          or state.outputs[0].dtype != "float32"
+        ):
+          return False
+        selected = source(previous)
+        if (
+          selected.op != "aten.select.int"
+          or source(selected) != state
+          or selected.attrs != {"arg_1": "1", "arg_2": str(head)}
+        ):
+          return False
+        retained, added = source(source(value)), source(source(value), 1)
+        if (
+          retained.op != "aten.mul.Tensor"
+          or source(retained) != previous
+          or added.op != "aten.mul.Tensor"
+        ):
+          return False
+        step_size = unique(
+          self.nodes[j] for j in branch if self.nodes[j].op == "aten.softplus.default"
+        )
+        gated = source(source(readout))
+        if gated.op != "aten.mul.Tensor" or source(gated).op != "aten.add.Tensor":
+          return False
+        gate = source(gated, 1)
+        drive = source(added)
+        decay = source(source(retained, 1))
+        if (
+          drive.op != "aten.mul.Tensor"
+          or decay.op != "aten.exp.default"
+          or {step_size.id, self.by_weight[prefix + "A_log"].id} - self.ancestors(decay, {split.id})
+          or self.ports(step_size, split) != {0}
+          or self.by_weight[prefix + "dt_proj_weight"].id not in branch
+          or step_size.id not in self.ancestors(source(drive), {split.id})
+          or self.ports(source(drive, 1), split) != {1}
+          or self.ports(source(read, 1), split) != {2}
+          or last.id not in self.ancestors(source(added, 1), {last.id})
+          or gate.op != "aten.silu.default"
+          or self.ports(gate, chunk) != {1}
+        ):
+          return False
+        # The head-major projections and gate use dim 0, the cache uses dim 1.
+        if any(
+          self.nodes[j].attrs.get("arg_2") != str(head)
+          for j in branch
+          if self.nodes[j].op == "aten.select.int" and self.nodes[j].attrs.get("arg_1") == "0"
+        ):
+          return False
+      return True
+    except (KeyError, IndexError):
       return None
 
   def mla(self, prefix: str, decode: bool) -> bool | None:
@@ -1535,6 +1767,16 @@ def check_paths(
       if family in ("lfm2", "lfm2_moe")
       and graph.trace.mode == "decode"
       and m.archetype.startswith("conv|")
+    ),
+    "rwkv_state": _status(
+      paths.rwkv_state(i)
+      for i in range(paths.depth)
+      if family == "rwkv" and graph.trace.mode == "decode"
+    ),
+    "zamba_state": _status(
+      paths.zamba_state(m.traced_layer_idx, m.archetype.startswith("hybrid|"))
+      for m in graph.layer_folding.mappings
+      if family == "zamba" and graph.trace.mode == "decode"
     ),
     "mla_latent_rope": _status(
       paths.mla(p + "self_attn.", graph.trace.mode == "decode")

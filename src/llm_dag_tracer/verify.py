@@ -1171,12 +1171,45 @@ def _short_conv_widths(cfg, module, i: int) -> tuple[list[int], list[int]]:
   return [width, kernel], []
 
 
+def _check_state_owners(model, graph: GraphIR) -> str:
+  """Only the shared Zamba transformer may tie parameters across decoder positions."""
+  zamba = model.config.model_type == "zamba"
+  if zamba:
+    owners = _hybrid_attention_owners(model, graph)
+    if owners:
+      _check_zamba_sharing(model, graph, owners)
+  blocks = model.model.layers if zamba else model.rwkv.blocks
+  seen = set()
+  if len(blocks) != graph.layer_folding.original_num_layers:
+    raise ValueError("wrong recurrent depth")
+  for i, block in enumerate(blocks):
+    if zamba:
+      module = getattr(block, "mamba_decoder", block).mamba
+      if module.layer_idx != i:
+        raise ValueError(f"layer {i}: wrong Zamba owner")
+    else:
+      module = block
+      if block.attention.layer_id != i or block.feed_forward.layer_id != i:
+        raise ValueError(f"layer {i}: wrong RWKV owner")
+    for name, parameter in module.named_parameters(remove_duplicate=False):
+      if id(parameter) in seen:
+        raise ValueError(f"layer {i}: unexpected recurrent alias at {name}")
+      seen.add(id(parameter))
+  return "zamba_state" if zamba else "rwkv_state"
+
+
 def recurrent_geometry(model, graph: GraphIR) -> str | None:
   """Check effective state widths and each full-depth owner before scoring decode paths."""
   cfg = model.config
   family = cfg.model_type
   if graph.trace.mode != "decode":
     return None
+  if family in ("zamba", "rwkv"):
+    path = _check_state_owners(model, graph)
+    status = check_paths(graph)[path]
+    if status != "match":
+      raise ValueError(f"{path}: {status}")
+    return path
   if family in ("lfm2", "lfm2_moe"):
     path, attr, widths = "short_conv", "conv", _short_conv_widths
   elif family == "qwen3_next":

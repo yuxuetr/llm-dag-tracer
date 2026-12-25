@@ -6998,3 +6998,53 @@ token, stale return and stale write), five first-position edits and
 two cross-owner edits on 8B-A1B. Five omissions gave unsupported.
 Both builds passed 182 semantic and cohort tests, Ruff and focused
 Pyright. No prefill convolution or accelerated kernel is scored.
+
+### T394 results
+
+The original cache checks accepted same-shape substitutions. The new
+RWKV and Zamba controls initially failed in both builds. A second pass
+found that an otherwise valid state update could still feed a corrupt
+weighted output or bypass a residual join. Require both paths.
+
+For RWKV-4-169M, check two shift histories, the time-first readout,
+the decayed numerator, denominator and maximum, and each plane's stack,
+write and return index. Across all 12 blocks, each build rejected 240
+edits (five return swaps, five input owner swaps, five stale writes,
+three cross-plane substitutions and two readout changes per block).
+Removing each of the 60 writes individually gave unsupported.
+
+Zamba-7B-v1 returns a reference to its recurrent input in the trace.
+The wrapper clones it before the call. Every FP32 head slice must have
+a distinct matching update, readout and position in the concatenation.
+Check all 76 calls, including 13 with shared attention. At the first
+and last plain and first and last hybrid blocks, each build rejected
+32 edits to history, write destination, value, B/C or head order and
+detected eight omissions. CPU tests on six layers compared all returned
+states and logits for three successive steps. Output storage was
+disjoint across slots and from every input. Separate RWKV tests used
+FP32 and BF16 inputs. These small CPU runs cover aliasing that the
+exported tensor edges alone cannot establish.
+
+Reproduce using both T389 installations and the corresponding decode
+graphs. Select the 69 public passes, retain graphs with past convolution
+or recurrent inputs, check the original full model with `layer_structure`,
+`attention_geometry` where applicable and `check_cache_step`. Count
+distinct slot owners and sum their mapping multiplicities once each.
+
+| Decode path | Pins | Owners | Fixed slots | Logical layers |
+| --- | ---: | ---: | ---: | ---: |
+| Selective | 5 | 5 | 10 | 272 |
+| Grouped | 4 | 4 | 8 | 128 |
+| Gated DeltaNet | 1 | 1 | 2 | 36 |
+| Short convolution | 4 | 5 | 5 | 60 |
+| RWKV | 1 | 12 | 60 | 12 |
+| Zamba | 1 | 76 | 152 | 76 |
+| Total | 16 | 103 | 237 | 584 |
+
+All rows matched per build. The remaining 53 passes have no such
+slots. Thirteen Zamba positions overlap SDPA. Do not add those twice.
+Prefill is unscored for these paths. Each build passed 186 semantic and
+cohort tests plus three targeted RWKV upstream and configuration tests,
+Ruff and focused Pyright. This reuses the T389 graphs. It does not
+rerun the full suite, qualify fused kernels or change the six unresolved
+public inputs.

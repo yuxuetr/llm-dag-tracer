@@ -1323,14 +1323,10 @@ def test_qwen3_next_gated_attention(mode):
     verify.attention_geometry(model, graph)
 
 
-@pytest.mark.parametrize("mode", ["prefill", "decode"])
-def test_zamba_shared_attention_calls(mode):
-  import torch
-  from transformers import AutoModelForCausalLM, ZambaConfig
+def zamba_config():
+  from transformers import ZambaConfig
 
-  from llm_dag_tracer import trace_model, verify
-
-  cfg = ZambaConfig(
+  return ZambaConfig(
     hidden_size=64,
     intermediate_size=128,
     vocab_size=128,
@@ -1341,6 +1337,16 @@ def test_zamba_shared_attention_calls(mode):
     attn_layer_offset=2,
     mamba_d_state=8,
   )
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_zamba_shared_attention_calls(mode):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = zamba_config()
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg)
     model.tie_weights()
@@ -1395,6 +1401,108 @@ def test_zamba_shared_attention_calls(mode):
       verify.attention_geometry(model, graph)
     slot.source_node_id = past["past_key_5"]
   assert verify.attention_geometry(model, graph) == "mha"
+
+
+def test_zamba_state_paths():
+  import torch
+  from test_semantics import assert_renumbering_preserves_paths, parent, reject_rewire
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = zamba_config()
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  key = "zamba_state"
+  assert verify.recurrent_geometry(model, graph) == key
+  assert check_cache_step(model, graph)["layers"] == 6
+  assert_renumbering_preserves_paths(graph)
+  first, last = [model.model.layers[i].mamba_decoder.mamba for i in (2, 5)]
+  original = last.A_log
+  last.A_log = first.A_log
+  with pytest.raises(ValueError, match="alias"):
+    verify.recurrent_geometry(model, graph)
+  last.A_log = original
+  io = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+  local = [n for n in graph.nodes if n.namespace == "model/layers.5/mamba_decoder/mamba"]
+  state = io["past_recurrent_5"]
+  a, b = [
+    n for n in local if n.op == "aten.copy_.default" and parent(graph, n).op == "aten.to.dtype"
+  ]
+  reject_rewire(graph, key, io["present_recurrent_5"], 0, io["past_recurrent_2"])
+  reject_rewire(graph, key, b, 0, parent(graph, a))
+  reject_rewire(graph, key, b, 1, parent(graph, a, 1))
+  reject_rewire(graph, key, b, 1, parent(graph, b))
+  reject_rewire(graph, key, parent(graph, parent(graph, b)), 0, io["past_recurrent_2"])
+  merged = next(n for n in local if n.op == "aten.cat.default" and n.attrs.get("arg_1") == "1")
+  reject_rewire(graph, key, merged, 1, parent(graph, merged))
+  split = next(n for n in local if n.op == "aten.split_with_sizes.default")
+  second = next(
+    n
+    for n in local
+    if n.inputs and n.inputs[0].source_node_id == split.id and n.inputs[0].source_output_index == 1
+  )
+  reject_rewire(graph, key, second, 0, split, 2)
+  joins = [
+    n
+    for n in graph.nodes
+    if n.namespace == "model/layers.5/mamba_decoder" and n.op == "aten.add.Tensor"
+  ]
+  for join in joins:
+    reject_rewire(graph, key, join, 1, parent(graph, join))
+  assert len(joins) == 2
+  assert parent(graph, io["present_recurrent_5"]) == state
+  assert check_paths(graph)[key] == "match"
+  graph.nodes.remove(b)
+  assert check_paths(graph)[key] == "unsupported"
+
+
+@pytest.mark.parametrize("rescale", [0, 2])
+def test_rwkv_state_paths(rescale):
+  import torch
+  from test_semantics import assert_renumbering_preserves_paths, parent, reject_rewire
+  from transformers import AutoModelForCausalLM, RwkvConfig
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = RwkvConfig(
+    hidden_size=32, num_hidden_layers=4, vocab_size=64, intermediate_size=64, rescale_every=rescale
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  key = "rwkv_state"
+  assert verify.recurrent_geometry(model, graph) == key
+  assert check_cache_step(model, graph)["layers"] == 4
+  assert_renumbering_preserves_paths(graph)
+  io = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+  i = graph.layer_folding.traced_num_layers - 1
+  outputs = [io[f"present_recurrent_{i}_{j}"] for j in range(5)]
+  stacks = [parent(graph, parent(graph, n)) for n in outputs]
+  local = [n for n in graph.nodes if n.namespace.startswith(f"rwkv/blocks.{i}/")]
+  writes = [
+    next(
+      n for n in local if n.op == "aten.copy_.default" and parent(graph, parent(graph, n)) == stack
+    )
+    for stack in stacks
+  ]
+  for j, write in enumerate(writes):
+    reject_rewire(graph, key, outputs[j], 0, parent(graph, outputs[(j + 1) % 5]))
+    reject_rewire(graph, key, stacks[j], i, io[f"past_recurrent_0_{j}"])
+    reject_rewire(graph, key, write, 1, parent(graph, write))
+  reject_rewire(graph, key, writes[0], 1, parent(graph, writes[1], 1))
+  reject_rewire(graph, key, writes[3], 1, parent(graph, writes[2], 1))
+  reject_rewire(graph, key, writes[4], 1, parent(graph, writes[3], 1))
+  read = next(n for n in local if n.op == "aten.div.Tensor" and len(n.inputs) == 2)
+  reject_rewire(graph, key, read, 1, parent(graph, read))
+  reject_rewire(graph, key, read, 0, parent(graph, writes[2], 1))
+  assert check_paths(graph)[key] == "match"
+  graph.nodes.remove(writes[3])
+  assert check_paths(graph)[key] == "unsupported"
 
 
 @pytest.mark.parametrize("family,fold", [("lfm2", False), ("lfm2_moe", True)])
@@ -2186,7 +2294,7 @@ def test_mamba_decode_has_constant_single_token_work(family, fold):
   assert short.summary.full_flops == long.summary.full_flops > 0
 
 
-@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "qwen2", "qwen3_next"])
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "qwen2", "qwen3_next", "zamba"])
 def test_consecutive_decode_matches_full_prefix(family):
   import torch
   from transformers import AutoModelForCausalLM, Qwen2Config
@@ -2194,18 +2302,16 @@ def test_consecutive_decode_matches_full_prefix(family):
   from llm_dag_tracer.meta_loader import DecodeWrapper, _build_decode_cache_plan
 
   def states(cache):
-    return [
-      tensor
-      for layer in cache.layers
-      for tensor in (
-        (layer.keys, layer.values)
-        if getattr(layer, "keys", None) is not None
-        else (layer.conv_states[0], layer.recurrent_states[0])
-      )
-    ]
+    result = []
+    for layer in cache.layers:
+      if getattr(layer, "keys", None) is not None:
+        result.extend((layer.keys, layer.values))
+      if getattr(layer, "conv_states", {}).get(0) is not None:
+        result.extend((layer.conv_states[0], layer.recurrent_states[0]))
+    return result
 
-  cfg = (
-    Qwen2Config(
+  if family == "qwen2":
+    cfg = Qwen2Config(
       vocab_size=128,
       hidden_size=32,
       intermediate_size=64,
@@ -2213,11 +2319,12 @@ def test_consecutive_decode_matches_full_prefix(family):
       num_attention_heads=4,
       num_key_value_heads=2,
     )
-    if family == "qwen2"
-    else qwen3_next_config(8)
-    if family == "qwen3_next"
-    else mamba_config(family)
-  )
+  elif family == "qwen3_next":
+    cfg = qwen3_next_config(8)
+  elif family == "zamba":
+    cfg = zamba_config()
+  else:
+    cfg = mamba_config(family)
   with torch.random.fork_rng(devices=[]), torch.no_grad():
     torch.manual_seed(388)
     model = AutoModelForCausalLM.from_config(cfg).eval().float()
@@ -2234,6 +2341,10 @@ def test_consecutive_decode_matches_full_prefix(family):
       inputs = token, torch.ones_like(prefix), torch.full_like(token, past)
       before = [t.clone() for t in history]
       logits, *updated = wrapper(*inputs, *history)
+      if family == "zamba":
+        pointers = {t.untyped_storage().data_ptr() for t in updated}
+        assert len(pointers) == len(updated)
+        assert pointers.isdisjoint(t.untyped_storage().data_ptr() for t in history)
       native = model(input_ids=token, cache=native.cache, use_cache=True)
       full = model(input_ids=prefix, use_cache=False)
       torch.testing.assert_close(logits, full.logits[:, -1:])

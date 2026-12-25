@@ -1451,6 +1451,54 @@ def check_causal_ports(binary: Path, raw: bytes, original: dict) -> int:
   return check_port_edits(binary, raw, doc, "text", edits, unknown)
 
 
+def check_cache_ports(binary: Path, raw: bytes, original: dict) -> int:
+  """Challenge a verified public report without changing the archive candidate."""
+  doc = deepcopy(original)
+  trace = next(t for t in doc["components"][0]["traces"] if t["mode"] == "decode")
+  cache = trace["cache"]
+  inputs, outputs = trace["inputs"], trace["outputs"]
+  if cache["cache_kind"] == "standard_kv":
+    key, value = inputs[3:5]
+    batch, heads, history, width = key["shape"]
+    rates = cache["per_layer_elems_per_token"].copy()
+    rates[0] -= 1
+    rates[1] += 1
+    edits = [
+      (key, "shape", [batch, heads + 1, history, width], "cache_input"),
+      (key, "name", "past_key_999", "cache_input"),
+      (value, "dtype", "int64", "cache_input"),
+      (outputs[1], "shape", [batch, heads, history + 1, width + 1], "cache_output"),
+      (outputs[2], "shape", [batch, heads, history + 2, width], "cache_output"),
+      (cache, "per_layer_elems_per_token", rates, "cache_storage"),
+    ]
+    unknown = [
+      (key, "shape", [batch, heads, -1, width], "cache_input"),
+      (trace, "outputs", outputs[:2] + outputs[3:], "cache_output"),
+    ]
+  else:
+    past = inputs[-1]["shape"].copy()
+    past[-1] += 1
+    indexed = doc["components"][0]["model_type"] == "deepseek_v32"
+    edits = [
+      (inputs[-1], "shape", past, "indexed_cache" if indexed else "cache_input"),
+      (outputs[-1], "dtype", "int64", "indexed_cache" if indexed else "cache_output"),
+      (
+        cache,
+        "fixed_state_bytes",
+        cache["fixed_state_bytes"] + 1,
+        "indexed_cache" if indexed else "cache_storage",
+      ),
+    ]
+    unknown = []
+    # The pre-existing indexed contract compares an exact tensor map.
+    shape = [*outputs[-1]["shape"][:-1], -1]
+    if indexed:
+      edits.append((outputs[-1], "shape", shape, "indexed_cache"))
+    else:
+      unknown.append((outputs[-1], "shape", shape, "cache_output"))
+  return check_port_edits(binary, raw, doc, "text", edits, unknown)
+
+
 def check_speech_ports(binary: Path, raw: bytes, original: dict, component: str) -> int:
   """Each edit must pass native validation and fail one model-specific requirement."""
   doc = deepcopy(original)

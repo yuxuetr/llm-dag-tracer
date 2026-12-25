@@ -9924,3 +9924,72 @@ T450 exactly. Each installation accepted all 21 originals and rejected
 depth, fixed bytes and growth for the 20 newly checked reports matched
 T450's official meta checks over 871 original layers in 12 families.
 Other architectures, including Qwen4 PLE, are outside this check.
+
+### T455 results
+
+Repeated the [two offline batches](#p73-generative-cohort) and
+[T370 checks](#t370-results) on 2026-12-26 with the T450 installations.
+The [cohort runner](../tests/generative_cohort.py) now calls
+[`check_cache_ports`](../tests/evidence_conformance.py) after the
+official meta step and before saving a passing report. Each
+`cache_rejections` unit is one native-valid copy that failed exactly
+the intended strict comparison. Passing the same test to the archived
+T450 verifier stopped on the first mutation of each of 68 reports.
+V3.2 already rejected all four of its controls.
+
+| Per installation | Captures | Original layers | Rejected copies |
+| --- | ---: | ---: | ---: |
+| Standard KV | 48 | 1,838 | 384 |
+| Hybrid | 10 | 378 | 40 |
+| Linear state | 6 | 284 | 24 |
+| Compressed MLA including V3.2 | 5 | 270 | 20 |
+| Total | 69 | 2,770 | 468 |
+
+The batches still exited 1 with 15/19 and 54/56 original passes,
+92 and 376 rejected edits and the same six blockers. Llama access
+remained a separate exclusion. The 138 original traces had no weights.
+Only the edit counter changed in the public result rows. The 27 main
+references gained three exact comparisons and three contradiction
+checks (380 → 383 each), and three loss checks (323 → 326).
+
+An additional isolated CLI batch used the 69 original captures, then
+four separate edits per report. Increment the byte rate, remove the
+byte rate with an explicit unknown evidence entry, set the final
+past tensor's batch to -1 or increase the last present tensor's batch
+by one. Strict replay with captured identity, both modes and only
+`hidden_size` on the explicit field list accepted all originals
+(exit 0) and rejected all 276 copies (exit 1). Exploratory replay
+rejected 139 contradictions and retained 137 unknowns. V3.2 uses
+the pre-existing exact indexer contract, which treats a symbolic
+axis as a mismatch. These exercises do not add new public models.
+
+On the fresh public reports, a local sweep changed the last axis
+of every cache tensor to its value plus one, then separately to -1.
+Native validation accepted all 1,620 copies per build. The 399 inputs
+and 399 outputs each gave one contradiction and one unknown. All
+24 edits to V3.2's 12 ports failed at `indexed_cache`. A separate
+Python-only sweep added one element to each original layer's rate in
+turn and removed one from a different positive rate. All 2,486
+same-total transfers failed only the storage or indexer requirement.
+The 284 layers of linear-state models have no positive donor and were
+excluded from the transfer experiment.
+
+Relative to T450 each build reproduced 32 references, 69 public reports,
+70 archive artifacts, both field scorecards and the 179-path arithmetic
+audit byte for byte. Only the temporary embedding path changed in raw
+graphs. The two known OLMo3 orderings rejected altered rotary scaling.
+All seven cached snapshot checks passed. The P93 and current Rust
+readers each accepted 169 reports and matched Python on 137 decode
+profiles. The same 115,295-byte layout audit covered 66 release pairs
+(16 single-file and 50 indexed), including three index conflicts and
+one dtype mismatch. No new header evidence was retrieved. Cross-build
+drift retained the ten existing measurement differences and the
+expected UMT5 effective-config digest difference.
+
+Both installations passed 1,605 Python tests and nine generation
+checks. All 19 warnings matched T450 by test, category and normalized
+message. Ruff formatting, lint and both Pyright checks passed across
+62 files. Rustfmt, wasm32 and three Clippy configurations passed,
+as did 91 CLI-feature tests, 48 pure Rust tests and two reader
+examples in each installation. No hosted CI, accelerator execution,
+downstream integration or numerical weight check was performed.

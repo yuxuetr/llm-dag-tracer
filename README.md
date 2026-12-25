@@ -241,11 +241,19 @@ and width axes. Regenerate older V3.2 decode graphs that lack this history
 and use the updated Rust reader to validate them. The report schema is unchanged.
 [Strict source replay](docs/model-evidence-v1.md#strict-and-exploratory-replay)
 flags incomplete V3.2 decode reports with `field:indexed_cache`.
-Its 61 main layers therefore add 35,136 elements per token per sequence.
+Across 61 main layers, V3 adds 35,136 elements per token per sequence.
+V3.2 adds 42,944 elements including the indexer, or 85,888 bytes in BF16.
 The decode tests compare each input shape and dtype with the official cache
 after 5 and 13 tokens. For hybrid models, the recurrent and convolution states
 contribute fixed bytes separately from the growing KV cache. Rust validation
 checks the layer order against the lifted cache inputs and folding map.
+
+For [supported text decoders](docs/model-evidence-v1.md#strict-and-exploratory-replay),
+strict source replay also checks the saved report against the original
+configuration. `cache_input` and `cache_output` identify incorrect or
+missing state tensors. `cache_storage` checks the ordered growth and
+fixed storage over the original layers. Sliding windows limit physical
+history without shortening the logical mask.
 
 `model.architectures` records the declaration and `model.resolved_class` records
 the instantiated class. Text tracing checks the declaration against the upstream
@@ -475,7 +483,7 @@ with the native binary and development dependencies from the repository root.
 HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --paired-header
 ```
 
-The command exports both modes for 16 single-file and 47 indexed cohort
+The command exports both modes for 16 single-file and 50 indexed cohort
 releases, plus Qwen2.5-0.5B and a [separate Dots1 release](calibration/verification.md#t423-results).
 The [header pins](tests/fixtures/headers/pins.json)
 record the revision, index or header digest and individual shard digests.
@@ -487,7 +495,7 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
-To compare the 63 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+To compare the 66 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
 set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
 batch runs. Use each build's own binary and archived replay.
 

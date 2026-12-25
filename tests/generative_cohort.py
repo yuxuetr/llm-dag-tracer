@@ -562,6 +562,8 @@ def replay(pin: dict, raw: bytes, binary: Path) -> tuple[bytes, list[GraphIR]]:
 
 
 def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[dict]:
+  from evidence_conformance import check_cache_ports
+
   reports.mkdir(parents=True, exist_ok=False)
   rows = []
   for pin in pins:
@@ -632,6 +634,8 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if traces[1].trace.cache_len != 13:
         raise ValueError("wrong cache offset")
       row["cache_step"] = check_cache_step(model, traces[1])
+      row["stage"] = "cache_replay"
+      row["cache_rejections"] = check_cache_ports(binary, raw, doc)
       row["stage"] = "full_inventory"
       (reports / f"{name}.json").write_bytes(data)
       row["status"] = "passed"

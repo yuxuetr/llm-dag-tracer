@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **6/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **7/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2291,9 +2291,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P206 — Revisit release storage evidence
 
-**Progress** — **0/1 engine tasks complete** (T457). **P1**
+**Progress** — **1/1 engine tasks complete** (T457). **P1**
 
-- [ ] **T457** *(TODO)* T456. Check missing header pairs, FP8 index conflicts and the dtype mismatch against revision-bound metadata.
+- [x] **T457** *(DONE)* T456. Check missing header pairs, FP8 index conflicts and the dtype mismatch against revision-bound metadata. — Rechecked all seven exceptions. Three index totals equal two bytes per stored element and still conflict. Both builds retain 62 inventory matches. [T457](calibration/verification.md#t457-results).
 
 ## P207 — Check Qwen4 decode
 

@@ -354,6 +354,54 @@ def test_insert_image():
     insert_image(text[:, :4], image[:0])
 
 
+def check_attention_mutations(model, graph):
+  from llm_dag_tracer.semantics import _Paths
+
+  paths = _Paths(graph)
+  score, context = [
+    n
+    for n in graph.nodes
+    if n.namespace == "model/layers.11/self_attn" and n.op == "aten.matmul.default"
+  ]
+  key = paths.source(paths.slot("output", "present_key_11"))
+  value = paths.source(paths.slot("output", "present_value_11"))
+  other = paths.source(paths.slot("output", "present_value_10"))
+  drop = paths.source(context)
+  softmax = paths.source(paths.source(drop))
+  masked = paths.source(softmax)
+  scale = paths.source(masked)
+  out = paths.by_weight["model.layers.11.self_attn.o_proj.weight"]
+  for node, port, wrong in (
+    (context, 1, key),
+    (context, 1, other),
+    (paths.source(score, 1), 0, value),
+    (score, 0, paths.source(key, 1)),
+    (softmax, 0, scale),
+    (out, 0, paths.by_weight["model.layers.11.self_attn.q_proj.weight"]),
+  ):
+    edge = next(e for e in graph.edges if e.dst_node == node.id and e.dst_port == port)
+    original = node.inputs[port].source_node_id
+    assert original == edge.src_node and original != wrong.id
+    node.inputs[port].source_node_id = edge.src_node = wrong.id
+    with pytest.raises(ValueError, match="attention"):
+      model.check_boundary(graph)
+    node.inputs[port].source_node_id = edge.src_node = original
+  for node, attr, wrong_attr in (
+    (scale, "arg_1", "1.0"),
+    (softmax, "arg_1", "-2"),
+    (softmax, "arg_2", "bfloat16"),
+    (key, "arg_1", "-1"),
+    (drop, "arg_2", "True"),
+    (paths.source(masked, 1), "arg_2", "0.0"),
+  ):
+    saved = node.attrs[attr]
+    node.attrs[attr] = wrong_attr
+    with pytest.raises(ValueError, match="attention"):
+      model.check_boundary(graph)
+    node.attrs[attr] = saved
+  model.check_boundary(graph)
+
+
 @pytest.mark.parametrize("grid", [(1, 1), (2, 1)])
 def test_parent_graphs(pair, grid):
   model = parent(pair, grid)
@@ -402,6 +450,7 @@ def test_parent_graphs(pair, grid):
       model.check_boundary(graph)
     graph.outputs.append(missing)
     model.check_boundary(graph)
+    check_attention_mutations(model, graph)
   stem = next(node for node in prefill.nodes if node.namespace == "vision/sam_model/patch_embed")
   original = stem.inputs[0].source_node_id
   stem.inputs[0].source_node_id = None

@@ -7800,3 +7800,38 @@ even where the separate layer audits already cover them.
 
 The same five suites as T408 passed 559 tests per build. Repository Ruff
 and focused Pyright passed. No new public exports or schema changes.
+
+### T410 design
+
+The T365 direct probe reproduced all 24 original failures and all
+54 pinned port references still matched. On both current builds the
+OCR parent accepted a same-shape key substituted for the value input
+of the final attention product, even though both returned states were
+correct. The same eager text decoder runs in the SVG parent. Check the
+actual query, returned K/V tensors, scaling, mask, softmax and output
+projection at every layer on the logits path. Exercise both parents
+and both modes with one edge or attribute changed at a time. Recheck
+the other four local paths and preserve the original score.
+
+### T410 results
+
+The locked and source builds each reproduced both original failures
+per release at eight prefill tokens and a 13-token decode history.
+OpenELM and DeepSeek-V4.1-Flash still lacked root mappings. Phi-3.5
+MoE still failed the released class spelling and xLSTM the Triton
+chunkwise kernel. OCR and Unlimited-SVG still had an unmapped root
+on the lock and a rejected vision subconfiguration on source.
+All 54 references in the implementation manifests matched their pins.
+
+Both builds rejected 12 individual edits per graph across eight local
+OCR and SVG graphs, including the previously accepted key as value.
+These tests follow all 12 layers, both modes and both image grids.
+The default reports retained 273 and 1,057 image positions, 2,710
+stored tensors, 3,336,106,240 unique parameters and 61,440 cache bytes
+per token for each parent. Both Rust readers accepted both reports
+per build. These remain structural controls with `parent_verified`
+false. No numerical or original CUDA execution was established.
+The six releases remain outside the 69/75 strict passes.
+
+Each build passed 339 tests across the five affected suites and
+focused Pyright. Repository Ruff checks passed.

@@ -530,7 +530,10 @@ Each directory contains the prefill and cached decode graphs,
 component. The local replay uses installed Transformers layers and
 reviewed PyTorch code. It keeps the declared task separate from the
 executed `ParentReplay` class. A complete storage match leaves
-`parent_verified` false. See the [image layouts](calibration/verification.md#t316-results)
+`parent_verified` false. The [attention checks](calibration/verification.md#t410-results)
+follow each output projection back to its query, mask and the exact
+key and value tensors returned to the caller.
+See the [image layouts](calibration/verification.md#t316-results)
 for how row markers and the final separator affect context length.
 
 To replay [xLSTM-7b](calibration/verification.md#t319-results), use the

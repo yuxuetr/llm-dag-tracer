@@ -369,6 +369,46 @@ def _stored_name(name: str) -> tuple[str, str]:
   return "separators", "model." + key
 
 
+def _check_attention(paths: _Paths, layer: int, length: int, offset: int) -> None:
+  """Follow the output projection back to the query and both returned cache tensors."""
+  prefix = f"model.layers.{layer}.self_attn."
+  error = f"incorrect parent attention at layer {layer}"
+  source = paths.source
+
+  def operand(node, op, port=0, **attrs):
+    parent = source(node, port)
+    if parent.op != op or any(parent.attrs.get(k) != v for k, v in attrs.items()):
+      raise ValueError(f"{error}, expected {op} before {node.id}")
+    return parent
+
+  out = paths.by_weight[prefix + "o_proj.weight"]
+  if out.id not in paths.logits_path:
+    raise ValueError(f"{error}, disconnected output")
+  flat = operand(out, "aten.reshape.default")
+  if source(flat).op == "aten.contiguous.default":
+    flat = source(flat)
+  heads = operand(flat, "aten.transpose.int", arg_1="1", arg_2="2")
+  context = operand(heads, "aten.matmul.default")
+  drop = operand(context, "aten.dropout.default", arg_1="0.0", arg_2="False")
+  cast = operand(drop, "aten.to.dtype", arg_1="bfloat16")
+  probabilities = operand(cast, "aten.softmax.int", arg_1="-1", arg_2="float32")
+  masked = operand(probabilities, "aten.add.Tensor")
+  mask = operand(masked, "aten.where.ScalarOther", 1, arg_2=str(torch.finfo(torch.bfloat16).min))
+  scaled = operand(masked, "aten.mul.Tensor", arg_1=str(128**-0.5))
+  scores = operand(scaled, "aten.matmul.default")
+  keys = operand(scores, "aten.transpose.int", 1, arg_1="2", arg_2="3")
+  query = operand(scores, "aten.add.Tensor")
+  projections = {paths.by_weight[prefix + role + "_proj.weight"].id for role in "qkv"}
+  if mask.outputs[0].shape != [1, 1, length, offset + length] or paths.ancestors(
+    query, projections
+  ) & projections != {paths.by_weight[prefix + "q_proj.weight"].id}:
+    raise ValueError(f"{error}, wrong mask or query")
+  for role, consumer, port in (("key", keys, 0), ("value", context, 1)):
+    cache = operand(consumer, "aten.cat.default", port, arg_1="-2")
+    if cache is not source(paths.slot("output", f"present_{role}_{layer}")):
+      raise ValueError(f"{error}, wrong {role} source")
+
+
 class ParentReplay(DecoderReplay):
   """Batch-one image prefill and continuation, bound to the primary release task."""
 
@@ -591,8 +631,9 @@ class ParentReplay(DecoderReplay):
               or paths.source(history, 1) is not paths.slot("input", label)
             ):
               raise ValueError(f"incorrect cache input {label}")
+        _check_attention(paths, i, length, offset)
     except (KeyError, IndexError) as exc:
-      raise ValueError("missing parent projection or cache path") from exc
+      raise ValueError("missing parent attention projection or cache path") from exc
 
   def trace(self, cache_len: int = 0) -> GraphIR:
     if type(cache_len) is not int or not 0 <= cache_len < self.config.max_position_embeddings:

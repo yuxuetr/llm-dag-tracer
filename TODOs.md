@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P153–P155](#p153--check-the-openelm-decoder-path) — **0/3 tasks complete** (T404–T406).
+[P153–P155](#p153--check-the-openelm-decoder-path) — **1/3 tasks complete** (T404–T406).
 See the [design and acceptance checks](calibration/verification.md#p153p155-decoder-paths-and-single-file-checkpoints).
 
 [P135–P152](#p135--correct-recurrent-decode) — **18/18 tasks complete** (T386–T403).
@@ -1940,9 +1940,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P153 — Check the OpenELM decoder path
 
-**Progress** — **0/1 engine tasks complete** (T404). **P0**
+**Progress** — **1/1 engine tasks complete** (T404). **P0**
 
-- [ ] **T404** *(TODO)* T403. Verify the local OpenELM path from input through normalization, masking, attention, residuals and gated projections to the shared head. Reject altered edges in both modes.
+- [x] **T404** *(DONE)* T403. Verify the local OpenELM path from input through normalization, masking, attention, residuals and gated projections to the shared head. Reject altered edges in both modes. — Both builds rejected 56 full and folded path edits and passed 128 tests each. [T404](calibration/verification.md#t404-results).
 
 ## P154 — Verify single-file storage
 

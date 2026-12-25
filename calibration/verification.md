@@ -1,8 +1,9 @@
 # Offline architecture verification
 
-The [P152 replay](#t403-results) covers 69 strict passes across 75
+The [P192 replay](#t443-results) covers 69 strict passes across 75
 public releases on both builds. The [six-release comparison](#t365-results)
-lists the remaining blockers. The [P122 replay](#t370-results) describes
+lists the remaining blockers and the [source review](#t440-results)
+tracks the additional evidence. The [P122 replay](#t370-results) describes
 how to capture the reports and graphs offline.
 
 The [P88 verification](#p88-integrated-verification) covers 100 generative
@@ -9419,3 +9420,74 @@ of 5,246,976. Both installations reported `audio.projector_shape`.
 The Whisper controls cover tied and untied heads, null buffer bytes,
 missing parent counts and a boolean in place of a zero. Neither the
 portable schema nor the traced component boundaries changed.
+
+### T443 results
+
+Repeated the [offline replay](#t370-results) with a fresh directory
+per installation on 2026-12-25 at `0921961`. Python 3.12.9 and
+PyTorch 2.15.0 were common to both. The source installation used the
+clean checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The newer mapping review in [T440](#t440-results) was static.
+
+| Original public candidates | Transformers 5.26.0 | Transformers 5.28.0.dev0 |
+| --- | ---: | ---: |
+| First batch | 15/19 | 15/19 |
+| Expansion | 54/56 | 54/56 |
+| Strict passes / failed / unsupported | 69 / 2 / 4 | 69 / 4 / 2 |
+| Native paths without weights | 138/138 | 138/138 |
+
+Both commands returned 1 per installation. Each batch result matched
+T433 byte for byte, including the six remaining blockers and the
+separate gated Llama exclusion. Seven cached snapshot checks per build
+also verified captured revision and config identity. They overlap the
+reference cases and do not increase public coverage.
+
+Both [mutation runs](#t438-results) on fresh reports matched T438
+byte for byte across the two installations. The 1,666 positions still
+include 1,116 matches, 274 independently inactive fields and 276
+unscored positions. The strict audio CLI accepted the original Qwen2
+report and returned 1 for each single edit. A swapped width failed
+the inventory and projection checks. A dynamic width failed only the
+projection requirement.
+
+Both CLIs reproduced the [three conditional scatter counts](#t432-results).
+The grouped Qwen4 prefill report also exposed two Softplus sites with
+expanded bounds of 0 to 7,424 and 0 to 256 for exp and log1p each.
+A separate calculation from shapes and repeats reproduced all 327
+[T441 sites](#t441-results) per build. No conditional estimate was
+added to the unconditional subtotal.
+
+All 2,770 layer labels passed. All 32 reference reports, 69 public
+reports and 70 archive artifacts matched T433 byte for byte within
+each installation. The current and P93 Rust readers both validated
+169 Model Evidence documents per build, including 68 of the archive
+artifacts, and matched Python on 137 decode profiles.
+
+The 115,295-byte layout result was identical across versions and to
+T433. All 66 paired releases were checked in both modes. There were
+50 direct matches, 12 converted matches, three FP8 index conflicts
+and one dtype mismatch. Three releases still lacked paired metadata.
+The [role and activity recount](#t439-results) covered 65 releases
+including the three conflicts.
+
+The reference counters and operator audit were unchanged per build.
+All 179 paths (108 prefill and 71 decode) remain partial, with 327
+Softplus and five floating scatter gaps. The recorded total remained
+20,729,688,668,416 FLOPs. The separate expanded scalar subtotals were
+14,451,723,914 on the lock and 14,451,592,970 on the checkout.
+
+Three raw graphs per installation changed. For the Qwen3 embedding
+both local source fields used a different temporary directory and all
+other fields agreed. In both modes the OLMo3 graphs switched rotary
+order. Each old and new export matched a saved seed 1 or 2 control
+byte for byte for its own installation. Both orders bound the correct
+frequency source to each attention type and rejected a unit scale
+on full attention.
+
+Each environment passed 1,548 tests and nine generation checks. All
+19 warnings across eight tests matched T433 by test, category and
+normalized message. Ruff and both Pyright runs passed on 62 files.
+Both Rust builds passed rustfmt, wasm32, three Clippy configurations,
+91 CLI-feature tests, 48 pure Rust tests and two reader example tests.
+No accelerator, hosted CI, downloaded weight values, remote model code
+execution or downstream integration was used.

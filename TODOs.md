@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P171–P173](#p171--verify-zamba-shared-storage) — **2/3 tasks complete** (T422–T424).
+[P171–P173](#p171--verify-zamba-shared-storage) — **3/3 tasks complete** (T422–T424).
 See the [design and acceptance checks](calibration/verification.md#p171p173-zamba-and-dots1-verification).
 
 [P168–P170](#p168--verify-mixtral-expert-storage) — **3/3 tasks complete** (T419–T421).
@@ -2072,9 +2072,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P173 — Replay Zamba and Dots1 evidence
 
-**Progress** — **0/1 engine tasks complete** (T424). **P1**
+**Progress** — **1/1 engine tasks complete** (T424). **P1**
 
-- [ ] **T424** *(TODO)* T423. Compare offline results and both readers with T421, keeping the additional release distinct from the public cohort.
+- [x] **T424** *(DONE)* T423. Compare offline results and both readers with T421, keeping the additional release distinct from the public cohort. — Both builds passed 1,515 tests and nine generation checks. Both readers validated 165 reports per build. Archives reached 61/69 and original strict passes stayed at 69/75. [T424](calibration/verification.md#t424-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

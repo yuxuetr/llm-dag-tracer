@@ -287,7 +287,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t389-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t414-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -725,8 +725,15 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [last full qualification](calibration/verification.md#t403-results)
+order from compact declarations. The [last full qualification](calibration/verification.md#t414-results)
 keeps unsupported, failed and gated inputs visible.
+
+With the [pinned generator configurations](tests/generation_components.py)
+in the local Hub cache, run
+`HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/generation_components.py`.
+The [component checks](calibration/verification.md#t413-results) include
+PixArt-Sigma, Wan 2.1 14B and AudioLDM. The parameter counts cover the
+tested denoisers only.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers

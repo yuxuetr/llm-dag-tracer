@@ -7938,3 +7938,58 @@ They do not verify decoding, numerical output or end-to-end generation.
 
 The generation, semantics and Diffusers suites passed 63 tests with
 three reviewed warnings per build. Focused Pyright and Ruff passed.
+
+### T414 results
+
+Repeated the [T403 checks](#t403-results) at `3d7994e` on 2026-12-25.
+Both installations used Python 3.12.9 and PyTorch 2.15.0. Compared
+locked Transformers 5.26.0 to the clean 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. The public traces use
+batch one, eight prefill tokens and one token after 13 cached tokens.
+
+| Evidence | Lock | Checkout |
+| --- | ---: | ---: |
+| Public passes in the two batches | 15/19 + 54/56 | 15/19 + 54/56 |
+| Passed / failed / unsupported | 69 / 2 / 4 | 69 / 4 / 2 |
+| Native traces with absent storage | 138 | 138 |
+| [Paired inventories](#t407-results) matched / conflicting / unpaired | 53 / 1 / 15 | 53 / 1 / 15 |
+| [Fields](#t409-results) matched / inactive / unscored | 1,116 / 239 / 311 | 1,116 / 239 / 311 |
+| Verified layer labels | 2,770 | 2,770 |
+| Recorded FLOPs across 179 paths | 20,729,688,668,416 | 20,729,688,668,416 |
+| Separate scalar FLOPs outside SDPA | 14,451,723,914 | 14,451,592,970 |
+| Unresolved arithmetic sites | 332 | 332 |
+
+Both public batch commands returned 1 on both builds. All 24 direct
+probes reproduced the [six original blockers](#t410-results). Excluded
+the gated Llama-3.1-8B-Instruct from the 75. The three new denoiser
+references and the local image parents remain separate. The archived
+replay reproduced the [SmolLM-135M conflict](#t408-results), the T408
+inventory results and all 57 artifacts byte for byte.
+
+* All 101 reports matched T403 byte for byte within each installation.
+  In both builds three GraphIR files differed. The Qwen3 embedding
+  used a fresh temporary path. Hash seeds 1 and 2 reproduced the two
+  OLMo3 frequency orders in both modes. All four controls per build
+  rejected a unit scale on the full-attention path.
+* The P93 and current readers each accepted 156 reports per build
+  (32 reference, 69 public and 55 archived). Both agreed with Python
+  on all 69 text decode profiles. No schema changes were required.
+* The full meta models agreed on 834 expert banks and 136 additional
+  parameter names. Verified 2,174 attention positions on 63 releases.
+  The other six of 69 use recurrent stacks without SDPA. State checks
+  covered 237 decode slots on 16 releases. Each build rejected 13,850 layer
+  report edits, 12 schedule reorders, 17 group swaps, 52 duplicate
+  indices, 207 cache edits and 690 decode interface edits. The five
+  Mamba references agreed at both batch and history pairs.
+* The 108 prefill and 71 decode paths reproduced the [T412 audit](#t412-results).
+  BLOOM and GPT-Neo prefill account for all 130,944 scalar operations
+  that moved out of explicit arithmetic on the checkout. All paths
+  retain partial compute coverage. The 48 weight updates stay excluded.
+
+Each environment passed 1,495 offline Python tests and nine additional
+generation checks. The 19 warnings matched the [eight reviewed origins](#t402-results)
+by test, category and normalized message. Pyright passed on 60 files.
+Repository Ruff checks, rustfmt, wasm32, all three Clippy configurations,
+91 CLI-feature tests, 48 pure Rust tests and two reader example tests
+passed per build. This was local verification without hosted CI, weight
+payloads, remote model code or accelerator execution.

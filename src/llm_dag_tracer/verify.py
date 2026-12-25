@@ -905,20 +905,69 @@ def _indexed_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
   return row
 
 
+def _speech_ports(
+  doc: dict, trace: dict, path: str, side: str, ports: list[tuple], source: str
+) -> dict:
+  """Compare ordered wrapper arguments, retaining contradictions beside dynamic axes."""
+  expected = [{"name": name, "dtype": dtype, "shape": shape} for name, dtype, shape in ports]
+  tensors = trace.get(side) or []
+  field = "speech_input" if side == "inputs" else "speech_output"
+  row = _row(doc, field, f"{path}/{side}", tensors, expected, source, "tensors")
+  if row["status"] not in ("match", "mismatch"):
+    return row
+  if len(tensors) > len(ports):
+    return dict(row, status="mismatch", reason="unexpected_tensor")
+  missing = len(tensors) < len(ports)
+  for tensor, (name, dtype, shape) in zip(tensors, ports):
+    if tensor.get("name") != name:
+      return dict(row, status="mismatch", reason="wrong_role", tensor=name)
+    actual = tensor.get("dtype")
+    allowed = ("float16", "bfloat16", "float32", "float64")
+    if actual is not None and (actual not in allowed or dtype is not None and actual != dtype):
+      return dict(row, status="mismatch", reason="wrong_dtype", tensor=name)
+    axes = tensor.get("shape")
+    missing |= not dtype or actual is None or axes is None
+    if axes is None:
+      continue
+    if len(axes) != len(shape) or any(
+      want is not None and got not in (want, -1) for got, want in zip(axes, shape)
+    ):
+      return dict(row, status="mismatch", reason="wrong_shape", tensor=name)
+    missing |= -1 in axes or None in shape
+  if missing:
+    return dict(row, status="unknown", reason="incomplete_ports")
+  return dict(row, status="match", reason="exact")
+
+
 def _mel_rows(doc: dict, scope: dict, prefix: str, item: dict, path: str) -> list[dict]:
-  """Compare fixed [batch, Mel bins, frames] inputs without assuming processor defaults."""
+  """Check fixed Mel features and encoded states without assuming processor defaults."""
   bins = scope.get("num_mel_bins")
   if "num_mel_bins" in scope and (type(bins) is not int or bins <= 0):
     raise ValueError(f"invalid dimension {prefix}/num_mel_bins")
   positions = scope.get("max_source_positions")
   frames = 2 * positions if positions is not None else None
+  # Qwen2-Audio pools pairs after the stride-two convolution. Whisper stops before pooling.
+  pooled = scope.get("model_type") != "whisper"
+  length = positions // 2 if pooled and positions is not None else positions
+  source = f"derived:{prefix}/max_source_positions" + ("//2" if pooled else "")
   rows = []
   for i, trace in enumerate(item.get("traces", [])):
-    path_in = f"{path}/traces/{i}/inputs"
+    location = f"{path}/traces/{i}"
+    path_in = location + "/inputs"
+    batch, dtype = trace.get("batch_size"), trace.get("dtype")
+    features = [("input_features", dtype, [batch, bins, frames])]
+    hidden = [("last_hidden_state", dtype, [batch, length, scope.get("d_model")])]
+    entry = _speech_ports(
+      doc, trace, location, "inputs", features, f"derived:2*{prefix}/max_source_positions"
+    )
+    if trace.get("mode") == "decode":
+      entry.update(status="mismatch", reason="encoder_requires_prefill")
+    rows.append(entry)
+    rows.append(_speech_ports(doc, trace, location, "outputs", hidden, source))
     inputs = trace.get("inputs", [])
     found = [j for j, t in enumerate(inputs) if t["name"] == "input_features"]
     shape = inputs[found[0]]["shape"] if len(found) == 1 else []
-    for axis, field, expected, source, unit in (
+    for axis, field, expected, origin, unit in (
       (1, "num_mel_bins", bins, f"{prefix}/num_mel_bins", "channels"),
       (2, "input_frames", frames, f"derived:2*{prefix}/max_source_positions", "frames"),
     ):
@@ -926,7 +975,7 @@ def _mel_rows(doc: dict, scope: dict, prefix: str, item: dict, path: str) -> lis
       if len(shape) == 3:
         pointer = f"{path_in}/{found[0]}/shape/{axis}"
         value = shape[axis] if shape[axis] != -1 else None
-      row = _row(doc, field, pointer, value, expected, source if expected else None, unit)
+      row = _row(doc, field, pointer, value, expected, origin if expected else None, unit)
       if expected is not None and found and len(shape) != 3:
         reason = "duplicate_input_features" if len(found) > 1 else "invalid_input_rank"
         row.update(status="mismatch", reason=reason)
@@ -3622,7 +3671,8 @@ def evaluate(
       failures.add("field:" + row["field"])
     if (
       strict
-      and row["field"] in ("indexed_cache", "decode_input", "decode_output")
+      and row["field"]
+      in ("indexed_cache", "decode_input", "decode_output", "speech_input", "speech_output")
       and row["status"] != "match"
     ):
       failures.add("field:" + row["field"])

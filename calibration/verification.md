@@ -9532,3 +9532,16 @@ dimension is unknown. Keep GraphIR and Model Evidence v1 unchanged.
 No claim about the values in cross K/V or the numerical logits follows
 from the shape checks. Packed Omni audio and unrelated decoders have
 different contracts and remain outside these checks.
+
+### T444 results
+
+Before the change neither encoder had a speech port comparison. Both
+installations now accept the two original T443 encoders and reject all
+12 single edits under strict verification after native validation.
+Independent batch-two meta encoders with 22 frames, eight bins and
+width 16 returned 11 Whisper positions and five Qwen2-Audio positions.
+Each build passed 19 focused checks, including missing declarations,
+unavailable evidence, duplicate tensors, wrong dtypes and a known
+contradiction beside a dynamic axis. The broader verifier and audio
+run passed 277 tests before the last integer-dtype control. Ruff and
+both focused Pyright runs passed.

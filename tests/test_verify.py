@@ -694,6 +694,97 @@ def test_speech_frame_observation_requires_rank_and_static_length(shape, state):
     fields((cfg, doc), "encoder")
 
 
+def speech_report(component, trace):
+  return {
+    "components": [{"id": component, "traces": [trace]}],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+
+
+def strict_speech(rows):
+  result = {
+    "rows": list(rows.values()),
+    "traces": {"prefill": "absent"},
+    "conflicts": [],
+    "checkpoint": {"status": "absent"},
+  }
+  return verify.evaluate(result, strict=True, fields=("hidden_size",))["failures"]
+
+
+@pytest.mark.parametrize("qwen", [False, True])
+def test_fixed_speech_ports_match_odd_length_official_encoder(qwen):
+  import torch
+  from transformers import Qwen2AudioEncoder, Qwen2AudioEncoderConfig, WhisperConfig
+  from transformers.models.whisper.modeling_whisper import WhisperEncoder
+
+  scope = {
+    "model_type": "qwen2_audio_encoder" if qwen else "whisper",
+    "max_source_positions": 11,
+    "num_mel_bins": 8,
+    "d_model": 16,
+    "encoder_attention_heads": 2,
+    "encoder_layers": 2,
+  }
+  with torch.device("meta"), torch.no_grad():
+    model = (
+      Qwen2AudioEncoder(Qwen2AudioEncoderConfig.from_dict(scope.copy()))
+      if qwen
+      else WhisperEncoder(WhisperConfig.from_dict(scope.copy()))
+    )
+    features = torch.empty(2, 8, 22)
+    output = model.eval()(features).last_hidden_state
+  assert list(output.shape) == [2, 5 if qwen else 11, 16]
+  cfg = {"model_type": "qwen2_audio", "audio_config": scope} if qwen else scope
+  component = "audio" if qwen else "encoder"
+  trace = {
+    "mode": "prefill",
+    "batch_size": 2,
+    "seq_len": 8,
+    "dtype": "float32",
+    "inputs": [{"name": "input_features", "shape": list(features.shape), "dtype": "float32"}],
+    "outputs": [{"name": "last_hidden_state", "shape": list(output.shape), "dtype": "float32"}],
+  }
+  doc = speech_report(component, trace)
+  doc["components"][0]["architecture"] = {"hidden_size": 16}
+
+  def check():
+    return fields((cfg, doc), component)
+
+  assert strict_speech(check()) == []
+  for side, field in (("inputs", "speech_input"), ("outputs", "speech_output")):
+    port = trace[side][0]
+    b, t, h = port["shape"]
+    for change, state in (
+      ({"name": "logits"}, "mismatch"),
+      ({"dtype": "int64"}, "mismatch"),
+      ({"shape": [b * t, h]}, "mismatch"),
+      ({"shape": [b + 1, t, h]}, "mismatch"),
+      ({"shape": [b, t + 1, h]}, "mismatch"),
+      ({"shape": [b, -1, h + 1]}, "mismatch"),
+      ({"shape": [b, -1, h]}, "unknown"),
+    ):
+      trace[side] = [{**port, **change}]
+      rows = check()
+      assert rows[field]["status"] == state
+      assert f"field:{field}" in strict_speech(rows)
+    trace[side] = [port, port]
+    assert check()[field]["status"] == "mismatch"
+    trace[side] = []
+    assert check()[field]["status"] == "unknown"
+    trace[side] = [port]
+  trace["mode"] = "decode"
+  assert check()["speech_input"]["status"] == "mismatch"
+  trace["mode"] = "prefill"
+  trace["dtype"] = trace["outputs"][0]["dtype"] = "int64"
+  assert check()["speech_output"]["status"] == "mismatch"
+  trace["dtype"] = trace["outputs"][0]["dtype"] = "float32"
+  doc["evidence"].clear()
+  assert check()["speech_output"]["status"] == "unknown"
+  doc["evidence"]["/components/0"] = {"state": "known", "sources": [{"kind": "graph"}]}
+  scope.pop("max_source_positions")
+  assert check()["speech_output"]["status"] == "unknown"
+
+
 def test_speech_strict_fields_require_observations():
   cfg = {"model_type": "whisper", "num_mel_bins": 128}
   trace = {"mode": "prefill"}

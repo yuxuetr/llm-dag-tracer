@@ -1066,6 +1066,15 @@ report with full FLOPs below traced FLOPs fails native validation before
 comparison and the Python verifier exits 2. Packed audio and raw
 waveforms use different input conventions.
 
+For both fixed Mel encoders, strict checks require `speech_input` and
+`speech_output` even when requesting individual fields. The wrapper
+receives floating `input_features` shaped [batch, Mel bins, frames]
+and returns `last_hidden_state` in the trace dtype. Its shape is
+[batch, source positions, d_model] for Whisper. Qwen2-Audio pools
+pairs, rounding down, so 1,500 positions produce 750 states. The
+trace's text sequence length does not determine the audio span.
+Unknown dimensions prevent strict agreement.
+
 For Qwen2-Audio the audio tower returns a hidden state **before** the
 parent projection. Strict audio verification checks the observed last
 dimension against the input width of that projection. For the pinned

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **5/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **6/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2285,9 +2285,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P205 — Extend independent field checks
 
-**Progress** — **0/1 engine tasks complete** (T456). **P1**
+**Progress** — **1/1 engine tasks complete** (T456). **P1**
 
-- [ ] **T456** *(TODO)* T455. Audit the 276 unscored positions with positive structural evidence and mutation controls.
+- [x] **T456** *(DONE)* T455. Audit the 276 unscored positions with positive structural evidence and mutation controls. — Both builds added 65 matches across 2,572 layers, leaving 211 of 1,666 positions unscored. [T456](calibration/verification.md#t456-results).
 
 ## P206 — Revisit release storage evidence
 

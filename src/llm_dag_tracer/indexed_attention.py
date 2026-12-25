@@ -19,12 +19,150 @@ def _inputs(
     or node.attrs != attrs
     or edge.source_output_index != port
     or edge.weight_id is not None
+    or edge.role != "activation"
     or port >= len(node.outputs)
     or node.outputs[port].shape != edge.shape
     or node.outputs[port].dtype != edge.dtype
   ):
     raise ValueError(f"expected {op} port {port} at {edge.source_node_id}")
   return node.inputs
+
+
+def _check_prefix(graph, nodes, prefix):
+  """Dynamic masks select exactly the padded cumulative sum at positions 0..K."""
+  inputs = partial(_inputs, nodes)
+  batch, length, past = graph.trace.batch_size, graph.trace.seq_len, graph.trace.cache_len
+  keys = past + length
+  # Export can reuse a preceding indexer's view of the same rank-two mask.
+  seen = set()
+  while (view := nodes.get(prefix.source_node_id)) and view.op == "aten.atleast_2d.default":
+    if view.id in seen or prefix.shape != [batch, keys + 1] or prefix.dtype != "int64":
+      raise ValueError("invalid cumulative mask view")
+    seen.add(view.id)
+    (prefix,) = inputs(prefix, "atleast_2d.default")
+  negative, positions, selected = inputs(prefix, "where.self")
+  cumulative, indices = inputs(selected, "index_select.default", arg_1="1")
+  (sums,) = inputs(cumulative, "pad.default", arg_1="[1, 0]")
+  (cast,) = inputs(sums, "cumsum.default", arg_1="-1", dtype="int64")
+  (mask,) = inputs(cast, "to.dtype_layout", dtype="int64", layout="torch.strided", device="meta")
+  source = nodes.get(mask.source_node_id)
+  if (
+    source is None
+    or source.kind != "input"
+    or source.label != "attention_mask"
+    or mask.source_output_index != 0
+    or mask.weight_id is not None
+    or mask.dtype != "int64"
+    or mask.shape != [batch, keys]
+    or source.outputs != [t for t in graph.inputs if t.name == "attention_mask"]
+    or len(source.outputs) != 1
+    or source.outputs[0].shape != mask.shape
+    or source.outputs[0].dtype != mask.dtype
+    or prefix.shape != [batch, keys + 1]
+    or prefix.dtype != "int64"
+    or inputs(negative, "lt.Scalar", arg_1="0") != [positions]
+    or inputs(indices, "clamp_min.default", arg_1="0") != [positions]
+  ):
+    raise ValueError("wrong attention mask prefix")
+  (shifted,) = inputs(positions, "add.Tensor", arg_1=str(length))
+  (start,) = inputs(shifted, "add.Tensor", arg_1=str(past))
+  if inputs(start, "arange.start", arg_0=str(-keys), arg_1="1", device="meta", pin_memory="False"):
+    raise ValueError("wrong prefix positions")
+
+
+def check_compaction(graph, nodes, scatter):
+  """Prove slot bounds conditional on a binary input mask. Return the count source."""
+  inputs = partial(_inputs, nodes)
+  target, index, source = scatter.inputs
+  (output,) = scatter.outputs
+  batch, length, width = source.shape
+  if (
+    scatter.op != "aten.scatter_add_.default"
+    or scatter.attrs != {"arg_1": "1"}
+    or "flops" not in scatter.model_fields_set
+    or scatter.flops != 0
+    or not scatter.repeat_count
+    or scatter.repeat_count < 0
+    or (batch, length) != (graph.trace.batch_size, graph.trace.seq_len)
+    or min(batch, length, width) <= 0
+    or graph.trace.cache_len < 0
+    or source.dtype not in ("float16", "bfloat16", "float32", "float64")
+    or index.shape != source.shape
+    or index.dtype != "int64"
+    or target.dtype != source.dtype
+    or output.dtype != target.dtype
+    or len(target.shape) != 3
+    or output.shape != target.shape
+    or any(
+      t.role != "activation" or t.weight_id is not None for t in [target, index, source, output]
+    )
+  ):
+    raise ValueError("wrong compaction write")
+  (states,) = inputs(target, "new_zeros.default", arg_1=str(target.shape), pin_memory="False")
+  producer = nodes.get(states.source_node_id)
+  column, expanded = inputs(index, "expand_as.default")
+  values, padding = inputs(source, "masked_fill.Scalar", arg_2="0")
+  if (
+    expanded != states
+    or values != states
+    or states.shape != source.shape
+    or states.dtype != source.dtype
+    or states.source_output_index != 0
+    or producer is None
+    or not producer.outputs
+    or states.weight_id is not None
+    or producer.outputs[0].shape != states.shape
+    or producer.outputs[0].dtype != states.dtype
+    or any(nodes[t.source_node_id].repeat_count != scatter.repeat_count for t in scatter.inputs)
+  ):
+    raise ValueError("wrong compacted states")
+  (invalid,) = inputs(padding, "bitwise_not.default")
+  (valid,) = inputs(invalid, "unsqueeze.default", arg_1="2")
+  (diff,) = inputs(valid, "gt.Scalar", arg_1="0")
+  (counts,) = inputs(diff, "diff.default", arg_1="1", arg_2="1")
+  (tail,) = inputs(counts, "atleast_2d.default")
+  (prefix,) = inputs(tail, "slice.Tensor", arg_1="1", arg_2=str(-length - 1), arg_3=_END)
+  _check_prefix(graph, nodes, prefix)
+  (slots,) = inputs(column, "unsqueeze.default", arg_1="2")
+  (relative,) = inputs(slots, "clamp_min.default", arg_1="0")
+  if graph.model.model_type == "deepseek_v32":
+    (delta,) = inputs(relative, "sub.Tensor", arg_1="1")
+    current, previous = inputs(delta, "sub.Tensor")
+    capacity = length
+  elif (
+    graph.model.model_type == "qwen4_moe_text"
+    and graph.trace.mode == "prefill"
+    and not graph.trace.cache_len
+  ):
+    # Subtract whole previous groups. The extra group covers any incomplete tail.
+    absolute, offset = inputs(relative, "sub.Tensor")
+    (current,) = inputs(absolute, "sub.Tensor", arg_1="1")
+    multiply = nodes.get(offset.source_node_id)
+    if multiply is None:
+      raise ValueError("missing group offset")
+    group = int(multiply.attrs.get("arg_1", ""))
+    if not 0 < group <= target.shape[1]:
+      raise ValueError("invalid compression group")
+    (groups,) = inputs(offset, "mul.Tensor", arg_1=str(group))
+    (previous,) = inputs(groups, "floor_divide.default", arg_1=str(group))
+    capacity = ((length + group - 1) // group + 1) * group
+  else:
+    raise ValueError("unsupported compaction")
+  if (
+    target.shape != [batch, capacity, width]
+    or counts.shape != [batch, length + 1]
+    or counts.dtype != "int64"
+    or padding.shape != [batch, length, 1]
+    or padding.dtype != "bool"
+    or column.shape != [batch, length, 1]
+    or column.dtype != "int64"
+    or slots.shape != [batch, length]
+    or slots.dtype != "int64"
+    or inputs(current, "slice.Tensor", arg_1="1", arg_2="1", arg_3=_END) != [counts]
+    or inputs(previous, "slice.Tensor", arg_1="1", arg_2="0", arg_3="1") != [counts]
+  ):
+    raise ValueError("wrong relative slots or capacity")
+  return prefix
 
 
 def _physical_indices(nodes, mask, keys, write):
@@ -136,4 +274,5 @@ def check_selection(nodes, mask, top, reduction, limit, lookup, write):
     or inputs(suffix, "slice.Tensor", arg_1="1", arg_2=str(-length - 1), arg_3=_END) != [counts]
   ):
     raise ValueError("wrong query boundaries")
-  return counts
+  (prefix,) = inputs(counts, "atleast_2d.default")
+  return prefix

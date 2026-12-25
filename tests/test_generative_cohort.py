@@ -2453,6 +2453,116 @@ def test_indexed_rank_to_physical_mask(mode, budget, batch):
   assert verify.attention_geometry(model, graph) == "mla"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode", "grouped"])
+def test_binary_mask_compaction_work(mode):
+  import torch
+  from test_upstream import public_config
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  model = None
+  if mode == "grouped":
+    graph = trace_model(public_config("qwen4-35b-a3b"), component="text", seq_len=8, enrich=False)
+    size, repeat = 8 * 256, 10
+  else:
+    cfg = indexed_config(index_topk=3)
+    with torch.device("meta"):
+      model = AutoModelForCausalLM.from_config(cfg)
+    graph = trace_model(cfg, mode=mode, batch_size=2, seq_len=6, cache_len=5, enrich=False)
+    size, repeat = 2 * (6 if mode == "prefill" else 1) * 8, 2
+
+  scatter = next(
+    n for n in graph.nodes if n.op == "aten.scatter_add_.default" and "/indexer" in n.namespace
+  )
+  nodes = {n.id: n for n in graph.nodes}
+
+  def work():
+    rows = verify.operator_work(graph)["rows"]
+    return next(r for r in rows if r["node_id"] == scatter.id)
+
+  row = work()
+  assert row["status"] == "unknown" and row["reason"] == "requires_binary_attention_mask"
+  assert row["traced_flops"] is row["expanded_flops"] is None
+  assert row["if_binary_attention_mask"] == {"traced_flops": size, "expanded_flops": size * repeat}
+
+  def check_rejected():
+    if model is not None:
+      with pytest.raises(ValueError, match="indexer"):
+        verify.attention_geometry(model, graph)
+    assert "if_binary_attention_mask" not in work()
+
+  def local(op):
+    return next(n for n in graph.nodes if n.op == "aten." + op and n.namespace == scatter.namespace)
+
+  updates = [
+    (local("clamp_min.default"), "arg_1", "1"),
+    (local("gt.Scalar"), "arg_1", "1"),
+    (nodes[scatter.inputs[2].source_node_id or ""], "arg_2", "1"),
+    (nodes[scatter.inputs[0].source_node_id or ""], "arg_1", "[1, 1, 1]"),
+    (
+      next(
+        n for n in graph.nodes if n.op == "aten.cumsum.default" and n.attrs.get("dtype") == "int64"
+      ),
+      "arg_1",
+      "0",
+    ),
+    (scatter, "arg_1", "2"),
+  ]
+  if mode == "grouped":
+    updates.append((local("floor_divide.default"), "arg_1", "3"))
+  for node, key, value in updates:
+    original = node.attrs[key]
+    node.attrs[key] = value
+    check_rejected()
+    node.attrs[key] = original
+
+  target, index, _ = scatter.inputs
+  target.weight_id = "state"
+  check_rejected()
+  target.weight_id = None
+  scatter.repeat_count = repeat + 1
+  check_rejected()
+  scatter.repeat_count = repeat
+  index.source_output_index = None
+  check_rejected()
+  index.source_output_index = 0
+  old = graph.inputs
+  graph.inputs = [t for t in old if t.name != "attention_mask"]
+  check_rejected()
+  graph.inputs = old
+  if model is not None:
+    assert verify.attention_geometry(model, graph) == "mla"
+  assert work() == row
+
+
+def test_indexed_shared_prefix_in_unfolded_layers():
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = indexed_config(index_topk=4)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, seq_len=6, fold_layers=False, enrich=False)
+  assert verify.attention_geometry(model, graph) == "mla"
+  nodes = {n.id: n for n in graph.nodes}
+  counts = [
+    nodes[n.inputs[0].source_node_id or ""]
+    for n in graph.nodes
+    if n.op == "aten.searchsorted.Tensor"
+  ]
+  # Export can reuse the previous layer's two-dimensional mask view.
+  assert len(counts) == 2 and counts[1].inputs[0].source_node_id == counts[0].id
+  counts[0].inputs[0].source_node_id = counts[0].id
+  with pytest.raises(ValueError, match="indexer"):
+    verify.attention_geometry(model, graph)
+  # The first compaction reads the original prefix directly, before this broken view.
+  rows = [r for r in verify.operator_work(graph)["rows"] if r["op"] == "aten.scatter_add_.default"]
+  assert [r["reason"] for r in rows] == ["requires_binary_attention_mask", "unverified_compaction"]
+
+
 def mamba_config(family):
   from transformers import AutoConfig
 

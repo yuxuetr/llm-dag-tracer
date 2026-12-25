@@ -1796,7 +1796,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   return "mqa" if kv == 1 else "gqa"
 
 
-def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa) -> None:
+def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -> None:
   """Check the scoring operands and follow selected indices into this block's mask."""
   error = f"representative {idx}: wrong indexer"
   batch, length = graph.trace.batch_size, graph.trace.seq_len
@@ -1864,19 +1864,23 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa) -> None:
   ]
   if len(writes) != 1:
     raise ValueError(f"{error} mask writes")
+  compact = unique("aten.scatter_add_.default")
   try:
-    indexed_attention.check_selection(
+    prefix = indexed_attention.check_selection(
       local, sdpa.inputs[3], top, reduce_heads, cfg.index_topk, search, writes[0]
     )
+    if indexed_attention.check_compaction(graph, nodes, compact) != prefix:
+      raise ValueError("inconsistent cumulative counts")
   except ValueError as exc:
     raise ValueError(f"{error} mask path: {exc}") from exc
 
-  seen = {score.id}
-  for node in local.values():
-    if any(t.source_node_id in seen for t in node.inputs):
-      seen.add(node.id)
-  if reduce_heads.inputs[1].source_node_id not in seen:
-    raise ValueError(f"{error} scoring path")
+  for start, end in ((compact, score), (score, reduce_heads)):
+    seen = {start.id}
+    for node in local.values():
+      if any(t.source_node_id in seen for t in node.inputs):
+        seen.add(node.id)
+    if end.inputs[1].source_node_id not in seen:
+      raise ValueError(f"{error} scoring path")
 
 
 def _check_sdpa_sources(
@@ -1897,6 +1901,7 @@ def _check_sdpa_sources(
     raise ValueError("missing attention representative")
   scopes = {}
   origins = {}
+  nodes = {n.id: n for n in graph.nodes} if cfg.model_type == "deepseek_v32" else {}
   falcon = cfg.model_type == "falcon"
   stack = "transformer/h" if falcon else "model/layers"
   module = attention_module(cfg.model_type)
@@ -1988,7 +1993,7 @@ def _check_sdpa_sources(
       if len(op.inputs) < 3:
         raise ValueError(f"representative {idx}: missing attention inputs")
       if cfg.model_type == "deepseek_v32":
-        _check_indexer(graph, cfg, idx, root, local, shapes, origins, op)
+        _check_indexer(graph, cfg, idx, root, local, shapes, origins, op, nodes)
       for port, role in enumerate(("query", "key", "value")):
         prefix = "kv_" if mla and port else role[0] + "_"
         if cfg.model_type == "phi3":
@@ -2916,6 +2921,8 @@ def sdpa_work(graph: GraphIR) -> dict:
 
 
 def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
+  from llm_dag_tracer.schema import tensor_numel
+
   operations = arithmetic.ELEMENTWISE
   if not elementwise_only:
     operations = (
@@ -2923,13 +2930,14 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
       | arithmetic.REDUCTIONS
       | arithmetic.UNARY_AND_NORMS
       | arithmetic.BIASED
+      | {"aten.scatter_add_.default"}
     )
   counts = {"counted": 0, "non_floating": 0, "unknown": 0, "already_counted": 0}
   traced_other: Counter[str] = Counter()
   expanded_other: Counter[str] = Counter()
   rows = []
   traced = expanded = 0
-  sources = {n.id: n for n in graph.nodes if n.kind == "op"}
+  sources = {n.id: n for n in graph.nodes}
   for node in graph.nodes:
     if node.kind != "op" or node.op not in operations:
       continue
@@ -2937,8 +2945,19 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
       continue
     destination = None
     if node.op in ("aten.add_.Tensor", "aten.div_.Tensor") and node.inputs:
-      destination = sources.get(node.inputs[0].source_node_id or "")
-    result = arithmetic.count(node, destination=destination)
+      candidate = sources.get(node.inputs[0].source_node_id or "")
+      if candidate is not None and candidate.kind == "op":
+        destination = candidate
+    if node.op == "aten.scatter_add_.default":
+      if not node.outputs or not node.outputs[0].dtype.startswith(("float", "bfloat")):
+        continue
+      try:
+        indexed_attention.check_compaction(graph, sources, node)
+        result = "requires_binary_attention_mask"
+      except ValueError:
+        result = "unverified_compaction"
+    else:
+      result = arithmetic.count(node, destination=destination)
     if isinstance(result, str):
       status = result if result in counts else "unknown"
       value, other = (0 if status == "non_floating" else None), {}
@@ -2960,6 +2979,13 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
     }
     if status == "unknown":
       row["reason"] = result if isinstance(result, str) else "data_dependent_softplus"
+    if result == "requires_binary_attention_mask" and node.repeat_count:
+      # Padded and repeated indices still add once per source element.
+      size = tensor_numel(node.inputs[2].shape)
+      row["if_binary_attention_mask"] = {
+        "traced_flops": size,
+        "expanded_flops": size * node.repeat_count,
+      }
     if other and node.repeat_count is not None:
       scaled = {k: v * node.repeat_count for k, v in other.items()}
       traced_other.update(other)

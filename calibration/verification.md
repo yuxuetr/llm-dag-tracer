@@ -9017,3 +9017,25 @@ uniqueness checks. Both T430 DeepSeek-V3.2 exports agreed with the
 61-layer full meta model in each environment. Focused Ruff and Pyright
 checks passed. This verifies the selection structure given a count
 table. T432 checks the source of that table and the compacted keys.
+
+### T432 results
+
+The three new cases initially had no floating scatter row. The first
+implementation worked on the small folded model but rejected the second
+representative of the release. Unfolding the two-layer control reproduced
+the failure. Both exporters reused an earlier `atleast_2d` view. Following
+rank-preserving views to the original cumulative mask fixes that case.
+A cyclic view invalidated the dependent row and left the independent
+earlier compaction intact. Invalid slot, validity, destination, input,
+source, repeat and group evidence suppressed the conditional count.
+
+Both T430 installations passed 464 tests across the verifier, cohort
+and operator suites, focused Ruff and Pyright, and the 61-layer
+DeepSeek-V3.2 check in both modes. The independent work check originally
+fixed the integer clamp upper bound at seven for prefill. Checking the
+last KV column instead reproduced 13 in decode. On each build the five
+floating sites expand to 132 calls. Under a binary mask DeepSeek-V3.2
+contributes 62,464 prefill and 7,808 decode additions. Qwen4 MoE
+contributes 20,480 prefill additions. The 90,752 source elements differ
+from 100,992 destination elements. Actual mask values remain unavailable,
+so these five rows are unknown and contribute no unconditional subtotal.

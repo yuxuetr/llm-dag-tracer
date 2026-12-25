@@ -530,6 +530,22 @@ with `--with-operator-work` to save one report per trace in
 `operator_work.json`. Preserve the associated GraphIR for review.
 This diagnostic is separate from Model Evidence 1.1.
 
+For floating `aten.scatter_add_.default`, the diagnostic checks the
+DeepSeek-V3.2 dynamic key compaction and the Qwen4 MoE grouped prefill
+window. It follows the mask input through a padded cumulative sum,
+relative slots, validity filter and expansion into a fresh destination.
+For a binary attention mask these paths add once per **source** element,
+including zero additions to repeated slots. The Qwen4 example adds
+8 × 256 elements to a 12 × 256 window. The extra group adds no writes.
+
+The row remains `unknown` with null FLOPs because the export carries
+no actual mask values. A verified path has reason
+`requires_binary_attention_mask` and an `if_binary_attention_mask`
+object with `traced_flops` and `expanded_flops`. Both subtotals exclude
+this conditional work. An unverified path has reason
+`unverified_compaction` and no conditional count. Integer writes used
+to construct a Boolean attention mask have no floating scatter row.
+
 Each counted row uses a formula evaluated on tensor shapes. A scalar
 add, subtract, multiply or divide costs one FLOP. Ignore casts and constant
 preparation. Count explicit sign changes, special function calls and
@@ -1123,7 +1139,8 @@ For DeepSeek-V3.2, `mla_latent_rope` covers the main MLA path. The
 [full-model comparison](../tests/generative_cohort.py) also calls
 `verify.attention_geometry(model, graph)` to check the indexer projection
 weights, scoring operands and selected positions reaching the SDPA mask.
-For the two tested DeepSeek-V3.2 implementations it follows causal rank
+For the two tested DeepSeek-V3.2 implementations it checks that key
+compaction and ranking share the same cumulative mask. It follows causal rank
 limits, both top-k ports, invalid selections and right-sided lookup into
 physical KV columns. It checks the validity flags on the integer mask or
 the extra column discarded from the Boolean mask. This is a structural

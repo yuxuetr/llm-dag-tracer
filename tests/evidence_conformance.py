@@ -845,7 +845,11 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
         assert node.attrs == {"arg_1": "-64504.0", "arg_2": "64504.0"}
         other = {"comparisons": 2 * n}
       else:
-        assert node.inputs[0].dtype == "int32" and node.attrs == {"arg_1": "0", "arg_2": "7"}
+        keys = graph.trace.cache_len + graph.trace.seq_len
+        assert node.inputs[0].dtype == "int32" and node.attrs == {
+          "arg_1": "0",
+          "arg_2": str(keys - 1),
+        }
     elif op == "aten.sum.dim_IntList":
       value = n - math.prod(node.outputs[0].shape)
     elif op == "aten.mean.dim":
@@ -866,6 +870,12 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       groups = math.prod(shape[:-1])
       value = groups * (3 * shape[-1] - 1)
       other = {"comparisons": groups * (shape[-1] - 1), "exp": n}
+    elif op == "aten.scatter_add_.default" and node.outputs[0].dtype == "bfloat16":
+      # The Qwen4 window includes an extra group. Only source elements are added.
+      _, index, source = node.inputs
+      assert index.shape == source.shape and node.attrs == {"arg_1": "1"}
+      assert source.shape[:2] == [graph.trace.batch_size, graph.trace.seq_len]
+      value = 0
     elif op == "aten.softplus.default":
       assert not node.attrs and node.outputs[0].shape == shape and n > 0
       other = {"comparisons": n}
@@ -911,7 +921,15 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     else:
       assert node.flops == 0
     (out,) = node.outputs
-    if op == "aten.softplus.default":
+    if op == "aten.scatter_add_.default":
+      size = math.prod(node.inputs[2].shape)
+      assert row["status"] == "unknown" and row["reason"] == "requires_binary_attention_mask"
+      assert row["traced_flops"] is row["expanded_flops"] is None
+      assert row["if_binary_attention_mask"] == {
+        "traced_flops": size,
+        "expanded_flops": size * repeat,
+      }
+    elif op == "aten.softplus.default":
       assert row["status"] == "unknown" and row["reason"] == "data_dependent_softplus"
       assert row["traced_flops"] is row["expanded_flops"] is None
     elif out.dtype in ("int32", "int64", "bool"):
@@ -931,7 +949,7 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
     else:
       assert row["status"] == "counted", row
     scaled = {key: amount * repeat for key, amount in other.items()}
-    if op != "aten.softplus.default":
+    if op not in ("aten.softplus.default", "aten.scatter_add_.default"):
       assert (row["traced_flops"], row["expanded_flops"]) == (value, value * repeat), row
     assert row.get("traced_other", {}) == other and row.get("expanded_other", {}) == scaled, row
     counts[f"work_{row['status']}"] += 1

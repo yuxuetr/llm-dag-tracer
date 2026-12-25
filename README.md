@@ -413,6 +413,9 @@ per element in `expanded_other`. The arithmetic subtotal excludes them.
 Softplus contributes one threshold comparison per element. Branch work
 remains unknown without input values. Explicit squares and verified
 in-place residual additions contribute one scalar FLOP per element.
+DeepSeek-V3.2 key compaction and Qwen4 MoE grouped prefill can report
+conditional scatter additions under `if_binary_attention_mask`.
+These rows stay unknown and outside the subtotal without input values.
 It **already includes the add and multiply rows**. Adding both files'
 subtotals would count those nodes twice.
 

@@ -875,6 +875,17 @@ complete inventory. A matched inventory verifies only the supplied metadata
 and count. The payload is never read. Keep native per-trace weight coverage
 separate. Do not compare an entire multi-tower header to one tower.
 
+For a dtype mismatch, the Python verifier groups affected stored tensors
+by normalized `expected` and `stored` types in `checkpoint.dtype_mismatches`.
+Each group reports `tensor_count` and `storage_bytes` from the header
+offsets. Only names present in both inventories contribute. A shape
+error on the same tensor remains visible in `issues`. The expected dtype
+comes from the independent inventory. The report also gives the raw
+root and selected component `declared_dtypes` by config path and the
+observed `trace_dtypes` by mode. An empty declaration map means neither
+scope supplied a dtype key. These details belong to the verification
+result and leave GraphIR and Model Evidence unchanged.
+
 ### Strict and exploratory replay
 
 Run in the Python environment with the native CLI built with the cli feature.

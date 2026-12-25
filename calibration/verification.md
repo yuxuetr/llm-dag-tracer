@@ -7692,3 +7692,53 @@ focused Pyright passed. The P93 and current readers accepted 55 evidence
 reports per installation. All 25 prior artifacts were byte-identical to
 T406 and all 138 native observations were unchanged. Original strict
 coverage remains 69/75 with the same gated exclusion.
+
+### T408 design
+
+At T407 both builds produce 272 isolated `["dtype"]` issues for
+SmolLM-135M and none for SmolLM2-360M. Removing the declaration in
+an unpinned control changes the default model to FP32. It cannot
+justify altering the release. Keep the existing per-name issues and
+verdict. In the independent Python comparison only, group actual
+differences by normalized expected and stored dtype and sum physical
+bytes from the affected offsets. When reconciling a document include
+its raw declaration paths and separate trace dtypes for context.
+Do not infer storage from a trace override or equate a mixed precision
+parameter policy with a storage error. Verify missing and conflicting
+declarations, mixed tensors, and both real snapshots.
+
+### T408 results
+
+On both installations the [original SmolLM-135M config and header](#t405-results)
+show the same discrepancy. The raw `/torch_dtype`, effective config,
+uncast full-depth parameters and both traces are BF16. All 272 stored
+tensors are FP32. The 273 logical names include the tied output head.
+The independent count from the 30-layer configuration is
+
+```text
+49,152 × 576                                      =  28,311,552
+30 × 2 × 576 × (576 + 3 × 64)                     =  26,542,080
+30 × 3 × 576 × 1,536                              =  79,626,240
+(2 × 30 + 1) × 576                                =      35,136
+Total                                              = 134,515,008
+```
+
+This accounts for 269,030,016 bytes in the uncast meta model and
+538,060,032 stored bytes. The header cannot establish why the publisher
+used FP32, the training precision or the values. The independent
+inventory still withholds `unique_params`. Strict inventory verification
+fails with both `checkpoint` and `checkpoint:inventory`.
+
+SmolLM2-360M matched all 290 BF16 tensors (723,642,240 bytes).
+For both releases, removing the declaration in a local control produced
+FP32 and specifying `dtype=float16` produced FP16 without changing
+the parameter count. Neither control can authenticate as the original.
+Five new checks failed before adding the [diagnostics](../docs/model-evidence-v1.md#source-binding-and-storage).
+Mixed expectations, extra and missing names, missing declarations and
+mode overrides now preserve the independent comparison.
+
+The T407 suites plus six cases passed 552 tests per installation.
+Ruff and focused Pyright passed. Both readers accepted 55 reports and
+all 57 archive artifacts were byte-identical to T407 per installation.
+The only audit delta was the three dtype diagnostics for SmolLM-135M.
+All original and paired scores are unchanged.

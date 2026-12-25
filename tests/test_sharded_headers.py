@@ -138,6 +138,40 @@ def test_direct_inventory(tmp_path, repo):
   assert verify._pinned_inventory(header, lock, "text")["issues"] == {key: ["unexpected"]}
 
 
+@pytest.mark.parametrize("repo", [SMOL, "HuggingFaceTB/SmolLM2-360M"])
+def test_smollm_declared_and_physical_dtype(tmp_path, repo):
+  from llm_dag_tracer.meta_loader import load_config_json, resolve_config_dtype
+
+  raw, path, lock = unpack_pair(tmp_path, repo)
+  cfg = json.loads(raw)
+  assert cfg.pop("torch_dtype") == "bfloat16" and "dtype" not in cfg
+  model, tensors = full_inventory(path, repo)
+  assert model.config.dtype == torch.bfloat16
+  assert {p.dtype for p in model.parameters()} == {torch.bfloat16}
+  lock["header"]["tensors"] = tensors
+  report = verify._pinned_inventory(paired_header(path, lock), lock, "text")
+  if repo == SMOL:
+    assert report["dtype_mismatches"] == [
+      {
+        "expected": "bfloat16",
+        "stored": "float32",
+        "tensor_count": 272,
+        "storage_bytes": 538_060_032,
+      }
+    ]
+    assert sum(p.nbytes for p in model.parameters()) == 269_030_016
+  else:
+    assert "dtype_mismatches" not in report
+    assert report["storage_bytes"] == 723_642_240
+  for edit, expected in (({}, torch.float32), ({"dtype": "float16"}, torch.float16)):
+    control, _ = load_config_json(json.dumps({**cfg, **edit}))
+    with torch.device("meta"):
+      other = AutoModelForCausalLM.from_config(control, trust_remote_code=False)
+    assert resolve_config_dtype(control) == expected
+    assert {p.dtype for p in other.parameters()} == {expected}
+    assert sum(p.numel() for p in other.parameters()) == sum(p.numel() for p in model.parameters())
+
+
 def test_indexed_dual_storage_requires_last_shard(tmp_path):
   repo = "Qwen/Qwen3-1.7B"
   _, index, lock = unpack_pair(tmp_path, repo)

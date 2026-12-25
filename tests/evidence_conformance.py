@@ -1170,8 +1170,19 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
       if repo == SMOL:
         assert checked["failures"] == ["checkpoint", "checkpoint:inventory"]
         assert inventory["issues"] == {name: ["dtype"] for name in tensors}
+        assert inventory["declared_dtypes"] == {"/torch_dtype": "bfloat16"}
+        assert inventory["trace_dtypes"] == dict.fromkeys(modes, "bfloat16")
+        assert inventory["dtype_mismatches"] == [
+          {
+            "expected": "bfloat16",
+            "stored": "float32",
+            "tensor_count": 272,
+            "storage_bytes": 538_060_032,
+          }
+        ]
       else:
         assert checked["passed"], checked["failures"]
+        assert "dtype_mismatches" not in inventory
       native = evaluate(result, strict=True, modes=modes, identity="pinned", checkpoint="complete")
       if repo == SMOL:
         assert native["failures"] == ["checkpoint"]

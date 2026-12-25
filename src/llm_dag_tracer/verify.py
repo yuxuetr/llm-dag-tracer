@@ -989,6 +989,7 @@ def _compare_inventory(
       raise ValueError("invalid parameter alias")
 
   issues = {}
+  dtype_mismatches = {}
   matched = 0
   for key in sorted(expected.keys() | tensors.keys()):
     if key not in expected:
@@ -1001,8 +1002,14 @@ def _compare_inventory(
       differences = []
       if actual.shape != shape:
         differences.append("shape")
-      if actual.dtype != normalize_safetensors_dtype(dtype):
+      expected_dtype = normalize_safetensors_dtype(dtype)
+      if actual.dtype != expected_dtype:
         differences.append("dtype")
+        group = dtype_mismatches.setdefault(
+          (expected_dtype, actual.dtype), {"tensor_count": 0, "storage_bytes": 0}
+        )
+        group["tensor_count"] += 1
+        group["storage_bytes"] += actual.nbytes
       width = _DTYPE_BYTES.get(actual.dtype)
       if width is None:
         differences.append("unknown_storage_type")
@@ -1023,7 +1030,7 @@ def _compare_inventory(
     row["tensor_count"] += 1
     row["param_count"] += tensor_numel(t.shape)
     row["bytes"] += t.nbytes
-  return {
+  result = {
     "matched": matched,
     "header_sha256": header_inventory_sha256(tensors),
     "issues": issues,
@@ -1035,6 +1042,12 @@ def _compare_inventory(
     "buffer_bytes": sum(tensors[k].nbytes for k in buffers) if complete else None,
     "quant_aux_bytes": sum(tensors[k].nbytes for k in aux) if complete else None,
   }
+  if dtype_mismatches:
+    result["dtype_mismatches"] = [
+      {"expected": requested, "stored": stored, **counts}
+      for (requested, stored), counts in sorted(dtype_mismatches.items())
+    ]
+  return result
 
 
 def bind_layer_rows(doc: dict, graphs: list[GraphIR]) -> None:
@@ -2955,6 +2968,16 @@ def verify_sources(
   checkpoint: dict = {"status": "absent"}
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)
+    if "dtype_mismatches" in checkpoint:
+      # A config default or a trace override cannot establish the on-disk dtype.
+      scope, prefix = _config_scope(cfg, component)
+      checkpoint["declared_dtypes"] = {
+        f"{path}/{key}": obj[key]
+        for path, obj in (("", cfg), (prefix, scope))
+        for key in ("dtype", "torch_dtype")
+        if key in obj
+      }
+      checkpoint["trace_dtypes"] = {t["mode"]: t.get("dtype") for t in item["traces"]}
     unique = item.get("parameters", {}).get("unique")
     checkpoint["framework_unique"] = unique
     checkpoint["status"] = "unknown"

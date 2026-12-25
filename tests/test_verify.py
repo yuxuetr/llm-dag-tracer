@@ -1197,6 +1197,31 @@ def test_header_comparison():
   assert check()["issues"]["c"] == ["unexpected"]
 
 
+def test_dtype_mismatches_group_only_comparable_names():
+  header = {
+    "a": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]},
+    "b": {"dtype": "F32", "shape": [1], "data_offsets": [8, 12]},
+    "c": {"dtype": "BF16", "shape": [2], "data_offsets": [12, 16]},
+    "d": {"dtype": "F32", "shape": [1], "data_offsets": [16, 20]},
+    "extra": {"dtype": "BF16", "shape": [2], "data_offsets": [20, 24]},
+  }
+  expected = {
+    "a": ([2], "BF16"),
+    "b": ([1], "torch.bfloat16"),
+    "c": ([3], "F16"),
+    "d": ([1], "float32"),
+    "missing": ([1], "F16"),
+  }
+  result = verify.compare_header(json.dumps(header).encode(), expected)
+  assert result["dtype_mismatches"] == [
+    {"expected": "bfloat16", "stored": "float32", "tensor_count": 2, "storage_bytes": 12},
+    {"expected": "float16", "stored": "bfloat16", "tensor_count": 1, "storage_bytes": 4},
+  ]
+  assert result["issues"]["c"] == ["shape", "dtype"]
+  assert result["matched"] == 1 and result["storage_bytes"] == 24
+  assert result["unique_params"] is None
+
+
 def test_storage_accounting():
   raw = {
     "embed": {"shape": [2, 3], "dtype": "BF16", "data_offsets": [0, 12]},
@@ -1218,6 +1243,7 @@ def test_storage_accounting():
 
   result = check()
   assert result["storage_bytes"] == 36 and result["unique_params"] == 6
+  assert "dtype_mismatches" not in result
   assert result["buffer_bytes"] == 8 and result["quant_aux_bytes"] == 4
   raw["a.weight_scale_inv"]["data_offsets"][1] = 35
   assert check()["issues"] == {"a.weight_scale_inv": ["bytes"]}
@@ -1262,6 +1288,44 @@ def test_source_combination(pair):
   spec["component"] = "vision"
   with pytest.raises(ValueError, match="component"):
     check()
+
+
+@pytest.mark.parametrize(
+  "declarations", [{}, {"torch_dtype": "bfloat16"}, {"dtype": "float16", "torch_dtype": "bfloat16"}]
+)
+def test_storage_mismatch_preserves_declarations_and_mode_overrides(pair, declarations):
+  import hashlib
+
+  cfg, doc = pair
+  cfg.pop("torch_dtype")
+  cfg.update(declarations)
+  raw = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
+  digest = hashlib.sha256(raw).hexdigest()
+  doc["identity"].update(raw_config_sha256=digest, config_sha256=digest)
+  item = doc["components"][0]
+  item["parameters"]["unique"] = 2
+  item["traces"][0]["dtype"] = "float32"
+  item["traces"].append({"mode": "prefill", "dtype": "bfloat16"})
+  header = b'{"w":{"shape":[2],"dtype":"F32","data_offsets":[0,8]}}'
+  lock = {
+    "model_id": doc["identity"]["model_id"],
+    "revision": "a" * 40,
+    "raw_sha256": digest,
+    "header": {
+      "component": "text",
+      "sha256": hashlib.sha256(header).hexdigest(),
+      "tensors": {"w": [[2], "BF16"]},
+    },
+  }
+  result = verify.verify_sources(raw, doc, "text", lock, header)
+  storage = result["checkpoint"]
+  assert storage["declared_dtypes"] == {"/" + k: v for k, v in declarations.items()}
+  assert storage["trace_dtypes"] == {"decode": "float32", "prefill": "bfloat16"}
+  assert storage["status"] == "mismatch" and storage["unique_params"] is None
+  assert verify.evaluate(result, strict=True, checkpoint="inventory")["failures"] == [
+    "checkpoint",
+    "checkpoint:inventory",
+  ]
 
 
 def test_header_scope_and_graph_inventory_are_bound_per_mode(pair):

@@ -494,8 +494,10 @@ layout counts. Single files have `raw_header_sha256` and indexed releases
 have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B and Falcon-40B store both
 the embedding and the output table for one shared parameter.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
-with the declared BF16 dtype. Its shape coverage alone cannot establish
-a matching inventory. Four Qwen3 MoE and two DeepSeek-V2 releases also
+with the declared BF16 dtype. Its [dtype comparison](calibration/verification.md#t408-results)
+groups all 272 tensors under `archive_mismatch.inventory.dtype_mismatches`.
+Its shape coverage alone cannot establish a matching inventory.
+Four Qwen3 MoE and two DeepSeek-V2 releases also
 have `archive.converted` for packed expert banks. Each bank counts once
 across the two modes. The
 [conversion check](calibration/verification.md#t332-conversion-check)

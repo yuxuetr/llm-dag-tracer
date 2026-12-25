@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **5/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **6/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1859,9 +1859,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P140 — Verify grouped recurrent paths
 
-**Progress** — **0/1 engine tasks complete** (T391). **P0**
+**Progress** — **1/1 engine tasks complete** (T391). **P0**
 
-- [ ] **T391** *(TODO)* T390. Check Bamba, Granite MoE Hybrid and Nemotron H grouped state widths, schedule and updates against full modules. Preserve MLP-only controls.
+- [x] **T391** *(DONE)* T390. Check Bamba, Granite MoE Hybrid and Nemotron H grouped state widths, schedule and updates against full modules. Preserve MLP-only controls. — Both builds checked 128 grouped positions on four releases and excluded 25 MLP positions. All 32 edits and eight omissions were detected per build. [T391](calibration/verification.md#t391-results).
 
 ## P141 — Verify Gated DeltaNet
 

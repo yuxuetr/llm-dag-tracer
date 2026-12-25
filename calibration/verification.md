@@ -6754,3 +6754,14 @@ Pyright and per-test warning baselines with T385. T403 repeats the
 offline gates in both builds and records remaining differences,
 partial coverage and reader compatibility. Keep downstream presentation
 and unrelated classical networks outside this work.
+
+### T386 results
+
+Both builds failed all four new tests before the fix. With a five-token
+history and batch two the output was [2, 6, 128]. The two cached calls
+now pass no mask to the model, preserving the wrapper signature and
+prefill mask. The new tests cover both families with and without folding,
+histories of 5 and 13, [2, 1, 32] mixer projection inputs and [2, 1, 128]
+logits. Recorded matrix work and cache summaries stayed constant between
+lengths. Both installations passed 11 focused cases, Ruff and focused
+Pyright.

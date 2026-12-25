@@ -2917,9 +2917,13 @@ class DecodeWrapper(nn.Module):
           if layer.dtype is None:
             layer.dtype = rec_t.dtype
 
+    # Mamba generation drops the padding mask after prefill. A history-length
+    # mask would broadcast the new token across the entire cached sequence.
     call_kwargs: dict[str, Any] = {
       "input_ids": input_ids,
-      "attention_mask": attention_mask,
+      "attention_mask": None
+      if self.traced_cfg.model_type in ("mamba", "falcon_mamba")
+      else attention_mask,
       "position_ids": position_ids,
       self._cache_kwarg: cache,
       "use_cache": True,

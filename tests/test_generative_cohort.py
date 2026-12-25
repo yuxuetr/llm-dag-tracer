@@ -1967,6 +1967,40 @@ def test_indexed_projection_and_selection(mode, budget):
     verify.attention_geometry(model, graph)
 
 
+def mamba_config(family):
+  from transformers import AutoConfig
+
+  return AutoConfig.for_model(
+    family, vocab_size=128, hidden_size=32, num_hidden_layers=2, state_size=8, conv_kernel=4
+  )
+
+
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+@pytest.mark.parametrize("fold", [True, False])
+def test_mamba_decode_has_constant_single_token_work(family, fold):
+  from llm_dag_tracer import trace_model
+
+  cfg = mamba_config(family)
+  prefill = trace_model(cfg, seq_len=5, fold_layers=fold, enrich=False)
+  assert prefill.outputs[0].shape == [1, 5, 128]
+  assert any(t.name == "attention_mask" for n in prefill.nodes for t in n.inputs)
+  graphs = [
+    trace_model(cfg, mode="decode", batch_size=2, cache_len=n, fold_layers=fold, enrich=False)
+    for n in (5, 13)
+  ]
+  for graph in graphs:
+    assert graph.outputs[0].shape == [2, 1, 128]
+    weights = {w.id for w in graph.weights if w.fqn.endswith(".mixer.in_proj.weight")}
+    projections = [n for n in graph.nodes if any(t.weight_id in weights for t in n.inputs)]
+    assert len(projections) == (1 if fold else 2)
+    assert all(n.inputs[0].shape == [2, 1, 32] for n in projections)
+    assert graph.summary.kv_cache is not None
+    assert graph.summary.kv_cache.fixed_state_bytes > 0
+  short, long = graphs
+  assert short.summary.kv_cache == long.summary.kv_cache
+  assert short.summary.full_flops == long.summary.full_flops > 0
+
+
 def test_indexed_decode_matches_native_cpu_history():
   import torch
   from transformers import AutoModelForCausalLM

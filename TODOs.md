@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **1/4 tasks complete** (T415–T418).
+[P164–P167](#p164--verify-qwen15-moe-and-olmoe) — **2/4 tasks complete** (T415–T418).
 See the [design and acceptance checks](calibration/verification.md#p164p167-moe-release-layouts).
 
 [P156–P163](#p156--audit-remaining-release-indexes) — **8/8 tasks complete** (T407–T414).
@@ -2018,9 +2018,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P165 — Separate LFM2 routing buffers
 
-**Progress** — **0/1 engine tasks complete** (T416). **P0**
+**Progress** — **1/1 engine tasks complete** (T416). **P0**
 
-- [ ] **T416** *(TODO)* T415. Verify the dense prefix and the routed suffix in LFM2-8B-A1B. Reconcile persistent biases separately from parameters and embedding aliases.
+- [x] **T416** *(DONE)* T415. Verify the dense prefix and the routed suffix in LFM2-8B-A1B. Reconcile persistent biases separately from parameters and embedding aliases. — Both builds verified 2,112 matrices and 2,816 persistent buffer bytes separately in both modes. Each passed 416 tests. [T416](calibration/verification.md#t416-results).
 
 ## P166 — Check Granite hybrid release names
 

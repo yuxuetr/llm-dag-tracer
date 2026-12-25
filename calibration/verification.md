@@ -9677,7 +9677,7 @@ controls used only a mode label or relabeled a decode step as a prompt.
 They now supply actual prompt-shaped tensors while retaining the
 independent checkpoint and mode assertions. Each build passed 282
 verifier tests, Ruff and focused Pyright. The 27 stored reference
-reports exercised 18 causal prompts including GPT2-XL and Qwen4's
+reports exercised 17 causal prompts including GPT2-XL and Qwen4's
 nested text vocabulary. Every changed or missing port affected its
 own comparison.
 
@@ -9703,3 +9703,85 @@ reports bound to captured config snapshots. There were 207 prefill
 and 138 primary decode matches, plus 68 masks and 68 position inputs.
 The remaining model, RWKV-4-169M, supplies recurrent states instead.
 These checks do not cover the contents of those states.
+
+### T450 results
+
+Both installations repeated the [offline replay](#t370-results) on
+2026-12-25. They used Python 3.12.9, PyTorch 2.15.0 and Transformers
+5.26.0 or the clean 5.28.0.dev0 source checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All counts below are per
+installation. No weights, accelerator or remote model code were used.
+
+The isolated strict CLI accepted all six original controls (exit 0)
+and rejected all 56 edited documents (batch exit 1). Each edit passed
+native validation and failed one comparison. The same controls are
+covered by `check_causal_ports` in the conformance replay for the four
+edited models. Running that check against the archived T447 verifier
+failed at the first edit on each model.
+
+| Field | Contradiction | Unknown |
+| --- | ---: | ---: |
+| Prompt IDs | 12 | 0 |
+| Prompt mask | 12 | 0 |
+| Prompt logits | 20 | 4 |
+| Decode mask | 3 | 1 |
+| Decode positions | 3 | 1 |
+
+The 27 main references include 17 causal prompts and one causal
+decode. The 51 prompt and two context checks raised exact comparisons
+and single-field contradiction detections from 327 to 380. Loss
+checks rose from 270 to 323. The other counters, including the 29
+speech rejections, were unchanged.
+
+An independent batch-two check used seven prompt tokens. The 36-layer
+Qwen3-8B meta model and exported graphs agreed on BF16 logits
+[2, 7, 151936] and [2, 1, 151936]. All 36 cache lengths grew to eight.
+The decode mask was [2, 8] and positions were [2, 1]. Reversing the
+graph files gave identical evidence. GPT2-XL's 48-layer model agreed
+on FP32 prompt logits [2, 7, 50257]. Both reader versions accepted
+both extra reports.
+
+The public batches returned 1 with the same 15/19 and 54/56 passes,
+six blockers and separate access exclusion as [T447](#t447-results).
+All 138 exported paths were weight-free and 2,770 layer labels matched.
+A separate local stress check took each of the 481 tensors counted
+in T449 from the fresh reports, changed axis 1 to its length plus one,
+then independently to -1. Native validation accepted all 962 documents.
+Strict source checks isolated 481 mismatches and 481 unknowns. This
+exercise reuses public models and adds no new coverage to the census.
+
+The [configuration mutation](#t438-results) scorecards reproduced
+T443 byte for byte on all 1,666 positions. Each 179-path operator
+audit matched T447, including 332 conditional arithmetic gaps. The
+only raw graph differences were the temporary Qwen3 embedding path
+and, on the source installation, the two OLMo3 rotary orderings.
+Saved seeds reproduced both and rejected wrong scaling. Cross-build
+drift retained ten known measurement differences on 27 references
+and none on the two speech and two archived T5 reports. The effective
+UMT5 digest still differed by framework version as expected. Seven
+cached snapshots per installation passed identity checks.
+
+Exploratory CLI replay still rejected the 50 contradictions and
+returned the six incomplete comparisons as unknown. Restricting
+the explicit strict field list to `hidden_size` did not waive any
+of the 56 failures. A separate Mistral-7B-v0.1 batch-two control
+used histories 4,094, 4,095, 4,096 and 4,103. All 32 official meta
+layers retained at most 4,095 past positions. The wrapper masks
+still spanned history plus one. Substituting physical length plus
+one passed at the first two lengths where it was identical and
+failed only `decode_mask` at the other two.
+
+Against each build's T447 baseline, all 32 reference reports, 69
+public reports and 70 archive artifacts were byte-identical. Of 66
+paired releases, 62 matched, three had FP8 index conflicts and one
+had a dtype mismatch. Both 115,295-byte layout inventories agreed.
+The P93 and current Rust readers each validated 169 reports and
+agreed with Python on all 137 public and archived decode profiles.
+
+Each installation passed 1,575 Python tests and nine generation
+checks. The same eight tests accounted for all 19 warnings, with no
+change in category or normalized message from T447. Ruff formatting,
+lint and both Pyright checks passed across 62 files. Both Rust builds
+passed rustfmt, wasm32, three Clippy configurations, 91 CLI-feature
+tests, 48 pure Rust tests and two reader example tests. These were
+local checks. No downstream integration or hosted CI was run.

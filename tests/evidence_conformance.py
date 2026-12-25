@@ -1388,6 +1388,55 @@ def check_cached_snapshots(binary: Path, output: Path) -> None:
     print(name, component, revision, result["identity"])
 
 
+def check_causal_ports(binary: Path, raw: bytes, original: dict) -> int:
+  """Replay the prefill and decode regressions on real exported tensors."""
+  doc = deepcopy(original)
+  assert evaluate(verify_sources(raw, doc, "text"), strict=True)["passed"]
+  edits, unknown = [], []
+  for trace in doc["components"][0]["traces"]:
+    inputs = trace["inputs"]
+    if trace["mode"] == "prefill":
+      ids, mask = inputs
+      (logits,) = trace["outputs"]
+      batch, length, vocab = logits["shape"]
+      edits.extend(
+        [
+          (ids, "shape", [batch, length + 1], "prefill_input"),
+          (ids, "dtype", "float32", "prefill_input"),
+          (ids, "name", "decoder_input_ids", "prefill_input"),
+          (mask, "shape", [batch, 1], "prefill_mask"),
+          (mask, "dtype", "bool", "prefill_mask"),
+          (mask, "name", "position_ids", "prefill_mask"),
+          (logits, "shape", [batch, 1, vocab], "prefill_output"),
+          (logits, "dtype", "int64", "prefill_output"),
+          (logits, "name", "last_hidden_state", "prefill_output"),
+          (logits, "shape", [batch, length, 1], "prefill_output"),
+          (logits, "shape", [batch, -1, 1], "prefill_output"),
+        ]
+      )
+      unknown.append((logits, "shape", [batch, -1, vocab], "prefill_output"))
+    else:
+      mask, position = inputs[1:3]
+      batch, past = trace["batch_size"], trace["cache_len"]
+      edits.extend(
+        [
+          (mask, "shape", [batch, past], "decode_mask"),
+          (mask, "dtype", "float32", "decode_mask"),
+          (mask, "name", "bad_mask", "decode_mask"),
+          (position, "shape", [batch, past + 1], "decode_position"),
+          (position, "dtype", "int32", "decode_position"),
+          (position, "name", "other_position", "decode_position"),
+        ]
+      )
+      unknown.extend(
+        [
+          (mask, "shape", [batch, -1], "decode_mask"),
+          (position, "shape", [-1, 1], "decode_position"),
+        ]
+      )
+  return check_port_edits(binary, raw, doc, "text", edits, unknown)
+
+
 def check_speech_ports(binary: Path, raw: bytes, original: dict, component: str) -> int:
   """Each edit must pass native validation and fail one model-specific requirement."""
   doc = deepcopy(original)
@@ -1400,7 +1449,6 @@ def check_speech_ports(binary: Path, raw: bytes, original: dict, component: str)
     (output, "dtype", "int64", "speech_output"),
     (output, "shape", [batch * length, width], "speech_output"),
     (output, "shape", [batch, length + 1, width], "speech_output"),
-    (output, "shape", [batch, -1, width], "speech_output"),
     (inputs[0], "shape", [batch + 1, *inputs[0]["shape"][1:]], "speech_input"),
   ]
   if component == "decoder":
@@ -1413,21 +1461,28 @@ def check_speech_ports(binary: Path, raw: bytes, original: dict, component: str)
           (trace["outputs"][1], "shape", inputs[2]["shape"], "speech_output"),
         ]
       )
-  for target, key, value, field in edits:
-    saved = target[key]
-    target[key] = value
-    subprocess.run(
-      [binary, "evidence", "validate", "-"],
-      input=json.dumps(doc).encode(),
-      check=True,
-      stdout=subprocess.DEVNULL,
-    )
-    report = evaluate(verify_sources(raw, doc, component), strict=True)
-    assert report["failures"] == [f"field:{field}"], (component, key, value, report["failures"])
-    status = "unknown" if key == "shape" and -1 in value else "mismatch"
-    assert [r["status"] for r in report["rows"] if r["field"] == field] == [status]
-    target[key] = saved
-  return len(edits)
+  unknown = [(output, "shape", [batch, -1, width], "speech_output")]
+  return check_port_edits(binary, raw, doc, component, edits, unknown)
+
+
+def check_port_edits(
+  binary: Path, raw: bytes, doc: dict, component: str, edits: list, unknown: list
+) -> int:
+  for status, cases in (("mismatch", edits), ("unknown", unknown)):
+    for target, key, value, field in cases:
+      saved = target[key]
+      target[key] = value
+      subprocess.run(
+        [binary, "evidence", "validate", "-"],
+        input=json.dumps(doc).encode(),
+        check=True,
+        stdout=subprocess.DEVNULL,
+      )
+      report = evaluate(verify_sources(raw, doc, component), strict=True)
+      assert report["failures"] == [f"field:{field}"], (component, key, value, report["failures"])
+      assert [r["status"] for r in report["rows"] if r["field"] == field] == [status]
+      target[key] = saved
+  return len(edits) + len(unknown)
 
 
 def check_speech(binary: Path, output: Path) -> Counter[str]:
@@ -1600,6 +1655,9 @@ def replay(binary: Path, output: Path) -> Counter[str]:
     subprocess.run([binary, "evidence", "validate", report], stdout=subprocess.DEVNULL, check=True)
     doc = json.loads(raw)
     counts.update(check_declarations(public_config(name), doc, binary))
+    if name in ("qwen3-8b", "gpt2-xl", "qwen4-35b-a3b", "mamba-130m-hf"):
+      config = (FIXTURES / f"{name}.json").read_bytes()
+      counts["causal_port_rejections"] += check_causal_ports(binary, config, doc)
     if name in ("bart-base", "t5-small", "qwen2-5-vl-72b", "qwen2-5-omni-7b"):
       component = "text_encoder" if name in ("bart-base", "t5-small") else "text"
       config = (FIXTURES / f"{name}.json").read_bytes()
@@ -1669,6 +1727,7 @@ if __name__ == "__main__":
     )
     or counts["verified_tasks"] != 3
     or counts["task_input_mutations"] != 18
+    or counts["causal_port_rejections"] != 56
     or counts["inventory_tensors"] != 979
     or counts["synthetic_header_traces"] != 3
     or counts["mutations"] != counts["match"]

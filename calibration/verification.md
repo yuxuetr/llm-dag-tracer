@@ -9686,3 +9686,20 @@ rejected all 48 prefill edits (12 IDs, 12 masks and 24 logits).
 An unknown time with a wrong vocabulary was a contradiction.
 Four otherwise valid symbolic output times were unknown. The
 eight decode context edits still passed, as expected before T449.
+
+### T449 results
+
+Nine new tests failed before the change. The first implementation
+caught six contradictions but allowed two dynamic context axes
+through strict evaluation. Requiring both new fields fixed this.
+Both installations passed 291 verifier tests, Ruff and focused
+Pyright. They accepted all six CLI controls and rejected all 56
+native-valid edits, including four mask and four position changes
+on decode. The missing argument controls remain unknown during
+exploratory replay. Reordering two [1, 1] tensors still fails.
+
+Each installation checked 481 causal tensors on the 69 stored public
+reports bound to captured config snapshots. There were 207 prefill
+and 138 primary decode matches, plus 68 masks and 68 position inputs.
+The remaining model, RWKV-4-169M, supplies recurrent states instead.
+These checks do not cover the contents of those states.

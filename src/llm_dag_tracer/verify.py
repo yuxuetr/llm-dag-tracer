@@ -512,7 +512,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       decode = trace["mode"] == "decode"
       location = f"{path}/traces/{i}"
       if causal and (decode or not pooled):
-        rows.extend(_causal_rows(doc, trace, location, scope.get("vocab_size"), prefix))
+        rows.extend(_causal_rows(doc, trace, location, scope, prefix))
       if decode and family == "deepseek_v32":
         rows.append(_indexed_cache_row(doc, scope, item, trace, location))
   if component in ("audio", "audio_encoder", "encoder") and (
@@ -801,63 +801,72 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   return rows
 
 
-def _causal_rows(doc: dict, trace: dict, path: str, vocab: int | None, prefix: str) -> list[dict]:
+def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) -> list[dict]:
   """The prompt predicts every position. A cached step predicts exactly one."""
   mode = trace["mode"]
   decode = mode == "decode"
   batch = trace.get("batch_size")
   length = 1 if decode else trace.get("seq_len")
+  vocab = scope.get("vocab_size")
   source = "derived:single_token" if decode else "derived:batch_size,seq_len"
-  ports = [
-    ("inputs", 0, "input", "input_ids", [batch, length], source),
-    ("outputs", 0, "output", "logits", [batch, length, vocab], f"{prefix}/vocab_size"),
-  ]
+  inputs = [("input", "input_ids", [batch, length], source)]
   if not decode:
-    ports.append(("inputs", 1, "mask", "attention_mask", [batch, length], source))
+    inputs.append(("mask", "attention_mask", [batch, length], source))
+  elif scope.get("model_type") != "rwkv":
+    history = trace.get("cache_len")
+    span = history + 1 if history is not None else None
+    inputs.append(("mask", "attention_mask", [batch, span], "derived:cache_len+1"))
+    inputs.append(("position", "position_ids", [batch, 1], source))
+  outputs = [("output", "logits", [batch, length, vocab], f"{prefix}/vocab_size")]
   rows = []
-  for key, index, role, name, shape, source in ports:
+  for key, ports, cache_prefix in (("inputs", inputs, "past_"), ("outputs", outputs, "present_")):
     tensors = trace.get(key) or []
-    matches = [t for t in tensors if t["name"] == name]
-    tensor = matches[0] if matches else {}
-    observed = tensor.get("shape")
-    row = _row(
-      doc,
-      f"{mode}_{role}",
-      f"{path}/{key}",
-      observed,
-      shape if None not in shape else None,
-      source,
-      "shape",
-    )
+    names = [t["name"] for t in tensors]
+    if decode:
+      # Only trailing state ports belong to the separate cache comparison.
+      while names and names[-1].startswith(cache_prefix):
+        names.pop()
+    order = [name for _, name, _, _ in ports]
+    if len(names) < len(order):
+      # An omitted argument does not contradict the relative order of the others.
+      order = [name for name in order if name in names]
     # Some causal heads promote reduced-precision activations to FP32.
     allowed = ("int64",) if key == "inputs" else ("float16", "bfloat16", "float32", "float64")
-    if decode and trace.get("seq_len") not in (1, None):
-      row.update(status="mismatch", reason="not_single_token")
-    elif not decode and len(tensors) > (2 if key == "inputs" else 1):
-      row.update(status="mismatch", reason="unexpected_tensor")
-    elif len(matches) > 1 or (matches and tensors.index(tensor) != index):
-      row.update(status="mismatch", reason="invalid_tensor_order")
-    elif not decode and not matches and index < len(tensors):
-      row.update(status="mismatch", reason="wrong_role")
-    elif (
-      not matches and key == "outputs" and any(t["name"] == "last_hidden_state" for t in tensors)
-    ):
-      row.update(status="mismatch", reason="wrong_output_role")
-    elif matches and tensor.get("dtype") not in allowed:
-      row.update(status="mismatch", reason="wrong_dtype")
-    elif observed is not None and (
-      len(observed) != len(shape)
-      or any(
-        want is not None and got not in (want, -1)
-        for got, want in zip(observed, shape, strict=True)
+    for role, name, shape, source in ports:
+      tensor = tensors[names.index(name)] if name in names else {}
+      observed = tensor.get("shape")
+      row = _row(
+        doc,
+        f"{mode}_{role}",
+        f"{path}/{key}",
+        observed,
+        shape if None not in shape else None,
+        source,
+        "shape",
       )
-    ):
-      row.update(status="mismatch", reason="wrong_shape")
-    elif row["status"] == "mismatch" and observed and -1 in observed:
-      row.update(status="unknown", reason="dynamic_axis")
-    elif row["status"] == "match" and trace.get("seq_len") is None:
-      row.update(status="unknown", reason="missing_step_length")
-    rows.append(row)
+      if decode and trace.get("seq_len") not in (1, None):
+        row.update(status="mismatch", reason="not_single_token")
+      elif len(names) > len(order):
+        row.update(status="mismatch", reason="unexpected_tensor")
+      elif name in order and name not in names:
+        row.update(status="mismatch", reason="wrong_role")
+      elif tensor and (names.count(name) != 1 or names.index(name) != order.index(name)):
+        row.update(status="mismatch", reason="invalid_tensor_order")
+      elif tensor and tensor.get("dtype") not in allowed:
+        row.update(status="mismatch", reason="wrong_dtype")
+      elif observed is not None and (
+        len(observed) != len(shape)
+        or any(
+          want is not None and got not in (want, -1)
+          for got, want in zip(observed, shape, strict=True)
+        )
+      ):
+        row.update(status="mismatch", reason="wrong_shape")
+      elif row["status"] == "mismatch" and observed and -1 in observed:
+        row.update(status="unknown", reason="dynamic_axis")
+      elif row["status"] == "match" and trace.get("seq_len") is None:
+        row.update(status="unknown", reason="missing_step_length")
+      rows.append(row)
   return rows
 
 
@@ -3800,6 +3809,8 @@ def evaluate(
         "prefill_mask",
         "prefill_output",
         "decode_input",
+        "decode_mask",
+        "decode_position",
         "decode_output",
         "speech_input",
         "speech_output",

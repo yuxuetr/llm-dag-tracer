@@ -1000,6 +1000,11 @@ underlying model used its values.
 For causal text decode, strict replay checks `decode_input` and
 `decode_output`. The first tensors must be unique int64 `input_ids`
 of shape [batch, 1] and floating `logits` of shape [batch, 1, vocab_size].
+Before any cache inputs, `decode_mask` and `decode_position` require
+int64 `attention_mask` [batch, cache_len + 1] and int64 `position_ids`
+[batch, 1], in that order. The RWKV wrapper takes the token and recurrent
+states directly, without those two tensors. The mask spans the logical
+history even when a cache holds fewer physical positions.
 The vocabulary comes from the source configuration. A symbolic dimension
 leaves that comparison unknown. The public cohort also compares the
 exact output dtype with a native cached step. Re-export older Mamba and

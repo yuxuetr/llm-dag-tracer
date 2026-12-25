@@ -1475,8 +1475,8 @@ def test_declaration_replay_rejects_wrong_or_lost_field(pair):
 
   raw, doc = pair
   counts = check_declarations(raw, doc)
-  assert counts["mutations"] == counts["match"] == 15
-  assert counts["loss_mutations"] == 13
+  assert counts["mutations"] == counts["match"] == 17
+  assert counts["loss_mutations"] == 15
   assert counts["loss_ineligible"] == 2
   assert counts["unknown"] == 4
   doc["components"][0]["architecture"]["vocab_size"] += 1
@@ -2403,6 +2403,68 @@ def test_decode_output_requires_one_step_and_known_evidence(pair):
   )["passed"]
 
 
+@pytest.mark.parametrize(
+  "index,role,edit",
+  [
+    (1, "mask", {"shape": [1, 13]}),
+    (1, "mask", {"shape": [2, -1]}),
+    (1, "mask", {"dtype": "float32"}),
+    (1, "mask", {"name": "other_mask"}),
+    (2, "position", {"shape": [1, 14]}),
+    (2, "position", {"shape": [1]}),
+    (2, "position", {"dtype": "int32"}),
+    (2, "position", {"name": "other_position"}),
+  ],
+)
+def test_decode_context_contract(pair, index, role, edit):
+  cfg, doc = pair
+  add_causal_prompt(pair)
+  trace = doc["components"][0]["traces"][0]
+  ports = trace["inputs"]
+
+  def check(strict=True):
+    return verify.evaluate(
+      verify.verify_sources(json.dumps(cfg).encode(), doc, "text"), strict=strict
+    )
+
+  field = "decode_" + role
+  assert check()["passed"]
+  original = ports[index]
+  ports[index] = {**original, **edit}
+  assert check(False)["failures"] == ["field:" + field]
+  ports.pop(index)
+  assert check(False)["passed"]
+  assert check()["failures"] == ["field:" + field]
+  ports.insert(index, original)
+  ports.append(original.copy())
+  assert fields(pair)[field]["status"] == "mismatch"
+  ports.pop()
+  ports[index]["shape"][1] = -1
+  assert check(False)["passed"]
+  assert check()["failures"] == ["field:" + field]
+
+
+def test_decode_context_history_order_and_rwkv(pair):
+  cfg, doc = pair
+  trace = doc["components"][0]["traces"][0]
+  ports = trace["inputs"]
+  trace["cache_len"] = 0
+  ports[1]["shape"][1] = 1
+  assert fields(pair)["decode_mask"]["status"] == "match"
+  ports[1], ports[2] = ports[2], ports[1]
+  assert fields(pair)["decode_position"]["status"] == "mismatch"
+  ports[1], ports[2] = ports[2], ports[1]
+  del trace["cache_len"]
+  assert fields(pair)["decode_mask"]["status"] == "unknown"
+  assert fields(pair)["decode_position"]["status"] == "match"
+  cfg["model_type"] = "rwkv"
+  assert fields(pair)["decode_input"]["status"] == "mismatch"
+  ports[1:] = [{"name": "past_recurrent_0_0", "shape": [1, 4096], "dtype": "float32"}]
+  rows = fields(pair)
+  assert rows["decode_input"]["status"] == "match"
+  assert not {"decode_position", "decode_mask"} & rows.keys()
+
+
 def test_required_trace_and_fields(pair):
   cfg, doc = pair
   raw = json.dumps(cfg).encode()
@@ -2671,8 +2733,8 @@ def test_distinct_coverage(pair):
   planned = {result["model_id"], "not/run"}
   counts = verify.coverage([result], planned)
   assert counts["models"] == {"compared": 1, "planned": 2}
-  assert counts["fields"]["applicable"] == 20
-  assert counts["fields"]["compared"] < 20
+  assert counts["fields"]["applicable"] == 22
+  assert counts["fields"]["compared"] < counts["fields"]["applicable"]
   assert counts["sources"] == {"config": 1, "pinned": 0, "captured": 0, "checkpoint": 0}
   result["rows"] *= 100
   assert verify.coverage([result, result], planned) == counts

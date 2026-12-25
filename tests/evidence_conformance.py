@@ -131,7 +131,7 @@ def causal_shape(item: dict, field: str) -> list[int]:
   mode, role = field.split("_")
   trace = next(t for t in item["traces"] if t["mode"] == mode)
   key = "outputs" if role == "output" else "inputs"
-  index = 1 if role == "mask" else 0
+  index = {"mask": 1, "position": 2}.get(role, 0)
   return trace[key][index]["shape"]
 
 
@@ -166,7 +166,7 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       if "prefill" in modes:
         expected.update(("prefill_input", "prefill_mask", "prefill_output"))
       if "decode" in modes:
-        expected.update(("decode_input", "decode_output"))
+        expected.update(("decode_input", "decode_mask", "decode_position", "decode_output"))
     rows = compare_config(config, doc, component["id"])
     declared = Counter(r["field"] for r in rows if r["expected"] is not None)
     assert declared == Counter(expected), (expected - declared.keys(), declared - Counter(expected))

@@ -3184,6 +3184,89 @@ def _pinned_inventory(header: bytes | Path, lock: dict, component: str) -> dict:
   return compare_header(header, expected, aliases=aliases, buffers=buffers)
 
 
+def _qwen3_next_mtp(cfg: dict, item: dict, spec: dict) -> dict | None:
+  """Scope one vLLM-style predictor only after the entire header matched the lock."""
+  from llm_dag_tracer.schema import normalize_safetensors_dtype, tensor_numel
+
+  mtp = {k: v for k, v in spec["tensors"].items() if k.startswith("mtp.")}
+  declared = cfg.get("num_nextn_predict_layers", 0)
+  if not mtp and type(declared) is int and declared == 0:
+    return None
+  task = "Qwen3NextForCausalLM"
+  depth = cfg.get("num_nextn_predict_layers", 1)
+  dtype = cfg.get("dtype", cfg.get("torch_dtype"))
+  if (
+    item["id"] != "text"
+    or item["model_type"] != "qwen3_next"
+    or item["resolved_class"] != task
+    or cfg.get("architectures") != [task]
+    or type(depth) is not int
+    or depth != 1
+    or type(cfg.get("decoder_sparse_step")) is not int
+    or cfg["decoder_sparse_step"] != 1
+    or cfg.get("mlp_only_layers") != []
+    or cfg.get("attention_bias", False) is not False
+    or cfg.get("quantization_config") is not None
+    or cfg.get("tie_word_embeddings") is not False
+    or dtype != "bfloat16"
+    or cfg.get("torch_dtype", dtype) != dtype
+    or spec.get("aliases")
+    or spec.get("buffers")
+  ):
+    raise ValueError("unsupported Qwen3 Next MTP scope")
+  dims = [
+    cfg.get(k, 0)
+    for k in (
+      "hidden_size",
+      "head_dim",
+      "num_attention_heads",
+      "num_key_value_heads",
+      "num_experts",
+      "moe_intermediate_size",
+      "shared_expert_intermediate_size",
+    )
+  ]
+  if any(type(x) is not int or x <= 0 for x in dims):
+    raise ValueError("invalid Qwen3 Next MTP dimensions")
+  h, d, q, kv, n, width, shared = dims
+  top = cfg.get("num_experts_per_tok")
+  if q % kv or type(top) is not int or not 0 < top <= n:
+    raise ValueError("invalid Qwen3 Next MTP head grouping or routing")
+  count = len(mtp)
+  elements = 0
+
+  def require(name: str, shape: list[int]) -> None:
+    nonlocal elements
+    key = f"mtp.{name}.weight"
+    entry = mtp.pop(key, None)
+    if not entry or entry[0] != shape or normalize_safetensors_dtype(entry[1]) != dtype:
+      raise ValueError(f"missing or incompatible MTP tensor {key}")
+    elements += tensor_numel(shape)
+
+  require("fc", [h, 2 * h])
+  for norm in ("pre_fc_norm_embedding", "pre_fc_norm_hidden", "norm"):
+    require(norm, [h])
+  require("layers.0.input_layernorm", [h])
+  require("layers.0.post_attention_layernorm", [h])
+  for role in ("q", "k"):
+    require(f"layers.0.self_attn.{role}_norm", [d])
+  # Each query head also has an output gate. The predictor always uses full attention.
+  require("layers.0.self_attn.q_proj", [2 * q * d, h])
+  for role in ("k", "v"):
+    require(f"layers.0.self_attn.{role}_proj", [kv * d, h])
+  require("layers.0.self_attn.o_proj", [h, q * d])
+  require("layers.0.mlp.gate", [n, h])
+  require("layers.0.mlp.shared_expert_gate", [1, h])
+  for i in range(n + 1):
+    path, size = ("shared_expert", shared) if i == n else (f"experts.{i}", width)
+    for role in ("gate", "up"):
+      require(f"layers.0.mlp.{path}.{role}_proj", [size, h])
+    require(f"layers.0.mlp.{path}.down_proj", [h, size])
+  if mtp:
+    raise ValueError(f"unexpected MTP tensor {min(mtp)}")
+  return {"tensors": count, "elements": elements, "storage_bytes": tensor_bytes([elements], dtype)}
+
+
 def verify_sources(
   raw: bytes,
   doc: dict,
@@ -3229,6 +3312,11 @@ def verify_sources(
   checkpoint: dict = {"status": "absent"}
   if header is not None:
     checkpoint = _pinned_inventory(header, lock or {}, component)
+    if cfg.get("model_type") == "qwen3_next" and lock and not checkpoint["issues"]:
+      mtp = _qwen3_next_mtp(cfg, item, lock["header"])
+      if mtp:
+        checkpoint["mtp"] = mtp
+        checkpoint["unique_params"] -= mtp["elements"]
     if "dtype_mismatches" in checkpoint:
       # A config default or a trace override cannot establish the on-disk dtype.
       scope, prefix = _config_scope(cfg, component)

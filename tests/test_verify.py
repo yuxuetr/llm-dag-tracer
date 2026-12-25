@@ -1331,6 +1331,100 @@ def test_storage_accounting():
     verify.compare_header(json.dumps(raw).encode(), specs, aliases={"lm_head": "bias"})
 
 
+def test_qwen3_next_mtp_scope(pair):
+  import hashlib
+  import math
+
+  import torch
+  from test_generative_cohort import qwen3_next_config
+  from test_sharded_headers import qwen_next_release
+  from transformers import AutoModelForCausalLM
+
+  cfg = qwen3_next_config()
+  cfg.attention_bias = False
+  cfg.dtype = torch.bfloat16
+  cfg.architectures = ["Qwen3NextForCausalLM"]
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  unique = sum(p.numel() for p in model.parameters())
+  tensors = qwen_next_release(model)
+  mtp = {k: v for k, v in tensors.items() if k.startswith("mtp.")}
+  extra = sum(math.prod(v[0]) for v in mtp.values())
+  _, doc = pair
+  item = doc["components"][0]
+  item.update(model_type=cfg.model_type, resolved_class=cfg.architectures[0])
+  item["parameters"]["unique"] = unique
+  doc["identity"]["model_id"] = doc["identity"]["source"] = "test/qwen-next"
+
+  def check(data, *, changes=None, **options):
+    config = {**cfg.to_dict(), **(changes or {})}
+    config.pop("_name_or_path", None)
+    config.pop("_commit_hash", None)
+    raw = json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    doc["identity"].update(raw_config_sha256=digest, config_sha256=digest)
+    rows = {}
+    offset = 0
+    for name, (shape, dtype) in data.items():
+      end = offset + math.prod(shape) * (2 if dtype == "BF16" else 4)
+      rows[name] = {"shape": shape, "dtype": dtype, "data_offsets": [offset, end]}
+      offset = end
+    header = json.dumps(rows).encode()
+    spec = dict(
+      component="text", sha256=hashlib.sha256(header).hexdigest(), tensors=data, **options
+    )
+    lock = {
+      "model_id": "test/qwen-next",
+      "revision": "a" * 40,
+      "raw_sha256": digest,
+      "header": spec,
+    }
+    return verify.verify_sources(raw, doc, "text", lock, header)["checkpoint"]
+
+  base = {k: v for k, v in tensors.items() if k not in mtp}
+  assert check(base)["status"] == "matched_inventory"
+  result = check(tensors)
+  assert result["status"] == "matched_inventory"
+  assert result["matched"] == len(tensors) and result["unique_params"] == unique
+  assert result["mtp"] == {"tensors": len(mtp), "elements": extra, "storage_bytes": 2 * extra}
+  assert result["storage_bytes"] == 2 * (unique + extra)
+  assert result["buffer_bytes"] == result["quant_aux_bytes"] == 0
+  item["parameters"]["unique"] += extra
+  assert check(tensors)["status"] == "conflict"
+  item["parameters"]["unique"] = unique
+  # Even when lock and header agree, the predictor must have exactly the declared geometry.
+  last = "mtp.layers.0.mlp.experts.3.down_proj.weight"
+  for key in (last, "mtp.layers.0.self_attn.q_proj.weight", "mtp.fc.weight"):
+    shape, dtype = tensors[key]
+    for bad in (None, [shape[::-1], dtype], [shape, "F32"]):
+      changed = tensors.copy()
+      if bad is None:
+        del changed[key]
+      else:
+        changed[key] = bad
+      with pytest.raises(ValueError, match=key):
+        check(changed)
+  with pytest.raises(ValueError, match="mtp.extra"):
+    check({**tensors, "mtp.extra": tensors[last]})
+  with pytest.raises(ValueError, match="MTP"):
+    check(tensors, buffers=[last])
+  with pytest.raises(ValueError, match="MTP"):
+    check(tensors, aliases={last: last.replace("mtp.", "model.")})
+  for value in (True, 0, 2):
+    with pytest.raises(ValueError, match="MTP"):
+      check(tensors, changes={"num_nextn_predict_layers": value})
+  with pytest.raises(ValueError, match="MTP"):
+    check(base, changes={"num_nextn_predict_layers": 1})
+  with pytest.raises(ValueError, match="num_experts_per_tok"):
+    check(tensors, changes={"num_experts_per_tok": 5})
+  for changes in ({"decoder_sparse_step": 2}, {"num_key_value_heads": 3}):
+    with pytest.raises(ValueError, match="MTP"):
+      check(tensors, changes=changes)
+  item["resolved_class"] = "Qwen3ForCausalLM"
+  with pytest.raises(ValueError, match="MTP"):
+    check(tensors)
+
+
 def test_source_combination(pair):
   import hashlib
 

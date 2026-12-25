@@ -297,6 +297,29 @@ def paired_header(path: Path, lock: dict) -> bytes | Path:
     return stream.read(length)
 
 
+def qwen_next_release(model):
+  """Use a full-attention decoder block as the independent MTP storage template."""
+  from transformers.core_model_loading import revert_weight_conversion
+
+  cfg = model.config
+  assert type(model).__name__ == "Qwen3NextForCausalLM"
+  assert len(model.model.layers) == cfg.num_hidden_layers
+  assert not cfg.tie_word_embeddings and model.lm_head.weight is not model.model.embed_tokens.weight
+  state = revert_weight_conversion(model, model.state_dict())
+  assert all(t.is_meta and t.dtype == torch.bfloat16 for t in state.values())
+  tensors = {k: [list(t.shape), "BF16"] for k, t in state.items()}
+  assert not any(k.startswith("mtp.") for k in tensors)
+  prefix = f"model.layers.{cfg.layer_types.index('full_attention')}."
+  block = {
+    "mtp.layers.0." + k.removeprefix(prefix): v for k, v in tensors.items() if k.startswith(prefix)
+  }
+  tensors.update(block)
+  tensors["mtp.fc.weight"] = [[cfg.hidden_size, 2 * cfg.hidden_size], "BF16"]
+  for norm in ("norm", "pre_fc_norm_embedding", "pre_fc_norm_hidden"):
+    tensors[f"mtp.{norm}.weight"] = [[cfg.hidden_size], "BF16"]
+  return tensors
+
+
 def full_inventory(index: Path, repo: str):
   cfg = AutoConfig.from_pretrained(index.parent, local_files_only=True, trust_remote_code=False)
   with torch.device("meta"):

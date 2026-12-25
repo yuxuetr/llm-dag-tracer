@@ -8561,3 +8561,22 @@ and the [archive commands](../README.md#checkpoint-shape-and-sharing-evidence).
 No weights, remote execution, MTP execution claims, GraphIR or Model
 Evidence changes. DeepSeek FP8 scales and extra decoder positions need
 their own ownership evidence. The Qwen rule cannot classify them.
+
+### T425 results
+
+A synthetic four-layer model reproduced a false `conflict` on both
+builds. The test uses the official reverse conversion with four experts
+and a full-attention layer as the template. The independent check now
+requires the predictor's exact names and shapes even when a modified
+header and lock agree. It rejects missing or added tensors, transposed
+axes, FP32 storage, alias or buffer reclassification, an incompatible
+task, sparse routing or unsupported prediction depth. Counting the
+predictor in the text parameter total still produces `conflict`.
+
+For the release, both installations compared all 75,944 BF16 tensors
+and found 81,324,862,720 physical elements. The predictor contributes
+1,553 tensors, 1,650,471,424 elements and 3,300,942,848 bytes. The text
+model contributes 79,674,391,296 unique parameters. The [Python inventory
+result](../docs/model-evidence-v1.md#strict-and-exploratory-replay) keeps
+the complete digest and storage. Both builds passed all 256 verifier
+tests and Pyright. Ruff passed.

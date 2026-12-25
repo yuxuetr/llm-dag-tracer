@@ -888,6 +888,17 @@ complete inventory. A matched inventory verifies only the supplied metadata
 and count. The payload is never read. Keep native per-trace weight coverage
 separate. Do not compare an entire multi-tower header to one tower.
 
+For a BF16 Qwen3 Next release with a single multi-token predictor (MTP),
+include every `mtp.` tensor in the independent lock. Build the decoder
+inventory by reversing the official model conversion. Use one full-attention
+block, three hidden-width norms and a projection from 2H to H for MTP.
+The verifier checks the full header first, then checks the predictor
+against the raw dimensions. The Python result reports its `tensors`,
+`elements` and `storage_bytes` under `checkpoint.mtp`. The full header
+digest, matched tensor count and physical totals include MTP.
+`checkpoint.unique_params` counts only the text model. The traces provide
+no evidence of predictor execution or its active parameter count.
+
 For a dtype mismatch, the Python verifier groups affected stored tensors
 by normalized `expected` and `stored` types in `checkpoint.dtype_mismatches`.
 Each group reports `tensor_count` and `storage_bytes` from the header

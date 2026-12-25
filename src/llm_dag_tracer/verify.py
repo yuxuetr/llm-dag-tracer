@@ -951,6 +951,52 @@ def _speech_ports(
   return dict(row, status="match", reason="exact")
 
 
+def _whisper_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str) -> dict:
+  """Count self K/V per new token and cross K/V once per sequence over the full depth."""
+  depth, width = cfg.get("decoder_layers"), cfg.get("d_model")
+  positions = cfg.get("max_source_positions")
+  size = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}.get(trace.get("dtype", ""))
+  growth = 2 * width * depth if width and depth else None
+  layers = item.get("layers") or []
+  folded = trace.get("folded")
+  expected = {
+    "cache_kind": "standard_kv",
+    "per_layer_elems_per_token": [2 * width for _ in layers] if width and layers else None,
+    "total_elems_per_token": growth,
+    "total_bytes_per_token": growth * size if growth and size else None,
+    "fixed_state_bytes": growth * positions * size if growth and positions and size else None,
+  }
+  cache = trace.get("cache")
+  source = "derived:2*d_model*decoder_layers, max_source_positions, dtype"
+  row = _row(doc, "whisper_cache", path + "/cache", cache, expected, source, "cache")
+  if cache is None or row["status"] not in ("match", "mismatch"):
+    return row
+  missing = not layers or folded is None or depth is None
+  if layers and depth and len(layers) != depth:
+    return dict(row, status="mismatch", reason="wrong_decoder_depth")
+  for i, layer in enumerate(layers):
+    owner = layer.get("representative")
+    if (
+      layer.get("index") != i
+      or layer.get("stack") != "layers"
+      or layer.get("type") not in ("full_attention", None)
+      or (folded and owner not in (0, None))
+      or (folded is False and owner is not None)
+    ):
+      return dict(row, status="mismatch", reason="invalid_cache_owner", layer=i)
+    if layer.get("type") is None or (folded and owner is None):
+      missing = True
+  for key, want in expected.items():
+    got = cache.get(key)
+    if got is None or want is None:
+      missing = True
+    elif got != want:
+      return dict(row, status="mismatch", reason="wrong_cache_storage", measurement=key)
+  if missing:
+    return dict(row, status="unknown", reason="incomplete_cache")
+  return row
+
+
 def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[dict]:
   """The decoder prompt and the fixed encoder memory have different time axes."""
   positions, width = cfg.get("max_source_positions"), cfg.get("d_model")
@@ -969,11 +1015,21 @@ def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
     ]
     outputs = [("logits", dtype, [batch, tokens, cfg.get("vocab_size")])]
     if decode:
-      # The cache arguments follow the two primary inputs and the logits.
-      trace = {
-        "inputs": (trace.get("inputs") or [])[:2],
-        "outputs": (trace.get("outputs") or [])[:1],
-      }
+      rows.append(_whisper_cache_row(doc, cfg, item, trace, location))
+      heads = cfg.get("decoder_attention_heads")
+      if width and heads and width % heads:
+        raise ValueError("decoder_attention_heads must divide d_model")
+      head = width // heads if width and heads else None
+      past = trace.get("cache_len")
+      present = past + 1 if past is not None else None
+      # A folded Whisper decoder traces one homogeneous layer. Only self K/V grow.
+      count = 1 if trace.get("folded") else len(item.get("layers") or [])
+      for j in range(count):
+        for kind in ("key", "value", "cross_key", "cross_value"):
+          length = positions if kind.startswith("cross_") else past
+          inputs.append((f"past_{kind}_{j}", dtype, [batch, heads, length, head]))
+        for kind in ("key", "value"):
+          outputs.append((f"present_{kind}_{j}", dtype, [batch, heads, present, head]))
     for side, ports, source in (
       ("inputs", inputs, "derived:/max_source_positions,/d_model"),
       ("outputs", outputs, "/vocab_size"),
@@ -3720,7 +3776,14 @@ def evaluate(
     if (
       strict
       and row["field"]
-      in ("indexed_cache", "decode_input", "decode_output", "speech_input", "speech_output")
+      in (
+        "indexed_cache",
+        "decode_input",
+        "decode_output",
+        "speech_input",
+        "speech_output",
+        "whisper_cache",
+      )
       and row["status"] != "match"
     ):
       failures.add("field:" + row["field"])

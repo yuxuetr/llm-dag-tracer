@@ -1046,12 +1046,17 @@ spans `max_source_positions` by `d_model` per sequence in both modes.
 The target length is the reported prompt length for prefill and exactly
 one for cached decode.
 
-For cached decode,
-the wrapper reuses cross-attention keys and values and appends one position
+For cached decode, the wrapper reuses cross-attention keys and values and appends one position
 to each self-attention cache. Per-sequence fixed bytes include the cross K/V
 tensors only once per decoder layer, independent of decode length. For the
 32-layer Whisper Large v3 example at 1,500 encoder positions and FP16, that
 is 245,760,000 fixed bytes and 81,920 new self-attention elements per token.
+Strict verification checks `whisper_cache` over all decoder layers, even
+when the graph uses one representative. The two speech tensor comparisons
+also check the ordered self and cross K/V inputs and the growing self K/V
+outputs against the batch, decoder heads, per-head width and dtype.
+The returned ports exclude the unchanged cross K/V. Cache contents and
+the numerical values of the logits remain unverified.
 
 #### Multimodal component controls
 

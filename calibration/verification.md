@@ -9555,3 +9555,18 @@ the T443 prefill and the new batch-two, 13-token history retained
 strict passes. A missing source extent leaves only the memory side
 incomplete. The BART control did not activate speech checks. Ruff and
 both focused Pyright runs passed.
+
+### T446 results
+
+The two new full-model tests initially had no cache comparison. The
+first implementation also accepted a recurrent layer label and an
+unexpected representative on an unfolded layer. Both are now checked.
+Each installation passed 271 verifier tests, Ruff and focused Pyright.
+Batch-two, four-encoder/six-decoder meta models independently supplied
+self and cross states. Both fresh FP32 exports at history five had
+153,600 fixed bytes and 768 elements per step per sequence. The folded
+graph exposed six inputs and three outputs. The full graph exposed 26
+and 13 respectively. Each accepted its original and rejected seven
+native-valid changes. Two further edits per graph failed native
+validation first. The original FP16 Large v3 decode still passes and
+the three remaining T443-based cache edits fail strict verification.

@@ -861,6 +861,97 @@ def test_whisper_decoder_memory_requires_its_own_source_extent(whisper_decoder_r
   assert "speech_input" not in fields((cfg, doc), "decoder")
 
 
+@pytest.mark.parametrize("folded", [False, True])
+def test_whisper_cache_matches_full_official_state(whisper_decoder_report, folded):
+  import torch
+  from transformers import WhisperConfig, WhisperForConditionalGeneration
+
+  cfg, doc, trace = whisper_decoder_report
+  with torch.device("meta"), torch.no_grad():
+    model = WhisperForConditionalGeneration(WhisperConfig.from_dict(cfg.copy())).eval().half()
+    states = model.get_encoder()(torch.empty(2, 80, 100, dtype=torch.float16)).last_hidden_state
+    past = model.get_decoder()(
+      input_ids=torch.empty(2, 5, dtype=torch.long), encoder_hidden_states=states, use_cache=True
+    ).cache
+    self_kv = past.self_attention_cache.layers
+    cross = past.cross_attention_cache.layers
+    assert len(self_kv) == len(cross) == 6
+    per_layer = [(l.keys.numel() + l.values.numel()) // 10 for l in self_kv]
+    cache = {
+      "cache_kind": "standard_kv",
+      "per_layer_elems_per_token": per_layer,
+      "total_elems_per_token": sum(per_layer),
+      "total_bytes_per_token": sum(l.keys.nbytes + l.values.nbytes for l in self_kv) // 10,
+      "fixed_state_bytes": sum(l.keys.nbytes + l.values.nbytes for l in cross) // 2,
+    }
+    trace.update(mode="decode", cache=cache, cache_len=5, folded=folded, seq_len=1)
+    trace["inputs"][0]["shape"][1] = trace["outputs"][0]["shape"][1] = 1
+    layers = [{"index": i, "type": "full_attention", "stack": "layers"} for i in range(6)]
+    doc["components"][0]["layers"] = layers
+    if folded:
+      for layer in layers:
+        layer["representative"] = 0
+    for i in range(1 if folded else 6):
+      for name, tensor in (
+        ("key", self_kv[i].keys),
+        ("value", self_kv[i].values),
+        ("cross_key", cross[i].keys),
+        ("cross_value", cross[i].values),
+      ):
+        port = {"name": f"past_{name}_{i}", "shape": list(tensor.shape), "dtype": "float16"}
+        trace["inputs"].append(port)
+        if not name.startswith("cross"):
+          trace["outputs"].append({**port, "name": f"present_{name}_{i}", "shape": [2, 8, 6, 8]})
+
+  def check():
+    return fields((cfg, doc), "decoder")
+
+  assert check()["whisper_cache"]["status"] == "match"
+  assert strict_speech(check()) == []
+  for obj, key, value, field in (
+    (cache, "cache_kind", "mla_compressed", "whisper_cache"),
+    (cache, "fixed_state_bytes", 0, "whisper_cache"),
+    (cache, "total_bytes_per_token", 3072, "whisper_cache"),
+    (cache, "total_elems_per_token", 512, "whisper_cache"),
+    (cache, "per_layer_elems_per_token", [127, 129, 128, 128, 128, 128], "whisper_cache"),
+    (layers[-1], "index", 4, "whisper_cache"),
+    (layers[-1], "type", "mamba", "whisper_cache"),
+    (trace["inputs"][-1], "name", "past_cross_key_0", "speech_input"),
+    (trace["inputs"][-2], "shape", [2, 8, 5, 8], "speech_input"),
+    (trace["inputs"][2], "shape", [2, 4, 5, 16], "speech_input"),
+    (trace["outputs"][-1], "shape", [2, 8, 5, 8], "speech_output"),
+    (trace["outputs"][1], "dtype", "bfloat16", "speech_output"),
+  ):
+    original = obj[key]
+    obj[key] = value
+    assert check()[field]["status"] == "mismatch", key
+    assert "field:" + field in strict_speech(check())
+    obj[key] = original
+  if folded:
+    layers[-1]["representative"] = 2
+    assert check()["whisper_cache"]["status"] == "mismatch"
+    del layers[-1]["representative"]
+    assert check()["whisper_cache"]["status"] == "unknown"
+    layers[-1]["representative"] = 0
+  else:
+    layers[-1]["representative"] = 1
+    assert check()["whisper_cache"]["status"] == "mismatch"
+    del layers[-1]["representative"]
+  trace["outputs"].pop()
+  assert check()["speech_output"]["status"] == "unknown"
+  assert "field:speech_output" in strict_speech(check())
+  for key in tuple(cache):
+    value = cache.pop(key)
+    assert check()["whisper_cache"]["status"] == "unknown"
+    cache[key] = value
+  cache["fixed_state_bytes"] = None
+  cache["total_elems_per_token"] = 0
+  assert check()["whisper_cache"]["status"] == "mismatch"
+  del trace["cache"]
+  assert check()["whisper_cache"]["status"] == "unknown"
+  assert "field:whisper_cache" in strict_speech(check())
+
+
 def test_speech_strict_fields_require_observations():
   cfg = {"model_type": "whisper", "num_mel_bins": 128}
   trace = {"mode": "prefill"}

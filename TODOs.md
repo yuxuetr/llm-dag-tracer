@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P193–P196](#p193--verify-fixed-speech-encoders) — **0/4 tasks complete** (T444–T447).
+[P193–P196](#p193--verify-fixed-speech-encoders) — **1/4 tasks complete** (T444–T447).
 See the [design and acceptance checks](calibration/verification.md#p193p196-speech-evidence-verification).
 
 [P183–P192](#p183--verify-indexed-attention-scores) — **10/10 tasks complete** (T434–T443).
@@ -2207,9 +2207,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P193 — Verify fixed speech encoders
 
-**Progress** — **0/1 engine tasks complete** (T444). **P0**
+**Progress** — **1/1 engine tasks complete** (T444). **P0**
 
-- [ ] **T444** *(TODO)* T443. Check Qwen2-Audio and Whisper input and output geometry against official encoders.
+- [x] **T444** *(DONE)* T443. Check Qwen2-Audio and Whisper input and output geometry against official encoders. — Both builds rejected 12 edits and matched both odd-length meta encoders. [T444](calibration/verification.md#t444-results).
 
 ## P194 — Verify Whisper decoder ports
 

@@ -9491,3 +9491,44 @@ Both Rust builds passed rustfmt, wasm32, three Clippy configurations,
 91 CLI-feature tests, 48 pure Rust tests and two reader example tests.
 No accelerator, hosted CI, downloaded weight values, remote model code
 execution or downstream integration was used.
+
+## P193–P196 Speech evidence verification
+
+At `61af268` both installations accepted all four unmodified speech
+paths and **29 independent edits** after native validation and strict
+source verification. T443's Qwen2-Audio and Whisper encoder reports
+each accepted changes to the output role, dtype, rank, temporal length,
+dynamic time and input batch. Whisper decoder prefill and a fresh
+batch-two decode at cache length 13 also accepted an incorrect encoder
+span. Decode accepted zero fixed bytes, a cross key truncated to the
+self history and a present key that did not grow. The portable schema
+cannot establish these model-specific facts on its own.
+
+1. **T444** Verify fixed Mel encoder inputs and hidden states against
+   batch, trace dtype and local declarations. Two convolution strides
+   yield the declared source positions. Qwen2-Audio also pools adjacent
+   pairs with floor rounding. Use the upstream meta encoders for even
+   and odd position controls. Keep existing Mel fields independently
+   queryable and the parent projection comparison separate.
+2. **T445** Verify Whisper decoder token IDs, encoder memory and logits
+   against the declared vocabulary, source extent and width. Prefill
+   consumes the reported prompt length and decode consumes one token.
+   Use the original prefill and a fresh cached report in each build.
+3. **T446** Verify Whisper self and cross cache ports per traced layer
+   and storage per full decoder layer. For width D, depth L, source S
+   and scalar size B, growth is 2DL elements per token and fixed state
+   is 2DLSB bytes per sequence. Exercise folded and full traces with
+   unequal encoder and decoder depths. Reject a changed port, a
+   non-growing history and a redistributed layer ledger.
+4. **T447** Replay both installations and the isolated strict CLI on
+   the original and mutated documents. Check fresh reports, existing
+   readers, the full Python tests, warning baseline and static checks.
+   Record the actual replay scope separately from the public census.
+
+Add comparisons only for the selected speech component. Missing
+declarations, dynamic dimensions or unavailable evidence must not
+count as matches. Explicit contradictions fail even when another
+dimension is unknown. Keep GraphIR and Model Evidence v1 unchanged.
+No claim about the values in cross K/V or the numerical logits follows
+from the shape checks. Packed Omni audio and unrelated decoders have
+different contracts and remain outside these checks.

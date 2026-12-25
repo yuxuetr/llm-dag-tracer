@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P193–P196](#p193--verify-fixed-speech-encoders) — **0/4 tasks complete** (T444–T447).
+See the [design and acceptance checks](calibration/verification.md#p193p196-speech-evidence-verification).
+
 [P183–P192](#p183--verify-indexed-attention-scores) — **10/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
@@ -2201,6 +2204,30 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T443). **P1**
 
 - [x] **T443** *(DONE)* T442. Replay both builds and readers against T433 and reconcile coverage changes. — Both builds passed 1,548 tests plus nine generation checks. 69/75 strict passes, 169 documents per reader and unchanged warnings. [T443](calibration/verification.md#t443-results).
+
+## P193 — Verify fixed speech encoders
+
+**Progress** — **0/1 engine tasks complete** (T444). **P0**
+
+- [ ] **T444** *(TODO)* T443. Check Qwen2-Audio and Whisper input and output geometry against official encoders.
+
+## P194 — Verify Whisper decoder ports
+
+**Progress** — **0/1 engine tasks complete** (T445). **P0**
+
+- [ ] **T445** *(TODO)* T444. Check Whisper decoder tokens, encoder states and logits in prefill and decode.
+
+## P195 — Verify Whisper cache storage
+
+**Progress** — **0/1 engine tasks complete** (T446). **P0**
+
+- [ ] **T446** *(TODO)* T445. Bind self and cross cache ports to decoder layers and independently recount storage.
+
+## P196 — Qualify speech evidence
+
+**Progress** — **0/1 engine tasks complete** (T447). **P1**
+
+- [ ] **T447** *(TODO)* T446. Replay strict speech mutations, both installations and existing readers.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

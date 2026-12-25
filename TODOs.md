@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P197–P199](#p197--verify-causal-prefill) — **1/3 tasks complete** (T448–T450).
+[P197–P199](#p197--verify-causal-prefill) — **2/3 tasks complete** (T448–T450).
 See the [design and acceptance checks](calibration/verification.md#p197p199-causal-text-verification).
 
 [P193–P196](#p193--verify-fixed-speech-encoders) — **4/4 tasks complete** (T444–T447).
@@ -2240,9 +2240,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P198 — Verify causal decode context
 
-**Progress** — **0/1 engine tasks complete** (T449). **P0**
+**Progress** — **1/1 engine tasks complete** (T449). **P0**
 
-- [ ] **T449** *(TODO)* T448. Check decode mask and position geometry against history and the single-token step, preserving RWKV.
+- [x] **T449** *(DONE)* T448. Check decode mask and position geometry against history and the single-token step, preserving RWKV. — undefined [T449](calibration/verification.md#t449-results).
 
 ## P199 — Qualify causal text evidence
 

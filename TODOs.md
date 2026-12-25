@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **3/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **4/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2273,9 +2273,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P203 — Reconcile nonstandard decode states
 
-**Progress** — **0/1 engine tasks complete** (T454). **P0**
+**Progress** — **1/1 engine tasks complete** (T454). **P0**
 
-- [ ] **T454** *(TODO)* T453. Audit and verify compressed MLA, hybrid and recurrent state layouts and storage against native controls.
+- [x] **T454** *(DONE)* T453. Audit and verify compressed MLA, hybrid and recurrent state layouts and storage against native controls. — Both builds matched 871 newly checked layers and rejected 84 edits including the four V3.2 controls. [T454](calibration/verification.md#t454-results).
 
 ## P204 — Qualify cache replay
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P174–P176](#p174--verify-qwen3-next-predictor-storage) — **1/3 tasks complete** (T425–T427).
+[P174–P176](#p174--verify-qwen3-next-predictor-storage) — **2/3 tasks complete** (T425–T427).
 See the [design and acceptance checks](calibration/verification.md#p174p176-qwen3-next-release-verification).
 
 [P171–P173](#p171--verify-zamba-shared-storage) — **3/3 tasks complete** (T422–T424).
@@ -2087,9 +2087,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P175 — Verify Qwen3 Next hybrid expert storage
 
-**Progress** — **0/1 engine tasks complete** (T426). **P0**
+**Progress** — **1/1 engine tasks complete** (T426). **P0**
 
-- [ ] **T426** *(TODO)* T425. Bind the 41 pinned headers to both graphs, verify hybrid expert layouts and recount decoder roles and active parameters.
+- [x] **T426** *(DONE)* T425. Bind the 41 pinned headers to both graphs, verify hybrid expert layouts and recount decoder roles and active parameters. — Both builds matched all 75,944 tensors and checked 73,728 decoder expert matrices in both modes. Each passed 69 focused tests. [T426](calibration/verification.md#t426-results).
 
 ## P176 — Replay Qwen3 Next release evidence
 

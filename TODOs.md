@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **4/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **5/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -1985,9 +1985,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P160 — Cross-check parameter scopes
 
-**Progress** — **0/1 engine tasks complete** (T411). **P1**
+**Progress** — **1/1 engine tasks complete** (T411). **P1**
 
-- [ ] **T411** *(TODO)* T410. Reconcile expert routing, hybrid layers and multimodal parent totals against independent inventories. Check sharing and partial layouts.
+- [x] **T411** *(DONE)* T410. Reconcile expert routing, hybrid layers and multimodal parent totals against independent inventories. Check sharing and partial layouts. — Recounted 17 releases from archived shapes and checked both local image parents. All 54 archive outcomes were unchanged. Each build passed 190 tests. [T411](calibration/verification.md#t411-results).
 
 ## P161 — Audit remaining arithmetic sites
 

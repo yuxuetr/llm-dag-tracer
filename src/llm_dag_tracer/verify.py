@@ -2974,6 +2974,8 @@ def verify_sources(
       # The inventory digest does not authenticate the report's summary fields.
       stats = checkpoint["dtype_breakdown"]
       totals = {
+        "num_shards": checkpoint.get("shards", 1),
+        "parsed_shards": checkpoint.get("shards", 1),
         "total_bytes": checkpoint["storage_bytes"],
         "total_tensors": sum(row["tensor_count"] for row in stats),
         "total_params": sum(row["param_count"] for row in stats),

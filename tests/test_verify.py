@@ -1323,7 +1323,15 @@ def test_header_scope_and_graph_inventory_are_bound_per_mode(pair):
 
 
 @pytest.mark.parametrize(
-  "field", ["total_bytes", "total_params", "total_tensors", "dtype_breakdown"]
+  "field",
+  [
+    "total_bytes",
+    "total_params",
+    "total_tensors",
+    "dtype_breakdown",
+    "num_shards",
+    "parsed_shards",
+  ],
 )
 def test_pinned_storage_claims_require_more_than_a_matching_digest(pair, field):
   import hashlib
@@ -1351,6 +1359,8 @@ def test_pinned_storage_claims_require_more_than_a_matching_digest(pair, field):
     "total_params": 2,
     "total_bytes": 4,
     "total_tensors": 1,
+    "num_shards": 1,
+    "parsed_shards": 1,
     "dtype_breakdown": stats,
   }
   item["traces"] = [{"mode": m, "weights": weights.copy()} for m in ("prefill", "decode")]
@@ -1403,6 +1413,14 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
     write_shard(part, key)
   assert check()["status"] == "matched_inventory"
   assert check()["storage_bytes"] == 16
+  trace = doc["components"][0]["traces"][0]
+  original = trace["weights"]
+  trace["weights"] = {"all_shards_parsed": True, "num_shards": 2, "parsed_shards": 2}
+  assert check()["status"] == "matched_inventory"
+  trace["weights"].update(num_shards=1, parsed_shards=1)
+  with pytest.raises(ValueError, match="num_shards"):
+    check()
+  trace["weights"] = original
   index.write_bytes(index.read_bytes() + b" ")
   with pytest.raises(ValueError, match="index digest"):
     check()

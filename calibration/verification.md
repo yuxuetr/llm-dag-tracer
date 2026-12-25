@@ -7543,3 +7543,44 @@ Phi, xLSTM and visual parent suites. Rechecked the 16 new cases after a
 type correction. Truncated, extended, missing and changed headers, wrong
 revision or remote length, transposed and omitted tensors all failed as
 expected. Ruff and focused Pyright passed.
+
+### T406 results
+
+Ran the two [offline archive commands](../README.md#checkpoint-shape-and-sharing-evidence)
+on the T403 builds with their original public reports and saved GraphIR
+directories. The 22 cohort archives agree across both installations.
+The 15 additions use the [single-file pins](#t405-results). One further
+single-file control, Qwen2.5-0.5B, is outside the 69.
+
+| Outcome per installation | Releases |
+| --- | ---: |
+| Matched directly in both modes | 19 |
+| Matched with independent expert conversions | 2 |
+| Storage dtype mismatch on SmolLM-135M | 1 |
+| No paired archive | 47 |
+| Public strict passes examined | 69 |
+
+For Qwen3-0.6B, count both stored tables while retaining the single shared
+object. Both Mamba controls and all three LFM2 models store just one table.
+Use full-model sharing when the standard config key is absent. Removing
+one graph alias or changing coverage failed on all three test families.
+Both modes now also require the archived sharing observation to agree
+with the captured model. Changing or removing it in both modes initially
+passed. The [verifier](../src/llm_dag_tracer/verify.py) now rejects
+incorrect reported shard counts even when the inventory digest matches.
+The single-file and indexed negative controls initially passed too.
+
+After removing the new archive entries, both audits reproduced the
+previous results including all 138 absent native observations. All ten
+earlier artifacts matched byte for byte. Each current and P93 Rust
+reader accepted all 23 evidence reports per installation. A valid
+document can still fail the independent storage check. The SmolLM
+mismatch remains separate under `archive_mismatch`.
+
+Each build passed 495 focused Python tests across verifier, headers,
+checkpoint cohort, repository probing, OpenELM and semantics. Ruff
+and Pyright passed on all 60 files. No protocol revisions, tensor data,
+remote model code or new original task captures were involved. This
+targeted replay carries forward the [T403 result](#t403-results) of
+69/75 with six unresolved tasks and one gated exclusion outside the 75.
+It does not repeat the full Python and Rust suites.

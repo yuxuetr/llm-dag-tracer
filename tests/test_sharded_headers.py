@@ -22,7 +22,6 @@ MLA = "deepseek-ai/DeepSeek-V2-Lite"
 GRANITE = "ibm-granite/granite-4.0-h-micro"
 FALCON = "tiiuae/falcon-mamba-7b"
 NEMOTRON = "nvidia/NVIDIA-Nemotron-Nano-9B-v2"
-PAIRED = (QWEN, BAMBA, DENSE, MLA, GRANITE, FALCON, NEMOTRON)
 OCR = "deepseek-ai/DeepSeek-OCR"
 
 SMOL = "HuggingFaceTB/SmolLM-135M"
@@ -43,6 +42,7 @@ SINGLE = (
   "state-spaces/mamba-790m-hf",
   "tiiuae/Falcon3-1B-Base",
 )
+PAIRED = (QWEN, BAMBA, DENSE, MLA, GRANITE, FALCON, NEMOTRON, *SINGLE)
 
 
 @pytest.mark.parametrize("repo", (*SINGLE, SMOL))

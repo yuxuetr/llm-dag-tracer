@@ -10,10 +10,15 @@ from tempfile import TemporaryDirectory
 from evidence_mutations import unavailable_pins
 from generative_cohort import check_inventory, load_pins
 from operator_gaps import replay
-from test_sharded_headers import MLA, PAIRED, full_inventory, unpack_pair
+from test_sharded_headers import MLA, PAIRED, SMOL, full_inventory, paired_header, unpack_pair
 
 from llm_dag_tracer import GraphIR, verify
-from llm_dag_tracer.repo_probe import audit_safetensors_against_ir, read_indexed_safetensors
+from llm_dag_tracer.repo_probe import (
+  _load_local_safetensors,
+  audit_safetensors_against_ir,
+  probe_repository,
+  read_indexed_safetensors,
+)
 from llm_dag_tracer.schema import read_json_unique
 
 
@@ -86,29 +91,43 @@ def compare_replay(captured: dict, archived: dict) -> None:
   first, second = (t["weights"] for t in archived["components"][0]["traces"])
   if first != second or not first.get("all_shards_parsed") or not first.get("header_sha256"):
     raise ValueError("missing or different archived weight evidence across modes")
+  tied = captured["components"][0]["parameters"]["tie_word_embeddings"]
+  if first.get("lm_head_tied") is not tied:
+    raise ValueError("archived head sharing differs from the full model")
 
 
 def reconcile_layout(
   graph: GraphIR, config: dict, archive, coverage: dict, inventory: dict
 ) -> dict:
   """Recompute the direct audit before accounting for any converted names."""
-  # Count the stored embedding once when the output projection is tied.
+  # Logical sharing does not determine whether both names have physical storage.
   omitted = 0
-  if config.get("tie_word_embeddings") is True:
-    table, head = "model.embed_tokens.weight", "lm_head.weight"
-    aliases = {w.fqn: w.tied_aliases for w in graph.weights if w.tied_aliases}
-    if (
-      aliases != {table: [head], head: [table]}
-      or table not in archive.tensors
-      or head in archive.tensors
-    ):
-      raise ValueError("expected a reciprocal embedding alias and only one stored table")
-    omitted = 1
+  aliases = {w.fqn: w.tied_aliases for w in graph.weights if w.tied_aliases}
+  if config["tie_word_embeddings"]:
+    table = (
+      "backbone.embeddings.weight"
+      if config["model_type"] == "mamba"
+      else "model.embed_tokens.weight"
+    )
+    head = "lm_head.weight"
+    if aliases != {table: [head], head: [table]} or table not in archive.tensors:
+      raise ValueError("expected a reciprocal embedding alias and stored input table")
+    omitted = int(head not in archive.tensors)
+  elif aliases:
+    raise ValueError("unexpected embedding alias")
   direct = audit_safetensors_against_ir(archive, graph.model_copy(deep=True))
   if direct.coverage is None or direct.coverage.model_dump() != coverage:
     raise ValueError("archived direct coverage differs from capture")
   if direct.header_sha256 != inventory["header_sha256"]:
     raise ValueError("different header inventory")
+  if inventory.get("status") == "mismatch":
+    # An incompatible storage dtype leaves the unique inventory unverified.
+    if (
+      coverage["verified"] != coverage["expected"]
+      or coverage["verified_params"] != inventory["framework_unique"]
+    ):
+      raise ValueError("incomplete geometry for mismatched inventory")
+    return {}
   converted = {}
   if config["model_type"] == "qwen3_moe":
     converted = verify.qwen3_moe_layout(graph, config, archive.tensors)
@@ -139,33 +158,47 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
   ):
     raise ValueError(f"{repo}: different inventory environment")
   with TemporaryDirectory() as tmp:
-    raw, index, lock = unpack_pair(Path(tmp), repo)
-    model, tensors = full_inventory(index, repo)
+    raw, path, lock = unpack_pair(Path(tmp), repo)
+    header = paired_header(path, lock)
+    model, tensors = full_inventory(path, repo)
     check_inventory(model, doc["components"][0], graphs)
     lock["header"]["tensors"] = tensors
     captured = verify.verify_sources(raw, doc, "text", lock)
-    result = verify.verify_sources(raw, archived, "text", lock, index)
+    result = verify.verify_sources(raw, archived, "text", lock, header)
     for report, origin in ((captured, "captured"), (result, "archived")):
       checked = verify.evaluate(report, strict=True, modes=("prefill", "decode"))
-      if report["identity"] != origin or not checked["passed"]:
+      expected = ["checkpoint"] if origin == "archived" and repo == SMOL else []
+      if report["identity"] != origin or checked["failures"] != expected:
         raise ValueError(f"{repo}: invalid {origin} evidence {checked['failures']}")
     inventory = result["checkpoint"]
-    if (
-      inventory["status"] != "matched_inventory"
-      or inventory["header_sha256"] != result["native_header_sha256"]
-    ):
+    if inventory["header_sha256"] != result["native_header_sha256"]:
       raise ValueError(f"{repo}: unverified archived inventory")
+    if repo == SMOL:
+      if inventory["status"] != "mismatch" or inventory["issues"] != {
+        k: ["dtype"] for k in tensors
+      }:
+        raise ValueError(f"{repo}: changed storage discrepancy")
+    elif inventory["status"] != "matched_inventory":
+      raise ValueError(f"{repo}: incomplete inventory")
     traces = archived["components"][0]["traces"]
     weights = traces[0]["weights"]
+    spec = lock["header"]
+    indexed = isinstance(header, Path)
+    size = (
+      read_json_unique(path.read_bytes())["metadata"]["total_size"]
+      if indexed
+      else spec["file_size"] - path.stat().st_size
+    )
     if (
       not weights.get("dtype_breakdown")
-      or weights["num_shards"] != inventory["shards"]
-      or weights["total_bytes"] != read_json_unique(index.read_bytes())["metadata"]["total_size"]
+      or weights["num_shards"] != inventory.get("shards", 1)
+      or weights["parsed_shards"] != weights["num_shards"]
+      or weights["total_bytes"] != size
     ):
-      raise ValueError(f"{repo}: inconsistent index or shard counts")
+      raise ValueError(f"{repo}: inconsistent storage or shard counts")
     report = {
       "identity": result["identity"],
-      "index_sha256": lock["header"]["sha256"],
+      ("index_sha256" if indexed else "raw_header_sha256"): spec["sha256"],
       "trace_dtype": {t["mode"]: t["dtype"] for t in traces},
       "layout": result["traces"],
       "coverage": weights["coverage"],
@@ -174,16 +207,24 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
     if graphs is not None:
       if sorted(g.trace.mode for g in graphs) != ["decode", "prefill"]:
         raise ValueError(f"{repo}: expected both graph modes")
-      spec = lock["header"]
-      archive = read_indexed_safetensors(
-        index,
-        index_sha256=spec["sha256"],
-        shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
-      )
+      if indexed:
+        archive = read_indexed_safetensors(
+          path,
+          index_sha256=spec["sha256"],
+          shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+        )
+      else:
+        archive = _load_local_safetensors(probe_repository(path.parent))
+        if archive is None or archive.sharded:
+          raise ValueError(f"{repo}: missing single-file archive")
       cfg = read_json_unique(raw)
+      # LFM2 and Mamba omit the standard key. Use the verified object identity.
+      cfg.setdefault(
+        "tie_word_embeddings", doc["components"][0]["parameters"]["tie_word_embeddings"]
+      )
       verify.bind_layer_rows(doc, graphs)
       first_layout, second_layout = (verify.layer_structure(model, g)["parameters"] for g in graphs)
-      if first_layout != second_layout or first_layout["unique"] != inventory["unique_params"]:
+      if first_layout != second_layout or first_layout["unique"] != inventory["framework_unique"]:
         raise ValueError(f"{repo}: inconsistent parameter inventory")
       report["parameters"] = first_layout
       if repo == MLA:
@@ -227,11 +268,15 @@ def audit(
       for mode, status in states.items():
         counts[mode][status] += 1
       rows[pin["repo"]] = {"identity": doc["identity"], "native": states}
-      if paired is not None and pin["repo"] in PAIRED:
+      if paired is not None and pin["repo"] in (*PAIRED, SMOL):
         name = pin["repo"].split("/")[-1].lower()
         archived = validated(binary, paired / f"{name}.json")
         saved = [g for _, g in replay(binary, graphs, [path])] if graphs is not None else None
-        rows[pin["repo"]]["archive"] = pair_checkpoint(doc, archived, saved)
+        result = pair_checkpoint(doc, archived, saved)
+        key = (
+          "archive" if result["inventory"]["status"] == "matched_inventory" else "archive_mismatch"
+        )
+        rows[pin["repo"]][key] = result
   return {
     "public": len(rows) + sum(v == "unresolved" for v in excluded.values()),
     "captured": len(rows),

@@ -300,8 +300,9 @@ separate source comparisons. The
 [field checks](calibration/verification.md#independent-field-checks)
 cover 17 fields. [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t395-results)
-pair seven of the 69 public passes with complete archived header sets.
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t406-results)
+match 21 of the 69 public passes against archived inventories. One more
+has a storage dtype mismatch. The other 47 lack paired headers here.
 
 **Re-export earlier Mamba and Falcon Mamba decode reports** if one
 input token produced multiple output positions. A history mask could
@@ -467,10 +468,11 @@ with the native binary and development dependencies from the repository root.
 HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --paired-header
 ```
 
-The command exports Qwen2.5-0.5B and seven sharded releases in both modes.
-The latter include Qwen2.5-3B, Qwen3-30B-A3B, DeepSeek-V2-Lite, Bamba-9B,
+The command exports the Qwen2.5-0.5B control, 15 [single-file releases](calibration/verification.md#t405-results)
+and seven sharded releases in both modes. The sharded releases are
+Qwen2.5-3B, Qwen3-30B-A3B, DeepSeek-V2-Lite, Bamba-9B,
 Granite 4.0 H Micro, Falcon Mamba 7B and Nemotron Nano 9B v2.
-For Qwen3, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
+For Qwen3-30B-A3B, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
 builds the `header.tensors` map from a full-depth Transformers meta
 model. The independent comparison checks each expert matrix. The native
 graph still labels the packed banks `unverified_layout`. Bamba uses
@@ -478,7 +480,7 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
-To compare the seven sharded archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+To compare the 22 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
 set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
 batch runs. Use each build's own binary and archived replay.
 
@@ -488,8 +490,12 @@ HF_HUB_OFFLINE=1 python tests/checkpoint_cohort.py "$tracer" "$FIRST/reports" "$
 ```
 
 `rows[repo].native` preserves the two original checkpoint statuses.
-For each pair, `archive` adds the pinned storage inventory and direct
-layout counts. Qwen3 and DeepSeek-V2-Lite also have `archive.converted`
+For each match, `archive` adds the pinned storage inventory and direct
+layout counts. Single files have `raw_header_sha256` and indexed releases
+have `index_sha256`. Qwen3-0.6B stores both names for one shared parameter.
+SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
+with the declared BF16 dtype. Its shape coverage alone cannot establish
+a matching inventory. Qwen3-30B-A3B and DeepSeek-V2-Lite also have `archive.converted`
 for 96 and 52 packed expert banks respectively. The count covers both modes once. The
 [conversion check](calibration/verification.md#t332-conversion-check)
 compares geometry and storage only. It cannot verify learned values.
@@ -708,8 +714,8 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [latest results](calibration/verification.md#t403-results)
-keep unsupported, failed and gated inputs visible.
+order from compact declarations. The [last full qualification](calibration/verification.md#t403-results)
+keeps unsupported, failed and gated inputs visible.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers

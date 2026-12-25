@@ -63,6 +63,37 @@ def test_dense_storage_reconciles_both_sides_of_omitted_alias(tmp_path):
     reconcile_layout(graph, cfg, archive, coverage, inventory)
 
 
+@pytest.mark.parametrize(
+  "repo", ["Qwen/Qwen3-0.6B", "state-spaces/mamba-370m-hf", "LiquidAI/LFM2-350M"]
+)
+def test_single_layout_requires_both_aliases(tmp_path, repo):
+  import json
+
+  from checkpoint_cohort import reconcile_layout
+  from test_sharded_headers import PAIRED, full_inventory, paired_header, unpack_pair
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.repo_probe import _load_local_safetensors, probe_repository
+
+  raw, path, lock = unpack_pair(tmp_path, repo)
+  model, lock["header"]["tensors"] = full_inventory(path, repo)
+  inventory = verify._pinned_inventory(paired_header(path, lock), lock, "text")
+  archive = _load_local_safetensors(probe_repository(path.parent))
+  graph = trace_model(path.parent, seq_len=8)
+  cfg = json.loads(raw)
+  cfg.setdefault("tie_word_embeddings", model.config.tie_word_embeddings)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  assert reconcile_layout(graph, cfg, archive, coverage, inventory) == {}
+  with pytest.raises(ValueError, match="coverage"):
+    reconcile_layout(graph, cfg, archive, dict(coverage, verified=0), inventory)
+  head = next(w for w in graph.weights if w.fqn == "lm_head.weight")
+  head.tied_aliases = []
+  with pytest.raises(ValueError, match="alias"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+  assert repo in PAIRED
+
+
 def test_capture_preserves_each_mode(capture):
   from checkpoint_cohort import check_capture
 
@@ -152,6 +183,8 @@ def test_batch_reports_require_exact_filenames(tmp_path, expansion, count):
     "origin",
     "absent",
     "digest",
+    "head_alias",
+    "missing_alias",
     "model_id",
     "config_sha256",
     "raw_config_sha256",
@@ -166,11 +199,17 @@ def test_archive_must_match_capture_and_storage(capture, change):
   doc["provenance"] = {"transformers_version": "5.26.0"}
   item = doc["components"][0]
   item["layers"] = [{"index": 0, "type": "full_attention"}]
+  item["parameters"] = {"tie_word_embeddings": True}
   for t in item["traces"]:
     t.update(dtype="float32", compute={"coverage": "partial"}, weights={"status": "absent"})
   archived = deepcopy(doc)
   del archived["identity"]["source_revision"]
-  weights = {"status": "complete", "all_shards_parsed": True, "header_sha256": "b" * 64}
+  weights = {
+    "status": "complete",
+    "all_shards_parsed": True,
+    "header_sha256": "b" * 64,
+    "lm_head_tied": True,
+  }
   other = archived["components"][0]
   for t in other["traces"]:
     t["weights"] = weights.copy()
@@ -190,6 +229,12 @@ def test_archive_must_match_capture_and_storage(capture, change):
     archived["identity"]["source_revision"] = doc["identity"]["source_revision"]
   elif change == "absent":
     trace["weights"] = {"status": "absent"}
+  elif change in ("head_alias", "missing_alias"):
+    for t in other["traces"]:
+      if change == "head_alias":
+        t["weights"]["lm_head_tied"] = False
+      else:
+        del t["weights"]["lm_head_tied"]
   elif change in archived["identity"]:
     archived["identity"][change] = "d" * 64
   else:

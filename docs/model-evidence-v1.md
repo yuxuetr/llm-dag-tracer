@@ -846,6 +846,9 @@ with its own header. The raw header hash binds the supplied bytes. The
 separate `header_sha256` covers sorted tensor names, normalized dtypes,
 shapes and byte sizes. Each fully parsed inventory digest recorded for
 that component must agree across prefill, decode and the supplied header.
+The digest is independent of shard boundaries. When a fully parsed trace
+reports `num_shards` or `parsed_shards`, each count must also match the
+supplied index or equal one for a single archived JSON header.
 Partial observations cannot establish this equality. Omitting the header
 keeps the independent checkpoint comparison absent.
 

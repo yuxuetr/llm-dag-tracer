@@ -1131,32 +1131,51 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
   print(repo, revision, result["identity"], result["traces"], inventory)
 
 
-def check_sharded_pairs(binary: Path, output: Path) -> None:
+def check_cohort_pairs(binary: Path, output: Path) -> None:
   from generative_cohort import check_inventory
   from test_phimoe import phi_pair
-  from test_sharded_headers import MLA, PAIRED, QWEN, full_inventory, ocr_interfaces, unpack_pair
+  from test_sharded_headers import (
+    MLA,
+    PAIRED,
+    QWEN,
+    SMOL,
+    full_inventory,
+    ocr_interfaces,
+    paired_header,
+    unpack_pair,
+  )
 
   modes = ("prefill", "decode")
-  for repo in PAIRED:
+  for repo in (*PAIRED, SMOL):
     with TemporaryDirectory() as tmp, chdir(tmp):
-      raw, index, lock = unpack_pair(Path(tmp), repo)
-      model, tensors = full_inventory(index, repo)
+      raw, path, lock = unpack_pair(Path(tmp), repo)
+      header = paired_header(path, lock)
+      model, tensors = full_inventory(path, repo)
       lock["header"]["tensors"] = tensors
       data = _paired_export(binary, repo, None)
       doc = json.loads(data)
       (item,) = doc["components"]
       check_inventory(model, item)
-      result = verify_sources(raw, doc, "text", lock, index)
+      result = verify_sources(raw, doc, "text", lock, header)
       assert result["identity"] == "archived"
       checked = evaluate(
         result, strict=True, modes=modes, identity="pinned", checkpoint="inventory"
       )
-      assert checked["passed"], checked["failures"]
       inventory = result["checkpoint"]
       assert inventory["header_sha256"] == result["native_header_sha256"]
-      assert inventory["storage_bytes"] == json.loads(index.read_bytes())["metadata"]["total_size"]
+      if isinstance(header, Path):
+        assert (
+          inventory["storage_bytes"] == json.loads(header.read_bytes())["metadata"]["total_size"]
+        )
+      if repo == SMOL:
+        assert checked["failures"] == ["checkpoint", "checkpoint:inventory"]
+        assert inventory["issues"] == {name: ["dtype"] for name in tensors}
+      else:
+        assert checked["passed"], checked["failures"]
       native = evaluate(result, strict=True, modes=modes, identity="pinned", checkpoint="complete")
-      if repo in (QWEN, MLA):
+      if repo == SMOL:
+        assert native["failures"] == ["checkpoint"]
+      elif repo in (QWEN, MLA):
         assert native["failures"] == ["checkpoint:complete"]
         assert set(result["traces"].values()) == {"unverified_layout"}
         banks = 96 if repo == QWEN else 52
@@ -1443,7 +1462,7 @@ if __name__ == "__main__":
       Path(sys.argv[1]).resolve(), Path(sys.argv[2]), live=sys.argv[3] == "--live-paired-header"
     )
     if sys.argv[3] == "--paired-header":
-      check_sharded_pairs(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
+      check_cohort_pairs(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
     raise SystemExit(0)
   if sys.argv[3:] == ["--cached-snapshots"]:
     check_cached_snapshots(Path(sys.argv[1]), Path(sys.argv[2]))

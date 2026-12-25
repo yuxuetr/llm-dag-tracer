@@ -14,7 +14,7 @@ def _inputs(
   if (
     node is None
     or node.kind != "op"
-    or node.op != "aten." + op
+    or node.op != (op if op == "nn.Linear" else "aten." + op)
     or "attrs" not in node.model_fields_set
     or node.attrs != attrs
     or edge.source_output_index != port
@@ -165,6 +165,59 @@ def check_compaction(graph, nodes, scatter):
   return prefix
 
 
+def check_scoring(nodes, score, reduction, cfg):
+  """Follow both FP32 reduction operands back to the selector and query-key product."""
+  inputs = partial(_inputs, nodes)
+  weights, positive = reduction.inputs
+  (scaled,) = inputs(positive, "relu.default")
+  (dots,) = inputs(scaled, "mul.Tensor", arg_1=str(cfg.index_head_dim**-0.5))
+  if dots.source_node_id != score.id:
+    raise ValueError("wrong score product")
+  if score.op == "aten.matmul.default":
+    query, matrix = inputs(dots, "matmul.default")
+    (cast,) = inputs(matrix, "unsqueeze.default", arg_1="1")
+    (transposed,) = inputs(cast, "to.dtype", arg_1="float32")
+    (keys,) = inputs(transposed, "transpose.int", arg_1="-1", arg_2="-2")
+    if cast.shape != matrix.shape[:1] + matrix.shape[2:] or cast.dtype != "float32":
+      raise ValueError("wrong key broadcast")
+  else:
+    query, matrix = inputs(dots, "einsum.default", arg_0="'bqhd,bkd->bqhk'")
+    (keys,) = inputs(matrix, "to.dtype", arg_1="float32")
+  (q,) = inputs(query, "to.dtype", arg_1="float32")
+  inputs(q, "cat.default", arg_1="-1")
+  (scaled_heads,) = inputs(weights, "unsqueeze.default", arg_1="-2")
+  (heads,) = inputs(scaled_heads, "mul.Tensor", arg_1=str(cfg.index_n_heads**-0.5))
+  (projection,) = inputs(heads, "to.dtype", arg_1="float32")
+  cast_hidden, parameter = inputs(projection, "nn.Linear", aten_op="aten.linear.default")
+  (hidden,) = inputs(cast_hidden, "to.dtype", arg_1=parameter.dtype)
+  # The key and weight projections consume the same unprojected hidden states.
+  key_sources = [
+    n.inputs[0]
+    for n in nodes.values()
+    if n.op == "nn.Linear"
+    and len(n.inputs) == 2
+    and n.inputs[1].name.endswith(".indexer.wk.weight")
+  ]
+  if (
+    key_sources != [hidden]
+    or hidden.source_node_id is None
+    or hidden.shape != [*query.shape[:2], cfg.hidden_size]
+    or not parameter.weight_id
+    or not parameter.name.endswith(".weights_proj.weight")
+    or cast_hidden.dtype != parameter.dtype
+    or q.shape != query.shape
+    or keys.shape != [query.shape[0], positive.shape[-1], cfg.index_head_dim]
+    or any(t.shape != positive.shape for t in (scaled, dots))
+    or any(t.shape != query.shape[:3] for t in (scaled_heads, heads, projection))
+    or any(
+      t.dtype != "float32"
+      for t in (query, matrix, dots, scaled, positive, weights, scaled_heads, heads)
+    )
+  ):
+    raise ValueError("wrong score operands")
+  return keys
+
+
 def _physical_indices(nodes, mask, keys, write):
   """Invert either installed SDPA mask builder, including its invalid-index handling."""
   inputs = partial(_inputs, nodes)
@@ -255,7 +308,9 @@ def check_selection(nodes, mask, top, reduction, limit, lookup, write):
   same, end = inputs(after, "ge.Tensor")
   if (
     projected.source_node_id != reduction.id
-    or projected.source_output_index != 0
+    or projected.shape != [batch, length, 1, keys]
+    or projected.dtype != "float32"
+    or inputs(projected, "matmul.default") != reduction.inputs
     or same != candidates
     or inputs(candidates, "arange.default", arg_0=str(keys), device="meta", pin_memory="False")
   ):

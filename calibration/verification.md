@@ -9162,3 +9162,14 @@ cache. Exercise one and two rows, padding and multiple representatives.
 - T443. Replay both installations, compare the public and reference
   reports, archive evidence, reader compatibility, warnings and
   operator audit with T433. Record version-specific differences.
+
+### T434 results
+
+Both new tests failed on T433 because changing ReLU to negation
+still passed. Each build now rejects 12 individual graph edits per
+mode and an incorrect selector scale on the last full-model layer.
+The 61-layer release passed prefill and decode in both installations.
+Each rejected the three original scoring edits in both modes. Changing
+the cache divisor still passed, isolating the T435 failure. The focused
+indexed, compaction and MLA suites passed 22 tests per installation.
+Ruff and focused Pyright passed.

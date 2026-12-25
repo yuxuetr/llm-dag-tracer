@@ -1139,6 +1139,10 @@ For DeepSeek-V3.2, `mla_latent_rope` covers the main MLA path. The
 [full-model comparison](../tests/generative_cohort.py) also calls
 `verify.attention_geometry(model, graph)` to check the indexer projection
 weights, scoring operands and selected positions reaching the SDPA mask.
+Both tested implementations compute FP32 dot products, scale them by
+the inverse square root of the index head width and apply ReLU. The
+verifier checks this order and the projected head weights scaled by
+the inverse square root of the head count before reduction.
 For the two tested DeepSeek-V3.2 implementations it checks that key
 compaction and ranking share the same cumulative mask. It follows causal rank
 limits, both top-k ports, invalid selections and right-sided lookup into

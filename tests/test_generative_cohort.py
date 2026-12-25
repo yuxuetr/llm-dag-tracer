@@ -2396,6 +2396,61 @@ def test_indexed_projection_and_selection(mode, budget):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_indexed_scoring_operands(mode):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = indexed_config(index_topk=3)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, batch_size=2, seq_len=6, cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "mla"
+  nodes = {n.id: n for n in graph.nodes}
+
+  def parent(node, slot=0):
+    return nodes[node.inputs[slot].source_node_id or ""]
+
+  score, heads = [
+    n
+    for n in graph.nodes
+    if "/indexer" in n.namespace and n.op in ("aten.matmul.default", "aten.einsum.default")
+  ]
+  relu = parent(heads, 1)
+  weight_scale = parent(parent(heads))
+  projection = parent(parent(weight_scale))
+  edits = [
+    (relu, "op", "aten.neg.default"),
+    (parent(relu), "attrs", {"arg_1": "-1.0"}),
+    (weight_scale, "attrs", {"arg_1": "-1.0"}),
+    (weight_scale, "attrs", {}),
+    (parent(heads), "attrs", {"arg_1": "-1"}),
+    (parent(score), "attrs", {"arg_1": "float16"}),
+    (projection, "op", "aten.neg.default"),
+    (parent(projection).inputs[0], "source_node_id", "missing"),
+    (relu.inputs[0], "source_output_index", 1),
+    (heads.inputs[1], "source_node_id", score.id),
+    (heads, "attrs", {"arg_2": "True"}),
+  ]
+  if score.op == "aten.matmul.default":
+    edits.append((parent(parent(parent(score, 1))), "attrs", {"arg_1": "-2", "arg_2": "-2"}))
+  else:
+    edits.append((score, "attrs", {"arg_0": "'bqhd,bkd->bkhq'"}))
+  for obj, key, bad in edits:
+    old = getattr(obj, key)
+    setattr(obj, key, bad)
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    setattr(obj, key, old)
+  assert verify.attention_geometry(model, graph) == "mla"
+  last = model.model.layers[-1].self_attn.indexer
+  getattr(last, "selector", last).softmax_scale = 1.0
+  with pytest.raises(ValueError, match="layer 1.*indexer"):
+    verify.attention_geometry(model, graph)
+
+
 @pytest.mark.parametrize("mode,budget,batch", [("prefill", 3, 1), ("decode", 9, 2)])
 def test_indexed_rank_to_physical_mask(mode, budget, batch):
   import torch

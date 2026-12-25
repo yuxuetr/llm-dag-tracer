@@ -1755,6 +1755,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
         or indexer.n_heads != cfg.index_n_heads
         or selector.n_heads != cfg.index_n_heads
         or selector.index_topk != cfg.index_topk
+        or getattr(selector, "softmax_scale", None) != cfg.index_head_dim**-0.5
       ):
         raise ValueError(f"layer {i}: wrong indexer layout or owner")
     if mla:
@@ -1835,7 +1836,6 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -
   )
   if (
     [t.shape for t in score.inputs] != [axes, right]
-    or (score.op == "aten.einsum.default" and score.attrs.get("arg_0") != "'bqhd,bkd->bqhk'")
     or reduce_heads.op != "aten.matmul.default"
     or [origins.get(t.source_node_id) for t in score.inputs] != [queries, history]
     or [origins.get(t.source_node_id) for t in reduce_heads.inputs] != [selector, queries | history]
@@ -1866,6 +1866,10 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -
     raise ValueError(f"{error} mask writes")
   compact = unique("aten.scatter_add_.default")
   try:
+    indexed_attention.check_scoring(local, score, reduce_heads, cfg)
+  except ValueError as exc:
+    raise ValueError(f"{error} scoring path: {exc}") from exc
+  try:
     prefix = indexed_attention.check_selection(
       local, sdpa.inputs[3], top, reduce_heads, cfg.index_topk, search, writes[0]
     )
@@ -1874,13 +1878,12 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -
   except ValueError as exc:
     raise ValueError(f"{error} mask path: {exc}") from exc
 
-  for start, end in ((compact, score), (score, reduce_heads)):
-    seen = {start.id}
-    for node in local.values():
-      if any(t.source_node_id in seen for t in node.inputs):
-        seen.add(node.id)
-    if end.inputs[1].source_node_id not in seen:
-      raise ValueError(f"{error} scoring path")
+  seen = {compact.id}
+  for node in local.values():
+    if any(t.source_node_id in seen for t in node.inputs):
+      seen.add(node.id)
+  if score.inputs[1].source_node_id not in seen:
+    raise ValueError(f"{error} scoring path")
 
 
 def _check_sdpa_sources(

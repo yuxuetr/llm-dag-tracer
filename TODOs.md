@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P135–P152](#p135--correct-recurrent-decode) — **16/18 tasks complete** (T386–T403).
+[P135–P152](#p135--correct-recurrent-decode) — **17/18 tasks complete** (T386–T403).
 See the [design and acceptance checks](calibration/verification.md#p135p152-generative-model-verification).
 
 | Order | Priority | Tasks | Outcome |
@@ -1925,9 +1925,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P151 — Review diagnostics
 
-**Progress** — **0/1 engine tasks complete** (T402). **P2**
+**Progress** — **1/1 engine tasks complete** (T402). **P2**
 
-- [ ] **T402** *(TODO)* T401. Resolve reproducible Pyright diagnostics and classify remaining test warnings by cause. Reject new warnings without blanket suppression.
+- [x] **T402** *(DONE)* T401. Resolve reproducible Pyright diagnostics and classify remaining test warnings by cause. Reject new warnings without blanket suppression. — Both full Pyright runs are clean. Classified all 19 warnings and bounded repeats without filters. [T402](calibration/verification.md#t402-results).
 
 ## P152 — Requalify both installations
 

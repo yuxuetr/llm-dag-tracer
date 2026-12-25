@@ -14,6 +14,7 @@ from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe
 from llm_dag_tracer.deepseek_ocr_vision import DeepEncoder, check_fusion
 from llm_dag_tracer.repo_probe import read_indexed_safetensors
 from llm_dag_tracer.schema import GraphIR, LayerFoldingInfo, ModelMetadata, read_json_unique
+from llm_dag_tracer.semantics import _Paths
 from llm_dag_tracer.tracer import trace_nn_module
 from llm_dag_tracer.verify import _compare_inventory, _unpack_experts
 
@@ -319,7 +320,8 @@ class DecoderReplay(nn.Module):
       self,
       inputs,
       model_id=self.metadata.model_id,
-      metadata=self.metadata,
+      # Keep the reference independent when a caller edits a captured graph in place.
+      metadata=self.metadata.model_copy(deep=True),
       granularity="aten",
       seq_len=inputs[0].size(1),
       mode="decode" if offset else "prefill",
@@ -384,6 +386,50 @@ class ParentReplay(DecoderReplay):
     n = self.side // 64
     cols, rows = grid
     self.slots = n * (n + 1) + 1 + (10 * rows * (10 * cols + 1) if grid != (1, 1) else 0)
+
+  def prepare_prompt(self, image) -> tuple[torch.Tensor, ...]:
+    """Replay the reviewed Pillow recipes on CPU with four synthetic surrounding text IDs."""
+    from PIL import Image, ImageOps
+
+    image = ImageOps.exif_transpose(image)
+    if self.side == 2048:
+      # The SVG recipe prepares a square canvas before passing it to either processor.
+      rgba = image.convert("RGBA")
+      image = Image.new("RGB", rgba.size, "white")
+      image.paste(rgba, mask=rgba.getchannel("A"))
+    else:
+      image = image.convert("RGB")
+    width, height = image.size
+    grid = (1, 1)
+    if self.side == 1024 and max(image.size) > 640:
+      best = math.inf
+      for count in range(2, 10):
+        for cols in range(1, count + 1):
+          if count % cols:
+            continue
+          rows = count // cols
+          distance = abs(width / height - cols / rows)
+          if distance < best or (distance == best and width * height > count * 640**2 / 2):
+            grid, best = (cols, rows), distance
+    if grid != self.vision.grid:
+      raise ValueError(f"processor selected grid {grid}, expected {self.vision.grid}")
+
+    def pixels(view):
+      data = torch.frombuffer(bytearray(view.tobytes()), dtype=torch.uint8)
+      rgb = data.view(view.height, view.width, 3).permute(2, 0, 1)
+      return ((rgb.float() / 255 - 0.5) / 0.5).bfloat16()
+
+    canvas = ImageOps.pad(image, (self.side, self.side), color=(127, 127, 127))
+    views = [pixels(canvas).unsqueeze(0)]
+    if grid != (1, 1):
+      cols, rows = grid
+      local = pixels(image.resize((640 * cols, 640 * rows)))
+      tiles = local.reshape(3, rows, 640, cols, 640).permute(1, 3, 0, 2, 4)
+      views.append(tiles.reshape(rows * cols, 3, 640, 640))
+    if any(view.sum().item() == 0 for view in views):
+      raise ValueError("zero pixel sum would bypass a required image path")
+    ids = torch.tensor([[0, 1, *([128815] * self.slots), 2, 3]])
+    return (ids, *views)
 
   def forward(self, ids: torch.Tensor, *inputs: torch.Tensor):
     if ids.size(1) == 1:
@@ -461,6 +507,92 @@ class ParentReplay(DecoderReplay):
     expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
     if paths != expected:
       raise ValueError("unexpected local and global path order")
+    stems = [node for node in graph.nodes if node.namespace == "vision/sam_model/patch_embed"]
+    if len(stems) != len(inputs) - 1:
+      raise ValueError("missing pixel projection")
+    for stem, (name, shape, dtype) in zip(stems, reversed(inputs[1:]), strict=True):
+      source = [node.id for node in graph.nodes if node.kind == "input" and node.label == name]
+      if (
+        stem.op != "aten.conv2d.default"
+        or not stem.inputs
+        or source != [stem.inputs[0].source_node_id]
+        or (stem.inputs[0].shape, stem.inputs[0].dtype) != (shape, dtype)
+      ):
+        raise ValueError(f"incorrect pixel source for {name}")
+    self.check_boundary(graph)
+
+  def check_boundary(self, graph: GraphIR) -> None:
+    """Check the local parent outputs and each cache owner in prefill and decode."""
+    offset, length = graph.trace.cache_len, graph.trace.seq_len
+    if (
+      graph.model != self.metadata
+      or graph.model.component != "model"
+      or graph.trace.mode != ("decode" if offset else "prefill")
+      or graph.trace.batch_size != 1
+      or offset < 0
+      or offset + length > self.config.max_position_embeddings
+      or length != (1 if offset else self.slots + 4)
+    ):
+      raise ValueError("invalid parent identity or trace")
+    depth = self.config.num_hidden_layers
+    if len(graph.outputs) != 1 + 2 * depth or len(graph.inputs) != (
+      1 + 2 * depth if offset else 2 + int(self.vision.grid != (1, 1))
+    ):
+      raise ValueError("invalid parent cache count")
+    paths = _Paths(graph)
+    ids = graph.inputs[0]
+    logits = graph.outputs[0]
+    try:
+      head = paths.by_weight["lm_head.weight"]
+      text = paths.by_weight["model.embed_tokens.weight"]
+      result = paths.slot("output", "logits")
+      if (
+        ids.name != "input_ids"
+        or ids.shape != [1, length]
+        or ids.dtype != "int64"
+        or logits.name != "logits"
+        or logits.shape != [1, length, self.config.vocab_size]
+        or logits.dtype != "float32"
+        or head.id not in paths.ancestors(result, {head.id})
+        or paths.source(text, 1) is not paths.slot("input", "input_ids")
+      ):
+        raise ValueError("invalid parent input or logits")
+      inserts = [n for n in graph.nodes if n.op == "aten.masked_scatter.default"]
+      if len(inserts) != int(not offset):
+        raise ValueError("unexpected image insertion count")
+      entry = text if offset else inserts[0]
+      stop = {entry.id, text.id}
+      if paths.ancestors(head, stop) & stop != {entry.id}:
+        raise ValueError("image insertion bypassed by decoder")
+      for i in range(depth):
+        prefix = f"model.layers.{i}.self_attn."
+        projections = {paths.by_weight[prefix + role + "_proj.weight"].id for role in "qkv"}
+        for j, role in enumerate(("key", "value")):
+          index = 1 + 2 * i + j
+          output = graph.outputs[index]
+          name = f"present_{role}_{i}"
+          slot = paths.slot("output", name)
+          if (
+            output.name != name
+            or output.dtype != "bfloat16"
+            or output.shape != [1, 10, offset + length, 128]
+            or paths.ancestors(slot, projections) & projections
+            != {paths.by_weight[prefix + role[0] + "_proj.weight"].id}
+          ):
+            raise ValueError(f"incorrect cache output {name}")
+          if offset:
+            past = graph.inputs[index]
+            label = f"past_{role}_{i}"
+            history = paths.source(paths.source(slot))
+            if (
+              past.name != label
+              or past.shape != [1, 10, offset, 128]
+              or past.dtype != "bfloat16"
+              or paths.source(history, 1) is not paths.slot("input", label)
+            ):
+              raise ValueError(f"incorrect cache input {label}")
+    except (KeyError, IndexError) as exc:
+      raise ValueError("missing parent projection or cache path") from exc
 
   def trace(self, cache_len: int = 0) -> GraphIR:
     if type(cache_len) is not int or not 0 <= cache_len < self.config.max_position_embeddings:
@@ -484,6 +616,8 @@ class ParentReplay(DecoderReplay):
     graph = self._capture(tuple(inputs), names, cache_len)
     if not cache_len:
       self.check_prompt(graph)
+    else:
+      self.check_boundary(graph)
     # The full inventory includes a bypassed convolution and a conditional vision path.
     graph.summary.param_breakdown = None
     graph.summary.active_param_count_incl_embedding = None

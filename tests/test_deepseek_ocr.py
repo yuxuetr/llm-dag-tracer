@@ -274,6 +274,74 @@ def test_parent_binding(pair, tmp_path):
     parent(pair).inventory(other_index)
 
 
+@pytest.mark.parametrize("grid", [(1, 1), (2, 1), (1, 2), (2, 2)])
+def test_processor_inputs(pair, grid):
+  Image = pytest.importorskip("PIL.Image")
+  transforms = pytest.importorskip("torchvision.transforms.functional")
+  model = parent(pair, grid)
+  cols, rows = grid
+  size = (640 * cols, 640 * rows) if grid != (1, 1) else (640, 320)
+  image = Image.new("RGB", size)
+  for y in range(rows):
+    for x in range(cols):
+      image.paste(
+        (50 + 80 * x, 60 + 70 * y, 16),
+        (640 * x, 640 * y, 640 * (x + 1), min(size[1], 640 * (y + 1))),
+      )
+  if model.side == 2048:
+    image = image.convert("RGBA")
+    image.paste((0, 0, 0, 0), (0, 0, 320, 320))
+  ids, base, *local = model.prepare_prompt(image)
+  scale = model.side / max(size)
+  resized = tuple(round(s * scale) for s in size)
+  expected = Image.new("RGB", (model.side, model.side), (127, 127, 127))
+  rgb = Image.new("RGB", size, "white")
+  rgb.paste(image, mask=image.getchannel("A") if image.mode == "RGBA" else None)
+  expected.paste(
+    rgb.resize(resized, Image.Resampling.BICUBIC), tuple((model.side - s) // 2 for s in resized)
+  )
+
+  def reference(pixels):
+    return transforms.normalize(transforms.to_tensor(pixels), [0.5] * 3, [0.5] * 3).bfloat16()
+
+  assert torch.equal(base[0], reference(expected))
+  if model.side == 2048:
+    assert not torch.equal(base[0], reference(rgb.resize((2048, 2048))))
+  slots = (model.side // 64) * (model.side // 64 + 1) + 1
+  if grid == (1, 1):
+    assert not local
+  else:
+    slots += 10 * rows * (10 * cols + 1)
+    crops = torch.stack(
+      [
+        reference(rgb.crop((x, y, x + 640, y + 640)))
+        for y in range(0, size[1], 640)
+        for x in range(0, size[0], 640)
+      ]
+    )
+    assert len(local) == 1 and torch.equal(local[0], crops)
+    assert not torch.equal(local[0], crops.flip(0))
+    with pytest.raises(ValueError, match="grid"):
+      model.prepare_prompt(Image.new("RGB", (640, 640)))
+  assert ids.tolist() == [[0, 1, *([128815] * slots), 2, 3]]
+  markers = torch.arange(slots).reshape(-1, 1)
+  text = ids.unsqueeze(-1)
+  inserted = text.clone()
+  inserted[ids == 128815] = markers
+  assert torch.equal(insert_image(text, markers), inserted)
+  logits, *cache = model(*(v.to("meta") for v in (ids, base, *local)))
+  assert logits.shape == (1, slots + 4, 129280)
+  assert len(cache) == 24 and all(t.shape[2] == slots + 4 for t in cache)
+
+
+def test_processor_rejects_empty_sum(pair):
+  Image = pytest.importorskip("PIL.Image")
+  image = Image.new("RGB", (640, 640), "white")
+  image.paste((0, 0, 0), (0, 0, 320, 640))
+  with pytest.raises(ValueError, match="zero"):
+    parent(pair).prepare_prompt(image)
+
+
 def test_insert_image():
   text = torch.arange(14).reshape(1, 7, 2)
   image = torch.arange(6).reshape(3, 2) + 100
@@ -316,6 +384,41 @@ def test_parent_graphs(pair, grid):
     assert sum("topk" in node.op for node in graph.nodes) == 11
   scatter = next(node for node in prefill.nodes if "masked_scatter" in node.op)
   by_id = {node.id: node for node in prefill.nodes}
+  for graph in (prefill, decode):
+    key, value = [
+      next(node for node in graph.nodes if node.label == f"present_{role}_11")
+      for role in ("key", "value")
+    ]
+    key.inputs, value.inputs = value.inputs, key.inputs
+    with pytest.raises(ValueError, match="cache"):
+      model.check_boundary(graph)
+    key.inputs, value.inputs = value.inputs, key.inputs
+    old, graph.outputs[-1].dtype = graph.outputs[-1].dtype, "float32"
+    with pytest.raises(ValueError, match="cache"):
+      model.check_boundary(graph)
+    graph.outputs[-1].dtype = old
+    missing = graph.outputs.pop()
+    with pytest.raises(ValueError, match="cache"):
+      model.check_boundary(graph)
+    graph.outputs.append(missing)
+    model.check_boundary(graph)
+  stem = next(node for node in prefill.nodes if node.namespace == "vision/sam_model/patch_embed")
+  original = stem.inputs[0].source_node_id
+  stem.inputs[0].source_node_id = None
+  with pytest.raises(ValueError, match="pixel"):
+    model.check_prompt(prefill)
+  stem.inputs[0].source_node_id = original
+  redirected = []
+  for node in prefill.nodes:
+    for t in node.inputs:
+      if t.source_node_id == scatter.id:
+        redirected.append(t)
+        t.source_node_id = scatter.inputs[0].source_node_id
+  assert redirected
+  with pytest.raises(ValueError, match="insertion"):
+    model.check_prompt(prefill)
+  for t in redirected:
+    t.source_node_id = scatter.id
   source = next(e for e in prefill.edges if e.dst_node == scatter.id and e.dst_port == 2)
   packed = by_id[source.src_node]
   views = sorted((e for e in prefill.edges if e.dst_node == packed.id), key=lambda e: e.dst_port)
@@ -388,7 +491,25 @@ def test_parent_cache_boundaries(pair):
 
 
 def test_cached_step_after_13(pair):
-  graph = parent(pair).trace(cache_len=13)
+  model = parent(pair)
+  graph = model.trace(cache_len=13)
+  for field, value in [("source_revision", "0" * 40), ("config_sha256", "1" * 64)]:
+    old = getattr(graph.model, field)
+    setattr(graph.model, field, value)
+    with pytest.raises(ValueError, match="identity"):
+      model.check_boundary(graph)
+    setattr(graph.model, field, old)
+  graph.inputs[0].dtype = "float32"
+  with pytest.raises(ValueError, match="input"):
+    model.check_boundary(graph)
+  graph.inputs[0].dtype = "int64"
+  history = next(t for node in graph.nodes for t in node.inputs if t.name == "past_value_11")
+  owner = history.source_node_id
+  history.source_node_id = next(n.id for n in graph.nodes if n.label == "past_value_10")
+  with pytest.raises(ValueError, match="cache"):
+    model.check_boundary(graph)
+  history.source_node_id = owner
+  model.check_boundary(graph)
   cache = graph.summary.kv_cache
   assert cache is not None and cache.cache_kind == "standard_kv"
   assert cache.per_layer_elems_per_token == [2 * 10 * 128] * 12

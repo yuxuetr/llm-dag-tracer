@@ -7261,3 +7261,47 @@ references and the [Microsoft source](#p97-phi-35-moe) matched their pins.
   The requested Triton kernels and Metal remained unexecuted.
 
 The original task and kernel restrictions are unchanged.
+
+### T400 replay design
+
+The T399 image controls start after preprocessing. A nominally correct
+shape can still contain a stretched SVG canvas, reordered crops or a
+zero-sum view that the release would skip. Use synthetic Pillow inputs
+and a second pixel calculation with torchvision. Follow [T339](#t339-results)
+for the OCR crop threshold and raster order and [T363](#t363-results)
+for the prepared SVG canvas. Keep one image and four synthetic text IDs.
+Validate provenance, pixel consumers, insertion, logits and the 12 KV
+pairs at both parent boundaries. An image bypass, a stale or mislabeled
+cache and a changed resolution must fail independently. Repeat T340 on
+all six original pins and compare the failure stages.
+
+### T400 results
+
+Both T389 builds passed 72 offline tests in `tests/test_deepseek_ocr.py`,
+Ruff and focused Pyright. Both author hashes and all 13 port references
+matched. Local `ParentReplay.prepare_prompt` accepts a Pillow image for
+the selected grid and returns synthetic surrounding IDs, BF16 global
+pixels and any local views. The tokenizer and remote code never run.
+
+For both releases the CPU values agreed exactly with torchvision
+normalization on separately assembled canvases and crops. The default
+OCR example gave 273 slots. The [SVG recipe](#t363-results) composited
+alpha onto white and padded to 2,048 square with RGB 127 for 1,057
+slots. Stretching the image changed the values. The 2×1, 1×2 and 2×2
+crop controls produced 483, 493 and 693 slots respectively. Tiled SVG
+is a separate test of the default infer path. All eight synthetic inputs
+also passed through the local meta parent with 24 cache outputs.
+Mismatched grids and zero-sum inputs failed. These checks cover CPU
+branch selection only. No CUDA reduction or original parent ran.
+
+Four graph pairs rejected disconnected pixels, skipped insertion,
+reversed final K/V sources, wrong dtype and absent cache output.
+A separate decode check exposed a shared metadata object that allowed
+an edited revision to change its own reference. Captures now isolate
+the reference and reject changed digests, inputs and previous owners.
+
+Rechecked every revision, config hash, family and first architecture,
+then repeated [T340](#t340-results) in both modes and compared all 24
+diagnostics with [T365](#t365-results). All stopped at the same stages.
+The six original releases remain unverified. The last public strict
+baseline remains 69/75 with one separate gated exclusion.

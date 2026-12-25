@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P174–P176](#p174--verify-qwen3-next-predictor-storage) — **0/3 tasks complete** (T425–T427).
+[P174–P176](#p174--verify-qwen3-next-predictor-storage) — **1/3 tasks complete** (T425–T427).
 See the [design and acceptance checks](calibration/verification.md#p174p176-qwen3-next-release-verification).
 
 [P171–P173](#p171--verify-zamba-shared-storage) — **3/3 tasks complete** (T422–T424).
@@ -2081,9 +2081,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P174 — Verify Qwen3 Next predictor storage
 
-**Progress** — **0/1 engine tasks complete** (T425). **P0**
+**Progress** — **1/1 engine tasks complete** (T425). **P0**
 
-- [ ] **T425** *(TODO)* T424. Verify the complete single-block MTP inventory independently and separate its storage from the Qwen3 Next text model.
+- [x] **T425** *(DONE)* T424. Verify the complete single-block MTP inventory independently and separate its storage from the Qwen3 Next text model. — Both builds verified 1,553 predictor tensors and kept 1,650,471,424 additional elements outside text parameters. Each passed 256 verifier tests. [T425](calibration/verification.md#t425-results).
 
 ## P175 — Verify Qwen3 Next hybrid expert storage
 

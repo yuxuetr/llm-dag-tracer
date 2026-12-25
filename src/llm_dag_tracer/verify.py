@@ -85,14 +85,18 @@ _DECLARATIONS = {
 }
 
 
-def _row(
-  doc: dict, field: str, pointer: str, observed: Any, expected: Any, source: str | None, unit: str
-) -> dict:
+def _field_evidence(doc: dict, pointer: str, observed: Any) -> dict:
   # A covering source applies to present descendants. A null needs its own reason.
   target = pointer
   while observed is not None and target and target not in doc["evidence"]:
     target = target.rpartition("/")[0]
-  entry = doc["evidence"].get(target, {})
+  return doc["evidence"].get(target, {})
+
+
+def _row(
+  doc: dict, field: str, pointer: str, observed: Any, expected: Any, source: str | None, unit: str
+) -> dict:
+  entry = _field_evidence(doc, pointer, observed)
   state = entry.get("state")
   if state in {"conflict", "unsupported", "not_applicable"}:
     status, reason = state, entry.get("reason", state)
@@ -553,6 +557,70 @@ def _module_kv_heads(stack, family: str, depth: int) -> int:
   return counts[0][0]
 
 
+# Only audited full-depth layouts. A zero router count alone cannot establish inactivity.
+_DENSE_PROJECTIONS = {
+  **dict.fromkeys(
+    ("llama", "mistral", "qwen2", "qwen3", "granite", "olmo", "olmo2", "olmo3", "smollm3", "bamba"),
+    ("gate_proj", "up_proj", "down_proj"),
+  ),
+  "phi3": ("gate_up_proj", "down_proj"),
+  "phi": ("fc1", "fc2"),
+  "nemotron": ("up_proj", "down_proj"),
+  "starcoder2": ("c_fc", "c_proj"),
+  "lfm2": ("w1", "w3", "w2"),
+}
+_INACTIVE_EXPERT_FIELDS = (
+  "num_experts",
+  "num_experts_per_tok",
+  "moe_intermediate_size",
+  "num_shared_experts",
+  "shared_intermediate_size",
+)
+
+
+def _dense_ffn_elements(stack, cfg) -> int:
+  from torch import nn
+
+  family = cfg.model_type
+  projections = _DENSE_PROJECTIONS[family]
+  layers = stack.layers
+  if not layers or len(layers) != cfg.num_hidden_layers:
+    raise ValueError("incomplete dense stack")
+  if any(
+    name.rsplit(".", 1)[-1]
+    in ("router", "gate", "experts", "shared_expert", "shared_experts", "shared_mlp")
+    for name, _ in stack.named_modules(remove_duplicate=False)
+  ):
+    raise ValueError("unexpected expert branch in dense stack")
+  branch = "feed_forward" if family in ("lfm2", "bamba") else "mlp"
+  seen = set()
+  for i, layer in enumerate(layers):
+    block = getattr(layer, branch, None)
+    if block is None or not type(block).__name__.endswith("MLP"):
+      raise ValueError(f"missing dense MLP at layer {i}")
+    modules = dict(block.named_children())
+    if any(type(modules.get(k)) is not nn.Linear for k in projections):
+      raise ValueError(f"missing dense projection at layer {i}")
+    # LFM2 adjusts the declared width before constructing the linear layers.
+    width = modules[projections[-1]].in_features
+    if width <= 0 or (family != "lfm2" and width != cfg.intermediate_size):
+      raise ValueError(f"wrong dense width at layer {i}")
+    shapes = {}
+    up = 2 * width if family == "phi3" else width
+    for name in projections:
+      shape = (cfg.hidden_size, width) if name == projections[-1] else (up, cfg.hidden_size)
+      shapes[f"{name}.weight"] = shape
+      if modules[name].bias is not None:
+        shapes[f"{name}.bias"] = (shape[0],)
+    params = dict(block.named_parameters(remove_duplicate=False))
+    if {k: tuple(p.shape) for k, p in params.items()} != shapes:
+      raise ValueError(f"wrong dense projections at layer {i}")
+    if seen.intersection(params.values()) or len(set(params.values())) != len(params):
+      raise ValueError(f"shared dense projection at layer {i}")
+    seen.update(params.values())
+  return sum(p.numel() for p in seen)
+
+
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   """Supplement raw declarations with an independent full Transformers meta backbone."""
   import transformers
@@ -639,7 +707,7 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     if len(stack.layers) != depth or not shared or any(m is None for m in shared):
       raise ValueError("missing shared expert")
     expected["num_shared_experts"] = (1, "experts")
-  return [
+  rows = [
     _row(
       doc,
       field,
@@ -651,6 +719,49 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     )
     for field, (value, unit) in expected.items()
   ]
+  if family in _DENSE_PROJECTIONS:
+    counts = item.get("parameters", {}).get("breakdown", {})
+    required = {
+      "dense_ffn": _dense_ffn_elements(stack, cfg),
+      "router": 0,
+      "moe_routed": 0,
+      "moe_shared": 0,
+    }
+    status, reason = "not_applicable", "dense_feed_forward"
+    for key, n in required.items():
+      value = counts.get(key)
+      evidence = _field_evidence(doc, f"/components/{index}/parameters/breakdown/{key}", value)
+      if evidence.get("state") == "conflict":
+        status, reason = "conflict", "conflicting_dense_inventory"
+        break
+      if type(value) is int and value != n:
+        status, reason = "mismatch", "wrong_dense_inventory"
+        break
+      if (
+        type(value) is not int
+        or evidence.get("state") != "known"
+        or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
+      ):
+        status, reason = "unknown", "missing_dense_inventory"
+    for field in _INACTIVE_EXPERT_FIELDS:
+      value = item["architecture"].get(field)
+      unit = "channels" if field.endswith("_size") else "experts"
+      row = _row(
+        doc,
+        field,
+        f"/components/{index}/architecture/{field}",
+        value,
+        None,
+        f"framework_model:{type(stack).__name__}",
+        unit,
+      )
+      if row["status"] not in ("conflict", "unsupported"):
+        if value is not None:
+          row.update(status="mismatch", reason="unexpected_expert_field")
+        else:
+          row.update(status=status, reason=reason)
+      rows.append(row)
+  return rows
 
 
 def _decode_rows(doc: dict, trace: dict, path: str, vocab: int | None, prefix: str) -> list[dict]:

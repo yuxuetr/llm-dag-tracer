@@ -401,6 +401,15 @@ row. A missing observation for a supported field is unknown. An inconsistent
 reference or version raises `ValueError`. Keep these comparisons separate
 from the raw declaration score and the portable strict check.
 
+For [verified dense text stacks](../calibration/verification.md#t409-results),
+five expert fields can receive `not_applicable`. The check requires the
+full set of independent dense projections at every layer and framework
+evidence for the corresponding dense parameter total and zero router,
+routed and shared expert counts. Removing that evidence leaves the
+result unknown. A reported expert dimension on such a stack is a mismatch.
+The document retains its original nulls and omitted keys. A zero count
+alone never supplies a missing scalar.
+
 For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
 the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
 attention. Changes at the same total depth are reported by logical index.

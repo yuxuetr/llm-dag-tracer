@@ -539,7 +539,10 @@ def test_semantic_changes_preserve_nested_inputs_and_detect_conflicts():
 def add_synthetic_coverage(report, components):
   from evidence_mutations import FIELDS, SEMANTIC_FIELDS
 
-  gaps = {}
+  from llm_dag_tracer.verify import _INACTIVE_EXPERT_FIELDS
+
+  dense = 10 if components == 44 else 37
+  gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
     counts = report[tally]
     n = (
@@ -548,6 +551,7 @@ def add_synthetic_coverage(report, components):
       - counts.get("unchanged.not_applicable", 0)
     )
     counts["unchanged.undeclared"] = n
+    n -= dense * len(set(fields).intersection(_INACTIVE_EXPERT_FIELDS))
     for field in fields:
       if n:
         gaps[f"synthetic/{field}"] = {"missing_declaration": min(components, n)}
@@ -557,7 +561,15 @@ def add_synthetic_coverage(report, components):
   gaps[key]["missing_declaration"] -= n
   gaps[key]["derived"] = n
   report["framework_checks"] = {
-    key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n}
+    **{
+      f"qwen3/{field}": {
+        "unchanged.not_applicable": dense,
+        "changed.mismatch": dense,
+        "absent.unknown": dense,
+      }
+      for field in _INACTIVE_EXPERT_FIELDS
+    },
+    key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n},
   }
   report["by_family_field"] = {
     key: {"unchanged.undeclared": sum(v.values())} for key, v in gaps.items()
@@ -566,7 +578,8 @@ def add_synthetic_coverage(report, components):
     "components": components,
     "positions": 17 * components,
     "gap_counts": {
-      "missing_declaration": sum(v["missing_declaration"] for v in gaps.values()),
+      "missing_declaration": sum(v.get("missing_declaration", 0) for v in gaps.values()),
+      "zero_inventory": dense * len(_INACTIVE_EXPERT_FIELDS),
       "derived": n,
     },
     "gaps_by_family_field": gaps,
@@ -609,6 +622,14 @@ def test_mutation_gate_rejects_lost_coverage():
       "absent.unknown": 1,
     }
   assert passed(report)
+  assert not passed(
+    {
+      **report,
+      "framework_checks": {
+        k: v for k, v in report["framework_checks"].items() if "unchanged.not_applicable" not in v
+      },
+    }
+  )
   checks = report["framework_checks"]["synthetic/hidden_size"]
   assert not passed({**report, "framework_checks": {"other/hidden_size": checks}})
   for case in checks:

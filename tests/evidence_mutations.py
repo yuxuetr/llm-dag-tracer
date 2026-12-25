@@ -12,6 +12,8 @@ from test_upstream import SOURCES, public_config
 
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
+  _DENSE_PROJECTIONS,
+  _INACTIVE_EXPERT_FIELDS,
   _config_scope,
   bind_source,
   compare_config,
@@ -243,15 +245,28 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     return {r["field"]: r for r in compare_framework_fields(model, data, component)}
 
   rows = compare(doc)
+  without_ffn = None
   for field in fields:
     row = rows.get(field)
-    if not row or row["status"] != "match":
+    if not row or row["status"] not in ("match", "not_applicable"):
       yield field, "unchanged", row["status"] if row else "unsupported"
       continue
-    yield field, "unchanged", "match"
+    yield field, "unchanged", row["status"]
+    inactive = row["status"] == "not_applicable"
     value = row["expected"]
-    wrong = ("gelu" if value == "silu" else "silu") if field == "activation" else value + 1
+    if field == "activation":
+      wrong = "gelu" if value == "silu" else "silu"
+    else:
+      wrong = 1 if inactive else value + 1
     for case, edit in (("changed", wrong), ("absent", None)):
+      if inactive and edit is None:
+        # The field is already null. Remove the positive evidence for its inactivity.
+        if without_ffn is None:
+          missing = deepcopy(doc)
+          del missing["components"][index]["parameters"]["breakdown"]["dense_ffn"]
+          without_ffn = compare(missing)
+        yield field, case, without_ffn[field]["status"]
+        continue
       changed = deepcopy(doc)
       changed["components"][index]["architecture"][field] = edit
       if edit is None:
@@ -304,7 +319,9 @@ def score(original: Path | None, extra: Path) -> dict:
                 reason = "uncompared_declaration"
           gaps[group][reason] += 1
           gap_counts[reason] += 1
-          if field != "layer_types" and reason in _FRAMEWORK_GAPS:
+          if (field != "layer_types" and reason in _FRAMEWORK_GAPS) or (
+            reason == "zero_inventory" and family in _DENSE_PROJECTIONS
+          ):
             targets.append(field)
         if trials["unchanged"] == "not_applicable" and (
           not dense or _expert_inventory(doc, index, field) != "zero_inventory"
@@ -328,7 +345,9 @@ def score(original: Path | None, extra: Path) -> dict:
       if targets:
         for field, case, status in measure_framework(scope, doc, index, targets):
           framework_checks[f"{family}/{field}"][f"{case}.{status}"] += 1
-          if status != {"unchanged": "match", "changed": "mismatch", "absent": "unknown"}[case]:
+          inactive = family in _DENSE_PROJECTIONS and field in _INACTIVE_EXPERT_FIELDS
+          unchanged = "not_applicable" if inactive else "match"
+          if status != {"unchanged": unchanged, "changed": "mismatch", "absent": "unknown"}[case]:
             issues.append([name, component["id"], field, f"framework.{case}", status])
 
   if original is not None:
@@ -387,12 +406,26 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     return False
   required_checks = {}
   for key, reasons in report["coverage"]["gaps_by_family_field"].items():
+    family, _, field = key.partition("/")
     n = sum(reasons.get(kind, 0) for kind in _FRAMEWORK_GAPS)
-    if n and not key.endswith("/layer_types"):
+    if family in _DENSE_PROJECTIONS and field in _INACTIVE_EXPERT_FIELDS:
+      n = reasons.get("zero_inventory", 0)
+      if n:
+        required_checks[key] = {
+          "unchanged.not_applicable": n,
+          "changed.mismatch": n,
+          "absent.unknown": n,
+        }
+    elif n and field != "layer_types":
       required_checks[key] = {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n}
-  if report.get("framework_checks") != required_checks or sum(
-    group["unchanged.match"] for group in required_checks.values()
-  ) < (18 if expansion else 35):
+  totals = Counter()
+  for group in required_checks.values():
+    totals.update(group)
+  if (
+    report.get("framework_checks") != required_checks
+    or totals["unchanged.match"] < (18 if expansion else 35)
+    or totals["unchanged.not_applicable"] < (185 if expansion else 50)
+  ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)
   # Aggregate gains elsewhere cannot replace the two Granite controls

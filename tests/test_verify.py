@@ -137,6 +137,83 @@ def test_framework_fields_verify_absent_shared_experts(pair):
     verify.compare_framework_fields(model, doc, "text")
 
 
+def test_dense_framework_fields_require_positive_ffn_evidence(pair):
+  import torch
+  import transformers as tf
+  from evidence_mutations import measure_framework
+
+  cfg, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  with torch.device("meta"):
+    model = tf.Qwen3Model(tf.Qwen3Config.from_dict(cfg))
+  item = doc["components"][0]
+  counts = item["parameters"]["breakdown"]
+  expert_fields = [
+    "num_experts",
+    "num_experts_per_tok",
+    "moe_intermediate_size",
+    "num_shared_experts",
+    "shared_intermediate_size",
+  ]
+
+  def check():
+    return {r["field"]: r["status"] for r in verify.compare_framework_fields(model, doc, "text")}
+
+  assert check() == dict.fromkeys(expert_fields, "not_applicable")
+  assert set(measure_framework(cfg, doc, 0, expert_fields)) == {
+    (field, case, status)
+    for field in expert_fields
+    for case, status in (
+      ("unchanged", "not_applicable"),
+      ("changed", "mismatch"),
+      ("absent", "unknown"),
+    )
+  }
+  for key in ("dense_ffn", "router", "moe_routed", "moe_shared"):
+    value = counts.pop(key)
+    assert check() == dict.fromkeys(expert_fields, "unknown")
+    counts[key] = value + 1
+    assert check() == dict.fromkeys(expert_fields, "mismatch")
+    counts[key] = value
+  pointer = "/components/0/parameters/breakdown/router"
+  doc["evidence"][pointer] = {"state": "known", "sources": [{"kind": "config"}]}
+  assert check() == dict.fromkeys(expert_fields, "unknown")
+  doc["evidence"][pointer] = {"state": "conflict"}
+  assert check() == dict.fromkeys(expert_fields, "conflict")
+  del doc["evidence"][pointer]
+  doc["evidence"]["/components/0/architecture/num_experts"] = {"state": "conflict"}
+  assert check()["num_experts"] == "conflict"
+
+
+@pytest.mark.parametrize(
+  "fault", ["last_projection", "alias", "shared", "router", "depth", "extra"]
+)
+def test_dense_framework_rejects_incomplete_or_routed_blocks(pair, fault):
+  import torch
+  import transformers as tf
+
+  cfg, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  with torch.device("meta"):
+    model = tf.Qwen3Model(tf.Qwen3Config.from_dict(cfg))
+    last = model.get_submodule(f"layers.{cfg['num_hidden_layers'] - 1}")
+    mlp = last.get_submodule("mlp")
+    if fault == "last_projection":
+      mlp.add_module("up_proj", torch.nn.Linear(cfg["hidden_size"], cfg["intermediate_size"] + 1))
+    elif fault == "alias":
+      mlp.add_module("gate_proj", model.get_submodule("layers.0.mlp.gate_proj"))
+    elif fault == "shared":
+      mlp.add_module("shared_expert", torch.nn.Identity())
+    elif fault == "router":
+      last.add_module("router", torch.nn.Linear(cfg["hidden_size"], 4))
+    elif fault == "extra":
+      mlp.get_submodule("up_proj").register_parameter("extra", torch.nn.Parameter(torch.empty(2)))
+    else:
+      del model.layers[-1]
+  with pytest.raises(ValueError, match="dense"):
+    verify.compare_framework_fields(model, doc, "text")
+
+
 def test_unknown_conflict_and_missing_component(pair):
   config, doc = pair
   del config["rms_norm_eps"]

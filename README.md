@@ -297,8 +297,10 @@ models. The six remaining verified models use recurrent stacks without
 SDPA. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 separate source comparisons. The
-[field checks](calibration/verification.md#independent-field-checks)
-cover 17 fields. [Recurrent decode checks](calibration/verification.md#t394-results)
+[field checks](calibration/verification.md#t409-results)
+cover 17 fields across 98 components. Of 1,666 positions, 1,116 match,
+239 are independently inactive and 311 remain unscored.
+[Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
 positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t407-results)
 match 53 of the 69 public passes against archived inventories. One more

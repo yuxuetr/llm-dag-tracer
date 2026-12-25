@@ -7742,3 +7742,61 @@ Ruff and focused Pyright passed. Both readers accepted 55 reports and
 all 57 archive artifacts were byte-identical to T407 per installation.
 The only audit delta was the three dtype diagnostics for SmolLM-135M.
 All original and paired scores are unchanged.
+
+### T409 design
+
+The T403 score files still leave 389 zero expert inventories, 73 missing
+declarations and 84 schedules after the T396 checks. The missing scalar
+observations are eight activations, six intermediate widths, seven each
+of normalization epsilon and maximum positions, 21 attention dimensions
+and 24 rotary bases. The schedules have distinct layer tests.
+
+Inspecting the current official meta stacks shows that 47 text components
+across 15 families use one dense feed-forward module at every layer.
+That yields 235 candidate expert fields. Require full depth, independent
+linear projection shapes, distinct parameters, measured dense ownership
+and framework evidence for the absence of routing and shared branches.
+Reject an inserted expert, partial depth, a changed final projection,
+a spurious reported expert and missing parameter evidence. Keep confirmed
+inactivity separate from numeric matches. Require the 50 original and
+185 expansion checks in the existing mutation replay. Leave other layouts
+unscored until their own positive structural controls are exercised.
+
+### T409 results
+
+Repeated the T396 `tests/evidence_mutations.py` commands on the T403
+captures with both environments. The two score files were identical
+between builds. Removing just the added groups from `framework_checks`
+reproduced both T403 files. The raw gap counts are unchanged.
+
+The full meta models established dense feed-forward ownership on
+47 components including Bamba, LFM2, Phi-3, Qwen2, Qwen3, Llama and
+Mistral. Inspected the independent projection parameters and depth,
+including the packed Phi-3 gate and adjusted LFM2 width. Verified
+that each component has a matching dense total and framework evidence
+of zero router, routed and shared expert elements. This supports the
+absence of five expert fields per component. No zero value is inserted
+into the original document.
+
+| Positions out of 1,666 | Result |
+| --- | ---: |
+| Numeric or semantic matches including T396 | 1,116 |
+| Previously verified inactive routing | 4 |
+| New inactive fields in original and first cohort | 50 |
+| New inactive fields in expansion | 185 |
+| Remaining zero inventories without a supported structural check | 154 |
+| Remaining missing declarations | 73 |
+| Schedules outside the supplemental comparison | 84 |
+
+All 235 new single-field edits produced mismatches. Removing the dense
+total in each of 47 controls returned unknown for all 235 positions.
+The two mutation gates require all 50 and 185 extra results in their
+respective family and field groups. The baseline missed an omitted
+check, a modified last projection, sharing across blocks, a spurious
+shared branch, a router and a truncated stack. Further controls caught
+a nested extra parameter and a conflicting source. Only the supplemental
+comparison changes. The 311 open positions include all 84 schedules
+even where the separate layer audits already cover them.
+
+The same five suites as T408 passed 559 tests per build. Repository Ruff
+and focused Pyright passed. No new public exports or schema changes.

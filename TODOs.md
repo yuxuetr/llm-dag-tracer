@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P156–P163](#p156--audit-remaining-release-indexes) — **2/8 tasks complete** (T407–T414).
+[P156–P163](#p156--audit-remaining-release-indexes) — **3/8 tasks complete** (T407–T414).
 See the [design and acceptance checks](calibration/verification.md#p156p163-release-evidence-and-coverage).
 
 [P153–P155](#p153--check-the-openelm-decoder-path) — **3/3 tasks complete** (T404–T406).
@@ -1973,9 +1973,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P158 — Recheck missing scalar comparisons
 
-**Progress** — **0/1 engine tasks complete** (T409). **P0**
+**Progress** — **1/1 engine tasks complete** (T409). **P0**
 
-- [ ] **T409** *(TODO)* T408. Classify all 546 outstanding positions. Add independent field evidence where applicable and reject changes and omissions.
+- [x] **T409** *(DONE)* T408. Classify all 546 outstanding positions. Add independent field evidence where applicable and reject changes and omissions. — Both builds verified 235 more inactive expert fields across 47 full stacks, leaving 311 positions unscored. Each passed 559 tests. [T409](calibration/verification.md#t409-results).
 
 ## P159 — Review the six unresolved releases
 

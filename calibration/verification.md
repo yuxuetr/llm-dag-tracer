@@ -8093,3 +8093,68 @@ bank axes and incorrect router or expert dimensions. An index entry alone
 remained unverified and an absent last router remained missing. Each
 build passed 567 tests across headers, model and checkpoint cohorts,
 repository probing and verification. Focused Pyright and Ruff passed.
+
+### T418 results
+
+Replayed [T414](#t414-results) at `07618ef` on 2026-12-25 with Python
+3.12.9 and PyTorch 2.15.0. Compared Transformers 5.26.0 and the clean
+5.28.0.dev0 source checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Used batch one, eight prefill tokens and a single token after 13 cached
+tokens. Both public batches returned 1 as expected on both builds.
+The [six unresolved releases](#t410-results) had unchanged individual
+outcomes. The gated Llama-3.1-8B-Instruct remains outside the 75.
+
+| Evidence | Lock | Checkout |
+| --- | ---: | ---: |
+| Original public passes | 15/19 + 54/56 | 15/19 + 54/56 |
+| Passed / failed / unsupported | 69 / 2 / 4 | 69 / 4 / 2 |
+| Original traces without storage | 138 | 138 |
+| Matched archives among public passes | 57/69 | 57/69 |
+| Direct / independently converted | 48 / 9 | 48 / 9 |
+| Dtype conflict / unpaired | 1 / 11 | 1 / 11 |
+| Full role and active counts from storage | 21 | 21 |
+| Verified layer labels | 2,770 | 2,770 |
+
+The [archive checks](../README.md#checkpoint-shape-and-sharing-evidence)
+added four matches. Only those four rows changed. Both builds produced
+identical checkpoint audits. The nine converted releases span 399 routed
+layers with 798 banks and 145,536 matrices, counted once across modes.
+The previous 57 archive artifacts, 32 reference reports and 69 public reports remained
+byte-identical within each installation. The SmolLM-135M inventory
+retains its [dtype conflict](#t408-results). The current and P93 Rust
+readers each validated 160 reports per build, including 59 archived
+reports with the Qwen2.5 control. Both agreed with Python on the 69
+public decode profiles.
+
+Checked 18 new header ranges, including length prefixes, totaling
+1,331,544 bytes. The 10,744 BF16 and 22 FP32 entries describe
+73,027,829,120 bytes of storage. Recomputed each contiguous offset and
+checked the complete name-to-shard mapping and index total. For a third
+comparison, ran the [official reverse conversion](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/core_model_loading.py#L2085)
+on each full meta state dictionary. Removed the output name only for
+the two tied releases with one stored table. Both builds reproduced
+every archived name, shape and dtype. For the three stacked releases,
+supplied the up projection before the gate to the official conversion
+operations, with separate CPU tags on two experts. Both builds produced
+the gate followed by the up projection on axis one. These controls check
+the conversion rules and cannot establish how learned values were saved.
+
+All 179 paths reproduced the [previous arithmetic counts](#t414-results)
+including 332 unresolved sites. Both runs changed the temporary Qwen3
+embedding path. The lock also produced the alternate OLMo3 frequency
+order in both modes. Both orders matched T414 seed controls and rejected
+a unit full-attention scale.
+
+The 11 unpaired releases include the [two without Safetensors](#t407-results)
+at the pinned revisions, RWKV-4-169M and Nemotron Mini. The remaining
+nine are Qwen3 Next 80B, Zamba 7B, DeepSeek R1, V3 and V3.2, Granite
+3.0 1B A400M, Mixtral 8x22B and 8x7B Instruct, and dots.llm1.base.
+Their storage inventories still require independent verification.
+
+Each installation passed 1,503 offline Python tests and nine generation
+checks. The 19 warnings matched T414 by test, category and normalized
+message across all eight [reviewed origins](#t402-results). Both passed
+Pyright on 60 files, rustfmt, wasm32, three Clippy configurations,
+91 CLI-feature tests, 48 pure Rust tests and two reader example tests.
+Repository Ruff checks passed on 73 files. All runs were local, without
+hosted CI, accelerators, remote model code or weight payloads.

@@ -287,7 +287,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t414-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t418-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -302,9 +302,9 @@ cover 17 fields across 98 components. Of 1,666 positions, 1,116 match,
 239 are independently inactive and 311 remain unscored.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t407-results)
-match 53 of the 69 public passes against archived inventories. One more
-has a storage dtype mismatch. The other 15 lack a verified pairing here.
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t418-results)
+match 57 of the 69 public passes against archived inventories. One more
+has a storage dtype mismatch. The other 11 lack a verified pairing here.
 
 **Re-export earlier Mamba and Falcon Mamba decode reports** if one
 input token produced multiple output positions. A history mask could
@@ -471,7 +471,7 @@ HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --pai
 ```
 
 The command exports the Qwen2.5-0.5B control, 16 single-file releases
-and 38 indexed releases in both modes. The [header pins](tests/fixtures/headers/pins.json)
+and 42 indexed releases in both modes. The [header pins](tests/fixtures/headers/pins.json)
 record the revision, index or header digest and individual shard digests.
 For Qwen3 MoE, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
 builds the `header.tensors` map from a full-depth Transformers meta
@@ -481,7 +481,7 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
-To compare the 54 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+To compare the 58 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
 set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
 batch runs. Use each build's own binary and archived replay.
 
@@ -495,18 +495,22 @@ For each match, `archive` adds the pinned storage inventory and direct
 layout counts. Single files have `raw_header_sha256` and indexed releases
 have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B and Falcon-40B store both
 the embedding and the output table for one shared parameter.
-For [17 expert, hybrid and recurrent releases](calibration/verification.md#t411-results),
+For [21 expert, hybrid and recurrent releases](calibration/verification.md#t418-results),
 the replay also counts parameters by role directly from the archived
 shapes and checks the active total for one token with and without embeddings.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
 with the declared BF16 dtype. Its [dtype comparison](calibration/verification.md#t408-results)
 groups all 272 tensors under `archive_mismatch.inventory.dtype_mismatches`.
 Its shape coverage alone cannot establish a matching inventory.
-Four Qwen3 MoE and two DeepSeek-V2 releases also
-have `archive.converted` for packed expert banks. Each bank counts once
-across the two modes. The
-[conversion check](calibration/verification.md#t332-conversion-check)
-compares geometry and storage only. It cannot verify learned values.
+Nine releases have `archive.converted` for stacked experts. These include
+four Qwen3 MoE, two DeepSeek-V2, [Qwen1.5 MoE and OLMoE](calibration/verification.md#t415-results)
+and [LFM2 MoE](calibration/verification.md#t416-results).
+`llm_dag_tracer.verify.stacked_expert_layout(graph, config, tensors)`
+checks each original expert matrix against its graph bank. Each bank
+counts once across both modes. LFM2 reports routing corrections under
+`buffer_bytes` separately from expert matrix storage. [Granite 4.0 H Tiny](calibration/verification.md#t417-results)
+stores the banks intact under older names, allowing direct shape checks.
+These checks establish geometry and storage. Learned values remain untested.
 Omit both flags to audit original coverage without a graph archive.
 
 For [Phi-3.5-MoE](calibration/verification.md#p97-phi-35-moe),
@@ -725,7 +729,7 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [last full qualification](calibration/verification.md#t414-results)
+order from compact declarations. The [last full qualification](calibration/verification.md#t418-results)
 keeps unsupported, failed and gated inputs visible.
 
 With the [pinned generator configurations](tests/generation_components.py)

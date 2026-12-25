@@ -349,6 +349,103 @@ def test_rotary_edges(graphs):
         check_graph(edited, attention_only=graph.layer_folding.folded)
 
 
+@pytest.mark.parametrize(
+  "fault",
+  [
+    "gate",
+    "up",
+    "missing_silu",
+    "wrong_activation",
+    "chunk_axis",
+    "skip_ffn",
+    "residual",
+    "skip_block",
+    "rms_epsilon",
+    "rms_axis",
+    "embedding",
+    "head",
+    "mask_row",
+    "mask_value",
+    "mask_input",
+    "packed_heads",
+    "transpose",
+    "attention_out",
+    "query_norm",
+    "output",
+  ],
+)
+def test_decoder_path(graphs, fault):
+  common = {
+    "mask_row",
+    "mask_value",
+    "mask_input",
+    "packed_heads",
+    "transpose",
+    "attention_out",
+    "query_norm",
+    "output",
+  }
+  for graph in graphs if fault in common else graphs[:1]:
+    edited = graph.model_copy(deep=True)
+    nodes = {node.id: node for node in edited.nodes}
+    local = "transformer/layers.1"
+
+    def find(namespace, op, graph_nodes=edited.nodes):
+      return next(n for n in graph_nodes if n.namespace == namespace and n.op == op)
+
+    if fault in {"gate", "up", "missing_silu", "wrong_activation", "chunk_axis"}:
+      gate = find(local + "/ffn", "aten.silu.default")
+      if fault == "gate":
+        gate.inputs[0].source_output_index = 1
+      elif fault == "up":
+        find(local + "/ffn", "aten.mul.Tensor").inputs[1].source_output_index = 0
+      elif fault == "missing_silu":
+        edited.nodes.remove(gate)
+      elif fault == "wrong_activation":
+        gate.op = "aten.sigmoid.default"
+      else:
+        nodes[gate.inputs[0].source_node_id].attrs["arg_2"] = "1"
+    elif fault in {"skip_ffn", "residual", "skip_block"}:
+      first, second = [
+        n for n in edited.nodes if n.namespace == local and n.op == "aten.add.Tensor"
+      ]
+      if fault == "skip_ffn":
+        second.inputs[1] = first.inputs[1]
+      elif fault == "residual":
+        second.inputs[0] = first.inputs[0]
+      else:
+        start = nodes[first.inputs[0].source_node_id]
+        start.inputs[0] = find("transformer/layers.0/attn_norm", "aten.to.dtype").inputs[0]
+    elif fault == "rms_epsilon":
+      find("transformer/norm", "aten.add.Tensor").attrs["arg_1"] = "1e-05"
+    elif fault == "rms_axis":
+      find(local + "/ffn_norm", "aten.mean.dim").attrs["arg_1"] = "[1]"
+    elif fault == "embedding":
+      find("transformer/token_embeddings", "aten.embedding.default").inputs[1].source_node_id = None
+    elif fault == "head":
+      head = find("", "aten.linear.default")
+      head.inputs[0] = find("transformer/norm", "aten.to.dtype").inputs[0]
+    elif fault == "mask_row":
+      find("transformer", "aten.slice.Tensor").attrs["arg_2"] = "1"
+    elif fault == "mask_value":
+      find("transformer", "aten.mul.Tensor").attrs["arg_1"] = "0.0"
+    elif fault == "mask_input":
+      sdpa = find(local + "/attn", "aten.scaled_dot_product_attention.default")
+      sdpa.inputs[3] = find("transformer", "aten.mul.Tensor").inputs[0]
+    elif fault == "packed_heads":
+      find(local + "/attn", "aten.split_with_sizes.default").attrs["arg_1"] = "[11, 4, 3]"
+    elif fault == "transpose":
+      find(local + "/attn", "aten.transpose.int").attrs["arg_1"] = "0"
+    elif fault == "attention_out":
+      find(local + "/attn", "aten.reshape.default").inputs[0].source_node_id = None
+    elif fault == "query_norm":
+      find(local + "/attn/q_norm", "aten.add.Tensor").attrs["arg_1"] = "0"
+    else:
+      next(n for n in edited.nodes if n.kind == "output").inputs[0].source_node_id = None
+    with pytest.raises(ValueError, match="OpenELM decoder"):
+      check_graph(edited, attention_only=graph.layer_folding.folded)
+
+
 def rotated_cache_step(layer, fused, offset):
   """Replay MLX's rotate-before-append convention using synthetic projections."""
 

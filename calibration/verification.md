@@ -7490,3 +7490,20 @@ and all native observations, validate both modes and run current and P93
 readers. Test mismatched archive metadata and loss of coverage. Record
 successful pairs and explicit gaps separately from the six unresolved
 original tasks. Run the affected Python tests, Ruff and Pyright.
+
+### T404 results
+
+At T403 all 36 initial controls and four additional QKV split and
+transpose controls failed to raise on both builds. The [local checker](../src/llm_dag_tracer/openelm.py)
+now follows each projection, both residuals and the RMS operations
+backwards from the shared output table. It checks SiLU on the first half
+and the unactivated second half against the [port split](#t360-results).
+Both modes rejected 20 edits apiece on the full 16-layer decoder.
+Eight applicable edits also failed per folded attention graph, for 56
+rejections per environment. The earlier rotary controls still pass.
+The mask checks establish the slice and scaling of the causal buffer.
+Meta tracing cannot establish its stored values.
+
+With the T403 builds, `python -m pytest -q tests/test_openelm.py
+tests/test_semantics.py` passed 128 tests each. Ruff and focused
+Pyright passed. This remains a local path with no original task promotion.

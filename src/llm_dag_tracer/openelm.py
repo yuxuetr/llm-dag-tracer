@@ -369,8 +369,17 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     if node.namespace == sdpa.namespace and node.op == "aten.split_with_sizes.default"
   )
   q, k = (paths.by_weight[prefix + role + "_norm.weight"] for role in "qk")
+  heads = sdpa.inputs[0].shape[1]
+  groups = [heads, heads // _GROUPS, heads // _GROUPS]
+  transpose = source(split)
+  packed = source(transpose)
   if (
-    source(source(source(split))) is not paths.by_weight[prefix + "qkv_proj.weight"]
+    split.attrs != {"arg_1": str(groups), "arg_2": "1"}
+    or transpose.op != "aten.transpose.int"
+    or transpose.attrs != {"arg_1": "1", "arg_2": "2"}
+    or packed.op != "aten.view.default"
+    or packed.attrs != {"arg_1": str([1, n, -1, _HEAD])}
+    or source(packed) is not paths.by_weight[prefix + "qkv_proj.weight"]
     or paths.ports(q, split) != {0}
     or paths.ports(k, split) != {1}
   ):
@@ -451,6 +460,122 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
       ):
         return False
   return True
+
+
+def _decoder_path(
+  paths: _Paths, attention: list[OpNode], n: int, start: int, attention_only: bool
+) -> None:
+  """Walk backwards from the exported result, preserving the two residual branches."""
+  source = paths.source
+  weights = paths.by_weight
+
+  def rms_cast(norm: OpNode, name: str) -> OpNode:
+    # Torch reuses the FP32 input cast as the residual. Both branches must use it.
+    scaled = source(norm, 1)
+    product = source(scaled)
+    cast, rsqrt = source(product), source(product, 1)
+    eps = source(rsqrt)
+    mean = source(eps)
+    square = source(mean)
+    if (
+      norm is not weights[name + ".weight"]
+      or norm.op != "aten.mul.Tensor"
+      or norm.inputs[0].name != name + ".weight"
+      or any(
+        node.op != "aten.to.dtype" or node.attrs != {"arg_1": "float32"} for node in (cast, scaled)
+      )
+      or product.op != "aten.mul.Tensor"
+      or rsqrt.op != "aten.rsqrt.default"
+      or eps.op != "aten.add.Tensor"
+      or eps.attrs != {"arg_1": "1e-06"}
+      or mean.op != "aten.mean.dim"
+      or mean.attrs != {"arg_1": "[-1]", "arg_2": "True"}
+      or square.op != "aten.pow.Tensor_Scalar"
+      or square.attrs != {"arg_1": "2"}
+      or source(square) is not cast
+    ):
+      raise ValueError(f"invalid OpenELM decoder RMS path at {name}")
+    return cast
+
+  mask = source(attention[0], 3)
+  cast = source(mask)
+  columns = source(cast)
+  rows = source(columns)
+  end = str(start + n)
+  if (
+    mask.op != "aten.mul.Tensor"
+    or mask.attrs != {"arg_1": str(torch.finfo(torch.float32).min)}
+    or cast.op != "aten.to.dtype"
+    or cast.attrs != {"arg_1": "float32"}
+    or columns.op != "aten.slice.Tensor"
+    or columns.attrs != {"arg_1": "1", "arg_2": "0", "arg_3": end}
+    or rows.op != "aten.slice.Tensor"
+    or rows.attrs != {"arg_1": "0", "arg_2": str(start), "arg_3": end}
+    or rows is not weights["transformer.causal_mask"]
+    or any(source(node, 3) is not mask or node.attrs for node in attention)
+  ):
+    raise ValueError("invalid OpenELM decoder mask")
+
+  x = source(paths.slot("output", "attention_output" if attention_only else "logits"))
+  if not attention_only:
+    if x is not weights["transformer.token_embeddings.weight"]:
+      raise ValueError("invalid OpenELM decoder head")
+    x = source(rms_cast(source(x), "transformer.norm"))
+
+  for i in reversed(range(len(attention))):
+    prefix = f"transformer.layers.{i}."
+    out = weights[prefix + "attn.out_proj.weight"]
+    qkv = weights[prefix + "attn.qkv_proj.weight"]
+    flat = source(out)
+    transpose = source(flat)
+    if (
+      flat.op != "aten.reshape.default"
+      or flat.attrs != {"arg_1": str([1, n, -1])}
+      or transpose.op != "aten.transpose.int"
+      or transpose.attrs != {"arg_1": "1", "arg_2": "2"}
+      or source(transpose) is not attention[i]
+    ):
+      raise ValueError(f"invalid OpenELM decoder attention output at layer {i}")
+    for role in ("q", "k"):
+      name = prefix + f"attn.{role}_norm"
+      rms_cast(weights[name + ".weight"], name)
+    if attention_only:
+      if x is not out:
+        raise ValueError(f"invalid OpenELM decoder folded path at layer {i}")
+      x = source(qkv)
+      continue
+
+    packed = weights[prefix + "ffn.proj_1.weight"]
+    down = weights[prefix + "ffn.proj_2.weight"]
+    product = source(down)
+    gate, chunk = source(product), source(product, 1)
+    if (
+      product.op != "aten.mul.Tensor"
+      or gate.op != "aten.silu.default"
+      or source(gate) is not chunk
+      or gate.inputs[0].source_output_index != 0
+      or product.inputs[1].source_output_index != 1
+      or chunk.op != "aten.chunk.default"
+      or chunk.attrs != {"arg_1": "2", "arg_2": "-1"}
+      or source(chunk) is not packed
+    ):
+      raise ValueError(f"invalid OpenELM decoder gate at layer {i}")
+    for branch, projection, norm in ((down, packed, "ffn_norm"), (out, qkv, "attn_norm")):
+      skip = rms_cast(source(projection), prefix + norm)
+      if (
+        x.op != "aten.add.Tensor" or x.attrs or source(x) is not skip or source(x, 1) is not branch
+      ):
+        raise ValueError(f"invalid OpenELM decoder residual at {prefix}{norm}")
+      x = source(skip)
+
+  if attention_only:
+    valid = x is paths.slot("input", "hidden_states")
+  else:
+    valid = x is paths.tables["transformer.token_embeddings.weight"] and source(x, 1) is paths.slot(
+      "input", "input_ids"
+    )
+  if not valid:
+    raise ValueError("invalid OpenELM decoder input")
 
 
 def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
@@ -577,7 +702,11 @@ def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
     except (KeyError, IndexError):
       valid = False
     if not valid:
-      raise ValueError(f"invalid OpenELM rotary or cache path at layer {j}")
+      raise ValueError(f"invalid OpenELM decoder rotary or cache path at layer {j}")
+  try:
+    _decoder_path(paths, sdpa, n, start, attention_only)
+  except (KeyError, IndexError) as exc:
+    raise ValueError(f"missing OpenELM decoder edge: {exc}") from exc
   cache = summary.kv_cache
   elems = [2 * p["kv_heads"] * _HEAD for p in layers]
   if start:

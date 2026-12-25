@@ -1144,7 +1144,9 @@ the inverse square root of the index head width and apply ReLU. The
 verifier checks this order and the projected head weights scaled by
 the inverse square root of the head count before reduction.
 For the two tested DeepSeek-V3.2 implementations it checks that key
-compaction and ranking share the same cumulative mask. It follows causal rank
+compaction and ranking share the same cumulative mask. Decode must append
+the new compacted keys after each row's valid history and use that updated
+cache for both scoring and the corresponding layer output. It follows causal rank
 limits, both top-k ports, invalid selections and right-sided lookup into
 physical KV columns. It checks the validity flags on the integer mask or
 the extra column discarded from the Boolean mask. This is a structural

@@ -2451,6 +2451,64 @@ def test_indexed_scoring_operands(mode):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("batch", [1, 2])
+def test_indexed_cache_write_operands(batch):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = indexed_config(index_topk=3)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(
+    cfg,
+    mode="decode",
+    batch_size=batch,
+    cache_len=5,
+    fold_layers=False,
+    enrich=False,
+    granularity="aten" if batch == 2 else "module",
+  )
+  assert verify.attention_geometry(model, graph) == "mla"
+  nodes = {n.id: n for n in graph.nodes}
+
+  def producer(edge):
+    return nodes[edge.source_node_id or ""]
+
+  first, second = [
+    n for n in graph.nodes if n.op == "aten.index_put_.default" and "/indexer" in n.namespace
+  ]
+  padded, rows, slots, states = second.inputs
+  base, steps = producer(slots).inputs
+  counts = producer(base).inputs[0]
+  output = next(n for n in graph.nodes if n.label == "present_indexer_1")
+  edits = [
+    (producer(base), "attrs", {"arg_1": "2"}),
+    (producer(counts), "attrs", {"arg_1": "1", "arg_2": "-1", "arg_3": "9223372036854775807"}),
+    (producer(slots), "op", "aten.sub.Tensor"),
+    (producer(rows), "attrs", {"arg_1": "0"}),
+    (producer(steps), "attrs", {**producer(steps).attrs, "arg_0": "2"}),
+    (producer(padded), "attrs", {"arg_1": "[0, 0, 1, 0]"}),
+    (second, "attrs", {"arg_3": "True"}),
+    (states, "source_output_index", 1),
+    (slots, "dtype", "float32"),
+    (output.inputs[0], "source_node_id", first.id),
+    (output.inputs[0], "source_node_id", padded.source_node_id),
+    (output.inputs[0], "source_output_index", 1),
+    (output, "label", "present_indexer_0"),
+  ]
+  if batch == 1:
+    edits.append((producer(states), "attrs", {"arg_1": "[1, 8]"}))
+  for obj, key, bad in edits:
+    old = getattr(obj, key)
+    setattr(obj, key, bad)
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    setattr(obj, key, old)
+  assert verify.attention_geometry(model, graph) == "mla"
+
+
 @pytest.mark.parametrize("mode,budget,batch", [("prefill", 3, 1), ("decode", 9, 2)])
 def test_indexed_rank_to_physical_mask(mode, budget, batch):
   import torch
@@ -2623,6 +2681,7 @@ def test_indexed_binary_masks_against_physical_tokens(keys, length):
   from itertools import product
 
   import torch
+  from transformers.cache_utils import DynamicCompressedLayer
   from transformers.masking_utils import build_selection_mask
   from transformers.models.deepseek_v32.modeling_deepseek_v32 import (
     prepare_indexer_keys,
@@ -2646,6 +2705,20 @@ def test_indexed_binary_masks_against_physical_tokens(keys, length):
     assert torch.equal(
       tail.squeeze(-1), torch.tensor([row + [0] * (4 - len(row)) for row in tails])
     )
+  else:
+    # Every physical token has a unique value. Preserve all valid history,
+    # even when padding leaves unused slots before the last physical token.
+    cache = DynamicCompressedLayer()
+    tokens = (
+      torch.arange(1, keys + 1, dtype=torch.float32).view(1, keys, 1).expand(len(masks), -1, -1)
+    )
+    past = prepare_indexer_keys(tokens[:, :-1], counts[:, :-1])
+    cache.update_compressed_states(past, counts[:, :-1], keys - 1)
+    current = prepare_indexer_keys(tokens[:, -1:], counts)
+    actual = cache.update_compressed_states(current, counts, 1)
+    physical = [[i + 1 for i, bit in enumerate(row) if bit] for row in masks]
+    expected_cache = torch.tensor([row + [0] * (keys - len(row)) for row in physical])
+    assert torch.equal(actual.squeeze(-1), expected_cache)
 
   # Distinct, nonmonotonic scores. Enumerate physical columns without prefix searches.
   scores = [(5 * i + 3) % keys for i in range(keys)]

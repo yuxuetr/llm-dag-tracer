@@ -1866,7 +1866,7 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -
     raise ValueError(f"{error} mask writes")
   compact = unique("aten.scatter_add_.default")
   try:
-    indexed_attention.check_scoring(local, score, reduce_heads, cfg)
+    scored_keys = indexed_attention.check_scoring(local, score, reduce_heads, cfg)
   except ValueError as exc:
     raise ValueError(f"{error} scoring path: {exc}") from exc
   try:
@@ -1878,12 +1878,10 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -
   except ValueError as exc:
     raise ValueError(f"{error} mask path: {exc}") from exc
 
-  seen = {compact.id}
-  for node in local.values():
-    if any(t.source_node_id in seen for t in node.inputs):
-      seen.add(node.id)
-  if score.inputs[1].source_node_id not in seen:
-    raise ValueError(f"{error} scoring path")
+  try:
+    indexed_attention.check_key_history(graph, nodes, idx, scored_keys, compact, prefix)
+  except ValueError as exc:
+    raise ValueError(f"{error} cache path: {exc}") from exc
 
 
 def _check_sdpa_sources(

@@ -11,10 +11,14 @@ def _inputs(
   nodes: dict[str, OpNode], edge: TensorSpec, op: str, *, port: int = 0, **attrs: str
 ) -> list[TensorSpec]:
   node = nodes.get(edge.source_node_id or "")
+  expected = "aten." + op
+  if op == "linear.default" and node is not None and node.op == "nn.Linear":
+    attrs["aten_op"] = expected
+    expected = "nn.Linear"
   if (
     node is None
     or node.kind != "op"
-    or node.op != (op if op == "nn.Linear" else "aten." + op)
+    or node.op != expected
     or "attrs" not in node.model_fields_set
     or node.attrs != attrs
     or edge.source_output_index != port
@@ -188,13 +192,13 @@ def check_scoring(nodes, score, reduction, cfg):
   (scaled_heads,) = inputs(weights, "unsqueeze.default", arg_1="-2")
   (heads,) = inputs(scaled_heads, "mul.Tensor", arg_1=str(cfg.index_n_heads**-0.5))
   (projection,) = inputs(heads, "to.dtype", arg_1="float32")
-  cast_hidden, parameter = inputs(projection, "nn.Linear", aten_op="aten.linear.default")
+  cast_hidden, parameter = inputs(projection, "linear.default")
   (hidden,) = inputs(cast_hidden, "to.dtype", arg_1=parameter.dtype)
   # The key and weight projections consume the same unprojected hidden states.
   key_sources = [
     n.inputs[0]
     for n in nodes.values()
-    if n.op == "nn.Linear"
+    if n.op in ("nn.Linear", "aten.linear.default")
     and len(n.inputs) == 2
     and n.inputs[1].name.endswith(".indexer.wk.weight")
   ]
@@ -216,6 +220,69 @@ def check_scoring(nodes, score, reduction, cfg):
   ):
     raise ValueError("wrong score operands")
   return keys
+
+
+def check_key_history(graph, nodes, layer, keys, compact, prefix):
+  """The score and next step must see exactly the same layer's updated keys."""
+  inputs = partial(_inputs, nodes)
+  states = keys
+  if graph.trace.mode == "decode":
+    batch, length, width = compact.outputs[0].shape
+    padded, rows, slots, states = inputs(keys, "index_put_.default")
+    (past,) = inputs(padded, "pad.default", arg_1=str([0, 0, 0, length]))
+    source = nodes.get(past.source_node_id)
+    name = f"past_indexer_{layer}"
+    if (
+      source is None
+      or source.kind != "input"
+      or source.label != name
+      or source.outputs != [t for t in graph.inputs if t.name == name]
+      or past.source_output_index != 0
+      or past.weight_id is not None
+      or past.shape != [batch, graph.trace.cache_len, width]
+      or padded.shape != keys.shape
+      or any(t.dtype != keys.dtype for t in (source.outputs[0], past, padded, states))
+    ):
+      raise ValueError("wrong cache history")
+    (batches,) = inputs(rows, "unsqueeze.default", arg_1="1")
+    groups, steps = inputs(slots, "add.Tensor")
+    (previous,) = inputs(groups, "floor_divide.default", arg_1="1")
+    if (
+      inputs(previous, "slice.Tensor", arg_1="1", arg_2=str(-length - 1), arg_3=str(-length))
+      != [prefix]
+      or any(t.shape != [batch, 1] for t in (previous, groups, rows))
+      or slots.shape != [batch, length]
+      or any(t.dtype != "int64" for t in (previous, groups, rows, slots))
+    ):
+      raise ValueError("wrong prior count or cache positions")
+    for axis, size in ((batches, batch), (steps, length)):
+      if (
+        axis.shape != [size]
+        or axis.dtype != "int64"
+        or inputs(axis, "arange.default", arg_0=str(size), device="meta", pin_memory="False")
+      ):
+        raise ValueError("wrong cache index range")
+    if batch == length == 1 and states.shape == [width]:
+      (states,) = inputs(states, "view.default", arg_1=str([width]))
+
+    name = f"present_indexer_{layer}"
+    (output,) = [n for n in graph.nodes if n.kind == "output" and n.label == name]
+    (returned,) = output.inputs
+    (declared,) = [t for t in graph.outputs if t.name == name]
+    if output.outputs != [declared] or declared.shape != keys.shape or declared.dtype != keys.dtype:
+      raise ValueError("wrong cache output")
+    # When keys are already FP32, export may reuse the identity score cast.
+    if returned != keys and not (
+      keys.dtype == returned.dtype == "float32"
+      and returned.shape == keys.shape
+      and inputs(returned, "to.dtype", arg_1="float32") == [keys]
+    ):
+      raise ValueError("wrong returned keys")
+  if (
+    states.source_node_id != compact.id
+    or inputs(states, "scatter_add_.default", arg_1="1") != compact.inputs
+  ):
+    raise ValueError("wrong compacted keys")
 
 
 def _physical_indices(nodes, mask, keys, write):

@@ -9173,3 +9173,19 @@ Each rejected the three original scoring edits in both modes. Changing
 the cache divisor still passed, isolating the T435 failure. The focused
 indexed, compaction and MLA suites passed 22 tests per installation.
 Ruff and focused Pyright passed.
+
+### T435 results
+
+Both builds originally accepted the changed divisor in both two-layer
+cases. An additional ATen export exposed a T434 assumption about the
+module spelling of linear projections. Both exports now pass and both
+builds reject 14 separate one-row edits and 13 two-row edits. The
+one-row export flattens the single state before assignment. The source
+build can also reuse the score's FP32 identity cast as the returned
+state for FP32 histories. BF16 release histories returned the write
+itself in both builds. The 61-layer comparison rejected the changed
+divisor and restored the original result in each.
+
+With 13 historical slots and one new token the official CPU cache
+matched direct physical compaction on all 16,384 binary masks. Both
+installations passed 24 focused tests, Ruff and focused Pyright.

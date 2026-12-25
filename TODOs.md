@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P174–P176](#p174--verify-qwen3-next-predictor-storage) — **0/3 tasks complete** (T425–T427).
+See the [design and acceptance checks](calibration/verification.md#p174p176-qwen3-next-release-verification).
+
 [P171–P173](#p171--verify-zamba-shared-storage) — **3/3 tasks complete** (T422–T424).
 See the [design and acceptance checks](calibration/verification.md#p171p173-zamba-and-dots1-verification).
 
@@ -2075,6 +2078,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T424). **P1**
 
 - [x] **T424** *(DONE)* T423. Compare offline results and both readers with T421, keeping the additional release distinct from the public cohort. — Both builds passed 1,515 tests and nine generation checks. Both readers validated 165 reports per build. Archives reached 61/69 and original strict passes stayed at 69/75. [T424](calibration/verification.md#t424-results).
+
+## P174 — Verify Qwen3 Next predictor storage
+
+**Progress** — **0/1 engine tasks complete** (T425). **P0**
+
+- [ ] **T425** *(TODO)* T424. Verify the complete single-block MTP inventory independently and separate its storage from the Qwen3 Next text model.
+
+## P175 — Verify Qwen3 Next hybrid expert storage
+
+**Progress** — **0/1 engine tasks complete** (T426). **P0**
+
+- [ ] **T426** *(TODO)* T425. Bind the 41 pinned headers to both graphs, verify hybrid expert layouts and recount decoder roles and active parameters.
+
+## P176 — Replay Qwen3 Next release evidence
+
+**Progress** — **0/1 engine tasks complete** (T427). **P1**
+
+- [ ] **T427** *(TODO)* T426. Recalculate storage independently and compare both offline builds and readers with T424.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

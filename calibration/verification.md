@@ -8523,3 +8523,41 @@ passed on 60 files per environment and Ruff on 73. Both builds passed
 rustfmt, wasm32, three Clippy configurations, 91 CLI-feature tests,
 48 pure Rust tests and two reader example tests. Runs were local
 without hosted CI, accelerators, remote model code or weight payloads.
+
+## P174–P176 Qwen3 Next release verification
+
+At `58ecd90` both builds reverse the 48-layer model into 74,391
+names and 159,348,782,592 bytes. The [pinned release](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/tree/9c7f2fbe84465e40164a94cc16cd30b6999b0cc7)
+has 41 shards with 75,944 names and 162,649,725,440 bytes. A blanket
+exclusion of the extra names would miss a damaged predictor. Counting
+them as decoder parameters would overstate the executed model by
+1,650,471,424 elements. The [Transformers loader](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/qwen3_next/modeling_qwen3_next.py#L1034)
+ignores unexpected MTP names. The [vLLM predictor](https://docs.vllm.ai/en/v0.15.1/api/vllm/model_executor/models/qwen3_next_mtp/)
+uses one full-attention block by default, three external norms and
+a bias-free projection from 2H to H. The original config omits MTP depth.
+
+1. **T425**. Keep the independent lock inventory exhaustive. Only
+   separate the additional storage after an exact comparison and
+   a second config-based check of every predictor name, axis and dtype.
+   Bind the text class and reject unsupported depth, ownership, missing
+   tensors, extra names and malformed geometry even with a matching lock.
+   Keep the global digest and storage totals. Report predictor elements
+   separately from framework unique parameters. Use a small official
+   meta model for positive and negative controls.
+2. **T426**. Archive only the pinned config, index and length-prefixed
+   headers. Derive the lock from official reverse conversion and one
+   full-attention layer as the predictor template. Check the hybrid
+   schedule, all expert banks, routing and storage-based roles in both
+   modes. Require the original direct audit to retain unresolved packed
+   layouts. Reject wrong layer owners, a corrupted last expert or altered
+   totals. Include the release in the paired cohort only after both
+   builds reconcile every tensor.
+3. **T427**. Independently recalculate physical and active counts from
+   the raw config, replay both builds and readers offline, and compare
+   retained artifacts with T424. Preserve every mismatch and exclusion.
+
+Run `python -m pytest tests/test_verify.py tests/test_sharded_headers.py tests/test_checkpoint_cohort.py`
+and the [archive commands](../README.md#checkpoint-shape-and-sharing-evidence).
+No weights, remote execution, MTP execution claims, GraphIR or Model
+Evidence changes. DeepSeek FP8 scales and extra decoder positions need
+their own ownership evidence. The Qwen rule cannot classify them.

@@ -287,7 +287,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t427-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t430-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -526,6 +526,8 @@ have `archive_conflict`. Their full decoder shapes and counts agree with
 the headers. Their declared index byte totals exceed the sum of all
 tensor spans. The replay retains both numbers, checks the 116 stacked
 expert banks per model and reports predictor storage separately.
+The [partial-block control](calibration/verification.md#partial-fp8-blocks)
+explains why the 576-row projection requires five rows of scales.
 The additional `dots-studio--dots.llm1.base.json` replay checks 23,424
 routed matrices and accounts for BF16 correction buffers separately
 from the FP32 buffers in memory. Its repository and revision differ

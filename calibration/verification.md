@@ -8842,3 +8842,113 @@ Negative cases include a corrupted lock and header in agreement,
 missing scales, a truncated last block, misplaced buffers, mixed selector
 names, conflicting quantization, changed native auxiliary totals and a
 wrong expert partition. Ruff and whitespace checks passed.
+
+### T430 results
+
+#### Independent release recount
+
+Read the archived bytes and original HTTP range logs with the Python
+standard library, without importing the tracer or Transformers. Verified
+all 489 exact header lengths, pinned JSON digests, contiguous offsets,
+shard memberships and file lengths. Every E4M3 matrix has one FP32
+scale grid. Every grid has the expected shape after rounding both axes
+up separately. For the [T429 releases](#t429-results), the declared
+byte total exactly equals **twice the number of stored elements**,
+including scales and correction buffers. This arithmetic observation
+does not identify how the publishers generated the indexes.
+
+| Release | All elements | FP8 bytes | BF16 bytes | FP32 bytes | Declared / measured |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| V3 and R1, each | 684,531,386,000 | 680,571,043,840 | 7,837,573,120 | 166,222,400 | 1.988256 |
+| V3.2 | 685,396,921,376 | 681,408,069,632 | 7,892,369,408 | 170,668,160 | 1.988182 |
+
+A separate parameter calculation used two vocabulary tables, a final
+norm, three dense layers and 58 routed layers. Each routed layer has
+one router, one shared FFN and 256 routed FFNs. Count eight routed
+FFNs for a token. Reducing top-k by one removes
+`58 × 3 × 7,168 × 2,048 = 2,554,331,136` active elements and leaves
+the unique count unchanged. Both builds keep 58 main router matrices
+in FP32 on meta and store them as BF16. The predictor adds one full
+routed layer, both stored vocabulary tables, three more norms and
+a 2H-to-H matrix. All totals reproduced T429.
+
+#### Partial FP8 blocks
+
+Every release has 62 matrices with an incomplete final 128-row block.
+All are `kv_a_proj_with_mqa`, including the predictor. The 512 latent
+and 64 rotary rows give a 576 × 7,168 matrix with a 5 × 56 grid.
+The [DeepSeek reference kernel](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/kernel.py)
+rounds the launch grid up and masks the tail.
+
+With synthetic CPU tensors in both builds, the Transformers
+`_dequantize_fp8_weight` helper matched explicit indexing by
+`(row // 128, column // 128)` exactly for 512, 576 and 640 rows.
+The separate `Fp8Dequantize(None)._dequantize_one` conversion helper
+matched at 512 and 640. At 576 it raised `ValueError` because five
+does not divide 576. This test isolates a helper's limitation.
+It does not establish loading behavior of a complete model. Preserve
+the fifth scale row in the verifier.
+
+In a second synthetic test, eight experts with 256 input channels,
+128 intermediate channels and two routes per token used independent
+scales. Both built-in expert implementations reproduced the explicit
+per-token sum. Reversing gate and up projections changed the maximum
+absolute error from zero to 0.04165. No published tensor values were used.
+
+#### CLI controls
+
+Both installations rejected the original V3.2 index with exit 1.
+In a temporary synthetic copy with its own hash, changing only the
+declared byte total to the measured sum passed the inventory gate
+(exit 0). The native complete gate still failed on the unconverted
+banks. A one-byte discrepancy returned exit 1 again. Removing the
+predictor indexer's key scale from the lock suppressed its subtotal
+and the unique count. Omitting a correction buffer or corrupting the
+last shard digest returned exit 2. The original archive was unchanged.
+
+#### Two-build replay against T427
+
+Both original cohorts reproduced their previous reports and outcomes
+byte for byte. The 15/19 and 54/56 commands exited 1 as expected.
+Both builds verified all 2,770 layer labels. The [six unresolved
+cases](#t410-results) remain separate from the missing archives.
+Gated Llama remains excluded. All 138 original trace observations
+still report absent native weights.
+
+| Evidence | Transformers 5.26.0 | Source 5.28.0.dev0 |
+| --- | ---: | ---: |
+| Strict original passes / public candidates | 69 / 75 | 69 / 75 |
+| Failed / unsupported | 2 / 4 | 4 / 2 |
+| Same-revision archives / passes | 66 / 69 | 66 / 69 |
+| Matched inventories / passes | 62 / 69 | 62 / 69 |
+| Index conflicts / dtype mismatches | 3 / 1 | 3 / 1 |
+| Unpaired | 3 | 3 |
+| Parameter roles and active totals recounted | 29 | 29 |
+
+The two archive audits were byte-identical. Of 16 single-file and
+50 indexed releases, 50 matched directly and 12 matched after
+independent layout conversion. The three additional DeepSeek
+conversions have index conflicts. Across all 15 conversions, 709
+routed layers cover 1,418 banks and 355,008 matrices. Each model
+counts once across the two modes. SmolLM-135M retains its dtype
+mismatch. RWKV-4-169M, Nemotron Mini and rednote-hilab Dots1 retain
+their [earlier archive limitations](#t424-results).
+
+All 32 reference reports, 69 public reports and 67 prior archive
+artifacts were unchanged in each environment. Among 179 GraphIR files,
+only the temporary Qwen3 embedding path changed. The operator audit
+reproduced T427 for 108 prefill and 71 decode paths. Coverage remains
+partial with 327 Softplus and five scatter-add gaps. Current and P93
+Rust readers each validated 169 reports per build and agreed with Python
+on all 137 public and paired decode profiles.
+
+Both environments used Python 3.12.9 and Torch 2.15.0. The source
+checkout was clean at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Each passed 1,523 tests and nine additional generation checks. All
+19 warnings matched T427 by test, category and normalized message
+under the [existing warning policy](#t402-results). Ruff formatting
+and lint and both Pyright runs passed on 61 files. Both Rust builds
+passed rustfmt, the wasm32 check, three Clippy configurations, 91
+CLI-feature tests, 48 pure Rust tests and two reader example tests.
+These were local CPU and meta runs. Hosted CI, accelerators, remote
+model code and published weights were outside the run.

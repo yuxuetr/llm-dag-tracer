@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P183–P192](#p183--verify-indexed-attention-scores) — **2/10 tasks complete** (T434–T443).
+[P183–P192](#p183--verify-indexed-attention-scores) — **3/10 tasks complete** (T434–T443).
 See the [design and acceptance checks](calibration/verification.md#p183p192-generative-architecture-verification).
 
 [P180–P182](#p180--verify-indexed-token-selection) — **3/3 tasks complete** (T431–T433).
@@ -2156,9 +2156,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P185 — Recompute sparse attention scores
 
-**Progress** — **0/1 engine tasks complete** (T436). **P0**
+**Progress** — **1/1 engine tasks complete** (T436). **P0**
 
-- [ ] **T436** *(TODO)* T435. Check CPU scores and token choices with independent signed examples.
+- [x] **T436** *(DONE)* T435. Check CPU scores and token choices with independent signed examples. — Both official CPU paths matched scalar scores and ranks, including a rank-preserving scale control. [T436](calibration/verification.md#t436-results).
 
 ## P186 — Audit related attention paths
 

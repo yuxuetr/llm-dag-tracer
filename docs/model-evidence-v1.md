@@ -1154,6 +1154,15 @@ check. The actual ranking depends on the weights and inputs.
 It requires a full official model on the meta device and the corresponding
 operator graph for each mode.
 
+The MLA and hybrid comparisons check each SDPA scale against all
+original attention modules represented by the call. For the Qwen4
+MoE text reference, the separate
+`indexed_attention.check_grouped_prefill(graph, text_config)` check
+returns the number of covered indexed layers. It validates the compressed
+key mean, head reduction, group limits, physical positions and unfinished
+tail in the prefill mask. The reference uses one KV index head and a
+dynamic binary mask. This does not score the entire hybrid stack or decode.
+
 For hybrid decoders, run `verify.layer_structure(model, graph)` and
 `verify.attention_geometry(model, graph)` together. The latter checks
 the active projections against the original schedule, including the

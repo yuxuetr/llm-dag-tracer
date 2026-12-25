@@ -9205,3 +9205,40 @@ FP32 arithmetic, not learned parameters or specialized FP8 kernels.
 
 Each build passed the 25 focused tests and the final targeted rerun.
 Ruff and both focused Pyright checks passed.
+
+### T437 design
+
+Both T433 release replays accepted a negative SDPA scale for DeepSeek-V3.2
+and LFM2 in both modes. Compare the explicit scale with every underlying
+official attention module for MLA and supported hybrid families. This
+preserves model-specific multipliers such as YaRN. Qwen4 is outside the
+geometry score. Replacing its grouped ReLU with negation left the SDPA
+arithmetic check unchanged. Add a separate check to the Qwen4 text
+reference replay. Bind the grouped scoring and complete-group limits,
+expanded ranks and unfinished tail to the pinned text configuration.
+Reuse the two physical mask builders and prefix checks. Do not claim
+complete Qwen4 geometry or decode support.
+
+### T437 results
+
+Both builds failed the five hybrid and two indexed controls on the
+baseline. Each now rejects a missing or changed SDPA scale and a
+mismatched original hybrid module, including folded layers. The pinned
+DeepSeek-V3.2 and LFM2 prefill and decode exports passed before the
+edit and rejected a scale of minus one in both installations.
+
+The Qwen4 text reference represents ten indexed layers. Both builds
+rejected edits to ReLU, summation, division, top-k, physical lookup,
+attention scale, group mean and all six active group-size operands.
+A seventh division computes a compression tail for future cache use.
+It cannot reach prefill SDPA and remains an explicit negative control.
+Changing budget, ratio, head count or width independently also failed.
+For an independent CPU check enumerate all 1,024 ten-token masks with
+group size four, group scores [2, 5, 1] and budgets four and twelve.
+All 10,240 queries per budget matched the ordered completed groups and
+the separate unfinished tail. Omitting that tail affects 4,216 queries
+per budget. These results apply to the grouped selector and dynamic
+mask only.
+
+Both builds passed 473 tests in the generative cohort, verification
+and operator suites. Ruff and both focused Pyright checks passed.

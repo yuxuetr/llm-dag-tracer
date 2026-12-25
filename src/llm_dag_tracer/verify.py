@@ -1786,7 +1786,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       if len(flags) != 1 or flags != declared:
         raise ValueError(f"representative {group.traced_layer_idx}: inconsistent rotary selection")
       rotary[group.traced_layer_idx] = bool(flags.pop())
-  _check_sdpa_sources(graph, cfg, shapes, slots, output, rotary.keys() if active else None)
+  _check_sdpa_sources(graph, cfg, shapes, slots, output, rotary.keys() if active else None, layers)
   branch = "mla_latent_rope" if mla else "qkv_rope"
   if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
@@ -1885,7 +1885,7 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -
 
 
 def _check_sdpa_sources(
-  graph: GraphIR, cfg, shapes: dict, slots: dict, output: str, owners=None
+  graph: GraphIR, cfg, shapes: dict, slots: dict, output: str, owners, layers
 ) -> None:
   """Follow local parameter and cache origins, even when K and V have equal widths."""
   mla = "kv_latent" in slots
@@ -1993,6 +1993,17 @@ def _check_sdpa_sources(
       found += 1
       if len(op.inputs) < 3:
         raise ValueError(f"representative {idx}: missing attention inputs")
+      # YaRN and hybrid multipliers can differ from the default inverse root width.
+      if (mla or owners is not None) and (
+        not group.original_layer_indices
+        or any(
+          not 0 <= i < len(layers)
+          or (scale := getattr(layers[i].get_submodule(module), "scaling", None)) is None
+          or op.attrs.get("scale") != str(scale)
+          for i in group.original_layer_indices
+        )
+      ):
+        raise ValueError(f"representative {idx}: wrong SDPA scale")
       if cfg.model_type == "deepseek_v32":
         _check_indexer(graph, cfg, idx, root, local, shapes, origins, op, nodes)
       for port, role in enumerate(("query", "key", "value")):

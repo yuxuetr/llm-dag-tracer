@@ -25,6 +25,7 @@ from test_upstream import (
 )
 
 from llm_dag_tracer import trace_components, trace_model
+from llm_dag_tracer.indexed_attention import check_grouped_prefill
 from llm_dag_tracer.schema import GraphIR
 from llm_dag_tracer.verify import (
   _pinned_inventory,
@@ -1467,6 +1468,8 @@ def replay(binary: Path, output: Path) -> Counter[str]:
         counts.update(check_elementwise(graph))
         counts.update(check_operator_work(graph))
         counts.update(check_sdpa(graph))
+        if name == "qwen4-35b-a3b":
+          assert check_grouped_prefill(graph, public_config(name)["text_config"]) == 10
         path = Path(temp) / f"graph_ir_{i}.json"
         path.write_text(graph.model_dump_json())
         files.append(path)

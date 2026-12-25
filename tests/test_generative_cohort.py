@@ -1248,6 +1248,16 @@ def test_hybrid_attention_owners(family, options, fold):
   assert verify.attention_geometry(model, graph) == "gqa"
   block = model.model.layers[3]
   attn = block.mixer if family == "nemotron_h" else block.self_attn
+  sdpa = next(n for n in graph.nodes if "scaled_dot_product_attention" in n.op)
+  scale = sdpa.attrs.pop("scale")
+  with pytest.raises(ValueError, match="SDPA scale"):
+    verify.attention_geometry(model, graph)
+  sdpa.attrs["scale"] = scale
+  previous = attn.scaling
+  attn.scaling = -1.0
+  with pytest.raises(ValueError, match="SDPA scale"):
+    verify.attention_geometry(model, graph)
+  attn.scaling = previous
   attn.layer_idx = 1
   with pytest.raises(ValueError, match="layer 3.*owner"):
     verify.attention_geometry(model, graph)
@@ -2409,6 +2419,12 @@ def test_indexed_scoring_operands(mode):
   graph = trace_model(cfg, mode=mode, batch_size=2, seq_len=6, cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "mla"
   nodes = {n.id: n for n in graph.nodes}
+  sdpa = next(n for n in graph.nodes if "scaled_dot_product_attention" in n.op)
+  scale = sdpa.attrs["scale"]
+  sdpa.attrs["scale"] = "-1.0"
+  with pytest.raises(ValueError, match="SDPA scale"):
+    verify.attention_geometry(model, graph)
+  sdpa.attrs["scale"] = scale
 
   def parent(node, slot=0):
     return nodes[node.inputs[slot].source_node_id or ""]
@@ -2647,6 +2663,73 @@ def test_binary_mask_compaction_work(mode):
   if model is not None:
     assert verify.attention_geometry(model, graph) == "mla"
   assert work() == row
+
+
+def test_grouped_indexer_prefill():
+  from test_upstream import public_config
+
+  from llm_dag_tracer import indexed_attention, trace_model
+
+  config = public_config("qwen4-35b-a3b")
+  graph = trace_model(config, component="text", seq_len=8, enrich=False)
+  cfg = config["text_config"]
+  assert indexed_attention.check_grouped_prefill(graph, cfg) == 10
+  edits = [
+    ("relu.default", "op", "aten.neg.default"),
+    ("sum.dim_IntList", "attrs", {"arg_1": "[-1]"}),
+    ("div.Tensor", "attrs", {"arg_1": "1.0"}),
+    ("topk.default", "attrs", {"arg_1": "2", "arg_3": "False"}),
+    ("searchsorted.Tensor", "attrs", {"out_int32": "True", "right": "False"}),
+    ("scaled_dot_product_attention.default", "attrs", {"scale": "-1.0"}),
+  ]
+  for op, key, wrong in edits:
+    node = next(
+      n
+      for n in graph.nodes
+      if n.op == "aten." + op
+      and "/self_attn" in n.namespace
+      and ("/indexer" in n.namespace or op.startswith("scaled_dot"))
+    )
+    old = getattr(node, key)
+    setattr(node, key, wrong)
+    with pytest.raises(ValueError):
+      indexed_attention.check_grouped_prefill(graph, cfg)
+    setattr(node, key, old)
+  # Only the unused compression tail reads the final count directly in prefill.
+  live = {n.id for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"}
+  for op in reversed(graph.nodes):
+    if op.id in live:
+      live.update(t.source_node_id for t in op.inputs if t.source_node_id)
+  checked = 0
+  for n in graph.nodes:
+    if (
+      "/indexer" not in n.namespace
+      or n.attrs.get("arg_1") != "4"
+      or n.op not in ("aten.floor_divide.default", "aten.mul.Tensor")
+    ):
+      continue
+    n.attrs["arg_1"] = "3"
+    if n.id in live:
+      with pytest.raises(ValueError):
+        indexed_attention.check_grouped_prefill(graph, cfg)
+      checked += 1
+    else:
+      assert indexed_attention.check_grouped_prefill(graph, cfg) == 10
+    n.attrs["arg_1"] = "4"
+  assert checked == 6
+  mean = next(
+    n
+    for n in graph.nodes
+    if "/indexer" in n.namespace and n.op == "aten.mean.dim" and n.attrs == {"arg_1": "[2]"}
+  )
+  mean.attrs["arg_1"] = "[1]"
+  with pytest.raises(ValueError):
+    indexed_attention.check_grouped_prefill(graph, cfg)
+  mean.attrs["arg_1"] = "[2]"
+  for field in ("indexer_budget", "indexer_compress_ratio", "indexer_head_dim", "indexer_n_heads"):
+    with pytest.raises(ValueError):
+      indexed_attention.check_grouped_prefill(graph, {**cfg, field: cfg[field] + 1})
+  assert indexed_attention.check_grouped_prefill(graph, cfg) == 10
 
 
 def test_indexed_shared_prefix_in_unfolded_layers():

@@ -988,6 +988,15 @@ for complete native coverage on every selected trace or `inventory` for the
 separately pinned `--header` check. The example has no checkpoint or revision.
 It must fail either checkpoint requirement.
 
+For causal text prefill, strict replay checks `prefill_input`,
+`prefill_mask` and `prefill_output`. The wrapper takes int64 `input_ids`
+and `attention_mask` in that order, both [batch, seq_len]. Its only
+output is floating `logits` [batch, seq_len, vocab_size]. The vocabulary
+comes from the selected text config. This includes GPT2LMHeadModel and
+causal heads inside composite models. Sentence pooling on a base model
+uses the embedding task contract. A wrapper input does not prove the
+underlying model used its values.
+
 For causal text decode, strict replay checks `decode_input` and
 `decode_output`. The first tensors must be unique int64 `input_ids`
 of shape [batch, 1] and floating `logits` of shape [batch, 1, vocab_size].

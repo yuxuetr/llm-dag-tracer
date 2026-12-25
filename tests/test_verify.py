@@ -1464,9 +1464,10 @@ def test_prefill_replay_has_no_decode_obligations(pair):
   from evidence_conformance import check_declarations
 
   raw, doc = pair
-  doc["components"][0]["traces"][0]["mode"] = "prefill"
+  doc["components"][0]["traces"][0] = text_prefill("logits", [1, 8, raw["vocab_size"]])
   counts = check_declarations(raw, doc)
-  assert counts["mutations"] == counts["match"] == 13
+  assert counts["mutations"] == counts["match"] == 16
+  assert "decode_output" not in fields(pair)
 
 
 def test_declaration_replay_rejects_wrong_or_lost_field(pair):
@@ -1937,7 +1938,7 @@ def test_storage_mismatch_preserves_declarations_and_mode_overrides(pair, declar
   item = doc["components"][0]
   item["parameters"]["unique"] = 2
   item["traces"][0]["dtype"] = "float32"
-  item["traces"].append({"mode": "prefill", "dtype": "bfloat16"})
+  add_causal_prompt(pair)["dtype"] = "bfloat16"
   header = b'{"w":{"shape":[2],"dtype":"F32","data_offsets":[0,8]}}'
   lock = {
     "model_id": doc["identity"]["model_id"],
@@ -2306,6 +2307,87 @@ def test_decode_output_contract(pair, key, edit):
   assert check(False)["passed"]
 
 
+def add_causal_prompt(pair):
+  cfg, doc = pair
+  trace = text_prefill("logits", [2, 7, cfg["vocab_size"]], seq_len=7)
+  doc["components"][0]["traces"].append(trace)
+  doc["evidence"]["/components/0/traces/1"] = doc["evidence"]["/components/0/traces/0"].copy()
+  return trace
+
+
+@pytest.mark.parametrize(
+  "field,side,index,change",
+  [
+    ("prefill_input", "inputs", 0, {"shape": [7, 2]}),
+    ("prefill_input", "inputs", 0, {"dtype": "int32"}),
+    ("prefill_mask", "inputs", 1, {"shape": [2, 1]}),
+    ("prefill_mask", "inputs", 1, {"name": "position_ids"}),
+    ("prefill_mask", "inputs", 1, {"dtype": "bool"}),
+    ("prefill_output", "outputs", 0, {"shape": [2, 1, 151936]}),
+    ("prefill_output", "outputs", 0, {"shape": [2, -1, 151935]}),
+    ("prefill_output", "outputs", 0, {"name": "last_hidden_state"}),
+    ("prefill_output", "outputs", 0, {"dtype": "int64"}),
+  ],
+)
+def test_causal_prefill_rejects_only_the_changed_port(pair, field, side, index, change):
+  cfg, doc = pair
+  trace = add_causal_prompt(pair)
+
+  def check(strict):
+    return verify.evaluate(
+      verify.verify_sources(json.dumps(cfg).encode(), doc, "text"), strict=strict
+    )
+
+  assert check(True)["passed"]
+  tensor = trace[side][index]
+  trace[side][index] = {**tensor, **change}
+  assert check(False)["failures"] == ["field:" + field]
+  trace[side][index] = tensor
+  tensor["shape"][1] = -1
+  assert check(False)["passed"]
+  assert check(True)["failures"] == ["field:" + field]
+  assert fields(pair)[field]["status"] == "unknown"
+
+
+def test_causal_prefill_binds_nested_vocabulary_and_order(pair):
+  cfg, doc = pair
+  trace = add_causal_prompt(pair)
+  nested = ({"vocab_size": 17, "text_config": cfg}, doc)
+  row = fields(nested)["prefill_output"]
+  assert row["status"] == "match" and row["source"] == "/text_config/vocab_size"
+  del cfg["vocab_size"]
+  assert fields(nested)["prefill_output"]["status"] == "unknown"
+  trace["outputs"][0]["shape"][0] = 1
+  assert fields(nested)["prefill_output"]["status"] == "mismatch"
+  trace["inputs"].reverse()
+  assert fields(nested)["prefill_input"]["status"] == "mismatch"
+  trace["inputs"].reverse()
+  mask = trace["inputs"].pop()
+  assert fields(nested)["prefill_mask"]["status"] == "unknown"
+  trace["inputs"].extend([mask, mask])
+  assert fields(nested)["prefill_mask"]["status"] == "mismatch"
+  trace["inputs"].pop()
+  trace["outputs"].append({"name": "hidden", "shape": [2, 7, 4096], "dtype": "float32"})
+  trace["outputs"][0]["shape"][0] = 2
+  assert fields(nested)["prefill_output"]["status"] == "mismatch"
+  doc["evidence"]["/components/0/traces/1/inputs"] = {"state": "unknown"}
+  assert fields(nested)["prefill_input"]["status"] == "unknown"
+
+
+def test_causal_prefill_distinguishes_gpt2_and_pooled_backbones(pair):
+  cfg, doc = pair
+  add_causal_prompt(pair)
+  item = doc["components"][0]
+  cfg["architectures"] = ["GPT2LMHeadModel"]
+  item["resolved_class"] = "GPT2LMHeadModel"
+  assert fields(pair)["prefill_output"]["status"] == "match"
+  item.update(resolved_class="GPT2Model", pooling="lasttoken")
+  assert "prefill_output" not in fields(pair)
+  assert "decode_output" in fields(pair)
+  item["resolved_class"] = "GPT2LMHeadModel"
+  assert "prefill_output" in fields(pair)
+
+
 def test_decode_output_requires_one_step_and_known_evidence(pair):
   cfg, doc = pair
   trace = doc["components"][0]["traces"][0]
@@ -2330,7 +2412,7 @@ def test_required_trace_and_fields(pair):
     return verify.evaluate(result, strict=strict, fields=("vocab_size",), modes=("decode",))
 
   assert run(True)["passed"]
-  doc["components"][0]["traces"][0]["mode"] = "prefill"
+  doc["components"][0]["traces"][0] = text_prefill("logits", [1, 8, cfg["vocab_size"]])
   assert run(False)["passed"]
   assert run(True)["failures"] == ["mode:decode"]
   doc["components"][0]["architecture"]["vocab_size"] = None
@@ -2345,7 +2427,7 @@ def test_complete_modes_require_consistent_checkpoint_identity(pair):
   traces = doc["components"][0]["traces"]
   weights = {"status": "complete", "header_sha256": "b" * 64, "all_shards_parsed": True}
   traces[0]["weights"] = weights.copy()
-  traces.append({"mode": "prefill", "weights": weights.copy()})
+  add_causal_prompt(pair)["weights"] = weights.copy()
 
   def check():
     report = verify.verify_sources(json.dumps(cfg).encode(), doc, "text")

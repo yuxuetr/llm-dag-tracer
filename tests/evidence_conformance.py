@@ -127,14 +127,46 @@ def expected_fields(family: str, component: str) -> set[str]:
   return dense
 
 
+def causal_shape(item: dict, field: str) -> list[int]:
+  mode, role = field.split("_")
+  trace = next(t for t in item["traces"] if t["mode"] == mode)
+  key = "outputs" if role == "output" else "inputs"
+  index = 1 if role == "mask" else 0
+  return trace[key][index]["shape"]
+
+
 def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> Counter[str]:
   """Mutate one observation at a time, keeping the independent raw input fixed."""
   counts: Counter[str] = Counter()
   for i, component in enumerate(doc["components"]):
     expected = expected_fields(config["model_type"], component["id"])
-    # The Qwen3 embedding fixture declares a causal class but runs prefill only.
-    if config["model_type"] == "qwen3" and any(t["mode"] == "decode" for t in component["traces"]):
-      expected.update(("decode_input", "decode_output"))
+    # The Qwen3 embedding fixture uses a pooled backbone from a causal checkpoint.
+    modes = {t["mode"] for t in component["traces"]}
+    if (
+      config["model_type"]
+      in {
+        "bloom",
+        "falcon",
+        "gpt2",
+        "gpt_neo",
+        "gpt_neox",
+        "gptj",
+        "mamba",
+        "mistral",
+        "opt",
+        "phi",
+        "phi3",
+        "qwen2",
+        "qwen3",
+        "qwen4_moe",
+      }
+      and component["id"] == "text"
+      and not component.get("pooling")
+    ):
+      if "prefill" in modes:
+        expected.update(("prefill_input", "prefill_mask", "prefill_output"))
+      if "decode" in modes:
+        expected.update(("decode_input", "decode_output"))
     rows = compare_config(config, doc, component["id"])
     declared = Counter(r["field"] for r in rows if r["expected"] is not None)
     assert declared == Counter(expected), (expected - declared.keys(), declared - Counter(expected))
@@ -147,10 +179,9 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       candidate = deepcopy(doc)
       item = candidate["components"][i]
       field = row["field"]
-      if field in ("decode_input", "decode_output"):
-        trace = next(t for t in item["traces"] if t["mode"] == "decode")
-        key = "inputs" if field == "decode_input" else "outputs"
-        trace[key][0]["shape"][1] = 14
+      port = field.startswith(("prefill_", "decode_"))
+      if port:
+        causal_shape(item, field)[1] += 1
       elif field == "layer_types":
         item["layers"][0]["type"] = "wrong"
       elif field == "rope_scaling":
@@ -174,16 +205,14 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       missing = deepcopy(doc)
       item = missing["components"][i]
       path = row["pointer"]
-      if field in ("decode_input", "decode_output"):
-        trace = next(t for t in item["traces"] if t["mode"] == "decode")
-        key = "inputs" if field == "decode_input" else "outputs"
-        trace[key][0]["shape"][1] = -1
+      if port:
+        causal_shape(item, field)[1] = -1
       elif field == "layer_types":
         item["layers"][0]["type"] = None
         path += "/0/type"
       else:
         item["architecture"][field] = None
-      if field not in ("decode_input", "decode_output"):
+      if not port:
         missing["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
       if binary:
         subprocess.run(

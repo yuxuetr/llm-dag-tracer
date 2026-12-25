@@ -9669,3 +9669,20 @@ must fail in either mode. Incomplete evidence must never be a strict
 match. Verify only wrapper tensor metadata. This does not establish
 attention values, actual mask use inside each model or numerical
 logits. Leave GraphIR, Model Evidence v1 and downstream code unchanged.
+
+### T448 results
+
+The 11 new tests initially failed in both installations. Six earlier
+controls used only a mode label or relabeled a decode step as a prompt.
+They now supply actual prompt-shaped tensors while retaining the
+independent checkpoint and mode assertions. Each build passed 282
+verifier tests, Ruff and focused Pyright. The 27 stored reference
+reports exercised 18 causal prompts including GPT2-XL and Qwen4's
+nested text vocabulary. Every changed or missing port affected its
+own comparison.
+
+The six unmodified CLI controls passed per build. Strict replay
+rejected all 48 prefill edits (12 IDs, 12 masks and 24 logits).
+An unknown time with a wrong vocabulary was a contradiction.
+Four otherwise valid symbolic output times were unknown. The
+eight decode context edits still passed, as expected before T449.

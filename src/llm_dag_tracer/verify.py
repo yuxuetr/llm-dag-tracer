@@ -496,17 +496,24 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   rows.extend(_rope_rows(doc, scope, prefix, architecture, path + "/architecture"))
   if component == "text":
     primary = (scope.get("architectures") or [""])[0]
+    resolved = item.get("resolved_class")
     causal = any(
-      isinstance(cls, str) and cls.endswith("ForCausalLM")
-      for cls in (primary, item.get("resolved_class"))
+      isinstance(cls, str) and (cls.endswith("ForCausalLM") or cls == "GPT2LMHeadModel")
+      for cls in (primary, resolved)
+    )
+    # A sentence pipeline can load the base model from a causal checkpoint.
+    pooled = (
+      item.get("pooling") in ("lasttoken", "cls_token")
+      and isinstance(resolved, str)
+      and resolved.endswith("Model")
+      and resolved != "GPT2LMHeadModel"
     )
     for i, trace in enumerate(item.get("traces", [])):
-      if trace["mode"] != "decode":
-        continue
+      decode = trace["mode"] == "decode"
       location = f"{path}/traces/{i}"
-      if causal:
-        rows.extend(_decode_rows(doc, trace, location, scope.get("vocab_size"), prefix))
-      if family == "deepseek_v32":
+      if causal and (decode or not pooled):
+        rows.extend(_causal_rows(doc, trace, location, scope.get("vocab_size"), prefix))
+      if decode and family == "deepseek_v32":
         rows.append(_indexed_cache_row(doc, scope, item, trace, location))
   if component in ("audio", "audio_encoder", "encoder") and (
     family in ("whisper", "qwen2_audio_encoder")
@@ -794,21 +801,28 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   return rows
 
 
-def _decode_rows(doc: dict, trace: dict, path: str, vocab: int | None, prefix: str) -> list[dict]:
-  """A cached causal step must consume and predict exactly one position per sequence."""
+def _causal_rows(doc: dict, trace: dict, path: str, vocab: int | None, prefix: str) -> list[dict]:
+  """The prompt predicts every position. A cached step predicts exactly one."""
+  mode = trace["mode"]
+  decode = mode == "decode"
   batch = trace.get("batch_size")
+  length = 1 if decode else trace.get("seq_len")
+  source = "derived:single_token" if decode else "derived:batch_size,seq_len"
+  ports = [
+    ("inputs", 0, "input", "input_ids", [batch, length], source),
+    ("outputs", 0, "output", "logits", [batch, length, vocab], f"{prefix}/vocab_size"),
+  ]
+  if not decode:
+    ports.append(("inputs", 1, "mask", "attention_mask", [batch, length], source))
   rows = []
-  for key, field, name, shape, source in (
-    ("inputs", "decode_input", "input_ids", [batch, 1], "derived:single_token"),
-    ("outputs", "decode_output", "logits", [batch, 1, vocab], f"{prefix}/vocab_size"),
-  ):
+  for key, index, role, name, shape, source in ports:
     tensors = trace.get(key) or []
     matches = [t for t in tensors if t["name"] == name]
     tensor = matches[0] if matches else {}
     observed = tensor.get("shape")
     row = _row(
       doc,
-      field,
+      f"{mode}_{role}",
       f"{path}/{key}",
       observed,
       shape if None not in shape else None,
@@ -817,10 +831,14 @@ def _decode_rows(doc: dict, trace: dict, path: str, vocab: int | None, prefix: s
     )
     # Some causal heads promote reduced-precision activations to FP32.
     allowed = ("int64",) if key == "inputs" else ("float16", "bfloat16", "float32", "float64")
-    if trace.get("seq_len") not in (1, None):
+    if decode and trace.get("seq_len") not in (1, None):
       row.update(status="mismatch", reason="not_single_token")
-    elif len(matches) > 1 or (matches and tensors[0]["name"] != name):
-      row.update(status="mismatch", reason="invalid_primary_tensor")
+    elif not decode and len(tensors) > (2 if key == "inputs" else 1):
+      row.update(status="mismatch", reason="unexpected_tensor")
+    elif len(matches) > 1 or (matches and tensors.index(tensor) != index):
+      row.update(status="mismatch", reason="invalid_tensor_order")
+    elif not decode and not matches and index < len(tensors):
+      row.update(status="mismatch", reason="wrong_role")
     elif (
       not matches and key == "outputs" and any(t["name"] == "last_hidden_state" for t in tensors)
     ):
@@ -3778,6 +3796,9 @@ def evaluate(
       and row["field"]
       in (
         "indexed_cache",
+        "prefill_input",
+        "prefill_mask",
+        "prefill_output",
         "decode_input",
         "decode_output",
         "speech_input",

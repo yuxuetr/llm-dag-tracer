@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P193–P196](#p193--verify-fixed-speech-encoders) — **1/4 tasks complete** (T444–T447).
+[P193–P196](#p193--verify-fixed-speech-encoders) — **2/4 tasks complete** (T444–T447).
 See the [design and acceptance checks](calibration/verification.md#p193p196-speech-evidence-verification).
 
 [P183–P192](#p183--verify-indexed-attention-scores) — **10/10 tasks complete** (T434–T443).
@@ -2213,9 +2213,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P194 — Verify Whisper decoder ports
 
-**Progress** — **0/1 engine tasks complete** (T445). **P0**
+**Progress** — **1/1 engine tasks complete** (T445). **P0**
 
-- [ ] **T445** *(TODO)* T444. Check Whisper decoder tokens, encoder states and logits in prefill and decode.
+- [x] **T445** *(DONE)* T444. Check Whisper decoder tokens, encoder states and logits in prefill and decode. — Both builds accepted the two original paths and rejected 14 edits across prefill and decode. [T445](calibration/verification.md#t445-results).
 
 ## P195 — Verify Whisper cache storage
 

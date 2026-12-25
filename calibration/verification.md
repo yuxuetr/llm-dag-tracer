@@ -8430,3 +8430,96 @@ and fails reconciliation. A malformed last expert, dense or shared
 projection, invalid routing schedule, incorrect top-k, extra router
 or bad correction also fails. Both installations passed 42 focused
 checks and Pyright. Ruff passed.
+
+### T424 results
+
+#### Independent storage and routing controls
+
+Recomputed every pinned digest and verified the exact shard membership,
+contiguous offsets, dtype byte spans and index totals for both new
+releases. Their 70 prefixes and JSON headers occupy 3,110,168 bytes
+and describe 25,015 BF16 tensors occupying 300,013,744,384 bytes.
+All 65 earlier entries in the header manifest stayed unchanged.
+
+A separate calculation from raw configuration, without Transformers,
+reproduced every physical shape, parameter role and active total.
+
+- Zamba has H = 3,712, expanded width 2H, two Mamba heads of width H,
+  time rank R = 232 and state size S = 16. Every layer has an A_log
+  of shape [2, H, S] and x projection of shape [2, R + 2S, H].
+  Raising S by one changed exactly 152 shapes. The shared block uses
+  three 2H × 2H attention inputs and an H × 2H output, a three-matrix
+  FFN of width 14,848, and norms of widths 2H and H. Count that block
+  once and the H × H bridges 13 times.
+- Dots1 has H = 4,096, one dense FFN of width 10,944 and 61 routed
+  layers. Each has 128 experts of width 1,408, two shared experts and
+  a 128 × H router. For the active count subtract
+  61 × (128 − 6) × 3 × 1,408 × H from the unique total. Dropping one
+  shared expert changed exactly 183 projection shapes. Exclude all
+  61 × 128 correction elements from both totals.
+
+A separate synthetic CPU check used the official Dots1 conversion
+and eager MoE with three tokens, H = 4, expert width 3, 128 experts,
+top six, two shared experts and seed 343. Supplied up before gate,
+biased expert 127 by +1 for selection, and normalized the original
+sigmoid scores for weighting. A manual sum of the selected experts
+and the two shared FFNs agreed with the module within 1.50e-8 in
+both installations. Swapping gate and up raised the maximum absolute
+error to 0.0261. This exercises the official conversion and routing
+on synthetic inputs only.
+
+#### Offline replay against T421
+
+Python 3.12.9 and Torch 2.15.0 ran with the Transformers 5.26.0
+lock and the clean 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Batch size was one
+with eight prefill tokens and one decode token after 13 cached tokens.
+
+| Evidence | Lock | Checkout |
+| --- | ---: | ---: |
+| Original strict passes | 69/75 | 69/75 |
+| Passed / failed / unsupported | 69 / 2 / 4 | 69 / 4 / 2 |
+| Verified layer labels | 2,770 | 2,770 |
+| Matched archives among strict passes | 61/69 | 61/69 |
+| Direct / independently converted | 50 / 11 | 50 / 11 |
+| Dtype mismatch / unpaired | 1 / 7 | 1 / 7 |
+| Counts by role and active parameters from storage | 25 | 25 |
+
+Both public commands exited 1 as expected with 15/19 and 54/56
+passes. The [six unresolved outcomes](#t410-results) and the gated
+Llama-3.1-8B-Instruct exclusion were unchanged. All 138 original
+traces retain absent storage evidence. The two checkpoint audits
+were byte-identical across builds. Only Zamba gained an archive
+compared to T421. The 11 converted layouts still account for 487
+layers, 974 banks and 147,648 matrices. The two additional releases
+in the paired directory, Qwen2.5-0.5B and dots-studio, are excluded
+from all cohort counts.
+
+[SmolLM-135M](#t408-results) retains its dtype mismatch. The seven
+unpaired releases are Qwen3 Next 80B, DeepSeek R1, V3 and V3.2,
+the original [rednote-hilab Dots1](#t423-results), RWKV-4-169M
+and Nemotron Mini. The last two lack Safetensors at their pins.
+The Qwen3 Next index lists 1,553 names under `mtp.` and the three
+DeepSeek indexes include another decoder position at index 61.
+These names alone do not establish additional tensor geometry,
+active parameters or buffer ownership.
+
+Within each installation the 32 reference reports, 69 original
+reports and 64 earlier archive artifacts were byte-identical to
+T421. Both the current and P93 Rust readers validated 165 reports
+per build, including 64 paired Model Evidence reports. The two
+other paired artifacts describe OCR interfaces and PhiMoE inventory.
+Both readers matched Python on all 133 public and paired decode
+profiles. Original graph differences were confined to the temporary
+Qwen3 embedding source path and OLMo3 rotary ordering. Both modes
+on both installations reproduced the T414 seed controls and rejected
+a unit full-attention scale. The [179-path audit](#t414-results)
+was unchanged, with 327 Softplus and five scatter-add arithmetic gaps.
+
+Each installation passed 1,515 offline tests and nine generation
+checks. All 19 warnings matched T421 by test, category and normalized
+message across the [eight reviewed origins](#t402-results). Pyright
+passed on 60 files per environment and Ruff on 73. Both builds passed
+rustfmt, wasm32, three Clippy configurations, 91 CLI-feature tests,
+48 pure Rust tests and two reader example tests. Runs were local
+without hosted CI, accelerators, remote model code or weight payloads.

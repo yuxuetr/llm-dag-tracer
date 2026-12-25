@@ -287,7 +287,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t421-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t424-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -302,9 +302,9 @@ cover 17 fields across 98 components. Of 1,666 positions, 1,116 match,
 239 are independently inactive and 311 remain unscored.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t421-results)
-match 60 of the 69 public passes against archived inventories. One more
-has a storage dtype mismatch. The other eight lack a verified pairing here.
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t424-results)
+match 61 of the 69 public passes against archived inventories. One more
+has a storage dtype mismatch. Seven lack a verified pairing at the original revision.
 
 **Re-export earlier Mamba and Falcon Mamba decode reports** if one
 input token produced multiple output positions. A history mask could
@@ -470,8 +470,9 @@ with the native binary and development dependencies from the repository root.
 HF_HUB_OFFLINE=1 python tests/evidence_conformance.py "$tracer" out/paired --paired-header
 ```
 
-The command exports the Qwen2.5-0.5B control, 16 single-file releases
-and 45 indexed releases in both modes. The [header pins](tests/fixtures/headers/pins.json)
+The command exports both modes for 16 single-file and 46 indexed cohort
+releases, plus Qwen2.5-0.5B and a [separate Dots1 release](calibration/verification.md#t423-results).
+The [header pins](tests/fixtures/headers/pins.json)
 record the revision, index or header digest and individual shard digests.
 For Qwen3 MoE, `llm_dag_tracer.verify.qwen3_moe_inventory(model)`
 builds the `header.tensors` map from a full-depth Transformers meta
@@ -481,7 +482,7 @@ an explicit FP16 storage check because its config omits dtype. The
 separate `deepseek-ocr.interfaces.json` lists the scope of a partial
 check without claiming full parent evidence.
 
-To compare the 61 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
+To compare the 62 cohort archives with the [strict public batches](calibration/verification.md#p73-generative-cohort),
 set `TRACER_AUDIT_GRAPHS` to the same fresh directory during both
 batch runs. Use each build's own binary and archived replay.
 
@@ -496,7 +497,9 @@ layout counts. Single files have `raw_header_sha256` and indexed releases
 have `index_sha256`. Qwen3-0.6B, Qwen3-1.7B, Falcon-40B and
 [Granite 3.0 1B A400M](calibration/verification.md#t420-results)
 store both the embedding and the output table for one shared parameter.
-For [24 expert, hybrid and recurrent releases](calibration/verification.md#t421-results),
+[Zamba 7B](calibration/verification.md#t422-results) stores the nine shared
+transformer tensors once for 13 calls. Each call has its own linear projection.
+For [25 expert, hybrid and recurrent releases](calibration/verification.md#t424-results),
 the replay also counts parameters by role directly from the archived
 shapes and checks the active total for one token with and without embeddings.
 SmolLM-135M has `archive_mismatch` because the FP32 header conflicts
@@ -512,6 +515,10 @@ counts once across both modes. LFM2 reports routing corrections under
 `buffer_bytes` separately from expert matrix storage. [Granite 4.0 H Tiny](calibration/verification.md#t417-results)
 and Granite 3.0 1B A400M store the banks intact under older names,
 allowing direct shape checks.
+The additional `dots-studio--dots.llm1.base.json` replay checks 23,424
+routed matrices and accounts for BF16 correction buffers separately
+from the FP32 buffers in memory. Its repository and revision differ
+from the rednote-hilab capture, which remains unpaired.
 These checks establish geometry and storage. Learned values remain untested.
 Omit both flags to audit original coverage without a graph archive.
 

@@ -9785,3 +9785,61 @@ lint and both Pyright checks passed across 62 files. Both Rust builds
 passed rustfmt, wasm32, three Clippy configurations, 91 CLI-feature
 tests, 48 pure Rust tests and two reader example tests. These were
 local checks. No downstream integration or hosted CI was run.
+
+## P200–P209 Decode caches and independent evidence
+
+At `38aad37`, strict replay in both T450 environments accepted all 48
+standard KV reports and **384 modified copies per installation**. For
+each captured report we changed one of eight things, resetting between
+edits. Increase past key heads, present value length or present key
+width by one, use int64 past values, rename the first past key to layer
+999, shift one element from layer 0 to layer 1, replace past length with
+-1 or remove the last value for owner 0. All passed native validation.
+Changing the mask length failed on all 48 controls. The gap affects
+replay of portable evidence. The full meta generation check already
+compares actual states in `tests/generative_cohort.py`.
+
+1. **T451** Compare ordered cache inputs and outputs in the existing
+   source verifier. Select supported text families from the original
+   config, independently of reported cache kind. Account for MHA,
+   MQA and GQA, folded and unfolded layers, dtype, batch and one
+   step of history. For Qwen3-8B a batch of one at H=13 needs key
+   and value pairs [1, 8, 13, 128] and [1, 8, 14, 128]. Missing
+   evidence or symbolic dimensions must fail strict replay. Preserve
+   other trace modes and explicit contradiction diagnostics.
+2. **T452** Recount 2 × KV heads × head width per original layer,
+   total elements and bytes per token per sequence, plus fixed bytes
+   and kind. The example above has 36 × 2,048 = 73,728 elements
+   and 147,456 BF16 bytes. Reject redistributions preserving totals.
+3. **T453** Compare physical lengths with the official sliding window
+   at W-2, W-1, W and beyond, including mixed schedules and disabled
+   windows. Preserve logical masks and unclipped rates. Compare batch
+   two with native states and exercise conflicting owners.
+4. **T454** Audit MLA, hybrid and linear states separately against
+   T450 and native module shapes. Extend only the observed layouts,
+   including fixed storage and FP32 recurrence. Keep V3.2 indexer
+   evidence independent. Record unsupported cases explicitly.
+5. **T455** Keep the mutations reproducible. Replay both installations,
+   original public cohorts, archived pairs, conformance and readers.
+   Compare to T450 and separate missing data from contradictions.
+6. **T456** Revisit the 119 zero inventories, 73 absent declarations
+   and 84 schedules in T438. Require an independent structural check
+   and a failing edit before changing any score.
+7. **T457** Check the three unpaired releases for revision-bound header
+   evidence. Reconcile the three index conflicts and one dtype mismatch
+   only with independent layout evidence. Keep unresolved cases visible.
+8. **T458** Exercise Qwen4 beyond grouped prefill. Check full-depth
+   single-step state, grouped attention and PLE against the official
+   implementation. Report the first divergent tensor or unsupported op.
+9. **T459** Recheck the six T440 releases against pinned upstream code,
+   implementation and model sources. Re-run both modes on unmodified
+   configs. Keep partial evidence distinct from strict passes.
+10. **T460** Reconcile the 327 Softplus and five scatter gaps against
+    independent operator controls. Report conditional ranges separately
+    from measured arithmetic. Re-run the census and document limits.
+
+Use existing Model Evidence v1 and GraphIR. No new backend, consumer
+integration or weight download is needed to reproduce the failures.
+For each change require an unmodified control, a contradiction and a
+loss of evidence. Run both builds and update this record before closing
+the task. Downstream card presentation remains external.

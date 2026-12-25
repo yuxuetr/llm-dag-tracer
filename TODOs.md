@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P200–P209](#p200--verify-standard-cache-ports) — **0/10 tasks complete** (T451–T460).
+See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
+
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
 See the [design and acceptance checks](calibration/verification.md#p197p199-causal-text-verification).
 
@@ -2249,6 +2252,66 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T450). **P1**
 
 - [x] **T450** *(DONE)* T449. Replay native-valid changes and compare both environments, public reports and readers with T447. — Both builds passed 1,575 tests and nine generation checks, isolated 962 public edits and retained 69/75 strict passes. [T450](calibration/verification.md#t450-results).
+
+## P200 — Verify standard cache ports
+
+**Progress** — **0/1 engine tasks complete** (T451). **P0**
+
+- [ ] **T451** *(TODO)* T450. Check MHA, MQA and GQA cache roles, order, shapes, owners and dtype during strict decode replay.
+
+## P201 — Recount standard cache storage
+
+**Progress** — **0/1 engine tasks complete** (T452). **P0**
+
+- [ ] **T452** *(TODO)* T451. Reconcile ordered per-layer growth with per-sequence totals and fixed bytes.
+
+## P202 — Verify sliding histories
+
+**Progress** — **0/1 engine tasks complete** (T453). **P0**
+
+- [ ] **T453** *(TODO)* T452. Compare mixed and uniform physical windows, logical history and saturation boundaries with official caches.
+
+## P203 — Reconcile nonstandard decode states
+
+**Progress** — **0/1 engine tasks complete** (T454). **P0**
+
+- [ ] **T454** *(TODO)* T453. Audit and verify compressed MLA, hybrid and recurrent state layouts and storage against native controls.
+
+## P204 — Qualify cache replay
+
+**Progress** — **0/1 engine tasks complete** (T455). **P0**
+
+- [ ] **T455** *(TODO)* T454. Retain native-valid mutations and repeat both builds, public cohorts, archive and reader checks against T450.
+
+## P205 — Extend independent field checks
+
+**Progress** — **0/1 engine tasks complete** (T456). **P1**
+
+- [ ] **T456** *(TODO)* T455. Audit the 276 unscored positions with positive structural evidence and mutation controls.
+
+## P206 — Revisit release storage evidence
+
+**Progress** — **0/1 engine tasks complete** (T457). **P1**
+
+- [ ] **T457** *(TODO)* T456. Check missing header pairs, FP8 index conflicts and the dtype mismatch against revision-bound metadata.
+
+## P207 — Check Qwen4 decode
+
+**Progress** — **0/1 engine tasks complete** (T458). **P1**
+
+- [ ] **T458** *(TODO)* T457. Exercise grouped attention and PLE state across a native single-token step and an exported decode.
+
+## P208 — Recheck six blocked releases
+
+**Progress** — **0/1 engine tasks complete** (T459). **P1**
+
+- [ ] **T459** *(TODO)* T458. Review pinned architecture and model sources and replay both modes without release overrides.
+
+## P209 — Bound conditional arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T460). **P2**
+
+- [ ] **T460** *(TODO)* T459. Reassess Softplus and floating scatter gaps, retaining conditional counts and rerunning the census.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -1021,6 +1021,13 @@ Falcon's single-head multi-query mode. A missing tensor or dynamic axis
 leaves the comparison unknown. A duplicate, wrong role, wrong dtype or
 contradictory static axis fails even exploratory replay.
 
+Window selection follows the installed Transformers configuration for
+the selected family and layer. For a dynamic sliding window W greater
+than one, past and present physical lengths are min(H, W − 1) and
+min(H + 1, W − 1). Full attention in the same model retains H and
+H + 1. Changing a layer label and its tensors together cannot override
+the source schedule.
+
 The separate `cache_storage` comparison checks `standard_kv`, zero
 fixed bytes, the ordered per-layer rates and both totals. Each original
 layer adds 2 × KV heads × head width elements per token per sequence.

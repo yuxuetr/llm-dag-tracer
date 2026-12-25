@@ -2541,6 +2541,66 @@ def test_cache_storage_requires_independent_geometry(pair):
   assert fields(pair)["cache_storage"]["status"] == "unknown"
 
 
+@pytest.mark.parametrize("history", [4, 5, 6, 13])
+def test_cache_window_uses_source_schedule_per_owner(pair, history):
+  cfg, doc = pair
+  cfg.update(use_sliding_window=True, sliding_window=6, max_window_layers=18)
+  item = doc["components"][0]
+  trace = item["traces"][0]
+  trace["cache_len"] = history
+  trace["inputs"][1]["shape"][1] = history + 1
+  for layer in item["layers"][18:]:
+    layer.update(type="sliding_attention", representative=1)
+  for side, length in (("inputs", history), ("outputs", history + 1)):
+    tensors = trace[side]
+    for p in tensors[-2:]:
+      p["shape"][2] = length
+    tensors.extend(
+      [
+        {**p, "name": p["name"][:-1] + "1", "shape": [1, 8, min(5, length), 128]}
+        for p in tensors[-2:]
+      ]
+    )
+  checks = ("cache_input", "cache_output", "decode_mask", "cache_storage")
+  assert all(fields(pair)[f]["status"] == "match" for f in checks)
+  trace["outputs"][-1]["shape"][2] += 1
+  assert fields(pair)["cache_output"]["status"] == "mismatch"
+  trace["outputs"][-1]["shape"][2] -= 1
+  # A self-consistent wrong label and untrimmed tensors must still fail.
+  for layer in item["layers"][18:]:
+    layer["type"] = "full_attention"
+  for side, length in (("inputs", history), ("outputs", history + 1)):
+    for p in trace[side][-2:]:
+      p["shape"][2] = length
+  assert fields(pair)["cache_input"]["status"] == "mismatch"
+  assert fields(pair)["cache_output"]["status"] == "mismatch"
+
+
+def test_cache_window_respects_disabled_and_default_windows(pair):
+  cfg, doc = pair
+  cfg["sliding_window"] = 5
+  item = doc["components"][0]
+  trace = item["traces"][0]
+  assert fields(pair)["cache_output"]["status"] == "match"
+  for layer in item["layers"]:
+    layer["type"] = "sliding_attention"
+  for side in ("inputs", "outputs"):
+    for tensor in trace[side][-2:]:
+      tensor["shape"][2] = 4
+  assert fields(pair)["cache_input"]["status"] == "mismatch"
+  cfg["model_type"] = "mistral"
+  assert fields(pair)["cache_output"]["status"] == "match"
+  del cfg["sliding_window"]
+  trace["cache_len"] = 4098
+  for side in ("inputs", "outputs"):
+    for tensor in trace[side][-2:]:
+      tensor["shape"][2] = 4095
+  assert fields(pair)["cache_output"]["status"] == "match"
+  cfg["sliding_window"] = 0
+  with pytest.raises(ValueError, match="sliding_window"):
+    fields(pair)
+
+
 def test_cache_port_layout_and_evidence(pair):
   _, doc = pair
   item = doc["components"][0]

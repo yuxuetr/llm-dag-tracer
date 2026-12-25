@@ -873,6 +873,39 @@ def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) ->
   return rows
 
 
+def _attention_schedule(cfg: dict, depth: int) -> tuple[list[str], int | None]:
+  """Resolve effective windows from the installed config class, independent of reported labels."""
+  family = cfg["model_type"]
+  cls = CONFIG_MAPPING[family]
+  if family in ("qwen2", "qwen3", "qwen2_moe", "dots1", "smollm3", "olmo3"):
+    # Only pass keys that select cache geometry. Bound expansion by the actual layer table.
+    keys = (
+      "layer_types",
+      "sliding_window",
+      "use_sliding_window",
+      "max_window_layers",
+      "no_rope_layers",
+      "no_rope_layer_interval",
+    )
+    try:
+      args = {k: cfg[k] for k in keys if k in cfg}
+      args["num_hidden_layers"] = depth
+      effective = cls(**args)
+    except (IndexError, TypeError, ZeroDivisionError) as exc:
+      raise ValueError(f"invalid {family} attention schedule") from exc
+    kinds, window = effective.layer_types, effective.sliding_window
+  else:
+    window = None
+    if family in ("mistral", "mixtral", "starcoder2", "phi3") or (
+      family == "qwen3_moe" and cfg.get("use_sliding_window")
+    ):
+      window = cfg.get("sliding_window", getattr(cls, "sliding_window", None))
+    kinds = ["full_attention" if window is None else "sliding_attention"] * depth
+  if "sliding_attention" in kinds and (type(window) is not int or window < 1):
+    raise ValueError(f"invalid {family} sliding_window")
+  return kinds, window
+
+
 def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path: str) -> list[dict]:
   """Reconstruct the state ports from source dimensions and original layer ownership."""
   family = cfg["model_type"]
@@ -889,6 +922,8 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
   owners = {}
   missing = not layers or folded is None or depth is None
   invalid = bool(layers and depth and len(layers) != depth)
+  schedule, window = _attention_schedule(cfg, len(layers)) if layers and not invalid else ([], None)
+  invalid |= len(schedule) != len(layers)
   for i, layer in enumerate(layers):
     owner = layer.get("representative") if folded else i
     if (
@@ -900,10 +935,10 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
     if owner is None:
       missing = True
       continue
-    kind = layer.get("type")
-    if kind is None:
+    kind = schedule[i] if i < len(schedule) else None
+    if layer.get("type") is None:
       missing = True
-    elif kind not in ("full_attention", "sliding_attention"):
+    elif kind != layer["type"] or kind not in ("full_attention", "sliding_attention"):
       invalid = True
     if owners.setdefault(owner, kind) != kind:
       invalid = True
@@ -917,7 +952,6 @@ def _cache_rows(doc: dict, cfg: dict, dims: dict, item: dict, trace: dict, path:
     ports = []
     for owner, kind in owners.items():
       length = past + step if past is not None else None
-      window = cfg.get("sliding_window")
       if kind == "sliding_attention" and length is not None and window and window > 1:
         length = min(length, window - 1)
       for role in ("key", "value"):

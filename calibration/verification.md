@@ -9876,3 +9876,25 @@ There were 192 cache input, 144 output and 48 storage failures per
 installation. The separate 48 wrong-mask controls remained isolated.
 The combined Qwen3 reference passed 23 independent contradiction
 checks and 21 loss checks including null per-layer increments.
+
+### T453 results
+
+Five new cases exposed self-consistent incorrect layer labels and
+cache lengths on both T452 builds. Both installations now pass 315
+verifier tests, Ruff and focused Pyright. T452's strict replay counts
+are unchanged. Official configs reproduced all 32 reports in the
+eleven window-capable families, including disabled windows.
+
+On each installation, a batch-two Mistral-7B-v0.1 control repeated
+the four T450 histories. Physical lengths before and after were
+4,094 → 4,095, then 4,095 → 4,095 for the other three steps. All
+eight added length errors failed exactly the corresponding cache
+comparison. The mask continued to span the logical history.
+
+A separate synthetic Qwen3-8B schedule assigned the first 18 layers
+full attention and the other 18 a window of six. The official meta
+model agreed with the folded graph at batch two, H=7. The first
+group grew to eight, the second retained five and the unclipped
+rate stayed at 147,456 bytes. Changing the second group to full
+attention and lengthening its tensors passed native validation
+but failed both strict cache port comparisons.

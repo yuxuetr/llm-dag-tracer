@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P197–P199](#p197--verify-causal-prefill) — **0/3 tasks complete** (T448–T450).
+[P197–P199](#p197--verify-causal-prefill) — **1/3 tasks complete** (T448–T450).
 See the [design and acceptance checks](calibration/verification.md#p197p199-causal-text-verification).
 
 [P193–P196](#p193--verify-fixed-speech-encoders) — **4/4 tasks complete** (T444–T447).
@@ -2234,9 +2234,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P197 — Verify causal prefill
 
-**Progress** — **0/1 engine tasks complete** (T448). **P0**
+**Progress** — **1/1 engine tasks complete** (T448). **P0**
 
-- [ ] **T448** *(TODO)* T447. Check prompt tokens, masks and full-sequence logits against the causal text wrapper and selected vocabulary.
+- [x] **T448** *(DONE)* T447. Check prompt tokens, masks and full-sequence logits against the causal text wrapper and selected vocabulary. — Both builds rejected 48 prompt edits and passed 282 verifier tests. [T448](calibration/verification.md#t448-results).
 
 ## P198 — Verify causal decode context
 

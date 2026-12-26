@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **13/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **14/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2726,9 +2726,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P276 — Recheck DeepSeek V4.1 Flash
 
-**Progress** — **0/1 engine tasks complete** (T527). **P1**
+**Progress** — **1/1 engine tasks complete** (T527). **P1**
 
-- [ ] **T527** *(TODO)* T526. Test Engram mapping, DSpark and original parent execution at the pinned revision.
+- [x] **T527** *(DONE)* T526. Test Engram mapping, DSpark and original parent execution at the pinned revision. — Verified 129,280 raw IDs, 99,092 Engram keys, 217 split steps and all five greedy DSpark decisions. Neither build mapped the parent. [T527](calibration/verification.md#t527-results).
 
 ## P277 — Recheck Phi 3.5 MoE
 

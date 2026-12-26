@@ -361,6 +361,95 @@ def test_legacy_decoder_framework_fields(pair, family, options, layer, attention
       check()
 
 
+@pytest.mark.parametrize("family", ["bart", "t5", "t5-gated"])
+@pytest.mark.parametrize("component", ["text_encoder", "decoder"])
+def test_seq2seq_framework_fields(pair, family, component):
+  import torch
+  import transformers as tf
+
+  decoder = component == "decoder"
+  depth = 3 if decoder else 2
+  bart = family == "bart"
+  width = 72 if bart and decoder else 48
+  if bart:
+    cfg = tf.BartConfig(
+      d_model=32,
+      encoder_layers=2,
+      decoder_layers=3,
+      encoder_attention_heads=4,
+      decoder_attention_heads=4,
+      encoder_ffn_dim=48,
+      decoder_ffn_dim=72,
+      vocab_size=64,
+    )
+    per_layer = 2 * 32 * width + 32 + width
+  else:
+    gated = family == "t5-gated"
+    cfg = tf.T5Config(
+      d_model=32,
+      d_ff=width,
+      d_kv=8,
+      num_heads=4,
+      num_layers=2,
+      num_decoder_layers=3,
+      feed_forward_proj="gated-gelu" if gated else "relu",
+      vocab_size=64,
+    )
+    per_layer = (3 if gated else 2) * 32 * width
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item.update(id=component, model_type=cfg.model_type, layers=item["layers"][:depth])
+  if not bart:
+    item["layers"][0]["type"] = "relative_bias_attention"
+  item["parameters"]["breakdown"]["dense_ffn"] = depth * per_layer
+
+  def check():
+    return {r["field"]: r for r in verify.compare_framework_fields(model, doc, component)}
+
+  rows = check()
+  assert rows["layer_types"]["status"] == "match"
+  assert all(rows[field]["status"] == "not_applicable" for field in verify._INACTIVE_EXPERT_FIELDS)
+  item["layers"][-1]["type"] = "sliding_attention"
+  assert check()["layer_types"]["indices"] == [depth - 1]
+  item["layers"][-1]["type"] = "full_attention"
+  tower = model.decoder if decoder else model.encoder
+  layers = tower.layers if bart else tower.block
+  final = layers[-1]
+  attn = final.self_attn if bart else final.layer[0].SelfAttention
+  attn.is_causal = not decoder
+  with pytest.raises(ValueError, match="attention"):
+    check()
+  attn.is_causal = decoder
+  if decoder:
+    cross = final.encoder_attn if bart else final.layer[1].EncDecAttention
+    cross.is_causal = True
+    with pytest.raises(ValueError, match="attention"):
+      check()
+    cross.is_causal = False
+  if not bart:
+    first = layers[0].layer[0].SelfAttention
+    bias = first.relative_attention_bias
+    del first.relative_attention_bias
+    with pytest.raises(ValueError, match="bias"):
+      check()
+    first.relative_attention_bias = bias
+    other = model.encoder if decoder else model.decoder
+    proj = final.layer[-1].DenseReluDense
+    original = proj.wo
+    proj.wo = other.block[0].layer[-1].DenseReluDense.wo
+    with pytest.raises(ValueError, match="shared"):
+      check()
+    proj.wo = original
+    del final.layer[-1].DenseReluDense.wo
+  else:
+    del final.fc2
+  with pytest.raises(ValueError, match="dense"):
+    check()
+
+
 def test_dense_framework_fields_require_positive_ffn_evidence(pair):
   import torch
   import transformers as tf

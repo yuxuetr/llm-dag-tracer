@@ -10369,3 +10369,20 @@ the T460 reports the original scorecard added seven schedules
 independently inactive positions. All 27 edits and 27 omissions gave
 the expected mismatch and unknown outcomes. Removing the 14 new
 family/field groups reproduced the T463 result exactly.
+
+### T465 results
+
+All six controls initially lacked the schedule. Four additional
+cross-tower substitutions passed when the T5 output projection of the
+last FFN was tied to the other tower. The comparison now checks the
+block parameters separately from the legitimately shared token table.
+BART uses distinct encoder and decoder widths. For T5 the first self
+attention owns the relative bias, the later blocks reuse it, and the
+decoder cross-attention has no such table. Tests include asymmetric
+depths, mismatched causal flags and ordinary and gated T5 projections.
+
+Both builds passed 32 focused tests, Ruff and focused Pyright. The
+four original towers contributed 24 layer positions. Both runs
+added four schedule matches and twenty inactive expert fields.
+All 24 edits were rejected and 24 omissions remained unknown. Dropping
+only the twelve added family/field groups reproduced T464 exactly.

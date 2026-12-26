@@ -560,8 +560,8 @@ def add_synthetic_coverage(report, components):
 
   from llm_dag_tracer.verify import _INACTIVE_EXPERT_FIELDS
 
-  dense = 22 if components == 44 else 38
-  schedules = 29 if components == 44 else 45
+  dense = 26 if components == 44 else 38
+  schedules = 33 if components == 44 else 45
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
   gaps["qwen3/layer_types"] = {"graph": schedules}
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):

@@ -617,6 +617,8 @@ _DENSE_PROJECTIONS = {
   "gpt_neo": ("c_fc", "c_proj"),
   "gpt2": ("c_fc", "c_proj"),
   "opt": ("fc1", "fc2"),
+  "bart": ("fc1", "fc2"),
+  "t5": ("wi", "wo"),
   "gptj": ("fc_in", "fc_out"),
   "qwen2_5_vl_text": ("gate_proj", "up_proj", "down_proj"),
   "qwen2_5_omni_text": ("gate_proj", "up_proj", "down_proj"),
@@ -631,6 +633,7 @@ _INACTIVE_EXPERT_FIELDS = (
 
 
 _STACK_ATTRS = {
+  "t5": "block",
   "bloom": "h",
   "falcon": "h",
   "gpt2": "h",
@@ -640,7 +643,7 @@ _STACK_ATTRS = {
 }
 
 
-def _dense_ffn_elements(stack, cfg) -> int:
+def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
   from torch import nn
 
   family = cfg.model_type
@@ -665,12 +668,20 @@ def _dense_ffn_elements(stack, cfg) -> int:
   elif family == "opt":
     biased = cfg.enable_bias
     expected_width = cfg.ffn_dim
+  elif family == "bart":
+    biased = True
+    expected_width = cfg.decoder_ffn_dim if decoder else cfg.encoder_ffn_dim
+  elif family == "t5":
+    biased = False
+    expected_width = cfg.d_ff
+    if cfg.is_gated_act:
+      projections = ("wi_0", "wi_1", "wo")
   elif family in ("gpt_neo", "gptj"):
     inner = cfg.n_inner if family == "gptj" else cfg.intermediate_size
     expected_width = 4 * cfg.hidden_size if inner is None else inner
   else:
     expected_width = cfg.intermediate_size
-  if not layers or len(layers) != cfg.num_hidden_layers:
+  if not layers or len(layers) != depth:
     raise ValueError("incomplete dense stack")
   if any(
     name.rsplit(".", 1)[-1]
@@ -681,14 +692,19 @@ def _dense_ffn_elements(stack, cfg) -> int:
   branch = "feed_forward" if family in ("lfm2", "bamba") else "mlp"
   seen = set()
   for i, layer in enumerate(layers):
-    if family == "opt":
-      if type(layer).__name__ != "OPTDecoderLayer":
-        raise ValueError(f"wrong dense decoder at layer {i}")
+    if family in ("opt", "bart"):
+      if type(layer).__name__ not in ("OPTDecoderLayer", "BartDecoderLayer", "BartEncoderLayer"):
+        raise ValueError(f"wrong dense layer {i}")
       block = layer
+    elif family == "t5":
+      block = getattr(layer.layer[-1], "DenseReluDense", None)
+      expected_class = "T5DenseGatedActDense" if cfg.is_gated_act else "T5DenseActDense"
+      if block is None or type(block).__name__ != expected_class:
+        raise ValueError(f"wrong dense T5 layer {i}")
     else:
       block = getattr(layer, branch, None)
-    if block is None or (block is not layer and not type(block).__name__.endswith("MLP")):
-      raise ValueError(f"missing dense MLP at layer {i}")
+      if block is None or not type(block).__name__.endswith("MLP"):
+        raise ValueError(f"missing dense MLP at layer {i}")
     modules = dict(block.named_children())
     if any(type(modules.get(k)) is not linear for k in projections):
       raise ValueError(f"missing dense projection at layer {i}")
@@ -708,11 +724,10 @@ def _dense_ffn_elements(stack, cfg) -> int:
         shapes[f"{name}.bias"] = (shape[0],)
     params = dict(block.named_parameters(remove_duplicate=False))
     if block is layer:
-      params = {
-        k: v
-        for k, v in params.items()
-        if not k.startswith(("self_attn.", "self_attn_layer_norm.", "final_layer_norm."))
-      }
+      excluded = ("self_attn.", "self_attn_layer_norm.", "final_layer_norm.")
+      if family == "bart" and decoder:
+        excluded += ("encoder_attn.", "encoder_attn_layer_norm.")
+      params = {k: v for k, v in params.items() if not k.startswith(excluded)}
     if {k: tuple(p.shape) for k, p in params.items()} != shapes:
       raise ValueError(f"wrong dense projections at layer {i}")
     if seen.intersection(params.values()) or len(set(params.values())) != len(params):
@@ -728,6 +743,8 @@ _CAUSAL_BLOCKS = {
   "OPTDecoderLayer": ("self_attn", "OPTAttention"),
 }
 _SCHEDULE_FAMILIES = SEPARATE_QKV_FAMILIES | {
+  "bart",
+  "t5",
   "gpt2",
   "gptj",
   "gpt_neox",
@@ -861,6 +878,60 @@ def framework_layer_type(block, i: int) -> str | None:
   return expected
 
 
+def _seq2seq_layer_type(block, i: int, cfg, decoder: bool) -> str:
+  """Distinguish self-attention from cross-attention and the T5 position-bias owner."""
+  if cfg.model_type == "bart":
+    expected = "BartDecoderLayer" if decoder else "BartEncoderLayer"
+    if type(block).__name__ != expected:
+      raise ValueError(f"layer {i}: wrong BART attention tower")
+    attn = block.self_attn
+    cross = getattr(block, "encoder_attn", None)
+    cls = "BartAttention"
+  else:
+    if (
+      type(block).__name__ != "T5Block"
+      or block.is_decoder != decoder
+      or len(block.layer) != 2 + decoder
+    ):
+      raise ValueError(f"layer {i}: wrong T5 attention tower")
+    attn = block.layer[0].SelfAttention
+    cross = getattr(block.layer[1], "EncDecAttention", None)
+    cls = "T5Attention"
+  if (
+    type(attn).__name__ != cls
+    or attn.layer_idx != i
+    or attn.is_decoder != decoder
+    or attn.is_causal != decoder
+    or (cross is not None) != decoder
+    or (
+      cross is not None
+      and (
+        type(cross).__name__ != cls
+        or cross.layer_idx != i
+        or not cross.is_decoder
+        or cross.is_causal
+        or getattr(cross, "has_relative_attention_bias", False)
+        or hasattr(cross, "relative_attention_bias")
+      )
+    )
+  ):
+    raise ValueError(f"layer {i}: inconsistent self or cross attention")
+  if cfg.model_type == "t5":
+    bias = getattr(attn, "relative_attention_bias", None)
+    if (
+      attn.has_relative_attention_bias != (i == 0)
+      or (bias is not None) != (i == 0)
+      or (
+        bias is not None
+        and tuple(bias.weight.shape) != (cfg.relative_attention_num_buckets, cfg.num_heads)
+      )
+    ):
+      raise ValueError(f"layer {i}: invalid T5 relative bias")
+    if i == 0:
+      return "relative_bias_attention"
+  return "full_attention"
+
+
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   """Supplement raw declarations with an independent full Transformers meta backbone."""
   import transformers
@@ -883,6 +954,12 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   if family in ("bart", "t5"):
     if component not in ("text_encoder", "decoder"):
       return []
+    # Token tables can be tied. The audited encoder and decoder blocks own distinct weights.
+    attr = _STACK_ATTRS.get(family, "layers")
+    enc = getattr(stack.encoder, attr)
+    dec = getattr(stack.decoder, attr)
+    if not set(enc.parameters()).isdisjoint(dec.parameters()):
+      raise ValueError("shared encoder and decoder block parameters")
     stack = stack.decoder if component == "decoder" else stack.encoder
     if family == "bart":
       depth = cfg.decoder_layers if component == "decoder" else cfg.encoder_layers
@@ -962,9 +1039,11 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     for field, (value, unit) in expected.items()
   ]
   if family in _DENSE_PROJECTIONS:
+    if type(depth) is not int or depth <= 0:
+      raise ValueError("invalid dense stack depth")
     counts = item.get("parameters", {}).get("breakdown", {})
     required = {
-      "dense_ffn": _dense_ffn_elements(stack, cfg),
+      "dense_ffn": _dense_ffn_elements(stack, cfg, depth, component == "decoder"),
       "router": 0,
       "moe_routed": 0,
       "moe_shared": 0,
@@ -1003,12 +1082,17 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
         else:
           row.update(status=status, reason=reason)
       rows.append(row)
-  if component == "text" and family in _SCHEDULE_FAMILIES:
+  if family in _SCHEDULE_FAMILIES:
     attr = _STACK_ATTRS.get(family, "layers")
     blocks = getattr(stack, attr, ())
     if not depth or len(blocks) != depth:
       raise ValueError("incomplete framework layer schedule")
-    kinds = [framework_layer_type(block, i) for i, block in enumerate(blocks)]
+    kinds = [
+      _seq2seq_layer_type(block, i, cfg, component == "decoder")
+      if family in ("bart", "t5")
+      else framework_layer_type(block, i)
+      for i, block in enumerate(blocks)
+    ]
     origin = f"framework_model:{type(stack).__name__}.{attr}"
     row = _schedule_row(doc, item, f"/components/{index}", None if None in kinds else kinds, origin)
     if None in kinds and row["status"] == "unknown":

@@ -4991,18 +4991,24 @@ def prepare_meta_model(
 
   identity = _embedding_identity(model) if resolved_component in ("text", "decoder") else None
   _cast_floating_params_inplace(model, target_dtype)
-  if (
-    traced_cfg.model_type in DENSE_ROTARY_FAMILIES
-    and (traced_cfg.rope_parameters or {}).get("rope_type") == "longrope"
-  ):
+  if traced_cfg.model_type in DENSE_ROTARY_FAMILIES and (
+    kind := (traced_cfg.rope_parameters or {}).get("rope_type")
+  ) in ("longrope", "dynamic"):
     rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")
-    # The official selector initializes this tensor lazily on the first forward.
-    if not hasattr(rotary, "long_inv_freq"):
-      rotary.register_buffer("long_inv_freq", None, persistent=False)
-  if traced_cfg.model_type == "qwen3" and traced_cfg.rope_parameters["rope_type"] == "dynamic":
-    offset, length = (cache_len, 1) if mode == "decode" else (0, seq_len)
-    rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")
-    warnings.append(_specialize_qwen3_dynamic(rotary, offset, length))
+    limit = traced_cfg.max_position_embeddings
+    if kind == "longrope":
+      limit = traced_cfg.rope_parameters["original_max_position_embeddings"]
+      # The official selector initializes this tensor lazily on the first forward.
+      if not hasattr(rotary, "long_inv_freq"):
+        rotary.register_buffer("long_inv_freq", None, persistent=False)
+    elif traced_cfg.model_type == "qwen3":
+      offset, length = (cache_len, 1) if mode == "decode" else (0, seq_len)
+      warnings.append(_specialize_qwen3_dynamic(rotary, offset, length))
+    if mode == "decode" and cache_len >= limit:
+      warnings.append(
+        f"Direct {kind} decode beyond position limit {limit}. Previously cached keys may use "
+        "a different frequency grid from a full prefix replay."
+      )
   if traced_cfg.model_type == "phimoe" and traced_cfg.rope_parameters["rope_type"] == "longrope":
     offset, length = (cache_len, 1) if mode == "decode" else (0, seq_len)
     rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")

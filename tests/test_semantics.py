@@ -531,6 +531,8 @@ def test_long_context_rotary_paths(kind, total, mode, monkeypatch):
     model = AutoModelForCausalLM.from_config(cfg)
   ir = trace_model(cfg, mode=mode, seq_len=total, cache_len=total - 1, enrich=False)
   assert verify.attention_geometry(model, ir) == "gqa"
+  changed = mode == "decode" and total > 8 and kind in ("dynamic", "longrope")
+  assert any("cached keys" in w for w in ir.trace.warnings) == changed
   if mode == "decode":
     past = {t.name: t.shape for t in ir.inputs}
     assert [past[f"past_key_{i}"][2] for i in (0, 1)] == [3, total - 1]
@@ -576,6 +578,67 @@ def test_long_context_rotary_paths(kind, total, mode, monkeypatch):
   monkeypatch.setattr(cls, "forward", wrong_table)
   with pytest.raises(ValueError, match="rotary inverse frequencies"):
     verify.attention_geometry(model, ir)
+
+
+@pytest.mark.parametrize("past,kv", [(2, 4), (3, 1), (8, 2)])
+def test_retained_kv_must_match_the_live_attention_update(past, kv):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = Qwen3Config(
+    hidden_size=32,
+    head_dim=8,
+    num_attention_heads=4,
+    num_key_value_heads=kv,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    vocab_size=64,
+    use_sliding_window=True,
+    sliding_window=4,
+    layer_types=["sliding_attention", "full_attention"],
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  ir = trace_model(cfg, mode="decode", cache_len=past, batch_size=2, enrich=False)
+  io = {n.label: n for n in ir.nodes if n.kind in ("input", "output")}
+  expected = {4: "mha", 1: "mqa", 2: "gqa"}[kv]
+  assert verify.attention_geometry(model, ir) == expected
+
+  def reject(target, other):
+    saved = parent(ir, target)
+    rewire(ir, target, 0, other)
+    with pytest.raises(ValueError, match="retained"):
+      verify.attention_geometry(model, ir)
+    rewire(ir, target, 0, saved)
+
+  for name, other in (("key", "value"), ("value", "key")):
+    for i in (0, 1):
+      save = io[f"present_{name}_{i}"]
+      reject(save, parent(ir, io[f"present_{other}_{i}"]))
+      edge = next(e for e in ir.edges if e.dst_node == save.id)
+      ir.edges.remove(edge)
+      with pytest.raises(ValueError, match="retained"):
+        verify.attention_geometry(model, ir)
+      ir.edges.append(edge)
+    save = io[f"present_{name}_0"]
+    tail = parent(ir, save)
+    if past < 3:
+      reject(save, parent(ir, io[f"present_{name}_1"]))
+      reject(save, parent(ir, tail))
+    else:
+      reject(save, io[f"past_{name}_0"])
+    tail.attrs["arg_2"] = "-2"
+    with pytest.raises(ValueError, match="retained"):
+      verify.attention_geometry(model, ir)
+    tail.attrs["arg_2"] = "-3"
+    slot = next(t for t in ir.outputs if t.name == save.label)
+    slot.shape[2] += 1
+    with pytest.raises(ValueError, match="retained"):
+      verify.attention_geometry(model, ir)
+    slot.shape[2] -= 1
+  assert verify.attention_geometry(model, ir) == expected
 
 
 @pytest.mark.parametrize("family", ["granite", "olmo", "olmo2", "olmo3", "phi", "starcoder2"])

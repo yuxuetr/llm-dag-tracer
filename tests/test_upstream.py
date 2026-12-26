@@ -1881,6 +1881,82 @@ def test_dynamic_rotary_specialization_is_scoped_to_a_fresh_range():
     assert torch.equal(reused.inv_freq, native.inv_freq) == (cached == max(8, total))
 
 
+@pytest.mark.parametrize("kind", ["default", "yarn", "dynamic", "longrope"])
+@torch.no_grad()
+def test_chunked_prefill_and_retained_decode(kind):
+  from copy import deepcopy
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, PrefillWrapper, _build_decode_cache_plan
+
+  params = {"rope_type": kind, "rope_theta": 10000.0}
+  if kind != "default":
+    params.update(factor=2.0)
+  if kind in ("longrope", "yarn"):
+    params.update(original_max_position_embeddings=8)
+  if kind == "longrope":
+    params.update(short_factor=[1.0] * 8, long_factor=[2.0] * 8)
+  if kind == "yarn":
+    params.update(beta_fast=1.0, beta_slow=0.1)
+  cfg = tf.Qwen3Config(
+    hidden_size=64,
+    head_dim=16,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=128,
+    num_hidden_layers=2,
+    vocab_size=64,
+    max_position_embeddings=8 if kind == "dynamic" else 16,
+    use_sliding_window=True,
+    sliding_window=4,
+    rope_parameters=params,
+    layer_types=["sliding_attention", "full_attention"],
+  )
+  with torch.random.fork_rng(devices=[]):
+    torch.manual_seed(518)
+    model = tf.AutoModelForCausalLM.from_config(cfg, attn_implementation="sdpa").eval()
+    ids = torch.randint(1, 64, (2, 10))
+  replay = deepcopy(model)
+  full = deepcopy(model)
+
+  def states(cache):
+    return [x for layer in cache.layers for x in (layer.keys, layer.values)]
+
+  cache = None
+  chunks = []
+  history = []
+  for start, end in ((0, 2), (2, 5), (5, 7), (7, 8), (8, 9), (9, 10)):
+    prefix, current = ids[:, :end], ids[:, start:end]
+    mask = torch.ones_like(prefix)
+    reference = full(input_ids=prefix, use_cache=True)
+    step = model(input_ids=current, cache=cache, use_cache=True)
+    cache = step.cache
+    chunks.append(step.logits)
+    native = states(cache)
+    assert [t.shape[2] for t in native] == [min(end, 3)] * 2 + [end] * 2
+    if start < 7:
+      torch.testing.assert_close(PrefillWrapper(replay)(prefix, mask), reference.logits)
+      history = [t.clone() for t in native]
+    else:
+      slots, _, _, _ = _build_decode_cache_plan(replay, cfg, 2, 2, start, torch.float32)
+      wrapper = DecodeWrapper(replay, cfg, slots, start)
+      before = [t.clone() for t in history]
+      logits, *updated = wrapper(current, mask, torch.full_like(current, start), *history)
+      torch.testing.assert_close(history, before, rtol=0, atol=0)
+      torch.testing.assert_close(logits, step.logits)
+      torch.testing.assert_close(updated, native)
+      for old, new in zip(history, updated, strict=True):
+        torch.testing.assert_close(new[:, :, :-1], old[:, :, -(new.shape[2] - 1) :], rtol=0, atol=0)
+      history = updated
+    # A full replay rotates old keys again when the frequency grid changes.
+    accumulated = torch.cat(chunks, dim=1)
+    if end > 8 and kind in ("dynamic", "longrope"):
+      assert not torch.allclose(native[2], states(reference.cache)[2])
+      assert not torch.allclose(accumulated, reference.logits)
+    else:
+      torch.testing.assert_close(native, states(reference.cache))
+      torch.testing.assert_close(accumulated, reference.logits)
+
+
 def test_decode_sliding_boundary_matches_official_retained_state():
   from llm_dag_tracer import trace_model
 

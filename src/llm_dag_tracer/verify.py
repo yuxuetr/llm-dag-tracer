@@ -4035,6 +4035,7 @@ def _check_sdpa_sources(
         or attrs.get("enable_gqa", "False") != "False"
       ):
         raise ValueError(f"representative {idx}: wrong SDPA arguments")
+      window = None
       if cfg.model_type == "deepseek_v32":
         _check_indexer(graph, cfg, idx, root, local, shapes, origins, op, paths.nodes)
         if (op.id, 3) not in paths.links:
@@ -4063,6 +4064,12 @@ def _check_sdpa_sources(
           or sources[port] != expected
         ):
           raise ValueError(f"representative {idx}: wrong {role} axes or sources")
+      if (
+        decode
+        and not mla
+        and not paths.retained_kv(graph, op, idx, cfg.num_key_value_heads, window)
+      ):
+        raise ValueError(f"representative {idx}: wrong retained KV update")
     if found != 1:
       raise ValueError(f"representative {idx}: expected one SDPA")
 

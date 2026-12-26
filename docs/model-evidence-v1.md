@@ -1509,6 +1509,16 @@ exports the checker follows the padding lookup and absolute causal
 bounds, including the lower bound for sliding attention. DeepSeek-V3.2
 uses the indexed mask check described above.
 
+For standard KV decode, the same check follows both attention inputs
+back through head repetition. Each returned tensor must come from the
+same concatenation of that layer's history and current token. A full
+layer returns the entire update. A sliding layer returns its last
+`window - 1` positions. [Chunked CPU controls](../calibration/verification.md#t519-results)
+compare the explicit wrapper with the original cache across three
+steps. A direct cached forward can retain keys rotated on an earlier
+grid. Dense dynamic NTK and LongRoPE traces beyond the original
+limit flag that distinction. No prefix reconstruction is implied.
+
 For the Qwen4
 MoE text reference, the separate
 `indexed_attention.check_grouped_prefill(graph, text_config)` check

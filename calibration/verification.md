@@ -13034,3 +13034,70 @@ graphs again, rejecting the same 352 rotary and 44 SDPA changes.
 This adds no new public pins or qualification of Phi-3.5-MoE.
 The T516 suites plus `tests/test_phimoe.py` passed 907 tests per
 installation. Ruff and full Pyright checks passed.
+
+### T519 design
+
+At `a76b1d1` replay T517 in both installations. Select the passing
+decodes with standard key and value ports and a supported
+`attention_geometry` result. For each representative replace
+the incoming edge and source ID of its present key with the
+corresponding value. Round-trip the graph as JSON and restore.
+All 73 edits on 58 pins pass. A two-layer Qwen3 control with
+window four also accepts stale or swapped sources at saturation.
+
+Extend the existing SDPA walk. Require the same ordered KV
+concatenations for attention and storage, before any grouped
+head expansion. Full layers retain the whole update. Sliding
+layers retain the last window minus one positions. Check both
+boundary descriptors and the live edges. Test a missing edge,
+a swapped owner, a stale cache and the wrong tail, including
+before saturation when full and sliding shapes coincide. Leave
+compressed MLA and recurrent state on their own checks.
+
+Run a seeded CPU Qwen3 control with two sequences and mixed
+attention. Compare chunks of two, three and two tokens with
+fresh full forwards. Continue for three tokens with the stock
+cache and the explicit decode wrapper feeding back its own
+outputs. Check every logit, retained tensor and pre-step input.
+Measure full-prefix equivalence separately. With dynamic NTK
+or LongRoPE a new grid can change recomputed earlier keys at
+length nine. Retain direct cached-forward evidence and flag
+the limitation for these decodes. No new public mode or weights.
+
+### T519 results
+
+Each T513 environment now rejects all 73 key-to-value substitutions
+as well as the reverse substitutions, 146 missing edges and 12 changed
+slice bounds. The 58 original decodes include 67 full and six sliding
+representatives. These are 304 separate edits. MHA, MQA and GQA
+controls also reject stale tails and equal-sized cross-layer sources.
+The original diagnostic for a mislabeled input key still fires before
+the retained-output check.
+
+Run `test_chunked_prefill_and_retained_decode` with seed 518, batch
+two and no padding. At lengths 2, 5 and 7, the concatenated chunk
+logits and both layers' states match the full forward in all four
+cases. At lengths 8, 9 and 10 the explicit wrapper matches the native
+continuation at every step, including all four returned tensors.
+The oldest sliding position is evicted. The remaining history is
+bitwise unchanged.
+
+| CPU control | Largest absolute logit difference from full replay at length 9 |
+| --- | ---: |
+| Default | 1.79e-7 |
+| YaRN | 2.68e-7 |
+| Dynamic NTK | 0.00597 |
+| Standard LongRoPE | 0.192 |
+
+The table compares all nine accumulated logits positions on synthetic
+inputs. The last two controls cross the original limit of eight.
+Full replay rotates earlier keys on the new grid. The official direct
+forward retains keys computed on the previous grid. A decode warning
+now reports that distinction. This experiment does not simulate
+higher-level generation policies or quantify pretrained model quality.
+
+Both builds passed 914 cases in the T518 suites, Ruff and Pyright.
+Fresh public batches returned 1 as expected. Both summaries and
+all 69 passing v1 files matched T517 exactly, with 468 existing
+cache edits rejected, six unresolved releases and one access
+exclusion per installation.

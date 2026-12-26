@@ -442,6 +442,68 @@ class _Paths:
       and offset.inputs[0].dtype == "int64"
     )
 
+  def kv_before_repeat(self, attn: OpNode, port: int, kv: int) -> OpNode:
+    """Recover the unexpanded KV heads consumed by this exact SDPA port."""
+    batch, heads, length, width = attn.inputs[port].shape
+    node = self.source(attn, port)
+    if heads == kv:
+      return node
+    expand = self.unary(node, "reshape.default", [batch, heads, length, width])
+    insert = self.unary(expand, "expand.default", [batch, kv, heads // kv, length, width])
+    return self.unary(insert, "unsqueeze.default", 2)
+
+  def retained_kv(
+    self, graph: GraphIR, attn: OpNode, idx: int, kv: int, window: int | None
+  ) -> bool:
+    """Require attention and the next decode to share the exact same ordered KV update."""
+    batch, past = self.trace.batch_size, self.trace.cache_len
+    before = past if window is None else min(past, window - 1)
+    after = past + 1 if window is None else min(past + 1, window - 1)
+    if self.trace.seq_len != 1:
+      return False
+    try:
+      for port, role in ((1, "key"), (2, "value")):
+        width = attn.inputs[port].shape[-1]
+        update = self.kv_before_repeat(attn, port, kv)
+        previous = self.slot("input", f"past_{role}_{idx}")
+        present = self.slot("output", f"present_{role}_{idx}")
+        for slot, boundary, length in (
+          (previous, graph.inputs, before),
+          (present, graph.outputs, after),
+        ):
+          if (
+            len(slot.outputs) != 1
+            or slot.outputs[0].shape != [batch, kv, length, width]
+            or slot.outputs[0].dtype != self.model.dtype
+            or slot.outputs[0].name != slot.label
+            or [t for t in boundary if t.name == slot.label] != slot.outputs
+          ):
+            return False
+        if (
+          update.op != "aten.cat.default"
+          or update.attrs != {"arg_1": "-2"}
+          or len(update.inputs) != 2
+          or len(update.outputs) != 1
+          or update.outputs[0].shape != [batch, kv, before + 1, width]
+          or update.outputs[0].dtype != self.model.dtype
+          or self.source(update) is not previous
+          or update.inputs[1].shape != [batch, kv, 1, width]
+          or update.inputs[1].dtype != self.model.dtype
+          or len(self.parents(update)) != 2
+          or len(present.inputs) != 1
+          or present.inputs[0].shape != present.outputs[0].shape
+          or present.inputs[0].dtype != present.outputs[0].dtype
+        ):
+          return False
+        saved = self.source(present)
+        if window is not None:
+          saved = self.unary(saved, "slice.Tensor", 2, 1 - window, 2**63 - 1)
+        if saved is not update:
+          return False
+    except (KeyError, ValueError):
+      return False
+    return True
+
   def split_half_rotation(self, attn: OpNode, port: int, prefix: str) -> bool:
     """Follow the current Q or K from SDPA back through both terms of rotate_half."""
     n, kv, d = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
@@ -467,10 +529,7 @@ class _Paths:
           return False
         if axes != [batch, n, total, d] or not length <= total <= length + self.trace.cache_len:
           return False
-        if n != kv:
-          expand = self.unary(join, "reshape.default", [batch, n, total, d])
-          insert = self.unary(expand, "expand.default", [batch, kv, n // kv, total, d])
-          join = self.unary(insert, "unsqueeze.default", 2)
+        join = self.kv_before_repeat(attn, port, kv)
         if self.trace.mode == "decode":
           index = prefix.split(".")[-3]
           if (

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **14/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **15/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2732,9 +2732,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P277 — Recheck Phi 3.5 MoE
 
-**Progress** — **0/1 engine tasks complete** (T528). **P1**
+**Progress** — **1/1 engine tasks complete** (T528). **P1**
 
-- [ ] **T528** *(TODO)* T527. Compare the original task class and behavior at positions 4096 and 4097.
+- [x] **T528** *(DONE)* T527. Compare the original task class and behavior at positions 4096 and 4097. — Both 32-layer built-in runs rebuilt at 4,097 but still rotated with short factors. Live limits and buffers are checked. The original task remains unsupported. [T528](calibration/verification.md#t528-results).
 
 ## P278 — Recheck OpenELM
 

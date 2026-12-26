@@ -12441,3 +12441,51 @@ actual VAE outputs at 64 × 32 and 64 × 64. Stale or substituted
 inputs, a skipped decoder and a replacement image all failed.
 The synthetic schedule exercises the indexed scheduler class on
 Diffusers 0.43.0. The release scheduler configuration remains unknown.
+
+### T507 design
+
+At 060be14, with both installations and the T367 Wan 2.1 1.3B
+snapshot, requests for four and eight frames produced one and two
+latent frames in each loader. Diffusers 0.43.0 WanPipeline produced
+two and three instead, decoding five and nine frames. Correct just
+the Wan frame convention and report adjusted lengths to the caller.
+Keep other video families and the default unspecified frame count
+unchanged. Check the values immediately around a compression boundary.
+
+Use the pinned 1.3B and 14B configs, matching VAE files, a rectangular
+grid and a synthetic one-step UniPC exercise. Compare independently
+enumerated time, row and column rotations against the official CPU
+tables. Trace those tables through Q and K to unmasked self-attention
+over all patches at every block. Check the ordered VAE chunks and final
+duration. Reject equal-size swaps, missing rotations, wrong attention
+ports and inconsistent compression. Exclude text encoding, trained
+predictions and release scheduling defaults.
+
+### T507 results
+
+Both builds failed four of seven loader cases before the change.
+Wan now reports adjusted lengths on all three components. On each
+installation, exported six pinned graphs using 64 × 96 pixels and
+eight synthetic text tokens. At 1.3B, requesting four frames gave
+five effective frames and two latent frames. At 14B, eight gave nine
+and three. Transformer and decoder inputs agreed with encoder output
+time in all cases. The 32 encoder channels describe distribution
+parameters for 16 latent channels. Both VAE configs had the same
+[verified digest](../tests/generation_components.py).
+
+The official one-step pipeline used synthetic text features and a
+default UniPC scheduler. The CPU tables agreed with a Cartesian grid
+of 2 or 3 × 4 × 6 patches, with 44, 42 and 42 channels for time,
+height and width. Their meta copies reached Q and K at all 30 or 40
+self-attention blocks. Checked the interleaved rotation terms, all
+three operand sources and unmasked attention. A first version missed
+a Q/K swap before normalization. The updated checks rejected that
+edit and all nine other mutations. The VAE read consecutive latent
+slices and returned an initial frame then four frames per chunk.
+
+Both builds passed 127 component, Diffusers and semantics tests plus
+Ruff and full Pyright. Twelve UniPC NumPy deprecation warnings from
+`scheduling_unipc_multistep.py:453` joined the three audio warnings
+in this explicit run. No warnings were suppressed. This probe covers
+geometry and connectivity, excluding predicted values and release
+scheduler settings.

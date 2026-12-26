@@ -141,6 +141,8 @@ def test_pinned_generation_component(repo, tmp_path):
 
 PIXART = "PixArt-alpha/PixArt-Sigma-XL-2-1024-MS"
 WAN14 = "Wan-AI/Wan2.1-T2V-14B-Diffusers"
+WAN14_REV = "38ec498cb3208fb688890f8cc7e94ede2cbd7f68"
+WAN14_DIGEST = "2992fe554957b20824172ebcb91070286fa4a35d94bd9a1c806cee136539719c"
 AUDIOLDM = "cvssp/audioldm-s-full-v2"
 
 
@@ -155,9 +157,9 @@ AUDIOLDM = "cvssp/audioldm-s-full-v2"
     ),
     (
       WAN14,
-      "38ec498cb3208fb688890f8cc7e94ede2cbd7f68",
-      "b8b28e022329acf975e027579a1d2dc3de44dba28f4c909b98a880fbf5b0de7d",
-      "2992fe554957b20824172ebcb91070286fa4a35d94bd9a1c806cee136539719c",
+      WAN14_REV,
+      PINS[WAN]["files"]["model_index.json"],
+      WAN14_DIGEST,
     ),
     (
       AUDIOLDM,
@@ -317,10 +319,16 @@ def test_flux_text_producers(height, width):
 
 def _generation_files(repo):
   assert HF_HUB_OFFLINE
-  pin = PINS[repo]
-  root = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "snapshots" / pin["revision"]
+  pin = PINS[WAN if repo == WAN14 else repo]
+  revision = WAN14_REV if repo == WAN14 else pin["revision"]
+  digests = pin["files"].copy()
+  if repo in (WAN, WAN14):
+    digests["vae/config.json"] = "f0c1cc1d7decb5badc384f54691746a27a9aeff49f7ebca974e583389342d527"
+  if repo == WAN14:
+    digests["transformer/config.json"] = WAN14_DIGEST
+  root = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
   files = {}
-  for name, digest in pin["files"].items():
+  for name, digest in digests.items():
     raw = (root / name).read_bytes()
     assert hashlib.sha256(raw).hexdigest() == digest, name
     files[name] = json.loads(raw)
@@ -437,3 +445,111 @@ def test_flux_pipeline_mutations(monkeypatch, edit, where):
 
   with pytest.raises(ValueError, match=where):
     flux_pipeline(files, height=64, width=32)
+
+
+@pytest.mark.parametrize(
+  "repo,frames,latent,depth", [(WAN, 4, 2, 30), (WAN, 9, 3, 30), (WAN14, 8, 3, 40)]
+)
+def test_wan_geometry(repo, frames, latent, depth):
+  from llm_dag_tracer.generation import wan_video
+
+  assert wan_video(_generation_files(repo), frames=frames) == {
+    "grid": [latent, 4, 6],
+    "self_attention_layers": depth,
+    "rotary_widths": [44, 42, 42],
+    "decoded_chunks": [1] + [4] * (latent - 1),
+    "video": [1, 4 * (latent - 1) + 1, 3, 64, 96],
+  }
+
+
+@pytest.mark.parametrize(
+  "edit,where",
+  [
+    ("compression", "compression"),
+    ("temporal", "rotary"),
+    ("swap_axes", "rotary"),
+    ("no_rope", "block 29"),
+    ("swap_qk", "block 29"),
+    ("before_norm", "block 29"),
+    ("noisy_v", "block 29"),
+    ("mask", "block 29"),
+    ("chunk", "VAE"),
+    ("order", "VAE"),
+  ],
+)
+def test_wan_geometry_mutations(monkeypatch, edit, where):
+  from diffusers.models.autoencoders.autoencoder_kl_wan import WanDecoder3d
+  from diffusers.models.transformers import transformer_wan as wan
+
+  from llm_dag_tracer.generation import wan_video
+
+  files = _generation_files(WAN)
+  if edit == "compression":
+    files["vae/config.json"]["temperal_downsample"][2] = False
+  elif edit == "before_norm":
+    projections = wan._get_qkv_projections
+    count = 0
+
+    def crossed(attn, hidden_states, context):
+      nonlocal count
+      q, k, v = projections(attn, hidden_states, context)
+      if context is None:
+        count += 1
+        if count == 30:
+          return k, q, v
+      return q, k, v
+
+    monkeypatch.setattr(wan, "_get_qkv_projections", crossed)
+  elif edit in ("temporal", "swap_axes"):
+    forward = wan.WanRotaryPosEmbed.forward
+
+    def rotate(self, hidden_states):
+      cos, sin = forward(self, hidden_states)
+      if edit == "temporal":
+        return cos, sin.roll(24, 1)
+      return torch.cat([cos[..., :44], cos[..., 86:], cos[..., 44:86]], -1), sin
+
+    monkeypatch.setattr(wan.WanRotaryPosEmbed, "forward", rotate)
+  elif edit in ("chunk", "order"):
+    decode = WanDecoder3d.forward
+
+    def replace(self, x, **kwargs):
+      result = decode(self, x, **kwargs)
+      if kwargs.get("first_chunk"):
+        return result
+      return result[:, :, :1] if edit == "chunk" else result.flip(2)
+
+    monkeypatch.setattr(WanDecoder3d, "forward", replace)
+  elif edit == "no_rope":
+    process = wan.WanAttnProcessor.__call__
+    count = 0
+
+    def skip(self, attn, h, context, mask, rope, **kwargs):
+      nonlocal count
+      if context is None:
+        count += 1
+      return process(self, attn, h, context, mask, None if count == 30 else rope, **kwargs)
+
+    monkeypatch.setattr(wan.WanAttnProcessor, "__call__", skip)
+  else:
+    from diffusers.models.attention_dispatch import dispatch_attention_fn as dispatch
+
+    count = 0
+
+    def corrupt(q, k, v, **kwargs):
+      nonlocal count
+      if q.shape[1] == k.shape[1]:
+        count += 1
+        if count == 30:
+          if edit == "swap_qk":
+            q, k = k, q
+          if edit == "noisy_v":
+            v = v.clone()
+          if edit == "mask":
+            kwargs["is_causal"] = True
+      return dispatch(q, k, v, **kwargs)
+
+    monkeypatch.setattr(wan, "dispatch_attention_fn", corrupt)
+
+  with pytest.raises(ValueError, match=where):
+    wan_video(files, frames=9)

@@ -4,6 +4,7 @@ import math
 from typing import Any
 
 import torch
+from torch.overrides import TorchFunctionMode
 from torch.utils._python_dispatch import TorchDispatchMode
 
 
@@ -14,19 +15,28 @@ class _Edges(TorchDispatchMode):
     super().__init__()
     self.record = True
     self.ops = {}
+    self.writes = []
 
   def __torch_dispatch__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
     if self.record:
-      if isinstance(out, torch.Tensor):
+      if func is torch.ops.aten.copy_.default:
+        self.writes.append(args)
+      elif isinstance(out, torch.Tensor):
         self.ops[out] = (func, args, kwargs or {})
       elif func is torch.ops.aten.unbind.int:
         for i, item in enumerate(out):
-          self.ops[item] = (func, (args[0], i), kwargs or {})
+          self.ops[item] = (func, (args[0], *args[1:], i), kwargs or {})
     return out
 
   def source(self, out, op, stage, *tail):
     func, args, kw = self.ops.get(out, (None, (), {}))
+    # Factory outputs may be detached before their first use under no_grad.
+    if func is torch.ops.aten.detach.default and op in (
+      torch.ops.aten.zeros.default,
+      torch.ops.aten.empty_like.default,
+    ):
+      func, args, kw = self.ops.get(args[0], (None, (), {}))
     if (
       func is not op
       or len(args) != 1 + len(tail)
@@ -57,8 +67,6 @@ def _flux_update(edges, scheduler, i, time, result, prediction, sample):
   if len(sigmas) != 2 or sigmas[0] is not times:
     raise ValueError("scheduler sigma source")
   terminal = sigmas[1]
-  if edges.ops.get(terminal, (None,))[0] is aten.detach.default:
-    terminal = edges.source(terminal, aten.detach.default, "scheduler terminal sigma")
   if (
     cpu.is_meta
     or cpu.tolist() != [1.0, 0.375]
@@ -243,4 +251,233 @@ def flux_pipeline(files: dict, *, height: int, width: int) -> dict:
     "packed": list(latent.shape),
     "decoder_input": list(seen[vae].shape),
     "image": list(image.shape),
+  }
+
+
+def _wan_rotation(edges, rotated, projected, tables, writes, stage):
+  """Verify the two interleaved writes for one Q or K rotation."""
+  aten = torch.ops.aten
+  source = edges.source(rotated, aten.empty_like.default, stage)
+  shape = list(rotated.shape)
+  if edges.source(source, aten.view.default, stage, shape) is not projected:
+    raise ValueError(f"{stage} wrong projection")
+  for parity, (dest, term) in enumerate(writes):
+    if edges.source(dest, aten.slice.Tensor, stage, 3, parity, 2**63 - 1, 2) is not rotated:
+      raise ValueError(f"{stage} rotary destination")
+    op, parts, kw = edges.ops.get(term, (None, (), {}))
+    if op is not (aten.sub.Tensor, aten.add.Tensor)[parity] or kw.get("alpha", 1) != 1:
+      raise ValueError(f"{stage} rotary sign")
+    for part, product in enumerate(parts):
+      op, pair, _ = edges.ops.get(product, (None, (), {}))
+      if op is not aten.mul.Tensor:
+        raise ValueError(f"{stage} rotary product")
+      halves = edges.source(pair[0], aten.unbind.int, stage, -1, part)
+      if edges.source(halves, aten.view.default, stage, [*shape[:-1], 64, 2]) is not source:
+        raise ValueError(f"{stage} rotary pairs")
+      trig = parity ^ part
+      if edges.source(pair[1], aten.slice.Tensor, stage, 3, trig, 2**63 - 1, 2) is not tables[trig]:
+        raise ValueError(f"{stage} rotary table")
+
+
+def _wan_attention(model, edges, grid, heads):
+  from diffusers.models.transformers.transformer_wan import WanRotaryPosEmbed
+
+  tokens = math.prod(grid)
+  # Materialize only deterministic position buffers. The official module still runs in forward.
+  rope = model.rope
+  cpu = WanRotaryPosEmbed(128, (1, 2, 2), rope.max_seq_len)
+  rope.freqs_cos, rope.freqs_sin = cpu.freqs_cos, cpu.freqs_sin
+  coordinates = torch.cartesian_prod(*(torch.arange(n) for n in grid))
+  angles = []
+  for axis, width in enumerate((44, 42, 42)):
+    frequency = 10000.0 ** (-torch.arange(0, width, 2, dtype=torch.float64) / width)
+    angles.append(coordinates[:, axis, None] * frequency)
+  phase = torch.cat(angles, dim=1).repeat_interleave(2, dim=1).view(1, tokens, 1, 128)
+  tables = []
+
+  def positions(_, args, out):
+    if tables or args[0].shape != (1, 16, grid[0], 8, 12) or len(out) != 2:
+      raise ValueError("Wan rotary grid")
+    for actual, expected in zip(out, (phase.cos(), phase.sin())):
+      if (
+        actual.is_meta
+        or actual.shape != expected.shape
+        or not torch.allclose(actual.float(), expected.float(), rtol=0, atol=5e-7)
+      ):
+        raise ValueError("Wan rotary coordinates")
+      tables.append(actual.to("meta"))
+    return tuple(tables)
+
+  rope.register_forward_hook(positions)
+  projected = {}
+
+  class Attention(TorchFunctionMode):
+    count = 0
+    active = None
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      kw = kwargs or {}
+      if self.active is not None and func is torch.nn.functional.scaled_dot_product_attention:
+        stage = f"Wan block {self.count}"
+        layer = self.active
+        if (
+          len(edges.writes) != 4
+          or kw.get("attn_mask") is not None
+          or kw.get("is_causal")
+          or kw.get("dropout_p")
+          or kw.get("scale") not in (None, 128**-0.5)
+        ):
+          raise ValueError(f"{stage} global self-attention")
+        shape = [1, tokens, heads, 128]
+        for i, (name, owner) in enumerate(
+          zip(("query", "key", "value"), (layer.norm_q, layer.norm_k, layer.to_v))
+        ):
+          x = edges.source(kw.get(name), torch.ops.aten.permute.default, stage, [0, 2, 1, 3])
+          if list(x.shape) != shape or owner not in projected:
+            raise ValueError(f"{stage} {name} geometry")
+          if i < 2:
+            _wan_rotation(
+              edges, x, projected[owner], tables, edges.writes[2 * i : 2 * i + 2], stage
+            )
+          elif edges.source(x, torch.ops.aten.view.default, stage, shape) is not projected[owner]:
+            raise ValueError(f"{stage} value source")
+        self.count += 1
+      return func(*args, **kw)
+
+  checks = Attention()
+
+  def begin(layer, args):
+    if (
+      checks.count >= len(model.blocks)
+      or layer is not model.blocks[checks.count].attn1
+      or len(tables) != 2
+      or args[3] is None
+      or any(args[3][i] is not tables[i] for i in (0, 1))
+    ):
+      raise ValueError(f"Wan block {checks.count} rotary handoff")
+    checks.active = layer
+    edges.record = True
+    edges.ops.clear()
+    edges.writes.clear()
+    projected.clear()
+    projected[layer] = args[0]
+
+  def projection(module, args, out):
+    layer = checks.active
+    if layer is None or module in projected:
+      raise ValueError(f"Wan block {checks.count} unexpected projection")
+    source = {layer.norm_q: layer.to_q, layer.norm_k: layer.to_k}.get(module, layer)
+    if args[0] is not projected.get(source):
+      raise ValueError(f"Wan block {checks.count} projection source")
+    projected[module] = out
+
+  def end(layer, args, out):
+    if not checks.count or model.blocks[checks.count - 1].attn1 is not layer:
+      raise ValueError(f"Wan block {checks.count} missing self-attention")
+    checks.active = None
+    edges.record = False
+
+  for block in model.blocks:
+    attn = block.attn1
+    attn.register_forward_pre_hook(begin)
+    attn.register_forward_hook(end)
+    for module in (attn.to_q, attn.to_k, attn.to_v, attn.norm_q, attn.norm_k):
+      module.register_forward_hook(projection)
+  return checks
+
+
+@torch.no_grad()
+def wan_video(files: dict, *, frames: int) -> dict:
+  """Run one Wan 2.1 T2V step with synthetic conditioning at 64 × 96 pixels."""
+  from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
+  from diffusers.models.transformers.transformer_wan import WanTransformer3DModel
+  from diffusers.pipelines.wan.pipeline_wan import WanPipeline
+  from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler
+
+  index = files["model_index.json"]
+  cfg = files["transformer/config.json"]
+  vae_cfg = files["vae/config.json"]
+  if (
+    index.get("_class_name") != "WanPipeline"
+    or type(frames) is not int
+    or frames < 1
+    or index.get("scheduler") != ["diffusers", "UniPCMultistepScheduler"]
+    or index.get("transformer") != ["diffusers", "WanTransformer3DModel"]
+    or index.get("vae") != ["diffusers", "AutoencoderKLWan"]
+    or cfg.get("_class_name") != index["transformer"][1]
+    or vae_cfg.get("_class_name") != index["vae"][1]
+    or cfg.get("attention_head_dim") != 128
+    or cfg.get("patch_size") != [1, 2, 2]
+  ):
+    raise ValueError("expected Wan 2.1 T2V geometry")
+  if (
+    vae_cfg.get("temperal_downsample") != [False, True, True]
+    or vae_cfg.get("z_dim") != 16
+    or vae_cfg.get("scale_factor_temporal", 4) != 4
+    or vae_cfg.get("scale_factor_spatial", 8) != 8
+  ):
+    raise ValueError("Wan VAE compression")
+  grid = [frames // 4 + 1, 4, 6]
+  if max(grid) > cfg["rope_max_seq_len"]:
+    raise ValueError("Wan rotary grid too large")
+  with torch.device("meta"):
+    model: Any = WanTransformer3DModel.from_config(cfg)
+    vae: Any = AutoencoderKLWan.from_config(vae_cfg)
+    prompt = torch.empty(1, 8, 4096, dtype=torch.bfloat16)
+  components: dict[str, Any] = {
+    "tokenizer": None,
+    "text_encoder": None,
+    "vae": vae.eval().bfloat16(),
+    "transformer": model.eval().bfloat16(),
+    "scheduler": UniPCMultistepScheduler(),
+  }
+  pipe: Any = WanPipeline(**components)
+  pipe.set_progress_bar_config(disable=True)
+  edges = _Edges()
+  edges.record = False
+  attention = _wan_attention(model, edges, grid, cfg["num_attention_heads"])
+  chunks = []
+  outputs = []
+  sequence = []
+
+  def chunk(_, args, kwargs, out):
+    i = len(chunks)
+    n = 1 if i == 0 else 4
+    x = args[0]
+    if (
+      len(sequence) != 1
+      or len(outputs) != i + 1
+      or outputs[-1] is not out
+      or bool(kwargs.get("first_chunk")) != (i == 0)
+      or out.shape != (1, 3, n, 64, 96)
+      or x.shape != (1, 16, 1, 8, 12)
+      or x.storage_offset() != sequence[0].storage_offset() + i * sequence[0].stride(2)
+      or x.untyped_storage() is not sequence[0].untyped_storage()
+    ):
+      raise ValueError(f"Wan VAE chunk {i}")
+    chunks.append(n)
+
+  vae.post_quant_conv.register_forward_hook(lambda m, args, out: sequence.append(out))
+  vae.decoder.conv_out.register_forward_hook(lambda m, args, out: outputs.append(out))
+  vae.decoder.register_forward_hook(chunk, with_kwargs=True)
+  with edges, attention:
+    video = pipe(
+      prompt_embeds=prompt,
+      height=64,
+      width=96,
+      num_frames=frames,
+      guidance_scale=1.0,
+      num_inference_steps=1,
+      output_type="pt",
+    ).frames
+  if attention.count != cfg["num_layers"]:
+    raise ValueError("incomplete Wan self-attention")
+  if len(chunks) != grid[0] or video.shape != (1, sum(chunks), 3, 64, 96):
+    raise ValueError("Wan VAE duration")
+  return {
+    "grid": grid,
+    "self_attention_layers": attention.count,
+    "rotary_widths": [44, 42, 42],
+    "decoded_chunks": chunks,
+    "video": list(video.shape),
   }

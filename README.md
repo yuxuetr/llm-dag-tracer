@@ -891,6 +891,12 @@ The [FLUX.1-schnell check](calibration/verification.md#t506-results)
 follows CLIP and T5 features through two official pipeline steps,
 latent unpacking and VAE decoding. The scheduler uses explicit synthetic
 sigmas. The probe checks connections and shapes without learned values.
+For [Wan 2.1](calibration/verification.md#t507-results), the loader
+follows the pipeline's frame adjustment. With 4× temporal compression,
+requesting eight frames yields nine output frames and three latent
+frames. The trace warns whenever the request changes. The offline probe
+checks time, row and column rotations across every self-attention block
+and the VAE's first and subsequent chunks.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers

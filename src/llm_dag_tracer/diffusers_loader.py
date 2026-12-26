@@ -1136,6 +1136,11 @@ def _resolve_video_latent_thw(
   return lat_t, lat_h, lat_w
 
 
+def _wan_temporal_scale(config: dict[str, Any]) -> int:
+  flags = config.get("temperal_downsample")
+  return 1 << sum(bool(flag) for flag in flags) if isinstance(flags, (list, tuple)) else 4
+
+
 def _build_video_vae_wrapper(
   model: nn.Module,
   cfg_dict: dict[str, Any],
@@ -1153,8 +1158,7 @@ def _build_video_vae_wrapper(
     s_scale = (
       1 << max(1, len(dim_mult) - 1) if isinstance(dim_mult, (list, tuple)) and dim_mult else 8
     )
-    t_flags = cfg_dict.get("temperal_downsample")
-    t_scale = 1 << sum(1 for x in t_flags if x) if isinstance(t_flags, (list, tuple)) else 4
+    t_scale = _wan_temporal_scale(cfg_dict)
     lat_ch = _int_val(cfg_dict.get("z_dim"), 16)
     in_ch = 3
   elif cls_name == "AutoencoderKLLTXVideo":
@@ -1702,6 +1706,16 @@ def prepare_diffusers_config_dict(
     resolved_dtype=target_dtype,
     folding=folding,
   )
+  warnings = []
+  if (
+    resolved_cls in ("WanTransformer3DModel", "AutoencoderKLWan") and num_frames and num_frames > 0
+  ):
+    # WanPipeline normalizes the request before computing (frames - 1) // scale + 1.
+    scale = _wan_temporal_scale(cfg_dict) if resolved_cls == "AutoencoderKLWan" else 4
+    if scale > 1 and num_frames % scale != 1:
+      effective = num_frames // scale * scale + 1
+      warnings.append(f"Wan adjusted {num_frames} requested frames to {effective}")
+      num_frames = effective
   wrapper, example_inputs, in_names, out_names = _build_diffusers_wrapper_and_inputs(
     model,
     cfg_dict,
@@ -1726,7 +1740,7 @@ def prepare_diffusers_config_dict(
     full_param_count=full_count,
     full_param_bytes=full_bytes,
     estimated_quantized_param_bytes=est_quant,
-    warnings=[],
+    warnings=warnings,
     root_config=None,
     param_breakdown=param_breakdown,
     buffers=compute_buffer_stats(param_targets, folding),

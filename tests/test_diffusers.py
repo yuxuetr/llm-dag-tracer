@@ -430,6 +430,39 @@ def test_local_diffusers_pipeline_dir_text_encoder_and_unet(tmp_path: Path) -> N
     verify.diffusers_inventory(tmp_path, graphs, files)
 
 
+@pytest.mark.parametrize(
+  "requested,effective", [(1, 1), (3, 1), (4, 5), (5, 5), (7, 5), (8, 9), (9, 9)]
+)
+def test_wan_frame_rounding(requested, effective):
+  cfg = {
+    "num_attention_heads": 2,
+    "attention_head_dim": 24,
+    "text_dim": 64,
+    "freq_dim": 32,
+    "ffn_dim": 128,
+    "num_layers": 2,
+    "rope_max_seq_len": 128,
+  }
+  vae = {"base_dim": 16, "num_res_blocks": 1, "temperal_downsample": [False, True, True]}
+  latent = (effective - 1) // 4 + 1
+  for cls, config, role, count in (
+    ("WanTransformer3DModel", cfg, "default", latent),
+    ("AutoencoderKLWan", vae, "encode", effective),
+    ("AutoencoderKLWan", vae, "decode", latent),
+  ):
+    assert role in ("default", "encode", "decode")
+    prepared = prepare_diffusers_config_dict(
+      config, cls_name=cls, num_frames=requested, vae_role=role, height=64, width=96
+    )
+    assert prepared.example_inputs[0].shape[2] == count
+    expected = (
+      []
+      if requested == effective
+      else [f"Wan adjusted {requested} requested frames to {effective}"]
+    )
+    assert prepared.warnings == expected
+
+
 def test_video_diffusion_transformers_and_3d_vaes_with_folding_parity() -> None:
   # Wan 2.1 5D spacetime latent + 3D RoPE + exact folding parity.
   wan_cfg = {

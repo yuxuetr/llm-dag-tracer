@@ -253,14 +253,18 @@ def check_scoring(nodes, score, reduction, cfg):
   return keys
 
 
-def check_key_history(graph, nodes, layer, keys, compact, prefix):
+def _updated_keys(graph, nodes, layer, keys, prefix, group=1):
   """The score and next step must see exactly the same layer's updated keys."""
   inputs = partial(_inputs, nodes)
   states = keys
   if graph.trace.mode == "decode":
-    batch, length, width = compact.outputs[0].shape
+    batch, length, width = graph.trace.batch_size, graph.trace.seq_len, keys.shape[-1]
+    capacity = (graph.trace.cache_len + group - 1) // group
+    growth = (graph.trace.cache_len + length + group - 1) // group - capacity
     padded, rows, slots, states = inputs(keys, "index_put_.default")
-    (past,) = inputs(padded, "pad.default", arg_1=str([0, 0, 0, length]))
+    past = padded
+    if growth:
+      (past,) = inputs(padded, "pad.default", arg_1=str([0, 0, 0, growth]))
     source = nodes.get(past.source_node_id)
     name = f"past_indexer_{layer}"
     if (
@@ -270,14 +274,14 @@ def check_key_history(graph, nodes, layer, keys, compact, prefix):
       or source.outputs != [t for t in graph.inputs if t.name == name]
       or past.source_output_index != 0
       or past.weight_id is not None
-      or past.shape != [batch, graph.trace.cache_len, width]
+      or past.shape != [batch, capacity, width]
       or padded.shape != keys.shape
       or any(t.dtype != keys.dtype for t in (source.outputs[0], past, padded, states))
     ):
       raise ValueError("wrong cache history")
     (batches,) = inputs(rows, "unsqueeze.default", arg_1="1")
     groups, steps = inputs(slots, "add.Tensor")
-    (previous,) = inputs(groups, "floor_divide.default", arg_1="1")
+    (previous,) = inputs(groups, "floor_divide.default", arg_1=str(group))
     if (
       inputs(previous, "slice.Tensor", arg_1="1", arg_2=str(-length - 1), arg_3=str(-length))
       != [prefix]
@@ -309,9 +313,14 @@ def check_key_history(graph, nodes, layer, keys, compact, prefix):
       and inputs(returned, "to.dtype", arg_1="float32") == [keys]
     ):
       raise ValueError("wrong returned keys")
+  return states
+
+
+def check_key_history(graph, nodes, layer, keys, compact, prefix):
+  states = _updated_keys(graph, nodes, layer, keys, prefix)
   if (
     states.source_node_id != compact.id
-    or inputs(states, "scatter_add_.default", arg_1="1") != compact.inputs
+    or _inputs(nodes, states, "scatter_add_.default", arg_1="1") != compact.inputs
   ):
     raise ValueError("wrong compacted keys")
 
@@ -504,24 +513,74 @@ def _group_mean(nodes, keys, compact, group, width):
   (states,) = inputs(all_groups, "unflatten.int", arg_1="1", arg_2=str([-1, group]))
   if states.source_node_id != compact.id or states.source_output_index != 0:
     raise ValueError("wrong grouped keys")
+  for port in (1, 2):
+    (start,) = [
+      n
+      for n in nodes.values()
+      if n.id in live
+      and n.op == "aten.select.int"
+      and n.inputs[0].source_node_id == part.source_node_id
+      and n.inputs[0].source_output_index == port
+    ]
+    if start.attrs != {"arg_1": "2", "arg_2": "0"}:
+      raise ValueError("wrong group-start rotary position")
+  return all_groups
+
+
+def _group_tail(graph, nodes, layer, prefix, blocks, group):
+  """Advance past a completed group only when this row filled its last slot."""
+  inputs = partial(_inputs, nodes)
+  name = f"present_compression_tail_{layer}"
+  (output,) = [n for n in graph.nodes if n.kind == "output" and n.label == name]
+  (tail,) = output.inputs
+  (declared,) = [t for t in graph.outputs if t.name == name]
+  pools, rows, index = inputs(tail, "index.Tensor")
+  (delta,) = inputs(index, "squeeze.dim", arg_1="1")
+  after, before = inputs(delta, "sub.Tensor")
+  (last,) = inputs(after, "floor_divide.default", arg_1=str(group))
+  (first,) = inputs(before, "floor_divide.default", arg_1=str(group))
+  (counts,) = inputs(first, "slice.Tensor", arg_1="1", arg_2="0", arg_3="1")
+  (window,) = inputs(counts, "atleast_2d.default")
+  batch = graph.trace.batch_size
+  if (
+    output.outputs != [declared]
+    or pools != blocks
+    or tail.shape != [batch, group, blocks.shape[-1]]
+    or declared.shape != tail.shape
+    or declared.dtype != tail.dtype
+    or tail.dtype != blocks.dtype
+    or inputs(rows, "arange.default", arg_0=str(batch), device="meta", pin_memory="False")
+    or inputs(last, "slice.Tensor", arg_1="1", arg_2="-1", arg_3=_END) != [counts]
+    or inputs(window, "slice.Tensor", arg_1="1", arg_2="-2", arg_3=_END) != [prefix]
+  ):
+    raise ValueError("wrong returned compression tail")
 
 
 def check_grouped_prefill(graph, config: dict) -> int:
+  if graph.trace.mode != "prefill":
+    raise ValueError("expected grouped prefill")
+  return check_grouped_attention(graph, config)
+
+
+def check_grouped_attention(graph, config: dict) -> int:
   """Check the Qwen4 grouped selector and physical mask against a pinned text config."""
   batch, length = graph.trace.batch_size, graph.trace.seq_len
+  past = graph.trace.cache_len
   group, budget = config.get("indexer_compress_ratio", 0), config.get("indexer_budget", 0)
   heads, width = config.get("indexer_n_heads", 0), config.get("indexer_head_dim", 0)
   dim = config.get("head_dim", 0)
   if (
     graph.model.model_type != "qwen4_moe_text"
-    or graph.trace.mode != "prefill"
-    or graph.trace.cache_len
+    or not (
+      (graph.trace.mode == "prefill" and not past)
+      or (graph.trace.mode == "decode" and past > 0 and length == 1)
+    )
     or config.get("indexer_kv_heads") != 1
     or any(type(v) is not int or v <= 0 for v in (group, budget, heads, width, dim))
     or budget % group
   ):
     raise ValueError("unsupported grouped indexer configuration")
-  groups = (length + group - 1) // group
+  groups = (past + length + group - 1) // group
   nodes = {n.id: n for n in graph.nodes}
   expected = [
     i
@@ -556,9 +615,9 @@ def check_grouped_prefill(graph, config: dict) -> int:
       if "/indexer" in n.namespace and n.op in ("aten.matmul.default", "aten.einsum.default")
     ]
     if (
-      sdpa.attrs.get("scale") != str(dim**-0.5)
+      sdpa.attrs != {"scale": str(dim**-0.5)}
       or len(sdpa.inputs) != 4
-      or sdpa.inputs[3].shape != [batch, 1, length, length]
+      or sdpa.inputs[3].shape != [batch, 1, length, past + length]
       or not mapping.original_layer_indices
       or any(
         n.repeat_count != len(mapping.original_layer_indices)
@@ -577,8 +636,12 @@ def check_grouped_prefill(graph, config: dict) -> int:
     (positive,) = inputs(reduced, "sum.dim_IntList", arg_1="[-2]")
     (dots,) = inputs(positive, "relu.default")
     query, keys = _dot_product(local, dots, product)
-    inputs(keys, "squeeze.dim", arg_1="2")
-    _group_mean(local, keys, compact, group, width)
+    layer = mapping.traced_layer_idx
+    current = _updated_keys(graph, nodes, layer, keys, prefix, group)
+    inputs(current, "squeeze.dim", arg_1="2")
+    blocks = _group_mean(local, current, compact, group, width)
+    if past:
+      _group_tail(graph, nodes, layer, prefix, blocks, group)
     if (
       query.shape != [batch, length, heads, width]
       or keys.shape != [batch, groups, width]

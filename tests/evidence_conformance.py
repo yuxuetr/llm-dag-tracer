@@ -25,7 +25,6 @@ from test_upstream import (
 )
 
 from llm_dag_tracer import trace_components, trace_model
-from llm_dag_tracer.indexed_attention import check_grouped_prefill
 from llm_dag_tracer.schema import GraphIR
 from llm_dag_tracer.verify import (
   _pinned_inventory,
@@ -34,6 +33,7 @@ from llm_dag_tracer.verify import (
   elementwise_flops,
   evaluate,
   operator_work,
+  qwen4_hybrid_paths,
   sdpa_work,
   verify_sources,
 )
@@ -1700,7 +1700,19 @@ def replay(binary: Path, output: Path) -> Counter[str]:
         counts.update(check_operator_work(graph))
         counts.update(check_sdpa(graph))
         if name == "qwen4-35b-a3b":
-          assert check_grouped_prefill(graph, public_config(name)["text_config"]) == 10
+          import torch
+          from transformers import Qwen4MoeConfig, Qwen4MoeForCausalLM, Qwen4MoeTextConfig
+
+          text = Qwen4MoeConfig.from_dict(public_config(name)).text_config
+          assert isinstance(text, Qwen4MoeTextConfig)
+          with torch.device("meta"):
+            model = Qwen4MoeForCausalLM(text)
+          assert qwen4_hybrid_paths(model, graph) == {
+            "indexed_layers": 10,
+            "ple_layers": 1,
+            "expert_layers": 40,
+            "expert_projection_macs": 9_059_696_640,
+          }
         path = Path(temp) / f"graph_ir_{i}.json"
         path.write_text(graph.model_dump_json())
         files.append(path)

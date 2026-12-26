@@ -4075,6 +4075,441 @@ def _check_sdpa_sources(
       raise ValueError(f"representative {idx}: expected one SDPA")
 
 
+def _qwen4_ngram(paths: _Paths, cfg, prefix, mix, size):
+  """Undo one hash chain, checking the shift and multiplier at each position."""
+  unary, source = paths.unary, paths.source
+  history = None
+  for pos in reversed(range(size)):
+    term = mix
+    if pos:
+      if mix.op != "aten.bitwise_xor.Tensor":
+        raise ValueError("PLE hash mixture")
+      mix, term = paths.parents(mix)
+    shifted, coefficient = paths.parents(term)
+    if (
+      term.op != "aten.mul.Tensor"
+      or coefficient.op != "aten.select.int"
+      or coefficient.attrs != {"arg_1": "0", "arg_2": str(pos)}
+      or paths.weights[coefficient.inputs[0].weight_id or ""].fqn != prefix + "layer_multipliers"
+    ):
+      raise ValueError("PLE hash multiplier")
+    if pos:
+      allowed, gather, padding = paths.parents(shifted)
+      tokens, indices = paths.parents(gather)
+      row = unary(indices, "expand.default", [paths.trace.batch_size, -1])
+      shift = unary(unary(row, "unsqueeze.default", 0), "clamp_min.default", 0)
+      if (
+        shifted.op != "aten.where.self"
+        or gather.op != "aten.gather.default"
+        or gather.attrs != {"arg_1": "1"}
+        or padding.attrs.get("arg_2") != str(cfg.eos_token_id)
+        or allowed.op != "aten.__and__.Tensor"
+        or source(allowed).attrs != {"arg_1": str(pos)}
+        or shift.op != "aten.sub.Tensor"
+        or shift.attrs != {"arg_1": str(pos)}
+      ):
+        raise ValueError("PLE token shift")
+    else:
+      tokens = shifted
+    if history is not None and tokens is not history:
+      raise ValueError("PLE mixed token histories")
+    history = tokens
+  return history
+
+
+def _qwen4_ple(paths: _Paths, graph, cfg, i, residual, incoming):
+  """Both PLE branches must use the current lookup and the same residual stream."""
+  source, unary = paths.source, paths.unary
+  prefix = f"model.layers.{i}.ple."
+  batch, length = graph.trace.batch_size, graph.trace.seq_len
+  decode = graph.trace.mode == "decode"
+  context = cfg.ngram_size - 1
+  delay = (cfg.ple_conv_kernel_size - 1) * cfg.ngram_size
+  dtype = graph.model.dtype
+
+  def history(slot, x, width):
+    name = f"conv_{i}_{slot}"
+    old = paths.slot("input", "past_" + name)
+    new = paths.slot("output", "present_" + name)
+    write = source(new)
+    updated = unary(
+      source(write, 1), "slice.Tensor", len(x.outputs[0].shape) - 1, -width, 2**63 - 1
+    )
+    if (
+      old.outputs != [t for t in graph.inputs if t.name == old.label]
+      or new.outputs != [t for t in graph.outputs if t.name == new.label]
+      or write.op != "aten.copy_.default"
+      or source(write) is not old
+      or updated.op != "aten.cat.default"
+      or updated.attrs != {"arg_1": "-1"}
+      or paths.parents(updated) != [old, x]
+    ):
+      raise ValueError(name)
+    return old, updated
+
+  lookup = paths.tables[prefix + "ple_embedding.ngram_embedding.weight"]
+  columns = unary(source(lookup, 1), "slice.Tensor", 1, -length, 2**63 - 1)
+  tokens = paths.slot("input", "input_ids")
+  ids = paths.unique(
+    n
+    for n in paths.nodes.values()
+    if n.namespace.replace("/", ".") == prefix + "ple_embedding" and n.op == "aten.to.dtype"
+  )
+  current = unary(ids, "to.dtype", "int64")
+  mask = None
+  if decode:
+    old, _ = history(2, ids, context)
+    if current is not tokens:
+      raise ValueError("PLE input IDs")
+  else:
+    mask = unary(source(current), "to.dtype", "bool")
+    old = None
+    if (
+      current.op != "aten.where.ScalarOther"
+      or current.attrs != {"arg_2": str(cfg.eos_token_id)}
+      or source(current, 1) is not tokens
+      or paths.slot("input", "attention_mask").id not in paths.ancestors(mask, set())
+    ):
+      raise ValueError("PLE padded input IDs")
+  if (
+    columns.op != "aten.cat.default"
+    or columns.attrs != {"arg_1": "-1"}
+    or len(columns.inputs) != context
+    or lookup.outputs[0].shape
+    != [
+      batch,
+      length,
+      context * cfg.heads_per_ngram,
+      cfg.ple_embed_dim // (context * cfg.heads_per_ngram),
+    ]
+  ):
+    raise ValueError("PLE lookup")
+  for j, block in enumerate(paths.parents(columns)):
+    remainder, offset = paths.parents(block)
+    mixed, sizes = paths.parents(remainder)
+    if not paths.unit_add(block) or remainder.op != "aten.remainder.Tensor":
+      raise ValueError("PLE n-gram hash")
+    for view, name in ((sizes, "vocab_sizes"), (offset, "offsets")):
+      part = unary(view, "view.default", [1, 1, -1])
+      heads = cfg.heads_per_ngram
+      if (
+        part.op != "aten.slice.Tensor"
+        or part.attrs != {"arg_1": "0", "arg_2": str(j * heads), "arg_3": str((j + 1) * heads)}
+        or paths.weights[part.inputs[0].weight_id or ""].fqn
+        != prefix + "ple_embedding.ngram_heads_" + name
+      ):
+        raise ValueError("PLE n-gram head ownership")
+    mix = unary(mixed, "unsqueeze.default", -1)
+    history_node = _qwen4_ngram(paths, cfg, prefix + "ple_embedding.", mix, j + 2)
+    if (
+      history_node is None
+      or history_node.op != "aten.cat.default"
+      or history_node.attrs != {"arg_1": "-1"}
+    ):
+      raise ValueError("PLE history order")
+    prev, now = paths.parents(history_node)
+    if (
+      now is not ids
+      or (decode and prev is not old)
+      or (
+        not decode
+        and (
+          prev.op != "aten.new_full.default"
+          or prev.attrs.get("arg_2") != str(cfg.eos_token_id)
+          or prev.outputs[0].shape != [batch, context]
+        )
+      )
+    ):
+      raise ValueError("PLE token history")
+
+  key, value = (paths.by_weight[prefix + role + "_proj.weight"] for role in ("key", "value"))
+  flattened = source(key)
+  cast = unary(flattened, "flatten.using_ints", -2)
+  if (
+    cast.op != "aten.to.dtype_layout"
+    or source(cast) is not lookup
+    or source(value) is not flattened
+  ):
+    raise ValueError("PLE key and value")
+  output = source(residual, 1)
+  if output.op == "aten.to.dtype":
+    output = unary(output, "to.dtype", dtype)
+  if not paths.unit_add(output):
+    raise ValueError("PLE addition")
+  direct, short = paths.parents(output)
+  cropped = unary(short, "transpose.int", 1, 2)
+  if decode:
+    cropped = unary(cropped, "slice.Tensor", 2, -length, 2**63 - 1)
+  active = unary(cropped, "to.dtype", dtype)
+  conv = unary(
+    unary(active, "silu.default"), "slice.Tensor", 2, 0, length + (delay if decode else 0)
+  )
+  signal = unary(source(conv), "to.dtype", dtype)
+  weight = unary(source(conv, 1), "unsqueeze.default", 1)
+  if (
+    conv.op != "aten.conv1d.default"
+    or conv.attrs
+    != {
+      "arg_3": "[1]",
+      "arg_4": str([delay]),
+      "arg_5": str([cfg.ngram_size]),
+      "arg_6": str(cfg.hidden_size * cfg.hc_count),
+    }
+    or weight is not paths.by_weight[prefix + "conv1d.weight"]
+    or weight.op != "aten.squeeze.dim"
+    or weight.attrs != {"arg_1": "1"}
+  ):
+    raise ValueError("PLE depthwise convolution")
+  if decode:
+    x = source(signal, 1)
+    if history(1, x, delay)[1] is not signal:
+      raise ValueError("PLE convolution history")
+    signal = x
+  normalized = unary(signal, "transpose.int", 1, 2)
+  if not decode:
+
+    def unmask(node):
+      product = unary(node, "to.dtype", dtype)
+      if (
+        product.op != "aten.mul.Tensor"
+        or unary(source(product, 1), "unsqueeze.default", 2) is not mask
+      ):
+        raise ValueError("PLE padding mask")
+      return source(product)
+
+    direct, normalized = unmask(direct), unmask(normalized)
+  product = unary(direct, "flatten.using_ints", -2)
+  gate, projected = paths.parents(product)
+  signed = unary(gate, "sigmoid.default")
+  root, sign = paths.parents(signed)
+  magnitude = unary(unary(root, "sqrt.default"), "clamp_min.default", 1e-6)
+  scale = unary(sign, "sign.default")
+  total = unary(scale, "div.Tensor", math.sqrt(cfg.hidden_size))
+  dot = unary(total, "sum.dim_IntList", [-1], True)
+  if (
+    product.op != "aten.mul.Tensor"
+    or signed.op != "aten.mul.Tensor"
+    or dot.op != "aten.mul.Tensor"
+    or unary(magnitude, "abs.default") is not scale
+    or unary(projected, "unsqueeze.default", -2) is not value
+  ):
+    raise ValueError("PLE signed gate")
+  for role, norm, origin in (
+    ("key", source(dot), key),
+    ("query", source(dot, 1), incoming),
+    ("conv", normalized, product),
+  ):
+    data = source(norm) if norm.op == "aten.type_as.default" else norm
+    live = paths.ancestors(data, {key.id, incoming.id, product.id})
+    if origin.id not in live or paths.by_weight[prefix + "norm_" + role + ".weight"].id not in live:
+      raise ValueError("PLE " + role + " normalization")
+
+
+def _qwen4_experts(paths: _Paths, cfg, prefix, mixed, result, local) -> int:
+  source, unary = paths.source, paths.unary
+  mlp = prefix + "mlp."
+  shared = mlp + "shared_expert."
+  gate = paths.by_weight[mlp + "shared_expert_gate.weight"]
+  tokens = source(gate)
+  shape = [paths.trace.batch_size, paths.trace.seq_len, cfg.hidden_size]
+  merge = unary(result, "reshape.default", shape)
+  routed, gated = paths.parents(merge)
+  total = unary(unary(routed, "to.dtype", paths.model.dtype), "to.dtype", paths.model.dtype)
+  if (
+    not paths.unit_add(merge)
+    or gated.op != "aten.mul.Tensor"
+    or unary(source(gated), "sigmoid.default") is not gate
+    or source(gated, 1) is not paths.by_weight[shared + "down_proj.weight"]
+    or not paths.swiglu(shared, dense=True)
+    or unary(tokens, "view.default", [-1, cfg.hidden_size]) is not mixed
+    or any(
+      source(paths.by_weight[shared + role + "_proj.weight"]) is not tokens
+      for role in ("gate", "up")
+    )
+    or unary(source(paths.by_weight[mlp + "gate.weight"]), "reshape.default", [-1, cfg.hidden_size])
+    is not tokens
+    or total.op != "aten.sum.dim_IntList"
+    or not paths.routing(mlp, total, cfg)
+  ):
+    raise ValueError("expert routing or shared gate")
+  # Count only the two packed products and the three shared projections.
+  rows = shape[0] * shape[1]
+  routed_macs = rows * cfg.num_experts_per_tok * cfg.hidden_size * cfg.moe_intermediate_size
+  shared_macs = rows * cfg.hidden_size * cfg.shared_expert_intermediate_size
+  products = [
+    n for n in local if n.op == "aten.bmm.default" and n.namespace.endswith("/mlp/experts")
+  ]
+  if (
+    len(products) != 2
+    or any(n.flops != 2 * routed_macs * factor for n, factor in zip(products, (2, 1)))
+    or any(
+      paths.by_weight[shared + role + "_proj.weight"].flops != 2 * shared_macs
+      for role in ("gate", "up", "down")
+    )
+  ):
+    raise ValueError("expert projection work")
+  return 3 * (routed_macs + shared_macs)
+
+
+def _qwen4_injection(paths: _Paths, cfg, prefix, residual):
+  """Follow both the mixed inputs and the injection weights back to the same streams."""
+  source, unary = paths.source, paths.unary
+  incoming, update = paths.parents(residual)
+  product = unary(update, "flatten.using_ints", -2)
+  branch, weights = paths.parents(product)
+  result = unary(branch, "unsqueeze.default", -2)
+  scaled = unary(weights, "unsqueeze.default", -1)
+  sigmoid = unary(scaled, "mul.Tensor", 2)
+  projection = unary(unary(sigmoid, "sigmoid.default"), "div.Tensor", cfg.hc_count)
+  normalized = source(projection)
+  down, up = (
+    paths.by_weight[prefix + "input_mix_weight_" + role + ".weight"] for role in ("down", "up")
+  )
+  mean = paths.unique(
+    n
+    for n in paths.nodes.values()
+    if n.namespace.replace("/", ".") == prefix.rstrip(".") and n.op == "aten.mean.dim"
+  )
+  mixture = unary(mean, "mean.dim", [-2])
+  gate, states = paths.parents(mixture)
+  dims = [cfg.hc_count, cfg.hidden_size]
+  data = source(normalized) if normalized.op == "aten.type_as.default" else normalized
+  origins = paths.ancestors(data, {incoming.id})
+  if (
+    not paths.unit_add(residual)
+    or product.op != "aten.mul.Tensor"
+    or residual.id not in paths.logits_path
+    or projection is not paths.by_weight[prefix + "block_inject_weight.weight"]
+    or mixture.op != "aten.mul.Tensor"
+    or unary(states, "unflatten.int", -1, dims) is not normalized
+    or unary(unary(gate, "unflatten.int", -1, dims), "sigmoid.default") is not up
+    or unary(unary(source(up), "silu.default"), "div.Tensor", cfg.hc_count) is not down
+    or source(down) is not normalized
+    or incoming.id not in origins
+    or paths.by_weight[prefix + "hc_norm.weight"].id not in origins
+  ):
+    raise ValueError(prefix + "stream ownership")
+  return mean, result
+
+
+def qwen4_hybrid_paths(model, graph: GraphIR) -> dict[str, int]:
+  """Check the Qwen4 text selector, lexical injection and expert projections on one trace."""
+  cfg = model.config
+  if cfg.model_type != "qwen4_moe_text" or type(model).__name__ != "Qwen4MoeForCausalLM":
+    raise ValueError("expected the original Qwen4 text model")
+  stage = "layer inventory"
+  try:
+    layout = layer_structure(model, graph)
+    _qwen4_expert_inventory(model.model, cfg, layout["layers"])
+    owners = []
+    for index, block in enumerate(model.model.layers):
+      stage = f"layer {index}"
+      indexed = cfg.layer_types[index] == "indexed_attention"
+      attn = block.self_attn if indexed else block.linear_attn
+      if indexed:
+        # 5.26 selects groups inline. Newer builds use a selector module.
+        indexer = attn.indexer
+        selector = getattr(indexer, "selector", indexer)
+        if (
+          indexer.layer_idx != index
+          or indexer.compress_ratio != cfg.indexer_compress_ratio
+          or selector.compress_ratio != cfg.indexer_compress_ratio
+          or selector.token_budget != cfg.indexer_budget
+          or selector.index_head_dim != cfg.indexer_head_dim
+          or indexer.index_n_heads != cfg.indexer_n_heads
+          or indexer.index_kv_heads != cfg.indexer_kv_heads
+        ):
+          raise ValueError("indexer settings")
+      if block.ple is not None:
+        owners.append(index + 1)
+        if block.ple.layer_idx != index or block.ple.ple_embedding.layer_idx != index:
+          raise ValueError("PLE owner")
+      if (
+        block.layer_type != cfg.layer_types[index]
+        or attn.layer_idx != index
+        or block.mlp.gate.top_k != cfg.num_experts_per_tok
+        or block.mlp.gate.norm_topk_prob != cfg.norm_topk_prob
+      ):
+        raise ValueError("attention or router settings")
+    if owners != cfg.ple_layer_ids:
+      raise ValueError("PLE schedule")
+    stage = "grouped attention"
+    paths = _Paths(graph)
+    if paths.broken or len(paths.nodes) != len(graph.nodes):
+      raise ValueError("incomplete operator edges")
+    count = indexed_attention.check_grouped_attention(graph, cfg.to_dict())
+    state = paths.unique(
+      n for n in graph.nodes if n.namespace == "model" and n.op == "aten.repeat.default"
+    )
+    if (
+      paths.unary(state, "repeat.default", [1, 1, cfg.hc_count])
+      is not paths.tables["model.embed_tokens.weight"]
+    ):
+      raise ValueError("initial streams")
+    work = 0
+    for mapping in sorted(graph.layer_folding.mappings, key=lambda m: m.traced_layer_idx):
+      i = mapping.traced_layer_idx
+      stage = f"representative {i}"
+      scope = f"model/layers.{i}"
+      prefix = scope.replace("/", ".") + "."
+      local = [
+        n for n in graph.nodes if n.namespace == scope or n.namespace.startswith(scope + "/")
+      ]
+      if any(n.repeat_count != mapping.repeat_count for n in local):
+        raise ValueError("repetition")
+      joins = [n for n in local if n.namespace == scope and paths.unit_add(n)]
+      if mapping.original_layer_indices[0] + 1 in owners:
+        lexical = joins.pop(0)
+        if paths.source(lexical) is not state:
+          raise ValueError("PLE residual")
+        _qwen4_ple(paths, graph, cfg, i, lexical, state)
+        state = lexical
+      attention, mlp = joins
+      if paths.source(attention) is not state or paths.source(mlp) is not attention:
+        raise ValueError("residual chain")
+      mixed, output = _qwen4_injection(paths, cfg, prefix + "attn_hyper_connection.", attention)
+      if cfg.layer_types[mapping.original_layer_indices[0]] == "indexed_attention":
+        key = prefix + "self_attn."
+        (sdpa,) = [n for n in local if n.op == "aten.scaled_dot_product_attention.default"]
+        qk = paths.by_weight[key + "indexer.index_qk_proj.weight"]
+        (split,) = [
+          n for n in local if n.op == "aten.split_with_sizes.default" and paths.parents(n) == [qk]
+        ]
+        width = cfg.indexer_head_dim
+        if split.attrs != {"arg_1": str([cfg.indexer_n_heads * width, width]), "arg_2": "-1"}:
+          raise ValueError("indexer query/key split")
+        (score,) = [
+          n
+          for n in local
+          if "/indexer" in n.namespace and n.op in ("aten.matmul.default", "aten.einsum.default")
+        ]
+        if (
+          output is not paths.by_weight[key + "o_proj.weight"]
+          or sdpa.id not in paths.ancestors(output, {mixed.id})
+          or any(
+            paths.source(paths.by_weight[key + name + ".weight"]) is not mixed
+            for name in ("q_proj", "k_proj", "v_proj", "indexer.index_qk_proj")
+          )
+          or [paths.ports(n, split) for n in paths.parents(score)] != [{0}, {1}]
+        ):
+          raise ValueError("indexed attention inputs")
+      elif output is not paths.by_weight[
+        prefix + "linear_attn.out_proj.weight"
+      ] or mixed.id not in paths.ancestors(output, {mixed.id}):
+        raise ValueError("linear attention inputs")
+      mixed, result = _qwen4_injection(paths, cfg, prefix + "mlp_hyper_connection.", mlp)
+      work += mapping.repeat_count * _qwen4_experts(paths, cfg, prefix, mixed, result, local)
+      state = mlp
+    return {
+      "indexed_layers": count,
+      "ple_layers": len(owners),
+      "expert_layers": layout["layers"],
+      "expert_projection_macs": work,
+    }
+  except (ValueError, AttributeError, KeyError, IndexError, TypeError) as exc:
+    raise ValueError(f"Qwen4 {stage}: {exc}") from exc
+
+
 def qwen3_moe_inventory(model) -> dict[str, list]:
   """Reverse the official stacked expert layout for a full-depth Qwen3 MoE meta model."""
   from transformers import Qwen3MoeForCausalLM

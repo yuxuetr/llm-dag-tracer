@@ -2214,6 +2214,7 @@ class _Paths:
       "qwen2_moe",
       "qwen3_moe",
       "qwen3_next",
+      "qwen4_moe_text",
       "mixtral",
       "olmoe",
     ):
@@ -2607,6 +2608,7 @@ class _Paths:
             "qwen2_moe",
             "qwen3_moe",
             "qwen3_next",
+            "qwen4_moe_text",
           )
         ) and not self.packed_experts(router, top, selected, values, cfg):
           return False

@@ -911,6 +911,12 @@ def test_qwen4_grouped_decode(history, before, after):
     text = tf.Qwen4MoeConfig.from_dict(cfg).text_config
     assert isinstance(text, tf.Qwen4MoeTextConfig)
     model = tf.Qwen4MoeForCausalLM(text)
+  assert verify.qwen4_hybrid_paths(model, graph) == {
+    "indexed_layers": 10,
+    "ple_layers": 1,
+    "expert_layers": 40,
+    "expert_projection_macs": 40 * 2 * 3 * 2048 * 512 * 9,
+  }
   assert check_cache_step(model, graph) == {
     "layers": 40,
     "fixed_state_bytes": 65_048_592,
@@ -989,6 +995,103 @@ def test_qwen4_grouped_decode(history, before, after):
     ports["past_conv_1_2"].dtype = "bfloat16"
     with pytest.raises(ValueError, match="past_conv_1_2"):
       check_cache_step(model, graph)
+
+
+@pytest.mark.parametrize("history", [0, 12, 13])
+def test_qwen4_hybrid_paths(history, monkeypatch):
+  from test_semantics import find, parent, rewire
+
+  from llm_dag_tracer import trace_model, verify
+
+  raw = public_config("qwen4-35b-a3b")
+  graph = trace_model(
+    raw,
+    component="text",
+    mode="decode" if history else "prefill",
+    batch_size=1,
+    seq_len=1 if history else 8,
+    cache_len=history,
+    enrich=False,
+  )
+  with torch.device("meta"):
+    text = tf.Qwen4MoeConfig.from_dict(raw).text_config
+    assert isinstance(text, tf.Qwen4MoeTextConfig)
+    model = tf.Qwen4MoeForCausalLM(text)
+
+  def check():
+    return verify.qwen4_hybrid_paths(model, graph)
+
+  expected = {
+    "indexed_layers": 10,
+    "ple_layers": 1,
+    "expert_layers": 40,
+    "expert_projection_macs": 40 * (1 if history else 8) * 3 * 2048 * 512 * 9,
+  }
+  assert check() == expected
+
+  def op(scope, name):
+    return next(n for n in graph.nodes if n.namespace.endswith(scope) and n.op == "aten." + name)
+
+  def reject(node, key, wrong):
+    with monkeypatch.context() as patch:
+      patch.setattr(node, key, wrong)
+      with pytest.raises(ValueError, match="Qwen4"):
+        check()
+
+  def swap(node, port, replacement):
+    original = parent(graph, node, port)
+    index = node.inputs[port].source_output_index
+    rewire(graph, node, port, replacement)
+    with pytest.raises(ValueError, match="Qwen4"):
+      check()
+    rewire(graph, node, port, original, index)
+
+  reject(model.get_submodule("model.layers.39.mlp.gate"), "top_k", 2)
+  indexer = model.get_submodule("model.layers.39.self_attn.indexer")
+  reject(indexer, "layer_idx", 3)
+  reject(getattr(indexer, "selector", indexer), "token_budget", 4)
+  reject(model.config, "ple_layer_ids", [])
+  reject(op("/ple", "sigmoid.default"), "op", "aten.neg.default")
+  reject(op("/ple", "conv1d.default"), "attrs", {})
+  reject(op("/ple/ple_embedding", "remainder.Tensor"), "op", "aten.mul.Tensor")
+  reject(op("/mlp/shared_expert/act_fn", "silu.default"), "op", "aten.neg.default")
+  reject(op("/mlp/experts", "bmm.default"), "flops", 0)
+  reject(op("/mlp/experts", "bmm.default"), "repeat_count", 1)
+  reject(op("/indexer", "select.int"), "attrs", {"arg_1": "2", "arg_2": "1"})
+  for i in range(3):
+    reject(op(f"layers.{i}/mlp/gate", "topk.default"), "attrs", {"arg_1": "2"})
+  # These all have the right shape and dtype, including the stale outputs below.
+  other = parent(graph, find(graph, "layers.0.mlp.shared_expert_gate.weight"))
+  swap(find(graph, "layers.1.mlp.shared_expert_gate.weight"), 0, other)
+  swap(find(graph, "layers.2.mlp.shared_expert.gate_proj.weight"), 0, other)
+  swap(find(graph, "layers.1.ple.value_proj.weight"), 0, find(graph, "model.embed_tokens.weight"))
+  swap(
+    find(graph, "indexer.index_qk_proj.weight"), 0, op("layers.0/mlp_hyper_connection", "mean.dim")
+  )
+  swap(op("layers.2/mlp", "add.Tensor"), 0, parent(graph, op("layers.1/mlp", "add.Tensor")))
+  bigram, trigram = [
+    n
+    for n in graph.nodes
+    if n.namespace.endswith("/ple_embedding") and n.op == "aten.remainder.Tensor"
+  ]
+  swap(trigram, 0, parent(graph, bigram))
+  reject(
+    op("/indexer", "split_with_sizes.default"), "attrs", {"arg_1": "[128, 512]", "arg_2": "-1"}
+  )
+  reject(op("/ple", "squeeze.dim"), "attrs", {"arg_1": "0"})
+  edge = next(e for e in graph.edges if e.dst_node == op("/ple", "sigmoid.default").id)
+  reject(graph, "edges", [e for e in graph.edges if e is not edge])
+  if history:
+    ports = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+    for name in ("conv_1_1", "conv_1_2", "compression_tail_2", "indexer_2"):
+      if history == 12 and name == "indexer_2":
+        swap(ports["present_" + name], 0, parent(graph, op("/indexer", "index_put_.default")))
+      else:
+        swap(ports["present_" + name], 0, ports["past_" + name])
+    reject(op("/indexer", "index_put_.default"), "attrs", {"arg_3": "True"})
+    reject(op("/indexer", "sub.Tensor"), "op", "aten.add.Tensor")
+    reject(graph, "outputs", [t for t in graph.outputs if t.name != "present_conv_1_2"])
+  assert check() == expected
 
 
 def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:

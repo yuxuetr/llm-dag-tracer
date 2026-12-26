@@ -737,6 +737,13 @@ once from the inclusive count to keep the vocabulary and the PLE projections.
 | Top-8 including token embeddings, excluding PLE tables | 3,831,985,280 |
 | Top-8 excluding the entire embedding bucket | 3,323,425,920 |
 
+For prefill and single-token decode,
+[`verify.qwen4_hybrid_paths`](calibration/verification.md#t521-results)
+checks which layers own the grouped selector, PLE lookup, histories
+and expert projections. The pinned text model executes 1,132,462,080
+expert projection MACs per token across 40 layers. This excludes
+router and shared gate projections.
+
 ### Encoder and decoder parameter totals
 
 For BART, T5, mT5, UMT5 and LongT5 backbones and conditional generation models, read

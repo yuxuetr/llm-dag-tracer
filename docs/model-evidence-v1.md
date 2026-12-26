@@ -1527,13 +1527,23 @@ steps. A direct cached forward can retain keys rotated on an earlier
 grid. Dense dynamic NTK and LongRoPE traces beyond the original
 limit flag that distinction. No prefix reconstruction is implied.
 
-For the Qwen4
-MoE text reference, the separate
-`indexed_attention.check_grouped_prefill(graph, text_config)` check
-returns the number of covered indexed layers. It validates the compressed
-key mean, head reduction, group limits, physical positions and unfinished
-tail in the prefill mask. The reference uses one KV index head and a
-dynamic binary mask. This does not score the entire hybrid stack or decode.
+For [Qwen4-35B-A3B text](../calibration/verification.md#t521-results),
+pass the original full-depth `Qwen4MoeForCausalLM` on meta and one
+BF16 graph to `verify.qwen4_hybrid_paths(model, graph)`. It checks
+the layer mapping, live expert banks and gated shared branch, PLE
+lookup and convolution, and grouped attention. The selector uses
+one KV index head and a dynamic binary mask. On single-token decode,
+the new group and the returned keys must come from the same write.
+The check also follows the unfinished group and both PLE histories
+to their output ports.
+
+The returned layer counts overlap. The indexed and PLE layers also
+run experts. `expert_projection_macs` counts routed and shared FFN
+matrix products over all tokens and original layers, excluding router,
+shared gate and elementwise operations. Actual selections depend on
+inputs and weights. The narrower `indexed_attention.check_grouped_prefill`
+still accepts a graph and raw text config and returns only the number
+of covered indexed layers. Neither check scores the vision parent.
 
 For hybrid decoders, run `verify.layer_structure(model, graph)` and
 `verify.attention_geometry(model, graph)` together. The latter checks

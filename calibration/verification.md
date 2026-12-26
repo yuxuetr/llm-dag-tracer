@@ -13169,3 +13169,73 @@ In each build the Rust CLI exported and validated both independent
 vision graphs. Python matched the two corrected types with no field
 mismatches. The verification and upstream suites passed 594 cases
 per build. Ruff and full Pyright checks passed.
+
+### T521 design
+
+At `d09278c` both T513 installations still return ten from
+`check_grouped_prefill` after changing the MoE top-k to two and
+the PLE sigmoid to negation. This is the expected scope of that
+selector check. The [T458](#t458-results) decode control proves
+ancestry but cannot distinguish the returned tail from the old tail
+by ancestry alone.
+
+Add a joint text check against the original Qwen4-35B-A3B causal
+meta model. Reuse `layer_structure`, the indexed selector and the
+packed expert checks. Require the actual layer schedule, one-based
+PLE IDs and valid edges. Follow the live residual injections into
+logits. Bind the lookup, gate, dilated convolution and both updated
+histories to their own layer. Require the router, selected banks,
+shared SwiGLU and sigmoid gate to consume the same mixed streams.
+
+For history H, batch B and group size G, check B independent writes
+at floor(valid history / G) in ceil((H + 1) / G) slots. The score
+and returned cache must use the same write. Select the tail at the
+difference of the two complete-group counts. At H = 11, 12 and 13
+the physical capacity changes 3→3, 3→4 and 4→4. Exercise both batch
+one and two. Reject individual source swaps, stale outputs, altered
+operations, wrong repetition and missing evidence. Retain the narrow
+prefill interface. No new protocol fields, claims about the actual
+expert IDs, hash values, or conditional-generation parent.
+
+### T521 results
+
+In both T513 environments, construct `Qwen4MoeForCausalLM` on meta
+from the text config of the [T458 pin](#t458-results). Pass that
+model before casting and each BF16 operator graph to
+`verify.qwen4_hybrid_paths`. The original 40 blocks match the three
+folded representatives. Ten indexed blocks use four query heads
+and one compressed key head. The second block alone owns the PLE
+table, two prior token IDs and nine prior convolution positions.
+
+The unfolded batch-one traces agree with the folded counts. The two
+versions place the selector budget on different modules and implement
+the score product with matmul and einsum respectively.
+
+| Mode | 5.26.0 nodes | 5.28.0.dev0 nodes | Expert projection MACs |
+| --- | ---: | ---: | ---: |
+| Eight-token prefill | 31,483 | 31,544 | 9,059,696,640 |
+| One token after 12 | 9,583 | 9,634 | 1,132,462,080 |
+
+Each token uses 40 × 3 × 2,048 × (8 × 512 + 512) projection MACs.
+Compare the two packed BMM and three shared linear operation costs
+with twice their respective MAC counts. Exclude router, shared gate,
+PLE projections and all elementwise work. This is a structural count.
+The actual selected expert IDs and hash values remain unknown.
+
+For batch two, replay histories 1, 3, 4, 11, 12, 13, 14, 2,047,
+2,048 and 2,049. The last three retain a top-k of 512 even as
+physical capacity grows. For prefill and decode independently,
+change each original router's top-k, each indexer's layer index
+and the PLE history owner one at a time. Each build rejected all
+102 changes. On the unfolded decode graph, substitute layer 35
+for layer 39 at the mask, compression tail, returned keys, shared
+gate input and index projection input. Each build rejected all
+five substitutions. Clean graphs passed again after restoration.
+
+Run `pytest -q tests/test_upstream.py -k qwen4` to include the
+same-shape bigram for trigram substitution that initially escaped
+both checks, stale writes, altered arithmetic and missing edges.
+Both installations passed 883 tests across the upstream, semantics,
+verification and generative cohort suites. Ruff and full Pyright
+checks passed. The Rust CLI conformance replay reproduced all 32
+reference reports byte for byte and the T513 totals per build.

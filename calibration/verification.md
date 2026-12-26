@@ -10551,3 +10551,77 @@ groups. Removing the full alias observation gave unknown. An unrelated
 token-table alias was allowed. Five more expert fields passed the
 inactive, substitution and omission checks. Both scorecards matched
 T468 after excluding these five groups.
+
+### T470 omission control
+
+At `ed197e6`, remove `/components/0/architecture` and its evidence
+pointers from the T466 Qwen3-8B and Mamba-130m reports. This is the
+same omission accepted by [the batch conformance case](../tests/evidence_conformance.py).
+Both supplemental comparisons raised `KeyError`. The T470 omission
+check must also cover a missing architecture object. Keep applicable
+architecture comparisons unknown and preserve the separate layer
+schedule. Individual omitted expert keys within a present architecture
+still require the inventory checks above.
+
+### T470 results
+
+The [two T466 environments](#t466-results) used the same pinned snapshots
+and offline caches on 2026-12-26. Repeat the [field commands](#t466-results)
+after the [offline replay](#t455-results). Each installation had the
+following outcomes for the same 98 components and 17 fields.
+
+| Field outcomes | T466 | T470 |
+| --- | ---: | ---: |
+| Matching declarations | 1,063 | 1,063 |
+| Additional framework matches | 131 | 131 |
+| Independently inactive | 324 | 392 |
+| Zero inventories without full structural evidence | 69 | 29 |
+| Missing declarations without supplemental evidence | 73 | 45 |
+| Schedules without a supported selector | 6 | 6 |
+| Total | 1,666 | 1,666 |
+
+The 68 additions comprise 40 expert fields and 28 head or RoPE fields.
+This leaves 80 unscored positions. Coverage including inapplicable
+positions rose from 1,518/1,666 (91.12%) to 1,586/1,666 (95.20%).
+The number of matches remains 1,194. The six Mamba context limits
+and RWKV's activation remain open. The 29 zero inventories include
+25 positions across five text encoders, one in GraniteMoEHybrid and
+three in Nemotron-H.
+
+Removing the 41 new family/field groups across both batches reproduced
+both T466 scorecards exactly. On the fresh reports, each of the 68
+injected values mismatched and removing its positive inventory made
+the result unknown. Decrementing any of 123 new counters failed the
+gate. Additional checks on the eight full meta references and reports
+gave the following results on each installation.
+
+- Change each state owner index to the next index modulo depth.
+  All 384 changes failed at the original layer.
+- Increment each required role count, then remove it, then mark its
+  evidence as conflicting, restoring the original between trials.
+  All 46 triples returned mismatch, unknown and conflict respectively.
+- Remove each Zamba alias in turn. All 117 changes failed.
+- Omit the architecture and its evidence. All 68 new positions became
+  unknown while independent schedules stayed unchanged. The Rust
+  validator accepted these eight reports and Qwen3-8B with and without
+  the block, and rejected all nine with dangling evidence pointers.
+
+The reference replay reproduced all 32 reports. Public batches exited
+1 with 15/19 and 54/56 strict passes. The same [six releases](#t459-results)
+failed both modes, with the same difference in rejection stage for
+Unlimited-SVG and DeepSeek-OCR. Llama-3.1-8B-Instruct remains a separate
+access exclusion. The 69 passing reports and [179-path operator census](#t460-results)
+matched T466 byte for byte. Both runs rejected all 468 cache changes
+and retained all 332 conditional arithmetic gaps. No weight values or
+remote code were used. The public protocol and downstream consumer
+were unchanged.
+
+The full `python tests/check_warnings.py -q -rs` run started at
+`ed197e6` and passed 1,663 tests in each environment. The 19 reviewed
+warnings reproduced T466 after sorting tensor attribute names. Both
+new omission cases first raised `KeyError`. After the fix, the same
+warning gate on `tests/test_verify.py tests/test_generative_cohort.py`
+passed all 532 tests including these two, with no warnings. Replaying
+the final scorecards on fresh reports gave identical JSON to the
+pre-fix T470 run. Ruff check and format passed. Both Pyright runs
+reported zero diagnostics across 62 files.

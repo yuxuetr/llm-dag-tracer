@@ -389,7 +389,7 @@ report leaves the comparison unknown. Settings describe configuration.
 Which frequencies contribute to a forward must be tested separately,
 as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
-For the [supplemental field audit](../calibration/verification.md#t466-results),
+For the [supplemental field audit](../calibration/verification.md#t470-results),
 call `compare_framework_fields(model, doc, component)` from the same module.
 Build an independent, full-depth Transformers meta backbone from the paired
 original config in the recorded Transformers version. Pass both towers for
@@ -400,6 +400,8 @@ mode. ALiBi leaves the rotary base unscored. An unsupported field has no
 row. A missing observation for a supported field is unknown. An inconsistent
 reference or version raises `ValueError`. Keep these comparisons separate
 from the raw declaration score and the portable strict check.
+Omitting the entire architecture leaves its fields unknown, including
+otherwise inapplicable ones. Layer labels are checked separately.
 
 On [supported text backbones](../calibration/verification.md#t456-results),
 the supplemental `layer_types` row reads every original block, including
@@ -437,6 +439,24 @@ The [dense projection checks](../calibration/verification.md#t464-results)
 account for the input-first weight axes in GPT-2 Conv1D. OPT and BART
 own their two FFN projections directly on each layer. T5 supports
 both one and two input projections, according to the gating setting.
+
+For [Mamba and Falcon-Mamba](../calibration/verification.md#t467-results)
+and [RWKV](../calibration/verification.md#t468-results), the full
+recurrent structure can establish that the five expert fields, query
+and KV head counts, head dimension and RoPE base are inapplicable.
+The comparison checks original layer indices, state and projection
+shapes, parameter ownership and the reported counts for recurrent,
+FFN, normalization and expert roles. RWKV has a separate channel mixer.
+The Mamba families have no separate FFN. These checks leave context
+limits to independent declarations. In particular, neither the state
+size nor the convolution width supplies a token limit.
+
+For [Zamba](../calibration/verification.md#t469-results), the hybrid
+positions reuse one transformer. The five expert fields require
+a verified unique FFN total, distinct bridges and zero expert counts.
+When several layers share the transformer, the reported alias groups
+must agree with the full backbone. Removing the alias evidence leaves
+the comparison unknown. The attention fields remain applicable.
 
 For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
 the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
@@ -1442,7 +1462,7 @@ are matched declarations per component out of the 17 in the declaration
 matrix. “Routing” covers expert count and top-k. “Rotary” covers the base
 and scaling. A gap can reflect an inapplicable mechanism or a missing
 declaration. These figures apply to the pinned fixtures only. The
-[supplemental framework audit](../calibration/verification.md#t466-results)
+[supplemental framework audit](../calibration/verification.md#t470-results)
 scores additional positions separately from this declaration matrix.
 
 | Fixtures | Matches | Fields without an independent match |

@@ -877,6 +877,34 @@ def test_specific_width_state_overrides_inherited_source(pair, state):
   assert "field:hidden_size" in verify.evaluate(result, strict=True)["failures"]
 
 
+@pytest.mark.parametrize("name,count", [("mamba-130m-hf", 9), ("qwen3-8b", 5)])
+def test_framework_missing_architecture_preserves_schedule(pair, name, count):
+  import torch
+  import transformers as tf
+  from test_upstream import public_config
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  cfg = public_config(name)
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(CONFIG_MAPPING[cfg["model_type"]].from_dict(cfg))
+  item = doc["components"][0]
+  if name == "mamba-130m-hf":
+    item.update(model_type="mamba", layers=item["layers"][:24])
+    for layer in item["layers"]:
+      layer["type"] = "linear_attention"
+    item["parameters"]["breakdown"].update(attention_or_ssm=90_501_120, dense_ffn=0, norm=19_200)
+  del item["architecture"]
+  doc["evidence"] = {
+    k: v for k, v in doc["evidence"].items() if not k.startswith("/components/0/architecture")
+  }
+  rows = {r["field"]: r for r in verify.compare_framework_fields(model, doc, "text")}
+  assert rows.pop("layer_types")["status"] == "match"
+  assert len(rows) == count
+  assert all(r["status"] == "unknown" and r["observed"] is None for r in rows.values())
+
+
 def test_missing_architecture_preserves_independent_declarations(pair):
   cfg, doc = pair
   del doc["components"][0]["architecture"]

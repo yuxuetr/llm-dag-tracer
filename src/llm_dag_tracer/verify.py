@@ -1273,8 +1273,9 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
           != aliases
         ):
           status, reason = "mismatch", "wrong_zamba_aliases"
+    architecture = item.get("architecture", {})
     for field in inactive:
-      value = item["architecture"].get(field)
+      value = architecture.get(field)
       unit = _DECLARATIONS.get(field, ("channels",))[0]
       if field == "rope_theta":
         unit = "base"
@@ -1290,7 +1291,9 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
         unit,
       )
       if row["status"] not in ("conflict", "unsupported"):
-        if value is not None:
+        if not architecture:
+          row.update(status="unknown", reason="missing_observation")
+        elif value is not None:
           reason_key = "expert" if field in _INACTIVE_EXPERT_FIELDS else "attention"
           row.update(status="mismatch", reason=f"unexpected_{reason_key}_field")
         else:

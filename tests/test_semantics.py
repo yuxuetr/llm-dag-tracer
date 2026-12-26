@@ -75,7 +75,6 @@ def test_selective_state_paths(family, granularity, fold):
   )
   assert check_paths(graph)["selective_state"] == "match"
   assert_renumbering_preserves_paths(graph)
-  assert check_paths(trace_model(cfg, enrich=False))["selective_state"] == "unsupported"
   owner = 0 if fold else 1
   prefix = f"backbone/layers.{owner}/mixer"
   local = [n for n in graph.nodes if n.namespace == prefix]
@@ -123,6 +122,63 @@ def test_selective_state_paths(family, granularity, fold):
   assert check_paths(graph)["selective_state"] == "match"
   graph.nodes.remove(state)
   assert check_paths(graph)["selective_state"] == "unsupported"
+
+
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+@pytest.mark.parametrize("granularity,fold", [("module", True), ("aten", False)])
+def test_selective_prefill_follows_the_ordered_scan(family, granularity, fold):
+  from transformers import AutoConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = AutoConfig.for_model(
+    family, hidden_size=32, num_hidden_layers=2, state_size=8, conv_kernel=4, vocab_size=128
+  )
+  g = trace_model(
+    cfg, seq_len=5, batch_size=2, granularity=granularity, fold_layers=fold, enrich=False
+  )
+  path = "selective_state"
+  assert check_paths(g)[path] == "match"
+  assert_renumbering_preserves_paths(g)
+  prefix = f"backbone/layers.{0 if fold else 1}/mixer"
+  local = [n for n in g.nodes if n.namespace == prefix]
+  stack = next(n for n in local if n.op == "aten.stack.default")
+  reads = [parent(g, parent(g, stack, i)) for i in range(5)]
+  updates = [parent(g, parent(g, n)) for n in reads]
+  initial = parent(g, parent(g, updates[0]), 1)
+  reject_rewire(g, path, stack, 1, parent(g, stack, 0))
+  reject_rewire(g, path, parent(g, updates[3]), 1, parent(g, reads[0]))
+  reject_rewire(g, path, reads[2], 0, parent(g, reads[1]))
+  reject_rewire(g, path, updates[2], 1, parent(g, updates[1], 1))
+  conv = next(n for n in local if n.op == "aten.conv1d.default")
+  split = next(n for n in local if n.op == "aten.split_with_sizes.default")
+  reject_rewire(g, path, parent(g, conv), 0, parent(g, parent(g, conv)), 1)
+  b, c = [n for n in local if n.op == "aten.tensor_split.indices" and n.attrs["arg_2"] == "1"]
+  assert c.inputs[0].source_output_index is not None
+  reject_rewire(g, path, b, 0, parent(g, c), c.inputs[0].source_output_index)
+  if not fold:
+    previous = next(n for n in g.nodes if n.op == stack.op)
+    reject_rewire(g, path, stack, 2, parent(g, previous, 2))
+  for node, key, value in (
+    (initial, "op", "aten.ones.default"),
+    (conv, "attrs", {**conv.attrs, "arg_4": "[0]"}),
+    (split, "attrs", {**split.attrs, "arg_1": "[8, 8, 2]"}),
+    (b, "attrs", {"arg_1": "[3]", "arg_2": "1"}),
+    (parent(g, parent(g, reads[4], 1)), "attrs", {"arg_1": "1", "arg_2": "0"}),
+    (parent(g, parent(g, updates[1])), "attrs", {"arg_1": "2", "arg_2": "0"}),
+    (updates[2], "op", "aten.sub.Tensor"),
+    (reads[1], "op", "aten.mul.Tensor"),
+    (next(n for n in local if n.op == "aten.softplus.default"), "op", "aten.relu.default"),
+    (next(n for n in reversed(local) if n.op == "aten.silu.default"), "op", "aten.relu.default"),
+    (g.trace, "seq_len", 4),
+  ):
+    original = getattr(node, key)
+    setattr(node, key, value)
+    assert check_paths(g)[path] == "mismatch", node
+    setattr(node, key, original)
+  assert check_paths(g)[path] == "match"
+  stack.op = "opaque_scan"
+  assert check_paths(g)[path] == "unsupported"
 
 
 @pytest.mark.parametrize("granularity,fold", [("module", True), ("aten", False)])

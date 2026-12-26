@@ -489,6 +489,197 @@ class _Paths:
       return None
     return join, last
 
+  def selective_prefill(self, i: int, batch: int, length: int) -> bool | None:
+    """Follow the explicit zero-state scan from its ordered reads to the mixer inputs."""
+    prefix = f"backbone.layers.{i}.mixer."
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
+    stacks = [n for n in local if n.op == "aten.stack.default"]
+    if len(stacks) != 1:
+      return None
+    stack = stacks[0]
+    src = self.source
+
+    def one(node, name, *args, index=0):
+      if (
+        node.op != "aten." + name
+        or len(node.inputs) != 1
+        or node.inputs[0].source_output_index != index
+        or node.attrs != {f"arg_{j}": str(v) for j, v in enumerate(args, 1)}
+      ):
+        raise ValueError(node.id)
+      return src(node)
+
+    def pair(node, name):
+      if node.op != "aten." + name or node.attrs or len(node.inputs) != 2:
+        raise ValueError(node.id)
+      if any(t.source_output_index != 0 for t in node.inputs):
+        raise ValueError(node.id)
+      return src(node), src(node, 1)
+
+    def transpose(node):
+      return one(node, "transpose.int", 1, 2)
+
+    def weight(name):
+      return self.by_weight[prefix + name]
+
+    try:
+      project, x, out = (weight(k + "_proj.weight") for k in ("in", "x", "out"))
+      if any(n.op not in ("nn.Linear", "aten.linear.default") for n in (project, x, out)):
+        return None
+      width, size = weight("A_log").inputs[0].shape
+      dtype = project.outputs[0].dtype
+      if (
+        length < 1
+        or any(n.id in self.broken for n in local)
+        or stack.attrs != {"arg_1": "-1"}
+        or len(stack.inputs) != length
+        or stack.outputs[0].shape != [batch, width, length]
+        or out.id not in self.logits_path
+      ):
+        return False
+      start = (
+        self.by_weight[f"backbone.layers.{i - 1}.mixer.out_proj.weight"]
+        if i
+        else self.slot("input", "input_ids")
+      )
+      if start.id not in self.ancestors(project, {start.id}):
+        return False
+      _, padding = pair(one(src(project), "to.dtype", dtype), "mul.Tensor")
+      mask_input = self.slot("input", "attention_mask")
+      if one(padding, "unsqueeze.default", 2) is not mask_input:
+        return False
+
+      # The recurrence carries FP32 state. A lower-precision cast belongs only to the read.
+      previous = scan_inputs = None
+      for j in range(length):
+        read = one(src(stack, j), "select.int", 2, 0)
+        cast, column = pair(read, "matmul.default")
+        update = one(cast, "to.dtype", dtype)
+        retained, added = pair(update, "add.Tensor")
+        decay, prior = pair(retained, "mul.Tensor")
+        factors = (
+          one(decay, "select.int", 2, j),
+          one(added, "select.int", 2, j),
+          one(one(column, "unsqueeze.default", -1), "select.int", 1, j),
+        )
+        if previous is None:
+          scan_inputs = factors
+          if (
+            prior.op != "aten.zeros.default"
+            or prior.inputs
+            or prior.attrs.get("arg_0") != str([batch, width, size])
+            or prior.attrs.get("dtype") != dtype
+          ):
+            return False
+        elif prior is not previous or factors != scan_inputs:
+          return False
+        if update.outputs[0].shape != [batch, width, size] or update.outputs[0].dtype != "float32":
+          return False
+        previous = cast if dtype == "float32" else update
+
+      if scan_inputs is None:
+        return False
+      a, drive, c = scan_inputs
+      coefficient, step = pair(one(a, "exp.default"), "mul.Tensor")
+      rate = one(one(coefficient, "unsqueeze.default", 2), "unsqueeze.default", 0)
+      log = one(one(rate, "neg.default"), "exp.default")
+      if self.family == "mamba":
+        log = one(log, "to.dtype", "float32")
+      dt = one(step, "unsqueeze.default", 3)
+      times, bias = pair(one(dt, "softplus.default"), "add.Tensor")
+      if (
+        log is not weight("A_log")
+        or any(
+          weight(w).op != "aten.to.dtype" or weight(w).attrs != {"arg_1": "float32"}
+          for w in ("A_log", "D", "dt_proj.bias")
+        )
+        or one(times, "tensor_split.indices", [length], 2) is not weight("dt_proj.weight")
+        or one(one(bias, "unsqueeze.default", 1), "to.dtype", dtype) is not weight("dt_proj.bias")
+      ):
+        return False
+      scaled, signal = pair(drive, "mul.Tensor")
+      step, b = pair(scaled, "mul.Tensor")
+      if one(step, "unsqueeze.default", 3) is not dt:
+        return False
+      b = one(one(b, "to.dtype", "float32"), "unsqueeze.default", 1)
+      signal = one(one(signal, "to.dtype", "float32"), "unsqueeze.default", 3)
+      split = self.unique(n for n in local if n.op == "aten.split_with_sizes.default")
+      projection = weight("dt_proj.weight")
+      widths = [projection.inputs[0].shape[1], size, size]
+      if (
+        projection.op != "aten.matmul.default"
+        or one(split, "split_with_sizes.default", widths, -1) is not x
+        or [t.shape for t in split.outputs] != [[batch, length, w] for w in widths]
+      ):
+        return False
+      # Falcon normalizes the three split outputs separately before the scan.
+      dt_view = src(projection, 1)
+      for port, view in enumerate((dt_view, transpose(transpose(b)), transpose(transpose(c)))):
+        index = 0 if self.family == "falcon_mamba" else port
+        branch = (
+          one(view, "tensor_split.indices", [length], 1, index=index) if port else transpose(view)
+        )
+        if self.family == "falcon_mamba":
+          # The locked export uses type_as, the source export casts by dtype.
+          if branch.op == "aten.type_as.default":
+            if len(branch.inputs) != 2 or self.ports(branch, split) != {port}:
+              return False
+            normalized = src(branch)
+          else:
+            normalized = one(branch, "to.dtype", dtype)
+          value, inv = pair(normalized, "mul.Tensor")
+          variance = one(inv, "rsqrt.default")
+          if (
+            one(value, "to.dtype", "float32", index=port) is not split
+            or (
+              len(branch.inputs) == 2
+              and src(branch, 1) is not (value if dtype == "float32" else split)
+            )
+            or variance.op != "aten.add.Tensor"
+            or one(one(src(variance), "mean.dim", [-1], True), "pow.Tensor_Scalar", 2) is not value
+          ):
+            return False
+        elif branch is not split:
+          return False
+
+      # Both the D skip and input term must use this same masked causal convolution.
+      features = transpose(one(signal, "tensor_split.indices", [length], 2))
+      masked, mask = pair(one(features, "to.dtype", dtype), "mul.Tensor")
+      if src(x) is not features or one(mask, "unsqueeze.default", 2) is not mask_input:
+        return False
+      sliced = one(one(transpose(masked), "to.dtype", dtype), "silu.default")
+      conv = one(sliced, "slice.Tensor", 2, 0, length)
+      kernel = weight("conv1d.weight")
+      chunk = one(src(conv), "to.dtype", dtype)
+      if (
+        conv.op != "aten.conv1d.default"
+        or kernel.op != "aten.squeeze.dim"
+        or kernel.attrs != {"arg_1": "1"}
+        or (len(conv.inputs) == 3 and weight("conv1d.bias") is not conv)
+        or conv.attrs
+        != {
+          "arg_3": "[1]",
+          "arg_4": str([kernel.inputs[0].shape[-1] - 1]),
+          "arg_5": "[1]",
+          "arg_6": str(width),
+        }
+        or one(src(conv, 1), "unsqueeze.default", 1) is not kernel
+        or transpose(one(chunk, "chunk.default", 2, 1)) is not project
+      ):
+        return False
+      joined = transpose(one(src(out), "to.dtype", dtype))
+      summed, gate = pair(one(joined, "cat.default", 2), "mul.Tensor")
+      reads, skip = pair(summed, "add.Tensor")
+      hidden, scale = pair(skip, "mul.Tensor")
+      return (
+        reads is stack
+        and hidden is signal
+        and one(one(scale, "unsqueeze.default", 2), "unsqueeze.default", 0) is weight("D")
+        and one(one(gate, "silu.default"), "tensor_split.indices", [length], 2, index=1) is chunk
+      )
+    except (IndexError, KeyError, ValueError):
+      return False
+
   def selective_state(self, i: int) -> bool | None:
     """Check the explicit single-token Mamba update and both cache writes."""
     prefix = f"backbone.layers.{i}.mixer."
@@ -1869,8 +2060,10 @@ def check_paths(
     "action_prediction": _status([paths.action_prediction(graph)]),
     "selective_state": _status(
       paths.selective_state(i)
+      if graph.trace.mode == "decode"
+      else paths.selective_prefill(i, graph.trace.batch_size, graph.trace.seq_len)
       for i in range(paths.depth)
-      if family in ("mamba", "falcon_mamba") and graph.trace.mode == "decode"
+      if family in ("mamba", "falcon_mamba") and graph.trace.mode in ("prefill", "decode")
     ),
     "grouped_state": _status(
       paths.grouped_state(m.traced_layer_idx)

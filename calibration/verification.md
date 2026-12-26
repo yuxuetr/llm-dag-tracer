@@ -10728,3 +10728,31 @@ all 179 original path results. Each passed 48 semantic tests and 199
 OpenELM, DeepSeek-OCR and xLSTM tests, Ruff and focused Pyright. These
 are checks of selected dependencies. Shape agreement across a general
 edge does not independently establish the producer equation.
+
+### T474 results
+
+All four new module/folded and ATen/unfolded prefill tests were
+unsupported before the change. An additional split-width edit initially
+passed. The check now follows the live selective scan through each
+ordered update and read, including the two masks, depthwise causal
+convolution, split ports, skip, gate and output. The FP32 state carries
+across positions. A BF16 read cast cannot replace that state. The locked
+Falcon-Mamba RMS normalization uses `type_as`, whereas the source
+checkout casts directly to the input dtype. Both require distinct
+origins for time, B and C.
+
+In both environments, replay T473's 179 graphs without extra arguments.
+Only the five Mamba and one Falcon-Mamba prefill results changed, all
+from unsupported to match. On each eight-token path change every
+`select.int` index in turn to the next index modulo eight. All 192
+edits mismatched. Replace each mixer stack, matrix product, exponential,
+addition, product, Softplus, SiLU, convolution and reciprocal square
+root individually with negation. There were 249 mismatches and six
+unsupported scans after removing the stack. The remaining five
+exponentials lie outside the logits ancestry, one on each Mamba graph.
+They make no contribution to the verified path. The five existing
+decode matches were unchanged.
+
+Both builds passed all 52 semantic tests, Ruff and focused Pyright.
+The checks apply to the explicit sequential scan and visible
+representatives. These prefill graphs expose logits only.

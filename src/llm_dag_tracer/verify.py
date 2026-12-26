@@ -5542,6 +5542,291 @@ def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int 
   return observed
 
 
+def _scout_experts(ops, block, cfg, norm, result):
+  """Recover the live Scout router, pre-scaled expert inputs and residual by identity."""
+  import torch
+  from torch.nn.functional import linear, silu
+
+  tensor = torch.Tensor
+  mlp = block.feed_forward
+  experts, shared = mlp.experts, mlp.shared_expert
+  h, e, k = cfg.hidden_size, cfg.num_local_experts, cfg.num_experts_per_tok
+  stage = "router"
+
+  def call(fn, *operands, **attrs):
+    matches = [
+      out
+      for args, kw, out in ops.get(fn, ())
+      if kw == attrs
+      and len(args) == len(operands)
+      and all(
+        a is b if torch.is_tensor(a) or torch.is_tensor(b) else a == b
+        for a, b in zip(args, operands)
+      )
+    ]
+    if len(matches) != 1:
+      raise ValueError(f"Scout layer {block.layer_idx} {stage} {fn.__name__}")
+    return matches[0]
+
+  residual, normalized = norm
+  x = call(tensor.reshape, normalized, -1, h)
+  logits = call(linear, x, mlp.router.weight, None)
+  stage = "topk"
+  values, indices = call(torch.topk, logits, k, dim=1)
+  blank = call(torch.full_like, logits, -math.inf)
+  ranked = call(tensor.scatter_, blank, 1, indices, values)
+  stage = "scores"
+  probabilities = call(tensor.sigmoid, call(tensor.float, ranked))
+  scores = call(tensor.to, probabilities, logits.dtype)
+  column = call(tensor.reshape, call(tensor.transpose, scores, 0, 1), -1, 1)
+  routed = call(tensor.mul, call(tensor.repeat, x, e, 1), column)
+  stage = "expert"
+  bank = call(tensor.view, routed, e, -1, h)
+  first = call(torch.bmm, bank, experts.gate_up_proj)
+  gate, up = call(tensor.chunk, first, 2, dim=-1)
+  activated = call(tensor.mul, up, call(silu, gate, inplace=False))
+  last = call(torch.bmm, activated, experts.down_proj)
+  rows = call(tensor.reshape, call(tensor.view, last, -1, h), e, -1, h)
+  reduced = call(tensor.sum, rows, dim=0)
+  stage = "shared"
+  gate = call(linear, x, shared.gate_proj.weight, None)
+  up = call(linear, x, shared.up_proj.weight, None)
+  features = call(tensor.mul, call(silu, gate, inplace=False), up)
+  common = call(linear, features, shared.down_proj.weight, None)
+  stage = "residual"
+  merged = call(tensor.add_, common, reduced)
+  if call(tensor.add, residual, call(tensor.view, merged, residual.shape)) is not result:
+    raise ValueError(f"Scout residual output at layer {block.layer_idx}")
+  tokens = residual.shape[1]
+  if (
+    logits.shape != (tokens, e)
+    or indices.shape != (tokens, k)
+    or bank.shape != (e, tokens, h)
+    or first.shape != (e, tokens, 2 * cfg.intermediate_size)
+    or last.shape != bank.shape
+    or activated.shape != (e, tokens, cfg.intermediate_size)
+    or features.shape != (tokens, cfg.intermediate_size)
+  ):
+    raise ValueError(f"Scout expert axes at layer {block.layer_idx}")
+  return logits, indices.numel(), bank.shape[0] * bank.shape[1]
+
+
+def scout_forward(config: dict) -> dict:
+  """Run two single-tile images and one cached text token through the all-MoE Scout parent."""
+  from copy import deepcopy
+
+  import torch
+  from torch.overrides import TorchFunctionMode
+  from transformers import Llama4Config, Llama4ForConditionalGeneration
+
+  if (
+    config.get("model_type") != "llama4"
+    or config.get("architectures") != ["Llama4ForConditionalGeneration"]
+    or not all(isinstance(config.get(k), dict) for k in ("text_config", "vision_config"))
+  ):
+    raise ValueError("missing Scout parent declaration")
+  cfg: Any = Llama4Config.from_dict(deepcopy(config))
+  text, vision = cfg.text_config, cfg.vision_config
+  h, depth = text.hidden_size, text.num_hidden_layers
+  if (
+    depth < 1
+    or text.moe_layers != list(range(depth))
+    or text.num_experts_per_tok != 1
+    or text.num_local_experts != 16
+    or text.hidden_act != "silu"
+  ):
+    raise ValueError("expected Scout all-MoE schedule")
+  if (
+    any(type(v) is not int or v <= 0 for v in (vision.image_size, vision.patch_size))
+    or vision.image_size % (vision.patch_size * 2)
+    or vision.pixel_shuffle_ratio != 0.5
+    or vision.projector_output_dim != vision.vision_output_dim
+  ):
+    raise ValueError("invalid Scout image grid or adapter")
+  rows = (vision.image_size // (vision.patch_size * 2)) ** 2
+  markers = (cfg.image_token_id, cfg.boi_token_id, cfg.eoi_token_id, 7, 8, 9, 10, 11)
+  if (
+    len(set(markers)) != len(markers)
+    or any(type(n) is not int or not 0 <= n < text.vocab_size for n in markers)
+    or 2 * rows + 9 > text.max_position_embeddings
+  ):
+    raise ValueError("invalid Scout image markers or context")
+  tile = [cfg.boi_token_id, *([cfg.image_token_id] * rows), cfg.eoi_token_id]
+  ids = torch.tensor([[7, *tile, 8, 9, *tile, 10]])
+  spans = [[2, 2 + rows], [6 + rows, 6 + 2 * rows]]
+  mask = torch.zeros((*ids.shape, 1), dtype=torch.bool)
+  for start_id, end_id in spans:
+    mask[:, start_id:end_id] = True
+  with torch.device("meta"):
+    parent: Any = Llama4ForConditionalGeneration(cfg).eval().bfloat16()
+    parent.tie_weights()
+    pixels = torch.empty(
+      (2, vision.num_channels, vision.image_size, vision.image_size), dtype=torch.bfloat16
+    )
+  decoder = parent.language_model.model
+  projected_shape = [2, rows, h]
+  selected, products, lengths = [], [], []
+  cache = None
+  ops = {}
+
+  class ScoutPath(TorchFunctionMode):
+    tower = projected = flat = placeholders = words = state = None
+    adapter = mixed = attention = residual = None
+    norm: tuple | None = None
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      kw = kwargs or {}
+      out = func(*args, **kw)
+      if self.norm is not None:
+        # Keep one block only. Include the final add, which happens outside the MoE.
+        if torch.is_tensor(out) or func in (torch.topk, torch.Tensor.chunk):
+          ops.setdefault(func, []).append((args, kw, out))
+      elif (
+        func is torch.Tensor.add
+        and self.state is not None
+        and args[0] is self.state
+        and args[1] is self.attention
+        and not kw
+      ):
+        self.residual = out
+      elif (
+        func is torch.nn.functional.linear
+        and args[1] is parent.multi_modal_projector.linear_1.weight
+      ):
+        if (
+          args[0] is not self.tower
+          or list(out.shape) != projected_shape
+          or self.projected is not None
+        ):
+          raise ValueError("wrong Scout projection source")
+        self.projected = out
+      elif func is torch.Tensor.reshape and args[0] is self.projected and args[1:] == (-1, h):
+        self.flat = out
+      elif (
+        func is torch.Tensor.to
+        and args[0].device.type == "cpu"
+        and args[0].dtype == torch.bool
+        and torch.equal(args[0], mask)
+      ):
+        self.placeholders = out
+      elif func is torch.Tensor.masked_scatter:
+        if args[1] is not self.placeholders:
+          raise ValueError("wrong Scout image mask")
+        if args[0] is not self.words or args[2] is not self.flat or self.state is not None:
+          raise ValueError("wrong Scout projection order at fusion")
+        self.state = out
+      return out
+
+  path = ScoutPath()
+
+  def patch(_, args):
+    if args[0] is not pixels:
+      raise ValueError("wrong Scout tower patch order")
+
+  def tower(_, args, out):
+    if (
+      args[0] is not pixels
+      or path.tower is not None
+      or out.last_hidden_state.shape != (2, rows, vision.vision_output_dim)
+    ):
+      raise ValueError("wrong Scout tower inputs or outputs")
+    if out.last_hidden_state is not path.adapter:
+      raise ValueError("wrong Scout adapter order")
+    path.tower = out.last_hidden_state
+
+  def start(block, args):
+    if block.layer_idx != len(logits) or args[0] is not path.state:
+      raise ValueError(f"wrong Scout fusion or residual at layer {block.layer_idx}")
+    path.residual = path.attention = path.mixed = None
+
+  def normalize(_, args, out):
+    if args[0] is not path.state:
+      raise ValueError("wrong Scout attention input")
+    path.mixed = out
+
+  def attend(module, args, kw, out):
+    if module.layer_idx != len(logits) or kw["hidden_states"] is not path.mixed:
+      raise ValueError("wrong Scout attention owner")
+    path.attention = out[0]
+
+  def begin_experts(_, args, out):
+    if args[0] is not path.residual:
+      raise ValueError("wrong Scout attention residual")
+    path.norm = (args[0], out)
+
+  def finish(block, args, out):
+    if path.norm is None:
+      raise ValueError(f"missing Scout expert input at layer {block.layer_idx}")
+    raw, chosen, bank_rows = _scout_experts(ops, block, text, path.norm, out)
+    logits.append(raw)
+    selected[-1] += chosen
+    products[-1] += bank_rows
+    path.state = out
+    path.norm = None
+    ops.clear()
+
+  def words(_, args, out):
+    path.words = out
+    if cache is not None:
+      path.state = out
+
+  def last(_, args):
+    if args[0] is not path.state:
+      raise ValueError("wrong Scout final residual")
+
+  parent.vision_model.patch_embedding.register_forward_pre_hook(patch)
+  parent.vision_model.vision_adapter.register_forward_hook(
+    lambda _, a, o: setattr(path, "adapter", o)
+  )
+  parent.vision_model.register_forward_hook(tower)
+  decoder.embed_tokens.register_forward_hook(words)
+  decoder.norm.register_forward_pre_hook(last)
+  for block in decoder.layers:
+    block.register_forward_pre_hook(start)
+    block.input_layernorm.register_forward_hook(normalize)
+    block.self_attn.register_forward_hook(attend, with_kwargs=True)
+    block.post_attention_layernorm.register_forward_hook(begin_experts)
+    block.register_forward_hook(finish)
+  for step in (0, 1):
+    selected.append(0)
+    products.append(0)
+    logits = []
+    with torch.no_grad(), path:
+      out = parent(
+        input_ids=ids if not step else torch.tensor([[11]]),
+        pixel_values=pixels if not step else None,
+        use_cache=True,
+        cache=cache,
+        output_router_logits=True,
+        logits_to_keep=1,
+      )
+    if (
+      out.router_logits is None
+      or len(logits) != depth
+      or len(out.router_logits) != depth
+      or any(a is not b for a, b in zip(logits, out.router_logits))
+      or out.logits.shape != (1, 1, text.vocab_size)
+    ):
+      raise ValueError("wrong Scout router logits or language head")
+    if (
+      out.cache is None
+      or (step and out.cache is not cache)
+      or out.cache.get_seq_length() != ids.shape[1] + step
+    ):
+      raise ValueError("wrong Scout continuation cache")
+    cache = out.cache
+    lengths.append(cache.get_seq_length())
+  return {
+    "image_spans": spans,
+    "projected_shape": projected_shape,
+    "routed_layers": depth,
+    "selected_routes": selected,
+    "expert_rows_per_product": products,
+    "cache_lengths": lengths,
+    "logits": [1, 1, text.vocab_size],
+  }
+
+
 def _gemma3_masks(parent, types, cache):
   """Compare the official generation masks with physical query and key positions."""
   import torch

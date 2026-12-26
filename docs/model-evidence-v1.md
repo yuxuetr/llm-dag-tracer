@@ -1338,6 +1338,16 @@ window, global history and the returned KV tensors on continuation.
 The component inventory still excludes the projector. The two probes
 give different kinds of evidence about the same parent module.
 
+The [Scout control](../calibration/verification.md#t523-results)
+traces the two single-tile images to disjoint half-open token spans.
+It checks the routing inputs and outputs on the same parent call.
+`selected_routes` counts top-k slots over all layers.
+`expert_rows_per_product` counts rows in each of the two batched
+matrix products over the same layers. Both lists give the prompt
+followed by one cached token. These counts describe this Transformers
+implementation. They do not identify a winning expert or predict
+the work of a sparse dispatch kernel.
+
 The separate [Qwen3.5 joint check](../calibration/verification.md#t520-results)
 uses 24 patches, six image placeholders and three text positions. It
 follows the merger through insertion into the first decoder layer and

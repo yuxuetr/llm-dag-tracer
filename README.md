@@ -824,6 +824,13 @@ insertion of 256 image tokens. It checks both masks on CPU and their
 use at every text attention call on meta, including one cached step.
 This test uses synthetic dimensions and inputs.
 
+Use `verify.scout_forward(config)` for a [two-image Scout
+control](calibration/verification.md#t523-results). It follows the
+original parent through projection, ordered placeholder replacement,
+all 48 MoE layers and a cached continuation. The reference selects
+one expert per token while executing two packed products over all
+16 banks. The probe reports the two counts independently.
+
 For a [two-row Qwen2.5-VL probe](calibration/verification.md#t504-results),
 call `verify.qwen_vl_batch(config)` with the raw VL parent config. The fixed
 prompt packs three images and two videos, with 24 masked slots in the second

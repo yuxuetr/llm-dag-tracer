@@ -1644,6 +1644,21 @@ GEMMA3_CONTROL = {
 }
 
 
+SCOUT_CONTROL = {
+  "architectures": ["Llama4ForConditionalGeneration"],
+  "model_type": "llama4",
+  "text_config": {
+    "vocab_size": 202048,
+    "hidden_size": 5120,
+    "num_hidden_layers": 48,
+    "intermediate_size": 8192,
+    "intermediate_size_mlp": 16384,
+    "num_local_experts": 16,
+  },
+  "vision_config": {"hidden_size": 1408, "vision_output_dim": 4096, "image_size": 336},
+}
+
+
 # Shape-only reproductions of the Gemma 3 27B and Llama 4 Scout configurations.
 # All four references use full-depth parent modules, including unexecuted branches.
 @pytest.mark.parametrize(
@@ -1658,18 +1673,7 @@ GEMMA3_CONTROL = {
     ),
     (
       tf.Llama4ForConditionalGeneration,
-      {
-        "model_type": "llama4",
-        "text_config": {
-          "vocab_size": 202048,
-          "hidden_size": 5120,
-          "num_hidden_layers": 48,
-          "intermediate_size": 8192,
-          "intermediate_size_mlp": 16384,
-          "num_local_experts": 16,
-        },
-        "vision_config": {"hidden_size": 1408, "vision_output_dim": 4096, "image_size": 336},
-      },
+      SCOUT_CONTROL,
       {"text": ("", "language_model."), "vision": ("", "vision_model.")},
       {"multi_modal_projector": 20_971_520},
       108_641_793_536,
@@ -1893,6 +1897,153 @@ def test_gemma3_joint_controls(change, monkeypatch):
     monkeypatch.setattr(gemma.Gemma3ForConditionalGeneration, "forward", shorten)
   with pytest.raises(ValueError, match="mask" if change == "window" else change):
     verify.gemma3_forward(raw)
+
+
+def test_scout_two_images_and_routing():
+  from llm_dag_tracer import verify
+
+  assert verify.scout_forward(SCOUT_CONTROL) == {
+    "image_spans": [[2, 146], [150, 294]],
+    "projected_shape": [2, 144, 5120],
+    "routed_layers": 48,
+    "selected_routes": [48 * 296, 48],
+    "expert_rows_per_product": [48 * 296 * 16, 48 * 16],
+    "cache_lengths": [296, 297],
+    "logits": [1, 1, 202048],
+  }
+
+
+@pytest.mark.parametrize(
+  "change",
+  [
+    "clean",
+    "schedule",
+    "declaration",
+    "tower",
+    "patch",
+    "adapter",
+    "projection",
+    "mask",
+    "fusion",
+    "attention",
+    "topk",
+    "scores",
+    "expert",
+    "shared",
+    "residual",
+    "logits",
+  ],
+)
+def test_scout_routing_controls(change, monkeypatch):
+  from copy import deepcopy
+  from typing import Any
+
+  from transformers.models.llama4 import modeling_llama4 as llama
+
+  from llm_dag_tracer import verify
+
+  config = deepcopy(SCOUT_CONTROL)
+  config["text_config"].update(num_hidden_layers=4)
+  config["vision_config"].update(num_hidden_layers=1)
+  if change == "clean":
+    result = verify.scout_forward(config)
+    assert result["selected_routes"] == [1184, 4]
+    assert result["expert_rows_per_product"] == [18944, 64]
+    return
+  if change == "schedule":
+    config["text_config"]["moe_layers"] = [0, 1, 2]
+  elif change == "declaration":
+    config.pop("architectures")
+  elif change == "tower":
+    image = llama.Llama4ForConditionalGeneration.get_image_features
+
+    def swap_images(module, pixel_values, **kw):
+      return image(module, pixel_values=pixel_values.flip(0), **kw)
+
+    monkeypatch.setattr(llama.Llama4ForConditionalGeneration, "get_image_features", swap_images)
+  elif change in ("patch", "adapter"):
+    vision = llama.Llama4VisionModel.forward
+
+    def wrong_vision(module, pixels, **k):
+      out: Any = vision(module, pixels.flip(0) if change == "patch" else pixels, **k)
+      if change == "adapter":
+        out.last_hidden_state = out.last_hidden_state.flip(0)
+      return out
+
+    monkeypatch.setattr(llama.Llama4VisionModel, "forward", wrong_vision)
+  elif change == "projection":
+    project = llama.Llama4MultiModalProjector.forward
+
+    def wrong_tiles(*a, **k):
+      return project(*a, **k).flip(0)
+
+    monkeypatch.setattr(llama.Llama4MultiModalProjector, "forward", wrong_tiles)
+  elif change == "mask":
+    mask = llama.Llama4ForConditionalGeneration.get_placeholder_mask
+
+    def wrong_mask(*a, **k):
+      return mask(*a, **k).roll(1, 1)
+
+    monkeypatch.setattr(llama.Llama4ForConditionalGeneration, "get_placeholder_mask", wrong_mask)
+  elif change == "fusion":
+    decode = llama.Llama4TextModel.forward
+
+    def swap(*a, **k):
+      k["inputs_embeds"] = k["inputs_embeds"].flip(1)
+      return decode(*a, **k)
+
+    monkeypatch.setattr(llama.Llama4TextModel, "forward", swap)
+  elif change == "attention":
+    layer = llama.Llama4TextDecoderLayer.forward
+
+    def replace(module, states, **k):
+      return layer(module, states.flip(1), **k)
+
+    monkeypatch.setattr(llama.Llama4TextDecoderLayer, "forward", replace)
+  elif change == "topk":
+    init = llama.Llama4Router.__init__
+
+    def wrong_k(module, *a, **k):
+      init(module, *a, **k)
+      module.top_k = 2
+
+    monkeypatch.setattr(llama.Llama4Router, "__init__", wrong_k)
+  elif change == "scores":
+    router = llama.Llama4Router.forward
+
+    def swapped_scores(*a, **k):
+      scores, logits = router(*a, **k)
+      return scores.flip(0), logits
+
+    monkeypatch.setattr(llama.Llama4Router, "forward", swapped_scores)
+  elif change in ("expert", "shared"):
+    cls = llama.Llama4TextExperts if change == "expert" else llama.Llama4TextMLP
+    fwd = cls.forward
+
+    def flipped(module, x):
+      return fwd(module, x.flip(0))
+
+    monkeypatch.setattr(cls, "forward", flipped)
+  elif change == "residual":
+    moe = llama.Llama4TextMoe.forward
+
+    def disconnect(*a, **k):
+      output, logits = moe(*a, **k)
+      return output.flip(0), logits
+
+    monkeypatch.setattr(llama.Llama4TextMoe, "forward", disconnect)
+  else:
+    parent = llama.Llama4ForConditionalGeneration.forward
+
+    def wrong_owner(*a, **k):
+      out: Any = parent(*a, **k)
+      if k.get("cache") is not None:
+        out.router_logits = out.router_logits[::-1]
+      return out
+
+    monkeypatch.setattr(llama.Llama4ForConditionalGeneration, "forward", wrong_owner)
+  with pytest.raises(ValueError, match=change):
+    verify.scout_forward(config)
 
 
 def test_scout_equal_frequency_cutoffs_on_the_observed_grid():

@@ -13300,3 +13300,62 @@ This dimension-based result does not authenticate a repository
 snapshot, measure image preprocessing or check logit values.
 Both builds passed 611 upstream and verification cases, Ruff and
 full Pyright checks.
+
+### T523 design
+
+At `f811055` the Scout component inventory excludes the 20,971,520
+parameter projection. Reuse its dimension control with the original
+`Llama4ForConditionalGeneration`. The local Hugging Face cache lacks
+the config bytes for the original release. Both builds run the parent
+and return all 48 router logits on two single-tile images and one
+continuation. The tower produces two sets of 144 rows. The original
+router selects one of 16 logits, then the eager reference scales
+the repeated inputs and runs both matrix products across all banks.
+
+Check image order at the live flatten, placeholder mask and scatter.
+Keep two ordinary tokens between the delimited images. Require the
+fused streams to reach the decoder and trace each local router,
+shared path, two packed products and residual back to the same
+tokens in both modes. Check the router outputs returned by the
+parent. Distinguish the selection count from the executed bank rows.
+Reject a swapped image, shifted mask, changed router operands, stale
+expert inputs or missing branch. This checks the original framework
+path with synthetic inputs, without asserting the actual winning
+indices or the behavior of a different serving kernel.
+
+### T523 results
+
+Both T513 builds completed `verify.scout_forward(SCOUT_CONTROL)`
+using the original conditional generation class and the inventory's
+dimensions. Two 336 × 336 meta images each produce 24 × 24 patches
+and 144 adapter rows of width 4,096 after the half-ratio shuffle.
+The parent projects each row to width 5,120 and flattens the images
+in order. The CPU placeholder check fixes the two physical spans
+at [2, 146) and [150, 294). Only those 288 positions receive the
+projected rows. The 296-token prompt and a single continuation both
+return the final logits at width 202,048.
+
+| Mode | Layers | Top-1 slots | Rows per packed product |
+| --- | ---: | ---: | ---: |
+| Prompt | 48 | 14,208 | 227,328 |
+| Decode | 48 | 48 | 768 |
+
+For each layer, the 16-way router scatters the selected logit over
+negative infinity, then applies sigmoid in FP32. The result scales
+the repeated inputs before the two batched matrix products. The
+checks require the layer's own gate, up and down weights, the shared
+SwiGLU, sum over the expert axis, residual and returned router logits.
+For T tokens the two products each execute 48 × 16 × T rows, including
+rows whose inputs are zeroed by routing. This differs from counting
+48 × T chosen slots. No expert identities are inferred from meta data.
+
+In each installation reverse the shared expert input in a single
+layer during prefill. Repeat on the routed expert input during decode.
+All 96 edits failed at the correct original layers and both restored
+runs passed. Run `pytest -q tests/test_upstream.py -k scout` for
+the full-dimension probe and the smaller depth controls, including
+swapped tiles, shifted placeholders, substituted scores and reversed
+logit ownership. These are synthetic controls. The probe omits the
+processor, tiling policy, real image values and sampling.
+The upstream and verification suites passed 628 cases per installation.
+Ruff and both full Pyright runs passed.

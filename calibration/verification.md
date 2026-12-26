@@ -11588,3 +11588,55 @@ passed. Only the offline checks and their tests changed.
   digest and size agree. Index excess remains 680,487,932,640 bytes
   each for DeepSeek-V3 and R1 and 681,322,735,552 for V3.2. No fresh
   remote metadata, weight values or replacement releases were used.
+
+### T486 acceptance plan
+
+Qualify the T485 tree on both installations. Replay Python including
+the new failure controls under the reviewed-warning gate. Rebuild and
+test the Rust CLI and standalone consumer offline, check formatting,
+Clippy, Ruff and Pyright. Re-export the 32 reference reports and both
+public batches to fresh directories. Check the revisions, failure
+stages, cache edits and report bytes against T479. Run the field
+mutations against those new reports and repeat the T485 operator
+census. Investigate changes before accepting them. Preserve the
+denominators, gated exclusion and limits of the auxiliary probes.
+
+### T486 results
+
+Qualified `a1043f2` offline on CPython 3.12.9, Torch 2.15.0 and
+Transformers 5.26.0 and 5.28.0.dev0 (local checkout
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`). Counts below are per
+installation except for the standalone Rust run.
+
+| Gate | Result |
+| --- | --- |
+| `python tests/check_warnings.py -q -rs` | 1,810 passed, 19 reviewed warnings |
+| Rust CLI, locked offline build and tests | 93 passed |
+| Rust evidence and reader without default features | 27 + 2 passed |
+| Ruff check and format, Pyright, Rust format and Clippy | Passed, including Clippy with warnings denied in both configurations |
+| Reference conformance | 32 reports and the conformance summary reproduced T479 |
+| Public batches | 15/19 and 54/56, 468 rejected cache changes |
+| Operator census | 108 prefill and 71 decode paths reproduced T485 |
+
+The warning identities and messages matched T479 after sorting tensor
+attribute names. Nine came from audio, six from calibration, three
+from Diffusers and one from meta loading. No warnings were suppressed.
+
+Fresh reports used the [two public batches](#t479-results) and
+[mutation commands](#t466-results) with new capture directories.
+The 32 reference and 69 passing public reports matched T479 byte for
+byte, as did both field scorecards. Across 98 components and 1,666
+field positions, 1,061 matched declarations, 158 matched supplemental
+evidence and 415 were verified inapplicable. This leaves 32 unscored
+positions (25 encoder expert fields and seven context limits).
+Coverage of 1,634/1,666 includes the inapplicable cases.
+
+The two public commands exited 1 on each installation. Original pins
+and rejection stages matched T479. DeepSeek-V4.1-Flash and OpenELM-270M
+stopped at mapping, xLSTM-7b at official config and Phi-3.5-MoE-instruct
+at replay. DeepSeek-OCR and Unlimited-SVG stopped at mapping on the lock
+and official config on the checkout. Llama-3.1-8B-Instruct remains a
+separate access exclusion. The [component checks](#t480-results) and
+[forced speech path](#t484-results) do not qualify an original parent.
+No model payloads, remote code, external serving backends or downstream
+adapters were used. The strict result remains 69/75.

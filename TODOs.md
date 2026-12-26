@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **3/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **4/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2501,9 +2501,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P239 — Verify dense normalization and FFNs
 
-**Progress** — **0/1 engine tasks complete** (T490). **P0**
+**Progress** — **1/1 engine tasks complete** (T490). **P0**
 
-- [ ] **T490** *(TODO)* T489. Check normalization epsilon and axes, activation and gated product order.
+- [x] **T490** *(DONE)* T489. Check normalization epsilon and axes, activation and gated product order. — Both builds passed 55 tests and rejected 420 individual edits on 38 dense graphs. [T490](calibration/verification.md#t490-results).
 
 ## P240 — Gate dense decoder paths
 

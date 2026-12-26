@@ -6,6 +6,7 @@ import json
 import struct
 from pathlib import Path
 
+import pytest
 from transformers import (
   EncodecConfig,
   HubertConfig,
@@ -178,6 +179,149 @@ def test_qwen2_5_omni_nested_audio_tower_static_export() -> None:
   assert ir.summary.op_counts.get("nn.Conv1d", 0) >= 2
   assert ir.summary.full_flops > 0
   _assert_all_static_shapes(ir)
+
+
+@pytest.mark.parametrize("frames", [19, 39, 40, 41, 43, 83])
+def test_omni_partial_audio_export(tmp_path, frames):
+  cfg = Qwen2_5OmniAudioEncoderConfig(
+    encoder_layers=2,
+    d_model=64,
+    encoder_attention_heads=4,
+    encoder_ffn_dim=128,
+    num_mel_bins=64,
+    max_source_positions=200,
+    n_window=20,
+    output_dim=96,
+  )
+  cfg.save_pretrained(tmp_path)
+  (tmp_path / "preprocessor_config.json").write_text(json.dumps({"nb_max_frames": frames}))
+  ir = extract_graph(tmp_path, component="audio", batch_size=2)
+  assert ir.inputs[0].shape == [2, 64, frames]
+  assert ir.outputs[0].shape == [2 * ((frames + 1) // 4), 96]
+  _assert_all_static_shapes(ir)
+
+
+@pytest.mark.parametrize(
+  "key,value",
+  [
+    ("feature_size", 64),
+    ("nb_max_frames", 1),
+    ("nb_max_frames", 0),
+    ("nb_max_frames", True),
+    ("nb_max_frames", 203.0),
+  ],
+)
+def test_omni_invalid_audio_metadata(key, value):
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  with pytest.raises(ValueError, match=key):
+    prepare_meta_model(
+      Qwen2_5OmniAudioEncoderConfig(), component="audio", preprocessor_config={key: value}
+    )
+
+
+@pytest.mark.parametrize(
+  "frames,chunks,tokens",
+  [(199, [199], 50), (200, [200], 50), (201, [200, 1], 50), (203, [200, 3], 51)],
+)
+def test_omni_speech_stages(frames, chunks, tokens):
+  from test_upstream import public_config
+
+  from llm_dag_tracer.qwen_omni import speech_forward
+
+  observed = speech_forward(public_config("qwen2-5-omni-7b"), frames=frames)
+  assert observed["chunks"] == chunks
+  assert observed["audio_features"] == [tokens, 3584]
+  assert observed["audio_layers"] == 32
+  assert observed["thinker_logits"] == [[1, tokens + 3, 152064], [1, 1, 152064]]
+  assert observed["talker_logits"] == [[1, tokens + 5, 8448], [1, 1, 8448]]
+  assert observed["bridge"] == [[1, tokens + 5, 896], [1, 1, 896]]
+  assert observed["dit_times"] == pytest.approx([0, 1 / 3, 2 / 3, 1])
+  assert observed["mel"] == [1, 80, 4]
+  assert observed["vocoder_conv"] == [1, 1, 960]
+  assert observed["automatic_generation"] is False
+
+
+@pytest.mark.parametrize(
+  "change",
+  [
+    "markers",
+    "codec",
+    "width",
+    "missing",
+    "nested",
+    "valid",
+    "lengths",
+    "pool",
+    "mask",
+    "projection",
+    "codes",
+  ],
+)
+def test_omni_speech_rejects_broken_interfaces(change, monkeypatch):
+  import torch
+  from test_upstream import public_config
+  from transformers.models.qwen2_5_omni import modeling_qwen2_5_omni as om
+
+  from llm_dag_tracer.qwen_omni import speech_forward
+
+  cfg = public_config("qwen2-5-omni-7b")
+  talker = cfg["talker_config"]
+  if change == "markers":
+    talker["audio_token_index"] += 9
+  elif change == "codec":
+    talker["tts_codec_start_token_id"] = talker["tts_text_start_token_id"]
+  elif change == "width":
+    talker["embedding_size"] += 1
+  elif change == "missing":
+    del cfg["token2wav_config"]
+  elif change == "nested":
+    del cfg["thinker_config"]["audio_config"]
+  elif change == "valid":
+    valid = om.get_valid_indices
+
+    def reordered(chunks, kwargs=None):
+      # The encoder reuses the precomputed vector. Flip just once at consumption.
+      indices = valid(chunks, kwargs=kwargs)
+      return indices if kwargs is None else indices.flip(0)
+
+    monkeypatch.setattr(om, "get_valid_indices", reordered)
+  elif change == "lengths":
+    lengths = om.get_audio_cu_seqlens
+
+    def changed_lengths(*args, **kwargs):
+      cu = lengths(*args, **kwargs)
+      cu[1] = 2
+      return cu
+
+    monkeypatch.setattr(om, "get_audio_cu_seqlens", changed_lengths)
+  elif change == "pool":
+    pool = om.get_pool_indices
+    monkeypatch.setattr(om, "get_pool_indices", lambda *a, **kw: pool(*a, **kw).flip(0))
+  elif change == "mask":
+    mask = om.Qwen2_5OmniThinkerModel.get_placeholder_mask
+
+    def shifted(self, input_ids, *args, **kwargs):
+      return mask(self, input_ids.roll(1, 1), *args, **kwargs)
+
+    monkeypatch.setattr(om.Qwen2_5OmniThinkerModel, "get_placeholder_mask", shifted)
+  elif change == "projection":
+    original = om.Qwen2_5OmniTalkerForConditionalGeneration.forward
+
+    def replaced(self, *args, **kwargs):
+      kwargs["inputs_embeds"] = torch.empty_like(kwargs["inputs_embeds"])
+      return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(om.Qwen2_5OmniTalkerForConditionalGeneration, "forward", replaced)
+  else:
+    sample = om.Qwen2_5OmniToken2WavDiTModel.sample
+
+    def flipped(self, cond, mel, codes, **kwargs):
+      return sample(self, cond, mel, codes.flip(1), **kwargs)
+
+    monkeypatch.setattr(om.Qwen2_5OmniToken2WavDiTModel, "sample", flipped)
+  with pytest.raises(ValueError, match="audio|codec|width|token2wav|pool|bridge|codes"):
+    speech_forward(cfg, frames=203)
 
 
 def test_wav2vec2_and_hubert_waveform_tracing(tmp_path: Path) -> None:

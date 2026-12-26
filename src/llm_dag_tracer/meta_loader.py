@@ -3866,12 +3866,12 @@ class PackedAudioWrapper(nn.Module):
   ) -> None:
     super().__init__()
     self.m = model
-    chunk_len = n_window * 2
-    chunks_per_item = max(1, num_frames // chunk_len)
+    chunk_len = min(num_frames, n_window * 2)
+    chunks_per_item = (num_frames + chunk_len - 1) // chunk_len
+    self._pad = chunks_per_item * chunk_len - num_frames
     self._chunk_len = chunk_len
     self._feature_size = feature_size
     self._total_chunks = batch_size * chunks_per_item
-    effective_frames = chunks_per_item * chunk_len
 
     from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
       get_audio_cu_seqlens,
@@ -3879,8 +3879,10 @@ class PackedAudioWrapper(nn.Module):
       get_valid_indices,
     )
 
-    feature_lens_cpu = torch.full((batch_size,), effective_frames, dtype=torch.long)
-    chunk_lengths_cpu = torch.full((self._total_chunks,), chunk_len, dtype=torch.long)
+    feature_lens_cpu = torch.full((batch_size,), num_frames, dtype=torch.long)
+    chunk_lengths_cpu = torch.full((batch_size, chunks_per_item), chunk_len, dtype=torch.long)
+    chunk_lengths_cpu[:, -1] -= self._pad
+    chunk_lengths_cpu = chunk_lengths_cpu.flatten()
     valid_indices_cpu = get_valid_indices(chunk_lengths_cpu)
     pool_indices_cpu = get_pool_indices(feature_lens_cpu)
     cu_seqlens_cpu = get_audio_cu_seqlens(chunk_lengths_cpu)
@@ -3894,9 +3896,10 @@ class PackedAudioWrapper(nn.Module):
     self._max_seqlen = int(after_conv1)
 
   def forward(self, input_features: torch.Tensor) -> torch.Tensor:
-    # input_features: [batch_size, feature_size, total_frames] where total_frames is a multiple of chunk_len.
+    # Pad each item separately so a short final chunk never consumes the next item.
+    packed = nn.functional.pad(input_features, (0, self._pad)) if self._pad else input_features
     padded_feature = (
-      input_features.transpose(1, 2)
+      packed.transpose(1, 2)
       .reshape(self._total_chunks, self._chunk_len, self._feature_size)
       .transpose(1, 2)
     )
@@ -3927,14 +3930,17 @@ def _build_audio_wrapper_and_inputs(
   sig_params = inspect.signature(model.forward).parameters
 
   if "feature_lens" in sig_params and hasattr(model, "n_window"):
-    feature_size = _positive_int_from_dict(preprocessor_config, "feature_size") or _scalar_int(
-      getattr(traced_cfg, "num_mel_bins", 128), 128
-    )
+    feature_size = _scalar_int(getattr(traced_cfg, "num_mel_bins", 128), 128)
     n_window = max(1, _scalar_int(getattr(model, "n_window", 100), 100))
-    chunk_len = n_window * 2
-    raw_frames = _positive_int_from_dict(preprocessor_config, "nb_max_frames") or (chunk_len * 2)
-    num_frames = max(chunk_len, (raw_frames // chunk_len) * chunk_len)
-    # Keep default packed frame count compact if preprocessor sets 3000 (15 chunks) — still exact multiple.
+    metadata = preprocessor_config or {}
+    if (
+      "feature_size" in metadata
+      and _positive_int_from_dict(metadata, "feature_size") != feature_size
+    ):
+      raise ValueError(f"Expected preprocessor feature_size={feature_size}")
+    num_frames = metadata.get("nb_max_frames", 4 * n_window)
+    if type(num_frames) is not int or num_frames < 3:
+      raise ValueError("Expected integer nb_max_frames producing at least one pooled audio token")
     input_features = torch.empty(
       (batch_size, feature_size, num_frames), dtype=target_dtype, device="meta"
     )

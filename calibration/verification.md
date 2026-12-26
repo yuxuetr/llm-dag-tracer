@@ -11472,3 +11472,68 @@ are supplied explicitly after checking the official CPU grid and
 unmasked coordinates. This covers one packed image and one forced
 token, excluding preprocessing, automatic generation and model values.
 No changes to exported evidence or strict status.
+
+### T484 design
+
+The T483 packed encoder rounds a 203-frame preprocessor declaration
+down to 200 and expands a 199-frame input to 200. The official
+`chunk_and_pad_features` keeps [200, 3] for 203. Its stride-two CNN
+and pair pooling produce 51 rows, versus 50 in the static path.
+A direct experiment with both pinned Transformers builds reached the
+Thinker and Talker caches, four DiT calls and the BigVGAN output
+convolution on meta. Copying that waveform to CPU requires actual data.
+
+* Preserve each input length and pad only the last chunk per item.
+  Reuse the official index helpers with real lengths. Check short and
+  partial inputs, multiples, invalid declarations and batch two.
+  Keep the existing graph for exact multiples.
+* Add a separate Qwen2.5-Omni verifier for one synthetic utterance.
+  Compare packed CPU frames and pool offsets with an independent
+  reference, observe the projected tensor at its placeholders, and
+  force a text and codec continuation through the official full-depth
+  children. Check marker domains, bridge identity and both KV lengths.
+* Use two forced code IDs for one real RK4 interval with synthetic
+  conditioning. Keep the two solver times concrete, check the four
+  DiT inputs and stop at the vocoder output convolution before the
+  unsupported CPU copy. Test equal-size substitutions. Keep the
+  explicit bridge, forced tokens and synthetic speaker separate from
+  automatic generation, numerical audio and strict root evidence.
+
+### T484 results
+
+On both 5.26.0 and 5.28.0.dev0, the old exporter changed five of six
+requested lengths in a two-item test with 40-frame chunks. The repaired
+exporter preserves every input and pads items independently. On the
+pinned Omni 7B config, nine additional two-item GraphIR exports passed
+Rust `validate --strict-static --strict-export --strict-warnings` per
+build, using the following temporary `nb_max_frames` declarations.
+
+| Frames per item | 3 | 199 | 200 | 201 | 203 | 399 | 400 | 401 | 403 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Total rows × 3,584 | 2 | 100 | 100 | 100 | 102 | 200 | 200 | 200 | 202 |
+
+[The speech probe](../src/llm_dag_tracer/qwen_omni.py) separately used
+one masked utterance of 199, 200, 201 or 203 frames. It checked concrete
+chunk padding and order, convolution gathers, all 32 attention
+boundaries, both pooling indices and projection delivery to the
+Thinker. At 203 frames the audio has 51 rows. The BF16 Thinker has
+54 → 55 cache slots in each of 28 layers. The explicit 3,584 → 896
+handoff gives the eager Talker 56 → 57 slots across 24 layers. The
+heads produce 152,064 and 8,448 logits respectively. Each codec and
+text ID is checked against its receiving vocabulary.
+
+Two forced codes, a synthetic speaker vector and a 100-frame reference
+mel drive one FP32 Token2Wav interval. The four measured DiT calls
+used times 0, 1/3, 2/3 and 1. The solver grid stayed on CPU. The
+vocoder received [1,80,4] and its output convolution gave [1,1,960].
+The probe stops there before clamping and CPU transfer. This does not
+verify the root generation loop, speaker data, sampling or waveforms.
+No changes to strict status, protocols or public cohort inputs.
+
+Both builds passed 787 cases across test_verify, test_audio,
+test_config and test_semantics. All nine warnings came from existing
+EnCodec, Mimi and MusicGen tests. A final `python -m pytest -q
+tests/test_audio.py -k omni` passed 27 controls per build, including
+the missing child, incorrect marker domains, reordered convolution
+and pool indices, shifted mask, substituted bridge and reversed codes.
+Ruff and both Pyright runs passed.

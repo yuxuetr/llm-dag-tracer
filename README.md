@@ -754,6 +754,24 @@ Use dimensions divisible by the patch and merge factors. The
 packed inputs with synthetic tokens. These observations are separate
 from tower exports and do not test pixel preprocessing or numeric accuracy.
 
+For Qwen2.5-Omni speech, `extract_graph(path, component="audio")` keeps
+the declared `nb_max_frames` and pads only the final chunk of each item
+inside the encoder. The output contains `(frames + 1) // 4` rows per
+utterance. A separate [speech probe](calibration/verification.md#t484-results)
+checks one utterance through the official meta components.
+
+```python
+from llm_dag_tracer.qwen_omni import speech_forward
+
+report = speech_forward(config, frames=203)  # raw Qwen2.5-Omni parent config
+```
+
+The probe uses forced text and codec IDs, an explicit Thinker to Talker
+handoff and synthetic speaker conditioning. It checks one cached step
+per decoder and one Token2Wav integration interval through the BigVGAN
+output convolution. It does not run automatic sampling, load speaker
+data or produce audio samples.
+
 ### Sentence embedding scope
 
 Repository tracing recognizes a declarative Sentence Transformers pipeline with

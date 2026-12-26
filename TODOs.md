@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **8/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **9/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2432,9 +2432,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P228 — Verify hybrid expert fields
 
-**Progress** — **0/1 engine tasks complete** (T479). **P1**
+**Progress** — **1/1 engine tasks complete** (T479). **P1**
 
-- [ ] **T479** *(TODO)* T478. Reconcile GraniteMoEHybrid and Nemotron-H routed, dense and shared inventories.
+- [x] **T479** *(DONE)* T478. Reconcile GraniteMoEHybrid and Nemotron-H routed, dense and shared inventories. — Both builds rejected 568 layer edits across three pins and verified eight synthetic routed pairs. Coverage reached 1,634/1,666. [T479](calibration/verification.md#t479-results).
 
 ## P229 — Deepen DeepSeek V4.1 verification
 

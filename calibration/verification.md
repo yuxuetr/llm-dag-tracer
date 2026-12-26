@@ -11823,3 +11823,39 @@ The cache checks rejected 468 edits. Removing just the 19 new
 `dense_paths` entries reproduced the two T486 summaries. All 69
 exported Model Evidence documents matched byte for byte. No changes
 to GraphIR, the v1 schema or downstream adapters.
+
+### T492 design
+
+The Mixtral and OLMoE captures match top-k ports, but supplying
+the official config to `check_paths` returns unsupported. In both
+installed sources Mixtral casts the logits to FP32 before softmax
+and always divides the selected weights by their sum. OLMoE requests
+FP32 in softmax, follows `norm_topk_prob` and returns the weights in
+the router dtype. The original OLMoE pin does not renormalize.
+
+Extend the existing top-k check to these two branches and bind the
+actual weight operand through reshape and broadcast to the corresponding
+scores. Exercise independent CPU selection and weighted outputs,
+single edits to the scoring precision, axis, selected count, reduction
+and normalization, and both public modes. Require the two branches in
+the existing batch and use the existing packed activity recount.
+
+### T492 results
+
+Before implementation the four new CPU comparisons agreed with
+their independent outputs, but the config-aware graph checks were
+unsupported. A subsequent mutation of OLMoE's first expert matrix
+input showed that checking only the broadcast of probabilities
+missed the other two unsqueeze axes. Now the two indexed matrix
+products, split gate, repeated tokens, FP32 probabilities and final
+reduction are checked together. The two builds passed 59 semantic
+tests each, Ruff and focused Pyright.
+
+Re-exported the twelve applicable pins with the original batch
+function. Both builds reproduced the T491 evidence bytes and checked
+589 layer positions including the 56 and 32 Mixtral blocks and
+16 OLMoE blocks. For the eight ungrouped softmax pins, a final replay
+of sixteen graphs rejected 48 wrong unsqueeze axes, 28 wrong
+reduction axes, 16 wrong softmax axes, 16 changed top-k counts and
+16 wrong cast dtypes per build. Selected token IDs and batch visits
+remain unknown on meta.

@@ -549,7 +549,9 @@ def test_expert_ports_and_aggregation(normalize):
   assert check_paths(ir)["expert_routing"] == "unsupported"
 
 
-@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe"])
+@pytest.mark.parametrize(
+  "family", ["deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe", "mixtral", "olmoe"]
+)
 @pytest.mark.parametrize("normalize", [False, True])
 def test_router_policy_matches_official_cpu_block(family, normalize):
   import torch
@@ -558,6 +560,10 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
   deepseek = family.startswith("deepseek")
   v3 = family == "deepseek_v3"
   options = {"num_experts": 8, "shared_expert_intermediate_size": 16}
+  if family == "mixtral":
+    options = {"num_local_experts": 8}
+  elif family == "olmoe":
+    options = {"num_experts": 8}
   if deepseek:
     options = {
       "first_k_dense_replace": 0,
@@ -601,7 +607,7 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
       assert sorted(indices[0].tolist()) == selected
       scores = logits.sigmoid() if v3 else logits.softmax(0)
       expected = scores[indices[0]]
-      if normalize and family != "deepseek_v2":
+      if family == "mixtral" or (normalize and family != "deepseek_v2"):
         expected /= expected.sum()
       expected *= 1.5 if deepseek else 1
       torch.testing.assert_close(weights[0], expected)
@@ -621,8 +627,39 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
     return check_paths(graph, router_config=cfg)["expert_routing"]
 
   assert status() == "match"
-  if family != "qwen3_moe":
+  if family not in ("qwen3_moe", "mixtral", "olmoe"):
     assert check_paths(graph)["shared_expert_aggregation"] == "match"
+  if family in ("mixtral", "olmoe"):
+    cfg.num_experts_per_tok = 1
+    assert status() == "mismatch"
+    cfg.num_experts_per_tok = 2
+    for node in graph.nodes:
+      if node.namespace.endswith("mlp/gate") and node.op in ("aten.to.dtype", "aten.softmax.int"):
+        original = node.attrs.copy()
+        node.attrs["arg_1" if node.op == "aten.to.dtype" else "arg_2"] = "float16"
+        assert status() == "mismatch"
+        node.attrs = original
+      if node.namespace.endswith("mlp/experts") and node.op == "aten.sum.dim_IntList":
+        node.attrs["arg_1"] = "[0]"
+        assert status() == "mismatch"
+        node.attrs["arg_1"] = "[1]"
+    for node in graph.nodes:
+      if "/mlp/experts" not in node.namespace:
+        continue
+      if node.op in (
+        "aten.unsqueeze.default",
+        "aten.squeeze.dim",
+        "aten.chunk.default",
+        "aten.repeat_interleave.self_int",
+      ):
+        original = node.attrs.copy()
+        node.attrs["arg_1"] = "0"
+        assert status() == "mismatch", node.id
+        node.attrs = original
+      if node.op == "aten.bmm.default":
+        node.op = "aten.add.Tensor"
+        assert status() == "mismatch", node.id
+        node.op = "aten.bmm.default"
   if deepseek:
     cfg.topk_group = 2
     assert status() == "mismatch"
@@ -632,7 +669,7 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
     cfg.routed_scaling_factor = 1.5
   if family != "deepseek_v2":
     cfg.norm_topk_prob = not normalize
-    assert status() == "mismatch"
+    assert status() == ("match" if family == "mixtral" else "mismatch")
     cfg.norm_topk_prob = normalize
   assert status() == "match"
   for node in graph.nodes:

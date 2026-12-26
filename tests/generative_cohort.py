@@ -246,7 +246,7 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
 def expert_activity(
   model, graph: GraphIR, choices: dict[int, list[list[int]]] | None = None
 ) -> dict:
-  """Reconcile DeepSeek and Qwen MLPs after the full inventory and layer structure checks."""
+  """Reconcile packed MLPs after the full inventory and layer structure checks."""
   blocks = model.model.layers
   schedule = {
     i: group.archetype.rsplit("|", 1)[-1]
@@ -565,10 +565,17 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if pin["family"] in ("qwen2", "qwen3", "llama"):
         row["stage"] = "dense_paths"
         row["dense_paths"] = dense_decoder_paths(model, traces)
-      if pin["family"] in ("deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe"):
+      if pin["family"] in (
+        "deepseek_v2",
+        "deepseek_v3",
+        "qwen2_moe",
+        "qwen3_moe",
+        "mixtral",
+        "olmoe",
+      ):
         row["stage"] = "router_policy"
         required = ["expert_routing"]
-        if pin["family"] != "qwen3_moe":
+        if pin["family"] in ("deepseek_v2", "deepseek_v3", "qwen2_moe"):
           required.append("shared_expert_aggregation")
         for graph in traces:
           paths = check_paths(graph, router_config=model.config)

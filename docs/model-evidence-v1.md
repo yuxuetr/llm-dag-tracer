@@ -1389,6 +1389,16 @@ This checks consistency along observed dependencies. The separate
 [native xLSTM control](../calibration/verification.md#t472-results)
 also infers each intermediate shape and dtype from its local equations.
 
+Pass the original effective config as `router_config` to require routing
+policy checks. Mixtral casts logits to FP32 before softmax and always
+renormalizes the selected values. OLMoE, Qwen2 MoE and Qwen3 MoE use
+FP32 softmax, apply the configured normalization and cast the selected
+weights back to the logit dtype. The check follows these values through
+the broadcast and the weighted sum over experts. It checks that both
+packed matrix products use the selected indices and that the repeated
+inputs come from the router's tokens. Real batch visits
+remain unknown without a record of selected IDs.
+
 | Path | Evidence required in the trace |
 | --- | --- |
 | `qkv_rope` | Check separate projections or the exact Phi-3 intervals and Falcon grouped selectors. Follow Q/K rotary branches and the unrotated value to their SDPA ports and the context to its output projection. |

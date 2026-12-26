@@ -523,6 +523,15 @@ class _Paths:
   def source(self, node: OpNode, port: int = 0) -> OpNode:
     return self.links[node.id, port]
 
+  def unary(self, node: OpNode, op: str, *args) -> OpNode:
+    if (
+      node.op != "aten." + op
+      or len(node.inputs) != 1
+      or node.attrs != {f"arg_{i}": str(v) for i, v in enumerate(args, 1)}
+    ):
+      raise ValueError(node.id)
+    return self.source(node)
+
   @staticmethod
   def unique(nodes: Iterable[OpNode]) -> OpNode:
     found = list(nodes)
@@ -1432,14 +1441,7 @@ class _Paths:
       roles.extend(("self_attn.q_norm", "self_attn.k_norm"))
     sites = [f"model.layers.{i}.{role}" for i in range(self.depth) for role in roles]
 
-    def unary(node, op, *args):
-      if (
-        node.op != "aten." + op
-        or len(node.inputs) != 1
-        or node.attrs != {f"arg_{i}": str(v) for i, v in enumerate(args, 1)}
-      ):
-        raise ValueError(node.id)
-      return self.source(node)
+    unary = self.unary
 
     try:
       for site in [*sites, "model.norm"]:
@@ -1578,9 +1580,60 @@ class _Paths:
       )
     )
 
+  def softmax_weights(self, router, score, top, weights, division, k: int) -> bool:
+    # Mixtral promotes logits before scoring. Other softmax routers
+    # request FP32 directly and cast only the selected probabilities back.
+    if (
+      router.op != "aten.linear.default"
+      or len(router.outputs) != 1
+      or score.outputs[0].dtype != "float32"
+      or len(top.outputs) != 2
+      or top.outputs[0].dtype != "float32"
+      or top.outputs[1].dtype != "int64"
+      or top.outputs[0].shape != top.outputs[1].shape
+      or top.outputs[0].shape != [*score.outputs[0].shape[:-1], k]
+    ):
+      return False
+    try:
+      if self.family == "mixtral":
+        (cast,) = self.parents(score)
+        if (
+          score.attrs != {"arg_1": "-1"}
+          or cast.op != "aten.to.dtype"
+          or cast.attrs != {"arg_1": "float32"}
+          or self.parents(cast) != [router]
+        ):
+          return False
+      elif score.attrs != {"arg_1": "-1", "arg_2": "float32"} or self.parents(score) != [router]:
+        return False
+      # Require the actual broadcast weights to use the selected values.
+      steps = [
+        ("unsqueeze.default", "-1"),
+        ("view.default", str(top.outputs[0].shape)),
+        ("reshape.default", "[-1]"),
+      ]
+      if self.family != "mixtral":
+        steps.append(("to.dtype", router.outputs[0].dtype))
+      for name, arg in steps:
+        if weights.op != "aten." + name or weights.attrs != {"arg_1": arg}:
+          return False
+        (weights,) = self.parents(weights)
+      if division is not None:
+        return weights is division and self.source(weights) is top
+      return weights is top
+    except (KeyError, ValueError):
+      return False
+
   def router_policy(self, prefix: str, weights: OpNode, top: OpNode, cfg) -> bool | None:
     """Check the score path that actually supplied the weighted expert sum."""
-    if self.family not in ("deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe"):
+    if self.family not in (
+      "deepseek_v2",
+      "deepseek_v3",
+      "qwen2_moe",
+      "qwen3_moe",
+      "mixtral",
+      "olmoe",
+    ):
       return None
     if cfg.model_type != self.family or top.attrs.get("arg_1") != str(cfg.num_experts_per_tok):
       return False
@@ -1608,7 +1661,8 @@ class _Paths:
     if scores[0].outputs[0].shape[-1:] != [experts]:
       return False
     divisions = [n for n in gate if n.op == "aten.div_.Tensor"]
-    if len(divisions) != int(not v2 and cfg.norm_topk_prob):
+    normalize = self.family == "mixtral" or (not v2 and cfg.norm_topk_prob)
+    if len(divisions) != int(normalize):
       return False
     if divisions:
       operands = self.parents(divisions[0])
@@ -1635,7 +1689,18 @@ class _Paths:
       return False
     grouped = v3 or (v2 and cfg.topk_method == "group_limited_greedy")
     if not grouped:
-      return (not v2 or cfg.topk_method == "greedy") and self.parents(top) == scores
+      if self.parents(top) != scores:
+        return False
+      if v2:
+        return cfg.topk_method == "greedy"
+      return self.softmax_weights(
+        router,
+        scores[0],
+        top,
+        weights,
+        divisions[0] if normalize else None,
+        cfg.num_experts_per_tok,
+      )
     if (
       type(cfg.n_group) is not int
       or cfg.n_group <= 0
@@ -1687,7 +1752,42 @@ class _Paths:
       and reduction.inputs[0].shape[-2:] == [cfg.n_group, experts // cfg.n_group]
     )
 
+  def packed_experts(self, router, top, banks, values, cfg) -> bool:
+    """Follow both indexed products back to the tokens used to score the router."""
+
+    unary = self.unary
+
+    def project(result, bank):
+      mm = unary(result, "squeeze.dim", -1)
+      if mm.op != "aten.bmm.default" or len(mm.inputs) != 2 or self.source(mm) is not bank:
+        raise ValueError(mm.id)
+      return unary(self.source(mm, 1), "unsqueeze.default", -1)
+
+    try:
+      for bank in banks:
+        ids = self.source(bank, 1)
+        if unary(ids, "reshape.default", [-1]) is not top or ids.inputs[0].source_output_index != 1:
+          return False
+      flat = unary(values, "view.default", [*top.outputs[0].shape, cfg.hidden_size])
+      product = project(flat, banks[1])
+      if product.op != "aten.mul.Tensor" or len(product.inputs) != 2:
+        return False
+      gate, split = self.parents(product)
+      if (
+        unary(gate, "silu.default") is not split
+        or gate.inputs[0].source_output_index != 0
+        or product.inputs[1].source_output_index != 1
+      ):
+        return False
+      repeated = project(unary(split, "chunk.default", 2, -1), banks[0])
+      tokens = unary(repeated, "repeat_interleave.self_int", cfg.num_experts_per_tok, 0)
+      return unary(self.source(router), "reshape.default", [-1, cfg.hidden_size]) is tokens
+    except (KeyError, ValueError):
+      return False
+
   def routing(self, prefix: str, total: OpNode, cfg=None) -> bool | None:
+    if total.attrs != {"arg_1": "[1]"}:
+      return False
     router = self.by_weight[prefix + "gate.weight"]
     selected = []
     for name in ("gate_up_proj", "down_proj"):
@@ -1744,6 +1844,13 @@ class _Paths:
         policy = self.router_policy(prefix, weights, top, cfg)
         if not policy:
           return policy
+        if self.family in (
+          "mixtral",
+          "olmoe",
+          "qwen2_moe",
+          "qwen3_moe",
+        ) and not self.packed_experts(router, top, selected, values, cfg):
+          return False
       if gather is None:
         return self.ports(weights, top) == {0}
       sources = banks | {gather.id}

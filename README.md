@@ -897,6 +897,11 @@ requesting eight frames yields nine output frames and three latent
 frames. The trace warns whenever the request changes. The offline probe
 checks time, row and column rotations across every self-attention block
 and the VAE's first and subsequent chunks.
+The [X-VLA Base replay](calibration/verification.md#t508-results)
+checks the configured ten action predictions and a masked camera case.
+It traces the original noise and previous action at each step and
+checks the two EE6D gripper channels. Single-step graphs retain their
+original cost scope.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers

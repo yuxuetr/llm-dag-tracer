@@ -12489,3 +12489,51 @@ Ruff and full Pyright. Twelve UniPC NumPy deprecation warnings from
 in this explicit run. No warnings were suppressed. This probe covers
 geometry and connectivity, excluding predicted values and release
 scheduler settings.
+
+### T508 design
+
+On cac4ee6 the pinned XVLA probe runs one separate prediction on
+all-valid inputs. On the actual `generate_actions` method a CPU
+camera mask lets meta tensors pass the view selection. Both builds
+then call Tensor.item on a meta all-valid language mask, even when
+given a CPU copy. Verify its all-ones producer and shape before
+omitting only that redundant mask at encoder entry. A trial on
+each build then completed consecutive steps on the original model.
+
+Check camera selection and scatter, primary and auxiliary ownership
+and the joined context on each invocation. Bind the action update
+to original noise, the exact preceding prediction and descending
+time. Check EE6D gripper indices, domain, all action blocks and
+final postprocessing. Exercise the configured ten steps, a missing
+middle view and same-size substitutions. Compare consecutive CPU
+updates separately using the existing miniature control. This
+does not turn the single-step graph into a policy cost estimate.
+
+### T508 results
+
+On both builds the [pinned control](../tests/generation_components.py)
+ran LeRobot 0.7.0 XVLA Base at its T367 revision with three 224 × 224
+camera slots and eight text tokens. Each active camera produced 50
+tokens at width 1,024. The primary view and text formed 58 tokens.
+Both auxiliary slots retained their order across 100 tokens even when
+the middle camera was absent. Traced the projection outputs, action
+prefix, positions and 32 soft prompts at the 220-token block input.
+
+The all-valid run used the configured ten times from 1 to 0.1 and
+240 block calls. The masked run used three times and 72 calls. Each
+update bound both coefficients to the same time and checked the
+original noise, zero initial state or previous head output and
+the action segment reaching the next [1,30,20] prediction. Traced
+zeroing channels 9 and 19 and applying sigmoid to these channels on
+return. Both runs used FP32 meta parameters. The all-ones language
+mask was checked then omitted as described above.
+
+The first 17 cases failed before implementation. Two additional edits
+initially escaped detection, changing the time frequency base to
+1,000 and rolling the selected actions before normalization. Both now
+fail, alongside the other 15 negative cases. The [miniature CPU
+check](../tests/test_lerobot_vla.py) reproduced all three steps
+exactly with the second camera masked. Both builds passed 155 tests
+across the pinned component, LeRobot, Diffusers and semantics suites
+with the 15 warnings from T507. Ruff and full Pyright passed. No
+sampling quality, robot execution or whole-policy FLOPs are inferred.

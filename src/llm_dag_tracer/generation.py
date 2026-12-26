@@ -22,7 +22,10 @@ class _Edges(TorchDispatchMode):
     if self.record:
       if func is torch.ops.aten.copy_.default:
         self.writes.append(args)
-      elif isinstance(out, torch.Tensor):
+      elif isinstance(out, torch.Tensor) and func not in (
+        torch.ops.aten.index_fill_.int_Scalar,
+        torch.ops.aten.index_put_.default,
+      ):
         self.ops[out] = (func, args, kwargs or {})
       elif func is torch.ops.aten.unbind.int:
         for i, item in enumerate(out):
@@ -35,6 +38,11 @@ class _Edges(TorchDispatchMode):
     if func is torch.ops.aten.detach.default and op in (
       torch.ops.aten.zeros.default,
       torch.ops.aten.empty_like.default,
+      torch.ops.aten.ones.default,
+      torch.ops.aten.new_zeros.default,
+      torch.ops.aten.full.default,
+      torch.ops.aten.arange.start,
+      torch.ops.aten.zeros_like.default,
     ):
       func, args, kw = self.ops.get(args[0], (None, (), {}))
     if (
@@ -48,6 +56,12 @@ class _Edges(TorchDispatchMode):
     ):
       raise ValueError(f"{stage} expected {op}")
     return args[0]
+
+  def pair(self, out, op, stage):
+    func, args, kw = self.ops.get(out, (None, (), {}))
+    if func is not op or len(args) != 2 or kw.get("alpha", 1) != 1:
+      raise ValueError(f"{stage} expected {op}")
+    return args
 
 
 def _flux_update(edges, scheduler, i, time, result, prediction, sample):
@@ -74,16 +88,13 @@ def _flux_update(edges, scheduler, i, time, result, prediction, sample):
   ):
     raise ValueError("scheduler sigmas")
   total = edges.source(result, aten._to_copy.default, stage)
-  func, args, kw = edges.ops.get(total, (None, (), {}))
-  if func is not aten.add.Tensor or kw.get("alpha", 1) != 1 or total.dtype != torch.float32:
+  base, delta = edges.pair(total, aten.add.Tensor, stage)
+  if total.dtype != torch.float32:
     raise ValueError(f"{stage} addition")
-  base, delta = args
   if edges.source(base, aten._to_copy.default, stage) is not sample or base.dtype != torch.float32:
     raise ValueError(f"{stage} sample")
   dt = edges.source(delta, aten.mul.Tensor, stage, prediction)
-  func, args, kw = edges.ops.get(dt, (None, (), {}))
-  if func is not aten.sub.Tensor or kw.get("alpha", 1) != 1:
-    raise ValueError(f"{stage} sigma difference")
+  args = edges.pair(dt, aten.sub.Tensor, stage)
   for value, index in zip(args, (i + 1, i), strict=True):
     if edges.source(value, aten.select.int, stage, 0, index) is not scheduler.sigmas:
       raise ValueError(f"{stage} sigma source")
@@ -264,13 +275,9 @@ def _wan_rotation(edges, rotated, projected, tables, writes, stage):
   for parity, (dest, term) in enumerate(writes):
     if edges.source(dest, aten.slice.Tensor, stage, 3, parity, 2**63 - 1, 2) is not rotated:
       raise ValueError(f"{stage} rotary destination")
-    op, parts, kw = edges.ops.get(term, (None, (), {}))
-    if op is not (aten.sub.Tensor, aten.add.Tensor)[parity] or kw.get("alpha", 1) != 1:
-      raise ValueError(f"{stage} rotary sign")
+    parts = edges.pair(term, (aten.sub.Tensor, aten.add.Tensor)[parity], stage)
     for part, product in enumerate(parts):
-      op, pair, _ = edges.ops.get(product, (None, (), {}))
-      if op is not aten.mul.Tensor:
-        raise ValueError(f"{stage} rotary product")
+      pair = edges.pair(product, aten.mul.Tensor, stage)
       halves = edges.source(pair[0], aten.unbind.int, stage, -1, part)
       if edges.source(halves, aten.view.default, stage, [*shape[:-1], 64, 2]) is not source:
         raise ValueError(f"{stage} rotary pairs")
@@ -480,4 +487,257 @@ def wan_video(files: dict, *, frames: int) -> dict:
     "rotary_widths": [44, 42, 42],
     "decoded_chunks": chunks,
     "video": list(video.shape),
+  }
+
+
+def _xvla_conditioning(model, edges, images, mask, seen):
+  aten = torch.ops.aten
+  vlm = model.vlm
+  text = vlm.get_input_embeddings()
+  encoder = vlm.language_model.encoder
+
+  def cameras(_, args):
+    flat, indices = edges.pair(args[0], aten.index.Tensor, "view selection")
+    if edges.source(flat, aten.view.default, "view order", [3, 3, 224, 224]) is not images:
+      raise ValueError("wrong view source")
+    if len(indices) != 1 or not torch.equal(indices[0], mask.flatten()):
+      raise ValueError("camera mask")
+    edges.record = False
+
+  def context(_, args, kw):
+    parts = edges.source(kw["inputs_embeds"], aten.cat.default, "primary view", 1)
+    if len(parts) != 2 or parts[1] is not seen.get(text):
+      raise ValueError("wrong primary context")
+    views = edges.source(parts[0], aten.select.int, "primary view", 1, 0)
+    if edges.source(views, aten.view.default, "view layout", [1, 3, 50, 1024]) is not seen.get(
+      "scatter"
+    ):
+      raise ValueError("wrong view layout")
+    seen["views"] = views
+    # BART's SDPA shortcut reads the all-valid mask on the host.
+    if edges.source(kw.pop("attention_mask", None), aten.ones.default, "language mask") != [1, 58]:
+      raise ValueError("unexpected language mask")
+    edges.record = False
+    return args, kw
+
+  def save(layer, args, out):
+    if layer in seen:
+      raise ValueError("repeated XVLA conditioning")
+    seen[layer] = out[0] if layer is encoder else out
+    edges.record = True
+
+  def visual(layer, args):
+    if layer is model.transformer.vlm_proj:
+      if args[0] is not seen.get(encoder):
+        raise ValueError("substituted language context")
+    else:
+      x = edges.source(args[0], aten.view.default, "auxiliary views", [1, -1, 1024])
+      if edges.source(x, aten.slice.Tensor, "auxiliary views", 1, 1, 2**63 - 1) is not seen.get(
+        "views"
+      ):
+        raise ValueError("wrong auxiliary view source")
+
+  vlm.vision_tower.register_forward_pre_hook(cameras)
+  encoder.register_forward_pre_hook(context, with_kwargs=True)
+  for layer in (vlm.multi_modal_projector, text, encoder):
+    layer.register_forward_hook(save)
+  for layer in (model.transformer.vlm_proj, model.transformer.aux_visual_proj):
+    layer.register_forward_pre_hook(visual)
+
+
+def _xvla_update(edges, tokens, noise, proprio, previous, t, writes, stage):
+  aten = torch.ops.aten
+  action, state, time = edges.source(tokens, aten.cat.default, stage, -1)
+  state = edges.source(state, aten.expand.default, stage, [1, 30, 20])
+  state = edges.source(state, aten.unsqueeze.default, stage, 1)
+  if len(writes) != 2 or writes[0] is not state or writes[1] is not action:
+    raise ValueError(f"{stage} gripper preprocessing")
+  if edges.source(state, aten.clone.default, stage) is not proprio:
+    raise ValueError(f"{stage} proprioception")
+  x = edges.source(action, aten.clone.default, stage)
+  left, right = edges.pair(x, aten.add.Tensor, stage)
+  x1, alpha = edges.pair(left, aten.mul.Tensor, stage)
+  prior, beta = edges.pair(right, aten.mul.Tensor, stage)
+  if x1 is not noise or edges.source(alpha, aten.view.default, stage, [-1, 1, 1]) is not t:
+    raise ValueError(f"{stage} noise or time")
+  complement = edges.source(beta, aten.view.default, stage, [-1, 1, 1])
+  if edges.source(complement, aten.rsub.Scalar, stage, 1) is not t:
+    raise ValueError(f"{stage} interpolation weight")
+  if previous is None:
+    if edges.source(prior, aten.zeros_like.default, stage) is not noise:
+      raise ValueError("unexpected action initialization")
+  elif prior is not previous:
+    raise ValueError(f"{stage} stale prediction")
+  time = edges.source(time, aten.expand.default, stage, [1, 30, 32])
+  time = edges.source(time, aten.unsqueeze.default, stage, 1)
+  cos, sin = edges.source(time, aten.cat.default, stage, -1)
+  phase = edges.source(cos, aten.cos.default, stage)
+  if edges.source(sin, aten.sin.default, stage) is not phase:
+    raise ValueError(f"{stage} time embedding")
+  clock, frequencies = edges.pair(phase, aten.mul.Tensor, stage)
+  if edges.source(clock, aten.unsqueeze.default, stage, 1) is not t:
+    raise ValueError(f"{stage} wrong time source")
+  stage += " time frequency"
+  freq = edges.source(frequencies, aten.unsqueeze.default, stage, 0)
+  power = edges.source(freq, aten.exp.default, stage)
+  numerator = edges.source(power, aten.div.Tensor, stage, 16)
+  indices = edges.source(numerator, aten.mul.Tensor, stage, -math.log(100))
+  if edges.source(indices, aten.arange.start, stage, 16) != 0:
+    raise ValueError(stage)
+
+
+@torch.no_grad()
+def xvla_actions(config, *, views: tuple[bool, ...], steps: int) -> dict:
+  """Trace the XVLA Base EE6D generation loop with explicit camera validity."""
+  from lerobot.policies.xvla.modeling_xvla import XVLAPolicy
+
+  if len(views) != 3 or any(type(v) is not bool for v in views) or not views[0]:
+    raise ValueError("expected three camera slots with a valid primary view")
+  if (
+    config.action_mode != "ee6d"
+    or config.chunk_size != 30
+    or config.num_image_views != 3
+    or type(steps) is not int
+    or steps < 1
+  ):
+    raise ValueError("expected XVLA Base EE6D and positive steps")
+  mask = torch.tensor([views])
+  with torch.device("meta"):
+    policy: Any = XVLAPolicy(config).eval()
+    ids = torch.zeros(1, 8, dtype=torch.long)
+    images = torch.empty(1, 3, 3, 224, 224, dtype=config.dtype)
+    domain = torch.zeros(1, dtype=torch.long)
+    proprio = torch.empty(1, 20, dtype=config.dtype)
+    noise = torch.empty(1, 30, 20, dtype=config.dtype)
+  model: Any = policy.model
+  tr = model.transformer
+  edges = _Edges()
+  seen = {}
+  aten = torch.ops.aten
+  _xvla_conditioning(model, edges, images, mask.clone(), seen)
+  ports = {}
+  times = []
+  writes = []
+  blocks = list(tr.blocks)
+  previous = None
+  calls = 0
+
+  class Assignments(TorchFunctionMode):
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      if edges.record and func is torch.Tensor.__setitem__:
+        x, index, value = args
+        if x.shape == (3, 50, 1024):
+          if (
+            "scatter" in seen
+            or not torch.equal(index, mask.flatten())
+            or value is not seen.get(model.vlm.multi_modal_projector)
+            or edges.source(x, aten.new_zeros.default, "view scatter", [3, 50, 1024]) is not value
+          ):
+            raise ValueError("wrong view scatter")
+          seen["scatter"] = x
+        elif x.shape in ((1, 20), (1, 30, 20)):
+          if index != (Ellipsis, (9, 19)):
+            raise ValueError("wrong EE6D gripper channels")
+          if isinstance(value, torch.Tensor):
+            selected = edges.source(value, aten.sigmoid.default, "gripper postprocess")
+            if x is not previous or selected is not seen.get("selected") or "post" in seen:
+              raise ValueError("wrong gripper postprocess")
+            seen["post"] = x
+          elif value == 0:
+            writes.append(x)
+          else:
+            raise ValueError("wrong gripper fill")
+      out = func(*args, **(kwargs or {}))
+      if (
+        edges.record
+        and func is torch.Tensor.__getitem__
+        and args[0] is previous
+        and args[1] == (Ellipsis, (9, 19))
+      ):
+        seen["selected"] = out
+      return out
+
+  def start(_, args, kw):
+    i = len(times)
+    time = (steps - i) / steps
+    if edges.source(kw["t"], aten.full.default, f"step {i + 1} time", time) != [1]:
+      raise ValueError(f"step {i + 1} time shape")
+    times.append(time)
+    ports["time"] = kw["t"]
+
+  def projection(layer, args, out):
+    stage = f"step {len(times)}"
+    if layer in ports:
+      raise ValueError(f"{stage} duplicate projection")
+    if (
+      layer in (tr.action_encoder, tr.action_decoder, tr.soft_prompt_hub) and args[-1] is not domain
+    ):
+      raise ValueError(f"{stage} domain")
+    if layer is tr.action_encoder:
+      _xvla_update(edges, args[0], noise, proprio, previous, ports["time"], writes, stage)
+      writes.clear()
+    if layer is tr.norm:
+      if calls != len(times) * config.depth:
+        raise ValueError(f"{stage} missing action block")
+      source = edges.source(args[0], aten.slice.Tensor, "action segment", 1, 0, 30)
+      if source is not ports.get("block"):
+        raise ValueError(f"{stage} action segment source")
+    if layer is tr.action_decoder and args[0] is not ports.get(tr.norm):
+      raise ValueError(f"{stage} action head input")
+    ports[layer] = out
+
+  def block(layer, args, out):
+    nonlocal calls
+    index = calls % len(blocks)
+    if layer is not blocks[index] or (index and args[0] is not ports.get("block")):
+      raise ValueError("wrong action block order")
+    if index == 0:
+      body, prompts = edges.source(args[0], aten.cat.default, "action block", 1)
+      if edges.source(prompts, aten.view.default, "soft prompts", [1, 32, 1024]) is not ports.get(
+        tr.soft_prompt_hub
+      ):
+        raise ValueError("wrong soft prompts")
+      merged, pos = edges.pair(body, aten.add.Tensor, "action positions")
+      if edges.source(pos, aten.slice.Tensor, "action positions", 1, 0, 188) is not tr.pos_emb:
+        raise ValueError("wrong action positions")
+      parts = edges.source(merged, aten.cat.default, "action context", 1)
+      expected = (tr.action_encoder, tr.vlm_proj, tr.aux_visual_proj)
+      if len(parts) != 3 or any(x is not ports.get(m) for x, m in zip(parts, expected)):
+        raise ValueError("wrong action context order")
+    edges.record = layer is blocks[-1]
+    ports["block"] = out
+    calls += 1
+
+  def finish(_, args, out):
+    nonlocal previous
+    if out is not ports.get(tr.action_decoder) or out.shape != (1, 30, 20):
+      raise ValueError(f"step {len(times)} action head")
+    previous = out
+    ports.clear()
+    edges.record = True
+
+  tr.register_forward_pre_hook(start, with_kwargs=True)
+  tr.register_forward_hook(finish)
+  for layer in (
+    tr.action_encoder,
+    tr.vlm_proj,
+    tr.aux_visual_proj,
+    tr.soft_prompt_hub,
+    tr.norm,
+    tr.action_decoder,
+  ):
+    layer.register_forward_hook(projection)
+  for layer in blocks:
+    layer.register_forward_hook(block)
+  with edges, Assignments():
+    result = model.generate_actions(ids, images, mask, domain, proprio, steps=steps, noise=noise)
+  if len(times) != steps or writes or seen.get("post") is not result or result is not previous:
+    raise ValueError("missing EE6D postprocess or incomplete steps")
+  return {
+    "valid_views": [i for i, v in enumerate(views) if v],
+    "primary_tokens": 58,
+    "auxiliary_tokens": 100,
+    "times": times,
+    "block_calls": calls,
+    "actions": list(result.shape),
   }

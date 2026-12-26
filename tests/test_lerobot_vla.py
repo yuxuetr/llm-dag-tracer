@@ -516,6 +516,27 @@ def test_xvla_action_prediction(tmp_path: Path) -> None:
     predicted = policy.model.generate_actions(
       ids, pixels, mask, domain, torch.zeros(1, 20), steps=1
     )
+    # Numerically replay a masked camera and three updates on the small CPU policy.
+    masked = torch.tensor([[True, False]])
+    pixels[:, 1].fill_(7.0)
+    features = policy.model.forward_vlm(ids, pixels, masked)
+    torch.testing.assert_close(features["vlm_features"], context["vlm_features"])
+    assert not features["aux_visual_inputs"].any()
+    noise = torch.linspace(-1.0, 1.0, 120).reshape(1, 6, 20)
+    state = torch.arange(20).float().view(1, 20)
+    actual = policy.model.generate_actions(ids, pixels, masked, domain, state, steps=3, noise=noise)
+    prior = torch.zeros_like(noise)
+    masked_state = state.clone()
+    masked_state[:, [9, 19]] = 0
+    for fraction in (1.0, 2 / 3, 1 / 3):
+      t = torch.tensor([fraction])
+      mixed = t * noise + (1 - t) * prior
+      mixed[..., [9, 19]] = 0
+      prior = policy.model.transformer(
+        domain_id=domain, action_with_noise=mixed, proprio=masked_state, t=t, **features
+      )
+    prior[..., [9, 19]] = prior[..., [9, 19]].sigmoid()
+    torch.testing.assert_close(actual, prior, atol=0, rtol=0)
   assert predicted.shape == (1, 6, 20)
   assert context["vlm_features"].shape == (1, 73, 64)
   assert context["aux_visual_inputs"].shape == (1, 65, 64)

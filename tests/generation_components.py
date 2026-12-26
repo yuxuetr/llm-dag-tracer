@@ -553,3 +553,117 @@ def test_wan_geometry_mutations(monkeypatch, edit, where):
 
   with pytest.raises(ValueError, match=where):
     wan_video(files, frames=9)
+
+
+def _xvla_config(tmp_path):
+  from lerobot.policies.xvla.configuration_xvla import XVLAConfig
+
+  (tmp_path / "config.json").write_text(json.dumps(_generation_files(XVLA)["config.json"]))
+  config = XVLAConfig.from_pretrained(str(tmp_path), local_files_only=True)
+  assert isinstance(config, XVLAConfig)
+  return config
+
+
+@pytest.mark.parametrize("views,steps", [((True, True, True), 10), ((True, False, True), 3)])
+def test_xvla_steps(tmp_path, views, steps):
+  from llm_dag_tracer.generation import xvla_actions
+
+  cfg = _xvla_config(tmp_path)
+  assert cfg.num_denoising_steps == 10
+  assert xvla_actions(cfg, views=views, steps=steps) == {
+    "valid_views": [i for i, v in enumerate(views) if v],
+    "primary_tokens": 58,
+    "auxiliary_tokens": 100,
+    "times": [i / steps for i in range(steps, 0, -1)],
+    "block_calls": 24 * steps,
+    "actions": [1, 30, 20],
+  }
+
+
+@pytest.mark.parametrize(
+  "edit,where",
+  [
+    ("missing", "view"),
+    ("primary", "view"),
+    ("context", "context"),
+    ("aux", "auxiliary"),
+    ("slot", "view"),
+    ("mask", "mask"),
+    ("grippers", "gripper"),
+    ("skip", "postprocess"),
+    ("stale", "step 2"),
+    ("time", "step 2"),
+    ("action", "step 2"),
+    ("proprio", "step 2"),
+    ("domain", "step 2"),
+    ("head", "step 2"),
+    ("skip_block", "block"),
+    ("positions", "action segment"),
+    ("frequency", "frequency"),
+  ],
+)
+def test_xvla_step_mutations(tmp_path, monkeypatch, edit, where):
+  from lerobot.policies.xvla.action_hub import EE6DActionSpace
+  from lerobot.policies.xvla.modeling_xvla import XVLAModel
+  from lerobot.policies.xvla.soft_transformer import SoftPromptedTransformer
+
+  from llm_dag_tracer.generation import xvla_actions
+
+  cfg = _xvla_config(tmp_path)
+  views = (True, False, True)
+  if edit == "missing":
+    views = (False, False, False)
+  elif edit == "primary":
+    views = (False, True, True)
+  elif edit in ("slot", "mask", "context", "aux"):
+    vlm = XVLAModel.forward_vlm
+
+    def wrong(self, ids, pixels, mask):
+      if edit == "slot":
+        pixels = pixels.flip(1)
+      if edit == "mask":
+        mask = mask.roll(1, 1)
+      out = vlm(self, ids, pixels, mask)
+      if edit == "context":
+        out["vlm_features"] = out["vlm_features"].clone()
+      if edit == "aux":
+        out["aux_visual_inputs"] = out["aux_visual_inputs"].roll(50, 1)
+      return out
+
+    monkeypatch.setattr(XVLAModel, "forward_vlm", wrong)
+  elif edit == "grippers":
+    monkeypatch.setattr(EE6DActionSpace, "gripper_idx", (8, 18))
+  elif edit == "skip":
+    monkeypatch.setattr(EE6DActionSpace, "postprocess", lambda self, x: x)
+  elif edit == "frequency":
+    from lerobot.policies.xvla import soft_transformer
+
+    embed = soft_transformer.timestep_embedding
+    monkeypatch.setattr(
+      soft_transformer, "timestep_embedding", lambda t, dim: embed(t, dim, max_period=1000)
+    )
+  else:
+    predict = SoftPromptedTransformer.forward
+    history = []
+
+    def bad(self, **kwargs):
+      if len(history) == 1:
+        if edit == "stale":
+          kwargs["action_with_noise"] = history[0]
+        if edit == "time":
+          kwargs["t"] = torch.ones_like(kwargs["t"])
+        if edit in ("domain", "proprio", "action"):
+          key = {"domain": "domain_id", "proprio": "proprio", "action": "action_with_noise"}[edit]
+          kwargs[key] = kwargs[key].clone()
+        if edit == "skip_block":
+          self.blocks = self.blocks[:-1]
+        if edit == "positions":
+          self.norm.register_forward_pre_hook(lambda m, a: (a[0].roll(1, 1),))
+      history.append(kwargs["action_with_noise"])
+      out = predict(self, **kwargs)
+      return out.clone() if edit == "head" and len(history) == 2 else out
+
+    monkeypatch.setattr(SoftPromptedTransformer, "forward", bad)
+
+  with pytest.raises(ValueError, match=where):
+    xvla_actions(cfg, views=views, steps=3)

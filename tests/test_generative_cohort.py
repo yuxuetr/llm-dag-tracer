@@ -2818,6 +2818,10 @@ def test_binary_mask_compaction_work(mode):
     "expanded_nodes": repeat,
     "expanded_flops": size * repeat,
   }
+  scatter.flops = size
+  with pytest.raises(ValueError, match="conditional"):
+    audit([("wrong", graph)])
+  scatter.flops = 0
 
   def check_rejected():
     if model is not None:

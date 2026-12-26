@@ -214,6 +214,15 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
         or any(d < 0 for t in node.outputs for d in t.shape)
       ):
         raise ValueError(f"incomplete observation {path}/{node.id}")
+      # A recorded cost would hide the unknown branch behind "already_counted".
+      if node.flops and (
+        node.op == "aten.softplus.default"
+        or (
+          node.op == "aten.scatter_add_.default"
+          and node.outputs[0].dtype.startswith(("float", "bfloat"))
+        )
+      ):
+        raise ValueError(f"conditional work in recorded FLOPs at {path}/{node.id}")
       kind = _category(node, statuses.get(node.id))
       detail = work.get(node.id, {})
       if "softplus_bounds" in detail:

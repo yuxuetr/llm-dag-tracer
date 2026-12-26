@@ -38,6 +38,41 @@ def capture():
   }
 
 
+def test_dtype_conflict_still_requires_storage_and_active_counts(tmp_path):
+  import json
+
+  from checkpoint_cohort import reconcile_layout
+  from test_sharded_headers import SMOL, full_inventory, paired_header, unpack_pair
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.repo_probe import _load_local_safetensors, probe_repository
+
+  raw, path, lock = unpack_pair(tmp_path, SMOL)
+  model, lock["header"]["tensors"] = full_inventory(path, SMOL)
+  inventory = verify._pinned_inventory(paired_header(path, lock), lock, "text")
+  inventory.update(status="mismatch", framework_unique=sum(p.numel() for p in model.parameters()))
+  archive = _load_local_safetensors(probe_repository(path.parent))
+  graph = trace_model(path.parent, seq_len=8)
+  cfg = json.loads(raw)
+  cfg.setdefault("tie_word_embeddings", model.config.tie_word_embeddings)
+  assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
+  coverage = graph.enrichment.safetensors.coverage.model_dump()
+  assert reconcile_layout(graph, cfg, archive, coverage, inventory) == {}
+  assert inventory["unique_params"] is None and inventory["status"] == "mismatch"
+  for field in ("active_param_count_incl_embedding", "active_param_count_excl_embedding"):
+    total = getattr(graph.summary, field)
+    setattr(graph.summary, field, total + 1)
+    with pytest.raises(ValueError, match=field):
+      reconcile_layout(graph, cfg, archive, coverage, inventory)
+    setattr(graph.summary, field, total)
+  for edit in ({"storage_bytes": 0}, {"issues": {"lm_head.weight": ["shape"]}}):
+    with pytest.raises(ValueError, match="mismatched inventory"):
+      reconcile_layout(graph, cfg, archive, coverage, dict(inventory, **edit))
+  next(w for w in graph.weights if w.fqn == "lm_head.weight").tied_aliases = []
+  with pytest.raises(ValueError, match="alias"):
+    reconcile_layout(graph, cfg, archive, coverage, inventory)
+
+
 def test_dense_storage_reconciles_both_sides_of_omitted_alias(tmp_path):
   import json
 

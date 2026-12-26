@@ -11537,3 +11537,54 @@ tests/test_audio.py -k omni` passed 27 controls per build, including
 the missing child, incorrect marker domains, reordered convolution
 and pool indices, shifted mask, substituted bridge and reversed codes.
 Ruff and both Pyright runs passed.
+
+### T485 design
+
+At T484, a three-element Softplus with a fabricated `flops=3` was
+accepted into recorded work by both operator censuses. The archived
+SmolLM dtype mismatch also bypassed the geometry recount. Changing
+the active count by one or setting inventory bytes to zero still
+returned success from `reconcile_layout` in isolation. The upstream
+checkpoint status remained mismatch.
+
+* Reject nonzero recorded work on conditional Softplus and floating
+  compaction sites in the census before classification can hide the
+  conditional row. Recheck both correct bounds and injected totals.
+* In the direct dtype-only case verify the stored bytes and physical
+  names including omitted aliases, then recount logical roles and both
+  active totals from the header. Never infer matching dtypes or promote
+  the inventory. Exercise a bad total, alias and non-dtype issue.
+* Replay the 179 paths and all original storage pairs offline in both
+  builds. Compare conditional work, exclusions and conflicts with T460
+  and T457. Keep samples, components and public totals unchanged.
+
+### T485 results
+
+Each build failed seven controls before the audit changes and then
+passed 374 cases in test_operator_work, test_generative_cohort,
+test_checkpoint_cohort and test_sharded_headers. Ruff and Pyright
+passed. Only the offline checks and their tests changed.
+
+* Replayed the [operator census](../tests/operator_gaps.py) on the
+  101 T479 reports (108 prefill and 71 decode paths). Against T460
+  only the aggregate evidence digest changed. Set each conditional
+  node's recorded FLOPs to one in isolation. All 332 edits failed at
+  the changed node. Independent source shapes and repeats reproduced
+  17,901,696 comparisons across 327 Softplus sites and 90,752 possible
+  additions across five floating scatters. The conditional work stays
+  separate from recorded FLOPs.
+* Replayed [checkpoint reconciliation](../tests/checkpoint_cohort.py)
+  on the same captures, header archives and graph pairs used by T457.
+  Both JSON reports matched their T457 baselines, including aliases,
+  converted experts and active totals. Of the 69 captures, 62 match,
+  three have an index conflict, one has a dtype mismatch and three
+  lack a paired archive. SmolLM's 273 logical tensor names resolve to
+  272 stored FP32 tensors and 538,060,032 bytes. Altering either active
+  total, the omitted alias, issue type or byte count now fails without
+  assigning a verified unique inventory.
+* Rechecked the seven saved [T457](#t457-results) metadata snapshots
+  against the original revisions offline. RWKV and Nemotron Mini have
+  no Safetensors files. Dots1 lacks all 67 named shards. The SmolLM
+  digest and size agree. Index excess remains 680,487,932,640 bytes
+  each for DeepSeek-V3 and R1 and 681,322,735,552 for V3.2. No fresh
+  remote metadata, weight values or replacement releases were used.

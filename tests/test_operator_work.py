@@ -1028,6 +1028,10 @@ def test_softplus_unknown_branch_work(beta, threshold):
     "exp": [0, 24],
     "log1p": [0, 24],
   }
+  node.flops = 3
+  with pytest.raises(ValueError, match="conditional"):
+    audit([("wrong", graph)])
+  node.flops = 0
   original = node.attrs.copy()
   node.attrs["arg_1"] = "0"
   assert not audit([("invalid", graph)])["conditional"]

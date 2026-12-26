@@ -247,12 +247,17 @@ def reconcile_layout(
   if direct.header_sha256 != inventory["header_sha256"]:
     raise ValueError("different header inventory")
   if inventory.get("status") == "mismatch":
-    # An incompatible storage dtype leaves the unique inventory unverified.
+    # A dtype conflict leaves the inventory unverified, but the shapes still
+    # constrain the logical roles and the archive still fixes the byte count.
     if (
       coverage["verified"] != coverage["expected"]
       or coverage["verified_params"] != inventory["framework_unique"]
+      or coverage["verified"] - omitted != len(archive.tensors)
+      or inventory["storage_bytes"] != sum(t.nbytes for t in archive.tensors.values())
+      or inventory["issues"] != {name: ["dtype"] for name in archive.tensors}
     ):
       raise ValueError("incomplete geometry for mismatched inventory")
+    _check_storage_counts(graph, config, archive.tensors)
     return {}
   converted = {}
   if config["model_type"] in (

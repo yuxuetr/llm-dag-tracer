@@ -51,9 +51,13 @@ def test_batch_preserves_failures(tmp_path):
   rows = batch(pins, tmp_path, tmp_path / "unused", tmp_path / "reports")
   assert [r["status"] for r in rows] == ["unsupported", "missing", "skipped"]
   assert [r["stage"] for r in rows] == ["mapping", "snapshot", "access"]
+  assert set(rows[0]["direct"]) == {"prefill", "decode"}
+  assert all("unknown_family" in outcome["error"] for outcome in rows[0]["direct"].values())
+  assert all("direct" not in row for row in rows[1:])
   file.write_bytes(raw + b" ")
   row = batch([pin], tmp_path, tmp_path / "unused", tmp_path / "retry")[0]
   assert (row["status"], row["stage"]) == ("failed", "snapshot")
+  assert "direct" not in row
 
 
 def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypatch):
@@ -76,7 +80,13 @@ def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypa
       }
     )
 
-  def fail_trace(*args, **kwargs):
+  def fail_trace(source, **kwargs):
+    if kwargs["mode"] == "decode":
+      assert source in {
+        tmp_path / ("models--sample--" + n) / "snapshots" / ("b" * 40) for n in ("ok", "bad")
+      }
+      assert kwargs == {"mode": "decode", "seq_len": 8, "cache_len": 13, "enrich": False}
+      return
     raise ValueError("trace failure")
 
   monkeypatch.setattr(generative_cohort, "HF_HUB_OFFLINE", True)
@@ -85,6 +95,13 @@ def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypa
   assert rejected["status"] == failed["status"] == "failed"
   assert rejected["stage"] == "official_config" and "chunkwise_kernel" in rejected["error"]
   assert failed["stage"] == "replay" and "trace failure" in failed["error"]
+  for row in (rejected, failed):
+    assert row["direct"] == {
+      "prefill": {"error": "ValueError trace failure"},
+      "decode": {"traced": True},
+    }
+    assert row["status"] == "failed"
+  assert not list((tmp_path / "reports").iterdir())
 
 
 def rotary_buffers(elements):

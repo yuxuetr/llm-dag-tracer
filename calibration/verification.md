@@ -10160,3 +10160,45 @@ on 62 files, rustfmt, wasm32, all three Clippy profiles, 92 CLI
 feature tests, 49 pure Rust tests and two reader tests. Ruff passed.
 This covers the text stack on meta. It does not establish numerical
 equivalence, the visual parent or a new public cohort pass.
+
+### T459 design
+
+T458 passed the full Python gate in both builds with 1,609 tests and
+the same 19 warnings. The six [T440](#t440-results) blocked rows in
+the T455 batches stop at mapping, configuration or the first replay
+failure. They do not show whether an independent decode was attempted.
+Keep the original failure and denominator. For those stages record
+both direct mode outcomes on the already checked local snapshot,
+without overrides, enrichment or remote code. Never attempt a gated,
+missing or unverified config. An exportable mode is not a strict
+pass. Exercise a split outcome, a changed digest and a skipped pin.
+Repeat the T340 repository calls separately after checking the
+offline main refs. Compare the two routes and recheck all six
+source manifests and the architecture-specific controls.
+
+### T459 results
+
+The two new batch assertions failed before implementation. Both
+T458 builds passed the three batch controls and 339 architecture
+tests. Ruff and focused Pyright passed. The two mode results now
+appear under `direct` in [the batch](../tests/generative_cohort.py)
+only for mapping, official config or replay failures after verifying
+the pin. A synthetic decode success following a prefill failure kept
+the original failed row and wrote no report.
+
+Rechecked the 61 T440 source digests across 60 distinct paths.
+Adding a byte failed each digest. Reviewed the pinned OpenELM
+key update, Phi rotary boundary, OCR insertion mask, SVG input
+size, V4.1 Engram selection and xLSTM kernel choice. The [T365
+limits](#t365-results) and [T440 port comparisons](#t440-results)
+still apply to these revisions. No serving framework was executed.
+
+Each installation resolved all six main refs and config digests
+to the locked revisions. The checked snapshot paths and the [T340
+repository calls](#t340-results) gave the same error class and
+diagnostic prefix in all 12 cases per build. Both modes rejected
+the xLSTM chunk kernel and Phi primary class, and could not map
+OpenELM or DeepSeek-V4.1-Flash. DeepSeek-OCR and Unlimited-SVG
+stop at the parent type on 5.26.0 and the vision subconfig on
+5.28.0.dev0. The two routes test the same six releases. No
+change to 69/75 strict passes or the gated exclusion.

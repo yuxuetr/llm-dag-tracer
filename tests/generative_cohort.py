@@ -486,6 +486,24 @@ def replay(pin: dict, raw: bytes, binary: Path) -> tuple[bytes, list[GraphIR]]:
   return data, traces
 
 
+def _failure(error: Exception) -> str:
+  message = " ".join(str(error).split())[:240]
+  return f"{type(error).__name__} {message}"
+
+
+def _direct_modes(directory: Path) -> dict:
+  """Diagnose both modes on the checked snapshot without promoting a partial trace."""
+  results = {}
+  for mode in ("prefill", "decode"):
+    try:
+      trace_model(directory, mode=mode, seq_len=8, cache_len=13, enrich=False)
+    except Exception as error:  # noqa: BLE001
+      results[mode] = {"error": _failure(error)}
+    else:
+      results[mode] = {"traced": True}
+  return results
+
+
 def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[dict]:
   from evidence_conformance import check_cache_ports
 
@@ -514,6 +532,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if pin["family"] not in CONFIG_MAPPING:
         row["stage"] = "mapping"
         row["status"] = "unsupported"
+        row["direct"] = _direct_modes(directory)
         continue
       # Isolate upstream rejection of the exact snapshot before running the tracer.
       row["stage"] = "official_config"
@@ -566,8 +585,9 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       row["status"] = "passed"
     except Exception as error:  # noqa: BLE001
       # Keep each independent failure in the denominator and fail the batch at the end.
-      message = " ".join(str(error).split())[:240]
-      row["error"] = f"{type(error).__name__} {message}"
+      row["error"] = _failure(error)
+      if row["stage"] in ("official_config", "replay"):
+        row["direct"] = _direct_modes(directory)
   return rows
 
 

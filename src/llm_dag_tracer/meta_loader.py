@@ -82,7 +82,11 @@ from llm_dag_tracer.schema import (
   tensor_bytes,
   tensor_numel,
 )
-from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES, SEPARATE_QKV_FAMILIES
+from llm_dag_tracer.semantics import (
+  DENSE_ROTARY_FAMILIES,
+  HYBRID_ATTENTION_TYPES,
+  SEPARATE_QKV_FAMILIES,
+)
 
 ComponentKind = Literal[
   "text",
@@ -4987,6 +4991,14 @@ def prepare_meta_model(
 
   identity = _embedding_identity(model) if resolved_component in ("text", "decoder") else None
   _cast_floating_params_inplace(model, target_dtype)
+  if (
+    traced_cfg.model_type in DENSE_ROTARY_FAMILIES
+    and (traced_cfg.rope_parameters or {}).get("rope_type") == "longrope"
+  ):
+    rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")
+    # The official selector initializes this tensor lazily on the first forward.
+    if not hasattr(rotary, "long_inv_freq"):
+      rotary.register_buffer("long_inv_freq", None, persistent=False)
   if traced_cfg.model_type == "qwen3" and traced_cfg.rope_parameters["rope_type"] == "dynamic":
     offset, length = (cache_len, 1) if mode == "decode" else (0, seq_len)
     rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")

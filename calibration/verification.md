@@ -12984,3 +12984,53 @@ environment. The pass counts remain 15/19 and 54/56. The 69 v1
 reports matched T516 byte for byte. Removing the ten additional
 `dense_paths` summaries reproduced both previous batch results,
 including the failure stages, access exclusion and 468 cache edits.
+
+### T518 design
+
+At `0943fb4`, in both T513 environments, a two-layer Qwen3 GQA
+control (head width 16, sliding window 4 then full attention)
+accepts all 12 zero sine or cosine multipliers across dynamic NTK,
+YaRN and LongRoPE at length nine in both modes. It also accepts
+both disabled LongRoPE reciprocal products. Export warns about
+the upstream lazy assignment to `long_inv_freq`.
+
+Extend the existing full-width rotary walk and CPU comparison.
+Use an original limit of eight. Exercise lengths seven, eight
+and nine in both modes, with the same absolute positions in the
+sliding and full layers. Use a static YaRN ramp even below the
+limit. Recompute dynamic NTK only for fresh longer requests.
+For standard LongRoPE bind the strict greater-than selector to
+the same positions as the phase, both frequency sources, and
+the live buffer update. Register the lazy table without changing
+the official branch. Check the initial and selected CPU grids
+separately. Compare graph scalars, sine and cosine against the
+configured scaling. Change one scalar, selector, frequency or
+source at a time and remove evidence. A lifted constant's values
+remain unobservable in GraphIR. Keep Phi MoE and MLA separate.
+
+### T518 results
+
+Both [T513 installations](#t513-results) initially failed all 18 new
+synthetic cases. After the change, all 18 pass with the LongRoPE
+export warning treated as an error. Per build they reject 36 zero
+trigonometric scales, six disabled reciprocals, 18 incorrect angle
+axes, six wrong thresholds, six wrong bases and six substitutions
+of the short branch for the long one. They also reject 18 deleted
+frequency edges, 18 missing limits and 18 corrupted CPU grids.
+The window retains three past positions at decode offsets 6–8.
+The full layer retains the absolute prefix.
+
+Eight additional synthetic decodes per installation use head width
+128 at offset 4,096, original length 4,096, limit 32,768, integer
+theta 10,000 and one GQA layer. Run Llama, Qwen2, Qwen3 and Mistral
+with YaRN (factor 8, mscale 1.15 and all-dimension mscale 0.6) and
+LongRoPE (short factors 1, long factors 2, inferred ratio). The
+first LongRoPE replay exposed an integer versus float serialization
+difference in the power base. All eight now pass with the original
+scalar spelling.
+
+The [T516](#t516-results) replay on T517 captures passed all 44
+graphs again, rejecting the same 352 rotary and 44 SDPA changes.
+This adds no new public pins or qualification of Phi-3.5-MoE.
+The T516 suites plus `tests/test_phimoe.py` passed 907 tests per
+installation. Ruff and full Pyright checks passed.

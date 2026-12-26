@@ -1361,12 +1361,16 @@ The Python result is separate from the v1 document. Each entry is
 requested path. Dense Qwen2, Qwen3, Llama and Mistral controls follow
 the three SDPA inputs and the layout path to each output projection.
 Both Q and K must apply `x * cos + cat(-right, left) * sin` using the
-same projected head and complementary half-width slices. For default
-and Llama 3 RoPE, both factors must use the duplicated position
-and inverse-frequency product. [The attention check](../calibration/verification.md#t515-results)
-also compares the official rotary module with independent frequencies
-and probes selected positions on CPU. Decode positions are external
-inputs. Their values remain unobservable in a meta graph.
+same projected head and complementary half-width slices. For default,
+Llama 3, dynamic NTK, YaRN and standard LongRoPE, both factors must
+use the duplicated position and inverse-frequency product and the
+expected multiplier. [The attention check](../calibration/verification.md#t518-results)
+compares the initial and selected official CPU grids with independent
+frequencies. YaRN uses a fixed ramp. LongRoPE selects its extended
+table only above the original length. The Qwen3 dynamic probe assumes
+a fresh contiguous request. Decode positions and lifted constant
+values remain unobservable in a meta graph. These checks do not
+qualify separate Phi MoE and MLA implementations.
 
 Residual checks follow the token table through both joins into the
 next traced block or final normalization.

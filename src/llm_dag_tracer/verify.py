@@ -32,11 +32,13 @@ from llm_dag_tracer.semantics import (
   DENSE_DECODER_FAMILIES,
   DENSE_ROTARY_FAMILIES,
   HYBRID_ATTENTION_TYPES,
+  ROTARY_GRIDS,
   SEPARATE_QKV_FAMILIES,
   _Paths,
   attention_module,
   attention_output_name,
   check_paths,
+  rotary_factors,
   weight_at_call,
 )
 
@@ -3415,7 +3417,7 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
   if not isinstance(params, dict) or not params.get("rope_type"):
     raise ValueError(f"{error} parameters")
   kind = params.get("rope_type")
-  if kind not in ("default", "llama3"):
+  if kind not in ROTARY_GRIDS:
     return
 
   def number(key: str) -> float:
@@ -3425,6 +3427,8 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
     return float(value)
 
   theta = number("rope_theta")
+  limit = cfg.max_position_embeddings
+  ratio, scale = rotary_factors(params, limit)
   scaling = {k: v for k, v in params.items() if v is not None}
   if kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
     scaling = None
@@ -3433,10 +3437,11 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
   if (
     graph.model.rope_theta != theta
     or graph.model.rope_scaling != scaling
+    or graph.model.max_position_embeddings != limit
     or rotary is None
     or getattr(getattr(rotary, "config", None), "rope_parameters", None) != params
     or getattr(rotary, "rope_type", None) != kind
-    or getattr(rotary, "attention_scaling", None) != 1.0
+    or getattr(rotary, "attention_scaling", None) != scale
     or buffer is None
     or buffer.shape != (width // 2,)
     or buffer.dtype != torch.float32
@@ -3446,7 +3451,10 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
     raise ValueError(f"{error} configuration or buffer")
 
   with torch.device("cpu"), torch.no_grad():
-    frequencies = theta ** (-torch.arange(0, width, 2, dtype=torch.float64) / width)
+    bins = torch.arange(width // 2, dtype=torch.float64)
+    frequencies = theta ** (-bins * (2 / width))
+    length = graph.trace.seq_len
+    end = graph.trace.cache_len + 1 if graph.trace.mode == "decode" else length
     if kind == "llama3":
       low, high = number("low_freq_factor"), number("high_freq_factor")
       factor, context = number("factor"), params.get("original_max_position_embeddings")
@@ -3455,23 +3463,66 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
       cycles = frequencies * (context / math.tau)
       blend = ((cycles - low) / (high - low)).clamp(0, 1)
       frequencies *= blend + (1 - blend) / factor
+    elif kind == "yarn":
+      fast = number("beta_fast") if params.get("beta_fast") is not None else 32
+      slow = number("beta_slow") if params.get("beta_slow") is not None else 1
+      truncate = params.get("truncate", True)
+      if theta <= 1 or fast <= slow or type(truncate) is not bool:
+        raise ValueError(f"{error} YaRN thresholds")
+      # Solve for the frequency bins making fast and slow complete rotations.
+      cycles = params["original_max_position_embeddings"] / math.tau
+      step = 2 * math.log(theta) / width
+      left, right = math.log(cycles / fast) / step, math.log(cycles / slow) / step
+      if truncate:
+        left, right = math.floor(left), math.ceil(right)
+      left, right = max(0, left), min(width - 1, right)
+      ramp = ((bins - left) / ((right - left) or 0.001)).clamp(0, 1)
+      frequencies *= 1 - ramp + ramp / ratio
+    # Static policies already use the final grid at initialization.
+    initial = frequencies
+    if kind == "dynamic":
+      if width <= 2:
+        raise ValueError(f"{error} dynamic width")
+      stretch = 1 + ratio * max(0, end - limit) / limit
+      frequencies = initial * stretch ** (-2 * bins / (width - 2))
+    elif kind == "longrope":
+      for key in ("short_factor", "long_factor"):
+        table = params.get(key)
+        if (
+          not isinstance(table, list)
+          or len(table) != width // 2
+          or any(type(x) not in (int, float) or not 0 < x < math.inf for x in table)
+        ):
+          raise ValueError(f"{error} {key}")
+      initial = frequencies / torch.tensor(params["short_factor"], dtype=torch.float64)
+      if end > params["original_max_position_embeddings"]:
+        frequencies = frequencies / torch.tensor(params["long_factor"], dtype=torch.float64)
+      else:
+        frequencies = initial
 
     reference = type(model.model.rotary_emb)(cfg)
-    for actual in (reference.inv_freq, buffer):
-      if not actual.is_meta and not torch.allclose(
-        actual.cpu().double(), frequencies, rtol=1e-6, atol=0
+
+    def check_grid(actual, expected):
+      if (
+        actual.shape != expected.shape
+        or actual.dtype != torch.float32
+        or not torch.allclose(actual.cpu().double(), expected, rtol=1e-6, atol=0)
       ):
         raise ValueError(f"{error} inverse frequencies")
+
+    check_grid(reference.inv_freq, initial)
+    if not buffer.is_meta:
+      check_grid(buffer, initial)
     # Meta inputs have no values. Exercise the declared contiguous range separately.
-    length = graph.trace.seq_len
     positions = (
       [graph.trace.cache_len] if graph.trace.mode == "decode" else [0, length // 2, length - 1]
     )
     ids = torch.tensor([positions])
+    cos, sin = reference(torch.empty(1, len(positions), width), ids)
+    check_grid(reference.inv_freq, frequencies)
     # Use the checked float32 grid to avoid magnifying ULP differences at long offsets.
     phase = torch.outer(ids[0].float(), reference.inv_freq).repeat(1, 2).unsqueeze(0)
-    cos, sin = reference(torch.empty(1, len(positions), width), ids)
-    for actual, expected in ((cos, phase.cos()), (sin, phase.sin())):
+    for actual, expected in ((cos, phase.cos() * scale), (sin, phase.sin() * scale)):
       if actual.shape != expected.shape or not torch.allclose(actual, expected, atol=1e-6):
         raise ValueError(f"{error} angles")
 

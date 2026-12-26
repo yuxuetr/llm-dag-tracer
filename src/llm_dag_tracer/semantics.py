@@ -53,6 +53,44 @@ SEPARATE_QKV_FAMILIES = frozenset(
 )
 
 
+ROTARY_GRIDS = ("default", "llama3", "dynamic", "yarn", "longrope")
+
+
+def rotary_factors(params: dict, limit: int | None) -> tuple[float, float]:
+  """Return the extension ratio and the multiplier applied to both trigonometric outputs."""
+  kind = params.get("rope_type", "default")
+  if kind not in ("dynamic", "yarn", "longrope"):
+    return 1.0, 1.0
+  context = limit if kind == "dynamic" else params.get("original_max_position_embeddings")
+  if type(context) is not int or context < 1 or type(limit) is not int or limit < 1:
+    raise ValueError("invalid rotary context")
+  factor = params.get("factor")
+  if factor is None and kind != "dynamic":
+    factor = limit / context
+  if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not 1 <= factor < math.inf:
+    raise ValueError("invalid rotary factor")
+  if kind == "dynamic":
+    return factor, 1.0
+  scale = params.get("attention_factor")
+  if scale is None:
+    if kind == "longrope":
+      if context <= 1 and factor > 1:
+        raise ValueError("invalid LongRoPE context")
+      scale = math.sqrt(1 + math.log(factor) / math.log(context)) if factor > 1 else 1.0
+    else:
+      gain = math.log(factor)
+      a, b = params.get("mscale"), params.get("mscale_all_dim")
+      if a and b:
+        if any(type(x) not in (int, float) or not 0 < x < math.inf for x in (a, b)):
+          raise ValueError("invalid rotary mscale")
+        scale = (1 + 0.1 * a * gain) / (1 + 0.1 * b * gain)
+      else:
+        scale = 1 + 0.1 * gain
+  if type(scale) not in (int, float) or not 0 < scale < math.inf:
+    raise ValueError("invalid rotary attention factor")
+  return factor, scale
+
+
 def attention_module(family: str) -> str:
   if family == "falcon":
     return "self_attention"
@@ -279,6 +317,71 @@ class _Paths:
       previous + "/mamba_decoder",
     )
 
+  def longrope_update(self, update: OpNode, positions: OpNode, width: int) -> bool:
+    """Follow the actual in-place selection and both tables, including the lifted factors."""
+    params = self.model.rope_scaling or {}
+    if update.op != "aten.copy_.default" or len(update.inputs) != 2 or update.attrs:
+      return False
+    choice = self.source(update, 1)
+    if choice.op != "aten.where.self" or len(choice.inputs) != 3 or choice.attrs:
+      return False
+    condition, extended, original = self.parents(choice)
+    length = self.unary(condition, "gt.Scalar", params["original_max_position_embeddings"])
+    maximum = self.unary(length, "add.Tensor", 1)
+    if self.unary(maximum, "max.default") is not positions:
+      return False
+    for table in (extended, original):
+      if (
+        table.op != "aten.to.dtype_layout"
+        or len(table.inputs) != 1
+        or table.attrs != {"dtype": "float32", "layout": "torch.strided", "device": "meta"}
+        or table.inputs[0].shape != [width // 2]
+        or table.inputs[0].dtype != "float32"
+      ):
+        return False
+    name = "model.rotary_emb.original_inv_freq"
+    if (
+      self.by_weight.get(name) is not original
+      or original.inputs[0].name != name
+      or original.inputs[0].role != "buffer"
+    ):
+      return False
+    reciprocal = self.unary(self.source(extended), "mul.Tensor", 1.0)
+    product = self.unary(reciprocal, "reciprocal.default")
+    if product.op != "aten.mul.Tensor" or len(product.inputs) != 2 or product.attrs:
+      return False
+    factors, power = self.parents(product)
+    if (
+      factors.op != "aten.detach_.default"
+      or factors.attrs
+      or len(factors.inputs) != 1
+      or factors.inputs[0].role != "constant"
+      or not factors.inputs[0].name.startswith("model.rotary_emb.lifted_tensor_")
+      or self.by_weight.get(factors.inputs[0].name) is not factors
+      or factors.inputs[0].shape != [width // 2]
+      or factors.inputs[0].dtype != "float32"
+      or power.op != "aten.pow.Scalar"
+      or len(power.inputs) != 1
+      or params["rope_theta"] != self.model.rope_theta
+      or power.attrs != {"arg_0": str(params["rope_theta"])}
+    ):
+      return False
+    cast = self.unary(self.source(power), "div.Tensor", width)
+    bins = self.unary(cast, "to.dtype", "float32")
+    return (
+      bins.op == "aten.arange.start_step"
+      and not bins.inputs
+      and bins.attrs
+      == {
+        "arg_0": "0",
+        "arg_1": str(width),
+        "arg_2": "2",
+        "dtype": "int64",
+        "device": "meta",
+        "pin_memory": "False",
+      }
+    )
+
   def rotary_angles(self, angles: OpNode, rows: int, width: int) -> bool:
     """Require the shared phase to repeat one position-by-frequency product."""
     length = self.trace.seq_len
@@ -293,20 +396,25 @@ class _Paths:
     if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
       return False
     cast, freq = self.parents(product)
+    position = self.unary(cast, "to.dtype", "float32")
+    source = self.unary(position, "unsqueeze.default", 2)
+    owner = freq
+    if (self.model.rope_scaling or {}).get("rope_type") == "longrope":
+      owner = self.source(freq)
+      if not self.longrope_update(owner, source, width):
+        return False
     name = "model.rotary_emb.inv_freq"
     if (
-      self.by_weight.get(name) is not freq
+      self.by_weight.get(name) is not owner
       or freq.op != "aten.to.device"
       or freq.attrs != {"arg_1": "meta", "arg_2": "float32"}
       or len(freq.inputs) != 1
-      or freq.inputs[0].name != name
-      or freq.inputs[0].role != "buffer"
-      or freq.inputs[0].shape != [width // 2]
-      or freq.inputs[0].dtype != "float32"
+      or owner.inputs[0].name != name
+      or owner.inputs[0].role != "buffer"
+      or owner.inputs[0].shape != [width // 2]
+      or owner.inputs[0].dtype != "float32"
     ):
       return False
-    position = self.unary(cast, "to.dtype", "float32")
-    source = self.unary(position, "unsqueeze.default", 2)
     for node, shape in (
       (freq, [width // 2]),
       (cast, [rows, length, 1]),
@@ -421,8 +529,10 @@ class _Paths:
           or self.source(scaled).op != "aten." + op
         ):
           return False
-        if (self.model.rope_scaling or {}).get("rope_type", "default") in ("default", "llama3"):
-          trig = self.unary(scaled, "mul.Tensor", 1.0)
+        params = self.model.rope_scaling or {}
+        if params.get("rope_type", "default") in ROTARY_GRIDS:
+          _, scale = rotary_factors(params, self.model.max_position_embeddings)
+          trig = self.unary(scaled, "mul.Tensor", scale)
           angles.append(self.unary(trig, op))
           if any(
             node.namespace != "model/rotary_emb"

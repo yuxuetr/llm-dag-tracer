@@ -489,6 +489,95 @@ def test_rotary_angles_follow_positions_and_frequencies(mode, kind, monkeypatch)
     verify.attention_geometry(model, ir)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("kind", ["yarn", "longrope", "dynamic"])
+@pytest.mark.parametrize("total", [7, 8, 9])
+@pytest.mark.filterwarnings("error:The tensor attribute .*long_inv_freq was assigned during export")
+def test_long_context_rotary_paths(kind, total, mode, monkeypatch):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  params = {"rope_type": kind, "factor": 2.0, "rope_theta": 10000.0}
+  if kind != "dynamic":
+    params.update(original_max_position_embeddings=8)
+  if kind == "longrope":
+    params.update(short_factor=[1.0] * 8, long_factor=[1.5 + i / 4 for i in range(8)])
+    if total == 9:
+      params.update(rope_theta=10000)
+      params.pop("factor")
+  if kind == "yarn":
+    params.update(beta_fast=1.0, beta_slow=0.1)
+    if total == 7:
+      params.update(attention_factor=1.25)
+    elif total == 8:
+      params.update(mscale=1.5, mscale_all_dim=0.5, truncate=False)
+  cfg = Qwen3Config(
+    hidden_size=64,
+    head_dim=16,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=128,
+    num_hidden_layers=2,
+    vocab_size=64,
+    max_position_embeddings=8 if kind == "dynamic" else 16,
+    rope_parameters=params,
+    use_sliding_window=True,
+    sliding_window=4,
+    layer_types=["sliding_attention", "full_attention"],
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  ir = trace_model(cfg, mode=mode, seq_len=total, cache_len=total - 1, enrich=False)
+  assert verify.attention_geometry(model, ir) == "gqa"
+  if mode == "decode":
+    past = {t.name: t.shape for t in ir.inputs}
+    assert [past[f"past_key_{i}"][2] for i in (0, 1)] == [3, total - 1]
+
+  nodes = [n for n in ir.nodes if n.namespace == "model/rotary_emb"]
+  angles = parent(ir, next(n for n in nodes if n.op == "aten.sin.default"))
+  product = parent(ir, angles)
+  edits = [(n, {"arg_1": "0.0"}) for n in nodes if n.op == "aten.mul.Tensor" and len(n.inputs) == 1]
+  assert len(edits) == (3 if kind == "longrope" else 2)
+  edits.append((angles, {"arg_1": "1"}))
+  if kind == "longrope":
+    select = next(n for n in nodes if n.op == "aten.where.self")
+    edits.append((parent(ir, select), {"arg_1": "7"}))
+    edits.append((next(n for n in nodes if n.op == "aten.pow.Scalar"), {"arg_0": "9999.0"}))
+    reject_rewire(ir, "qkv_rope", select, 1, parent(ir, select, 2))
+  for node, wrong in edits:
+    original = node.attrs
+    node.attrs = wrong
+    assert check_paths(ir)["qkv_rope"] == "mismatch", node.id
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, ir)
+    node.attrs = original
+  edge = next(e for e in ir.edges if e.dst_node == product.id and e.dst_port == 1)
+  ir.edges.remove(edge)
+  assert check_paths(ir)["qkv_rope"] != "match"
+  ir.edges.append(edge)
+  assert verify.attention_geometry(model, ir) == "gqa"
+  saved = ir.model.max_position_embeddings
+  ir.model.max_position_embeddings = None
+  with pytest.raises(ValueError, match="rotary"):
+    verify.attention_geometry(model, ir)
+  ir.model.max_position_embeddings = saved
+
+  cls = type(model.model.rotary_emb)
+  forward = cls.forward
+
+  def wrong_table(self, x, position_ids):
+    out = forward(self, x, position_ids)
+    assert position_ids.max().item() == total - 1
+    self.inv_freq[1] *= 0.5
+    return out
+
+  monkeypatch.setattr(cls, "forward", wrong_table)
+  with pytest.raises(ValueError, match="rotary inverse frequencies"):
+    verify.attention_geometry(model, ir)
+
+
 @pytest.mark.parametrize("family", ["granite", "olmo", "olmo2", "olmo3", "phi", "starcoder2"])
 def test_dense_variant_residual_order_and_normalization(family):
   import torch

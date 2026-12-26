@@ -1352,7 +1352,8 @@ from llm_dag_tracer.semantics import check_paths
 
 graph = extract_graph("tests/fixtures/upstream/qwen3-8b.json", seq_len=8, enrich=False)
 paths = check_paths(graph)
-assert paths["qkv_rope"] == paths["pre_norm_residual"] == paths["swiglu"] == "match"
+assert paths["qkv_rope"] == paths["pre_norm_residual"] == "match"
+assert paths["rms_norm"] == paths["swiglu"] == "match"
 ```
 
 The Python result is separate from the v1 document. Each entry is
@@ -1362,7 +1363,12 @@ SDPA inputs, rotary sine and cosine dependencies and the layout path from
 each SDPA output to its own projection. Residual checks follow the token
 table through both joins into the next traced block or final normalization.
 Each join requires exactly two live terms and a unit addition coefficient.
-The gate activation must precede multiplication. These checks cover the observed
+The separate `rms_norm` check follows the FP32 square, last-axis mean,
+epsilon, inverse root, multiplication and return to input precision
+for each layer norm, the final norm and Qwen3 Q/K norms on the logits path.
+It compares the arithmetic with GraphIR's epsilon. The three FFN
+projections must be linear and the declared SiLU must act on the gate
+before multiplication. These checks cover the observed
 representative blocks. They cannot prove rotary angles, numerical equality,
 or execution of every folded layer. Fused operators can hide these paths.
 

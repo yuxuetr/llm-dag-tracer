@@ -383,6 +383,62 @@ def test_residual_and_norm(dense):
   assert check_paths(ir)["pre_norm_residual"] == "mismatch"
 
 
+@pytest.mark.parametrize("granularity", ["module", "aten"])
+def test_dense_norm_equations_and_gate(granularity):
+  cfg = Qwen3Config(
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=8,
+    vocab_size=64,
+    rms_norm_eps=1e-5,
+  )
+  graph = extract_graph(cfg, seq_len=5, fold_layers=False, granularity=granularity, enrich=False)
+  assert check_paths(graph)["rms_norm"] == check_paths(graph)["swiglu"] == "match"
+  for op, key, value in (
+    ("aten.pow.Tensor_Scalar", "arg_1", "3"),
+    ("aten.mean.dim", "arg_1", "[1]"),
+    ("aten.mean.dim", "arg_2", "False"),
+    ("aten.add.Tensor", "arg_1", "1e-06"),
+  ):
+    sites = [n for n in graph.nodes if n.namespace.endswith("norm") and n.op == op]
+    assert len(sites) == 9
+    for node in sites:
+      old = node.attrs[key]
+      node.attrs[key] = value
+      assert check_paths(graph)["rms_norm"] == "mismatch"
+      node.attrs[key] = old
+  norm = find(graph, "1.input_layernorm.weight")
+  factor = parent(graph, parent(graph, norm, 1))
+  assert factor.op == "aten.mul.Tensor"
+  factor.op = "aten.div.Tensor"
+  assert check_paths(graph)["rms_norm"] == "mismatch"
+  factor.op = "aten.mul.Tensor"
+  power = next(n for n in graph.nodes if n.op == "aten.pow.Tensor_Scalar")
+  # A second, shape-compatible cast cannot replace the numerator in the variance.
+  replacement = next(
+    n
+    for n in graph.nodes
+    if n.namespace.endswith("post_attention_layernorm") and n.op == "aten.to.dtype"
+  )
+  reject_rewire(graph, "rms_norm", power, 0, replacement)
+  graph.model.norm_eps = None
+  assert check_paths(graph)["rms_norm"] == "unsupported"
+  graph.model.norm_eps = cfg.rms_norm_eps
+  for role in ("gate", "up", "down"):
+    projection = find(graph, f"1.mlp.{role}_proj.weight")
+    op = projection.op
+    projection.op = "aten.neg.default"
+    assert check_paths(graph)["swiglu"] == "mismatch"
+    projection.op = op
+  graph.model.activation = "gelu"
+  assert check_paths(graph)["swiglu"] == "mismatch"
+  graph.model.activation = None
+  assert check_paths(graph)["swiglu"] == "unsupported"
+
+
 def test_swiglu(dense):
   ir = dense.model_copy(deep=True)
   assert check_paths(ir)["swiglu"] == "match"

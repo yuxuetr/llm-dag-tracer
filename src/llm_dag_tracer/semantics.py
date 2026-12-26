@@ -1,5 +1,6 @@
 """Conservative path checks on validated, operator-level GraphIR."""
 
+import math
 from collections.abc import Iterable
 from functools import cached_property
 
@@ -1419,6 +1420,70 @@ class _Paths:
       rotated_key = {"aten.sin.default", "aten.cos.default"} <= frequencies
     return rotated_key and self.attention_output(prefix, attn, {projection.id})
 
+  def dense_rms_norm(self) -> bool | None:
+    """Check each live RMSNorm, including Qwen3's per-head query and key norms."""
+    eps = self.model.norm_eps
+    if eps is None or not self.depth:
+      return None
+    if not 0 < eps < math.inf:
+      return False
+    roles = ["input_layernorm", "post_attention_layernorm"]
+    if self.family == "qwen3":
+      roles.extend(("self_attn.q_norm", "self_attn.k_norm"))
+    sites = [f"model.layers.{i}.{role}" for i in range(self.depth) for role in roles]
+
+    def unary(node, op, *args):
+      if (
+        node.op != "aten." + op
+        or len(node.inputs) != 1
+        or node.attrs != {f"arg_{i}": str(v) for i, v in enumerate(args, 1)}
+      ):
+        raise ValueError(node.id)
+      return self.source(node)
+
+    try:
+      for site in [*sites, "model.norm"]:
+        norm = self.by_weight[site + ".weight"]
+        width = self.model.head_dim if ".self_attn." in site else self.model.hidden_size
+        if (
+          norm.id not in self.logits_path
+          or norm.namespace.replace("/", ".") != site
+          or norm.op != "aten.mul.Tensor"
+          or norm.attrs
+          or len(norm.inputs) != 2
+          or norm.inputs[0].shape != [width]
+          or norm.inputs[1].shape[-1:] != [width]
+        ):
+          return False
+        cast = self.source(norm, 1)
+        product = unary(cast, "to.dtype", norm.inputs[1].dtype)
+        if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
+          return False
+        value, inverse = self.parents(product)
+        shifted = unary(inverse, "rsqrt.default")
+        mean = unary(shifted, "add.Tensor", eps)
+        square = unary(mean, "mean.dim", [-1], True)
+        if unary(square, "pow.Tensor_Scalar", 2) is not value:
+          return False
+        unary(value, "to.dtype", "float32")
+        full = norm.inputs[1].shape
+        if value.inputs[0].dtype != norm.inputs[1].dtype or value.inputs[0].shape != full:
+          return False
+        for node in (value, square, mean, shifted, inverse, product):
+          shape = full[:-1] + [1] if node in (mean, shifted, inverse) else full
+          if (
+            node.namespace != norm.namespace
+            or len(node.outputs) != 1
+            or node.outputs[0].shape != shape
+            or node.outputs[0].dtype != "float32"
+          ):
+            return False
+    except KeyError:
+      return None
+    except ValueError:
+      return False
+    return True
+
   def residual(self, prefix: str) -> bool | None:
     roles = (
       "input_layernorm",
@@ -1480,22 +1545,37 @@ class _Paths:
     end = self.norm_input(norm)
     return bool(end and adds(self.nodes[mid], out, skip) and adds(self.nodes[end], down, mid))
 
-  def swiglu(self, prefix: str) -> bool | None:
+  def swiglu(self, prefix: str, *, dense: bool = False) -> bool | None:
     try:
       gate, up, down = [
         self.by_weight[prefix + role + "_proj.weight"] for role in ("gate", "up", "down")
       ]
     except KeyError:
       return None
+    if dense:
+      if self.model.activation is None:
+        return None
+      if self.model.activation != "silu" or any(
+        n.op not in ("nn.Linear", "aten.linear.default") for n in (gate, up, down)
+      ):
+        return False
     if len(self.parents(down)) != 1:
       return False
     product = self.parents(down)[0]
     factors = self.parents(product)
     return (
       product.op == "aten.mul.Tensor"
+      and not product.attrs
+      and len(product.inputs) == 2
       and len(factors) == 2
       and up in factors
-      and any(n.op == "aten.silu.default" and self.parents(n) == [gate] for n in factors)
+      and any(
+        n.op == "aten.silu.default"
+        and not n.attrs
+        and len(n.inputs) == 1
+        and self.parents(n) == [gate]
+        for n in factors
+      )
     )
 
   def router_policy(self, prefix: str, weights: OpNode, top: OpNode, cfg) -> bool | None:
@@ -2132,7 +2212,10 @@ def check_paths(
     "pre_norm_residual": _status(
       paths.residual(p) for p in blocks("input_layernorm.weight", dense)
     ),
-    "swiglu": _status(paths.swiglu(p + "mlp.") for p in blocks("mlp.gate_proj.weight", dense)),
+    "rms_norm": _status([paths.dense_rms_norm()]) if dense else "unsupported",
+    "swiglu": _status(
+      paths.swiglu(p + "mlp.", dense=True) for p in blocks("mlp.gate_proj.weight", dense)
+    ),
     "expert_routing": _status(routing),
     "shared_expert_aggregation": _status(aggregation),
     "cross_attention": _status(

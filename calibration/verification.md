@@ -11756,3 +11756,34 @@ captures, 76 explicit unit coefficients passed and 76 zero coefficients,
 76 negative coefficients and 76 subtractions failed individually
 after JSON round-trip. The two-layer control also rejected fractional
 and nonfinite alpha and a duplicated third operand with its own edge.
+
+### T490 design
+
+On a two-layer Qwen3 control, changing the RMS mean axis from -1
+to 1 leaves the residual path matched in both module and ATen
+exports. Residual connectivity alone does not check the arithmetic.
+All 38 T486 dense captures declare SiLU and one of two epsilon values.
+
+Add a separate `rms_norm` path for these causal decoders. Follow
+the weighting, cast, FP32 square, last-axis mean, epsilon and rsqrt
+back to the same input used by the product, including the final norm
+and Qwen3 query and key norms. Require live sites and the expected
+widths. Check SwiGLU projection operators and the declared activation
+in addition to the existing gate order. Compare the graph's reference
+fields with the complete official model in T491. Preserve missing
+evidence and exercise both operator granularities.
+
+### T490 results
+
+Both builds failed the two new controls before implementation and
+passed all 55 semantic tests afterward, plus Ruff and focused Pyright.
+A two-layer Qwen3 control checked nine normalization sites under
+module and ATen export. A second cast of equal size could not replace
+the operand used by the square. Missing epsilon or activation left
+the corresponding check unsupported.
+
+All 38 T486 dense graphs passed the four path checks. In each build
+the checker localized 134 changed mean axes, 134 wrong epsilons,
+114 substituted FFN projections and 38 changed activation operators
+after individual JSON round-trips. These are 420 edits on traced
+representatives. They do not count the folded layers again.

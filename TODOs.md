@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **6/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **7/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2684,9 +2684,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P269 — Verify Qwen3.5 hybrid generation
 
-**Progress** — **0/1 engine tasks complete** (T520). **P1**
+**Progress** — **1/1 engine tasks complete** (T520). **P1**
 
-- [ ] **T520** *(TODO)* T519. Check hybrid attention, recurrent state and visual fusion on the same path.
+- [x] **T520** *(DONE)* T519. Check hybrid attention, recurrent state and visual fusion on the same path. — Both builds verified two original parents, their live image and cache paths, and rejected 64 layer edits. [T520](calibration/verification.md#t520-results).
 
 ## P270 — Verify Qwen4 hybrid generation
 

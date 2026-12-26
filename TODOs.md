@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **1/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **2/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2390,9 +2390,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P221 — Verify xLSTM intermediate tensors
 
-**Progress** — **0/1 engine tasks complete** (T472). **P0**
+**Progress** — **1/1 engine tasks complete** (T472). **P0**
 
-- [ ] **T472** *(TODO)* T471. Derive expected shapes and dtypes independently of reported consumer metadata for both native modes.
+- [x] **T472** *(DONE)* T471. Derive expected shapes and dtypes independently of reported consumer metadata for both native modes. — Both builds rejected 1,258 coordinated edits each across 629 operations. [T472](calibration/verification.md#t472-results).
 
 ## P222 — Audit shared graph operand checks
 

@@ -1,5 +1,7 @@
 """V4.1-Flash logical text inventory and isolated routing and history checks."""
 
+import hashlib
+import struct
 from collections import Counter
 from math import isqrt
 
@@ -74,6 +76,54 @@ def _engram_layout(args: dict) -> list[list[int]]:
     if args.get(key) != values or any(type(n) is not int for n in args[key]):
       raise ValueError(f"inference/config.json#/{key}: expected {values}")
   return sizes
+
+
+def _compressed_ids(tokenizer) -> list[int]:
+  from tokenizers import Regex
+  from tokenizers import normalizers as n
+
+  # Preserve a whitespace-only key. An incomplete byte token must keep its
+  # original spelling instead of collapsing into the replacement character.
+  normalizer = n.Sequence(
+    [
+      n.NFKC(),
+      n.NFD(),
+      n.StripAccents(),
+      n.Lowercase(),
+      n.Replace(Regex(r"[ \t\r\n]+"), " "),
+      n.Replace(Regex("^ $"), "\ue000"),
+      n.Strip(),
+      n.Replace("\ue000", " "),
+    ]
+  )
+  keys: dict[str, int] = {}
+  ids = []
+  for i in range(tokenizer.get_vocab_size(with_added_tokens=True)):
+    text = tokenizer.decode([i], skip_special_tokens=False)
+    key = tokenizer.id_to_token(i) if "\ufffd" in text else normalizer.normalize_str(text) or text
+    ids.append(keys.setdefault(key, len(keys)))
+  return ids
+
+
+def engram_token_map(args: dict, tokenizer_json: bytes) -> torch.Tensor:
+  """Rebuild the pinned Flash raw-to-compressed lookup, including added IDs."""
+  from tokenizers import Tokenizer
+
+  _engram_layout(args)
+  digest = "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
+  if hashlib.sha256(tokenizer_json).hexdigest() != digest:
+    raise ValueError("tokenizer.json differs from the pinned DeepSeek-V4.1-Flash release")
+  ids = _compressed_ids(Tokenizer.from_buffer(tokenizer_json))
+  if len(ids) != args.get("vocab_size") or len(set(ids)) != args["engram_compressed_vocab_size"]:
+    raise ValueError("Engram tokenizer vocabulary size mismatch")
+  # Cardinality alone cannot detect exchanging two same-frequency IDs.
+  ordered = struct.pack(f"<{len(ids)}I", *ids)
+  if (
+    hashlib.sha256(ordered).hexdigest()
+    != "c60a86322ec17b4142bfef3c57a8d81fb428550cdf487f88a4320cb59fe46481"
+  ):
+    raise ValueError("Engram compressed ID order mismatch")
+  return torch.tensor(ids, dtype=torch.long, device="cpu")
 
 
 def engram_addresses(

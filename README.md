@@ -1111,6 +1111,23 @@ Include the last three available positions when checking a decode
 step. This [address check](calibration/verification.md#t480-results)
 excludes tokenizer normalization, table values and embedding lookup.
 
+To start from raw IDs instead, supply a local copy of the
+[pinned tokenizer.json](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json).
+The [lookup check](calibration/verification.md#t527-results) verifies
+the file and the ordered mapping of all 129,280 IDs to 99,092 keys.
+
+```python
+from pathlib import Path
+from llm_dag_tracer.deepseek_v41_backbone import engram_token_map
+
+lookup = engram_token_map(args, Path("tokenizer.json").read_bytes())
+pad = int(lookup[args["engram_pad_id"]])
+raw = torch.tensor([[270, 455, 39922, 97, 98]])
+assert lookup[raw].tolist() == [[237, 237, 237, 71, 72]]
+rows = engram_addresses(args, lookup[raw], torch.zeros_like(raw, dtype=torch.bool),
+                        compressed_pad_id=pad)
+```
+
 To follow one prompt through the [vision path](calibration/verification.md#t308-image-packing-and-the-vision-path),
 pass unexpanded IDs and original (width, height) pairs. Use the planned
 patch grid to supply resized, normalized BF16 images on meta.
@@ -1155,9 +1172,10 @@ assert confidence.shape == (1, 5)
 ```
 
 The local replay returns valid window rows in age order. The six IDs
-include the seed. It uses greedy selection to expose the Markov chain
-and checks logical shapes without running quantized GPU kernels or
-predicting acceptance rates.
+include the seed. The component export checks all five greedy Markov
+steps, including which previous ID supplies each logit adjustment
+and confidence feature. It does not run quantized GPU kernels or
+predict acceptance rates.
 
 #### Export V4.1 component evidence offline
 

@@ -756,6 +756,32 @@ def test_engram_inventory_requires_hash_settings(key):
     backbone_inventory({**args, key: args[key] + 1})
 
 
+def test_engram_token_map_normalizes_raw_bytes_spaces_and_added_ids():
+  from tokenizers import Tokenizer, decoders, models
+
+  vocab = [
+    "The",
+    " thé",
+    "ＴＨＥ",
+    " ",
+    "\t",
+    "\n\r",
+    "<0xC3>",
+    "<0xC4>",
+    "\u0301",
+    "\u0300",
+    "<pad>",
+  ]
+  tokenizer = Tokenizer(models.WordLevel({v: i for i, v in enumerate(vocab)}))
+  tokenizer.decoder = decoders.ByteFallback()
+  tokenizer.add_special_tokens(["<pad>", "THE "])
+  assert backbone._compressed_ids(tokenizer) == [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 6, 0]
+  with pytest.raises(ValueError, match="tokenizer.json"):
+    backbone.engram_token_map(json.loads(INFERENCE), tokenizer.to_str().encode())
+  with pytest.raises(ValueError, match="tokenizer.json"):
+    backbone.engram_token_map(json.loads(INFERENCE), b"")
+
+
 def test_engram_addresses_match_scalar_lookback_and_split_decode():
   text = json.loads(ROOT)["text_config"]
   ids = torch.tensor([[0, 4, 8, 9, 7, 99091, 2, 5], [5, 2, 7, 9, 3, 8, 0, 1]])
@@ -1339,6 +1365,43 @@ def test_release_binds_history_draft_and_cache_to_the_same_positions():
     with pytest.raises(ValueError, match=f"dspark/{mode}"):
       release._check_boundaries(text, report, groups)
     graph.trace.cache_len = old
+  release._check_boundaries(text, report, groups)
+
+
+def test_dspark_decode_requires_ordered_markov_steps_and_confidence():
+  from test_semantics import parent, rewire
+
+  report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+  text = json.loads(ROOT)["text_config"]
+  graph = groups["dspark"][1]
+
+  def reject(node, port, replacement, index=0):
+    old, position = parent(graph, node, port), node.inputs[port].source_output_index
+    rewire(graph, node, port, replacement, index)
+    with pytest.raises(ValueError, match="dspark/decode"):
+      release._check_boundaries(text, report, groups)
+    rewire(graph, node, port, old, position)
+
+  ids, logits, features = [
+    n for n in graph.nodes if n.op == "aten.stack.default" and n.attrs == {"arg_1": "1"}
+  ]
+  for i in range(5):
+    other = (i + 1) % 5
+    score, lookup = parent(graph, logits, i), parent(graph, features, i)
+    reject(score, 0, parent(graph, score), other)
+    reject(score, 1, parent(graph, parent(graph, logits, other), 1))
+    reject(lookup, 1, parent(graph, ids, 0 if i else 1))
+    reject(ids, i + 1, parent(graph, ids, other + 1))
+    reject(features, i, parent(graph, features, other))
+    score.attrs["alpha"] = "0"
+    with pytest.raises(ValueError, match="dspark/decode"):
+      release._check_boundaries(text, report, groups)
+    del score.attrs["alpha"]
+  edge = next(e for e in graph.edges if e.dst_node == features.id)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match="dspark/decode"):
+    release._check_boundaries(text, report, groups)
+  graph.edges.append(edge)
   release._check_boundaries(text, report, groups)
 
 

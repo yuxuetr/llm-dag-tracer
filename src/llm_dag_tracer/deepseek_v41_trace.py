@@ -272,6 +272,64 @@ def trace_release(
   return report, groups
 
 
+def _markov_reads(path: _Paths, steps: int) -> bool:
+  """Each decision supplies the next bias and the corresponding confidence feature."""
+
+  def output(label):
+    return path.source(path.slot("output", label))
+
+  def stack(node, size):
+    if node.op != "aten.stack.default" or node.attrs != {"arg_1": "1"} or len(node.inputs) != size:
+      raise ValueError("wrong draft sequence")
+    return [path.source(node, i) for i in range(size)]
+
+  def operand(node, name, op="linear.default", port=1):
+    if node.op != "aten." + op or len(node.inputs) != 2:
+      raise ValueError(name)
+    arg = node.inputs[port]
+    weight = path.weights[arg.weight_id]
+    if (
+      "draft." + name + ".weight" not in (weight.fqn, *weight.tied_aliases)
+      or arg.role != "weight"
+      or arg.source_node_id is not None
+      or arg.shape != weight.shape
+      or arg.dtype != weight.dtype
+    ):
+      raise ValueError(name)
+    return path.source(node, 1 - port)
+
+  def projected(node, name):
+    return path.unary(operand(node, name), "to.dtype", "float32")
+
+  ids = stack(output("draft_ids"), steps + 1)
+  scores = stack(output("logits"), steps)
+  confidence = path.unary(output("confidence"), "squeeze.dim", -1)
+  joined = projected(confidence, "confidence")
+  if joined.op != "aten.cat.default" or joined.attrs != {"arg_1": "-1"} or len(joined.inputs) != 2:
+    return False
+  features = stack(path.source(joined, 1), steps)
+  slices = path.source(scores[0])
+  head = path.unary(slices, "unbind.int", 1)
+  norm = projected(head, "head")
+  if (
+    ids[0] is not path.slot("input", "seed")
+    or len(slices.outputs) != steps
+    or operand(norm, "norm", "rms_norm.default") is not path.source(joined)
+  ):
+    return False
+  for i, score in enumerate(scores):
+    if (
+      not path.unit_add(score)
+      or path.source(score) is not slices
+      or score.inputs[0].source_output_index != i
+      or projected(path.source(score, 1), "markov_head") is not features[i]
+      or operand(features[i], "markov_embed", "embedding.default", 0) is not ids[i]
+      or path.unary(ids[i + 1], "argmax.default", -1) is not score
+    ):
+      return False
+  return True
+
+
 def _draft_reads(text: dict, graph: GraphIR) -> bool:
   """The three pre-block reads have identical shapes. Preserve their order."""
   path = _Paths(graph)
@@ -293,7 +351,8 @@ def _draft_reads(text: dict, graph: GraphIR) -> bool:
       return False
   window = path.slot("output", "updated_windows")
   return projection.id in path.ancestors(window, set()) and (
-    graph.trace.mode == "prefill" or projection.id in path.logits_path
+    graph.trace.mode == "prefill"
+    or (projection.id in path.logits_path and _markov_reads(path, text["dspark_block_size"]))
   )
 
 

@@ -13551,3 +13551,56 @@ Both T513 installations passed 203 cases in
 The three existing audio export warnings remain. Using flow sigmas
 avoids the previous 12 UniPC NumPy warnings without filtering them.
 Ruff and both full Pyright runs passed.
+
+### T527 design
+
+At `37d82f9` both builds reject the pinned `deepseek_v41` root in
+AutoConfig before task selection. The CPU address check starts with
+compressed IDs. The draft graph checks the three input taps but only
+requires some dependency on the projection at the logits output.
+
+* Read the [pinned tokenizer](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json)
+  locally. Bind the bytes before decoding every ID, including added
+  tokens. Check first-occurrence assignment, space runs, partial UTF-8,
+  accent and case aliases, cardinality, ordered map digest and mapped
+  pad against the [author rule](#t307-text-backbone-routing-and-engram).
+  Replay the image barrier and split decode with these IDs. Keep the
+  low-level synthetic input API and default offline run independent of
+  this 6 MB file.
+* Trace the five greedy DSpark steps from the seed through each
+  previous-token lookup, positional logit slice, bias, decision and
+  confidence feature. Reject same-shape substitutions and missing
+  edges. Keep these component checks separate from parent execution.
+
+### T527 results
+
+Both T526 installations initially failed the missing map and accepted a
+changed DSpark logit slice. Both now pass 132 V4.1 tests, Ruff and full
+Pyright. Each [native example](../examples/verify_deepseek_v41.py)
+matched the T498 summary and three Model Evidence files byte for byte.
+
+* The pinned tokenizer SHA-256 was
+  `c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b`.
+  Using tokenizers 0.23.3, the raw backend returned 128,000 base IDs,
+  129,280 with additions and 1,484 replacement-character decodes.
+  The author and [MLX-VLM rule](#t480-results) gave 99,092 keys with
+  pad 2. SHA-256 of unsigned little-endian 32-bit IDs in raw order was
+  `c60a86322ec17b4142bfef3c57a8d81fb428550cdf487f88a4320cb59fe46481`.
+  Changing a byte, exchanging IDs 97 and 98, dropping the last entry
+  or declaring only the base vocabulary failed. The small offline test
+  uses a separate byte-fallback vocabulary. The full tokenizer is an
+  optional local input to the [README example](../README.md).
+* Used the 214-position [T498 prompt](#t498-results), then the four
+  raw text IDs 455, 39922, 97 and 98. All 217 split steps with up to
+  three preceding positions matched the full rows. Both layers and
+  all image barriers agreed. The 218 × 2 × 24 row numbers in the same
+  encoding gave SHA-256
+  `8d4a754ee57d6d3fb415d1394d2f2d35c8ff8aa196ac5f5f2d377884c0acbc52`.
+  No learned table values were read.
+* The local greedy [draft path](#t309-dspark-speculative-forward)
+  rejected 25 single-port substitutions, five zero coefficients and
+  a missing confidence feature edge. Neither build recognized
+  `deepseek_v41` at revision `314113f8a7dadb388215396ba5fbee2c610a04d6`
+  with [the locked config digest](../tests/fixtures/generative-pins.json).
+  Neither prefill nor decode reached `DeepseekV41ForCausalLM`.
+  Strict coverage remains 69/75.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **1/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **2/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2654,9 +2654,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P264 — Verify rotary frequencies and positions
 
-**Progress** — **0/1 engine tasks complete** (T515). **P0**
+**Progress** — **1/1 engine tasks complete** (T515). **P0**
 
-- [ ] **T515** *(TODO)* T514. Compare inverse frequencies, angle construction, position inputs and offsets with independent arithmetic.
+- [x] **T515** *(DONE)* T514. Compare inverse frequencies, angle construction, position inputs and offsets with independent arithmetic. — Both builds checked 21 default and one Llama 3 pin and rejected all 176 phase and scaling edits. [T515](calibration/verification.md#t515-results).
 
 ## P265 — Require Mistral dense paths
 

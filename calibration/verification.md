@@ -11859,3 +11859,30 @@ of sixteen graphs rejected 48 wrong unsqueeze axes, 28 wrong
 reduction axes, 16 wrong softmax axes, 16 changed top-k counts and
 16 wrong cast dtypes per build. Selected token IDs and batch visits
 remain unknown on meta.
+
+### T493 design
+
+The Qwen3-Next gate has the same softmax and packed expert paths
+as Qwen2 MoE on the saved graphs, but its policy is unsupported.
+The shared branch also accepts a zero coefficient on the merge.
+Require the sigmoid gate and both shared input projections to consume
+the router's flattened tokens. Require unscaled merging and a live
+residual with the pre-MLP bypass. Test equal-size substitutions and
+both normalization settings against the official CPU block. Recheck
+the 48-layer pin in both modes and the neighboring shared experts.
+
+### T493 results
+
+Both builds failed four controls before implementation. Two more
+missing-logits controls initially raised a lookup error and now leave
+the aggregation unsupported. Both builds passed 61 semantic tests,
+including official FP32 CPU block comparisons with and without
+normalization, plus Ruff and focused Pyright.
+
+Replayed Qwen3-Next-80B-A3B-Instruct and Qwen1.5-MoE-A2.7B through
+the public batch on both installations. Their 48 and 24 layer activity
+checks passed and the exports matched T491 byte for byte. Across
+the four captured graphs every build rejected 46 changes to scoring,
+reduction and broadcast and 12 zero coefficients at shared merges
+or residuals. This brings the required routing and activity comparison
+to 13 of the 18 public routed releases.

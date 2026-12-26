@@ -1486,6 +1486,14 @@ class _Paths:
       return False
     return True
 
+  @staticmethod
+  def unit_add(node: OpNode) -> bool:
+    return (
+      node.op == "aten.add.Tensor"
+      and len(node.inputs) == 2
+      and node.attrs in ({}, {"alpha": "1"}, {"alpha": "1.0"})
+    )
+
   def residual(self, prefix: str) -> bool | None:
     roles = (
       "input_layernorm",
@@ -1514,11 +1522,7 @@ class _Paths:
       return False
 
     def adds(n, branch, bypass):
-      if (
-        n.op != "aten.add.Tensor"
-        or len(n.inputs) != 2
-        or n.attrs not in ({}, {"alpha": "1"}, {"alpha": "1.0"})
-      ):
+      if not self.unit_add(n):
         return False
       ids = set()
       for parent in self.parents(n):
@@ -1631,6 +1635,7 @@ class _Paths:
       "deepseek_v3",
       "qwen2_moe",
       "qwen3_moe",
+      "qwen3_next",
       "mixtral",
       "olmoe",
     ):
@@ -1849,6 +1854,7 @@ class _Paths:
           "olmoe",
           "qwen2_moe",
           "qwen3_moe",
+          "qwen3_next",
         ) and not self.packed_experts(router, top, selected, values, cfg):
           return False
       if gather is None:
@@ -1870,14 +1876,23 @@ class _Paths:
     if len(merges) != 1:
       return None
     merge = merges[0]
+    if not self.unit_add(merge):
+      return False
 
     def origin(node):
-      while node.op in {
-        "aten.reshape.default",
-        "aten.view.default",
-        "aten.to.dtype",
-        "aten.to.dtype_layout",
-      } and self.parents(node):
+      seen = set()
+      while (
+        node.op
+        in {
+          "aten.reshape.default",
+          "aten.view.default",
+          "aten.to.dtype",
+          "aten.to.dtype_layout",
+        }
+        and len(self.parents(node)) == 1
+        and node.id not in seen
+      ):
+        seen.add(node.id)
         node = self.parents(node)[0]
       return node
 
@@ -1890,6 +1905,23 @@ class _Paths:
       gate = self.by_weight.get(prefix + "shared_expert_gate.weight")
       if gate is None:
         return None
+      router = self.by_weight[prefix + "gate.weight"]
+      try:
+        live = self.logits_path
+        tokens = self.source(self.source(router))
+        inputs = [
+          gate,
+          self.by_weight[shared + "gate_proj.weight"],
+          self.by_weight[shared + "up_proj.weight"],
+        ]
+        if any(self.parents(p) != [tokens] for p in inputs):
+          return False
+        norm = self.source(tokens)
+        bypass = self.norm_input(norm)
+        if bypass is None:
+          return False
+      except KeyError:
+        return None
       factors = self.parents(branch)
       if not (
         branch.op == "aten.mul.Tensor"
@@ -1898,6 +1930,13 @@ class _Paths:
         and any(n.op == "aten.sigmoid.default" and self.parents(n) == [gate] for n in factors)
       ):
         return False
+      return any(
+        self.unit_add(add)
+        and add.id in live
+        and {origin(t).id for t in self.parents(add)} == {merge.id, bypass}
+        for add in adds
+        if add.namespace.replace("/", ".") == mlp.removesuffix(".mlp")
+      )
     elif branch != down:
       return False
     return any(

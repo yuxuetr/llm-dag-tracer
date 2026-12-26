@@ -570,12 +570,13 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         "deepseek_v3",
         "qwen2_moe",
         "qwen3_moe",
+        "qwen3_next",
         "mixtral",
         "olmoe",
       ):
         row["stage"] = "router_policy"
         required = ["expert_routing"]
-        if pin["family"] in ("deepseek_v2", "deepseek_v3", "qwen2_moe"):
+        if pin["family"] in ("deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_next"):
           required.append("shared_expert_aggregation")
         for graph in traces:
           paths = check_paths(graph, router_config=model.config)

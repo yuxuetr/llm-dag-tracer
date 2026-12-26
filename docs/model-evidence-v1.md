@@ -1391,7 +1391,7 @@ also infers each intermediate shape and dtype from its local equations.
 
 Pass the original effective config as `router_config` to require routing
 policy checks. Mixtral casts logits to FP32 before softmax and always
-renormalizes the selected values. OLMoE, Qwen2 MoE and Qwen3 MoE use
+renormalizes the selected values. OLMoE, Qwen2 MoE, Qwen3 MoE and Qwen3-Next use
 FP32 softmax, apply the configured normalization and cast the selected
 weights back to the logit dtype. The check follows these values through
 the broadcast and the weighted sum over experts. It checks that both
@@ -1403,7 +1403,7 @@ remain unknown without a record of selected IDs.
 | --- | --- |
 | `qkv_rope` | Check separate projections or the exact Phi-3 intervals and Falcon grouped selectors. Follow Q/K rotary branches and the unrotated value to their SDPA ports and the context to its output projection. |
 | `expert_routing` | Top-k output ports, indexed expert banks and weighted reduction for each sparse representative. DeepSeek V3 gathers uncorrected scores with the final selected indices. |
-| `shared_expert_aggregation` | The routed sum joins the shared SwiGLU output and reaches the residual. Qwen3-Next also requires a sigmoid gate. DeepSeek V2 and V3 use the shared output directly. |
+| `shared_expert_aggregation` | The routed sum joins the shared SwiGLU output and reaches the residual. Qwen2 MoE and Qwen3-Next share the router's tokens with the sigmoid gate and shared projections and require a live unit residual. DeepSeek V2 and V3 use the shared output directly. |
 | `mla_latent_rope` | DeepSeek compressed KV splits into normalized latent and rotary branches. Check which outputs reach attention and, in decode, the cache. |
 | `selective_state` | For Mamba and Falcon-Mamba prefill, check zero initialization, masked causal convolution, step, B and C projections, every ordered state update and read, D skip and gate. Decode checks history, convolution tail, update, readout, gate and cache writes. Opaque scans remain unsupported. A logits-only prefill cannot prove a returned cache. |
 | `grouped_state` | For Bamba, Granite MoE Hybrid and Nemotron H decode, check grouped B/C expansion, decay, update, readout, gate and both cache writes. Use `verify.recurrent_geometry(model, graph)` with the original full model to check the schedule, widths and owner indices as well. |

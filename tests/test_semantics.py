@@ -550,7 +550,8 @@ def test_expert_ports_and_aggregation(normalize):
 
 
 @pytest.mark.parametrize(
-  "family", ["deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe", "mixtral", "olmoe"]
+  "family",
+  ["deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe", "mixtral", "olmoe", "qwen3_next"],
 )
 @pytest.mark.parametrize("normalize", [False, True])
 def test_router_policy_matches_official_cpu_block(family, normalize):
@@ -559,11 +560,13 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
 
   deepseek = family.startswith("deepseek")
   v3 = family == "deepseek_v3"
-  options = {"num_experts": 8, "shared_expert_intermediate_size": 16}
+  options: dict = {"num_experts": 8, "shared_expert_intermediate_size": 16}
   if family == "mixtral":
     options = {"num_local_experts": 8}
   elif family == "olmoe":
     options = {"num_experts": 8}
+  elif family == "qwen3_next":
+    options.update(head_dim=8, layer_types=["full_attention"])
   if deepseek:
     options = {
       "first_k_dense_replace": 0,
@@ -617,7 +620,7 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
         out += w * ((torch.nn.functional.silu(gate) * up) @ block.experts.down_proj[i].T)
       if deepseek:
         out += block.shared_experts(x)
-      elif family == "qwen2_moe":
+      elif family in ("qwen2_moe", "qwen3_next"):
         out += block.shared_expert_gate(x).sigmoid() * block.shared_expert(x)
       torch.testing.assert_close(block(x), out)
 
@@ -757,10 +760,28 @@ def test_shared_expert_aggregation_and_routing_weights(family):
     rewire(ir, shared, 0, gate)
     assert status() == "mismatch"
     rewire(ir, shared, 0, sigmoid)
+    merge.attrs["alpha"] = "0"
+    assert status() == "mismatch"
+    merge.attrs.clear()
+    for branch in (
+      gate,
+      find(ir, "shared_expert.up_proj.weight"),
+      find(ir, "shared_expert.gate_proj.weight"),
+    ):
+      reject_rewire(ir, "shared_expert_aggregation", branch, 0, parent(ir, merge))
   assert status() == "match"
   residual = next(
     n for n in reversed(ir.nodes) if n.op == "aten.add.Tensor" and n.namespace.endswith("/layers.0")
   )
+  if family in ("qwen3_next", "qwen2_moe"):
+    logits = next(n for n in ir.nodes if n.kind == "output" and n.label == "logits")
+    logits.label = "missing"
+    assert status() == "unsupported"
+    logits.label = "logits"
+    residual.attrs["alpha"] = "-1"
+    assert status() == "mismatch"
+    residual.attrs.clear()
+    reject_rewire(ir, "shared_expert_aggregation", residual, 0, parent(ir, residual, 1))
   rewire(ir, residual, 1, parent(ir, residual))
   assert status() == "mismatch"
   find(ir, "experts.down_proj").op = "custom.opaque"

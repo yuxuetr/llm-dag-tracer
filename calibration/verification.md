@@ -10687,3 +10687,20 @@ constant in both modes. The native equations use separate activation
 and constant keys. Only the pinned single-element INT64 sequence
 counter can supply the lifted constant. Both builds passed all 42
 xLSTM tests, Ruff and focused Pyright. No primary kernel was changed.
+
+### T472 results
+
+The two new tests first accepted the coordinated log-sigmoid edit.
+Local equations now replay their own ATen calls on meta operands, using
+previously checked geometry and dtypes. No report-provided function name
+or argument selects the implementation. Only the resulting shape and
+dtype are cached. This also checks the last in-place counter increment,
+which has no consumer.
+
+In each T470 environment, visit every operator on a fresh native trace.
+Set the output, corresponding edges and consumer inputs to [99, 99],
+restore them, then repeat with FP16. All 499 prefill and 130 decode
+operators rejected each edit (1,258 failures per installation). Both
+originals still passed. Both builds passed 44 xLSTM tests, Ruff and
+focused Pyright. This verifies metadata for the two native paths and
+does not certify the requested Triton kernels or numerical values.

@@ -258,6 +258,27 @@ def test_native_operands_require_their_original_roles(native, mode):
   native.check_graph(graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_native_intermediate_metadata_follows_the_equations(native, mode):
+  graph = native.trace(mode)
+  for op in ("log_sigmoid.default", "matmul.default", "mean.dim", "reshape.default", "add_.Tensor"):
+    for field, wrong in (("shape", [99, 99]), ("dtype", "float16")):
+      edited = graph.model_copy(deep=True)
+      node = next(n for n in edited.nodes if n.op == "aten." + op)
+      # Keep every occurrence consistent so only independent inference can reject the edit.
+      setattr(node.outputs[0], field, wrong)
+      for consumer in edited.nodes:
+        for t in consumer.inputs:
+          if t.source_node_id == node.id:
+            setattr(t, field, wrong)
+      for edge in edited.edges:
+        if edge.src_node == node.id:
+          setattr(edge, field, wrong)
+      with pytest.raises(ValueError, match=f"result at {node.id}"):
+        native.check_graph(edited)
+  native.check_graph(graph)
+
+
 def test_decode_state_sources(native):
   graph = native.trace("decode")
   for fault in ("C", "n", "m", "query", "forget", "epsilon", "missing"):

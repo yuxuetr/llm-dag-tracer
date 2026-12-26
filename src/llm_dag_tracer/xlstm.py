@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from collections import defaultdict, deque
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -151,6 +152,25 @@ def _layout(cfg, width: int) -> dict[str, tuple[int, ...]]:
   }
 
 
+@lru_cache(maxsize=256)
+def _native_result(name: str, specs: tuple, **attrs) -> tuple[torch.Size, str]:
+  """Replay one local equation on meta. Never dispatch an operator named by the report."""
+  dtypes = {"float32": torch.float32, "int64": torch.int64}
+  tensors = [torch.empty(shape, dtype=dtypes[dtype], device="meta") for shape, dtype in specs]
+  args: list = [tensors] if name in ("stack.default", "concatenate.default") else tensors
+  kwargs = {}
+  for key, value in attrs.items():
+    if value == "float32":
+      value = torch.float32
+    if key.startswith("arg_"):
+      args.append(value)
+    else:
+      kwargs[key] = value
+  packet, overload = name.split(".")
+  result = getattr(getattr(torch.ops.aten, packet), overload)(*args, **kwargs)
+  return result.shape, str(result.dtype).removeprefix("torch.")
+
+
 def _native_path(graph: GraphIR, cfg) -> None:
   """Follow the native equations by operand, including repeated calls with equal inputs."""
   paths = _Paths(graph)
@@ -217,6 +237,15 @@ def _native_path(graph: GraphIR, cfg) -> None:
       cfg.num_blocks if node.namespace.startswith("model/backbone/blocks.") else 1
     ):
       raise ValueError(f"wrong repeat at {node.id}")
+    # The equations consume only checked inputs, parameters and earlier results.
+    shape, dtype = _native_result(
+      name,
+      tuple((tuple(t.shape), t.dtype) for t in node.inputs),
+      **{k: tuple(v) if isinstance(v, list) else v for k, v in attrs.items()},
+    )
+    result = node.outputs[0]
+    if tuple(result.shape) != shape or result.dtype != dtype:
+      raise ValueError(f"wrong {name} result at {node.id}, expected {list(shape)} {dtype}")
     return ("activation", node.id)
 
   def cast(x):

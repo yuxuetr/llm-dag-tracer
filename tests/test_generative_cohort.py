@@ -288,6 +288,60 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
     expert_activity(model, graph)
 
 
+def test_expert_activity_binds_packed_axes_and_real_gate_selections():
+  import torch
+  from generative_cohort import expert_activity
+  from transformers import AutoModelForCausalLM, Qwen3MoeConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = Qwen3MoeConfig(
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    moe_intermediate_size=16,
+    num_experts=4,
+    num_experts_per_tok=2,
+    vocab_size=128,
+  )
+  graph = trace_model(cfg, batch_size=2, seq_len=2, enrich=False)
+  model = AutoModelForCausalLM.from_config(cfg, experts_implementation="eager").eval()
+  a, b = (layer.mlp for layer in model.model.layers)
+  expert = 3 * 32 * 16
+  full = sum(p.numel() for p in model.parameters())
+  active = full - 2 * (4 - 2) * expert
+  assert expert_activity(model, graph)["batch_incl_embedding"] is None
+  x = torch.tensor([3.0, 2.0, 1.0, -1.0])
+  with torch.no_grad():
+    for gate in (a.gate, b.gate):
+      gate.weight.copy_(torch.eye(4, 32))
+    for shift, visited in ((0, 2), (1, 3), (2, 4)):
+      # Each gate sees four tokens. Only the second gate can change its second pair.
+      ids = {}
+      for i, last in enumerate((x, x.roll(shift))):
+        inputs = torch.stack([x, x, last, last]).view(2, 2, 4)
+        _, _, indices = (a, b)[i].gate(torch.nn.functional.pad(inputs, (0, 28)))
+        ids[i] = indices.tolist()
+      counts = expert_activity(model, graph, ids)
+      assert [row["visited"] for row in counts["layers"]] == [2, visited]
+      assert counts["active_incl_embedding"] == active
+      assert counts["batch_incl_embedding"] == active + (visited - 2) * expert
+
+  # Each edit preserves the aggregate active or total parameter count.
+  a.gate.top_k, b.gate.top_k = 1, 3
+  with pytest.raises(ValueError, match="layer 0"):
+    expert_activity(model, graph)
+  a.gate.top_k, b.gate.top_k = 2, 2
+  bank = b.experts
+  bank.gate_up_proj = torch.nn.Parameter(torch.empty(3, 32, 32))
+  bank.down_proj = torch.nn.Parameter(torch.empty(6, 32, 16))
+  assert sum(p.numel() for p in model.parameters()) == full
+  with pytest.raises(ValueError, match="layer 1"):
+    expert_activity(model, graph)
+
+
 @pytest.mark.parametrize("folded", [True, False])
 def test_full_parameter_layout_binds_aliases_and_native_dtypes(folded):
   from pathlib import Path

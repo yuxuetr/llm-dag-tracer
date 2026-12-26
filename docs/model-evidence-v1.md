@@ -1414,6 +1414,15 @@ and a separate shared SwiGLU branch. The optional normalization adds
 follow the scaled weights to the expert sum and require a live
 residual addition with unit coefficient.
 
+The public causal replay requires `expert_routing` whenever the
+independently checked parameter inventory contains a routed bank.
+For those releases a positive shared count also requires
+`shared_expert_aggregation`. Each layer's gate width, top-k and both
+packed expert axes must agree with the graph. Per-token activity
+includes the fixed parameters once and k expert slices per routed
+layer. The batch count uses the union of actual IDs at each layer
+and stays unknown if the selections are unavailable.
+
 | Path | Evidence required in the trace |
 | --- | --- |
 | `qkv_rope` | Check separate projections or the exact Phi-3 intervals and Falcon grouped selectors. Follow Q/K rotary branches and the unrotated value to their SDPA ports and the context to its output projection. |

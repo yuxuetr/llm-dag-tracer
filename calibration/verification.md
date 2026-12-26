@@ -11980,3 +11980,52 @@ Fresh public pairs matched the T486 evidence bytes. The 24 LFM2
 layers include two dense, six routed attention and 16 routed
 convolution layers. Dots1 adds one dense and 61 routed layers.
 All 18 routed releases now require policy checks.
+
+### T497 design
+
+T496 names the routed families explicitly in the batch. The full
+inventory already checks both packed matrices and independently
+subtracts unselected slices from all unique parameters. Use its
+validated routed and shared counts to select the required checks,
+so another family cannot pass with a bank and no policy evidence.
+A positive shared count alone must not trigger a routing check.
+
+The layer activity calculation can accept offsetting changes to two
+top-k values or two packed first axes when run alone. Bind each
+layer to the graph counts and check each bank axis before adding
+per-token contributions. Exercise observed selections from two tiny
+official CPU routers on a 2 by 2 token batch. Check repeated,
+overlapping and disjoint visits by layer, leaving public visits
+unknown. Re-export the public pins on both installations and compare
+all passed evidence and failure stages with T491.
+
+### T497 results
+
+Both T486 installations passed 681 tests in the generative cohort,
+semantics and verification suites. The five focused activity tests
+also passed after selecting the eager CPU router with AutoModel.
+Ruff (63 files) and full Pyright passed. When called independently,
+the layer counter initially accepted [1, 3] in place of [2, 2] and
+packed axes [3, 6] in place of [4, 4]. Both edits now identify the
+first offending layer. The separate full inventory already checked
+each projection. CPU selections visited two experts on layer zero
+and two, three or four on layer one, with unchanged per-token counts.
+
+Replayed both [public batches](#t479-results) offline on each build.
+For every passed component with positive `moe_routed`, independently
+compute one expert as `3 * hidden_size * moe_intermediate_size`.
+Each routed layer contains N such experts. Subtracting (N - k)
+experts per routed layer from unique parameters reproduces active
+parameters including embeddings. Subtracting the embedding bucket
+also matches the excluding count. All 18 releases matched across
+848 layer positions including 834 routed banks. The two modes agree
+on the per-layer inventory. Nine releases require shared aggregation.
+No public run has observed batch selections.
+
+Both commands exited 1 as at [T491](#t491-results). The two cohorts
+passed 15/19 and 54/56, rejecting 468 cache edits per build. All 69
+reports were byte-identical to T491. Removing only the nine new pairs
+of policy and activity fields reproduced both batch summaries,
+including the six original failures and separate access exclusion.
+This is a targeted qualification. The full release suite remains
+scheduled for T513.

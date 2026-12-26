@@ -284,6 +284,13 @@ def expert_activity(
     if routed:
       gate = mlp.router if granite else mlp.gate
       n, k = gate.weight.shape[0], gate.top_k
+      if (
+        type(k) is not int
+        or not 0 < k <= n
+        or k != graph.model.num_experts_per_tok
+        or n != graph.model.num_experts
+      ):
+        raise ValueError(f"wrong expert selection width at layer {i}")
       router = sum(p.numel() for p in gate.parameters())
       shared = sum(p.numel() for p in external) + sum(
         p.numel()
@@ -291,10 +298,13 @@ def expert_activity(
         if name in ("shared_expert", "shared_expert_gate", "shared_experts")
         for p in branch.parameters()
       )
-      # Only the first axis of each packed projection selects experts.
-      per_expert = sum(p[0].numel() for p in mlp.experts.parameters())
-      bank = n * per_expert
-      if total != bank + shared + router or not 0 < k <= n:
+      # Opposite changes to the packed axes can preserve the bank total.
+      matrices = list(mlp.experts.parameters())
+      if not matrices or any(p.ndim != 3 or p.shape[0] != n for p in matrices):
+        raise ValueError(f"wrong packed expert axis at layer {i}")
+      bank = sum(p.numel() for p in matrices)
+      per_expert = bank // n
+      if total != bank + shared + router:
         raise ValueError(f"inconsistent expert counts at layer {i}")
       active += k * per_expert
       if choices is not None:
@@ -575,30 +585,12 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if pin["family"] in ("qwen2", "qwen3", "llama"):
         row["stage"] = "dense_paths"
         row["dense_paths"] = dense_decoder_paths(model, traces)
-      if pin["family"] in (
-        "deepseek_v2",
-        "deepseek_v3",
-        "deepseek_v32",
-        "qwen2_moe",
-        "qwen3_moe",
-        "qwen3_next",
-        "mixtral",
-        "olmoe",
-        "granitemoe",
-        "lfm2_moe",
-        "dots1",
-      ) or (pin["family"] == "granitemoehybrid" and cfg.num_local_experts > 0):
+      # The full inventory already bound these counts to the official objects.
+      breakdown = item["parameters"]["breakdown"]
+      if breakdown["moe_routed"]:
         row["stage"] = "router_policy"
         required = ["expert_routing"]
-        if pin["family"] in (
-          "deepseek_v2",
-          "deepseek_v3",
-          "deepseek_v32",
-          "dots1",
-          "qwen2_moe",
-          "qwen3_next",
-          "granitemoehybrid",
-        ):
+        if breakdown["moe_shared"]:
           required.append("shared_expert_aggregation")
         for graph in traces:
           paths = check_paths(graph, router_config=model.config)

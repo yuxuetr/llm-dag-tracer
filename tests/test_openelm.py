@@ -331,11 +331,27 @@ def test_mutations(graphs):
     check_graph(edited)
 
 
+def reject_layout(graph, node, port, wrong, reason):
+  nodes = {node.id: node for node in graph.nodes}
+  out = node.outputs[port]
+  edges = [e for e in graph.edges if e.src_node == node.id and e.src_port == port]
+  assert edges or node.kind == "output"
+  assert math.prod(wrong) == math.prod(out.shape) and wrong != out.shape
+  # Preserve element count and agreement at both ends of every edge.
+  for shape in (wrong, out.shape):
+    out.shape = shape
+    for edge in edges:
+      edge.shape = shape
+      nodes[edge.dst_node].inputs[edge.dst_port].shape = shape
+    if shape == wrong:
+      with pytest.raises(ValueError, match=reason):
+        check_graph(graph, attention_only=graph.layer_folding.folded)
+
+
 def test_layer_layouts_reject_coordinated_split_edits(graphs):
   for original in graphs:
     graph = original.model_copy(deep=True)
     folded = graph.layer_folding.folded
-    nodes = {node.id: node for node in graph.nodes}
     for node in graph.nodes:
       if node.op not in ("aten.split_with_sizes.default", "aten.chunk.default"):
         continue
@@ -348,19 +364,64 @@ def test_layer_layouts_reject_coordinated_split_edits(graphs):
         expected = [[1, group * KV[index], n, 64] for group in (4, 1, 1)]
       assert [out.shape for out in node.outputs] == expected
       for port, out in enumerate(node.outputs):
-        edges = [e for e in graph.edges if e.src_node == node.id and e.src_port == port]
-        assert edges
-        # Preserve element count and agreement at both ends of every edge.
         wrong = [1, n, math.prod(out.shape) // n, 1]
-        for shape in (wrong, expected[port]):
-          out.shape = shape
-          for edge in edges:
-            edge.shape = shape
-            nodes[edge.dst_node].inputs[edge.dst_port].shape = shape
-          if shape == wrong:
-            with pytest.raises(ValueError, match=rf"layer {layer}\b"):
-              check_graph(graph, attention_only=folded)
+        reject_layout(graph, node, port, wrong, rf"layer {layer}\b")
     check_graph(graph, attention_only=folded)
+
+
+def test_attention_widths_follow_each_profile_through_the_cache(graphs):
+  for original in graphs:
+    graph = original.model_copy(deep=True)
+    nodes = {node.id: node for node in graph.nodes}
+    checked = 0
+    for node in graph.nodes:
+      if node.kind in ("input", "output") and node.label.startswith(("past_", "present_")):
+        layer = int(node.label.rsplit("_", 1)[1])
+      elif (
+        (
+          node.op == "aten.mul.Tensor"
+          and node.inputs[0].weight_id
+          and node.namespace.endswith(("/q_norm", "/k_norm"))
+        )
+        or (node.op == "aten.add.Tensor" and node.namespace.endswith("/attn"))
+        or (
+          node.op == "aten.transpose.int"
+          and nodes[node.inputs[0].source_node_id].op == "aten.scaled_dot_product_attention.default"
+        )
+      ):
+        layer = int(node.namespace.split("layers.")[1].split("/")[0])
+      else:
+        continue
+      wrong = node.outputs[0].shape.copy()
+      head_axis = 2 if node.op == "aten.transpose.int" else 1
+      assert wrong[-1] == 64
+      wrong[head_axis] *= 2
+      wrong[-1] //= 2
+      reject_layout(graph, node, 0, wrong, rf"layer {layer}\b")
+      checked += 1
+    assert checked == (9 if graph.trace.cache_len else 7) * graph.layer_folding.traced_num_layers
+    check_graph(graph, attention_only=graph.layer_folding.folded)
+
+
+def test_value_expansion_and_append_need_live_edges(graphs):
+  for original in graphs:
+    graph = original.model_copy(deep=True)
+    nodes = {node.id: node for node in graph.nodes}
+    for i in range(graph.layer_folding.traced_num_layers):
+      out = next(n for n in graph.nodes if n.label == f"present_value_{i}")
+      value = nodes[out.inputs[0].source_node_id]
+      expand = next(
+        n
+        for n in graph.nodes
+        if n.op == "aten.repeat_interleave.self_int" and n.inputs[0] == out.inputs[0]
+      )
+      for node, port in [(expand, 0)] + ([(value, 1)] if graph.trace.cache_len else []):
+        edge = next(e for e in graph.edges if (e.dst_node, e.dst_port) == (node.id, port))
+        graph.edges.remove(edge)
+        with pytest.raises(ValueError, match=rf"layer {i}\b"):
+          check_graph(graph, attention_only=graph.layer_folding.folded)
+        graph.edges.append(edge)
+    check_graph(graph, attention_only=graph.layer_folding.folded)
 
 
 def test_rotary_table_requires_its_layer_buffer(graphs):

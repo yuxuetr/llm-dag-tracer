@@ -609,14 +609,16 @@ checks that generation and rotation use the same threshold. At length
 buffer, but its actual rotation still uses the short factors. The
 original release remains outside the strict passing set.
 
-To compare [OpenELM-270M layer layouts](calibration/verification.md#t500-results),
+To compare [OpenELM-270M layer layouts](calibration/verification.md#t529-results),
 run the full decoder and the three folded attention profiles offline.
 
 ```sh
 HF_HUB_OFFLINE=1 python examples/verify_openelm.py out/openelm --tracer "$tracer"
 ```
 
-The replay checks the Q/K/V splits, rotary buffers, both rotation terms
+The replay follows the 12/3, 16/4 and 20/5 query/KV head counts through
+normalization, rotation, the unexpanded cache and grouped attention.
+It checks the V connections, rotary buffers, both rotation terms
 and gate/up widths against each layer's own dimensions. The config check
 reports each original class mapping separately. The summary retains the 16 KV
 costs individually. Varying head counts and intermediate widths remain

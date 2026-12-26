@@ -13666,3 +13666,49 @@ or learned values were used. The original task remains unresolved.
 Both builds passed 165 PhiMoE and sharded-header cases. After the
 active-buffer guard, all 56 PhiMoE cases, Ruff and full Pyright
 passed again.
+
+### T529 design
+
+At `4452c51` both T500 sets of four OpenELM graphs accept 266
+coordinated width changes. Doubling a head axis and halving the
+64-channel axis leaves each element count and adjacent edge consistent.
+This passes at 76 normalized Q/K outputs, 38 rotated K outputs, 38
+attention transposes and 114 past or present cache slots. The same
+38 edits at rotated Q already fail. Removing 38 V expansion edges
+and 19 V append edges also passes because the checker reads their
+descriptors without traversing the edges.
+
+Bind the normalized, rotated, cached and merged tensors to the layer's
+release profile. Require a unique live V port from the split through
+the cache and grouped expansion. Test both modes and the three folded
+profiles, retaining the original root mapping check and separate local
+task identity. Recheck the two Apple files and eight port digests
+and compare the native evidence against T500.
+
+### T529 results
+
+At `apple/OpenELM-270M` revision
+`e2b9003235d55a404567faf06e74883081c65e65`, both [Apple source files](#t320-results)
+and all eight [port files](../tests/fixtures/upstream/openelm-270m/ports.sha256)
+matched their digests. Config SHA-256 was
+`5b3dc45252114c1917555f89b0870000b5741d4a022c747a6861e8c296b279df`.
+Both original mappings matched their declarations. AutoConfig still
+required custom code on both installations. Neither mode reached
+`OpenELMForCausalLM`. The 130-tensor match and the following evidence
+remain local controls.
+
+Both installations initially failed all four new cases. On full
+and folded captures, the three profiles have 12/3, 16/4 and 20/5
+query/KV heads for 5, 7 and 4 layers. K and V retain their own widths
+before fourfold expansion. All 304 single width changes and 57 removed
+edges now fail, including the 323 previously accepted edits. Replaying
+the same edits on deserialized T500 graphs gave the same counts.
+The checks cover prefill length 8 and one decode token after 13 cached
+tokens. Folded diagnostics distinguish the traced index from its
+original positions.
+
+Each [native replay](../examples/verify_openelm.py) reproduced the
+T500 summary, Model Evidence file and four graphs byte for byte.
+The cache still totals 32,256 bytes per token.
+
+Both builds passed 102 OpenELM tests, Ruff and full Pyright.

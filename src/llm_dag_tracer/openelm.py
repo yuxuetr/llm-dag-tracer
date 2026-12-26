@@ -366,6 +366,12 @@ def trace(
   return graph
 
 
+def _fp32_output(node: OpNode, shape: list[int]) -> bool:
+  return (
+    len(node.outputs) == 1 and node.outputs[0].shape == shape and node.outputs[0].dtype == "float32"
+  )
+
+
 def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) -> bool:
   source = paths.source
   prefix = f"transformer.layers.{layer}.attn."
@@ -377,6 +383,8 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
   q, k = (paths.by_weight[prefix + role + "_norm.weight"] for role in "qk")
   heads = sdpa.inputs[0].shape[1]
   groups = [heads, heads // _GROUPS, heads // _GROUPS]
+  query_shape = [1, heads, n, _HEAD]
+  cache_shape = [1, groups[1], n + start, _HEAD]
   transpose = source(split)
   packed = source(transpose)
   if (
@@ -390,6 +398,8 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     or packed.outputs[0].shape != [1, n, sum(groups), _HEAD]
     or packed.attrs != {"arg_1": str([1, n, -1, _HEAD])}
     or source(packed) is not paths.by_weight[prefix + "qkv_proj.weight"]
+    or not _fp32_output(q, query_shape)
+    or not _fp32_output(k, [1, groups[1], n, _HEAD])
     or paths.ports(q, split) != {0}
     or paths.ports(k, split) != {1}
   ):
@@ -399,19 +409,31 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     paths.slot("output", f"present_{role}_{layer}") for role in ("key", "value")
   )
   key, value = source(key_out), source(value_out)
+  for output in (key_out, value_out):
+    if (
+      not _fp32_output(output, cache_shape)
+      or len(output.inputs) != 1
+      or output.inputs[0].shape != cache_shape
+      or output.inputs[0].dtype != "float32"
+    ):
+      return False
   if start:
     for cache, role in ((key, "key"), (value, "value")):
       if (
         cache.op != "aten.cat.default"
+        or len(cache.inputs) != 2
         or cache.attrs != {"arg_1": "2"}
         or source(cache) is not paths.slot("input", f"past_{role}_{layer}")
+        or not _fp32_output(source(cache), [1, groups[1], start, _HEAD])
       ):
         return False
-  v_edge = value.inputs[1] if start else value_out.inputs[0]
-  if (source(key, 1) if start else key) is not k or (
-    v_edge.source_node_id,
-    v_edge.source_output_index,
-  ) != (split.id, 2):
+  # The V split port must reach both the returned cache and the expanded SDPA input.
+  sink, port = (value, 1) if start else (value_out, 0)
+  if (
+    (source(key, 1) if start else key) is not k
+    or source(sink, port) is not split
+    or sink.inputs[port].source_output_index != 2
+  ):
     return False
   keys, values = source(sdpa, 1), source(sdpa, 2)
   if (
@@ -419,6 +441,7 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
       node.op != "aten.repeat_interleave.self_int" or node.attrs != {"arg_1": "4", "arg_2": "1"}
       for node in (keys, values)
     )
+    or source(values) is not value
     or values.inputs[0] != value_out.inputs[0]
   ):
     return False
@@ -441,7 +464,8 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     return False
   stop = str(2**63 - 1)
   for addition, raw in ((source(sdpa), q), (source(keys), key)):
-    if not paths.unit_add(addition):
+    shape = query_shape if raw is q else cache_shape
+    if not paths.unit_add(addition) or not _fp32_output(addition, shape):
       return False
     for port, fn in enumerate(("cos", "sin")):
       product = source(addition, port)
@@ -456,6 +480,7 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
         phase = source(phase)
       if (
         product.op != "aten.mul.Tensor"
+        or not _fp32_output(product, shape)
         or phase.op != f"aten.{fn}.default"
         or source(phase).op != "aten.repeat.default"
         or source(phase).attrs != {"arg_1": "[1, 2]"}
@@ -467,6 +492,7 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     halves = source(source(addition, 1))
     if (
       halves.op != "aten.cat.default"
+      or not _fp32_output(halves, shape)
       or halves.attrs != {"arg_1": "-1"}
       or len(halves.inputs) != 2
       or source(halves).op != "aten.neg.default"
@@ -475,6 +501,7 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     for part, lo, hi in ((source(source(halves)), "32", stop), (source(halves, 1), "0", "32")):
       if (
         part.op != "aten.slice.Tensor"
+        or not _fp32_output(part, [*shape[:-1], _HEAD // 2])
         or source(part) is not raw
         or part.attrs != {"arg_1": "3", "arg_2": lo, "arg_3": hi}
       ):
@@ -497,8 +524,11 @@ def _decoder_path(
     eps = source(rsqrt)
     mean = source(eps)
     square = source(mean)
+    shape = norm.outputs[0].shape
     if (
       norm is not weights[name + ".weight"]
+      or not all(_fp32_output(node, shape) for node in (cast, square, product, scaled))
+      or not all(_fp32_output(node, [*shape[:-1], 1]) for node in (mean, eps, rsqrt))
       or norm.op != "aten.mul.Tensor"
       or norm.inputs[0].name != name + ".weight"
       or any(
@@ -554,6 +584,7 @@ def _decoder_path(
       or transpose.op != "aten.transpose.int"
       or transpose.attrs != {"arg_1": "1", "arg_2": "2"}
       or source(transpose) is not attention[i]
+      or not _fp32_output(transpose, [1, n, attention[i].inputs[0].shape[1], _HEAD])
     ):
       raise ValueError(f"invalid OpenELM decoder attention output at layer {i}")
     for role in ("q", "k"):
@@ -704,7 +735,7 @@ def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
         or node.repeat_count != m.repeat_count
         or node.namespace != f"transformer/layers.{j}/attn"
       ):
-        raise ValueError(f"invalid attention at layer {i}")
+        raise ValueError(f"invalid attention at traced layer {j}, original layer {i}")
       for prefix, items, length in (
         ("past", graph.inputs, start),
         ("present", graph.outputs, n + start),
@@ -719,13 +750,16 @@ def check_graph(graph: GraphIR, *, attention_only: bool = False) -> None:
             or t.shape != [1, layers[i]["kv_heads"], length, _HEAD]
             or t.dtype != "float32"
           ):
-            raise ValueError(f"invalid {name} at layer {i}")
+            raise ValueError(f"invalid {name} at traced layer {j}, original layer {i}")
     try:
       valid = _rotary_path(paths, node, j, n, start)
     except (KeyError, IndexError):
       valid = False
     if not valid:
-      raise ValueError(f"invalid OpenELM decoder rotary or cache path at layer {j}")
+      raise ValueError(
+        f"invalid OpenELM decoder rotary or cache path at traced layer {j}, "
+        f"original layers {m.original_layer_indices}"
+      )
   try:
     _decoder_path(paths, sdpa, n, start, attention_only)
   except (KeyError, IndexError) as exc:

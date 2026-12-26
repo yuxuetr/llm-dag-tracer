@@ -590,6 +590,72 @@ def test_falcon_mamba_framework_explicit_width(pair):
       verify.compare_framework_fields(model, doc, "text")
 
 
+@pytest.mark.parametrize("width,ffn", [(32, 128), (24, 48)])
+def test_rwkv_framework_inventory(pair, width, ffn):
+  from transformers import RwkvConfig
+
+  cfg = RwkvConfig(
+    hidden_size=32,
+    vocab_size=64,
+    num_hidden_layers=3,
+    attention_hidden_size=width,
+    intermediate_size=ffn,
+  )
+  model, doc = recurrent_pair(
+    pair,
+    cfg,
+    3 * (4 * 32 * width + 2 * width + 3 * 32),
+    3 * (2 * 32 * ffn + 32 * 32 + 2 * 32),
+    16 * 32,
+  )
+  doc["components"][0]["layers"][0]["type"] = "linear_attention_layer0"
+  check_recurrent_evidence(model, doc)
+
+
+@pytest.mark.parametrize(
+  "fault",
+  [
+    "index",
+    "time",
+    "shift",
+    "shared",
+    "norm",
+    "extra",
+    "width",
+    "projection",
+    "depth",
+  ],
+)
+def test_rwkv_framework_bad_owner(pair, fault):
+  import torch
+  from transformers import RwkvConfig
+
+  cfg = RwkvConfig(hidden_size=32, vocab_size=64, num_hidden_layers=3, intermediate_size=48)
+  model, doc = recurrent_pair(pair, cfg, 1, 1, 512)
+  last = model.blocks[-1]
+  with torch.device("meta"):
+    if fault == "index":
+      last.attention.layer_id = 0
+    elif fault == "time":
+      last.attention.time_first = torch.nn.Parameter(torch.empty(1, 32))
+    elif fault == "shift":
+      last.feed_forward.time_shift = torch.nn.ZeroPad2d((0, 0, -1, 1))
+    elif fault == "shared":
+      last.feed_forward.receptance = last.attention.receptance
+    elif fault == "norm":
+      del model.blocks[0].pre_ln
+    elif fault == "extra":
+      last.router = torch.nn.Identity()
+    elif fault == "width":
+      last.attention.attention_hidden_size += 1
+    elif fault == "projection":
+      last.feed_forward.key.weight = torch.nn.Parameter(last.feed_forward.key.weight.T)
+    else:
+      del model.blocks[-1]
+  with pytest.raises(ValueError, match="recurrent|RWKV"):
+    verify.compare_framework_fields(model, doc, "text")
+
+
 def test_dense_framework_fields_require_positive_ffn_evidence(pair):
   import torch
   import transformers as tf

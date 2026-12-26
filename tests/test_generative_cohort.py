@@ -561,7 +561,7 @@ def add_synthetic_coverage(report, components):
   from llm_dag_tracer.verify import _INACTIVE_ATTENTION_FIELDS, _INACTIVE_EXPERT_FIELDS
 
   dense = 26 if components == 44 else 38
-  recurrent = {"mamba": 1} if components == 44 else {"mamba": 4, "falcon_mamba": 1}
+  recurrent = {"mamba": 1, "rwkv": 1} if components == 44 else {"mamba": 4, "falcon_mamba": 1}
   schedules = 33 if components == 44 else 45
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
   for family, count in recurrent.items():

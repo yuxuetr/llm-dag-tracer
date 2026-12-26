@@ -932,7 +932,7 @@ def _seq2seq_layer_type(block, i: int, cfg, decoder: bool) -> str:
   return "full_attention"
 
 
-_RECURRENT_FAMILIES = {"mamba", "falcon_mamba"}
+_RECURRENT_FAMILIES = {"mamba", "falcon_mamba", "rwkv"}
 _INACTIVE_ATTENTION_FIELDS = (
   "num_attention_heads",
   "num_key_value_heads",
@@ -1027,6 +1027,76 @@ def _mamba_inventory(stack, cfg, depth: int) -> dict[str, int]:
     "attention_or_ssm": depth * sum(math.prod(v) for v in shapes.values()),
     "dense_ffn": 0,
     "norm": (depth + 1) * h,
+  }
+
+
+def _rwkv_inventory(stack, cfg, depth: int) -> dict[str, int]:
+  """Time mixing has its own channel count. Only channel mixing owns the dense FFN."""
+  from torch import nn
+
+  h, a, f = cfg.hidden_size, cfg.attention_hidden_size, cfg.intermediate_size
+  if (
+    any(type(n) is not int or n <= 0 for n in (h, a, f))
+    or type(stack).__name__ != "RwkvModel"
+    or set(dict(stack.named_children())) != {"embeddings", "blocks", "ln_out"}
+    or len(stack.blocks) != depth
+    or type(stack.ln_out) is not nn.LayerNorm
+    or stack.ln_out.normalized_shape != (h,)
+  ):
+    raise ValueError("invalid RWKV backbone")
+  time = {
+    "time_decay": (a,),
+    "time_first": (a,),
+    "time_mix_key": (1, 1, h),
+    "time_mix_value": (1, 1, h),
+    "time_mix_receptance": (1, 1, h),
+    "key.weight": (a, h),
+    "value.weight": (a, h),
+    "receptance.weight": (a, h),
+    "output.weight": (h, a),
+  }
+  channel = {
+    "time_mix_key": (1, 1, h),
+    "time_mix_receptance": (1, 1, h),
+    "key.weight": (f, h),
+    "value.weight": (h, f),
+    "receptance.weight": (h, h),
+  }
+  for i, block in enumerate(stack.blocks):
+    norms = {"ln1", "ln2", "pre_ln"} if i == 0 else {"ln1", "ln2"}
+    if (
+      type(block).__name__ != "RwkvBlock"
+      or block.layer_id != i
+      or set(dict(block.named_children())) != norms | {"attention", "feed_forward"}
+      or any(
+        type(getattr(block, n)) is not nn.LayerNorm
+        or getattr(block, n).eps != cfg.layer_norm_epsilon
+        for n in norms
+      )
+      or type(block.attention).__name__ != "RwkvSelfAttention"
+      or block.attention.attention_hidden_size != a
+      or type(block.feed_forward).__name__ != "RwkvFeedForward"
+    ):
+      raise ValueError(f"invalid RWKV layer {i}")
+    expected = {f"{n}.{role}": (h,) for n in norms for role in ("weight", "bias")}
+    for name, shapes in (("attention", time), ("feed_forward", channel)):
+      mix = getattr(block, name)
+      projections = {key.split(".")[0] for key in shapes if key.endswith(".weight")}
+      if (
+        mix.layer_id != i
+        or set(dict(mix.named_children())) != projections | {"time_shift"}
+        or type(mix.time_shift) is not nn.ZeroPad2d
+        or mix.time_shift.padding != (0, 0, 1, -1)
+        or any(type(getattr(mix, p)) is not nn.Linear for p in projections)
+      ):
+        raise ValueError(f"invalid RWKV {name} at layer {i}")
+      expected.update({f"{name}.{k}": shape for k, shape in shapes.items()})
+    if {n: tuple(p.shape) for n, p in block.named_parameters(remove_duplicate=False)} != expected:
+      raise ValueError(f"invalid RWKV parameters at layer {i}")
+  return {
+    "attention_or_ssm": depth * sum(math.prod(v) for v in time.values()),
+    "dense_ffn": depth * sum(math.prod(v) for v in channel.values()),
+    "norm": (4 * depth + 4) * h,
   }
 
 
@@ -1146,7 +1216,15 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
       params = [p for _, p in stack.named_parameters(remove_duplicate=False)]
       if len(params) != len(set(params)):
         raise ValueError("shared recurrent parameters")
-      required = _mamba_inventory(stack, cfg, depth)
+      required = (
+        _rwkv_inventory(stack, cfg, depth)
+        if family == "rwkv"
+        else _mamba_inventory(stack, cfg, depth)
+      )
+      if (
+        sum(p.numel() for p in params) != sum(required.values()) + cfg.vocab_size * cfg.hidden_size
+      ):
+        raise ValueError("unexpected recurrent backbone parameters")
       inactive += _INACTIVE_ATTENTION_FIELDS
     else:
       required = {"dense_ffn": _dense_ffn_elements(stack, cfg, depth, component == "decoder")}

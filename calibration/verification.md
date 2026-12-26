@@ -10517,3 +10517,20 @@ groups across the two T466 batches. Every value injection failed and each
 removal of the positive state inventory left the result unknown. Deleting
 only these groups restored both T466 scorecards. The six context limits
 are still unknown.
+
+### T468 results
+
+All eleven new RWKV checks failed first. Both installations then passed
+43 focused tests, Ruff and focused Pyright. For width H, time width A and
+channel width F, each block contributes 4HA + 2A + 3H to time mixing and
+2HF + H² + 2H to channel mixing. The extra layer-zero and final norms
+contribute another 4H beyond the 4H per block. The 12-block RWKV-4-169M
+report has 28,357,632 time, 63,719,424 channel and 39,936 norm parameters.
+These three roles and the three zero expert roles are checked alongside
+the total number of parameters in the independent backbone.
+
+The new tests cover A = H and A ≠ H, swapped shift direction and
+a shared same-shape receptance projection. All nine newly supported
+fields rejected substitutions and became unknown without positive
+recurrent evidence. The declared 1,024-token forward limit and all
+other T467 results were unchanged on both installations.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **14/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **15/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2468,9 +2468,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P234 — Audit conditional costs and storage
 
-**Progress** — **0/1 engine tasks complete** (T485). **P2**
+**Progress** — **1/1 engine tasks complete** (T485). **P2**
 
-- [ ] **T485** *(TODO)* T484. Reconcile conditional arithmetic, activated elements, aliases and physical archive differences.
+- [x] **T485** *(DONE)* T484. Reconcile conditional arithmetic, activated elements, aliases and physical archive differences. — Both builds passed 374 cases and rejected all 332 injected totals. Reproduced all 66 paired inventories and three unpaired cases. [T485](calibration/verification.md#t485-results).
 
 ## P235 — Qualify generative verification
 

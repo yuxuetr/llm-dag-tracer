@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P216–P219](#p216--verify-mamba-mixer-ownership) — **1/4 tasks complete** (T467–T470).
+[P216–P219](#p216--verify-mamba-mixer-ownership) — **2/4 tasks complete** (T467–T470).
 See the [design and acceptance checks](calibration/verification.md#p216p219-recurrent-parameter-ownership).
 
 [P210–P215](#p210--verify-native-xlstm-inventory) — **6/6 tasks complete** (T461–T466).
@@ -2363,9 +2363,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P217 — Verify RWKV time and channel mixing
 
-**Progress** — **0/1 engine tasks complete** (T468). **P0**
+**Progress** — **1/1 engine tasks complete** (T468). **P0**
 
-- [ ] **T468** *(TODO)* T467. Separate recurrent and feed-forward ownership in RWKV and check the nine inactive fields.
+- [x] **T468** *(DONE)* T467. Separate recurrent and feed-forward ownership in RWKV and check the nine inactive fields. — Both builds checked 12 original blocks and nine inactive fields with unchanged prior results. [T468](calibration/verification.md#t468-results).
 
 ## P218 — Check shared Zamba feed-forward ownership
 

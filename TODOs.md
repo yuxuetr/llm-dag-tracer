@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **2/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **3/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2660,9 +2660,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P265 — Require Mistral dense paths
 
-**Progress** — **0/1 engine tasks complete** (T516). **P0**
+**Progress** — **1/1 engine tasks complete** (T516). **P0**
 
-- [ ] **T516** *(TODO)* T515. Check both residuals, RMSNorm and SwiGLU on all three pinned Mistral releases.
+- [x] **T516** *(DONE)* T515. Check both residuals, RMSNorm and SwiGLU on all three pinned Mistral releases. — Both modes now cover 22 releases, 806 gated layers and 2,026 norm sites. All 101 reports matched T513. [T516](calibration/verification.md#t516-results).
 
 ## P266 — Distinguish dense decoder variants
 

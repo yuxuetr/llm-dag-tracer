@@ -389,7 +389,7 @@ report leaves the comparison unknown. Settings describe configuration.
 Which frequencies contribute to a forward must be tested separately,
 as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
-For the [supplemental field audit](../calibration/verification.md#t396-results),
+For the [supplemental field audit](../calibration/verification.md#t466-results),
 call `compare_framework_fields(model, doc, component)` from the same module.
 Build an independent, full-depth Transformers meta backbone from the paired
 original config in the recorded Transformers version. Pass both towers for
@@ -410,6 +410,20 @@ missing label leaves the schedule unknown. A conflicting label source
 overrides a covering source. Count the supplemental check only once,
 where the raw declaration was absent.
 
+For Qwen2.5-VL and Qwen2.5-Omni, pass the text module at
+`parent.model.language_model` from the full VL or Thinker task and
+select `text`. The [tower checks](../calibration/verification.md#t463-results)
+use the text mask selector and the original layer indices. The Omni
+talker is outside this comparison.
+
+For BART and T5, select `text_encoder` or `decoder` on the same full
+backbone. The [two-tower checks](../calibration/verification.md#t465-results)
+distinguish causal self-attention from noncausal cross-attention.
+T5 labels the first block of each stack `relative_bias_attention`
+because it owns the bias table used throughout that stack.
+The comparison allows shared token embeddings and requires separate
+block weights in these audited configurations.
+
 For [verified dense text stacks](../calibration/verification.md#t409-results),
 five expert fields can receive `not_applicable`. The check requires the
 full set of independent dense projections at every layer and framework
@@ -418,6 +432,11 @@ routed and shared expert counts. Removing that evidence leaves the
 result unknown. A reported expert dimension on such a stack is a mismatch.
 The document retains its original nulls and omitted keys. A zero count
 alone never supplies a missing scalar.
+
+The [dense projection checks](../calibration/verification.md#t464-results)
+account for the input-first weight axes in GPT-2 Conv1D. OPT and BART
+own their two FFN projections directly on each layer. T5 supports
+both one and two input projections, according to the gating setting.
 
 For GPT-Neo and Qwen4 the schedule row preserves original labels alongside
 the expected effective types. Qwen4MoeTextConfig maps full attention to indexed
@@ -1422,7 +1441,9 @@ The following groups have identical gaps across both builds. Counts
 are matched declarations per component out of the 17 in the declaration
 matrix. “Routing” covers expert count and top-k. “Rotary” covers the base
 and scaling. A gap can reflect an inapplicable mechanism or a missing
-declaration. These figures apply to the pinned fixtures only.
+declaration. These figures apply to the pinned fixtures only. The
+[supplemental framework audit](../calibration/verification.md#t466-results)
+scores additional positions separately from this declaration matrix.
 
 | Fixtures | Matches | Fields without an independent match |
 | --- | ---: | --- |

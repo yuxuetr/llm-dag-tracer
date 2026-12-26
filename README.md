@@ -295,7 +295,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t443-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t466-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -305,9 +305,9 @@ models. The six remaining verified models use recurrent stacks without
 SDPA. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 [separate source comparisons](calibration/verification.md#t440-results). The
-[field checks](calibration/verification.md#t456-results)
-cover 17 fields across 98 components. Of 1,666 positions, 1,181 match,
-274 are independently inactive and 211 remain unscored.
+[field checks](calibration/verification.md#t466-results)
+cover 17 fields across 98 components. Of 1,666 positions, 1,194 match,
+324 are independently inactive and 148 remain unscored.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
 positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t457-results)
@@ -596,7 +596,10 @@ alternatives, the six-shard inventory and a synthetic CPU comparison
 at 63, 64 and 65 tokens. The two graphs and `model.evidence.json`
 identify the local native control. Its 32 recurrent blocks require
 134,480,896 fixed state bytes per sequence with no token-growing KV
-storage. The original Triton backend remains unverified.
+storage. The [native graph checks](calibration/verification.md#t462-results)
+verify each gate, state update, normalized readout and cache write for
+an eight-token prompt and one decoded token after 13 prior tokens.
+The original Triton backend remains unverified.
 
 For an ordinary weight, `matched` with a header requires the exact shape in
 axis order. `shape_mismatch` keeps the observed `checkpoint_shape` and lists

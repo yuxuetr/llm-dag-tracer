@@ -10386,3 +10386,71 @@ four original towers contributed 24 layer positions. Both runs
 added four schedule matches and twenty inactive expert fields.
 All 24 edits were rejected and 24 omissions remained unknown. Dropping
 only the twelve added family/field groups reproduced T464 exactly.
+
+### T466 results
+
+On 2026-12-26, repeated the [offline replay](#t455-results) from
+`bfdd818` on Python 3.12.9 and PyTorch 2.15.0, with Transformers
+5.26.0 and local 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All counts are per
+installation. No weights or remote model code were loaded.
+
+After conformance and the two public batches, run the field checks
+from the repository root. Use the original Hub cache for the first
+batch and the [expansion cache](#p73-generative-cohort) for the second.
+
+```sh
+export HF_HUB_OFFLINE=1
+python tests/evidence_mutations.py "$run/reports" "$run/e/reports"
+HF_HUB_CACHE="$expansion_cache" python tests/evidence_mutations.py --expansion "$run/p73/reports"
+```
+
+| Outcomes across 98 components × 17 fields | T460 | T466 |
+| --- | ---: | ---: |
+| Raw matches | 1,063 | 1,063 |
+| Additional framework matches | 118 | 131 |
+| Independently inactive | 274 | 324 |
+| Zero inventories without a structural check | 119 | 69 |
+| Missing declarations | 73 | 73 |
+| Schedules without a supported selector | 19 | 6 |
+| Total | 1,666 | 1,666 |
+
+There are now 1,194 matches and 148 unscored positions. The six
+remaining schedules belong to BLOOM, BERT, DistilBERT, ELECTRA,
+RoBERTa and XLM-RoBERTa. No new matches came from changing an
+existing field or counting an inactive mechanism as a known value.
+Dropping the 38 new family/field groups reproduced the first T460
+scorecard. The second was byte-identical. Each of the 63 new checks
+returned mismatch for an edit and unknown for a removal.
+
+Separately, change each of the 318 new layer positions in turn to
+sliding attention, then set its type to null. All changes isolated
+the exact index and all omissions remained unknown. For the ten
+new dense stacks, increment and then separately remove each of four
+inventory roles. All 40 pairs produced mismatch and unknown for all
+five expert fields. Decrementing any of 114 added result counters
+failed the gate. The unmodified scorecards passed.
+
+Both public batches exited 1 with 15/19 and 54/56 strict passes,
+the same six [blocked releases](#t459-results) and one additional
+access exclusion. Both modes still failed on each blocked release.
+All 468 cache mutations were rejected. All 32 reference and 69
+public passing reports matched their respective T460 baselines
+byte for byte, as did the [179-path operator census](#t460-results).
+All 332 conditional arithmetic gaps remain.
+
+The five test files for the six blocked releases passed 343 tests
+in each build. The [xLSTM example](../examples/verify_xlstm.py)
+passed native CLI export and validation with all 483 tensors and
+134,480,896 fixed state bytes. The maximum absolute error across
+synthetic CPU comparisons at 63, 64 and 65 tokens was below 2.84e-7.
+On the locked installation both original T460 native graphs passed
+the new checks. Only local source line numbers differed on re-export.
+Neither test executes the selected Triton kernels.
+
+Both installations passed `python tests/check_warnings.py -q -rs`
+with 1,627 tests and 19 reviewed warnings. Sorting the listed tensor
+attribute names reproduced both T460 warning summaries exactly.
+Ruff check and format passed. Pyright reported no diagnostics across
+62 files in either environment. No protocol or downstream change
+was required for these local comparisons.

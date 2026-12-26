@@ -122,6 +122,21 @@ def test_release_edit(field, wrong):
   assert any(p.split("/")[1] == field for p in report["issues"])
 
 
+@pytest.mark.parametrize("key", ["AutoConfig", "AutoModelForCausalLM"])
+def test_parent_mapping_evidence(key):
+  cfg = json.loads(RAW)
+  expected = cfg["auto_map"].pop(key)
+  path = "/auto_map/" + key
+  report = compare_release(REV, json.dumps(cfg).encode(), HEADER)
+  assert report["issues"][path] == {"status": "unknown", "expected": expected}
+  cfg["auto_map"][key] = expected.lower()
+  cfg["auto_map"]["AutoModel"] = expected
+  report = compare_release(REV, json.dumps(cfg).encode(), HEADER)
+  assert report["issues"][path]["status"] == "conflict"
+  assert report["issues"]["/auto_map/AutoModel"]["status"] == "conflict"
+  assert "layers" not in report and report["inventory"]["matched"] == 130
+
+
 def test_missing_or_mixed_sources():
   for raw, header in ((None, HEADER), (RAW, None), (None, None)):
     assert compare_release(REV, raw, header)["status"] == "unknown"
@@ -359,6 +374,29 @@ def test_rotary_table_requires_its_layer_buffer(graphs):
         check_graph(graph, attention_only=graph.layer_folding.folded)
 
 
+@pytest.mark.parametrize("fault", ["alpha", "axis", "missing_axis"])
+def test_rotary_terms_at_each_layer(graphs, fault):
+  for original in graphs:
+    graph = original.model_copy(deep=True)
+    folded = graph.layer_folding.folded
+    op = "aten.add.Tensor" if fault == "alpha" else "aten.cat.default"
+    terms = [
+      node
+      for node in graph.nodes
+      if node.namespace.endswith("/attn") and node.op == op and node.attrs.get("arg_1") != "2"
+    ]
+    assert len(terms) == 2 * graph.layer_folding.traced_num_layers
+    for term in terms:
+      saved = term.attrs
+      term.attrs = (
+        {"alpha": "0"} if fault == "alpha" else ({"arg_1": "2"} if fault == "axis" else {})
+      )
+      with pytest.raises(ValueError, match="rotary"):
+        check_graph(graph, attention_only=folded)
+      term.attrs = {"alpha": "1.0"} if fault == "alpha" else saved
+    check_graph(graph, attention_only=folded)
+
+
 def test_rotary_edges(graphs):
   for graph in graphs:
     for fault in ("swap", "missing", "rotated_cache", "offset", "value_port", "wrong_half"):
@@ -508,6 +546,34 @@ def rotated_cache_step(layer, fused, offset):
   scores = (query @ keys.repeat_interleave(4, 1).transpose(-1, -2)) / 8
   output = scores.softmax(-1) @ v.repeat_interleave(4, 1)
   return layer.out_proj(output.transpose(1, 2).flatten(2))
+
+
+@pytest.mark.parametrize("kv", [3, 4, 5])
+@torch.no_grad()
+def test_apple_fp32_frequency_order(kv):
+  cfg = json.loads(RAW)
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(500)
+    layer = _Attention(4 * kv, kv)
+    x = torch.randn(1, 1, cfg["model_dim"])
+    past = tuple(torch.randn(1, kv, cfg["max_context_length"] - 1, 64) for _ in range(2))
+  exponent = torch.arange(0, cfg["head_dim"], 2).float() / cfg["head_dim"]
+  reference = 1.0 / (cfg["rope_freq_constant"] ** exponent)
+  assert torch.equal(layer.inv_freq, reference)
+  output, keys, values = layer(x, None, past)
+  pos = torch.arange(cfg["max_context_length"]).float()
+  angles = torch.outer(pos, reference)
+  phase = torch.polar(torch.ones_like(angles), angles)
+
+  def rotate(t, rows):
+    z = torch.complex(*t.chunk(2, dim=-1)) * rows
+    return torch.cat((z.real, z.imag), dim=-1)
+
+  q = layer.qkv_proj(x).view(1, 6 * kv, 1, 64)[:, : 4 * kv]
+  query = rotate(layer.q_norm(q), phase[-1:])
+  scores = query @ rotate(keys, phase).repeat_interleave(4, 1).transpose(-1, -2)
+  last = (scores / 8).softmax(-1) @ values.repeat_interleave(4, 1)
+  torch.testing.assert_close(output, layer.out_proj(last.transpose(1, 2).flatten(2)))
 
 
 @pytest.mark.parametrize("kv", [3, 4, 5])

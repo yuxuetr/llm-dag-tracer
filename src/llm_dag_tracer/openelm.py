@@ -118,6 +118,11 @@ def compare_release(revision: str, raw: bytes | None, header: bytes | None) -> d
   def check(path, expected, actual):
     if actual is missing:
       issues[path] = {"status": "unknown", "expected": expected}
+    elif isinstance(expected, dict) and isinstance(actual, dict):
+      for key, value in expected.items():
+        check(f"{path}/{key}", value, actual.get(key, missing))
+      for key in sorted(actual.keys() - expected.keys()):
+        issues[f"{path}/{key}"] = {"status": "conflict", "observed": actual[key]}
     elif isinstance(expected, list) and isinstance(actual, list):
       for i in range(max(len(expected), len(actual))):
         if i >= len(expected):
@@ -163,7 +168,8 @@ class _Attention(nn.Module):
     self.out_proj = nn.Linear(q * _HEAD, _DIM, bias=False)
     self.q_norm = LlamaRMSNorm(_HEAD, eps=1e-6)
     self.k_norm = LlamaRMSNorm(_HEAD, eps=1e-6)
-    freq = 10000.0 ** (-torch.arange(0, _HEAD, 2, dtype=torch.float32) / _HEAD)
+    # Apple's FP32 reciprocal order matters at long positions.
+    freq = 1.0 / (10000 ** (torch.arange(0, _HEAD, 2, dtype=torch.float32) / _HEAD))
     self.register_buffer("inv_freq", freq, persistent=False)
 
   def forward(self, x, mask, past):
@@ -435,7 +441,7 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     return False
   stop = str(2**63 - 1)
   for addition, raw in ((source(sdpa), q), (source(keys), key)):
-    if addition.op != "aten.add.Tensor":
+    if not paths.unit_add(addition):
       return False
     for port, fn in enumerate(("cos", "sin")):
       product = source(addition, port)
@@ -459,7 +465,12 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     if source(source(addition)) is not raw:
       return False
     halves = source(source(addition, 1))
-    if halves.op != "aten.cat.default" or source(halves).op != "aten.neg.default":
+    if (
+      halves.op != "aten.cat.default"
+      or halves.attrs != {"arg_1": "-1"}
+      or len(halves.inputs) != 2
+      or source(halves).op != "aten.neg.default"
+    ):
       return False
     for part, lo, hi in ((source(source(halves)), "32", stop), (source(halves, 1), "0", "32")):
       if (

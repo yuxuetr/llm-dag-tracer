@@ -585,15 +585,16 @@ own config hash, prefill and direct decode observations at length 4,097.
 Generation rebuilds the cache at that transition. The original release
 remains outside the strict passing set.
 
-To compare [OpenELM-270M layer layouts](calibration/verification.md#t481-results),
+To compare [OpenELM-270M layer layouts](calibration/verification.md#t500-results),
 run the full decoder and the three folded attention profiles offline.
 
 ```sh
 HF_HUB_OFFLINE=1 python examples/verify_openelm.py out/openelm --tracer "$tracer"
 ```
 
-The replay checks the Q/K/V splits, rotary buffers and gate/up widths
-against each layer's own dimensions. The summary retains the 16 KV
+The replay checks the Q/K/V splits, rotary buffers, both rotation terms
+and gate/up widths against each layer's own dimensions. The config check
+reports each original class mapping separately. The summary retains the 16 KV
 costs individually. Varying head counts and intermediate widths remain
 unset in the scalar Model Evidence fields.
 

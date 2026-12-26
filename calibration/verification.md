@@ -12112,3 +12112,39 @@ attribution. At 4,097 the pinned built-in buffer selects long frequencies
 while the actual rotation still uses short frequencies with long
 magnitude. The author uses both long settings. The original class still
 fails in both modes. Neither local replay nor a storage match qualifies it.
+
+### T500 design
+
+At `6f58705`, on each build's four T481 OpenELM graphs, change
+only the sine coefficient to zero in each rotary add, or move each
+half concatenation to axis 2. All 76 + 76 edits pass. The 108 changed
+RMS reduction axes already fail. Against [Apple's pinned formula](#t320-results)
+the negative exponent shortcut differs at 12 of 32 FP32 frequencies
+on CPU (maximum absolute difference 1.491e−8). Missing config and
+task mappings are reported together at `/auto_map`.
+
+Use Apple's reciprocal order. Check the final 2,048th position for all
+three profiles. Require both live rotary terms and last-axis halves
+in both modes, retaining explicit unit adds. Report absent, conflicting
+and extra parent mappings separately. Preserve the original mapping
+failure, independent 130-tensor reference and pre-RoPE cache. Verify
+the two source files and port pins, and replay the full and folded
+examples through the native reader on both builds.
+
+### T500 results
+
+Both builds failed 11 new cases and then passed all 98 OpenELM tests,
+Ruff and full Pyright. The two Apple sources and eight port files
+matched the pinned digests and rejected an appended byte. The release
+still requires custom code. A lost mapping now yields a field-level
+unknown and a wrong or extra mapping yields a conflict. The independent
+inventory retains 130 tensors and 271,527,168 unique elements.
+
+The FP32 frequencies matched exactly across all three profiles.
+A single query with 2,047 cached positions agreed with a complex
+rotation and explicit softmax. On each build all 76 zero coefficients,
+76 changed axes and 76 missing axes failed. Explicit unit coefficients
+passed. Reran `examples/verify_openelm.py` with the respective reader.
+The four graphs agree with T481 apart from source line numbers.
+Evidence and summary bytes were unchanged. The native reader consumes
+the two full graphs only. No custom class was executed.

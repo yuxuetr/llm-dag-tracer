@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **5/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **6/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2513,9 +2513,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P241 — Verify Mixtral and OLMoE routing
 
-**Progress** — **0/1 engine tasks complete** (T492). **P0**
+**Progress** — **1/1 engine tasks complete** (T492). **P0**
 
-- [ ] **T492** *(TODO)* T491. Check top-k, scoring and normalization for both Mixtral releases and OLMoE.
+- [x] **T492** *(DONE)* T491. Check top-k, scoring and normalization for both Mixtral releases and OLMoE. — Both builds passed 59 tests and checked 12 routed releases, including 104 additional layers. [T492](calibration/verification.md#t492-results).
 
 ## P242 — Verify Qwen3-Next routing
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **0/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **1/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2483,9 +2483,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P236 — Verify SDPA scales
 
-**Progress** — **0/1 engine tasks complete** (T487). **P0**
+**Progress** — **1/1 engine tasks complete** (T487). **P0**
 
-- [ ] **T487** *(TODO)* T486. Check explicit SDPA scale against every represented attention layer, including custom scales.
+- [x] **T487** *(DONE)* T486. Check explicit SDPA scale against every represented attention layer, including custom scales. — Both builds passed 169 tests and rejected 166 negative and 166 missing scales on the original 126 graphs. [T487](calibration/verification.md#t487-results).
 
 ## P237 — Verify attention inference arguments
 

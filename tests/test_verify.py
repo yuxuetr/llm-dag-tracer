@@ -2276,23 +2276,24 @@ def test_expert_width_uses_only_consumed_declarations(pair, family, routed, shar
       assert fields((omitted, doc))[field]["status"] == "unknown"
 
 
-def test_qwen35_legacy_vision_type_is_scoped_to_the_official_parent(pair):
+@pytest.mark.parametrize("family", ["qwen3_5", "qwen3_5_moe"])
+def test_qwen35_legacy_vision_type_is_scoped_to_the_official_parent(pair, family):
   from llm_dag_tracer.meta_loader import load_config
 
-  cfg = {"model_type": "qwen3_5_moe", "vision_config": {"model_type": "qwen3_5_moe"}}
+  cfg = {"model_type": family, "vision_config": {"model_type": family}}
   root, _ = load_config(cfg)
   _, doc = pair
   item = doc["components"][0]
   item.update(id="vision", model_type=root.vision_config.model_type)
   row = fields((cfg, doc), "vision")["model_type"]
   assert row["status"] == "match"
-  assert row["expected"] == "qwen3_5_moe_vision"
-  assert row["declared"] == cfg["vision_config"]["model_type"] == "qwen3_5_moe"
+  assert row["expected"] == family + "_vision"
+  assert row["declared"] == cfg["vision_config"]["model_type"] == family
   assert row["source"] == "/vision_config/model_type"
   cfg["model_type"] = "other"
   assert fields((cfg, doc), "vision")["model_type"]["status"] == "mismatch"
-  cfg["model_type"] = "qwen3_5_moe"
-  item["model_type"] = "qwen3_5_moe_text"
+  cfg["model_type"] = family
+  item["model_type"] = family + "_text"
   assert fields((cfg, doc), "vision")["model_type"]["status"] == "mismatch"
 
 
@@ -4967,6 +4968,134 @@ def test_hybrid_explicit_schedule_precedes_generator(pair, family, key, ignored)
   cfg, _ = load_config(raw)
   assert cfg.layer_types == explicit
   assert fields((raw, pair[1]))["layer_types"]["expected"] == explicit
+
+
+@pytest.mark.parametrize(
+  "name,linear,full,values",
+  [("qwen3.5-2b", 18, 6, 16), ("qwen3.5-35b-a3b", 30, 10, 32)],
+)
+def test_qwen35_joint_cache_and_image_insertion(name, linear, full, values):
+  from test_upstream import public_config
+
+  from llm_dag_tracer import trace_model
+
+  raw = public_config(name)
+  result = verify.qwen35_forward(raw)
+  assert raw == public_config(name)
+  fixed = linear * ((32 + values) * 128 * 4 * 2 + values * 128 * 128 * 4)
+  growth = full * 2 * 2 * 256 * 2
+  assert result["resolved_class"] == raw["architectures"][0]
+  assert result["image_features"] == [6, 2048]
+  assert result["rope_delta"] == -3
+  assert result["next_position"] == 6
+  assert result["logits"] == [[1, 9, 248320], [1, 1, 248320]]
+  assert result["linear_attention"] == linear
+  assert result["full_attention"] == full
+  assert result["cache_bytes"] == [fixed + n * growth for n in (9, 10)]
+  graph = trace_model(raw, component="text", mode="decode", cache_len=9, enrich=False)
+  assert graph.outputs[0].shape == result["logits"][1]
+  assert graph.summary.kv_cache is not None
+  assert graph.summary.kv_cache.fixed_state_bytes == fixed
+  assert graph.summary.kv_cache.total_bytes_per_token == growth
+
+
+@pytest.mark.parametrize(
+  "change",
+  [
+    "image",
+    "mask",
+    "fusion",
+    "positions",
+    "scale",
+    "key",
+    "recurrent",
+    "owner",
+    "declaration",
+    "schedule",
+  ],
+)
+def test_qwen35_joint_rejects_substitutions(monkeypatch, change):
+  from typing import Any
+
+  from test_upstream import public_config
+  from transformers.cache_utils import DynamicCache
+  from transformers.models.qwen3_5.modeling_qwen3_5 import (
+    Qwen3_5Attention,
+    Qwen3_5Model,
+    Qwen3_5TextModel,
+  )
+
+  raw = public_config("qwen3.5-2b")
+  if change == "declaration":
+    raw.pop("architectures")
+  elif change == "schedule":
+    raw["text_config"].pop("layer_types")
+  elif change == "scale":
+    init = Qwen3_5Attention.__init__
+
+    def wrong_scale(module, *args, **kwargs):
+      init(module, *args, **kwargs)
+      if module.layer_idx == 23:
+        module.scaling = 0.0
+
+    monkeypatch.setattr(Qwen3_5Attention, "__init__", wrong_scale)
+  elif change == "fusion":
+    forward = Qwen3_5TextModel.forward
+
+    def bypass(*args, **kwargs):
+      kwargs["inputs_embeds"] = kwargs["inputs_embeds"].flip(1)
+      return forward(*args, **kwargs)
+
+    monkeypatch.setattr(Qwen3_5TextModel, "forward", bypass)
+  elif change == "key":
+    append = DynamicCache.update
+
+    def swap(cache, key_states, value_states, layer_idx, *args, **kwargs):
+      pair = append(cache, key_states, value_states, layer_idx, *args, **kwargs)
+      if layer_idx == 3 and key_states.shape[2] == 1:
+        layer = cache.layers[layer_idx]
+        layer.keys, layer.values = layer.values, layer.keys
+      return pair
+
+    monkeypatch.setattr(DynamicCache, "update", swap)
+  elif change == "image":
+    original = Qwen3_5Model.get_image_features
+
+    def image(*args, **kwargs):
+      out: Any = original(*args, **kwargs)
+      out.pooler_output = (out.pooler_output[0].flip(0),)
+      return out
+
+    monkeypatch.setattr(Qwen3_5Model, "get_image_features", image)
+  elif change == "mask":
+    masks = Qwen3_5Model.get_placeholder_mask
+
+    def mask(*args, **kwargs):
+      image_mask, video_mask = masks(*args, **kwargs)
+      return image_mask.roll(1, 1), video_mask
+
+    monkeypatch.setattr(Qwen3_5Model, "get_placeholder_mask", mask)
+  elif change == "positions":
+    rope = Qwen3_5Model.get_rope_index
+
+    def positions(*args, **kwargs):
+      ids, delta = rope(*args, **kwargs)
+      return ids.flip(0), delta
+
+    monkeypatch.setattr(Qwen3_5Model, "get_rope_index", positions)
+  else:
+    update = DynamicCache.update_recurrent_state
+
+    def stale(cache, recurrent_states, layer_idx, **kwargs):
+      if layer_idx == 0 and cache.layers[0].recurrent_states.get(0) is not None:
+        if change == "recurrent":
+          return cache.layers[0].recurrent_states[0]
+        layer_idx = 1
+      return update(cache, recurrent_states, layer_idx, **kwargs)
+
+    monkeypatch.setattr(DynamicCache, "update_recurrent_state", stale)
+  with pytest.raises(ValueError, match=change):
+    verify.qwen35_forward(raw)
 
 
 @pytest.mark.parametrize("height,width", [(112, 112), (224, 224), (112, 224)])

@@ -1318,17 +1318,25 @@ prefill shapes. Requesting decode on a static tower raises an error.
 | --- | --- | --- | --- |
 | Gemma 3 27B `cabd884f5` | logits 262208 | [1, 4096, 1152] | absent |
 | Llama 4 Scout `4e355708c` | logits 202048 | [1, 144, 4096] | absent |
+| Qwen3.5-2B `ed1c17232` | logits 248320 | [64, 2048] | absent |
 | Qwen3.5-35B-A3B `5e4d7f74f` | logits 248320 | [64, 2048] | absent |
 | Qwen4-35B-A3B `14f1a7430` | logits 248320 | [64, 2048] | absent |
 | Qwen2.5-Omni 7B `f85f5a078` | last_hidden_state 3584 | [64, 3584] | [100, 3584] |
 
 Both Transformers builds agreed with full-depth meta forwards on these
-16 traces, including per-layer decode state shapes. The Qwen vision inputs
-use 256 patches and the Omni audio input uses 400 frames. The older
-Qwen3.5-MoE vision declaration is preserved in `declared` alongside the
-effective type from `Qwen3_5MoeConfig.__post_init__`. The public tests use
-shape reproductions for Gemma, Llama and Qwen3.5. Static towers cannot
-verify cross-modal injection, token generation or projector execution.
+19 traces, including per-layer decode state shapes. The Qwen vision inputs
+use 256 patches and the Omni audio input uses 400 frames. For both
+Qwen3.5 parents the original vision type is preserved in `declared`
+alongside the effective type from the official configuration class.
+The public tests use shape reproductions for Gemma and Llama.
+
+The separate [Qwen3.5 joint check](../calibration/verification.md#t520-results)
+uses 24 patches, six image placeholders and three text positions. It
+follows the merger through insertion into the first decoder layer and
+requires the full hybrid stack to reuse the same cache. The direct
+continuation supplies the checked next position explicitly. The probe
+does not cover the processor, video, sampling or auxiliary prediction
+heads. These observations are separate from v1 tower exports.
 
 Two upstream warnings remain visible.
 

@@ -224,8 +224,23 @@ REFERENCES = [
 ]
 
 
+# These parents run with joint modality inputs, outside the single-component export cohort.
+JOINT_CONFIGS = {
+  "qwen3.5-2b": (
+    "Qwen/Qwen3.5-2B",
+    "15852e8c16360a2fea060d615a32b45270f8a8fc",
+    "ed1c1723241f23f7f4e23430759cbd7dcfb4103cbdfe052bfe7626b57c2615b4",
+  ),
+  "qwen3.5-35b-a3b": (
+    "Qwen/Qwen3.5-35B-A3B",
+    "2508b2437e382c605eb0fc52b83f5545960f6b4a",
+    "5e4d7f74fec2f360eb9cfbfcd6ec0c4c76e684d3a11caaed259d9fd9bfbc7944",
+  ),
+}
+
+
 def public_config(name: str) -> dict:
-  repo, revision, digest = (SOURCES | T5_VARIANTS | SPEECH_CONFIGS)[name]
+  repo, revision, digest = (SOURCES | T5_VARIANTS | SPEECH_CONFIGS | JOINT_CONFIGS)[name]
   raw = (FIXTURES / f"{name}.json").read_bytes()
   assert hashlib.sha256(raw).hexdigest() == digest, f"{repo}@{revision}"
   return json.loads(raw)
@@ -1649,19 +1664,12 @@ def test_omni_static_towers_reject_decode(component):
     prepare_meta_model(public_config("qwen2-5-omni-7b"), component=component, mode="decode")
 
 
-@pytest.mark.parametrize("name", ["qwen3_5_moe", "qwen4-35b-a3b", "qwen2-5-omni-7b"])
+@pytest.mark.parametrize("name", [*JOINT_CONFIGS, "qwen4-35b-a3b", "qwen2-5-omni-7b"])
 def test_multimodal_qwen_outputs_and_decode_state(name):
   from llm_dag_tracer import trace_model
   from llm_dag_tracer.meta_loader import prepare_meta_model
 
-  if name == "qwen3_5_moe":
-    cfg = {
-      "model_type": name,
-      "text_config": {"num_hidden_layers": 40},
-      "vision_config": {"model_type": name, "out_hidden_size": 2048},
-    }
-  else:
-    cfg = public_config(name)
+  cfg = public_config(name)
   omni = name == "qwen2-5-omni-7b"
   for mode in ("prefill", "decode"):
     ir = trace_model(cfg, seq_len=8, cache_len=16, mode=mode, enrich=False)

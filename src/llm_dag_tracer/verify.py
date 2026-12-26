@@ -346,10 +346,11 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     if (
       key == "model_type"
       and prefix == "/vision_config"
-      and source == config.get("model_type") == "qwen3_5_moe"
+      and source == config.get("model_type")
+      and source in ("qwen3_5", "qwen3_5_moe")
     ):
-      # Qwen3_5MoeConfig.__post_init__ corrects the parent type in older tower configs.
-      expected = "qwen3_5_moe_vision"
+      # Both official parents correct the legacy tower type during initialization.
+      expected = source + "_vision"
     row = _row(
       doc, key, f"{path}/{key}", item.get(key), expected, location if source else None, "class"
     )
@@ -5104,6 +5105,267 @@ def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int 
     if observed.get(name) != value:
       raise ValueError(f"Qwen2.5 {name} expected {value}, got {observed.get(name)}")
   return observed
+
+
+def qwen35_forward(config: dict) -> dict:
+  """Run a rectangular image prompt and one cached token on the original Qwen3.5 parent."""
+  from copy import deepcopy
+
+  import torch
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers import Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration
+  from transformers.vision_utils import get_vision_interpolation_indices_and_weights
+
+  task = {
+    "qwen3_5": Qwen3_5ForConditionalGeneration,
+    "qwen3_5_moe": Qwen3_5MoeForConditionalGeneration,
+  }.get(config.get("model_type", ""))
+  if (
+    task is None
+    or config.get("architectures") != [task.__name__]
+    or not isinstance(config.get("text_config"), dict)
+    or not isinstance(config.get("vision_config"), dict)
+  ):
+    raise ValueError("expected the Qwen3.5 conditional generation declaration")
+  # Transformers rewrites vision_config.model_type in place on both releases.
+  cfg = task.config_class.from_dict(deepcopy(config))
+  text, vision = cfg.text_config, cfg.vision_config
+  schedule = text.layer_types
+  if (
+    config["text_config"].get("layer_types") != schedule
+    or len(schedule) != text.num_hidden_layers
+    or set(schedule) != {"linear_attention", "full_attention"}
+  ):
+    raise ValueError("expected a Qwen3.5 hybrid schedule")
+  markers = (
+    cfg.vision_start_token_id,
+    cfg.image_token_id,
+    cfg.vision_end_token_id,
+    cfg.video_token_id,
+    7,
+  )
+  if len(set(markers)) != len(markers) or any(
+    type(i) is not int or not 0 <= i < text.vocab_size for i in markers
+  ):
+    raise ValueError("invalid Qwen3.5 image markers")
+  merge = vision.spatial_merge_size
+  if (
+    type(merge) is not int
+    or merge <= 0
+    or vision.out_hidden_size != text.hidden_size
+    or text.max_position_embeddings < 10
+  ):
+    raise ValueError("invalid Qwen3.5 image grid, width or context")
+  grid = torch.tensor([[1, 2 * merge, 3 * merge]])
+  ids = torch.tensor([[markers[0], *([markers[1]] * 6), markers[2], 7]])
+  mask = (ids == cfg.image_token_id).unsqueeze(-1)
+  with torch.device("meta"):
+    parent: Any = task(cfg).eval().bfloat16()
+    parent.tie_weights()
+    pixels = torch.empty(
+      6 * merge**2,
+      vision.in_channels * vision.temporal_patch_size * vision.patch_size**2,
+      dtype=torch.bfloat16,
+    )
+  tower, decoder = parent.model.visual, parent.model.language_model
+  indices, weights = get_vision_interpolation_indices_and_weights(
+    grid,
+    tower.num_grid_per_side,
+    mode=tower.interpolation_mode,
+    align_corners=tower.interpolation_align_corners,
+    spatial_merge_size=merge,
+  )
+  # Keep grid lengths and token indices concrete until the actual embedding lookup.
+  tower.rotary_emb.register_forward_pre_hook(lambda _, a: (a[0], a[1].to(a[0].device)))
+  calls = []
+  history = {}
+  reads = set()
+  updates = {}
+
+  class JointPath(TorchDispatchMode):
+    feature = placeholders = fused = words = rotation = None
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      out = func(*args, **(kwargs or {}))
+      aten = torch.ops.aten
+      if history:
+        if func not in (aten.cat.default, aten.mul.Tensor, aten.copy_.default):
+          return out
+        source = args[0][0] if func is aten.cat.default else args[0]
+        if source not in history:
+          return out
+        owner, role = key = history[source]
+        if owner != len(calls) - 1 or key in updates:
+          raise ValueError(f"wrong {role} cache owner at layer {owner}")
+        if role in ("key", "value"):
+          if func is not aten.cat.default or len(args[0]) != 2 or args[1:] != (-2,):
+            raise ValueError(f"wrong {role} append at layer {owner}")
+          updates[key] = out
+        elif func is aten.copy_.default:
+          if key not in reads or args[1] is source:
+            raise ValueError(f"missing {role} read at layer {owner}")
+          updates[key] = out
+        elif func is (aten.cat.default if role == "conv" else aten.mul.Tensor):
+          reads.add(key)
+      elif func is aten.split_with_sizes.default and args[0] is self.feature:
+        (self.feature,) = out
+      elif func is aten.cat.default and len(args[0]) == 1 and args[0][0] is self.feature:
+        self.feature = out
+      elif (
+        func is aten._to_copy.default
+        and args[0].device.type == "cpu"
+        and args[0].dtype == torch.bool
+        and torch.equal(args[0], mask)
+      ):
+        self.placeholders = out
+      elif func is aten.masked_scatter.default:
+        if args[0] is not self.words or args[2] is not self.feature or self.fused is not None:
+          raise ValueError("wrong Qwen3.5 image or token source")
+        if args[1] is not self.placeholders:
+          raise ValueError("wrong Qwen3.5 placeholder mask")
+        self.fused = out
+      return out
+
+  path = JointPath()
+
+  def merge_image(_, args, out):
+    if (
+      path.feature is not None
+      or args[0].shape != (6 * merge**2, vision.hidden_size)
+      or out.shape != (6, text.hidden_size)
+    ):
+      raise ValueError("wrong Qwen3.5 image merger")
+    path.feature = out
+
+  def decode(_, args, kwargs):
+    if not history and (path.fused is None or kwargs["inputs_embeds"] is not path.fused):
+      raise ValueError("missing Qwen3.5 image insertion")
+    pos = kwargs.get("position_ids")
+    if pos is None or not torch.equal(pos, positions):
+      raise ValueError("wrong Qwen3.5 image positions")
+    kwargs["position_ids"] = pos.to("meta")
+    return args, kwargs
+
+  def first_block(_, args):
+    expected = path.words if history else path.fused
+    if not args or args[0] is not expected:
+      raise ValueError("wrong Qwen3.5 fusion input at first block")
+
+  def mixer(module, args, kwargs):
+    if module.layer_idx != len(calls) or kwargs["hidden_states"].shape != (
+      1,
+      positions.shape[-1],
+      text.hidden_size,
+    ):
+      raise ValueError("wrong Qwen3.5 mixer owner or input")
+    if schedule[module.layer_idx] == "full_attention":
+      if module.scaling != text.head_dim**-0.5:
+        raise ValueError(f"wrong Qwen3.5 attention scale at layer {module.layer_idx}")
+      if path.rotation is None or kwargs.get("position_embeddings") is not path.rotation:
+        raise ValueError(f"wrong Qwen3.5 rotary positions at layer {module.layer_idx}")
+    calls.append(kwargs.get("cache"))
+
+  tower.merger.register_forward_hook(merge_image)
+  parent.get_input_embeddings().register_forward_hook(lambda _, a, out: setattr(path, "words", out))
+  decoder.register_forward_pre_hook(decode, with_kwargs=True)
+  decoder.rotary_emb.register_forward_hook(lambda _, a, out: setattr(path, "rotation", out))
+  decoder.layers[0].register_forward_pre_hook(first_block)
+  heads, k, v = text.linear_num_value_heads, text.linear_key_head_dim, text.linear_value_head_dim
+  channels = 2 * text.linear_num_key_heads * k + heads * v
+  q, kv = text.num_attention_heads * text.head_dim, text.num_key_value_heads * text.head_dim
+  for block, kind in zip(decoder.layers, schedule, strict=True):
+    if kind == "linear_attention":
+      module = block.linear_attn
+      widths = {
+        "in_proj_qkv": channels,
+        "in_proj_z": heads * v,
+        "in_proj_b": heads,
+        "in_proj_a": heads,
+      }
+    else:
+      module = block.self_attn
+      widths = {"q_proj": 2 * q, "k_proj": kv, "v_proj": kv}
+    for name, width in widths.items():
+      if getattr(module, name).weight.shape != (width, text.hidden_size):
+        raise ValueError(f"wrong Qwen3.5 {name} at layer {module.layer_idx}")
+    module.register_forward_pre_hook(mixer, with_kwargs=True)
+
+  cache_bytes, logits = [], []
+  positions = torch.tensor(
+    [[[0, 1, 1, 1, 1, 1, 1, 4, 5]], [[0, 1, 1, 1, 2, 2, 2, 4, 5]], [[0, 1, 2, 3, 1, 2, 3, 4, 5]]]
+  )
+
+  def check_step(out, cache, total):
+    length = positions.shape[-1]
+    if (
+      cache is None
+      or out.cache is not cache
+      or len(calls) != len(schedule)
+      or any(c is not cache for c in calls)
+    ):
+      raise ValueError("wrong Qwen3.5 cache owner or layer count")
+    if out.logits.shape != (1, length, text.vocab_size):
+      raise ValueError("wrong Qwen3.5 logits")
+    logits.append(list(out.logits.shape))
+    tensors = {}
+    for i, (kind, layer) in enumerate(zip(schedule, cache.layers, strict=True)):
+      if kind == "linear_attention":
+        states = (
+          (
+            "conv",
+            layer.conv_states.get(0),
+            (1, channels, text.linear_conv_kernel_dim),
+            torch.bfloat16,
+          ),
+          ("recurrent", layer.recurrent_states.get(0), (1, heads, k, v), torch.float32),
+        )
+      else:
+        shape = (1, text.num_key_value_heads, total, text.head_dim)
+        states = (
+          ("key", layer.keys, shape, torch.bfloat16),
+          ("value", layer.values, shape, torch.bfloat16),
+        )
+      for role, tensor, axes, dtype in states:
+        if tensor is None or tensor.shape != axes or tensor.dtype != dtype or tensor in tensors:
+          raise ValueError(f"wrong {role} state at layer {i}")
+        if history and updates.get((i, role)) is not tensor:
+          raise ValueError(f"missing {role} update at layer {i}")
+        tensors[tensor] = (i, role)
+    cache_bytes.append(sum(t.nbytes for t in tensors))
+    calls.clear()
+    return tensors
+
+  with torch.no_grad(), path:
+    prefill = parent(
+      input_ids=ids,
+      pixel_values=pixels,
+      image_grid_thw=grid,
+      mm_token_type_ids=mask.squeeze(-1).long(),
+      interp_indices=indices.to("meta"),
+      interp_weights=weights.to("meta"),
+      use_cache=True,
+    )
+    history = check_step(prefill, prefill.cache, 9)
+    path.rotation = None
+    delta = parent.model.rope_deltas
+    if delta is None or delta.shape != (1, 1) or delta.item() != -3:
+      raise ValueError("wrong Qwen3.5 positions delta")
+    # The linear layers' cumulative length is on meta. Use the known prompt length instead.
+    positions = (9 + delta).expand(3, 1, 1)
+    step = parent(
+      input_ids=ids[:, -1:], cache=prefill.cache, position_ids=positions, use_cache=True
+    )
+    check_step(step, prefill.cache, 10)
+  return {
+    "resolved_class": type(parent).__name__,
+    "image_features": [6, text.hidden_size],
+    "rope_delta": delta.item(),
+    "next_position": positions[0, 0, 0].item(),
+    "linear_attention": schedule.count("linear_attention"),
+    "full_attention": schedule.count("full_attention"),
+    "logits": logits,
+    "cache_bytes": cache_bytes,
+  }
 
 
 def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5, 1.0)) -> dict:

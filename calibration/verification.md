@@ -13101,3 +13101,71 @@ Fresh public batches returned 1 as expected. Both summaries and
 all 69 passing v1 files matched T517 exactly, with 468 existing
 cache edits rejected, six unresolved releases and one access
 exclusion per installation.
+
+### T520 design
+
+At `92886fb` the Qwen3.5 multimodal control uses a synthetic MoE
+configuration and separate text and vision traces. The two local
+public snapshots below both execute the original conditional
+generation class on meta with a 4 × 6 patch grid. Inferring the
+continuation position from a meta cache raises `Tensor.item()`.
+The parent emits concrete positions and a delta on the first
+request. Supply the checked next position explicitly on the second.
+
+Pin the original Qwen3.5-2B and Qwen3.5-35B-A3B config bytes in the
+test fixtures. Keep this single-image parent probe independent of the
+32-report export cohort. Feed 24 BF16 patch rows through the original
+tower with official interpolation metadata. Require the merger's six
+outputs and the CPU placeholder mask at the live scatter, then follow
+that result into the text decoder. Check M-RoPE axes on a rectangular
+grid. Require all original linear and full attention calls in order,
+with the same cache returned for one additional token. Check each
+old state by tensor identity, reads, writes, dtype and shape. Cross-check
+fixed bytes and per-token growth with folded text traces. Reject
+substituted features, positions, stale or cross-layer states and
+missing declarations. No payload data, MTP weights or generation
+policy are measured.
+
+### T520 results
+
+Both T513 builds ran the original parent classes from the following
+[config pins](../tests/test_upstream.py). The independent component
+test now loads both snapshots in place of the synthetic MoE substitute.
+The new probe is separate from the causal release batch.
+
+| Parent | Revision | Linear / full | Fixed state bytes | KV bytes per token | Bytes at 9 / 10 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen/Qwen3.5-2B | `15852e8c16360a2fea060d615a32b45270f8a8fc` | 18 / 6 | 19,759,104 | 12,288 | 19,869,696 / 19,881,984 |
+| Qwen/Qwen3.5-35B-A3B | `2508b2437e382c605eb0fc52b83f5545960f6b4a` | 30 / 10 | 64,880,640 | 20,480 | 65,064,960 / 65,085,440 |
+
+Run `verify.qwen35_forward(public_config(name))` on the two
+`JOINT_CONFIGS` keys. Each prompt has one opening marker, six
+image tokens, one closing marker and one ordinary token. The merger
+emits six rows of width 2,048. The three position axes end at five.
+The parent reports a delta of −3, so the supplied continuation starts
+at six. Both outputs have vocabulary width 248,320.
+
+Each linear layer holds four BF16 convolution positions and an FP32
+128 × 128 matrix per value head. With V value heads, the convolution
+width is (32 + V) × 128. V is 16 and 32 respectively. Each full
+layer adds two BF16 heads of width 256 for both key and value. The
+folded text traces agree with the parent cache byte totals. Counts
+exclude scalar bookkeeping, allocator overhead and prediction heads.
+Both environments used the reference PyTorch kernels.
+
+For each original linear layer separately, skip its recurrent write
+on decode. For each full layer set the official attention scale to
+zero. Each build rejected 48 skipped writes and 16 altered scales at
+the correct layers. Both clean replays agreed. The unit tests also
+reject a shifted mask, reversed feature rows, a changed first-block
+input, reversed position axes, swapped KV state, a wrong write owner
+and missing architecture or schedule evidence.
+
+The first repeated probe revealed that both official config classes
+rewrite the nested vision model type in place. The probe now passes
+a deep copy. The field comparison preserves both parent declarations
+and requires the corresponding effective vision type.
+In each build the Rust CLI exported and validated both independent
+vision graphs. Python matched the two corrected types with no field
+mismatches. The verification and upstream suites passed 594 cases
+per build. Ruff and full Pyright checks passed.

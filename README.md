@@ -800,6 +800,15 @@ Use dimensions divisible by the patch and merge factors. The
 packed inputs with synthetic tokens. These observations are separate
 from tower exports and do not test pixel preprocessing or numeric accuracy.
 
+Use `verify.qwen35_forward(config)` with the original Qwen3.5 dense or
+MoE parent config and its explicit layer schedule. The [joint image
+probe](calibration/verification.md#t520-results) follows six merged
+image tokens through the first decoder block and checks the original
+hybrid stack, logits shape and cache updates on the next token.
+It passes the continuation position explicitly after checking the
+parent's multimodal positions and delta. The result covers one
+synthetic prompt and a direct decode on meta.
+
 For a [two-row Qwen2.5-VL probe](calibration/verification.md#t504-results),
 call `verify.qwen_vl_batch(config)` with the raw VL parent config. The fixed
 prompt packs three images and two videos, with 24 masked slots in the second

@@ -1447,12 +1447,18 @@ class _Paths:
       return False
 
     def adds(n, branch, bypass):
-      if n.op != "aten.add.Tensor":
+      if (
+        n.op != "aten.add.Tensor"
+        or len(n.inputs) != 2
+        or n.attrs not in ({}, {"alpha": "1"}, {"alpha": "1.0"})
+      ):
         return False
       ids = set()
       for parent in self.parents(n):
-        if parent.op == "aten.to.dtype" and parent.id != bypass and self.parents(parent):
-          parent = self.parents(parent)[0]
+        if parent.op == "aten.to.dtype" and parent.id != bypass:
+          if len(parent.inputs) != 1 or len(sources := self.parents(parent)) != 1:
+            return False
+          parent = sources[0]
         ids.add(parent.id)
       return ids == {branch.id, bypass}
 

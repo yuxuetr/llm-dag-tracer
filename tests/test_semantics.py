@@ -344,6 +344,31 @@ def test_residual_must_feed_the_next_norm(dense, destination):
   assert_renumbering_preserves_paths(ir)
 
 
+def test_residual_addition_requires_two_unscaled_terms(dense):
+  ir = dense.model_copy(deep=True)
+  joins = [
+    n
+    for n in ir.nodes
+    if n.op == "aten.add.Tensor" and n.namespace in ("model/layers.0", "model/layers.1")
+  ]
+  assert len(joins) == 4
+  for join in joins:
+    for alpha in ("1", "1.0"):
+      join.attrs["alpha"] = alpha
+      assert check_paths(ir)["pre_norm_residual"] == "match"
+    for alpha in ("0", "-1", "0.5", "nan"):
+      join.attrs["alpha"] = alpha
+      assert check_paths(ir)["pre_norm_residual"] == "mismatch"
+    join.attrs.clear()
+    edge = next(e for e in ir.edges if e.dst_node == join.id and e.dst_port == 1)
+    join.inputs.append(join.inputs[1].model_copy())
+    ir.edges.append(edge.model_copy(update={"dst_port": 2}))
+    assert check_paths(ir)["pre_norm_residual"] == "mismatch"
+    ir.edges.pop()
+    join.inputs.pop()
+  assert check_paths(ir)["pre_norm_residual"] == "match"
+
+
 def test_residual_and_norm(dense):
   ir = dense.model_copy(deep=True)
   assert_renumbering_preserves_paths(ir)

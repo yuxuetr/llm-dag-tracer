@@ -1361,6 +1361,7 @@ requested path. Dense Qwen2, Qwen3 and Llama controls check the first three
 SDPA inputs, rotary sine and cosine dependencies and the layout path from
 each SDPA output to its own projection. Residual checks follow the token
 table through both joins into the next traced block or final normalization.
+Each join requires exactly two live terms and a unit addition coefficient.
 The gate activation must precede multiplication. These checks cover the observed
 representative blocks. They cannot prove rotary angles, numerical equality,
 or execution of every folded layer. Fused operators can hide these paths.

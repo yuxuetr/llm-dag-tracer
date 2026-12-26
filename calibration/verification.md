@@ -11745,3 +11745,14 @@ the final ordering change both installations passed 171 cohort tests,
 including two-item swaps of equal-size masks in prefill and a shifted
 window start in decode. Ruff and focused Pyright passed. This covers
 the explicit meta paths. Fused and implicit masks remain outside it.
+
+### T489 results
+
+Both T486 builds accepted the first bad coefficient before the fix.
+The live join must have exactly two operands and default or explicit
+unit alpha. A cast cannot hide a second branch input. Each build
+passed 53 semantic tests, Ruff and focused Pyright. On all 38 dense
+captures, 76 explicit unit coefficients passed and 76 zero coefficients,
+76 negative coefficients and 76 subtractions failed individually
+after JSON round-trip. The two-layer control also rejected fractional
+and nonfinite alpha and a duplicated third operand with its own edge.

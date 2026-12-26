@@ -13604,3 +13604,65 @@ matched the T498 summary and three Model Evidence files byte for byte.
   with [the locked config digest](../tests/fixtures/generative-pins.json).
   Neither prefill nor decode reached `DeepseekV41ForCausalLM`.
   Strict coverage remains 69/75.
+
+### T528 design
+
+At `0c5c1ce` changing the built-in generation threshold to 4,095
+or removing its value still yields 1,957 inventory rows. Zeroing the
+live short frequency buffer also passes specialization because its
+reference creates a fresh module. Both builds fail pure meta execution
+at the data-dependent scalar decision in the built-in rotary forward.
+
+1. Reject invalid literal limits before normalization and compare the
+   effective generation and rotary limits, including the config used by
+   the actual rotary module. Check materialized short and cached long
+   grids before specialization. Keep meta shapes separate from CPU values.
+2. Follow prepared inputs through the full built-in 32-layer model at
+   lengths 4,095–4,098. Run only its weightless rotary module on CPU
+   with explicit positions. Check cache identity, ownership, lengths,
+   logits shape and actual BF16 rotations against both published tables.
+   Exercise original class rejection at both target lengths in both modes.
+   Retain separate conclusions for the Microsoft source, built-in control
+   and direct cached trace.
+
+### T528 results
+
+Rechecked the [Microsoft source digest](#t313-results) for
+`43688451b462a3351d8580625ebe1931adb3986d`, all 14 port digests and
+the [original configuration](../tests/fixtures/generative-expansion.json)
+with SHA-256
+`0b7d26ba176054d43f2b47012ec7cb01868ae7078693757f940e90c13e5bae15`.
+Both builds still reject `PhiMoEForCausalLM` for prefill and decode
+at lengths 4,095, 4,096 and 4,097. The 17-shard, 1,957-tensor
+comparison uses `PhimoeForCausalLM`. The two names remain distinct.
+
+Six new cases failed initially. A seventh exposed an unclassified
+exception for a missing active buffer. The checks reject conflicting
+limits, non-integer positions, a detached rotary config, invalid
+buffer shapes and corrupted materialized source grids. A previously
+used, valid module can now be specialized again. Meta buffers only
+establish shape and dtype.
+
+The [built-in control](../tests/test_phimoe.py) used explicit positions
+with the weightless native rotary module on CPU. It passed BF16 phase
+shapes back to meta attention. Each full call returned one logit row
+of width 32,064 and 64 distinct K/V storages across the 32 layers,
+each shaped `[1, 8, length, 128]`. The table counts differing BF16
+entries against the independent [author formula](#t314-results) in
+each of cosine and sine. Both T526 environments gave identical counts.
+
+| Length | Prepared tokens | Cache | Selected buffer | Cosine differences | Sine differences |
+| ---: | ---: | --- | --- | ---: | ---: |
+| 4,095 | 4,095 | new | short | 0 / 524,160 | 0 / 524,160 |
+| 4,096 | 1 | append | short | 0 / 128 | 0 / 128 |
+| 4,097 | 4,097 | rebuild | long | 472,640 / 524,416 | 498,652 / 524,416 |
+| 4,098 | 1 | append | long | 120 / 128 | 122 / 128 |
+
+The emitted rotations match the short grid throughout. Both release
+magnitudes happen to coincide. The separate unequal-magnitude control
+retains the long magnitude after crossing. No remote implementation
+or learned values were used. The original task remains unresolved.
+
+Both builds passed 165 PhiMoE and sharded-header cases. After the
+active-buffer guard, all 56 PhiMoE cases, Ruff and full Pyright
+passed again.

@@ -167,6 +167,22 @@ def granite_routing_disabled(family: str | None, data: dict[str, Any]) -> bool:
   )
 
 
+def phimoe_longrope_limit(config) -> int:
+  """Generation reads the root limit while the frequency selector reads the nested one."""
+  key = "original_max_position_embeddings"
+  generation = getattr(config, key, None)
+  params = config.rope_parameters
+  rotary = params.get(key) if isinstance(params, dict) else None
+  if (
+    type(generation) is not int
+    or type(rotary) is not int
+    or generation != rotary
+    or not 0 < rotary <= config.max_position_embeddings
+  ):
+    raise ValueError(f"Invalid Phi MoE {key} for generation and LongRoPE")
+  return rotary
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 
@@ -217,9 +233,15 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   if family == "phimoe":
     # PhimoeConfig copies the nested limit over the root during validation.
     limit = "original_max_position_embeddings"
+    if limit in data and (type(data[limit]) is not int or data[limit] <= 0):
+      raise ValueError(f"Invalid {prefix}{limit}")
     for key in ("rope_parameters", "rope_scaling"):
       rope = data.get(key)
-      if isinstance(rope, dict) and limit in rope and limit in data and rope[limit] != data[limit]:
+      if not isinstance(rope, dict) or limit not in rope:
+        continue
+      if type(rope[limit]) is not int or rope[limit] <= 0:
+        raise ValueError(f"Invalid {prefix}{key}.{limit}")
+      if limit in data and rope[limit] != data[limit]:
         raise ValueError(f"Conflicting {prefix}{limit} and {prefix}{key}.{limit}")
   if family == "bamba" or (family == "lfm2" and data.get("layer_types") is None):
     key = "attn_layer_indices" if family == "bamba" else "full_attn_idxs"

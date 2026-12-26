@@ -25,6 +25,7 @@ from llm_dag_tracer.schema import (
   check_config_scalars,
   declared_label_count,
   granite_routing_disabled,
+  phimoe_longrope_limit,
   read_json_unique,
   tensor_bytes,
 )
@@ -4906,6 +4907,10 @@ def phimoe_inventory(model) -> dict[str, list]:
     raise ValueError(f"expected {declared} in auto_map")
   if mapping.get("AutoConfig") != "configuration_phimoe.PhiMoEConfig":
     raise ValueError("expected auto_map.AutoConfig to select configuration_phimoe.PhiMoEConfig")
+  phimoe_longrope_limit(cfg)
+  rotary = model.model.rotary_emb
+  if rotary.config is not cfg or rotary.rope_type != "longrope":
+    raise ValueError("expected Phi MoE LongRoPE to use the generation config")
   if len(model.model.layers) != cfg.num_hidden_layers:
     raise ValueError("expected full Phi MoE depth")
   h, heads, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads

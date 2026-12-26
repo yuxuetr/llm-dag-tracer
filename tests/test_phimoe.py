@@ -274,7 +274,7 @@ def test_longrope_builtin_trace(tmp_path, mode, total):
   raw, _, _ = unpack_pair(tmp_path, PHI)
   config = json.loads(raw)
   with pytest.raises(ValueError, match=DECLARED):
-    trace_model(config, mode=mode, enrich=False)
+    trace_model(config, mode=mode, seq_len=total, cache_len=total - 1, enrich=False)
   config["architectures"] = [BUILTIN]
   graph = trace_model(config, mode=mode, seq_len=total, cache_len=total - 1, enrich=False)
   assert graph.trace.export_strategy == "export_non_strict"
@@ -330,6 +330,105 @@ def test_longrope_attention_rebuild(tmp_path):
       mixed = torch.cat((previous, rebuilt[:, :, -1:]), 2)
       assert torch.allclose(read(mixed), read(rebuilt), atol=1e-5) == (end == 4098)
     previous = rebuilt
+
+
+@pytest.mark.parametrize("bad", [None, 4095, 4096.0, True])
+def test_phi_generation_and_rotary_limits_must_agree(tmp_path, bad):
+  model, index, _ = phi_pair(tmp_path)
+  key = "original_max_position_embeddings"
+  config = dict(json.loads((index.parent / "config.json").read_bytes()), architectures=[BUILTIN])
+  with pytest.raises(ValueError, match=key):
+    meta_loader.prepare_meta_model({**config, key: bad})
+  setattr(model.config, key, bad)
+  with pytest.raises(ValueError, match=key):
+    verify.phimoe_inventory(model)
+  with pytest.raises(ValueError, match=key):
+    meta_loader._specialize_phimoe_longrope(model.model.rotary_emb, 4096, 1)
+
+
+def test_phi_requires_the_live_rotary_settings(tmp_path):
+  model, index, _ = phi_pair(tmp_path)
+  rotary = model.model.rotary_emb
+  cfg = PhimoeConfig.from_dict(json.loads((index.parent / "config.json").read_bytes()))
+  assert cfg.rope_parameters is not None
+  cfg.rope_parameters["original_max_position_embeddings"] = 4095
+  rotary.config = cfg
+  with pytest.raises(ValueError, match="generation config"):
+    verify.phimoe_inventory(model)
+  rotary.config = model.config
+  rotary.inv_freq = None
+  with pytest.raises(ValueError, match="inv_freq"):
+    meta_loader._specialize_phimoe_longrope(rotary, 4095, 1)
+
+
+@pytest.mark.parametrize("field", ["original_inv_freq", "long_inv_freq"])
+def test_phi_specialization_checks_live_rotary_grids(tmp_path, field):
+  model, _, _ = phi_pair(tmp_path)
+  rotary = PhimoeRotaryEmbedding(model.config)
+  x, pos = torch.empty(1, 1, 128), torch.tensor([[4096]])
+  expected = rotary(x, pos)
+  buffer = getattr(rotary, field)
+  saved = buffer.clone()
+  buffer[1] = 0
+  with pytest.raises(ValueError, match=field):
+    meta_loader._specialize_phimoe_longrope(rotary, 4096, 1)
+  buffer.copy_(saved)
+  meta_loader._specialize_phimoe_longrope(rotary, 4096, 1)
+  torch.testing.assert_close(rotary(x, pos), expected)
+  with pytest.raises(ValueError, match="position"):
+    rotary(x, pos.float())
+
+
+@torch.no_grad()
+def test_phi_generation_crosses_boundary_with_full_meta_cache(tmp_path):
+  model, index, _ = phi_pair(tmp_path)
+  rope = json.loads((index.parent / "config.json").read_bytes())["rope_scaling"]
+  # The native scalar branch needs real positions. Only the parameter-free rotary
+  # module runs on CPU. Its x argument supplies device and dtype, never data.
+  rotary = model.model.rotary_emb = PhimoeRotaryEmbedding(model.config)
+  phases = []
+
+  def capture(module, args, result):
+    phases.append(result)
+    return tuple(t.to("meta") for t in result)
+
+  rotary.register_forward_pre_hook(lambda _, args: (torch.empty(1, dtype=args[0].dtype),))
+  rotary.register_forward_hook(capture)
+  cache = None
+  powers = 10000.0 ** (torch.arange(64).float() / 64)
+  for total, start in ((4095, 0), (4096, 4095), (4097, 0), (4098, 4097)):
+    positions = torch.arange(total)[None]
+    inputs = model.prepare_inputs_for_generation(
+      positions,
+      position_ids=positions,
+      cache=cache,
+      next_sequence_length=1 if cache else None,
+      logits_to_keep=1,
+    )
+    for key in ("input_ids", "position_ids"):
+      assert torch.equal(inputs[key], positions[:, start:])
+    inputs["input_ids"] = inputs["input_ids"].to("meta")
+    output = model(**inputs)
+    assert output.logits.is_meta and output.logits.shape == (1, 1, 32064)
+    assert (output.cache is cache) == bool(start)
+    if total == 4097:
+      assert cache is not None and cache.get_seq_length() == 4096
+    cache = output.cache
+    assert len(cache.layers) == 32
+    tensors = [t for layer in cache.layers for t in (layer.keys, layer.values)]
+    assert all(t.is_meta and t.shape == (1, 8, total, 128) for t in tensors)
+    assert len({t.untyped_storage() for t in tensors}) == 64
+
+    (observed,) = phases
+    phases.clear()
+    for branch in ("short", "long"):
+      inv = 1 / (powers * torch.tensor(rope[branch + "_factor"]))
+      selected = (branch == "long") == (total > 4096)
+      assert torch.equal(rotary.inv_freq, inv) == selected
+      angle = torch.outer(positions[0, start:].float(), inv).repeat(1, 2)[None]
+      for actual, trig in zip(observed, (angle.cos(), angle.sin()), strict=True):
+        reference = (trig * rope[branch + "_mscale"]).to(model.dtype)
+        assert torch.equal(actual, reference) == (branch == "short")
 
 
 def test_phi_generation_rebuilds_cache_once(tmp_path):

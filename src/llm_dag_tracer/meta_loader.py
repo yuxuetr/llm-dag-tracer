@@ -78,6 +78,7 @@ from llm_dag_tracer.schema import (
   granite_routing_disabled,
   lookup_folded_repeat,
   normalize_dtype,
+  phimoe_longrope_limit,
   read_json_unique,
   tensor_bytes,
   tensor_numel,
@@ -3477,14 +3478,20 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
     raise ValueError("Phi MoE requires known in-range positions.")
   end = offset + length
   settings: dict[str, Any] = dict(cfg.rope_parameters or {})
-  threshold = settings.get("original_max_position_embeddings")
-  if type(threshold) is not int or threshold <= 0:
-    raise ValueError("Invalid LongRoPE original_max_position_embeddings.")
+  threshold = phimoe_longrope_limit(cfg)
+  width = (getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads) // 2
+  active = getattr(rotary, "inv_freq", None)
+  if (
+    not isinstance(active, torch.Tensor)
+    or active.shape != (width,)
+    or active.dtype != torch.float32
+  ):
+    raise ValueError("Invalid Phi MoE LongRoPE inv_freq buffer.")
   for key in ("short_factor", "long_factor"):
     factors = settings.get(key)
     if (
       not isinstance(factors, list)
-      or len(factors) != rotary.inv_freq.numel()
+      or len(factors) != width
       or any(type(f) not in (int, float) or not math.isfinite(f) or f <= 0 for f in factors)
     ):
       raise ValueError(f"Invalid Phi MoE LongRoPE {key}.")
@@ -3506,7 +3513,6 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
   # The decorator updates inv_freq, but some built-in forwards reinitialize
   # frequencies without a length. Check the actual output before tracing.
   with torch.device("cpu"), torch.no_grad():
-    width = rotary.inv_freq.numel()
     powers = settings["rope_theta"] ** (torch.arange(width).float() / width)
     tables = {}
     for key, size in (("short_factor", 1), ("long_factor", threshold + 1)):
@@ -3515,6 +3521,19 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
       if not (torch.isfinite(inv).all() and (inv > 0).all() and torch.equal(actual, inv)):
         raise ValueError(f"Invalid Phi MoE LongRoPE {key} frequencies.")
       tables[key] = inv
+    # The decorator reuses these two grids even when the config has changed.
+    # Its writable inv_freq can legitimately hold either grid from a previous call.
+    for name, key in (("original_inv_freq", "short_factor"), ("long_inv_freq", "long_factor")):
+      live = getattr(rotary, name, None)
+      if name == "long_inv_freq" and live is None:
+        continue
+      if (
+        not isinstance(live, torch.Tensor)
+        or live.shape != tables[key].shape
+        or live.dtype != tables[key].dtype
+        or (not live.is_meta and not torch.equal(live.cpu(), tables[key]))
+      ):
+        raise ValueError(f"Phi MoE LongRoPE {name} differs from {key}.")
     ids = torch.tensor([[0, min(1, end - 1), end - 1]])
     native = PhimoeRotaryEmbedding(cfg)
     reference = native(torch.empty(1, ids.size(1), 1), ids)
@@ -3543,7 +3562,12 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
     return cos.to(x.dtype), sin.to(x.dtype)
 
   def forward(self, x, position_ids=None):
-    if position_ids is None or position_ids.ndim != 2 or position_ids.shape[-1] != length:
+    if (
+      position_ids is None
+      or position_ids.ndim != 2
+      or position_ids.shape[-1] != length
+      or position_ids.dtype not in (torch.int32, torch.int64)
+    ):
       raise ValueError("Missing or inconsistent Phi MoE position_ids.")
     if not position_ids.is_meta:
       expected = torch.arange(offset, end, device=position_ids.device)
@@ -3552,7 +3576,10 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
     return scaled(self, x, position_ids)
 
   # The upstream decorator lazily assigns this tensor during the first forward.
-  rotary.register_buffer("long_inv_freq", None, persistent=False)
+  cached = getattr(rotary, "long_inv_freq", None)
+  if hasattr(rotary, "long_inv_freq"):
+    del rotary.long_inv_freq
+  rotary.register_buffer("long_inv_freq", cached, persistent=False)
   rotary.forward = types.MethodType(forward, rotary)
   if identical:
     factor = "identical short_factor/long_factor tables"

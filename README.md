@@ -603,8 +603,11 @@ The [LongRoPE check](calibration/verification.md#t499-results) compares
 both FP32 frequency tables, the selected buffer and the actual rotations
 at contiguous positions. The summary records the built-in control's
 own config hash, prefill and direct decode observations at length 4,097.
-Generation rebuilds the cache at that transition. The original release
-remains outside the strict passing set.
+The [32-layer generation replay](calibration/verification.md#t528-results)
+checks that generation and rotation use the same threshold. At length
+4,097 the built-in model rebuilds its cache and switches the frequency
+buffer, but its actual rotation still uses the short factors. The
+original release remains outside the strict passing set.
 
 To compare [OpenELM-270M layer layouts](calibration/verification.md#t500-results),
 run the full decoder and the three folded attention profiles offline.

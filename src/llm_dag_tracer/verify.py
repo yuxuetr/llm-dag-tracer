@@ -9,7 +9,8 @@ import math
 import re
 import subprocess
 from collections import Counter
-from itertools import zip_longest
+from functools import partial
+from itertools import pairwise, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -4506,7 +4507,7 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
-def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
+def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int = 0) -> dict:
   """Measure an image and one continuation on a BF16 Qwen2.5-VL or Omni Thinker meta parent."""
   import torch
   from torch.utils._python_dispatch import TorchDispatchMode
@@ -4571,9 +4572,27 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   ):
     raise ValueError("image grid must contain complete spatial merge groups")
   h, w = height // patch, width // patch
-  tokens = h * w // (merge * merge)
-  if tokens + 4 > text.max_position_embeddings:
+  rows, cols = h // merge, w // merge
+  tokens = rows * cols
+  if type(left_padding) is not int or left_padding < 0:
+    raise ValueError("expected nonnegative integer left padding")
+  length = tokens + 3 + left_padding
+  if length + 1 > text.max_position_embeddings:
     raise ValueError("image prompt plus continuation exceeds the context")
+  if type(vision.window_size) is not int or vision.window_size < patch * merge:
+    raise ValueError("vision window cannot hold a merged patch")
+  window = vision.window_size // (patch * merge)
+  order, cuts = [], [0]
+  for row in range(0, rows, window):
+    for col in range(0, cols, window):
+      for y in range(row, min(row + window, rows)):
+        order.extend(range(y * cols + col, y * cols + min(col + window, cols)))
+      cuts.append(len(order) * merge**2)
+  permutation = torch.tensor(order)
+  inverse = permutation.argsort()
+  if left_padding:
+    # SDPA asks for a concrete all-ones decision on the meta padding mask.
+    text._attn_implementation = "eager"
   with torch.device("meta"):
     parent: Any = task(cfg).eval().bfloat16()
     pixels = torch.empty(h * w, vision.in_channels * temporal * patch**2, dtype=torch.bfloat16)
@@ -4582,6 +4601,7 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   ids = torch.tensor(
     [
       [
+        *([ordinary] * left_padding),
         cfg.vision_start_token_id,
         *([cfg.image_token_id] * tokens),
         cfg.vision_end_token_id,
@@ -4591,9 +4611,45 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   )
   types = (ids == cfg.image_token_id).long()
   extra = {} if omni else {"mm_token_type_ids": types}
-  pos, delta = parent.model.get_rope_index(input_ids=ids, image_grid_thw=grid, **extra)
+  mask = torch.ones((1, length + 1), dtype=torch.long)
+  mask[:, :left_padding] = 0
+  pos, delta = parent.model.get_rope_index(
+    input_ids=ids, image_grid_thw=grid, attention_mask=mask[:, :-1], **extra
+  )
+  # Padding occupies KV slots but does not advance the multimodal positions.
+  image = torch.arange(tokens)
+  positions = torch.zeros(3, tokens + 3, dtype=torch.long)
+  positions[:, 1:-2] = torch.stack((torch.ones_like(image), 1 + image // cols, 1 + image % cols))
+  positions[:, -2:] = max(rows, cols) + torch.tensor([1, 2])
+  if (
+    not torch.equal(pos[:, 0, left_padding:], positions) or delta.item() != max(rows, cols) - tokens
+  ):
+    raise ValueError("unexpected Qwen2.5 image positions or rope delta")
+  next_pos = (tokens + 3 + delta).view(1, 1, 1).expand(3, 1, 1)
   tower = parent.model.visual
-  tower.rotary_emb.register_forward_pre_hook(lambda _, args: (args[0], args[1].to(args[0].device)))
+
+  def rotary(_, args):
+    # Patch rows are packed within each spatial merge group before windowing.
+    p = torch.arange(h * w)
+    group, offset = p // merge**2, p % merge**2
+    y = group // cols * merge + offset // merge
+    x = group % cols * merge + offset % merge
+    if not torch.equal(args[1], torch.stack((y, x), dim=1)):
+      raise ValueError("unexpected Qwen2.5 patch positions")
+    return args[0], args[1].to(args[0].device)
+
+  blocks = 0
+
+  def attention(_, args, kwargs, *, index):
+    nonlocal blocks
+    boundaries = [0, h * w] if index in vision.fullatt_block_indexes else cuts
+    if index != blocks or kwargs["cu_seqlens"].tolist() != boundaries:
+      raise ValueError(f"unexpected Qwen2.5 window boundaries at block {index}")
+    blocks += 1
+
+  tower.rotary_emb.register_forward_pre_hook(rotary)
+  for index, block in enumerate(tower.blocks):
+    block.register_forward_pre_hook(partial(attention, index=index), with_kwargs=True)
   head = parent.get_output_embeddings()
   body = {id(p) for p in parent.model.parameters()}
   observed: dict[str, Any] = {
@@ -4604,6 +4660,8 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     "head_only": sum(p.numel() for p in head.parameters() if id(p) not in body),
     "image_tokens": int(types.sum()),
     "rope_delta": int(delta.item()),
+    "next_position": int(next_pos[0, 0, 0]),
+    "window_patch_counts": [b - a for a, b in pairwise(cuts)],
     "decoder_inputs": [],
     "logits": [],
     "cache_bytes": [],
@@ -4612,14 +4670,30 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   class ImageInsertion(TorchDispatchMode):
     # Keep actual tensors alive. Shape and even reused Python IDs cannot identify a producer.
     feature = mask = merged = None
+    gathers = 0
+    restored = False
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
       out = func(*args, **(kwargs or {}))
+      if func is torch.ops.aten.index.Tensor and args[0].is_meta:
+        tensor, indices = args
+        if tensor.ndim == 3 and tensor.shape[:2] == (tokens, merge**2):
+          if len(indices) != 1 or indices[0] is None or not torch.equal(indices[0], permutation):
+            raise ValueError("unexpected Qwen2.5 vision window order")
+          self.gathers += 1
+        elif tensor is self.feature:
+          if (
+            self.restored
+            or len(indices) != 1
+            or indices[0] is None
+            or not torch.equal(indices[0], inverse)
+          ):
+            raise ValueError("unexpected Qwen2.5 inverse window order")
+          self.restored = True
+          self.feature = out
       if self.feature is None:
         return out
-      if func is torch.ops.aten.index.Tensor and args[0] is self.feature:
-        self.feature = out
-      elif func is torch.ops.aten.split_with_sizes.default and args[0] is self.feature:
+      if func is torch.ops.aten.split_with_sizes.default and args[0] is self.feature:
         (self.feature,) = out
       elif func is torch.ops.aten.cat.default and len(args[0]) == 1 and args[0][0] is self.feature:
         self.feature = out
@@ -4631,10 +4705,15 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
         if torch.equal(args[0], expected_mask):
           self.mask = out
       elif func is torch.ops.aten.masked_scatter.default:
-        if args[2] is not self.feature or args[1] is not self.mask or self.merged is not None:
+        if (
+          not self.restored
+          or args[2] is not self.feature
+          or args[1] is not self.mask
+          or self.merged is not None
+        ):
           raise ValueError("unexpected image source or placeholder mask")
         self.merged = out
-        observed["image_span"] = [1, tokens + 1]
+        observed["image_span"] = [left_padding + 1, left_padding + 1 + tokens]
       return out
 
   expected_mask = (ids == cfg.image_token_id).unsqueeze(-1)
@@ -4649,6 +4728,8 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     observed["patch_embeddings"] = list(out.shape)
 
   def decode(_, args, kwargs):
+    if kwargs["position_ids"] is not current_pos or kwargs["attention_mask"] is not current_mask:
+      raise ValueError("unexpected Qwen2.5 decoder positions or padding mask")
     if not observed["decoder_inputs"] and kwargs["inputs_embeds"] is not insertion.merged:
       raise ValueError("missing image insertion at the decoder")
     observed["decoder_inputs"].append(list(kwargs["inputs_embeds"].shape))
@@ -4657,22 +4738,36 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
   tower.merger.mlp.register_forward_hook(projected)
   parent.model.language_model.register_forward_pre_hook(decode, with_kwargs=True)
   with torch.no_grad(), insertion:
+    current_pos = pos.to("meta")
+    current_mask = mask[:, :-1].to("meta") if left_padding else None
     out = parent(
       input_ids=ids,
       pixel_values=pixels,
       image_grid_thw=grid,
-      position_ids=pos.to("meta"),
+      position_ids=current_pos,
+      attention_mask=current_mask,
       use_cache=True,
     )
+    if blocks != vision.depth or insertion.gathers != 3:
+      raise ValueError("missing Qwen2.5 vision blocks or patch and rotary window gathers")
     for step in (0, 1):
       if step:
-        next_pos = (ids.size(1) + delta).view(1, 1, 1).expand(3, 1, 1)
+        current_pos = next_pos.to("meta")
+        current_mask = mask.to("meta") if left_padding else None
         out = parent(
-          input_ids=ids[:, -1:], position_ids=next_pos.to("meta"), cache=out.cache, use_cache=True
+          input_ids=ids[:, -1:],
+          position_ids=current_pos,
+          attention_mask=current_mask,
+          cache=out.cache,
+          use_cache=True,
         )
       observed["logits"].append(list(out.logits.shape))
-      length = ids.size(1) + step
-      shape = (1, text.num_key_value_heads, length, text.hidden_size // text.num_attention_heads)
+      shape = (
+        1,
+        text.num_key_value_heads,
+        length + step,
+        text.hidden_size // text.num_attention_heads,
+      )
       cached = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
       if len(cached) != 2 * text.num_hidden_layers or any(
         t.shape != shape or t.dtype != torch.bfloat16 for t in cached
@@ -4683,12 +4778,11 @@ def qwen_vl_forward(config: dict, *, height: int, width: int) -> dict:
     "tie_word_embeddings": cfg.tie_word_embeddings,
     "head_only": 0 if cfg.tie_word_embeddings else text.vocab_size * text.hidden_size,
     "image_tokens": tokens,
-    "rope_delta": max(h, w) // merge - tokens,
     "patch_embeddings": [h * w, vision.hidden_size],
     "projector_input": [tokens, vision.hidden_size * merge**2],
     "image_features": [tokens, text.hidden_size],
-    "decoder_inputs": [[1, n, text.hidden_size] for n in (tokens + 3, 1)],
-    "logits": [[1, n, text.vocab_size] for n in (tokens + 3, 1)],
+    "decoder_inputs": [[1, n, text.hidden_size] for n in (length, 1)],
+    "logits": [[1, n, text.vocab_size] for n in (length, 1)],
   }
   for name, value in expected.items():
     if observed.get(name) != value:

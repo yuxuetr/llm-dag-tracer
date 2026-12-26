@@ -741,8 +741,13 @@ To check one image through the official Qwen2.5-VL or Omni Thinker meta model, r
 `verify.qwen_vl_forward(config, height=112, width=224)` with the raw parent
 config. It measures BF16 patch embeddings, merger input and output, the
 decoder and LM head, and cache sizes before and after a one-token step.
-It checks the merger output through image insertion and reports the
-half-open token interval in `image_span`. The [Thinker probe](calibration/verification.md#t366-results)
+It checks patch coordinates, local and full attention boundaries, the
+window permutation and its inverse before insertion. Pass `left_padding=3`
+to include masked KV slots. `image_span` is the half-open physical token
+interval, `next_position` the logical continuation index and
+`window_patch_counts` the local patch counts before merging. The
+[variable-grid checks](calibration/verification.md#t483-results) use
+eager text attention for padded prompts. The [Thinker probe](calibration/verification.md#t366-results)
 excludes audio, video, the Talker and waveform synthesis.
 Use dimensions divisible by the patch and merge factors. The
 [pinned examples](calibration/verification.md#t343-results) exercise

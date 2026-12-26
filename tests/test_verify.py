@@ -4932,6 +4932,101 @@ def test_qwen_vl_rejects_incomplete_image_grids(side):
     verify.qwen_vl_forward(public_config("qwen2-5-vl-72b"), height=side, width=112)
 
 
+@pytest.mark.parametrize("pin", ["qwen2-5-vl-72b", "qwen2-5-omni-7b"])
+@pytest.mark.parametrize(
+  "height,width,padding,windows",
+  [(84, 140, 0, [48, 12]), (140, 84, 3, [48, 12]), (140, 168, 2, [64, 32, 16, 8])],
+)
+def test_qwen_padded_image_windows(pin, height, width, padding, windows):
+  from test_upstream import public_config
+
+  report = verify.qwen_vl_forward(
+    public_config(pin), height=height, width=width, left_padding=padding
+  )
+  images = height * width // 28**2
+  physical = padding + images + 3
+  assert report["window_patch_counts"] == windows
+  assert report["image_span"] == [padding + 1, padding + images + 1]
+  assert report["next_position"] == max(height, width) // 28 + 3
+  assert report["rope_delta"] == report["next_position"] - images - 3
+  assert report["logits"] == [[1, physical, 152064], [1, 1, 152064]]
+  per_token = 327680 if "vl" in pin else 28 * 2 * 4 * 128 * 2
+  assert report["cache_bytes"] == [physical * per_token, (physical + 1) * per_token]
+
+
+@pytest.mark.parametrize("padding", [-1, True, 1.5, 1000000])
+def test_qwen_image_invalid_padding(padding):
+  from test_upstream import public_config
+
+  with pytest.raises(ValueError, match="padding|context"):
+    verify.qwen_vl_forward(
+      public_config("qwen2-5-vl-72b"), height=112, width=112, left_padding=padding
+    )
+
+
+@pytest.mark.parametrize("omni", [False, True])
+@pytest.mark.parametrize(
+  "change", ["patches", "positions", "windows", "lengths", "inverse", "decode"]
+)
+def test_qwen_image_rejects_wrong_order(monkeypatch, omni, change):
+  from typing import Any
+
+  import torch
+  from test_upstream import public_config
+  from transformers.models.qwen2_5_omni import modeling_qwen2_5_omni as thinker
+  from transformers.models.qwen2_5_vl import modeling_qwen2_5_vl as vl
+  from transformers.vision_utils import get_vision_position_ids, get_vision_window_index
+
+  module = thinker if omni else vl
+  parent = thinker.Qwen2_5OmniThinkerModel if omni else vl.Qwen2_5_VLModel
+  if change == "decode":
+    forward = parent.forward
+
+    def dropped(self, *args, **kwargs):
+      if kwargs.get("cache") is not None:
+        kwargs["attention_mask"] = None
+      return forward(self, *args, **kwargs)
+
+    monkeypatch.setattr(parent, "forward", dropped)
+  elif change == "positions":
+    original = parent.get_rope_index
+
+    def swapped(self, *args, **kwargs):
+      pos, delta = original(self, *args, **kwargs)
+      return pos[[0, 2, 1]], delta
+
+    monkeypatch.setattr(parent, "get_rope_index", swapped)
+  elif change == "patches":
+    monkeypatch.setattr(
+      module, "get_vision_position_ids", lambda *a, **k: get_vision_position_ids(*a, **k).flip(0)
+    )
+  elif change == "inverse":
+    extract = parent.get_image_features
+
+    def reordered(self, *args, **kwargs):
+      result: Any = extract(self, *args, **kwargs)
+      result.pooler_output = tuple(
+        x[torch.arange(len(x) - 1, -1, -1)] for x in result.pooler_output
+      )
+      return result
+
+    monkeypatch.setattr(parent, "get_image_features", reordered)
+  else:
+
+    def altered(*args, **kwargs):
+      order, lengths = get_vision_window_index(*args, **kwargs)
+      if change == "windows":
+        return order.flip(0), lengths
+      return order, torch.tensor([0, 12, 60], dtype=lengths.dtype)
+
+    monkeypatch.setattr(module, "get_vision_window_index", altered)
+  config = public_config("qwen2-5-omni-7b" if omni else "qwen2-5-vl-72b")
+  with pytest.raises(ValueError, match="position|window|image source"):
+    verify.qwen_vl_forward(
+      config, height=84, width=140, left_padding=2 if change == "decode" else 0
+    )
+
+
 @pytest.mark.parametrize("tied", [False, True])
 def test_qwen_vl_parent_head_and_partial_children(tied):
   from test_upstream import public_config

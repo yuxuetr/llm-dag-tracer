@@ -11424,3 +11424,51 @@ Original offline AutoConfig stopped at custom code on 5.26.0 and
 the vision subconfig on 5.28.0.dev0. No remote code, checkpoint
 payload, tokenizer or external serving backend ran. Both reports
 retain `parent_verified=false`. The strict baseline is still 69/75.
+
+### T483 design
+
+On the T482 Qwen2.5-VL and Omni Thinker probes an 84×140 input
+still produced 15 image tokens and delta −10 after swapping the two
+spatial axes in the multimodal positions and reversing the vision
+window order. Both parents accepted the changes. The probe currently
+accepts any reorder of the projected features via tensor indexing.
+
+* Compare the concrete patch coordinates and three-axis positions
+  against an independent row-by-row grid. For the 3×5 merged grid
+  expect windows of 48 and 12 patch tokens. Check each actual block's
+  cumulative lengths, ordered patch and rotary gathers and inverse
+  gather before text injection. Contrast 5×3 with the same token total.
+* Permit explicit left padding in the synthetic one-image prompt.
+  Mask those positions during prefill and continuation. Distinguish
+  physical KV length from the next logical position. Preserve the
+  unpadded default and reject incomplete merge groups, excess context,
+  wrong padding, a changed schedule or a missing inverse permutation.
+* Exercise both public parents on both installations with synthetic
+  packed pixels. Report only the observed image and text path.
+  Keep graph schemas and downstream adapters unchanged.
+
+### T483 results
+
+Both Transformers 5.26.0 and 5.28.0.dev0 passed all 435 cases in
+`python -m pytest -q tests/test_verify.py`, Ruff and full Pyright.
+The original probes missed all ten equal-size corruptions. The new
+checks reject changed patch order, swapped spatial axes, reversed
+window indices, altered cumulative lengths and an extra gather after
+restoration on both parents. Dropping the decode mask also fails.
+
+| Packed pixels | Left pad | Patches per local window | Image span | Next position | KV slots |
+| --- | ---: | --- | --- | ---: | --- |
+| 84 × 140 | 0 | 48, 12 | [1,16) | 8 | 18 → 19 |
+| 140 × 84 | 3 | 48, 12 | [4,19) | 8 | 21 → 22 |
+| 140 × 168 | 2 | 64, 32, 16, 8 | [3,33) | 9 | 35 → 36 |
+
+Batch one, BF16 meta, pinned Qwen2.5-VL-72B and Qwen2.5-Omni-7B
+Thinker. The probe checks the patch and both rotary gathers, all
+32 attention boundaries, the inverse permutation, actual injection
+and the decoder's position and mask inputs. Each physical slot adds
+327,680 and 57,344 bytes respectively. Padded runs select eager text
+attention because SDPA reads a scalar from the meta mask. Positions
+are supplied explicitly after checking the official CPU grid and
+unmasked coordinates. This covers one packed image and one forced
+token, excluding preprocessing, automatic generation and model values.
+No changes to exported evidence or strict status.

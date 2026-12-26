@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **9/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **10/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2702,9 +2702,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P272 — Verify Llama 4 Scout fusion
 
-**Progress** — **0/1 engine tasks complete** (T523). **P1**
+**Progress** — **1/1 engine tasks complete** (T523). **P1**
 
-- [ ] **T523** *(TODO)* T522. Check multi-image ownership across fusion and routed layers.
+- [x] **T523** *(DONE)* T522. Check multi-image ownership across fusion and routed layers. — Both builds traced two ordered images, 48 routed layers and one continuation. Each rejected 96 layer substitutions and distinguished Top-1 slots from 16-bank work. [T523](calibration/verification.md#t523-results).
 
 ## P273 — Verify Qwen3 Omni generation
 

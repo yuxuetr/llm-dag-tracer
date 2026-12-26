@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **6/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **7/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2420,9 +2420,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P226 — Verify activations and normalization
 
-**Progress** — **0/1 engine tasks complete** (T477). **P1**
+**Progress** — **1/1 engine tasks complete** (T477). **P1**
 
-- [ ] **T477** *(TODO)* T476. Check effective activation functions and norm epsilon values against framework behavior.
+- [x] **T477** *(DONE)* T476. Check effective activation functions and norm epsilon values against framework behavior. — Both builds checked 214 FFN activations and 200 normalization sites. Coverage reached 1,607/1,666. [T477](calibration/verification.md#t477-results).
 
 ## P227 — Distinguish position mechanisms
 

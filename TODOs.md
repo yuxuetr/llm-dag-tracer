@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **4/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **5/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2672,9 +2672,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P267 — Verify long-context transitions
 
-**Progress** — **0/1 engine tasks complete** (T518). **P0**
+**Progress** — **1/1 engine tasks complete** (T518). **P0**
 
-- [ ] **T518** *(TODO)* T517. Exercise YaRN, LongRoPE, dynamic scaling and sliding windows across their boundaries.
+- [x] **T518** *(DONE)* T517. Exercise YaRN, LongRoPE, dynamic scaling and sliding windows across their boundaries. — Both builds passed 18 boundary cases, eight wider controls and all 44 public captures. [T518](calibration/verification.md#t518-results).
 
 ## P268 — Verify chunked generation
 

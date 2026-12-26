@@ -10318,3 +10318,21 @@ The 6,865,424,896 total did not change. Both T460 builds passed 38
 xLSTM tests, including 23 independent edits per mode, Ruff and
 focused Pyright. No release kernel or provenance was substituted
 in the public runner.
+
+### T462 results
+
+Replacing log-sigmoid passed the original graph check in both modes.
+The counter increment also survived the first round of edge checks.
+The new native check follows operator inputs and scalar arguments,
+including both occurrences of the forget sum, three carried states,
+the ordered stack of eight normalized reads and the in-place offset.
+It rejects an extra unconsumed write. Compare the [native equations](https://github.com/huggingface/transformers/blob/810061e9e7a4f93ba6278e33b05e996a84d1a4e8/src/transformers/models/xlstm/modeling_xlstm.py#L388-L449)
+with the independent FP64 recurrence in [test_xlstm.py](../tests/test_xlstm.py).
+
+Both builds passed 40 xLSTM tests, Ruff and focused Pyright. On a fresh
+native trace replace each operation in turn by negation (exp for an
+existing negation), restore it, and recheck the original. Each build
+rejected all 499 prefill and 130 decode changes. The CPU comparisons
+still cover 1, 63, 64, 65 and 129 tokens. The edge checks are specific
+to these two folded native exports and do not validate the requested
+Triton kernels.

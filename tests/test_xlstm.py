@@ -262,6 +262,60 @@ def test_decode_state_sources(native):
       native.check_graph(edited)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_native_recurrence_follows_each_token(native, mode):
+  graph = native.trace(mode)
+
+  def nodes(op):
+    return [n for n in graph.nodes if n.op == "aten." + op]
+
+  def reject(target, key, change):
+    before = getattr(target, key)
+    setattr(target, key, change)
+    with pytest.raises(ValueError, match="state path"):
+      native.check_graph(graph)
+    setattr(target, key, before)
+
+  for op in (
+    "log_sigmoid.default",
+    "max.other",
+    "abs.default",
+    "tanh.default",
+    "silu.default",
+    "sigmoid.default",
+  ):
+    for node in nodes(op):
+      reject(node, "op", "aten.neg.default")
+  for node in nodes("mul.Tensor"):
+    if node.attrs.get("arg_1") in ("0.0625", "15.0", "30.0"):
+      reject(node, "attrs", {"arg_1": "1.0"})
+  for node in nodes("add.Tensor"):
+    if node.attrs.get("arg_1") == "1e-06":
+      reject(node, "attrs", {"arg_1": "0"})
+  for node in nodes("sub.Tensor"):
+    reject(node, "inputs", node.inputs[::-1])
+  for node in nodes("copy_.default"):
+    reject(node, "inputs", [node.inputs[0]] * 2)
+  reject(nodes("matmul.default")[0].inputs[0], "source_output_index", 1)
+  reject(nodes("log_sigmoid.default")[0], "repeat_count", 1)
+  reject(nodes("add_.Tensor")[0], "attrs", {"arg_1": "0"})
+  if mode == "decode":
+    reject(nodes("fill_.Scalar")[0], "attrs", {"arg_1": "12"})
+  duplicate = nodes("copy_.default")[0].model_copy(update={"id": "extra_write"})
+  reject(graph, "nodes", [*graph.nodes, duplicate])
+  if mode == "prefill":
+    for node in nodes("select.int"):
+      reject(node, "attrs", {"arg_1": "2", "arg_2": str((int(node.attrs["arg_2"]) + 1) % 8)})
+    (stack,) = nodes("stack.default")
+    reject(stack, "inputs", stack.inputs[::-1])
+    # Carrying the previous stabilizer skips the actual final update.
+    updates = nodes("max.other")
+    final = next(n for n in nodes("to.dtype") if n.inputs[0].source_node_id == updates[-1].id)
+    reject(final.inputs[0], "source_node_id", updates[-2].id)
+    reject(nodes("zeros.default")[0], "op", "aten.ones.default")
+  native.check_graph(graph)
+
+
 def test_native_states_across_boundary(native):
   errors = native.compare_steps()
   assert set(errors) == {63, 64, 65}

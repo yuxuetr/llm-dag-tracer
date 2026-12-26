@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Literal
 
@@ -150,59 +151,157 @@ def _layout(cfg, width: int) -> dict[str, tuple[int, ...]]:
   }
 
 
-def _decode_state(paths: _Paths) -> bool:
-  """Match the native update and its readout before expanding the folded block."""
-  source = paths.source
-  prefix = "model.backbone.blocks.0.mlstm_layer."
-  q, k, v, incoming, forget, out = (
-    paths.by_weight[prefix + name + ".weight"]
-    for name in ("q", "k", "v", "igate_preact", "fgate_preact", "out_proj")
-  )
-  past = [paths.slot("input", f"past_recurrent_0_{i}") for i in range(3)]
-  roots = {node.id for node in (q, k, v, incoming, forget, *past)}
-  updates = []
-  for i, (op, inputs) in enumerate(
-    (
-      ("aten.add.Tensor", (past[0], past[2], k, v, incoming, forget)),
-      ("aten.add.Tensor", (past[1], past[2], k, incoming, forget)),
-      ("aten.max.other", (past[2], incoming, forget)),
-    )
-  ):
-    write = source(paths.slot("output", f"present_recurrent_0_{i}"))
-    if write.op != "aten.copy_.default" or source(source(write)) is not past[i]:
-      return False
-    update = source(write, 1)
-    # C is also cast for the readout. n and m only have the state cast.
-    for _ in range(2 if i == 0 else 1):
-      if update.op != "aten.to.dtype":
-        return False
-      update = source(update)
-    if update.op != op or paths.ancestors(update, roots) & roots != {node.id for node in inputs}:
-      return False
-    updates.append(update)
+def _native_path(graph: GraphIR, cfg) -> None:
+  """Follow the native equations by operand, including repeated calls with equal inputs."""
+  paths = _Paths(graph)
+  calls = defaultdict(deque)
+  if len(paths.nodes) != len(graph.nodes):
+    raise ValueError("duplicate node")
+  for node in graph.nodes:
+    operands = []
+    for t in node.inputs:
+      if t.role in ("weight", "constant"):
+        operands.append(t.name)
+        continue
+      (result,) = paths.nodes[t.source_node_id or ""].outputs
+      if (
+        t.source_output_index != 0
+        or t.weight_id is not None
+        or t.role != "activation"
+        or t.shape != result.shape
+        or t.dtype != result.dtype
+      ):
+        raise ValueError(f"invalid operand at {node.id}")
+      operands.append("@" + str(t.source_node_id))
+    if node.kind == "op":
+      calls[node.op, tuple(operands)].append(node)
 
-  # The query must read the same C, n and stabilizer m that the cache receives.
-  c, n, m = updates
-  read = paths.ancestors(out, roots)
-  divide = paths.unique(
-    paths.nodes[i]
-    for i in read
-    if paths.nodes[i].op == "aten.div.Tensor" and len(paths.nodes[i].inputs) == 2
-  )
-  denom = source(source(divide, 1))
-  if denom.op != "aten.add.Tensor" or denom.attrs != {"arg_1": "1e-06"}:
-    return False
-  maximum = source(denom)
-  stops = roots | {node.id for node in updates}
-  return (
-    maximum.op == "aten.maximum.default"
-    and paths.ancestors(source(divide), stops) & stops == {q.id, c.id}
-    and paths.ancestors(source(maximum), stops) & stops == {q.id, n.id}
-    and source(maximum, 1).op == "aten.exp.default"
-    and source(source(maximum, 1)).op == "aten.neg.default"
-    and source(source(source(maximum, 1))) is m
-    and all(m.id in paths.ancestors(node, roots) for node in (c, n))
-  )
+  def op(name, *inputs, **attrs):
+    matches = calls["aten." + name, inputs]
+    if not matches:
+      raise ValueError(f"missing {name} on {inputs}")
+    node = matches.popleft()
+    if node.attrs != {k: str(v) for k, v in attrs.items()} or len(node.outputs) != 1:
+      raise ValueError(f"wrong arguments at {node.id}")
+    if node.repeat_count != (
+      cfg.num_blocks if node.namespace.startswith("model/backbone/blocks.") else 1
+    ):
+      raise ValueError(f"wrong repeat at {node.id}")
+    return "@" + node.id
+
+  def cast(x):
+    return op("to.dtype", x, arg_1="float32")
+
+  def expand(x, axis):
+    return op("unsqueeze.default", x, arg_1=axis)
+
+  def soft_cap(x, limit):
+    scaled = op("div.Tensor", x, arg_1=limit)
+    return op("mul.Tensor", op("tanh.default", scaled), arg_1=limit)
+
+  def rms(x, weight):
+    squared = op("pow.Tensor_Scalar", x, arg_1=2)
+    mean = op("mean.dim", squared, arg_1=[-1], arg_2=True)
+    inv = op("rsqrt.default", op("add.Tensor", mean, arg_1=cfg.norm_eps))
+    return op("mul.Tensor", cast(op("mul.Tensor", x, inv)), weight + ".weight")
+
+  def linear(x, name, *, bias=False):
+    weights = [name + ".weight"]
+    if bias:
+      weights.append(name + ".bias")
+    return op("linear.default", x, *weights)
+
+  decode = graph.trace.mode == "decode"
+  length = graph.trace.seq_len
+  # The sequence counter is mutated in place and is not one of the three returned states.
+  counter = "lifted_tensor_0" if decode else "model.backbone.lifted_tensor_0"
+  offset = op("detach_.default", counter)
+  if decode:
+    offset = op("fill_.Scalar", offset, arg_1=graph.trace.cache_len)
+  op("add_.Tensor", offset, arg_1=length)
+  block = "model.backbone.blocks.0."
+  layer = block + "mlstm_layer."
+  ports = []
+  for t in graph.inputs:
+    node = paths.slot("input", t.name)
+    if node.outputs != [t] or node.inputs:
+      raise ValueError(f"invalid input {t.name}")
+    ports.append("@" + node.id)
+  residual = cast(op("embedding.default", "model.backbone.embeddings.weight", ports[0]))
+  x = rms(residual, block + "norm_mlstm")
+
+  def heads(name, gate=False):
+    proj = linear(x, layer + name, bias=gate)
+    if gate:
+      proj = soft_cap(proj, cfg.gate_soft_cap)
+    else:
+      proj = op("reshape.default", proj, arg_1=[1, length, cfg.num_heads, -1])
+    split = op("transpose.int", proj, arg_1=1, arg_2=2)
+    return split if decode else op("contiguous.default", split)
+
+  qkv = [heads(name) for name in ("q", "k", "v")]
+  gates = [heads(name, True) for name in ("igate_preact", "fgate_preact")]
+  initial = [
+    op("zeros.default", arg_0=t.shape, dtype="float32", device="meta", pin_memory=False)
+    for t in graph.outputs[1:]
+  ]
+  states = ports[1:] if decode else [cast(zero) for zero in initial]
+  destinations = [cast(state) for state in states]
+  reads = []
+  for time in range(length):
+    if decode:
+      q, k, v = (op("squeeze.dim", s, arg_1=2) for s in qkv)
+      incoming, forget = gates
+    else:
+      q, k, v = (op("select.int", s, arg_1=2, arg_2=time) for s in qkv)
+      incoming, forget = (expand(op("select.int", s, arg_1=2, arg_2=time), 2) for s in gates)
+    c, n, m = map(cast, states) if time else destinations
+    log_f = op("log_sigmoid.default", forget)
+    peak = op("max.other", op("add.Tensor", log_f, m), incoming)
+    keep = op("exp.default", op("sub.Tensor", op("add.Tensor", log_f, m), peak))
+    put = op("exp.default", op("sub.Tensor", incoming, peak))
+    query = op("mul.Tensor", q, arg_1=cfg.qk_head_dim**-0.5)
+    outer = op("matmul.default", expand(k, 3), expand(v, 2))
+    c = cast(
+      op(
+        "add.Tensor", op("mul.Tensor", expand(keep, 3), c), op("mul.Tensor", expand(put, 3), outer)
+      )
+    )
+    n = op("add.Tensor", op("mul.Tensor", keep, n), op("mul.Tensor", put, k))
+    numerator = op("squeeze.dim", op("matmul.default", expand(query, 2), c), arg_1=2)
+    dot = op("squeeze.dim", op("matmul.default", expand(query, 2), cast(expand(n, 3))), arg_1=2)
+    floor = op("exp.default", op("neg.default", peak))
+    scale = op("maximum.default", op("abs.default", dot), floor)
+    denominator = op("add.Tensor", scale, arg_1=cfg.eps)
+    reads.append(cast(op("div.Tensor", cast(numerator), cast(denominator))))
+    states = [cast(c), cast(n), cast(peak)]
+
+  if decode:
+    h = expand(reads[0], 2)
+  else:
+    h = op("concatenate.default", op("stack.default", *reads, arg_1=-2), arg_1=2)
+  h = cast(op("transpose.int", h, arg_1=1, arg_2=2))
+  centered = op("sub.Tensor", h, op("mean.dim", h, arg_1=[-1], arg_2=True))
+  variance = op("var.dim", h, arg_1=[-1], arg_2=False, arg_3=True)
+  inv = op("rsqrt.default", op("add.Tensor", variance, arg_1=cfg.norm_eps))
+  normalized = op("reshape.default", cast(op("mul.Tensor", centered, inv)), arg_1=[1, length, -1])
+  weighted = op("mul.Tensor", normalized, layer + "multihead_norm.weight")
+  gate = op("sigmoid.default", linear(x, layer + "ogate_preact"))
+  gated = op("mul.Tensor", gate, op("reshape.default", weighted, arg_1=[1, length, -1]))
+  residual = cast(op("add.Tensor", residual, linear(gated, layer + "out_proj")))
+  ff = rms(residual, block + "norm_ffn")
+  up = linear(ff, block + "ffn.proj_up")
+  activated = op("silu.default", linear(ff, block + "ffn.proj_up_gate"))
+  down = linear(op("mul.Tensor", activated, up), block + "ffn.proj_down")
+  tail = rms(cast(op("add.Tensor", residual, down)), "model.backbone.out_norm")
+  logits = soft_cap(cast(linear(cast(tail), "model.lm_head")), cfg.output_logit_soft_cap)
+  writes = [op("copy_.default", dst, src) for dst, src in zip(destinations, states, strict=True)]
+  if any(calls.values()):
+    raise ValueError("unexpected native operation")
+  for t, expected in zip(graph.outputs, (logits, *writes), strict=True):
+    node = paths.slot("output", t.name)
+    if node.outputs != [t] or len(node.inputs) != 1 or "@" + paths.source(node).id != expected:
+      raise ValueError(f"wrong output {t.name}")
 
 
 class NativeControl:
@@ -514,13 +613,11 @@ class NativeControl:
           raise ValueError(f"invalid state {name}")
     cache = summary.kv_cache
     fixed = depth * 4 * sum(math.prod(s) for s in self._states)
+    try:
+      _native_path(graph, cfg)
+    except (KeyError, IndexError, ValueError) as exc:
+      raise ValueError(f"invalid native xLSTM {graph.trace.mode} state path: {exc}") from exc
     if decode:
-      try:
-        valid = _decode_state(_Paths(graph))
-      except (KeyError, IndexError):
-        valid = False
-      if not valid:
-        raise ValueError("invalid native xLSTM decode state path")
       if (
         cache is None
         or cache.cache_kind != "linear_state"

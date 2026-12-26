@@ -11919,3 +11919,32 @@ and V3.2 graphs each build rejected 72 individual changes covering
 the correction coefficient, group masks, each top-k, sums, gather
 axis and final scale. The attention indexer's independent selection
 path remains required.
+
+### T495 design
+
+The Granite 3 and routed Granite 4 pins use
+`block_sparse_moe.router`. Their FP32 top-k consumes logits directly
+and softmax runs on the chosen values only. T494 looks for
+`mlp.gate` and misses both. The hybrid's shared fused MLP belongs
+to the enclosing layer and joins the routed result before applying
+the residual multiplier. The Micro pin has no routed bank.
+
+Bind both top-k ports to the existing packed expert checks. On
+hybrids verify the common input, split order, addition and residual
+scale. Reconcile each complete layer inventory including shared
+parameters outside the routed block. Test altered logits, gate,
+index or shared branch, both mixer kinds and disabled routing.
+
+### T495 results
+
+Both official Granite CPU controls initially returned unsupported.
+With four logits [3, 1, 4, -2], both select IDs [2, 0] and apply
+softmax to [4, 3]. The tests check port order, coefficient and
+shared-branch substitutions, including the FP32 residual cast.
+
+Both builds passed 65 semantic tests, Ruff and focused Pyright.
+Fresh paired exports for the three Granite pins matched the saved
+evidence bytes. Granite 3 contributes 24 routed layers and Granite 4
+Tiny contributes 40, including 36 linear and four full-attention
+layers. Micro has no routed bank. This brings policy coverage to
+16 of 18 routed releases.

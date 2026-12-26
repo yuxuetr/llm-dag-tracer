@@ -1399,6 +1399,12 @@ packed matrix products use the selected indices and that the repeated
 inputs come from the router's tokens. Real batch visits
 remain unknown without a record of selected IDs.
 
+Granite MoE and routed Granite MoE Hybrid select the largest FP32
+logits first and then normalize only those values. In the hybrid,
+the fused shared MLP consumes the same unflattened hidden states.
+Its output joins the routed branch before the residual multiplier.
+Granite Micro has no routed bank and remains outside this comparison.
+
 | Path | Evidence required in the trace |
 | --- | --- |
 | `qkv_rope` | Check separate projections or the exact Phi-3 intervals and Falcon grouped selectors. Follow Q/K rotary branches and the unrotated value to their SDPA ports and the context to its output projection. |

@@ -253,7 +253,9 @@ def expert_activity(
     for group in graph.layer_folding.mappings
     for i in group.original_layer_indices
   }
-  banks = {i for i, layer in enumerate(blocks) if hasattr(layer.mlp, "experts")}
+  granite = model.config.model_type in ("granitemoe", "granitemoehybrid")
+  branch = "block_sparse_moe" if granite else "mlp"
+  banks = {i for i, layer in enumerate(blocks) if hasattr(getattr(layer, branch), "experts")}
   routed_label = "sparse" if model.config.model_type == "deepseek_v32" else "moe"
   if choices is not None and (choices.keys() != banks or any(type(i) is not int for i in choices)):
     raise ValueError("expected selections for exactly the routed layers")
@@ -265,8 +267,12 @@ def expert_activity(
     routed = i in banks
     if schedule.get(i) != (routed_label if routed else "dense"):
       raise ValueError(f"wrong expert schedule at layer {i}")
-    mlp = layer.mlp
+    mlp = getattr(layer, branch)
     params = set(mlp.parameters())
+    external = (
+      set(layer.shared_mlp.parameters()) if granite and hasattr(layer, "shared_mlp") else set()
+    )
+    params.update(external)
     if seen & params:
       raise ValueError(f"unsupported cross-layer MLP alias at layer {i}")
     seen.update(params)
@@ -274,9 +280,10 @@ def expert_activity(
     n = k = router = shared = bank = 0
     visited = None
     if routed:
-      n, k = mlp.gate.weight.shape[0], mlp.gate.top_k
-      router = sum(p.numel() for p in mlp.gate.parameters())
-      shared = sum(
+      gate = mlp.router if granite else mlp.gate
+      n, k = gate.weight.shape[0], gate.top_k
+      router = sum(p.numel() for p in gate.parameters())
+      shared = sum(p.numel() for p in external) + sum(
         p.numel()
         for name, branch in mlp.named_children()
         if name in ("shared_expert", "shared_expert_gate", "shared_experts")
@@ -575,7 +582,8 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         "qwen3_next",
         "mixtral",
         "olmoe",
-      ):
+        "granitemoe",
+      ) or (pin["family"] == "granitemoehybrid" and cfg.num_local_experts > 0):
         row["stage"] = "router_policy"
         required = ["expert_routing"]
         if pin["family"] in (
@@ -584,6 +592,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
           "deepseek_v32",
           "qwen2_moe",
           "qwen3_next",
+          "granitemoehybrid",
         ):
           required.append("shared_expert_aggregation")
         for graph in traces:

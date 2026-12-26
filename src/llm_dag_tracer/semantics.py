@@ -1811,14 +1811,103 @@ class _Paths:
         return False
       repeated = project(unary(split, "chunk.default", 2, -1), banks[0])
       tokens = unary(repeated, "repeat_interleave.self_int", cfg.num_experts_per_tok, 0)
+      if self.family in ("granitemoe", "granitemoehybrid"):
+        return self.source(router) is tokens
       return unary(self.source(router), "reshape.default", [-1, cfg.hidden_size]) is tokens
     except (KeyError, ValueError):
+      return False
+
+  def granite_weights(self, router, top, weights, cfg) -> bool:
+    """Granite normalizes only the selected logits."""
+    if (
+      cfg.model_type != self.family
+      or router.op != "aten.linear.default"
+      or len(router.outputs) != 1
+      or router.outputs[0].shape[-1:] != [cfg.num_local_experts]
+      or top.attrs != {"arg_1": str(cfg.num_experts_per_tok)}
+      or len(top.outputs) != 2
+      or top.outputs[0].dtype != "float32"
+      or top.outputs[1].dtype != "int64"
+      or top.outputs[0].shape != top.outputs[1].shape
+      or top.outputs[0].shape != [*router.outputs[0].shape[:-1], cfg.num_experts_per_tok]
+    ):
+      return False
+    try:
+      view = self.unary(weights, "unsqueeze.default", -1)
+      flat = self.unary(view, "view.default", top.outputs[0].shape)
+      cast = self.unary(flat, "reshape.default", [-1])
+      scores, tokens = self.parents(cast)
+      return (
+        cast.op == "aten.type_as.default"
+        and tokens is self.source(router)
+        and self.unary(scores, "softmax.int", -1) is top
+        and scores.inputs[0].source_output_index == 0
+        and self.unary(self.source(top), "to.dtype", "float32") is router
+      )
+    except (KeyError, ValueError):
+      return False
+
+  def granite_shared(self, prefix, total, cfg) -> bool | None:
+    """The fused shared MLP receives the unflattened input to the routed branch."""
+    layer = prefix.removesuffix("block_sparse_moe.")
+    try:
+      router = self.by_weight[prefix + "router.weight"]
+      shared = self.by_weight[layer + "shared_mlp.input_linear.weight"]
+      down = self.by_weight[layer + "shared_mlp.output_linear.weight"]
+      tokens = self.unary(self.source(router), "reshape.default", [-1, cfg.hidden_size])
+      product = self.source(down)
+      gate, split = self.parents(product)
+      if (
+        self.source(shared) is not tokens
+        or product.op != "aten.mul.Tensor"
+        or self.unary(gate, "silu.default") is not split
+        or gate.inputs[0].source_output_index != 0
+        or product.inputs[1].source_output_index != 1
+        or self.unary(split, "chunk.default", 2, -1) is not shared
+      ):
+        return False
+      join = self.unique(
+        n
+        for n in self.nodes.values()
+        if n.op == "aten.add.Tensor" and self.parents(n)[1:] == [down]
+      )
+      if not self.unit_add(join):
+        return False
+      routed = self.unary(self.source(join), "view.default", tokens.outputs[0].shape)
+      for _ in range(2):
+        routed = self.unary(routed, "to.dtype", tokens.outputs[0].dtype)
+      if routed is not total:
+        return False
+      bypass = self.norm_input(tokens)
+      residual = self.unique(
+        n
+        for n in self.nodes.values()
+        if n.namespace.replace("/", ".") == layer.rstrip(".")
+        and n.op == "aten.add.Tensor"
+        and len(n.inputs) == 2
+        and self.source(n, 1).op == "aten.mul.Tensor"
+        and self.parents(self.source(n, 1)) == [join]
+      )
+      skip, scaled = self.parents(residual)
+      # FP32 exports can reuse the norm's no-op cast as the residual.
+      if skip.op == "aten.to.dtype" and skip.inputs and skip.inputs[0].dtype == "float32":
+        skip = self.unary(skip, "to.dtype", "float32")
+      return (
+        self.unit_add(residual)
+        and residual.id in self.logits_path
+        and skip.id == bypass
+        and self.unary(scaled, "mul.Tensor", cfg.residual_multiplier) is join
+      )
+    except KeyError:
+      return None
+    except ValueError:
       return False
 
   def routing(self, prefix: str, total: OpNode, cfg=None) -> bool | None:
     if total.attrs != {"arg_1": "[1]"}:
       return False
-    router = self.by_weight[prefix + "gate.weight"]
+    granite = self.family in ("granitemoe", "granitemoehybrid")
+    router = self.by_weight[prefix + ("router.weight" if granite else "gate.weight")]
     selected = []
     for name in ("gate_up_proj", "down_proj"):
       bank = self.by_weight.get(prefix + "experts." + name)
@@ -1872,15 +1961,23 @@ class _Paths:
       if self.ports(values, top) != {1} or not banks <= self.ancestors(values, {top.id}):
         continue
       if cfg is not None:
-        policy = self.router_policy(prefix, weights, top, cfg)
+        policy = (
+          self.granite_weights(router, top, weights, cfg)
+          if granite
+          else self.router_policy(prefix, weights, top, cfg)
+        )
         if not policy:
           return policy
-        if self.family in (
-          "mixtral",
-          "olmoe",
-          "qwen2_moe",
-          "qwen3_moe",
-          "qwen3_next",
+        if (
+          granite
+          or self.family
+          in (
+            "mixtral",
+            "olmoe",
+            "qwen2_moe",
+            "qwen3_moe",
+            "qwen3_next",
+          )
         ) and not self.packed_experts(router, top, selected, values, cfg):
           return False
       if gather is None:
@@ -2340,9 +2437,10 @@ def check_paths(
   expected = {
     str(m.traced_layer_idx) for m in graph.layer_folding.mappings if m.archetype.endswith(routed)
   }
-  prefixes = [
-    w.removesuffix("gate.weight") for w in paths.by_weight if w.endswith(".mlp.gate.weight")
-  ]
+  granite = family in ("granitemoe", "granitemoehybrid")
+  name = "router.weight" if granite else "gate.weight"
+  suffix = ".block_sparse_moe." if granite else ".mlp."
+  prefixes = [w.removesuffix(name) for w in paths.by_weight if w.endswith(suffix + name)]
   observed = {p.split(".")[-3] for p in prefixes}
   routing, aggregation = [], []
   if observed != expected or len(prefixes) != len(expected):
@@ -2356,6 +2454,8 @@ def check_paths(
     ]
     result = paths.routing(prefix, sums[0], router_config) if len(sums) == 1 else None
     routing.append(result)
+    if family == "granitemoehybrid" and router_config is not None:
+      aggregation.append(paths.granite_shared(prefix, sums[0], router_config) if result else result)
     if family in {"deepseek_v2", "deepseek_v3", "deepseek_v32", "qwen2_moe", "qwen3_next"}:
       aggregation.append(paths.aggregation(prefix, sums[0]) if result else result)
 

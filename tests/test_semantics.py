@@ -820,6 +820,83 @@ def test_shared_expert_aggregation_and_routing_weights(family):
   assert status() == "unsupported"
 
 
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_granite_selects_logits_before_softmax(hybrid):
+  import torch
+  from generative_cohort import expert_activity
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  family = "granitemoehybrid" if hybrid else "granitemoe"
+  options = (
+    {"layer_types": ["mamba", "attention"], "mamba_n_heads": 4, "shared_intermediate_size": 24}
+    if hybrid
+    else {}
+  )
+  cfg = AutoConfig.for_model(
+    family,
+    num_hidden_layers=2,
+    hidden_size=64,
+    intermediate_size=48,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+    num_local_experts=4,
+    num_experts_per_tok=2,
+    residual_multiplier=0.22,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  gate = model.model.layers[0].block_sparse_moe.router
+  x = torch.nn.functional.pad(torch.tensor([[3.0, 1.0, 4.0, -2.0]]), (0, 60))
+  _, weights, ids = torch.func.functional_call(gate, {"weight": torch.eye(4, 64)}, (x,))
+  assert ids.tolist() == [[2, 0]]
+  torch.testing.assert_close(weights, torch.tensor([[4.0, 3.0]]).softmax(-1))
+  graph = extract_graph(cfg, seq_len=5, fold_layers=False, enrich=False)
+
+  def check():
+    return check_paths(graph, router_config=cfg)
+
+  assert check()["expert_routing"] == "match"
+  activity = expert_activity(model, graph)
+  for row in activity["layers"]:
+    assert row["moe_shared"] == (3 * 24 * 64 if hybrid else 0)
+    assert row["moe_routed"] == 4 * 3 * 48 * 64
+    assert row["selected"] == 2
+  for node in graph.nodes:
+    if node.namespace.endswith("/router") and node.op in (
+      "aten.topk.default",
+      "aten.softmax.int",
+      "aten.to.dtype",
+    ):
+      old = node.attrs["arg_1"]
+      node.attrs["arg_1"] = "0"
+      assert check()["expert_routing"] == "mismatch"
+      node.attrs["arg_1"] = old
+  if hybrid:
+    assert check()["shared_expert_aggregation"] == "match"
+    shared = find(graph, "1.shared_mlp.output_linear.weight")
+    merge = next(n for n in graph.nodes if any(t.source_node_id == shared.id for t in n.inputs))
+    merge.attrs["alpha"] = "0"
+    assert check()["shared_expert_aggregation"] == "mismatch"
+    merge.attrs.clear()
+    for node in graph.nodes:
+      if node.namespace.endswith("/shared_mlp") and node.op == "aten.chunk.default":
+        node.attrs["arg_2"] = "0"
+        assert check()["shared_expert_aggregation"] == "mismatch"
+        node.attrs["arg_2"] = "-1"
+    scale = next(
+      n
+      for n in reversed(graph.nodes)
+      if n.namespace.endswith("layers.1") and n.op == "aten.mul.Tensor"
+    )
+    scale.attrs["arg_1"] = "1.0"
+    assert check()["shared_expert_aggregation"] == "mismatch"
+    scale.attrs["arg_1"] = "0.22"
+    assert check()["shared_expert_aggregation"] == "match"
+  assert check()["expert_routing"] == "match"
+
+
 def test_cross_attention():
   from transformers import WhisperConfig
 

@@ -12339,3 +12339,60 @@ The tested 5.28.0.dev0 checkout continued at [23,12]. The verifier
 leaves upstream positions unchanged. This is a fixed synthetic
 parent probe with eager text attention and one forced continuation.
 No pixel preprocessing, sampling, numeric logits or strict status change.
+
+### T505 design
+
+At `bde5102` the image and speech probes drive the pinned Omni Thinker
+separately. An offline joint experiment on both builds produced two
+[15,3584] tensors for one 84 × 140 image and 59 speech frames. Replacing
+one with the other preserves every input shape. Use one text-separated
+image then one utterance, the opposite of the model's insertion order.
+Reuse the speech packing checks, track both scatter sources and masks
+from the actual text embedding to the decoder, and require the expected
+image grid, projected rows and three position axes. Also try 203 frames
+to cross the chunk boundary. Use the official generation helper on CPU
+and the full BF16 meta Thinker with eager text attention.
+
+The 59-frame prompt has 36 physical slots and 26 logical positions.
+Require forced token IDs 8 and 9 to continue at 26 and 27 with 37
+and 38 physical slots. Keep the previous tensors before cache update
+and check the concatenations for every key and value, including the
+second transition. Test same-size feature replacement, omitted inputs,
+shifted positions, a modified final token and cache swaps. Limit the
+joint claim to the Thinker. The separate [speech path](#t484-results)
+still covers the Talker and Token2Wav.
+
+A prefix-only check accepted a last-layer swap of the newly supplied
+key and value at prefill and at either continuation in both builds.
+Follow each projection through reshape and transpose, the key's
+rotary multiplication and sum, and the resulting cache concatenation.
+Check both operands as well as the tensor retained in each cache slot.
+
+### T505 results
+
+Transformers 5.26.0 and 5.28.0.dev0 each passed 505 cases in
+`python -m pytest -q tests/test_audio.py tests/test_verify.py`.
+The nine export warnings were confined to existing EnCodec, Mimi and
+MusicGen tests. Ruff and both full Pyright checks passed.
+
+The [joint probe](../src/llm_dag_tracer/qwen_omni.py) uses the pinned
+7B parent config and a BF16 meta Thinker. The image occupied [1,16).
+The prompt placed speech after the image, while the official model
+inserted audio first. Both tensors were traced to their own placeholders
+and the resulting input to the text decoder. One physical slot uses
+57,344 cache bytes across the 28 text layers.
+
+| Speech frames | Chunks | Audio span | Text positions after prompt | Physical KV slots |
+| ---: | --- | --- | --- | --- |
+| 59 | 59 | [19,34) | 26, 27 | 36 → 37 → 38 |
+| 203 | 200, 3 | [19,70) | 62, 63 | 72 → 73 → 74 |
+
+All 17 new tests passed, including missing media, crossed masks,
+speech substituted for image features, shifted coordinates, a changed
+last token and swapped prior cache slots. In a separate sweep, swap
+the new key and value in `DynamicCache.update` for one layer at a
+time, at prior lengths 0, 36 and 37. All 84 edits failed at the
+affected step per build. The restored control continued at 26 and
+27. This checks tensor provenance through the direct rotary term
+and cache update. It excludes numerical logits, sampling, joint
+speech synthesis and raw input processing. Strict evidence is unchanged.

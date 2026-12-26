@@ -808,6 +808,23 @@ per decoder and one Token2Wav integration interval through the BigVGAN
 output convolution. It does not run automatic sampling, load speaker
 data or produce audio samples.
 
+For the [joint Thinker probe](calibration/verification.md#t505-results),
+use the same raw parent config with a synthetic image, speech and text.
+
+```python
+from llm_dag_tracer.qwen_omni import joint_forward
+
+report = joint_forward(config, frames=59)
+```
+
+The pinned 7B parent produces 15 rows each for the image and the
+59-frame utterance. The probe follows both projections to their own
+placeholder spans and checks the decoder's position inputs. It traces
+keys and values into the cache at prefill and two forced continuations.
+Here the logical positions are 26 and 27 while the physical cache
+grows from 36 to 38 slots. Use `frames=203` for a partial second
+audio chunk. The joint probe stops at the Thinker's text logits.
+
 ### Sentence embedding scope
 
 Repository tracing recognizes a declarative Sentence Transformers pipeline with

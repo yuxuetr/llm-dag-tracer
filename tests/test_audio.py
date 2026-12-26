@@ -324,6 +324,139 @@ def test_omni_speech_rejects_broken_interfaces(change, monkeypatch):
     speech_forward(cfg, frames=203)
 
 
+@pytest.mark.parametrize("frames, chunks, tokens", [(59, [59], 15), (203, [200, 3], 51)])
+def test_omni_joint_thinker(frames, chunks, tokens):
+  from test_upstream import public_config
+
+  from llm_dag_tracer.qwen_omni import joint_forward
+
+  result = joint_forward(public_config("qwen2-5-omni-7b"), frames=frames)
+  length = tokens + 21
+  assert result["chunks"] == chunks
+  assert result["audio_layers"] == 32
+  assert result["audio_features"] == [tokens, 3584]
+  assert result["image_features"] == [15, 3584]
+  assert result["image_span"] == [1, 16]
+  assert result["audio_span"] == [19, 19 + tokens]
+  assert result["next_positions"] == [length - 10, length - 9]
+  assert result["thinker_logits"] == [[1, length, 152064], [1, 1, 152064], [1, 1, 152064]]
+  assert result["cache_bytes"] == [57344 * (length + step) for step in range(3)]
+
+
+@pytest.mark.parametrize("length", [0, 36, 37])
+def test_omni_joint_rejects_new_kv_swap(monkeypatch, length):
+  from test_upstream import public_config
+  from transformers.cache_utils import DynamicCache
+
+  from llm_dag_tracer.qwen_omni import joint_forward
+
+  update = DynamicCache.update
+
+  def swapped(self, k, v, layer, *args, **kwargs):
+    if layer == 27 and self.get_seq_length(layer) == length:
+      k, v = v, k
+    return update(self, k, v, layer, *args, **kwargs)
+
+  monkeypatch.setattr(DynamicCache, "update", swapped)
+  with pytest.raises(ValueError, match="cache"):
+    joint_forward(public_config("qwen2-5-omni-7b"), frames=59)
+
+
+@pytest.mark.parametrize(
+  "change, reason",
+  [
+    ("missing", "vision_config"),
+    ("markers", "markers"),
+    ("width", "width"),
+    ("grid", "image input or grid"),
+    ("mask", "placeholder mask"),
+    ("replace", "image source"),
+    ("axis", "positions at step 0"),
+    ("position", "positions at step 2"),
+    ("token", "text token"),
+    ("cache", "cache prefix at step 2, slot 54"),
+    ("input_features", "missing joint audio"),
+    ("pixel_values", "missing joint .*image"),
+  ],
+)
+def test_omni_joint_rejects_misrouted_inputs(monkeypatch, change, reason):
+  from typing import Any
+
+  from test_upstream import public_config
+  from transformers.models.qwen2_5_omni import modeling_qwen2_5_omni as om
+
+  from llm_dag_tracer.qwen_omni import joint_forward
+
+  raw = public_config("qwen2-5-omni-7b")
+  tc = raw["thinker_config"]
+  parent = om.Qwen2_5OmniThinkerForConditionalGeneration
+  model = om.Qwen2_5OmniThinkerModel
+  if change == "missing":
+    del tc["vision_config"]
+  elif change == "markers":
+    tc["image_token_index"] = tc["audio_token_index"]
+  elif change == "width":
+    tc["vision_config"]["out_hidden_size"] += 1
+  elif change == "mask":
+    mask = model.get_placeholder_mask
+
+    def swapped(self, *args, **kwargs):
+      _, video, audio = mask(self, *args, **kwargs)
+      return audio, video, audio
+
+    monkeypatch.setattr(model, "get_placeholder_mask", swapped)
+  elif change in ("replace", "grid"):
+    speech = model.get_audio_features
+    image = model.get_image_features
+
+    def stash(self, *args, **kwargs):
+      result: Any = speech(self, *args, **kwargs)
+      self.saved = result.last_hidden_state
+      return result
+
+    def altered(self, pixels, grid, **kwargs):
+      if change == "grid":
+        grid = grid[:, [0, 2, 1]]
+      result: Any = image(self, pixels, grid, **kwargs)
+      if change == "replace":
+        assert self.saved.shape == result.pooler_output[0].shape
+        result.pooler_output = (self.saved,)
+      return result
+
+    monkeypatch.setattr(model, "get_audio_features", stash)
+    monkeypatch.setattr(model, "get_image_features", altered)
+  elif change in ("axis", "position"):
+    prepare = parent._prepare_position_ids_for_generation
+
+    def wrong_position(self, ids, kwargs):
+      pos = prepare(self, ids, kwargs)
+      if change == "axis" and pos.size(0) == 4:
+        pos = pos[[0, 1, 3, 2]]
+      if change == "position" and pos.size(-1) == 38:
+        pos[:, :, -1] -= 1
+      return pos
+
+    monkeypatch.setattr(parent, "_prepare_position_ids_for_generation", wrong_position)
+  else:
+    original = parent.forward
+
+    def changed(self, *args, **kwargs):
+      cache = kwargs.get("cache")
+      if cache is None and change in ("pixel_values", "input_features"):
+        del kwargs[change]
+      if cache is not None and cache.get_seq_length() == 37:
+        if change == "token":
+          kwargs["input_ids"] = kwargs["input_ids"] - 1
+        elif change == "cache":
+          layer = cache.layers[-1]
+          layer.keys, layer.values = layer.values, layer.keys
+      return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(parent, "forward", changed)
+  with pytest.raises(ValueError, match=reason):
+    joint_forward(raw, frames=59)
+
+
 def test_wav2vec2_and_hubert_waveform_tracing(tmp_path: Path) -> None:
   wv_dir = tmp_path / "wav2vec2"
   wv_cfg = Wav2Vec2Config(

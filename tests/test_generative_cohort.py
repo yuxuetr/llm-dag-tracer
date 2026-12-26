@@ -2086,6 +2086,84 @@ def test_packed_falcon_does_not_score_other_layouts(variant):
   assert check_paths(graph)["qkv_rope"] == "unsupported"
 
 
+@pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3"])
+def test_dense_decoder_requires_both_modes_and_full_reference(family):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    head_dim=8,
+    intermediate_size=64,
+    num_hidden_layers=3,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graphs = [
+    trace_model(cfg, mode=m, seq_len=5, cache_len=3, enrich=False) for m in ("prefill", "decode")
+  ]
+  assert all(g.layer_folding.folded for g in graphs)
+  expected = {"norm_sites": 13 if family == "qwen3" else 7, "gated_layers": 3}
+  assert verify.dense_decoder_paths(model, graphs) == expected
+  with pytest.raises(ValueError, match="modes"):
+    verify.dense_decoder_paths(model, [graphs[0], graphs[0]])
+  for graph in graphs:
+    join = next(
+      n for n in graph.nodes if n.namespace == "model/layers.0" and n.op == "aten.add.Tensor"
+    )
+    join.attrs["alpha"] = "0"
+    with pytest.raises(ValueError, match=f"{graph.trace.mode} pre_norm_residual"):
+      verify.dense_decoder_paths(model, graphs)
+    join.attrs.clear()
+    gate = next(n for n in graph.nodes if n.op == "aten.silu.default")
+    gate.op = "aten.relu.default"
+    with pytest.raises(ValueError, match=f"{graph.trace.mode} swiglu"):
+      verify.dense_decoder_paths(model, graphs)
+    gate.op = "aten.silu.default"
+    graph.model.activation = None
+    with pytest.raises(ValueError, match=f"{graph.trace.mode} activation"):
+      verify.dense_decoder_paths(model, graphs)
+    graph.model.activation = cfg.hidden_act
+    adds = [n for n in graph.nodes if n.namespace.endswith("norm") and n.op == "aten.add.Tensor"]
+    adds[-1].attrs["arg_1"] = "0.125"
+    with pytest.raises(ValueError, match=f"{graph.trace.mode} rms_norm"):
+      verify.dense_decoder_paths(model, graphs)
+    graph.model.norm_eps = 0.125
+    for node in adds:
+      node.attrs["arg_1"] = "0.125"
+    assert check_paths(graph)["rms_norm"] == "match"
+    with pytest.raises(ValueError, match=f"{graph.trace.mode} epsilon"):
+      verify.dense_decoder_paths(model, graphs)
+    graph.model.norm_eps = cfg.rms_norm_eps
+    for node in adds:
+      node.attrs["arg_1"] = str(cfg.rms_norm_eps)
+  last = model.model.layers[-1]
+  norm = last.self_attn.k_norm if family == "qwen3" else last.post_attention_layernorm
+  norm.variance_epsilon *= 2
+  with pytest.raises(ValueError, match="layers.2"):
+    verify.dense_decoder_paths(model, graphs)
+  norm.variance_epsilon = cfg.rms_norm_eps
+  assert verify.dense_decoder_paths(model, graphs) == expected
+  weight = model.model.norm.weight
+  model.model.norm.weight = None
+  with pytest.raises(ValueError, match="RMSNorm at norm"):
+    verify.dense_decoder_paths(model, graphs)
+  model.model.norm.weight = weight
+  last.mlp.act_fn = torch.nn.ReLU()
+  with pytest.raises(ValueError, match="activation.*layer 2"):
+    verify.dense_decoder_paths(model, graphs)
+
+
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 def test_sdpa_inference_and_live_mask(mode):
   import torch

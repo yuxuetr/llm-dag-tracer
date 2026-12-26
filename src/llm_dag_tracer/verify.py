@@ -3364,6 +3364,58 @@ def _check_olmo3_rotary(model, graph: GraphIR) -> None:
         raise ValueError(error)
 
 
+def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
+  """Check both modes against the original dense decoder after layer and attention checks."""
+  import torch
+
+  cfg, stack = model.config, model.model
+  if cfg.model_type not in ("qwen2", "qwen3", "llama") or cfg.hidden_act != "silu":
+    raise ValueError("unsupported dense activation or family")
+  if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
+    raise ValueError("expected prefill and decode modes")
+  if len(stack.layers) != cfg.num_hidden_layers or not stack.layers:
+    raise ValueError("incomplete dense decoder")
+  sites = {"norm": cfg.hidden_size}
+  # Distinguish a changed activation module from an unchanged configuration.
+  probe = torch.tensor([-2.0, -0.5, 0.0, 1.0], device="cpu")
+  expected = probe * probe.sigmoid()
+  for i, layer in enumerate(stack.layers):
+    for role in ("input_layernorm", "post_attention_layernorm"):
+      sites[f"layers.{i}.{role}"] = cfg.hidden_size
+    if cfg.model_type == "qwen3":
+      for role in ("q_norm", "k_norm"):
+        sites[f"layers.{i}.self_attn.{role}"] = cfg.head_dim
+    activation = getattr(layer.mlp, "act_fn", None)
+    if activation is None or not torch.allclose(activation(probe.clone()), expected):
+      raise ValueError(f"wrong activation at layer {i}")
+  norms = dict(stack.named_modules())
+  for site, width in sites.items():
+    norm = norms.get(site)
+    if (
+      not type(norm).__name__.endswith("RMSNorm")
+      or getattr(norm, "variance_epsilon", None) != cfg.rms_norm_eps
+      or (weight := getattr(norm, "weight", None)) is None
+      or weight.shape != (width,)
+    ):
+      raise ValueError(f"wrong RMSNorm at {site}")
+  for graph in graphs:
+    mode = graph.trace.mode
+    if (
+      graph.model.model_type != cfg.model_type
+      or graph.model.num_hidden_layers != cfg.num_hidden_layers
+    ):
+      raise ValueError(f"{mode} wrong dense stack")
+    if graph.model.activation != cfg.hidden_act:
+      raise ValueError(f"{mode} activation mismatch")
+    if graph.model.norm_eps != cfg.rms_norm_eps:
+      raise ValueError(f"{mode} epsilon mismatch")
+    paths = check_paths(graph)
+    for key in ("pre_norm_residual", "rms_norm", "swiglu"):
+      if paths[key] != "match":
+        raise ValueError(f"{mode} {key}: {paths[key]}")
+  return {"norm_sites": len(sites), "gated_layers": len(stack.layers)}
+
+
 def attention_geometry(model, graph: GraphIR) -> str | None:
   """Check the full projections and their folded SDPA inputs for supported causal stacks."""
   cfg = model.config

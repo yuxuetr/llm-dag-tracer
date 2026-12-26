@@ -11787,3 +11787,39 @@ the checker localized 134 changed mean axes, 134 wrong epsilons,
 114 substituted FFN projections and 38 changed activation operators
 after individual JSON round-trips. These are 420 edits on traced
 representatives. They do not count the folded layers again.
+
+### T491 design
+
+T490 checks graph consistency. A coordinated edit of the captured
+epsilon and every addend can still agree internally. Compare both
+traces against every normalization site and SiLU module of the
+original full-depth meta model, including untraced owners and the
+final norm. Require each of the three path results in the public
+batch after checking attention. Include a wrong coefficient, missing
+activation, altered last module, coordinated edit and valid graph
+pair. Rerun both public batches and compare exported v1 bytes and
+failure stages with T486. Only the local batch summary gains counts.
+
+### T491 results
+
+On both T486 environments all three new family controls failed
+before implementation. A missing final norm weight also initially
+raised an attribute error. It now identifies the offending norm.
+The three suites `test_generative_cohort`, `test_semantics` and
+`test_verify` passed 664 tests per installation. Ruff and full
+Pyright passed.
+
+Ran the [public commands](#t479-results) with fresh capture directories.
+The 19 Llama, Qwen2 and Qwen3 pairs passed all required paths against
+1,799 normalization sites and 694 gated layers in each installation.
+A separate replay of these 38 T486 graphs rejected an altered final
+block epsilon and a disabled first residual for each mode. The 134
+traced norm sites in T490 and the 1,799 full-model sites have different
+denominators.
+
+Both batch commands exited 1 with 15/19 and 54/56 passes, the same
+six failing releases and one separate access exclusion as T486.
+The cache checks rejected 468 edits. Removing just the 19 new
+`dense_paths` entries reproduced the two T486 summaries. All 69
+exported Model Evidence documents matched byte for byte. No changes
+to GraphIR, the v1 schema or downstream adapters.

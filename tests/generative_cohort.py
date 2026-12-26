@@ -21,6 +21,7 @@ from llm_dag_tracer.semantics import check_paths
 from llm_dag_tracer.verify import (
   attention_geometry,
   bind_layer_rows,
+  dense_decoder_paths,
   evaluate,
   framework_layer_type,
   layer_structure,
@@ -561,6 +562,9 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if prefill != decode:
         raise ValueError("inconsistent prefill and decode attention geometry")
       row["attention_geometry"] = prefill
+      if pin["family"] in ("qwen2", "qwen3", "llama"):
+        row["stage"] = "dense_paths"
+        row["dense_paths"] = dense_decoder_paths(model, traces)
       if pin["family"] in ("deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe"):
         row["stage"] = "router_policy"
         required = ["expert_routing"]

@@ -1372,6 +1372,14 @@ before multiplication. These checks cover the observed
 representative blocks. They cannot prove rotary angles, numerical equality,
 or execution of every folded layer. Fused operators can hide these paths.
 
+For the 19 dense Llama, Qwen2 and Qwen3 releases the public batch runs
+`verify.dense_decoder_paths(model, [prefill, decode])` after layer and
+attention verification. It requires all three dense checks, compares
+the reported epsilon with the full module inventory and tests each
+gate activation on a small fixed CPU input. The batch records full
+normalization site and gated layer counts separately from the number
+of traced operator instances. The v1 evidence document is unchanged.
+
 The path walker follows an activation only when exactly one edge binds
 the consumer port to the reported producer port. Both endpoints and
 the edge must agree on shape and dtype. A weight lookup also requires

@@ -9,7 +9,8 @@ from transformers import CLIPVisionConfig, SamVisionConfig
 from transformers.models.clip.modeling_clip import CLIPMLP, CLIPVisionEmbeddings
 from transformers.models.sam.modeling_sam import SamVisionLayer, SamVisionNeck
 
-from llm_dag_tracer.schema import GraphIR, OpNode
+from llm_dag_tracer.schema import GraphIR, OpNode, TensorSpec
+from llm_dag_tracer.semantics import _Paths
 
 
 def _resize(pos: torch.Tensor, side: int) -> torch.Tensor:
@@ -144,15 +145,34 @@ class DeepEncoder(nn.Module):
     return pack_views(self.project(base), local, self.grid, self.image_newline, self.view_seperator)
 
 
-def check_fusion(graph: GraphIR, insertion: OpNode | None = None) -> list[int]:
+def check_fusion(
+  graph: GraphIR, insertion: OpNode | None = None, *, grid: tuple[int, int] | None = None
+) -> list[int]:
   """Verify the order and common source of the equally wide projector inputs."""
-  nodes = {n.id: n for n in graph.nodes}
-  parents = {}
-  for edge in graph.edges:
-    ports = parents.setdefault(edge.dst_node, {})
-    if edge.dst_port in ports:
-      raise ValueError("ambiguous image graph input")
-    ports[edge.dst_port] = edge.src_node
+  paths = _Paths(graph)
+  nodes = paths.nodes
+  weights = {w.id: w for w in graph.weights}
+  if len({(e.dst_node, e.dst_port) for e in graph.edges}) != len(graph.edges):
+    raise ValueError("ambiguous image graph input")
+
+  def source(node: OpNode, port: int, op: str, claim: str = "view order") -> OpNode:
+    producer = paths.links.get((node.id, port))
+    if producer is None or producer.op != "aten." + op or len(producer.outputs) != 1:
+      raise ValueError(f"unexpected {claim} at {node.id} port {port}")
+    return producer
+
+  def parameter(t: TensorSpec, name: str, shape: list[int]) -> bool:
+    weight = weights.get(t.weight_id) if t.weight_id is not None else None
+    return (
+      weight is not None
+      and weight.kind == "param"
+      and t.role == "weight"
+      and t.source_node_id is t.source_output_index is None
+      and t.name == weight.fqn == name
+      and t.shape == weight.shape == shape
+      and t.dtype == weight.dtype == "bfloat16"
+    )
+
   result = []
   projections = []
   for projection in graph.nodes:
@@ -160,61 +180,63 @@ def check_fusion(graph: GraphIR, insertion: OpNode | None = None) -> list[int]:
       t.name.endswith("projector.weight") for t in projection.inputs
     ):
       continue
-    cat = nodes.get(parents.get(projection.id, {}).get(0))
-    if cat is None or cat.op != "aten.cat.default" or cat.outputs[0].shape[-1] != 2048:
-      raise ValueError("missing CLIP and SAM concatenation before the projector")
-    inputs = parents.get(cat.id, {})
-    if set(inputs) != {0, 1} or any(key not in nodes for key in inputs.values()):
-      raise ValueError("missing CLIP or SAM edge")
-    clip, sam = nodes[inputs[0]], nodes[inputs[1]]
-    if clip.op != "aten.slice.Tensor" or sam.op != "aten.transpose.int":
-      raise ValueError("expected CLIP followed by SAM at the projector")
-    seen = set()
-    stack = [clip.id]
-    while stack:
-      key = stack.pop()
-      if key not in seen and key != sam.id:
-        seen.add(key)
-        stack.extend(parents.get(key, {}).values())
-      elif key == sam.id:
-        seen.add(key)
+    prefix = "vision.projector" if insertion is not None else projection.namespace.replace("/", ".")
+    if (
+      len(projection.inputs) != 3
+      or not parameter(projection.inputs[1], prefix + ".weight", [1280, 2048])
+      or not parameter(projection.inputs[2], prefix + ".bias", [1280])
+    ):
+      raise ValueError("incorrect projector parameters")
+    cat = source(projection, 0, "cat.default", "CLIP and SAM fusion")
+    clip = source(cat, 0, "slice.Tensor", "CLIP followed by SAM")
+    sam = source(cat, 1, "transpose.int", "CLIP followed by SAM")
+    flat = source(sam, 0, "flatten.using_ints", "SAM patch order")
+    shape = cat.outputs[0].shape
+    if len(shape) != 3 or shape[-1] != 2048 or len(cat.inputs) != 2:
+      raise ValueError("invalid CLIP and SAM projection width")
+    batch, tokens, _ = shape
+    if batch < 1 or tokens < 1:
+      raise ValueError("empty CLIP and SAM features")
+    side = math.isqrt(tokens)
+    if (
+      cat.attrs != {"arg_1": "-1"}
+      or any(t.shape != [batch, tokens, 1024] or t.dtype != "bfloat16" for t in cat.inputs)
+      or clip.attrs != {"arg_1": "1", "arg_2": "1", "arg_3": str(2**63 - 1)}
+      or len(clip.inputs) != 1
+      or clip.inputs[0].shape != [batch, tokens + 1, 1024]
+      or sam.attrs != {"arg_1": "1", "arg_2": "2"}
+      or flat.attrs != {"arg_1": "2"}
+      or len(flat.inputs) != 1
+      or side * side != tokens
+      or flat.inputs[0].shape != [batch, 1024, side, side]
+      or [t.shape for t in projection.outputs] != [[batch, tokens, 1280]]
+    ):
+      raise ValueError("invalid CLIP and SAM patch layout")
+    seen = paths.ancestors(clip, {sam.id})
     if sam.id not in seen or sum("scaled_dot_product_attention" in nodes[k].op for k in seen) != 24:
       raise ValueError("CLIP must receive the same SAM features")
-    result.append(cat.outputs[0].shape[1])
-    projections.append(projection.id)
+    result.append(tokens)
+    projections.append(projection)
   if not result:
     raise ValueError("missing CLIP and SAM fusion")
   if insertion is not None:
     # The two independent projections can be correct even when the final cat is reversed.
-    def source(node: OpNode, port: int, op: str, claim: str = "view order") -> OpNode:
-      key = parents.get(node.id, {}).get(port)
-      producer = nodes.get(key)
-      if (
-        producer is None
-        or producer.op != "aten." + op
-        or port >= len(node.inputs)
-        or node.inputs[port].source_node_id != key
-      ):
-        raise ValueError(f"unexpected {claim} at {node.id} port {port}")
-      return producer
-
-    weights = {w.id: w.fqn for w in graph.weights}
-
-    def check_marker(node: OpNode, name: str, claim: str) -> None:
-      if (
-        len(node.inputs) != 1
-        or node.inputs[0].name != name
-        or node.inputs[0].weight_id is None
-        or weights.get(node.inputs[0].weight_id) != name
-      ):
-        raise ValueError(f"incorrect {claim}")
-
     source(insertion, 0, "embedding.default", "image insertion")
     mask = source(insertion, 1, "unsqueeze.default", "image insertion")
     bounds = source(mask, 0, "__and__.Tensor", "image insertion")
-    for port, op, bound in ((0, "ge.Scalar", 2), (1, "lt.Scalar", graph.trace.seq_len - 2)):
-      if source(bounds, port, op, "image insertion").attrs.get("arg_1") != str(bound):
-        raise ValueError("wrong image insertion bounds")
+    lower = source(bounds, 0, "ge.Scalar", "image insertion")
+    upper = source(bounds, 1, "lt.Scalar", "image insertion")
+    positions = source(lower, 0, "arange.default", "image insertion")
+    n = graph.trace.seq_len
+    if (
+      mask.attrs != {"arg_1": "1"}
+      or lower.attrs != {"arg_1": "2"}
+      or upper.attrs != {"arg_1": str(n - 2)}
+      or source(upper, 0, "arange.default", "image insertion") is not positions
+      or positions.attrs.get("arg_0") != str(n)
+      or positions.outputs[0].shape != [n]
+    ):
+      raise ValueError("wrong image insertion bounds")
     packed = source(insertion, 2, "cat.default", "image insertion")
     if len(packed.inputs) != len(projections) + 1 or packed.attrs.get("arg_1", "0") != "0":
       raise ValueError("incorrect view order or count")
@@ -222,16 +244,42 @@ def check_fusion(graph: GraphIR, insertion: OpNode | None = None) -> list[int]:
       flat = source(packed, i, "flatten.using_ints")
       lines = source(flat, 0, "cat.default")
       marker = source(lines, 1, "expand.default", "newline")
-      check_marker(marker, "vision.image_newline", "newline")
+      if len(marker.inputs) != 1 or not parameter(marker.inputs[0], "vision.image_newline", [1280]):
+        raise ValueError("incorrect newline")
       raster = source(lines, 0, "reshape.default")
       axes = source(raster, 0, "transpose.int")
       tiles = source(axes, 0, "reshape.default")
+      # A standalone graph can prove internal consistency. The parent supplies its own grid.
+      if len(tiles.outputs[0].shape) != 5:
+        raise ValueError("invalid row layout")
+      rows, cols = tiles.outputs[0].shape[:2]
+      layout = (1, 1) if i == len(projections) - 1 else grid
+      side = math.isqrt(result[i])
+      height, width = rows * side, cols * side
       if (
-        source(tiles, 0, "linear.default").id != expected
-        or (axes.attrs.get("arg_1"), axes.attrs.get("arg_2")) != ("1", "2")
-        or lines.attrs.get("arg_1") != "1"
+        source(tiles, 0, "linear.default") is not expected
+        or (layout is not None and layout != (cols, rows))
+        or expected.outputs[0].shape[0] != rows * cols
+        or tiles.attrs != {"arg_1": str([rows, cols, side, side, -1])}
+        or tiles.outputs[0].shape != [rows, cols, side, side, 1280]
+        or axes.attrs != {"arg_1": "1", "arg_2": "2"}
+        or axes.outputs[0].shape != [rows, side, cols, side, 1280]
+        or raster.attrs != {"arg_1": str([height, width, -1])}
+        or raster.outputs[0].shape != [height, width, 1280]
+        or marker.attrs != {"arg_1": str([height, 1, -1])}
+        or marker.outputs[0].shape != [height, 1, 1280]
+        or lines.attrs != {"arg_1": "1"}
+        or lines.outputs[0].shape != [height, width + 1, 1280]
+        or flat.attrs != {"arg_1": "0", "arg_2": "1"}
+        or flat.outputs[0].shape != [height * (width + 1), 1280]
       ):
         raise ValueError("incorrect view order or row layout")
     sep = source(packed, len(projections), "unsqueeze.default", "separator")
-    check_marker(sep, "vision.view_seperator", "separator")
+    if (
+      len(sep.inputs) != 1
+      or not parameter(sep.inputs[0], "vision.view_seperator", [1280])
+      or sep.attrs != {"arg_1": "0"}
+      or sep.outputs[0].shape != [1, 1280]
+    ):
+      raise ValueError("incorrect separator placement")
   return result

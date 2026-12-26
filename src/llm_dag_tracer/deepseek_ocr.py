@@ -478,6 +478,12 @@ class ParentReplay(DecoderReplay):
       return super().forward(ids, *inputs)
     if ids.shape != (1, self.slots + 4):
       raise ValueError("expected one image with four surrounding text tokens")
+    if ids.dtype != torch.long:
+      raise ValueError("expected int64 IDs for the image slots")
+    if not ids.is_meta and not torch.compiler.is_compiling():
+      placeholders = ids == 128815
+      if not placeholders[:, 2:-2].all() or placeholders.sum() != self.slots:
+        raise ValueError("image slots must occupy the entire span between the two text pairs")
     image = self.vision(*inputs)
     return self.decode(insert_image(self.model.embed_tokens(ids), image), ())
 
@@ -543,7 +549,7 @@ class ParentReplay(DecoderReplay):
       or [(t.shape, t.dtype) for t in nodes[0].outputs] != [(merged, "bfloat16")]
     ):
       raise ValueError("image insertion disagrees with the reserved prompt span")
-    paths = check_fusion(graph, nodes[0])
+    paths = check_fusion(graph, nodes[0], grid=self.vision.grid)
     expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
     if paths != expected:
       raise ValueError("unexpected local and global path order")

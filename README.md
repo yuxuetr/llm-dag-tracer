@@ -603,6 +603,13 @@ follow each output projection back to its query, mask and the exact
 key and value tensors returned to the caller.
 See the [image layouts](calibration/verification.md#t316-results)
 for how row markers and the final separator affect context length.
+The [fusion check](calibration/verification.md#t482-results) follows
+CLIP after removing CLS, SAM patch order, projector parameters and the
+crop rows into the prompt. Eager prefill with concrete IDs requires
+placeholder 128815 at every image position and nowhere else. Meta
+traces check the span and its producers without observing ID values.
+The 2,048-pixel SVG example disables cropping. Tiled SVG inputs only
+exercise the separate default inference path.
 
 To replay [xLSTM-7b](calibration/verification.md#t319-results), use the
 native Transformers implementation with the development dependencies

@@ -342,6 +342,39 @@ def test_processor_rejects_empty_sum(pair):
     parent(pair).prepare_prompt(image)
 
 
+def test_processor_crop_threshold_and_area_tie(pair):
+  Image = pytest.importorskip("PIL.Image")
+  # At aspect 2 both ratios are exact. The larger grid wins above 4 * 640² pixels.
+  cases = [
+    ((640, 640), (1, 1), 273),
+    ((641, 640), (2, 2), 693),
+    ((1810, 905), (2, 1), 483),
+    ((1812, 906), (4, 2), 1093),
+  ]
+  for size, grid, slots in cases:
+    if pair[2]["model_id"] == SVG:
+      grid, slots = (1, 1), 1057
+    model = parent(pair, grid)
+    ids, global_view, *tiles = model.prepare_prompt(Image.new("RGB", size, "white"))
+    assert global_view.shape == (1, 3, model.side, model.side)
+    assert (ids == 128815).sum() == slots == model.slots
+    cols, rows = grid
+    if tiles:
+      assert tiles[0].shape == (cols * rows, 3, 640, 640)
+    else:
+      assert grid == (1, 1)
+
+
+def test_parent_rejects_shifted_concrete_placeholders(pair):
+  model = parent(pair)
+  ids = torch.tensor([[0, 1, *([128815] * model.slots), 2, 3]])
+  pixels = torch.empty(1, 3, model.side, model.side, dtype=torch.bfloat16, device="meta")
+  assert model(ids, pixels)[0].shape == (1, model.slots + 4, 129280)
+  for shifted in (ids.roll(1, 1), ids.roll(-1, 1), ids.float()):
+    with pytest.raises(ValueError, match="image slots"):
+      model(shifted, pixels)
+
+
 def test_insert_image():
   text = torch.arange(14).reshape(1, 7, 2)
   image = torch.arange(6).reshape(3, 2) + 100
@@ -535,6 +568,57 @@ def test_parent_graphs(pair, grid):
     model.check_prompt(prefill)
 
 
+def test_parent_rejects_misplaced_patches_and_markers(pair):
+  model = parent(pair, (2, 1))
+  graph = model.trace()
+  nodes = {n.id: n for n in graph.nodes}
+
+  def at(node, port=0):
+    return nodes[node.inputs[port].source_node_id]
+
+  scatter = next(n for n in graph.nodes if n.op == "aten.masked_scatter.default")
+  mask, packed = at(scatter, 1), at(scatter, 2)
+  positions = at(at(at(mask)))
+  separator = at(packed, 2)
+  flat = at(packed)
+  lines = at(flat)
+  raster, marker = at(lines), at(lines, 1)
+  tiles = at(at(raster))
+  fusion = at(at(tiles))
+  clip, sam = at(fusion), at(fusion, 1)
+  for node, field, wrong, reason in (
+    (clip, "arg_2", "0", "CLIP"),
+    (sam, "arg_1", "0", "SAM"),
+    (fusion, "arg_1", "1", "CLIP"),
+    (tiles, "arg_1", "[2, 1, 10, 10, -1]", "row"),
+    (raster, "arg_1", "[20, 10, -1]", "row"),
+    (marker, "arg_1", "[1, 10, -1]", "row"),
+    (flat, "arg_2", "2", "row"),
+    (separator, "arg_1", "1", "separator"),
+    (mask, "arg_1", "0", "insertion"),
+    (positions, "arg_0", "486", "insertion"),
+  ):
+    old = node.attrs[field]
+    node.attrs[field] = wrong
+    with pytest.raises(ValueError, match=reason):
+      model.check_prompt(graph)
+    node.attrs[field] = old
+  for node in (fusion, tiles, packed, mask):
+    node.inputs[0].source_output_index = 1
+    with pytest.raises(ValueError):
+      model.check_prompt(graph)
+    node.inputs[0].source_output_index = 0
+  projector = at(tiles)
+  for port in (1, 2):
+    saved = projector.inputs[port].weight_id
+    projector.inputs[port].weight_id = marker.inputs[0].weight_id
+    with pytest.raises(ValueError, match="projector"):
+      model.check_prompt(graph)
+    projector.inputs[port].weight_id = saved
+  assert check_fusion(graph, scatter) == [100, 256]
+  model.check_prompt(graph)
+
+
 def test_parent_cache_boundaries(pair):
   model = parent(pair)
   limit = model.config.max_position_embeddings
@@ -664,25 +748,27 @@ def test_ocr2_is_not_an_ocr1_control(tmp_path):
     assert result["issues"][f"/{section}/{key}"]["status"] == "conflict"
 
 
-@pytest.mark.parametrize("tiled", [False, True])
-def test_ocr_release_prompt_order(tiled):
+@pytest.mark.parametrize("grid", [(1, 1), (2, 1), (1, 2), (4, 2), (3, 3)])
+def test_ocr_release_prompt_order(grid):
+  cols, rows = grid
   base = torch.arange(256).reshape(1, 256, 1)
-  tiles = torch.arange(200).reshape(2, 100, 1) + 256 if tiled else None
-  packed = pack_views(
-    base, tiles, (2, 1) if tiled else (1, 1), torch.tensor([-1]), torch.tensor([-2])
-  )
+  count = cols * rows if grid != (1, 1) else 0
+  tiles = torch.arange(100 * count).reshape(count, 100, 1) + 256 if count else None
+  packed = pack_views(base, tiles, grid, torch.tensor([-1]), torch.tensor([-2]))
   # Enumerate each crop's row independently before appending the global grid.
   reference = []
-  if tiled:
-    for row in range(10):
-      for start in (256, 356):
-        reference.extend(range(start + 10 * row, start + 10 * (row + 1)))
+  if count:
+    for row in range(10 * rows):
+      for col in range(cols):
+        tile = row // 10 * cols + col
+        start = 256 + 100 * tile + 10 * (row % 10)
+        reference.extend(range(start, start + 10))
       reference.append(-1)
   for start in range(0, 256, 16):
     reference.extend(range(start, start + 16))
     reference.append(-1)
   reference.append(-2)
-  assert len(reference) == (483 if tiled else 273)
+  assert len(reference) == 273 + 100 * count + (10 * rows if count else 0)
   text = torch.full((1, len(reference) + 4, 1), -3)
   assert insert_image(text, packed).flatten().tolist() == [-3, -3, *reference, -3, -3]
 

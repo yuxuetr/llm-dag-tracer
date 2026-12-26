@@ -11366,3 +11366,61 @@ Both builds passed 586 tests across the three decoder files and
 build. Ruff, Pyright and both native evidence examples passed.
 The Phi class, OpenELM mapping and original xLSTM kernel exclusions
 remain. No external inference port or remote model code ran.
+
+### T482 design
+
+At T481 the tiled OCR prompt passed after changing the CLIP slice
+start from one to zero or the raster reshape from [10, 20, −1] to
+[20, 10, −1]. Equal totals hide retained CLS tokens and misplaced row
+boundaries. The fusion walker also follows edge IDs without checking
+their tensor ports. The specialized insertion assumes two text tokens
+on each side, even when actual IDs are available.
+
+* Check the 640-pixel crop threshold and the area tie between 2×1 and
+  4×2 on the [OCR processor](#t362-results). Give the same inputs to
+  [SVG's uncropped canvas](#t363-results). Compare explicit synthetic
+  markers with row-major tile assembly and test reordered IDs.
+* Use the existing graph paths to verify the CLIP slice, common SAM
+  patches, channel concatenation, projector, row transforms and both
+  comparisons on the same position range. Bind local row and column
+  counts to the selected grid. Reject missing and mismatched ports.
+* Keep the four-token text scaffold, separate the tiled SVG control
+  from the published recipe and only check concrete ID values when
+  available. Compare prefill and decode with the pinned inventories
+  and native evidence in both builds. No original tokenizer or parent
+  execution is claimed.
+
+### T482 results
+
+The [two author parents and two encoder files](#t316-results) and
+all 13 [OCR](#t362-results) and [SVG](#t363-results) reference paths
+matched their digests and rejected an extra byte. These were static
+checks. Each build first failed four of six cases and then both
+additional projector substitutions. The final 81 OCR/SVG tests,
+Ruff, Pyright and the native [paired example](../examples/verify_deepseek_ocr.py)
+passed in both T480 environments.
+
+* The [MLX-VLM processor](https://github.com/Blaizzy/mlx-vlm/blob/3786ac2fe3112c4e424bcfde8126ab1b061a898f/mlx_vlm/models/deepseekocr/processing_deepseekocr.py#L25-L79)
+  and [author](https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/modeling_deepseekocr.py#L155-L204)
+  break equal aspect-ratio scores using half the proposed tile area.
+  OCR inputs 640×640, 641×640, 1,810×905 and 1,812×906 selected
+  1×1, 2×2, 2×1 and 4×2 with 273, 693, 483 and 1,093 slots.
+  SVG's published 2,048-square canvas used 1,057 slots in all four
+  cases. Ordered synthetic patch, newline and separator markers agreed
+  at every slot for global-only, 2×1, 1×2, 4×2 and 3×3 layouts.
+* Each tiled parent rejected ten attribute changes, four wrong output
+  ports and two projector substitutions, including using the 1,280-wide
+  newline vector as bias. Eager prefill rejected both one-token shifts
+  and a floating ID array. Graph-only checks verify mask and feature
+  producers without claiming knowledge of actual token values.
+* Six additional local graph pairs per build (1×2, 4×2 and 3×3 on
+  both parents) matched 493, 1,093 and 1,203 image positions. All 24
+  cache outputs carried the four surrounding text positions and grew
+  by one on decode. Tiled SVG is a default-path control only. The
+  published recipes retained 2,710 tensors and 3,336,106,240 unique
+  elements each, with 61,440 KV bytes per token.
+
+Original offline AutoConfig stopped at custom code on 5.26.0 and
+the vision subconfig on 5.28.0.dev0. No remote code, checkpoint
+payload, tokenizer or external serving backend ran. Both reports
+retain `parent_verified=false`. The strict baseline is still 69/75.

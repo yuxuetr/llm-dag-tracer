@@ -2184,7 +2184,7 @@ def test_packed_falcon_does_not_score_other_layouts(variant):
   assert check_paths(graph)["qkv_rope"] == "unsupported"
 
 
-@pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3"])
+@pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3", "mistral"])
 def test_dense_decoder_requires_both_modes_and_full_reference(family):
   import torch
   from transformers import AutoConfig, AutoModelForCausalLM
@@ -2216,13 +2216,20 @@ def test_dense_decoder_requires_both_modes_and_full_reference(family):
   with pytest.raises(ValueError, match="modes"):
     verify.dense_decoder_paths(model, [graphs[0], graphs[0]])
   for graph in graphs:
-    join = next(
+    joins = [
       n for n in graph.nodes if n.namespace == "model/layers.0" and n.op == "aten.add.Tensor"
-    )
-    join.attrs["alpha"] = "0"
-    with pytest.raises(ValueError, match=f"{graph.trace.mode} pre_norm_residual"):
-      verify.dense_decoder_paths(model, graphs)
-    join.attrs.clear()
+    ]
+    assert len(joins) == 2
+    for join in joins:
+      join.attrs["alpha"] = "0"
+      with pytest.raises(ValueError, match=f"{graph.trace.mode} pre_norm_residual"):
+        verify.dense_decoder_paths(model, graphs)
+      join.attrs.clear()
+      edge = next(e for e in graph.edges if e.dst_node == join.id)
+      graph.edges.remove(edge)
+      with pytest.raises(ValueError, match=f"{graph.trace.mode} pre_norm_residual"):
+        verify.dense_decoder_paths(model, graphs)
+      graph.edges.append(edge)
     gate = next(n for n in graph.nodes if n.op == "aten.silu.default")
     gate.op = "aten.relu.default"
     with pytest.raises(ValueError, match=f"{graph.trace.mode} swiglu"):

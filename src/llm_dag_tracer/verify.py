@@ -29,9 +29,9 @@ from llm_dag_tracer.schema import (
   tensor_bytes,
 )
 from llm_dag_tracer.semantics import (
+  DENSE_ROTARY_FAMILIES,
   HYBRID_ATTENTION_TYPES,
   SEPARATE_QKV_FAMILIES,
-  SPLIT_HALF_DECODERS,
   _Paths,
   attention_module,
   attention_output_name,
@@ -3480,7 +3480,7 @@ def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
   import torch
 
   cfg, stack = model.config, model.model
-  if cfg.model_type not in ("qwen2", "qwen3", "llama") or cfg.hidden_act != "silu":
+  if cfg.model_type not in DENSE_ROTARY_FAMILIES or cfg.hidden_act != "silu":
     raise ValueError("unsupported dense activation or family")
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode modes")
@@ -3703,7 +3703,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   branch = "mla_latent_rope" if mla else "qkv_rope"
   if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
-  if family in SPLIT_HALF_DECODERS:
+  if family in DENSE_ROTARY_FAMILIES:
     _check_rotary_reference(model, graph, width)
   if mla:
     return "mla"

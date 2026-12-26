@@ -12883,3 +12883,46 @@ a missing high-frequency cutoff, a substituted token input and
 missing buffer ownership. Other scaling policies retain the T514
 rotation check without this numerical qualification. Ruff and
 Pyright passed. The wire formats are unchanged.
+
+### T516 design
+
+At `5a3ee23` all three Mistral pins use the existing pre-norm,
+two-residual, RMSNorm and gated SiLU pattern. The live paths are
+excluded by the family selection in the graph, full-model and batch
+checks. Use one shared eligibility set for this exact combination.
+Add Mistral to the existing two-mode test. Require both residuals
+separately and test missing joins. Compare the three new summaries
+with the original 112-layer inventory, and repeat the public batches
+against T513 with the same pins and failure stages.
+
+### T516 results
+
+The new Mistral control initially failed on both installations with
+`unsupported dense activation or family`. The offline public batches
+now require all three dense checks for both modes of each Mistral
+pin. The inventory totals below count original layers once per
+release. The graphs still execute folded representatives.
+
+| Release | Gated layers | RMSNorm sites including the final norm |
+| --- | ---: | ---: |
+| Mistral-7B-Instruct-v0.3 | 32 | 65 |
+| Mistral-Nemo-Base-2407 | 40 | 81 |
+| Mistral-Small-24B-Base-2501 | 40 | 81 |
+| All 22 dense releases including [T491](#t491-results) | 806 | 2,026 |
+
+In both T513 environments the six fresh Mistral graphs rejected
+all 12 disabled residuals and 18 altered epsilon additions. For
+each original layer separately, double the pre- or post-attention
+epsilon, then replace SiLU with ReLU. Restore after each check.
+All 224 epsilon and 112 activation edits failed against the original
+pairs. All 44 fresh graphs also reproduced T515, including the 352
+rotary and 44 SDPA rejections.
+
+The semantics, generative cohort, verification and upstream suites
+passed 835 tests per installation. Ruff and Pyright passed. Each
+public command returned 1 as expected, with 54/56 and 15/19 passes,
+468 cache edits rejected and the same six unresolved releases and
+one access exclusion. Removing just the three Mistral `dense_paths`
+entries reproduced both T513 summaries. All 69 public and 32
+reference v1 reports matched T513 byte for byte per installation.
+The conformance counts also matched.

@@ -17,7 +17,8 @@ HYBRID_ATTENTION_TYPES = {
   "zamba": "hybrid",
 }
 
-SPLIT_HALF_DECODERS = frozenset({"llama", "qwen2", "qwen3", "mistral"})
+# Full-width split-half RoPE, two pre-norm residuals and a gated SiLU MLP.
+DENSE_ROTARY_FAMILIES = frozenset({"llama", "qwen2", "qwen3", "mistral"})
 
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
@@ -499,7 +500,7 @@ class _Paths:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary or (
-        self.family in SPLIT_HALF_DECODERS and not self.split_half_rotation(attn, port, prefix)
+        self.family in DENSE_ROTARY_FAMILIES and not self.split_half_rotation(attn, port, prefix)
       ):
         return False
     if cross:
@@ -2701,7 +2702,7 @@ def check_paths(
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
   paths = _Paths(graph)
   family = graph.model.model_type
-  dense = family in {"qwen2", "qwen3", "llama"}
+  dense = family in DENSE_ROTARY_FAMILIES
 
   def blocks(suffix, supported):
     if not supported:

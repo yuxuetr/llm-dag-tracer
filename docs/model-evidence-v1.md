@@ -1368,8 +1368,8 @@ also compares the official rotary module with independent frequencies
 and probes selected positions on CPU. Decode positions are external
 inputs. Their values remain unobservable in a meta graph.
 
-Residual checks follow the token
-table through both joins into the next traced block or final normalization.
+Residual checks follow the token table through both joins into the
+next traced block or final normalization.
 Each join requires exactly two live terms and a unit addition coefficient.
 The separate `rms_norm` check follows the FP32 square, last-axis mean,
 epsilon, inverse root, multiplication and return to input precision
@@ -1380,7 +1380,7 @@ before multiplication. These checks cover the observed
 representative blocks. They cannot prove numerical equality of full
 outputs or execution of every folded layer. Fused operators can hide these paths.
 
-For the 19 dense Llama, Qwen2 and Qwen3 releases the public batch runs
+For the 22 dense Llama, Qwen2, Qwen3 and Mistral releases the public batch runs
 `verify.dense_decoder_paths(model, [prefill, decode])` after layer and
 attention verification. It requires all three dense checks, compares
 the reported epsilon with the full module inventory and tests each

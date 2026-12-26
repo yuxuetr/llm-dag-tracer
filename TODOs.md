@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **15/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2474,9 +2474,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P235 — Qualify generative verification
 
-**Progress** — **0/1 engine tasks complete** (T486). **P0**
+**Progress** — **1/1 engine tasks complete** (T486). **P0**
 
-- [ ] **T486** *(TODO)* T485. Replay both environments, old and new mutation controls, warnings, static gates and public cohorts.
+- [x] **T486** *(DONE)* T485. Replay both environments, old and new mutation controls, warnings, static gates and public cohorts. — Both builds passed 1,810 tests with the same 19 warnings. Reproduced all 101 reports and 1,634/1,666 covered positions. Strict passes remain 69/75. [T486](calibration/verification.md#t486-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

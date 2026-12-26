@@ -5542,6 +5542,306 @@ def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int 
   return observed
 
 
+def _gemma3_masks(parent, types, cache):
+  """Compare the official generation masks with physical query and key positions."""
+  import torch
+
+  window = parent.config.text_config.sliding_window
+  prompt = types.shape[1]
+  total = prompt + int(cache is not None)
+  length = prompt if cache is None else 1
+  padding = torch.ones((1, total), dtype=torch.long)
+  padding[:, 0] = 0
+  # The SDPA fast path reads a scalar from the padding mask. Only lengths and
+  # metadata are needed here, so construct the masks before moving them to meta.
+  masks = parent.create_masks_for_generate(
+    config=parent.config,
+    inputs_embeds=torch.empty(1, length, 1, dtype=torch.bfloat16),
+    attention_mask=padding,
+    cache=cache,
+    position_ids=None,
+    token_type_ids=types if cache is None else None,
+  )
+  result, entries = {}, {}
+  for kind in ("full_attention", "sliding_attention"):
+    local = kind == "sliding_attention"
+    width = window if local and cache is not None else total
+    keys = torch.arange(total - width, total)
+    queries = torch.arange(total - length, total)[:, None]
+    visible = keys <= queries
+    if cache is None:
+      image = types[0].bool()
+      visible |= image[:, None] & image
+    visible &= keys > 0
+    if local:
+      visible &= keys > queries - window
+    mask = masks.get(kind)
+    if mask is None or mask.dtype != torch.bool or not torch.equal(mask, visible[None, None]):
+      raise ValueError(f"wrong Gemma 3 {kind} mask")
+    result[kind] = mask.to("meta")
+    entries[kind] = int(visible.sum(dtype=torch.int32))
+  return result, entries
+
+
+def gemma3_forward(config: dict) -> dict:
+  """Run one image across the local attention boundary and append a text token."""
+  from copy import deepcopy
+
+  import torch
+  from torch.overrides import TorchFunctionMode
+  from transformers import Gemma3Config, Gemma3ForConditionalGeneration
+
+  if (
+    config.get("model_type") != "gemma3"
+    or config.get("architectures") != ["Gemma3ForConditionalGeneration"]
+    or not all(isinstance(config.get(k), dict) for k in ("text_config", "vision_config"))
+  ):
+    raise ValueError("missing Gemma 3 parent declaration")
+  cfg: Any = Gemma3Config.from_dict(deepcopy(config))
+  text, vision = cfg.text_config, cfg.vision_config
+  window, schedule = text.sliding_window, text.layer_types
+  count = cfg.mm_tokens_per_image
+  # Bound the quadratic CPU comparison to one 4,096-position window plus
+  # the left pad and the extra query that actually distinguishes both masks.
+  if (
+    type(count) is not int
+    or count <= 0
+    or type(window) is not int
+    or not count + 2 <= window <= 4096
+    or text.max_position_embeddings < window + 3
+    or text.use_bidirectional_attention
+    or len(schedule) != text.num_hidden_layers
+    or set(schedule) != {"sliding_attention", "full_attention"}
+  ):
+    raise ValueError("unsupported Gemma 3 grid, window or layer schedule")
+  side = math.isqrt(count)
+  if any(type(n) is not int or n <= 0 for n in (vision.image_size, vision.patch_size)):
+    raise ValueError("invalid Gemma 3 image grid dimensions")
+  patches, remainder = divmod(vision.image_size, vision.patch_size)
+  if remainder or side**2 != count or patches % side:
+    raise ValueError("invalid Gemma 3 image grid")
+  length = window + 2
+  markers = (text.pad_token_id, cfg.boi_token_id, cfg.eoi_token_id, 7, 9)
+  if (
+    type(cfg.image_token_id) is not int
+    or cfg.image_token_id < 0
+    or len({*markers, cfg.image_token_id}) != 6
+    or any(type(n) is not int or not 0 <= n < text.vocab_size for n in markers)
+  ):
+    raise ValueError("invalid Gemma 3 image markers")
+  ids = torch.tensor(
+    [
+      [
+        text.pad_token_id,
+        cfg.boi_token_id,
+        *([cfg.image_token_id] * count),
+        cfg.eoi_token_id,
+        *([7] * (length - count - 3)),
+      ]
+    ]
+  )
+  types = (ids == cfg.image_token_id).long()
+  placeholders = types.bool().unsqueeze(-1)
+  with torch.device("meta"):
+    parent: Any = Gemma3ForConditionalGeneration(cfg).eval().bfloat16()
+    parent.tie_weights()
+    pixels = torch.empty(
+      (1, vision.num_channels, vision.image_size, vision.image_size), dtype=torch.bfloat16
+    )
+  decoder = parent.model.language_model
+  projector = parent.model.multi_modal_projector
+  kernel = patches // side
+  projected_shape = [1, count, text.hidden_size]
+  cache_bytes, mask_entries = [], []
+  cache = None
+  history, updates = {}, {}
+  # The two transposes bracket the spatial pooling. A square grid can
+  # silently swap row and column order without changing any shapes.
+  pooling = [
+    (torch.Tensor.transpose, (1, 2)),
+    (torch.Tensor.reshape, (1, vision.hidden_size, patches, patches)),
+    (torch.Tensor.contiguous, ()),
+    (torch.nn.functional.avg_pool2d, (kernel, kernel, 0, False, True, None)),
+    (torch.Tensor.flatten, (2,)),
+    (torch.Tensor.transpose, (1, 2)),
+  ]
+
+  class JointPath(TorchFunctionMode):
+    feature = words = mask = fused = None
+    normalized = projected = False
+    attention = None
+    calls = 0
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      kw = kwargs or {}
+      out = func(*args, **kw)
+      if func is torch.cat and args[0][0] in history:
+        owner, role = key = history[args[0][0]]
+        if owner != self.attention or key in updates or len(args[0]) != 2 or kw.get("dim") != -2:
+          raise ValueError(f"wrong Gemma 3 {role} cache append at layer {owner}")
+        updates[key] = out
+      elif func is torch.nn.functional.scaled_dot_product_attention and self.attention is not None:
+        i = self.attention
+        expected = masks[schedule[i]]
+        if (
+          kw.get("attn_mask") is not expected
+          or kw.get("is_causal")
+          or kw.get("dropout_p")
+          or args[1].shape != args[2].shape
+          or args[1].shape[-2:] != (expected.shape[-1], text.head_dim)
+          or args[0].numel() != text.num_attention_heads * expected.shape[-2] * text.head_dim
+        ):
+          raise ValueError(f"wrong Gemma 3 SDPA mask or heads at layer {i}")
+        if kw.get("scale") != text.query_pre_attn_scalar**-0.5:
+          raise ValueError(f"wrong Gemma 3 attention scale at layer {i}")
+        self.calls += 1
+        self.attention = None
+      elif func is torch.Tensor.masked_scatter:
+        if (
+          args[0] is not self.words
+          or args[1] is not self.mask
+          or args[2] is not self.feature
+          or self.fused is not None
+          or not self.projected
+        ):
+          raise ValueError("wrong Gemma 3 image fusion")
+        self.fused = out
+      elif (
+        func is torch.Tensor.to
+        and args[0].dtype == torch.bool
+        and args[0].device.type == "cpu"
+        and torch.equal(args[0], placeholders)
+      ):
+        self.mask = out
+      elif self.feature is not None and args and args[0] is self.feature:
+        if pooling and func is pooling[0][0]:
+          if args[1:] != pooling.pop(0)[1]:
+            raise ValueError("wrong Gemma 3 projection pooling")
+          self.feature = out
+        elif func is torch.matmul and args[1] is projector.mm_input_projection_weight:
+          if not self.normalized:
+            raise ValueError("missing Gemma 3 projection normalization")
+          self.feature = out
+          self.projected = True
+      return out
+
+  path = JointPath()
+
+  def tower(_, args, out):
+    if path.feature is not None or out.last_hidden_state.shape != (
+      1,
+      patches**2,
+      vision.hidden_size,
+    ):
+      raise ValueError("wrong Gemma 3 vision output")
+    path.feature = out.last_hidden_state
+
+  def norm(_, args, out):
+    if pooling or args[0] is not path.feature or out.shape != (1, count, vision.hidden_size):
+      raise ValueError("wrong Gemma 3 projection normalization")
+    path.feature = out
+    path.normalized = True
+
+  def project(_, args, out):
+    if out is not path.feature or not path.projected or list(out.shape) != projected_shape:
+      raise ValueError("wrong Gemma 3 projection output")
+
+  def first(_, args):
+    expected = path.fused if cache is None else path.words
+    if expected is None or args[0] is not expected:
+      raise ValueError("wrong Gemma 3 fusion at first decoder block")
+
+  def attention(module, args, kw):
+    i = module.layer_idx
+    kind = schedule[i]
+    if (
+      i != path.calls
+      or module.layer_type != kind
+      or module.sliding_window != (window if kind == "sliding_attention" else None)
+      or kw.get("attention_mask") is not masks[kind]
+    ):
+      raise ValueError(f"wrong Gemma 3 mask owner at layer {i}")
+    if kind not in rotations or kw.get("position_embeddings") is not rotations[kind]:
+      raise ValueError(f"wrong Gemma 3 rotary owner at layer {i}")
+    owners.append(kw["cache"])
+    path.attention = i
+
+  parent.model.vision_tower.register_forward_hook(tower)
+  projector.mm_soft_emb_norm.register_forward_hook(norm)
+  projector.register_forward_hook(project)
+  decoder.embed_tokens.register_forward_hook(lambda _, a, o: setattr(path, "words", o))
+  decoder.layers[0].register_forward_pre_hook(first)
+  decoder.rotary_emb.register_forward_hook(lambda _, a, o: rotations.update({a[2]: o}))
+  for block in decoder.layers:
+    block.self_attn.register_forward_pre_hook(attention, with_kwargs=True)
+
+  for step in (0, 1):
+    masks, entries = _gemma3_masks(parent, types, cache)
+    mask_entries.append(entries)
+    owners, rotations = [], {}
+    path.calls = 0
+    with torch.no_grad(), path:
+      out = parent(
+        input_ids=ids if not step else torch.tensor([[9]]),
+        pixel_values=pixels if not step else None,
+        token_type_ids=types if not step else None,
+        attention_mask=masks.copy(),
+        cache=cache,
+        use_cache=True,
+        logits_to_keep=1,
+      )
+    if (
+      path.calls != len(schedule)
+      or len(owners) != len(schedule)
+      or out.cache is None
+      or any(owner is not out.cache for owner in owners)
+      or (step and cache is not out.cache)
+      or out.cache.get_seq_length() != length + step
+    ):
+      raise ValueError("wrong Gemma 3 cache owner or depth")
+    if out.logits.shape != (1, 1, text.vocab_size):
+      raise ValueError("wrong Gemma 3 logits")
+    cache = out.cache
+    size = 0
+    for i, (layer, kind) in enumerate(zip(cache.layers, schedule, strict=True)):
+      width = window - 1 if kind == "sliding_attention" else length + step
+      for role, state in (("key", layer.keys), ("value", layer.values)):
+        if (
+          state is None
+          or state.shape != (1, text.num_key_value_heads, width, text.head_dim)
+          or state.dtype != torch.bfloat16
+        ):
+          raise ValueError(f"wrong Gemma 3 retained cache at layer {i}")
+        # Equal-length slices can retain a stale prefix of the right update.
+        base = state
+        if kind == "sliding_attention":
+          base = state._base
+          if (
+            base is None
+            or base.shape[-2] != (window if step else length)
+            or state.stride() != base.stride()
+            or state.storage_offset()
+            != base.storage_offset() + (base.shape[-2] - width) * base.stride(-2)
+          ):
+            raise ValueError(f"Gemma 3 stale cache at layer {i}")
+        if not step:
+          history[state] = (i, role)
+        elif updates.get((i, role)) is not base:
+          raise ValueError(f"Gemma 3 swapped cache at layer {i}")
+        size += state.nbytes
+    cache_bytes.append(size)
+  return {
+    "vision_patches": patches**2,
+    "projected_shape": projected_shape,
+    "sliding_layers": schedule.count("sliding_attention"),
+    "full_layers": schedule.count("full_attention"),
+    "prompt_length": length,
+    "mask_entries": mask_entries,
+    "cache_bytes": cache_bytes,
+    "logits": [1, 1, text.vocab_size],
+  }
+
+
 def qwen35_forward(config: dict) -> dict:
   """Run a rectangular image prompt and one cached token on the original Qwen3.5 parent."""
   from copy import deepcopy

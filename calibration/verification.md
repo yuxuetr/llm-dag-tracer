@@ -13239,3 +13239,64 @@ Both installations passed 883 tests across the upstream, semantics,
 verification and generative cohort suites. Ruff and full Pyright
 checks passed. The Rust CLI conformance replay reproduced all 32
 reference reports byte for byte and the T513 totals per build.
+
+### T522 design
+
+At `c7dede2` the Gemma 3 inventory reconciles the projector as
+6,194,304 parent-only parameters. Neither separate component executes
+the image insertion. The local Gemma 3 27B IT cache has a revision
+reference without config bytes. Reuse the existing dimension control
+and the original `Gemma3ForConditionalGeneration` class. Keep it out
+of the pinned release cohort.
+
+Both T513 builds fail at `fast_all` when a meta padding mask is used
+to infer the next mask. Call the parent's generation mask builder
+on CPU for one left pad, an image between its delimiters, trailing
+text and one cached continuation. Check every entry against causal
+visibility or membership in the same image block, excluding padding.
+For local layers additionally require key > query − window. With a
+4,096 window and 4,098 prompt positions, the final query must lose
+the first real token only locally. Feed these checked masks to the
+original meta parent. Require the vision tower, pooled projection,
+live image insertion, both rotary tables and attention masks at their
+own layers and retained cache lengths. Exercise altered fusion,
+mask entries, same-shape swaps and missing evidence. Check the two
+installations separately. No release metrics or pixel values follow
+from this dimension control.
+
+### T522 results
+
+Run `verify.gemma3_forward(GEMMA3_CONTROL)` from the upstream tests.
+Both T513 builds executed the unmodified task class, with the same
+62-layer text and 27-layer vision dimensions used by the parent
+inventory. The 896 × 896 image yields 64 × 64 patches. Pooling with
+kernel and stride four gives 16 × 16 features. The probe follows
+those 256 rows through normalization and the 1,152 × 5,376 projection
+to the actual placeholder scatter and the first text block.
+
+| Phase | Visible local entries | Visible full entries | BF16 KV bytes |
+| --- | ---: | ---: | ---: |
+| Prompt of 4,098 positions | 8,427,392 | 8,427,393 | 2,080,112,640 |
+| One cached text token | 4,096 | 4,098 | 2,080,194,560 |
+
+Mask counts are per head and per layer. The leading pad is hidden.
+The full prompt allows 4,097 × 4,098 / 2 causal entries and
+256 × 255 / 2 future image entries. Local attention removes just
+the first real key for the last prompt query. All 52 sliding layers
+retain 4,095 columns. The ten global layers grow by one column of
+two BF16 tensors with 16 heads of width 128, adding 81,920 bytes.
+The sizes describe meta tensors. No KV payload is allocated.
+
+The probe checks the selected rotary objects at the attention modules,
+and the live mask, query work, KV length and scale at SDPA. Both builds
+rejected reversing the mask inside each of 62 original attention calls
+individually. Replacing 1/√256 with 1/√128 at decode layers 0, 5,
+59 and 61 failed at the correct calls. Both clean runs agreed after
+restoration. Tests also exercise a two-layer global-first control,
+skipped normalization, changed image order, an incorrect local boundary,
+missing declarations, and a swapped or stale same-size cache view.
+The CPU mask comparison is bounded to a 4,096-position window.
+This dimension-based result does not authenticate a repository
+snapshot, measure image preprocessing or check logit values.
+Both builds passed 611 upstream and verification cases, Ruff and
+full Pyright checks.

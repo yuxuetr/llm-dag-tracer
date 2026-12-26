@@ -816,6 +816,14 @@ It passes the continuation position explicitly after checking the
 parent's multimodal positions and delta. The result covers one
 synthetic prompt and a direct decode on meta.
 
+Use `verify.gemma3_forward(config)` for the original Gemma 3 conditional
+generation class with a square image grid and a local window up to 4,096.
+The [27B dimension control](calibration/verification.md#t522-results)
+follows 4,096 patches through pooling, normalization, projection and
+insertion of 256 image tokens. It checks both masks on CPU and their
+use at every text attention call on meta, including one cached step.
+This test uses synthetic dimensions and inputs.
+
 For a [two-row Qwen2.5-VL probe](calibration/verification.md#t504-results),
 call `verify.qwen_vl_batch(config)` with the raw VL parent config. The fixed
 prompt packs three images and two videos, with 24 masked slots in the second

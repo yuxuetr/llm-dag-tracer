@@ -1330,6 +1330,14 @@ Qwen3.5 parents the original vision type is preserved in `declared`
 alongside the effective type from the official configuration class.
 The public tests use shape reproductions for Gemma and Llama.
 
+The [Gemma 3 joint check](../calibration/verification.md#t522-results)
+uses the same dimension control and the original parent. It follows
+the image projector through the first text block and counts visible
+mask entries for one head of each attention type. It checks the local
+window, global history and the returned KV tensors on continuation.
+The component inventory still excludes the projector. The two probes
+give different kinds of evidence about the same parent module.
+
 The separate [Qwen3.5 joint check](../calibration/verification.md#t520-results)
 uses 24 patches, six image placeholders and three text positions. It
 follows the merger through insertion into the first decoder layer and

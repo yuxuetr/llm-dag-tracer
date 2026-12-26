@@ -1621,6 +1621,29 @@ def test_bart_unsupported_decoder_declaration_fails() -> None:
     prepare_meta_model(raw, component="decoder")
 
 
+GEMMA3_CONTROL = {
+  "architectures": ["Gemma3ForConditionalGeneration"],
+  "model_type": "gemma3",
+  "text_config": {
+    "hidden_size": 5376,
+    "intermediate_size": 21504,
+    "head_dim": 128,
+    "num_hidden_layers": 62,
+    "num_attention_heads": 32,
+    "num_key_value_heads": 16,
+  },
+  "vision_config": {
+    "hidden_size": 1152,
+    "intermediate_size": 4304,
+    "image_size": 896,
+    "num_hidden_layers": 27,
+    "num_attention_heads": 16,
+    "patch_size": 14,
+    "vision_use_head": False,
+  },
+}
+
+
 # Shape-only reproductions of the Gemma 3 27B and Llama 4 Scout configurations.
 # All four references use full-depth parent modules, including unexecuted branches.
 @pytest.mark.parametrize(
@@ -1628,26 +1651,7 @@ def test_bart_unsupported_decoder_declaration_fails() -> None:
   [
     (
       tf.Gemma3ForConditionalGeneration,
-      {
-        "model_type": "gemma3",
-        "text_config": {
-          "hidden_size": 5376,
-          "intermediate_size": 21504,
-          "head_dim": 128,
-          "num_hidden_layers": 62,
-          "num_attention_heads": 32,
-          "num_key_value_heads": 16,
-        },
-        "vision_config": {
-          "hidden_size": 1152,
-          "intermediate_size": 4304,
-          "image_size": 896,
-          "num_hidden_layers": 27,
-          "num_attention_heads": 16,
-          "patch_size": 14,
-          "vision_use_head": False,
-        },
-      },
+      GEMMA3_CONTROL,
       {"text": ("model.", "model.language_model."), "vision": ("", "model.vision_tower.")},
       {"model.multi_modal_projector": 6_194_304},
       27_432_406_640,
@@ -1732,6 +1736,163 @@ def test_multimodal_parent_inventory(cls, source, paths, excluded, total) -> Non
         assert ir.outputs[0].shape == shape
   assert actual == expected
   assert sum(s.numel() for s in actual.values()) + sum(excluded.values()) == total
+
+
+def test_gemma3_joint_attention_and_projection():
+  from llm_dag_tracer import verify
+
+  assert verify.gemma3_forward(GEMMA3_CONTROL) == {
+    "vision_patches": 4096,
+    "projected_shape": [1, 256, 5376],
+    "sliding_layers": 52,
+    "full_layers": 10,
+    "prompt_length": 4098,
+    "mask_entries": [
+      {"sliding_attention": 8427392, "full_attention": 8427393},
+      {"sliding_attention": 4096, "full_attention": 4098},
+    ],
+    "cache_bytes": [8192 * (52 * 4095 + 10 * n) for n in (4098, 4099)],
+    "logits": [1, 1, 262208],
+  }
+
+
+@pytest.mark.parametrize(
+  "change",
+  [
+    "clean",
+    "declaration",
+    "grid",
+    "mask",
+    "window",
+    "rotary",
+    "scale",
+    "projection",
+    "normalization",
+    "fusion",
+    "cache",
+    "swapped cache",
+    "stale cache",
+  ],
+)
+def test_gemma3_joint_controls(change, monkeypatch):
+  from typing import Any
+
+  from transformers.models.gemma3 import modeling_gemma3 as gemma
+
+  from llm_dag_tracer import verify
+
+  raw = {
+    "model_type": "gemma3",
+    "architectures": ["Gemma3ForConditionalGeneration"],
+    "image_token_index": 64,
+    "boi_token_index": 61,
+    "eoi_token_index": 62,
+    "mm_tokens_per_image": 4,
+    "text_config": {
+      "hidden_size": 32,
+      "intermediate_size": 64,
+      "vocab_size": 64,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "head_dim": 8,
+      "sliding_window": 8,
+      "layer_types": ["full_attention", "sliding_attention"],
+      "query_pre_attn_scalar": 16,
+    },
+    "vision_config": {
+      "hidden_size": 16,
+      "image_size": 16,
+      "patch_size": 4,
+      "num_attention_heads": 2,
+      "intermediate_size": 32,
+      "num_hidden_layers": 1,
+      "vision_use_head": False,
+    },
+  }
+  if change == "clean":
+    result = verify.gemma3_forward(raw)
+    assert result["mask_entries"] == [
+      {"full_attention": 51, "sliding_attention": 50},
+      {"full_attention": 10, "sliding_attention": 8},
+    ]
+    assert result["cache_bytes"] == [64 * 17, 64 * 18]
+    return
+  if change == "declaration":
+    raw.pop("vision_config")
+  elif change == "grid":
+    raw["mm_tokens_per_image"] = 3
+  elif change in ("mask", "window"):
+    create = gemma.Gemma3ForConditionalGeneration.create_masks_for_generate
+
+    def wrong_masks(*a, **k):
+      masks = create(*a, **k)
+      if k["cache"] is None:
+        if change == "mask":
+          masks["full_attention"][0, 0, 2, 5] = False
+        else:
+          masks["sliding_attention"][0, 0, -1, 1] = True
+      return masks
+
+    monkeypatch.setattr(
+      gemma.Gemma3ForConditionalGeneration, "create_masks_for_generate", staticmethod(wrong_masks)
+    )
+  elif change == "rotary":
+    forward = gemma.Gemma3DecoderLayer.forward
+
+    def swapped(*a, **k):
+      k["position_embeddings"] = k["position_embeddings"][::-1]
+      return forward(*a, **k)
+
+    monkeypatch.setattr(gemma.Gemma3DecoderLayer, "forward", swapped)
+  elif change == "scale":
+    attention = gemma.Gemma3Attention.forward
+
+    def scaled(module, *a, **k):
+      module.scaling = module.head_dim**-0.5
+      return attention(module, *a, **k)
+
+    monkeypatch.setattr(gemma.Gemma3Attention, "forward", scaled)
+  elif change == "normalization":
+
+    def skip_norm(module, x):
+      pooled = module.avg_pool(x.transpose(1, 2).reshape(1, 16, 4, 4).contiguous())
+      return torch.matmul(pooled.flatten(2).transpose(1, 2), module.mm_input_projection_weight)
+
+    monkeypatch.setattr(gemma.Gemma3MultiModalProjector, "forward", skip_norm)
+  elif change == "projection":
+    project = gemma.Gemma3MultiModalProjector.forward
+
+    def reversed_rows(*a, **k):
+      return project(*a, **k).flip(1)
+
+    monkeypatch.setattr(gemma.Gemma3MultiModalProjector, "forward", reversed_rows)
+  elif change == "fusion":
+    decode = gemma.Gemma3TextModel.forward
+
+    def bypass(*a, **k):
+      k["inputs_embeds"] = k["inputs_embeds"].flip(1)
+      return decode(*a, **k)
+
+    monkeypatch.setattr(gemma.Gemma3TextModel, "forward", bypass)
+  else:
+    parent = gemma.Gemma3ForConditionalGeneration.forward
+
+    def shorten(*a, **k):
+      out: Any = parent(*a, **k)
+      if k.get("cache") is not None:
+        layer = out.cache.layers[1]
+        if change == "cache":
+          layer.keys = layer.keys[:, :, :-1]
+        elif change == "stale cache":
+          layer.keys = layer.keys._base[:, :, :-1, :]
+        else:
+          layer.keys, layer.values = layer.values, layer.keys
+      return out
+
+    monkeypatch.setattr(gemma.Gemma3ForConditionalGeneration, "forward", shorten)
+  with pytest.raises(ValueError, match="mask" if change == "window" else change):
+    verify.gemma3_forward(raw)
 
 
 def test_scout_equal_frequency_cutoffs_on_the_observed_grid():

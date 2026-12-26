@@ -4582,15 +4582,47 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   }
 
 
-def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int = 0) -> dict:
-  """Measure an image and one continuation on a BF16 Qwen2.5-VL or Omni Thinker meta parent."""
-  import torch
-  from torch.utils._python_dispatch import TorchDispatchMode
+def _qwen_vl_config(config: dict):
   from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
   from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import (
     Qwen2_5_VLTextConfig,
     Qwen2_5_VLVisionConfig,
   )
+
+  if config.get("model_type") != "qwen2_5_vl" or config.get("architectures", [])[:1] != [
+    Qwen2_5_VLForConditionalGeneration.__name__
+  ]:
+    raise ValueError("expected a Qwen2.5-VL conditional generation parent")
+  if not isinstance(config.get("vision_config"), dict) or not config["vision_config"]:
+    raise ValueError("expected an explicit vision_config for the image probe")
+  cfg = Qwen2_5_VLConfig.from_dict(config.copy())
+  vision, text = cfg.vision_config, cfg.text_config
+  if not isinstance(vision, Qwen2_5_VLVisionConfig) or not isinstance(text, Qwen2_5_VLTextConfig):
+    raise TypeError("expected Qwen2.5-VL vision and text configs")
+  return cfg, vision, text
+
+
+def _vision_windows(layout: list[tuple[int, int, int]], window: int, merge: int):
+  """Enumerate merged token order and unmerged patch boundaries per packed frame."""
+  order, cuts, frames = [], [0], [0]
+  for count, rows, cols in layout:
+    for _ in range(count):
+      base = len(order)
+      for row in range(0, rows, window):
+        for col in range(0, cols, window):
+          for y in range(row, min(row + window, rows)):
+            offset = base + y * cols
+            order.extend(range(offset + col, offset + min(col + window, cols)))
+          cuts.append(len(order) * merge**2)
+      frames.append(len(order) * merge**2)
+  return order, cuts, frames
+
+
+def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int = 0) -> dict:
+  """Measure an image and one continuation on a BF16 Qwen2.5-VL or Omni Thinker meta parent."""
+  import torch
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers import Qwen2_5_VLForConditionalGeneration
 
   omni = config.get("model_type") == "qwen2_5_omni"
   cfg: Any
@@ -4608,20 +4640,10 @@ def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int 
         raise ValueError(f"expected an explicit Thinker {key}")
     cfg = Qwen2_5OmniThinkerConfig.from_dict(thinker.copy())
     task = Qwen2_5OmniThinkerForConditionalGeneration
+    vision, text = cfg.vision_config, cfg.text_config
   else:
     task = Qwen2_5_VLForConditionalGeneration
-    if config.get("model_type") != "qwen2_5_vl" or config.get("architectures", [])[:1] != [
-      task.__name__
-    ]:
-      raise ValueError("expected a Qwen2.5-VL conditional generation parent")
-    if not isinstance(config.get("vision_config"), dict) or not config["vision_config"]:
-      raise ValueError("expected an explicit vision_config for the image probe")
-    cfg = Qwen2_5_VLConfig.from_dict(config.copy())
-    if not isinstance(cfg.vision_config, Qwen2_5_VLVisionConfig) or not isinstance(
-      cfg.text_config, Qwen2_5_VLTextConfig
-    ):
-      raise TypeError("expected Qwen2.5-VL vision and text configs")
-  vision, text = cfg.vision_config, cfg.text_config
+    cfg, vision, text = _qwen_vl_config(config)
   if vision.out_hidden_size != text.hidden_size:
     raise ValueError("vision projector width differs from the text embedding width")
   # Meta embeddings can accept out-of-range indices. Check the concrete prompt first.
@@ -4657,12 +4679,7 @@ def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int 
   if type(vision.window_size) is not int or vision.window_size < patch * merge:
     raise ValueError("vision window cannot hold a merged patch")
   window = vision.window_size // (patch * merge)
-  order, cuts = [], [0]
-  for row in range(0, rows, window):
-    for col in range(0, cols, window):
-      for y in range(row, min(row + window, rows)):
-        order.extend(range(y * cols + col, y * cols + min(col + window, cols)))
-      cuts.append(len(order) * merge**2)
+  order, cuts, _ = _vision_windows([(1, rows, cols)], window, merge)
   permutation = torch.tensor(order)
   inverse = permutation.argsort()
   if left_padding:
@@ -4863,6 +4880,246 @@ def qwen_vl_forward(config: dict, *, height: int, width: int, left_padding: int 
     if observed.get(name) != value:
       raise ValueError(f"Qwen2.5 {name} expected {value}, got {observed.get(name)}")
   return observed
+
+
+def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5, 1.0)) -> dict:
+  """Probe three images and two videos across two left-padded Qwen2.5-VL prompts."""
+  import torch
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers import Qwen2_5_VLForConditionalGeneration
+
+  cfg, vision, text = _qwen_vl_config(config)
+  start, end = cfg.vision_start_token_id, cfg.vision_end_token_id
+  markers = (cfg.image_token_id, cfg.video_token_id)
+  ids_used = (start, end, *markers, 7)
+  if len(set(ids_used)) != 5 or any(
+    type(i) is not int or not 0 <= i < text.vocab_size for i in ids_used
+  ):
+    raise ValueError("invalid Qwen2.5-VL batch markers")
+  if len(seconds_per_grid) != 2 or any(
+    type(v) not in (int, float) or not 0 < v < math.inf
+    for v in (*seconds_per_grid, vision.tokens_per_second)
+  ):
+    raise ValueError("invalid Qwen2.5-VL video time intervals")
+  patch, temporal, merge = vision.patch_size, vision.temporal_patch_size, vision.spatial_merge_size
+  if type(patch) is not int or type(temporal) is not int or min(patch, temporal, merge) <= 0:
+    raise ValueError("invalid Qwen2.5-VL patch or merge size")
+  window = vision.window_size // (patch * merge)
+  if window < 1 or vision.out_hidden_size != text.hidden_size:
+    raise ValueError("invalid Qwen2.5-VL vision window or projector")
+
+  # Shapes are (temporal groups, merged rows, merged columns). Equal areas hide swaps.
+  layouts = ([(1, 3, 5), (1, 5, 3), (1, 4, 2)], [(3, 2, 3), (2, 3, 3)])
+  windows = [_vision_windows(items, window, merge) for items in layouts]
+  orders = [torch.tensor(order) for order, _, _ in windows]
+  grids = [torch.tensor([[t, h * merge, w * merge] for t, h, w in items]) for items in layouts]
+  sizes = [[math.prod(item) for item in items] for items in layouts]
+  spans: list[list[list[int]]] = [[], []]
+  ids = torch.full((2, 55), 7, dtype=torch.long)
+  mask = torch.ones_like(ids)
+  mask[1, :24] = 0
+  expected = torch.zeros(3, 2, 55, dtype=torch.long)
+  following, times = [], []
+  for row, sequence in enumerate((((0, 0), (0, 1), (1, 0)), ((0, 2), (1, 1)))):
+    index, logical = 24 * row, 0
+    for kind, item in sequence:
+      frames, height, width = layouts[kind][item]
+      ids[row, index] = start
+      expected[:, row, index] = logical
+      index += 1
+      logical += 1
+      spans[kind].append([row, index, index + sizes[kind][item]])
+      interval = vision.tokens_per_second * seconds_per_grid[row] if kind else 1
+      if interval * (frames - 1) + logical >= text.max_position_embeddings:
+        raise ValueError("video time exceeds the text context")
+      time = [logical + math.floor(t * interval) for t in range(frames)]
+      if kind:
+        times.append(time)
+      for stamp in time:
+        for y in range(height):
+          for x in range(width):
+            ids[row, index] = markers[kind]
+            expected[:, row, index] = torch.tensor([stamp, logical + y, logical + x])
+            index += 1
+      logical = max(time[-1] + 1, logical + height, logical + width)
+      ids[row, index] = end
+      expected[:, row, index] = logical
+      index += 1
+      logical += 1
+    expected[:, row, index] = logical
+    following.append(logical + 1)
+  if max(56, max(following) + 1) > text.max_position_embeddings:
+    raise ValueError("batch continuation exceeds the text context")
+
+  text._attn_implementation = "eager"
+  with torch.device("meta"):
+    parent: Any = Qwen2_5_VLForConditionalGeneration(cfg).eval().bfloat16()
+    pixels = [
+      torch.empty(
+        sum(parts) * merge**2,
+        vision.in_channels * temporal * patch**2,
+        dtype=torch.bfloat16,
+      )
+      for parts in sizes
+    ]
+  media = {
+    "image_grid_thw": grids[0].clone(),
+    "video_grid_thw": grids[1].clone(),
+    "second_per_grid_ts": torch.tensor(seconds_per_grid, dtype=torch.float32),
+    "mm_token_type_ids": (ids == markers[0]).long() + 2 * (ids == markers[1]).long(),
+  }
+  prepare = parent._prepare_position_ids_for_generation
+  pos = prepare(ids, dict(attention_mask=mask, **media))
+  if pos.shape != (4, 2, 55) or pos.dtype != torch.long:
+    raise ValueError("unexpected Qwen2.5-VL generation positions")
+  for row in range(2):
+    if not torch.equal(pos[0, row, 24 * row :], torch.arange(55 - 24 * row)):
+      raise ValueError(f"unexpected Qwen2.5-VL text positions in row {row}")
+    want, actual = expected[:, row], pos[1:, row]
+    difference = ((want != actual) & mask[row].bool()).nonzero()
+    if difference.numel():
+      axis, col = difference[0].tolist()
+      raise ValueError(
+        f"Qwen2.5-VL positions row {row} column {col} axis {axis} expected {want[axis, col].item()}, observed {actual[axis, col].item()}"
+      )
+
+  # Bind each split to the actual tower output, including the order within equal-sized pairs.
+  tower = parent.model.visual
+  projected, features, parts = [], [], []
+  gathers, blocks = [0, 0], [0, 0]
+  masks = [(ids == token).unsqueeze(-1) for token in markers]
+  calls = 0
+
+  def vision_input(_, args, kwargs):
+    i = len(features)
+    if i >= 2 or args[0] is not pixels[i] or not torch.equal(kwargs["grid_thw"], grids[i]):
+      raise ValueError("unexpected Qwen2.5-VL pixel owner or grid")
+
+  def attention(_, args, kwargs, *, index):
+    view = len(features)
+    _, local, full = windows[view]
+    boundaries = full if index in vision.fullatt_block_indexes else local
+    if index != blocks[view] or kwargs["cu_seqlens"].tolist() != boundaries:
+      raise ValueError(f"unexpected Qwen2.5-VL window boundaries in view {view} block {index}")
+    blocks[view] += 1
+
+  def decoder(_, args, kwargs):
+    nonlocal calls
+    if kwargs["position_ids"] is not positions or kwargs["attention_mask"] is not padding:
+      raise ValueError("unexpected Qwen2.5-VL decoder positions or mask")
+    if calls == 0 and (track.count != 2 or kwargs["inputs_embeds"] is not track.merged):
+      raise ValueError("unexpected Qwen2.5-VL decoder media owner")
+    calls += 1
+
+  class MediaInsertion(TorchDispatchMode):
+    count = 0
+    merged = joined = slot = None
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      out = func(*args, **(kwargs or {}))
+      i = self.count
+      view = len(features)
+      if func is torch.ops.aten.index.Tensor and view < 2 and args[0].is_meta:
+        tensor, indices = args
+        if tensor.ndim == 3 and tensor.shape[:2] == (sum(sizes[view]), merge**2):
+          if len(indices) != 1 or indices[0] is None or not torch.equal(indices[0], orders[view]):
+            raise ValueError("unexpected Qwen2.5-VL vision window order")
+          gathers[view] += 1
+        elif view < len(projected) and tensor is projected[view]:
+          if (
+            gathers[view] != 3
+            or blocks[view] != vision.depth
+            or len(indices) != 1
+            or indices[0] is None
+            or not torch.equal(indices[0], orders[view].argsort())
+          ):
+            raise ValueError("unexpected Qwen2.5-VL inverse window order")
+          features.append(out)
+      if (
+        func is torch.ops.aten.split_with_sizes.default
+        and len(parts) < len(features)
+        and args[0] is features[len(parts)]
+      ):
+        if list(args[1]) != sizes[len(parts)]:
+          raise ValueError("unexpected Qwen2.5-VL media owner split")
+        parts.append(out)
+      elif func is torch.ops.aten.cat.default and i < len(parts):
+        if len(args[0]) == len(parts[i]) and all(
+          a is b for a, b in zip(args[0], parts[i], strict=True)
+        ):
+          self.joined = out
+      elif (
+        func is torch.ops.aten._to_copy.default
+        and i < 2
+        and args[0].device.type == "cpu"
+        and args[0].dtype == torch.bool
+      ):
+        if torch.equal(args[0], masks[i]):
+          self.slot = out
+      elif func is torch.ops.aten.masked_scatter.default:
+        if (
+          i >= 2
+          or args[2] is not self.joined
+          or args[1] is not self.slot
+          or (i and args[0] is not self.merged)
+        ):
+          raise ValueError("unexpected Qwen2.5-VL media owner or placeholder mask")
+        self.count += 1
+        self.merged = out
+        self.joined = self.slot = None
+      return out
+
+  track = MediaInsertion()
+  tower.register_forward_pre_hook(vision_input, with_kwargs=True)
+  tower.rotary_emb.register_forward_pre_hook(lambda _, a: (a[0], a[1].to(a[0].device)))
+  for index, block in enumerate(tower.blocks):
+    block.register_forward_pre_hook(partial(attention, index=index), with_kwargs=True)
+  tower.merger.mlp.register_forward_hook(lambda _, args, out: projected.append(out))
+  parent.model.language_model.register_forward_pre_hook(decoder, with_kwargs=True)
+  logits, cache_bytes = [], []
+  with torch.no_grad(), track:
+    positions, padding = pos.to("meta"), mask.to("meta")
+    out = parent(
+      input_ids=ids,
+      position_ids=positions,
+      attention_mask=padding,
+      **media,
+      pixel_values=pixels[0],
+      pixel_values_videos=pixels[1],
+      use_cache=True,
+    )
+    for step in (0, 1):
+      if step:
+        extended = torch.nn.functional.pad(mask, (0, 1), value=1)
+        next_pos = prepare(ids[:, -1:], {"cache": out.cache, "attention_mask": extended})[:, :, -1:]
+        if next_pos.tolist() != [[[p] for p in following]]:
+          raise ValueError("unexpected Qwen2.5-VL continuation positions")
+        positions, padding = next_pos.to("meta"), extended.to("meta")
+        out = parent(
+          input_ids=ids[:, -1:],
+          position_ids=positions,
+          attention_mask=padding,
+          cache=out.cache,
+          use_cache=True,
+        )
+      shape = (2, text.num_key_value_heads, 55 + step, text.hidden_size // text.num_attention_heads)
+      states = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
+      if len(states) != 2 * text.num_hidden_layers or any(
+        t.shape != shape or t.dtype != torch.bfloat16 for t in states
+      ):
+        raise ValueError("unexpected Qwen2.5-VL batch cache")
+      if calls != step + 1 or out.logits.shape != (2, 1 if step else 55, text.vocab_size):
+        raise ValueError("unexpected Qwen2.5-VL batch decoder output")
+      logits.append(list(out.logits.shape))
+      cache_bytes.append(sum(t.nbytes for t in states))
+  return {
+    "image_spans": spans[0],
+    "video_spans": spans[1],
+    "video_positions": times,
+    "next_positions": following,
+    "logits": logits,
+    "cache_bytes": cache_bytes,
+  }
 
 
 def _trace_conditions(graph: GraphIR) -> dict:

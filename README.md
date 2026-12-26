@@ -779,6 +779,17 @@ Use dimensions divisible by the patch and merge factors. The
 packed inputs with synthetic tokens. These observations are separate
 from tower exports and do not test pixel preprocessing or numeric accuracy.
 
+For a [two-row Qwen2.5-VL probe](calibration/verification.md#t504-results),
+call `verify.qwen_vl_batch(config)` with the raw VL parent config. The fixed
+prompt packs three images and two videos, with 24 masked slots in the second
+row. Each span gives the row, physical start and exclusive end. The probe
+checks window and frame boundaries, media ownership, generation positions,
+logits shapes and BF16 cache bytes through one decode step.
+The two values in `seconds_per_grid=(0.5, 1.0)` specify seconds per temporal
+group for each video. With `(1.25, 0.5)` on the pinned 72B config, Transformers
+5.26.0 puts text inside the video's time range. The probe reports the first
+conflict at column 53. The tested 5.28.0.dev0 checkout advances past that range.
+
 For Qwen2.5-Omni speech, `extract_graph(path, component="audio")` keeps
 the declared `nb_max_frames` and pads only the final chunk of each item
 inside the encoder. The output contains `(frames + 1) // 4` rows per

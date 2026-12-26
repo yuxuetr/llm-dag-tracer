@@ -12279,3 +12279,63 @@ byte for byte. Only source locations changed in the prefill graphs.
   of 19 plus 54 of 56 public releases. The access-restricted Llama pin
   remains separate. No model payloads or remote code were used. The
   full release suites and wider compatibility run remain for T513.
+
+### T504 design
+
+At `e97d7b8` the [image probe](#t483-results) covers one image per
+prompt. An offline experiment on the pinned Qwen2.5-VL-72B parent
+used two rows of physical width 55, with 24 left padding slots on
+row two. Place two images with 3 × 5 and 5 × 3 merged grids before
+a 3 × 2 × 3 video on row one. Use one 4 × 2 image and a 2 × 3 × 3
+video on row two. A pair of image slices each has 15 features and
+both video slices have 18. Shape checks cannot tell which row receives
+them. Use the fixed probe to test actual split, concatenation,
+placeholder mask, scatter order and decoder consumption.
+
+At 1.25 seconds per temporal group and two positions per second,
+the first video's time coordinates start at 15, 17 and 20. The lock
+advances by the maximum spatial side and places following text at
+18 and 19. The checkout advances past the maximum of all three axes
+and places it at 21 and 22. The two next positions are 21 and 23.
+Both still return identically shaped logits and KV tensors.
+
+Use the installed generation position helper and independently enumerate
+all three coordinates and next logical positions. Require text after
+a segment to follow its largest coordinate. Surface disagreement
+without changing upstream positions. Use 0.5 and 1.0 seconds as the
+agreeing control. Test swapped images, cross-row videos, shifted masks,
+missing inserts, wrong timing and decoder input. Exercise BF16 meta
+prefill plus one step, keeping the single-image probe and protocols
+unchanged. Exclude raw frame preprocessing and sampling.
+
+Before accepting the split, check the packed input window permutation
+for patches and both rotary tables, per-frame full-attention boundaries,
+local window boundaries and the inverse permutation of the projector
+output. Otherwise the tower can mix two frames or hand a different
+feature tensor to the split. Check the generation helper's separate
+text lane on unmasked slots too.
+
+### T504 results
+
+Both builds passed all 451 cases in `python -m pytest -q tests/test_verify.py`,
+including 16 new batch controls. Four extra corruptions passed a
+split-only check in both environments. The final probe rejects reversed
+window order, shifted frame boundaries, an unrelated restored tensor and
+an altered text lane. It also rejects swapped same-size images or videos,
+missing features, a shifted placeholder mask, altered video positions and
+dropped decode positions. Ruff and full Pyright passed on both builds.
+
+With `verify.qwen_vl_batch(config)` on the pinned Qwen2.5-VL-72B config,
+row zero received images at [1,16) and [18,33). Row one received an
+image at [25,33). Both videos occupied [35,53). For 0.5 and 1.0 seconds
+per grid the observed time coordinates were [15,16,17] and [7,9].
+Both parents continued at [20,12]. The BF16 meta logits went from
+[2,55,152064] to [2,1,152064]. All 80 layers used 36,044,800 then
+36,700,160 KV bytes in total, including padding.
+
+With `seconds_per_grid=(1.25, 0.5)` the first conflict on 5.26.0
+is row zero, column 53, time axis, expected 21 and observed 18.
+The tested 5.28.0.dev0 checkout continued at [23,12]. The verifier
+leaves upstream positions unchanged. This is a fixed synthetic
+parent probe with eager text attention and one forced continuation.
+No pixel preprocessing, sampling, numeric logits or strict status change.

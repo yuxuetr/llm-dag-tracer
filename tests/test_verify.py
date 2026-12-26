@@ -5110,6 +5110,123 @@ def test_omni_image_requires_declared_children(field):
     verify.qwen_vl_forward(raw, height=112, width=112)
 
 
+def test_qwen_vl_batched_media():
+  from test_upstream import public_config
+
+  result = verify.qwen_vl_batch(public_config("qwen2-5-vl-72b"))
+  assert result["image_spans"] == [[0, 1, 16], [0, 18, 33], [1, 25, 33]]
+  assert result["video_spans"] == [[0, 35, 53], [1, 35, 53]]
+  assert result["video_positions"] == [[15, 16, 17], [7, 9]]
+  assert result["next_positions"] == [20, 12]
+  assert result["logits"] == [[2, 55, 152064], [2, 1, 152064]]
+  assert result["cache_bytes"] == [2 * length * 327680 for length in (55, 56)]
+
+
+def test_qwen_vl_batched_video_time_dominates_space():
+  import transformers
+  from test_upstream import public_config
+
+  raw = public_config("qwen2-5-vl-72b")
+  if transformers.__version__ == "5.26.0":
+    with pytest.raises(ValueError, match="positions.*row 0.*21.*18"):
+      verify.qwen_vl_batch(raw, seconds_per_grid=(1.25, 0.5))
+  else:
+    result = verify.qwen_vl_batch(raw, seconds_per_grid=(1.25, 0.5))
+    assert result["video_positions"] == [[15, 17, 20], [7, 8]]
+    assert result["next_positions"] == [23, 12]
+
+
+@pytest.mark.parametrize("seconds", [(0.0, 1), (True, 1), (1, float("nan")), (1, 1e8)])
+def test_qwen_vl_batch_rejects_invalid_time(seconds):
+  from test_upstream import public_config
+
+  with pytest.raises(ValueError, match="time|context"):
+    verify.qwen_vl_batch(public_config("qwen2-5-vl-72b"), seconds_per_grid=seconds)
+
+
+@pytest.mark.parametrize("change", ["windows", "frames", "restore", "text"])
+def test_qwen_vl_batch_rejects_mixed_windows(monkeypatch, change):
+  from typing import Any
+
+  from test_upstream import public_config
+  from transformers.models.qwen2_5_vl import modeling_qwen2_5_vl as vl
+
+  if change == "text":
+    parent = vl.Qwen2_5_VLForConditionalGeneration
+    prepare = parent._prepare_position_ids_for_generation
+
+    def shifted(self, *args, **kwargs):
+      pos = prepare(self, *args, **kwargs)
+      pos[0, 1, 24] += 1
+      return pos
+
+    monkeypatch.setattr(parent, "_prepare_position_ids_for_generation", shifted)
+  elif change == "restore":
+    tower = vl.Qwen2_5_VisionTransformerPretrainedModel
+    forward = tower.forward
+
+    def swapped(self, *args, **kwargs):
+      result: Any = forward(self, *args, **kwargs)
+      result.pooler_output = result.pooler_output.flip(0)
+      return result
+
+    monkeypatch.setattr(tower, "forward", swapped)
+  else:
+    name = "get_vision_window_index" if change == "windows" else "get_vision_attention_seqlens"
+    original = getattr(vl, name)
+
+    def altered(grid, *args, **kwargs):
+      indices, lengths = original(grid, *args, **kwargs)
+      if grid[0, 0] > 1:
+        if change == "windows":
+          return indices.flip(0), lengths
+        indices[1] -= 4
+      return indices, lengths
+
+    monkeypatch.setattr(vl, name, altered)
+  with pytest.raises(ValueError, match="window|owner|position"):
+    verify.qwen_vl_batch(public_config("qwen2-5-vl-72b"))
+
+
+@pytest.mark.parametrize("change", ["image", "video", "mask", "timing", "features", "decode"])
+def test_qwen_vl_batch_rejects_wrong_owner(monkeypatch, change):
+  from typing import Any
+
+  import torch
+  from test_upstream import public_config
+  from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLModel as Model
+
+  name = {
+    "image": "get_image_features",
+    "video": "get_video_features",
+    "features": "get_image_features",
+    "mask": "get_placeholder_mask",
+    "timing": "get_rope_index",
+    "decode": "forward",
+  }[change]
+  original = getattr(Model, name)
+
+  def altered(self, *args, **kwargs):
+    if change == "decode" and kwargs.get("cache") is not None:
+      kwargs["position_ids"] = None
+    result: Any = original(self, *args, **kwargs)
+    if change == "mask":
+      return result[0], result[1].roll(1, 1)
+    if change == "timing":
+      result[0][0, 0, 41:47] += 1
+    if change in ("image", "video", "features"):
+      first, second, *rest = result.pooler_output
+      assert first.shape == second.shape
+      result.pooler_output = (
+        (torch.empty_like(first), second, *rest) if change == "features" else (second, first, *rest)
+      )
+    return result
+
+  monkeypatch.setattr(Model, name, altered)
+  with pytest.raises(ValueError, match="owner|position|mask|decoder"):
+    verify.qwen_vl_batch(public_config("qwen2-5-vl-72b"))
+
+
 @pytest.mark.parametrize("change", ["features", "mask"])
 def test_omni_image_rejects_unrelated_features(monkeypatch, change):
   from typing import Any

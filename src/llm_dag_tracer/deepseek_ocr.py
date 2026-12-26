@@ -398,6 +398,45 @@ def _check_attention(paths: _Paths, layer: int, length: int, offset: int) -> Non
   scores = operand(scaled, "aten.matmul.default")
   keys = operand(scores, "aten.transpose.int", 1, arg_1="2", arg_2="3")
   query = operand(scores, "aten.add.Tensor")
+  key = source(source(keys), 1)
+  if not all(paths.unit_add(n) for n in (masked, query, key)):
+    raise ValueError(f"{error}, disabled mask or rotation")
+
+  def positions(node, axes, start, count):
+    for axis in reversed(axes):
+      node = paths.unary(node, "unsqueeze.default", axis)
+    base = paths.unary(node, "add.Tensor", start)
+    if base.op != "aten.arange.default" or base.attrs.get("arg_0") != str(count):
+      raise ValueError(base.id)
+
+  # A correct KV extent does not prove that the next query sees the right prefix.
+  try:
+    bounds = paths.unary(source(mask), "expand.default", [1, -1, length, length + offset])
+    if bounds.op != "aten.le.Tensor" or source(mask, 1).op != "aten.zeros.default":
+      raise ValueError(bounds.id)
+    positions(source(bounds), (0, 1, 2), 0, length + offset)
+    positions(source(bounds, 1), (0, 1, 3), offset, length)
+    table = None
+    for rotated in (query, key):
+      for port, fn in enumerate(("cos", "sin")):
+        product = operand(rotated, "aten.mul.Tensor", port)
+        cast = paths.unary(source(product, 1), "unsqueeze.default", 1)
+        scale = paths.unary(cast, "to.dtype", "bfloat16")
+        phase = paths.unary(paths.unary(scale, "mul.Tensor", 1.0), fn + ".default")
+        if table is not None and table is not phase:
+          raise ValueError(phase.id)
+        table = phase
+    if table is None or table.op != "aten.cat.default" or table.attrs != {"arg_1": "-1"}:
+      raise ValueError("missing phase table")
+    angles = operand(table, "aten.mul.Tensor")
+    if (
+      source(table, 1) is not angles
+      or source(angles, 1) is not paths.by_weight["model.rotary_emb.inv_freq"]
+    ):
+      raise ValueError("wrong frequency source")
+    positions(paths.unary(source(angles), "to.dtype", "float32"), (0, 2), offset, length)
+  except (KeyError, IndexError, ValueError) as exc:
+    raise ValueError(f"{error}, inconsistent cache positions") from exc
   projections = {paths.by_weight[prefix + role + "_proj.weight"].id for role in "qkv"}
   if mask.outputs[0].shape != [1, 1, length, offset + length] or paths.ancestors(
     query, projections
@@ -567,9 +606,16 @@ class ParentReplay(DecoderReplay):
         raise ValueError(f"incorrect pixel source for {name}")
     self.check_boundary(graph)
 
-  def check_boundary(self, graph: GraphIR) -> None:
-    """Check the local parent outputs and each cache owner in prefill and decode."""
+  def check_boundary(self, graph: GraphIR, *, previous: GraphIR | None = None) -> None:
+    """Validate one parent call and optionally its handoff from the preceding call."""
     offset, length = graph.trace.cache_len, graph.trace.seq_len
+    if previous is not None:
+      if not offset or previous.trace.cache_len + previous.trace.seq_len != offset:
+        raise ValueError("nonconsecutive parent cache continuation")
+      if previous.trace.mode == "prefill":
+        self.check_prompt(previous)
+      else:
+        self.check_boundary(previous)
     if (
       graph.model != self.metadata
       or graph.model.component != "model"
@@ -595,6 +641,21 @@ class ParentReplay(DecoderReplay):
     ):
       raise ValueError("invalid parent parameter scope")
     depth = self.config.num_hidden_layers
+    cache = stats.kv_cache
+    # Each original layer appends ten BF16 heads of width 128 for both K and V.
+    rate = 2 * 10 * 128
+    if offset:
+      if (
+        cache is None
+        or cache.cache_kind != "standard_kv"
+        or cache.fixed_state_bytes != 0
+        or cache.per_layer_elems_per_token != [rate] * depth
+        or cache.total_elems_per_token != depth * rate
+        or cache.total_bytes_per_token != 2 * depth * rate
+      ):
+        raise ValueError("invalid parent cache summary")
+    elif cache is not None:
+      raise ValueError("unexpected prefill cache summary")
     if len(graph.outputs) != 1 + 2 * depth or len(graph.inputs) != (
       1 + 2 * depth if offset else 2 + int(self.vision.grid != (1, 1))
     ):
@@ -634,6 +695,10 @@ class ParentReplay(DecoderReplay):
           slot = paths.slot("output", name)
           if (
             output.name != name
+            or slot.outputs != [output]
+            or len(slot.inputs) != 1
+            or slot.inputs[0].shape != output.shape
+            or slot.inputs[0].dtype != output.dtype
             or output.dtype != "bfloat16"
             or output.shape != [1, 10, offset + length, 128]
             or paths.ancestors(slot, projections) & projections
@@ -644,11 +709,15 @@ class ParentReplay(DecoderReplay):
             past = graph.inputs[index]
             label = f"past_{role}_{i}"
             history = paths.source(paths.source(slot))
+            placeholder = paths.slot("input", label)
             if (
               past.name != label
+              or placeholder.outputs != [past]
               or past.shape != [1, 10, offset, 128]
               or past.dtype != "bfloat16"
-              or paths.source(history, 1) is not paths.slot("input", label)
+              or history.op != "aten.cat.default"
+              or history.attrs != {"arg_1": "-2"}
+              or paths.source(history, 1) is not placeholder
             ):
               raise ValueError(f"incorrect cache input {label}")
         _check_attention(paths, i, length, offset)

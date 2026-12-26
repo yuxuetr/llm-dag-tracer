@@ -246,6 +246,115 @@ def check_fusion(
         raise ValueError(f"invalid SAM attention at block {i}")
       previous = attn
 
+  def check_clip(clip: OpNode, sam: OpNode, batch: int, length: int, root: str) -> None:
+    """Walk both residuals back to the same compressed SAM view that bypasses CLIP."""
+    prefix = root + "vision_model."
+    src = paths.source
+    shape = [batch, length, 1024]
+
+    def affine(node: OpNode, name: str, width: int = 1024, out: int = 1024) -> OpNode:
+      norm = name.endswith(("layer_norm1", "layer_norm2", "pre_layrnorm"))
+      op = "aten.layer_norm.default" if norm else "aten.linear.default"
+      attrs = {"arg_1": "[1024]", "arg_4": "1e-05", "arg_5": "False"} if norm else {}
+      if (
+        node.op != op
+        or node.attrs != attrs
+        or len(node.inputs) != 3
+        or node.inputs[0].shape != [batch, length, width]
+        or [t.shape for t in node.outputs] != [[batch, length, out]]
+        or not parameter(node.inputs[1], name + ".weight", [out] if norm else [out, width])
+        or not parameter(node.inputs[2], name + ".bias", [out])
+      ):
+        raise ValueError(f"incorrect CLIP projection or norm at {name}")
+      return src(node)
+
+    x = src(clip)
+    for i in reversed(range(24)):
+      owner = prefix + f"layers.{i}."
+      skip = src(x)
+      if not paths.unit_add(x) or not paths.unit_add(skip):
+        raise ValueError(f"incorrect CLIP residual at {i}")
+      product = affine(src(x, 1), owner + "mlp.fc2", 4096)
+      up = src(product)
+      scaled = paths.unary(src(product, 1), "sigmoid.default")
+      if (
+        product.op != "aten.mul.Tensor"
+        or paths.unary(scaled, "mul.Tensor", 1.702) is not up
+        or affine(affine(up, owner + "mlp.fc1", out=4096), owner + "layer_norm2") is not skip
+      ):
+        raise ValueError(f"incorrect CLIP QuickGELU path at {i}")
+      flat = affine(src(skip, 1), owner + "out_proj")
+      attn = paths.unary(paths.unary(flat, "reshape.default", shape), "transpose.int", 1, 2)
+      split = src(attn)
+      head = [batch, 16, length, 64]
+      if (
+        attn.op != "aten.scaled_dot_product_attention.default"
+        or attn.attrs
+        or [t.shape for t in attn.inputs] != [head] * 3
+        or [t.shape for t in attn.outputs] != [head]
+        or any(t.dtype != "bfloat16" for t in attn.inputs + attn.outputs)
+        or [t.source_output_index for t in attn.inputs] != [0, 1, 2]
+        or src(attn, 1) is not split
+        or src(attn, 2) is not split
+      ):
+        raise ValueError(f"incorrect CLIP attention at {i}")
+      permuted = paths.unary(split, "unbind.int")
+      heads = paths.unary(permuted, "permute.default", [2, 0, 3, 1, 4])
+      packed = paths.unary(heads, "reshape.default", [batch, length, 3, 16, 64])
+      norm = affine(packed, owner + "qkv_proj", out=3072)
+      x = src(skip)
+      if affine(norm, owner + "layer_norm1") is not x:
+        raise ValueError(f"incorrect CLIP attention input at {i}")
+
+    embedded = affine(x, prefix + "pre_layrnorm")
+    tokens = src(embedded)
+    cls = src(tokens)
+    if (
+      not paths.unit_add(embedded)
+      or tokens.op != "aten.cat.default"
+      or tokens.attrs != {"arg_1": "1"}
+      or len(tokens.inputs) != 2
+      or src(tokens, 1) is not sam
+      or cls.op != "aten.expand.default"
+      or cls.attrs != {"arg_1": str([batch, 1, -1])}
+      or not parameter(cls.inputs[0], prefix + "embeddings.class_embedding", [1024])
+    ):
+      raise ValueError("CLIP must receive CLS followed by the same SAM features")
+
+    # Only patch positions are resized. The class position must retain its original row.
+    pos = src(embedded, 1)
+    table = paths.unary(src(pos), "slice.Tensor", 1, 0, 1)
+    grid = paths.unary(src(pos, 1), "flatten.using_ints", 1, 2)
+    side = math.isqrt(length - 1)
+    if side != 16:
+      grid = paths.unary(grid, "to.dtype", "bfloat16")
+      grid = paths.unary(grid, "permute.default", [0, 2, 3, 1])
+      grid = paths.unary(grid, "_upsample_bicubic2d_aa.vec", [side, side], False)
+      grid = paths.unary(grid, "to.dtype", "float32")
+      grid = paths.unary(grid, "permute.default", [0, 3, 1, 2])
+    patches = paths.unary(grid, "reshape.default", [1, 16, 16, 1024])
+    ids = table.inputs[1]
+    buffer = weights.get(ids.weight_id) if ids.weight_id is not None else None
+    if (
+      pos.op != "aten.cat.default"
+      or pos.attrs != {"arg_1": "1"}
+      or len(pos.inputs) != 2
+      or paths.unary(patches, "slice.Tensor", 1, 1, 2**63 - 1) is not table
+      or table.op != "aten.embedding.default"
+      or len(table.inputs) != 2
+      or not parameter(
+        table.inputs[0], prefix + "embeddings.position_embedding.weight", [257, 1024]
+      )
+      or buffer is None
+      or buffer.kind != "buffer"
+      or ids.role != "buffer"
+      or not (ids.name == buffer.fqn == prefix + "embeddings.position_ids")
+      or not (ids.shape == buffer.shape == [1, 257] and ids.dtype == buffer.dtype == "int64")
+      or ids.source_node_id is not None
+      or ids.source_output_index is not None
+    ):
+      raise ValueError("incorrect CLIP position table")
+
   result = []
   projections = []
   for projection in graph.nodes:
@@ -289,9 +398,10 @@ def check_fusion(
       check_sam(flat, batch, side, prefix.removesuffix("projector"))
     except (KeyError, IndexError, ValueError) as exc:
       raise ValueError(f"invalid SAM pixel or attention path: {exc}") from exc
-    seen = paths.ancestors(clip, {sam.id})
-    if sam.id not in seen or sum("scaled_dot_product_attention" in nodes[k].op for k in seen) != 24:
-      raise ValueError("CLIP must receive the same SAM features")
+    try:
+      check_clip(clip, sam, batch, tokens + 1, prefix.removesuffix("projector"))
+    except (KeyError, IndexError, ValueError) as exc:
+      raise ValueError(f"invalid CLIP path: {exc}") from exc
     result.append(tokens)
     projections.append(projection)
   if not result:

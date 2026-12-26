@@ -618,13 +618,20 @@ view from its stride-16 pixel projection through 12 attention blocks
 and both stride-2 downsamplers. It distinguishes 14 × 14 windows from
 global attention at blocks 2, 5, 8 and 11. See the [image layouts](calibration/verification.md#t316-results)
 for how row markers and the final separator affect context length.
-The [fusion check](calibration/verification.md#t482-results) follows
-CLIP after removing CLS, SAM patch order, projector parameters and the
-crop rows into the prompt. Eager prefill with concrete IDs requires
+The [fusion check](calibration/verification.md#t503-results) follows
+the class token, position grid, all 24 CLIP blocks, CLS removal, SAM
+patch order, projector parameters and crop rows into the prompt.
+Eager prefill with concrete IDs requires
 placeholder 128815 at every image position and nowhere else. Meta
 traces check the span and its producers without observing ID values.
 The 2,048-pixel SVG example disables cropping. Tiled SVG inputs only
 exercise the separate default inference path.
+
+`ParentReplay.check_boundary(decode, previous=prefill)` checks the
+handoff between consecutive graphs. It verifies all 24 cache ports,
+the BF16 storage rate, causal mask bounds and rotary positions. The
+previous graph may also be a decode. This compares graph structure
+and tensor descriptors. No cache values or generated tokens are read.
 
 To replay [xLSTM-7b](calibration/verification.md#t319-results), use the
 native Transformers implementation with the development dependencies

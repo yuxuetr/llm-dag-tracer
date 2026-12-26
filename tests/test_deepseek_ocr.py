@@ -197,6 +197,7 @@ def test_vision_path(pair, grid):
   assert sum(p.numel() for p in tower.parameters()) == 401_372_160
   assert check_fusion(graph) == ([100, 256] if grid != (1, 1) else [n * n])
   check_sam_mutations(graph, len(inputs))
+  check_clip_mutations(graph, len(inputs))
   # Reverse only the two equal-width edges at the projection input.
   cat = next(
     node
@@ -257,6 +258,76 @@ def check_sam_mutations(graph, views):
   with pytest.raises(ValueError, match="SAM"):
     check_fusion(graph)
   graph.edges.append(edge)
+  check_fusion(graph)
+
+
+def check_clip_mutations(graph, views):
+  layers = [
+    n
+    for n in graph.nodes
+    if n.namespace.startswith("vision_model/layers.") and "scaled_dot_product" in n.op
+  ]
+  assert len(layers) == 24 * views
+  for node in layers:
+    k, v = sorted(
+      (e for e in graph.edges if e.dst_node == node.id and e.dst_port in (1, 2)),
+      key=lambda e: e.dst_port,
+    )
+    k.dst_port, v.dst_port = 2, 1
+    node.inputs[1], node.inputs[2] = node.inputs[2], node.inputs[1]
+    with pytest.raises(ValueError, match="CLIP"):
+      check_fusion(graph)
+    k.dst_port, v.dst_port = 1, 2
+    node.inputs[1], node.inputs[2] = node.inputs[2], node.inputs[1]
+  for node, field, value in (
+    (layers[-1], "scale", "0"),
+    (
+      next(
+        n
+        for n in graph.nodes
+        if n.namespace == "vision_model/layers.0" and n.op == "aten.add.Tensor"
+      ),
+      "alpha",
+      "0",
+    ),
+    (next(n for n in graph.nodes if n.attrs.get("arg_1") == "1.702"), "arg_1", "1"),
+    (
+      next(n for n in graph.nodes if n.namespace == "vision_model/layers.23/layer_norm2"),
+      "arg_4",
+      "0",
+    ),
+  ):
+    old = node.attrs.copy()
+    node.attrs[field] = value
+    with pytest.raises(ValueError, match="CLIP"):
+      check_fusion(graph)
+    node.attrs = old
+  cls = next(t for node in graph.nodes for t in node.inputs if t.name.endswith("class_embedding"))
+  weight = cls.weight_id
+  cls.weight_id = None
+  with pytest.raises(ValueError, match="CLIP"):
+    check_fusion(graph)
+  cls.weight_id = weight
+  for node in graph.nodes:
+    if node.namespace != "vision_model":
+      continue
+    if node.op == "aten.add.Tensor":
+      pos = next(e for e in graph.edges if e.dst_node == node.id and e.dst_port == 1)
+      graph.edges.remove(pos)
+      with pytest.raises(ValueError, match="CLIP"):
+        check_fusion(graph)
+      graph.edges.append(pos)
+    elif node.op == "aten._upsample_bicubic2d_aa.vec":
+      node.attrs["arg_2"] = "True"
+      with pytest.raises(ValueError, match="CLIP"):
+        check_fusion(graph)
+      node.attrs["arg_2"] = "False"
+  ids = next(t for node in graph.nodes for t in node.inputs if t.name.endswith("position_ids"))
+  old_id = ids.weight_id
+  ids.weight_id = None
+  with pytest.raises(ValueError, match="CLIP"):
+    check_fusion(graph)
+  ids.weight_id = old_id
   check_fusion(graph)
 
 
@@ -685,6 +756,46 @@ def test_parent_cache_boundaries(pair):
       model(ids, *invalid)
 
 
+def test_parent_generation_handoff(pair):
+  model = parent(pair)
+  prompt = model.trace()
+  start = prompt.trace.seq_len
+  first = model.trace(cache_len=start)
+  second = model.trace(cache_len=start + 1)
+  model.check_boundary(first, previous=prompt)
+  model.check_boundary(second, previous=first)
+  for graph in (prompt, first, second):
+    origins = [n for n in graph.nodes if n.namespace == "model" and n.op == "aten.add.Tensor"]
+    assert len(origins) == 3
+    for origin in origins:
+      saved = origin.attrs["arg_1"]
+      origin.attrs["arg_1"] = str(int(saved) + 1)
+      with pytest.raises(ValueError, match="position"):
+        model.check_boundary(graph)
+      origin.attrs["arg_1"] = saved
+    additions = [
+      n
+      for n in graph.nodes
+      if n.namespace == "model/layers.11/self_attn" and n.op == "aten.add.Tensor"
+    ]
+    assert len(additions) == 3
+    for addition in additions:
+      addition.attrs["alpha"] = "0"
+      with pytest.raises(ValueError, match="attention"):
+        model.check_boundary(graph)
+      del addition.attrs["alpha"]
+    model.check_boundary(graph)
+  for previous in (prompt, second):
+    with pytest.raises(ValueError, match="continuation"):
+      model.check_boundary(second, previous=previous)
+  with pytest.raises(ValueError, match="continuation"):
+    model.check_boundary(prompt, previous=first)
+  slot = next(n for n in first.nodes if n.label == "present_value_11")
+  slot.outputs[0] = slot.outputs[0].model_copy(update={"name": "present_key_11"})
+  with pytest.raises(ValueError, match="cache"):
+    model.check_boundary(second, previous=first)
+
+
 def test_cached_step_after_13(pair):
   model = parent(pair)
   graph = model.trace(cache_len=13)
@@ -709,6 +820,20 @@ def test_cached_step_after_13(pair):
   assert cache is not None and cache.cache_kind == "standard_kv"
   assert cache.per_layer_elems_per_token == [2 * 10 * 128] * 12
   assert cache.total_bytes_per_token == 12 * 2 * 10 * 128 * 2 == 61_440
+  for field, bad in (
+    ("cache_kind", "linear_state"),
+    ("fixed_state_bytes", 123),
+    ("per_layer_elems_per_token", [2560] * 10 + [0, 5120]),
+    ("total_elems_per_token", 0),
+    ("total_bytes_per_token", 1),
+  ):
+    graph.summary.kv_cache = cache.model_copy(update={field: bad})
+    with pytest.raises(ValueError, match="cache summary"):
+      model.check_boundary(graph)
+  graph.summary.kv_cache = None
+  with pytest.raises(ValueError, match="cache summary"):
+    model.check_boundary(graph)
+  graph.summary.kv_cache = cache
   for i in range(12):
     for offset, kind in enumerate(["key", "value"]):
       j = 1 + 2 * i + offset

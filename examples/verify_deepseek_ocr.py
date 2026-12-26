@@ -21,6 +21,7 @@ def replay(pin: dict, root: Path, out: Path, tracer: str) -> dict:
     raise ValueError(f"{repo} inventory mismatch: {report['issues']}")
   prefill = model.trace()
   decode = model.trace(cache_len=prefill.trace.seq_len)
+  model.check_boundary(decode, previous=prefill)
   cache = decode.summary.kv_cache
   if (
     cache is None
@@ -28,8 +29,6 @@ def replay(pin: dict, root: Path, out: Path, tracer: str) -> dict:
     or cache.total_bytes_per_token != 12 * 2 * 10 * 128 * 2
   ):
     raise ValueError(f"{repo} wrong decode cache size")
-  if [t.shape for t in prefill.outputs[1:]] != [t.shape for t in decode.inputs[1:]]:
-    raise ValueError(f"{repo} prefill and decode caches disagree")
   paths = []
   for graph in (prefill, decode):
     n = graph.trace.seq_len

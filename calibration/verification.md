@@ -12218,3 +12218,64 @@ the failure requires custom code. At 5.28.0.dev0 the unrecognized
 vision subconfig blocks loading. The local controls preserve the
 1,024-pixel declaration, the 2,048-pixel SVG recipe and the 640-pixel
 tiles. No SAM numerical parity or original parent support is inferred.
+
+### T503 design
+
+At `55583d4` both T482 parents still pass after a coordinated K/V
+swap in CLIP layer 23 or after setting the final CLIP attention
+scale to zero. A decode reporting one byte per token, all-zero
+per-layer rates or a fictional fixed state also passes. A shape-only
+handoff in the example does not verify two consecutive decode steps.
+
+Walk back from the live CLS removal through the 24 CLIP blocks to
+the same SAM tokens. Bind the 16-head packed Q/K/V ports and both
+residuals, norms and 4,096-wide QuickGELU branch. Validate the stored
+class token. Require the per-layer BF16 cache rates and actual
+output/input descriptors. Compare a previous prompt or decode with
+the next single-token call, and use the check in the offline example.
+Reject a skipped position, invalid cache summary, wrong last port and
+missing or switched evidence. Preserve the 2,048-square SVG recipe
+and the separate tiled path. This verifies structural continuation,
+not token sampling or SVG rendering.
+
+During T503, advancing just the RoPE offset, the query origin or the
+key origin by one still passed the new cache checks on the two T482
+parents in both modes. Require the actual ranges consumed by rotations
+and the live causal mask to agree with the cache extent, including
+the second decode. Reject a disabled mask or rotation coefficient.
+
+A follow-up control removed just the position input edge at the
+CLIP embedding sum. Both parents accepted the missing branch.
+Trace the class and grid slices back to the same 257-row table,
+verify its ID buffer and require [the author's resize order](#t316-results)
+on the 10 × 10 and 32 × 32 grids. Preserve the unresized 16 × 16 case.
+
+### T503 results
+
+Both installations first failed eight cases, then two additional
+position controls. All 284 tests across the four suites from T499–T503
+passed. Removing the position input failed four new cases before the
+final CLIP check. All 83 OCR/SVG tests then passed again on both
+installations, with Ruff and full Pyright clean. The native example
+reproduced both T482 evidence documents, summaries and decode graphs
+byte for byte. Only source locations changed in the prefill graphs.
+
+* Across six views per build, 144 equal-shape CLIP K/V swaps failed.
+  The original 16 × 16 position grid stays intact on the 1,024-pixel
+  canvas. Only the patch positions resize to 32 × 32 for the SVG
+  recipe and 10 × 10 for tiles. A missing class token, lost position
+  input, invalid ID buffer or edited resize setting fails separately.
+* The 277- and 1,061-token prompts each continued for two steps.
+  Each step added 61,440 BF16 cache bytes across 24 ports. Offset,
+  rotation, mask, count and slot edits failed independently. Six more
+  tiled probes per build at 1 × 2, 4 × 2 and 3 × 3 carried 493, 1,093
+  and 1,203 image slots, four text positions and two continuations.
+  These include separate SVG controls outside the published recipe.
+* Repeated the [direct checks](#t340-results) after verifying cached
+  revisions and digests. All 24 original requests stopped at the same
+  boundaries. Both strict batches on each installation exited 1 as
+  expected. The 69 passing reports were byte-identical to T497 and
+  all 468 cache edits failed per installation. Results stayed at 15
+  of 19 plus 54 of 56 public releases. The access-restricted Llama pin
+  remains separate. No model payloads or remote code were used. The
+  full release suites and wider compatibility run remain for T513.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **26/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2639,9 +2639,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P262 — Qualify generative operator checks
 
-**Progress** — **0/1 engine tasks complete** (T513). **P0**
+**Progress** — **1/1 engine tasks complete** (T513). **P0**
 
-- [ ] **T513** *(TODO)* T512. Repeat both offline suites, mutation checks, report replay and protocol compatibility.
+- [x] **T513** *(DONE)* T512. Repeat both offline suites, mutation checks, report replay and protocol compatibility. — Each build passed 1,927 default and 59 optional cases and reproduced 101 reports. Readers agreed. Strict public coverage remains 69/75. [T513](calibration/verification.md#t513-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

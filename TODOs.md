@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **6/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **7/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2519,9 +2519,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P242 — Verify Qwen3-Next routing
 
-**Progress** — **0/1 engine tasks complete** (T493). **P0**
+**Progress** — **1/1 engine tasks complete** (T493). **P0**
 
-- [ ] **T493** *(TODO)* T492. Check expert weighting, shared gate and residual aggregation.
+- [x] **T493** *(DONE)* T492. Check expert weighting, shared gate and residual aggregation. — Both builds passed 61 tests, checked 48 Qwen3-Next layers and rejected 58 edits on the two gated releases. [T493](calibration/verification.md#t493-results).
 
 ## P243 — Verify DeepSeek V3.2 routing
 

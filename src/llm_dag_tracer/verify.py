@@ -4152,7 +4152,11 @@ def _expert_layout(
 def phimoe_inventory(model) -> dict[str, list]:
   """Map a full built-in meta model to Microsoft's storage names, preserving task identity."""
   from transformers import PhimoeForCausalLM
-  from transformers.models.phimoe.modeling_phimoe import PhimoeDecoderLayer, PhimoeTopKRouter
+  from transformers.models.phimoe.modeling_phimoe import (
+    PhimoeAttention,
+    PhimoeDecoderLayer,
+    PhimoeTopKRouter,
+  )
 
   if type(model) is not PhimoeForCausalLM:
     raise ValueError("expected PhimoeForCausalLM")
@@ -4168,6 +4172,19 @@ def phimoe_inventory(model) -> dict[str, list]:
     raise ValueError(f"expected {declared} in auto_map")
   if len(model.model.layers) != cfg.num_hidden_layers:
     raise ValueError("expected full Phi MoE depth")
+  h, heads, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
+  if any(type(x) is not int or x <= 0 for x in (h, heads, kv)) or heads % kv or h % heads:
+    raise ValueError("invalid Phi MoE cache head grouping")
+  dim = h // heads
+  # The cache stores K/V before query-group expansion. Compare all four affine maps.
+  shapes: dict[str, tuple[int, ...]] = {
+    "q_proj.weight": (h, h),
+    "k_proj.weight": (kv * dim, h),
+    "v_proj.weight": (kv * dim, h),
+    "o_proj.weight": (h, h),
+  }
+  if cfg.attention_bias:
+    shapes.update({name.replace("weight", "bias"): (size[0],) for name, size in shapes.items()})
   for i, layer in enumerate(model.model.layers):
     if type(layer) is not PhimoeDecoderLayer:
       raise ValueError(f"model.layers.{i} must be a PhimoeDecoderLayer")
@@ -4187,8 +4204,17 @@ def phimoe_inventory(model) -> dict[str, list]:
       raise ValueError(f"model.layers.{i}.mlp.router requires top-2 routing")
     if router.router_jitter_noise != cfg.router_jitter_noise:
       raise ValueError(f"model.layers.{i}.mlp.router jitter differs from config")
-    if layer.self_attn.layer_idx != i:
-      raise ValueError(f"model.layers.{i}.self_attn cache index mismatch")
+    attn = layer.self_attn
+    if (
+      type(attn) is not PhimoeAttention
+      or attn.layer_idx != i
+      or not attn.is_causal
+      or attn.head_dim != dim
+      or attn.num_key_value_groups != heads // kv
+      or attn.scaling != dim**-0.5
+      or {key: tuple(p.shape) for key, p in attn.named_parameters()} != shapes
+    ):
+      raise ValueError(f"model.layers.{i}.self_attn cache owner or projection layout mismatch")
   tensors = _unpack_experts(model, cfg.num_local_experts, cfg.intermediate_size, ("w1", "w3", "w2"))
   return {
     key.replace(".mlp.", ".block_sparse_moe.").replace(".router.weight", ".gate.weight"): value

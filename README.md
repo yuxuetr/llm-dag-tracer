@@ -562,8 +562,10 @@ Omit both flags to audit original coverage without a graph archive.
 
 For [Phi-3.5-MoE](calibration/verification.md#p97-phi-35-moe),
 `llm_dag_tracer.verify.phimoe_inventory(model)` reverses the built-in
-expert packing for comparison against the original 17 shards. The
-command also writes `phi-3.5-moe-instruct.inventory.json`. It keeps
+expert packing for comparison against the original 17 shards. It
+checks cache ownership, grouped heads, scaling and the four attention
+projections at all 32 layers. The command also writes
+`phi-3.5-moe-instruct.inventory.json`. It keeps
 Microsoft's declared class and the built-in class separate. A complete
 storage match alone cannot establish equivalent model behavior.
 The [LongRoPE check](calibration/verification.md#t314-results) is limited
@@ -571,6 +573,18 @@ to contiguous positions. The summary records the built-in control's
 own config hash, prefill and direct decode observations at length 4,097.
 Generation rebuilds the cache at that transition. The original release
 remains outside the strict passing set.
+
+To compare [OpenELM-270M layer layouts](calibration/verification.md#t481-results),
+run the full decoder and the three folded attention profiles offline.
+
+```sh
+HF_HUB_OFFLINE=1 python examples/verify_openelm.py out/openelm --tracer "$tracer"
+```
+
+The replay checks the Q/K/V splits, rotary buffers and gate/up widths
+against each layer's own dimensions. The summary retains the 16 KV
+costs individually. Varying head counts and intermediate widths remain
+unset in the scalar Model Evidence fields.
 
 To compare the full [DeepSeek-OCR and Unlimited-SVG inventories](calibration/verification.md#t317-results),
 run the following with a new output directory.
@@ -600,7 +614,9 @@ HF_HUB_OFFLINE=1 python examples/verify_xlstm.py out/xlstm --tracer "$tracer"
 
 `summary.json` records the requested Triton kernels, the native
 alternatives, the six-shard inventory and a synthetic CPU comparison
-at 63, 64 and 65 tokens. The two graphs and `model.evidence.json`
+at 63–65 and 127–129 tokens. The comparison checks the bound inference
+functions and chunk size before measuring numerical differences.
+The two graphs and `model.evidence.json`
 identify the local native control. Its 32 recurrent blocks require
 134,480,896 fixed state bytes per sequence with no token-growing KV
 storage. The [native graph checks](calibration/verification.md#t462-results)

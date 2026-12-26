@@ -316,6 +316,49 @@ def test_mutations(graphs):
     check_graph(edited)
 
 
+def test_layer_layouts_reject_coordinated_split_edits(graphs):
+  for original in graphs:
+    graph = original.model_copy(deep=True)
+    folded = graph.layer_folding.folded
+    nodes = {node.id: node for node in graph.nodes}
+    for node in graph.nodes:
+      if node.op not in ("aten.split_with_sizes.default", "aten.chunk.default"):
+        continue
+      layer = int(node.namespace.split("layers.")[1].split("/")[0])
+      index = graph.layer_folding.mappings[layer].original_layer_indices[0]
+      n = graph.trace.seq_len
+      if node.op == "aten.chunk.default":
+        expected = [[1, n, FFN[index]]] * 2
+      else:
+        expected = [[1, group * KV[index], n, 64] for group in (4, 1, 1)]
+      assert [out.shape for out in node.outputs] == expected
+      for port, out in enumerate(node.outputs):
+        edges = [e for e in graph.edges if e.src_node == node.id and e.src_port == port]
+        assert edges
+        # Preserve element count and agreement at both ends of every edge.
+        wrong = [1, n, math.prod(out.shape) // n, 1]
+        for shape in (wrong, expected[port]):
+          out.shape = shape
+          for edge in edges:
+            edge.shape = shape
+            nodes[edge.dst_node].inputs[edge.dst_port].shape = shape
+          if shape == wrong:
+            with pytest.raises(ValueError, match=rf"layer {layer}\b"):
+              check_graph(graph, attention_only=folded)
+    check_graph(graph, attention_only=folded)
+
+
+def test_rotary_table_requires_its_layer_buffer(graphs):
+  for original in graphs:
+    graph = original.model_copy(deep=True)
+    tables = [node for node in graph.nodes if node.op == "aten.outer.default"]
+    first, last = tables[0].inputs[1], tables[-1].inputs[1]
+    for replacement in (first.weight_id, None):
+      last.weight_id = replacement
+      with pytest.raises(ValueError, match="rotary"):
+        check_graph(graph, attention_only=graph.layer_folding.folded)
+
+
 def test_rotary_edges(graphs):
   for graph in graphs:
     for fault in ("swap", "missing", "rotated_cache", "offset", "value_port", "wrong_half"):

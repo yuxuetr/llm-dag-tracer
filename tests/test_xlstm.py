@@ -367,10 +367,24 @@ def test_native_recurrence_follows_each_token(native, mode):
 
 def test_native_states_across_boundary(native):
   errors = native.compare_steps()
-  assert set(errors) == {63, 64, 65}
+  assert set(errors) == {63, 64, 65, 127, 128, 129}
   for case in errors.values():
     assert set(case) == {"output", "C", "n", "m"}
     assert max(case.values()) < 1e-6
+
+
+def test_native_steps_require_the_actual_chunk_schedule(native):
+  bound = native.model.backbone.blocks[0].mlstm_layer.mlstm_backend._inference_fn.keywords
+  bound["chunk_size"] = 32
+  with pytest.raises(ValueError, match="block 0"):
+    native.compare_steps()
+  del bound["chunk_size"]
+  with pytest.raises(ValueError, match="block 0"):
+    native.compare_steps()
+  bound["chunk_size"] = 64
+  native.model.config.chunk_size = 32
+  with pytest.raises(ValueError, match="chunk_size"):
+    native.compare_steps()
 
 
 def test_native_folding_labels(native):
@@ -485,6 +499,8 @@ def test_folded_projections_and_state(native, mode):
     (63, [("sequence", 63)]),
     (64, [("chunkwise", 64)]),
     (65, [("chunkwise", 64), ("sequence", 1)]),
+    (127, [("chunkwise", 64), ("sequence", 63)]),
+    (128, [("chunkwise", 128)]),
     (129, [("chunkwise", 128), ("sequence", 1)]),
   ],
 )

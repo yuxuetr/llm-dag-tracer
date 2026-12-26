@@ -375,9 +375,13 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
   packed = source(transpose)
   if (
     split.attrs != {"arg_1": str(groups), "arg_2": "1"}
+    or [t.shape for t in split.outputs] != [[1, group, n, _HEAD] for group in groups]
+    or any(t.dtype != "float32" for t in split.outputs)
     or transpose.op != "aten.transpose.int"
+    or transpose.outputs[0].shape != [1, sum(groups), n, _HEAD]
     or transpose.attrs != {"arg_1": "1", "arg_2": "2"}
     or packed.op != "aten.view.default"
+    or packed.outputs[0].shape != [1, n, sum(groups), _HEAD]
     or packed.attrs != {"arg_1": str([1, n, -1, _HEAD])}
     or source(packed) is not paths.by_weight[prefix + "qkv_proj.weight"]
     or paths.ports(q, split) != {0}
@@ -421,6 +425,10 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
   )
   if (
     table.inputs[1].name != prefix + "inv_freq"
+    or paths.by_weight.get(prefix + "inv_freq") is not table
+    or table.inputs[1].shape != [_HEAD // 2]
+    or table.inputs[1].dtype != "float32"
+    or table.outputs[0].shape != [n + start, _HEAD // 2]
     or source(table).op != "aten.arange.default"
     or source(table).attrs.get("arg_0") != str(n + start)
   ):
@@ -444,6 +452,7 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
         product.op != "aten.mul.Tensor"
         or phase.op != f"aten.{fn}.default"
         or source(phase).op != "aten.repeat.default"
+        or source(phase).attrs != {"arg_1": "[1, 2]"}
         or source(source(phase)) is not table
       ):
         return False
@@ -549,6 +558,7 @@ def _decoder_path(
     down = weights[prefix + "ffn.proj_2.weight"]
     product = source(down)
     gate, chunk = source(product), source(product, 1)
+    width = down.inputs[1].shape[1]
     if (
       product.op != "aten.mul.Tensor"
       or gate.op != "aten.silu.default"
@@ -557,6 +567,8 @@ def _decoder_path(
       or product.inputs[1].source_output_index != 1
       or chunk.op != "aten.chunk.default"
       or chunk.attrs != {"arg_1": "2", "arg_2": "-1"}
+      or [t.shape for t in chunk.outputs] != [[1, n, width]] * 2
+      or any(t.dtype != "float32" for t in chunk.outputs)
       or source(chunk) is not packed
     ):
       raise ValueError(f"invalid OpenELM decoder gate at layer {i}")

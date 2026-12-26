@@ -11298,3 +11298,71 @@ Only DSpark source line numbers changed among the five batch-one
 graphs. AutoConfig still rejected the original `deepseek_v41` root.
 No serving code, checkpoint values or CUDA kernels were run. Strict
 coverage remains 69/75.
+
+### T481 design
+
+At T480 the built-in PhiMoE inventory still maps all 1,957 tensors
+when the last attention layer expands each KV head twice instead of
+four times. OpenELM decode accepts [99, 99] for the final Q split or
+FFN gate if every matching edge and consumer changes too. The xLSTM
+CPU comparison passes at 63–65 tokens with the actual backend chunk
+size changed to 32, even though the native graph check rejects that
+dispatch.
+
+1. Check the full PhiMoE cache projection shapes, grouping, scaling
+   and layer ownership. Exercise real built-in cache writes with
+   multiple new positions before, across and after 4,096. Check
+   generation's rebuild separately from direct forward and compare
+   the [author and port branches](#t361-results) on the same queries.
+2. Validate OpenELM packed projection axes, Q/K/V and gate/up outputs
+   against layer-specific widths and the rotary buffer owner. Exercise
+   every full and folded representative in both modes. Keep the Apple
+   header, [MLX and GGML references](#t359-results) independent.
+3. Use the existing native dispatch check before numerical comparison.
+   Check the release head widths around both 64 and 128 against single
+   steps. Extend the [small FP64 and NX-AI padding control](#t399-results)
+   to both sides of the second boundary. Challenge a changed and a
+   missing chunk binding.
+
+Keep all three local controls distinct from the original class,
+mapping and kernel failures. Run both offline builds and recheck the
+pinned reference bytes.
+
+### T481 results
+
+All three author references ([Microsoft](#p97-phi-35-moe),
+[Apple](#t320-results), [NX-AI](#t318-results)) and 32 files in the
+three port manifests matched their digests and rejected an appended
+byte. Both T480 installations first failed seven of 15 focused cases.
+
+* PhiMoE rejected a wrong query group count separately at all 32
+  positions, plus a changed last-layer head width, scaling, projection
+  or absent bias. All 1,957 storage names survived restoration. The
+  built-in attention layers each wrote distinct meta K/V tensors with
+  eight 128-wide heads at 4,093, 4,095, 4,098 and 4,100. Direct
+  attention appended 2, 3 and 2 positions. Generation prepared the
+  whole 4,098-token prefix and discarded the cache on the middle call
+  only, as in [Microsoft's branch](https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/modeling_phimoe.py#L1609-L1634).
+  SGLang and MLX-VLM table choices agreed on these particular calls.
+  The [4,097 discrepancy](#t361-results) and [frequency mismatch](#t399-results)
+  remain.
+* OpenELM rejected 178 coordinated shape edits per build. Each kept
+  element counts and edge agreement at one split output. The two modes
+  covered 16 full Q/K/V and gate/up splits and three folded attention
+  profiles. Eight missing or foreign rotary buffer references failed.
+  The [layout comparison](#t359-results) retains all 130 Apple tensors.
+* The xLSTM control now checks the configured chunk size and actual
+  per-block partials before comparing the first block's native backend
+  to single steps. A changed binding, missing binding and changed
+  configuration each failed. At 63–65 and 127–129 tokens the largest
+  absolute difference over output, C, n and m was 2.981e−7 or less
+  with eight heads of widths 256/512. The separate small FP64
+  comparison passed at 1e−6 with native dispatch and emulated NX-AI
+  padding. The native example matched 483 tensors across six shards
+  and measured 134,480,896 fixed bytes per sequence.
+
+Both builds passed 586 tests across the three decoder files and
+`tests/test_verify.py`. The final three-file rerun passed 173 per
+build. Ruff, Pyright and both native evidence examples passed.
+The Phi class, OpenELM mapping and original xLSTM kernel exclusions
+remain. No external inference port or remote model code ran.

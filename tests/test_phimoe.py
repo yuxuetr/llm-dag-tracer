@@ -335,6 +335,61 @@ def test_phi_generation_rebuilds_cache_once(tmp_path):
     assert inputs.get("cache") is (None if offset == 4096 else cache)
 
 
+def test_phi_cache_layout_is_bound_to_each_attention_layer(tmp_path):
+  model, _, _ = phi_pair(tmp_path)
+  for i, layer in enumerate(model.model.layers):
+    attn = layer.self_attn
+    attn.num_key_value_groups = 2
+    with pytest.raises(ValueError, match=rf"layers\.{i}\.self_attn.*cache"):
+      verify.phimoe_inventory(model)
+    attn.num_key_value_groups = 4
+  attn = model.model.layers[-1].self_attn
+  for name, bad in (("head_dim", 64), ("scaling", 1.0), ("k_proj", attn.q_proj)):
+    saved = getattr(attn, name)
+    setattr(attn, name, bad)
+    with pytest.raises(ValueError, match=r"layers\.31\.self_attn.*cache"):
+      verify.phimoe_inventory(model)
+    setattr(attn, name, saved)
+  bias = attn.v_proj.bias
+  attn.v_proj.bias = None
+  with pytest.raises(ValueError, match=r"layers\.31\.self_attn.*cache"):
+    verify.phimoe_inventory(model)
+  attn.v_proj.bias = bias
+  assert len(verify.phimoe_inventory(model)) == 1957
+
+
+@torch.no_grad()
+def test_phi_multi_token_cache_crossing(tmp_path):
+  model, _, _ = phi_pair(tmp_path)
+  cfg = model.config
+  cache = DynamicCache(config=cfg)
+  for start, end in ((0, 4093), (4093, 4095), (4095, 4098), (4098, 4100)):
+    ids = torch.arange(end).unsqueeze(0)
+    if start:
+      inputs = model.prepare_inputs_for_generation(
+        ids, cache=cache, next_sequence_length=end - start
+      )
+      rebuild = start <= 4096 < end
+      assert torch.equal(inputs["input_ids"], ids if rebuild else ids[:, start:])
+      assert inputs.get("cache") is (None if rebuild else cache)
+      positions = ids[:, start:]
+      rows = _phi_port_rows(positions, 4096, cfg.max_position_embeddings)
+      expected = positions + (4096 if end > 4096 else 0)
+      assert torch.equal(rows["mlx_vlm"], expected)
+      assert torch.equal(rows["sglang"], expected)
+    # Direct attention appends even on the call that generation would rebuild.
+    hidden = torch.empty(1, end - start, 4096, device="meta", dtype=model.dtype)
+    phase = hidden.new_empty(1, end - start, 128)
+    for i, layer in enumerate(model.model.layers):
+      layer.self_attn(hidden, position_embeddings=(phase, phase), cache=cache)
+      slot = cache.layers[i]
+      key, value = (getattr(slot, field) for field in ("keys", "values"))
+      assert key.is_meta and value.is_meta
+      assert key.shape == value.shape == (1, 8, end, 128)
+      assert key.untyped_storage() != value.untyped_storage()
+    assert cache.get_seq_length() == end
+
+
 def test_phi_longrope_base_model(tmp_path):
   raw, _, _ = unpack_pair(tmp_path, PHI)
   graph = trace_model(dict(json.loads(raw), architectures=["PhimoeModel"]), enrich=False)

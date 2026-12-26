@@ -594,19 +594,12 @@ class NativeControl:
       raise ValueError("folded cache differs from full state")
     return graph
 
-  def check_graph(self, graph: GraphIR) -> None:
-    """Expand actual linear calls by path and compare them to the full module tree."""
+  def _check_dispatch(self) -> None:
     from transformers.models.xlstm import modeling_xlstm as native
 
-    fold = graph.layer_folding
     cfg = self.model.config
-    depth = cfg.num_blocks
-    if (
-      graph.model != self._metadata()
-      or self.report["native_kernels"] != {k: getattr(cfg, k) for k in _KERNELS}
-      or graph.trace.transformers_version != transformers.__version__
-    ):
-      raise ValueError("invalid native xLSTM control identity")
+    if type(cfg.chunk_size) is not int or cfg.chunk_size != _DECLARED["chunk_size"]:
+      raise ValueError("unexpected xLSTM chunk_size")
     # Inference captures its callables in partials. Later attribute changes need not affect them.
     for i, block in enumerate(self.model.backbone.blocks):
       dispatch = block.mlstm_layer.mlstm_backend._inference_fn
@@ -621,12 +614,26 @@ class NativeControl:
         or any(
           getattr(fn, "keywords", {}).get("dtype_state") != torch.float32 for fn in (step, sequence)
         )
-        or args.get("chunk_size") != 64
+        or type(args.get("chunk_size")) is not int
+        or args["chunk_size"] != cfg.chunk_size
         or args.get("eps") != _DECLARED["eps"]
         or args.get("return_last_states") is not True
         or args.get("autocast_kernel_dtype") != torch.bfloat16
       ):
         raise ValueError(f"unexpected xLSTM inference kernel at block {i}")
+
+  def check_graph(self, graph: GraphIR) -> None:
+    """Expand actual linear calls by path and compare them to the full module tree."""
+    fold = graph.layer_folding
+    cfg = self.model.config
+    depth = cfg.num_blocks
+    if (
+      graph.model != self._metadata()
+      or self.report["native_kernels"] != {k: getattr(cfg, k) for k in _KERNELS}
+      or graph.trace.transformers_version != transformers.__version__
+    ):
+      raise ValueError("invalid native xLSTM control identity")
+    self._check_dispatch()
     lengths = {"prefill": (8, 0), "decode": (1, 13)}
     if (graph.trace.seq_len, graph.trace.cache_len) != lengths.get(graph.trace.mode):
       raise ValueError("invalid xLSTM trace lengths")
@@ -684,10 +691,11 @@ class NativeControl:
 
   def compare_steps(self) -> dict[int, dict[str, float]]:
     """Compare the native CPU backend on synthetic FP32 projections at the true head widths."""
+    self._check_dispatch()
     backend = self.model.backbone.blocks[0].mlstm_layer.mlstm_backend
     rng = torch.Generator(device="cpu").manual_seed(731)
     chunk = self.model.config.chunk_size
-    length = chunk + 1
+    length = 2 * chunk + 1
     h, q, v = self._states[0]
 
     def draw(*shape):
@@ -701,7 +709,7 @@ class NativeControl:
     for end in range(1, length + 1):
       step, state = backend(*(x[:, :, end - 1 : end] for x in inputs), *state)
       outputs.append(step)
-      if end < chunk - 1:
+      if abs(end - chunk) > 1 and abs(end - 2 * chunk) > 1:
         continue
       seq, final = backend(*(x[:, :, :end] for x in inputs), *initial)
       errors[end] = {}

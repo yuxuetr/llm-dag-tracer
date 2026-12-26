@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **9/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **10/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2309,9 +2309,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P209 — Bound conditional arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T460). **P2**
+**Progress** — **1/1 engine tasks complete** (T460). **P2**
 
-- [ ] **T460** *(TODO)* T459. Reassess Softplus and floating scatter gaps, retaining conditional counts and rerunning the census.
+- [x] **T460** *(DONE)* T459. Reassess Softplus and floating scatter gaps, retaining conditional counts and rerunning the census. — Both builds retained 332 conditional gaps on 179 paths. Checked 28,672 masks and the separate Qwen4 decode graphs. [T460](calibration/verification.md#t460-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

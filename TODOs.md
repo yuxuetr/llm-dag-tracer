@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **7/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **8/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2297,9 +2297,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P207 — Check Qwen4 decode
 
-**Progress** — **0/1 engine tasks complete** (T458). **P1**
+**Progress** — **1/1 engine tasks complete** (T458). **P1**
 
-- [ ] **T458** *(TODO)* T457. Exercise grouped attention and PLE state across a native single-token step and an exported decode.
+- [x] **T458** *(DONE)* T457. Exercise grouped attention and PLE state across a native single-token step and an exported decode. — Restored both grouped states. Both builds matched full-depth Qwen4 at three group boundaries and rejected 328 edits each. [T458](calibration/verification.md#t458-results).
 
 ## P208 — Recheck six blocked releases
 

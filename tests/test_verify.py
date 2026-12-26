@@ -147,6 +147,156 @@ def test_qwen_multimodal_framework_fields(pair, name, family, depth, total):
     verify.compare_framework_fields(model, doc, "text")
 
 
+@pytest.mark.parametrize(
+  "family,value,target",
+  [
+    ("bloom", "bloom_gelu", "h.1.mlp.gelu_impl"),
+    ("falcon", "gelu", "h.1.mlp.act"),
+    ("falcon", "silu", "h.1.mlp.act"),
+    ("lfm2", "silu", "layers.1.feed_forward"),
+    ("lfm2_moe", "silu", "layers.1.feed_forward.experts"),
+    ("rwkv", "relu2", "blocks.1.feed_forward"),
+  ],
+)
+def test_framework_ffn_activation(pair, family, value, target):
+  import torch
+  import transformers as tf
+
+  from llm_dag_tracer.meta_loader import build_model_metadata, load_config
+
+  raw: dict = {
+    "model_type": family,
+    "hidden_size": 32,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "vocab_size": 64,
+    "bos_token_id": 1,
+    "eos_token_id": 2,
+    "hidden_act": "tanh",
+    "activation_function": "relu",
+  }
+  if family in ("lfm2", "lfm2_moe"):
+    raw.update(num_key_value_heads=2, layer_types=["conv", "full_attention"])
+  if family == "lfm2_moe":
+    raw.update(num_dense_layers=1, num_experts=4, num_experts_per_tok=2)
+  explicit = family == "falcon" and value == "silu"
+  if explicit:
+    raw["activation"] = value
+  cfg, _ = load_config(raw)
+  md = build_model_metadata("local", cfg, "text", torch.float32, raw_config=raw)
+  assert md.activation == value
+  tag = "declared:activation" if explicit else "default" if family == "falcon" else "derived"
+  assert md.config_sources["activation"] == tag
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item["model_type"] = family
+  item["architecture"]["activation"] = value
+  row = fields((raw, doc))["activation"]
+  assert row["expected"] == (value if explicit else None)
+  assert row["source"] == ("/activation" if explicit else None)
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+
+  def status():
+    rows = verify.compare_framework_fields(model, doc, "text")
+    return next(r["status"] for r in rows if r["field"] == "activation")
+
+  params = dict(model.named_parameters())
+  assert status() == "match"
+  item["architecture"]["activation"] = "tanh"
+  assert status() == "mismatch"
+  item["architecture"]["activation"] = None
+  assert status() == "unknown"
+  item["architecture"]["activation"] = value
+  doc["evidence"]["/components/0/architecture/activation"] = {"state": "conflict"}
+  assert status() == "conflict"
+  assert dict(model.named_parameters()) == params
+  last = model.get_submodule(target)
+  if family in ("falcon", "bloom", "lfm2_moe"):
+    # The right activation can remain registered while its caller bypasses it.
+    caller = last if family == "lfm2_moe" else model.get_submodule("h.1.mlp")
+    forward = caller.forward
+    caller.forward = lambda x, *_: x
+    with pytest.raises(ValueError, match="activation.*1"):
+      status()
+    caller.forward = forward
+  if family == "lfm2_moe":
+    last.act_fn = torch.nn.functional.relu
+  elif family == "rwkv":
+    last.forward = lambda x: (torch.relu(x) / 2, None)
+  else:
+    last.forward = torch.relu
+  with pytest.raises(ValueError, match="activation.*1"):
+    status()
+
+
+@pytest.mark.parametrize(
+  "name,component,site",
+  [
+    ("bart-base", "text_encoder", "encoder.layernorm_embedding"),
+    ("bart-base", "decoder", "decoder.layers.5.encoder_attn_layer_norm"),
+    ("opt-125m", "text", "decoder.final_layer_norm"),
+    ("opt-350m", "text", "decoder.layers.23.final_layer_norm"),
+    ("distilbert-base-uncased", "text", "transformer.layer.5.output_layer_norm"),
+    ("olmo", "text", "norm"),
+  ],
+)
+def test_framework_norm_epsilon(pair, name, component, site):
+  import torch
+  import transformers as tf
+  from test_upstream import public_config
+
+  from llm_dag_tracer.meta_loader import build_model_metadata, load_config
+
+  raw = (
+    {
+      "model_type": "olmo",
+      "hidden_size": 32,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+    }
+    if name == "olmo"
+    else public_config(name)
+  )
+  raw.update(norm_eps=0.03125, rms_norm_eps=0.01)
+  cfg, _ = load_config(raw)
+  md = build_model_metadata("local", cfg, component, torch.float32, raw_config=raw)
+  value = 1e-12 if cfg.model_type == "distilbert" else 1e-5
+  assert md.norm_eps == value
+  assert md.config_sources["norm_eps"] == "derived"
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item.update(id=component, model_type=cfg.model_type)
+  item["architecture"]["norm_eps"] = value
+  assert fields((raw, doc), component)["norm_eps"]["expected"] is None
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+
+  def status():
+    rows = verify.compare_framework_fields(model, doc, component)
+    return next(r["status"] for r in rows if r["field"] == "norm_eps")
+
+  assert status() == "match"
+  item["architecture"]["norm_eps"] = 1e-6
+  assert status() == "mismatch"
+  item["architecture"]["norm_eps"] = None
+  assert status() == "unknown"
+  item["architecture"]["norm_eps"] = value
+  norm = model.get_submodule(site)
+  if name == "olmo":
+    norm.forward = lambda x: torch.nn.functional.layer_norm(x, (32,), eps=1e-6)
+  else:
+    norm.eps = 1e-6
+  with pytest.raises(ValueError, match="norm"):
+    status()
+  model.set_submodule(site, torch.nn.Identity())
+  with pytest.raises(ValueError, match="norm"):
+    status()
+
+
 def test_framework_fields_require_full_matching_modules(pair):
   import torch
   import transformers as tf
@@ -174,6 +324,7 @@ def test_framework_fields_require_full_matching_modules(pair):
 
   rows = check()
   assert rows.pop("layer_types")["indices"] == list(range(2, 36))
+  assert rows.pop("activation")["expected"] == "gelu"
   for field in verify._INACTIVE_EXPERT_FIELDS:
     assert rows.pop(field)["status"] == "mismatch"
   assert set(rows) == {
@@ -492,6 +643,8 @@ def check_recurrent_evidence(model, doc):
   def check():
     rows = {r["field"]: r for r in verify.compare_framework_fields(model, doc, "text")}
     assert rows.pop("layer_types")["status"] == "match"
+    if model.config.model_type == "rwkv":
+      assert rows.pop("activation")["expected"] == "relu2"
     assert rows.keys() == set(_RECURRENT_INACTIVE)
     return {k: r["status"] for k, r in rows.items()}
 

@@ -574,8 +574,14 @@ def add_synthetic_coverage(report, components):
       gaps[f"{family}/{field}"] = {"missing_declaration": count}
   inactive = {k: sum(v.values()) for k, v in gaps.items()}
   families = ("bloom", "gpt_neo", "gptj", "falcon") if components == 44 else ("falcon",)
-  widths = {f"{family}/intermediate_size": {"derived": 1} for family in families}
-  gaps.update(widths)
+  derived = {f"{family}/intermediate_size": 1 for family in families}
+  derived["falcon/activation"] = 1
+  if components == 44:
+    derived.update({f"{family}/activation": 1 for family in ("bloom", "rwkv", "lfm2_moe")})
+    derived.update({"bart/norm_eps": 2, "opt/norm_eps": 3, "distilbert/norm_eps": 1})
+  else:
+    derived.update({"lfm2/activation": 3, "olmo/norm_eps": 1})
+  gaps.update({key: {"derived": count} for key, count in derived.items()})
   gaps["qwen3/layer_types"] = {"graph": schedules}
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
     counts = report[tally]
@@ -605,7 +611,8 @@ def add_synthetic_coverage(report, components):
     },
     key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n},
     **{
-      group: {"unchanged.match": 1, "changed.mismatch": 1, "absent.unknown": 1} for group in widths
+      group: {"unchanged.match": count, "changed.mismatch": count, "absent.unknown": count}
+      for group, count in derived.items()
     },
     "qwen3/layer_types": {
       "unchanged.match": schedules,
@@ -622,7 +629,7 @@ def add_synthetic_coverage(report, components):
     "gap_counts": {
       "missing_declaration": sum(v.get("missing_declaration", 0) for v in gaps.values()),
       "zero_inventory": sum(v.get("zero_inventory", 0) for v in gaps.values()),
-      "derived": n + len(widths),
+      "derived": n + sum(derived.values()),
       "graph": schedules,
     },
     "gaps_by_family_field": gaps,
@@ -667,7 +674,12 @@ def test_mutation_gate_rejects_lost_coverage():
       "absent.unknown": 1,
     }
   assert passed(report)
-  for key in ("bloom/intermediate_size", "qwen4_moe/intermediate_size"):
+  for key in (
+    "bloom/intermediate_size",
+    "qwen4_moe/intermediate_size",
+    "rwkv/activation",
+    "bart/norm_eps",
+  ):
     # Preserve all aggregate counts while displacing a reviewed family.
     displaced = deepcopy(report)
     for table in (
@@ -675,7 +687,7 @@ def test_mutation_gate_rejects_lost_coverage():
       displaced["by_family_field"],
       displaced["coverage"]["gaps_by_family_field"],
     ):
-      table["other/intermediate_size"] = table.pop(key)
+      table["other/" + key.partition("/")[2]] = table.pop(key)
     assert not passed(displaced)
   assert not passed(
     {
@@ -712,6 +724,8 @@ def test_mutation_gate_rejects_lost_coverage():
 
 
 def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
+  from copy import deepcopy
+
   from evidence_mutations import passed
 
   report = {
@@ -739,6 +753,14 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
   shared = {"unchanged.match": 2, "changed.mismatch": 2, "absent.unknown": 2}
   report["by_family_field"]["granitemoehybrid/shared_intermediate_size"] = shared
   assert passed(report, expansion=True)
+  displaced = deepcopy(report)
+  for table in (
+    displaced["framework_checks"],
+    displaced["by_family_field"],
+    displaced["coverage"]["gaps_by_family_field"],
+  ):
+    table["other/activation"] = table.pop("lfm2/activation")
+  assert not passed(displaced, expansion=True)
   for key in ("falcon_mamba/head_dim", "mamba/rope_theta", "mamba/num_experts"):
     checks = report["framework_checks"][key]
     for case in checks:

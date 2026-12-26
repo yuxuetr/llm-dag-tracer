@@ -389,7 +389,7 @@ report leaves the comparison unknown. Settings describe configuration.
 Which frequencies contribute to a forward must be tested separately,
 as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
-For the [supplemental field audit](../calibration/verification.md#t476-results),
+For the [supplemental field audit](../calibration/verification.md#t477-results),
 call `compare_framework_fields(model, doc, component)` from the same module.
 Build an independent, full-depth Transformers meta backbone from the paired
 original config in the recorded Transformers version. Pass both towers for
@@ -402,6 +402,22 @@ reference or version raises `ValueError`. Keep these comparisons separate
 from the raw declaration score and the portable strict check.
 Omitting the entire architecture leaves its fields unknown, including
 otherwise inapplicable ones. Layer labels are checked separately.
+
+The [activation and normalization checks](../calibration/verification.md#t477-results)
+use the FFN activation. Falcon reads `activation`, including its framework
+default. The fixed names `bloom_gelu`, `relu2` and `silu` denote BLOOM's
+tanh GELU approximation, RWKV's squared ReLU and the LFM2 or LFM2 MoE
+gate respectively. The comparator exercises each block with small
+deterministic inputs and synthetic projections. For routed LFM2 it selects
+one expert per block. This check covers the activation independently of
+the router's token selection.
+
+For BART, OPT and OLMo, the fixed normalization epsilon is `1e-5`.
+DistilBERT uses `1e-12`. The audit checks every normalization site in
+the selected backbone or tower. For OLMo it compares the parameterless
+operation on a low-variance input. Values fixed by the implementation
+use `derived` evidence. Older reports with null observations remain
+unknown until re-exported.
 
 On [supported text backbones](../calibration/verification.md#t456-results),
 the supplemental `layer_types` row reads every original block, including

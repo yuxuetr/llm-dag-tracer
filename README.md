@@ -295,7 +295,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t476-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t477-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -305,9 +305,9 @@ models. The six remaining verified models use recurrent stacks without
 SDPA. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 [separate source comparisons](calibration/verification.md#t440-results). The
-[field checks](calibration/verification.md#t476-results)
-cover 17 fields across 98 components. Of 1,666 positions, 1,199 match,
-393 are independently inactive and 74 remain unscored. The 95.56%
+[field checks](calibration/verification.md#t477-results)
+cover 17 fields across 98 components. Of 1,666 positions, 1,214 match,
+393 are independently inactive and 59 remain unscored. The 96.46%
 coverage includes both matches and verified inapplicable fields.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba

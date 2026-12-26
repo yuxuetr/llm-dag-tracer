@@ -10856,3 +10856,90 @@ omission controls. Repeating `python tests/check_warnings.py -q
 tests/test_verify.py tests/test_generative_cohort.py` passed all 547
 cases without warnings on both builds. Ruff check and format passed,
 and both full Pyright runs returned zero diagnostics.
+
+### T477 design
+
+At `49fdfdf`, replay the T476 scorecards and filter unscored `activation`
+and `norm_eps` entries. Both installations have 15 null observations.
+Set `hidden_act="tanh"` and `norm_eps=0.03125` on copies of these inputs.
+The loader attributes all 15 to unused settings. The original modules
+instead implement the following behavior.
+
+| Field | Affected components | Independent check |
+| --- | ---: | --- |
+| Falcon activation | 2 | FFN activation selected by `activation` |
+| BLOOM activation | 1 | BLOOM's tanh GELU approximation |
+| RWKV activation | 1 | squared ReLU before the receptance gate |
+| LFM2 and LFM2 MoE activation | 4 | SiLU on the gate, including routed experts |
+| BART and OPT epsilon | 5 | all named LayerNorm sites, including cross-attention |
+| DistilBERT epsilon | 1 | embedding and both block LayerNorms |
+| OLMo epsilon | 1 | low-variance control through each parameterless norm |
+
+Keep raw declarations separate from derived values. Exercise Falcon
+defaults and explicit overrides. Use tiny deterministic substitutions
+for functional FFNs on the full meta reference without reading model
+weights. Check the last layer, missing roles, altered functions, evidence
+conflicts, missing observations and older reports. Preserve the T476
+denominator and require each new family and field in its original batch.
+Replay strict public candidates, both scorecards, report validation and
+the warning gate on both installations.
+
+### T477 results
+
+In each [T476 environment](#t476-results), all 12 new cases first
+failed on unused activation or epsilon settings. A second control
+kept the right activation registered but bypassed it in the caller.
+This escaped the initial check on BLOOM, both Falcon variants and
+the LFM2 MoE expert bank. The final comparator runs the corresponding
+forward with four synthetic channels. Neutral RWKV time mixing and
+a zero receptance logit yield half the squared ReLU. LFM2 uses
+opposite signs for the gate and multiplier. A single selected expert
+per routed block checks the packed gate path. The comparison does
+not establish routing or numerical behavior on checkpoint weights.
+
+Replay the [T466 field commands](#t466-results) on fresh reports.
+Replace each FFN forward in turn with an identity, or half a ReLU
+for RWKV. For a routed LFM2 block replace the expert bank's forward.
+All 214 changes failed on the affected layer. Change each standard
+LayerNorm epsilon to 1e-6 or substitute the corresponding functional
+call in OLMo. All 200 changes failed. Restoring each reference
+reproduced its match with all original parameter objects intact.
+
+| New observations | Components | Result |
+| --- | ---: | --- |
+| Falcon | 2 | `gelu` from the framework default |
+| BLOOM | 1 | `bloom_gelu` |
+| RWKV | 1 | `relu2` |
+| LFM2 and LFM2 MoE | 4 | `silu` |
+| BART, OPT and OLMo | 6 | 1e-5 |
+| DistilBERT | 1 | 1e-12 |
+
+Each change, omission and conflict returned mismatch, unknown and
+conflict respectively on all 15 positions. Decrementing any of the 30
+new counters failed the gate. Removing the ten new family/field groups
+and reverting the 13 derived and two default sources recovered both
+T476 scorecards exactly. Of 1,666 positions, 1,063 matched declarations,
+151 matched the independent framework and 393 were inapplicable.
+This covers 1,607 (96.46%) and leaves 59 unscored.
+
+Each installation reproduced 32 reference and 69 passing public
+reports. Both strict batches exited 1 with 15/19 and 54/56 passes.
+The [six unresolved releases](#t459-results) and separate gated
+exclusion are unchanged. All 2,770 layer observations and 468 cache
+rejections were retained. Only the 15 fields and corresponding source
+pointers changed across 14 reports. Rust accepted all 14 pairs. Python
+kept older observations unknown and the standalone reader gave identical
+results for all seven affected decode pairs.
+
+Pair all 179 graphs by config digest, component and mode. All path
+results were unchanged. Graphs matched after accounting for the new
+fields and sources in 22 traces, shifted source line numbers on 192
+nodes and a temporary fixture directory in one graph.
+
+Both full `python tests/check_warnings.py -q -rs` runs passed 1,703
+tests. The 19 reviewed warnings matched T475 after ordering tensor
+attribute names. These runs began before the last caller bypass control.
+The final warning gate on `tests/test_verify.py` and
+`tests/test_generative_cohort.py` passed all 559 cases without warnings
+on each installation, including the four bypass cases. Ruff check,
+format and both full Pyright runs passed.

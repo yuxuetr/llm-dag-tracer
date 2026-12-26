@@ -2536,6 +2536,7 @@ def _config_sources(
     scoped["intermediate_size"] = ("intermediate_size",)
   elif cfg.model_type == "falcon":
     scoped["intermediate_size"] = ("ffn_hidden_size",)
+    scoped["activation"] = ("activation",)
   elif cfg.model_type == "lfm2":
     scoped["intermediate_size"] = ("block_ff_dim", "intermediate_size")
   elif cfg.model_type == "rwkv":
@@ -2706,9 +2707,8 @@ def build_model_metadata(
   )
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
-  activation_keys = (
-    ("activation",) if original_config.model_type == "distilbert" else _ACTIVATION_KEYS
-  )
+  family = original_config.model_type
+  activation_keys = ("activation",) if family in ("distilbert", "falcon") else _ACTIVATION_KEYS
   norm_keys = _NORM_KEYS
   if original_config.model_type == "starcoder2":
     activation_keys = ("hidden_act",)
@@ -2730,6 +2730,13 @@ def build_model_metadata(
     ),
     None,
   )
+  # These implementations hard-code the operation, ignoring similarly named config extras.
+  if family in ("bloom", "rwkv", "lfm2", "lfm2_moe"):
+    activation = {"bloom": "bloom_gelu", "rwkv": "relu2"}.get(family, "silu")
+    derived.add("activation")
+  if family in ("bart", "distilbert", "olmo", "opt"):
+    norm_eps = 1e-12 if family == "distilbert" else 1e-5
+    derived.add("norm_eps")
   metadata = ModelMetadata(
     model_id=model_id,
     activation=activation,

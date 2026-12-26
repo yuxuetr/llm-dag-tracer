@@ -191,6 +191,7 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
     declarations["intermediate_size"] = ("channels", "n_inner")
   elif cls.model_type == "falcon":
     declarations["intermediate_size"] = ("channels", "ffn_hidden_size")
+    declarations["activation"] = ("function", "activation")
   elif cls.model_type == "bloom":
     declarations["intermediate_size"] = ("channels",)
   elif cls.model_type == "lfm2":
@@ -214,6 +215,10 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
   elif cls.model_type == "nemotron_h":
     declarations["activation"] = ("function", "mlp_hidden_act")
     declarations["norm_eps"] = ("epsilon", "layer_norm_epsilon")
+  if cls.model_type in ("bloom", "rwkv", "lfm2", "lfm2_moe"):
+    declarations["activation"] = ("function",)
+  if cls.model_type in ("bart", "distilbert", "olmo", "opt"):
+    declarations["norm_eps"] = ("epsilon",)
   return declarations
 
 
@@ -1144,6 +1149,129 @@ def _rwkv_inventory(stack, cfg, depth: int) -> dict[str, int]:
   }
 
 
+def _ffn_activation(stack, cfg, depth: int | None) -> str:
+  """Probe the gate at each layer, including FFNs with no activation submodule."""
+  from copy import copy
+
+  import torch
+  from transformers.activations import ACT2FN
+
+  family = cfg.model_type
+  blocks = getattr(stack, _STACK_ATTRS.get(family, "layers"))
+  if type(depth) is not int or not blocks or len(blocks) != depth:
+    raise ValueError("incomplete FFN activation stack")
+  x = torch.tensor([[[-2.0, -0.5, 0.5, 2.0]]], device="cpu", dtype=torch.float32)
+  eye = torch.eye(x.size(-1), device=x.device, dtype=x.dtype)
+  name = {"falcon": getattr(cfg, "activation", None), "bloom": "bloom_gelu", "rwkv": "relu2"}.get(
+    family, "silu"
+  )
+  if family == "falcon" and name not in ACT2FN:
+    raise ValueError("unknown Falcon activation")
+  for i, block in enumerate(blocks):
+    if family in ("falcon", "bloom"):
+      # Disable BLOOM's functional dropout without changing the reference model.
+      mlp = copy(block.mlp)
+      mlp.training = False
+      if family == "falcon":
+        reference = ACT2FN[name]
+        if type(getattr(mlp, "act", None)) is not type(reference):
+          raise ValueError(f"wrong Falcon activation at layer {i}")
+        args, expected = (x,), reference(x)
+      else:
+        if type(getattr(mlp, "gelu_impl", None)).__name__ != "BloomGelu":
+          raise ValueError(f"wrong BLOOM activation at layer {i}")
+        args = (x, torch.zeros_like(x))
+        expected = torch.nn.functional.gelu(x, approximate="tanh")
+      weights = {
+        k: eye if k.endswith("weight") else x.new_zeros(x.size(-1))
+        for k, _ in mlp.named_parameters()
+      }
+      actual = torch.func.functional_call(mlp, weights, args, strict=True)
+    elif family == "rwkv":
+      # Neutral time mixing and a zero receptance logit leave half the activated key.
+      weights = {
+        "key.weight": eye,
+        "value.weight": eye,
+        "receptance.weight": torch.zeros_like(eye),
+        "time_mix_key": torch.ones_like(x),
+        "time_mix_receptance": torch.ones_like(x),
+      }
+      actual, _ = torch.func.functional_call(block.feed_forward, weights, (x,), strict=True)
+      expected = torch.relu(x).square() / 2
+    else:
+      ffn = block.feed_forward
+      if family == "lfm2_moe" and i >= cfg.num_dense_layers:
+        experts = getattr(ffn, "experts", None)
+        if experts is None or getattr(experts, "act_fn", None) is not torch.nn.functional.silu:
+          raise ValueError(f"wrong expert activation at layer {i}")
+        # Exercise the packed gate and up projections through one selected expert.
+        weights = {
+          "gate_up_proj": torch.cat((eye, -eye)).expand(cfg.num_experts, -1, -1),
+          "down_proj": eye.expand(cfg.num_experts, -1, -1),
+        }
+        args = (x[0], x.new_zeros((1, 1), dtype=torch.long), x.new_ones((1, 1)))
+        actual = torch.func.functional_call(experts, weights, args, strict=True)
+        expected = -x[0].square() * torch.sigmoid(x[0])
+      else:
+        # Opposite signs distinguish the activated projection from its multiplier.
+        if type(ffn).__name__ not in ("Lfm2MLP", "Lfm2MoeMLP"):
+          raise ValueError(f"missing dense activation at layer {i}")
+        weights = {"w1.weight": eye, "w2.weight": eye, "w3.weight": -eye}
+        actual = torch.func.functional_call(ffn, weights, (x,), strict=True)
+        expected = -x.square() * torch.sigmoid(x)
+    if actual.shape != expected.shape or not torch.allclose(actual, expected):
+      raise ValueError(f"wrong FFN activation at layer {i}")
+  return name
+
+
+def _stack_norm_eps(stack, cfg, depth: int | None, decoder: bool) -> float:
+  """Require the complete set of norm sites for this tower, including optional final norms."""
+  import torch
+
+  family = cfg.model_type
+  if type(depth) is not int or depth <= 0:
+    raise ValueError("missing normalization stack depth")
+  prefix = "layers"
+  roles = ["self_attn_layer_norm", "final_layer_norm"]
+  sites = set()
+  if family == "distilbert":
+    prefix = "transformer.layer"
+    roles = ["sa_layer_norm", "output_layer_norm"]
+    sites.add("embeddings.LayerNorm")
+  elif family == "bart":
+    sites.add("layernorm_embedding")
+    if decoder:
+      roles.append("encoder_attn_layer_norm")
+  elif family == "opt":
+    if cfg.do_layer_norm_before and not cfg._remove_final_layer_norm:
+      sites.add("final_layer_norm")
+  elif family == "olmo":
+    roles = ["input_layernorm", "post_attention_layernorm"]
+    sites.add("norm")
+  sites.update(f"{prefix}.{i}.{role}" for i in range(depth) for role in roles)
+  norms = {
+    name: mod for name, mod in stack.named_modules() if type(mod).__name__.endswith("LayerNorm")
+  }
+  if norms.keys() != sites:
+    raise ValueError(f"incomplete {family} normalization sites")
+  width = cfg.hidden_size
+  if family == "olmo":
+    # OLMo passes epsilon directly to functional layer_norm. Low variance exposes the difference.
+    if width < 2:
+      raise ValueError("insufficient OLMo normalization width")
+    x = torch.linspace(-0.003, 0.003, width, device="cpu", dtype=torch.float32)
+    ref = torch.nn.functional.layer_norm(x, (width,), eps=1e-5)
+    for path, norm in norms.items():
+      if type(norm).__name__ != "OlmoLayerNorm" or not torch.equal(norm(x), ref):
+        raise ValueError(f"wrong normalization at {path}")
+    return 1e-5
+  eps = 1e-12 if family == "distilbert" else 1e-5
+  for path, norm in norms.items():
+    if type(norm) is not torch.nn.LayerNorm or norm.normalized_shape != (width,) or norm.eps != eps:
+      raise ValueError(f"wrong normalization at {path}")
+  return eps
+
+
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   """Supplement raw declarations with an independent full Transformers meta backbone."""
   import transformers
@@ -1343,6 +1471,10 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
         else:
           row.update(status=status, reason=reason)
       inactive_rows.append(row)
+  if family in ("bloom", "falcon", "lfm2", "lfm2_moe", "rwkv"):
+    expected["activation"] = (_ffn_activation(stack, cfg, depth), "function")
+  if family in ("bart", "distilbert", "olmo", "opt"):
+    expected["norm_eps"] = (_stack_norm_eps(stack, cfg, depth, component == "decoder"), "epsilon")
   rows = [
     _row(
       doc,

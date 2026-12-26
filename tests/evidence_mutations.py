@@ -474,11 +474,25 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   for group in required_checks.values():
     totals.update(group)
   widths = ("falcon",) if expansion else ("bloom", "falcon", "gpt_neo", "gptj", "qwen4_moe")
+  behavior = (
+    {"falcon/activation": 1, "lfm2/activation": 3, "olmo/norm_eps": 1}
+    if expansion
+    else {
+      "falcon/activation": 1,
+      "bloom/activation": 1,
+      "lfm2_moe/activation": 1,
+      "rwkv/activation": 1,
+      "opt/norm_eps": 3,
+      "bart/norm_eps": 2,
+      "distilbert/norm_eps": 1,
+    }
+  )
   if (
     report.get("framework_checks") != required_checks
     or any(f"{family}/intermediate_size" not in required_checks for family in widths)
+    or any(required_checks.get(k, {}).get("unchanged.match", 0) < n for k, n in behavior.items())
     or schedules < (45 if expansion else 33)
-    or totals["unchanged.match"] - schedules < (19 if expansion else 39)
+    or totals["unchanged.match"] - schedules < (24 if expansion else 49)
     or totals["unchanged.not_applicable"] < (235 if expansion else 154)
   ):
     return False

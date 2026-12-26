@@ -7,12 +7,15 @@ import tarfile
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from generative_cohort import load_pins
+from sympy import nextprime
 
 from llm_dag_tracer import deepseek_v41
 from llm_dag_tracer import deepseek_v41_attention as attention
+from llm_dag_tracer import deepseek_v41_backbone as backbone
 from llm_dag_tracer import deepseek_v41_dspark as draft
 from llm_dag_tracer import deepseek_v41_vision as vision
 from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory, engram_history, route_experts
@@ -537,10 +540,10 @@ def test_cache_requires_all_reviewed_dimensions():
 def test_causal_selection_keeps_newest_block_and_reindex_uses_mask():
   # Three queries with one, three and five visible rows. The newest block
   # must survive even when every older block has a higher score.
-  args = {"index_topk": 3, "candidate_block_size": 2, "candidate_topk_blocks": 2}
+  args = dict(json.loads(INFERENCE), index_topk=3, candidate_block_size=2, candidate_topk_blocks=2)
   scores = torch.tensor([[[9.0, 8.0, 7.0, 6.0, 5.0]]]).expand(1, 3, 5)
   visible = torch.tensor([[1], [3], [5]])
-  selected, mask = attention._select_positions(args, scores, visible, 8, True, None)
+  selected, mask = attention._select_positions(args, scores, visible, 8, 20, None)
   assert mask is not None
   assert mask.tolist() == [
     [
@@ -550,8 +553,60 @@ def test_causal_selection_keeps_newest_block_and_reindex_uses_mask():
     ]
   ]
   assert selected.tolist() == [[[8, -1, -1], [8, 9, 10], [8, 9, 10]]]
-  selected, _ = attention._select_positions(args, scores.flip(-1), visible, 8, False, mask)
+  selected, _ = attention._select_positions(args, scores.flip(-1), visible, 8, 24, mask)
   assert selected.tolist() == [[[8, -1, -1], [8, 9, 10], [8, 9, 12]]]
+
+
+def test_reindex_requires_the_matching_candidate_mask():
+  args = json.loads(INFERENCE)
+  scores = torch.arange(18.0).reshape(2, 1, 9)
+  visible = torch.tensor([[9]])
+  mask = torch.ones_like(scores, dtype=torch.bool)
+  for layer, bad in (
+    (20, mask),
+    (14, mask),
+    (24, None),
+    (28, mask[:1]),
+    (32, mask[..., :1]),
+    (36, mask.int()),
+  ):
+    with pytest.raises(ValueError, match=f"layer {layer}.*candidate"):
+      attention._select_positions(args, scores, visible, 128, layer, bad)
+  # An empty candidate set must not make the arbitrary -inf ties reachable.
+  rows, _ = attention._select_positions(args, scores, visible, 128, 36, ~mask)
+  assert (rows == -1).all()
+  rows, flags = attention._select_positions(args, scores, torch.tensor([[0]]), 128, 14, None)
+  assert (rows == -1).all() and flags is None
+
+
+@pytest.mark.parametrize("length", [16383, 16384, 16385, 16392, 16393])
+def test_mlx_candidate_blocks_across_first_eviction(length):
+  args = json.loads(INFERENCE)
+  text = json.loads(ROOT)["text_config"]
+  visible = torch.tensor([[length]])
+  ascending = torch.arange(length, dtype=torch.float32)
+  scores = torch.stack((ascending, -ascending))[:, None]
+  rows, mask = attention._select_positions(args, scores, visible, 128, 20, None)
+  assert mask is not None
+  # MLX-LM sends one flag per block. Only the newest block is compulsory.
+  blocks = (length + 7) // 8
+  flags = torch.ones(2, 1, blocks, dtype=torch.bool)
+  if blocks > 2048:
+    flags[0, :, : blocks - 2048] = False
+    flags[1, :, 2047:-1] = False
+  assert torch.equal(mask[..., ::8], flags)
+  restored = flags.repeat_interleave(8, -1)[..., :length]
+  assert torch.equal(restored, mask)
+  positions = torch.arange(length) + 128
+  assert torch.equal(rows[:, 0], torch.stack((positions[-512:], positions[:512])))
+  expected = torch.stack((positions[restored[0, 0]][:512], positions[restored[1, 0]][-512:]))
+  for layer in text["index_source_layer_ids"]:
+    if layer > text["candidate_source_layer_id"]:
+      picked, _ = attention._select_positions(args, -scores, visible, 128, layer, restored)
+      assert torch.equal(picked[:, 0], expected)
+  if blocks > 2048:
+    swapped, _ = attention._select_positions(args, -scores, visible, 128, 24, restored.flip(0))
+    assert not torch.equal(swapped[:, 0], expected)
 
 
 def test_window_indices_are_causal_and_wrap_in_age_order():
@@ -689,6 +744,67 @@ def test_image_history_barrier_survives_the_prefill_decode_boundary():
     start = max(0, i - 3)
     step = engram_history(tokens[:, start : i + 1], image[:, start : i + 1], pad_id=2)
     assert torch.equal(step[:, -1], rows[:, i])
+
+
+@pytest.mark.parametrize("key", ["engram_compressed_vocab_size", "engram_pad_id"])
+def test_engram_inventory_requires_hash_settings(key):
+  args = json.loads(INFERENCE)
+  with pytest.raises(ValueError, match=key):
+    backbone_inventory({k: v for k, v in args.items() if k != key})
+  with pytest.raises(ValueError, match=key):
+    backbone_inventory({**args, key: args[key] + 1})
+
+
+def test_engram_addresses_match_scalar_lookback_and_split_decode():
+  text = json.loads(ROOT)["text_config"]
+  ids = torch.tensor([[0, 4, 8, 9, 7, 99091, 2, 5], [5, 2, 7, 9, 3, 8, 0, 1]])
+  image = ids == 9
+  image[0, 2] = True
+  args = json.loads(INFERENCE)
+  # Synthetic compressed pad differs from the raw token ID.
+  actual = backbone.engram_addresses(args, ids, image, compressed_pad_id=11)
+  assert actual.shape == (2, 8, 2, 24) and actual.dtype == torch.int64
+  # Generate the independent MLX-VLM layout from the nested text config.
+  prime = text["engram_vocab_size"] - 1
+  bound = (2**63 - 1) // text["engram_compressed_vocab_size"] // 2
+  for layer, index in enumerate(text["engram_layer_ids"]):
+    rng = np.random.default_rng(10007 * index)
+    factors = [2 * int(x) + 1 for x in rng.integers(0, bound, size=4, dtype=np.int64)]
+    offset = 0
+    for column in range(24):
+      prime = int(nextprime(prime))
+      for b, tokens in enumerate(ids.tolist()):
+        history = []
+        for i, token in enumerate(tokens):
+          history = [] if image[b, i] else [token, *history]
+          key = 0
+          for j in range(2 + column // 8):
+            key ^= factors[j] * (history[j] if j < len(history) else 11)
+          assert actual[b, i, layer, column] == offset + key % prime
+      offset += prime
+    assert offset == text["engram_num_embeddings"][layer]
+  for i in range(1, ids.size(1)):
+    step = slice(max(0, i - 3), i + 1)
+    result = backbone.engram_addresses(args, ids[:, step], image[:, step], compressed_pad_id=11)
+    assert torch.equal(result[:, -1], actual[:, i])
+  wrong = backbone.engram_addresses(args, ids, image, compressed_pad_id=2)
+  assert not torch.equal(wrong, actual)
+  assert torch.equal(wrong[:, -1], actual[:, -1])
+
+
+def test_engram_addresses_reject_wrong_layout_and_unmapped_ids():
+  args = json.loads(INFERENCE)
+  ids = torch.tensor([[1, 2, 3]])
+  mask = ids == 2
+  for bad in (ids.float(), -ids, ids + 99089):
+    with pytest.raises(ValueError, match="compressed"):
+      backbone.engram_addresses(args, bad, mask, compressed_pad_id=0)
+  for pad in (True, -1, 99092):
+    with pytest.raises(ValueError, match="pad"):
+      backbone.engram_addresses(args, ids, mask, compressed_pad_id=pad)
+  for key in ("engram_layer_ids", "engram_num_embeddings"):
+    with pytest.raises(ValueError, match=key):
+      backbone.engram_addresses({**args, key: args[key][::-1]}, ids, mask, compressed_pad_id=0)
 
 
 @pytest.mark.parametrize(
@@ -891,6 +1007,56 @@ def test_dspark_sharing_is_identity_and_independent_parameter_count():
     model.extra_parameters()
 
 
+def test_dspark_rejects_missing_and_reordered_stages_before_replay():
+  model = draft.DSpark(json.loads(INFERENCE))
+  model.mtp[0], model.mtp[1] = model.mtp[1], model.mtp[0]
+  with pytest.raises(ValueError, match="mtp.0.*40"):
+    model.extra_parameters()
+  with torch.device("meta"):
+    inputs = (torch.zeros(1, dtype=torch.long), torch.empty(1, 1, 15360, dtype=torch.bfloat16))
+  with pytest.raises(ValueError, match="mtp.0.*40"):
+    model(*inputs)
+  with pytest.raises(ValueError, match="mtp.0.*40"):
+    torch.export.export(model, inputs, strict=False)
+  del model.mtp[0]
+  with pytest.raises(ValueError, match="three"):
+    model.extra_parameters()
+
+
+@pytest.mark.parametrize("prefix", [1, 127, 128, 129, 255])
+@torch.no_grad()
+def test_dspark_windows_match_author_ring_across_updates(prefix):
+  model = draft.DSpark(json.loads(INFERENCE))
+  # Project a short marker stream with the real KV normalization and absolute RoPE.
+  gen = torch.Generator().manual_seed(480)
+  main = torch.randn(2, prefix + 4, 8, generator=gen)
+  stages = list(model.mtp)
+  full = []
+  for stage in stages:
+    assert isinstance(stage, draft._DraftBlock)
+    stage.wkv = torch.nn.Linear(8, 512, bias=False)
+    stage.wkv.weight.normal_(generator=gen)
+    stage.kv_norm = torch.nn.RMSNorm(512, eps=1e-20)
+    full.append(stage.kv(main, 0))
+  reference = torch.stack(full)
+  ring = torch.empty(3, 2, 128, 512)
+  cache = None
+  start = 0
+  for end in range(prefix, prefix + 5):
+    for position in range(start, end):
+      ring[:, :, position % 128] = reference[:, :, position]
+    order = torch.arange(max(0, end - 128), end) % 128
+    updated = []
+    for stage in stages:
+      assert isinstance(stage, draft._DraftBlock)
+      updated.append(stage.update_window(main[:, start:end], start, cache))
+    cache = torch.stack(updated)
+    torch.testing.assert_close(cache, ring[:, :, order], rtol=1e-5, atol=1e-5)
+    if end > 1:
+      assert not torch.equal(cache, ring[:, :, order.flip(0)])
+    start = end
+
+
 @pytest.mark.parametrize("prefix", [1, 127, 128, 129])
 def test_dspark_prefill_seeds_windows_then_decodes_five_positions(prefix):
   model = draft.DSpark(json.loads(INFERENCE))
@@ -992,14 +1158,16 @@ def test_dspark_export_uses_only_text_corrections_and_shared_parameters():
     assert {params.get(p.name) for p in correction.all_input_nodes} == {None, f"mtp.{i}.bias"}
 
 
-def test_dspark_rope_uses_adjacent_pairs_and_absolute_position():
-  x = torch.arange(2 * 3 * 128, dtype=torch.float32).view(1, 2, 3, 128)
+@pytest.mark.parametrize("batch", [1, 2])
+def test_dspark_rope_uses_adjacent_pairs_and_absolute_position(batch):
+  x = torch.arange(batch * 2 * 3 * 128, dtype=torch.float32).view(batch, 2, 3, 128)
   y = draft._rope(x, 129)
-  pairs = torch.view_as_complex(x[..., 64:].reshape(1, 2, 3, 32, 2))
+  pairs = torch.view_as_complex(x[..., 64:].unflatten(-1, (32, 2)))
   phases = torch.outer(torch.tensor([129.0, 130.0]), 1 / 10000 ** (torch.arange(0, 64, 2) / 64))
   expected = torch.view_as_real(pairs * torch.exp(1j * phases[:, None, :])).flatten(-2)
   torch.testing.assert_close(y[..., :64], x[..., :64])
   torch.testing.assert_close(y[..., 64:], expected, atol=0.01, rtol=1e-5)
+  torch.testing.assert_close(draft._rope(x[:, :, 0], 129), y[:, :, 0])
   torch.testing.assert_close(draft._rope(y, 129, True), x, atol=0.001, rtol=1e-5)
 
 

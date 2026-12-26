@@ -48,7 +48,7 @@ def _rope(x: torch.Tensor, start: int, inverse: bool = False) -> torch.Tensor:
   angle = torch.outer(positions.float(), freq).view(1, x.size(1), -1, 32)
   if inverse:
     angle = -angle
-  a, b = x[..., -64:].float().reshape(*angle.shape[:2], -1, 32, 2).unbind(-1)
+  a, b = x[..., -64:].float().reshape(*x.shape[:2], -1, 32, 2).unbind(-1)
   c, s = angle.cos(), angle.sin()
   rotated = torch.stack((a * c - b * s, b * c + a * s), -1).reshape(*x.shape[:-1], 64)
   return torch.cat((x[..., :-64], rotated.to(x.dtype)), -1)
@@ -116,6 +116,14 @@ class _DraftBlock(nn.Module):
 
   def kv(self, x: torch.Tensor, start: int) -> torch.Tensor:
     return _rope(self.kv_norm(self.wkv(x)), start)
+
+  def update_window(
+    self, main: torch.Tensor, start: int, windows: torch.Tensor | None
+  ) -> torch.Tensor:
+    current = self.kv(main, start)
+    if windows is not None:
+      current = torch.cat((windows[self.layer_id - 40], current), 1)
+    return current[:, -128:]
 
   def _attention(self, x: torch.Tensor, window: torch.Tensor, start: int) -> torch.Tensor:
     q = self.wq_b(self.q_norm(self.wq_a(x))).unflatten(-1, (64, 512))
@@ -215,14 +223,24 @@ class DSpark(nn.Module):
       self.markov_head = nn.Linear(k, v, bias=False, dtype=torch.float32)
       self.confidence = nn.Linear(d + k, 1, bias=False, dtype=torch.float32)
 
-  def extra_parameters(self) -> int:
-    """Reject copied weights even when they have exactly the expected dimensions."""
+  def _check_stages(self) -> None:
     if self.embed.weight is self.head.weight:
       raise ValueError("backbone embedding and output head must remain distinct")
+    if len(self.mtp) != 3:
+      raise ValueError("expected three DSpark stages")
     for i, stage in enumerate(self.mtp):
+      if not isinstance(stage, _DraftBlock) or stage.layer_id != 40 + i:
+        raise ValueError(f"mtp.{i} must be draft layer {40 + i}")
+      # torch.export wraps shared modules in distinct proxies. Check aliases before capture.
+      if torch.compiler.is_compiling():
+        continue
       for key in ("embed", "head"):
         if getattr(stage, key) is not getattr(self, key):
           raise ValueError(f"mtp.{i}.{key} must share the backbone object")
+
+  def extra_parameters(self) -> int:
+    """Reject copied weights even when they have exactly the expected dimensions."""
+    self._check_stages()
     return (
       sum(p.numel() for p in self.parameters())
       - self.embed.weight.numel()
@@ -244,9 +262,7 @@ class DSpark(nn.Module):
     start_pos: int = 0,
   ) -> tuple[torch.Tensor, ...]:
     """Replay forward_spec. Return updated windows, then IDs, logits and confidence on decode."""
-    # torch.export wraps shared modules in distinct proxies. Check the real objects before capture.
-    if not torch.compiler.is_compiling():
-      self.extra_parameters()
+    self._check_stages()
     if (
       seed.ndim != 1
       or seed.dtype != torch.long
@@ -276,10 +292,7 @@ class DSpark(nn.Module):
     for i, stage in enumerate(self.mtp):
       if not isinstance(stage, _DraftBlock):
         raise TypeError(f"mtp.{i} is not a draft block")
-      current = stage.kv(main, start_pos)
-      if windows is not None:
-        current = torch.cat((windows[i], current), 1)
-      window = current[:, -128:]
+      window = stage.update_window(main, start_pos, windows)
       updated.append(window)
       if windows is not None:
         x, pre = stage(x, pre, window, start_pos + 1)

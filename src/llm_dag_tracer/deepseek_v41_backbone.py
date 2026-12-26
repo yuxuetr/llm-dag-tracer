@@ -44,19 +44,74 @@ def engram_history(
   return ids.masked_fill(images.cumsum(-1) > 0, pad_id)
 
 
-def _table_rows(first: int, columns: int) -> list[int]:
-  # EngramLayout reserves successive distinct primes across both layers.
-  candidate = first
-  rows = []
+def _engram_layout(args: dict) -> list[list[int]]:
+  for key, expected in (
+    ("engram_head_dim", 256),
+    ("engram_n_heads", 8),
+    ("engram_max_ngram_size", 4),
+    ("engram_vocab_size", 16000000),
+    ("engram_compressed_vocab_size", 99092),
+    ("engram_pad_id", 2),
+  ):
+    if type(args.get(key)) is not int or args[key] != expected:
+      raise ValueError(f"inference/config.json#/{key}: expected {expected}")
+  # Bucket sizes advance across layers, but offsets restart at each table.
+  candidate = args["engram_vocab_size"]
+  columns = (args["engram_max_ngram_size"] - 1) * args["engram_n_heads"]
+  sizes = []
   for _ in range(2):
-    total = 0
+    layer = []
     for _ in range(columns):
       while any(candidate % n == 0 for n in range(2, isqrt(candidate) + 1)):
         candidate += 1
-      total += candidate
+      layer.append(candidate)
       candidate += 1
-    rows.append(total)
-  return rows
+    sizes.append(layer)
+  for key, values in (
+    ("engram_layer_ids", [1, 14]),
+    ("engram_num_embeddings", list(map(sum, sizes))),
+  ):
+    if args.get(key) != values or any(type(n) is not int for n in args[key]):
+      raise ValueError(f"inference/config.json#/{key}: expected {values}")
+  return sizes
+
+
+def engram_addresses(
+  args: dict, compressed_ids: torch.Tensor, image_mask: torch.Tensor, *, compressed_pad_id: int
+) -> torch.Tensor:
+  """CPU row addresses [batch, sequence, layer, column] before the image contribution mask.
+
+  Supply the mapped pad ID and up to three preceding positions on decode.
+  No tokenizer, embedding lookup or learned weights are involved.
+  """
+  sizes = _engram_layout(args)
+  vocab = args["engram_compressed_vocab_size"]
+  if type(compressed_pad_id) is not int or not 0 <= compressed_pad_id < vocab:
+    raise ValueError("expected a mapped compressed pad ID")
+  if (
+    compressed_ids.device.type != "cpu"
+    or image_mask.device.type != "cpu"
+    or compressed_ids.dtype != torch.int64
+    or not compressed_ids.numel()
+    or ((compressed_ids < 0) | (compressed_ids >= vocab)).any()
+  ):
+    raise ValueError("expected nonempty CPU int64 compressed IDs within the vocabulary")
+  history = engram_history(compressed_ids, image_mask, pad_id=compressed_pad_id)
+  # Pinned PCG64 draws for layers 1 and 14, checked against the port's seed rule.
+  factors = compressed_ids.new_tensor(
+    [
+      [76632096046245, 4839876093313, 35959672319349, 73987337458391],
+      [67716810739261, 51510806800915, 30921347202721, 82619226485591],
+    ]
+  )
+  products = history.unsqueeze(2) * factors
+  unigram, second, third, fourth = products.unbind(-1)
+  pair = unigram ^ second
+  triple = pair ^ third
+  keys = torch.stack((pair, triple, triple ^ fourth), -1)
+  primes = compressed_ids.new_tensor(sizes)
+  offsets = primes.cumsum(-1) - primes
+  return keys.repeat_interleave(args["engram_n_heads"], -1) % primes + offsets
 
 
 def backbone_inventory(args: dict) -> dict:
@@ -91,21 +146,14 @@ def backbone_inventory(args: dict) -> dict:
     ("route_scale", 1.5),
     ("hc_mult", 4),
     ("hc_sinkhorn_iters", 20),
-    ("engram_head_dim", 256),
-    ("engram_n_heads", 8),
-    ("engram_max_ngram_size", 4),
-    ("engram_vocab_size", 16000000),
     ("dtype", "fp8"),
     ("expert_dtype", "fp4"),
   ):
     if type(args.get(key)) is not type(expected) or args[key] != expected:
       raise ValueError(f"inference/config.json#/{key}: expected {expected}")
-  columns = (args["engram_max_ngram_size"] - 1) * args["engram_n_heads"]
-  table_rows = _table_rows(args["engram_vocab_size"], columns)
-  for key, values in (("engram_layer_ids", [1, 14]), ("engram_num_embeddings", table_rows)):
-    if args.get(key) != values or any(type(n) is not int for n in args[key]):
-      raise ValueError(f"inference/config.json#/{key}: expected {values}")
-  tables = dict(zip(args["engram_layer_ids"], table_rows, strict=True))
+  buckets = _engram_layout(args)
+  columns = len(buckets[0])
+  tables = dict(zip(args["engram_layer_ids"], map(sum, buckets), strict=True))
   storage = Counter()
   d, vocab, streams = args["dim"], args["vocab_size"], args["hc_mult"]
   heads, width, rank = args["n_heads"], args["head_dim"], args["q_lora_rank"]

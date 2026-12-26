@@ -11212,3 +11212,89 @@ full reruns passed 1,726 tests with 19 reviewed warnings each. Their
 grouped warning messages matched T477 after sorting tensor names.
 The final 608-case runs above include the subsequent routed export,
 ownership and mixed active/inactive scorecard checks in Python.
+
+### T480 design
+
+At T479, deleting either `engram_compressed_vocab_size` or
+`engram_pad_id` leaves the backbone inventory unchanged. The replay
+stops at a four-ID history. Swapping the first two DSpark stages
+preserves the reported 14,225,362,530 extra parameters. At 16,385
+rows, increasing production scores and decreasing reindex scores
+select position 136 first with the actual mask and offset 128. A
+single broadcast flag or a missing mask silently selects 128.
+
+* Share the two prime layouts between inventory and a CPU address
+  check. Compare all 48 columns with a scalar calculation from the
+  [author](#t307-text-backbone-routing-and-engram) and the pinned
+  [MLX-VLM implementation](#t360-results). Require compressed IDs and
+  an explicit mapped pad. Exercise distinct batches, image barriers,
+  the maximum ID and every split of a short sequence. Keep tokenizer
+  normalization and table contents outside this check.
+* Bind candidate use to the index layer. Cross 2,048 blocks of eight
+  and compare the four consumers with independently packed MLX-LM
+  block flags. Include partial blocks, reversed rankings, a missing
+  mask and a malformed one. Keep a short ratio-two control without
+  candidates and retain the existing pre-FP4 tests.
+* Verify stage order as well as shared objects. Compare valid DSpark
+  rows from projected CPU inputs with a physical 128-slot ring over
+  multiple single-token updates. Check the pre-block order and the
+  five-position draft versus six IDs including the seed using the
+  vLLM and SGLang pins from [T360](#t360-results).
+
+Use the current component APIs and both offline builds. Repeat the
+five local exports through the native evidence reader. Keep the
+original release separate from synthetic numerical and static port
+checks. No parent, GPU kernel or serving runtime is inferred.
+
+### T480 results
+
+Rechecked the [T304 model](#t304-results), [T307 Engram](#t307-text-backbone-routing-and-engram)
+and all 16 [port digests](../tests/fixtures/upstream/deepseek-v41-flash/ports.sha256).
+Each rejected an appended byte. All were read as text. Both builds
+initially failed 15 of 17 focused cases, including calls to the new
+interfaces. The independent ring check exposed a numerical bug after
+the first implementation.
+
+* [MLX-VLM](https://github.com/Blaizzy/mlx-vlm/blob/3786ac2fe3112c4e424bcfde8126ab1b061a898f/mlx_vlm/models/deepseek_v41/engram.py#L96-L265)
+  and the author derive odd multipliers from each layer ID and the
+  compressed vocabulary. The CPU check uses the eight fixed values.
+  Independent PCG64 draws, successive primes and scalar lookbacks
+  matched all 768 synthetic addresses (two batches of eight positions,
+  two layers, 24 columns). All seven splits agreed given up to three
+  previous IDs. A changed mapped pad affected only incomplete histories.
+  Missing raw pad and vocabulary declarations, reversed tables or layers
+  and invalid IDs failed. The separate five-path export still stops
+  before hashing.
+* [MLX-LM block transport](https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/deepseek_v41/model.py#L219-L265)
+  matched the expanded masks at 16,383, 16,384, 16,385, 16,392 and
+  16,393 rows. Two opposite rankings checked layer 20 and all four
+  reindexers. Exchanging batch masks changed the selected rows after
+  eviction. Missing, unexpected, broadcast and integer masks failed.
+  The local guard returns −1 for excluded top-k ties on a deliberately
+  empty mask. The pinned producer always keeps the newest visible block.
+  Three full meta prefill/decode pairs at 16,383–16,385 also matched
+  the packed-byte formula and mask dimensions.
+* DSpark had reshaped the batch dimension using the singleton rotary
+  phase axis. With two sequences, two positions and three heads this
+  misplaced 384 of 768 rotated values. The corrected query and KV
+  paths agree with complex rotation. Three stage-specific projections
+  on synthetic eight-channel inputs matched a 128-slot ring for both
+  sequences at prefixes 1, 127, 128, 129 and 255 plus four updates
+  each. Reordering stages failed in inventory, eager execution and
+  export. [vLLM's entry taps](#t360-results) and
+  [SGLang's configured block size](https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/speculative/dspark_components/dspark_config.py#L289-L312)
+  agree with three ordered inputs and a five-position draft. SGLang's
+  [verification width](https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/speculative/dspark_components/dspark_config.py#L99-L134)
+  is six without a runtime override. This checks widths only.
+
+With Transformers 5.26.0 and 5.28.0.dev0
+(`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`), each on Python 3.12.9
+and Torch 2.15.0, the offline V4.1 tests passed 128 cases and the
+generative and checkpoint cohorts passed 206 tests per build. Ruff
+and full Pyright passed. Reran the [component example](../examples/verify_deepseek_v41.py)
+with both native readers. Relative to `f33e4ce`, each build produced
+three byte-identical Model Evidence files and a byte-identical summary.
+Only DSpark source line numbers changed among the five batch-one
+graphs. AutoConfig still rejected the original `deepseek_v41` root.
+No serving code, checkpoint values or CUDA kernels were run. Strict
+coverage remains 69/75.

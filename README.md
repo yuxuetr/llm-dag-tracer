@@ -872,6 +872,9 @@ starts with projected meta tensors. It distinguishes the packed global
 KV rate from the BF16 cache buffers, FP32 compressor state and local
 windows. Per-layer shapes end at the inputs to sparse attention.
 No GPU kernels, learned values or checkpoint payloads are used.
+The reindexers at layers 24, 28, 32 and 36 require layer 20's
+candidate mask with one flag per batch, query and key. The first
+possible eviction occurs at 16,385 keys (2,048 blocks of eight).
 
 Use the same flat arguments to inspect the text inventory and compare
 the long-prompt CED estimate with the reference implementation.
@@ -891,6 +894,29 @@ It excludes vision, image delimiters and draft modules. Activity is a
 per-text-token estimate. Storage uses the reference implementation's
 single-rank packing and dtype rules. Checkpoint headers are a separate
 source of evidence.
+
+To check Engram addresses on CPU, supply compressed IDs and the
+**mapped** pad ID. Both are synthetic in this example. The raw
+`engram_pad_id` in the config is an index into the tokenizer map.
+
+```python
+import torch
+from llm_dag_tracer.deepseek_v41_backbone import engram_addresses
+
+ids = torch.tensor([[7, 9, 3, 4, 5]])
+image_mask = ids == 9
+rows = engram_addresses(args, ids, image_mask, compressed_pad_id=11)
+assert rows.shape == (1, 5, 2, 24)
+step = engram_addresses(args, ids[:, -4:], image_mask[:, -4:], compressed_pad_id=11)
+assert torch.equal(step[:, -1], rows[:, -1])
+```
+
+The last two axes select layers 1 and 14, then eight buckets each
+for 2-, 3- and 4-grams. Image positions block earlier history and
+produce all-pad addresses before their contributions are masked.
+Include the last three available positions when checking a decode
+step. This [address check](calibration/verification.md#t480-results)
+excludes tokenizer normalization, table values and embedding lookup.
 
 To follow one prompt through the [vision path](calibration/verification.md#t308-image-packing-and-the-vision-path),
 pass unexpanded IDs and original (width, height) pairs. Use the planned

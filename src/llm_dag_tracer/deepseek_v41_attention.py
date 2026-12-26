@@ -89,7 +89,7 @@ def _index(
   queries: int,
   visible: torch.Tensor,
   offset: int,
-  produce: bool,
+  layer: int,
   candidates: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
   batch, rows, width = keys.shape
@@ -99,7 +99,7 @@ def _index(
   q = keys.new_empty(batch, queries, heads, width)
   weights = keys.new_empty(batch, queries, heads)
   scores = (torch.einsum("bshd,btd->bsht", q, keys).relu() * weights.unsqueeze(-1)).sum(2)
-  return _select_positions(args, scores, visible, offset, produce, candidates)
+  return _select_positions(args, scores, visible, offset, layer, candidates)
 
 
 def _select_positions(
@@ -107,12 +107,15 @@ def _select_positions(
   scores: torch.Tensor,
   visible: torch.Tensor,
   offset: int,
-  produce: bool,
+  layer: int,
   candidates: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
   rows = scores.size(-1)
   scores = scores.masked_fill(torch.arange(rows, device=scores.device) >= visible, -torch.inf)
-  if produce:
+  source = args["candidate_source_layer"]
+  if layer <= source and candidates is not None:
+    raise ValueError(f"layer {layer} unexpectedly reads candidates")
+  if layer == source:
     size = args["candidate_block_size"]
     blocks = F.pad(scores, (0, -rows % size), value=-torch.inf).unflatten(-1, (-1, size)).amax(-1)
     # Pin the most recent block even when only one position is visible.
@@ -125,10 +128,14 @@ def _select_positions(
       -1, chosen.indices, chosen.values > -torch.inf
     )
     candidates = keep.repeat_interleave(size, dim=-1)[..., :rows]
-  elif candidates is not None:
+  elif layer > source:
+    if candidates is None or candidates.dtype != torch.bool or candidates.shape != scores.shape:
+      raise ValueError(f"layer {layer} requires a boolean candidate mask of shape {scores.shape}")
     scores = scores.masked_fill(~candidates, -torch.inf)
   positions = scores.topk(min(rows, args["index_topk"]), dim=-1).indices.sort(dim=-1).values
-  return torch.where(positions < visible, positions + offset, -1).int(), candidates
+  # Ties at -inf can give topk an arbitrary excluded row when too few entries survive.
+  reachable = scores.gather(-1, positions) > -torch.inf
+  return torch.where(reachable, positions + offset, -1).int(), candidates
 
 
 def _window_indices(win: int, start: int, queries: int, device: torch.device) -> torch.Tensor:
@@ -183,17 +190,16 @@ def _step(
     if bank is not None:
       if i in args["index_source_layers"]:
         index_owner = i
-        produce = i == args["candidate_source_layer"]
         positions, candidates = _index(
           args,
           bank.keys[:, : bank.rows],
           queries,
           lengths // bank.ratio,
           local.size(1),
-          produce,
+          i,
           candidates,
         )
-        if produce:
+        if i == args["candidate_source_layer"]:
           candidate_owner = i
         mask = candidates
       if positions is None:

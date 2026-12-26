@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **12/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **13/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2720,9 +2720,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P275 — Verify diffusion scheduling
 
-**Progress** — **0/1 engine tasks complete** (T526). **P1**
+**Progress** — **1/1 engine tasks complete** (T526). **P1**
 
-- [ ] **T526** *(TODO)* T525. Compare recorded scheduler settings, multiple updates and VAE handoff.
+- [x] **T526** *(DONE)* T525. Compare recorded scheduler settings, multiple updates and VAE handoff. — Both Wan pins matched the same UniPC configuration, three flow updates, orders 1/2/1 and 16-channel VAE handoff. FLUX release settings remain unknown. [T526](calibration/verification.md#t526-results).
 
 ## P276 — Recheck DeepSeek V4.1 Flash
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **19/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **20/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2597,9 +2597,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P255 — Verify diffusion pipeline boundaries
 
-**Progress** — **0/1 engine tasks complete** (T506). **P1**
+**Progress** — **1/1 engine tasks complete** (T506). **P1**
 
-- [ ] **T506** *(TODO)* T505. Follow text conditioning and denoising through scheduler and VAE interfaces.
+- [x] **T506** *(DONE)* T505. Follow text conditioning and denoising through scheduler and VAE interfaces. — Verified two FLUX updates, latent order and VAE outputs at two sizes with synthetic sigmas. [T506](calibration/verification.md#t506-results).
 
 ## P256 — Verify video generation geometry
 

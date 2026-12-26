@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **2/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **3/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2495,9 +2495,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P238 — Verify residual arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T489). **P0**
+**Progress** — **1/1 engine tasks complete** (T489). **P0**
 
-- [ ] **T489** *(TODO)* T488. Require the intended addition coefficients and live operands on both residual paths.
+- [x] **T489** *(DONE)* T488. Require the intended addition coefficients and live operands on both residual paths. — Both builds passed 53 tests and rejected all 228 altered joins while accepting 76 explicit unit coefficients. [T489](calibration/verification.md#t489-results).
 
 ## P239 — Verify dense normalization and FFNs
 

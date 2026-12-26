@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **14/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **15/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2567,9 +2567,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P250 — Reconcile xLSTM state transitions
 
-**Progress** — **0/1 engine tasks complete** (T501). **P1**
+**Progress** — **1/1 engine tasks complete** (T501). **P1**
 
-- [ ] **T501** *(TODO)* T500. Check native and original backend assumptions and state update equivalence.
+- [x] **T501** *(DONE)* T500. Check native and original backend assumptions and state update equivalence. — All 32 backend configs are checked. Native and emulated padded continuations passed at release widths. Original Triton remains unverified. [T501](calibration/verification.md#t501-results).
 
 ## P251 — Reconcile DeepSeek OCR vision
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P216–P219](#p216--verify-mamba-mixer-ownership) — **3/4 tasks complete** (T467–T470).
+[P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
 See the [design and acceptance checks](calibration/verification.md#p216p219-recurrent-parameter-ownership).
 
 [P210–P215](#p210--verify-native-xlstm-inventory) — **6/6 tasks complete** (T461–T466).
@@ -2375,9 +2375,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P219 — Qualify recurrent field checks
 
-**Progress** — **0/1 engine tasks complete** (T470). **P1**
+**Progress** — **1/1 engine tasks complete** (T470). **P1**
 
-- [ ] **T470** *(TODO)* T469. Replay both scorecards and mutation controls, compare to T466 and run both warning and static gates.
+- [x] **T470** *(DONE)* T469. Replay both scorecards and mutation controls, compare to T466 and run both warning and static gates. — Both builds retained 1,194 matches, verified 392 inactive positions and left 80 unscored. Strict passes stayed at 69/75. [T470](calibration/verification.md#t470-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

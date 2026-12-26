@@ -3534,9 +3534,9 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       if len(flags) != 1 or flags != declared:
         raise ValueError(f"representative {group.traced_layer_idx}: inconsistent rotary selection")
       rotary[group.traced_layer_idx] = bool(flags.pop())
-  _check_sdpa_sources(graph, cfg, shapes, slots, output, rotary.keys() if active else None, layers)
   if family == "olmo3":
     _check_olmo3_rotary(model, graph)
+  _check_sdpa_sources(graph, cfg, shapes, slots, output, rotary.keys() if active else None, layers)
   branch = "mla_latent_rope" if mla else "qkv_rope"
   if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
@@ -3652,7 +3652,7 @@ def _check_sdpa_sources(
     raise ValueError("missing attention representative")
   scopes = {}
   origins = {}
-  nodes = {n.id: n for n in graph.nodes} if cfg.model_type == "deepseek_v32" else {}
+  paths = _Paths(graph)
   falcon = cfg.model_type == "falcon"
   stack = "transformer/h" if falcon else "model/layers"
   module = attention_module(cfg.model_type)
@@ -3755,8 +3755,28 @@ def _check_sdpa_sources(
         for i in group.original_layer_indices
       ):
         raise ValueError(f"representative {idx}: wrong SDPA scale")
+      # These exports pass an explicit causal mask and already expand KV heads.
+      attrs = op.attrs
+      if (
+        attrs.keys() - {"scale", "arg_4", "arg_5", "dropout_p", "is_causal", "enable_gqa"}
+        or ("arg_4" in attrs and "dropout_p" in attrs)
+        or ("arg_5" in attrs and "is_causal" in attrs)
+        or attrs.get("arg_4", attrs.get("dropout_p", "0.0")) not in ("0", "0.0")
+        or attrs.get("arg_5", attrs.get("is_causal", "False")) != "False"
+        or attrs.get("enable_gqa", "False") != "False"
+      ):
+        raise ValueError(f"representative {idx}: wrong SDPA arguments")
       if cfg.model_type == "deepseek_v32":
-        _check_indexer(graph, cfg, idx, root, local, shapes, origins, op, nodes)
+        _check_indexer(graph, cfg, idx, root, local, shapes, origins, op, paths.nodes)
+        if (op.id, 3) not in paths.links:
+          raise ValueError(f"representative {idx}: missing indexer mask edge")
+      else:
+        kinds = {framework_layer_type(layers[i], i) for i in group.original_layer_indices}
+        window = (
+          (getattr(cfg, "sliding_window", None) or 0) if "sliding_attention" in kinds else None
+        )
+        if len(kinds) != 1 or None in kinds or not paths.causal_mask(graph, op, window):
+          raise ValueError(f"representative {idx}: wrong SDPA mask")
       for port, role in enumerate(("query", "key", "value")):
         prefix = "kv_" if mla and port else role[0] + "_"
         if cfg.model_type == "phi3":

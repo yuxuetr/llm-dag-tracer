@@ -1429,7 +1429,14 @@ operator graph for each mode.
 
 For each supported causal stack, `attention_geometry` requires an explicit,
 finite positive SDPA scale matching every original attention module
-represented by that call, including custom multipliers. For the Qwen4
+represented by that call, including custom multipliers. The checked
+inference calls have zero dropout, expanded KV heads and an explicit
+mask. The kernel causal and GQA flags must be off. For standard meta
+exports the checker follows the padding lookup and absolute causal
+bounds, including the lower bound for sliding attention. DeepSeek-V3.2
+uses the indexed mask check described above.
+
+For the Qwen4
 MoE text reference, the separate
 `indexed_attention.check_grouped_prefill(graph, text_config)` check
 returns the number of covered indexed layers. It validates the compressed

@@ -11712,3 +11712,36 @@ as described above. All 96 GQA, 20 MHA and ten MLA graphs passed
 before and after individual edits. Each build rejected all 166 negative
 and 166 omitted scales at the affected representative. This checks
 captured calls and does not predict attention scores.
+
+### T488 design
+
+On both T486 graph sets the 166 calls have four live inputs and
+explicit scale. Standard masks use a Boolean intersection of causal
+positions and indexed padding. Sliding masks also impose a strict
+lower bound. DeepSeek-V3.2 has its own selection path. A two-item
+Qwen3 probe with a window of three and five past tokens uses six full
+keys but only three sliding keys, starting at absolute offset three.
+
+Require inference defaults for dropout, the kernel causal flag and
+kernel GQA since these graphs carry a mask and already expand KV.
+Check the mask port, query and key ranges, window, comparison direction
+and padding source on the live path. Test full and sliding attention
+in the same graph, explicit defaults, missing edges and single edits.
+Keep the indexed selector check and fail closed on unsupported layouts.
+
+### T488 results
+
+Both builds failed the two new Qwen3 controls before the fix. On
+the T486 captures all 126 original mode graphs passed. Each build
+rejected 166 edits apiece to dropout, the causal flag and kernel GQA
+and all 332 T487 edits. The 162 standard mask checks follow the
+query and key ranges, strict window bound where applicable, and
+padding lookup through to the SDPA mask edge. Four indexed calls
+kept their selection checks and require a live mask port.
+
+An OLMo 3 selector edit first failed at the new mask check. Checking
+the rotary selection first preserved the earlier diagnostic. After
+the final ordering change both installations passed 171 cohort tests,
+including two-item swaps of equal-size masks in prefill and a shifted
+window start in decode. Ruff and focused Pyright passed. This covers
+the explicit meta paths. Fused and implicit masks remain outside it.

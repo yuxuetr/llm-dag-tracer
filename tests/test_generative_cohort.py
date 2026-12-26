@@ -2086,6 +2086,103 @@ def test_packed_falcon_does_not_score_other_layouts(variant):
   assert check_paths(graph)["qkv_rope"] == "unsupported"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_sdpa_inference_and_live_mask(mode):
+  import torch
+  from transformers import AutoModelForCausalLM, Qwen3Config
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = Qwen3Config(
+    hidden_size=32,
+    head_dim=8,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=32,
+    sliding_window=3,
+    use_sliding_window=True,
+    max_window_layers=1,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, batch_size=2, seq_len=6, cache_len=5, enrich=False)
+  full, sliding = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  assert verify.attention_geometry(model, graph) == "gqa"
+  for call in (full, sliding):
+    for key, val in (
+      ("arg_4", "0.5"),
+      ("dropout_p", "nan"),
+      ("arg_5", "True"),
+      ("is_causal", "True"),
+      ("enable_gqa", "True"),
+    ):
+      call.attrs[key] = val
+      with pytest.raises(ValueError, match="SDPA arguments"):
+        verify.attention_geometry(model, graph)
+      del call.attrs[key]
+    call.attrs.update(arg_4="0.0", arg_5="False", enable_gqa="False")
+    assert verify.attention_geometry(model, graph) == "gqa"
+    call.attrs["is_causal"] = "False"
+    with pytest.raises(ValueError, match="SDPA arguments"):
+      verify.attention_geometry(model, graph)
+    del call.attrs["is_causal"]
+    mask = call.inputs.pop()
+    with pytest.raises(ValueError, match="SDPA mask"):
+      verify.attention_geometry(model, graph)
+    call.inputs.append(mask)
+    edge = next(e for e in graph.edges if e.dst_node == call.id and e.dst_port == 3)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="SDPA mask"):
+      verify.attention_geometry(model, graph)
+    graph.edges.append(edge)
+  for node in graph.nodes:
+    if node.op in ("aten.le.Tensor", "aten.gt.Tensor", "aten.__and__.Tensor"):
+      orig = node.op
+      node.op = "aten.__or__.Tensor"
+      with pytest.raises(ValueError, match="SDPA mask"):
+        verify.attention_geometry(model, graph)
+      node.op = orig
+  lower = next(n for n in graph.nodes if n.op == "aten.sub.Tensor" and n.attrs.get("arg_1") == "3")
+  lower.attrs["arg_1"] = "4"
+  with pytest.raises(ValueError, match="SDPA mask"):
+    verify.attention_geometry(model, graph)
+  lower.attrs["arg_1"] = "3"
+  if mode == "prefill":
+    # Both masks have the same extents. Rewire the edge and the port together.
+    link = next(e for e in graph.edges if e.dst_node == sliding.id and e.dst_port == 3)
+    saved = link.src_node
+    link.src_node = sliding.inputs[3].source_node_id = str(full.inputs[3].source_node_id)
+    with pytest.raises(ValueError, match="SDPA mask"):
+      verify.attention_geometry(model, graph)
+    link.src_node = sliding.inputs[3].source_node_id = saved
+  else:
+    offset = next(
+      n
+      for n in graph.nodes
+      if n.op == "aten.add.Tensor"
+      and n.attrs.get("arg_1") == "3"
+      and n.outputs[0].shape == [3]
+      and any(
+        t.source_node_id == n.id
+        for m in graph.nodes
+        if m.op == "aten.unsqueeze.default"
+        for t in m.inputs
+      )
+    )
+    offset.attrs["arg_1"] = "2"
+    with pytest.raises(ValueError, match="SDPA mask"):
+      verify.attention_geometry(model, graph)
+    offset.attrs["arg_1"] = "3"
+  padding = next(n for n in graph.nodes if n.label == "attention_mask")
+  padding.label = "input_ids"
+  with pytest.raises(ValueError, match="SDPA mask"):
+    verify.attention_geometry(model, graph)
+  padding.label = "attention_mask"
+  assert verify.attention_geometry(model, graph) == "gqa"
+
+
 @pytest.mark.parametrize("family", ["qwen3", "deepseek_v2", "deepseek_v3"])
 def test_projection_geometry_follows_sdpa_inputs(family):
   import torch

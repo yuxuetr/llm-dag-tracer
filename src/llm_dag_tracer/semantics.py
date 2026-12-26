@@ -418,6 +418,85 @@ class _Paths:
         return None if attn.id in self.ancestors(out, stops) else False
     return False
 
+  def causal_mask(self, graph: GraphIR, call: OpNode, window: int | None) -> bool:
+    """Follow the live padding lookup and absolute key bounds in a causal SDPA call."""
+    batch, length = graph.trace.batch_size, graph.trace.seq_len
+    past = graph.trace.cache_len if graph.trace.mode == "decode" else 0
+    if window is not None and (type(window) is not int or window < 1):
+      return False
+    keys = length + (past if window is None else min(past, window - 1))
+    offset = past + length - keys
+    if (
+      len(call.inputs) != 4
+      or call.inputs[3].shape != [batch, 1, length, keys]
+      or call.inputs[3].dtype != "bool"
+      or call.inputs[0].shape[2:3] != [length]
+      or any(t.shape[2:3] != [keys] for t in call.inputs[1:3])
+    ):
+      return False
+
+    def operands(node, op, count, **attrs):
+      if (
+        node.op != "aten." + op
+        or len(node.inputs) != count
+        or any(t.source_output_index != 0 for t in node.inputs)
+        or node.attrs != attrs
+      ):
+        raise ValueError(node.id)
+      return [self.source(node, i) for i in range(count)]
+
+    def boolean(node):
+      (value,) = operands(
+        node, "to.dtype_layout", 1, dtype="bool", layout="torch.strided", device="meta"
+      )
+      return value
+
+    def positions(node, axes, size, start=None):
+      for axis in reversed(axes):
+        (node,) = operands(node, "unsqueeze.default", 1, arg_1=str(axis))
+      if start is not None:
+        (node,) = operands(node, "add.Tensor", 1, arg_1=str(start))
+      operands(node, "arange.default", 0, arg_0=str(size), device="meta", pin_memory="False")
+
+    try:
+      (joined,) = operands(
+        self.source(call, 3), "expand.default", 1, arg_1=str([batch, -1, length, keys])
+      )
+      limits, padding = operands(joined, "__and__.Tensor", 2)
+      initial, allowed = operands(limits, "__and__.Tensor", 2)
+      seeds = [initial]
+      bounds = boolean(allowed)
+      lower_bound = None
+      if window is not None:
+        lower, upper = operands(bounds, "__and__.Tensor", 2)
+        seed, after = operands(lower, "__and__.Tensor", 2)
+        seeds.append(seed)
+        left_key, cutoff = operands(boolean(after), "gt.Tensor", 2)
+        (left_query,) = operands(cutoff, "sub.Tensor", 1, arg_1=str(window))
+        lower_bound = (left_key.id, left_query.id)
+        bounds = boolean(upper)
+      key, query = operands(bounds, "le.Tensor", 2)
+      if lower_bound is not None and lower_bound != (key.id, query.id):
+        return False
+      for seed in seeds:
+        (origin,) = operands(
+          seed, "new_ones.default", 1, arg_1="[]", dtype="bool", pin_memory="False"
+        )
+        if origin is not query:
+          return False
+      positions(key, (0, 1, 2), keys, offset)
+      positions(query, (0, 1, 3), length, past)
+      mask, rows, columns = operands(boolean(padding), "index.Tensor", 3)
+      positions(rows, (1, 2, 3), batch)
+      (source,) = operands(mask, "to.device", 1, arg_1="meta", arg_2="bool")
+      return (
+        columns is key
+        and source is self.slot("input", "attention_mask")
+        and mask.inputs[0].shape == [batch, past + length]
+      )
+    except (KeyError, ValueError):
+      return False
+
   def norm_input(self, norm: OpNode) -> str | None:
     pending = [norm]
     seen, outside = set(), set()

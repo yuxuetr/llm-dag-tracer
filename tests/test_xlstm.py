@@ -177,6 +177,59 @@ def test_native_binding_is_independent_of_report_labels(native):
     native.check_graph(graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_native_control_matches_full_inventory(native, mode):
+  graph = native.trace(mode)
+  for field, bad in (
+    ("num_hidden_layers", 31),
+    ("intermediate_size", 1),
+    ("norm_eps", 1e-2),
+    ("layer_types", ["full_attention"] * 32),
+    ("num_attention_heads", 8),
+    ("dtype", "bfloat16"),
+  ):
+    edited = graph.model_copy(update={"model": graph.model.model_copy(update={field: bad})})
+    with pytest.raises(ValueError, match="identity"):
+      native.check_graph(edited)
+  projections = {
+    n.inputs[1].name.split(".")[-2]: n for n in graph.nodes if n.op == "aten.linear.default"
+  }
+  q = projections["q"].inputs[1]
+  gate = projections["igate_preact"]
+  counts = graph.summary.param_breakdown
+  assert counts
+  for target, field, wrong in (
+    (graph.trace, "batch_size", 2),
+    (graph.trace, "fold_layers", False),
+    (graph.layer_folding.mappings[0], "traced_layer_idx", 1),
+    (graph.summary, "traced_param_count", 1),
+    (graph.summary, "active_param_count_excl_embedding", 1),
+    (graph.weights[0], "bytes", 1),
+    (graph.weights[1], "dtype", "float16"),
+    (graph.weights[-2], "tied_aliases", [graph.weights[0].fqn]),
+    (q, "weight_id", projections["k"].inputs[1].weight_id),
+    (q, "weight_id", None),
+    (gate, "inputs", [*gate.inputs, gate.inputs[0]]),
+    (gate.outputs[0], "shape", [1, graph.trace.seq_len, 7]),
+    (gate, "inputs", gate.inputs[:2]),
+    (gate, "inputs", [*gate.inputs[:2], projections["fgate_preact"].inputs[2]]),
+    (projections["q"], "namespace", projections["k"].namespace),
+    (graph.inputs[0], "dtype", "int32"),
+  ):
+    original = getattr(target, field)
+    setattr(target, field, wrong)
+    with pytest.raises(ValueError, match="xLSTM"):
+      native.check_graph(graph)
+    setattr(target, field, original)
+  counts.dense_ffn -= 1
+  counts.attention_or_ssm += 1
+  with pytest.raises(ValueError, match="inventory"):
+    native.check_graph(graph)
+  counts.dense_ffn += 1
+  counts.attention_or_ssm -= 1
+  native.check_graph(graph)
+
+
 def test_decode_state_sources(native):
   graph = native.trace("decode")
   for fault in ("C", "n", "m", "query", "forget", "epsilon", "missing"):

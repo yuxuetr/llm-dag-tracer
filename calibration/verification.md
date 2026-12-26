@@ -10306,3 +10306,15 @@ controls local and the six T459 failures in the public denominator.
 
 These changes affect local validation only. No public schema, remote
 code execution, checkpoint values or downstream model cards are needed.
+
+### T461 results
+
+Both new tests failed first on the false layer count, then on the
+extra gate input. The local checker now reconciles 18 representative
+parameters with all 483 native entries, including the two mandatory
+gate biases, norm weights and the separate output head. The FFN
+accounts for 32 × 3 × 4,096 × 10,944 = 4,303,355,904 parameters.
+The 6,865,424,896 total did not change. Both T460 builds passed 38
+xLSTM tests, including 23 independent edits per mode, Ruff and
+focused Pyright. No release kernel or provenance was substituted
+in the public runner.

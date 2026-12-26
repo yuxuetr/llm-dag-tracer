@@ -3,7 +3,6 @@
 import hashlib
 import json
 import math
-from collections import Counter
 from pathlib import Path
 from typing import Literal
 
@@ -15,7 +14,7 @@ from transformers.models.xlstm.modeling_xlstm import xLSTMCache
 
 from llm_dag_tracer.meta_loader import plan_layer_folding
 from llm_dag_tracer.repo_probe import read_indexed_safetensors
-from llm_dag_tracer.schema import GraphIR, ModelMetadata, read_json_unique
+from llm_dag_tracer.schema import GraphIR, ModelMetadata, ParamBreakdown, read_json_unique
 from llm_dag_tracer.semantics import _Paths
 from llm_dag_tracer.tracer import trace_nn_module
 from llm_dag_tracer.verify import _compare_inventory
@@ -289,6 +288,119 @@ class NativeControl:
         total += t.nbytes
     return total
 
+  def _metadata(self) -> ModelMetadata:
+    cfg = self.model.config
+    return ModelMetadata(
+      model_id="local/xlstm-7b-native-control",
+      model_type=cfg.model_type,
+      architectures=[type(self.model).__name__],
+      resolved_class=type(self.model).__name__,
+      dtype="float32",
+      hidden_size=cfg.hidden_size,
+      vocab_size=cfg.vocab_size,
+      num_hidden_layers=cfg.num_blocks,
+      intermediate_size=self._expected["backbone.blocks.0.ffn.proj_up.weight"][0],
+      norm_eps=cfg.norm_eps,
+      config_sources={
+        **{k: getattr(cfg, k) for k in _KERNELS},
+        "tie_word_embeddings": "distinct_parameters",
+        "intermediate_size": "derived",
+        "hidden_size": "config",
+        "num_hidden_layers": "config",
+        "vocab_size": "config",
+        "norm_eps": "config",
+        "dtype": "config",
+      },
+      layer_types=["mlstm"] * cfg.num_blocks,
+    )
+
+  def _check_inventory(self, graph: GraphIR) -> None:
+    """Each FP32 parameter of the single-weight block must be consumed exactly once."""
+    self._check_parameters()
+    depth = len(self.model.backbone.blocks)
+    expected = {
+      "model." + name: shape
+      for name, shape in self._expected.items()
+      if not name.startswith("backbone.blocks.") or name.startswith("backbone.blocks.0.")
+    }
+    weights = {p.id: p for p in graph.weights if p.kind == "param"}
+    if len(weights) != len(expected) or len({p.id for p in graph.weights}) != len(graph.weights):
+      raise ValueError("wrong xLSTM parameter inventory")
+    summary = graph.summary
+    hidden = self.model.config.embedding_dim
+    table = hidden * self.model.config.vocab_size
+    total = sum(math.prod(shape) for shape in self._expected.values())
+    traced = sum(math.prod(shape) for shape in expected.values())
+    norm = (3 * depth + 1) * hidden
+    ffn = 3 * depth * hidden * self._expected["backbone.blocks.0.ffn.proj_up.weight"][0]
+    if (
+      (summary.full_param_count, summary.full_param_bytes) != (total, total * 4)
+      or (summary.traced_param_count, summary.traced_param_bytes) != (traced, traced * 4)
+      or summary.active_param_count_incl_embedding != total
+      or summary.active_param_count_excl_embedding != total - table
+      or summary.param_breakdown
+      != ParamBreakdown(
+        embedding=table,
+        output_head=table,
+        norm=norm,
+        dense_ffn=ffn,
+        attention_or_ssm=total - 2 * table - norm - ffn,
+      )
+    ):
+      raise ValueError("wrong xLSTM folded inventory")
+    extent = [1, graph.trace.seq_len]
+    for node in graph.nodes:
+      owner = node.namespace.replace("/", ".")
+      if node.op == "aten.linear.default":
+        matrix = expected.get(owner + ".weight")
+        if (
+          not matrix
+          or len(matrix) != 2
+          or len(node.inputs) != 2 + (owner + ".bias" in expected)
+          or node.inputs[0].shape != [*extent, matrix[1]]
+          or len(node.outputs) != 1
+          or node.outputs[0].shape != [*extent, matrix[0]]
+          or node.inputs[0].dtype != "float32"
+          or node.outputs[0].dtype != "float32"
+        ):
+          raise ValueError(f"invalid xLSTM projection at {owner}")
+      for port, t in enumerate(node.inputs):
+        if t.role != "weight" and t.weight_id not in weights:
+          continue
+        p = weights.pop(t.weight_id, None) if t.weight_id is not None else None
+        name = owner + (".bias" if port == 2 else ".weight")
+        shape = expected.pop(name, None)
+        embedding = owner == "model.backbone.embeddings"
+        op = (
+          "embedding.default"
+          if embedding
+          else "mul.Tensor"
+          if "norm" in owner
+          else "linear.default"
+        )
+        if (
+          p is None
+          or shape is None
+          or p.fqn != name
+          or t.name != name
+          or p.tied_aliases
+          or t.role != "weight"
+          or t.source_node_id is not None
+          or t.source_output_index is not None
+          or t.shape != list(shape)
+          or p.shape != t.shape
+          or p.numel != math.prod(shape)
+          or p.bytes != 4 * p.numel
+          or p.dtype != "float32"
+          or t.dtype != p.dtype
+          or node.op != f"aten.{op}"
+          or (port != 0 if embedding else port not in (1, 2))
+          or node.repeat_count != (depth if owner.startswith("model.backbone.blocks.") else 1)
+        ):
+          raise ValueError(f"invalid xLSTM projection or parameter at {name}")
+    if weights or expected:
+      raise ValueError(f"missing xLSTM projection or parameter {sorted(expected)}")
+
   def trace(self, mode: Literal["prefill", "decode"]) -> GraphIR:
     """Trace the native control and check it against a full zero-weight forward."""
     if mode not in ("prefill", "decode"):
@@ -312,29 +424,7 @@ class NativeControl:
     size = self.state_bytes(out.cache, 1)
     if out.logits.shape != (1, n, cfg.vocab_size) or out.logits.dtype != torch.float32:
       raise ValueError("invalid full native logits")
-    metadata = ModelMetadata(
-      model_id="local/xlstm-7b-native-control",
-      model_type=cfg.model_type,
-      architectures=[type(self.model).__name__],
-      resolved_class=type(self.model).__name__,
-      dtype="float32",
-      hidden_size=cfg.hidden_size,
-      vocab_size=cfg.vocab_size,
-      num_hidden_layers=folding.original_num_layers,
-      intermediate_size=self.report["ffn_width"],
-      norm_eps=cfg.norm_eps,
-      config_sources={
-        **{k: getattr(cfg, k) for k in _KERNELS},
-        "tie_word_embeddings": "distinct_parameters",
-        "intermediate_size": "derived",
-        "hidden_size": "config",
-        "num_hidden_layers": "config",
-        "vocab_size": "config",
-        "norm_eps": "config",
-        "dtype": "config",
-      },
-      layer_types=["mlstm"] * folding.original_num_layers,
-    )
+    metadata = self._metadata()
     graph = trace_nn_module(
       _Folded(cfg, offset),
       tuple(inputs),
@@ -360,16 +450,10 @@ class NativeControl:
     fold = graph.layer_folding
     cfg = self.model.config
     depth = cfg.num_blocks
-    task = type(self.model).__name__
     if (
-      graph.model.model_id != "local/xlstm-7b-native-control"
-      or graph.model.resolved_class != task
-      or graph.model.architectures != [task]
-      or graph.model.model_type != cfg.model_type
-      or graph.model.source_revision is not None
-      or graph.model.config_sha256 is not None
+      graph.model != self._metadata()
       or self.report["native_kernels"] != {k: getattr(cfg, k) for k in _KERNELS}
-      or any(graph.model.config_sources.get(k) != getattr(cfg, k) for k in _KERNELS)
+      or graph.trace.transformers_version != transformers.__version__
     ):
       raise ValueError("invalid native xLSTM control identity")
     # Inference captures its callables in partials. Later attribute changes need not affect them.
@@ -397,48 +481,32 @@ class NativeControl:
       raise ValueError("invalid xLSTM trace lengths")
     if (
       graph.trace.export_strategy == "draft_export"
+      or graph.trace.batch_size != 1
+      or not graph.trace.fold_layers
       or not fold.folded
       or fold.original_num_layers != depth
       or fold.traced_num_layers != 1
       or len(fold.mappings) != 1
+      or fold.mappings[0].traced_layer_idx != 0
       or fold.mappings[0].archetype != "mlstm|dense"
       or fold.mappings[0].repeat_count != depth
       or fold.mappings[0].original_layer_indices != list(range(depth))
     ):
       raise ValueError("invalid native xLSTM folding")
-    total = sum(p.numel() for p in self.model.parameters())
+    self._check_inventory(graph)
     summary = graph.summary
-    if (summary.full_param_count, summary.full_param_bytes) != (total, total * 4):
-      raise ValueError("folded xLSTM parameters differ from full inventory")
-    expected = Counter()
-    for name, module in self.model.named_modules():
-      if isinstance(module, torch.nn.Linear):
-        path = name.split(".", 3)[-1] if name.startswith("backbone.blocks.") else name
-        expected[(path, tuple(module.weight.shape), module.bias is not None)] += 1
-    observed = Counter()
-    for node in graph.nodes:
-      if node.op == "aten.linear.default":
-        weight = node.inputs[1]
-        path = (
-          weight.name.removeprefix("model.")
-          .removeprefix("backbone.blocks.0.")
-          .removesuffix(".weight")
-        )
-        observed[(path, tuple(weight.shape), len(node.inputs) == 3)] += (
-          node.repeat_count if node.repeat_count is not None else 1
-        )
-    if observed != expected:
-      raise ValueError(
-        f"xLSTM projection mismatch: missing {expected - observed}, extra {observed - expected}"
-      )
     decode = graph.trace.mode == "decode"
     if len(graph.outputs) != 4 or len(graph.inputs) != (4 if decode else 1):
       raise ValueError("wrong xLSTM state count")
     if (
-      graph.outputs[0].shape != [1, graph.trace.seq_len, self.model.config.vocab_size]
+      graph.inputs[0].name != "input_ids"
+      or graph.inputs[0].shape != [1, graph.trace.seq_len]
+      or graph.inputs[0].dtype != "int64"
+      or graph.outputs[0].name != "logits"
+      or graph.outputs[0].shape != [1, graph.trace.seq_len, self.model.config.vocab_size]
       or graph.outputs[0].dtype != "float32"
     ):
-      raise ValueError("invalid native graph logits")
+      raise ValueError("invalid native xLSTM input or logits")
     for prefix, items in (("present", graph.outputs[1:]), ("past", graph.inputs[1:])):
       for i, t in enumerate(items):
         name = f"{prefix}_recurrent_0_{i}"

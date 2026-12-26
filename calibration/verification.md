@@ -10264,3 +10264,45 @@ exited 1 with the same six blockers across 75 accessible models.
 The gated exclusion stayed separate. Each installation rejected
 all 468 cache edits. The new captures reproduced both T456 field
 scorecards exactly and the same 179-path census above.
+
+## P210–P215 Recurrent paths and generative field coverage
+
+At `919116b`, the native [xLSTM control](../src/llm_dag_tracer/xlstm.py)
+accepted a 31-layer description of the 32-layer model, a one-channel
+FFN, a different normalization epsilon and an all-attention schedule in
+both modes. Replacing any prefill stabilizer maximum, either mode's
+log-sigmoid, SiLU or any of the three tanh operations also passed.
+The release still selects three unsupported kernels. Keep these
+controls local and the six T459 failures in the public denominator.
+
+1. **T461** Check metadata against the pinned dimensions and native
+   kernel choice. Reconcile the representative's weights with the full
+   parameter layout and component totals. An exchange between the
+   projection and FFN totals must fail even when their sum is constant.
+   Exercise swapped same-width IDs, missing bias and altered folding.
+2. **T462** Trace the native equations in the [reviewed source](#t399-results)
+   from the five projections through all eight prompt positions or one
+   cached query. Require a matching time index, carry, gate cap, scaled
+   query, readout, output block and three final writes. Check mutations
+   at the beginning, middle and end against the independent CPU controls.
+3. **T463** The two Qwen2.5 text towers account for ten unscored expert
+   fields and two schedules. Select the official text model from the
+   flat VL declaration or the Omni thinker, never the talker. Compare
+   every index, mask selector, gate/up/down projection and the positive
+   FFN total. An unrelated tower or missing layer cannot establish a match.
+4. **T464** Four GPT-2 and OPT captures contribute twenty more unscored
+   expert fields. Account for transposed Conv1D weights and the OPT
+   decoder's own FFN. Check self-attention indices and causal selectors
+   in these families, GPT-J and GPT-NeoX. Leave unsupported masks unknown.
+5. **T465** T5 and BART contribute another twenty expert fields and four
+   schedules. Compare each tower separately against the full meta model.
+   Check cross-attention boundaries and T5's first-block bias. Reject
+   missing projections, wrong towers and changes to the final layer.
+6. **T466** Compare both scorecards to T460 after removing only new
+   checks. Keep 98 components and 1,666 positions. Exercise the rejection
+   gates with changed and missing evidence. Repeat the six controlled
+   suites and both public batches, then run the complete warning gate
+   in the T460 environments. Preserve exclusions and version differences.
+
+These changes affect local validation only. No public schema, remote
+code execution, checkpoint values or downstream model cards are needed.

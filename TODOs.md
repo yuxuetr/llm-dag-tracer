@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P210–P215](#p210--verify-native-xlstm-inventory) — **0/6 tasks complete** (T461–T466).
+See the [design and acceptance checks](calibration/verification.md#p210p215-recurrent-paths-and-generative-field-coverage).
+
 [P200–P209](#p200--verify-standard-cache-ports) — **10/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
@@ -2312,6 +2315,42 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T460). **P2**
 
 - [x] **T460** *(DONE)* T459. Reassess Softplus and floating scatter gaps, retaining conditional counts and rerunning the census. — Both builds retained 332 conditional gaps on 179 paths. Checked 28,672 masks and the separate Qwen4 decode graphs. [T460](calibration/verification.md#t460-results).
+
+## P210 — Verify native xLSTM inventory
+
+**Progress** — **0/1 engine tasks complete** (T461). **P0**
+
+- [ ] **T461** *(TODO)* T460. Bind folded control metadata, weight owners, roles and tensor sizes to the full meta model.
+
+## P211 — Check native xLSTM recurrence
+
+**Progress** — **0/1 engine tasks complete** (T462). **P0**
+
+- [ ] **T462** *(TODO)* T461. Verify each prefill and decode update, gating, readout and final state writes from operand edges.
+
+## P212 — Check Qwen2.5 multimodal text towers
+
+**Progress** — **0/1 engine tasks complete** (T463). **P1**
+
+- [ ] **T463** *(TODO)* T462. Verify the VL and Omni thinker text schedules and dense projections on independent official backbones.
+
+## P213 — Extend decoder field checks
+
+**Progress** — **0/1 engine tasks complete** (T464). **P1**
+
+- [ ] **T464** *(TODO)* T463. Check GPT-2 and OPT dense layers and complete the causal schedules supported by explicit block selectors.
+
+## P214 — Verify encoder and decoder evidence
+
+**Progress** — **0/1 engine tasks complete** (T465). **P1**
+
+- [ ] **T465** *(TODO)* T464. Separate BART and T5 towers, including their feed-forward inventory, causal roles and relative bias.
+
+## P215 — Qualify generative field coverage
+
+**Progress** — **0/1 engine tasks complete** (T466). **P1**
+
+- [ ] **T466** *(TODO)* T465. Replay both field scorecards, the six blocked controls, warning gates and public batches.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

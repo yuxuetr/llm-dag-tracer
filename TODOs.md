@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **2/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **3/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2396,9 +2396,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P222 — Audit shared graph operand checks
 
-**Progress** — **0/1 engine tasks complete** (T473). **P0**
+**Progress** — **1/1 engine tasks complete** (T473). **P0**
 
-- [ ] **T473** *(TODO)* T472. Challenge shared path checks on adjacent architectures with incorrect roles, ports and tensor metadata.
+- [x] **T473** *(DONE)* T472. Challenge shared path checks on adjacent architectures with incorrect roles, ports and tensor metadata. — Both builds rejected 750 edits, preserved 179 paths and passed 247 tests. [T473](calibration/verification.md#t473-results).
 
 ## P223 — Verify Mamba prefill recurrence
 

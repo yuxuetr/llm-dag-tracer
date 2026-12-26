@@ -12836,3 +12836,20 @@ Use the [offline environments](#reproduce-the-two-test-environments).
 No payloads, remote model code, downstream catalog rules or new protocol
 versions are required. For each change run clean, altered and missing
 evidence controls on both installations before advancing.
+
+### T514 results
+
+Both T513 installations passed 112 selected semantics, attention,
+window and cohort cases. Before the fix, all eight new family and
+mode combinations accepted `alpha=0`. The live Q/K checks now require
+the head projection, Qwen3 normalization where present, complementary
+slices, negation, ordered concatenation, both products and a unit sum.
+Test controls include MHA, MQA, GQA, batch two, missing edges, swapped
+equal-shape factors and changed node IDs. A mixed Qwen3 window kept
+three previous keys in one layer and eight in the other at offset eight.
+
+Per installation all 44 unmodified T513 captures passed. The same
+round-trip replay rejected all 88 zero coefficients, 88 duplicate
+slices and 44 negative SDPA scales. The 12 Mistral residual edits
+still passed outside the rotary path. This check ends at the live
+trigonometric operators. It does not establish their angle values.

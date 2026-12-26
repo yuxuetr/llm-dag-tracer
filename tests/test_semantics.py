@@ -315,6 +315,78 @@ def test_qkv_and_rope(dense):
   assert check_paths(ir)["qkv_rope"] == "unsupported"
 
 
+@pytest.mark.parametrize("family,kv", [("llama", 4), ("qwen2", 1), ("qwen3", 2), ("mistral", 2)])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_split_half_rotation_on_both_live_ports(family, kv, mode):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import GraphIR, trace_model, verify
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    head_dim=8,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=kv,
+    vocab_size=64,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  ir = trace_model(cfg, mode=mode, batch_size=2, seq_len=5, cache_len=3, enrich=False)
+  assert verify.attention_geometry(model, ir) == {4: "mha", 2: "gqa", 1: "mqa"}[kv]
+  path = "qkv_rope"
+  joins = [n for n in ir.nodes if n.namespace.endswith("/self_attn") and n.op == "aten.add.Tensor"]
+  assert len(joins) == 2
+  for join in joins:
+    plain, rotated = (parent(ir, join, port) for port in (0, 1))
+    x, cos = (parent(ir, plain, port) for port in (0, 1))
+    cat, sin = (parent(ir, rotated, port) for port in (0, 1))
+    neg, left = (parent(ir, cat, port) for port in (0, 1))
+    right = parent(ir, neg)
+    for alpha in ("1", "1.0"):
+      join.attrs = {"alpha": alpha}
+      assert check_paths(ir)[path] == "match"
+    join.attrs.clear()
+    for target, key, wrong in (
+      (join, "attrs", {"alpha": "0"}),
+      (join, "attrs", {"alpha": "-1"}),
+      (rotated, "op", "aten.div.Tensor"),
+      (plain, "op", "aten.add.Tensor"),
+      (cat, "attrs", {"arg_1": "1"}),
+      (neg, "op", "aten.abs.default"),
+      (right, "attrs", left.attrs),
+      (left, "attrs", {**left.attrs, "arg_1": "2"}),
+      (right, "attrs", {**right.attrs, "arg_4": "2"}),
+      (x, "attrs", {"arg_1": "2", "arg_2": "3"}),
+      (sin, "attrs", {"arg_1": "0"}),
+      (parent(ir, cos), "attrs", {"arg_1": "int64"}),
+    ):
+      original = getattr(target, key)
+      setattr(target, key, wrong)
+      edited = GraphIR.model_validate_json(ir.model_dump_json())
+      assert check_paths(edited)[path] == "mismatch", (target.id, wrong)
+      with pytest.raises(ValueError, match="rotary"):
+        verify.attention_geometry(model, edited)
+      setattr(target, key, original)
+    reject_rewire(ir, path, cat, 1, right)
+    reject_rewire(ir, path, neg, 0, left)
+    reject_rewire(ir, path, rotated, 0, x)
+    rewire(ir, plain, 1, sin)
+    rewire(ir, rotated, 1, cos)
+    assert check_paths(ir)[path] == "mismatch"
+    rewire(ir, plain, 1, cos)
+    rewire(ir, rotated, 1, sin)
+    edge = next(e for e in ir.edges if e.dst_node == right.id)
+    ir.edges.remove(edge)
+    assert check_paths(ir)[path] != "match"
+    ir.edges.append(edge)
+    assert check_paths(ir)[path] == "match"
+  assert_renumbering_preserves_paths(ir)
+
+
 def test_attention_output_must_reach_its_own_projection(dense):
   ir = dense.model_copy(deep=True)
   out = find(ir, "1.self_attn.o_proj.weight")

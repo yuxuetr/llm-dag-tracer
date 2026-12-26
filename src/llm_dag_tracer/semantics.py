@@ -17,6 +17,8 @@ HYBRID_ATTENTION_TYPES = {
   "zamba": "hybrid",
 }
 
+SPLIT_HALF_DECODERS = frozenset({"llama", "qwen2", "qwen3", "mistral"})
+
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
   {
@@ -80,6 +82,7 @@ def _status(results: Iterable[bool | None]) -> str:
 class _Paths:
   def __init__(self, graph: GraphIR):
     self.model = graph.model
+    self.trace = graph.trace
     self.family = graph.model.model_type
     self.depth = graph.layer_folding.traced_num_layers
     self.nodes = {n.id: n for n in graph.nodes}
@@ -267,6 +270,96 @@ class _Paths:
       previous + "/mamba_decoder",
     )
 
+  def split_half_rotation(self, attn: OpNode, port: int, prefix: str) -> bool:
+    """Follow the current Q or K from SDPA back through both terms of rotate_half."""
+    n, kv, d = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
+    if not n or not kv or not d or min(n, kv, d) <= 0 or d % 2 or n % kv:
+      return False
+    batch, length = self.trace.batch_size, self.trace.seq_len
+    heads = kv if port else n
+    full = [batch, heads, length, d]
+    half = [*full[:-1], d // 2]
+    dtype = attn.inputs[port].dtype
+
+    def matches(node, shape):
+      return (
+        len(node.outputs) == 1 and node.outputs[0].shape == shape and node.outputs[0].dtype == dtype
+      )
+
+    try:
+      join = self.source(attn, port)
+      if port:
+        # Sliding layers can retain fewer positions than the absolute cache offset.
+        axes = attn.inputs[port].shape
+        if len(axes) != 4 or not isinstance(total := axes[2], int):
+          return False
+        if axes != [batch, n, total, d] or not length <= total <= length + self.trace.cache_len:
+          return False
+        if n != kv:
+          expand = self.unary(join, "reshape.default", [batch, n, total, d])
+          insert = self.unary(expand, "expand.default", [batch, kv, n // kv, total, d])
+          join = self.unary(insert, "unsqueeze.default", 2)
+        if self.trace.mode == "decode":
+          index = prefix.split(".")[-3]
+          if (
+            join.op != "aten.cat.default"
+            or join.attrs != {"arg_1": "-2"}
+            or len(join.inputs) != 2
+            or join.inputs[0].shape != [batch, kv, total - length, d]
+            or self.source(join) is not self.slot("input", f"past_key_{index}")
+            or not matches(join, [batch, kv, total, d])
+          ):
+            return False
+          join = self.source(join, 1)
+      if not self.unit_add(join):
+        return False
+      plain, rotated = self.parents(join)
+      for product in (plain, rotated):
+        if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
+          return False
+      x, cos = self.parents(plain)
+      cat, sin = self.parents(rotated)
+      if cat.op != "aten.cat.default" or cat.attrs != {"arg_1": "-1"} or len(cat.inputs) != 2:
+        return False
+      neg, left = self.parents(cat)
+      right = self.unary(neg, "neg.default")
+      if (
+        self.unary(left, "slice.Tensor", 3, 0, d // 2) is not x
+        or self.unary(right, "slice.Tensor", 3, d // 2, 2**63 - 1) is not x
+        or not all(matches(node, half) for node in (neg, left, right))
+        or not all(matches(node, full) for node in (x, plain, cat, rotated, join))
+      ):
+        return False
+      view = self.unary(x, "transpose.int", 1, 2)
+      role = "k" if port else "q"
+      if self.family == "qwen3":
+        if view is not self.by_weight[prefix + role + "_norm.weight"]:
+          return False
+        view = self.nodes[self.norm_input(view) or ""]
+      projection = self.unary(view, "view.default", [batch, length, -1, d])
+      if (
+        projection is not self.by_weight[prefix + role + "_proj.weight"]
+        or not matches(view, [batch, length, heads, d])
+        or not matches(projection, [batch, length, heads * d])
+      ):
+        return False
+
+      rows = batch if self.trace.mode == "decode" else 1
+      for factor, op in ((cos, "cos.default"), (sin, "sin.default")):
+        cast = self.unary(factor, "unsqueeze.default", 1)
+        scaled = self.unary(cast, "to.dtype", dtype)
+        if (
+          not matches(factor, [rows, 1, length, d])
+          or not matches(cast, [rows, length, d])
+          or scaled.op != "aten.mul.Tensor"
+          or len(scaled.inputs) != 1
+          or self.source(scaled).op != "aten." + op
+        ):
+          return False
+    except (KeyError, ValueError):
+      return False
+    return True
+
   def attention(self, prefix: str, *, use_rope: bool = True) -> bool | None:
     namespace = prefix.rstrip(".")
     # FQNs use dots for both module boundaries and layer indices.
@@ -336,7 +429,9 @@ class _Paths:
       elif self.family == "falcon" and not rotary:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
-      elif not {"aten.cos.default", "aten.sin.default"} <= rotary:
+      elif not {"aten.cos.default", "aten.sin.default"} <= rotary or (
+        self.family in SPLIT_HALF_DECODERS and not self.split_half_rotation(attn, port, prefix)
+      ):
         return False
     if cross:
       return True

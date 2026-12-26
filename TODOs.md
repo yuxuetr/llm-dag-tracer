@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P210–P215](#p210--verify-native-xlstm-inventory) — **2/6 tasks complete** (T461–T466).
+[P210–P215](#p210--verify-native-xlstm-inventory) — **3/6 tasks complete** (T461–T466).
 See the [design and acceptance checks](calibration/verification.md#p210p215-recurrent-paths-and-generative-field-coverage).
 
 [P200–P209](#p200--verify-standard-cache-ports) — **10/10 tasks complete** (T451–T460).
@@ -2330,9 +2330,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P212 — Check Qwen2.5 multimodal text towers
 
-**Progress** — **0/1 engine tasks complete** (T463). **P1**
+**Progress** — **1/1 engine tasks complete** (T463). **P1**
 
-- [ ] **T463** *(TODO)* T462. Verify the VL and Omni thinker text schedules and dense projections on independent official backbones.
+- [x] **T463** *(DONE)* T462. Verify the VL and Omni thinker text schedules and dense projections on independent official backbones. — Both builds checked 108 layers, two schedules and ten inactive expert fields. [T463](calibration/verification.md#t463-results).
 
 ## P213 — Extend decoder field checks
 

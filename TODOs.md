@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **5/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **6/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2678,9 +2678,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P268 — Verify chunked generation
 
-**Progress** — **0/1 engine tasks complete** (T519). **P0**
+**Progress** — **1/1 engine tasks complete** (T519). **P0**
 
-- [ ] **T519** *(TODO)* T518. Compare full and chunked prefill with multiple decode steps and retained state.
+- [x] **T519** *(DONE)* T518. Compare full and chunked prefill with multiple decode steps and retained state. — Both builds matched 12 cached steps and rejected 304 output edits across 58 public models. [T519](calibration/verification.md#t519-results).
 
 ## P269 — Verify Qwen3.5 hybrid generation
 

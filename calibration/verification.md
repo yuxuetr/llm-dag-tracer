@@ -10454,3 +10454,42 @@ attribute names reproduced both T460 warning summaries exactly.
 Ruff check and format passed. Pyright reported no diagnostics across
 62 files in either environment. No protocol or downstream change
 was required for these local comparisons.
+
+## P216–P219 Recurrent parameter ownership
+
+At `a3235cd` the independent Mamba comparison only returned a schedule.
+On the 24-layer Mamba-130m fixture in both T466 environments the last
+mixer still matched after setting its cache index to zero. Of the 148
+unscored fields, 54 belong to six Mamba and Falcon-Mamba stacks and
+nine to RWKV when considering only expert fields, attention heads,
+head width and RoPE base. Zamba contributes five more expert fields.
+A zero router count alone cannot prove which network is present.
+
+1. **T467** Compare all Mamba and Falcon-Mamba blocks with the official
+   full meta backbone, including cache index, state and time projections,
+   grouped convolution, biases, disjoint ownership and final norm.
+   Falcon-Mamba's three per-layer normalization buffers must stay out of
+   the parameter count. Require a positive SSM total, the corresponding
+   norms and zero FFN and expert roles before scoring the nine fields as
+   inapplicable. Leave context limits open.
+2. **T468** Check RWKV time mixing and channel mixing separately, with
+   different attention and FFN widths and the first block's extra norm.
+   Require both positive totals. Reuse the nine field comparisons only
+   after checking all blocks. Preserve the declared single-forward limit.
+3. **T469** Check the Zamba hybrid positions and the three shared FFN
+   projections against the original stack. Thirteen uses of one set of
+   weights count once. Reject a detached copy, an alias to another role,
+   a misplaced projection and extra experts. Keep the check limited to
+   expert fields since this hybrid uses attention.
+4. **T470** Replay both T466 field batches offline on both installations.
+   Compare every prior group, reject decremented results, exercise edits
+   and omissions on real evidence, and repeat the complete warning and
+   static gates. Report coverage separately from raw matches and strict
+   public passes. No new export, schema, checkpoint or downstream change
+   is necessary for these supplemental comparisons.
+
+Use the existing field comparator and mutation scorecards. For all
+three checks, require framework evidence for every inventory role.
+An absent role leaves the result unknown, a competing source remains
+a conflict and an invented value fails. The reference itself must
+reject wrong shapes, incomplete depth or broken weight ownership.

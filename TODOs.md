@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P216–P219](#p216--verify-mamba-mixer-ownership) — **0/4 tasks complete** (T467–T470).
+See the [design and acceptance checks](calibration/verification.md#p216p219-recurrent-parameter-ownership).
+
 [P210–P215](#p210--verify-native-xlstm-inventory) — **6/6 tasks complete** (T461–T466).
 See the [design and acceptance checks](calibration/verification.md#p210p215-recurrent-paths-and-generative-field-coverage).
 
@@ -2351,6 +2354,30 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T466). **P1**
 
 - [x] **T466** *(DONE)* T465. Replay both field scorecards, the six blocked controls, warning gates and public batches. — Both builds passed 1,627 tests. Across 1,666 positions, 1,194 matched, 324 were inactive and 148 remain unscored. Strict public passes stayed at 69/75. [T466](calibration/verification.md#t466-results).
+
+## P216 — Verify Mamba mixer ownership
+
+**Progress** — **0/1 engine tasks complete** (T467). **P0**
+
+- [ ] **T467** *(TODO)* T466. Check every Mamba and Falcon-Mamba layer and substantiate inactive attention and expert fields with the SSM inventory.
+
+## P217 — Verify RWKV time and channel mixing
+
+**Progress** — **0/1 engine tasks complete** (T468). **P0**
+
+- [ ] **T468** *(TODO)* T467. Separate recurrent and feed-forward ownership in RWKV and check the nine inactive fields.
+
+## P218 — Check shared Zamba feed-forward ownership
+
+**Progress** — **0/1 engine tasks complete** (T469). **P1**
+
+- [ ] **T469** *(TODO)* T468. Check shared FFN weights at every hybrid position and verify inactive expert fields without multiplying shared weights.
+
+## P219 — Qualify recurrent field checks
+
+**Progress** — **0/1 engine tasks complete** (T470). **P1**
+
+- [ ] **T470** *(TODO)* T469. Replay both scorecards and mutation controls, compare to T466 and run both warning and static gates.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

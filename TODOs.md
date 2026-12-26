@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **12/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **13/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2555,9 +2555,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P248 — Reconcile PhiMoE boundaries
 
-**Progress** — **0/1 engine tasks complete** (T499). **P1**
+**Progress** — **1/1 engine tasks complete** (T499). **P1**
 
-- [ ] **T499** *(TODO)* T498. Check primary class, LongRoPE selection and frequency conflicts.
+- [x] **T499** *(DONE)* T498. Check primary class, LongRoPE selection and frequency conflicts. — Both original mappings and FP32 tables are checked. The long rotation conflict remains. [T499](calibration/verification.md#t499-results).
 
 ## P249 — Reconcile OpenELM parent mapping
 

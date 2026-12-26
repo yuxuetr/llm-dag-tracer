@@ -332,6 +332,14 @@ def _generation_files(repo):
     raw = (root / name).read_bytes()
     assert hashlib.sha256(raw).hexdigest() == digest, name
     files[name] = json.loads(raw)
+  if repo in (WAN, WAN14):
+    # Both immutable revisions have byte-identical scheduler configs.
+    raw = (Path(__file__).parent / "fixtures/upstream/wan2.1-unipc.json").read_bytes()
+    assert (
+      hashlib.sha256(raw).hexdigest()
+      == "3fed2abbd9bbc301a74db01947198057ec5049808910dccab320925bf27bea6e"
+    )
+    files["scheduler/scheduler_config.json"] = json.loads(raw)
   return files
 
 
@@ -447,6 +455,144 @@ def test_flux_pipeline_mutations(monkeypatch, edit, where):
     flux_pipeline(files, height=64, width=32)
 
 
+def test_wan_flow_reference():
+  import math
+
+  from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler
+
+  scheduler = UniPCMultistepScheduler.from_config(
+    _generation_files(WAN)["scheduler/scheduler_config.json"]
+  )
+  assert isinstance(scheduler, UniPCMultistepScheduler)
+  scheduler.set_timesteps(3)
+  # Solve the order-two correction coefficients directly for a fixed 3-vector.
+  s0, s1, s2, _ = scheduler.sigmas.tolist()
+  l0, l1, l2 = [math.log((1 - s) / s) for s in (s0, s1, s2)]
+  h = l2 - l1
+  r = (l0 - l1) / h
+  bh = math.expm1(-h)
+  first = bh / (-h) - 1
+  second = 2 * first / (-h) - 1
+  a = (first - second) / (bh * (1 - r))
+  b = first / bh - a
+  x = torch.tensor([[0.2, 1.0, -1.0]])
+  p, q, v = torch.tensor([[[0.5, 0.125, 0]], [[0.75, -0.375, 0.5]], [[1, -0.875, 1]]])
+  d0 = x - s0 * p
+  y = s1 / s0 * x + (1 - s1 / s0) * d0
+  d1 = y - s1 * q
+  corrected = y + (1 - s1 / s0) * (d1 - d0) / 2
+  slope = (d0 - d1) / r
+  base = s2 / s1 * corrected + (1 - s2 / s1) * d1
+  z = base + (1 - s2 / s1) * slope / 2
+  d2 = z - s2 * v
+  last = base + (1 - s2 / s1) * (a * slope + b * (d2 - d1))
+  for i, (pred, want, state) in enumerate(((p, y, x), (q, z, corrected), (v, d2, last))):
+    x = scheduler.step(pred, scheduler.timesteps[i], x, return_dict=False)[0]
+    torch.testing.assert_close(x, want, rtol=0, atol=5e-7)
+    torch.testing.assert_close(scheduler.last_sample, state, rtol=0, atol=5e-7)
+
+
+@pytest.mark.parametrize(
+  ("edit", "where"),
+  [
+    ("missing", "scheduler"),
+    ("flow_shift", "scheduler"),
+    ("prediction_type", "scheduler"),
+    ("solver_order", "scheduler"),
+    ("use_flow_sigmas", "scheduler"),
+    ("clock", "timestep"),
+    ("stale", "sample"),
+    ("prediction", "prediction"),
+    ("corrector", "corrector"),
+    ("downgrade", "predictor"),
+    ("lost_history", "predictor"),
+    ("lost_correction", "corrector"),
+    ("sigma", "sigma"),
+    ("history", "history"),
+    ("last", "predictor"),
+    ("mean", "VAE"),
+    ("latent", "VAE"),
+  ],
+)
+def test_wan_schedule_changes(monkeypatch, edit, where):
+  from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
+  from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler as UniPC
+
+  from llm_dag_tracer.generation import wan_video
+
+  files = _generation_files(WAN)
+  key = "scheduler/scheduler_config.json"
+  if edit == "missing":
+    del files[key]
+  elif edit in files[key]:
+    files[key][edit] = {
+      "flow_shift": 1.0,
+      "prediction_type": "epsilon",
+      "solver_order": 1,
+      "use_flow_sigmas": False,
+    }[edit]
+  elif edit == "clock":
+    original = UniPC.set_timesteps
+
+    def clock(self, *args, **kwargs):
+      original(self, *args, **kwargs)
+      self.timesteps = self.timesteps.flip(0)
+
+    monkeypatch.setattr(UniPC, "set_timesteps", clock)
+  elif edit == "latent":
+    decode = AutoencoderKLWan.decode
+
+    def latent(self, z, *args, **kwargs):
+      return decode(self, z.flip(1), *args, **kwargs)
+
+    monkeypatch.setattr(AutoencoderKLWan, "decode", latent)
+  elif edit == "corrector":
+    monkeypatch.setattr(UniPC, "multistep_uni_c_bh_update", lambda self, **kw: kw["this_sample"])
+  elif edit in ("downgrade", "lost_history", "lost_correction"):
+    method = (
+      "multistep_uni_c_bh_update" if edit == "lost_correction" else "multistep_uni_p_bh_update"
+    )
+    predict = getattr(UniPC, method)
+
+    def substitute(self, **kw):
+      old = self.model_outputs[0]
+      if kw["order"] == 2:
+        if edit == "downgrade":
+          kw["order"] = 1
+        else:
+          self.model_outputs[0] = self.model_outputs[1]
+      try:
+        return predict(self, **kw)
+      finally:
+        self.model_outputs[0] = old
+
+    monkeypatch.setattr(UniPC, method, substitute)
+  else:
+    step = UniPC.step
+
+    def corrupt(self, model_output, timestep, sample, **kw):
+      if self.step_index == 1:
+        if edit == "stale":
+          sample = sample.clone()
+        elif edit == "prediction":
+          model_output = model_output.clone()
+        elif edit == "sigma":
+          self.sigmas[1] = 0.75
+      result = step(self, model_output, timestep, sample, **kw)
+      if self.step_index == 2 and edit == "history":
+        self.model_outputs.reverse()
+      if self.step_index == 3:
+        if edit == "last":
+          return (sample,)
+        if edit == "mean":
+          files["vae/config.json"]["latents_mean"].reverse()
+      return result
+
+    monkeypatch.setattr(UniPC, "step", corrupt)
+  with pytest.raises(ValueError, match=where):
+    wan_video(files, frames=5)
+
+
 @pytest.mark.parametrize(
   "repo,frames,latent,depth", [(WAN, 4, 2, 30), (WAN, 9, 3, 30), (WAN14, 8, 3, 40)]
 )
@@ -456,6 +602,10 @@ def test_wan_geometry(repo, frames, latent, depth):
   assert wan_video(_generation_files(repo), frames=frames) == {
     "grid": [latent, 4, 6],
     "self_attention_layers": depth,
+    "self_attention_calls": 3 * depth,
+    "timesteps": [999, 857, 600],
+    "sigmas": pytest.approx([0.999999, 0.85732651, 0.60071945, 0.0], abs=1e-7),
+    "solver_orders": [1, 2, 1],
     "rotary_widths": [44, 42, 42],
     "decoded_chunks": [1] + [4] * (latent - 1),
     "video": [1, 4 * (latent - 1) + 1, 3, 64, 96],

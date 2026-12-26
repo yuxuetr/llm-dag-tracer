@@ -303,6 +303,9 @@ def _wan_attention(model, edges, grid, heads):
   tables = []
 
   def positions(_, args, out):
+    if checks.count == len(model.blocks):
+      tables.clear()
+      checks.count = 0
     if tables or args[0].shape != (1, 16, grid[0], 8, 12) or len(out) != 2:
       raise ValueError("Wan rotary grid")
     for actual, expected in zip(out, (phase.cos(), phase.sin())):
@@ -393,13 +396,116 @@ def _wan_attention(model, edges, grid, heads):
   return checks
 
 
+def _wan_schedule(raw):
+  from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler
+
+  required = {
+    "_class_name": "UniPCMultistepScheduler",
+    "flow_shift": 3.0,
+    "use_flow_sigmas": True,
+    "num_train_timesteps": 1000,
+    "predict_x0": True,
+    "prediction_type": "flow_prediction",
+    "solver_type": "bh2",
+    "solver_order": 2,
+    "lower_order_final": True,
+    "disable_corrector": [],
+    "final_sigmas_type": "zero",
+    "thresholding": False,
+    "use_beta_sigmas": False,
+    "use_karras_sigmas": False,
+    "use_exponential_sigmas": False,
+  }
+  if not isinstance(raw, dict) or any(
+    type(raw.get(k)) is not type(v) or raw[k] != v for k, v in required.items()
+  ):
+    raise ValueError("missing or incompatible Wan scheduler configuration")
+  scheduler: Any = UniPCMultistepScheduler.from_config(raw)
+  if any(scheduler.config.get(k) != v for k, v in raw.items() if not k.startswith("_")):
+    raise ValueError("Wan scheduler configuration drift")
+  return scheduler
+
+
+def _wan_update(edges, scheduler, index, previous, history, sample, prediction, result):
+  aten = torch.ops.aten
+  oldest, recent = history
+  if scheduler.step_index != index + 1 or scheduler.this_order != (1, 2, 1)[index]:
+    raise ValueError("Wan scheduler order")
+  earlier, current = scheduler.model_outputs
+  stage = f"Wan history at step {index}"
+  if earlier is not recent or current is None:
+    raise ValueError(stage)
+  original, scaled = edges.pair(current, aten.sub.Tensor, stage)
+  if original is not sample:
+    raise ValueError(f"Wan sample at step {index}")
+  sigma = edges.source(scaled, aten.mul.Tensor, "Wan prediction", prediction)
+  if edges.source(sigma, aten.select.int, "Wan sigma", 0, index) is not scheduler.sigmas:
+    raise ValueError("Wan sigma source")
+
+  # Both bh2 updates start with the scaled previous sample minus the scaled x0.
+  def check_base(out, base, x0, role):
+    start, adjustment = edges.pair(out, aten.sub.Tensor, role)
+    x, y = edges.pair(start, aten.sub.Tensor, role)
+    edges.source(x, aten.mul.Tensor, role, base)
+    edges.source(y, aten.mul.Tensor, role, x0)
+    return edges.pair(adjustment, aten.mul.Tensor, role)[1]
+
+  def check_difference(residual, old, new, role):
+    # Order two contracts a single normalized difference along the history axis.
+    product = edges.source(residual, aten.view.default, role, list(sample.shape))
+    weights, values = edges.pair(product, aten.mul.Tensor, role)
+    values = edges.source(values, aten.permute.default, role, [0, 2, 3, 4, 5, 1])
+    slopes = edges.source(values, aten.stack.default, role, 1)
+    if len(slopes) != 1 or weights.numel() != 1:
+      raise ValueError(f"{role} order")
+    difference, ratio = edges.pair(slopes[0], aten.div.Tensor, role)
+    if edges.source(difference, aten.sub.Tensor, role, new) is not old or ratio.ndim != 0:
+      raise ValueError(f"{role} history")
+
+  if index:
+    # A skipped correction has the same base as the previous predictor.
+    # Require the new difference of converted outputs in the residual too.
+    role = "Wan corrector"
+    terms = check_base(scheduler.last_sample, previous, recent, role)
+    if index == 1:
+      term = edges.source(terms, aten.add.Tensor, role, 0)
+    else:
+      residual, term = edges.pair(terms, aten.add.Tensor, role)
+      check_difference(residual, oldest, recent, role)
+    change = edges.pair(term, aten.mul.Tensor, role)[1]
+    if edges.source(change, aten.sub.Tensor, role, recent) is not current:
+      raise ValueError("Wan corrector history")
+  elif scheduler.last_sample is not sample:
+    raise ValueError("Wan first sample")
+  adjustment = check_base(result, scheduler.last_sample, current, "Wan predictor")
+  if index == 1:
+    check_difference(adjustment, recent, current, "Wan predictor")
+  elif type(adjustment) is not int or adjustment != 0:
+    raise ValueError("Wan predictor order")
+  return earlier, current
+
+
+def _wan_vae_input(edges, latent, latest, stats):
+  aten = torch.ops.aten
+  scaled, mean = edges.pair(latent, aten.add.Tensor, "Wan VAE mean")
+  sample, inverse = edges.pair(scaled, aten.div.Tensor, "Wan VAE scale")
+  if edges.source(sample, aten._to_copy.default, "Wan VAE sample") is not latest:
+    raise ValueError("Wan VAE stale sample")
+  std = edges.source(inverse, aten.mul.Tensor, "Wan VAE scale", 1.0)
+  std = edges.source(std, aten.reciprocal.default, "Wan VAE scale")
+  for name, tensor in (("latents_mean", mean), ("latents_std", std)):
+    view = edges.source(tensor, aten._to_copy.default, "Wan VAE statistics")
+    source = edges.source(view, aten.view.default, "Wan VAE channels", [1, 16, 1, 1, 1])
+    if source.is_meta or not torch.equal(source, stats[name]) or tensor.dtype != torch.bfloat16:
+      raise ValueError(f"Wan VAE {name}")
+
+
 @torch.no_grad()
 def wan_video(files: dict, *, frames: int) -> dict:
-  """Run one Wan 2.1 T2V step with synthetic conditioning at 64 × 96 pixels."""
+  """Check three Wan 2.1 flow updates and VAE decode at 64 × 96 with synthetic conditioning."""
   from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
   from diffusers.models.transformers.transformer_wan import WanTransformer3DModel
   from diffusers.pipelines.wan.pipeline_wan import WanPipeline
-  from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler
 
   index = files["model_index.json"]
   cfg = files["transformer/config.json"]
@@ -427,22 +533,104 @@ def wan_video(files: dict, *, frames: int) -> dict:
   grid = [frames // 4 + 1, 4, 6]
   if max(grid) > cfg["rope_max_seq_len"]:
     raise ValueError("Wan rotary grid too large")
+  scheduler = _wan_schedule(files.get("scheduler/scheduler_config.json"))
+  stats = {}
+  for name in ("latents_mean", "latents_std"):
+    values = vae_cfg.get(name)
+    if (
+      not isinstance(values, list)
+      or len(values) != 16
+      or any(
+        type(x) not in (float, int) or not math.isfinite(x) or (name == "latents_std" and x <= 0)
+        for x in values
+      )
+    ):
+      raise ValueError(f"Wan VAE {name}")
+    stats[name] = torch.tensor(values)
   with torch.device("meta"):
     model: Any = WanTransformer3DModel.from_config(cfg)
     vae: Any = AutoencoderKLWan.from_config(vae_cfg)
     prompt = torch.empty(1, 8, 4096, dtype=torch.bfloat16)
+    latent = torch.empty(1, 16, grid[0], 8, 12, dtype=torch.float32)
   components: dict[str, Any] = {
     "tokenizer": None,
     "text_encoder": None,
     "vae": vae.eval().bfloat16(),
     "transformer": model.eval().bfloat16(),
-    "scheduler": UniPCMultistepScheduler(),
+    "scheduler": scheduler,
   }
   pipe: Any = WanPipeline(**components)
   pipe.set_progress_bar_config(disable=True)
   edges = _Edges()
   edges.record = False
   attention = _wan_attention(model, edges, grid, cfg["num_attention_heads"])
+  # UniPC starts one epsilon below one for finite log-SNR. The zero is a terminal
+  # sigma only, never a fourth denoising call.
+  unshifted = [1 - i * 999 / 3000 for i in (1, 2)]
+  sigmas = [1 - 1e-6, *[3 * x / (1 + 2 * x) for x in unshifted]]
+  times = [int(1000 * x) for x in sigmas]
+  expected = torch.tensor([*sigmas, 0.0])
+  links = _Edges()
+  aten = torch.ops.aten
+  current = latent
+  history = (None, None)
+  prediction = time = None
+  orders = []
+  calls = []
+  step = scheduler.step
+
+  def denoise(_, args, kw):
+    nonlocal time
+    i = len(orders)
+    if (
+      i >= 3
+      or kw["encoder_hidden_states"] is not prompt
+      or links.source(kw["hidden_states"], aten._to_copy.default, "Wan sample") is not current
+    ):
+      raise ValueError("Wan sample or conditioning")
+    time = links.source(kw["timestep"], aten.expand.default, "Wan timestep", [1])
+    if links.source(time, aten.unbind.int, "Wan timestep", i) is not scheduler.timesteps:
+      raise ValueError("Wan timestep index")
+    raw_times = links.source(scheduler.timesteps, aten._to_copy.default, "Wan timestep")
+    if (
+      raw_times.is_meta
+      or raw_times.long().tolist() != times
+      or scheduler.timesteps.dtype != torch.int64
+    ):
+      raise ValueError("Wan timestep values")
+    links.record = False
+
+  def predicted(_, args, out):
+    nonlocal prediction
+    links.record = True
+    prediction = out[0]
+    calls.append(attention.count)
+
+  def update(model_output, timestep, sample, **kwargs):
+    nonlocal current, history
+    if sample is not current or timestep is not time or model_output is not prediction:
+      raise ValueError("Wan sample, timestep or prediction source")
+    previous = scheduler.last_sample
+    result = step(model_output, timestep, sample, **kwargs)
+    if scheduler.sigmas.is_meta or not torch.equal(scheduler.sigmas, expected):
+      raise ValueError("Wan sigma schedule")
+    history = _wan_update(
+      links, scheduler, len(orders), previous, history, sample, model_output, result[0]
+    )
+    current = result[0]
+    orders.append(scheduler.this_order)
+    return result
+
+  def decoder_input(_, args):
+    if len(orders) != 3:
+      raise ValueError("Wan VAE before final update")
+    _wan_vae_input(links, args[0], current, stats)
+    links.record = False
+
+  model.register_forward_pre_hook(denoise, with_kwargs=True)
+  model.register_forward_hook(predicted)
+  scheduler.step = update
+  vae.post_quant_conv.register_forward_pre_hook(decoder_input)
   chunks = []
   outputs = []
   sequence = []
@@ -467,23 +655,28 @@ def wan_video(files: dict, *, frames: int) -> dict:
   vae.post_quant_conv.register_forward_hook(lambda m, args, out: sequence.append(out))
   vae.decoder.conv_out.register_forward_hook(lambda m, args, out: outputs.append(out))
   vae.decoder.register_forward_hook(chunk, with_kwargs=True)
-  with edges, attention:
+  with links, edges, attention:
     video = pipe(
       prompt_embeds=prompt,
+      latents=latent,
       height=64,
       width=96,
       num_frames=frames,
       guidance_scale=1.0,
-      num_inference_steps=1,
+      num_inference_steps=3,
       output_type="pt",
     ).frames
-  if attention.count != cfg["num_layers"]:
+  if calls != [cfg["num_layers"]] * 3:
     raise ValueError("incomplete Wan self-attention")
   if len(chunks) != grid[0] or video.shape != (1, sum(chunks), 3, 64, 96):
     raise ValueError("Wan VAE duration")
   return {
     "grid": grid,
     "self_attention_layers": attention.count,
+    "self_attention_calls": sum(calls),
+    "sigmas": scheduler.sigmas.tolist(),
+    "timesteps": times,
+    "solver_orders": orders,
     "rotary_widths": [44, 42, 42],
     "decoded_chunks": chunks,
     "video": list(video.shape),

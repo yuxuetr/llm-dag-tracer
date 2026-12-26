@@ -1623,6 +1623,12 @@ encoder stream. Fused projections, FLUX single-stream internals, separate
 image conditioning for Wan, guidance strength, audio duration in seconds,
 schedulers and end-to-end generation are outside this check.
 
+The separate [Wan pipeline replay](../calibration/verification.md#t526-results)
+uses the pinned scheduler and three synthetic inference steps.
+`self_attention_layers` counts distinct blocks and `self_attention_calls`
+counts all three passes. The final zero in `sigmas` is the end of
+the schedule. The replay does not multiply costs in single-call reports.
+
 X-VLA checks one denoising step with all views valid. Its predicted chunk
 can exceed the number of actions executed. The internal action width may
 differ from the configured environment feature. A training loss or a

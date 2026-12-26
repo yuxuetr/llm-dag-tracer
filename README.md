@@ -969,9 +969,13 @@ sigmas. The probe checks connections and shapes without learned values.
 For [Wan 2.1](calibration/verification.md#t507-results), the loader
 follows the pipeline's frame adjustment. With 4× temporal compression,
 requesting eight frames yields nine output frames and three latent
-frames. The trace warns whenever the request changes. The offline probe
-checks time, row and column rotations across every self-attention block
-and the VAE's first and subsequent chunks.
+frames. The trace warns whenever the request changes. The
+[offline pipeline probe](calibration/verification.md#t526-results)
+requires `scheduler/scheduler_config.json` in the input mapping.
+Both Wan pins use the [same UniPC config](tests/fixtures/upstream/wan2.1-unipc.json).
+The three-step replay checks the flow schedule, time, row and column
+rotations at each block, the handoff between steps and the final
+per-channel conversion before VAE decoding.
 The [X-VLA Base replay](calibration/verification.md#t508-results)
 checks the configured ten action predictions and a masked camera case.
 It traces the original noise and previous action at each step and

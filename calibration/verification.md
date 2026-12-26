@@ -13480,3 +13480,74 @@ the model's cache and tensor shapes. It excludes numerical logits,
 raw frame processing and speech. Both installations passed the full
 audio suite with 94 tests and nine existing codec warnings.
 Ruff and full Pyright passed.
+
+### T526 design
+
+At `6b6f21b`, `wan_video` uses a default one-step UniPC scheduler.
+The pinned official scheduler configs for
+[1.3B](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers/blob/0fad780a534b6463e45facd96134c9f345acfa5b/scheduler/scheduler_config.json)
+and [14B](https://huggingface.co/Wan-AI/Wan2.1-T2V-14B-Diffusers/blob/38ec498cb3208fb688890f8cc7e94ede2cbd7f68/scheduler/scheduler_config.json)
+were retrieved as JSON only and have identical SHA-256
+`3fed2abbd9bbc301a74db01947198057ec5049808910dccab320925bf27bea6e`.
+They specify flow prediction with shift 3 and order 2. The T367
+FLUX scheduler file remains inaccessible at its pin (HTTP 401).
+Keep that distinct synthetic control unchanged.
+
+* Retain one exact fixture shared by both Wan pins. Require the
+  supplied config and compare its values with the instantiated
+  scheduler. No default fallback. Use three synthetic inference
+  steps to exercise orders 1, 2, 1. Compare shifted flow sigmas,
+  integer time IDs, current sample, prediction, converted history,
+  predictor and corrector handoffs. Repeat every attention check.
+* Require the third result at the actual VAE input and check all
+  16 channel scales and means before the existing chunk checks.
+  Keep layer depth distinct from total calls.
+* Mutate individual settings, swap equal-shaped tensor sources and
+  skip corrections. Include an independent CPU control with fixed
+  synthetic predictions. Replay the optional generation tests in
+  both builds. No changes to public protocol scoring.
+
+### T526 results
+
+The [Wan replay](../src/llm_dag_tracer/generation.py) now requires
+`scheduler/scheduler_config.json`. The [fixture](../tests/fixtures/upstream/wan2.1-unipc.json)
+preserves both T526 pins' exact bytes. The 1.3B and 14B runs used
+Diffusers 0.43.0 with the recorded flow prediction, shift 3,
+`bh2`, order 2 and zero terminal sigma. The choice of **three**
+inference steps is a test control. It gives the following schedule
+for both snapshots.
+
+| Step | Time ID | Sigma (FP32) | Predictor order | Corrector order |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 999 | 0.99999899 | 1 | — |
+| 1 | 857 | 0.85732651 | 2 | 1 |
+| 2 | 600 | 0.60071945 | 1 | 2 |
+
+For i = 0, 1, 2 start at u = 1 − 0.999i / 3 and shift to
+3u / (1 + 2u). Subtract 10⁻⁶ from the first sigma before computing
+the three integer times. Append zero solely for the final transition.
+An independent CPU three-vector control uses the explicit two-variable
+solution of the corrector system. All three predictions and stored
+corrected samples matched within 5 × 10⁻⁷ absolute tolerance.
+
+The BF16 transformer consumes the prior FP32 sample and supplies
+the prediction for the current time. Follow their subtraction after
+scaling the prediction by the selected sigma. A base-only check
+missed a skipped correction. An order-counter check missed an
+actual downgrade to first order and transiently lost history in
+both second-order calls. The new checks follow the residual and
+the difference between the two converted outputs. Require the
+last result at the VAE through per-channel reciprocal standard
+deviation, division and mean addition, then the T507 chunk checks.
+
+At 64 × 96, 1.3B made 90 self-attention calls over 30 blocks and
+14B made 120 over 40. Requests for 4 and 9 frames on 1.3B gave
+5 and 9 frames. The 14B request for 8 gave 9. The pipeline used
+synthetic text features and latents, no guidance branch and no
+learned values. The synthetic T506 FLUX schedule is unchanged.
+
+Both T513 installations passed 203 cases in
+`python -m pytest -q tests/generation_components.py tests/test_diffusers.py tests/test_semantics.py`.
+The three existing audio export warnings remain. Using flow sigmas
+avoids the previous 12 UniPC NumPy warnings without filtering them.
+Ruff and both full Pyright runs passed.

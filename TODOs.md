@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **8/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **9/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2531,9 +2531,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P244 — Verify Granite routing
 
-**Progress** — **0/1 engine tasks complete** (T495). **P0**
+**Progress** — **1/1 engine tasks complete** (T495). **P0**
 
-- [ ] **T495** *(TODO)* T494. Check Granite MoE and hybrid routing, shared FFNs and per-layer ownership.
+- [x] **T495** *(DONE)* T494. Check Granite MoE and hybrid routing, shared FFNs and per-layer ownership. — Both routed Granite releases add 64 layers, with Micro excluded. [T495](calibration/verification.md#t495-results).
 
 ## P245 — Verify LFM2 and Dots1 routing
 

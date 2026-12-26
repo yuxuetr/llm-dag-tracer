@@ -540,9 +540,10 @@ with `--with-operator-work` to save one report per trace in
 This diagnostic is separate from Model Evidence 1.1.
 
 For floating `aten.scatter_add_.default`, the diagnostic checks the
-DeepSeek-V3.2 dynamic key compaction and the Qwen4 MoE grouped prefill
-window. It follows the mask input through a padded cumulative sum,
-relative slots, validity filter and expansion into a fresh destination.
+DeepSeek-V3.2 dynamic key compaction and the Qwen4 MoE grouped window
+in prefill and single-token decode. It follows the mask input through
+a padded cumulative sum, relative slots and a validity filter. Qwen4
+decode must also pad the matching layer's retained tail by one group.
 For a binary attention mask these paths add once per **source** element,
 including zero additions to repeated slots. The Qwen4 example adds
 8 × 256 elements to a 12 × 256 window. The extra group adds no writes.
@@ -600,6 +601,13 @@ and M divisions give [N, 2N] scalar FLOPs. For unit beta both scalings
 are omitted. Both special functions have range [0, N] with the same
 unknown M. This is a mathematical work model. Kernel instructions and
 branch outcomes are unobserved. Only the comparisons enter known totals.
+
+The [operator census](../calibration/verification.md#t460-results)
+keeps expanded ranges in `conditional.softplus` and source additions
+in `conditional.if_binary_attention_mask`. Each entry reports eligible
+sites and expanded calls. Missing premises leave the site in the gap
+count and exclude it from that estimate. Neither entry contributes
+to the unconditional scalar subtotal.
 
 For `aten.linear.default` or a single such operation in `nn.Linear`,
 require input `[..., K]`, weight `[O, K]`, bias `[O]` and output

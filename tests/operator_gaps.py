@@ -185,6 +185,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
   modes: Counter[str] = Counter()
   other: Counter[str] = Counter()
   sdpa: Counter[str] = Counter()
+  conditional = {}
   scalar = recorded = 0
   for name, graph in graphs:
     path = f"{name}/{graph.model.component}/{graph.trace.mode}"
@@ -197,6 +198,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
       raise ValueError(f"missing or duplicate nodes at {path}")
     explicit = verify.operator_work(graph)
     fused = verify.sdpa_work(graph)
+    work = {r["node_id"]: r for r in explicit["rows"]}
     scalar += explicit["expanded_subtotal"]
     other.update(explicit["expanded_other"])
     sdpa.update(fused["expanded"])
@@ -213,6 +215,22 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
       ):
         raise ValueError(f"incomplete observation {path}/{node.id}")
       kind = _category(node, statuses.get(node.id))
+      detail = work.get(node.id, {})
+      if "softplus_bounds" in detail:
+        bounds = conditional.setdefault(
+          "softplus",
+          {"nodes": 0, "expanded_nodes": 0, "scalar_flops": [0, 0], "exp": [0, 0], "log1p": [0, 0]},
+        )
+        bounds["nodes"] += 1
+        bounds["expanded_nodes"] += repeat
+        for metric, (low, high) in detail["softplus_bounds"]["expanded"].items():
+          bounds[metric][0] += low
+          bounds[metric][1] += high
+      if "if_binary_attention_mask" in detail:
+        scatter = conditional.setdefault("if_binary_attention_mask", Counter())
+        scatter["nodes"] += 1
+        scatter["expanded_nodes"] += repeat
+        scatter["expanded_flops"] += detail["if_binary_attention_mask"]["expanded_flops"]
       counts[kind] += 1
       recorded += node.flops * repeat
       row = rows.setdefault(
@@ -241,6 +259,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
     "nodes": counts,
     "recorded_flops": recorded,
     "scalar_flops": scalar,
+    "conditional": conditional,
     "other": other,
     "sdpa": sdpa,
     "operators": sorted(

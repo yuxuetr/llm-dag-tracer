@@ -2618,16 +2618,27 @@ def test_indexed_rank_to_physical_mask(mode, budget, batch):
   assert verify.attention_geometry(model, graph) == "mla"
 
 
-@pytest.mark.parametrize("mode", ["prefill", "decode", "grouped"])
+@pytest.mark.parametrize("mode", ["prefill", "decode", "grouped", "grouped_decode"])
 def test_binary_mask_compaction_work(mode):
   import torch
+  from operator_gaps import audit
   from test_upstream import public_config
   from transformers import AutoModelForCausalLM
 
   from llm_dag_tracer import trace_model, verify
 
   model = None
-  if mode == "grouped":
+  if mode == "grouped_decode":
+    graph = trace_model(
+      public_config("qwen4-35b-a3b"),
+      component="text",
+      mode="decode",
+      cache_len=12,
+      batch_size=2,
+      enrich=False,
+    )
+    size, repeat = 2 * 256, 10
+  elif mode == "grouped":
     graph = trace_model(public_config("qwen4-35b-a3b"), component="text", seq_len=8, enrich=False)
     size, repeat = 8 * 256, 10
   else:
@@ -2650,6 +2661,11 @@ def test_binary_mask_compaction_work(mode):
   assert row["status"] == "unknown" and row["reason"] == "requires_binary_attention_mask"
   assert row["traced_flops"] is row["expanded_flops"] is None
   assert row["if_binary_attention_mask"] == {"traced_flops": size, "expanded_flops": size * repeat}
+  assert audit([("control", graph)])["conditional"]["if_binary_attention_mask"] == {
+    "nodes": 1,
+    "expanded_nodes": repeat,
+    "expanded_flops": size * repeat,
+  }
 
   def check_rejected():
     if model is not None:
@@ -2674,8 +2690,18 @@ def test_binary_mask_compaction_work(mode):
     ),
     (scatter, "arg_1", "2"),
   ]
-  if mode == "grouped":
+  if mode.startswith("grouped"):
     updates.append((local("floor_divide.default"), "arg_1", "3"))
+  if mode == "grouped_decode":
+    tail = next(n for n in graph.nodes if n.label == "past_compression_tail_2")
+    tail.label = "past_compression_tail_1"
+    check_rejected()
+    assert "if_binary_attention_mask" not in audit([("wrong", graph)])["conditional"]
+    tail.label = "past_compression_tail_2"
+    original_ports = graph.inputs
+    graph.inputs = [t for t in graph.inputs if t.name != tail.label]
+    check_rejected()
+    graph.inputs = original_ports
   for node, key, value in updates:
     original = node.attrs[key]
     node.attrs[key] = value

@@ -1,6 +1,7 @@
 """Check the operands of indexed attention on dynamic, two-dimensional masks."""
 
 import math
+import re
 from functools import partial
 
 from .schema import OpNode, TensorSpec
@@ -103,13 +104,38 @@ def check_compaction(graph, nodes, scatter, *, group_size=None):
     )
   ):
     raise ValueError("wrong compaction write")
-  (states,) = inputs(target, "new_zeros.default", arg_1=str(target.shape), pin_memory="False")
-  producer = nodes.get(states.source_node_id)
   column, expanded = inputs(index, "expand_as.default")
-  values, padding = inputs(source, "masked_fill.Scalar", arg_2="0")
+  states, padding = inputs(source, "masked_fill.Scalar", arg_2="0")
+  producer = nodes.get(states.source_node_id)
+  grouped_step = graph.model.model_type == "qwen4_moe_text" and graph.trace.mode == "decode"
+  if grouped_step:
+    # The previous partial group occupies the first half of the update window.
+    group_size_from_port = target.shape[1] // 2
+    (history,) = inputs(target, "pad.default", arg_1=str([0, 0, 0, group_size_from_port]))
+    port = nodes.get(history.source_node_id)
+    owner = re.fullmatch(r"model/layers\.(\d+)/self_attn/indexer", scatter.namespace)
+    if (
+      length != 1
+      or graph.trace.cache_len <= 0
+      or not owner
+      or port is None
+      or port.kind != "input"
+      or port.label != f"past_compression_tail_{owner[1]}"
+      or history.source_output_index != 0
+      or history.weight_id is not None
+      or history.role != "activation"
+      or history.dtype != source.dtype
+      or history.shape != [batch, group_size_from_port, width]
+      or len(port.outputs) != 1
+      or port.outputs[0].shape != history.shape
+      or port.outputs[0].dtype != history.dtype
+      or port.outputs != [t for t in graph.inputs if t.name == port.label]
+    ):
+      raise ValueError("wrong grouped compression tail")
+  elif inputs(target, "new_zeros.default", arg_1=str(target.shape), pin_memory="False") != [states]:
+    raise ValueError("wrong compaction destination")
   if (
     expanded != states
-    or values != states
     or states.shape != source.shape
     or states.dtype != source.dtype
     or states.source_output_index != 0
@@ -134,7 +160,7 @@ def check_compaction(graph, nodes, scatter, *, group_size=None):
     (delta,) = inputs(relative, "sub.Tensor", arg_1="1")
     current, previous = inputs(delta, "sub.Tensor")
     capacity = length
-  elif (
+  elif grouped_step or (
     graph.model.model_type == "qwen4_moe_text"
     and graph.trace.mode == "prefill"
     and not graph.trace.cache_len

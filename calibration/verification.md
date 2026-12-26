@@ -10202,3 +10202,65 @@ OpenELM or DeepSeek-V4.1-Flash. DeepSeek-OCR and Unlimited-SVG
 stop at the parent type on 5.26.0 and the vision subconfig on
 5.28.0.dev0. The two routes test the same six releases. No
 change to 69/75 strict passes or the gated exclusion.
+
+### T460 design
+
+The T455 census groups 327 Softplus and five floating scatter-add
+sites as arithmetic gaps. It loses the valid per-row bounds from
+T441 and T432. Sum expanded bounds and conditional source additions
+in a separate section, retaining eligible site and call counts.
+A missing or invalid premise must not contribute to that section.
+Compare all other census fields with T455. Independently recompute
+from shapes, repeats and CPU controls.
+
+The four T458 Qwen4 decode graphs are outside the 179-path set.
+Their grouped scatter-add currently returns `unverified_compaction`.
+The historical tail replaces the zero-filled prefill destination.
+For one query and binary cumulative counts, subtracting the previous
+whole groups bounds the write slot to the current group. Verify the
+exact tail owner, shape, dtype, padding and prefix before reporting
+one conditional addition per source element. Test a wrong layer,
+omitted tail and altered grouping. Leave the unconditional arithmetic
+partial.
+
+### T460 results
+
+Before the change neither audit included the conditional estimates.
+The new Qwen4 decode scatter also failed its row-level control.
+Both T458 installations now pass 538 tests across the three affected
+suites, Ruff and Pyright on 62 files. The [operator census](../tests/operator_gaps.py)
+re-exported all 101 T455 reports from their recorded graph inputs.
+Removing only `conditional` reproduces every prior census field.
+The 108 prefill and 71 decode paths retain all 332 arithmetic gaps.
+
+| Conditional work | Sites | Expanded calls | Expanded result |
+| --- | ---: | ---: | --- |
+| Softplus, default beta | 327 | 1,230 | 0–17,901,696 each for exp and log1p |
+| Scatter-add, binary attention mask | 5 | 132 | 90,752 source additions |
+
+Counting directly from input shapes and repeats reproduced 17,901,696
+Softplus comparisons across 24 paths. The CPU controls cover the
+threshold and both extremes for beta 1 and 2. The five scatters write
+into 100,992 destination positions. Only the 62,464 + 7,808 DeepSeek
+and 20,480 Qwen4 source elements establish a conditional count.
+Nothing here raises the unconditional scalar subtotal.
+
+Separately, the T458 single-token graphs each give 5,120 conditional
+source additions (batch 2 × 256 channels × ten original layers).
+Changing the retained layer, losing its input or altering the group
+divisor suppresses that estimate. On CPU, enumerate all binary masks
+of lengths 12, 13 and 14. Feed ascending position IDs as scalar values
+to the official `prepare_compression_groups` for the history and then
+one token. Independently retain only valid positions, remove completed
+groups of four, append a valid query and pad the remainder with zeros.
+All 28,672 candidate groups and output tails matched in both builds.
+The four new graphs remain outside the fixed census.
+
+Both installations passed the full warning gate with 1,610 tests
+and the same 19 reviewed warnings. Fresh runs reproduced all 32
+reference reports and 69 passing public reports byte for byte
+against each build's T455 baseline. Both public batches still
+exited 1 with the same six blockers across 75 accessible models.
+The gated exclusion stayed separate. Each installation rejected
+all 468 cache edits. The new captures reproduced both T456 field
+scorecards exactly and the same 179-path census above.

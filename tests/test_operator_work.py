@@ -1019,7 +1019,19 @@ def test_softplus_unknown_branch_work(beta, threshold):
       assert nonlinear == count * (n // 3)
       flops = 0 if beta == 1 else n + nonlinear
       assert bounds["scalar_flops"][0] <= flops <= bounds["scalar_flops"][1]
-  assert audit([("control", graph)])["nodes"]["arithmetic_gap"] == 1
+  census = audit([("control", graph), ("second", graph)])
+  assert census["nodes"]["arithmetic_gap"] == 2
+  assert census["conditional"]["softplus"] == {
+    "nodes": 2,
+    "expanded_nodes": 8,
+    "scalar_flops": [0, 0] if beta == 1 else [24, 48],
+    "exp": [0, 24],
+    "log1p": [0, 24],
+  }
+  original = node.attrs.copy()
+  node.attrs["arg_1"] = "0"
+  assert not audit([("invalid", graph)])["conditional"]
+  node.attrs = original
   raw = node.model_dump()
   assert_unknown(
     graph,

@@ -10354,3 +10354,18 @@ Both scorecards added two matching schedules and ten independently
 inactive positions. Every edit failed and every omission was unknown.
 Excluding those twelve groups exactly reproduced the T460 results.
 No speech generation or visual attention was scored as text.
+
+### T464 results
+
+Five new controls initially returned no supplemental schedule.
+The GPT-2 FFN check compares [input, output] weights with output
+biases. OPT owns fc1 and fc2 directly and its optional embedding
+projection is outside the FFN. Two bias settings, a transposition,
+a shared final projection and changed causal selectors were tested.
+
+Both builds passed 26 focused tests, Ruff and focused Pyright. On
+the T460 reports the original scorecard added seven schedules
+(48 GPT-2, 60 OPT, 28 GPT-J and 50 GPT-NeoX layers) and twenty
+independently inactive positions. All 27 edits and 27 omissions gave
+the expected mismatch and unknown outcomes. Removing the 14 new
+family/field groups reproduced the T463 result exactly.

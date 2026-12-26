@@ -615,6 +615,8 @@ _DENSE_PROJECTIONS = {
   "lfm2": ("w1", "w3", "w2"),
   **dict.fromkeys(("bloom", "falcon", "gpt_neox"), ("dense_h_to_4h", "dense_4h_to_h")),
   "gpt_neo": ("c_fc", "c_proj"),
+  "gpt2": ("c_fc", "c_proj"),
+  "opt": ("fc1", "fc2"),
   "gptj": ("fc_in", "fc_out"),
   "qwen2_5_vl_text": ("gate_proj", "up_proj", "down_proj"),
   "qwen2_5_omni_text": ("gate_proj", "up_proj", "down_proj"),
@@ -628,12 +630,22 @@ _INACTIVE_EXPERT_FIELDS = (
 )
 
 
+_STACK_ATTRS = {
+  "bloom": "h",
+  "falcon": "h",
+  "gpt2": "h",
+  "gpt_neo": "h",
+  "gptj": "h",
+  "rwkv": "blocks",
+}
+
+
 def _dense_ffn_elements(stack, cfg) -> int:
   from torch import nn
 
   family = cfg.model_type
   projections = _DENSE_PROJECTIONS[family]
-  layers = stack.h if family in ("bloom", "falcon", "gpt_neo", "gptj") else stack.layers
+  layers = getattr(stack, _STACK_ATTRS.get(family, "layers"), ())
   linear = nn.Linear
   biased = True if family in ("bloom", "gpt_neo", "gpt_neox", "gptj") else None
   if family == "falcon":
@@ -644,6 +656,15 @@ def _dense_ffn_elements(stack, cfg) -> int:
     expected_width = cfg.ffn_hidden_size
   elif family == "bloom":
     expected_width = 4 * cfg.hidden_size
+  elif family == "gpt2":
+    from transformers.pytorch_utils import Conv1D
+
+    linear = Conv1D
+    biased = True
+    expected_width = 4 * cfg.hidden_size if cfg.n_inner is None else cfg.n_inner
+  elif family == "opt":
+    biased = cfg.enable_bias
+    expected_width = cfg.ffn_dim
   elif family in ("gpt_neo", "gptj"):
     inner = cfg.n_inner if family == "gptj" else cfg.intermediate_size
     expected_width = 4 * cfg.hidden_size if inner is None else inner
@@ -660,25 +681,38 @@ def _dense_ffn_elements(stack, cfg) -> int:
   branch = "feed_forward" if family in ("lfm2", "bamba") else "mlp"
   seen = set()
   for i, layer in enumerate(layers):
-    block = getattr(layer, branch, None)
-    if block is None or not type(block).__name__.endswith("MLP"):
+    if family == "opt":
+      if type(layer).__name__ != "OPTDecoderLayer":
+        raise ValueError(f"wrong dense decoder at layer {i}")
+      block = layer
+    else:
+      block = getattr(layer, branch, None)
+    if block is None or (block is not layer and not type(block).__name__.endswith("MLP")):
       raise ValueError(f"missing dense MLP at layer {i}")
     modules = dict(block.named_children())
     if any(type(modules.get(k)) is not linear for k in projections):
       raise ValueError(f"missing dense projection at layer {i}")
     # LFM2 adjusts the declared width before constructing the linear layers.
-    width = modules[projections[-1]].in_features
+    down = modules[projections[-1]]
+    width = down.weight.shape[0] if family == "gpt2" else down.in_features
     if width <= 0 or (family != "lfm2" and width != expected_width):
       raise ValueError(f"wrong dense width at layer {i}")
     shapes = {}
     up = 2 * width if family == "phi3" else width
     for name in projections:
       shape = (cfg.hidden_size, width) if name == projections[-1] else (up, cfg.hidden_size)
-      shapes[f"{name}.weight"] = shape
+      # Transformers Conv1D stores [in, out]. Its bias still uses the output width.
+      shapes[f"{name}.weight"] = shape[::-1] if family == "gpt2" else shape
       has_bias = modules[name].bias is not None if biased is None else biased
       if has_bias:
         shapes[f"{name}.bias"] = (shape[0],)
     params = dict(block.named_parameters(remove_duplicate=False))
+    if block is layer:
+      params = {
+        k: v
+        for k, v in params.items()
+        if not k.startswith(("self_attn.", "self_attn_layer_norm.", "final_layer_norm."))
+      }
     if {k: tuple(p.shape) for k, p in params.items()} != shapes:
       raise ValueError(f"wrong dense projections at layer {i}")
     if seen.intersection(params.values()) or len(set(params.values())) != len(params):
@@ -687,7 +721,17 @@ def _dense_ffn_elements(stack, cfg) -> int:
   return sum(p.numel() for p in seen)
 
 
+_CAUSAL_BLOCKS = {
+  "GPT2Block": ("attn", "GPT2Attention"),
+  "GPTJBlock": ("attn", "GPTJAttention"),
+  "GPTNeoXLayer": ("attention", "GPTNeoXAttention"),
+  "OPTDecoderLayer": ("self_attn", "OPTAttention"),
+}
 _SCHEDULE_FAMILIES = SEPARATE_QKV_FAMILIES | {
+  "gpt2",
+  "gptj",
+  "gpt_neox",
+  "opt",
   "qwen2_5_vl_text",
   "qwen2_5_omni_text",
   "falcon",
@@ -703,6 +747,14 @@ _SCHEDULE_FAMILIES = SEPARATE_QKV_FAMILIES | {
 
 def framework_layer_type(block, i: int) -> str | None:
   """Read one official block's attention or state type and check its mask selector."""
+  if selector := _CAUSAL_BLOCKS.get(type(block).__name__):
+    name, cls = selector
+    attn = getattr(block, name, None)
+    if attn is None or type(attn).__name__ != cls:
+      return None
+    if attn.layer_idx != i or not attn.is_causal or getattr(attn, "is_cross_attention", False):
+      raise ValueError(f"layer {i}: inconsistent causal self-attention")
+    return "full_attention"
   expected = None
   attn = getattr(block, "self_attn", None)
   if type(block).__name__ == "FalconDecoderLayer":
@@ -838,6 +890,8 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
       depth = cfg.num_decoder_layers if component == "decoder" else cfg.num_layers
   elif component != "text":
     return []
+  elif family == "opt":
+    stack = stack.decoder
   expected = {}
   if family in (
     "bart",
@@ -950,7 +1004,7 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
           row.update(status=status, reason=reason)
       rows.append(row)
   if component == "text" and family in _SCHEDULE_FAMILIES:
-    attr = {"falcon": "h", "rwkv": "blocks"}.get(family, "layers")
+    attr = _STACK_ATTRS.get(family, "layers")
     blocks = getattr(stack, attr, ())
     if not depth or len(blocks) != depth:
       raise ValueError("incomplete framework layer schedule")

@@ -460,9 +460,9 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     totals.update(group)
   if (
     report.get("framework_checks") != required_checks
-    or schedules < (45 if expansion else 22)
+    or schedules < (45 if expansion else 29)
     or totals["unchanged.match"] - schedules < (18 if expansion else 35)
-    or totals["unchanged.not_applicable"] < (190 if expansion else 90)
+    or totals["unchanged.not_applicable"] < (190 if expansion else 110)
   ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)

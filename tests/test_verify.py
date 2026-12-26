@@ -299,6 +299,68 @@ def test_dense_two_projection_ownership(pair, family, options, stack, down, widt
     statuses()
 
 
+@pytest.mark.parametrize(
+  "family,options,layer,attention",
+  [
+    ("gpt2", {"n_inner": 48}, "h", "attn"),
+    ("gptj", {"n_inner": 48, "rotary_dim": 8}, "h", "attn"),
+    ("gpt_neox", {"intermediate_size": 48}, "layers", "attention"),
+    ("opt", {"ffn_dim": 48}, "decoder.layers", "self_attn"),
+    ("opt", {"ffn_dim": 48, "enable_bias": False}, "decoder.layers", "self_attn"),
+  ],
+)
+def test_legacy_decoder_framework_fields(pair, family, options, layer, attention):
+  import torch
+  import transformers as tf
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item["model_type"] = family
+  item["layers"] = item["layers"][:2]
+  bias = options.get("enable_bias", True)
+  counts = item["parameters"]["breakdown"]
+  counts["dense_ffn"] = 2 * (2 * 32 * 48 + (32 + 48 if bias else 0))
+  config = tf.AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    vocab_size=64,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(config)
+
+  def check():
+    return {r["field"]: r["status"] for r in verify.compare_framework_fields(model, doc, "text")}
+
+  rows = check()
+  assert rows.get("layer_types") == "match"
+  assert all(rows[field] == "not_applicable" for field in verify._INACTIVE_EXPERT_FIELDS)
+  last = model.get_submodule(f"{layer}.1.{attention}")
+  for field, bad in (("layer_idx", 0), ("is_causal", False)):
+    before = getattr(last, field)
+    setattr(last, field, bad)
+    with pytest.raises(ValueError, match="layer 1"):
+      check()
+    setattr(last, field, before)
+  if family == "gpt2":
+    up = model.get_submodule("h.1.mlp.c_fc")
+    assert tuple(up.weight.shape) == (32, 48)
+    up.register_parameter("weight", torch.nn.Parameter(up.weight.T))
+    with pytest.raises(ValueError, match="dense"):
+      check()
+  if family == "opt":
+    model.get_submodule("decoder.layers.1").add_module(
+      "fc1", model.get_submodule("decoder.layers.0.fc1")
+    )
+    with pytest.raises(ValueError, match="shared dense"):
+      check()
+
+
 def test_dense_framework_fields_require_positive_ffn_evidence(pair):
   import torch
   import transformers as tf

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **12/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **13/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2456,9 +2456,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P232 — Check variable visual token counts
 
-**Progress** — **0/1 engine tasks complete** (T483). **P1**
+**Progress** — **1/1 engine tasks complete** (T483). **P1**
 
-- [ ] **T483** *(TODO)* T482. Vary grid dimensions and padding and verify merged positions, text injection and cache length.
+- [x] **T483** *(DONE)* T482. Vary grid dimensions and padding and verify merged positions, text injection and cache length. — Both builds passed 435 verifier tests. Checked variable grids and left padding through image injection and one cached step on both Qwen parents. [T483](calibration/verification.md#t483-results).
 
 ## P233 — Extend Omni generation checks
 

@@ -295,7 +295,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t516-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t517-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -307,8 +307,10 @@ For 22 dense Llama, Qwen2, Qwen3 and Mistral releases, both modes
 require [split-half rotary arithmetic](calibration/verification.md#t514-results),
 residual, RMSNorm and SwiGLU paths. The [rotary reference](calibration/verification.md#t515-results)
 checks default and Llama 3 frequencies and samples positions on CPU.
-The [full models](calibration/verification.md#t516-results) provide 2,026
-normalization sites and 806 gated layers for comparison.
+Another ten [dense releases](calibration/verification.md#t517-results)
+check Granite scaling, OLMo normalization order and the parallel Phi
+or serial StarCoder2 GELU paths. Together the 32 full models provide
+2,872 normalization sites, 1,006 gated layers and 126 GELU layers.
 All 18 releases with routed experts require router policy checks in both
 modes. Of 848 layer positions, 834 have routed banks. Nine releases
 also require shared expert aggregation. Per-token parameter counts

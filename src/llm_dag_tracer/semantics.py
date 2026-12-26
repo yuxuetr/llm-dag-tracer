@@ -19,6 +19,14 @@ HYBRID_ATTENTION_TYPES = {
 
 # Full-width split-half RoPE, two pre-norm residuals and a gated SiLU MLP.
 DENSE_ROTARY_FAMILIES = frozenset({"llama", "qwen2", "qwen3", "mistral"})
+DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
+  "granite",
+  "olmo",
+  "olmo2",
+  "olmo3",
+  "phi",
+  "starcoder2",
+}
 
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
@@ -117,7 +125,7 @@ class _Paths:
         and t.dtype == edge.dtype == out.dtype
       ):
         self.links[key] = src
-    weights = {w.id: w for w in graph.weights}
+    self.weights = {w.id: w for w in graph.weights}
     self.by_weight: dict[str, OpNode] = {}
     self.tables: dict[str, OpNode] = {}
     self.broken: set[str] = set()
@@ -127,7 +135,7 @@ class _Paths:
           if (node.id, port) not in self.links:
             self.broken.add(node.id)
           continue
-        weight = weights.get(t.weight_id) if t.weight_id is not None else None
+        weight = self.weights.get(t.weight_id) if t.weight_id is not None else None
         if (
           weight is None
           or t.source_output_index is not None
@@ -1601,8 +1609,12 @@ class _Paths:
       return None
     if not 0 < eps < math.inf:
       return False
-    roles = ["input_layernorm", "post_attention_layernorm"]
-    if self.family == "qwen3":
+    post = self.family in ("olmo2", "olmo3")
+    roles = [
+      "post_feedforward_layernorm" if post else "input_layernorm",
+      "post_attention_layernorm",
+    ]
+    if post or self.family == "qwen3":
       roles.extend(("self_attn.q_norm", "self_attn.k_norm"))
     sites = [f"model.layers.{i}.{role}" for i in range(self.depth) for role in roles]
 
@@ -1612,6 +1624,15 @@ class _Paths:
       for site in [*sites, "model.norm"]:
         norm = self.by_weight[site + ".weight"]
         width = self.model.head_dim if ".self_attn." in site else self.model.hidden_size
+        if post and ".self_attn." in site:
+          heads = (
+            self.model.num_key_value_heads
+            if site.endswith("k_norm")
+            else self.model.num_attention_heads
+          )
+          if not width or not heads:
+            return None
+          width *= heads
         if (
           norm.id not in self.logits_path
           or norm.namespace.replace("/", ".") != site
@@ -1622,8 +1643,10 @@ class _Paths:
           or norm.inputs[1].shape[-1:] != [width]
         ):
           return False
-        cast = self.source(norm, 1)
-        product = unary(cast, "to.dtype", norm.inputs[1].dtype)
+        # OLMo 2/3 multiplies by the norm weight before restoring the input dtype.
+        product = self.source(norm, 1)
+        if not post:
+          product = unary(product, "to.dtype", norm.inputs[1].dtype)
         if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
           return False
         value, inverse = self.parents(product)
@@ -1634,7 +1657,22 @@ class _Paths:
           return False
         unary(value, "to.dtype", "float32")
         full = norm.inputs[1].shape
-        if value.inputs[0].dtype != norm.inputs[1].dtype or value.inputs[0].shape != full:
+        if post:
+          cast = self.unique(
+            node
+            for node in self.nodes.values()
+            if node.id in self.logits_path and self.links.get((node.id, 0)) is norm
+          )
+          unary(cast, "to.dtype", value.inputs[0].dtype)
+          if (
+            cast.namespace != norm.namespace
+            or len(cast.outputs) != 1
+            or cast.outputs[0].dtype != value.inputs[0].dtype
+          ):
+            return False
+        elif value.inputs[0].dtype != norm.inputs[1].dtype:
+          return False
+        if value.inputs[0].shape != full:
           return False
         for node in (value, square, mean, shifted, inverse, product):
           shape = full[:-1] + [1] if node in (mean, shifted, inverse) else full
@@ -1748,6 +1786,155 @@ class _Paths:
         for n in factors
       )
     )
+
+  def gelu_mlp(self, prefix: str, incoming: OpNode, out: OpNode) -> bool:
+    """Phi expands tanh GELU. StarCoder2 exports the equivalent fused operation."""
+    phi = self.family == "phi"
+    first, last = ("fc1", "fc2") if phi else ("c_fc", "c_proj")
+    x = self.by_weight[prefix + first + ".weight"]
+    if (
+      out is not self.by_weight[prefix + last + ".weight"]
+      or self.parents(x) != [incoming]
+      or any(n.op not in ("nn.Linear", "aten.linear.default") for n in (x, out))
+    ):
+      return False
+    act = self.source(out)
+    if not phi:
+      return (
+        act.op == "aten.gelu.default"
+        and act.attrs == {"approximate": "'tanh'"}
+        and self.parents(act) == [x]
+      )
+    if act.op != "aten.mul.Tensor" or act.attrs or len(act.inputs) != 2:
+      return False
+    half, shifted = self.parents(act)
+    tanh = self.unary(shifted, "add.Tensor", 1.0)
+    scaled = self.unary(tanh, "tanh.default")
+    plus = self.unary(scaled, "mul.Tensor", math.sqrt(2 / math.pi))
+    if not self.unit_add(plus) or self.source(plus) is not x:
+      return False
+    cube = self.unary(self.source(plus, 1), "mul.Tensor", 0.044715)
+    return (
+      self.unary(cube, "pow.Tensor_Scalar", 3.0) is x and self.unary(half, "mul.Tensor", 0.5) is x
+    )
+
+  def dense_variant(self, cfg) -> None:
+    """Walk the serial or parallel residual stream from the live head back to the embedding."""
+    phi, star = self.family == "phi", self.family == "starcoder2"
+    granite, olmo = self.family == "granite", self.family == "olmo"
+    post = self.family in ("olmo2", "olmo3")
+
+    def norm_input(node, site):
+      if post or olmo:
+        node = self.unary(node, "to.dtype", self.model.dtype)
+      if node.namespace.replace("/", ".") != site:
+        raise ValueError(site)
+      if post or granite:
+        if node is not self.by_weight[site + ".weight"]:
+          raise ValueError(site)
+        return self.nodes[self.norm_input(node) or ""]
+      attrs = {"arg_1": str([cfg.hidden_size]), "arg_4": str(self.model.norm_eps), "arg_5": "False"}
+      if node.op != "aten.layer_norm.default" or node.attrs != attrs:
+        raise ValueError(site)
+      if olmo:
+        if len(node.inputs) != 1:
+          raise ValueError(site)
+        return self.unary(self.source(node), "to.dtype", "float32")
+      if len(node.inputs) != 3 or any(
+        t.weight_id is None
+        or t.role != "weight"
+        or self.by_weight[site + suffix] is not node
+        or self.weights[t.weight_id].fqn != site + suffix
+        or t.shape != [cfg.hidden_size]
+        for t, suffix in zip(node.inputs[1:], (".weight", ".bias"), strict=True)
+      ):
+        raise ValueError(site)
+      return self.source(node)
+
+    def terms(join):
+      if not self.unit_add(join):
+        raise ValueError("residual addition")
+      return self.source(join), self.source(join, 1)
+
+    def skip_input(skip, normalized, site):
+      source = norm_input(normalized, site)
+      # FP32 exports can reuse the normalization input cast as the residual.
+      if (
+        (granite or olmo)
+        and skip.namespace.replace("/", ".") == site
+        and skip.op == "aten.to.dtype"
+        and len(skip.inputs) == 1
+        and skip.inputs[0].dtype == "float32"
+        and skip.id in self.ancestors(normalized, {source.id})
+      ):
+        skip = self.unary(skip, "to.dtype", "float32")
+      if source is not skip:
+        raise ValueError(site)
+      return source
+
+    if not self.depth or ((post or granite) and not self.dense_rms_norm()):
+      raise ValueError("RMSNorm")
+    head = self.source(self.slot("output", "logits"))
+    if granite:
+      head = self.unary(head, "div.Tensor", cfg.logits_scaling)
+    if head is not self.by_weight["lm_head.weight"]:
+      raise ValueError("output projection")
+    state = norm_input(self.source(head), "model.final_layernorm" if phi else "model.norm")
+    for i in reversed(range(self.depth)):
+      prefix = f"model.layers.{i}."
+      attn, mlp = prefix + "self_attn.", prefix + "mlp."
+      q, k, v = (self.by_weight[attn + role + "_proj.weight"] for role in "qkv")
+      incoming = self.source(q)
+      if any(self.parents(n) != [incoming] for n in (q, k, v)):
+        raise ValueError(attn + "input")
+      mid, tail = terms(state)
+      if phi:
+        attention, ff = terms(mid)
+        state = skip_input(tail, incoming, prefix + "input_layernorm")
+        hidden = incoming
+      else:
+        ff = tail
+        first = self.by_weight[mlp + ("c_fc.weight" if star else "gate_proj.weight")]
+        hidden = self.source(first)
+        if not post:
+          mid = skip_input(mid, hidden, prefix + "post_attention_layernorm")
+        skip, attention = terms(mid)
+        if post:
+          if incoming is not skip or hidden is not mid:
+            raise ValueError(prefix + "post-norm inputs")
+          attention = norm_input(attention, prefix + "post_attention_layernorm")
+          ff = norm_input(ff, prefix + "post_feedforward_layernorm")
+          state = skip
+        else:
+          state = skip_input(skip, incoming, prefix + "input_layernorm")
+      if granite:
+        attention = self.unary(attention, "mul.Tensor", cfg.residual_multiplier)
+        ff = self.unary(ff, "mul.Tensor", cfg.residual_multiplier)
+      if phi or star:
+        p = cfg.resid_pdrop if phi else cfg.residual_dropout
+        attention = self.unary(attention, "dropout.default", p, False)
+        ff = self.unary(ff, "dropout.default", p, False)
+        if not self.gelu_mlp(mlp, hidden, ff):
+          raise ValueError(mlp + "GELU")
+      elif (
+        ff is not self.by_weight[mlp + "down_proj.weight"]
+        or any(
+          self.parents(self.by_weight[mlp + role + "_proj.weight"]) != [hidden]
+          for role in ("gate", "up")
+        )
+        or not self.swiglu(mlp, dense=True)
+      ):
+        raise ValueError(mlp + "SwiGLU")
+      if attention is not self.by_weight[attn + attention_output_name(self.family) + ".weight"]:
+        raise ValueError(attn + "residual")
+    if granite:
+      state = self.unary(state, "mul.Tensor", cfg.embedding_multiplier)
+    if phi or star:
+      state = self.unary(
+        state, "dropout.default", cfg.embd_pdrop if phi else cfg.embedding_dropout, False
+      )
+    if state is not self.tables["model.embed_tokens.weight"]:
+      raise ValueError("embedding")
 
   def softmax_weights(self, router, score, top, weights, division, k: int) -> bool:
     # Mixtral promotes logits before scoring. Other softmax routers

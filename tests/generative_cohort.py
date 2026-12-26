@@ -17,7 +17,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
-from llm_dag_tracer.semantics import DENSE_ROTARY_FAMILIES, check_paths
+from llm_dag_tracer.semantics import DENSE_DECODER_FAMILIES, check_paths
 from llm_dag_tracer.verify import (
   attention_geometry,
   bind_layer_rows,
@@ -582,7 +582,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if prefill != decode:
         raise ValueError("inconsistent prefill and decode attention geometry")
       row["attention_geometry"] = prefill
-      if pin["family"] in DENSE_ROTARY_FAMILIES:
+      if pin["family"] in DENSE_DECODER_FAMILIES:
         row["stage"] = "dense_paths"
         row["dense_paths"] = dense_decoder_paths(model, traces)
       # The full inventory already bound these counts to the official objects.

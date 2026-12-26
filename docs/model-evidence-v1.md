@@ -1380,13 +1380,25 @@ before multiplication. These checks cover the observed
 representative blocks. They cannot prove numerical equality of full
 outputs or execution of every folded layer. Fused operators can hide these paths.
 
-For the 22 dense Llama, Qwen2, Qwen3 and Mistral releases the public batch runs
+For 32 dense releases the public batch runs
 `verify.dense_decoder_paths(model, [prefill, decode])` after layer and
-attention verification. It requires all three dense checks, compares
-the reported epsilon with the full module inventory and tests each
-gate activation on a small fixed CPU input. The batch records full
-normalization site and gated layer counts separately from the number
-of traced operator instances. The v1 evidence document is unchanged.
+attention verification. The [22 Llama, Qwen2, Qwen3 and Mistral releases](../calibration/verification.md#t516-results)
+require all three dense checks described above. For the
+[ten additional releases](../calibration/verification.md#t517-results),
+the same function follows the residual stream from logits to embeddings
+using the original configuration. Granite scales the embedding, both
+branches and logits. OLMo uses parameter-free LayerNorm. OLMo 2 and 3
+normalize branch outputs and apply RMSNorm to flat Q/K projections.
+Phi feeds attention and the MLP in parallel from one normalized input.
+StarCoder2 uses a second LayerNorm after the attention residual.
+Both GELU families require inference dropout and ordered LayerNorm
+weight and bias inputs. The Phi check covers the pinned architecture
+with Q/K LayerNorm disabled.
+
+The batch compares epsilon with the full module inventory and tests
+each activation on a small fixed CPU input. Its local summary counts
+normalization sites and gated or GELU layers separately from the
+number of traced operator instances. The v1 document is unchanged.
 
 The path walker follows an activation only when exactly one edge binds
 the consumer port to the reported producer port. Both endpoints and

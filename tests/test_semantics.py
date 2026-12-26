@@ -489,6 +489,106 @@ def test_rotary_angles_follow_positions_and_frequencies(mode, kind, monkeypatch)
     verify.attention_geometry(model, ir)
 
 
+@pytest.mark.parametrize("family", ["granite", "olmo", "olmo2", "olmo3", "phi", "starcoder2"])
+def test_dense_variant_residual_order_and_normalization(family):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  options = {}
+  if family == "granite":
+    options.update(embedding_multiplier=12.0, residual_multiplier=0.22, logits_scaling=8.0)
+  if family == "olmo3":
+    options.update(layer_types=["sliding_attention", "full_attention"], sliding_window=4)
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  pair = [
+    trace_model(cfg, mode=m, seq_len=5, cache_len=6, fold_layers=m == "decode", enrich=False)
+    for m in ("prefill", "decode")
+  ]
+  gelu = family in ("starcoder2", "phi")
+  post = family in ("olmo2", "olmo3")
+  count = 9 if post else 3 if family == "phi" else 5
+  expected = {"norm_sites": count, "gelu_layers" if gelu else "gated_layers": 2}
+  assert verify.dense_decoder_paths(model, pair) == expected
+  for ir in pair:
+    joins = [n for n in ir.nodes if n.op == "aten.add.Tensor" and n.namespace == "model/layers.0"]
+    assert len(joins) == 2
+    edits: list[tuple[object, str, object]] = [(join, "attrs", {"alpha": "0"}) for join in joins]
+    for node in ir.nodes:
+      if node.op == "aten.layer_norm.default":
+        edits.append((node, "attrs", {**node.attrs, "arg_4": "0.5"}))
+        if gelu:
+          x, weight, bias = node.inputs
+          edits.append((node, "inputs", [x, bias, weight]))
+          edits.append((weight, "weight_id", None))
+      elif node.op == "aten.add.Tensor" and node.namespace.endswith("norm"):
+        edits.append((node, "attrs", {"arg_1": "0.5"}))
+      elif node.op == "aten.dropout.default":
+        edits.append((node, "attrs", {**node.attrs, "arg_2": "True"}))
+      elif node.op in ("aten.tanh.default", "aten.silu.default", "aten.gelu.default"):
+        edits.append((node, "op", "aten.relu.default"))
+      elif (
+        family == "granite"
+        and node.namespace in ("model", "model/layers.0", "")
+        and node.op in ("aten.div.Tensor", "aten.mul.Tensor")
+      ):
+        edits.append((node, "attrs", {"arg_1": "3.5"}))
+    for target, key, wrong in edits:
+      saved = getattr(target, key)
+      setattr(target, key, wrong)
+      with pytest.raises(ValueError, match=ir.trace.mode):
+        verify.dense_decoder_paths(model, pair)
+      setattr(target, key, saved)
+    # Feed the MLP from the raw skip, preserving widths and the other branch.
+    role = {"phi": "fc1", "starcoder2": "c_fc"}.get(family, "gate_proj")
+    first = find(ir, f"0.mlp.{role}.weight")
+    old = parent(ir, first)
+    skip = parent(ir, joins[1], 1) if family == "phi" else parent(ir, joins[0])
+    assert skip is not old
+    rewire(ir, first, 0, skip)
+    with pytest.raises(ValueError, match=ir.trace.mode):
+      verify.dense_decoder_paths(model, pair)
+    rewire(ir, first, 0, old)
+    edge = next(e for e in ir.edges if e.dst_node == joins[1].id)
+    ir.edges.remove(edge)
+    with pytest.raises(ValueError, match=ir.trace.mode):
+      verify.dense_decoder_paths(model, pair)
+    ir.edges.append(edge)
+  assert verify.dense_decoder_paths(model, pair) == expected
+  last = model.model.layers[-1]
+  if gelu:
+    saved = last.input_layernorm.bias
+    last.input_layernorm.bias = torch.nn.Parameter(torch.empty(1, device="meta"))
+    with pytest.raises(ValueError, match="LayerNorm"):
+      verify.dense_decoder_paths(model, pair)
+    last.input_layernorm.bias = saved
+  if family == "granite":
+    last.residual_multiplier = 0.0
+  elif family == "olmo":
+    last.input_layernorm = torch.nn.Identity()
+  elif post:
+    last.self_attn.k_norm.variance_epsilon *= 2
+  else:
+    last.input_layernorm.eps *= 2
+  with pytest.raises(ValueError, match="layer|norm"):
+    verify.dense_decoder_paths(model, pair)
+
+
 def test_attention_output_must_reach_its_own_projection(dense):
   ir = dense.model_copy(deep=True)
   out = find(ir, "1.self_attn.o_proj.weight")

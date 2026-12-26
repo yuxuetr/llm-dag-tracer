@@ -12926,3 +12926,61 @@ one access exclusion. Removing just the three Mistral `dense_paths`
 entries reproduced both T513 summaries. All 69 public and 32
 reference v1 reports matched T513 byte for byte per installation.
 The conformance counts also matched.
+
+### T517 design
+
+At `8711178` the public batch checks projections on another ten
+dense pins but omits their residual and FFN arithmetic. In each
+T516 installation, replaying their 20 graphs as in T514 accepts
+44 disabled joins, 50 altered RMSNorm epsilons, 28 altered LayerNorm
+epsilons, 24 training-mode dropout flags and 16 changed Granite
+embedding, branch or logit scales. Limit the scale census to the
+embedding, decoder block and top-level logit operations.
+
+Use the existing full-model comparison and edge walker. Start at
+logits and follow both live joins to the embedding. Require
+Granite's three configured scales, OLMo's parameter-free FP32
+LayerNorm, OLMo 2/3 post-branch RMSNorm and flat Q/K normalization,
+Phi's parallel branches and StarCoder2's serial ones. Check the
+observed GELU variants and inference dropout separately from
+SwiGLU. Verify original module counts and activation probes, and
+check for equal-sized bypasses, missing edges and wrong scalars.
+Keep these config-dependent checks out of the standalone pre-norm
+score. Re-export the affected releases in both environments and
+compare v1 bytes, summaries and failure stages with T516.
+
+### T517 results
+
+All six new family controls initially failed at the family gate.
+The FP32 Granite control also exposed a valid reused cast on the
+skip path. It is accepted only for the normalization site's own
+FP32 input. Swapping equal-sized LayerNorm weights and biases
+initially passed for Phi and StarCoder2. Both ports now require
+the corresponding parameter identity, role and size.
+
+| Family | Pins | Full normalization sites | Gated layers | GELU layers |
+| --- | ---: | ---: | ---: | ---: |
+| OLMo | 1 | 33 | 16 | 0 |
+| OLMo 2 | 2 | 290 | 72 | 0 |
+| OLMo 3 | 1 | 129 | 32 | 0 |
+| Granite | 2 | 162 | 80 | 0 |
+| Phi | 1 | 25 | 0 | 24 |
+| StarCoder2 | 3 | 207 | 0 | 102 |
+| T517 additions | 10 | 846 | 200 | 126 |
+| With [T516](#t516-results) | 32 | 2,872 | 1,006 | 126 |
+
+The 20 new prefill and decode graphs have 22 representative
+blocks, including both OLMo 3 attention kinds. Each installation
+rejected the 162 edits in the design, 22 altered live activations
+and 22 LayerNorm parameter exchanges. Replacing the full model's
+activation with ReLU at one original layer at a time rejected
+326 more edits per installation. The Phi pin uses parallel branches
+without Q/K LayerNorm. These config-dependent checks are separate
+from the [22 split-half controls](#t515-results).
+
+Both installations passed 841 tests across the T516 suites and
+passed Ruff and Pyright. Both public commands returned 1 in each
+environment. The pass counts remain 15/19 and 54/56. The 69 v1
+reports matched T516 byte for byte. Removing the ten additional
+`dense_paths` summaries reproduced both previous batch results,
+including the failure stages, access exclusion and 468 cache edits.

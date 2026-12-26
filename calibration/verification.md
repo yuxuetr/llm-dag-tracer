@@ -10783,3 +10783,76 @@ cache per sequence is 64 × 8,192 × (4 × 2 + 16 × 4) = 37,748,736
 bytes. No real weight values were used. The public prefill and decode
 samples have different history lengths. Only the small CPU controls
 measure continuity with an identical prefix.
+
+### T476 design
+
+At `df1062c` both builds returned null for all five dense widths in
+the T470 reports. The full backbones have the following down-projection
+input widths in every layer. Read the actual official module names
+from `_DENSE_PROJECTIONS` and compare both projections independently.
+
+| Pin | Layers | Width | Constructor input |
+| --- | ---: | ---: | --- |
+| BLOOM-560m | 24 | 4,096 | four times the effective hidden width |
+| GPT-Neo-125M | 12 | 3,072 | intermediate_size or four times hidden |
+| GPT-J-6B | 28 | 16,384 | n_inner or four times hidden |
+| Falcon-7B | 32 | 18,176 | ffn_hidden_size |
+| Falcon-40B | 60 | 32,768 | ffn_hidden_size |
+
+Scope configuration inputs to their consuming class. Preserve the
+difference between explicit values, defaults and derived widths.
+Score absent declarations only through the independent module check.
+Require both projection shapes throughout the stack. Challenge these
+rules with unused aliases, custom widths, a changed last projection
+and a report with no observed width. Check new and old v1 reports in
+Rust and Python.
+
+The sixth case is Qwen4-35B-A3B. Its text stack has 40 sparse blocks
+and no separate dense FFN. Keep the field null. Require independent
+routed, shared and router inventories and exact per-layer ownership
+before marking the dense width inapplicable. Check missing inventory,
+wrong counts, conflicts and a spurious width. Replay both scorecards
+and account for every change from T470.
+
+### T476 results
+
+Both [T470 environments](#t470-results) verified all five widths on
+156 original layers. Before the change, a 32-channel test model could
+inherit 77 or 99 from an unused key despite a 128-channel projection.
+The new controls also check a 48-channel override, zero, a missing
+measurement and a changed final layer. Each Qwen4 text block owns
+seven separate tensors. Across 40 blocks the totals are 20,971,520
+router parameters, 32,212,254,720 routed and 125,911,040 shared,
+including the shared gates. Altering, removing and marking any required
+count as conflicting produced mismatch, unknown and conflict respectively.
+
+Repeat the [T466 field replay](#t466-results). The 98 components still
+supply 1,666 positions. The raw 1,063 matches stayed fixed. Additional
+framework matches rose from 131 to 136 and inactive cases from 392 to
+393. This covers 1,592 positions (95.56%) and leaves 74 unscored. The
+six additions each rejected a wrong value and became unknown without
+supporting evidence. Decrementing any of the 18 new counters failed
+the gate. Removing the six groups and reverting the three derived and
+two framework default sources reproduced both T470 scorecards exactly.
+
+Both installations replayed 32 references and 69 public passes. The
+strict batches returned 1 with 15/19 and 54/56 passes. The [same six
+releases](#t459-results) failed prefill and decode. Llama-3.1-8B-Instruct
+remains a separate access exclusion. All 2,770 layer labels and 468
+cache rejections were preserved. Relative to T475 only four reference
+reports and Falcon-40B changed, solely at the width and its evidence
+pointer. Rust accepted all five old and new pairs. The Python comparator
+returned unknown on the old versions and match on the new ones.
+The standalone decode example gave identical output on both Falcon-40B
+reports. The public schema and downstream consumer are unchanged.
+
+The full warning gate at `df1062c` passed 1,686 tests per installation,
+with the same 19 reviewed warnings as T470 after sorting attribute
+names. At T476, run `pytest -q` on the verify, semantics, generative
+cohort, meta loader and upstream test files. Each run passed 740
+tests and exposed one outdated Falcon field set. Adding the expected
+128-channel width to that fixture also exercises its change and
+omission controls. Repeating `python tests/check_warnings.py -q
+tests/test_verify.py tests/test_generative_cohort.py` passed all 547
+cases without warnings on both builds. Ruff check and format passed,
+and both full Pyright runs returned zero diagnostics.

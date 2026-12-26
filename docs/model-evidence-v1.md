@@ -389,7 +389,7 @@ report leaves the comparison unknown. Settings describe configuration.
 Which frequencies contribute to a forward must be tested separately,
 as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
-For the [supplemental field audit](../calibration/verification.md#t470-results),
+For the [supplemental field audit](../calibration/verification.md#t476-results),
 call `compare_framework_fields(model, doc, component)` from the same module.
 Build an independent, full-depth Transformers meta backbone from the paired
 original config in the recorded Transformers version. Pass both towers for
@@ -439,6 +439,21 @@ The [dense projection checks](../calibration/verification.md#t464-results)
 account for the input-first weight axes in GPT-2 Conv1D. OPT and BART
 own their two FFN projections directly on each layer. T5 supports
 both one and two input projections, according to the gating setting.
+
+For [BLOOM, GPT-J, GPT-Neo and Falcon](../calibration/verification.md#t476-results),
+the comparator verifies both FFN projections in every layer. BLOOM uses
+four times the hidden width. GPT-J and GPT-Neo use the same expansion
+when `n_inner` and `intermediate_size`, respectively, are unset. These
+derived widths remain distinct from Falcon's `ffn_hidden_size`, which
+can come from a framework default. A null width in an older report
+remains unknown. Re-export to record the effective width and its source.
+
+For Qwen4 MoE text, a null dense `intermediate_size` can receive
+`not_applicable` when every block has the expected routed and shared
+projections and gates. The check also requires matching parameter
+counts for all three expert roles and zero dense FFN parameters.
+Removing a required count leaves the result unknown. The routed and
+shared expert widths are compared separately.
 
 For [Mamba and Falcon-Mamba](../calibration/verification.md#t467-results)
 and [RWKV](../calibration/verification.md#t468-results), the full

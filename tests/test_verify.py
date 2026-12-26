@@ -154,7 +154,9 @@ def test_framework_fields_require_full_matching_modules(pair):
   _, doc = pair
   item = doc["components"][0]
   item["model_type"] = "falcon"
-  item["architecture"].update(num_key_value_heads=1, max_position_embeddings=2048, rope_theta=10000)
+  item["architecture"].update(
+    num_key_value_heads=1, max_position_embeddings=2048, rope_theta=10000, intermediate_size=128
+  )
   doc["provenance"]["transformers_version"] = tf.__version__
   cfg = tf.FalconConfig(
     hidden_size=32,
@@ -174,7 +176,12 @@ def test_framework_fields_require_full_matching_modules(pair):
   assert rows.pop("layer_types")["indices"] == list(range(2, 36))
   for field in verify._INACTIVE_EXPERT_FIELDS:
     assert rows.pop(field)["status"] == "mismatch"
-  assert set(rows) == {"num_key_value_heads", "max_position_embeddings", "rope_theta"}
+  assert set(rows) == {
+    "num_key_value_heads",
+    "max_position_embeddings",
+    "rope_theta",
+    "intermediate_size",
+  }
   for name, row in rows.items():
     assert row["status"] == "match" and row["source"].startswith("framework_model:")
     arch = item["architecture"]
@@ -1111,6 +1118,113 @@ def test_longt5_legacy_position_limit(pair):
 def test_distilbert_null_ffn_is_not_an_omitted_declaration(pair):
   with pytest.raises(ValueError, match="hidden_dim"):
     fields(({"model_type": "distilbert", "hidden_dim": None}, pair[1]))
+
+
+@pytest.mark.parametrize(
+  "family,key,options",
+  [
+    ("bloom", None, {}),
+    ("gptj", "n_inner", {"rotary_dim": 8}),
+    ("gpt_neo", "intermediate_size", {"attention_types": [[["global", "local"], 1]]}),
+    ("falcon", "ffn_hidden_size", {}),
+  ],
+)
+def test_effective_ffn_width_uses_the_consumed_key(pair, family, key, options):
+  import torch
+  import transformers as tf
+
+  from llm_dag_tracer.meta_loader import build_model_metadata, load_config
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item["model_type"] = family
+  raw: dict = dict(
+    model_type=family,
+    hidden_size=32,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    vocab_size=128,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  raw["ffn_dim"] = 99
+  if key != "intermediate_size":
+    raw["intermediate_size"] = 77
+  for inner in (None, 48) if key else (None,):
+    if key:
+      raw[key] = inner
+    cfg, _ = load_config(raw)
+    metadata = build_model_metadata("tiny", cfg, "text", torch.float32, raw_config=raw)
+    with torch.device("meta"):
+      model = tf.AutoModel.from_config(cfg)
+    width = inner or 128
+    assert metadata.intermediate_size == width
+    tag = f"declared:{key}" if inner else ("default" if family == "falcon" else "derived")
+    assert metadata.config_sources["intermediate_size"] == tag
+    item["architecture"]["intermediate_size"] = width
+    row = fields((raw, doc))["intermediate_size"]
+    assert row["expected"] == inner
+    assert row["source"] == (f"/{key}" if inner else None)
+
+    def status(model=model):
+      rows = verify.compare_framework_fields(model, doc, "text")
+      return next(r["status"] for r in rows if r["field"] == "intermediate_size")
+
+    assert status() == "match"
+    item["architecture"]["intermediate_size"] = width + 1
+    assert status() == "mismatch"
+    item["architecture"]["intermediate_size"] = None
+    assert status() == "unknown"
+    projection = verify._DENSE_PROJECTIONS[family][-1]
+    model.h[-1].mlp.get_submodule(projection).in_features += 1
+    with pytest.raises(ValueError, match="wrong dense width"):
+      status()
+  if key:
+    with pytest.raises(ValueError, match=key):
+      load_config({**raw, key: 0})
+
+
+def test_qwen4_dense_width_requires_all_sparse_blocks(pair):
+  import torch
+  import transformers as tf
+  from test_upstream import public_config
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  cfg = tf.Qwen4MoeConfig.from_dict(public_config("qwen4-35b-a3b")).text_config
+  assert isinstance(cfg, tf.Qwen4MoeTextConfig)
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+  item = doc["components"][0]
+  item["model_type"] = cfg.model_type
+  item["architecture"]["intermediate_size"] = None
+  counts = item["parameters"]["breakdown"]
+  counts.update(dense_ffn=0, moe_routed=32_212_254_720, moe_shared=125_911_040, router=20_971_520)
+
+  def status():
+    rows = verify.compare_framework_fields(model, doc, "text")
+    return next(r["status"] for r in rows if r["field"] == "intermediate_size")
+
+  assert status() == "not_applicable"
+  item["architecture"]["intermediate_size"] = 512
+  assert status() == "mismatch"
+  item["architecture"]["intermediate_size"] = None
+  for key in ("dense_ffn", "moe_routed", "moe_shared", "router"):
+    total = counts.pop(key)
+    assert status() == "unknown"
+    counts[key] = total + 1
+    assert status() == "mismatch"
+    counts[key] = total
+    path = f"/components/0/parameters/breakdown/{key}"
+    doc["evidence"][path] = {"state": "conflict"}
+    assert status() == "conflict"
+    del doc["evidence"][path]
+  assert status() == "not_applicable"
+  model.layers[-1].mlp.shared_expert = model.layers[0].mlp.shared_expert
+  with pytest.raises(ValueError, match="Qwen4"):
+    status()
 
 
 def test_gpt2_ffn_uses_n_inner_even_with_an_unrelated_intermediate_size(pair):

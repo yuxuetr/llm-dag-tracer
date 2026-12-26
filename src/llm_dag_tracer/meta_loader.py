@@ -575,7 +575,7 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
       raise ValueError(f"Invalid {prefix}{field}={value!r}. Expected a positive dimension.")
   declared: dict[str, str] = {}
   native = getattr(cls, "__dataclass_fields__", {})
-  extra = (k for k in ("n_inner", "d_ff", "d_kv", "ffn_dim") if k in native)
+  extra = (k for k in ("n_inner", "d_ff", "d_kv", "ffn_dim", "ffn_hidden_size") if k in native)
   routing = _routing_keys(cls, _EXPERT_COUNTS) + _routing_keys(cls, _ROUTING_COUNTS)
   if granite_routing_disabled(family, data):
     routing = ()
@@ -2530,8 +2530,12 @@ def _config_sources(
   elif _is_t5_family_config(cfg):
     scoped["intermediate_size"] = ("d_ff",)
     scoped["activation"] = ("dense_act_fn", "feed_forward_proj")
-  elif cfg.model_type == "gpt2":
+  elif cfg.model_type in ("gpt2", "gptj"):
     scoped["intermediate_size"] = ("n_inner",)
+  elif cfg.model_type == "gpt_neo":
+    scoped["intermediate_size"] = ("intermediate_size",)
+  elif cfg.model_type == "falcon":
+    scoped["intermediate_size"] = ("ffn_hidden_size",)
   elif cfg.model_type == "lfm2":
     scoped["intermediate_size"] = ("block_ff_dim", "intermediate_size")
   elif cfg.model_type == "rwkv":
@@ -2680,9 +2684,14 @@ def build_model_metadata(
     intermediate_size = _safe_cfg_int(original_config, "shared_intermediate_size")
   elif _is_t5_family_config(original_config):
     intermediate_size = _safe_cfg_int(original_config, "d_ff")
-  if original_config.model_type == "gpt2" and hidden_size:
-    intermediate_size = _safe_cfg_int(original_config, "n_inner")
-    if intermediate_size is None:
+  elif original_config.model_type == "falcon":
+    intermediate_size = _safe_cfg_int(original_config, "ffn_hidden_size")
+  elif original_config.model_type in ("gpt2", "gptj", "gpt_neo", "bloom"):
+    # BLOOM fixes the expansion in the MLP. Other families read exactly one optional key.
+    family = original_config.model_type
+    key = "intermediate_size" if family == "gpt_neo" else "n_inner"
+    intermediate_size = None if family == "bloom" else _safe_cfg_int(original_config, key)
+    if intermediate_size is None and hidden_size:
       intermediate_size = 4 * hidden_size
       derived.add("intermediate_size")
 

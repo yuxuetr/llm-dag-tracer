@@ -566,12 +566,16 @@ def add_synthetic_coverage(report, components):
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
   if components == 44:
     gaps.update({f"zamba/{f}": {"zero_inventory": 1} for f in _INACTIVE_EXPERT_FIELDS})
+    gaps["qwen4_moe/intermediate_size"] = {"missing_declaration": 1}
   for family, count in recurrent.items():
     for field in _INACTIVE_EXPERT_FIELDS:
       gaps[f"{family}/{field}"] = {"zero_inventory": count}
     for field in _INACTIVE_ATTENTION_FIELDS:
       gaps[f"{family}/{field}"] = {"missing_declaration": count}
   inactive = {k: sum(v.values()) for k, v in gaps.items()}
+  families = ("bloom", "gpt_neo", "gptj", "falcon") if components == 44 else ("falcon",)
+  widths = {f"{family}/intermediate_size": {"derived": 1} for family in families}
+  gaps.update(widths)
   gaps["qwen3/layer_types"] = {"graph": schedules}
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
     counts = report[tally]
@@ -581,9 +585,7 @@ def add_synthetic_coverage(report, components):
       - counts.get("unchanged.not_applicable", 0)
     )
     counts["unchanged.undeclared"] = n
-    n -= sum(v for k, v in inactive.items() if k.split("/")[1] in fields)
-    if "layer_types" in fields:
-      n -= schedules
+    n -= sum(sum(v.values()) for k, v in gaps.items() if k.split("/")[1] in fields)
     for field in fields:
       if n:
         gaps[f"synthetic/{field}"] = {"missing_declaration": min(components, n)}
@@ -602,6 +604,9 @@ def add_synthetic_coverage(report, components):
       for group, count in inactive.items()
     },
     key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n},
+    **{
+      group: {"unchanged.match": 1, "changed.mismatch": 1, "absent.unknown": 1} for group in widths
+    },
     "qwen3/layer_types": {
       "unchanged.match": schedules,
       "changed.mismatch": schedules,
@@ -617,7 +622,7 @@ def add_synthetic_coverage(report, components):
     "gap_counts": {
       "missing_declaration": sum(v.get("missing_declaration", 0) for v in gaps.values()),
       "zero_inventory": sum(v.get("zero_inventory", 0) for v in gaps.values()),
-      "derived": n,
+      "derived": n + len(widths),
       "graph": schedules,
     },
     "gaps_by_family_field": gaps,
@@ -625,6 +630,8 @@ def add_synthetic_coverage(report, components):
 
 
 def test_mutation_gate_rejects_lost_coverage():
+  from copy import deepcopy
+
   from evidence_mutations import passed
 
   counts = {
@@ -660,6 +667,16 @@ def test_mutation_gate_rejects_lost_coverage():
       "absent.unknown": 1,
     }
   assert passed(report)
+  for key in ("bloom/intermediate_size", "qwen4_moe/intermediate_size"):
+    # Preserve all aggregate counts while displacing a reviewed family.
+    displaced = deepcopy(report)
+    for table in (
+      displaced["framework_checks"],
+      displaced["by_family_field"],
+      displaced["coverage"]["gaps_by_family_field"],
+    ):
+      table["other/intermediate_size"] = table.pop(key)
+    assert not passed(displaced)
   assert not passed(
     {
       **report,

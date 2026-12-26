@@ -237,6 +237,8 @@ _TEXT_TOWERS = {"qwen2_5_vl": "qwen2_5_vl_text", "qwen2_5_omni": "qwen2_5_omni_t
 
 
 def inactive_gap(family: str, field: str) -> str | None:
+  if family in ("qwen4_moe", "qwen4_moe_text") and field == "intermediate_size":
+    return "missing_declaration"
   if family in _RECURRENT_FAMILIES and field in _INACTIVE_ATTENTION_FIELDS:
     return "missing_declaration"
   if field in _INACTIVE_EXPERT_FIELDS and (
@@ -471,11 +473,13 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   totals = Counter()
   for group in required_checks.values():
     totals.update(group)
+  widths = ("falcon",) if expansion else ("bloom", "falcon", "gpt_neo", "gptj", "qwen4_moe")
   if (
     report.get("framework_checks") != required_checks
+    or any(f"{family}/intermediate_size" not in required_checks for family in widths)
     or schedules < (45 if expansion else 33)
-    or totals["unchanged.match"] - schedules < (18 if expansion else 35)
-    or totals["unchanged.not_applicable"] < (235 if expansion else 153)
+    or totals["unchanged.match"] - schedules < (19 if expansion else 39)
+    or totals["unchanged.not_applicable"] < (235 if expansion else 154)
   ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)

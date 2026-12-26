@@ -187,8 +187,12 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
   elif cls.model_type in _T5_FAMILIES:
     declarations["intermediate_size"] = ("channels", "d_ff")
     declarations["activation"] = ("function", "feed_forward_proj", "dense_act_fn")
-  elif cls.model_type == "gpt2":
+  elif cls.model_type in ("gpt2", "gptj"):
     declarations["intermediate_size"] = ("channels", "n_inner")
+  elif cls.model_type == "falcon":
+    declarations["intermediate_size"] = ("channels", "ffn_hidden_size")
+  elif cls.model_type == "bloom":
+    declarations["intermediate_size"] = ("channels",)
   elif cls.model_type == "lfm2":
     declarations["intermediate_size"] = ("channels", "block_ff_dim", "intermediate_size")
   elif cls.model_type == "rwkv":
@@ -1035,6 +1039,41 @@ def _mamba_inventory(stack, cfg, depth: int) -> dict[str, int]:
   }
 
 
+def _qwen4_expert_inventory(stack, cfg, depth: int) -> dict[str, int]:
+  """Every text block must have exactly the routed and shared FFNs, with separate gates."""
+  h, e = cfg.hidden_size, cfg.num_experts
+  r, s = cfg.moe_intermediate_size, cfg.shared_expert_intermediate_size
+  if any(type(v) is not int or v <= 0 for v in (h, e, r, s)):
+    raise ValueError("invalid Qwen4 expert widths")
+  shapes = {
+    "gate.weight": (e, h),
+    "experts.gate_up_proj": (e, 2 * r, h),
+    "experts.down_proj": (e, h, r),
+    "shared_expert.gate_proj.weight": (s, h),
+    "shared_expert.up_proj.weight": (s, h),
+    "shared_expert.down_proj.weight": (h, s),
+    "shared_expert_gate.weight": (1, h),
+  }
+  seen = set()
+  for i, layer in enumerate(stack.layers):
+    block = layer.mlp
+    params = dict(block.named_parameters(remove_duplicate=False))
+    if (
+      type(block).__name__ != "Qwen4MoeTextSparseMoeBlock"
+      or {name: tuple(p.shape) for name, p in params.items()} != shapes
+      or len(set(params.values())) != len(shapes)
+      or seen.intersection(params.values())
+    ):
+      raise ValueError(f"invalid Qwen4 expert projections at layer {i}")
+    seen.update(params.values())
+  return {
+    "dense_ffn": 0,
+    "router": depth * e * h,
+    "moe_routed": depth * 3 * e * r * h,
+    "moe_shared": depth * (3 * s + 1) * h,
+  }
+
+
 def _rwkv_inventory(stack, cfg, depth: int) -> dict[str, int]:
   """Time mixing has its own channel count. Only channel mixing owns the dense FFN."""
   from torch import nn
@@ -1199,26 +1238,17 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     if len(stack.layers) != depth or not shared or any(m is None for m in shared):
       raise ValueError("missing shared expert")
     expected["num_shared_experts"] = (1, "experts")
-  rows = [
-    _row(
-      doc,
-      field,
-      f"/components/{index}/architecture/{field}",
-      item.get("architecture", {}).get(field),
-      value,
-      f"framework_model:{type(stack).__name__}",
-      unit,
-    )
-    for field, (value, unit) in expected.items()
-  ]
+  inactive_rows = []
   recurrent = family in _RECURRENT_FAMILIES
-  if recurrent or family in _DENSE_PROJECTIONS or family == "zamba":
+  if recurrent or family in _DENSE_PROJECTIONS or family in ("zamba", "qwen4_moe_text"):
     if type(depth) is not int or depth <= 0:
       raise ValueError("invalid recurrent or dense stack depth")
     counts = item.get("parameters", {}).get("breakdown", {})
     inactive = _INACTIVE_EXPERT_FIELDS
+    kind, reason = "dense", "dense_feed_forward"
     aliases = None
     if recurrent:
+      kind, reason = "recurrent", "recurrent_stack"
       params = [p for _, p in stack.named_parameters(remove_duplicate=False)]
       if len(params) != len(set(params)):
         raise ValueError("shared recurrent parameters")
@@ -1235,11 +1265,22 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     elif family == "zamba":
       total, aliases = _zamba_ffn(stack, cfg, depth)
       required = {"dense_ffn": total}
+    elif family == "qwen4_moe_text":
+      required = _qwen4_expert_inventory(stack, cfg, depth)
+      kind, reason = "expert", "all_sparse_feed_forward"
+      inactive = ("intermediate_size",)
     else:
       required = {"dense_ffn": _dense_ffn_elements(stack, cfg, depth, component == "decoder")}
-    required.update(router=0, moe_routed=0, moe_shared=0)
-    kind = "recurrent" if recurrent else "dense"
-    status, reason = "not_applicable", "recurrent_stack" if recurrent else "dense_feed_forward"
+      if family in ("bloom", "falcon", "gpt_neo", "gptj"):
+        # All original up/down projections have been checked against the constructor.
+        down = _DENSE_PROJECTIONS[family][-1]
+        expected["intermediate_size"] = (
+          stack.h[0].mlp.get_submodule(down).weight.shape[1],
+          "channels",
+        )
+    if kind != "expert":
+      required.update(router=0, moe_routed=0, moe_shared=0)
+    status = "not_applicable"
     for key, n in required.items():
       value = counts.get(key)
       evidence = _field_evidence(doc, f"/components/{index}/parameters/breakdown/{key}", value)
@@ -1296,10 +1337,25 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
           row.update(status="unknown", reason="missing_observation")
         elif value is not None:
           reason_key = "expert" if field in _INACTIVE_EXPERT_FIELDS else "attention"
+          if field == "intermediate_size":
+            reason_key = "dense"
           row.update(status="mismatch", reason=f"unexpected_{reason_key}_field")
         else:
           row.update(status=status, reason=reason)
-      rows.append(row)
+      inactive_rows.append(row)
+  rows = [
+    _row(
+      doc,
+      field,
+      f"/components/{index}/architecture/{field}",
+      item.get("architecture", {}).get(field),
+      value,
+      f"framework_model:{type(stack).__name__}",
+      unit,
+    )
+    for field, (value, unit) in expected.items()
+  ]
+  rows.extend(inactive_rows)
   if family in _SCHEDULE_FAMILIES:
     attr = _STACK_ATTRS.get(family, "layers")
     blocks = getattr(stack, attr, ())

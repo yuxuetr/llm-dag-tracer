@@ -88,6 +88,65 @@ def test_framework_schedule_requires_full_depth_and_known_labels(pair):
   assert schedule()["status"] == "unknown"
 
 
+@pytest.mark.parametrize(
+  "name,family,depth,total",
+  [
+    ("qwen2-5-vl-72b", "qwen2_5_vl_text", 80, 58_133_053_440),
+    ("qwen2-5-omni-7b", "qwen2_5_omni_text", 28, 5_703_204_864),
+  ],
+)
+def test_qwen_multimodal_framework_fields(pair, name, family, depth, total):
+  import transformers as tf
+  from evidence_mutations import measure_framework
+  from test_upstream import public_config
+
+  raw = public_config(name)
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item["model_type"] = family
+  item["parameters"]["breakdown"]["dense_ffn"] = total
+  item["layers"] = [dict(item["layers"][0], index=i) for i in range(depth)]
+  targets = ["layer_types", *verify._INACTIVE_EXPERT_FIELDS]
+  assert list(measure_framework(raw, doc, 0, targets)) == [
+    (field, case, status)
+    for field in targets
+    for case, status in (
+      ("unchanged", "match" if field == "layer_types" else "not_applicable"),
+      ("changed", "mismatch"),
+      ("absent", "unknown"),
+    )
+  ]
+  model = verify._qwen_vl_parent(raw).model.language_model
+  if "thinker_config" in raw:
+    raw["thinker_config"].pop("text_config")
+  else:
+    raw.pop("num_hidden_layers")
+  with pytest.raises(ValueError, match="explicit text"):
+    list(measure_framework(raw, doc, 0, targets))
+  final = model.layers[-1].self_attn
+  for field, wrong in (
+    ("layer_idx", 0),
+    ("layer_type", "sliding_attention"),
+    ("sliding_window", 32),
+    ("is_causal", False),
+  ):
+    before = getattr(final, field)
+    setattr(final, field, wrong)
+    with pytest.raises(ValueError, match="layer"):
+      verify.compare_framework_fields(model, doc, "text")
+    setattr(final, field, before)
+  item["model_type"] = "qwen2_5_omni_talker"
+  with pytest.raises(ValueError, match="matching full meta"):
+    verify.compare_framework_fields(model, doc, "text")
+  item["model_type"] = family
+  model.get_submodule(f"layers.{depth - 1}.mlp").add_module(
+    "gate_proj", model.get_submodule("layers.0.mlp.gate_proj")
+  )
+  with pytest.raises(ValueError, match="shared dense"):
+    verify.compare_framework_fields(model, doc, "text")
+
+
 def test_framework_fields_require_full_matching_modules(pair):
   import torch
   import transformers as tf

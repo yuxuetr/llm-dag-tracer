@@ -616,6 +616,8 @@ _DENSE_PROJECTIONS = {
   **dict.fromkeys(("bloom", "falcon", "gpt_neox"), ("dense_h_to_4h", "dense_4h_to_h")),
   "gpt_neo": ("c_fc", "c_proj"),
   "gptj": ("fc_in", "fc_out"),
+  "qwen2_5_vl_text": ("gate_proj", "up_proj", "down_proj"),
+  "qwen2_5_omni_text": ("gate_proj", "up_proj", "down_proj"),
 }
 _INACTIVE_EXPERT_FIELDS = (
   "num_experts",
@@ -686,6 +688,8 @@ def _dense_ffn_elements(stack, cfg) -> int:
 
 
 _SCHEDULE_FAMILIES = SEPARATE_QKV_FAMILIES | {
+  "qwen2_5_vl_text",
+  "qwen2_5_omni_text",
   "falcon",
   "phi3",
   "deepseek_v2",
@@ -715,6 +719,8 @@ def framework_layer_type(block, i: int) -> str | None:
     expected = "sliding_attention" if attn.config.sliding_window is not None else "full_attention"
   elif attn is not None and kind in (
     "Qwen2Attention",
+    "Qwen2_5_VLAttention",
+    "Qwen2_5OmniAttention",
     "Qwen3Attention",
     "Qwen3MoeAttention",
     "Qwen2MoeAttention",
@@ -722,6 +728,10 @@ def framework_layer_type(block, i: int) -> str | None:
     "SmolLM3Attention",
   ):
     # Qwen2 MoE only creates the window attribute for sliding layers.
+    if kind in ("Qwen2_5_VLAttention", "Qwen2_5OmniAttention") and (
+      attn.layer_idx != i or not attn.is_causal or len(attn.config.layer_types) <= i
+    ):
+      raise ValueError(f"layer {i}: inconsistent text attention")
     window = getattr(attn, "sliding_window", None)
     if window is not None and (type(window) is not int or window <= 0):
       raise ValueError(f"layer {i}: invalid sliding window")
@@ -731,7 +741,15 @@ def framework_layer_type(block, i: int) -> str | None:
     if kind != "Qwen3MoeAttention" and attn.config.layer_types[attn.layer_idx] != expected:
       raise ValueError(f"layer {i}: inconsistent mask selector")
     if (
-      kind in ("Qwen2Attention", "Qwen3Attention", "Dots1Attention") and attn.layer_type != expected
+      kind
+      in (
+        "Qwen2Attention",
+        "Qwen2_5_VLAttention",
+        "Qwen2_5OmniAttention",
+        "Qwen3Attention",
+        "Dots1Attention",
+      )
+      and attn.layer_type != expected
     ):
       raise ValueError(f"layer {i}: inconsistent mask selector")
     if kind == "SmolLM3Attention" and attn.use_rope != attn.config.no_rope_layers[attn.layer_idx]:
@@ -3281,8 +3299,8 @@ def qwen_audio_inventory(config: dict, doc: dict) -> dict:
   return {**result, "projector": projector, "projection_widths": {"audio": state}}
 
 
-def qwen_vl_inventory(config: dict, doc: dict) -> dict:
-  """Reconcile the full Qwen2.5-VL parent or the Omni Thinker, excluding speech synthesis."""
+def _qwen_vl_parent(config: dict):
+  """Build the official Qwen2.5-VL or Omni Thinker with its own text configuration."""
   import torch
   from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 
@@ -3305,6 +3323,15 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
     else:
       raise ValueError("expected Qwen2.5-VL or Qwen2.5-Omni")
     model.tie_weights()
+  return model
+
+
+def qwen_vl_inventory(config: dict, doc: dict) -> dict:
+  """Reconcile the full Qwen2.5-VL parent or the Omni Thinker, excluding speech synthesis."""
+  import torch
+
+  model = _qwen_vl_parent(config)
+  omni = config.get("model_type") == "qwen2_5_omni"
   towers: dict[str, Any] = {"text": model.model.language_model, "vision": model.model.visual}
   projections: dict[str, torch.nn.Module] = {"vision": towers["vision"].merger.mlp[-1]}
   if omni:

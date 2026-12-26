@@ -16,6 +16,7 @@ from llm_dag_tracer.verify import (
   _INACTIVE_EXPERT_FIELDS,
   _SCHEDULE_FAMILIES,
   _config_scope,
+  _qwen_vl_parent,
   bind_source,
   compare_config,
   compare_framework_fields,
@@ -230,6 +231,7 @@ def coverage_matches(report: dict) -> bool:
 
 _FRAMEWORK_GAPS = {"config", "derived", "framework_default"}
 _SCHEDULE_GAPS = {"graph", "effective_config"}
+_TEXT_TOWERS = {"qwen2_5_vl": "qwen2_5_vl_text", "qwen2_5_omni": "qwen2_5_omni_text"}
 
 
 def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
@@ -238,10 +240,20 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
   from transformers import AutoModel
   from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
-  cfg = CONFIG_MAPPING[scope["model_type"]].from_dict(deepcopy(scope))
-  with torch.device("meta"):
-    model = AutoModel.from_config(cfg, trust_remote_code=False)
   component = doc["components"][index]["id"]
+  if scope["model_type"] in _TEXT_TOWERS and component == "text":
+    # Legacy VL puts text fields at the root. Omni must select the thinker, never the talker.
+    text, path = _config_scope(scope, component)
+    if (scope["model_type"] == "qwen2_5_omni" and path != "/thinker_config/text_config") or any(
+      type(text.get(k)) is not int or text[k] <= 0
+      for k in ("hidden_size", "num_hidden_layers", "intermediate_size")
+    ):
+      raise ValueError("expected explicit text tower dimensions")
+    model = _qwen_vl_parent(deepcopy(scope)).model.language_model
+  else:
+    cfg = CONFIG_MAPPING[scope["model_type"]].from_dict(deepcopy(scope))
+    with torch.device("meta"):
+      model = AutoModel.from_config(cfg, trust_remote_code=False)
 
   def compare(data):
     return {r["field"]: r for r in compare_framework_fields(model, data, component)}
@@ -316,6 +328,8 @@ def score(original: Path | None, extra: Path) -> dict:
     )
     for index, component in enumerate(doc["components"]):
       scope, prefix = _config_scope(config, component["id"])
+      text_tower = family in _TEXT_TOWERS and component["id"] == "text"
+      backbone = _TEXT_TOWERS[family] if text_tower else family
       targets = []
       for field, trials in measure(config, doc, index).items():
         if trials["unchanged"] == "undeclared":
@@ -332,9 +346,9 @@ def score(original: Path | None, extra: Path) -> dict:
           if (
             (field != "layer_types" and reason in _FRAMEWORK_GAPS)
             or (
-              field == "layer_types" and family in _SCHEDULE_FAMILIES and reason in _SCHEDULE_GAPS
+              field == "layer_types" and backbone in _SCHEDULE_FAMILIES and reason in _SCHEDULE_GAPS
             )
-            or (reason == "zero_inventory" and family in _DENSE_PROJECTIONS)
+            or (reason == "zero_inventory" and backbone in _DENSE_PROJECTIONS)
           ):
             targets.append(field)
         if trials["unchanged"] == "not_applicable" and (
@@ -357,9 +371,11 @@ def score(original: Path | None, extra: Path) -> dict:
           if status not in (expected, "inapplicable", "undeclared"):
             issues.append([name, component["id"], field, case, status])
       if targets:
-        for field, case, status in measure_framework(scope, doc, index, targets):
+        for field, case, status in measure_framework(
+          config if text_tower else scope, doc, index, targets
+        ):
           framework_checks[f"{family}/{field}"][f"{case}.{status}"] += 1
-          inactive = family in _DENSE_PROJECTIONS and field in _INACTIVE_EXPERT_FIELDS
+          inactive = backbone in _DENSE_PROJECTIONS and field in _INACTIVE_EXPERT_FIELDS
           unchanged = "not_applicable" if inactive else "match"
           if status != {"unchanged": unchanged, "changed": "mismatch", "absent": "unknown"}[case]:
             issues.append([name, component["id"], field, f"framework.{case}", status])
@@ -422,6 +438,7 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   schedules = 0
   for key, reasons in report["coverage"]["gaps_by_family_field"].items():
     family, _, field = key.partition("/")
+    family = _TEXT_TOWERS.get(family, family)
     n = sum(reasons.get(kind, 0) for kind in _FRAMEWORK_GAPS)
     if field == "layer_types":
       if family not in _SCHEDULE_FAMILIES:
@@ -443,9 +460,9 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     totals.update(group)
   if (
     report.get("framework_checks") != required_checks
-    or schedules < (45 if expansion else 20)
+    or schedules < (45 if expansion else 22)
     or totals["unchanged.match"] - schedules < (18 if expansion else 35)
-    or totals["unchanged.not_applicable"] < (190 if expansion else 80)
+    or totals["unchanged.not_applicable"] < (190 if expansion else 90)
   ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)

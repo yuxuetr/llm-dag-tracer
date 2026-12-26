@@ -10336,3 +10336,21 @@ rejected all 499 prefill and 130 decode changes. The CPU comparisons
 still cover 1, 63, 64, 65 and 129 tokens. The edge checks are specific
 to these two folded native exports and do not validate the requested
 Triton kernels.
+
+### T463 results
+
+The VL fixture uses top-level text declarations. The Omni configuration
+nests its text stack under the thinker and has no standalone AutoModel
+mapping in either build. Both new cases failed before selecting the
+actual language model from the same official parent used for inventory.
+Removing the VL depth or Omni text config initially allowed defaults.
+The scorecard now requires the explicit dimensions and thinker path.
+
+Both T460 builds passed 483 verifier and cohort tests, then four focused
+checks with the omission controls, Ruff and focused Pyright. The full
+meta towers contained 80 × 726,663,168 = 58,133,053,440 and
+28 × 203,685,888 = 5,703,204,864 FFN elements respectively.
+Both scorecards added two matching schedules and ten independently
+inactive positions. Every edit failed and every omission was unknown.
+Excluding those twelve groups exactly reproduced the T460 results.
+No speech generation or visual attention was scored as text.

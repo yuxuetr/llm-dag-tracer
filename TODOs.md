@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **10/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **11/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2543,9 +2543,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P246 — Reconcile active expert parameters
 
-**Progress** — **0/1 engine tasks complete** (T497). **P0**
+**Progress** — **1/1 engine tasks complete** (T497). **P0**
 
-- [ ] **T497** *(TODO)* T496. Check all 18 routed releases and distinguish token activity from observed batch visits.
+- [x] **T497** *(DONE)* T496. Check all 18 routed releases and distinguish token activity from observed batch visits. — All 18 releases match across 834 routed banks. Batch visits require observed IDs. [T497](calibration/verification.md#t497-results).
 
 ## P247 — Integrate DeepSeek V4.1 evidence
 

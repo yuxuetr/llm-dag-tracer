@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **4/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **5/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2408,9 +2408,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P224 — Check recurrent state continuity
 
-**Progress** — **0/1 engine tasks complete** (T475). **P0**
+**Progress** — **1/1 engine tasks complete** (T475). **P0**
 
-- [ ] **T475** *(TODO)* T474. Compare the prefill state handed to decode with an independent continuation, including convolution history.
+- [x] **T475** *(DONE)* T474. Compare the prefill state handed to decode with an independent continuation, including convolution history. — Both builds checked 272 public layers, 24 CPU transitions and 96 wrong-owner controls. [T475](calibration/verification.md#t475-results).
 
 ## P225 — Verify effective FFN widths
 

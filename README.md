@@ -295,7 +295,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t497-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t513-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -325,7 +325,7 @@ are on BLOOM, Mamba and Falcon-Mamba. These families retain explicit
 do not establish a runtime limit.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
-positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t457-results)
+positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t511-results)
 match 62 of the 69 public passes against archived inventories. Three have
 conflicting index sizes and one has a storage dtype mismatch. Three lack
 an archive at the original revision.
@@ -894,7 +894,7 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [last full qualification](calibration/verification.md#t418-results)
+order from compact declarations. The [last full qualification](calibration/verification.md#t513-results)
 keeps unsupported, failed and gated inputs visible.
 
 With the [pinned generator configurations](tests/generation_components.py)

@@ -12718,3 +12718,70 @@ Removing the first expert index producer reference on each of the
 37 routed paths also failed. The full bank comparison uses
 `expanded_flops * available == 2 * tokens * selected * routed_parameters`.
 Router scoring and shared projections are outside this subset.
+
+### T513 acceptance plan
+
+Qualify 91e4655 against the T486 and T503 reports and the T509
+scorecards in both installations. Build the offline CLI, run the
+warning gate and optional generation checks separately, test the
+Rust CLI and standalone consumers and check formatting, lints and
+types. Capture the original and public cohorts to new directories.
+Compare revisions, exclusion reasons, failure stages, report bytes,
+cache controls, field mutations, storage pairs and T512 work by path.
+Check both readers with the legacy sample and decode captures.
+Investigate any differences without replacing a failed parent with
+a probe. No protocol or downstream changes are planned.
+
+### T513 results
+
+Qualified 91e4655 offline with CPython 3.12.9, PyTorch 2.15.0,
+Transformers 5.26.0 and the 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Results are per
+installation unless marked standalone.
+
+| Check | Outcome |
+| --- | --- |
+| `python tests/check_warnings.py -q -rs` | 1,927 passed with 19 reviewed warnings |
+| `python -m pytest -q -rs tests/generation_components.py` | 59 passed with 12 Diffusers scheduler warnings |
+| Rust CLI suite with locked offline dependencies | 93 passed |
+| Standalone Rust evidence and reader | 27 and 2 passed |
+| Ruff lint and format, Pyright, Rust format, Clippy and wasm32 check | Passed |
+| Fresh reports and mutation scores | 32 reference and 69 public reports, 468 rejected cache edits |
+| Operator replay | 108 prefill and 71 decode paths, all 862 edits rejected |
+
+Compared with [T486](#t486-results) by test and message after sorting
+attribute names, the default suite retained nine audio warnings, six
+calibration warnings, three Diffusers warnings and one meta loading
+warning. The separate generator checks reached the same NumPy
+`__array__` deprecation in Diffusers 0.43.0 UniPC initialization
+12 times. Neither run suppressed warnings. Clippy denied warnings
+for all targets with default features, the CLI and no default features.
+
+Use the [two offline installations](#reproduce-the-two-test-environments)
+and distinct `TRACER_AUDIT_GRAPHS` capture roots per installation.
+Run [conformance](#model-evidence-v1-conformance) and the [two public
+batches](#t479-results) to fresh directories. All 101 reports in
+each installation matched T486 byte for byte. Both batch summaries
+matched T503, including original revisions and failure stages. The
+Python and Rust [reader checks](../tests/evidence_readers.py) agreed
+on the legacy example, selected reference profiles, negative controls
+and all 69 public decode profiles. The independent Rust reader
+validated all 32 references.
+
+The [field mutations](#t466-results) exactly reproduced [T509](#t509-results).
+Each build detected 1,655 changed fields and classified the corresponding
+omissions as unknown. Four additional inactive router controls are
+tracked separately. Across 98 components, 1,219 matches and 440 verified
+inapplicable cases cover 1,659 of 1,666 positions. The seven context
+limits remain unknown. Replaying the paired archive check gave identical
+[T511](#t511-results) output. The fresh [T512](#t512-results) census
+matched every path and retained the original partial compute totals.
+
+Both public commands returned 1 in each environment. The strict
+result remains **69/75** (15/19 and 54/56). DeepSeek-V4.1-Flash
+and OpenELM-270M stopped at mapping, xLSTM-7b at official config
+and Phi-3.5-MoE-instruct during replay. DeepSeek-OCR and Unlimited-SVG
+stopped at mapping on the locked version and official config on the
+checkout. Llama-3.1-8B-Instruct remains a separate access exclusion.
+Component checks did not qualify these parents. No model weights,
+remote code or downstream adapters were used.

@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P236–P262](#p236--verify-sdpa-scales) — **0/27 tasks complete** (T487–T513).
+See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
+
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
@@ -2477,6 +2480,168 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T486). **P0**
 
 - [x] **T486** *(DONE)* T485. Replay both environments, old and new mutation controls, warnings, static gates and public cohorts. — Both builds passed 1,810 tests with the same 19 warnings. Reproduced all 101 reports and 1,634/1,666 covered positions. Strict passes remain 69/75. [T486](calibration/verification.md#t486-results).
+
+## P236 — Verify SDPA scales
+
+**Progress** — **0/1 engine tasks complete** (T487). **P0**
+
+- [ ] **T487** *(TODO)* T486. Check explicit SDPA scale against every represented attention layer, including custom scales.
+
+## P237 — Verify attention inference arguments
+
+**Progress** — **0/1 engine tasks complete** (T488). **P0**
+
+- [ ] **T488** *(TODO)* T487. Check dropout, causal mode, mask binding and grouped attention arguments.
+
+## P238 — Verify residual arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T489). **P0**
+
+- [ ] **T489** *(TODO)* T488. Require the intended addition coefficients and live operands on both residual paths.
+
+## P239 — Verify dense normalization and FFNs
+
+**Progress** — **0/1 engine tasks complete** (T490). **P0**
+
+- [ ] **T490** *(TODO)* T489. Check normalization epsilon and axes, activation and gated product order.
+
+## P240 — Gate dense decoder paths
+
+**Progress** — **0/1 engine tasks complete** (T491). **P0**
+
+- [ ] **T491** *(TODO)* T490. Require residual and SwiGLU evidence for both modes of the 19 dense Qwen and Llama pins.
+
+## P241 — Verify Mixtral and OLMoE routing
+
+**Progress** — **0/1 engine tasks complete** (T492). **P0**
+
+- [ ] **T492** *(TODO)* T491. Check top-k, scoring and normalization for both Mixtral releases and OLMoE.
+
+## P242 — Verify Qwen3-Next routing
+
+**Progress** — **0/1 engine tasks complete** (T493). **P0**
+
+- [ ] **T493** *(TODO)* T492. Check expert weighting, shared gate and residual aggregation.
+
+## P243 — Verify DeepSeek V3.2 routing
+
+**Progress** — **0/1 engine tasks complete** (T494). **P0**
+
+- [ ] **T494** *(TODO)* T493. Verify group selection, correction bias and uncorrected expert weights.
+
+## P244 — Verify Granite routing
+
+**Progress** — **0/1 engine tasks complete** (T495). **P0**
+
+- [ ] **T495** *(TODO)* T494. Check Granite MoE and hybrid routing, shared FFNs and per-layer ownership.
+
+## P245 — Verify LFM2 and Dots1 routing
+
+**Progress** — **0/1 engine tasks complete** (T496). **P0**
+
+- [ ] **T496** *(TODO)* T495. Verify family-specific scoring, expert layouts and aggregation.
+
+## P246 — Reconcile active expert parameters
+
+**Progress** — **0/1 engine tasks complete** (T497). **P0**
+
+- [ ] **T497** *(TODO)* T496. Check all 18 routed releases and distinguish token activity from observed batch visits.
+
+## P247 — Integrate DeepSeek V4.1 evidence
+
+**Progress** — **0/1 engine tasks complete** (T498). **P1**
+
+- [ ] **T498** *(TODO)* T497. Check backbone boundaries with Engram, compressed attention and DSpark evidence.
+
+## P248 — Reconcile PhiMoE boundaries
+
+**Progress** — **0/1 engine tasks complete** (T499). **P1**
+
+- [ ] **T499** *(TODO)* T498. Check primary class, LongRoPE selection and frequency conflicts.
+
+## P249 — Reconcile OpenELM parent mapping
+
+**Progress** — **0/1 engine tasks complete** (T500). **P1**
+
+- [ ] **T500** *(TODO)* T499. Compare the original parent and per-layer layout with the official implementation.
+
+## P250 — Reconcile xLSTM state transitions
+
+**Progress** — **0/1 engine tasks complete** (T501). **P1**
+
+- [ ] **T501** *(TODO)* T500. Check native and original backend assumptions and state update equivalence.
+
+## P251 — Reconcile DeepSeek OCR vision
+
+**Progress** — **0/1 engine tasks complete** (T502). **P1**
+
+- [ ] **T502** *(TODO)* T501. Check original vision config and parent fusion evidence.
+
+## P252 — Reconcile Unlimited SVG generation
+
+**Progress** — **0/1 engine tasks complete** (T503). **P1**
+
+- [ ] **T503** *(TODO)* T502. Check original vision stack, fusion and generation handoff.
+
+## P253 — Verify multi-image and video prompts
+
+**Progress** — **0/1 engine tasks complete** (T504). **P1**
+
+- [ ] **T504** *(TODO)* T503. Check batches, variable grids, image ownership and video timing.
+
+## P254 — Verify joint Omni inputs
+
+**Progress** — **0/1 engine tasks complete** (T505). **P1**
+
+- [ ] **T505** *(TODO)* T504. Check joint speech, text and vision inputs and consecutive generation steps.
+
+## P255 — Verify diffusion pipeline boundaries
+
+**Progress** — **0/1 engine tasks complete** (T506). **P1**
+
+- [ ] **T506** *(TODO)* T505. Follow text conditioning and denoising through scheduler and VAE interfaces.
+
+## P256 — Verify video generation geometry
+
+**Progress** — **0/1 engine tasks complete** (T507). **P1**
+
+- [ ] **T507** *(TODO)* T506. Check temporal positions, frame compression and spatiotemporal attention.
+
+## P257 — Verify action generation steps
+
+**Progress** — **0/1 engine tasks complete** (T508). **P1**
+
+- [ ] **T508** *(TODO)* T507. Check visual conditioning and consecutive action denoising steps.
+
+## P258 — Verify dense encoder inventories
+
+**Progress** — **0/1 engine tasks complete** (T509). **P2**
+
+- [ ] **T509** *(TODO)* T508. Check the remaining 25 expert positions against five full text encoders.
+
+## P259 — Audit context limits
+
+**Progress** — **0/1 engine tasks complete** (T510). **P2**
+
+- [ ] **T510** *(TODO)* T509. Investigate seven unscored limits and preserve unknowns without sufficient evidence.
+
+## P260 — Reconcile storage exceptions
+
+**Progress** — **0/1 engine tasks complete** (T511). **P2**
+
+- [ ] **T511** *(TODO)* T510. Recheck the seven conflicting or unavailable archive comparisons.
+
+## P261 — Verify conditional computation
+
+**Progress** — **0/1 engine tasks complete** (T512). **P2**
+
+- [ ] **T512** *(TODO)* T511. Separate conditional FLOPs, dynamic expert work and measured totals.
+
+## P262 — Qualify generative operator checks
+
+**Progress** — **0/1 engine tasks complete** (T513). **P0**
+
+- [ ] **T513** *(TODO)* T512. Repeat both offline suites, mutation checks, report replay and protocol compatibility.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

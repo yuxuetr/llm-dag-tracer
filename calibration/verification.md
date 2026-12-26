@@ -11640,3 +11640,59 @@ separate access exclusion. The [component checks](#t480-results) and
 [forced speech path](#t484-results) do not qualify an original parent.
 No model payloads, remote code, external serving backends or downstream
 adapters were used. The strict result remains 69/75.
+
+## P236–P262 Generative operator and architecture verification
+
+At `425c652`, each [T486](#t486-results) installation has 126
+attention graphs from 63 passing causal releases. For each graph
+load the matching full meta model from the verified local pin. In
+each of the 166 SDPA calls change only `scale` to `-1.0`, round-trip
+the graph through JSON and call `attention_geometry`. Restore after
+each edit. The checker accepts 102 edits and rejects 64. Setting
+`arg_4` to `0.5` instead passes all 166. On 38 Qwen2, Qwen3 and
+Llama graphs `check_paths` accepts all 76 residual additions with
+`alpha=0` and again with `alpha=-1`. Subtraction fails all 76.
+These are checker controls on altered graphs. They do not establish
+that any original model is incorrect.
+
+1. **T487–T491**. Extend the existing attention check to compare
+   explicit scale with each represented layer, including custom scales.
+   Verify inference arguments and the live mask source for the
+   supported causal exports. Preserve the indexed and hybrid paths.
+   Require unit residual coefficients, correct normalization axes,
+   epsilon and gated FFN order on the three dense families. Use the
+   full official model as the independent reference where needed.
+   Require the checks in both modes of the public batch. Replay the
+   edits above, valid defaults, broken edges and missing evidence.
+2. **T492–T497**. Eighteen T486 passes contain routed parameters.
+   Nine require router policy and per-layer activity in the batch.
+   Start with both Mixtral pins, OLMoE and Qwen3-Next where routing
+   edges already match. Then check DeepSeek-V3.2, Granite, LFM2 and
+   Dots1 against their actual projection and selection policies.
+   Test a changed bank, score, index, normalization and shared branch.
+   Recount per-token activity independently. Only count batch visits
+   when actual selections are supplied.
+3. **T498–T503**. Revisit the six [blocked parents](#t459-results)
+   at the same revisions. Compare author behavior, available port
+   sources and executable local controls at each unresolved boundary.
+   Preserve missing support or conflicting behavior in the record.
+   Keep independent component checks separate from strict original
+   prefill and decode. No config overrides to qualify a parent.
+4. **T504–T508**. Extend the pinned multimodal, diffusion and action
+   probes one boundary at a time. Check order, ownership and shape
+   through the receiving component with variable lengths, equal-size
+   substitutions and missing inputs. Identify the last executed stage.
+5. **T509–T513**. Require positive dense structure before excluding
+   any of the 25 encoder expert fields. Preserve seven unknown limits
+   unless a reliable source establishes the relevant context semantics.
+   Reconcile the seven storage exceptions and conditional arithmetic
+   using recorded evidence, keeping estimates separate. Repeat both
+   offline suites, report replay, mutations, warning and compatibility
+   checks against T486. Keep the original denominators and access
+   exclusion visible.
+
+Work from the pinned inputs without model payloads or remote code.
+Run each architecture change on the lock and the local Transformers
+checkout. Keep GraphIR, Model Evidence and downstream rules independent.
+Use existing checks where possible and record the observed failure
+and acceptance conditions before extending a family.

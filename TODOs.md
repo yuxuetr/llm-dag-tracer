@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **9/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **10/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2537,9 +2537,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P245 — Verify LFM2 and Dots1 routing
 
-**Progress** — **0/1 engine tasks complete** (T496). **P0**
+**Progress** — **1/1 engine tasks complete** (T496). **P0**
 
-- [ ] **T496** *(TODO)* T495. Verify family-specific scoring, expert layouts and aggregation.
+- [x] **T496** *(DONE)* T495. Verify family-specific scoring, expert layouts and aggregation. — Both public pairs match, adding 83 routed layers and six CPU controls. [T496](calibration/verification.md#t496-results).
 
 ## P246 — Reconcile active expert parameters
 

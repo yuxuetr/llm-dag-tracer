@@ -17,6 +17,7 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConf
 
 from llm_dag_tracer import arithmetic, deepseek_fp8, indexed_attention
 from llm_dag_tracer.schema import (
+  NON_ROTARY_TEXT_FAMILIES,
   GraphIR,
   TensorSpec,
   _mapping_token_prefix,
@@ -29,6 +30,7 @@ from llm_dag_tracer.schema import (
 from llm_dag_tracer.semantics import (
   HYBRID_ATTENTION_TYPES,
   SEPARATE_QKV_FAMILIES,
+  _Paths,
   attention_module,
   attention_output_name,
   check_paths,
@@ -522,7 +524,8 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   if declared != scope.get(key):
     row["declared"] = scope[key]
   rows.append(row)
-  rows.extend(_rope_rows(doc, scope, prefix, architecture, path + "/architecture"))
+  rotary_scope = {} if family in NON_ROTARY_TEXT_FAMILIES or family == "gptj" else scope
+  rows.extend(_rope_rows(doc, rotary_scope, prefix, architecture, path + "/architecture"))
   if component == "text":
     primary = (scope.get("architectures") or [""])[0]
     resolved = item.get("resolved_class")
@@ -756,24 +759,24 @@ _CAUSAL_BLOCKS = {
   "GPTNeoXLayer": ("attention", "GPTNeoXAttention"),
   "OPTDecoderLayer": ("self_attn", "OPTAttention"),
 }
-_SCHEDULE_FAMILIES = SEPARATE_QKV_FAMILIES | {
-  "bart",
-  "t5",
-  "gpt2",
-  "gptj",
-  "gpt_neox",
-  "opt",
-  "qwen2_5_vl_text",
-  "qwen2_5_omni_text",
-  "falcon",
-  "phi3",
-  "deepseek_v2",
-  "deepseek_v3",
-  "deepseek_v32",
-  "mamba",
-  "falcon_mamba",
-  "rwkv",
-}
+_SCHEDULE_FAMILIES = (
+  SEPARATE_QKV_FAMILIES
+  | NON_ROTARY_TEXT_FAMILIES
+  | {
+    "gptj",
+    "gpt_neox",
+    "qwen2_5_vl_text",
+    "qwen2_5_omni_text",
+    "falcon",
+    "phi3",
+    "deepseek_v2",
+    "deepseek_v3",
+    "deepseek_v32",
+    "mamba",
+    "falcon_mamba",
+    "rwkv",
+  }
+)
 
 
 def framework_layer_type(block, i: int) -> str | None:
@@ -1272,6 +1275,216 @@ def _stack_norm_eps(stack, cfg, depth: int | None, decoder: bool) -> float:
   return eps
 
 
+_ENCODER_BLOCKS = {
+  "bert": "Bert",
+  "roberta": "Roberta",
+  "xlm-roberta": "XLMRoberta",
+  "electra": "Electra",
+  "distilbert": "DistilBert",
+}
+
+
+def _position_layer_type(block, i: int, cfg) -> str:
+  family = cfg.model_type
+  if family == "gpt_neo":
+    outer = block.attn
+    attn = outer.attention
+    if (
+      type(attn).__name__ != "GPTNeoSelfAttention"
+      or outer.layer_id != i
+      or attn.layer_id != i
+      or not attn.is_causal
+      or attn.attention_type not in ("global", "local")
+      or attn.attention_type != outer.attention_type
+      or len(cfg.attention_layers) != cfg.num_hidden_layers
+      or attn.attention_type != cfg.attention_layers[i]
+    ):
+      raise ValueError(f"layer {i}: inconsistent GPT-Neo attention selector")
+    return "sliding_attention" if attn.attention_type == "local" else "full_attention"
+  if family == "bloom":
+    attn = block.self_attention
+    # The older eager BloomAttention receives its causal mask from the parent.
+    valid = (
+      type(attn).__name__ == "BloomAttention"
+      and attn.layer_idx == i
+      and attn.num_heads == cfg.num_attention_heads
+      and getattr(attn, "is_causal", True)
+    )
+  else:
+    distil = family == "distilbert"
+    attn = block.attention if distil else block.attention.self
+    valid = (
+      type(attn).__name__ == _ENCODER_BLOCKS[family] + "SelfAttention"
+      and not attn.is_causal
+      and (distil or (attn.layer_idx == i and not attn.is_decoder and not block.is_decoder))
+      and not hasattr(block, "crossattention")
+    )
+  if not valid:
+    raise ValueError(f"layer {i}: inconsistent {family} self-attention")
+  return "full_attention"
+
+
+def _position_inventory(stack, cfg, depth: int, decoder: bool) -> tuple[str, dict[str, int]]:
+  """Establish a non-rotary mechanism and bind its table to the relevant parameter role."""
+  import torch
+
+  family = cfg.model_type
+  if any(hasattr(m, "rotary_emb") for m in stack.modules()):
+    raise ValueError("unexpected rotary position module")
+  tables = {
+    name: m
+    for name, m in stack.named_modules()
+    if isinstance(m, torch.nn.Embedding) and not name.endswith("relative_attention_bias")
+  }
+  required = {"embedding": sum(m.weight.numel() for m in tables.values())}
+  if family == "t5":
+    # The bias is counted with attention, once per tower. The schedule checks its owner.
+    required["attention_or_ssm"] = cfg.num_heads * (
+      cfg.relative_attention_num_buckets
+      + 4 * cfg.d_model * cfg.d_kv * depth * (2 if decoder else 1)
+    )
+    return "relative_attention_bias", required
+  if family == "bloom":
+    heads = cfg.num_attention_heads
+    mask = torch.tensor([[0, 1, 1, 1]], device="cpu")
+    bias = stack.build_alibi_tensor(mask, heads, torch.float32)
+    power = 1 << (heads.bit_length() - 1)
+    slopes = [2 ** (-8 * (j + 1) / power) for j in range(power)]
+    slopes += [2 ** (-4 * (2 * j + 1) / power) for j in range(heads - power)]
+    expected = torch.tensor(slopes, device="cpu", dtype=torch.float32)[
+      :, None, None
+    ] * mask.new_tensor([0, 0, 1, 2])
+    if bias.shape != expected.shape or not torch.allclose(bias, expected):
+      raise ValueError("inconsistent padded BLOOM ALiBi")
+    return "alibi", required
+  width = cfg.hidden_size
+  offset = 0
+  if family in ("bart", "opt"):
+    key, offset = "embed_positions", 2
+  elif family in _ENCODER_BLOCKS:
+    key = "embeddings.position_embeddings"
+    if family == "electra":
+      width = cfg.embedding_size
+  else:
+    key = "wpe"
+  table = tables.get(key)
+  if (
+    table is None
+    or getattr(table, "offset", 0) != offset
+    or tuple(table.weight.shape) != (cfg.max_position_embeddings + offset, width)
+    or any(m is not table and m.weight is table.weight for m in tables.values())
+  ):
+    raise ValueError(f"invalid absolute position table {key}")
+  return "absolute_positions", required
+
+
+def _gptj_rotary_base(stack, cfg) -> float | None:
+  """The meta buffer has no values. Rebuild four rows with the original rotary class."""
+  from copy import copy
+
+  import torch
+
+  rotary = getattr(stack, "rotary_emb", None)
+  dim = cfg.rotary_dim
+  if (
+    rotary is None
+    or type(rotary).__name__ != "GPTJRotaryEmbedding"
+    or getattr(rotary, "embed_positions", None) is None
+    or tuple(rotary.embed_positions.shape) != (cfg.max_position_embeddings, dim or cfg.hidden_size)
+    or any(b.attn.rotary_dim != dim for b in stack.h)
+  ):
+    raise ValueError("inconsistent GPT-J rotary positions")
+  if not dim or dim <= 2 or dim % 2 or dim > cfg.hidden_size // cfg.num_attention_heads:
+    return None
+  small = copy(cfg)
+  small.n_positions = 4
+  with torch.device("cpu"):
+    ids = torch.tensor([[0, 1, 3]])
+    table = type(rotary)(small).embed_positions
+    sin, cos = torch.func.functional_call(
+      rotary, {"embed_positions": table}, (torch.ones(1), ids), strict=True
+    )
+    angles = ids.unsqueeze(-1) * 10_000.0 ** (-torch.arange(0, dim, 2) / dim)
+  if (
+    sin.shape != angles.shape
+    or cos.shape != angles.shape
+    or not torch.allclose(sin, angles.sin())
+    or not torch.allclose(cos, angles.cos())
+  ):
+    raise ValueError("wrong GPT-J rotary frequencies")
+  return 10_000.0
+
+
+def _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases=None):
+  item = doc["components"][index]
+  counts = item.get("parameters", {}).get("breakdown", {})
+  inactive_rows = []
+  status = "not_applicable"
+  for key, n in required.items():
+    value = counts.get(key)
+    evidence = _field_evidence(doc, f"/components/{index}/parameters/breakdown/{key}", value)
+    if evidence.get("state") == "conflict":
+      status, reason = "conflict", f"conflicting_{kind}_inventory"
+      break
+    if type(value) is int and value != n:
+      status, reason = "mismatch", f"wrong_{kind}_inventory"
+      break
+    if (
+      type(value) is not int
+      or evidence.get("state") != "known"
+      or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
+    ):
+      status, reason = "unknown", f"missing_{kind}_inventory"
+  if aliases is not None:
+    groups = item.get("parameters", {}).get("aliases")
+    evidence = _field_evidence(doc, f"/components/{index}/parameters/aliases", groups)
+    if evidence.get("state") == "conflict":
+      status, reason = "conflict", "conflicting_zamba_aliases"
+    elif status == "not_applicable":
+      if aliases and (
+        groups is None
+        or evidence.get("state") != "known"
+        or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
+      ):
+        status, reason = "unknown", "missing_zamba_aliases"
+      elif (
+        sorted(
+          sorted(g) for g in groups or [] if any(name.startswith("model.layers.") for name in g)
+        )
+        != aliases
+      ):
+        status, reason = "mismatch", "wrong_zamba_aliases"
+  architecture = item.get("architecture", {})
+  for field in inactive:
+    value = architecture.get(field)
+    unit = _DECLARATIONS.get(field, ("channels",))[0]
+    if field == "rope_theta":
+      unit = "base"
+    elif field == "num_shared_experts":
+      unit = "experts"
+    row = _row(
+      doc,
+      field,
+      f"/components/{index}/architecture/{field}",
+      value,
+      None,
+      f"framework_model:{type(stack).__name__}",
+      unit,
+    )
+    if row["status"] not in ("conflict", "unsupported"):
+      if not architecture:
+        row.update(status="unknown", reason="missing_observation")
+      elif value is not None:
+        reason_key = "expert" if field in _INACTIVE_EXPERT_FIELDS else "attention"
+        if field == "intermediate_size":
+          reason_key = "dense"
+        row.update(status="mismatch", reason=f"unexpected_{reason_key}_field")
+      else:
+        row.update(status=status, reason=reason)
+    inactive_rows.append(row)
+  return inactive_rows
+
+
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   """Supplement raw declarations with an independent full Transformers meta backbone."""
   import transformers
@@ -1371,7 +1584,6 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   if recurrent or family in _DENSE_PROJECTIONS or family in ("zamba", "qwen4_moe_text"):
     if type(depth) is not int or depth <= 0:
       raise ValueError("invalid recurrent or dense stack depth")
-    counts = item.get("parameters", {}).get("breakdown", {})
     inactive = _INACTIVE_EXPERT_FIELDS
     kind, reason = "dense", "dense_feed_forward"
     aliases = None
@@ -1408,69 +1620,9 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
         )
     if kind != "expert":
       required.update(router=0, moe_routed=0, moe_shared=0)
-    status = "not_applicable"
-    for key, n in required.items():
-      value = counts.get(key)
-      evidence = _field_evidence(doc, f"/components/{index}/parameters/breakdown/{key}", value)
-      if evidence.get("state") == "conflict":
-        status, reason = "conflict", f"conflicting_{kind}_inventory"
-        break
-      if type(value) is int and value != n:
-        status, reason = "mismatch", f"wrong_{kind}_inventory"
-        break
-      if (
-        type(value) is not int
-        or evidence.get("state") != "known"
-        or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
-      ):
-        status, reason = "unknown", f"missing_{kind}_inventory"
-    if aliases is not None:
-      groups = item.get("parameters", {}).get("aliases")
-      evidence = _field_evidence(doc, f"/components/{index}/parameters/aliases", groups)
-      if evidence.get("state") == "conflict":
-        status, reason = "conflict", "conflicting_zamba_aliases"
-      elif status == "not_applicable":
-        if aliases and (
-          groups is None
-          or evidence.get("state") != "known"
-          or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
-        ):
-          status, reason = "unknown", "missing_zamba_aliases"
-        elif (
-          sorted(
-            sorted(g) for g in groups or [] if any(name.startswith("model.layers.") for name in g)
-          )
-          != aliases
-        ):
-          status, reason = "mismatch", "wrong_zamba_aliases"
-    architecture = item.get("architecture", {})
-    for field in inactive:
-      value = architecture.get(field)
-      unit = _DECLARATIONS.get(field, ("channels",))[0]
-      if field == "rope_theta":
-        unit = "base"
-      elif field == "num_shared_experts":
-        unit = "experts"
-      row = _row(
-        doc,
-        field,
-        f"/components/{index}/architecture/{field}",
-        value,
-        None,
-        f"framework_model:{type(stack).__name__}",
-        unit,
-      )
-      if row["status"] not in ("conflict", "unsupported"):
-        if not architecture:
-          row.update(status="unknown", reason="missing_observation")
-        elif value is not None:
-          reason_key = "expert" if field in _INACTIVE_EXPERT_FIELDS else "attention"
-          if field == "intermediate_size":
-            reason_key = "dense"
-          row.update(status="mismatch", reason=f"unexpected_{reason_key}_field")
-        else:
-          row.update(status=status, reason=reason)
-      inactive_rows.append(row)
+    inactive_rows = _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases)
+  if family == "gptj" and (base := _gptj_rotary_base(stack, cfg)):
+    expected["rope_theta"] = (base, "base")
   if family in ("bloom", "falcon", "lfm2", "lfm2_moe", "rwkv"):
     expected["activation"] = (_ffn_activation(stack, cfg, depth), "function")
   if family in ("bart", "distilbert", "olmo", "opt"):
@@ -1490,12 +1642,16 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   rows.extend(inactive_rows)
   if family in _SCHEDULE_FAMILIES:
     attr = _STACK_ATTRS.get(family, "layers")
-    blocks = getattr(stack, attr, ())
+    if family in _ENCODER_BLOCKS:
+      attr = "transformer.layer" if family == "distilbert" else "encoder.layer"
+    blocks = stack.get_submodule(attr) if "." in attr else getattr(stack, attr, ())
     if not depth or len(blocks) != depth:
       raise ValueError("incomplete framework layer schedule")
     kinds = [
       _seq2seq_layer_type(block, i, cfg, component == "decoder")
       if family in ("bart", "t5")
+      else _position_layer_type(block, i, cfg)
+      if family in _ENCODER_BLOCKS or family in ("gpt_neo", "bloom")
       else framework_layer_type(block, i)
       for i, block in enumerate(blocks)
     ]
@@ -1506,6 +1662,9 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     if row["status"] == "match" and item["layers"][0].get("stack") != "layers":
       row.update(status="mismatch", reason="wrong_layer_stack")
     rows.append(row)
+    if family in NON_ROTARY_TEXT_FAMILIES and None not in kinds:
+      reason, required = _position_inventory(stack, cfg, depth, component == "decoder")
+      rows.extend(_inactive_rows(doc, index, stack, ("rope_theta",), required, "position", reason))
   return rows
 
 
@@ -2914,6 +3073,54 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
   return path
 
 
+def _check_olmo3_rotary(model, graph: GraphIR) -> None:
+  """Follow live Q/K products. OLMo 3 can export the two frequency tables in either order."""
+  paths = _Paths(graph)
+  layers = model.model.layers
+  for group in graph.layer_folding.mappings:
+    idx = group.traced_layer_idx
+    error = f"representative {idx}: wrong OLMo 3 rotary branch"
+    owners = group.original_layer_indices
+    if not owners or any(not 0 <= i < len(layers) for i in owners):
+      raise ValueError(error)
+    kinds = {layers[i].self_attn.attention_type for i in owners}
+    if len(kinds) != 1 or kinds != {model.config.layer_types[i] for i in owners}:
+      raise ValueError(error)
+    kind = kinds.pop()
+    scale = getattr(model.model.rotary_emb, f"{kind}_attention_scaling", None)
+    freq = paths.by_weight.get(f"model.rotary_emb.{kind}_inv_freq")
+    if freq is None or scale is None:
+      raise ValueError(error)
+    scope = f"model/layers.{idx}/self_attn"
+    local = [node for node in graph.nodes if node.namespace == scope]
+    sdpa = [n for n in local if n.op == "aten.scaled_dot_product_attention.default"]
+    if len(sdpa) != 1:
+      raise ValueError(error)
+    stops = {n.id for n in local if n.op in ("nn.Linear", "aten.linear.default")}
+    for port in (0, 1):
+      source = paths.links.get((sdpa[0].id, port))
+      live = paths.ancestors(source, stops) if source else set()
+      found = set()
+      for product in local:
+        if product.id not in live or product.op != "aten.mul.Tensor":
+          continue
+        data, shift = (paths.links.get((product.id, i)) for i in (0, 1))
+        if not data or not shift or shift.op != "aten.unsqueeze.default":
+          continue
+        mul = paths.links.get((shift.id, 0))
+        if not mul or mul.op != "aten.mul.Tensor" or mul.attrs.get("arg_1") != str(scale):
+          raise ValueError(error)
+        trig = paths.links.get((mul.id, 0))
+        if not trig or freq.id not in paths.ancestors(trig, set()):
+          raise ValueError(error)
+        found.add((data.op, trig.op))
+      if found != {
+        ("aten.transpose.int", "aten.cos.default"),
+        ("aten.cat.default", "aten.sin.default"),
+      }:
+        raise ValueError(error)
+
+
 def attention_geometry(model, graph: GraphIR) -> str | None:
   """Check the full projections and their folded SDPA inputs for supported causal stacks."""
   cfg = model.config
@@ -3085,6 +3292,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
         raise ValueError(f"representative {group.traced_layer_idx}: inconsistent rotary selection")
       rotary[group.traced_layer_idx] = bool(flags.pop())
   _check_sdpa_sources(graph, cfg, shapes, slots, output, rotary.keys() if active else None, layers)
+  if family == "olmo3":
+    _check_olmo3_rotary(model, graph)
   branch = "mla_latent_rope" if mla else "qkv_rope"
   if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")

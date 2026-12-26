@@ -389,14 +389,14 @@ report leaves the comparison unknown. Settings describe configuration.
 Which frequencies contribute to a forward must be tested separately,
 as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
-For the [supplemental field audit](../calibration/verification.md#t477-results),
+For the [supplemental field audit](../calibration/verification.md#t478-results),
 call `compare_framework_fields(model, doc, component)` from the same module.
 Build an independent, full-depth Transformers meta backbone from the paired
 original config in the recorded Transformers version. Pass both towers for
 BART and T5 and select one by component ID. The comparator checks supported
 module attributes and projection shapes. For example, Falcon's packed
 projection must fit the actual key/value head count even in multi-query
-mode. ALiBi leaves the rotary base unscored. An unsupported field has no
+mode. Falcon with ALiBi leaves the rotary base unscored. An unsupported field has no
 row. A missing observation for a supported field is unknown. An inconsistent
 reference or version raises `ValueError`. Keep these comparisons separate
 from the raw declaration score and the portable strict check.
@@ -418,6 +418,21 @@ the selected backbone or tower. For OLMo it compares the parameterless
 operation on a low-variance input. Values fixed by the implementation
 use `derived` evidence. Older reports with null observations remain
 unknown until re-exported.
+
+The [position checks](../calibration/verification.md#t478-results)
+verify GPT-J's fixed base of 10,000 when multiple frequency pairs
+are observable. An older report with a null base remains unknown.
+For the audited absolute position tables, BLOOM's ALiBi and T5's
+relative bias, the comparator requires a complete stack and matching
+embedding inventory before returning `not_applicable` for a null
+`rope_theta`. T5 also requires the attention parameter count. Missing
+evidence leaves the result unknown. An unused rotary setting in the
+config cannot establish a match.
+
+For OLMo 3, `attention_geometry` follows each representative's live
+query and key paths to the frequency buffer and scaling factor chosen
+by the original layers. The full and sliding branches can be exported
+in either order.
 
 On [supported text backbones](../calibration/verification.md#t456-results),
 the supplemental `layer_types` row reads every original block, including

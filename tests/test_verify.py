@@ -297,6 +297,134 @@ def test_framework_norm_epsilon(pair, name, component, site):
     status()
 
 
+@pytest.mark.parametrize(
+  "name,component,embeddings",
+  [
+    ("bart-base", "text_encoder", 39_391_488),
+    ("bart-base", "decoder", 39_391_488),
+    ("bert-large-uncased", "text", 31_780_864),
+    ("bge-m3", "text", 264_393_728),
+    ("bloom-560m", "text", 256_901_120),
+    ("distilbert-base-uncased", "text", 23_834_112),
+    ("electra-base-discriminator", "text", 23_835_648),
+    ("gpt-neo-125m", "text", 40_170_240),
+    ("gpt2-xl", "text", 82_049_600),
+    ("opt-350m", "text", 27_838_464),
+    ("roberta-large-mnli", "text", 51_998_720),
+    ("t5-small", "decoder", 16_449_536),
+    ("t5-small", "text_encoder", 16_449_536),
+  ],
+)
+def test_nonrotary_position_evidence(pair, name, component, embeddings):
+  import torch
+  import transformers as tf
+  from test_upstream import public_config
+
+  from llm_dag_tracer.meta_loader import build_model_metadata, load_config
+
+  raw = {**public_config(name), "rope_theta": 88888}
+  cfg, _ = load_config(raw)
+  family = cfg.model_type
+  md = build_model_metadata("local", cfg, component, torch.float32, raw_config=raw)
+  assert md.rope_theta is None and "rope_theta" not in md.config_sources
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item.update(id=component, model_type=family)
+  item["architecture"]["rope_theta"] = None
+  assert fields((raw, doc), component)["rope_theta"]["expected"] is None
+  counts = item["parameters"]["breakdown"]
+  counts["embedding"] = embeddings
+  if family == "t5":
+    counts["attention_or_ssm"] = 12_583_168 if component == "decoder" else 6_291_712
+  template = item["layers"][0]
+  item["layers"] = [
+    dict(template, index=i, type="full_attention") for i in range(cfg.num_hidden_layers)
+  ]
+  if family == "gpt_neo":
+    for layer in item["layers"][1::2]:
+      layer["type"] = "sliding_attention"
+  if family == "t5":
+    item["layers"][0]["type"] = "relative_bias_attention"
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+
+  def check():
+    return {r["field"]: r for r in verify.compare_framework_fields(model, doc, component)}
+
+  rows = check()
+  assert rows["layer_types"]["status"] == "match"
+  assert rows["rope_theta"]["status"] == "not_applicable"
+  item["architecture"]["rope_theta"] = 10000
+  assert check()["rope_theta"]["status"] == "mismatch"
+  item["architecture"]["rope_theta"] = None
+  del counts["embedding"]
+  assert check()["rope_theta"]["status"] == "unknown"
+  counts["embedding"] = embeddings + 1
+  assert check()["rope_theta"]["status"] == "mismatch"
+  counts["embedding"] = embeddings
+  doc["evidence"]["/components/0/parameters/breakdown/embedding"] = {"state": "conflict"}
+  assert check()["rope_theta"]["status"] == "conflict"
+  if family == "bloom":
+    model.build_alibi_tensor = lambda mask, heads, dtype: torch.zeros(heads, 1, mask.size(1))
+  elif family in ("bart", "opt"):
+    tower = model.decoder if family == "opt" or component == "decoder" else model.encoder
+    tower.embed_positions.offset = 0
+  elif family == "t5":
+    tower = model.decoder if component == "decoder" else model.encoder
+    tower.block[-1].layer[0].SelfAttention.has_relative_attention_bias = True
+  elif family == "gpt_neo":
+    model.h[-1].attn.attention.attention_type = "global"
+  elif family == "gpt2":
+    model.wpe = model.wte
+  elif family == "distilbert":
+    model.transformer.layer[-1].attention.is_causal = True
+  else:
+    model.encoder.layer[-1].attention.self.layer_idx = 0
+  with pytest.raises(ValueError, match="position|bias|attention|ALiBi"):
+    check()
+
+
+def test_gptj_fixed_rotary_base_uses_original_frequency_table(pair):
+  import torch
+  import transformers as tf
+  from test_upstream import public_config
+
+  from llm_dag_tracer.meta_loader import build_model_metadata, load_config
+
+  raw = {**public_config("gpt-j-6b"), "rope_theta": 88888}
+  cfg, _ = load_config(raw)
+  md = build_model_metadata("local", cfg, "text", torch.float32, raw_config=raw)
+  assert md.rope_theta == 10000 and md.config_sources["rope_theta"] == "derived"
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item["model_type"] = "gptj"
+  assert fields((raw, doc))["rope_theta"]["expected"] is None
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+
+  def check():
+    rows = verify.compare_framework_fields(model, doc, "text")
+    return next(r["status"] for r in rows if r["field"] == "rope_theta")
+
+  for value, status in ((10000, "match"), (88888, "mismatch"), (None, "unknown")):
+    item["architecture"]["rope_theta"] = value
+    assert check() == status
+  forward = model.rotary_emb.forward
+  model.rotary_emb.forward = lambda x, ids: tuple(reversed(forward(x, ids)))
+  with pytest.raises(ValueError, match="rotary"):
+    check()
+  model.rotary_emb.forward = forward
+  model.h[-1].attn.rotary_dim = 32
+  with pytest.raises(ValueError, match="rotary"):
+    check()
+  model.h[-1].attn.rotary_dim = 64
+  model.rotary_emb.embed_positions = model.rotary_emb.embed_positions[:, :32]
+  with pytest.raises(ValueError, match="rotary"):
+    check()
+
+
 def test_framework_fields_require_full_matching_modules(pair):
   import torch
   import transformers as tf

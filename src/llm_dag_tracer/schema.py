@@ -141,6 +141,24 @@ def declared_label_count(data: dict[str, Any], prefix: str = "") -> int | None:
   return count if "num_labels" in data or data.get("id2label") is not None else None
 
 
+# These text implementations accept arbitrary config extras but never consume RoPE settings.
+NON_ROTARY_TEXT_FAMILIES = frozenset(
+  {
+    "bart",
+    "bert",
+    "bloom",
+    "distilbert",
+    "electra",
+    "gpt2",
+    "gpt_neo",
+    "opt",
+    "roberta",
+    "t5",
+    "xlm-roberta",
+  }
+)
+
+
 def granite_routing_disabled(family: str | None, data: dict[str, Any]) -> bool:
   """Granite Micro explicitly disables both the routed bank and top-k selection."""
   return family == "granitemoehybrid" and all(

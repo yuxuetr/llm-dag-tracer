@@ -10,6 +10,7 @@ from generative_cohort import load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from test_upstream import SOURCES, public_config
 
+from llm_dag_tracer.schema import NON_ROTARY_TEXT_FAMILIES
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
   _DENSE_PROJECTIONS,
@@ -237,6 +238,8 @@ _TEXT_TOWERS = {"qwen2_5_vl": "qwen2_5_vl_text", "qwen2_5_omni": "qwen2_5_omni_t
 
 
 def inactive_gap(family: str, field: str) -> str | None:
+  if family in NON_ROTARY_TEXT_FAMILIES and field == "rope_theta":
+    return "missing_declaration"
   if family in ("qwen4_moe", "qwen4_moe_text") and field == "intermediate_size":
     return "missing_declaration"
   if family in _RECURRENT_FAMILIES and field in _INACTIVE_ATTENTION_FIELDS:
@@ -273,7 +276,7 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     return {r["field"]: r for r in compare_framework_fields(model, data, component)}
 
   rows = compare(doc)
-  without_inventory = None
+  without_inventory = {}
   for field in fields:
     row = rows.get(field)
     if not row or row["status"] not in ("match", "not_applicable"):
@@ -291,12 +294,15 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     for case, edit in (("changed", wrong), ("absent", None)):
       if inactive and edit is None:
         # The field is already null. Remove the positive evidence for its inactivity.
-        if without_inventory is None:
+        family = scope["model_type"]
+        role = "attention_or_ssm" if family in _RECURRENT_FAMILIES else "dense_ffn"
+        if family in NON_ROTARY_TEXT_FAMILIES and field == "rope_theta":
+          role = "embedding"
+        if role not in without_inventory:
           missing = deepcopy(doc)
-          role = "attention_or_ssm" if scope["model_type"] in _RECURRENT_FAMILIES else "dense_ffn"
           del missing["components"][index]["parameters"]["breakdown"][role]
-          without_inventory = compare(missing)
-        yield field, case, without_inventory[field]["status"]
+          without_inventory[role] = compare(missing)
+        yield field, case, without_inventory[role][field]["status"]
         continue
       changed = deepcopy(doc)
       pointer = row["pointer"]
@@ -485,15 +491,28 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
       "opt/norm_eps": 3,
       "bart/norm_eps": 2,
       "distilbert/norm_eps": 1,
+      "gptj/rope_theta": 1,
+      **{
+        f"{f}/layer_types": 1
+        for f in ("bert", "bloom", "distilbert", "electra", "roberta", "xlm-roberta")
+      },
     }
   )
   if (
     report.get("framework_checks") != required_checks
     or any(f"{family}/intermediate_size" not in required_checks for family in widths)
     or any(required_checks.get(k, {}).get("unchanged.match", 0) < n for k, n in behavior.items())
-    or schedules < (45 if expansion else 33)
-    or totals["unchanged.match"] - schedules < (24 if expansion else 49)
-    or totals["unchanged.not_applicable"] < (235 if expansion else 154)
+    or (
+      not expansion
+      and any(
+        required_checks.get(f"{f}/rope_theta", {}).get("unchanged.not_applicable", 0)
+        < {"bart": 2, "t5": 2, "opt": 3}.get(f, 1)
+        for f in NON_ROTARY_TEXT_FAMILIES
+      )
+    )
+    or schedules < (45 if expansion else 39)
+    or totals["unchanged.match"] - schedules < (24 if expansion else 50)
+    or totals["unchanged.not_applicable"] < (235 if expansion else 169)
   ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)

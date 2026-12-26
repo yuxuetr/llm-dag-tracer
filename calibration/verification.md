@@ -10943,3 +10943,98 @@ The final warning gate on `tests/test_verify.py` and
 `tests/test_generative_cohort.py` passed all 559 cases without warnings
 on each installation, including the four bypass cases. Ruff check,
 format and both full Pyright runs passed.
+
+### T478 design
+
+At `e1aca35`, 17 rotary bases and six layer schedules remain unscored.
+In both T477 installations, inject `rope_theta=88888` into copies of
+the 16 reference components with unscored bases. The loader exports
+that value and labels it declared in all 16. GPT-J actually builds a
+fixed sinusoidal table. A four-position CPU instance with the original
+64 rotary channels matches the base-10,000 formula at positions 0, 1
+and 3 within 6e-8. Twelve other components use absolute embeddings,
+two T5 towers share relative biases within each stack and BLOOM uses
+ALiBi. Keep Nemotron-H open pending the separate hybrid inventory.
+
+Reject unused rotary aliases on these implementations as evidence.
+Validate the GPT-J table dimensions, per-layer selectors and numerical
+frequencies. For inactive bases require the original position mechanism,
+layer owners and a matching framework inventory. Check padded ALiBi
+slopes, table offsets, T5 bias ownership and GPT-Neo local attention.
+Use the original encoder and BLOOM blocks to check the remaining
+schedules. Challenge each field with edits and omissions, including
+missing inventory for null observations. Preserve strict public results
+and verify the changed report with both readers in both installations.
+
+### T478 rotary branch control
+
+The T478 replay produced the opposite order of OLMo 3 frequency
+branches on both installations. The [earlier order controls](#t370-results)
+record a per-consumer check outside the strict comparator. Exercise
+the same fault in `attention_geometry` on a two-layer reference.
+Require the correct frequency buffer and sine and cosine scales for
+each query and key based on the original attention owners. Preserve both
+valid branch orders and reject a wrong coefficient, switched frequency
+or a conflicting selector without relying on node order.
+
+### T478 results
+
+Both T477 installations failed all 14 initial controls on the unused
+rotary key. On GPT-J, reversing the returned sine and cosine initially
+escaped the check that reconstructed the frequency table. The comparator
+now uses the original rotary module with a four-row synthetic buffer.
+A single frequency pair cannot establish the base. For non-rotary
+families the comparator requires the selected stack's embedding count
+and, for T5, its complete attention count including one relative bias
+table. This leaves an older GPT-J null unknown.
+
+Run the [T466 field commands](#t466-results). Seven additional matches
+cover GPT-J's base and the six BLOOM and encoder schedules. Fifteen
+rotary bases are independently inactive. The 1,666 positions comprise
+1,063 declaration matches, 158 supplemental matches, 408 inactive and
+37 unscored positions. Coverage reached 1,629/1,666 (97.78%). The
+remaining positions are 29 expert fields, seven context limits and the
+Nemotron-H rotary base. No unobserved context length was inferred.
+
+On both builds all 22 changed observations mismatched and all 22
+omissions became unknown. Change the last label for each schedule or
+the scalar for each applicable field. Remove the embedding count for
+inactive bases. Reverting the 18 groups and GPT-J's source recovered
+the T477 scorecards. Each of 54 counter decrements failed the gate.
+On the 16 original components, change each layer's attention owner,
+causal flag, rotary width or T5 bias selector in turn. All 286 changes
+failed. The six schedules localized all 114 label edits. Removing,
+incrementing or marking each of 17 inventory counts as conflicting
+returned unknown, mismatch and conflict respectively.
+
+For CPU controls, use two layers, three heads, width 24, tokens
+[0, 4, 4, 4] and mask [0, 1, 1, 1] in eager evaluation. Padded BLOOM
+slopes were 1/16, 1/256 and 1/4 on both blocks. The locked build
+passed ALiBi separately and the source build included it in the mask.
+Both GPT-J blocks used the expected eight-channel frequencies. Zeroing
+the position lookup changed outputs in GPT-2, GPT-Neo, OPT and both
+BART towers. Each T5 tower looked up the bias once and supplied it to
+the next block.
+
+Replay the [OLMo 3 order controls](#t370-results) with hash seeds 1
+and 2. The original geometry check accepted a changed coefficient.
+The new check follows both live query and key products to the
+matching frequency source and scaling factor for the owners of each
+folded representative. Both orders passed prefill and decode with
+identical reports. Each installation rejected 16 individual scale
+edits, four frequency buffer swaps and 128 layer selector changes.
+
+All 179 path results matched T477. The graph comparison accounted
+for both OLMo 3 orders, 192 shifted source locations, one temporary
+fixture directory and GPT-J's new base and source. Only GPT-J changed
+among 32 reference reports. Both old and new versions passed Rust
+validation. Both public batches exited 1 with 15/19 and 54/56 passes.
+All 69 passing reports were byte-identical and the same [six releases](#t459-results)
+failed both modes. Llama-3.1-8B-Instruct remains a separate exclusion.
+The final OLMo 3 addition was replayed on that pin in both orders.
+
+Both warning gates on verify, generative cohort, schema and meta loader
+passed 599 tests with one reviewed warning. After the OLMo 3 change,
+both gates on verify, generative cohort and semantics passed 625 tests
+without warnings. Ruff check and format and both full Pyright runs
+passed. The last full-suite run was at T477.

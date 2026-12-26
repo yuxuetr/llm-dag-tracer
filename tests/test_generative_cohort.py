@@ -563,10 +563,15 @@ def add_synthetic_coverage(report, components):
   dense = 26 if components == 44 else 38
   recurrent = {"mamba": 1, "rwkv": 1} if components == 44 else {"mamba": 4, "falcon_mamba": 1}
   schedules = 33 if components == 44 else 45
+  selectors = {"qwen3/layer_types": schedules}
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
   if components == 44:
     gaps.update({f"zamba/{f}": {"zero_inventory": 1} for f in _INACTIVE_EXPERT_FIELDS})
     gaps["qwen4_moe/intermediate_size"] = {"missing_declaration": 1}
+    encoders = ("bert", "bloom", "distilbert", "electra", "roberta", "xlm-roberta")
+    selectors.update({f"{f}/layer_types": 1 for f in encoders})
+    for f in (*encoders, "gpt2", "gpt_neo", "opt", "bart", "t5"):
+      gaps[f"{f}/rope_theta"] = {"missing_declaration": {"bart": 2, "t5": 2, "opt": 3}.get(f, 1)}
   for family, count in recurrent.items():
     for field in _INACTIVE_EXPERT_FIELDS:
       gaps[f"{family}/{field}"] = {"zero_inventory": count}
@@ -579,10 +584,11 @@ def add_synthetic_coverage(report, components):
   if components == 44:
     derived.update({f"{family}/activation": 1 for family in ("bloom", "rwkv", "lfm2_moe")})
     derived.update({"bart/norm_eps": 2, "opt/norm_eps": 3, "distilbert/norm_eps": 1})
+    derived.update({"gptj/rope_theta": 1, "synthetic/hidden_size": 10})
   else:
     derived.update({"lfm2/activation": 3, "olmo/norm_eps": 1})
   gaps.update({key: {"derived": count} for key, count in derived.items()})
-  gaps["qwen3/layer_types"] = {"graph": schedules}
+  gaps.update({k: {"graph": count} for k, count in selectors.items()})
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
     counts = report[tally]
     n = (
@@ -594,9 +600,9 @@ def add_synthetic_coverage(report, components):
     n -= sum(sum(v.values()) for k, v in gaps.items() if k.split("/")[1] in fields)
     for field in fields:
       if n:
-        gaps[f"synthetic/{field}"] = {"missing_declaration": min(components, n)}
+        gaps.setdefault(f"synthetic/{field}", {})["missing_declaration"] = min(components, n)
         n -= min(components, n)
-  n = 35 if components == 44 else 18
+  n = 25 if components == 44 else 18
   key = "synthetic/activation"
   gaps[key]["missing_declaration"] -= n
   gaps[key]["derived"] = n
@@ -612,12 +618,7 @@ def add_synthetic_coverage(report, components):
     key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n},
     **{
       group: {"unchanged.match": count, "changed.mismatch": count, "absent.unknown": count}
-      for group, count in derived.items()
-    },
-    "qwen3/layer_types": {
-      "unchanged.match": schedules,
-      "changed.mismatch": schedules,
-      "absent.unknown": schedules,
+      for group, count in (derived | selectors).items()
     },
   }
   report["by_family_field"] = {
@@ -630,7 +631,7 @@ def add_synthetic_coverage(report, components):
       "missing_declaration": sum(v.get("missing_declaration", 0) for v in gaps.values()),
       "zero_inventory": sum(v.get("zero_inventory", 0) for v in gaps.values()),
       "derived": n + sum(derived.values()),
-      "graph": schedules,
+      "graph": sum(selectors.values()),
     },
     "gaps_by_family_field": gaps,
   }
@@ -679,6 +680,9 @@ def test_mutation_gate_rejects_lost_coverage():
     "qwen4_moe/intermediate_size",
     "rwkv/activation",
     "bart/norm_eps",
+    "bloom/layer_types",
+    "gptj/rope_theta",
+    "t5/rope_theta",
   ):
     # Preserve all aggregate counts while displacing a reviewed family.
     displaced = deepcopy(report)
@@ -1236,6 +1240,37 @@ def test_separate_projection_ownership(family, options):
   with pytest.raises(ValueError, match="layer 1.*grouping"):
     verify.attention_geometry(model, graph)
   last.num_key_value_groups = 2
+  if family == "olmo3":
+    scales = [
+      n
+      for n in graph.nodes
+      if n.namespace == "model/rotary_emb" and n.op == "aten.mul.Tensor" and "arg_1" in n.attrs
+    ]
+    assert len(scales) == 4
+    for node in scales:
+      saved = node.attrs["arg_1"]
+      node.attrs["arg_1"] = "3.0"
+      with pytest.raises(ValueError, match="rotary"):
+        verify.attention_geometry(model, graph)
+      node.attrs["arg_1"] = saved
+    buffers = [
+      t
+      for n in graph.nodes
+      for t in n.inputs
+      if t.name.endswith("_inv_freq") and t.weight_id is not None
+    ]
+    assert len(buffers) == 2
+    a, b = buffers
+    a.name, b.name = b.name, a.name
+    a.weight_id, b.weight_id = b.weight_id, a.weight_id
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    a.name, b.name = b.name, a.name
+    a.weight_id, b.weight_id = b.weight_id, a.weight_id
+    last.attention_type = "full_attention"
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    last.attention_type = "sliding_attention"
   if family == "smollm3":
     from llm_dag_tracer.semantics import check_paths
 

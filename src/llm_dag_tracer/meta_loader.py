@@ -63,6 +63,7 @@ from llm_dag_tracer.repo_probe import (
 )
 from llm_dag_tracer.schema import (
   _FOLDABLE_LAYER_TOKENS,
+  NON_ROTARY_TEXT_FAMILIES,
   BufferStats,
   LayerFoldingInfo,
   LayerGroupMapping,
@@ -2708,6 +2709,14 @@ def build_model_metadata(
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
   family = original_config.model_type
+  if family in NON_ROTARY_TEXT_FAMILIES or family == "gptj":
+    rope_theta, rope_scaling = None, None
+    if family == "gptj":
+      # GPT-J fixes the base in create_sinusoidal_positions. A single frequency is base-independent.
+      rotary = _safe_cfg_int(original_config, "rotary_dim")
+      if rotary and head_dim and 2 < rotary <= head_dim and rotary % 2 == 0:
+        rope_theta = 10_000.0
+        derived.add("rope_theta")
   activation_keys = ("activation",) if family in ("distilbert", "falcon") else _ACTIVATION_KEYS
   norm_keys = _NORM_KEYS
   if original_config.model_type == "starcoder2":

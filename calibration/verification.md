@@ -12148,3 +12148,39 @@ passed. Reran `examples/verify_openelm.py` with the respective reader.
 The four graphs agree with T481 apart from source line numbers.
 Evidence and summary bytes were unchanged. The native reader consumes
 the two full graphs only. No custom class was executed.
+
+### T501 design
+
+At `1211c21` give block 31 a copy of its backend config and select
+train mode there alone. Both builds still report the same maximum
+129-token step error, 2.981e−7, from block zero. The wrapper uses the
+backend's own mode before looking up its inference partial. Require
+the full 32 blocks and their effective inference settings before
+export, graph checking or numerical comparison. Challenge a missing
+block, mode, state dtype and late contradictory declarations.
+
+Extend the [T364 comparison](#t364-results) to eight 256/512-wide heads
+with nonzero starting states. Compare one 129-token call against
+63 + 1 + 65 using the last backend, with and without emulation of
+the pinned padding rules. Challenge neutral-looking zero gate padding
+and missing carry at 64. Check outputs and C, n and m individually.
+Leave requested Triton execution unverified.
+
+### T501 results
+
+Both builds first accepted six late configuration edits and a missing
+block. The installed config already prohibits the requested Triton step
+name. All 55 xLSTM tests, Ruff, full Pyright and the two native examples
+then passed. Against T481 the two summaries, Model Evidence and prefill
+graphs were identical. Decode differed only in source locations.
+
+The two NX-AI source files and ten [port references](#t364-results)
+matched their digests and rejected an extra byte. The native backend
+uses the configured inference mode, not just the presence of an
+inference partial. Its step comparison and graph checks now require all
+32 block configurations. Maximum absolute errors across outputs and
+three final states were 2.981e−8 for native resumption and 1.491e−8
+with emulated gate padding at release widths. Padding both gates with
+zero broke all four comparisons. Resetting at 64 corrupted the next
+output. This is a synthetic CPU comparison. No Triton or Metal kernel
+ran and the original config still fails on both installations.

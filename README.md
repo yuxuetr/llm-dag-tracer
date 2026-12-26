@@ -633,8 +633,11 @@ HF_HUB_OFFLINE=1 python examples/verify_xlstm.py out/xlstm --tracer "$tracer"
 
 `summary.json` records the requested Triton kernels, the native
 alternatives, the six-shard inventory and a synthetic CPU comparison
-at 63–65 and 127–129 tokens. The comparison checks the bound inference
-functions and chunk size before measuring numerical differences.
+at 63–65 and 127–129 tokens. The comparison checks all 32 backend
+configurations and bound inference functions. A separate
+[continuation test](calibration/verification.md#t501-results) compares
+63 + 1 + 65 tokens with a single call at the release head widths,
+including an emulation of NX-AI's padding rules.
 The two graphs and `model.evidence.json`
 identify the local native control. Its 32 recurrent blocks require
 134,480,896 fixed state bytes per sequence with no token-growing KV

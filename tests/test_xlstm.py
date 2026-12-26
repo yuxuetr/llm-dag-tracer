@@ -1,6 +1,7 @@
 """Independent release, native-only and recurrent controls for NX-AI/xLSTM-7b."""
 
 import json
+from copy import copy
 
 import pytest
 import torch
@@ -387,6 +388,31 @@ def test_native_steps_require_the_actual_chunk_schedule(native):
     native.compare_steps()
 
 
+@pytest.mark.parametrize(
+  "field,bad",
+  [
+    ("mode", "train"),
+    ("inference_state_dtype", "bfloat16"),
+    ("autocast_kernel_dtype", "float32"),
+    ("eps", 1e-3),
+    ("return_last_states", False),
+    ("chunk_size", 32),
+  ],
+)
+def test_last_backend_must_match_live_inference_settings(native, field, bad):
+  backend = native.model.backbone.blocks[-1].mlstm_layer.mlstm_backend
+  backend.config = copy(backend.config)
+  setattr(backend.config, field, bad)
+  with pytest.raises(ValueError, match=rf"block 31.*{field}"):
+    native.compare_steps()
+
+
+def test_native_step_comparison_requires_full_stack(native):
+  del native.model.backbone.blocks[-1]
+  with pytest.raises(ValueError, match="32 blocks"):
+    native.compare_steps()
+
+
 def test_native_folding_labels(native):
   _, fold = plan_layer_folding(native.model.config)
   assert fold.mappings[0].archetype == "mlstm|dense"
@@ -565,17 +591,50 @@ def test_inference_dispatch_and_padding(native, length, dispatch):
 
   assert native.report["requested_backend_verified"] is False
   if length == 129:
-    for padded_calls in (False, True):
-      carry = initial
-      chunks = []
-      for left, right in ((0, 63), (63, 64), (64, 129)):
-        pad = (-(right - left)) % 64 if padded_calls and right - left > 1 else 0
-        fields = [torch.nn.functional.pad(x[:, :, left:right], (0, 0, 0, pad)) for x in (q, k, v)]
-        fields.extend(
-          torch.nn.functional.pad(x[:, :, left:right], (0, pad), value=fill)
-          for x, fill in ((i, -25), (f, 25))
-        )
-        result, carry = backend(*fields, *carry)
-        chunks.append(result[:, :, : right - left])
-      for observed, expected in zip((torch.cat(chunks, 2), *carry), reference, strict=True):
+    for fill in (None, 25):
+      resumed = _resume(backend, (q, k, v, i, f), initial, fill)
+      for observed, expected in zip(resumed, reference, strict=True):
         torch.testing.assert_close(observed, expected.float(), rtol=0, atol=1e-6)
+
+
+def _resume(backend, inputs, initial, fill, *, reset=False):
+  carry = initial
+  chunks = []
+  for left, right in ((0, 63), (63, 64), (64, 129)):
+    fields = [x[:, :, left:right] for x in inputs]
+    if fill is not None and right - left > 1:
+      pad = (left - right) % 64
+      q, k, v, i, f = fields
+      fields = [torch.nn.functional.pad(x, (0, 0, 0, pad)) for x in (q, k, v)]
+      fields.extend(
+        torch.nn.functional.pad(x, (0, pad), value=g) for x, g in ((i, -fill), (f, fill))
+      )
+    if reset and left == 64:
+      carry = initial
+    result, carry = backend(*fields, *carry)
+    chunks.append(result[:, :, : right - left])
+  return torch.cat(chunks, 2), *carry
+
+
+def test_release_width_continuation_against_author_padding(native):
+  blocks = native.model.backbone.blocks
+  first = blocks[0].mlstm_layer.mlstm_backend
+  last = blocks[-1].mlstm_layer.mlstm_backend
+  rng = torch.Generator().manual_seed(731)
+
+  def draw(*shape):
+    return torch.randn(1, 8, *shape, generator=rng) * 0.1
+
+  inputs = (draw(129, 256), draw(129, 256), draw(129, 512), draw(129), draw(129) + 2)
+  initial = (draw(256, 512), draw(256), draw(1))
+  output, final = first(*inputs, *initial)
+  for fill in (None, 25):
+    resumed = _resume(last, inputs, initial, fill)
+    for actual, expected in zip(resumed, (output, *final), strict=True):
+      torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
+  damaged = _resume(last, inputs, initial, 0)
+  for actual, expected in zip(damaged, (output, *final), strict=True):
+    assert (actual - expected).abs().max() > 1e-6
+  restarted = _resume(last, inputs, initial, 25, reset=True)
+  assert not torch.allclose(restarted[0][:, :, 64], output[:, :, 64], rtol=0, atol=1e-6)
+  assert not native.report["requested_backend_verified"]

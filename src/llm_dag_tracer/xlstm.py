@@ -556,6 +556,7 @@ class NativeControl:
     """Trace the native control and check it against a full zero-weight forward."""
     if mode not in ("prefill", "decode"):
       raise ValueError("expected prefill or decode")
+    self._check_dispatch()
     self._check_parameters()
     cfg, folding = plan_layer_folding(self.model.config)
     if not folding.folded or len(folding.mappings) != 1:
@@ -598,11 +599,29 @@ class NativeControl:
     from transformers.models.xlstm import modeling_xlstm as native
 
     cfg = self.model.config
-    if type(cfg.chunk_size) is not int or cfg.chunk_size != _DECLARED["chunk_size"]:
-      raise ValueError("unexpected xLSTM chunk_size")
+    blocks = self.model.backbone.blocks
+    depth = _DECLARED["num_blocks"]
+    if len(blocks) != depth or cfg.num_blocks != depth or cfg.num_hidden_layers != depth:
+      raise ValueError(f"native xLSTM requires {depth} blocks")
+    settings = (
+      "mode",
+      "chunk_size",
+      "return_last_states",
+      "eps",
+      "inference_state_dtype",
+      "autocast_kernel_dtype",
+    )
     # Inference captures its callables in partials. Later attribute changes need not affect them.
-    for i, block in enumerate(self.model.backbone.blocks):
-      dispatch = block.mlstm_layer.mlstm_backend._inference_fn
+    for i, block in enumerate(blocks):
+      backend = block.mlstm_layer.mlstm_backend
+      # The backend reads its own mode before deciding whether to use the partial.
+      for field in settings:
+        expected = _DECLARED[field]
+        for config in (cfg, backend.config):
+          observed = getattr(config, field, None)
+          if type(observed) is not type(expected) or observed != expected:
+            raise ValueError(f"unexpected xLSTM block {i} {field}")
+      dispatch = backend._inference_fn
       args = getattr(dispatch, "keywords", {})
       step = args.get("mlstm_step_kernel")
       sequence = args.get("mlstm_sequence_kernel")

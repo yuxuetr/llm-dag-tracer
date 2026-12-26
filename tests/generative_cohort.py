@@ -84,6 +84,9 @@ def _check_ownership(model, counts: dict, routed: set, routers: set) -> None:
       groups["attention_or_ssm"].update(module.parameters())
     elif kind.endswith("MLP") or kind == "RwkvFeedForward":
       groups["dense_ffn"].update(module.parameters())
+    elif kind == "NemotronHMoE":
+      groups["dense_ffn"].update(module.fc1_latent_proj.parameters())
+      groups["dense_ffn"].update(module.fc2_latent_proj.parameters())
     elif kind == "ZambaHybridLayer":
       groups["other"].update(module.linear.parameters())
     for role in ("shared_mlp", "shared_experts", "shared_expert", "shared_expert_gate"):
@@ -140,13 +143,15 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
     router = getattr(block, "router", None) or getattr(block, "gate", None)
     top = getattr(router, "top_k", None)
     weights = dict(bank.named_parameters())
-    if router is None or type(top) is not int or set(weights) != {"gate_up_proj", "down_proj"}:
+    ungated = type(block).__name__ == "NemotronHMoE"
+    up = "up_proj" if ungated else "gate_up_proj"
+    if router is None or type(top) is not int or set(weights) != {up, "down_proj"}:
       raise ValueError(f"unsupported expert layout at {name}")
     n, h, width = weights["down_proj"].shape
     if (
       not 0 < top <= n
-      or router.weight.shape != (n, h)
-      or weights["gate_up_proj"].shape != (n, 2 * width, h)
+      or router.weight.shape != (n, embedding.shape[1] if ungated else h)
+      or weights[up].shape != (n, width if ungated else 2 * width, h)
     ):
       raise ValueError(f"inconsistent expert layout at {name}")
     arch = item["architecture"]
@@ -154,7 +159,9 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
     require(arch, "num_experts_per_tok", top)
     require(arch, "moe_intermediate_size", width)
     # Only concatenated banks carry a count. A single shared MLP can have any width.
-    if hasattr(block, "shared_experts"):
+    if ungated:
+      count, size = 1, block.shared_experts.down_proj.in_features
+    elif hasattr(block, "shared_experts"):
       count, size = model.config.n_shared_experts, block.shared_experts.down_proj.in_features
     elif hasattr(block, "shared_expert"):
       count, size = 1, block.shared_expert.down_proj.in_features

@@ -495,6 +495,76 @@ fn qwen4_expert_geometry_needs_the_entire_gated_bank() {
 
 #[cfg(feature = "pyo3")]
 #[test]
+fn nemotron_h_expert_geometry_checks_ungated_banks_and_latent_maps() {
+  for (latent, bias) in [(None, false), (Some(16), true)] {
+    let config = json!({
+      "model_type":"nemotron_h","hidden_size":64,"intermediate_size":48,"vocab_size":128,
+      "hybrid_override_pattern":"M-*EE","num_attention_heads":4,"num_key_value_heads":2,
+      "head_dim":16,"mamba_num_heads":8,"mamba_head_dim":16,
+      "n_routed_experts":4,"num_experts_per_tok":2,"n_group":2,"topk_group":1,
+      "moe_intermediate_size":32,"moe_shared_expert_intermediate_size":24,
+      "moe_latent_size":latent,"mlp_bias":bias
+    });
+    let g = upstream(&config.to_string(), TraceOptions::default());
+    let doc = export_evidence(std::slice::from_ref(&g)).unwrap();
+    let arch = &doc["components"][0]["architecture"];
+    assert_eq!(arch["moe_intermediate_size"], 32);
+    assert_eq!(arch["shared_intermediate_size"], 24);
+    assert_eq!(arch["num_shared_experts"], 1);
+    assert_eq!(
+      doc["components"][0]["parameters"]["buffers"]["router_bias_elements"],
+      8
+    );
+    for suffix in [
+      "experts.up_proj",
+      "experts.down_proj",
+      "mixer.gate.weight",
+      "mixer.up_proj.weight",
+      "shared_experts.down_proj.weight",
+      if bias {
+        "fc1_latent_proj.bias"
+      } else {
+        "shared_experts.up_proj.weight"
+      },
+      if bias {
+        "fc2_latent_proj.weight"
+      } else {
+        "mixer.down_proj.weight"
+      },
+    ] {
+      let mut broken = g.clone();
+      let weight = broken["weights"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|w| w["fqn"].as_str().unwrap().ends_with(suffix))
+        .unwrap();
+      weight["fqn"] = json!("opaque.projection");
+      let bad = export_evidence(&[broken]).unwrap();
+      assert!(
+        bad["components"][0]["architecture"]["moe_intermediate_size"].is_null(),
+        "{suffix}"
+      );
+    }
+    for key in ["router", "dense_ffn", "moe_shared", "moe_routed"] {
+      let mut broken = g.clone();
+      // Isolate the shape comparison from the separate active-count consistency check.
+      broken["summary"]["active_param_count_excl_embedding"] = Value::Null;
+      broken["summary"]["active_param_count_incl_embedding"] = Value::Null;
+      let counts = &mut broken["summary"]["param_breakdown"];
+      counts["other"] = counts[key].take();
+      counts[key] = json!(0);
+      let bad = export_evidence(&[broken]).unwrap();
+      assert!(
+        bad["components"][0]["architecture"]["shared_intermediate_size"].is_null(),
+        "{key}"
+      );
+    }
+  }
+}
+
+#[cfg(feature = "pyo3")]
+#[test]
 fn granite_expert_geometry_survives_disabled_routing() {
   let cfg = json!({
     "model_type":"granitemoehybrid","hidden_size":32,"vocab_size":128,

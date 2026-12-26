@@ -572,6 +572,12 @@ def add_synthetic_coverage(report, components):
     selectors.update({f"{f}/layer_types": 1 for f in encoders})
     for f in (*encoders, "gpt2", "gpt_neo", "opt", "bart", "t5"):
       gaps[f"{f}/rope_theta"] = {"missing_declaration": {"bart": 2, "t5": 2, "opt": 3}.get(f, 1)}
+  else:
+    gaps["granitemoehybrid/moe_intermediate_size"] = {"zero_inventory": 1}
+    gaps["granitemoehybrid/rope_theta"] = {"uncompared_declaration": 2}
+    for field in ("moe_intermediate_size", "num_shared_experts", "shared_intermediate_size"):
+      gaps[f"nemotron_h/{field}"] = {"zero_inventory": 1}
+    gaps["nemotron_h/rope_theta"] = {"missing_declaration": 1}
   for family, count in recurrent.items():
     for field in _INACTIVE_EXPERT_FIELDS:
       gaps[f"{family}/{field}"] = {"zero_inventory": count}
@@ -630,6 +636,7 @@ def add_synthetic_coverage(report, components):
     "gap_counts": {
       "missing_declaration": sum(v.get("missing_declaration", 0) for v in gaps.values()),
       "zero_inventory": sum(v.get("zero_inventory", 0) for v in gaps.values()),
+      **({"uncompared_declaration": 2} if components == 54 else {}),
       "derived": n + sum(derived.values()),
       "graph": sum(selectors.values()),
     },
@@ -744,10 +751,10 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
       "missing_router.unknown": 4,
     },
     "semantic_counts": {
-      "unchanged.match": 221,
-      "changed.mismatch": 221,
-      "absent.unknown": 221,
-      "conflicting.conflict": 46,
+      "unchanged.match": 219,
+      "changed.mismatch": 219,
+      "absent.unknown": 219,
+      "conflicting.conflict": 44,
       "reordered.mismatch": 8,
     },
     "issues": [],
@@ -757,14 +764,35 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
   shared = {"unchanged.match": 2, "changed.mismatch": 2, "absent.unknown": 2}
   report["by_family_field"]["granitemoehybrid/shared_intermediate_size"] = shared
   assert passed(report, expansion=True)
-  displaced = deepcopy(report)
-  for table in (
-    displaced["framework_checks"],
-    displaced["by_family_field"],
-    displaced["coverage"]["gaps_by_family_field"],
+  # One dense and one routed Nemotron-H can contribute to the same field.
+  mixed = deepcopy(report)
+  source = "synthetic/activation"
+  target = "nemotron_h/num_shared_experts"
+  for table, key in (
+    (mixed["coverage"]["gaps_by_family_field"], "derived"),
+    (mixed["by_family_field"], "unchanged.undeclared"),
+    *((mixed["framework_checks"], case) for case in shared),
   ):
-    table["other/activation"] = table.pop("lfm2/activation")
-  assert not passed(displaced, expansion=True)
+    table[source][key] -= 1
+    table[target][key] = table[target].get(key, 0) + 1
+  assert passed(mixed, expansion=True)
+  mixed["framework_checks"][target]["unchanged.match"] = 0
+  assert not passed(mixed, expansion=True)
+  for key in (
+    "lfm2/activation",
+    "granitemoehybrid/moe_intermediate_size",
+    "granitemoehybrid/rope_theta",
+    "nemotron_h/shared_intermediate_size",
+    "nemotron_h/rope_theta",
+  ):
+    displaced = deepcopy(report)
+    for table in (
+      displaced["framework_checks"],
+      displaced["by_family_field"],
+      displaced["coverage"]["gaps_by_family_field"],
+    ):
+      table["other/" + key.partition("/")[2]] = table.pop(key)
+    assert not passed(displaced, expansion=True)
   for key in ("falcon_mamba/head_dim", "mamba/rope_theta", "mamba/num_experts"):
     checks = report["framework_checks"][key]
     for case in checks:
@@ -1069,16 +1097,41 @@ def test_gap_reconciliation_rejects_displaced_counts():
 
 def test_inapplicability_needs_independent_counts(tmp_path, monkeypatch):
   import evidence_mutations as mutations
+  import transformers
 
-  raw = {"model_type": "granitemoehybrid", "num_local_experts": 0, "num_experts_per_tok": 0}
+  raw = {
+    "model_type": "granitemoehybrid",
+    "num_local_experts": 0,
+    "num_experts_per_tok": 0,
+    "num_hidden_layers": 1,
+    "hidden_size": 64,
+    "mamba_n_heads": 4,
+    "shared_intermediate_size": 24,
+  }
   monkeypatch.setattr(mutations, "SOURCES", ["micro"])
   monkeypatch.setattr(mutations, "load_pins", lambda **kwargs: [])
   monkeypatch.setattr(mutations, "public_config", lambda name: raw)
-  counts = {"router": 0, "moe_routed": 0}
+  counts = {"router": 0, "moe_routed": 0, "moe_shared": 3 * 64 * 24, "dense_ffn": 0}
   source = {"kind": "framework_model"}
   doc = {
-    "components": [{"id": "text", "architecture": {}, "parameters": {"breakdown": counts}}],
-    "evidence": {"/components/0/parameters": {"state": "known", "sources": [source]}},
+    "components": [
+      {
+        "id": "text",
+        "model_type": "granitemoehybrid",
+        "architecture": {
+          "hidden_size": 64,
+          "num_hidden_layers": 1,
+          "intermediate_size": 24,
+          "shared_intermediate_size": 24,
+        },
+        "parameters": {"breakdown": counts},
+      }
+    ],
+    "provenance": {"transformers_version": transformers.__version__},
+    "evidence": {
+      "/components/0/parameters": {"state": "known", "sources": [source]},
+      "/components/0/architecture": {"state": "known", "sources": [{"kind": "config"}]},
+    },
   }
 
   def score():
@@ -1087,11 +1140,21 @@ def test_inapplicability_needs_independent_counts(tmp_path, monkeypatch):
 
   baseline = score()
   assert not baseline["issues"] and baseline["counts"]["unchanged.not_applicable"] == 2
+  assert (
+    baseline["framework_checks"]["granitemoehybrid/moe_intermediate_size"][
+      "unchanged.not_applicable"
+    ]
+    == 1
+  )
   source["kind"] = "config"
   assert len(score()["issues"]) == 2
   source["kind"] = "framework_model"
   counts["router"] = False
-  assert len(score()["issues"]) == 2
+  assert {issue[2] for issue in score()["issues"]} == {
+    "num_experts",
+    "num_experts_per_tok",
+    "moe_intermediate_size",
+  }
 
 
 def test_uncompared_keys_preserve_zero_and_component_scope(tmp_path, monkeypatch):

@@ -389,7 +389,7 @@ report leaves the comparison unknown. Settings describe configuration.
 Which frequencies contribute to a forward must be tested separately,
 as in the [Phi MoE boundary check](../calibration/verification.md#t314-results).
 
-For the [supplemental field audit](../calibration/verification.md#t478-results),
+For the [supplemental field audit](../calibration/verification.md#t479-results),
 call `compare_framework_fields(model, doc, component)` from the same module.
 Build an independent, full-depth Transformers meta backbone from the paired
 original config in the recorded Transformers version. Pass both towers for
@@ -858,6 +858,38 @@ blocks leaves both router dimensions null. The comparator reports
 router and routed parameter counts. Positive counts contradict it.
 The framework's default bank dimensions alone cannot establish routing.
 
+### Hybrid expert inventories
+
+The [hybrid checks](../calibration/verification.md#t479-results) use
+`compare_framework_fields` with the full official meta backbone.
+They verify layer ownership, distinct parameters, projection shapes and
+the four counts `dense_ffn`, `router`, `moe_routed` and `moe_shared`.
+Missing counts or counts without framework evidence leave a matching
+field unknown. Incorrect or conflicting counts prevent confirmation.
+
+* Granite MoE Hybrid runs a shared MLP in every block. With routing
+  disabled the bank width and router dimensions are inapplicable.
+  The shared width and one shared branch still need positive evidence.
+* Nemotron-H selects one mixer per layer. A dense MLP contributes two
+  projections. An MoE layer uses an ungated expert bank, one shared
+  MLP and a router. The configuration keys `moe_intermediate_size`
+  and `moe_shared_expert_intermediate_size` supply the two widths only
+  when a routed layer is selected. The shared count describes the
+  physical MLP observed in the framework. The two optional latent
+  projections count as dense FFN parameters because every token uses
+  them. Only the routed bank receives a top-k discount.
+
+The native exporter withholds Nemotron-H projection dimensions if
+the gate, paired projections, optional biases, layer expansion or
+parameter counts disagree. Re-trace older routed graphs to correct
+the parameter breakdown. An omitted dimension remains unknown.
+
+For Granite with RoPE disabled and for Nemotron-H, the full-layer
+check can confirm a null `rope_theta` as inapplicable when attention
+is present and the combined attention and state inventory agrees.
+An old report containing a dormant base fails this comparison.
+Re-trace the original configuration to clear the unused value.
+
 Hybrid schedules are compared in original layer order. Bamba uses
 `attn_layer_indices`, LFM2 uses `full_attn_idxs` and Qwen3-Next uses
 `full_attention_interval`. Index lists are zero-based. An interval selects
@@ -1195,7 +1227,9 @@ in the denominator. For anonymous configs use the normalized digest.
 
 A component's optional `parameters.buffers.router_bias_elements` counts observed
 `model.layers.<index>.mlp.gate.e_score_correction_bias` buffers with one element
-per expert. The exporter expands representative layers and bounds the count by
+per expert. For Nemotron-H the path uses `mixer.gate` and requires a
+buffer on every routed representative. The exporter expands representative
+layers and bounds the count by
 persistent elements. Missing evidence leaves this field absent. Other buffers
 cannot be substituted for the identified routing corrections.
 

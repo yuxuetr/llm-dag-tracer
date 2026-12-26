@@ -295,7 +295,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t478-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t479-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -305,9 +305,9 @@ models. The six remaining verified models use recurrent stacks without
 SDPA. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 [separate source comparisons](calibration/verification.md#t440-results). The
-[field checks](calibration/verification.md#t478-results)
-cover 17 fields across 98 components. Of 1,666 positions, 1,221 match,
-408 are independently inactive and 37 remain unscored. The 97.78%
+[field checks](calibration/verification.md#t479-results)
+cover 17 fields across 98 components. Of 1,666 positions, 1,219 match,
+415 are independently inactive and 32 remain unscored. The 98.08%
 coverage includes both matches and verified inapplicable fields.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
@@ -315,6 +315,12 @@ positions also use SDPA. The [checkpoint comparisons](calibration/verification.m
 match 62 of the 69 public passes against archived inventories. Three have
 conflicting index sizes and one has a storage dtype mismatch. Three lack
 an archive at the original revision.
+
+**Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
+to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).
+Earlier Granite reports can retain an unused rotary base. Earlier
+Nemotron-H graphs can assign the router and latent projections to
+attention. The v1 schema is unchanged.
 
 **Re-trace earlier Qwen4 MoE text decode graphs** if the grouped index
 keys or unfinished group are missing. See the [migration notes](docs/model-evidence-v1.md#migrating-older-graphs)

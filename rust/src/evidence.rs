@@ -217,6 +217,7 @@ fn measurements(raw: &Value, keys: &[&str], path: &str, evidence: &mut Value) ->
 fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[Option<i64>; 3]> {
   let family = ir.model.model_type.as_str();
   let (block, router, shared) = match family {
+    "nemotron_h" => return nemotron_h_geometry(ir, raw),
     "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "dots1" => {
       ("mlp", "gate.weight", Some("shared_experts"))
     }
@@ -351,16 +352,157 @@ fn expert_geometry((ir, raw): (&GraphIr, &Value)) -> Option<[Option<i64>; 3]> {
   Some([(experts > 0).then_some(width), Some(size), Some(count)])
 }
 
+// Nemotron-H runs one ungated mixer per block. Latent maps surround the routed
+// bank and run once per token, so they count toward dense FFN parameters.
+fn nemotron_h_geometry(ir: &GraphIr, raw: &Value) -> Option<[Option<i64>; 3]> {
+  let h = i64::try_from(ir.model.hidden_size?).ok()?;
+  let n = i64::try_from(ir.model.num_experts?).ok()?;
+  let top = i64::try_from(ir.model.num_experts_per_tok?).ok()?;
+  let kinds = &ir.model.layer_types;
+  if h <= 0
+    || !(1..=n).contains(&top)
+    || kinds.len() != ir.model.num_hidden_layers?
+    || kinds.len() != ir.layer_folding.original_num_layers
+  {
+    return None;
+  }
+  let mut blocks = BTreeMap::<usize, BTreeMap<&str, &[i64]>>::new();
+  for w in ir
+    .weights
+    .iter()
+    .filter(|w| w.kind == crate::WeightKind::Param)
+  {
+    if let Some((i, name)) = w
+      .fqn
+      .strip_prefix("model.layers.")
+      .and_then(|s| s.split_once(".mixer."))
+      && blocks
+        .entry(i.parse().ok()?)
+        .or_default()
+        .insert(name, &w.shape)
+        .is_some()
+    {
+      return None;
+    }
+  }
+  let mut layout = None;
+  let mut bias = None;
+  let mut totals = [0_i64; 4];
+  for layer in &ir.layer_folding.mappings {
+    let (kind, suffix) = layer.archetype.split_once('|')?;
+    if layer
+      .original_layer_indices
+      .iter()
+      .any(|&i| kinds.get(i).map(String::as_str) != Some(kind))
+      || suffix != if kind == "moe" { "moe" } else { "dense" }
+    {
+      return None;
+    }
+    let mut weights = blocks.remove(&layer.traced_layer_idx)?;
+    if matches!(kind, "full_attention" | "linear_attention") {
+      if weights.keys().any(|k| {
+        k.starts_with("experts.") || k.starts_with("shared_experts.") || k.starts_with("gate.")
+      }) {
+        return None;
+      }
+      continue;
+    }
+    let biased = weights.keys().any(|k| k.ends_with(".bias"));
+    if bias.replace(biased).is_some_and(|old| old != biased) {
+      return None;
+    }
+    let pair = |weights: &mut BTreeMap<&str, &[i64]>, up: &str, down: &str, size: i64| {
+      if size <= 0
+        || weights.remove(format!("{up}.weight").as_str())? != [size, h]
+        || weights.remove(format!("{down}.weight").as_str())? != [h, size]
+        || (biased
+          && (weights.remove(format!("{up}.bias").as_str())? != [size]
+            || weights.remove(format!("{down}.bias").as_str())? != [h]))
+      {
+        return None;
+      }
+      let extra = if biased { h.checked_add(size)? } else { 0 };
+      h.checked_mul(size)?.checked_mul(2)?.checked_add(extra)
+    };
+    let elements = match kind {
+      "mlp" => {
+        let size = i64::try_from(ir.model.intermediate_size?).ok()?;
+        [pair(&mut weights, "up_proj", "down_proj", size)?, 0, 0, 0]
+      }
+      "moe" => {
+        let &[count, inner, width] = weights.remove("experts.down_proj")? else {
+          return None;
+        };
+        let &[_, size] = *weights.get("shared_experts.down_proj.weight")? else {
+          return None;
+        };
+        let latent = weights.contains_key("fc1_latent_proj.weight");
+        let current = (width, size, inner, latent);
+        if count != n
+          || width <= 0
+          || inner <= 0
+          || (!latent && inner != h)
+          || weights.remove("experts.up_proj")? != [n, width, inner]
+          || weights.remove("gate.weight")? != [n, h]
+          || layout.replace(current).is_some_and(|old| old != current)
+        {
+          return None;
+        }
+        let dense = if latent {
+          pair(&mut weights, "fc1_latent_proj", "fc2_latent_proj", inner)?
+        } else {
+          0
+        };
+        let shared = pair(
+          &mut weights,
+          "shared_experts.up_proj",
+          "shared_experts.down_proj",
+          size,
+        )?;
+        let routed = n.checked_mul(inner)?.checked_mul(width)?.checked_mul(2)?;
+        [dense, shared, routed, n.checked_mul(h)?]
+      }
+      _ => return None,
+    };
+    if !weights.is_empty() {
+      return None;
+    }
+    let repeats = i64::try_from(layer.repeat_count).ok()?;
+    for (total, count) in totals.iter_mut().zip(elements) {
+      *total = total.checked_add(count.checked_mul(repeats)?)?;
+    }
+  }
+  let counts = &raw["summary"]["param_breakdown"];
+  for (role, total) in ["dense_ffn", "moe_shared", "moe_routed", "router"]
+    .into_iter()
+    .zip(totals)
+  {
+    if counts[role].as_i64()? != total {
+      return None;
+    }
+  }
+  let (width, size, _, _) = layout?;
+  blocks
+    .is_empty()
+    .then_some([Some(width), Some(size), Some(1)])
+}
+
 fn router_bias_elements(ir: &GraphIr) -> Result<Option<u64>, TracerError> {
   let Some(experts) = ir.model.num_experts.filter(|n| *n > 0) else {
     return Ok(None);
   };
   let mut indices = BTreeSet::new();
+  let nemotron = ir.model.model_type == "nemotron_h";
+  let suffix = if nemotron {
+    ".mixer.gate.e_score_correction_bias"
+  } else {
+    ".mlp.gate.e_score_correction_bias"
+  };
   for w in &ir.weights {
     let Some(index) = w
       .fqn
       .strip_prefix("model.layers.")
-      .and_then(|name| name.strip_suffix(".mlp.gate.e_score_correction_bias"))
+      .and_then(|name| name.strip_suffix(suffix))
       .and_then(|i| i.parse::<usize>().ok())
     else {
       continue;
@@ -378,6 +520,18 @@ fn router_bias_elements(ir: &GraphIr) -> Result<Option<u64>, TracerError> {
   }
   if indices.is_empty() {
     return Ok(None);
+  }
+  if nemotron {
+    let expected: BTreeSet<_> = ir
+      .layer_folding
+      .mappings
+      .iter()
+      .filter(|m| m.archetype == "moe|moe")
+      .map(|m| m.traced_layer_idx)
+      .collect();
+    if indices != expected {
+      return Ok(None);
+    }
   }
   let layers = if ir.layer_folding.folded {
     let mut depth = 0;

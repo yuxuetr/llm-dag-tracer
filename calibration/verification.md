@@ -11038,3 +11038,177 @@ passed 599 tests with one reviewed warning. After the OLMo 3 change,
 both gates on verify, generative cohort and semantics passed 625 tests
 without warnings. Ruff check and format and both full Pyright runs
 passed. The last full-suite run was at T477.
+
+### T479 design
+
+At `8018913` the last Granite Hybrid block's `has_experts` switch
+can be inverted on both 40-layer pins without losing the shared
+expert match. Changing Nano's last block to MoE yields no framework
+comparison. Both installations also put a 4 × 64 Nemotron-H gate
+and two 64 ↔ 16 latent maps into attention and accept an unused
+`rope_theta=88888` on Nano. A gate changes the router inventory by
+256 and the latent maps contribute 2,048 always-active FFN elements.
+
+1. Count the gate and the two optional dense projections by their
+   Nemotron-H owner. Keep only the expert banks in the top-k discount.
+   Exercise folding, bias, latent width and a neighboring mixer.
+2. Compare every original block, its selector, projection axes, optional
+   biases and unique ownership. Require exact dense, routed, shared and
+   router counts with framework evidence. Test Granite Micro and Tiny,
+   Nano and a synthetic mix of Mamba, attention, MLP and MoE. Missing
+   active dimensions stay unknown. No new portable fields are required.
+3. Check Nano's non-rotary attention separately against the full set of
+   Q/K/V and output projections and the attention and state total.
+   Preserve unknowns without a supporting owner. Verify the behavior on
+   a small CPU attention block and reject contradictory evidence.
+4. Run the T466 field commands in both T470 installations. Protect the
+   four inactive expert positions and the Nano base with changed and
+   omitted inputs. Test inventory conflicts, unchanged aggregate counts
+   with displaced fields and source compatibility. Keep the real cohort
+   separate from synthetic routed Nemotron-H tests.
+
+#### T479 Granite position control
+
+The T478 Micro and Tiny inputs both explicitly select `nope`, yet
+the two old reports count a dormant `rope_theta=10000` as matching.
+On both original stacks the effective rotary object is absent. Verify
+the selector and actual sequence owners with the same inventory used
+for Nano. Add an enabled Granite rotary control. These two positions
+should move from raw matches to verified inapplicable, retaining both
+observations in the denominator. Require two separate missing-evidence
+and injected-value rejections before accepting the changed baseline.
+Compare both versions of the two reports and recheck both modes.
+
+#### T479 routed export control
+
+On both builds the folded five-layer `M-*EE` control exposes the
+corrected counts, but its native export omits all three projection
+fields. The fused gate/up assumption does not hold here. Use the
+existing v1 projection fields for the two ungated banks and the one
+observed shared MLP. Check original layer ownership, the optional
+two latent maps, biases, router, dense and expert totals with checked
+arithmetic. Count the correction buffer outside parameters. Withhold
+dimensions when any projection or required bucket is missing or wrong.
+Exercise both the direct and latent paths, validate old and new outputs,
+and require Python to corroborate all five expert fields.
+
+### T479 results
+
+Using both T470 installations, run the [T466 field checks](#t466-results)
+on the new offline captures. All counts below are per installation.
+The three public controls are Granite 4.0 H Micro and Tiny (40 layers
+each) and NVIDIA Nemotron Nano 9B v2 (56 layers). No remote code or
+checkpoint weights were loaded.
+
+| Public control | Dense FFN | Router | Routed | Shared |
+| --- | ---: | ---: | ---: | ---: |
+| Micro | 0 | 0 | 0 | 2,013,265,920 |
+| Tiny | 0 | 3,932,160 | 6,039,797,760 | 188,743,680 |
+| Nano | 3,512,320,000 | 0 | 0 | 0 |
+
+Micro's fused shared MLP remains active when its router is off.
+Tiny has 64 experts, selects six and uses widths 512 and 1,024 for
+the routed and shared branches. Nano has 25 dense MLPs, 27 Mamba
+blocks and four attention blocks. Its unused expert defaults do not
+create a bank. A three-token CPU attention check with nonconsecutive
+positions reproduced Nano's unrotated attention on the small control.
+
+Change each selector, owner, switch and top-k independently, restoring
+the original module after each trial. Transpose each indicated matrix
+without changing its element count. All 568 changes failed at the
+edited layer.
+
+| Edit | Cases |
+| --- | ---: |
+| Block type | 136 |
+| Attention or Mamba owner index | 111 |
+| Granite expert switch | 80 |
+| Granite shared input axes | 80 |
+| Nano block index | 56 |
+| Tiny top-k and routed down axes | 40 each |
+| Nano dense input axes | 25 |
+
+For each pin, remove, increment, mark conflicting or replace the
+framework source with a configuration source for each of the four FFN
+roles and the sequence total. All 15 edits per category produced
+unknown, mismatch, conflict and unknown respectively. Expert and position
+comparisons stayed independent. The two Granite NoPE bases moved from
+raw matches to verified inapplicable. Micro's routed width, Nano's three
+expert fields and Nano's rotary base are newly covered. All 18 decrements
+of the six new groups' pass, mutation and omission counters were rejected.
+The tests also mix active and inactive observations for one family and
+field without allowing one to replace the other.
+
+| Outcome across 98 components | T478 | T479 |
+| --- | ---: | ---: |
+| Declaration matches | 1,063 | 1,061 |
+| Supplemental matches | 158 | 158 |
+| Verified inapplicable | 408 | 415 |
+| Unscored | 37 | 32 |
+| Covered out of 1,666 | 1,629 | 1,634 |
+
+Coverage reached 98.08%. The remaining 32 positions comprise 25 expert
+fields in five text encoders and seven context limits. The two field
+scorecards were identical across installations. All 32 reference reports
+and 67 public passes were byte-identical to T478. Only the Granite bases
+and their evidence changed. Both versions passed native validation and
+the standalone decode reader returned identical results. The full
+framework comparator rejected the stale values. Both public batches
+exited 1 as expected, with 15/19 and 54/56 passes, 468 rejected cache edits
+and the same [six unresolved releases](#t459-results). Llama access remains
+a separate exclusion. Re-exporting all 69 passing graph pairs with the
+updated Rust binary reproduced their new reports byte for byte.
+
+#### Routed Nemotron-H synthetic controls
+
+Use the [native evidence test](../rust/tests/evidence.rs) configuration
+`M-*EE` with two groups, top one group, four experts, top two experts
+and widths 64, 48, 32 and 24 for hidden, dense, routed and shared.
+Cross fold on/off, MLP bias on/off and latent width absent/16. Export
+prefill length 8 and decode with cache length 13 together for each case.
+Check the original causal model's parameter identities, buffer inventory,
+active counts, both graphs and the independent framework fields. All
+eight pairs passed. The two biased folded reports previously lacked
+the three projection fields. Older reports still validate and return
+unknown for those fields. The updated exports report all five expert
+fields and eight correction buffer elements.
+
+| Latent width | MLP bias | Unique parameters, folded and full |
+| --- | --- | ---: |
+| Absent | Off | 241,816 |
+| Absent | On | 242,104 |
+| 16 | Off | 221,336 |
+| 16 | On | 221,784 |
+
+For a separate FP32 CPU test, take a single `E` block in eager mode.
+For each bias and latent setting, initialize the model with seed 479,
+fill parameters uniformly in [-0.1, 0.1] and use router corrections
+[0.03, -0.01, 0.02, 0.01]. Draw a normal input of shape [2, 3, 64].
+Select the group by its sum of corrected sigmoid scores and normalize
+the two original scores in that group. Evaluate each selected expert
+separately with squared ReLU, including any latent projections around
+the bank. Add the shared MLP. Both groups won at least one token per
+case. The maximum absolute error was below 3.73e-8. These controls
+do not increase the public cohort.
+
+On the unfolded latent, biased graph, transpose the last two axes of
+each dense, latent, gate, shared and bank matrix in turn. Each of the
+16 native exports withheld the dimensions. Hiding just the final
+router correction buffer withheld its aggregate. A separate non-Nemotron
+mixer with the same three projection names retained all 96 elements in
+the original attention bucket.
+
+Both Rust CLI builds passed 93 tests each. The standalone no-default
+build passed 27 evidence tests and two reader tests. Both Clippy
+configurations passed with warnings denied. Both final Python warning
+gates on the verifier, generative cohort, meta loader and schema passed
+608 cases with one reviewed warning. Ruff check and format, Rust format
+and both Pyright runs passed.
+
+The first full run exposed an old Granite router-only fixture without
+the original environment or shared FFN inventory. Replacing the fixture
+with a one-block reference kept the original negative controls. The
+full reruns passed 1,726 tests with 19 reviewed warnings each. Their
+grouped warning messages matched T477 after sorting tensor names.
+The final 608-case runs above include the subsequent routed export,
+ownership and mixed active/inactive scorecard checks in Python.

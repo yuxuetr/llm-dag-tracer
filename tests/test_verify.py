@@ -5036,3 +5036,235 @@ def test_omni_image_rejects_unrelated_features(monkeypatch, change):
   monkeypatch.setattr(Qwen2_5OmniThinkerModel, name, replace)
   with pytest.raises(ValueError, match="image source"):
     verify.qwen_vl_forward(public_config("qwen2-5-omni-7b"), height=112, width=112)
+
+
+@pytest.mark.parametrize("family", ["granitemoehybrid", "nemotron_h"])
+@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize("latent", [None, 16])
+def test_hybrid_expert_inventory(family, routed, latent):
+  import torch
+  import transformers as tf
+  from evidence_mutations import measure_framework
+  from generative_cohort import check_inventory
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+  from llm_dag_tracer.tracer import _compute_active_param_counts
+
+  granite = family == "granitemoehybrid"
+  bias = latent is not None
+  raw = {
+    "model_type": family,
+    "hidden_size": 64,
+    "intermediate_size": 48,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 128,
+  }
+  if granite:
+    raw.update(
+      num_hidden_layers=4,
+      layer_types=["mamba", "attention"] * 2,
+      mamba_n_heads=4,
+      shared_intermediate_size=24,
+      num_local_experts=4 if routed else 0,
+      num_experts_per_tok=2 if routed else 0,
+      position_embedding_type="rope" if bias else "nope",
+      rope_theta=88888,
+      attention_bias=bias,
+    )
+  else:
+    raw.update(
+      hybrid_override_pattern="M-*" + ("EE" if routed else "--"),
+      head_dim=16,
+      mamba_num_heads=8,
+      mamba_head_dim=16,
+      n_routed_experts=4,
+      num_experts_per_tok=2,
+      moe_intermediate_size=32,
+      moe_shared_expert_intermediate_size=24,
+      moe_latent_size=latent,
+      mlp_bias=bias,
+    )
+  cfg = tf.AutoConfig.for_model(**raw)
+  with torch.device("meta"):
+    causal = tf.AutoModelForCausalLM.from_config(cfg)
+    model = causal.base_model
+  prepared = prepare_meta_model(raw, fold_layers=not bias)
+  assert prepared.param_breakdown is not None
+  if granite:
+    assert (model.rotary_emb is not None) == bias
+    assert prepared.metadata.rope_theta == (88888 if bias else None)
+  counts = prepared.param_breakdown.model_dump()
+  assert prepared.param_breakdown.total() == prepared.full_param_count
+  if granite:
+    assert counts["dense_ffn"] == 0
+    assert counts["moe_shared"] == 4 * 3 * 64 * 24
+    assert counts["moe_routed"] == (4 * 3 * 64 * 48 * 4 if routed else 0)
+    assert counts["router"] == (4 * 4 * 64 if routed else 0)
+  else:
+    dense = (1 if routed else 3) * (2 * 64 * 48 + bias * (64 + 48))
+    if routed and latent:
+      dense += 2 * (2 * 64 * latent + bias * (64 + latent))
+    assert counts["router"] == (2 * 4 * 64 if routed else 0)
+    assert counts["dense_ffn"] == dense
+    assert counts["moe_shared"] == (2 * (2 * 64 * 24 + bias * (64 + 24)) if routed else 0)
+    assert counts["moe_routed"] == (2 * 2 * (latent or 64) * 32 * 4 if routed else 0)
+  active = prepared.full_param_count - counts["moe_routed"] // 2
+  assert _compute_active_param_counts(
+    prepared.full_param_count,
+    prepared.param_breakdown,
+    prepared.metadata.num_experts,
+    prepared.metadata.num_experts_per_tok,
+  ) == (active - counts["embedding"], active)
+  arch = {"hidden_size": 64, "intermediate_size": 24 if granite and not routed else 48}
+  if granite or routed:
+    arch.update(num_shared_experts=1, shared_intermediate_size=24)
+  if routed:
+    arch.update(num_experts=4, num_experts_per_tok=2, moe_intermediate_size=48 if granite else 32)
+  doc = {
+    "components": [
+      {
+        "id": "text",
+        "model_type": family,
+        "architecture": arch,
+        "parameters": {"breakdown": counts},
+      }
+    ],
+    "provenance": {"transformers_version": tf.__version__},
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "framework_model"}]}},
+  }
+  assert prepared.buffers is not None
+  item = doc["components"][0]
+  item["resolved_class"] = type(causal).__name__
+  item["parameters"].update(
+    unique=prepared.full_param_count,
+    buffers=prepared.buffers.model_dump(),
+    tie_word_embeddings=cfg.tie_word_embeddings,
+    active_incl_embedding=active,
+    active_excl_embedding=active - counts["embedding"],
+  )
+  check_inventory(causal, item)
+
+  def check():
+    return {r["field"]: r["status"] for r in verify.compare_framework_fields(model, doc, "text")}
+
+  fields: list[str] = list(verify._INACTIVE_EXPERT_FIELDS)
+  if not granite or not bias:
+    fields.append("rope_theta")
+  baseline = {k: "match" if k in arch else "not_applicable" for k in fields}
+  assert check() == baseline
+  if granite:
+    raw_base = {r["field"]: r for r in verify.compare_config(raw, doc, "text")}["rope_theta"]
+    assert raw_base["expected"] == (88888 if bias else None)
+  if routed and not granite:
+    declared = {r["field"]: r for r in verify.compare_config(raw, doc, "text")}
+    for key, path in (
+      ("moe_intermediate_size", "/moe_intermediate_size"),
+      ("shared_intermediate_size", "/moe_shared_expert_intermediate_size"),
+    ):
+      assert declared[key]["status"] == "match"
+      assert declared[key]["source"] == path
+    # Only the effective bank can impose grouping constraints, never a dense schedule.
+    for override in (
+      {"n_group": 4},
+      {"n_group": 2, "topk_group": 3},
+      {"n_group": 2, "num_experts_per_tok": 3},
+      {"moe_latent_size": 0},
+    ):
+      with pytest.raises(ValueError, match="group|moe_latent_size"):
+        prepare_meta_model({**raw, **override})
+  assert set(measure_framework(raw, doc, 0, fields)) == {
+    (field, case, status)
+    for field in fields
+    for case, status in (
+      ("unchanged", baseline[field]),
+      ("changed", "mismatch"),
+      ("absent", "unknown"),
+    )
+  }
+  for role in ("dense_ffn", "moe_shared", "router", "moe_routed", "attention_or_ssm"):
+    if role == "attention_or_ssm" and granite and bias:
+      continue
+    affected = ["rope_theta"] if role == "attention_or_ssm" else verify._INACTIVE_EXPERT_FIELDS
+    pointer = "/components/0/parameters/breakdown/" + role
+    value = counts.pop(role)
+    assert check() == {**baseline, **dict.fromkeys(affected, "unknown")}
+    counts[role] = value + 1
+    assert check() == {**baseline, **dict.fromkeys(affected, "mismatch")}
+    counts[role] = value
+    doc["evidence"][pointer] = {"state": "conflict"}
+    assert check() == {**baseline, **dict.fromkeys(affected, "conflict")}
+    del doc["evidence"][pointer]
+  last = model.layers[-1]
+  if granite:
+    if not bias:
+      model.rotary_emb = torch.nn.Identity()
+      with pytest.raises(ValueError, match="rotary"):
+        check()
+      model.rotary_emb = None
+    last.has_experts = not routed
+    with pytest.raises(ValueError, match="layer 3"):
+      check()
+    last.has_experts = routed
+    last.shared_mlp.input_linear = model.layers[0].shared_mlp.input_linear
+  else:
+    last.block_type = "mlp" if routed else "moe"
+    with pytest.raises(ValueError, match="layer 4"):
+      check()
+    last.block_type = cfg.layer_types[-1]
+    if routed:
+      last.mixer.gate.e_score_correction_bias = torch.empty(3, device="meta")
+      with pytest.raises(ValueError, match="layer 4"):
+        check()
+      last.mixer.gate.e_score_correction_bias = torch.empty(4, device="meta")
+      last.mixer.gate.top_k = 1
+      with pytest.raises(ValueError, match="layer 4"):
+        check()
+      last.mixer.gate.top_k = 2
+      last.mixer.experts.up_proj = torch.nn.Parameter(last.mixer.experts.up_proj.transpose(1, 2))
+    else:
+      last.mixer.up_proj = model.layers[1].mixer.up_proj
+  with pytest.raises(ValueError, match="layer"):
+    check()
+
+
+def test_nemotron_h_ignores_unused_rotary_settings():
+  import torch
+  from transformers import NemotronHConfig, NemotronHModel
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = {
+    "model_type": "nemotron_h",
+    "hybrid_override_pattern": "*-",
+    "hidden_size": 32,
+    "head_dim": 8,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "intermediate_size": 48,
+    "vocab_size": 64,
+    "rope_theta": 88888,
+  }
+  cfg = NemotronHConfig.from_dict(raw.copy())
+  cfg._attn_implementation = "eager"
+  attention = NemotronHModel(cfg).eval().get_submodule("layers.0.mixer")
+  x = torch.randn(1, 3, 32)
+  mask = torch.full((3, 3), -torch.inf).triu(1)[None, None]
+  with torch.no_grad():
+    q, k, v = [
+      attention.get_submodule(p)(x).view(1, 3, -1, 8).transpose(1, 2)
+      for p in ("q_proj", "k_proj", "v_proj")
+    ]
+    ref = torch.nn.functional.scaled_dot_product_attention(
+      q, k.repeat_interleave(2, dim=1), v.repeat_interleave(2, dim=1), attn_mask=mask
+    )
+    actual, _ = attention(x, attention_mask=mask, position_ids=torch.tensor([[0, 3, 11]]))
+    expected = attention.get_submodule("o_proj")(ref.transpose(1, 2).reshape(1, 3, 32))
+    torch.testing.assert_close(actual, expected)
+  meta = prepare_meta_model(raw).metadata
+  assert meta.rope_theta is None and "rope_theta" not in meta.config_sources
+  doc = {
+    "components": [{"id": "text", "architecture": {"rope_theta": 88888}}],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "config"}]}},
+  }
+  assert fields((raw, doc))["rope_theta"]["status"] == "unknown"

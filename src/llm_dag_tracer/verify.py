@@ -383,6 +383,9 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   if dense_granite:
     declarations["intermediate_size"] = ("channels", "shared_intermediate_size")
     declarations["shared_intermediate_size"] = ("channels", "shared_intermediate_size")
+  elif family == "nemotron_h" and schedule and "moe" in schedule:
+    declarations["moe_intermediate_size"] = ("channels", "moe_intermediate_size")
+    declarations["shared_intermediate_size"] = ("channels", "moe_shared_expert_intermediate_size")
   elif family in {"mixtral", "olmoe", "phimoe", "granitemoe", "granitemoehybrid"}:
     declarations["moe_intermediate_size"] = ("channels", "intermediate_size")
     if family == "granitemoehybrid":
@@ -524,7 +527,12 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   if declared != scope.get(key):
     row["declared"] = scope[key]
   rows.append(row)
-  rotary_scope = {} if family in NON_ROTARY_TEXT_FAMILIES or family == "gptj" else scope
+  skip_rotary = (
+    family in NON_ROTARY_TEXT_FAMILIES
+    or family in ("gptj", "nemotron_h")
+    or (family == "granitemoehybrid" and scope.get("position_embedding_type") != "rope")
+  )
+  rotary_scope = {} if skip_rotary else scope
   rows.extend(_rope_rows(doc, rotary_scope, prefix, architecture, path + "/architecture"))
   if component == "text":
     primary = (scope.get("architectures") or [""])[0]
@@ -1415,11 +1423,12 @@ def _gptj_rotary_base(stack, cfg) -> float | None:
   return 10_000.0
 
 
-def _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases=None):
+def _inventory_rows(doc, index, stack, fields, required, kind, reason, aliases=None):
+  """Require a complete inventory before confirming a value or its inapplicability."""
   item = doc["components"][index]
   counts = item.get("parameters", {}).get("breakdown", {})
-  inactive_rows = []
-  status = "not_applicable"
+  rows = []
+  status = "match"
   for key, n in required.items():
     value = counts.get(key)
     evidence = _field_evidence(doc, f"/components/{index}/parameters/breakdown/{key}", value)
@@ -1440,7 +1449,7 @@ def _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases=
     evidence = _field_evidence(doc, f"/components/{index}/parameters/aliases", groups)
     if evidence.get("state") == "conflict":
       status, reason = "conflict", "conflicting_zamba_aliases"
-    elif status == "not_applicable":
+    elif status == "match":
       if aliases and (
         groups is None
         or evidence.get("state") != "known"
@@ -1455,7 +1464,7 @@ def _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases=
       ):
         status, reason = "mismatch", "wrong_zamba_aliases"
   architecture = item.get("architecture", {})
-  for field in inactive:
+  for field, expected in fields.items():
     value = architecture.get(field)
     unit = _DECLARATIONS.get(field, ("channels",))[0]
     if field == "rope_theta":
@@ -1467,12 +1476,17 @@ def _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases=
       field,
       f"/components/{index}/architecture/{field}",
       value,
-      None,
+      expected,
       f"framework_model:{type(stack).__name__}",
       unit,
     )
     if row["status"] not in ("conflict", "unsupported"):
-      if not architecture:
+      if expected is not None:
+        if row["status"] == "not_applicable":
+          row.update(status="mismatch", reason="active_expert_field")
+        elif status != "match" and row["status"] == "match":
+          row.update(status=status, reason=reason)
+      elif not architecture:
         row.update(status="unknown", reason="missing_observation")
       elif value is not None:
         reason_key = "expert" if field in _INACTIVE_EXPERT_FIELDS else "attention"
@@ -1480,9 +1494,234 @@ def _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases=
           reason_key = "dense"
         row.update(status="mismatch", reason=f"unexpected_{reason_key}_field")
       else:
-        row.update(status=status, reason=reason)
-    inactive_rows.append(row)
-  return inactive_rows
+        row.update(status="not_applicable" if status == "match" else status, reason=reason)
+    rows.append(row)
+  return rows
+
+
+def _hybrid_sequence_elements(mixer, cfg, i: int, kind: str) -> int:
+  """Count only attention and state weights. Gated RMSNorm has its own bucket."""
+  h = cfg.hidden_size
+  granite = cfg.model_type == "granitemoehybrid"
+  shapes: dict[str, tuple[int, ...]]
+  if kind == "full_attention":
+    dim = getattr(cfg, "head_dim", h // cfg.num_attention_heads)
+    q, kv = cfg.num_attention_heads * dim, cfg.num_key_value_heads * dim
+    if (
+      type(mixer).__name__ != ("GraniteMoeHybridAttention" if granite else "NemotronHAttention")
+      or not mixer.is_causal
+      or mixer.head_dim != dim
+      or min(q, kv) <= 0
+      or q % kv
+      or mixer.num_key_value_groups != q // kv
+    ):
+      raise ValueError(f"invalid hybrid attention at layer {i}")
+    shapes = {
+      "q_proj.weight": (q, h),
+      "k_proj.weight": (kv, h),
+      "v_proj.weight": (kv, h),
+      "o_proj.weight": (h, q),
+    }
+    if granite and cfg.attention_bias:
+      shapes.update({name.replace("weight", "bias"): (s[0],) for name, s in shapes.items()})
+  else:
+    if type(mixer).__name__ != (
+      "GraniteMoeHybridMambaLayer" if granite else "NemotronHMamba2Mixer"
+    ):
+      raise ValueError(f"invalid hybrid state mixer at layer {i}")
+    (channels, kernel), (heads, dim, _) = _grouped_widths(cfg, mixer, i)
+    width = heads * dim
+    shapes = {
+      "in_proj.weight": (width + channels + heads, h),
+      "conv1d.weight": (channels, 1, kernel),
+      "out_proj.weight": (h, width),
+      "dt_bias": (heads,),
+      "D": (heads,),
+      "A_log": (heads,),
+      "norm.weight": (width,),
+    }
+    proj_bias = cfg.mamba_proj_bias if granite else cfg.use_bias
+    conv_bias = cfg.mamba_conv_bias if granite else cfg.use_conv_bias
+    if proj_bias:
+      shapes.update({"in_proj.bias": (width + channels + heads,), "out_proj.bias": (h,)})
+    if conv_bias:
+      shapes["conv1d.bias"] = (channels,)
+  if (
+    mixer.layer_idx != i
+    or _has_expert_branch(mixer)
+    or {k: tuple(p.shape) for k, p in mixer.named_parameters(remove_duplicate=False)} != shapes
+  ):
+    raise ValueError(f"wrong hybrid sequence projections at layer {i}")
+  return sum(math.prod(shape) for k, shape in shapes.items() if k != "norm.weight")
+
+
+def _hybrid_ffn_shapes(cfg, kind: str) -> dict[str, dict[str, tuple[int, ...]]]:
+  """Expected FFN parameter axes by role, relative to a Granite layer or a Nemotron mixer."""
+  h, n = cfg.hidden_size, cfg.num_local_experts
+  if cfg.model_type == "granitemoehybrid":
+    s, w = cfg.shared_intermediate_size, cfg.intermediate_size
+    shared = {
+      "shared_mlp.input_linear.weight": (2 * s, h),
+      "shared_mlp.output_linear.weight": (h, s),
+    }
+    if not n:
+      return {"moe_shared": shared}
+    return {
+      "moe_shared": shared,
+      "router": {"block_sparse_moe.router.weight": (n, h)},
+      "moe_routed": {
+        "block_sparse_moe.experts.gate_up_proj": (n, 2 * w, h),
+        "block_sparse_moe.experts.down_proj": (n, h, w),
+      },
+    }
+
+  def pair(up, down, width):
+    shapes = {up + ".weight": (width, h), down + ".weight": (h, width)}
+    if cfg.mlp_bias:
+      shapes.update({up + ".bias": (width,), down + ".bias": (h,)})
+    return shapes
+
+  if kind == "mlp":
+    return {"dense_ffn": pair("up_proj", "down_proj", cfg.intermediate_size)}
+  w, latent = cfg.moe_intermediate_size, cfg.moe_latent_size
+  inner = h if latent is None else latent
+  return {
+    "moe_shared": pair(
+      "shared_experts.up_proj", "shared_experts.down_proj", cfg.moe_shared_expert_intermediate_size
+    ),
+    "router": {"gate.weight": (n, h)},
+    "moe_routed": {"experts.up_proj": (n, w, inner), "experts.down_proj": (n, inner, w)},
+    "dense_ffn": {} if latent is None else pair("fc1_latent_proj", "fc2_latent_proj", inner),
+  }
+
+
+def _hybrid_expert_rows(doc, index, stack, cfg):
+  """Granite has an FFN on each layer. Nemotron selects a single mixer per layer."""
+  from torch import nn
+
+  granite = cfg.model_type == "granitemoehybrid"
+  schedule = cfg.layer_types
+  depth = cfg.num_hidden_layers
+  if not schedule or len(schedule) != depth or len(stack.layers) != depth:
+    raise ValueError("incomplete hybrid layer schedule")
+  routed = not granite_routing_disabled(cfg.model_type, vars(cfg)) if granite else "moe" in schedule
+  fields: dict[str, int | None] = dict.fromkeys(_INACTIVE_EXPERT_FIELDS)
+  if routed:
+    n, top = cfg.num_local_experts, cfg.num_experts_per_tok
+    if type(top) is not int or type(n) is not int or not 0 < top <= n:
+      raise ValueError("invalid hybrid router dimensions")
+    fields.update(
+      num_experts=n,
+      num_experts_per_tok=top,
+      moe_intermediate_size=cfg.intermediate_size if granite else cfg.moe_intermediate_size,
+    )
+  if granite or routed:
+    shared = cfg.shared_intermediate_size if granite else cfg.moe_shared_expert_intermediate_size
+    fields.update(num_shared_experts=1, shared_intermediate_size=shared)
+  counts: dict[str, int] = dict.fromkeys(("dense_ffn", "router", "moe_routed", "moe_shared"), 0)
+  seen = set()
+  sequence = 0
+  for i, (kind, block) in enumerate(zip(schedule, stack.layers)):
+    if block.block_type != kind:
+      raise ValueError(f"wrong hybrid selector at layer {i}")
+    params = dict(block.named_parameters(remove_duplicate=False))
+    if len(set(params.values())) != len(params) or seen.intersection(params.values()):
+      raise ValueError(f"shared hybrid parameters at layer {i}")
+    seen.update(params.values())
+    if granite:
+      state = kind == "linear_attention"
+      sparse = block.block_sparse_moe
+      if (
+        kind not in ("linear_attention", "full_attention")
+        or type(block).__name__ != "GraniteMoeHybridDecoderLayer"
+        or (block.self_attn if state else block.mamba) is not None
+        or block.has_experts is not routed
+        or (sparse is not None) != routed
+        or (routed and type(sparse).__name__ != "GraniteMoeHybridMoE")
+        or type(block.shared_mlp).__name__ != "GraniteMoeHybridMLP"
+      ):
+        raise ValueError(f"invalid Granite hybrid branches at layer {i}")
+      sequence += _hybrid_sequence_elements(block.mamba if state else block.self_attn, cfg, i, kind)
+      excluded = ("mamba.", "self_attn.", "input_layernorm.", "post_attention_layernorm.")
+      params = {k: p for k, p in params.items() if not k.startswith(excluded)}
+    else:
+      mixer = block.mixer
+      if (
+        type(block).__name__ != "NemotronHBlock"
+        or block.layer_idx != i
+        or set(dict(block.named_children())) != {"mixer", "norm"}
+      ):
+        raise ValueError(f"wrong Nemotron-H owner at layer {i}")
+      if kind in ("linear_attention", "full_attention"):
+        sequence += _hybrid_sequence_elements(mixer, cfg, i, kind)
+        continue
+      sparse = mixer if kind == "moe" else None
+      if (
+        kind not in ("mlp", "moe")
+        or type(mixer).__name__ != ("NemotronHMLP" if kind == "mlp" else "NemotronHMoE")
+        or (kind == "mlp" and _has_expert_branch(mixer))
+        or (
+          kind == "moe"
+          and cfg.moe_latent_size is None
+          and not all(
+            type(m) is nn.Identity for m in (mixer.fc1_latent_proj, mixer.fc2_latent_proj)
+          )
+        )
+      ):
+        raise ValueError(f"wrong Nemotron-H mixer at layer {i}")
+      params = dict(mixer.named_parameters(remove_duplicate=False))
+    if sparse is not None:
+      router = sparse.router if granite else sparse.gate
+      if (
+        router.top_k != cfg.num_experts_per_tok
+        or router.num_experts != cfg.num_local_experts
+        or sparse.experts.num_experts != cfg.num_local_experts
+      ):
+        raise ValueError(f"wrong hybrid routing at layer {i}")
+      if not granite and (
+        router.num_group != cfg.n_group
+        or router.topk_group != cfg.topk_group
+        or router.num_group <= 0
+        or router.num_experts % router.num_group
+        or router.num_experts // router.num_group < 2
+        or not 0 < router.topk_group <= router.num_group
+        or router.top_k > router.topk_group * (router.num_experts // router.num_group)
+        or dict(router.named_buffers()).get("e_score_correction_bias") is None
+        or router.e_score_correction_bias.shape != (router.num_experts,)
+      ):
+        raise ValueError(f"wrong Nemotron-H router groups or correction bias at layer {i}")
+    groups = _hybrid_ffn_shapes(cfg, kind)
+    shapes = {k: s for group in groups.values() for k, s in group.items()}
+    if (
+      any(min(shape) <= 0 for shape in shapes.values())
+      or {k: tuple(p.shape) for k, p in params.items()} != shapes
+    ):
+      raise ValueError(f"wrong hybrid projections at layer {i}")
+    for role, group in groups.items():
+      counts[role] += sum(math.prod(shape) for shape in group.values())
+
+  if not any(counts.values()):
+    # A sequence-only stack has no positive FFN count to corroborate the four zeros.
+    counts["attention_or_ssm"] = sequence
+  rows = _inventory_rows(doc, index, stack, fields, counts, "expert", "hybrid_feed_forward")
+  rotary = granite and cfg.position_embedding_type == "rope"
+  if (getattr(stack, "rotary_emb", None) is not None) != rotary:
+    raise ValueError("wrong hybrid rotary selection")
+  if not rotary and "full_attention" in schedule:
+    if any(getattr(m, "rotary_emb", None) is not None for m in stack.modules()):
+      raise ValueError("unexpected hybrid rotary module")
+    rows.extend(
+      _inventory_rows(
+        doc,
+        index,
+        stack,
+        {"rope_theta": None},
+        {"attention_or_ssm": sequence},
+        "position",
+        "non_rotary_attention",
+      )
+    )
+  return rows
 
 
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
@@ -1570,12 +1809,11 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
       raise ValueError("unexpected shared expert")
     expected["num_shared_experts"] = (0, "experts")
     expected["shared_intermediate_size"] = (0, "channels")
-  elif family in ("qwen2_moe", "qwen3_next", "qwen4_moe_text", "granitemoehybrid"):
-    granite = family == "granitemoehybrid"
-    blocks = (
-      list(stack.layers) if granite else [b.mlp for b in stack.layers if hasattr(b.mlp, "experts")]
-    )
-    shared = [getattr(b, "shared_mlp" if granite else "shared_expert", None) for b in blocks]
+  elif family in ("granitemoehybrid", "nemotron_h"):
+    return _hybrid_expert_rows(doc, index, stack, cfg)
+  elif family in ("qwen2_moe", "qwen3_next", "qwen4_moe_text"):
+    blocks = [b.mlp for b in stack.layers if hasattr(b.mlp, "experts")]
+    shared = [getattr(b, "shared_expert", None) for b in blocks]
     if len(stack.layers) != depth or not shared or any(m is None for m in shared):
       raise ValueError("missing shared expert")
     expected["num_shared_experts"] = (1, "experts")
@@ -1620,7 +1858,9 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
         )
     if kind != "expert":
       required.update(router=0, moe_routed=0, moe_shared=0)
-    inactive_rows = _inactive_rows(doc, index, stack, inactive, required, kind, reason, aliases)
+    inactive_rows = _inventory_rows(
+      doc, index, stack, dict.fromkeys(inactive), required, kind, reason, aliases
+    )
   if family == "gptj" and (base := _gptj_rotary_base(stack, cfg)):
     expected["rope_theta"] = (base, "base")
   if family in ("bloom", "falcon", "lfm2", "lfm2_moe", "rwkv"):
@@ -1664,7 +1904,9 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     rows.append(row)
     if family in NON_ROTARY_TEXT_FAMILIES and None not in kinds:
       reason, required = _position_inventory(stack, cfg, depth, component == "decoder")
-      rows.extend(_inactive_rows(doc, index, stack, ("rope_theta",), required, "position", reason))
+      rows.extend(
+        _inventory_rows(doc, index, stack, {"rope_theta": None}, required, "position", reason)
+      )
   return rows
 
 

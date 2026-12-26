@@ -1340,7 +1340,7 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
     if dimension("num_dense_layers", 0) < depth:
       dimension("moe_intermediate_size")
     return
-  if family != "dots1":
+  if family not in ("dots1", "nemotron_h"):
     dimension("kv_lora_rank")
     if config.q_lora_rank is not None:
       dimension("q_lora_rank")
@@ -1348,7 +1348,13 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
     dimension("qk_nope_head_dim", 0)
     if dimension("qk_rope_head_dim") % 2:
       raise ValueError(f"{family} qk_rope_head_dim must contain complete rotary pairs.")
-  if family == "deepseek_v32":
+  if family == "nemotron_h":
+    if "moe" not in config.layer_types:
+      return
+    dimension("moe_shared_expert_intermediate_size")
+    if config.moe_latent_size is not None:
+      dimension("moe_latent_size")
+  elif family == "deepseek_v32":
     dimension("index_n_heads")
     dimension("index_head_dim", config.qk_rope_head_dim)
     dimension("index_topk")
@@ -1365,7 +1371,8 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
     return
 
   dimension("moe_intermediate_size")
-  dimension("n_shared_experts")
+  if family != "nemotron_h":
+    dimension("n_shared_experts")
   experts = dimension("n_routed_experts")
   top_k = dimension("num_experts_per_tok")
   if v2:
@@ -1377,7 +1384,7 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
       raise ValueError(f"Unsupported DeepSeek-V2 topk_method={config.topk_method!r}.")
   groups = dimension("n_group")
   selected = dimension("topk_group")
-  # V2 selects groups by their maximum. V3, V3.2 and Dots1 sum the two best scores.
+  # V2 selects groups by maximum score. The other routers sum the best two.
   minimum = 1 if v2 else 2
   if experts % groups or experts // groups < minimum:
     raise ValueError(
@@ -1681,6 +1688,7 @@ def plan_layer_folding(
     "deepseek_v32",
     "dots1",
     "lfm2_moe",
+    "nemotron_h",
   ):
     _check_sparse_schedule(config, num_layers)
   if layer_attr is None:
@@ -2346,6 +2354,15 @@ def compute_param_stats(
     for raw_fqn, param in mod.named_parameters(remove_duplicate=False):
       fqn = f"{fqn_prefix}.{raw_fqn}" if fqn_prefix else raw_fqn
       bucket = classify_param_bucket(fqn)
+      if bucket == "attention_or_ssm" and ".mixer." in raw_fqn:
+        # Nemotron-H uses "mixer" for attention, SSM, dense and sparse blocks.
+        # The latent projections run once per token, outside the top-k bank.
+        owner, _, projection = raw_fqn.rpartition(".")[0].rpartition(".")
+        if (
+          projection in ("gate", "fc1_latent_proj", "fc2_latent_proj")
+          and type(mod.get_submodule(owner)).__name__ == "NemotronHMoE"
+        ):
+          bucket = "router" if projection == "gate" else "dense_ffn"
       # LFM2 calls its sequence mixer "conv". Only its kernel and projections
       # belong with short_conv, not an arbitrary convolution or linear bridge.
       if bucket == "other" and raw_fqn.endswith((".weight", ".bias")):
@@ -2709,7 +2726,11 @@ def build_model_metadata(
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
   family = original_config.model_type
-  if family in NON_ROTARY_TEXT_FAMILIES or family == "gptj":
+  if (
+    family in NON_ROTARY_TEXT_FAMILIES
+    or family in ("gptj", "nemotron_h")
+    or (family == "granitemoehybrid" and original_config.position_embedding_type != "rope")
+  ):
     rope_theta, rope_scaling = None, None
     if family == "gptj":
       # GPT-J fixes the base in create_sinusoidal_positions. A single frequency is base-independent.

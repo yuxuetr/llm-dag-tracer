@@ -49,7 +49,10 @@ SEMANTIC_FIELDS = (
 
 # Literal candidates only. A matching name cannot establish the consuming class or semantics.
 _EXTRA_KEYS = {
-  "shared_intermediate_size": ("shared_expert_intermediate_size",),
+  "shared_intermediate_size": (
+    "shared_expert_intermediate_size",
+    "moe_shared_expert_intermediate_size",
+  ),
   "num_shared_experts": ("n_shared_experts",),
   "max_position_embeddings": ("context_length",),
 }
@@ -237,6 +240,16 @@ _SCHEDULE_GAPS = {"graph", "effective_config"}
 _TEXT_TOWERS = {"qwen2_5_vl": "qwen2_5_vl_text", "qwen2_5_omni": "qwen2_5_omni_text"}
 
 
+_HYBRID_INACTIVE = {
+  "granitemoehybrid/moe_intermediate_size": "zero_inventory",
+  "granitemoehybrid/rope_theta": "uncompared_declaration",
+  "nemotron_h/moe_intermediate_size": "zero_inventory",
+  "nemotron_h/num_shared_experts": "zero_inventory",
+  "nemotron_h/shared_intermediate_size": "zero_inventory",
+  "nemotron_h/rope_theta": "missing_declaration",
+}
+
+
 def inactive_gap(family: str, field: str) -> str | None:
   if family in NON_ROTARY_TEXT_FAMILIES and field == "rope_theta":
     return "missing_declaration"
@@ -248,7 +261,7 @@ def inactive_gap(family: str, field: str) -> str | None:
     family in _DENSE_PROJECTIONS or family in _RECURRENT_FAMILIES or family == "zamba"
   ):
     return "zero_inventory"
-  return None
+  return _HYBRID_INACTIVE.get(f"{family}/{field}")
 
 
 def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
@@ -296,6 +309,10 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
         # The field is already null. Remove the positive evidence for its inactivity.
         family = scope["model_type"]
         role = "attention_or_ssm" if family in _RECURRENT_FAMILIES else "dense_ffn"
+        if family == "granitemoehybrid":
+          role = "moe_shared"
+        if family in ("granitemoehybrid", "nemotron_h") and field == "rope_theta":
+          role = "attention_or_ssm"
         if family in NON_ROTARY_TEXT_FAMILIES and field == "rope_theta":
           role = "embedding"
         if role not in without_inventory:
@@ -352,6 +369,7 @@ def score(original: Path | None, extra: Path) -> dict:
       text_tower = family in _TEXT_TOWERS and component["id"] == "text"
       backbone = _TEXT_TOWERS[family] if text_tower else family
       targets = []
+      inactive_fields = set()
       for field, trials in measure(config, doc, index).items():
         if trials["unchanged"] == "undeclared":
           reason = gap_reason(doc, index, field)
@@ -364,12 +382,14 @@ def score(original: Path | None, extra: Path) -> dict:
                 reason = "uncompared_declaration"
           gaps[group][reason] += 1
           gap_counts[reason] += 1
+          if reason == inactive_gap(backbone, field):
+            inactive_fields.add(field)
           if (
             (field != "layer_types" and reason in _FRAMEWORK_GAPS)
             or (
               field == "layer_types" and backbone in _SCHEDULE_FAMILIES and reason in _SCHEDULE_GAPS
             )
-            or reason == inactive_gap(backbone, field)
+            or field in inactive_fields
           ):
             targets.append(field)
         if trials["unchanged"] == "not_applicable" and (
@@ -396,8 +416,7 @@ def score(original: Path | None, extra: Path) -> dict:
           config if text_tower else scope, doc, index, targets
         ):
           framework_checks[f"{family}/{field}"][f"{case}.{status}"] += 1
-          inactive = inactive_gap(backbone, field) is not None
-          unchanged = "not_applicable" if inactive else "match"
+          unchanged = "not_applicable" if field in inactive_fields else "match"
           if status != {"unchanged": unchanged, "changed": "mismatch", "absent": "unknown"}[case]:
             issues.append([name, component["id"], field, f"framework.{case}", status])
 
@@ -466,16 +485,15 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
         continue
       n = sum(reasons.get(kind, 0) for kind in _SCHEDULE_GAPS)
       schedules += n
-    if gap := inactive_gap(family, field):
-      n = reasons.get(gap, 0)
+    gap = inactive_gap(family, field)
+    inactive = reasons.get(gap, 0) if gap else 0
+    if n or inactive:
+      cases = {"changed.mismatch": n + inactive, "absent.unknown": n + inactive}
       if n:
-        required_checks[key] = {
-          "unchanged.not_applicable": n,
-          "changed.mismatch": n,
-          "absent.unknown": n,
-        }
-    elif n:
-      required_checks[key] = {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n}
+        cases["unchanged.match"] = n
+      if inactive:
+        cases["unchanged.not_applicable"] = inactive
+      required_checks[key] = cases
   totals = Counter()
   for group in required_checks.values():
     totals.update(group)
@@ -512,10 +530,19 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     )
     or schedules < (45 if expansion else 39)
     or totals["unchanged.match"] - schedules < (24 if expansion else 50)
-    or totals["unchanged.not_applicable"] < (235 if expansion else 169)
+    or (
+      expansion
+      and any(
+        required_checks.get(k, {}).get("unchanged.not_applicable", 0)
+        < (2 if k == "granitemoehybrid/rope_theta" else 1)
+        for k in _HYBRID_INACTIVE
+      )
+    )
+    or totals["unchanged.not_applicable"] < (242 if expansion else 169)
   ):
     return False
-  dimensions, semantics = (379, 221) if expansion else (298, 165)
+  # Both Granite Hybrid pins explicitly disable the declared rotary base.
+  dimensions, semantics = (379, 219) if expansion else (298, 165)
   # Aggregate gains elsewhere cannot replace the two Granite controls
   # or either of Qwen4's equal-width declarations.
   required = (
@@ -549,7 +576,7 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     "unchanged.match": semantics,
     "changed.mismatch": semantics,
     "absent.unknown": semantics,
-    "conflicting.conflict": 46 if expansion else 23,
+    "conflicting.conflict": 44 if expansion else 23,
     "reordered.mismatch": 8 if expansion else 5,
   }
   return (

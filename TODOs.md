@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **11/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **12/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2450,9 +2450,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P231 — Verify OCR and SVG parent behavior
 
-**Progress** — **0/1 engine tasks complete** (T482). **P1**
+**Progress** — **1/1 engine tasks complete** (T482). **P1**
 
-- [ ] **T482** *(TODO)* T481. Check processor-specific tiling, fusion and token placement for DeepSeek-OCR and Unlimited-SVG.
+- [x] **T482** *(DONE)* T481. Check processor-specific tiling, fusion and token placement for DeepSeek-OCR and Unlimited-SVG. — Both builds passed 81 tests and six additional tiled graph pairs. Verified feature packing and concrete placeholders without promoting either original parent. [T482](calibration/verification.md#t482-results).
 
 ## P232 — Check variable visual token counts
 

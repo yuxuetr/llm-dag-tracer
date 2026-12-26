@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P210–P215](#p210--verify-native-xlstm-inventory) — **4/6 tasks complete** (T461–T466).
+[P210–P215](#p210--verify-native-xlstm-inventory) — **5/6 tasks complete** (T461–T466).
 See the [design and acceptance checks](calibration/verification.md#p210p215-recurrent-paths-and-generative-field-coverage).
 
 [P200–P209](#p200--verify-standard-cache-ports) — **10/10 tasks complete** (T451–T460).
@@ -2342,9 +2342,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P214 — Verify encoder and decoder evidence
 
-**Progress** — **0/1 engine tasks complete** (T465). **P1**
+**Progress** — **1/1 engine tasks complete** (T465). **P1**
 
-- [ ] **T465** *(TODO)* T464. Separate BART and T5 towers, including their feed-forward inventory, causal roles and relative bias.
+- [x] **T465** *(DONE)* T464. Separate BART and T5 towers, including their feed-forward inventory, causal roles and relative bias. — Both builds checked four schedules and twenty inactive fields across 24 layers. [T465](calibration/verification.md#t465-results).
 
 ## P215 — Qualify generative field coverage
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **23/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **24/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2621,9 +2621,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P259 — Audit context limits
 
-**Progress** — **0/1 engine tasks complete** (T510). **P2**
+**Progress** — **1/1 engine tasks complete** (T510). **P2**
 
-- [ ] **T510** *(TODO)* T509. Investigate seven unscored limits and preserve unknowns without sufficient evidence.
+- [x] **T510** *(DONE)* T509. Investigate seven unscored limits and preserve unknowns without sufficient evidence. — Excluded four inert length aliases on three families and preserved all seven unknown limits. [T510](calibration/verification.md#t510-results).
 
 ## P260 — Reconcile storage exceptions
 

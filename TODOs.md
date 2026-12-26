@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **11/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **12/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2549,9 +2549,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P247 — Integrate DeepSeek V4.1 evidence
 
-**Progress** — **0/1 engine tasks complete** (T498). **P1**
+**Progress** — **1/1 engine tasks complete** (T498). **P1**
 
-- [ ] **T498** *(TODO)* T497. Check backbone boundaries with Engram, compressed attention and DSpark evidence.
+- [x] **T498** *(DONE)* T497. Check backbone boundaries with Engram, compressed attention and DSpark evidence. — Both modes bind all 40 cache rows, Engram history and ordered DSpark reads. The parent remains unmapped. [T498](calibration/verification.md#t498-results).
 
 ## P248 — Reconcile PhiMoE boundaries
 

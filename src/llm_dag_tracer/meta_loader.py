@@ -2816,7 +2816,7 @@ class _DecodeCacheSlot:
   """Single cache state slot bound into a DecodeWrapper DynamicCache layer."""
 
   layer_idx: int
-  kind: Literal["kv", "indexer", "conv", "recurrent"]
+  kind: Literal["kv", "indexer", "compression_tail", "conv", "recurrent"]
   state_idx: int = 0
 
 
@@ -2882,11 +2882,11 @@ class DecodeWrapper(nn.Module):
           if isinstance(layer, DynamicSlidingWindowLayer):
             layer.cumulative_length = self.cache_len
             layer._sliding_window_tensor = layer._sliding_window_tensor.to(k.device)
-        elif slot.kind == "indexer":
-          # V3.2 scores a separate key for every past token, in addition to MLA.
-          states = getattr(layer, "compressed_states", None)
+        elif slot.kind in ("indexer", "compression_tail"):
+          attr = "compressed_states" if slot.kind == "indexer" else "compression_tails"
+          states = getattr(layer, attr, None)
           if states is None:
-            raise ValueError(f"Cache layer {slot.layer_idx} cannot bind indexer keys.")
+            raise ValueError(f"Cache layer {slot.layer_idx} cannot bind {slot.kind}.")
           states["indexer"] = state_tensors[cursor].clone()
           cursor += 1
         elif not isinstance(layer, LinearAttentionLayer):
@@ -2949,10 +2949,11 @@ class DecodeWrapper(nn.Module):
         if slot.kind == "kv":
           outputs.extend(_present_kv(layer, slot.layer_idx))
           continue
-        if slot.kind == "indexer":
-          keys = getattr(layer, "compressed_states", {}).get("indexer")
+        if slot.kind in ("indexer", "compression_tail"):
+          attr = "compressed_states" if slot.kind == "indexer" else "compression_tails"
+          keys = getattr(layer, attr, {}).get("indexer")
           if keys is None:
-            raise ValueError(f"Missing indexer state for layer {slot.layer_idx}.")
+            raise ValueError(f"Missing {slot.kind} state for layer {slot.layer_idx}.")
           outputs.append(keys)
           continue
         if not isinstance(layer, LinearAttentionCacheLayerMixin):
@@ -2969,10 +2970,16 @@ class DecodeWrapper(nn.Module):
     for slot in self.cache_slots:
       if slot.kind == "indexer":
         source, result = state_tensors[cursor], outputs[cursor + 1]
-        batch, width = input_ids.shape[0], self.traced_cfg.index_head_dim
+        batch = input_ids.shape[0]
+        group = 1
+        if self.traced_cfg.model_type == "qwen4_moe_text":
+          group = self.traced_cfg.indexer_compress_ratio
+          width = self.traced_cfg.indexer_head_dim
+        else:
+          width = self.traced_cfg.index_head_dim
         if (
-          source.shape != (batch, self.cache_len, width)
-          or result.shape != (batch, self.cache_len + 1, width)
+          source.shape != (batch, (self.cache_len + group - 1) // group, width)
+          or result.shape != (batch, self.cache_len // group + 1, width)
           or result.dtype != source.dtype
         ):
           raise ValueError(f"Invalid indexer cache step for layer {slot.layer_idx}.")
@@ -4432,6 +4439,8 @@ def _build_decode_cache_plan(
 
   template = DynamicCache(config=traced_cfg)
   if len(template.layers) != traced_layers:
+    if traced_cfg.model_type == "qwen4_moe_text":
+      raise ValueError("Expected a Qwen4 cache for every layer.")
     if traced_cfg.model_type == "deepseek_v32":
       raise ValueError("Expected an indexer cache for every DeepSeek-V3.2 layer.")
     for i in range(traced_layers):
@@ -4494,6 +4503,27 @@ def _build_decode_cache_plan(
       )
       in_names.append(f"past_indexer_{i}")
       out_names.append(f"present_indexer_{i}")
+
+    if (
+      traced_cfg.model_type == "qwen4_moe_text" and traced_cfg.layer_types[i] == "indexed_attention"
+    ):
+      # Partial groups retain the unpooled key and both M-RoPE vectors.
+      group, width = traced_cfg.indexer_compress_ratio, traced_cfg.indexer_head_dim
+      if not group or not width or width % group or traced_cfg.indexer_kv_heads != 1:
+        raise ValueError("Unsupported Qwen4 grouped cache dimensions.")
+      rotary = model.get_buffer("model.rotary_emb.inv_freq").numel() * 2
+      groups = (cache_len + group - 1) // group
+      slots.append(_DecodeCacheSlot(layer_idx=i, kind="indexer"))
+      slots.append(_DecodeCacheSlot(layer_idx=i, kind="compression_tail"))
+      for role, length, dim in (
+        ("indexer", groups, width),
+        ("compression_tail", group, width + 2 * rotary),
+      ):
+        state_tensors.append(
+          torch.empty((batch_size, length, dim), dtype=target_dtype, device="meta")
+        )
+        in_names.append(f"past_{role}_{i}")
+        out_names.append(f"present_{role}_{i}")
 
     if isinstance(layer, LinearAttentionCacheLayerMixin):
       conv_spec, rec_spec = _resolve_linear_state_specs(

@@ -804,7 +804,8 @@ class KvCacheSummary(BaseModel):
   Token-growing KV counts (`total_elems_per_token`, `total_bytes_per_token`,
   `per_layer_elems_per_token`) capture unclipped per-token storage across all original layers
   expanded via `layer_folding.mappings` (`0` for linear-state-only or KV-shared layers).
-  Fixed-size recurrent/conv states (e.g. GatedDeltaNet, Mamba) are summed into `fixed_state_bytes`.
+  Grouped index keys use their amortized per-token rate. Ports retain rounded group capacity.
+  Fixed-size states, including unpooled compression tails, are summed into `fixed_state_bytes`.
   """
 
   cache_kind: KvCacheKind

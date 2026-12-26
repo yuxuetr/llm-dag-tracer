@@ -378,18 +378,33 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
               size = t.shape[1] * t.shape[3]
               per_layer[i] += size
               growing += size * t.element_size()
-        if model.config.model_type == "deepseek_v32":
+        if model.config.model_type == "deepseek_v32" or (
+          model.config.model_type == "qwen4_moe_text"
+          and model.config.layer_types[i] == "indexed_attention"
+        ):
           indexer = layer.compressed_states["indexer"]
           slots[f"indexer_{owners[i]}"] = indexer
+          group = 1
+          if model.config.model_type == "qwen4_moe_text":
+            tail = layer.compression_tails["indexer"]
+            slots[f"compression_tail_{owners[i]}"] = tail
+            group = model.config.indexer_compress_ratio
+            if prefix == "past_":
+              fixed += tail.nbytes // batch
           if prefix == "past_":
-            per_layer[i] += indexer.shape[-1]
-            growing += indexer.shape[-1] * indexer.element_size()
+            per_layer[i] += indexer.shape[-1] // group
+            growing += indexer.shape[-1] * indexer.element_size() // group
         for kind in ("conv", "recurrent"):
           for index, t in getattr(layer, f"{kind}_states", {}).items():
             if t is not None:
-              if index != 0:
+              ple = model.config.model_type == "qwen4_moe_text" and i + 1 in (
+                model.config.ple_layer_ids or []
+              )
+              numbered = ple and kind == "conv"
+              if index != 0 and not (numbered and index in (1, 2)):
                 raise ValueError(f"unsupported {kind} state index {index}")
-              slots[f"{kind}_{owners[i]}"] = t
+              suffix = f"_{index}" if numbered else ""
+              slots[f"{kind}_{owners[i]}{suffix}"] = t
       for slot, t in slots.items():
         name = prefix + slot
         expected.add(name)

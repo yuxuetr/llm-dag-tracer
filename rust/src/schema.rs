@@ -927,6 +927,26 @@ impl GraphIr {
     Ok(serde_json::to_string(self)?)
   }
 
+  fn indexer_group_size(&self, suffix: &str) -> Result<usize, TracerError> {
+    if self.model.model_type == "deepseek_v32" {
+      return Ok(1);
+    }
+    let name = format!("past_compression_tail_{suffix}");
+    if self.model.model_type == "qwen4_moe_text"
+      && let Some(tail) = self.inputs.iter().find(|t| t.name == name)
+      && let [batch, group, dim] = tail.shape.as_slice()
+      && usize::try_from(*batch) == Ok(self.trace.batch_size)
+      && *dim > 0
+      && let Ok(group) = usize::try_from(*group)
+      && group > 0
+    {
+      return Ok(group);
+    }
+    Err(TracerError::IntegrityViolation(format!(
+      "invalid or missing {name}"
+    )))
+  }
+
   fn validate_decode_states(&self) -> Result<(), TracerError> {
     let mut present = HashMap::new();
     for output in &self.outputs {
@@ -948,6 +968,27 @@ impl GraphIr {
         }
       }
     }
+    if self.model.model_type == "qwen4_moe_text" {
+      for (i, kind) in self.model.layer_types.iter().enumerate() {
+        if kind != "indexed_attention" {
+          continue;
+        }
+        let owner = self
+          .layer_folding
+          .mappings
+          .iter()
+          .find(|m| m.original_layer_indices.contains(&i))
+          .map_or(i, |m| m.traced_layer_idx);
+        for role in ["indexer", "compression_tail", "key", "value"] {
+          let name = format!("{role}_{owner}");
+          if !present.contains_key(name.as_str()) {
+            return Err(TracerError::IntegrityViolation(format!(
+              "missing present_{name}"
+            )));
+          }
+        }
+      }
+    }
     // Older input-only graphs have no present states to compare.
     if present.is_empty() {
       return Ok(());
@@ -956,7 +997,9 @@ impl GraphIr {
       let Some(slot) = input.name.strip_prefix("past_") else {
         continue;
       };
-      let fixed = slot.starts_with("conv_") || slot.starts_with("recurrent_");
+      let fixed = slot.starts_with("conv_")
+        || slot.starts_with("recurrent_")
+        || (self.model.model_type == "qwen4_moe_text" && slot.starts_with("compression_tail_"));
       let mla = slot.starts_with("kv_latent_") || slot.starts_with("k_rope_");
       let indexer = slot.starts_with("indexer_");
       if !fixed && !mla && !indexer && !slot.starts_with("key_") && !slot.starts_with("value_") {
@@ -968,13 +1011,13 @@ impl GraphIr {
       // A sliding window can saturate. Only the token axis may change.
       let axes_match = if fixed {
         input.shape == output.shape
-      } else if indexer {
-        self.model.model_type == "deepseek_v32"
-          && matches!((input.shape.as_slice(), output.shape.as_slice()),
+      } else if let Some(suffix) = slot.strip_prefix("indexer_") {
+        let group = self.indexer_group_size(suffix)?;
+        matches!((input.shape.as_slice(), output.shape.as_slice()),
             ([b, t, w], [ob, ot, ow]) if b == ob && w == ow && *w > 0
               && usize::try_from(*b) == Ok(self.trace.batch_size)
-              && usize::try_from(*t) == Ok(self.trace.cache_len)
-              && t.checked_add(1) == Some(*ot))
+              && usize::try_from(*t) == Ok(self.trace.cache_len.div_ceil(group))
+              && (self.trace.cache_len / group).checked_add(1).is_some_and(|n| usize::try_from(*ot) == Ok(n)))
       } else {
         matches!((input.shape.as_slice(), output.shape.as_slice()),
           ([b, h, t, w], [ob, oh, ot, ow]) if b == ob && h == oh && w == ow
@@ -1229,7 +1272,16 @@ impl GraphIr {
           continue;
         }
         let (heads, width) = match (kind, input.shape.as_slice()) {
-          ("past_indexer", [_, _, width]) => (1, *width),
+          ("past_indexer", [_, _, width]) => {
+            let group = self.indexer_group_size(suffix)? as i64;
+            if width % group != 0 {
+              return Err(TracerError::IntegrityViolation(format!(
+                "fractional indexer rate for {}",
+                input.name
+              )));
+            }
+            (1, width / group)
+          }
           (_, [_, heads, _, width]) if kind != "past_indexer" => (*heads, *width),
           _ => (0, 0),
         };
@@ -1895,6 +1947,52 @@ mod tests {
       .validate_invariants()
       .expect_err("non-conserving full_flops must fail");
     assert!(err.to_string().contains("full_flops"));
+  }
+
+  #[test]
+  fn grouped_cache_checks_capacity_and_tail_at_boundary() {
+    let mut ir = sample_ir();
+    ir.trace.mode = TraceMode::Decode;
+    ir.trace.cache_len = 12;
+    ir.model.model_type = "qwen4_moe_text".to_owned();
+    ir.model.layer_types = vec!["linear_attention".into(), "indexed_attention".into()];
+    ir.layer_folding.folded = false;
+    ir.layer_folding.traced_num_layers = 2;
+    ir.layer_folding.mappings.clear();
+    let mut tensor = ir.inputs[0].clone();
+    tensor.dtype = "bfloat16".into();
+    for (slot, mut shape) in [
+      ("key_1", vec![1, 2, 12, 256]),
+      ("value_1", vec![1, 2, 12, 256]),
+      ("compression_tail_1", vec![1, 4, 256]),
+      ("indexer_1", vec![1, 3, 128]),
+    ] {
+      tensor.name = format!("past_{slot}");
+      tensor.shape = shape.clone();
+      ir.inputs.push(tensor.clone());
+      if shape.len() == 4 {
+        shape[2] += 1;
+      } else if slot == "indexer_1" {
+        shape[1] += 1;
+      }
+      tensor.name = format!("present_{slot}");
+      tensor.shape = shape;
+      ir.outputs.push(tensor.clone());
+    }
+    ir.summary.kv_cache = Some(KvCacheSummary {
+      cache_kind: KvCacheKind::Hybrid,
+      total_elems_per_token: 1056,
+      total_bytes_per_token: 2112,
+      fixed_state_bytes: 2048,
+      per_layer_elems_per_token: vec![0, 1056],
+    });
+    ir.validate_invariants().expect("grouped cache");
+    let mut wrong = ir.clone();
+    wrong.outputs.last_mut().unwrap().shape[1] = 3;
+    assert!(wrong.validate_invariants().is_err());
+    ir.inputs.truncate(ir.inputs.len() - 2);
+    ir.outputs.truncate(ir.outputs.len() - 2);
+    assert!(ir.validate_decode_states().is_err());
   }
 
   #[test]

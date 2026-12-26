@@ -874,6 +874,108 @@ def test_equal_shape_parameters_and_buffers_use_object_identity(tied: bool) -> N
   assert ir.summary.buffers.non_persistent_elements == (0 if tied else 8)
 
 
+@pytest.mark.parametrize("history,before,after", [(11, 3, 3), (12, 3, 4), (13, 4, 4)])
+def test_qwen4_grouped_decode(history, before, after):
+  from generative_cohort import check_cache_step
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import _Paths
+
+  cfg = public_config("qwen4-35b-a3b")
+  graph = trace_model(
+    cfg, component="text", mode="decode", batch_size=2, cache_len=history, enrich=False
+  )
+  ports = {s.name: s for s in graph.inputs + graph.outputs}
+  for prefix, groups in (("past", before), ("present", after)):
+    assert ports[f"{prefix}_indexer_2"].shape == [2, groups, 128]
+    assert ports[f"{prefix}_compression_tail_2"].shape == [2, 4, 256]
+    assert ports[f"{prefix}_conv_1_1"].shape == [2, 8192, 9]
+    assert ports[f"{prefix}_conv_1_2"].shape == [2, 2]
+    assert ports[f"{prefix}_conv_1_2"].dtype == "int64"
+  with torch.device("meta"):
+    text = tf.Qwen4MoeConfig.from_dict(cfg).text_config
+    assert isinstance(text, tf.Qwen4MoeTextConfig)
+    model = tf.Qwen4MoeForCausalLM(text)
+  assert check_cache_step(model, graph) == {
+    "layers": 40,
+    "fixed_state_bytes": 65_048_592,
+    "total_bytes_per_token": 21_120,
+  }
+  paths = _Paths(graph)
+  (sdpa,) = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  (top,) = [n for n in graph.nodes if n.op == "aten.topk.default" and "/indexer" in n.namespace]
+  assert top.id in paths.ancestors(sdpa, set())
+  assert top.inputs[0].shape[-1] == after
+  sources = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+  for slot in ("indexer_2", "compression_tail_2", "conv_1_1", "conv_1_2"):
+    prev = sources["past_" + slot]
+    assert prev.id in paths.ancestors(sources["present_" + slot], set())
+    assert prev.id in paths.ancestors(top, set())
+  trace: dict = {
+    "mode": "decode",
+    "batch_size": 2,
+    "seq_len": 1,
+    "cache_len": history,
+    "folded": True,
+    "dtype": "bfloat16",
+  }
+  assert graph.summary.kv_cache
+  trace["cache"] = graph.summary.kv_cache.model_dump()
+  for side in ("inputs", "outputs"):
+    trace[side] = [t.model_dump(include={"name", "dtype", "shape"}) for t in getattr(graph, side)]
+  owners = {
+    i: m.traced_layer_idx for m in graph.layer_folding.mappings for i in m.original_layer_indices
+  }
+  assert text.layer_types
+  layers = [
+    {"index": i, "stack": "layers", "type": k, "representative": owners[i]}
+    for i, k in enumerate(text.layer_types)
+  ]
+  doc = {
+    "components": [
+      {"id": "text", "model_type": "qwen4_moe_text", "layers": layers, "traces": [trace]}
+    ],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+
+  def cache():
+    return {
+      r["field"]: r["status"]
+      for r in verify.compare_config(cfg, doc, "text")
+      if r["field"].startswith("cache_")
+    }
+
+  assert cache() == dict.fromkeys(("cache_input", "cache_output", "cache_storage"), "match")
+  cfg["text_config"]["ple_layer_ids"] = [1]
+  assert cache()["cache_input"] == "mismatch"
+  cfg["text_config"]["ple_layer_ids"] = [2]
+  ratio = cfg["text_config"].pop("indexer_compress_ratio")
+  assert cache()["cache_storage"] == "unknown"
+  cfg["text_config"]["indexer_compress_ratio"] = ratio
+  cfg["text_config"]["indexer_head_dim"] += 1
+  with pytest.raises(ValueError, match="indexer geometry"):
+    cache()
+  cfg["text_config"]["indexer_head_dim"] -= 1
+  trace["inputs"].pop()
+  assert cache()["cache_input"] == "unknown"
+  trace["outputs"][-2]["shape"][1] += 1
+  assert cache()["cache_output"] == "mismatch"
+  trace["cache"]["fixed_state_bytes"] -= 20480
+  assert cache()["cache_storage"] == "mismatch"
+  if history == 12:
+    ports["present_indexer_2"].shape[1] -= 1
+    with pytest.raises(ValueError, match="present_indexer_2"):
+      check_cache_step(model, graph)
+  elif history == 13:
+    graph.inputs.remove(ports["past_compression_tail_2"])
+    with pytest.raises(ValueError, match="past_compression_tail_2"):
+      check_cache_step(model, graph)
+  else:
+    ports["past_conv_1_2"].dtype = "bfloat16"
+    with pytest.raises(ValueError, match="past_conv_1_2"):
+      check_cache_step(model, graph)
+
+
 def test_qwen4_active_experts_and_sparse_lookup_scope() -> None:
   from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeTextDecoderLayer
 
@@ -1574,10 +1676,12 @@ def test_multimodal_qwen_outputs_and_decode_state(name):
   for group in ir.layer_folding.mappings:
     for tensor in ir.outputs[1:]:
       # Convolution states can have an extra slot index after the layer number.
-      prefix, kind, layer, *slot = tensor.name.split("_")
-      if int(layer) == group.traced_layer_idx:
+      parts = tensor.name.split("_")
+      pos = next(i for i, part in enumerate(parts) if part.isdecimal())
+      if int(parts[pos]) == group.traced_layer_idx:
         for original in group.original_layer_indices:
-          expected["_".join([prefix, kind, str(original), *slot])] = tensor.shape
+          parts[pos] = str(original)
+          expected["_".join(parts)] = tensor.shape
   assert expected == {k: list(v.shape) for k, v in outputs.items() if k.startswith("present_")}
   vision = trace_model(cfg, component="vision", enrich=False)
   assert vision.outputs[0].shape == [64, 3584 if omni else 2048]

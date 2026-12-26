@@ -536,6 +536,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         rows.append(_indexed_cache_row(doc, scope, item, trace, location))
       elif decode and (
         family in SEPARATE_QKV_FAMILIES
+        or family == "qwen4_moe_text"
         or family in HYBRID_ATTENTION_TYPES
         or family
         in ("phi3", "falcon", "gpt2", "deepseek_v2", "deepseek_v3", "mamba", "falcon_mamba", "rwkv")
@@ -1077,11 +1078,11 @@ def _fixed_states(cfg: dict, dtype: str | None) -> list[tuple]:
     if heads and channels and channels % heads:
       raise ValueError("invalid Zamba head grouping")
     state = [heads, channels // heads if heads and channels else None, dim("mamba_d_state")]
-  elif family == "qwen3_next":
+  elif family in ("qwen3_next", "qwen4_moe_text"):
     keys, values = dim("linear_num_key_heads"), dim("linear_num_value_heads")
     k, v = dim("linear_key_head_dim"), dim("linear_value_head_dim")
     if keys and values and values % keys:
-      raise ValueError("invalid Qwen3-Next head grouping")
+      raise ValueError(f"invalid {family} head grouping")
     channels = 2 * keys * k + values * v if keys and values and k and v else None
     kernel, state = dim("linear_conv_kernel_dim"), [values, k, v]
   elif family in ("bamba", "granitemoehybrid", "nemotron_h"):
@@ -1098,6 +1099,48 @@ def _fixed_states(cfg: dict, dtype: str | None) -> list[tuple]:
   else:
     return []
   return [("conv_{}", dtype, [channels, kernel]), ("recurrent_{}", "float32", state)]
+
+
+def _qwen4_states(cfg: dict, schedule: list[str], dtype: str | None) -> tuple | None:
+  """Reconstruct grouped key, unpooled tail and optional PLE planes from raw dimensions."""
+
+  def dim(name):
+    value = cfg.get(name)
+    if value is not None and (type(value) is not int or value < 1):
+      raise ValueError(f"invalid Qwen4 cache dimension {name}")
+    return value
+
+  group, width, head = dim("indexer_compress_ratio"), dim("indexer_head_dim"), dim("head_dim")
+  factor = (cfg.get("rope_parameters") or {}).get(
+    "partial_rotary_factor", cfg.get("partial_rotary_factor")
+  )
+  if not (group and width and head and dim("indexer_kv_heads") == 1 and factor is not None):
+    return None
+  if type(factor) not in (float, int) or not 0 < factor <= 1 or width % group:
+    raise ValueError("invalid Qwen4 indexer geometry")
+  rotary = 2 * ((int(head * factor) + 1) // 2)
+  if not 0 < rotary <= width:
+    raise ValueError("invalid Qwen4 rotary width")
+  schedule = schedule.copy()
+  ple = []
+  ids = cfg.get("ple_layer_ids")
+  if ids:
+    if not isinstance(ids, list) or any(type(i) is not int for i in ids):
+      raise ValueError("invalid Qwen4 PLE layer IDs")
+    streams, hidden, ngram, kernel = map(
+      dim, ("hc_count", "hidden_size", "ngram_size", "ple_conv_kernel_size")
+    )
+    if not (streams and hidden and ngram and kernel) or ngram < 2 or kernel < 2:
+      return None
+    for layer in set(ids):
+      if not 1 <= layer <= len(schedule) or schedule[layer - 1] != "linear_attention":
+        raise ValueError("invalid Qwen4 PLE owner")
+      schedule[layer - 1] = "ple"
+    ple = [
+      ("conv_{}_1", dtype, [hidden * streams, (kernel - 1) * ngram]),
+      ("conv_{}_2", "int64", [ngram - 1]),
+    ]
+  return schedule, group, width, ("compression_tail_{}", dtype, [group, width + 2 * rotary]), ple
 
 
 def _cache_rows(
@@ -1119,7 +1162,8 @@ def _cache_rows(
   missing = not layers or folded is None or depth is None
   invalid = bool(layers and depth and len(layers) != depth)
   window = None
-  if family in HYBRID_ATTENTION_TYPES:
+  grouped = family == "qwen4_moe_text"
+  if family in HYBRID_ATTENTION_TYPES or grouped:
     if declared is None:
       return [_row(doc, "cache_storage", path + "/cache", trace.get("cache"), None, None, "cache")]
     schedule = declared
@@ -1135,6 +1179,19 @@ def _cache_rows(
   invalid |= declared is not None and schedule != declared
   growing = {"full_attention", "sliding_attention", "hybrid"}
   recurrent = {"linear_attention", "linear_attention_layer0", "conv", "hybrid"}
+  batch, past, dtype = trace.get("batch_size"), trace.get("cache_len"), trace.get("dtype")
+  states = _fixed_states(cfg, dtype)
+  fixed_states = dict.fromkeys(recurrent, states)
+  group = index_width = 0
+  if grouped:
+    layout = _qwen4_states(cfg, schedule, dtype)
+    if layout is None:
+      return [_row(doc, "cache_storage", path + "/cache", trace.get("cache"), None, None, "cache")]
+    schedule, group, index_width, tail, ple = layout
+    growing.add("indexed_attention")
+    recurrent.add("ple")
+    fixed_states["indexed_attention"] = [tail]
+    fixed_states["ple"] = [("conv_{}_0", dtype, states[0][2]), *ple, states[1]]
   for i, layer in enumerate(layers):
     owner = layer.get("representative") if folded else i
     if (
@@ -1156,14 +1213,14 @@ def _cache_rows(
         missing = True
       elif layer["type"] != kind:
         invalid = True
+    if kind == "ple" and owner in owners:
+      invalid = True
     if owners.setdefault(owner, kind) != kind:
       invalid = True
   if list(owners) != list(range(len(owners))):
     invalid = True
 
   rows = []
-  batch, past, dtype = trace.get("batch_size"), trace.get("cache_len"), trace.get("dtype")
-  states = _fixed_states(cfg, dtype)
   mla = family in ("deepseek_v2", "deepseek_v3")
   pairs = {"key": width, "value": width}
   if mla:
@@ -1181,9 +1238,11 @@ def _cache_rows(
       if kind in growing:
         for role, dim in pairs.items():
           ports.append((f"{prefix}{role}_{owner}", dtype, [batch, heads, length, dim]))
-      if kind in recurrent:
-        for role, precision, axes in states:
-          ports.append((prefix + role.format(owner), precision, [batch, *axes]))
+      if grouped and kind == "indexed_attention":
+        capacity = (length + group - 1) // group if length is not None else None
+        ports.append((f"{prefix}indexer_{owner}", dtype, [batch, capacity, index_width]))
+      for role, precision, axes in fixed_states.get(kind, []):
+        ports.append((prefix + role.format(owner), precision, [batch, *axes]))
     tensors = [t for t in trace.get(side) or [] if t["name"].startswith(prefix)]
     row = _ordered_ports(doc, "cache_" + side[:-1], f"{path}/{side}", tensors, ports, source)
     if invalid:
@@ -1194,16 +1253,22 @@ def _cache_rows(
   # Slopes are per sequence and expand the original layers even in a folded graph.
   first, second = pairs.values()
   rate = heads * (first + second) if heads and first and second else None
+  if grouped and rate:
+    rate += index_width // group
   rates = [rate if k in growing else 0 for k in schedule]
   known = len(rates) == depth and None not in rates
   total = sum(r for r in rates if r is not None) if known else None
   count = sum(k in recurrent for k in schedule)
   fixed = 0
-  for _, precision, axes in states:
-    if None in axes or precision not in _CACHE_BYTES:
-      fixed = None
+  for label in schedule:
+    for _, precision, axes in fixed_states.get(label, []):
+      size = 8 if precision == "int64" else _CACHE_BYTES.get(precision)
+      if None in axes or not size:
+        fixed = None
+        break
+      fixed += math.prod(axes) * size
+    if fixed is None:
       break
-    fixed += count * math.prod(axes) * _CACHE_BYTES[precision]
   kind = "mla_compressed" if mla else "standard_kv"
   if count:
     kind = "hybrid" if any(k in growing for k in schedule) else "linear_state"
@@ -1314,7 +1379,10 @@ def _ordered_ports(
       return dict(row, status="mismatch", reason="wrong_role", tensor=name)
     actual = tensor.get("dtype")
     allowed = (
-      ("int64",) if name == "decoder_input_ids" else ("float16", "bfloat16", "float32", "float64")
+      ("int64",)
+      if name == "decoder_input_ids"
+      or (dtype == "int64" and re.fullmatch(r"(past|present)_conv_\d+_2", name))
+      else ("float16", "bfloat16", "float32", "float64")
     )
     if actual is not None and (actual not in allowed or dtype is not None and actual != dtype):
       return dict(row, status="mismatch", reason="wrong_dtype", tensor=name)

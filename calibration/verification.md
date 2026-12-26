@@ -10108,3 +10108,55 @@ Pyright. The full paired graph audit reproduced T455 exactly after
 removing the three new quotients. Among 69 original public passes,
 62 inventories match, three conflict, one differs in dtype and three
 remain unpaired.
+
+### T458 design
+
+The full Qwen4-35B-A3B text model succeeds on meta for batch two at
+H=11,12,13 on both T455 builds. At H=13 its first indexed block
+(original 3, folded 2) retains [2,4,128] compressed keys and a
+[2,4,256] tail in addition to K/V. T457 exports a decode without
+either indexer input or output. Existing PLE shapes agree, including
+the int64 context. This silently loses attention history.
+
+Use the existing cache slots and restore both streams. Compare all
+40 native layers before and after one token. Check group capacities
+3→3, 3→4 and 4→4, the PLE convolution and token context, and the
+attention path through the actual exported graph. Each 4-token
+group contributes 128 stored elements per indexed layer, or 32 per
+token amortized. Keep exact rounded capacities on the ports, add
+10 × 4 × 256 × 2 fixed bytes for the tails and reject fractional
+rates rather than rounding. Require Python and Rust to agree on
+new graphs, reject missing and altered states, and replay the
+existing prefill and DeepSeek controls. No wire fields change.
+
+### T458 results
+
+On both T455 builds the first new check failed at `past_indexer_2`.
+The old Rust reader rejected the corrected GraphIR and the old
+portable replay had no cache comparison for this family. A native
+step from the full 40-layer [text model](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8)
+now agrees with exported past and present shapes and dtypes. At batch
+two, histories 11, 12 and 13 give 3→3, 3→4 and 4→4 pooled keys per
+indexed layer. At 12 we also compared the unfolded export. All four
+graphs produced a single logit position. In the folded DAG both
+indexer inputs and both PLE histories reach their corresponding
+outputs and the top-k feeding SDPA.
+
+Each of ten indexed layers contributes 1,024 KV elements plus
+128/4 = 32 amortized index elements. The total is 21,120 BF16 bytes
+per token per sequence. Actual index allocation increases in groups.
+The 30 BF16 convolution and FP32 matrix pairs, one [8192,9] BF16
+PLE convolution, two int64 context IDs and ten [4,256] BF16 tails
+require 65,048,592 fixed bytes per sequence.
+
+Re-exported the four graphs per build, checked strict config replay,
+and compared current and P93 Model Evidence reader results. All
+agreed. Changing each state width, removing either grouped state on
+each side or changing a storage total isolated the corresponding
+field on 27 × 3 + 247 = 328 copies per build. The original incomplete
+GraphIR now fails export at the missing indexer. Re-trace it.
+Both builds passed 64 focused tests, nine generation tests, Pyright
+on 62 files, rustfmt, wasm32, all three Clippy profiles, 92 CLI
+feature tests, 49 pure Rust tests and two reader tests. Ruff passed.
+This covers the text stack on meta. It does not establish numerical
+equivalence, the visual parent or a new public cohort pass.

@@ -732,7 +732,9 @@ def _compute_active_param_counts(
 
 
 _PAST_KV_RE = re.compile(r"^past_(key|value|kv_latent|k_rope|indexer)_(\d+)$")
-_PAST_STATE_RE = re.compile(r"^past_(conv|recurrent|cross_key|cross_value)_(\d+)(?:_\d+)?$")
+_PAST_STATE_RE = re.compile(
+  r"^past_(conv|recurrent|cross_key|cross_value|compression_tail)_(\d+)(?:_\d+)?$"
+)
 
 
 def _compute_kv_cache_summary(
@@ -750,6 +752,11 @@ def _compute_kv_cache_summary(
   has_mla_kv = False
   has_linear = False
   max_traced_idx = -1
+  groups = {
+    t.name.removeprefix("past_compression_tail_"): t.shape[1]
+    for t in graph_inputs
+    if t.name.startswith("past_compression_tail_") and len(t.shape) == 3
+  }
 
   for inp in graph_inputs:
     m_kv = _PAST_KV_RE.match(inp.name)
@@ -759,9 +766,14 @@ def _compute_kv_cache_summary(
       if kind_tok == "indexer":
         if len(inp.shape) != 3 or inp.shape[-1] <= 0:
           raise ValueError(f"Invalid indexer cache shape for {inp.name}.")
-        has_mla_kv = True
-        kv_elems_by_traced[idx] += inp.shape[-1]
-        kv_bytes_by_traced[idx] += tensor_bytes([inp.shape[-1]], inp.dtype)
+        group = groups.get(str(idx), 1)
+        has_mla_kv |= str(idx) not in groups
+        if group <= 0 or inp.shape[-1] % group:
+          raise ValueError(f"Invalid indexer group size for {inp.name}.")
+        # The port carries rounded capacity. The summary gives the amortized slope.
+        rate = inp.shape[-1] // group
+        kv_elems_by_traced[idx] += rate
+        kv_bytes_by_traced[idx] += tensor_bytes([rate], inp.dtype)
         continue
       if kind_tok in ("kv_latent", "k_rope"):
         has_mla_kv = True

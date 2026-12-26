@@ -1061,6 +1061,7 @@ dimensions or an unresolved hybrid schedule cannot pass strict replay.
 | Mamba and Falcon Mamba | Convolution at trace dtype and FP32 selective state. |
 | LFM2 and LFM2 MoE | Short convolution on conv layers, KV on attention layers. |
 | Qwen3-Next | Projected convolution and an FP32 matrix per value head on linear layers, KV on full attention layers. |
+| Qwen4 MoE text | Linear states as above, extra convolution and int64 context on PLE layers, KV plus grouped index keys and an unpooled tail on indexed layers. |
 | Bamba, Granite MoE Hybrid and Nemotron-H | Grouped convolution and FP32 scan state on recurrent layers. Standalone MLP and MoE layers have no cache. |
 | Zamba | Recurrent state on every layer and additional KV on hybrid positions. |
 | RWKV | Two shift vectors at trace dtype and three FP32 accumulator vectors on each original layer. |
@@ -1068,6 +1069,16 @@ dimensions or an unresolved hybrid schedule cannot pass strict replay.
 Fixed storage uses each plane's own element size. Only the growing
 planes contribute to per-token counts. These checks do not establish
 state values or kernel equivalence.
+
+For [Qwen4 grouped decode](../calibration/verification.md#t458-results),
+let G be the compression ratio and D the index head width. Each indexed
+layer reserves ceil(H/G) groups at history H and ceil((H+1)/G) after
+one token. Its per-token rate includes D/G elements, amortized over
+a group. Fractional rates are unsupported. Use the tensor shapes for
+the actual allocation at a particular step. Each fixed tail stores
+G rows of a raw key and two rotary vectors. PLE uses one-based layer
+IDs. Its additional convolution keeps (kernel − 1) × n-gram size
+positions per stream and its token context keeps n-gram size − 1 IDs.
 
 For DeepSeek-V3.2 text reports that include decode, strict replay also
 requires `indexed_cache` to match. The check uses the original config,
@@ -1361,6 +1372,11 @@ An unusable manifest, CLI invocation or validator is an execution error
 (exit 2). A successful comparison does not imply checkpoint coverage.
 
 ### Migrating older graphs
+
+Re-trace Qwen4 MoE text decode graphs missing either the `indexer_i`
+or `compression_tail_i` past and present pairs. Earlier exports could
+omit the grouped history while retaining the ordinary keys and values.
+The prefill path is unchanged.
 
 DeepSeek-V3.2 decode graphs need one `past_indexer_i` and one
 `present_indexer_i` per representative, along with the latent and rotary

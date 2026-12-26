@@ -315,6 +315,11 @@ match 62 of the 69 public passes against archived inventories. Three have
 conflicting index sizes and one has a storage dtype mismatch. Three lack
 an archive at the original revision.
 
+**Re-trace earlier Qwen4 MoE text decode graphs** if the grouped index
+keys or unfinished group are missing. See the [migration notes](docs/model-evidence-v1.md#migrating-older-graphs)
+for the required states and the difference between group capacity and
+amortized growth.
+
 **Re-export earlier Mamba and Falcon Mamba decode reports** if one
 input token produced multiple output positions. A history mask could
 broadcast that token inside the mixer. The cached generation path now

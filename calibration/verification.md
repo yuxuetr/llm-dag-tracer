@@ -13429,3 +13429,54 @@ Audio and upstream tests passed 235 cases with nine existing codec
 warnings per build before the last K/V addition. The final Omni
 selection passed 69 tests per build, including all 25 new tests.
 Ruff and full Pyright passed on both installations.
+
+### T525 design
+
+At `9d7ea86`, T504 checks Qwen2.5-VL integer ticks. The T524
+Instruct Thinker retains fractional time. With 13 positions per
+second, a half-second interval adds 6.5. Rounding to integers
+changes the following text and cached step without changing any
+tensor shape. A two-row trial gave next positions 20.5 and 16.5
+on both builds.
+
+Extend the pinned Thinker checks to two different orders of images
+and videos with ten left pads in row one. Enumerate the three axes
+per frame independently from the generation helper. Verify that the
+text lane counts active tokens, and check the row-specific delta,
+next position and actual rotary input. Follow the two tower calls,
+equal-sized split order, both scatters and all three DeepStack
+placements through the decoder. Test swapped same-area images,
+cross-row video, wrong scale, padding, missing projections and a
+lost fractional continuation. Keep raw processing, audio and
+learned values outside this batch probe.
+
+### T525 results
+
+On the T524 Instruct pin with both T513 installations the two
+BF16 meta Thinker prompts produced logits [2,31,152064] and
+[2,1,152064]. The 48 layers appended to 31 physical slots per
+row including padding. The probe keeps CPU grids, time and
+placeholder masks and uses eager text attention.
+
+| Row | Left pad | Image spans | Video span | Time coordinates | Delta | Next |
+| --- | ---: | --- | --- | --- | ---: | ---: |
+| 0 | 0 | [1,7), [23,29) | [9,21) | 6, 12.5 | −10.5 | 20.5 |
+| 1 | 10 | [25,29) | [11,23) | 1, 4.25, 7.5 | −4.5 | 16.5 |
+
+The first two images have 2 × 3 and 3 × 2 merged grids.
+The third has 1 × 4. The two videos have 2 × 3 × 2 and 3 × 2 × 2
+merged grids, both yielding 12 rows. All 64 image and 96 video
+patches use the original tower. The verifier binds split offsets
+and source objects separately for the main output and each
+DeepStack level. It follows the six assignments to 40 joint
+visual slots and the three indexed residual additions into the
+next layers. Bypassing the addition or reversing its input or
+output initially passed a decoder-entry check. All now fail.
+
+Run `python -m pytest -q tests/test_audio.py -k qwen3_omni_batched`.
+The 15 tests include dropped fractional time and an exchanged
+rotary batch. This covers the inputs to the rotary operation,
+the model's cache and tensor shapes. It excludes numerical logits,
+raw frame processing and speech. Both installations passed the full
+audio suite with 94 tests and nine existing codec warnings.
+Ruff and full Pyright passed.

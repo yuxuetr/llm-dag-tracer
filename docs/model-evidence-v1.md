@@ -1354,6 +1354,13 @@ continuation. The latter checks the hidden layer, code groups, cached
 updates and waveform shape with explicit positions. Neither result
 changes the strict status of a v1 export.
 
+The [Qwen3-Omni media batch](../calibration/verification.md#t525-results)
+reports half-open spans as row, start and end in the padded prompts.
+Video positions and the first continuation are logical floating-point
+coordinates. Integer truncation changes the rotary inputs. The probe
+checks DeepStack placement and the next block's residual for each of
+the three levels separately from the main image and video projections.
+
 The separate [Qwen3.5 joint check](../calibration/verification.md#t520-results)
 uses 24 patches, six image placeholders and three text positions. It
 follows the merger through insertion into the first decoder layer and

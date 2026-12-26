@@ -241,6 +241,94 @@ def test_qwen3_omni_wrong_new_kv(monkeypatch, layer, length, name):
     qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"))
 
 
+def test_qwen3_omni_batched_media():
+  from test_upstream import public_config
+
+  from llm_dag_tracer.qwen_omni import qwen3_media_batch
+
+  result = qwen3_media_batch(public_config("qwen3-omni-30b-a3b-instruct"))
+  assert result["image_spans"] == [[0, 1, 7], [0, 23, 29], [1, 25, 29]]
+  assert result["video_spans"] == [[0, 9, 21], [1, 11, 23]]
+  assert result["video_positions"] == [[6, 12.5], [1, 4.25, 7.5]]
+  assert result["next_positions"] == [20.5, 16.5]
+  assert result["logits"] == [[2, 31, 152064], [2, 1, 152064]]
+
+
+@pytest.mark.parametrize(
+  ("change", "reason"),
+  [
+    ("clock", "positions"),
+    ("padding", "positions"),
+    ("delta", "delta"),
+    ("decode", "continuation"),
+    ("image", "split"),
+    ("video", "split"),
+    ("depth", "DeepStack"),
+    ("bypass", "DeepStack"),
+    ("rows", "DeepStack"),
+    ("output", "DeepStack"),
+    ("missing", "DeepStack"),
+    ("rotation", "rotary"),
+    ("mask", "decoder"),
+    ("scatter", "scatter"),
+  ],
+)
+def test_qwen3_omni_batched_changes(change, reason, monkeypatch):
+  from test_upstream import public_config
+  from transformers.models.qwen3_omni_moe import modeling_qwen3_omni_moe as om
+
+  from llm_dag_tracer.qwen_omni import qwen3_media_batch
+
+  cls, name = om.Qwen3OmniMoeThinkerForConditionalGeneration, "_prepare_position_ids_for_generation"
+  if change in ("image", "video", "missing", "depth"):
+    cls = om.Qwen3OmniMoeThinkerModel
+    name = "get_video_features" if change == "video" else "get_image_features"
+  elif change in ("bypass", "rows", "output"):
+    cls, name = om.Qwen3OmniMoeThinkerTextModel, "_deepstack_process"
+  elif change == "rotation":
+    cls, name = om.Qwen3OmniMoeThinkerTextRotaryEmbedding, "forward"
+  elif change == "mask":
+    name = "forward"
+  elif change == "scatter":
+    cls, name = om.Qwen3OmniMoeThinkerModel, "get_placeholder_mask"
+  original = getattr(cls, name)
+
+  def changed(self, *args, **kwargs):
+    if change == "bypass":
+      return args[0]
+    if change == "rows":
+      return original(self, args[0], args[1], args[2].flip(0))
+    if change == "output":
+      return original(self, *args, **kwargs).flip(0)
+    if change == "mask":
+      kwargs["attention_mask"] = kwargs["attention_mask"].flip(0)
+    if change == "rotation":
+      return original(self, args[0], args[1].flip(1), **kwargs)
+    out = original(self, *args, **kwargs)
+    if change in ("image", "video"):
+      a, b, *rest = out.pooler_output
+      out.pooler_output = (b, a, *rest)
+    elif change == "depth":
+      out.deepstack_features = out.deepstack_features[::-1]
+    elif change == "missing":
+      out.deepstack_features = out.deepstack_features[:-1]
+    elif change == "clock":
+      out[1:, 0] = out[1:, 0].floor()
+    elif change == "padding":
+      out[0, 1, 10:] += 10
+    elif change == "delta":
+      self.model.rope_deltas = self.model.rope_deltas.flip(0)
+    elif change == "decode" and out.size(0) == 1:
+      out = out.floor()
+    elif change == "scatter":
+      return out[0], out[1].flip(0), out[2]
+    return out
+
+  monkeypatch.setattr(cls, name, changed)
+  with pytest.raises(ValueError, match=reason):
+    qwen3_media_batch(public_config("qwen3-omni-30b-a3b-instruct"))
+
+
 def test_qwen3_omni_forced_generation():
   from test_upstream import public_config
 

@@ -651,11 +651,11 @@ class _SpeechCache(TorchDispatchMode):
         self.appended[slot] = out
     return out
 
-  def check(self, out, config, length):
+  def check(self, out, config, length, *, batch=1):
     if out.cache is None or (self.cache is not None and out.cache is not self.cache):
       raise ValueError(f"wrong {self.name} cache owner")
     states = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
-    shape = (1, config.num_key_value_heads, length, config.head_dim)
+    shape = (batch, config.num_key_value_heads, length, config.head_dim)
     if len(states) != config.num_hidden_layers * 2 or len(set(states)) != len(states):
       raise ValueError(f"wrong {self.name} cache layers")
     for i, t in enumerate(states):
@@ -1153,4 +1153,262 @@ def qwen3_speech_forward(config: dict) -> dict:
     if i < 3:
       inputs, expected = _omni3_codes(talker, out, tail, pad, i, report)
   _omni3_wave(parent.code2wav, torch.stack(frames, dim=2), report)
+  return report
+
+
+def _media_rows(cfg):
+  # Two image shapes have equal area. Both videos also have equal token counts.
+  layouts = (((1, 2, 3), (1, 3, 2), (1, 1, 4)), ((2, 3, 2), (3, 2, 2)))
+  grids = [torch.tensor([[t, 2 * h, 2 * w] for t, h, w in group]) for group in layouts]
+  seconds = (0.5, 0.25)
+  ids = torch.zeros(2, 31, dtype=torch.long)
+  expected = torch.zeros(4, 2, 31)
+  report = {
+    "image_spans": [],
+    "video_spans": [],
+    "video_positions": [],
+    "next_positions": [],
+    "logits": [],
+  }
+  for row, sequence in enumerate((((0, 0), (1, 0), (0, 1)), ((1, 1), (0, 2)))):
+    col = row * 10
+    expected[0, row, col:] = torch.arange(31 - col)
+    start = 0.0
+    for kind, item in sequence:
+      frames, height, width = layouts[kind][item]
+      ids[row, col] = cfg.vision_start_token_id
+      expected[1:, row, col] = start
+      col += 1
+      start += 1
+      stamps = [start + f * seconds[row] * cfg.position_id_per_seconds for f in range(frames)]
+      if kind:
+        report["video_positions"].append(stamps)
+      span = "video_spans" if kind else "image_spans"
+      report[span].append([row, col, col + height * width * frames])
+      for time in stamps:
+        for y in range(height):
+          for x in range(width):
+            ids[row, col] = cfg.video_token_id if kind else cfg.image_token_id
+            expected[1:, row, col] = torch.tensor([time, start + y, start + x])
+            col += 1
+      start = max(stamps[-1] + 1, start + height, start + width)
+      ids[row, col] = cfg.vision_end_token_id
+      expected[1:, row, col] = start
+      col += 1
+      start += 1
+    ids[row, col] = 7 + row
+    expected[1:, row, col] = start
+    report["next_positions"].append(start + 1)
+  return ids, grids, torch.tensor(seconds), expected, report
+
+
+@torch.no_grad()
+def qwen3_media_batch(config: dict) -> dict:
+  """Check unequal packed images and video through Qwen3-Omni Thinker prefill and decode."""
+  from transformers import Qwen3OmniMoeThinkerForConditionalGeneration
+  from transformers.vision_utils import get_vision_interpolation_indices_and_weights
+
+  cfg = _qwen3_speech_config(config).thinker_config
+  vision, text = cfg.vision_config, cfg.text_config
+  if config["thinker_config"].get(
+    "position_id_per_seconds"
+  ) != 13 or vision.deepstack_visual_indexes != [8, 16, 24]:
+    raise ValueError("expected Instruct video clock and DeepStack levels")
+  ids, grids, seconds, expected, report = _media_rows(cfg)
+  mask = (ids != 0).long()
+  text._attn_implementation = "eager"
+  with torch.device("meta"):
+    model: Any = Qwen3OmniMoeThinkerForConditionalGeneration(cfg).eval().bfloat16()
+    model.tie_weights()
+    pixels = [
+      torch.empty(
+        n,
+        vision.in_channels * vision.temporal_patch_size * vision.patch_size**2,
+        dtype=torch.bfloat16,
+      )
+      for n in (64, 96)
+    ]
+  media = {
+    "image_grid_thw": grids[0].clone(),
+    "video_grid_thw": grids[1].clone(),
+    "video_second_per_grid": seconds,
+  }
+  prepare = model._prepare_position_ids_for_generation
+  pos = prepare(ids, dict(attention_mask=mask, **media))
+  if pos.shape != expected.shape or not torch.equal(pos[:, mask.bool()], expected[:, mask.bool()]):
+    raise ValueError("wrong Qwen3-Omni batch positions")
+  next_ids = torch.tensor(report["next_positions"]).view(2, 1)
+  if model.model.rope_deltas is None or not torch.equal(
+    model.model.rope_deltas, next_ids - mask.sum(1, keepdim=True)
+  ):
+    raise ValueError("wrong Qwen3-Omni row delta")
+  tower = model.model.visual
+  decoder = model.model.language_model
+  sizes = ((6, 6, 4), (12, 12))
+  masks = (ids == cfg.image_token_id, ids == cfg.video_token_id)
+  visual = masks[0] | masks[1]
+  sources = {}
+  joined = {}
+  stack = []
+  views = []
+
+  def vision_inputs(_, args, kwargs):
+    i = len(views)
+    if i > 1 or args[0] is not pixels[i] or not torch.equal(kwargs["grid_thw"], grids[i]):
+      raise ValueError("wrong Qwen3-Omni media grid or pixels")
+    views.append(i)
+    indices, weights = get_vision_interpolation_indices_and_weights(
+      grids[i],
+      tower.num_grid_per_side,
+      mode=tower.interpolation_mode,
+      align_corners=tower.interpolation_align_corners,
+      spatial_merge_size=2,
+    )
+    kwargs.update(interp_indices=indices.to("meta"), interp_weights=weights.to("meta"))
+    return args, kwargs
+
+  def project(level):
+    def save(_, args, out):
+      sources[out] = (views[-1], level)
+
+    return save
+
+  class Media(TorchFunctionMode):
+    count = rotations = level = 0
+    fused = residual = target = rows = combined = None
+
+    def __torch_function__(self, fn, types, args=(), kwargs=None):
+      if fn is torch.Tensor.to and args[0].dtype == torch.bool and args[0].shape[:2] == ids.shape:
+        return args[0]
+      out = fn(*args, **(kwargs or {}))
+      if fn is torch.cat and args[0] and args[0][0]._base in sources:
+        parts = args[0]
+        root = parts[0]._base
+        kind, level = sources[root]
+        offset = 0
+        if len(parts) != len(sizes[kind]):
+          raise ValueError("wrong media split count")
+        for part, n in zip(parts, sizes[kind], strict=True):
+          if (
+            part._base is not root
+            or part.shape != (n, text.hidden_size)
+            or part.storage_offset() != offset
+            or not part.is_contiguous()
+          ):
+            raise ValueError("wrong media split order")
+          offset += part.numel()
+        joined[kind, level] = out
+      elif fn is torch.Tensor.masked_scatter:
+        i = self.count
+        if (
+          i >= 2
+          or args[0] is not self.fused
+          or args[2] is not joined.get((i, -1))
+          or not torch.equal(args[1], masks[i].unsqueeze(-1))
+        ):
+          raise ValueError("wrong media scatter or split source")
+        self.fused = out
+        self.count += 1
+      elif fn is torch.Tensor.__setitem__ and args[0].shape == (40, text.hidden_size):
+        level, kind = divmod(len(stack), 2)
+        if (
+          args[2] is not joined.get((kind, level))
+          or not torch.equal(args[1][0], masks[kind][visual])
+          or kind
+          and args[0] is not stack[-1]
+        ):
+          raise ValueError("wrong DeepStack assignment")
+        stack.append(args[0])
+      elif fn is torch.Tensor.clone and args[0] is self.residual:
+        self.target = out
+      elif fn is torch.Tensor.__getitem__ and args[0] is self.target:
+        if not torch.equal(args[1][0], visual):
+          raise ValueError("wrong DeepStack row selection")
+        self.rows = out
+      elif fn is torch.Tensor.add and args[0] is self.rows:
+        if self.level >= 3 or args[1] is not stack[2 * self.level]:
+          raise ValueError("wrong DeepStack residual source")
+        self.combined = out
+      elif fn is torch.Tensor.__setitem__ and args[0] is self.target:
+        if args[2] is not self.combined or not torch.equal(args[1][0], visual):
+          raise ValueError("wrong DeepStack residual placement")
+        self.level += 1
+      elif fn is torch.Tensor.expand and args[1:] == (3, -1, -1):
+        actual = args[0]
+        if actual is not positions and (
+          actual._base is not positions
+          or actual.storage_offset() != 62
+          or actual.stride() != (62, 31, 1)
+          or actual.shape != (3, 2, 31)
+        ):
+          raise ValueError("wrong rotary position lanes")
+        self.rotations += 1
+      return out
+
+  path = Media()
+
+  def next_input(_, args):
+    if not step and (args[0] is not path.target or path.combined is None):
+      raise ValueError("lost DeepStack residual at next layer")
+    path.target = path.rows = path.combined = None
+
+  def receive(_, args, kwargs):
+    if (
+      kwargs.get("position_ids") is not positions
+      or kwargs.get("attention_mask") is not padding
+      or kwargs.get("inputs_embeds") is not path.fused
+      or path.count != 2
+    ):
+      raise ValueError("wrong batch decoder input")
+    levels = kwargs.get("deepstack_visual_embeds")
+    if step:
+      if levels is not None or kwargs.get("visual_pos_masks") is not None:
+        raise ValueError("unexpected DeepStack decode")
+    elif (
+      levels is None
+      or len(levels) != 3
+      or len(stack) != 6
+      or any(levels[i] is not stack[2 * i] for i in range(3))
+      or not torch.equal(kwargs["visual_pos_masks"], visual)
+    ):
+      raise ValueError("missing DeepStack placements")
+
+  tower.register_forward_pre_hook(vision_inputs, with_kwargs=True)
+  tower.rotary_emb.register_forward_pre_hook(lambda _, a: (a[0], a[1].to("meta")))
+  tower.merger.register_forward_hook(project(-1))
+  for index, module in enumerate(tower.deepstack_merger_list):
+    module.register_forward_hook(project(index))
+  model.get_input_embeddings().register_forward_hook(
+    lambda _, args, out: setattr(path, "fused", out)
+  )
+  decoder.register_forward_pre_hook(receive, with_kwargs=True)
+  for i in range(3):
+    decoder.layers[i].register_forward_hook(lambda _, a, out: setattr(path, "residual", out))
+    decoder.layers[i + 1].register_forward_pre_hook(next_input)
+  cache = None
+  inputs = dict(pixel_values=pixels[0], pixel_values_videos=pixels[1], **media)
+  for step in (0, 1):
+    if step:
+      mask = torch.nn.functional.pad(mask, (0, 1), value=1)
+      pos = prepare(ids[:, -1:], {"cache": cache, "attention_mask": mask})[:, :, -1:]
+      if not torch.equal(pos, next_ids.unsqueeze(0)):
+        raise ValueError("wrong fractional continuation")
+      inputs.clear()
+    positions, padding = pos.to("meta"), mask.to("meta")
+    with path, _SpeechCache("Thinker", cache, decoder.layers) as state:
+      out = model(
+        input_ids=ids[:, -1:] if step else ids,
+        position_ids=positions,
+        attention_mask=padding,
+        cache=cache,
+        use_cache=True,
+        **inputs,
+      )
+    state.check(out, text, 31 + step, batch=2)
+    cache = out.cache
+    if path.level != 3:
+      raise ValueError("missing DeepStack residual")
+    if path.rotations != step + 1 or out.logits.shape != (2, 1 if step else 31, text.vocab_size):
+      raise ValueError("wrong rotary calls or batch logits")
+    report["logits"].append(list(out.logits.shape))
   return report

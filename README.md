@@ -893,6 +893,13 @@ uses independently checked Thinker positions to exercise the remaining
 Talker, code predictor and Code2Wav stages. The returned shapes describe
 forced tokens and meta tensors. Automatic generation remains unverified.
 
+Use `qwen3_media_batch(config)` from the same module to check the
+[two-row Thinker batch](calibration/verification.md#t525-results).
+It follows three images and two videos through both the final
+projection and three DeepStack additions. At 13 positions per second,
+the video clocks retain fractional coordinates. The two prompts
+continue at 20.5 and 16.5 with the same physical cache length.
+
 ### Sentence embedding scope
 
 Repository tracing recognizes a declarative Sentence Transformers pipeline with

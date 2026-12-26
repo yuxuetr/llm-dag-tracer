@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **16/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **17/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2579,9 +2579,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P252 — Reconcile Unlimited SVG generation
 
-**Progress** — **0/1 engine tasks complete** (T503). **P1**
+**Progress** — **1/1 engine tasks complete** (T503). **P1**
 
-- [ ] **T503** *(TODO)* T502. Check original vision stack, fusion and generation handoff.
+- [x] **T503** *(DONE)* T502. Check original vision stack, fusion and generation handoff. — All 24 CLIP layers and two decode transitions checked. Original strict coverage remains 69/75. [T503](calibration/verification.md#t503-results).
 
 ## P253 — Verify multi-image and video prompts
 

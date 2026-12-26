@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **4/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **5/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2507,9 +2507,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P240 — Gate dense decoder paths
 
-**Progress** — **0/1 engine tasks complete** (T491). **P0**
+**Progress** — **1/1 engine tasks complete** (T491). **P0**
 
-- [ ] **T491** *(TODO)* T490. Require residual and SwiGLU evidence for both modes of the 19 dense Qwen and Llama pins.
+- [x] **T491** *(DONE)* T490. Require residual and SwiGLU evidence for both modes of the 19 dense Qwen and Llama pins. — Both builds passed 664 tests, verified 1,799 norm sites and 694 gates, and reproduced 69 public reports. [T491](calibration/verification.md#t491-results).
 
 ## P241 — Verify Mixtral and OLMoE routing
 

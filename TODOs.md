@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P216–P219](#p216--verify-mamba-mixer-ownership) — **2/4 tasks complete** (T467–T470).
+[P216–P219](#p216--verify-mamba-mixer-ownership) — **3/4 tasks complete** (T467–T470).
 See the [design and acceptance checks](calibration/verification.md#p216p219-recurrent-parameter-ownership).
 
 [P210–P215](#p210--verify-native-xlstm-inventory) — **6/6 tasks complete** (T461–T466).
@@ -2369,9 +2369,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P218 — Check shared Zamba feed-forward ownership
 
-**Progress** — **0/1 engine tasks complete** (T469). **P1**
+**Progress** — **1/1 engine tasks complete** (T469). **P1**
 
-- [ ] **T469** *(TODO)* T468. Check shared FFN weights at every hybrid position and verify inactive expert fields without multiplying shared weights.
+- [x] **T469** *(DONE)* T468. Check shared FFN weights at every hybrid position and verify inactive expert fields without multiplying shared weights. — Both builds verified nine shared weights across 13 hybrid positions and five inactive fields. [T469](calibration/verification.md#t469-results).
 
 ## P219 — Qualify recurrent field checks
 

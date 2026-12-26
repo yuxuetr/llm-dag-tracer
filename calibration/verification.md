@@ -12396,3 +12396,48 @@ affected step per build. The restored control continued at 26 and
 27. This checks tensor provenance through the direct rotary term
 and cache update. It excludes numerical logits, sampling, joint
 speech synthesis and raw input processing. Strict evidence is unchanged.
+
+### T506 design
+
+On the T505 tree the pinned FLUX test stops at the transformer.
+A local trial of Diffusers 0.43.0 ran the public FluxPipeline call
+through two steps and AutoencoderKL on meta. Its cached index names
+FlowMatchEulerDiscreteScheduler but the snapshot has no scheduler
+config. Use that class with explicit synthetic sigmas 1 and 0.375.
+Limit the claim to this interface exercise. Keep the earlier single
+step checks and use the same verified CLIP, T5, transformer and VAE
+files. No change to public evidence or strict scoring.
+
+Follow both original text outputs to their projections on each step.
+Check the timestep, prediction and sample received by the scheduler,
+the signed Euler update, the next denoiser input and the actual unpack,
+scale and shift reaching the VAE decoder. Exercise two aspect ratios,
+missing roles, same-size substitutions, reversed updates, wrong patch
+order and missing decode. Record the final observed shape. The
+controls exclude prompt processing, learned values and pixel accuracy.
+
+### T506 results
+
+Both builds initially failed all 16 new cases. The expanded 18 cases
+and the component, Diffusers and semantics suites passed together
+(107 tests and three warnings per build). Ruff and full Pyright passed.
+Run the [offline replay](../tests/generation_components.py) with
+`-k flux_pipeline` to reproduce the new controls.
+
+With the T367 pin, eight synthetic tokens and BF16 meta models,
+[the probe](../src/llm_dag_tracer/generation.py) observed both
+projection sources twice. Timesteps 1000 and 375 reached the time
+projection through the pipeline's normalization and the model's
+rescaling. Checked sigma selection, signed difference, multiplication
+by that step's prediction, FP32 addition and BF16 return. A separate
+CPU control with an ordered 512-element sample and two synthetic
+predictions matched both updates exactly. Reversing the sign changed
+509 and 507 elements respectively.
+
+The final samples [1,8,64] and [1,16,64] were unpacked in 2 × 2
+patch order, divided by 0.3611 and shifted by 0.1159. Decoder inputs
+[1,16,8,4] and [1,16,8,8] reached tensor postprocessing through the
+actual VAE outputs at 64 × 32 and 64 × 64. Stale or substituted
+inputs, a skipped decoder and a replacement image all failed.
+The synthetic schedule exercises the indexed scheduler class on
+Diffusers 0.43.0. The release scheduler configuration remains unknown.

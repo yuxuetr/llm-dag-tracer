@@ -313,3 +313,127 @@ def test_flux_text_producers(height, width):
         _check_flux_inputs(transformer, first, second, {**data, field: replacement})
       with pytest.raises(ValueError, match=field):
         _check_flux_inputs(transformer, first, second, {**data, field: None})
+
+
+def _generation_files(repo):
+  assert HF_HUB_OFFLINE
+  pin = PINS[repo]
+  root = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "snapshots" / pin["revision"]
+  files = {}
+  for name, digest in pin["files"].items():
+    raw = (root / name).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest, name
+    files[name] = json.loads(raw)
+  return files
+
+
+@pytest.mark.parametrize("width", [32, 64])
+def test_flux_pipeline(width):
+  from llm_dag_tracer.generation import flux_pipeline
+
+  assert flux_pipeline(_generation_files(FLUX), height=64, width=width) == {
+    "scheduler": "FlowMatchEulerDiscreteScheduler",
+    "synthetic_sigmas": [1.0, 0.375, 0.0],
+    "packed": [1, width // 4, 64],
+    "decoder_input": [1, 16, 8, width // 8],
+    "image": [1, 3, 64, width],
+  }
+
+
+@pytest.mark.parametrize(
+  "edit,where",
+  [
+    ("scheduler", "scheduler"),
+    ("vae", "vae"),
+    ("scale", "VAE"),
+    ("missing_shift", "VAE"),
+    ("pooled_projections", "pooled_projections"),
+    ("encoder_hidden_states", "encoder_hidden_states"),
+    ("timestep", "timestep"),
+    ("hidden_states", "sample"),
+    ("prediction", "Euler"),
+    ("reverse", "Euler"),
+    ("previous", "Euler"),
+    ("time_port", "timestep"),
+    ("patch", "VAE"),
+    ("shift", "VAE"),
+    ("skip", "decoder"),
+    ("pixels", "decoder"),
+  ],
+)
+def test_flux_pipeline_mutations(monkeypatch, edit, where):
+  from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
+  from diffusers.models.transformers.transformer_flux import FluxTransformer2DModel
+  from diffusers.pipelines.flux.pipeline_flux import FluxPipeline
+  from diffusers.schedulers.scheduling_flow_match_euler_discrete import (
+    FlowMatchEulerDiscreteScheduler,
+  )
+
+  from llm_dag_tracer.generation import flux_pipeline
+
+  files = _generation_files(FLUX)
+  if edit in ("scheduler", "vae"):
+    del files["model_index.json"][edit]
+  elif edit == "scale":
+    files["vae/config.json"]["scaling_factor"] = 0
+  elif edit == "missing_shift":
+    del files["vae/config.json"]["shift_factor"]
+  elif edit in ("pooled_projections", "encoder_hidden_states", "timestep", "hidden_states"):
+    forward = FluxTransformer2DModel.forward
+    calls = 0
+
+    def substitute(self, **kwargs):
+      nonlocal calls
+      calls += 1
+      if calls == 2:
+        kwargs[edit] = kwargs[edit].clone()
+      return forward(self, **kwargs)
+
+    monkeypatch.setattr(FluxTransformer2DModel, "forward", substitute)
+  elif edit in ("prediction", "reverse", "previous"):
+    step = FlowMatchEulerDiscreteScheduler.step
+
+    def update(self, model_output, timestep, sample, **kwargs):
+      if self.step_index == 1 and edit == "prediction":
+        model_output = model_output.clone()
+      out = step(self, model_output, timestep, sample, **kwargs)
+      if self.step_index == 2:
+        if edit == "previous":
+          return (sample,)
+        if edit == "reverse":
+          return ((2 * sample - out[0]).to(sample.dtype),)
+      return out
+
+    monkeypatch.setattr(FlowMatchEulerDiscreteScheduler, "step", update)
+  elif edit == "time_port":
+    call = FluxPipeline.__call__
+
+    def stale_time(self, **kwargs):
+      original = self.scheduler.step
+
+      def stale(prediction, time, sample, **opts):
+        return original(prediction, time.clone(), sample, **opts)
+
+      self.scheduler.step = stale
+      return call(self, **kwargs)
+
+    monkeypatch.setattr(FluxPipeline, "__call__", stale_time)
+  elif edit == "patch":
+    unpack = FluxPipeline._unpack_latents
+    monkeypatch.setattr(
+      FluxPipeline, "_unpack_latents", staticmethod(lambda x, h, w, s: unpack(x, h, w, s).flip(-1))
+    )
+  else:
+    decode = AutoencoderKL.decode
+
+    def corrupt(self, z, **kwargs):
+      if edit == "skip":
+        return (z.new_empty(1, 3, 64, 32),)
+      if edit == "pixels":
+        return (decode(self, z, **kwargs)[0].clone(),)
+      return decode(self, z + 1, **kwargs)
+
+    monkeypatch.setattr(AutoencoderKL, "decode", corrupt)
+
+  with pytest.raises(ValueError, match=where):
+    flux_pipeline(files, height=64, width=32)

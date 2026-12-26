@@ -887,6 +887,10 @@ in the local Hub cache, run
 The [component checks](calibration/verification.md#t413-results) include
 PixArt-Sigma, Wan 2.1 14B and AudioLDM. The parameter counts cover the
 tested denoisers only.
+The [FLUX.1-schnell check](calibration/verification.md#t506-results)
+follows CLIP and T5 features through two official pipeline steps,
+latent unpacking and VAE decoding. The scheduler uses explicit synthetic
+sigmas. The probe checks connections and shapes without learned values.
 
 The 23 public probes in [test_upstream.py](tests/test_upstream.py) use
 [pinned configs](tests/fixtures/upstream) and explicit, full-depth Transformers

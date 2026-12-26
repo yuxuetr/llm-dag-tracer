@@ -230,6 +230,34 @@ def test_native_control_matches_full_inventory(native, mode):
   native.check_graph(graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_native_operands_require_their_original_roles(native, mode):
+  graph = native.trace(mode)
+  for fault in ("substitute", "producer", "unbound", "source", "inventory", "duplicate"):
+    edited = graph.model_copy(deep=True)
+    forget = next(n for n in edited.nodes if n.op == "aten.log_sigmoid.default")
+    counter = next(n for n in edited.nodes if n.op == "aten.detach_.default").inputs[0]
+    if fault == "substitute":
+      edge = forget.inputs[0]
+      edge.role = "constant"
+      edge.name = "@" + edge.source_node_id
+      edge.source_node_id = edge.source_output_index = None
+      edited.edges = [e for e in edited.edges if e.dst_node != forget.id]
+    elif fault == "producer":
+      forget.outputs[0].role = "constant"
+    elif fault == "unbound":
+      counter.weight_id = None
+    elif fault == "source":
+      counter.source_node_id, counter.source_output_index = forget.id, 0
+    elif fault == "inventory":
+      next(w for w in edited.weights if w.id == counter.weight_id).dtype = "int32"
+    else:
+      edited.weights.append(edited.weights[-1].model_copy(update={"id": "orphan"}))
+    with pytest.raises(ValueError, match="xLSTM"):
+      native.check_graph(type(graph).model_validate_json(edited.model_dump_json()))
+  native.check_graph(graph)
+
+
 def test_decode_state_sources(native):
   graph = native.trace("decode")
   for fault in ("C", "n", "m", "query", "forget", "epsilon", "missing"):

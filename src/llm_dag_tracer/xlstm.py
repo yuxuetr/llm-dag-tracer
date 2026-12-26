@@ -157,13 +157,43 @@ def _native_path(graph: GraphIR, cfg) -> None:
   calls = defaultdict(deque)
   if len(paths.nodes) != len(graph.nodes):
     raise ValueError("duplicate node")
+  # The in-place sequence counter is the only lifted tensor in either export.
+  (counter,) = (w for w in graph.weights if w.kind != "param")
+  if (
+    counter.kind != "constant"
+    or counter.shape != [1]
+    or counter.dtype != "int64"
+    or counter.numel != 1
+    or counter.bytes != 8
+    or counter.tied_aliases
+  ):
+    raise ValueError("invalid sequence counter")
   for node in graph.nodes:
+    (out,) = node.outputs
+    if out.role != "activation" or any(
+      x is not None for x in (out.weight_id, out.source_node_id, out.source_output_index)
+    ):
+      raise ValueError(f"invalid result at {node.id}")
     operands = []
     for t in node.inputs:
-      if t.role in ("weight", "constant"):
+      if t.role == "weight":
         operands.append(t.name)
         continue
-      (result,) = paths.nodes[t.source_node_id or ""].outputs
+      if t.role == "constant":
+        if (
+          t.weight_id != counter.id
+          or t.name != counter.fqn
+          or t.dtype != counter.dtype
+          or t.shape != counter.shape
+          or t.source_node_id is not None
+          or t.source_output_index is not None
+        ):
+          raise ValueError(f"invalid counter at {node.id}")
+        operands.append(("constant", t.name))
+        continue
+      if t.source_node_id is None:
+        raise ValueError(f"missing operand at {node.id}")
+      (result,) = paths.nodes[t.source_node_id].outputs
       if (
         t.source_output_index != 0
         or t.weight_id is not None
@@ -172,7 +202,7 @@ def _native_path(graph: GraphIR, cfg) -> None:
         or t.dtype != result.dtype
       ):
         raise ValueError(f"invalid operand at {node.id}")
-      operands.append("@" + str(t.source_node_id))
+      operands.append(("activation", t.source_node_id))
     if node.kind == "op":
       calls[node.op, tuple(operands)].append(node)
 
@@ -181,13 +211,13 @@ def _native_path(graph: GraphIR, cfg) -> None:
     if not matches:
       raise ValueError(f"missing {name} on {inputs}")
     node = matches.popleft()
-    if node.attrs != {k: str(v) for k, v in attrs.items()} or len(node.outputs) != 1:
+    if node.attrs != {k: str(v) for k, v in attrs.items()}:
       raise ValueError(f"wrong arguments at {node.id}")
     if node.repeat_count != (
       cfg.num_blocks if node.namespace.startswith("model/backbone/blocks.") else 1
     ):
       raise ValueError(f"wrong repeat at {node.id}")
-    return "@" + node.id
+    return ("activation", node.id)
 
   def cast(x):
     return op("to.dtype", x, arg_1="float32")
@@ -214,8 +244,8 @@ def _native_path(graph: GraphIR, cfg) -> None:
   decode = graph.trace.mode == "decode"
   length = graph.trace.seq_len
   # The sequence counter is mutated in place and is not one of the three returned states.
-  counter = "lifted_tensor_0" if decode else "model.backbone.lifted_tensor_0"
-  offset = op("detach_.default", counter)
+  name = "lifted_tensor_0" if decode else "model.backbone.lifted_tensor_0"
+  offset = op("detach_.default", ("constant", name))
   if decode:
     offset = op("fill_.Scalar", offset, arg_1=graph.trace.cache_len)
   op("add_.Tensor", offset, arg_1=length)
@@ -226,7 +256,7 @@ def _native_path(graph: GraphIR, cfg) -> None:
     node = paths.slot("input", t.name)
     if node.outputs != [t] or node.inputs:
       raise ValueError(f"invalid input {t.name}")
-    ports.append("@" + node.id)
+    ports.append(("activation", node.id))
   residual = cast(op("embedding.default", "model.backbone.embeddings.weight", ports[0]))
   x = rms(residual, block + "norm_mlstm")
 
@@ -300,7 +330,11 @@ def _native_path(graph: GraphIR, cfg) -> None:
     raise ValueError("unexpected native operation")
   for t, expected in zip(graph.outputs, (logits, *writes), strict=True):
     node = paths.slot("output", t.name)
-    if node.outputs != [t] or len(node.inputs) != 1 or "@" + paths.source(node).id != expected:
+    if (
+      node.outputs != [t]
+      or len(node.inputs) != 1
+      or ("activation", paths.source(node).id) != expected
+    ):
       raise ValueError(f"wrong output {t.name}")
 
 

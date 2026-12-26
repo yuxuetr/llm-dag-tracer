@@ -10676,3 +10676,14 @@ Use local pinned inputs and meta models without downloading weights
 or executing remote code. Check each task on the locked and source
 installations. Keep portable schemas and downstream behavior stable,
 running protocol compatibility checks if an exported value changes.
+
+### T471 results
+
+The two new cases first accepted the constant substitution after
+removing the matching graph edge. Both T470 installations now reject
+that edit, an altered result role, missing counter binding, a counter
+with an activation source, a mismatched constant dtype and an extra
+constant in both modes. The native equations use separate activation
+and constant keys. Only the pinned single-element INT64 sequence
+counter can supply the lifted constant. Both builds passed all 42
+xLSTM tests, Ruff and focused Pyright. No primary kernel was changed.

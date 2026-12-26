@@ -1633,6 +1633,7 @@ class _Paths:
     if self.family not in (
       "deepseek_v2",
       "deepseek_v3",
+      "deepseek_v32",
       "qwen2_moe",
       "qwen3_moe",
       "qwen3_next",
@@ -1649,7 +1650,7 @@ class _Paths:
       for n in self.nodes.values()
       if n.id in path and n.namespace.replace("/", ".") == prefix + "gate"
     ]
-    v3 = self.family == "deepseek_v3"
+    v3 = self.family in ("deepseek_v3", "deepseek_v32")
     v2 = self.family == "deepseek_v2"
     scoring = "aten.sigmoid.default" if v3 else "aten.softmax.int"
     scores = [n for n in gate if n.op == scoring]
@@ -1749,8 +1750,32 @@ class _Paths:
     if len(split) != 1 or len(operands) != 2 or operands[1].op != "aten.bitwise_not.default":
       return False
     ranked = operands[0]
-    if v3 and (ranked.op != "aten.add.Tensor" or self.parents(ranked) != scores):
-      return False
+    if v3:
+      if (
+        not self.unit_add(ranked)
+        or self.by_weight.get(prefix + "gate.e_score_correction_bias") is not ranked
+        or ranked.inputs[1].role != "buffer"
+        or ranked.inputs[1].shape != [experts]
+        or ranked.inputs[1].dtype != "float32"
+        or self.parents(ranked) != scores
+      ):
+        return False
+      # Group indices must control the actual keep mask in expert order.
+      shape = [-1, cfg.n_group, experts // cfg.n_group]
+      try:
+        keep = self.unary(operands[1], "bitwise_not.default")
+        flat = self.unary(keep, "to.dtype", "bool")
+        expanded = self.unary(flat, "reshape.default", [-1, experts])
+        column = self.unary(expanded, "expand.default", shape)
+        if self.unary(column, "unsqueeze.default", -1) is not scatters[0]:
+          return False
+        zeros = self.source(scatters[0])
+        if zeros.op != "aten.zeros_like.default" or self.parents(zeros) != self.parents(group):
+          return False
+        if self.unary(split[0], "view.default", shape) is not ranked:
+          return False
+      except (KeyError, ValueError):
+        return False
     return (
       (v3 or ranked == scores[0])
       and self.parents(split[0]) == [ranked]
@@ -1802,7 +1827,7 @@ class _Paths:
       selected.append(bank)
     local = [n for n in self.nodes.values() if n.namespace.replace("/", ".").startswith(prefix)]
     gather = None
-    if self.family == "deepseek_v3":
+    if self.family in ("deepseek_v3", "deepseek_v32"):
       # Group selection also uses top-k. Only the final indices gather
       # probabilities from the original scores, before the correction bias.
       gathers = [n for n in local if n.op == "aten.gather.default"]
@@ -1815,7 +1840,8 @@ class _Paths:
       if top.op != "aten.topk.default":
         return None
       if (
-        scores.op != "aten.sigmoid.default"
+        gather.attrs != {"arg_1": "1"}
+        or scores.op != "aten.sigmoid.default"
         or router.id not in self.ancestors(scores, {router.id})
         or scores.id not in self.ancestors(top, {scores.id})
         or gather.inputs[1].source_output_index != 1
@@ -2310,8 +2336,9 @@ def check_paths(
 
   # Dense blocks in a mixed stack have no router. Account for each sparse
   # representative independently, even when a weight label is missing.
+  routed = "|sparse" if family == "deepseek_v32" else "|moe"
   expected = {
-    str(m.traced_layer_idx) for m in graph.layer_folding.mappings if m.archetype.endswith("|moe")
+    str(m.traced_layer_idx) for m in graph.layer_folding.mappings if m.archetype.endswith(routed)
   }
   prefixes = [
     w.removesuffix("gate.weight") for w in paths.by_weight if w.endswith(".mlp.gate.weight")
@@ -2329,7 +2356,7 @@ def check_paths(
     ]
     result = paths.routing(prefix, sums[0], router_config) if len(sums) == 1 else None
     routing.append(result)
-    if family in {"deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_next"}:
+    if family in {"deepseek_v2", "deepseek_v3", "deepseek_v32", "qwen2_moe", "qwen3_next"}:
       aggregation.append(paths.aggregation(prefix, sums[0]) if result else result)
 
   suffix = {

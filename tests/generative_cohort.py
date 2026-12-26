@@ -254,6 +254,7 @@ def expert_activity(
     for i in group.original_layer_indices
   }
   banks = {i for i, layer in enumerate(blocks) if hasattr(layer.mlp, "experts")}
+  routed_label = "sparse" if model.config.model_type == "deepseek_v32" else "moe"
   if choices is not None and (choices.keys() != banks or any(type(i) is not int for i in choices)):
     raise ValueError("expected selections for exactly the routed layers")
   tokens = graph.trace.batch_size * graph.trace.seq_len
@@ -262,7 +263,7 @@ def expert_activity(
   active = visited_params = 0
   for i, layer in enumerate(blocks):
     routed = i in banks
-    if schedule.get(i) != ("moe" if routed else "dense"):
+    if schedule.get(i) != (routed_label if routed else "dense"):
       raise ValueError(f"wrong expert schedule at layer {i}")
     mlp = layer.mlp
     params = set(mlp.parameters())
@@ -568,6 +569,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if pin["family"] in (
         "deepseek_v2",
         "deepseek_v3",
+        "deepseek_v32",
         "qwen2_moe",
         "qwen3_moe",
         "qwen3_next",
@@ -576,7 +578,13 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       ):
         row["stage"] = "router_policy"
         required = ["expert_routing"]
-        if pin["family"] in ("deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_next"):
+        if pin["family"] in (
+          "deepseek_v2",
+          "deepseek_v3",
+          "deepseek_v32",
+          "qwen2_moe",
+          "qwen3_next",
+        ):
           required.append("shared_expert_aggregation")
         for graph in traces:
           paths = check_paths(graph, router_config=model.config)

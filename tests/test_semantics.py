@@ -551,7 +551,16 @@ def test_expert_ports_and_aggregation(normalize):
 
 @pytest.mark.parametrize(
   "family",
-  ["deepseek_v2", "deepseek_v3", "qwen2_moe", "qwen3_moe", "mixtral", "olmoe", "qwen3_next"],
+  [
+    "deepseek_v2",
+    "deepseek_v3",
+    "deepseek_v32",
+    "qwen2_moe",
+    "qwen3_moe",
+    "mixtral",
+    "olmoe",
+    "qwen3_next",
+  ],
 )
 @pytest.mark.parametrize("normalize", [False, True])
 def test_router_policy_matches_official_cpu_block(family, normalize):
@@ -559,7 +568,7 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
   from transformers import AutoConfig, AutoModel
 
   deepseek = family.startswith("deepseek")
-  v3 = family == "deepseek_v3"
+  v3 = family in ("deepseek_v3", "deepseek_v32")
   options: dict = {"num_experts": 8, "shared_expert_intermediate_size": 16}
   if family == "mixtral":
     options = {"num_local_experts": 8}
@@ -583,6 +592,8 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
     }
     if not v3:
       options["topk_method"] = "group_limited_greedy"
+    if family == "deepseek_v32":
+      options.update(index_topk=3, index_n_heads=2, index_head_dim=8)
   cfg = AutoConfig.for_model(
     family,
     hidden_size=32,
@@ -632,6 +643,27 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
   assert status() == "match"
   if family not in ("qwen3_moe", "mixtral", "olmoe"):
     assert check_paths(graph)["shared_expert_aggregation"] == "match"
+  if v3:
+    correction = find(graph, "gate.e_score_correction_bias")
+    correction.attrs["alpha"] = "0"
+    assert status() == "mismatch"
+    correction.attrs.clear()
+    bias = correction.inputs[1]
+    saved = bias.weight_id
+    bias.weight_id = None
+    assert status() != "match"
+    bias.weight_id = saved
+    for node in graph.nodes:
+      if node.namespace.endswith("mlp/gate") and node.op in (
+        "aten.gather.default",
+        "aten.expand.default",
+        "aten.unsqueeze.default",
+      ):
+        original = node.attrs.copy()
+        node.attrs["arg_1"] = "0"
+        assert status() == "mismatch", node.id
+        node.attrs = original
+    assert status() == "match"
   if family in ("mixtral", "olmoe"):
     cfg.num_experts_per_tok = 1
     assert status() == "mismatch"

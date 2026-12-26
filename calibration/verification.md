@@ -11886,3 +11886,36 @@ the four captured graphs every build rejected 46 changes to scoring,
 reduction and broadcast and 12 zero coefficients at shared merges
 or residuals. This brings the required routing and activity comparison
 to 13 of the 18 public routed releases.
+
+### T494 design
+
+T493 scores V3 but treats V3.2's `indexed_attention|sparse` as
+a missing routed representative. The gate subgraphs on the V3
+and V3.2 pins both rank experts using a group sum of the two best
+corrected sigmoid scores. The final gather uses uncorrected scores.
+The existing V3 policy does not require the actual correction buffer
+at the ranking addition.
+
+Require the correct family-specific sparse label, the matching
+FP32 buffer, unit correction coefficient, broadcast from the selected
+groups and gather axis. Verify group, weight and index substitutions
+against both DeepSeek policies. Compare official CPU outputs with
+and without a correction that changes the winning group. Keep the
+attention indexer top-k calls isolated from router top-k calls.
+
+### T494 results
+
+Both builds failed four controls before implementation, then passed
+237 semantic and public cohort tests, Ruff and focused Pyright. On the
+eight-expert CPU control, adding 0.8 to the second selection score
+moved the winning pair from experts 4 and 5 to experts 0 and 1.
+Only the original sigmoid scores entered the weighted sum. Tested
+both normalization settings on V3 and V3.2.
+
+Both builds re-exported all 14 required router pairs with the T491
+evidence bytes. Of 698 layer positions, 687 have routed banks. The
+V3.2 pair adds three dense and 58 sparse layers. On the six V3, R1
+and V3.2 graphs each build rejected 72 individual changes covering
+the correction coefficient, group masks, each top-k, sums, gather
+axis and final scale. The attention indexer's independent selection
+path remains required.

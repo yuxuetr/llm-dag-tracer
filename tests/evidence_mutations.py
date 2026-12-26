@@ -14,6 +14,7 @@ from llm_dag_tracer.schema import NON_ROTARY_TEXT_FAMILIES
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
   _DENSE_PROJECTIONS,
+  _ENCODER_BLOCKS,
   _INACTIVE_ATTENTION_FIELDS,
   _INACTIVE_EXPERT_FIELDS,
   _RECURRENT_FAMILIES,
@@ -523,6 +524,14 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     or (
       not expansion
       and any(
+        not required_checks.get(f"{family}/{field}", {}).get("unchanged.not_applicable")
+        for family in _ENCODER_BLOCKS
+        for field in _INACTIVE_EXPERT_FIELDS
+      )
+    )
+    or (
+      not expansion
+      and any(
         required_checks.get(f"{f}/rope_theta", {}).get("unchanged.not_applicable", 0)
         < {"bart": 2, "t5": 2, "opt": 3}.get(f, 1)
         for f in NON_ROTARY_TEXT_FAMILIES
@@ -538,7 +547,7 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
         for k in _HYBRID_INACTIVE
       )
     )
-    or totals["unchanged.not_applicable"] < (242 if expansion else 169)
+    or totals["unchanged.not_applicable"] < (242 if expansion else 194)
   ):
     return False
   # Both Granite Hybrid pins explicitly disable the declared rotary base.

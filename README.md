@@ -314,10 +314,11 @@ observed expert IDs.
 The six verified models without SDPA use recurrent stacks. The
 [six unresolved releases](calibration/verification.md#t365-results) have
 [separate source comparisons](calibration/verification.md#t440-results). The
-[field checks](calibration/verification.md#t479-results)
+[field checks](calibration/verification.md#t509-results)
 cover 17 fields across 98 components. Of 1,666 positions, 1,219 match,
-415 are independently inactive and 32 remain unscored. The 98.08%
-coverage includes both matches and verified inapplicable fields.
+440 are independently inactive and seven context limits remain
+unscored. The 99.58% coverage includes both matches and verified
+inapplicable fields.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
 positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t457-results)

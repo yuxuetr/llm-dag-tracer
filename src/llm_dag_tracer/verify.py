@@ -624,8 +624,19 @@ def _module_kv_heads(stack, family: str, depth: int) -> int:
   return counts[0][0]
 
 
+_ENCODER_BLOCKS = {
+  "bert": "Bert",
+  "roberta": "Roberta",
+  "xlm-roberta": "XLMRoberta",
+  "electra": "Electra",
+  "distilbert": "DistilBert",
+}
+
+
 # Only audited full-depth layouts. A zero router count alone cannot establish inactivity.
 _DENSE_PROJECTIONS = {
+  **dict.fromkeys(_ENCODER_BLOCKS, ("intermediate.dense", "output.dense")),
+  "distilbert": ("ffn.lin1", "ffn.lin2"),
   **dict.fromkeys(
     ("llama", "mistral", "qwen2", "qwen3", "granite", "olmo", "olmo2", "olmo3", "smollm3", "bamba"),
     ("gate_proj", "up_proj", "down_proj"),
@@ -681,7 +692,11 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
   layers = getattr(stack, _STACK_ATTRS.get(family, "layers"), ())
   linear = nn.Linear
   biased = True if family in ("bloom", "gpt_neo", "gpt_neox", "gptj") else None
-  if family == "falcon":
+  if family in _ENCODER_BLOCKS:
+    layers = stack.get_submodule("transformer.layer" if family == "distilbert" else "encoder.layer")
+    biased = True
+    expected_width = cfg.hidden_dim if family == "distilbert" else cfg.intermediate_size
+  elif family == "falcon":
     from transformers.models.falcon.modeling_falcon import FalconLinear
 
     linear = FalconLinear
@@ -718,7 +733,22 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
   branch = "feed_forward" if family in ("lfm2", "bamba") else "mlp"
   seen = set()
   for i, layer in enumerate(layers):
-    if family in ("opt", "bart"):
+    if family in _ENCODER_BLOCKS:
+      prefix = _ENCODER_BLOCKS[family]
+      layer_class, owners = (
+        ("TransformerBlock", {"ffn": "FFN"})
+        if family == "distilbert"
+        else (
+          prefix + "Layer",
+          {"intermediate": prefix + "Intermediate", "output": prefix + "Output"},
+        )
+      )
+      if type(layer).__name__ != layer_class or any(
+        type(getattr(layer, key, None)).__name__ != cls for key, cls in owners.items()
+      ):
+        raise ValueError(f"wrong dense encoder layer {i}")
+      block = layer
+    elif family in ("opt", "bart"):
       if type(layer).__name__ not in ("OPTDecoderLayer", "BartDecoderLayer", "BartEncoderLayer"):
         raise ValueError(f"wrong dense layer {i}")
       block = layer
@@ -731,7 +761,9 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
       block = getattr(layer, branch, None)
       if block is None or not type(block).__name__.endswith("MLP"):
         raise ValueError(f"missing dense MLP at layer {i}")
-    modules = dict(block.named_children())
+    modules = (
+      dict(block.named_modules()) if family in _ENCODER_BLOCKS else dict(block.named_children())
+    )
     if any(type(modules.get(k)) is not linear for k in projections):
       raise ValueError(f"missing dense projection at layer {i}")
     # LFM2 adjusts the declared width before constructing the linear layers.
@@ -743,13 +775,25 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
     up = 2 * width if family == "phi3" else width
     for name in projections:
       shape = (cfg.hidden_size, width) if name == projections[-1] else (up, cfg.hidden_size)
+      if (
+        family in _ENCODER_BLOCKS
+        and (modules[name].out_features, modules[name].in_features) != shape
+      ):
+        raise ValueError(f"wrong dense width at layer {i} {name}")
       # Transformers Conv1D stores [in, out]. Its bias still uses the output width.
       shapes[f"{name}.weight"] = shape[::-1] if family == "gpt2" else shape
       has_bias = modules[name].bias is not None if biased is None else biased
       if has_bias:
         shapes[f"{name}.bias"] = (shape[0],)
     params = dict(block.named_parameters(remove_duplicate=False))
-    if block is layer:
+    if family in _ENCODER_BLOCKS:
+      excluded = (
+        ("attention.", "sa_layer_norm.", "output_layer_norm.")
+        if family == "distilbert"
+        else ("attention.", "output.LayerNorm.")
+      )
+      params = {k: v for k, v in params.items() if not k.startswith(excluded)}
+    elif block is layer:
       excluded = ("self_attn.", "self_attn_layer_norm.", "final_layer_norm.")
       if family == "bart" and decoder:
         excluded += ("encoder_attn.", "encoder_attn_layer_norm.")
@@ -759,6 +803,10 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
     if seen.intersection(params.values()) or len(set(params.values())) != len(params):
       raise ValueError(f"shared dense projection at layer {i}")
     seen.update(params.values())
+  if family in _ENCODER_BLOCKS and sum(
+    p in seen for _, p in stack.named_parameters(remove_duplicate=False)
+  ) != len(seen):
+    raise ValueError("shared dense encoder parameters outside the FFN")
   return sum(p.numel() for p in seen)
 
 
@@ -1282,15 +1330,6 @@ def _stack_norm_eps(stack, cfg, depth: int | None, decoder: bool) -> float:
     if type(norm) is not torch.nn.LayerNorm or norm.normalized_shape != (width,) or norm.eps != eps:
       raise ValueError(f"wrong normalization at {path}")
   return eps
-
-
-_ENCODER_BLOCKS = {
-  "bert": "Bert",
-  "roberta": "Roberta",
-  "xlm-roberta": "XLMRoberta",
-  "electra": "Electra",
-  "distilbert": "DistilBert",
-}
 
 
 def _position_layer_type(block, i: int, cfg) -> str:

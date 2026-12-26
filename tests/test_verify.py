@@ -535,6 +535,79 @@ def test_framework_fields_verify_absent_shared_experts(pair):
 
 
 @pytest.mark.parametrize(
+  "name,depth,hidden,width",
+  [
+    ("bert-large-uncased", 24, 1024, 4096),
+    ("roberta-large-mnli", 24, 1024, 4096),
+    ("bge-m3", 24, 1024, 4096),
+    ("electra-base-discriminator", 12, 768, 3072),
+    ("distilbert-base-uncased", 6, 768, 3072),
+  ],
+)
+def test_dense_encoder_inventory(pair, name, depth, hidden, width):
+  import torch
+  import transformers as tf
+  from test_upstream import public_config
+  from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+  raw = public_config(name)
+  family = raw["model_type"]
+  cfg = CONFIG_MAPPING[family].from_dict(raw)
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item["model_type"] = family
+  counts = item["parameters"]["breakdown"]
+  counts["dense_ffn"] = depth * (2 * hidden * width + hidden + width)
+
+  def statuses():
+    rows = verify.compare_framework_fields(model, doc, "text")
+    return [r["status"] for r in rows if r["field"] in verify._INACTIVE_EXPERT_FIELDS]
+
+  assert statuses() == ["not_applicable"] * 5
+  for role in ("dense_ffn", "router", "moe_shared", "moe_routed"):
+    old = counts.pop(role)
+    assert statuses() == ["unknown"] * 5
+    counts[role] = old + 1
+    assert statuses() == ["mismatch"] * 5
+    counts[role] = old
+  path = "/components/0/parameters/breakdown/dense_ffn"
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "config"}]}
+  assert statuses() == ["unknown"] * 5
+  doc["evidence"][path] = {"state": "conflict"}
+  assert statuses() == ["conflict"] * 5
+  del doc["evidence"][path]
+
+  distil = family == "distilbert"
+  layers = model.transformer.layer if distil else model.encoder.layer
+  last = layers[-1]
+  last.router = torch.nn.Identity()
+  with pytest.raises(ValueError, match="expert branch"):
+    statuses()
+  del last.router
+  down = "ffn.lin2" if distil else "output.dense"
+  module = last.get_submodule(down)
+  bias = module.bias
+  model.extra_bias = bias
+  with pytest.raises(ValueError, match="shared dense encoder"):
+    statuses()
+  del model.extra_bias
+  module.out_features += 1
+  with pytest.raises(ValueError, match="dense width"):
+    statuses()
+  module.out_features -= 1
+  module.bias = None
+  with pytest.raises(ValueError, match="dense projections"):
+    statuses()
+  module.bias = bias
+  module.weight = layers[0].get_submodule(down).weight
+  with pytest.raises(ValueError, match="shared dense"):
+    statuses()
+
+
+@pytest.mark.parametrize(
   "family,options,stack,down,width,bias",
   [
     ("bloom", {}, "h", "dense_4h_to_h", 128, True),

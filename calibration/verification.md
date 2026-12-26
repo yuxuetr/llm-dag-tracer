@@ -12537,3 +12537,50 @@ exactly with the second camera masked. Both builds passed 155 tests
 across the pinned component, LeRobot, Diffusers and semantics suites
 with the 15 warnings from T507. Ruff and full Pyright passed. No
 sampling quality, robot execution or whole-policy FLOPs are inferred.
+
+### T509 design
+
+At 87270b3 both T486 scorecards leave five zero expert observations
+unscored on each of BERT Large, RoBERTa Large MNLI, BGE-M3, ELECTRA
+Base and DistilBERT. The official models expose 90 encoder layers
+in total. Four use intermediate.dense and output.dense, while
+DistilBERT uses ffn.lin1 and ffn.lin2. Every pair has two biases.
+Use the existing dense inventory and compare the complete per-layer
+ownership against depth × (2 × hidden × intermediate + hidden +
+intermediate). Check each actual projection, reject an added router
+or shared tensor, and require framework evidence for the positive
+dense count and all three zero counts.
+
+Keep the raw comparisons intact. Require all 25 supplemental checks,
+their unexpected-value controls and removal of the positive inventory.
+Replay both mutation sets with the original sample denominators and
+compare every other result to T486.
+
+### T509 results
+
+All five public controls originally returned no expert comparisons.
+Both builds now check each original encoder stack. Widths and tensor
+shapes, both biases, the two projection owners, disjoint parameters and
+absence of expert branches are required. Removing a count, adding one,
+conflicting sources, a config-only total and tying an FFN bias outside
+its layer all failed to establish inactivity. A changed linear output
+width initially passed with unchanged tensors. The check now requires
+the live linear dimensions too.
+
+| Full text backbone | Layers | Hidden × intermediate | Dense FFN elements |
+| --- | ---: | ---: | ---: |
+| BERT Large, RoBERTa Large MNLI and BGE-M3, each | 24 | 1,024 × 4,096 | 201,449,472 |
+| ELECTRA Base | 12 | 768 × 3,072 | 56,669,184 |
+| DistilBERT Base | 6 | 768 × 3,072 | 28,334,592 |
+
+Replayed the [field mutations](../tests/evidence_mutations.py) on
+the T486 reference and T503 public reports. Both installations
+reproduced each other's scorecards byte for byte. Removing the 25
+new groups restored T486 exactly. All 75 individual decrements of
+the new unchanged, altered and omitted counters failed. Both builds
+passed 456 verification tests plus Ruff and full Pyright.
+
+Across 98 components, 1,061 declaration matches, 158 supplemental
+matches and 440 independently inapplicable fields account for
+1,659/1,666 positions (99.58%). The remaining seven are context
+limits. The change does not qualify any additional public parent.

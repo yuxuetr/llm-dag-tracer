@@ -173,6 +173,79 @@ def check_fusion(
       and t.dtype == weight.dtype == "bfloat16"
     )
 
+  def check_sam(flat: OpNode, batch: int, side: int, root: str) -> None:
+    prefix = root + "sam_model."
+    # One set of parameters is called twice for tiled prompts. Walk only this view.
+    live = [nodes[k] for k in paths.ancestors(flat, set())]
+    pixels, patches = side * 64, side * 4
+    convs = [n for n in live if n.op == "aten.conv2d.default"]
+    stem = paths.unique(n for n in convs if n.namespace.endswith("/patch_embed"))
+    image = paths.source(stem)
+    if (
+      image.kind != "input"
+      or (insertion is not None and image.label != ("tiles" if batch > 1 else "global_image"))
+      or len(stem.inputs) != 3
+      or stem.inputs[0].dtype != "bfloat16"
+      or stem.inputs[0].shape != [batch, 3, pixels, pixels]
+      or stem.attrs != {"arg_3": "[16, 16]"}
+      or stem.outputs[0].shape != [batch, 768, patches, patches]
+      or not parameter(stem.inputs[1], prefix + "patch_embed.weight", [768, 3, 16, 16])
+      or not parameter(stem.inputs[2], prefix + "patch_embed.bias", [768])
+    ):
+      raise ValueError("invalid SAM pixel projection")
+    current = paths.source(flat)
+    for name, channels, extent in (("net_3", 1024, side), ("net_2", 512, side * 2)):
+      if (
+        current.op != "aten.conv2d.default"
+        or current.attrs != {"arg_3": "[2, 2]", "arg_4": "[1, 1]"}
+        or len(current.inputs) != 2
+        or current.inputs[0].shape != [batch, channels // 2, extent * 2, extent * 2]
+        or current.outputs[0].shape != [batch, channels, extent, extent]
+        or not parameter(
+          current.inputs[1], prefix + name + ".weight", [channels, channels // 2, 3, 3]
+        )
+      ):
+        raise ValueError(f"invalid SAM compression at {name}")
+      current = paths.source(current)
+
+    attention = [n for n in live if n.op == "aten.scaled_dot_product_attention.default"]
+    if len(attention) != 12:
+      raise ValueError("expected 12 SAM attention blocks")
+    previous = stem
+    for i in range(12):
+      owner = prefix + f"blocks.{i}.attn"
+      attn = paths.unique(n for n in attention if n.namespace.replace("/", ".") == owner)
+      width = patches if i in (2, 5, 8, 11) else 14
+      windows = batch * math.ceil(patches / width) ** 2
+      count = width**2
+      shape = [windows, 12, count, 64]
+      views = [paths.source(attn, port) for port in range(3)]
+      split = paths.source(views[0])
+      mask = paths.source(attn, 3)
+      joined = paths.unary(split, "unbind.int")
+      permuted = paths.unary(joined, "reshape.default", [3, windows * 12, count, -1])
+      heads = paths.unary(permuted, "permute.default", [2, 0, 3, 1, 4])
+      packed = paths.unary(heads, "reshape.default", [windows, count, 3, 12, -1])
+      if (
+        attn.attrs
+        or [t.shape for t in attn.inputs] != [shape] * 3 + [[windows, 12, count, count]]
+        or [t.shape for t in attn.outputs] != [shape]
+        or any(t.dtype != "bfloat16" for t in attn.inputs + attn.outputs)
+        or any(paths.unary(v, "view.default", [windows, 12, count, -1]) is not split for v in views)
+        or [v.inputs[0].source_output_index for v in views] != [0, 1, 2]
+        or [t.shape for t in split.outputs] != [[windows * 12, count, 64]] * 3
+        or paths.ports(mask, split) != {0}
+        or packed.op != "aten.linear.default"
+        or len(packed.inputs) != 3
+        or packed.inputs[0].shape != [windows, width, width, 768]
+        or packed.outputs[0].shape != [windows, width, width, 2304]
+        or not parameter(packed.inputs[1], owner + ".qkv.weight", [2304, 768])
+        or not parameter(packed.inputs[2], owner + ".qkv.bias", [2304])
+        or previous.id not in paths.ancestors(packed, {previous.id})
+      ):
+        raise ValueError(f"invalid SAM attention at block {i}")
+      previous = attn
+
   result = []
   projections = []
   for projection in graph.nodes:
@@ -212,6 +285,10 @@ def check_fusion(
       or [t.shape for t in projection.outputs] != [[batch, tokens, 1280]]
     ):
       raise ValueError("invalid CLIP and SAM patch layout")
+    try:
+      check_sam(flat, batch, side, prefix.removesuffix("projector"))
+    except (KeyError, IndexError, ValueError) as exc:
+      raise ValueError(f"invalid SAM pixel or attention path: {exc}") from exc
     seen = paths.ancestors(clip, {sam.id})
     if sam.id not in seen or sum("scaled_dot_product_attention" in nodes[k].op for k in seen) != 24:
       raise ValueError("CLIP must receive the same SAM features")

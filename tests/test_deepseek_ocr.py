@@ -196,6 +196,7 @@ def test_vision_path(pair, grid):
   assert not any(w.fqn.endswith("patch_embedding.weight") for w in graph.weights)
   assert sum(p.numel() for p in tower.parameters()) == 401_372_160
   assert check_fusion(graph) == ([100, 256] if grid != (1, 1) else [n * n])
+  check_sam_mutations(graph, len(inputs))
   # Reverse only the two equal-width edges at the projection input.
   cat = next(
     node
@@ -210,6 +211,53 @@ def test_vision_path(pair, grid):
   graph.edges.remove(edges[0])
   with pytest.raises(ValueError, match="CLIP.*SAM"):
     check_fusion(graph)
+
+
+def check_sam_mutations(graph, views):
+  layers = [
+    n
+    for n in graph.nodes
+    if n.namespace.startswith("sam_model/blocks.") and "scaled_dot_product" in n.op
+  ]
+  assert len(layers) == 12 * views
+  for node in layers:
+    node.attrs["scale"] = "0"
+    with pytest.raises(ValueError, match="SAM"):
+      check_fusion(graph)
+    del node.attrs["scale"]
+  for name in ("patch_embed", "net_2", "net_3"):
+    for node in (n for n in graph.nodes if n.namespace == "sam_model/" + name):
+      stride = node.attrs["arg_3"]
+      node.attrs["arg_3"] = "[1, 1]"
+      with pytest.raises(ValueError, match="SAM"):
+        check_fusion(graph)
+      node.attrs["arg_3"] = stride
+  # Keep the SDPA inputs and edges consistent while switching two equal-width sources.
+  for node in (layers[0], layers[-1]):
+    k, v = sorted(
+      (e for e in graph.edges if e.dst_node == node.id and e.dst_port in (1, 2)),
+      key=lambda e: e.dst_port,
+    )
+    node.inputs[1], node.inputs[2] = node.inputs[2], node.inputs[1]
+    k.dst_port, v.dst_port = 2, 1
+    with pytest.raises(ValueError, match="SAM"):
+      check_fusion(graph)
+    k.dst_port, v.dst_port = 1, 2
+    node.inputs[1], node.inputs[2] = node.inputs[2], node.inputs[1]
+  packed = [n for n in graph.nodes if n.namespace.endswith("/attn/qkv")]
+  assert len(packed) == len(layers)
+  weight = packed[-1].inputs[1]
+  original = weight.weight_id
+  weight.weight_id = packed[0].inputs[1].weight_id
+  with pytest.raises(ValueError, match="SAM"):
+    check_fusion(graph)
+  weight.weight_id = original
+  edge = next(e for e in graph.edges if e.dst_node == layers[-1].id and e.dst_port == 3)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match="SAM"):
+    check_fusion(graph)
+  graph.edges.append(edge)
+  check_fusion(graph)
 
 
 def test_tiles_need_square_token_grids():

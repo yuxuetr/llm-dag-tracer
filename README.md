@@ -613,7 +613,10 @@ executed `ParentReplay` class. A complete storage match leaves
 `parent_verified` false. The [attention checks](calibration/verification.md#t410-results)
 follow each output projection back to its query, mask and the exact
 key and value tensors returned to the caller.
-See the [image layouts](calibration/verification.md#t316-results)
+The [SAM check](calibration/verification.md#t502-results) follows each
+view from its stride-16 pixel projection through 12 attention blocks
+and both stride-2 downsamplers. It distinguishes 14 × 14 windows from
+global attention at blocks 2, 5, 8 and 11. See the [image layouts](calibration/verification.md#t316-results)
 for how row markers and the final separator affect context length.
 The [fusion check](calibration/verification.md#t482-results) follows
 CLIP after removing CLS, SAM patch order, projector parameters and the

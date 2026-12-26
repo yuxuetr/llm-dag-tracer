@@ -12184,3 +12184,37 @@ with emulated gate padding at release widths. Padding both gates with
 zero broke all four comparisons. Resetting at 64 corrupted the next
 output. This is a synthetic CPU comparison. No Triton or Metal kernel
 ran and the original config still fails on both installations.
+
+### T502 design
+
+At `d36e6b0`, each T482 parent on both builds accepts stride one
+at the patch projection or the final downsampler, and scale zero
+on SAM block 11. The original vision config is already checked
+against the [two builders](#t316-results). Bind the executed SAM
+path to those declarations and the actual input of each view.
+Follow the patch projection, 12 live attention calls and the two
+compression convolutions reaching the projector. Check the four
+global positions and the 14 × 14 window schedule separately. Require
+the three distinct ports of each layer's packed projection. Challenge
+equal-size K/V swaps, late parameter substitution and missing edges.
+Replay both OCR and SVG including the independent tiled controls.
+Keep the published SVG canvas distinct from the configured size.
+
+### T502 results
+
+The four new vision cases first failed on both builds. The paired
+regression also exposed a parent parameter prefix missing when
+checking a graph without a supplied insertion. After deriving the
+prefix from the verified projector, all 81 cases, Ruff and full
+Pyright passed per build. Each build rejected 72 altered SAM scales,
+18 altered strides, eight coordinated K/V swaps, four late projection
+substitutions and four lost relative-position inputs over six views.
+
+The two parent and two encoder sources plus 13 port files matched
+the [T482 pins](#t482-results) and rejected an appended byte. Both
+native examples reproduced all eight T482 files byte for byte.
+The installed code still rejects both original configs. On 5.26.0
+the failure requires custom code. At 5.28.0.dev0 the unrecognized
+vision subconfig blocks loading. The local controls preserve the
+1,024-pixel declaration, the 2,048-pixel SVG recipe and the 640-pixel
+tiles. No SAM numerical parity or original parent support is inferred.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **21/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **22/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2609,9 +2609,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P257 — Verify action generation steps
 
-**Progress** — **0/1 engine tasks complete** (T508). **P1**
+**Progress** — **1/1 engine tasks complete** (T508). **P1**
 
-- [ ] **T508** *(TODO)* T507. Check visual conditioning and consecutive action denoising steps.
+- [x] **T508** *(DONE)* T507. Check visual conditioning and consecutive action denoising steps. — Verified ten XVLA denoising steps, a masked camera and three CPU updates. [T508](calibration/verification.md#t508-results).
 
 ## P258 — Verify dense encoder inventories
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **10/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **11/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2444,9 +2444,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P230 — Check three decoder controls
 
-**Progress** — **0/1 engine tasks complete** (T481). **P1**
+**Progress** — **1/1 engine tasks complete** (T481). **P1**
 
-- [ ] **T481** *(TODO)* T480. Exercise PhiMoE cache boundaries, OpenELM layer layouts and xLSTM chunk boundaries.
+- [x] **T481** *(DONE)* T480. Exercise PhiMoE cache boundaries, OpenELM layer layouts and xLSTM chunk boundaries. — Checked all 32 PhiMoE caches, rejected 178 OpenELM split edits and verified six xLSTM lengths per build. Both builds passed 586 tests. [T481](calibration/verification.md#t481-results).
 
 ## P231 — Verify OCR and SVG parent behavior
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **3/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **4/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2402,9 +2402,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P223 — Verify Mamba prefill recurrence
 
-**Progress** — **0/1 engine tasks complete** (T474). **P0**
+**Progress** — **1/1 engine tasks complete** (T474). **P0**
 
-- [ ] **T474** *(TODO)* T473. Follow each explicit Mamba and Falcon-Mamba prefill update, ordered read and gate.
+- [x] **T474** *(DONE)* T473. Follow each explicit Mamba and Falcon-Mamba prefill update, ordered read and gate. — Both builds verified six prefill graphs and rejected 192 index changes and 255 live operator changes. [T474](calibration/verification.md#t474-results).
 
 ## P224 — Check recurrent state continuity
 

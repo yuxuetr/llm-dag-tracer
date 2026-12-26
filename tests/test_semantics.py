@@ -555,6 +555,7 @@ def test_expert_ports_and_aggregation(normalize):
     "deepseek_v2",
     "deepseek_v3",
     "deepseek_v32",
+    "dots1",
     "qwen2_moe",
     "qwen3_moe",
     "mixtral",
@@ -567,8 +568,8 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
   import torch
   from transformers import AutoConfig, AutoModel
 
-  deepseek = family.startswith("deepseek")
-  v3 = family in ("deepseek_v3", "deepseek_v32")
+  grouped = family.startswith("deepseek") or family == "dots1"
+  sigmoid = grouped and family != "deepseek_v2"
   options: dict = {"num_experts": 8, "shared_expert_intermediate_size": 16}
   if family == "mixtral":
     options = {"num_local_experts": 8}
@@ -576,21 +577,20 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
     options = {"num_experts": 8}
   elif family == "qwen3_next":
     options.update(head_dim=8, layer_types=["full_attention"])
-  if deepseek:
+  if grouped:
     options = {
       "first_k_dense_replace": 0,
-      "kv_lora_rank": 8,
-      "q_lora_rank": 16,
-      "qk_nope_head_dim": 4,
-      "qk_rope_head_dim": 4,
-      "v_head_dim": 8,
       "n_routed_experts": 8,
       "n_shared_experts": 1,
       "n_group": 2,
       "topk_group": 1,
       "routed_scaling_factor": 1.5,
     }
-    if not v3:
+    if family.startswith("deepseek"):
+      options.update(
+        kv_lora_rank=8, q_lora_rank=16, qk_nope_head_dim=4, qk_rope_head_dim=4, v_head_dim=8
+      )
+    if not sigmoid:
       options["topk_method"] = "group_limited_greedy"
     if family == "deepseek_v32":
       options.update(index_topk=3, index_n_heads=2, index_head_dim=8)
@@ -610,26 +610,26 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
   block = AutoModel.from_config(cfg, experts_implementation="eager").eval().layers[0].mlp
   with torch.no_grad():
     block.gate.weight.copy_(torch.eye(8, 32))
-    for corrected in (False, True) if v3 else (False,):
+    for corrected in (False, True) if sigmoid else (False,):
       if corrected:
         block.gate.e_score_correction_bias[1] = 0.8
       # Group 0 wins by maximum, group 1 by the sum of its two best scores.
       logits = torch.tensor([5.0, -1.0, -4.0, -5.0, 3.0, 2.0, -3.0, -6.0])
       x = torch.nn.functional.pad(logits, (0, 24))[None, None]
       _, weights, indices = block.gate(x)
-      selected = [0, 4] if not deepseek else [4, 5] if v3 and not corrected else [0, 1]
+      selected = [0, 4] if not grouped else [4, 5] if sigmoid and not corrected else [0, 1]
       assert sorted(indices[0].tolist()) == selected
-      scores = logits.sigmoid() if v3 else logits.softmax(0)
+      scores = logits.sigmoid() if sigmoid else logits.softmax(0)
       expected = scores[indices[0]]
       if family == "mixtral" or (normalize and family != "deepseek_v2"):
         expected /= expected.sum()
-      expected *= 1.5 if deepseek else 1
+      expected *= 1.5 if grouped else 1
       torch.testing.assert_close(weights[0], expected)
       out = torch.zeros_like(x)
       for i, w in zip(indices[0], expected, strict=True):
         gate, up = (x @ block.experts.gate_up_proj[i].T).chunk(2, dim=-1)
         out += w * ((torch.nn.functional.silu(gate) * up) @ block.experts.down_proj[i].T)
-      if deepseek:
+      if grouped:
         out += block.shared_experts(x)
       elif family in ("qwen2_moe", "qwen3_next"):
         out += block.shared_expert_gate(x).sigmoid() * block.shared_expert(x)
@@ -643,7 +643,7 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
   assert status() == "match"
   if family not in ("qwen3_moe", "mixtral", "olmoe"):
     assert check_paths(graph)["shared_expert_aggregation"] == "match"
-  if v3:
+  if sigmoid:
     correction = find(graph, "gate.e_score_correction_bias")
     correction.attrs["alpha"] = "0"
     assert status() == "mismatch"
@@ -695,7 +695,25 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
         node.op = "aten.add.Tensor"
         assert status() == "mismatch", node.id
         node.op = "aten.bmm.default"
-  if deepseek:
+  if family == "dots1":
+    residual = next(
+      n
+      for n in reversed(graph.nodes)
+      if n.namespace == "model/layers.0" and n.op == "aten.add.Tensor"
+    )
+    residual.attrs["alpha"] = "0"
+    assert check_paths(graph, router_config=cfg)["shared_expert_aggregation"] == "mismatch"
+    residual.attrs.clear()
+    shared = find(graph, "shared_experts.gate_proj.weight")
+    saved = parent(graph, shared)
+    rewire(graph, shared, 0, parent(graph, find(graph, "self_attn.q_proj.weight")))
+    assert check_paths(graph, router_config=cfg)["shared_expert_aggregation"] != "match"
+    rewire(graph, shared, 0, saved)
+    cast = find(graph, "gate.weight")
+    cast.attrs["arg_1"] = "float16"
+    assert status() == "mismatch"
+    cast.attrs["arg_1"] = "float32"
+  if grouped:
     cfg.topk_group = 2
     assert status() == "mismatch"
     cfg.topk_group = 1
@@ -726,8 +744,87 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
     for n in graph.nodes
     if n.namespace.endswith("mlp/gate") and n.op in ("aten.softmax.int", "aten.sigmoid.default")
   )
-  score.op = "aten.sigmoid.default" if not v3 else "aten.softmax.int"
+  score.op = "aten.sigmoid.default" if not sigmoid else "aten.softmax.int"
   assert status() == "mismatch"
+
+
+@pytest.mark.parametrize("bias", [False, True])
+@pytest.mark.parametrize("normalize", [False, True])
+def test_lfm2_router_selects_before_normalizing(bias, normalize):
+  import torch
+  from transformers import AutoConfig, AutoModel
+
+  cfg = AutoConfig.for_model(
+    "lfm2_moe",
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_hidden_layers=2,
+    layer_types=["conv", "full_attention"],
+    num_dense_layers=0,
+    intermediate_size=64,
+    vocab_size=64,
+    moe_intermediate_size=16,
+    num_experts=4,
+    num_experts_per_tok=2,
+    norm_topk_prob=normalize,
+    use_expert_bias=bias,
+    routed_scaling_factor=1.5,
+  )
+  block = AutoModel.from_config(cfg, experts_implementation="eager").eval().layers[0].feed_forward
+  with torch.no_grad():
+    block.gate.weight.copy_(torch.eye(4, 32))
+    if bias:
+      block.expert_bias[1] = 0.8
+    logits = torch.tensor([3.0, -1.0, 2.0, -3.0])
+    x = torch.nn.functional.pad(logits, (0, 28))[None]
+    _, weights, indices = block.gate(x, block.expert_bias if bias else None)
+    assert indices[0].tolist() == ([1, 0] if bias else [0, 2])
+    expected = logits.sigmoid()[indices[0]]
+    if normalize:
+      expected /= expected.sum() + 1e-6
+    torch.testing.assert_close(weights[0], expected * 1.5)
+    out = torch.zeros_like(x)
+    for i, w in zip(indices[0], expected * 1.5, strict=True):
+      gate, up = (x @ block.experts.gate_up_proj[i].T).chunk(2, dim=-1)
+      out += w * ((torch.nn.functional.silu(gate) * up) @ block.experts.down_proj[i].T)
+    torch.testing.assert_close(block(x[None])[0], out)
+
+  graph = extract_graph(cfg, seq_len=4, enrich=False)
+
+  def status():
+    return check_paths(graph, router_config=cfg)["expert_routing"]
+
+  assert status() == "match"
+  cfg.use_expert_bias = not bias
+  assert status() != "match"
+  cfg.use_expert_bias = bias
+  residual = next(
+    n
+    for n in reversed(graph.nodes)
+    if n.namespace == "model/layers.0" and n.op == "aten.add.Tensor"
+  )
+  residual.attrs["alpha"] = "0"
+  assert status() == "mismatch"
+  residual.attrs.clear()
+  for node in graph.nodes:
+    if node.namespace.endswith("feed_forward/gate"):
+      if node.op == "aten.gather.default":
+        saved = parent(graph, node)
+        corrected = parent(graph, parent(graph, node, 1))
+        rewire(graph, node, 0, corrected)
+        assert status() == "mismatch"
+        rewire(graph, node, 0, saved)
+      if node.op in ("aten.add.Tensor", "aten.topk.default", "aten.mul.Tensor"):
+        original = node.attrs.copy()
+        node.attrs["arg_1" if original else "alpha"] = "0"
+        assert status() == "mismatch"
+        node.attrs = original
+    if node.namespace.endswith("feed_forward/experts") and node.op == "aten.chunk.default":
+      node.attrs["arg_2"] = "0"
+      assert status() == "mismatch"
+      node.attrs["arg_2"] = "-1"
+  assert status() == "match"
 
 
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "qwen3_next", "qwen2_moe"])

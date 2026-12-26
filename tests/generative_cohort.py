@@ -255,6 +255,8 @@ def expert_activity(
   }
   granite = model.config.model_type in ("granitemoe", "granitemoehybrid")
   branch = "block_sparse_moe" if granite else "mlp"
+  if model.config.model_type == "lfm2_moe":
+    branch = "feed_forward"
   banks = {i for i, layer in enumerate(blocks) if hasattr(getattr(layer, branch), "experts")}
   routed_label = "sparse" if model.config.model_type == "deepseek_v32" else "moe"
   if choices is not None and (choices.keys() != banks or any(type(i) is not int for i in choices)):
@@ -583,6 +585,8 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         "mixtral",
         "olmoe",
         "granitemoe",
+        "lfm2_moe",
+        "dots1",
       ) or (pin["family"] == "granitemoehybrid" and cfg.num_local_experts > 0):
         row["stage"] = "router_policy"
         required = ["expert_routing"]
@@ -590,6 +594,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
           "deepseek_v2",
           "deepseek_v3",
           "deepseek_v32",
+          "dots1",
           "qwen2_moe",
           "qwen3_next",
           "granitemoehybrid",

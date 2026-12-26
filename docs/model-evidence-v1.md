@@ -1405,6 +1405,15 @@ the fused shared MLP consumes the same unflattened hidden states.
 Its output joins the routed branch before the residual multiplier.
 Granite Micro has no routed bank and remains outside this comparison.
 
+LFM2 MoE uses sigmoid scores. With expert bias enabled, the bias
+changes which experts are selected. The weights still come from the
+uncorrected scores. Without the bias, the gate uses the top-k values
+directly. Dots1 uses FP32 grouped selection with a correction buffer
+and a separate shared SwiGLU branch. The optional normalization adds
+1e-6 to the selected sum on LFM2 and 1e-20 on Dots1. Both checks
+follow the scaled weights to the expert sum and require a live
+residual addition with unit coefficient.
+
 | Path | Evidence required in the trace |
 | --- | --- |
 | `qkv_rope` | Check separate projections or the exact Phi-3 intervals and Falcon grouped selectors. Follow Q/K rotary branches and the unrotated value to their SDPA ports and the context to its output projection. |

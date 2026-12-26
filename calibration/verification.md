@@ -11948,3 +11948,35 @@ evidence bytes. Granite 3 contributes 24 routed layers and Granite 4
 Tiny contributes 40, including 36 linear and four full-attention
 layers. Micro has no routed bank. This brings policy coverage to
 16 of 18 routed releases.
+
+### T496 design
+
+The two remaining T486 releases have 22 routed LFM2 layers and 61
+routed Dots1 layers. The current lookup skips LFM2's `feed_forward`
+and does not recognize Dots1's grouped gate. Both select on corrected
+sigmoid scores but weight the outputs with the original scores. On
+LFM2, disabling the bias removes the gather. Dots1 uses a separate
+FP32 linear projection and adds a shared MLP.
+
+Use the official CPU blocks with deliberately different selected
+experts before and after correction. Trace the selected values through
+optional normalization (1e-6 on LFM2, 1e-20 on Dots1), scale and
+reduction. Check the common token source, packed experts and Dots1
+shared branch. Require both families in the public pair check and
+compare the layer counts and evidence bytes with the saved runs.
+
+### T496 results
+
+The four LFM2 controls (bias and normalization on or off) and
+two Dots1 controls (normalization on or off) failed before support.
+The LFM2 bias changes [0, 2] to [1, 0] while the weights continue
+to use uncorrected sigmoid values. The grouped Dots1 control changes
+[4, 5] to [0, 1]. Both official CPU block outputs match independent
+weighted sums. A zero residual coefficient initially went undetected
+on all six controls and is now rejected.
+
+Both builds passed 71 semantic tests, Ruff and focused Pyright.
+Fresh public pairs matched the T486 evidence bytes. The 24 LFM2
+layers include two dense, six routed attention and 16 routed
+convolution layers. Dots1 adds one dense and 61 routed layers.
+All 18 routed releases now require policy checks.

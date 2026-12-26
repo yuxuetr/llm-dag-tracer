@@ -1285,6 +1285,15 @@ The gate activation must precede multiplication. These checks cover the observed
 representative blocks. They cannot prove rotary angles, numerical equality,
 or execution of every folded layer. Fused operators can hide these paths.
 
+The path walker follows an activation only when exactly one edge binds
+the consumer port to the reported producer port. Both endpoints and
+the edge must agree on shape and dtype. A weight lookup also requires
+the corresponding inventory role, shape and dtype. A graph with omitted
+edges cannot establish the affected path from input names alone.
+This checks consistency along observed dependencies. The separate
+[native xLSTM control](../calibration/verification.md#t472-results)
+also infers each intermediate shape and dtype from its local equations.
+
 | Path | Evidence required in the trace |
 | --- | --- |
 | `qkv_rope` | Check separate projections or the exact Phi-3 intervals and Falcon grouped selectors. Follow Q/K rotary branches and the unrotated value to their SDPA ports and the context to its output projection. |

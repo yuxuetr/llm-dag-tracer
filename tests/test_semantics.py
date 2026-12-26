@@ -196,6 +196,52 @@ def test_grouped_state_paths(granularity, fold):
   assert check_paths(graph)["grouped_state"] == "unsupported"
 
 
+@pytest.mark.parametrize(
+  "path,op",
+  [("qkv_rope", "aten.scaled_dot_product_attention.default"), ("swiglu", "aten.silu.default")],
+)
+def test_paths_require_bound_activation_ports(dense, path, op):
+  graph = dense.model_copy(deep=True)
+  node = next(n for n in graph.nodes if n.op == op)
+  tensor = node.inputs[0]
+  result = parent(graph, node).outputs[0]
+  edge = next(e for e in graph.edges if e.dst_node == node.id and e.dst_port == 0)
+  neighbor = "swiglu" if path == "qkv_rope" else "qkv_rope"
+  for target, key, wrong in (
+    (tensor, "role", "constant"),
+    (tensor, "weight_id", graph.weights[0].id),
+    (tensor, "source_output_index", None),
+    (tensor, "source_output_index", -1),
+    (tensor, "shape", [99, 99]),
+    (tensor, "dtype", "int8"),
+    (result, "role", "weight"),
+    (edge, "src_node", node.id),
+    (edge, "src_port", 9),
+    (edge, "dtype", "int8"),
+    (graph, "edges", [*graph.edges, edge]),
+    (graph, "edges", [e for e in graph.edges if e is not edge]),
+  ):
+    original = getattr(target, key)
+    setattr(target, key, wrong)
+    status = check_paths(graph)
+    assert status[path] != "match", key
+    assert status[neighbor] == "match"
+    setattr(target, key, original)
+  assert check_paths(graph)[path] == "match"
+
+
+def test_projection_identity_requires_a_matching_parameter(dense):
+  graph = dense.model_copy(deep=True)
+  projection = find(graph, "1.self_attn.q_proj.weight")
+  t = next(t for t in projection.inputs if t.role == "weight")
+  for key, wrong in (("role", "constant"), ("shape", [1]), ("dtype", "int8")):
+    original = getattr(t, key)
+    setattr(t, key, wrong)
+    assert check_paths(graph)["qkv_rope"] != "match"
+    setattr(t, key, original)
+  assert check_paths(graph)["qkv_rope"] == "match"
+
+
 def test_qkv_and_rope(dense):
   assert check_paths(dense)["qkv_rope"] == "match"
   ir = dense.model_copy(deep=True)
@@ -800,7 +846,7 @@ def test_pinned_multimodal_injection(name):
 
 
 def test_observed_injection_boundary(dense):
-  from llm_dag_tracer.schema import OpNode, TensorSpec
+  from llm_dag_tracer.schema import Edge, OpNode, TensorSpec
 
   ir = dense.model_copy(deep=True)
 
@@ -810,6 +856,7 @@ def test_observed_injection_boundary(dense):
       kind="op" if parents else "input",
       op=op,
       label=name,
+      outputs=[TensorSpec(name=name, shape=[1, 8, 64], dtype="float32")],
       inputs=[
         TensorSpec(
           name=p, shape=[1, 8, 64], dtype="float32", source_node_id=p, source_output_index=0
@@ -817,6 +864,17 @@ def test_observed_injection_boundary(dense):
         for p in parents
       ],
     )
+    for port, source in enumerate(parents):
+      ir.edges.append(
+        Edge(
+          src_node=source,
+          src_port=0,
+          dst_node=name,
+          dst_port=port,
+          shape=[1, 8, 64],
+          dtype="float32",
+        )
+      )
     ir.nodes.append(node)
     return node
 
@@ -825,9 +883,9 @@ def test_observed_injection_boundary(dense):
   assert check_paths(ir)["visual_injection"] == "unsupported"
   join = add("join", "aten.masked_scatter.default", "inputs_embeds", "image_mask", "image_embeds")
   assert check_paths(ir)["visual_injection"] == "unsupported"
-  find(ir, "0.self_attn.q_proj.weight").inputs[0].source_node_id = join.id
+  rewire(ir, find(ir, "0.self_attn.q_proj.weight"), 0, join)
   assert check_paths(ir)["visual_injection"] == "match"
-  join.inputs[2].source_node_id = "inputs_embeds"
+  rewire(ir, join, 2, next(n for n in ir.nodes if n.id == "inputs_embeds"))
   assert check_paths(ir)["visual_injection"] == "mismatch"
 
 

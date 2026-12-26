@@ -82,26 +82,65 @@ class _Paths:
     self.family = graph.model.model_type
     self.depth = graph.layer_folding.traced_num_layers
     self.nodes = {n.id: n for n in graph.nodes}
+    # An input ID alone cannot establish a dependency. Require a single edge
+    # and both endpoint descriptors to agree before traversing that port.
+    self.links: dict[tuple[str, int], OpNode] = {}
+    seen = set()
+    for edge in graph.edges:
+      key = edge.dst_node, edge.dst_port
+      if key in seen:
+        self.links.pop(key, None)
+        continue
+      seen.add(key)
+      src, dst = self.nodes.get(edge.src_node), self.nodes.get(edge.dst_node)
+      if (
+        src is None
+        or dst is None
+        or not 0 <= edge.src_port < len(src.outputs)
+        or not 0 <= edge.dst_port < len(dst.inputs)
+      ):
+        continue
+      out, t = src.outputs[edge.src_port], dst.inputs[edge.dst_port]
+      if (
+        t.role == out.role == "activation"
+        and t.weight_id is out.weight_id is None
+        and out.source_node_id is None
+        and out.source_output_index is None
+        and t.source_node_id == edge.src_node
+        and t.source_output_index == edge.src_port
+        and t.shape == edge.shape == out.shape
+        and t.dtype == edge.dtype == out.dtype
+      ):
+        self.links[key] = src
     weights = {w.id: w for w in graph.weights}
-    self.by_weight = {
-      weight_at_call(weights[t.weight_id], n.namespace): n
-      for n in graph.nodes
-      for t in n.inputs
-      if t.weight_id in weights
-    }
-    # A tied LM head may supply the lifted weight for the embedding lookup.
-    # Select the lookup by operation, even when the projection uses the same ID.
-    self.tables = {
-      name: n
-      for n in graph.nodes
-      if n.op in {"nn.Embedding", "aten.embedding.default"}
-      for t in n.inputs
-      if t.weight_id is not None and (weight := weights.get(t.weight_id))
-      for name in (weight.fqn, *(weight.tied_aliases or ()))
-    }
+    self.by_weight: dict[str, OpNode] = {}
+    self.tables: dict[str, OpNode] = {}
+    self.broken: set[str] = set()
+    for node in graph.nodes:
+      for port, t in enumerate(node.inputs):
+        if t.source_node_id is not None or t.role == "activation":
+          if (node.id, port) not in self.links:
+            self.broken.add(node.id)
+          continue
+        weight = weights.get(t.weight_id) if t.weight_id is not None else None
+        if (
+          weight is None
+          or t.source_output_index is not None
+          or t.role != ("weight" if weight.kind == "param" else weight.kind)
+          or t.shape != weight.shape
+          or t.dtype != weight.dtype
+        ):
+          continue
+        self.by_weight[weight_at_call(weight, node.namespace)] = node
+        # A tied LM head may supply the lifted weight for the embedding lookup.
+        if node.op in {"nn.Embedding", "aten.embedding.default"} and t.role == "weight":
+          for name in (weight.fqn, *weight.tied_aliases):
+            self.tables[name] = node
 
   def parents(self, node: OpNode) -> list[OpNode]:
-    return [self.nodes[t.source_node_id] for t in node.inputs if t.source_node_id in self.nodes]
+    if node.id in self.broken:
+      return []
+    return [p for i in range(len(node.inputs)) if (p := self.links.get((node.id, i))) is not None]
 
   def ancestors(self, node: OpNode, stop: set[str]) -> set[str]:
     pending = [node]
@@ -155,7 +194,7 @@ class _Paths:
       if n.namespace.replace("/", ".") == name
       and n.op == "aten.matmul.default"
       and len(n.inputs) == 2
-      and n.inputs[1].source_node_id == weight.id
+      and self.links.get((n.id, 1)) is weight
     ]
     return ops[0] if len(ops) == 1 else None
 
@@ -281,8 +320,7 @@ class _Paths:
     if len(attn.inputs) < 3:
       return False
     for port, expected in enumerate(projections):
-      source_id = attn.inputs[port].source_node_id
-      source = self.nodes.get(source_id) if source_id is not None else None
+      source = self.links.get((attn.id, port))
       if source is None:
         return False
       branch = self.ancestors(source, stops)
@@ -332,7 +370,7 @@ class _Paths:
     ):
       return None
     view = self.parents(chunk)[0]
-    query = self.nodes.get(attn.inputs[0].source_node_id or "")
+    query = self.links.get((attn.id, 0))
     if (
       view.op != "aten.view.default"
       or len(view.outputs) != 1
@@ -398,12 +436,12 @@ class _Paths:
     return {
       t.source_output_index
       for i in self.ancestors(node, {source.id})
-      for t in self.nodes[i].inputs
-      if t.source_node_id == source.id
+      for port, t in enumerate(self.nodes[i].inputs)
+      if self.links.get((i, port)) is source
     }
 
   def source(self, node: OpNode, port: int = 0) -> OpNode:
-    return self.nodes[node.inputs[port].source_node_id or ""]
+    return self.links[node.id, port]
 
   @staticmethod
   def unique(nodes: Iterable[OpNode]) -> OpNode:
@@ -533,6 +571,8 @@ class _Paths:
     nemotron = self.family == "nemotron_h"
     prefix = layer + ("mixer." if nemotron else "mamba.")
     local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
+    if any(n.id in self.broken for n in local):
+      return False
     source, unique = self.source, self.unique
     try:
       state = self.slot("input", f"past_recurrent_{i}")
@@ -1041,11 +1081,7 @@ class _Paths:
     split, attn = splits[0], heads[0]
     if len(attn.inputs) < 3 or not self.parents(expansion):
       return False
-    key_id, value_id = (t.source_node_id for t in attn.inputs[1:3])
-    if key_id is None or value_id is None:
-      return None
-    key = self.nodes.get(key_id)
-    values = self.nodes.get(value_id)
+    key, values = (self.links.get((attn.id, i)) for i in (1, 2))
     if (
       not key
       or key.op != "aten.new_empty.default"
@@ -1423,9 +1459,9 @@ class _Paths:
       ):
         return None
       return len(join.inputs) == 3 and all(
-        t.source_node_id in self.nodes
-        and inputs[k].id in self.ancestors(self.nodes[t.source_node_id], set())
-        for t, k in zip(join.inputs, roles, strict=True)
+        (parent := self.links.get((join.id, i))) is not None
+        and inputs[k].id in self.ancestors(parent, set())
+        for i, k in enumerate(roles)
       )
 
     source = "input_features" if audio else "pixel_values"
@@ -1556,8 +1592,8 @@ class _Paths:
     domain = inputs["domain_id"].id
     if any([p.id for p in self.parents(n)] != [domain] for n in (weight, bias)):
       return False
-    projected = self.nodes.get(matrix.source_node_id or "")
-    features = self.nodes.get(hidden.source_node_id or "")
+    projected = self.links.get((head.id, 1))
+    features = self.links.get((head.id, 0))
     if projected is None or features is None or weight.id not in self.ancestors(projected, set()):
       return False
     if not {head.id, bias.id} <= self.ancestors(output, {head.id, bias.id}):
@@ -1573,7 +1609,7 @@ class _Paths:
     source = self.slot("input", label)
     x, weight = projection.inputs[:2]
     return (
-      x.source_node_id == source.id
+      self.links.get((projection.id, 0)) is source
       and x.source_output_index == 0
       and len(source.outputs) == 1
       and len(weight.shape) == 2
@@ -1733,8 +1769,8 @@ class _Paths:
       stops = set().union(*ports)
       if len(sdpa.inputs) < 3:
         return False
-      for tensor, expected in zip(sdpa.inputs, ports):
-        source = self.nodes.get(tensor.source_node_id or "")
+      for i, expected in enumerate(ports):
+        source = self.links.get((sdpa.id, i))
         if source is None or self.ancestors(source, stops) & stops != expected:
           return False
     return True

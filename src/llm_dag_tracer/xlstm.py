@@ -195,7 +195,7 @@ def _native_path(graph: GraphIR, cfg) -> None:
     ):
       raise ValueError(f"invalid result at {node.id}")
     operands = []
-    for t in node.inputs:
+    for port, t in enumerate(node.inputs):
       if t.role == "weight":
         operands.append(t.name)
         continue
@@ -211,18 +211,7 @@ def _native_path(graph: GraphIR, cfg) -> None:
           raise ValueError(f"invalid counter at {node.id}")
         operands.append(("constant", t.name))
         continue
-      if t.source_node_id is None:
-        raise ValueError(f"missing operand at {node.id}")
-      (result,) = paths.nodes[t.source_node_id].outputs
-      if (
-        t.source_output_index != 0
-        or t.weight_id is not None
-        or t.role != "activation"
-        or t.shape != result.shape
-        or t.dtype != result.dtype
-      ):
-        raise ValueError(f"invalid operand at {node.id}")
-      operands.append(("activation", t.source_node_id))
+      operands.append(("activation", paths.source(node, port).id))
     if node.kind == "op":
       calls[node.op, tuple(operands)].append(node)
 

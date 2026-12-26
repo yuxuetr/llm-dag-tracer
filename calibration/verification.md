@@ -10704,3 +10704,27 @@ operators rejected each edit (1,258 failures per installation). Both
 originals still passed. Both builds passed 44 xLSTM tests, Ruff and
 focused Pyright. This verifies metadata for the two native paths and
 does not certify the requested Triton kernels or numerical values.
+
+### T473 results
+
+At `68b8106`, call `check_paths` without supplemental arguments on the
+179 T470 graphs. For each match below, independently set the first
+input role to constant, output index to 999, shape to [99, 99], dtype
+to INT8 and weight ID to an unrelated ID. Restore the input each time.
+Each of the five edits still matched all 102 first SDPA queries, 43
+first SwiGLU SiLU inputs and five first Mamba decode Softplus inputs
+in each environment. A Qwen3 query parameter relabelled constant also
+passed the new test before the fix.
+
+The walker now follows unique activation edges with consistent ports,
+roles, shapes and dtypes and checks projection bindings against the
+inventory. The synthetic image injection fixture now supplies outputs
+and edges like the real exports. An intermediate implementation lost
+the grouped state mismatch on contradictory view shapes. An explicit
+check for broken local inputs preserves this diagnosis.
+
+Both installations rejected all 750 edits as mismatches and reproduced
+all 179 original path results. Each passed 48 semantic tests and 199
+OpenELM, DeepSeek-OCR and xLSTM tests, Ruff and focused Pyright. These
+are checks of selected dependencies. Shape agreement across a general
+edge does not independently establish the producer equation.

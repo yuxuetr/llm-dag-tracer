@@ -240,7 +240,7 @@ def inactive_gap(family: str, field: str) -> str | None:
   if family in _RECURRENT_FAMILIES and field in _INACTIVE_ATTENTION_FIELDS:
     return "missing_declaration"
   if field in _INACTIVE_EXPERT_FIELDS and (
-    family in _DENSE_PROJECTIONS or family in _RECURRENT_FAMILIES
+    family in _DENSE_PROJECTIONS or family in _RECURRENT_FAMILIES or family == "zamba"
   ):
     return "zero_inventory"
   return None
@@ -475,7 +475,7 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     report.get("framework_checks") != required_checks
     or schedules < (45 if expansion else 33)
     or totals["unchanged.match"] - schedules < (18 if expansion else 35)
-    or totals["unchanged.not_applicable"] < (235 if expansion else 148)
+    or totals["unchanged.not_applicable"] < (235 if expansion else 153)
   ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)

@@ -656,6 +656,101 @@ def test_rwkv_framework_bad_owner(pair, fault):
     verify.compare_framework_fields(model, doc, "text")
 
 
+def zamba_framework_pair(pair):
+  import torch
+  import transformers as tf
+  from test_generative_cohort import zamba_config
+
+  cfg = zamba_config()
+  with torch.device("meta"):
+    model = tf.AutoModel.from_config(cfg)
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item.update(model_type="zamba", layers=item["layers"][:6])
+  for row, kind in zip(item["layers"], cfg.layer_types, strict=True):
+    row["type"] = kind
+  item["parameters"]["breakdown"]["dense_ffn"] = 3 * 64 * 128
+  item["parameters"]["aliases"] = [
+    [f"model.layers.{i}.shared_transf.{name}" for i in (5, 2)]
+    for name, _ in model.layers[2].shared_transf.named_parameters()
+  ]
+  return model, doc
+
+
+def test_zamba_framework_shared_inventory(pair):
+  from evidence_mutations import measure_framework
+
+  model, doc = zamba_framework_pair(pair)
+  params = doc["components"][0]["parameters"]
+  fields: list[str] = list(verify._INACTIVE_EXPERT_FIELDS)
+
+  def check(status):
+    rows = verify.compare_framework_fields(model, doc, "text")
+    assert {r["field"]: r["status"] for r in rows} == dict.fromkeys(fields, status)
+
+  check("not_applicable")
+  assert list(measure_framework(model.config.to_dict(), doc, 0, fields)) == [
+    (field, case, status)
+    for field in fields
+    for case, status in (
+      ("unchanged", "not_applicable"),
+      ("changed", "mismatch"),
+      ("absent", "unknown"),
+    )
+  ]
+  counts = params["breakdown"]
+  counts["dense_ffn"] *= 2
+  check("mismatch")
+  counts["dense_ffn"] //= 2
+  groups = params["aliases"]
+  groups.append(["model.embed_tokens.weight", "lm_head.weight"])
+  check("not_applicable")
+  path = "/components/0/parameters/aliases"
+  doc["evidence"][path] = {"state": "conflict"}
+  check("conflict")
+  del doc["evidence"][path]
+  for group in groups[:-1]:
+    alias = group.pop()
+    check("mismatch")
+    group.append(alias)
+  del params["aliases"]
+  check("unknown")
+
+
+@pytest.mark.parametrize(
+  "fault", ["untie", "alias", "width", "bridge", "extra", "router", "index", "schedule", "missing"]
+)
+def test_zamba_framework_bad_owner(pair, fault):
+  import torch
+
+  model, doc = zamba_framework_pair(pair)
+  first, last = model.layers[2], model.layers[5]
+  mlp = last.shared_transf.feed_forward
+  with torch.device("meta"):
+    if fault == "untie":
+      mlp.gate_proj.weight = torch.nn.Parameter(mlp.gate_proj.weight.clone())
+    elif fault == "alias":
+      for layer in (first, last):
+        layer.shared_transf.feed_forward.up_proj.weight = mlp.gate_proj.weight
+    elif fault == "width":
+      model.config.intermediate_size += 1
+    elif fault == "bridge":
+      last.linear.weight = first.linear.weight
+    elif fault == "extra":
+      model.layers[1].feed_forward = torch.nn.Linear(64, 128)
+    elif fault == "router":
+      mlp.router = torch.nn.Identity()
+    elif fault == "index":
+      last.mamba_decoder.layer_idx = 2
+    elif fault == "schedule":
+      model.config.layer_types[1] = "hybrid"
+    else:
+      del mlp.down_proj
+  with pytest.raises(ValueError, match="Zamba"):
+    verify.compare_framework_fields(model, doc, "text")
+
+
 def test_dense_framework_fields_require_positive_ffn_evidence(pair):
   import torch
   import transformers as tf

@@ -10534,3 +10534,20 @@ a shared same-shape receptance projection. All nine newly supported
 fields rejected substitutions and became unknown without positive
 recurrent evidence. The declared 1,024-token forward limit and all
 other T467 results were unchanged on both installations.
+
+### T469 results
+
+All ten new Zamba cases failed before the change. The field check
+and graph check now use the same test for exact parameter identities.
+For Zamba-7B-v1 the full backbone has 76 state blocks, including 13
+hybrid positions. Each uses the same nine transformer parameters
+and a distinct bridge. The dense count is 3 × 3,712 × 14,848 =
+165,347,328. Multiplying by 13 would overcount this shared stack.
+
+Both installations passed 27 focused tests, Ruff and focused Pyright.
+The tests rejected detached copies, tied roles, a shared bridge, extra
+projections, wrong indices and omissions within each of the nine alias
+groups. Removing the full alias observation gave unknown. An unrelated
+token-table alias was allowed. Five more expert fields passed the
+inactive, substitution and omission checks. Both scorecards matched
+T468 after excluding these five groups.

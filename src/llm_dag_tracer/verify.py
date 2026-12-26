@@ -643,6 +643,14 @@ _STACK_ATTRS = {
 }
 
 
+def _has_expert_branch(stack) -> bool:
+  return any(
+    name.rsplit(".", 1)[-1]
+    in ("router", "gate", "experts", "shared_expert", "shared_experts", "shared_mlp")
+    for name, _ in stack.named_modules(remove_duplicate=False)
+  )
+
+
 def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
   from torch import nn
 
@@ -683,11 +691,7 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
     expected_width = cfg.intermediate_size
   if not layers or len(layers) != depth:
     raise ValueError("incomplete dense stack")
-  if any(
-    name.rsplit(".", 1)[-1]
-    in ("router", "gate", "experts", "shared_expert", "shared_experts", "shared_mlp")
-    for name, _ in stack.named_modules(remove_duplicate=False)
-  ):
+  if _has_expert_branch(stack):
     raise ValueError("unexpected expert branch in dense stack")
   branch = "feed_forward" if family in ("lfm2", "bamba") else "mlp"
   seen = set()
@@ -1207,11 +1211,12 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     for field, (value, unit) in expected.items()
   ]
   recurrent = family in _RECURRENT_FAMILIES
-  if recurrent or family in _DENSE_PROJECTIONS:
+  if recurrent or family in _DENSE_PROJECTIONS or family == "zamba":
     if type(depth) is not int or depth <= 0:
       raise ValueError("invalid recurrent or dense stack depth")
     counts = item.get("parameters", {}).get("breakdown", {})
     inactive = _INACTIVE_EXPERT_FIELDS
+    aliases = None
     if recurrent:
       params = [p for _, p in stack.named_parameters(remove_duplicate=False)]
       if len(params) != len(set(params)):
@@ -1226,6 +1231,9 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
       ):
         raise ValueError("unexpected recurrent backbone parameters")
       inactive += _INACTIVE_ATTENTION_FIELDS
+    elif family == "zamba":
+      total, aliases = _zamba_ffn(stack, cfg, depth)
+      required = {"dense_ffn": total}
     else:
       required = {"dense_ffn": _dense_ffn_elements(stack, cfg, depth, component == "decoder")}
     required.update(router=0, moe_routed=0, moe_shared=0)
@@ -1246,6 +1254,25 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
         or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
       ):
         status, reason = "unknown", f"missing_{kind}_inventory"
+    if aliases is not None:
+      groups = item.get("parameters", {}).get("aliases")
+      evidence = _field_evidence(doc, f"/components/{index}/parameters/aliases", groups)
+      if evidence.get("state") == "conflict":
+        status, reason = "conflict", "conflicting_zamba_aliases"
+      elif status == "not_applicable":
+        if aliases and (
+          groups is None
+          or evidence.get("state") != "known"
+          or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
+        ):
+          status, reason = "unknown", "missing_zamba_aliases"
+        elif (
+          sorted(
+            sorted(g) for g in groups or [] if any(name.startswith("model.layers.") for name in g)
+          )
+          != aliases
+        ):
+          status, reason = "mismatch", "wrong_zamba_aliases"
     for field in inactive:
       value = item["architecture"].get(field)
       unit = _DECLARATIONS.get(field, ("channels",))[0]
@@ -2416,6 +2443,77 @@ _ZAMBA_SHARED = (
 )
 
 
+def _zamba_owners(params: dict, owners: set[int]) -> list[set[str]]:
+  by_param: dict[Any, set[str]] = {}
+  for name, p in params.items():
+    by_param.setdefault(p, set()).add(name)
+  groups = []
+  for suffix in _ZAMBA_SHARED:
+    names = {f"model.layers.{i}.shared_transf.{suffix}" for i in owners}
+    actual = by_param.get(params.get(min(names)), set())
+    if actual != names:
+      raise ValueError(f"expected shared Zamba {suffix}, differing name {min(actual ^ names)}")
+    groups.append(names)
+  # Only the transformer is tied. Each hybrid position projects its output separately.
+  for i in owners:
+    name = f"model.layers.{i}.linear.weight"
+    if by_param.get(params.get(name)) != {name}:
+      raise ValueError(f"expected private Zamba bridge at {name}")
+  return groups
+
+
+def _zamba_ffn(stack, cfg, depth: int) -> tuple[int, list[list[str]]]:
+  from torch import nn
+
+  h, f = cfg.hidden_size, cfg.intermediate_size
+  if (
+    type(stack).__name__ != "ZambaModel"
+    or len(stack.layers) != depth
+    or len(cfg.layer_types) != depth
+    or any(type(n) is not int or n <= 0 for n in (h, f))
+    or _has_expert_branch(stack)
+  ):
+    raise ValueError("invalid Zamba dense stack")
+  owners = set()
+  shapes = {"gate_proj.weight": (f, h), "up_proj.weight": (f, h), "down_proj.weight": (h, f)}
+  for i, (layer, kind) in enumerate(zip(stack.layers, cfg.layer_types)):
+    if kind == "hybrid":
+      if type(layer).__name__ != "ZambaHybridLayer" or set(dict(layer.named_children())) != {
+        "shared_transf",
+        "linear",
+        "mamba_decoder",
+      }:
+        raise ValueError(f"invalid Zamba hybrid layer {i}")
+      mlp = getattr(layer.shared_transf, "feed_forward", None)
+      if (
+        mlp is None
+        or type(mlp).__name__ != "ZambaMLP"
+        or {k: tuple(p.shape) for k, p in mlp.named_parameters(remove_duplicate=False)} != shapes
+        or any(
+          type(getattr(mlp, n)) is not nn.Linear for n in ("gate_proj", "up_proj", "down_proj")
+        )
+        or type(layer.linear) is not nn.Linear
+        or tuple(layer.linear.weight.shape) != (h, h)
+      ):
+        raise ValueError(f"invalid Zamba feed-forward layer {i}")
+      owners.add(i)
+      layer = layer.mamba_decoder
+    elif kind != "linear_attention":
+      raise ValueError(f"unknown Zamba layer {i}")
+    if (
+      type(layer).__name__ != "ZambaMambaDecoderLayer"
+      or set(dict(layer.named_children())) != {"mamba", "input_layernorm"}
+      or layer.layer_idx != i
+      or layer.mamba.layer_idx != i
+    ):
+      raise ValueError(f"invalid Zamba state layer {i}")
+  if not owners:
+    raise ValueError("missing Zamba shared transformer")
+  params = dict(stack.named_parameters(prefix="model", remove_duplicate=False))
+  groups = _zamba_owners(params, owners)
+  return 3 * h * f, sorted(sorted(g) for g in groups if len(g) > 1)
+
+
 def _check_zamba_sharing(model, graph: GraphIR, owners: dict[int, bool]) -> None:
   if (
     graph.layer_folding.folded or model.config.attention_hidden_size != 2 * model.config.hidden_size
@@ -2423,24 +2521,14 @@ def _check_zamba_sharing(model, graph: GraphIR, owners: dict[int, bool]) -> None
     raise ValueError("expected unfolded Zamba calls with doubled input width")
   weights = {w.fqn: w for w in graph.weights if w.kind == "param"}
   params = dict(model.named_parameters(remove_duplicate=False))
-  by_param: dict[Any, set[str]] = {}
-  for name, p in params.items():
-    by_param.setdefault(p, set()).add(name)
-  for suffix in _ZAMBA_SHARED:
-    names = {f"model.layers.{i}.shared_transf.{suffix}" for i in owners}
-    actual = by_param.get(params.get(min(names)), set())
-    if actual != names:
-      raise ValueError(f"expected shared Zamba {suffix}, differing name {min(actual ^ names)}")
+  for names in _zamba_owners(params, set(owners)):
     for name in names:
       weight = weights.get(name)
       if weight is None or sorted(weight.tied_aliases) != sorted(names - {name}):
         raise ValueError(f"wrong Zamba aliases for {name}")
-  # Only the transformer is tied. Each hybrid position projects its output separately.
   for i in owners:
     name = f"model.layers.{i}.linear.weight"
-    if (
-      by_param.get(params.get(name)) != {name} or name not in weights or weights[name].tied_aliases
-    ):
+    if name not in weights or weights[name].tied_aliases:
       raise ValueError(f"expected private Zamba bridge at {name}")
 
 

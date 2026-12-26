@@ -564,6 +564,8 @@ def add_synthetic_coverage(report, components):
   recurrent = {"mamba": 1, "rwkv": 1} if components == 44 else {"mamba": 4, "falcon_mamba": 1}
   schedules = 33 if components == 44 else 45
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
+  if components == 44:
+    gaps.update({f"zamba/{f}": {"zero_inventory": 1} for f in _INACTIVE_EXPERT_FIELDS})
   for family, count in recurrent.items():
     for field in _INACTIVE_EXPERT_FIELDS:
       gaps[f"{family}/{field}"] = {"zero_inventory": count}

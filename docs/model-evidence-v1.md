@@ -1358,9 +1358,17 @@ assert paths["rms_norm"] == paths["swiglu"] == "match"
 
 The Python result is separate from the v1 document. Each entry is
 `match`, `mismatch` or `unsupported`. Require a positive match for each
-requested path. Dense Qwen2, Qwen3 and Llama controls check the first three
-SDPA inputs, rotary sine and cosine dependencies and the layout path from
-each SDPA output to its own projection. Residual checks follow the token
+requested path. Dense Qwen2, Qwen3, Llama and Mistral controls follow
+the three SDPA inputs and the layout path to each output projection.
+Both Q and K must apply `x * cos + cat(-right, left) * sin` using the
+same projected head and complementary half-width slices. For default
+and Llama 3 RoPE, both factors must use the duplicated position
+and inverse-frequency product. [The attention check](../calibration/verification.md#t515-results)
+also compares the official rotary module with independent frequencies
+and probes selected positions on CPU. Decode positions are external
+inputs. Their values remain unobservable in a meta graph.
+
+Residual checks follow the token
 table through both joins into the next traced block or final normalization.
 Each join requires exactly two live terms and a unit addition coefficient.
 The separate `rms_norm` check follows the FP32 square, last-axis mean,
@@ -1369,8 +1377,8 @@ for each layer norm, the final norm and Qwen3 Q/K norms on the logits path.
 It compares the arithmetic with GraphIR's epsilon. The three FFN
 projections must be linear and the declared SiLU must act on the gate
 before multiplication. These checks cover the observed
-representative blocks. They cannot prove rotary angles, numerical equality,
-or execution of every folded layer. Fused operators can hide these paths.
+representative blocks. They cannot prove numerical equality of full
+outputs or execution of every folded layer. Fused operators can hide these paths.
 
 For the 19 dense Llama, Qwen2 and Qwen3 releases the public batch runs
 `verify.dense_decoder_paths(model, [prefill, decode])` after layer and

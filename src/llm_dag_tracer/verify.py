@@ -31,6 +31,7 @@ from llm_dag_tracer.schema import (
 from llm_dag_tracer.semantics import (
   HYBRID_ATTENTION_TYPES,
   SEPARATE_QKV_FAMILIES,
+  SPLIT_HALF_DECODERS,
   _Paths,
   attention_module,
   attention_output_name,
@@ -3403,6 +3404,77 @@ def _check_olmo3_rotary(model, graph: GraphIR) -> None:
         raise ValueError(error)
 
 
+def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
+  """Check a weight-free CPU rotary module against the independent frequency grid."""
+  import torch
+
+  cfg = model.config
+  error = f"{graph.trace.mode} wrong rotary"
+  params = getattr(cfg, "rope_parameters", None)
+  if not isinstance(params, dict) or not params.get("rope_type"):
+    raise ValueError(f"{error} parameters")
+  kind = params.get("rope_type")
+  if kind not in ("default", "llama3"):
+    return
+
+  def number(key: str) -> float:
+    value = params.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < math.inf:
+      raise ValueError(f"{error} {key}")
+    return float(value)
+
+  theta = number("rope_theta")
+  scaling = {k: v for k, v in params.items() if v is not None}
+  if kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
+    scaling = None
+  rotary = getattr(model.model, "rotary_emb", None)
+  buffer = getattr(rotary, "inv_freq", None)
+  if (
+    graph.model.rope_theta != theta
+    or graph.model.rope_scaling != scaling
+    or rotary is None
+    or getattr(getattr(rotary, "config", None), "rope_parameters", None) != params
+    or getattr(rotary, "rope_type", None) != kind
+    or getattr(rotary, "attention_scaling", None) != 1.0
+    or buffer is None
+    or buffer.shape != (width // 2,)
+    or buffer.dtype != torch.float32
+    or width <= 0
+    or width % 2
+  ):
+    raise ValueError(f"{error} configuration or buffer")
+
+  with torch.device("cpu"), torch.no_grad():
+    frequencies = theta ** (-torch.arange(0, width, 2, dtype=torch.float64) / width)
+    if kind == "llama3":
+      low, high = number("low_freq_factor"), number("high_freq_factor")
+      factor, context = number("factor"), params.get("original_max_position_embeddings")
+      if type(context) is not int or context <= 0 or low >= high or factor < 1:
+        raise ValueError(f"{error} frequency thresholds")
+      cycles = frequencies * (context / math.tau)
+      blend = ((cycles - low) / (high - low)).clamp(0, 1)
+      frequencies *= blend + (1 - blend) / factor
+
+    reference = type(model.model.rotary_emb)(cfg)
+    for actual in (reference.inv_freq, buffer):
+      if not actual.is_meta and not torch.allclose(
+        actual.cpu().double(), frequencies, rtol=1e-6, atol=0
+      ):
+        raise ValueError(f"{error} inverse frequencies")
+    # Meta inputs have no values. Exercise the declared contiguous range separately.
+    length = graph.trace.seq_len
+    positions = (
+      [graph.trace.cache_len] if graph.trace.mode == "decode" else [0, length // 2, length - 1]
+    )
+    ids = torch.tensor([positions])
+    # Use the checked float32 grid to avoid magnifying ULP differences at long offsets.
+    phase = torch.outer(ids[0].float(), reference.inv_freq).repeat(1, 2).unsqueeze(0)
+    cos, sin = reference(torch.empty(1, len(positions), width), ids)
+    for actual, expected in ((cos, phase.cos()), (sin, phase.sin())):
+      if actual.shape != expected.shape or not torch.allclose(actual, expected, atol=1e-6):
+        raise ValueError(f"{error} angles")
+
+
 def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
   """Check both modes against the original dense decoder after layer and attention checks."""
   import torch
@@ -3631,6 +3703,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   branch = "mla_latent_rope" if mla else "qkv_rope"
   if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
+  if family in SPLIT_HALF_DECODERS:
+    _check_rotary_reference(model, graph, width)
   if mla:
     return "mla"
   if n == kv:

@@ -12853,3 +12853,33 @@ round-trip replay rejected all 88 zero coefficients, 88 duplicate
 slices and 44 negative SDPA scales. The 12 Mistral residual edits
 still passed outside the rotary path. This check ends at the live
 trigonometric operators. It does not establish their angle values.
+
+### T515 design
+
+At `c16e8fb` both builds accept 88 zero trigonometric multipliers,
+44 wrong angle concatenation axes and 44 wrong position expansion
+axes on the same captures. Extend the existing live path up to the
+frequency buffer and position source. Compare the full official
+module and configuration with the graph for default and Llama 3
+rotations. Rebuild only the small official rotary module on CPU.
+Calculate each inverse frequency independently using the number of
+cycles over the original context for Llama 3 interpolation. Check
+sine and cosine on the resulting float32 grid at prompt endpoints
+and the midpoint or at the requested cache offset. Keep the probe
+bounded for large contexts. A meta placeholder proves the decode
+input binding only. Test a same-shaped token substitution and a
+corrupted numeric reference separately.
+
+### T515 results
+
+Each T513 installation passed 116 selected cases and the 44 clean
+captures. The 21 default and one Llama 3 release passed the FP64
+frequency comparison (relative tolerance `1e-6`, zero absolute)
+and float32 sine and cosine probes at positions 0, 4, 7 and 13.
+Replaying the T514 and T515 edits rejected 352 rotary changes and
+44 negative SDPA scales in each installation. The controls also
+reject a shifted CPU implementation, a changed frequency bin,
+a missing high-frequency cutoff, a substituted token input and
+missing buffer ownership. Other scaling policies retain the T514
+rotation check without this numerical qualification. Ruff and
+Pyright passed. The wire formats are unchanged.

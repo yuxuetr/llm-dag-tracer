@@ -387,6 +387,108 @@ def test_split_half_rotation_on_both_live_ports(family, kv, mode):
   assert_renumbering_preserves_paths(ir)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("kind", ["default", "llama3"])
+def test_rotary_angles_follow_positions_and_frequencies(mode, kind, monkeypatch):
+  import torch
+  from transformers import AutoModelForCausalLM, LlamaConfig
+  from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
+
+  from llm_dag_tracer import trace_model, verify
+
+  params = {"rope_type": kind, "rope_theta": 10000.0}
+  if kind == "llama3":
+    params.update(
+      factor=8.0, low_freq_factor=1.0, high_freq_factor=4.0, original_max_position_embeddings=128
+    )
+  cfg = LlamaConfig(
+    hidden_size=64,
+    head_dim=16,
+    intermediate_size=128,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    rope_parameters=params,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  ir = trace_model(cfg, mode=mode, batch_size=2, seq_len=5, cache_len=129, enrich=False)
+  assert verify.attention_geometry(model, ir) == "gqa"
+  trig = next(n for n in ir.nodes if n.op == "aten.cos.default")
+  angles = parent(ir, trig)
+  product = parent(ir, angles)
+  cast, freq = (parent(ir, product, i) for i in (0, 1))
+  position = parent(ir, cast)
+  edits = [
+    (angles, "attrs", {"arg_1": "1"}),
+    (product, "op", "aten.add.Tensor"),
+    (cast, "attrs", {"arg_1": "float16"}),
+    (position, "attrs", {"arg_1": "0"}),
+    (freq.inputs[0], "weight_id", None),
+    (freq.inputs[0], "name", "model.rotary_emb.original_inv_freq"),
+  ]
+  for n in ir.nodes:
+    if n.namespace == "model/rotary_emb" and n.op == "aten.mul.Tensor" and len(n.inputs) == 1:
+      edits.append((n, "attrs", {"arg_1": "0.0"}))
+  if mode == "prefill":
+    offset = parent(ir, parent(ir, position))
+    edits.append((offset, "attrs", {"arg_1": "1"}))
+    start = parent(ir, offset)
+    edits.append((start, "attrs", {**start.attrs, "arg_0": "6"}))
+  else:
+    tokens = next(n for n in ir.nodes if n.kind == "input" and n.label == "input_ids")
+    reject_rewire(ir, "qkv_rope", position, 0, tokens)
+  for target, key, wrong in edits:
+    saved = getattr(target, key)
+    setattr(target, key, wrong)
+    assert check_paths(ir)["qkv_rope"] != "match", wrong
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, ir)
+    setattr(target, key, saved)
+  rotary = model.model.rotary_emb
+  if kind == "llama3":
+    assert ir.model.rope_scaling is not None
+    assert cfg.rope_parameters is not None
+    high = cfg.rope_parameters.pop("high_freq_factor")
+    original = ir.model.rope_scaling.pop("high_freq_factor")
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, ir)
+    cfg.rope_parameters["high_freq_factor"] = high
+    ir.model.rope_scaling["high_freq_factor"] = original
+  for target, key, wrong in (
+    (ir.model, "rope_theta", 10001.0),
+    (ir.model, "rope_scaling", {**params, "factor": 3.0}),
+    (rotary, "attention_scaling", 0.0),
+    (rotary, "inv_freq", torch.zeros(8)),
+  ):
+    saved = getattr(target, key)
+    setattr(target, key, wrong)
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, ir)
+    setattr(target, key, saved)
+  assert verify.attention_geometry(model, ir) == "gqa"
+  init = LlamaRotaryEmbedding.__init__
+
+  def changed_grid(self, config):
+    init(self, config)
+    self.inv_freq[1] *= 0.5
+
+  with monkeypatch.context() as patch:
+    patch.setattr(type(rotary), "__init__", changed_grid)
+    with pytest.raises(ValueError, match="rotary inverse frequencies"):
+      verify.attention_geometry(model, ir)
+  original = type(rotary).forward
+
+  def shifted(self, x, position_ids):
+    assert position_ids[0, -1].item() == (129 if mode == "decode" else 4)
+    return original(self, x, position_ids + 1)
+
+  monkeypatch.setattr(type(rotary), "forward", shifted)
+  with pytest.raises(ValueError, match="rotary"):
+    verify.attention_geometry(model, ir)
+
+
 def test_attention_output_must_reach_its_own_projection(dense):
   ir = dense.model_copy(deep=True)
   out = find(ir, "1.self_attn.o_proj.weight")

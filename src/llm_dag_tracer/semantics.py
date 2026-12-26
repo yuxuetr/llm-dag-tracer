@@ -270,6 +270,61 @@ class _Paths:
       previous + "/mamba_decoder",
     )
 
+  def rotary_angles(self, angles: OpNode, rows: int, width: int) -> bool:
+    """Require the shared phase to repeat one position-by-frequency product."""
+    length = self.trace.seq_len
+    if (
+      angles.op != "aten.cat.default"
+      or angles.attrs != {"arg_1": "-1"}
+      or len(angles.inputs) != 2
+      or self.source(angles) is not self.source(angles, 1)
+    ):
+      return False
+    product = self.source(angles)
+    if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
+      return False
+    cast, freq = self.parents(product)
+    name = "model.rotary_emb.inv_freq"
+    if (
+      self.by_weight.get(name) is not freq
+      or freq.op != "aten.to.device"
+      or freq.attrs != {"arg_1": "meta", "arg_2": "float32"}
+      or len(freq.inputs) != 1
+      or freq.inputs[0].name != name
+      or freq.inputs[0].role != "buffer"
+      or freq.inputs[0].shape != [width // 2]
+      or freq.inputs[0].dtype != "float32"
+    ):
+      return False
+    position = self.unary(cast, "to.dtype", "float32")
+    source = self.unary(position, "unsqueeze.default", 2)
+    for node, shape in (
+      (freq, [width // 2]),
+      (cast, [rows, length, 1]),
+      (product, [rows, length, width // 2]),
+      (angles, [rows, length, width]),
+    ):
+      if (
+        node.namespace != "model/rotary_emb"
+        or len(node.outputs) != 1
+        or node.outputs[0].shape != shape
+        or node.outputs[0].dtype != "float32"
+      ):
+        return False
+    if position.inputs[0].dtype != "int64" or position.inputs[0].shape != [rows, length]:
+      return False
+    if self.trace.mode == "decode":
+      return source is self.slot("input", "position_ids")
+    offset = self.unary(source, "unsqueeze.default", 0)
+    start = self.unary(offset, "add.Tensor", 0)
+    return (
+      start.op == "aten.arange.default"
+      and not start.inputs
+      and start.attrs == {"arg_0": str(length), "device": "meta", "pin_memory": "False"}
+      and offset.inputs[0].shape == [length]
+      and offset.inputs[0].dtype == "int64"
+    )
+
   def split_half_rotation(self, attn: OpNode, port: int, prefix: str) -> bool:
     """Follow the current Q or K from SDPA back through both terms of rotate_half."""
     n, kv, d = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
@@ -345,6 +400,7 @@ class _Paths:
         return False
 
       rows = batch if self.trace.mode == "decode" else 1
+      angles = []
       for factor, op in ((cos, "cos.default"), (sin, "sin.default")):
         cast = self.unary(factor, "unsqueeze.default", 1)
         scaled = self.unary(cast, "to.dtype", dtype)
@@ -356,6 +412,19 @@ class _Paths:
           or self.source(scaled).op != "aten." + op
         ):
           return False
+        if (self.model.rope_scaling or {}).get("rope_type", "default") in ("default", "llama3"):
+          trig = self.unary(scaled, "mul.Tensor", 1.0)
+          angles.append(self.unary(trig, op))
+          if any(
+            node.namespace != "model/rotary_emb"
+            or len(node.outputs) != 1
+            or node.outputs[0].shape != [rows, length, d]
+            or node.outputs[0].dtype != "float32"
+            for node in (scaled, trig)
+          ):
+            return False
+      if angles:
+        return angles[0] is angles[1] and self.rotary_angles(angles[0], rows, d)
     except (KeyError, ValueError):
       return False
     return True

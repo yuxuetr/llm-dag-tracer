@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **11/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **12/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2714,9 +2714,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P274 — Verify multimodal positions
 
-**Progress** — **0/1 engine tasks complete** (T525). **P1**
+**Progress** — **1/1 engine tasks complete** (T525). **P1**
 
-- [ ] **T525** *(TODO)* T524. Check image ordering, video timestamps, unequal resolutions and batch boundaries.
+- [x] **T525** *(DONE)* T524. Check image ordering, video timestamps, unequal resolutions and batch boundaries. — Both builds followed three images and two videos through DeepStack, fractional timestamps and cached positions 20.5 and 16.5. [T525](calibration/verification.md#t525-results).
 
 ## P275 — Verify diffusion scheduling
 

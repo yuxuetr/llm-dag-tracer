@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **17/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **18/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2585,9 +2585,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P253 — Verify multi-image and video prompts
 
-**Progress** — **0/1 engine tasks complete** (T504). **P1**
+**Progress** — **1/1 engine tasks complete** (T504). **P1**
 
-- [ ] **T504** *(TODO)* T503. Check batches, variable grids, image ownership and video timing.
+- [x] **T504** *(DONE)* T503. Check batches, variable grids, image ownership and video timing. — Three images and two videos reached the decoder. A longer time interval exposes a 5.26.0 position conflict. [T504](calibration/verification.md#t504-results).
 
 ## P254 — Verify joint Omni inputs
 

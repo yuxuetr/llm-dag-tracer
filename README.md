@@ -1046,6 +1046,14 @@ a config diagnostic and a nonzero exit.
 | `routing_history` | Supplied gate logits, compressed IDs and token types to selected experts, weights and pre-hash history in prefill and decode. |
 | `dspark` | Backbone boundaries to draft windows in prefill. The next call also emits IDs, logits and confidence. |
 
+The [boundary checks](calibration/verification.md#t498-results)
+compare both modes with the root text configuration. They follow the
+draft projection to pre-block states 37, 38 and 39 in order, check the
+image barrier against the router and bind Engram tables to layers 1 and
+14. The cache replay checks owners, row counts, unfinished pairs and
+window slots for all 40 backbone layers. The history trace ends before
+hashing and uses a synthetic pad. It does not observe tokenizer mapping.
+
 Read [the limits and results](calibration/verification.md#t310-offline-v41-component-evidence)
 alongside the output. The summary preserves the source claims, unsupported
 kernels, component checks and `parent_verified: false`. The release declares

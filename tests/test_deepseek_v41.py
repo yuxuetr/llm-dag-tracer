@@ -17,6 +17,7 @@ from llm_dag_tracer import deepseek_v41
 from llm_dag_tracer import deepseek_v41_attention as attention
 from llm_dag_tracer import deepseek_v41_backbone as backbone
 from llm_dag_tracer import deepseek_v41_dspark as draft
+from llm_dag_tracer import deepseek_v41_trace as release
 from llm_dag_tracer import deepseek_v41_vision as vision
 from llm_dag_tracer.deepseek_v41_backbone import backbone_inventory, engram_history, route_experts
 from llm_dag_tracer.deepseek_v41_checkpoint import _reconcile, check_checkpoint
@@ -1267,6 +1268,78 @@ def test_component_export_catches_same_size_layer_change(monkeypatch):
   monkeypatch.setattr(vision.VisionPrefill, "__init__", edit)
   with pytest.raises(ValueError, match="vision.*operator"):
     trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+
+
+def test_export_binds_actual_draft_reads_to_the_root(monkeypatch):
+  def shifted(states):
+    return torch.cat([states[i].mean(2) for i in (38, 39, 40)], dim=-1)
+
+  monkeypatch.setattr(release, "draft_inputs", shifted)
+  with pytest.raises(ValueError, match="dspark/prefill"):
+    trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+
+
+def test_release_binds_history_draft_and_cache_to_the_same_positions():
+  report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+  text = json.loads(ROOT)["text_config"]
+
+  def reject(mapping, key, value, reason):
+    original = mapping[key]
+    assert original != value
+    mapping[key] = value
+    with pytest.raises(ValueError, match=reason):
+      release._check_boundaries(text, report, groups)
+    mapping[key] = original
+
+  first, second = (report["backbone"]["layers"][i] for i in (1, 14))
+  reject(first, "table", second["table"], "Engram.*1")
+  reject(second, "engram_projection_and_norms", 0, "Engram.*14")
+  for i, mode in enumerate(("prefill", "decode")):
+    cache = report["attention"][mode]["layers"]
+    for layer, field, bad in (
+      (2, "written_rows", 1),
+      (8, "pending", 2),
+      (13, "kv_source", 2),
+      (17, "global_rows", 106),
+      (24, "index_source", 20),
+      (28, "candidate_source", None),
+      (39, "window_slot", 87),
+    ):
+      reject(cache[layer], field, bad, f"attention/{mode}.*layer {layer}")
+    reject(report["attention"][mode], "layers", cache[:-1], f"attention/{mode}")
+    history = groups["routing_history"][i]
+    correction = next(n for n in history.nodes if n.op == "aten.where.self")
+    correction.inputs[1], correction.inputs[2] = correction.inputs[2], correction.inputs[1]
+    with pytest.raises(ValueError, match=f"history/{mode}"):
+      release._check_boundaries(text, report, groups)
+    correction.inputs[1], correction.inputs[2] = correction.inputs[2], correction.inputs[1]
+    for node in history.nodes:
+      if node.op in ("aten.flip.default", "aten.cumsum.default", "aten.ge.Scalar"):
+        reject(node.attrs, "arg_1", "[1]" if "flip" in node.op else "1", f"history/{mode}")
+      if node.op == "aten.masked_fill.Scalar":
+        reject(node.attrs, "arg_2", "1", f"history/{mode}")
+    graph = groups["dspark"][i]
+    if mode == "decode":
+      output = next(n for n in graph.nodes if n.kind == "output" and n.label == "logits")
+      output.label = "missing"
+      with pytest.raises(ValueError, match="dspark/decode"):
+        release._check_boundaries(text, report, groups)
+      output.label = "logits"
+    picks = [n for n in graph.nodes if n.op == "aten.select.int" and n.inputs[0].shape[0] == 41]
+    assert len(picks) == 3
+    for pick in picks:
+      reject(pick.attrs, "arg_2", "40", f"dspark/{mode}")
+    edge = next(e for e in graph.edges if e.src_node == picks[0].id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match=f"dspark/{mode}"):
+      release._check_boundaries(text, report, groups)
+    graph.edges.append(edge)
+    old = graph.trace.cache_len
+    graph.trace.cache_len = 1
+    with pytest.raises(ValueError, match=f"dspark/{mode}"):
+      release._check_boundaries(text, report, groups)
+    graph.trace.cache_len = old
+  release._check_boundaries(text, report, groups)
 
 
 def test_component_observations_reject_wrong_draft_and_missing_outputs():

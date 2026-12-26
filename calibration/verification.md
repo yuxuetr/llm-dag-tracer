@@ -12029,3 +12029,57 @@ of policy and activity fields reproduced both batch summaries,
 including the six original failures and separate access exclusion.
 This is a targeted qualification. The full release suite remains
 scheduled for T513.
+
+### T498 design
+
+At T497 the V4.1 component exporter checks vision parity, but
+the native component observations cannot distinguish a permutation
+of DSpark reads inside the 41-state input. Reversing the Engram
+history or substituting a different KV source can also preserve
+the component input and output shapes. The [T480 controls](#t480-results)
+exercise the helpers and the pinned ports separately.
+
+Use the validated root text declarations to check the actual two
+exports. Follow the projected DSpark inputs to ordered pre-block
+selects, and the history output to its compressed IDs and the image
+barrier shared with routing. Bind the Engram tables to the specified
+backbone rows. Independently replay the cache owner indices, compressed
+rows, writes, unfinished pairs and ring slots from the root for both
+modes. Require the same prefix and decode offset. Exercise equal-shape
+edits and missing evidence. Re-run both native readers and preserve
+the separate parent failure, synthetic pad convention and pre-hash
+boundary. No new protocol fields.
+
+### T498 results
+
+Both T486 installations accepted a replacement that read the
+three block outputs [38, 39, 40] instead of the declared inputs
+[37, 38, 39] before the check. Both now reject it. Swapping the
+visual and text correction inputs and removing the draft logits
+also exposed gaps during implementation. The exporter now checks
+the actual correction ports and requires both the window and
+decode logits to depend on the ordered projection.
+
+Rechecked the [author model](#t304-results), [Engram source](#t307-text-backbone-routing-and-engram)
+and all 16 [port digests](../tests/fixtures/upstream/deepseek-v41-flash/ports.sha256)
+offline. Appending a byte failed each digest. The author averages
+the target inputs over the stream axis before calling the blocks
+and concatenates the results in layer order. The image marker
+blocks its own position and all older positions in the history.
+The author maps the pad through the tokenizer. The pre-hash trace
+uses 2 as a synthetic compressed pad, without claiming that mapping.
+
+The 214-token prompt and one decode token matched all 40 owner
+rows in each mode. Layers 2, 8 and 14 hold 107 complete pairs
+and one pending token on decode. Layer 20 holds 215 rows. The
+Engram tables at 1 and 14 match their separate declared sizes.
+Changed sources, writes, pending counts, slots, history order,
+table placement, taps, missing edges and offsets failed.
+
+Both builds passed all 130 V4.1 tests, Ruff and full Pyright.
+Each native [example](../examples/verify_deepseek_v41.py) reproduced
+the T480 summary and three evidence reports byte for byte. The
+vision graph was unchanged. Only source lines changed in the four
+remaining graphs. These checks link local component observations.
+The root remains unmapped in both builds, with no parent execution,
+serving runtime or CUDA kernel claimed.

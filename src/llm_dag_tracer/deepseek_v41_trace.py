@@ -20,6 +20,7 @@ from llm_dag_tracer.schema import (
   ParamBreakdown,
   TraceMode,
 )
+from llm_dag_tracer.semantics import _Paths
 from llm_dag_tracer.tracer import trace_nn_module
 
 _IMAGE_HW = (574, 560)
@@ -266,8 +267,134 @@ def trace_release(
     groups["dspark"].append(
       capture(DraftReplay(draft, offset), "dspark", mode, inputs, names, outputs, folding=folding)
     )
+  _check_boundaries(root["text_config"], report, groups)
   report["scope"] = "local_components"
   return report, groups
+
+
+def _draft_reads(text: dict, graph: GraphIR) -> bool:
+  """The three pre-block reads have identical shapes. Preserve their order."""
+  path = _Paths(graph)
+  projection = path.by_weight["draft.main_proj.weight"]
+  joined = path.source(projection)
+  taps = text["dspark_target_layer_ids"]
+  states = path.slot("input", "boundaries")
+  if (
+    projection.op != "aten.linear.default"
+    or joined.op != "aten.cat.default"
+    or joined.attrs != {"arg_1": "-1"}
+    or len(joined.inputs) != len(taps)
+    or states.outputs[0].shape[0] != text["num_hidden_layers"] + 1
+  ):
+    return False
+  for i, tap in enumerate(taps):
+    selected = path.unary(path.source(joined, i), "mean.dim", [2])
+    if path.unary(selected, "select.int", 0, tap) is not states:
+      return False
+  window = path.slot("output", "updated_windows")
+  return projection.id in path.ancestors(window, set()) and (
+    graph.trace.mode == "prefill" or projection.id in path.logits_path
+  )
+
+
+def _history_reads(text: dict, graph: GraphIR, length: int) -> bool:
+  """The image barrier and the routing correction must use the same token types."""
+  path = _Paths(graph)
+  width, pad = text["engram_max_ngram_size"], text["engram_pad_token_id"]
+  tail = (1, -length, torch.iinfo(torch.long).max)
+  masked = path.unary(path.source(path.slot("output", "history")), "slice.Tensor", *tail)
+  if masked.op != "aten.masked_fill.Scalar" or masked.attrs != {"arg_2": str(pad)}:
+    return False
+  ids, barrier = path.parents(masked)
+  summed = path.unary(barrier, "gt.Scalar", 0)
+  images = path.unary(summed, "cumsum.default", -1)
+
+  def padded(node):
+    window = path.unary(node, "flip.default", [-1])
+    return path.unary(window, "unfold.default", 1, width, 1)
+
+  left = [width - 1, 0]
+  if path.unary(padded(ids), "pad.default", left, "'constant'", float(pad)) is not path.slot(
+    "input", "compressed_ids"
+  ):
+    return False
+  mask = path.unary(padded(images), "pad.default", left)
+  output = path.slot("output", "experts")
+  chosen = path.source(output)
+  corrected = path.unary(chosen, "topk.default", text["num_experts_per_tok"])
+  where = path.source(corrected, 1)
+  current = path.unary(path.source(where), "unsqueeze.default", -1)
+  weights = {w.fqn: w.id for w in graph.weights}
+  return (
+    path.unary(mask, "ge.Scalar", 0) is path.slot("input", "token_types")
+    and output.inputs[0].source_output_index == 1
+    and path.unit_add(corrected)
+    and where.op == "aten.where.self"
+    and [t.weight_id for t in where.inputs[1:]] == [weights["visual"], weights["text"]]
+    and path.by_weight["visual"] is path.by_weight["text"] is where
+    and path.unary(current, "slice.Tensor", *tail) is mask
+  )
+
+
+def _check_boundaries(text: dict, report: dict, groups: dict[str, list[GraphIR]]) -> None:
+  """Cross-check local exports and flat-argument replay against the bound root."""
+  depth = text["num_hidden_layers"]
+  tables = dict(zip(text["engram_layer_ids"], text["engram_num_embeddings"], strict=True))
+  d, streams = text["hidden_size"], text["hc_mult"]
+  columns = (text["engram_max_ngram_size"] - 1) * text["engram_n_heads"]
+  width = text["engram_head_dim"]
+  projection = (streams + 1) * d * columns * width + 2 * streams * d
+  for i, row in zip(range(depth), report["backbone"]["layers"], strict=True):
+    if (
+      row.get("layer") != i
+      or row.get("table") != tables.get(i, 0) * width
+      or row.get("engram_projection_and_norms") != (projection if i in tables else 0)
+    ):
+      raise ValueError(f"Engram inventory mismatch at layer {i}")
+
+  prefix = len(report["prompt"]["ids"])
+  for index, mode in enumerate(("prefill", "decode")):
+    start, length = (0, prefix) if not index else (prefix, 1)
+    end = start + length
+    layers = report["attention"][mode]["layers"]
+    if len(layers) != depth:
+      raise ValueError(f"attention/{mode} requires {depth} layers")
+    kv = key = None
+    for i, row in enumerate(layers):
+      if i in text["kv_source_layer_ids"]:
+        kv = i
+      if i in text["index_source_layer_ids"]:
+        key = i
+      candidate = text["candidate_source_layer_id"]
+      ratio = text["compress_ratios"][i]
+      total = end // ratio if ratio else 0
+      expected = {
+        "layer": i,
+        "kv_source": kv,
+        "index_source": key,
+        "candidate_source": candidate if key == i and i >= candidate else None,
+        "global_rows": total,
+        "written_rows": total - start // ratio if kv == i else 0,
+        "pending": end % ratio if kv == i else 0,
+        "window_slot": (end - 1) % text["sliding_window"],
+      }
+      for field, value in expected.items():
+        if field not in row or type(row[field]) is not type(value) or row[field] != value:
+          raise ValueError(f"attention/{mode} layer {i} has inconsistent {field}")
+
+    for name in ("dspark", "routing_history"):
+      try:
+        graph = groups[name][index]
+        t = graph.trace
+        if (graph.model.component, t.mode, t.seq_len, t.cache_len) != (name, mode, length, start):
+          raise ValueError("wrong sequence position")
+        valid = (
+          _draft_reads(text, graph) if name == "dspark" else _history_reads(text, graph, length)
+        )
+        if not valid:
+          raise ValueError("inconsistent inputs")
+      except (KeyError, IndexError, ValueError) as exc:
+        raise ValueError(f"{name}/{mode} backbone boundary mismatch: {exc}") from exc
 
 
 def check_component(root: dict, item: dict, prefix: int) -> list[dict]:

@@ -913,6 +913,24 @@ def test_expert_schedule_follows_official_layers(family, expected):
       )
 
 
+@pytest.mark.parametrize("family", ["bloom", "mamba", "falcon_mamba"])
+@pytest.mark.parametrize(
+  "key", ["n_positions", "seq_length", "max_sequence_length", "max_source_positions"]
+)
+def test_context_limit_requires_an_explicit_declaration(family, key):
+  from llm_dag_tracer.meta_loader import build_model_metadata
+
+  raw = {"model_type": family, key: 7}
+  field = "max_position_embeddings"
+  for explicit in (None, 19):
+    if explicit is not None:
+      raw[field] = explicit
+    cfg, _ = load_config(raw)
+    md = build_model_metadata("local", cfg, "text", torch.float32, raw_config=raw)
+    assert md.max_position_embeddings == explicit
+    assert md.config_sources.get(field) == (None if explicit is None else f"declared:{field}")
+
+
 def test_rwkv_unrelated_sequence_length_cannot_claim_default_provenance():
   from llm_dag_tracer import trace_model
 

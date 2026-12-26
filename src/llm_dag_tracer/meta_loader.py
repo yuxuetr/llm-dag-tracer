@@ -2714,18 +2714,21 @@ def build_model_metadata(
       intermediate_size = 4 * hidden_size
       derived.add("intermediate_size")
 
-  max_pos = (
-    _safe_cfg_int(original_config, "max_position_embeddings")
-    or _safe_cfg_int(original_config, "n_positions")
-    or _safe_cfg_int(original_config, "max_sequence_length")
-    or _safe_cfg_int(original_config, "seq_length")
-    or _safe_cfg_int(
-      original_config, "max_target_positions" if is_decoder_subcomponent else "max_source_positions"
+  family = original_config.model_type
+  max_pos = _safe_cfg_int(original_config, "max_position_embeddings")
+  # ALiBi and these recurrent backbones do not use generic sequence lengths as position limits.
+  if max_pos is None and family not in ("bloom", "mamba", "falcon_mamba"):
+    max_pos = (
+      _safe_cfg_int(original_config, "n_positions")
+      or _safe_cfg_int(original_config, "max_sequence_length")
+      or _safe_cfg_int(original_config, "seq_length")
+      or _safe_cfg_int(
+        original_config,
+        "max_target_positions" if is_decoder_subcomponent else "max_source_positions",
+      )
     )
-  )
   rope_theta, rope_scaling = _extract_rope_metadata(original_config)
 
-  family = original_config.model_type
   if (
     family in NON_ROTARY_TEXT_FAMILIES
     or family in ("gptj", "nemotron_h")

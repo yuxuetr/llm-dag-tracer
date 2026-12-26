@@ -12584,3 +12584,44 @@ Across 98 components, 1,061 declaration matches, 158 supplemental
 matches and 440 independently inapplicable fields account for
 1,659/1,666 positions (99.58%). The remaining seven are context
 limits. The change does not qualify any additional public parent.
+
+### T510 design
+
+The seven T509 gaps are BLOOM-560m, the five state-spaces Mamba HF
+sizes and Falcon-Mamba-7B. None of their pinned configs declares a
+maximum position, and all seven evidence pointers are unknown. Neither
+official build maps a native position alias on these three families.
+At e48992a injecting 7 as any of seq_length, max_sequence_length,
+n_positions or max_source_positions instead produced a reported
+position limit of 7 despite the comparator finding no declaration.
+
+Keep explicit max_position_embeddings as a raw declaration only.
+Stop importing unrelated alias fields on those families. Test the raw
+declaration and omitted field separately. Exercise CPU forwards beyond
+the synthetic value, preserve the RWKV and GPT-2 native aliases and
+replay all seven pinned reports. Dynamic ALiBi or recurrent state
+supports no inference of an unlimited or training context.
+
+### T510 results
+
+On both installations all 12 [alias controls](../tests/test_config.py)
+failed first, then passed with the rest of the config and verification
+suites (731 tests). Ruff and full Pyright passed. Trace the two
+[reference configs](../tests/test_upstream.py) and five [expansion
+pins](../tests/fixtures/generative-expansion.json) using eight input
+tokens each. The original reports contain unknown evidence at
+`/components/0/architecture/max_position_embeddings`. All seven new
+graphs have no position limit or source. No supplemental full model
+row supplies one. Each pin passed the four inert alias edits and an
+explicit declaration control on both installations.
+
+For a CPU counterexample, construct two-layer AutoModel controls
+with hidden width 32, vocab 64, four heads for BLOOM and state
+width four for Mamba variants. Reset seed 510 on construction.
+Use token IDs 0 through 12 without cache and inject each alias
+separately with value seven. Outputs were identical to the
+unmodified controls. Even the direct declaration did not cap those
+forwards. This is evidence about these forward paths only. A raw
+declaration is not a measured maximum. Training context, tokenizer
+truncation and generation budget cannot fill the seven gaps.
+Coverage remains 1,659/1,666.

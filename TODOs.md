@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **8/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **9/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2696,9 +2696,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P271 — Verify Gemma 3 multimodal generation
 
-**Progress** — **0/1 engine tasks complete** (T522). **P1**
+**Progress** — **1/1 engine tasks complete** (T522). **P1**
 
-- [ ] **T522** *(TODO)* T521. Check local and global attention and projected vision states in the original parent.
+- [x] **T522** *(DONE)* T521. Check local and global attention and projected vision states in the original parent. — Both builds followed 256 image tokens through the original 62-layer dimension control. Each rejected 62 mask substitutions and four changed decode scales. [T522](calibration/verification.md#t522-results).
 
 ## P272 — Verify Llama 4 Scout fusion
 

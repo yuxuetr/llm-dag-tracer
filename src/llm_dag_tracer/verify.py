@@ -18,6 +18,7 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConf
 from llm_dag_tracer import arithmetic, deepseek_fp8, indexed_attention
 from llm_dag_tracer.schema import (
   GraphIR,
+  TensorSpec,
   _mapping_token_prefix,
   check_config_scalars,
   declared_label_count,
@@ -2633,14 +2634,49 @@ def _check_state_owners(model, graph: GraphIR) -> str:
   return "zamba_state" if zamba else "rwkv_state"
 
 
+def _mamba_states(model, graph: GraphIR) -> None:
+  cfg = model.config
+  layer_structure(model, graph)
+  _mamba_inventory(model.backbone, cfg, cfg.num_hidden_layers)
+  for side, node_kind, boundary in (
+    ("past_", "input", graph.inputs),
+    ("present_", "output", graph.outputs),
+  ):
+    ports = [t for t in boundary if t.name.startswith(side)]
+    nodes = [n for n in graph.nodes if n.kind == node_kind and n.label.startswith(side)]
+    # A logits-only prefill exports neither state. Decode carries FP32
+    # recurrence even when the convolution history uses lower precision.
+    count = graph.layer_folding.traced_num_layers if graph.trace.mode == "decode" else 0
+    slots = {n.label: n.outputs for n in nodes}
+    specs = {t.name: t for t in ports}
+    for i in range(count):
+      for kind, width, dtype in (
+        ("conv", cfg.conv_kernel, graph.model.dtype),
+        ("recurrent", cfg.state_size, "float32"),
+      ):
+        name = f"{side}{kind}_{i}"
+        expected = TensorSpec(
+          name=name, shape=[graph.trace.batch_size, cfg.intermediate_size, width], dtype=dtype
+        )
+        if specs.get(name) != expected or slots.get(name) != [expected]:
+          raise ValueError(f"wrong Mamba state {name}")
+    if len(ports) != 2 * count or len(nodes) != 2 * count:
+      raise ValueError(f"unexpected or duplicate Mamba {side} state")
+
+
 def recurrent_geometry(model, graph: GraphIR) -> str | None:
-  """Check effective state widths and each full-depth owner before scoring decode paths."""
+  """Check effective state widths and each full-depth owner before scoring recurrent paths."""
   cfg = model.config
   family = cfg.model_type
-  if graph.trace.mode != "decode":
+  selective = family in ("mamba", "falcon_mamba")
+  if not selective and graph.trace.mode != "decode":
     return None
-  if family in ("zamba", "rwkv"):
-    path = _check_state_owners(model, graph)
+  if selective or family in ("zamba", "rwkv"):
+    if selective:
+      _mamba_states(model, graph)
+      path = "selective_state"
+    else:
+      path = _check_state_owners(model, graph)
     status = check_paths(graph)[path]
     if status != "match":
       raise ValueError(f"{path}: {status}")

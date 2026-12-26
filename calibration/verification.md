@@ -10756,3 +10756,30 @@ decode matches were unchanged.
 Both builds passed all 52 semantic tests, Ruff and focused Pyright.
 The checks apply to the explicit sequential scan and visible
 representatives. These prefill graphs expose logits only.
+
+### T475 results
+
+The four folded and unfolded Mamba and Falcon-Mamba tests initially
+returned no geometry result. Both modes now require the original
+causal layer inventory and every mixer owner. The public batch checks
+the prefill path in addition to the existing single decode step.
+Both the graph boundary and the corresponding node must describe the
+same cache tensor. Reject a wrong final mixer owner, a transposed
+history or state, and a renamed node on a JSON round-trip.
+
+On two-layer FP32 CPU models with batch two and a four-token convolution,
+prefill lengths 1, 3, 4 and 5, then take three single-token steps.
+At all 24 transitions the wrapper logits and all four updated tensors
+matched native incremental execution and a fresh uninterrupted forward.
+The input tensors stayed unchanged and the four outputs owned separate
+storage. Replacing any one history with the other layer's history of
+the same kind changed its corresponding output in all 96 trials.
+
+Both T470 installations passed 542 verifier and cohort tests, Ruff and
+focused Pyright. Replay the five Mamba expansion pins through
+`tests/generative_cohort.py` with the T470 caches. All five reports
+matched T470 byte for byte, covering 272 layers. Falcon-Mamba's fixed
+cache per sequence is 64 × 8,192 × (4 × 2 + 16 × 4) = 37,748,736
+bytes. No real weight values were used. The public prefill and decode
+samples have different history lengths. Only the small CPU controls
+measure continuity with an identical prefix.

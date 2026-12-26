@@ -344,10 +344,6 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
   if graph.trace.mode != "decode" or summary is None:
     raise ValueError("missing decode cache")
   recurrent_geometry(model, graph)
-  if model.config.model_type in ("mamba", "falcon_mamba"):
-    status = check_paths(graph)["selective_state"]
-    if status != "match":
-      raise ValueError(f"selective_state: {status}")
   batch = graph.trace.batch_size
   owners = {
     i: g.traced_layer_idx for g in graph.layer_folding.mappings for i in g.original_layer_indices
@@ -575,6 +571,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
           raise ValueError("inconsistent prefill and decode expert activity")
         row["expert_activity"] = prefill_work
       row["stage"] = "cache_step"
+      recurrent_geometry(model, traces[0])
       if traces[1].trace.cache_len != 13:
         raise ValueError("wrong cache offset")
       row["cache_step"] = check_cache_step(model, traces[1])

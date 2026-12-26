@@ -1313,6 +1313,15 @@ with native input and output layouts. In-place updates can leave an
 output edge pointing to a history or buffer node. The explicit reference
 graphs require the corresponding writes. Storage isolation is tested
 separately on small CPU models.
+
+For Mamba and Falcon-Mamba, `verify.recurrent_geometry(model, graph)`
+checks both modes against the original full causal meta model. A
+decode representative consumes and returns one convolution history
+in the traced dtype and one FP32 recurrent state. The strict cohort
+checks the explicit eight-token prefill independently from the
+13-token history used for the single decode step. The [continuation
+test](../calibration/verification.md#t475-results) compares actual
+states on small randomly initialized CPU models.
 | `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
 | `diffusion_conditioning` | FLUX joint attention and Wan, PixArt and Stable Audio cross-attention require separate latent and encoder streams. Each observed block must connect Q/K/V to the correct SDPA ports and reach the sample. Wan and PixArt also check the input width at the first text projection. For AudioLDM's class-conditioned UNet, check the class input, time and class concatenation order, residual projections and sample output. |
 | `action_prediction` | For a LeRobot X-VLA policy, require noisy action dimensions, domain-selected projection and bias, visual and language features, proprioception and timestep to reach the predicted action. |

@@ -3018,8 +3018,49 @@ def test_mamba_decode_has_constant_single_token_work(family, fold):
   assert short.summary.full_flops == long.summary.full_flops > 0
 
 
-@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "qwen2", "qwen3_next", "zamba"])
-def test_consecutive_decode_matches_full_prefix(family):
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+@pytest.mark.parametrize("fold", [True, False])
+def test_mamba_transition_requires_the_full_owner_and_state_layout(family, fold):
+  import torch
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = mamba_config(family)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  prefill = trace_model(cfg, seq_len=3, fold_layers=fold, enrich=False)
+  step = trace_model(cfg, mode="decode", cache_len=3, fold_layers=fold, enrich=False)
+  # Persisted graphs have independent boundary and node tensor descriptors.
+  step = type(step).model_validate_json(step.model_dump_json())
+  for graph in (prefill, step):
+    assert verify.recurrent_geometry(model, graph) == "selective_state"
+    mixer = model.backbone.layers[-1].mixer
+    mixer.layer_idx = 0
+    with pytest.raises(ValueError, match="layer 1"):
+      verify.recurrent_geometry(model, graph)
+    mixer.layer_idx = 1
+  for name, tensors in (("past_conv_0", step.inputs), ("present_recurrent_0", step.outputs)):
+    port = next(t for t in tensors if t.name == name)
+    shape = port.shape
+    port.shape = [1, shape[2], shape[1]]
+    with pytest.raises(ValueError, match=name):
+      verify.recurrent_geometry(model, step)
+    port.shape = shape
+    node = next(n for n in step.nodes if n.label == name)
+    node.outputs[0].name = "other_layer"
+    with pytest.raises(ValueError, match=name):
+      verify.recurrent_geometry(model, step)
+    node.outputs[0].name = name
+  assert check_cache_step(model, step)["layers"] == 2
+
+
+@pytest.mark.parametrize(
+  "family,start",
+  [(f, n) for f in ("mamba", "falcon_mamba") for n in (1, 3, 4, 5)]
+  + [(f, 5) for f in ("qwen2", "qwen3_next", "zamba")],
+)
+def test_consecutive_decode_matches_full_prefix(family, start):
   import torch
   from transformers import AutoModelForCausalLM, Qwen2Config
 
@@ -3052,10 +3093,11 @@ def test_consecutive_decode_matches_full_prefix(family):
   with torch.random.fork_rng(devices=[]), torch.no_grad():
     torch.manual_seed(388)
     model = AutoModelForCausalLM.from_config(cfg).eval().float()
-    ids = torch.randint(1, 128, (2, 8))
-    native = model(input_ids=ids[:, :5], use_cache=True)
+    ids = torch.randint(1, 128, (2, start + 3))
+    native = model(input_ids=ids[:, :start], use_cache=True)
     history = [t.clone() for t in states(native.cache)]
-    for past in range(5, 8):
+    selective = family in ("mamba", "falcon_mamba")
+    for past in range(start, start + 3):
       prefix = ids[:, : past + 1]
       token = prefix[:, -1:]
       slots, _, _, _ = _build_decode_cache_plan(
@@ -3065,14 +3107,22 @@ def test_consecutive_decode_matches_full_prefix(family):
       inputs = token, torch.ones_like(prefix), torch.full_like(token, past)
       before = [t.clone() for t in history]
       logits, *updated = wrapper(*inputs, *history)
-      if family == "zamba":
+      if family == "zamba" or selective:
         pointers = {t.untyped_storage().data_ptr() for t in updated}
         assert len(pointers) == len(updated)
         assert pointers.isdisjoint(t.untyped_storage().data_ptr() for t in history)
       native = model(input_ids=token, cache=native.cache, use_cache=True)
-      full = model(input_ids=prefix, use_cache=False)
+      full = model(input_ids=prefix, use_cache=selective)
       torch.testing.assert_close(logits, full.logits[:, -1:])
       torch.testing.assert_close(logits, native.logits)
+      if selective:
+        for current, expected in zip(updated, states(full.cache), strict=True):
+          torch.testing.assert_close(current, expected)
+        for i in range(len(history)):
+          wrong = list(history)
+          wrong[i] = history[(i + 2) % len(history)]
+          other = wrapper(*inputs, *wrong)
+          assert not torch.allclose(other[i + 1], updated[i])
       for current, expected in zip(updated, states(native.cache), strict=True):
         torch.testing.assert_close(current, expected)
       for original, consumed in zip(before, history, strict=True):

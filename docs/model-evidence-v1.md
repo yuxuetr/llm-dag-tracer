@@ -1427,8 +1427,9 @@ check. The actual ranking depends on the weights and inputs.
 It requires a full official model on the meta device and the corresponding
 operator graph for each mode.
 
-The MLA and hybrid comparisons check each SDPA scale against all
-original attention modules represented by the call. For the Qwen4
+For each supported causal stack, `attention_geometry` requires an explicit,
+finite positive SDPA scale matching every original attention module
+represented by that call, including custom multipliers. For the Qwen4
 MoE text reference, the separate
 `indexed_attention.check_grouped_prefill(graph, text_config)` check
 returns the number of covered indexed layers. It validates the compressed

@@ -3743,15 +3743,16 @@ def _check_sdpa_sources(
       found += 1
       if len(op.inputs) < 3:
         raise ValueError(f"representative {idx}: missing attention inputs")
-      # YaRN and hybrid multipliers can differ from the default inverse root width.
-      if (mla or owners is not None) and (
-        not group.original_layer_indices
-        or any(
-          not 0 <= i < len(layers)
-          or (scale := getattr(layers[i].get_submodule(module), "scaling", None)) is None
-          or op.attrs.get("scale") != str(scale)
-          for i in group.original_layer_indices
+      # Granite multipliers and YaRN can differ from the default inverse root width.
+      if not group.original_layer_indices or any(
+        not 0 <= i < len(layers)
+        or not isinstance(
+          scale := getattr(layers[i].get_submodule(module), "scaling", None), int | float
         )
+        or isinstance(scale, bool)
+        or not 0 < scale < math.inf
+        or op.attrs.get("scale") != str(scale)
+        for i in group.original_layer_indices
       ):
         raise ValueError(f"representative {idx}: wrong SDPA scale")
       if cfg.model_type == "deepseek_v32":

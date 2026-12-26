@@ -1272,7 +1272,7 @@ def test_full_layer_structure_and_late_mutations(family, folded):
     ("phi", {"qk_layernorm": True}),
     ("starcoder2", {"use_bias": True}),
     ("mistral", {"attention_bias": True}),
-    ("granite", {"attention_bias": True}),
+    ("granite", {"attention_bias": True, "attention_multiplier": 0.125}),
   ],
 )
 def test_separate_projection_ownership(family, options):
@@ -1303,6 +1303,20 @@ def test_separate_projection_ownership(family, options):
   with pytest.raises(ValueError, match="layer 1.*grouping"):
     verify.attention_geometry(model, graph)
   last.num_key_value_groups = 2
+  sdpa = next(n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  scale = sdpa.attrs.pop("scale")
+  with pytest.raises(ValueError, match="SDPA scale"):
+    verify.attention_geometry(model, graph)
+  sdpa.attrs["scale"] = "-1.0"
+  with pytest.raises(ValueError, match="SDPA scale"):
+    verify.attention_geometry(model, graph)
+  sdpa.attrs["scale"] = scale
+  original_scale = last.scaling
+  last.scaling *= 2
+  with pytest.raises(ValueError, match="SDPA scale"):
+    verify.attention_geometry(model, graph)
+  last.scaling = original_scale
+  assert verify.attention_geometry(model, graph) == "gqa"
   if family == "olmo3":
     scales = [
       n
@@ -2110,6 +2124,17 @@ def test_projection_geometry_follows_sdpa_inputs(family):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == ("mla" if mla else "gqa")
+  sdpa = next(n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  scale = sdpa.attrs["scale"]
+  for wrong in (-1.0, 0.0, float("inf"), float("nan")):
+    sdpa.attrs["scale"] = str(wrong)
+    for layer in model.model.layers:
+      layer.self_attn.scaling = wrong
+    with pytest.raises(ValueError, match="SDPA scale"):
+      verify.attention_geometry(model, graph)
+  sdpa.attrs["scale"] = scale
+  for layer in model.model.layers:
+    layer.self_attn.scaling = float(scale)
   output_id = next(w.id for w in graph.weights if w.fqn.endswith("self_attn.o_proj.bias"))
   output_bias = next(t for op in graph.nodes for t in op.inputs if t.weight_id == output_id)
   output_bias.weight_id = None

@@ -11696,3 +11696,19 @@ Run each architecture change on the lock and the local Transformers
 checkout. Keep GraphIR, Model Evidence and downstream rules independent.
 Use existing checks where possible and record the observed failure
 and acceptance conditions before extending a family.
+
+### T487 results
+
+Both T486 builds failed 13 initial projection controls, then passed
+all 169 tests in `tests/test_generative_cohort.py`, Ruff and focused
+Pyright. Reran the 13 controls after narrowing the numeric type.
+The explicit scale must be finite, positive and equal to each original
+layer's effective value. The Granite control uses 0.125 at width eight.
+Also tested a changed last owner and coordinated nonpositive or
+nonfinite scales in the official module and graph.
+
+Replayed each T486 pin with the full meta model and both saved modes
+as described above. All 96 GQA, 20 MHA and ten MLA graphs passed
+before and after individual edits. Each build rejected all 166 negative
+and 166 omitted scales at the affected representative. This checks
+captured calls and does not predict attention scores.

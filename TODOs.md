@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **22/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **23/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2615,9 +2615,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P258 — Verify dense encoder inventories
 
-**Progress** — **0/1 engine tasks complete** (T509). **P2**
+**Progress** — **1/1 engine tasks complete** (T509). **P2**
 
-- [ ] **T509** *(TODO)* T508. Check the remaining 25 expert positions against five full text encoders.
+- [x] **T509** *(DONE)* T508. Check the remaining 25 expert positions against five full text encoders. — Verified all 25 expert positions across 90 layers, leaving seven context limits unscored. [T509](calibration/verification.md#t509-results).
 
 ## P259 — Audit context limits
 

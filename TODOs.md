@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **25/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **26/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2633,9 +2633,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P261 — Verify conditional computation
 
-**Progress** — **0/1 engine tasks complete** (T512). **P2**
+**Progress** — **1/1 engine tasks complete** (T512). **P2**
 
-- [ ] **T512** *(TODO)* T511. Separate conditional FLOPs, dynamic expert work and measured totals.
+- [x] **T512** *(DONE)* T511. Separate conditional FLOPs, dynamic expert work and measured totals. — Checked 179 paths, separating 37 routed matrix subsets from conditional work. Both builds rejected 862 edits each. [T512](calibration/verification.md#t512-results).
 
 ## P262 — Qualify generative operator checks
 

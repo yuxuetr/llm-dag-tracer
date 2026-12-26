@@ -575,10 +575,12 @@ expert packing for comparison against the original 17 shards. It
 checks cache ownership, grouped heads, scaling and the four attention
 projections at all 32 layers. The command also writes
 `phi-3.5-moe-instruct.inventory.json`. It keeps
-Microsoft's declared class and the built-in class separate. A complete
-storage match alone cannot establish equivalent model behavior.
-The [LongRoPE check](calibration/verification.md#t314-results) is limited
-to contiguous positions. The summary records the built-in control's
+Microsoft's declared config and task mappings separate from the built-in
+classes. A complete storage match alone cannot establish equivalent model
+behavior.
+The [LongRoPE check](calibration/verification.md#t499-results) compares
+both FP32 frequency tables, the selected buffer and the actual rotations
+at contiguous positions. The summary records the built-in control's
 own config hash, prefill and direct decode observations at length 4,097.
 Generation rebuilds the cache at that transition. The original release
 remains outside the strict passing set.

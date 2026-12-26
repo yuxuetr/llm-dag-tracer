@@ -12083,3 +12083,32 @@ vision graph was unchanged. Only source lines changed in the four
 remaining graphs. These checks link local component observations.
 The root remains unmapped in both builds, with no parent execution,
 serving runtime or CUDA kernel claimed.
+
+### T499 design
+
+At `5b448ef` deleting Microsoft's AutoConfig entry still returns 1,957
+tensors on both T486 builds. At length 4,097 replacing either factor
+vector by 64 copies of 1e40 still specializes a forward. FP32 conversion
+makes the corresponding inverse frequencies zero. Infinite theta also
+passes. Check both task and config identities, then compare both FP32
+frequency vectors with the declared formula and the selected native
+buffer before comparing actual cosine and sine. Distinguish equivalent
+tables from an observable branch choice. Keep the original class failure,
+direct decode warning and long-frequency discrepancy visible. Recheck
+the author and port pins statically and exercise real CPU and meta paths.
+
+### T499 results
+
+Both builds failed nine new cases first, then passed 158 PhiMoE
+and sharded header tests each. Reran all 48 PhiMoE tests after
+narrowing the short branch and test types. Ruff and full Pyright passed.
+The [Microsoft source](#p97-phi-35-moe) and 14 [port files](#t361-results)
+matched the pins and rejected an appended byte. No port was executed.
+
+The 17-shard inventory now requires both original mappings. Missing
+or miscapitalized AutoConfig, invalid FP32 scales, theta and collapsed
+frequencies fail by field. Identical factor tables give no branch
+attribution. At 4,097 the pinned built-in buffer selects long frequencies
+while the actual rotation still uses short frequencies with long
+magnitude. The author uses both long settings. The original class still
+fails in both modes. Neither local replay nor a storage match qualifies it.

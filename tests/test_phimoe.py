@@ -89,6 +89,18 @@ def test_phi_class_identity(tmp_path, mode):
     verify.phimoe_inventory(model.model)
 
 
+@pytest.mark.parametrize("target", [None, "configuration_phimoe.PhimoeConfig"])
+def test_phi_config_identity(tmp_path, target):
+  model, _, _ = phi_pair(tmp_path)
+  mapping = model.config.auto_map
+  if target is None:
+    del mapping["AutoConfig"]
+  else:
+    mapping["AutoConfig"] = target
+  with pytest.raises(ValueError, match="auto_map.*PhiMoEConfig"):
+    verify.phimoe_inventory(model)
+
+
 def test_phi_reject_late_changes(tmp_path):
   model, _, _ = phi_pair(tmp_path)
   block = model.model.layers[-1].mlp
@@ -412,6 +424,40 @@ def test_longrope_invalid_rescaling(tmp_path, field, bad):
   config["rope_scaling"][field] = bad
   with pytest.raises(ValueError, match=field):
     meta_loader.prepare_meta_model(config)
+
+
+@pytest.mark.parametrize(
+  "field,bad",
+  [
+    ("short_factor", [1e40] * 64),
+    ("long_factor", [1.0] * 63 + [1e-45]),
+    ("long_factor", [1e40] * 64),
+    ("rope_theta", math.inf),
+    ("long_mscale", 1e40),
+    ("short_mscale", 1e-50),
+  ],
+)
+def test_longrope_fp32_limits(tmp_path, field, bad):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  cfg = PhimoeConfig.from_dict(json.loads(raw))
+  rotary = PhimoeRotaryEmbedding(cfg)
+  assert rotary.config.rope_parameters is not None
+  rotary.config.rope_parameters[field] = bad
+  with pytest.raises(ValueError, match=field):
+    meta_loader._specialize_phimoe_longrope(rotary, 4096, 1)
+
+
+def test_longrope_equal_tables_do_not_prove_branch_selection(tmp_path):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  cfg = PhimoeConfig.from_dict(json.loads(raw))
+  settings = dict(cfg.rope_parameters or {})
+  settings["long_factor"] = settings["short_factor"]
+  cfg.rope_parameters = settings
+  rotary = PhimoeRotaryEmbedding(cfg)
+  note = meta_loader._specialize_phimoe_longrope(rotary, 4096, 1)
+  assert "identical" in note and "uses long_factor" not in note
+  x, ids = torch.empty(1, 1, 128), torch.tensor([[4096]])
+  torch.testing.assert_close(rotary(x, ids), PhimoeRotaryEmbedding(cfg)(x, ids))
 
 
 def test_phi_rejects_inconsistent_routing_and_position_limit(tmp_path):

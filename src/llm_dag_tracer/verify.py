@@ -4244,6 +4244,8 @@ def phimoe_inventory(model) -> dict[str, list]:
     or mapping.get("AutoModelForCausalLM") != f"modeling_phimoe.{declared}"
   ):
     raise ValueError(f"expected {declared} in auto_map")
+  if mapping.get("AutoConfig") != "configuration_phimoe.PhiMoEConfig":
+    raise ValueError("expected auto_map.AutoConfig to select configuration_phimoe.PhiMoEConfig")
   if len(model.model.layers) != cfg.num_hidden_layers:
     raise ValueError("expected full Phi MoE depth")
   h, heads, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads

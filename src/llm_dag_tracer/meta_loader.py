@@ -3481,9 +3481,12 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
       or any(type(f) not in (int, float) or not math.isfinite(f) or f <= 0 for f in factors)
     ):
       raise ValueError(f"Invalid Phi MoE LongRoPE {key}.")
-  for key in ("short_mscale", "long_mscale"):
+  for key in ("rope_theta", "short_mscale", "long_mscale"):
     value = _extract_numeric_float(settings.get(key))
-    if value is None or not math.isfinite(value) or value <= 0:
+    if (
+      value is None
+      or not 0 < torch.tensor(value, device="cpu", dtype=torch.float32).item() < math.inf
+    ):
       raise ValueError(f"Invalid Phi MoE LongRoPE {key}.")
   scale_key = "long_mscale" if end > threshold else "short_mscale"
   scale = settings[scale_key]
@@ -3496,14 +3499,35 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
   # The decorator updates inv_freq, but some built-in forwards reinitialize
   # frequencies without a length. Check the actual output before tracing.
   with torch.device("cpu"), torch.no_grad():
-    ids = torch.tensor([[0, end - 1]])
-    reference = PhimoeRotaryEmbedding(cfg)(torch.empty(1, 2, 1), ids)
-    for frequency_length in (end, 1):
-      inv, _ = rotary.rope_init_fn(cfg, seq_len=frequency_length)
-      if all(torch.equal(a, b) for a, b in zip(reference, rotate(ids, inv), strict=True)):
-        break
-    else:
+    width = rotary.inv_freq.numel()
+    powers = settings["rope_theta"] ** (torch.arange(width).float() / width)
+    tables = {}
+    for key, size in (("short_factor", 1), ("long_factor", threshold + 1)):
+      inv = 1 / (powers * torch.tensor(settings[key], dtype=torch.float32))
+      actual, _ = rotary.rope_init_fn(cfg, seq_len=size)
+      if not (torch.isfinite(inv).all() and (inv > 0).all() and torch.equal(actual, inv)):
+        raise ValueError(f"Invalid Phi MoE LongRoPE {key} frequencies.")
+      tables[key] = inv
+    ids = torch.tensor([[0, min(1, end - 1), end - 1]])
+    native = PhimoeRotaryEmbedding(cfg)
+    reference = native(torch.empty(1, ids.size(1), 1), ids)
+    selected = "long_factor" if end > threshold else "short_factor"
+    if not torch.equal(native.inv_freq, tables[selected]):
+      raise ValueError(f"Phi MoE LongRoPE buffer differs from {selected}.")
+    matches = [
+      key
+      for key, inv in tables.items()
+      if all(torch.equal(a, b) for a, b in zip(reference, rotate(ids, inv), strict=True))
+    ]
+    identical = torch.equal(tables["short_factor"], tables["long_factor"])
+    if (
+      not matches
+      or (end <= threshold and selected not in matches)
+      or (end > threshold and len(matches) > 1 and not identical)
+    ):
       raise ValueError("Unsupported Phi MoE LongRoPE CPU behavior.")
+    factor = selected if selected in matches else matches[0]
+    frequency_length = end if factor == "long_factor" else 1
 
   @dynamic_rope_update
   def scaled(self, x, position_ids):
@@ -3523,7 +3547,8 @@ def _specialize_phimoe_longrope(rotary: nn.Module, offset: int, length: int) -> 
   # The upstream decorator lazily assigns this tensor during the first forward.
   rotary.register_buffer("long_inv_freq", None, persistent=False)
   rotary.forward = types.MethodType(forward, rotary)
-  factor = "long_factor" if frequency_length > threshold else "short_factor"
+  if identical:
+    factor = "identical short_factor/long_factor tables"
   note = f"Phi MoE LongRoPE at contiguous length {end} uses {factor} and {scale_key}."
   if end > threshold and factor == "short_factor":
     note += " Microsoft selects long_factor at this length."

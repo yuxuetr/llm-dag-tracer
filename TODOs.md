@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P216–P219](#p216--verify-mamba-mixer-ownership) — **0/4 tasks complete** (T467–T470).
+[P216–P219](#p216--verify-mamba-mixer-ownership) — **1/4 tasks complete** (T467–T470).
 See the [design and acceptance checks](calibration/verification.md#p216p219-recurrent-parameter-ownership).
 
 [P210–P215](#p210--verify-native-xlstm-inventory) — **6/6 tasks complete** (T461–T466).
@@ -2357,9 +2357,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P216 — Verify Mamba mixer ownership
 
-**Progress** — **0/1 engine tasks complete** (T467). **P0**
+**Progress** — **1/1 engine tasks complete** (T467). **P0**
 
-- [ ] **T467** *(TODO)* T466. Check every Mamba and Falcon-Mamba layer and substantiate inactive attention and expert fields with the SSM inventory.
+- [x] **T467** *(DONE)* T466. Check every Mamba and Falcon-Mamba layer and substantiate inactive attention and expert fields with the SSM inventory. — Both builds checked 296 layers and 54 inactive fields, including the explicit Falcon-Mamba width. [T467](calibration/verification.md#t467-results).
 
 ## P217 — Verify RWKV time and channel mixing
 

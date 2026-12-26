@@ -1,9 +1,11 @@
-"""Forced audio and speech stages for the official Qwen2.5-Omni meta model."""
+"""Forced audio and speech stages for official Qwen Omni meta models."""
 
 import math
+from contextlib import ExitStack
 from typing import Any
 
 import torch
+from torch.overrides import TorchFunctionMode
 from torch.utils._python_dispatch import TorchDispatchMode
 from transformers import Qwen2_5OmniConfig, Qwen2_5OmniForConditionalGeneration
 from transformers.models.qwen2_5_omni import modeling_qwen2_5_omni as omni
@@ -546,4 +548,609 @@ def speech_forward(config: dict, *, frames: int) -> dict:
   ):
     raise ValueError("unexpected Talker bridge continuation")
   _speech_output(parent.token2wav, codes.to("meta"), report)
+  return report
+
+
+def _qwen3_speech_config(raw):
+  from copy import deepcopy
+
+  from transformers import Qwen3OmniMoeConfig
+
+  if (
+    raw.get("model_type") != "qwen3_omni_moe"
+    or raw.get("architectures") != ["Qwen3OmniMoeForConditionalGeneration"]
+    or raw.get("enable_audio_output") is not True
+  ):
+    raise ValueError("expected the Qwen3-Omni speech parent")
+  # Fail before Transformers supplies defaults for missing generation branches.
+  for path, fields in (
+    ("thinker_config", "image_token_id audio_token_id"),
+    ("thinker_config.text_config", "num_hidden_layers hidden_size vocab_size"),
+    ("thinker_config.vision_config", "out_hidden_size spatial_merge_size depth"),
+    ("thinker_config.audio_config", "output_dim n_window num_mel_bins encoder_layers"),
+    ("talker_config", "accept_hidden_layer num_code_groups thinker_hidden_size speaker_id"),
+    ("talker_config.text_config", "num_hidden_layers hidden_size vocab_size"),
+    (
+      "talker_config.code_predictor_config",
+      "num_hidden_layers num_code_groups vocab_size hidden_size",
+    ),
+    ("code2wav_config", "num_quantizers codebook_size upsample_rates upsampling_ratios"),
+  ):
+    section = raw
+    for part in path.split("."):
+      section = section.get(part)
+      if not section or not isinstance(section, dict):
+        raise ValueError(f"missing {path}")
+    for field in fields.split():
+      if section.get(field) is None:
+        raise ValueError(f"missing {path}.{field}")
+  cfg: Any = Qwen3OmniMoeConfig.from_dict(deepcopy(raw))
+  t, k, w = cfg.thinker_config, cfg.talker_config, cfg.code2wav_config
+  cp = k.code_predictor_config
+  if not (
+    t.text_config.hidden_size
+    == k.thinker_hidden_size
+    == t.audio_config.output_dim
+    == t.vision_config.out_hidden_size
+    and k.text_config.hidden_size == cp.hidden_size
+    and 0 < k.accept_hidden_layer < t.text_config.num_hidden_layers
+    and t.vision_config.spatial_merge_size == k.spatial_merge_size == 2
+    and t.audio_config.n_window == 50
+    and t.audio_token_id == k.audio_token_id
+    and t.image_token_id == k.image_token_id
+    and k.num_code_groups == cp.num_code_groups == w.num_quantizers == 16
+    and cp.vocab_size == w.codebook_size == k.text_config.vocab_size - 1024
+    and "ethan" in k.speaker_id
+  ):
+    raise ValueError("inconsistent Qwen3-Omni projection, layer, grid or code groups")
+  return cfg
+
+
+class _SpeechCache(TorchDispatchMode):
+  """Bind each returned K/V to the append on that exact history tensor."""
+
+  def __init__(self, name, cache, blocks):
+    super().__init__()
+    self.name = name
+    self.cache = cache
+    self.previous = (
+      [t for layer in cache.layers for t in (layer.keys, layer.values)] if cache is not None else []
+    )
+    self.sources = {}
+    self.appended = {}
+    self.hooks = ExitStack()
+
+    def capture(slot):
+      def record(_, args, out):
+        self.sources[out] = slot
+
+      return record
+
+    for i, block in enumerate(blocks):
+      attn = block.self_attn
+      self.hooks.enter_context(attn.k_norm.register_forward_hook(capture(2 * i)))
+      self.hooks.enter_context(attn.v_proj.register_forward_hook(capture(2 * i + 1)))
+
+  def __exit__(self, *args):
+    self.hooks.close()
+    return super().__exit__(*args)
+
+  def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+    out = func(*args, **(kwargs or {}))
+    aten = torch.ops.aten
+    # Follow the direct key term through rotation and the value through its head view.
+    if (
+      func in (aten.view.default, aten.transpose.int, aten.mul.Tensor, aten.add.Tensor)
+      and args[0] in self.sources
+    ):
+      self.sources[out] = self.sources[args[0]]
+    if func is aten.cat.default and args[1:] == (-2,) and len(args[0]) == 2:
+      old, new = args[0]
+      slot = self.sources.get(new)
+      if slot is not None and (not self.previous or old is self.previous[slot]):
+        self.appended[slot] = out
+    return out
+
+  def check(self, out, config, length):
+    if out.cache is None or (self.cache is not None and out.cache is not self.cache):
+      raise ValueError(f"wrong {self.name} cache owner")
+    states = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
+    shape = (1, config.num_key_value_heads, length, config.head_dim)
+    if len(states) != config.num_hidden_layers * 2 or len(set(states)) != len(states):
+      raise ValueError(f"wrong {self.name} cache layers")
+    for i, t in enumerate(states):
+      if (
+        t is None or t.shape != shape or t.dtype != torch.bfloat16 or self.appended.get(i) is not t
+      ):
+        raise ValueError(f"wrong {self.name} cache at layer {i // 2}")
+
+
+def _omni3_positions(model, ids, grid, cache, report, name, thinker=None):
+  count = ids.shape[1] if cache is None else cache.get_seq_length() + 1
+  inputs = {"attention_mask": torch.ones(1, count, dtype=torch.long), "cache": cache}
+  if cache is None:
+    inputs.update(image_grid_thw=grid, audio_feature_lengths=torch.tensor([101]))
+  expected = torch.arange(count).expand(4, 1, -1).clone()
+  patch = torch.arange(6)
+  expected[1:, 0, 4:10] = 4 + torch.stack((torch.zeros_like(patch), patch // 3, patch % 3))
+  expected[1:, 0, 10:] -= 3
+  try:
+    positions = model._prepare_position_ids_for_generation(ids, inputs)
+  except AttributeError as exc:
+    if (
+      thinker is None
+      or name != "talker"
+      or cache is not None
+      or exc.name != "audio_config"
+      or exc.obj is not model.config
+    ):
+      raise
+    # The released Talker lacks the audio_config read by the shared RoPE routine.
+    # Do not change the config or count this as native generation.
+    report["native_position_error"] = "talker_config.audio_config"
+    positions = thinker._prepare_position_ids_for_generation(ids, inputs)
+    model.rope_deltas = thinker.model.rope_deltas.clone()
+  if cache is not None:
+    positions = positions[:, :, -1:]
+    expected = expected[:, :, -1:]
+    if name == "thinker":
+      expected = expected[1:2]
+    report.setdefault(f"{name}_positions", []).append(int(positions[-1, 0, 0]))
+  if not torch.equal(positions, expected):
+    raise ValueError(f"wrong {name} speech positions")
+  return positions.to("meta")
+
+
+def _omni3_thinker(parent, ids, grid, report):
+  from transformers.vision_utils import get_vision_interpolation_indices_and_weights
+
+  model = parent.thinker
+  cfg = model.config
+  tower = model.model.visual
+  text = model.model.language_model
+  vision = cfg.vision_config
+  indices, weights = get_vision_interpolation_indices_and_weights(
+    grid,
+    tower.num_grid_per_side,
+    mode=tower.interpolation_mode,
+    align_corners=tower.interpolation_align_corners,
+    spatial_merge_size=2,
+  )
+  tower.rotary_emb.register_forward_pre_hook(lambda _, a: (a[0], a[1].to("meta")))
+  features = {}
+
+  def save(key):
+    def capture(_, args, out):
+      features[key] = out
+
+    return capture
+
+  model.get_input_embeddings().register_forward_hook(save("words"))
+  model.model.audio_tower.proj2.register_forward_hook(save("audio"))
+  tower.merger.register_forward_hook(save("image"))
+  layer = parent.config.talker_config.accept_hidden_layer
+  text.layers[layer].register_forward_pre_hook(lambda _, a: features.update(hidden=a[0]))
+  spans = [(13, 27, "audio"), (4, 10, "image")]
+
+  class Fusion(TorchFunctionMode):
+    def __torch_function__(self, fn, types, args=(), kwargs=None):
+      # DeepStack needs concrete indices for boolean indexing, including after the scatter.
+      if fn is torch.Tensor.to and args[0].dtype == torch.bool and args[0].shape[:2] == ids.shape:
+        return args[0]
+      out = fn(*args, **(kwargs or {}))
+      if (
+        fn is torch.cat
+        and len(args[0]) == 1
+        and args[0][0]._base is features.get("image")
+        and "image" in features
+      ):
+        features["rows"] = out
+      if fn is torch.Tensor.masked_scatter:
+        if not spans:
+          raise ValueError("extra Thinker scatter")
+        start, end, kind = spans.pop(0)
+        source = features.get("rows" if kind == "image" else "audio")
+        mask = torch.zeros_like(ids, dtype=torch.bool)
+        mask[:, start:end] = True
+        if (
+          source is None
+          or args[0] is not features.get("words")
+          or args[2] is not source
+          or source.shape != (end - start, cfg.text_config.hidden_size)
+          or not torch.equal(args[1], mask.unsqueeze(-1))
+        ):
+          raise ValueError(f"wrong {kind} scatter")
+        features["words"] = out
+      return out
+
+  extra = {
+    "pixel_values": torch.empty(
+      24,
+      vision.in_channels * vision.temporal_patch_size * vision.patch_size**2,
+      device="meta",
+      dtype=torch.bfloat16,
+    ),
+    "image_grid_thw": grid,
+    "interp_indices": indices.to("meta"),
+    "interp_weights": weights.to("meta"),
+    "input_features": torch.empty(
+      1, cfg.audio_config.num_mel_bins, 101, device="meta", dtype=torch.bfloat16
+    ),
+    "feature_attention_mask": torch.ones(1, 101, dtype=torch.long),
+  }
+  history = []
+  cache = None
+  for i, token in enumerate((ids, torch.tensor([[11]]), torch.tensor([[12]]))):
+    positions = _omni3_positions(model, token, grid, cache, report, "thinker")
+    features.clear()
+    with Fusion(), _SpeechCache("Thinker", cache, text.layers) as state:
+      out = model(
+        input_ids=token,
+        position_ids=positions,
+        cache=cache,
+        use_cache=True,
+        output_hidden_states=True,
+        **extra,
+      )
+    extra.clear()
+    if (
+      spans
+      or out.hidden_states is None
+      or len(out.hidden_states) <= layer
+      or out.hidden_states[0] is not features.get("words")
+      or out.hidden_states[layer] is not features.get("hidden")
+    ):
+      raise ValueError("wrong Thinker hidden state or modality source")
+    state.check(out, cfg.text_config, ids.size(1) + i)
+    _check_step(report, "thinker", out, cfg.text_config, ids.size(1), i)
+    history.append(out.hidden_states)
+    cache = out.cache
+  return tuple(torch.cat([h[i] for h in history], dim=1) for i in (0, layer))
+
+
+def _omni3_bridge(parent, ids, embed, hidden):
+  cfg = parent.config
+  talker = parent.talker
+  multimodal = (ids == cfg.thinker_config.image_token_id) | (
+    ids == cfg.thinker_config.audio_token_id
+  )
+  projected = {}
+  selected = {}
+  written = []
+
+  class UserRows(TorchFunctionMode):
+    def __torch_function__(self, fn, types, args=(), kwargs=None):
+      out = fn(*args, **(kwargs or {}))
+      if fn is torch.Tensor.__getitem__ and isinstance(args[1], torch.Tensor):
+        rows = args[1]
+        kind = "hidden" if args[0]._base is hidden else "text"
+        want = multimodal[:, :-3]
+        if (kind == "text" and args[0]._base is not embed) or not torch.equal(
+          rows, want if kind == "hidden" else ~want
+        ):
+          raise ValueError("wrong user projection rows")
+        selected[kind] = out
+      if fn is torch.Tensor.__setitem__:
+        kind = "hidden" if not written else "text"
+        mask = multimodal[:, :-3]
+        if args[2] is not projected.get(kind) or not torch.equal(
+          args[1], mask if not written else ~mask
+        ):
+          raise ValueError("wrong user projection assignment")
+        written.append(args[0])
+      return out
+
+  def projection(module, args, out):
+    kind = "hidden" if module is talker.hidden_projection else "text"
+    if args[0] is not selected.get(kind):
+      raise ValueError("wrong user projection source")
+    projected[kind] = out
+
+  with (
+    UserRows(),
+    talker.hidden_projection.register_forward_hook(projection),
+    talker.text_projection.register_forward_hook(projection),
+  ):
+    user = parent._get_talker_user_parts(0, ids.size(1) - 3, multimodal, hidden, embed)
+  if len(written) != 2 or any(x is not user for x in written):
+    raise ValueError("missing user projection")
+  special = torch.tensor([[cfg.tts_bos_token_id, cfg.tts_eos_token_id, cfg.tts_pad_token_id]])
+  bos, eos, pad = talker.text_projection(parent.thinker.get_input_embeddings()(special)).chunk(
+    3, dim=1
+  )
+
+  class Assistant(TorchFunctionMode):
+    text = tail = None
+
+    def __torch_function__(self, fn, types, args=(), kwargs=None):
+      result = fn(*args, **(kwargs or {}))
+      if fn is torch.cat and len(args[0]) == 2 and self.text is not None:
+        last, marker = args[0]
+        if (
+          last._base is self.text
+          and last.storage_offset() == self.text[:, 4:].storage_offset()
+          and marker._base is eos._base
+          and marker.storage_offset() == eos.storage_offset()
+        ):
+          self.tail = result
+      return result
+
+  def assistant_text(_, args, out):
+    if (
+      args[0]._base is not embed
+      or args[0].storage_offset() != embed[:, ids.size(1) - 3 :].storage_offset()
+    ):
+      raise ValueError("wrong assistant text projection")
+    route.text = out
+
+  with Assistant() as route, talker.text_projection.register_forward_hook(assistant_text):
+    assistant, markers, tail = parent._get_talker_assistant_parts(
+      ids.size(1) - 3, embed.size(1), cfg.talker_config.speaker_id["ethan"], embed, pad, bos, eos
+    )
+  width = cfg.talker_config.text_config.hidden_size
+  if (
+    assistant.shape != (1, 9, width)
+    or markers.shape != (1, 9)
+    or tail is not route.tail
+    or tail.shape != (1, 2, width)
+  ):
+    raise ValueError("wrong assistant prefix or trailing text")
+  return torch.cat((user, assistant), dim=1), tail, pad
+
+
+def _omni3_codes(talker, out, tail, pad, index, report):
+  from types import SimpleNamespace
+
+  predictor = talker.code_predictor
+  cfg = predictor.config
+  past = out.hidden_states[0][-1]
+  codes = torch.arange(1, 17).view(1, -1) + index * 16
+  embeddings = []
+  heads = []
+  lengths = []
+
+  def record_embedding(module, args, result):
+    group = len(embeddings)
+    owner = (
+      talker.get_input_embeddings() if not group else predictor.get_input_embeddings()[group - 1]
+    )
+    if module is not owner or not torch.equal(args[0], codes[:, group : group + 1]):
+      raise ValueError("wrong predictor code groups")
+    embeddings.append(result)
+
+  def record_head(module, args, result):
+    heads.append((module, result))
+
+  # Keep the real Talker preparation and all predictor forwards. Only token
+  # selection is forced, since meta logits have no values to sample.
+  def forced(inputs_embeds, max_new_tokens, **kwargs):
+    if inputs_embeds is not path.seed or max_new_tokens != 15:
+      raise ValueError("wrong predictor input")
+    history = []
+    cache = None
+    for i in range(15):
+      with _SpeechCache("predictor", cache, predictor.model.layers) as state:
+        pred = predictor(
+          inputs_embeds=inputs_embeds if not i else None,
+          input_ids=codes[:, i : i + 1] if i else None,
+          cache=cache,
+          generation_steps=i,
+          use_cache=True,
+          output_hidden_states=True,
+        )
+      state.check(pred, cfg, i + 2)
+      cache = pred.cache
+      lengths.append(cache.get_seq_length())
+      if (
+        pred.generation_steps != i + 1
+        or len(heads) != i + 1
+        or heads[i][0] is not predictor.lm_head[i]
+        or pred.logits is not heads[i][1]
+        or pred.logits.shape != (1, 1 if i else 2, cfg.vocab_size)
+        or pred.hidden_states[0] is not (embeddings[i] if i else inputs_embeds)
+      ):
+        raise ValueError(f"wrong predictor head or state at group {i + 1}")
+      history.append(pred.hidden_states)
+    return SimpleNamespace(sequences=codes[:, 1:], hidden_states=history)
+
+  class Condition(TorchFunctionMode):
+    seed = packed = summed = conditioned = None
+
+    def __torch_function__(self, fn, types, args=(), kwargs=None):
+      result = fn(*args, **(kwargs or {}))
+      if fn is torch.cat and embeddings:
+        parts = args[0]
+        if len(parts) == 2 and parts[1] is embeddings[0]:
+          first = parts[0]
+          if first._base is not past or first.storage_offset() != past[:, -1:].storage_offset():
+            raise ValueError("wrong predictor input history")
+          self.seed = result
+        elif len(parts) == 16 and all(x is y for x, y in zip(parts, embeddings, strict=True)):
+          self.packed = result
+      if (
+        fn is torch.Tensor.sum
+        and args[0] is self.packed
+        and args[1:] == (1,)
+        and (kwargs or {}).get("keepdim")
+      ):
+        self.summed = result
+      if fn is torch.Tensor.add and args[0] is self.summed:
+        text = args[1]
+        if index < 2:
+          if text._base is not tail or text.storage_offset() != tail[:, index].storage_offset():
+            raise ValueError("wrong trailing text conditioning")
+        elif text is not pad:
+          raise ValueError("wrong padding conditioning")
+        self.conditioned = result
+      return result
+
+  path = Condition()
+  with ExitStack() as stack:
+    for module in (talker.get_input_embeddings(), *predictor.get_input_embeddings()):
+      stack.enter_context(module.register_forward_hook(record_embedding))
+    for head in predictor.lm_head:
+      stack.enter_context(head.register_forward_hook(record_head))
+    predictor.generate = forced
+    try:
+      with path:
+        inputs = talker.prepare_inputs_for_generation(
+          codes[:, :1],
+          cache=out.cache,
+          hidden_states=out.hidden_states,
+          generation_step=out.generation_step,
+          trailing_text_hidden=tail,
+          tts_pad_embed=pad,
+          use_cache=True,
+        )
+    finally:
+      del predictor.generate
+  if (
+    path.conditioned is None
+    or inputs.get("inputs_embeds") is not path.conditioned
+    or inputs.get("cache") is not out.cache
+    or len(lengths) != 15
+  ):
+    raise ValueError("missing Talker conditioning or cache")
+  if not torch.equal(inputs["residual_codes"], codes):
+    raise ValueError("wrong Talker code groups")
+  report.setdefault("predictor_lengths", []).append(lengths)
+  return inputs, codes
+
+
+def _omni3_wave(model, codes, report):
+  cfg = model.config
+  groups = cfg.num_quantizers
+  offset = torch.arange(groups).reshape(1, -1, 1) * cfg.codebook_size
+  if (
+    model.code_offset.shape != offset.shape
+    or model.code_embedding.num_embeddings != groups * cfg.codebook_size
+  ):
+    raise ValueError("wrong Code2Wav codebook layout")
+  model.code_offset = offset
+  seen = []
+
+  def rows(_, args, out):
+    if not torch.equal(args[0], codes + offset):
+      raise ValueError("wrong Code2Wav codebook indices")
+    path.embeddings = out
+    seen.append("rows")
+
+  def causal(_, args, kwargs):
+    if path.reduced is None or kwargs["inputs_embeds"] is not path.reduced:
+      raise ValueError("wrong Code2Wav codebook mean")
+    # SDPA's packed-sequence detection would read an unknown scalar on meta.
+    n = codes.shape[-1]
+    kwargs["attention_mask"] = torch.ones(1, 1, n, n, dtype=torch.bool).tril().to("meta")
+    return args, kwargs
+
+  class Wave(TorchFunctionMode):
+    embeddings = reduced = final = clamped = joined = None
+
+    def __torch_function__(self, fn, types, args=(), kwargs=None):
+      result = fn(*args, **(kwargs or {}))
+      if fn is torch.Tensor.mean and args[0] is self.embeddings and args[1:] == (1,):
+        self.reduced = result
+      if fn is torch.Tensor.clamp and args[0] is self.final and kwargs == {"min": -1, "max": 1}:
+        self.clamped = result
+      if (
+        fn is torch.cat
+        and self.clamped is not None
+        and len(args[0]) == 1
+        and args[0][0]._base is self.clamped
+      ):
+        self.joined = result
+      return result
+
+  path = Wave()
+
+  def samples(_, args, out):
+    if path.clamped is None or out is not path.clamped:
+      raise ValueError("wrong waveform source")
+    seen.append("samples")
+
+  model.code_embedding.register_forward_hook(rows)
+  model.pre_transformer.register_forward_pre_hook(causal, with_kwargs=True)
+  model.decoder[-1].register_forward_hook(lambda _, a, o: setattr(path, "final", o))
+  model.register_forward_hook(samples)
+  with path:
+    wav = model.chunked_decode(codes)
+  length = codes.size(-1) * math.prod(cfg.upsampling_ratios)
+  for rate in cfg.upsample_rates:
+    length = (length - 1) * rate
+  if wav is not path.joined or wav.shape != (1, 1, length) or seen != ["rows", "samples"]:
+    raise ValueError("wrong Code2Wav waveform")
+  report["codes"] = list(codes.shape)
+  report["waveform"] = list(wav.shape)
+
+
+@torch.no_grad()
+def qwen3_speech_forward(config: dict) -> dict:
+  """Check forced Qwen3-Omni Instruct speech stages, recording any native position gap."""
+  from transformers import Qwen3OmniMoeForConditionalGeneration
+
+  cfg = _qwen3_speech_config(config)
+  t = cfg.thinker_config
+  ids = torch.tensor(
+    [
+      [
+        cfg.im_start_token_id,
+        cfg.user_token_id,
+        7,
+        t.vision_start_token_id,
+        *[t.image_token_id] * 6,
+        t.vision_end_token_id,
+        8,
+        t.audio_start_token_id,
+        *[t.audio_token_id] * 14,
+        t.audio_end_token_id,
+        9,
+        cfg.im_end_token_id,
+        7,
+        cfg.im_start_token_id,
+        cfg.assistant_token_id,
+        7,
+      ]
+    ]
+  )
+  grid = torch.tensor([[1, 4, 6]])
+  with torch.device("meta"):
+    parent: Any = Qwen3OmniMoeForConditionalGeneration(cfg).eval().bfloat16()
+    parent.tie_weights()
+  report: dict[str, Any] = {"native_position_error": None, "automatic_generation": False}
+  embed, hidden = _omni3_thinker(parent, ids, grid, report)
+  prompt, tail, pad = _omni3_bridge(parent, ids, embed, hidden)
+  talker = parent.talker
+  talker_ids = torch.cat((ids[:, :-3], torch.full((1, 9), cfg.tts_pad_token_id)), dim=1)
+  inputs = {"inputs_embeds": prompt}
+  frames = []
+  final = []
+  talker.model.norm.register_forward_hook(lambda _, args, out: final.append(out))
+  text = cfg.talker_config.text_config
+  cache = None
+  expected = None
+  for i in range(4):
+    token = talker_ids if i == 0 else talker_ids[:, -1:]
+    positions = _omni3_positions(talker, token, grid, cache, report, "talker", parent.thinker)
+    with _SpeechCache("Talker", cache, talker.model.layers) as state:
+      out = talker(**inputs, position_ids=positions, output_hidden_states=True)
+    if (
+      out.generation_step != i
+      or len(final) != i + 1
+      or out.hidden_states[0][-1] is not final[-1]
+      or out.hidden_states[0][0] is not inputs["inputs_embeds"]
+    ):
+      raise ValueError("wrong Talker step or hidden state")
+    state.check(out, text, prompt.size(1) + i)
+    _check_step(report, "talker", out, text, prompt.size(1), i)
+    cache = out.cache
+    frame = out.hidden_states[1]
+    if (expected is None and frame is not None) or (
+      expected is not None and (frame is None or not torch.equal(frame, expected))
+    ):
+      raise ValueError("wrong returned code groups")
+    if i:
+      frames.append(frame)
+    if i < 3:
+      inputs, expected = _omni3_codes(talker, out, tail, pad, i, report)
+  _omni3_wave(parent.code2wav, torch.stack(frames, dim=2), report)
   return report

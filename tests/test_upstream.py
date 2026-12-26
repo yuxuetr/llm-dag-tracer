@@ -171,6 +171,11 @@ T5_VARIANTS = {
 
 # The Qwen2-Audio fixture strips a trailing space after the architectures array.
 SPEECH_CONFIGS = {
+  "qwen3-omni-30b-a3b-instruct": (
+    "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+    "26291f793822fb6be9555850f06dfe95f2d7e695",
+    "eab5093d47807aaf894119506b238b2b1cee70d08456e894fee9a012d88f2e0d",
+  ),
   "whisper-large-v3": (
     "openai/whisper-large-v3",
     "06f233fe06e710322aca913c1bc4249a0d71fce1",

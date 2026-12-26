@@ -13359,3 +13359,73 @@ logit ownership. These are synthetic controls. The probe omits the
 processor, tiling policy, real image values and sampling.
 The upstream and verification suites passed 628 cases per installation.
 Ruff and both full Pyright runs passed.
+
+### T524 design
+
+At `cab02bc` the joint test stops at Qwen2.5-Omni text logits. The
+Qwen3-Omni calibration fixture covers the Thinker alone. In both T513
+builds a pinned Qwen3-Omni Talker prompt containing audio hits
+`self.config.audio_config.n_window` in the shared RoPE helper.
+The released Talker config has no such child. Keep this native failure
+visible. Exercise the subsequent stages separately using explicit
+positions checked against the Thinker helper for the same IDs.
+
+* Pin the cached Instruct parent outside the export cohort. Run its
+  original BF16 meta modules on 24 image patches and 101 mel frames.
+  Check both scatters into 34 tokens, hidden layer 24, two cached
+  steps, the user projections and the nine-slot assistant prefix.
+* Follow three forced Talker frames through the official continuation
+  helper. Run the five-layer predictor with a fresh cache per frame
+  and 15 ordered output heads. Check the previous final state, code
+  embeddings, remaining text, end marker, padding and each KV append.
+* Use distinct CPU IDs for the known codebook rows and a three-step
+  causal mask. Follow the 16 code streams to Code2Wav. Each decoder
+  transposed convolution with kernel 2r and stride r crops r samples
+  from each end, giving (length − 1) × r. Starting with 3 × 2 × 2
+  gives 88, 435, 1736 and 5205 samples. Reject absent config, wrong
+  layer, masks, state, group order or waveform source. Expose the
+  assisted path separately from native generation and sampling.
+
+### T524 results
+
+Use `python -m pytest -q tests/test_audio.py -k qwen3_omni` with
+the [Instruct parent](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/26291f793822fb6be9555850f06dfe95f2d7e695/config.json).
+The fixture retains the original bytes with SHA-256
+`eab5093d47807aaf894119506b238b2b1cee70d08456e894fee9a012d88f2e0d`.
+Both T513 installations reproduced the missing Talker audio config
+on the native position call. The [probe](../src/llm_dag_tracer/qwen_omni.py)
+returns `native_position_error="talker_config.audio_config"` and
+`automatic_generation=False`. The shared Thinker calculation for the
+Talker IDs matches the independent grid exactly. Only this explicit
+continuation uses the resulting positions and delta of −3.
+
+| Stage | Layers | Checked sequence or output |
+| --- | ---: | --- |
+| Thinker | 48 | Image [4,10), audio [13,27), 34 → 36 physical slots, logical continuation 31, 32 |
+| Talker | 20 | 31 user and 9 assistant slots, 40 → 43, logical continuation 37, 38, 39 |
+| Predictor | 5 | Cache grows from 2 to 16 per frame, 15 heads per frame |
+| Code2Wav transformer | 8 | [1,16,3] codes reach the decoder and [1,1,5205] clamped output |
+
+The official user projection reads the multimodal rows of Thinker
+state 24 and the other rows of state 0. Two forced text steps supply
+the first assistant token and one more text embedding. The three
+Talker continuations consume that embedding, EOS and padding in
+order. The predictor's token-selection loop uses forced IDs 1–48,
+including each frame's initial code. It calls all original prediction
+forwards inside Talker input preparation. Boolean indices stay on CPU.
+Code2Wav uses explicit code offsets and a three-slot causal mask.
+This checks interfaces and provenance on BF16 meta. No raw media,
+sampling, numerical audio, cross-chunk continuity or strict upgrade.
+
+Three new-source K/V swaps passed the first history-only comparison.
+Both builds now reject them. In a separate sweep, swap the returned
+key and value in one cache layer at each step, check the error at that
+layer and restore the pair. All 144 Thinker, 80 Talker and 225
+predictor edits failed per build. The restored controls passed.
+Reversing trailing text, the codebook mean or the final chunk initially
+escaped shape checks. Each now fails at its consumer.
+
+Audio and upstream tests passed 235 cases with nine existing codec
+warnings per build before the last K/V addition. The final Omni
+selection passed 69 tests per build, including all 25 new tests.
+Ruff and full Pyright passed on both installations.

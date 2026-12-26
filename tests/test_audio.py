@@ -221,6 +221,164 @@ def test_omni_invalid_audio_metadata(key, value):
 
 
 @pytest.mark.parametrize(
+  ("layer", "length", "name"), [(47, 0, "Thinker"), (19, 41, "Talker"), (4, 15, "predictor")]
+)
+def test_qwen3_omni_wrong_new_kv(monkeypatch, layer, length, name):
+  from test_upstream import public_config
+  from transformers.cache_utils import DynamicCache
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  update = DynamicCache.update
+
+  def swapped(self, k, v, i, *args, **kwargs):
+    if i == layer and self.get_seq_length(i) == length:
+      k, v = v, k
+    return update(self, k, v, i, *args, **kwargs)
+
+  monkeypatch.setattr(DynamicCache, "update", swapped)
+  with pytest.raises(ValueError, match=f"{name} cache at layer {layer}"):
+    qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"))
+
+
+def test_qwen3_omni_forced_generation():
+  from test_upstream import public_config
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  raw = public_config("qwen3-omni-30b-a3b-instruct")
+  result = qwen3_speech_forward(raw)
+  assert raw == public_config("qwen3-omni-30b-a3b-instruct")
+  assert result["native_position_error"] == "talker_config.audio_config"
+  assert result["automatic_generation"] is False
+  assert result["thinker_logits"] == [[1, 34, 152064], [1, 1, 152064], [1, 1, 152064]]
+  assert result["talker_logits"] == [[1, 40, 3072]] + [[1, 1, 3072]] * 3
+  assert result["thinker_positions"] == [31, 32]
+  assert result["talker_positions"] == [37, 38, 39]
+  assert result["predictor_lengths"] == [list(range(2, 17))] * 3
+  assert result["codes"] == [1, 16, 3]
+  assert result["waveform"] == [1, 1, 5205]
+
+
+@pytest.mark.parametrize(
+  "field",
+  [
+    "code2wav_config",
+    "talker_config.code_predictor_config",
+    "thinker_config.audio_config",
+    "talker_config.accept_hidden_layer",
+    "talker_config.num_code_groups",
+    "thinker_config.vision_config.out_hidden_size",
+  ],
+)
+def test_qwen3_omni_missing_declaration(field):
+  from test_upstream import public_config
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  raw = public_config("qwen3-omni-30b-a3b-instruct")
+  section = raw
+  *path, name = field.split(".")
+  for key in path:
+    section = section[key]
+  del section[name]
+  with pytest.raises(ValueError, match=name):
+    qwen3_speech_forward(raw)
+
+
+@pytest.mark.parametrize(
+  ("change", "reason"),
+  [
+    ("image", "scatter"),
+    ("audio", "scatter"),
+    ("layer", "Thinker hidden"),
+    ("user", "projection"),
+    ("cache", "Talker cache"),
+    ("step", "Talker step"),
+    ("tail", "conditioning"),
+    ("codes", "code groups"),
+    ("predictor", "predictor head"),
+    ("past", "predictor input"),
+    ("assistant", "trailing text"),
+    ("mean", "codebook"),
+    ("chunk", "waveform"),
+    ("wave", "codebook"),
+    ("samples", "waveform"),
+  ],
+)
+def test_qwen3_omni_broken_generation(monkeypatch, change, reason):
+  import torch
+  from test_upstream import public_config
+  from transformers.models.qwen3_omni_moe import modeling_qwen3_omni_moe as om
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  cls = om.Qwen3OmniMoeTalkerForConditionalGeneration
+  name = "forward"
+  if change in ("image", "audio"):
+    cls, name = om.Qwen3OmniMoeThinkerModel, "get_placeholder_mask"
+  elif change == "layer":
+    cls = om.Qwen3OmniMoeThinkerForConditionalGeneration
+  elif change == "user":
+    cls, name = om.Qwen3OmniMoeForConditionalGeneration, "_get_talker_user_parts"
+  elif change == "assistant":
+    cls, name = om.Qwen3OmniMoeForConditionalGeneration, "_get_talker_assistant_parts"
+  elif change == "mean":
+    cls, name = torch.Tensor, "mean"
+  elif change == "chunk":
+    cls, name = om.Qwen3OmniMoeCode2Wav, "chunked_decode"
+  elif change in ("tail", "past"):
+    name = "prepare_inputs_for_generation"
+  elif change == "predictor":
+    cls = om.Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration
+  elif change in ("wave", "samples"):
+    cls = om.Qwen3OmniMoeCode2Wav
+
+  original = getattr(cls, name)
+
+  def altered(self, *args, **kwargs):
+    if change == "wave":
+      args = (args[0].flip(1),)
+    elif change == "user":
+      args = (*args[:3], args[4], args[3])
+    if change == "past":
+      history, codes = kwargs["hidden_states"]
+      kwargs["hidden_states"] = ((*history[:-1], history[-2]), codes)
+    out = original(self, *args, **kwargs)
+    if change in ("image", "audio"):
+      masks = list(out)
+      i = 0 if change == "image" else 2
+      masks[i] = masks[i].roll(1, 1)
+      return tuple(masks)
+    if change == "layer":
+      states = list(out.hidden_states)
+      states[24] = states[23]
+      out.hidden_states = tuple(states)
+    if change == "cache" and out.generation_step == 1:
+      layer = out.cache.layers[7]
+      layer.keys, layer.values = layer.values, layer.keys
+    if change == "step":
+      out.generation_step += 1
+    if change == "tail":
+      out["inputs_embeds"] = out["inputs_embeds"].flip(-1)
+    if change == "codes" and out.generation_step:
+      out.hidden_states = (out.hidden_states[0], out.hidden_states[1].flip(1))
+    if change == "predictor" and out.generation_steps == 9:
+      out.logits = torch.zeros_like(out.logits)
+    if change == "mean" and self.shape == (1, 16, 3, 1024):
+      return out.flip(1)
+    if change == "assistant":
+      return out[0], out[1], out[2].flip(1)
+    if change in ("samples", "chunk"):
+      return out.flip(-1)
+    return out
+
+  monkeypatch.setattr(cls, name, altered)
+  with pytest.raises(ValueError, match=reason):
+    qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"))
+
+
+@pytest.mark.parametrize(
   "frames,chunks,tokens",
   [(199, [199], 50), (200, [200], 50), (201, [200, 1], 50), (203, [200, 3], 51)],
 )

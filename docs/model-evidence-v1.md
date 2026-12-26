@@ -1348,6 +1348,12 @@ followed by one cached token. These counts describe this Transformers
 implementation. They do not identify a winning expert or predict
 the work of a sparse dispatch kernel.
 
+The [Qwen3-Omni speech check](../calibration/verification.md#t524-results)
+records a native Talker position error separately from the forced
+continuation. The latter checks the hidden layer, code groups, cached
+updates and waveform shape with explicit positions. Neither result
+changes the strict status of a v1 export.
+
 The separate [Qwen3.5 joint check](../calibration/verification.md#t520-results)
 uses 24 patches, six image placeholders and three text positions. It
 follows the merger through insertion into the first decoder layer and

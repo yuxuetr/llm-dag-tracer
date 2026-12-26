@@ -877,6 +877,22 @@ Here the logical positions are 26 and 27 while the physical cache
 grows from 36 to 38 slots. Use `frames=203` for a partial second
 audio chunk. The joint probe stops at the Thinker's text logits.
 
+For [Qwen3-Omni Instruct](calibration/verification.md#t524-results),
+use the raw parent configuration with a 101-frame speech control.
+
+```python
+from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+report = qwen3_speech_forward(config)
+print(report["native_position_error"], report["codes"], report["waveform"])
+```
+
+Both tested Transformers versions read a missing `talker_config.audio_config`
+when preparing positions for speech. The probe records the failure and
+uses independently checked Thinker positions to exercise the remaining
+Talker, code predictor and Code2Wav stages. The returned shapes describe
+forced tokens and meta tensors. Automatic generation remains unverified.
+
 ### Sentence embedding scope
 
 Repository tracing recognizes a declarative Sentence Transformers pipeline with

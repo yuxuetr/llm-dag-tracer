@@ -932,6 +932,104 @@ def _seq2seq_layer_type(block, i: int, cfg, decoder: bool) -> str:
   return "full_attention"
 
 
+_RECURRENT_FAMILIES = {"mamba", "falcon_mamba"}
+_INACTIVE_ATTENTION_FIELDS = (
+  "num_attention_heads",
+  "num_key_value_heads",
+  "head_dim",
+  "rope_theta",
+)
+
+
+def _mamba_inventory(stack, cfg, depth: int) -> dict[str, int]:
+  """Count only the verified selective-state projections, including the channel biases."""
+  from torch import nn
+
+  # An explicit intermediate_size overrides expand * hidden_size in Falcon-Mamba-7B.
+  h, w, s, r, k = (
+    cfg.hidden_size,
+    cfg.intermediate_size,
+    cfg.state_size,
+    cfg.time_step_rank,
+    cfg.conv_kernel,
+  )
+  falcon = cfg.model_type == "falcon_mamba"
+  prefix = "FalconMamba" if falcon else "Mamba"
+  if (
+    any(type(v) is not int or v <= 0 for v in (h, w, s, r, k))
+    or type(stack).__name__ != prefix + "Model"
+    or set(dict(stack.named_children())) != {"embeddings", "layers", "norm_f"}
+    or len(stack.layers) != depth
+    or type(stack.norm_f).__name__ != prefix + "RMSNorm"
+    or tuple(stack.norm_f.weight.shape) != (h,)
+    or stack.norm_f.variance_epsilon != cfg.layer_norm_epsilon
+  ):
+    raise ValueError("invalid Mamba backbone")
+  shapes = {
+    "mixer.in_proj.weight": (2 * w, h),
+    "mixer.out_proj.weight": (h, w),
+    "mixer.conv1d.weight": (w, 1, k),
+    "mixer.x_proj.weight": (r + 2 * s, w),
+    "mixer.dt_proj.weight": (w, r),
+    "mixer.dt_proj.bias": (w,),
+    "mixer.A_log": (w, s),
+    "mixer.D": (w,),
+  }
+  if cfg.use_bias:
+    shapes.update({"mixer.in_proj.bias": (2 * w,), "mixer.out_proj.bias": (h,)})
+  if cfg.use_conv_bias:
+    shapes["mixer.conv1d.bias"] = (w,)
+  buffers = {"dt_layernorm": w, "b_layernorm": s, "c_layernorm": s} if falcon else {}
+  linear = {"in_proj", "out_proj", "x_proj", "dt_proj"}
+  for i, block in enumerate(stack.layers):
+    m = getattr(block, "mixer", None)
+    if (
+      type(block).__name__ != prefix + "Block"
+      or m is None
+      or type(m).__name__ != prefix + "Mixer"
+      or set(dict(block.named_children())) != {"mixer", "norm"}
+      or type(block.norm).__name__ != prefix + "RMSNorm"
+      or block.norm.variance_epsilon != cfg.layer_norm_epsilon
+      or block.layer_idx != i
+      or m.layer_idx != i
+      or m.layer_type != "linear_attention"
+    ):
+      raise ValueError(f"invalid Mamba block at layer {i}")
+    if (
+      (
+        m.hidden_size,
+        m.intermediate_size,
+        m.ssm_state_size,
+        m.time_step_rank,
+        m.conv_kernel_size,
+      )
+      != (h, w, s, r, k)
+      or (m.use_bias, m.use_conv_bias) != (cfg.use_bias, cfg.use_conv_bias)
+      or set(dict(m.named_children())) != linear | {"conv1d", "act", *buffers}
+      or any(type(getattr(m, name)) is not nn.Linear for name in linear)
+      or type(m.conv1d) is not nn.Conv1d
+      or m.conv1d.groups != w
+      or m.conv1d.padding != (k - 1,)
+      or {n: tuple(p.shape) for n, p in block.named_parameters(remove_duplicate=False)}
+      != {**shapes, "norm.weight": (h,)}
+    ):
+      raise ValueError(f"invalid Mamba layer {i}")
+    # Both Falcon implementations keep the unweighted norms as non-persistent buffers.
+    if {n: tuple(b.shape) for n, b in block.named_buffers(remove_duplicate=False)} != {
+      f"mixer.{name}.weight": (size,) for name, size in buffers.items()
+    } or any(
+      "weight" not in getattr(m, name)._non_persistent_buffers_set
+      or getattr(m, name).variance_epsilon != cfg.mixer_rms_eps
+      for name in buffers
+    ):
+      raise ValueError(f"invalid Mamba buffers at layer {i}")
+  return {
+    "attention_or_ssm": depth * sum(math.prod(v) for v in shapes.values()),
+    "dense_ffn": 0,
+    "norm": (depth + 1) * h,
+  }
+
+
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   """Supplement raw declarations with an independent full Transformers meta backbone."""
   import transformers
@@ -1038,35 +1136,45 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     )
     for field, (value, unit) in expected.items()
   ]
-  if family in _DENSE_PROJECTIONS:
+  recurrent = family in _RECURRENT_FAMILIES
+  if recurrent or family in _DENSE_PROJECTIONS:
     if type(depth) is not int or depth <= 0:
-      raise ValueError("invalid dense stack depth")
+      raise ValueError("invalid recurrent or dense stack depth")
     counts = item.get("parameters", {}).get("breakdown", {})
-    required = {
-      "dense_ffn": _dense_ffn_elements(stack, cfg, depth, component == "decoder"),
-      "router": 0,
-      "moe_routed": 0,
-      "moe_shared": 0,
-    }
-    status, reason = "not_applicable", "dense_feed_forward"
+    inactive = _INACTIVE_EXPERT_FIELDS
+    if recurrent:
+      params = [p for _, p in stack.named_parameters(remove_duplicate=False)]
+      if len(params) != len(set(params)):
+        raise ValueError("shared recurrent parameters")
+      required = _mamba_inventory(stack, cfg, depth)
+      inactive += _INACTIVE_ATTENTION_FIELDS
+    else:
+      required = {"dense_ffn": _dense_ffn_elements(stack, cfg, depth, component == "decoder")}
+    required.update(router=0, moe_routed=0, moe_shared=0)
+    kind = "recurrent" if recurrent else "dense"
+    status, reason = "not_applicable", "recurrent_stack" if recurrent else "dense_feed_forward"
     for key, n in required.items():
       value = counts.get(key)
       evidence = _field_evidence(doc, f"/components/{index}/parameters/breakdown/{key}", value)
       if evidence.get("state") == "conflict":
-        status, reason = "conflict", "conflicting_dense_inventory"
+        status, reason = "conflict", f"conflicting_{kind}_inventory"
         break
       if type(value) is int and value != n:
-        status, reason = "mismatch", "wrong_dense_inventory"
+        status, reason = "mismatch", f"wrong_{kind}_inventory"
         break
       if (
         type(value) is not int
         or evidence.get("state") != "known"
         or {s.get("kind") for s in evidence.get("sources", [])} != {"framework_model"}
       ):
-        status, reason = "unknown", "missing_dense_inventory"
-    for field in _INACTIVE_EXPERT_FIELDS:
+        status, reason = "unknown", f"missing_{kind}_inventory"
+    for field in inactive:
       value = item["architecture"].get(field)
-      unit = "channels" if field.endswith("_size") else "experts"
+      unit = _DECLARATIONS.get(field, ("channels",))[0]
+      if field == "rope_theta":
+        unit = "base"
+      elif field == "num_shared_experts":
+        unit = "experts"
       row = _row(
         doc,
         field,
@@ -1078,7 +1186,8 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
       )
       if row["status"] not in ("conflict", "unsupported"):
         if value is not None:
-          row.update(status="mismatch", reason="unexpected_expert_field")
+          reason_key = "expert" if field in _INACTIVE_EXPERT_FIELDS else "attention"
+          row.update(status="mismatch", reason=f"unexpected_{reason_key}_field")
         else:
           row.update(status=status, reason=reason)
       rows.append(row)

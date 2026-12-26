@@ -13,7 +13,9 @@ from test_upstream import SOURCES, public_config
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
   _DENSE_PROJECTIONS,
+  _INACTIVE_ATTENTION_FIELDS,
   _INACTIVE_EXPERT_FIELDS,
+  _RECURRENT_FAMILIES,
   _SCHEDULE_FAMILIES,
   _config_scope,
   _qwen_vl_parent,
@@ -234,6 +236,16 @@ _SCHEDULE_GAPS = {"graph", "effective_config"}
 _TEXT_TOWERS = {"qwen2_5_vl": "qwen2_5_vl_text", "qwen2_5_omni": "qwen2_5_omni_text"}
 
 
+def inactive_gap(family: str, field: str) -> str | None:
+  if family in _RECURRENT_FAMILIES and field in _INACTIVE_ATTENTION_FIELDS:
+    return "missing_declaration"
+  if field in _INACTIVE_EXPERT_FIELDS and (
+    family in _DENSE_PROJECTIONS or family in _RECURRENT_FAMILIES
+  ):
+    return "zero_inventory"
+  return None
+
+
 def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
   """Use a fresh official backbone for fields lacking an independent raw comparison."""
   import torch
@@ -259,7 +271,7 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     return {r["field"]: r for r in compare_framework_fields(model, data, component)}
 
   rows = compare(doc)
-  without_ffn = None
+  without_inventory = None
   for field in fields:
     row = rows.get(field)
     if not row or row["status"] not in ("match", "not_applicable"):
@@ -277,11 +289,12 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     for case, edit in (("changed", wrong), ("absent", None)):
       if inactive and edit is None:
         # The field is already null. Remove the positive evidence for its inactivity.
-        if without_ffn is None:
+        if without_inventory is None:
           missing = deepcopy(doc)
-          del missing["components"][index]["parameters"]["breakdown"]["dense_ffn"]
-          without_ffn = compare(missing)
-        yield field, case, without_ffn[field]["status"]
+          role = "attention_or_ssm" if scope["model_type"] in _RECURRENT_FAMILIES else "dense_ffn"
+          del missing["components"][index]["parameters"]["breakdown"][role]
+          without_inventory = compare(missing)
+        yield field, case, without_inventory[field]["status"]
         continue
       changed = deepcopy(doc)
       pointer = row["pointer"]
@@ -348,7 +361,7 @@ def score(original: Path | None, extra: Path) -> dict:
             or (
               field == "layer_types" and backbone in _SCHEDULE_FAMILIES and reason in _SCHEDULE_GAPS
             )
-            or (reason == "zero_inventory" and backbone in _DENSE_PROJECTIONS)
+            or reason == inactive_gap(backbone, field)
           ):
             targets.append(field)
         if trials["unchanged"] == "not_applicable" and (
@@ -375,7 +388,7 @@ def score(original: Path | None, extra: Path) -> dict:
           config if text_tower else scope, doc, index, targets
         ):
           framework_checks[f"{family}/{field}"][f"{case}.{status}"] += 1
-          inactive = backbone in _DENSE_PROJECTIONS and field in _INACTIVE_EXPERT_FIELDS
+          inactive = inactive_gap(backbone, field) is not None
           unchanged = "not_applicable" if inactive else "match"
           if status != {"unchanged": unchanged, "changed": "mismatch", "absent": "unknown"}[case]:
             issues.append([name, component["id"], field, f"framework.{case}", status])
@@ -438,15 +451,15 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
   schedules = 0
   for key, reasons in report["coverage"]["gaps_by_family_field"].items():
     family, _, field = key.partition("/")
-    family = _TEXT_TOWERS.get(family, family)
+    family = _TEXT_TOWERS.get(family) or family
     n = sum(reasons.get(kind, 0) for kind in _FRAMEWORK_GAPS)
     if field == "layer_types":
       if family not in _SCHEDULE_FAMILIES:
         continue
       n = sum(reasons.get(kind, 0) for kind in _SCHEDULE_GAPS)
       schedules += n
-    if family in _DENSE_PROJECTIONS and field in _INACTIVE_EXPERT_FIELDS:
-      n = reasons.get("zero_inventory", 0)
+    if gap := inactive_gap(family, field):
+      n = reasons.get(gap, 0)
       if n:
         required_checks[key] = {
           "unchanged.not_applicable": n,
@@ -462,7 +475,7 @@ def passed(report: dict, *, expansion: bool = False) -> bool:
     report.get("framework_checks") != required_checks
     or schedules < (45 if expansion else 33)
     or totals["unchanged.match"] - schedules < (18 if expansion else 35)
-    or totals["unchanged.not_applicable"] < (190 if expansion else 130)
+    or totals["unchanged.not_applicable"] < (235 if expansion else 139)
   ):
     return False
   dimensions, semantics = (379, 221) if expansion else (298, 165)

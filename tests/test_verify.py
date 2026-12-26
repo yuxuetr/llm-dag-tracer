@@ -450,6 +450,146 @@ def test_seq2seq_framework_fields(pair, family, component):
     check()
 
 
+_RECURRENT_INACTIVE = (
+  "num_attention_heads",
+  "num_key_value_heads",
+  "head_dim",
+  "rope_theta",
+  "num_experts",
+  "num_experts_per_tok",
+  "moe_intermediate_size",
+  "num_shared_experts",
+  "shared_intermediate_size",
+)
+
+
+def recurrent_pair(pair, cfg, ssm, ffn, norm):
+  import torch
+  import transformers as tf
+
+  _, doc = pair
+  doc["provenance"]["transformers_version"] = tf.__version__
+  item = doc["components"][0]
+  item.update(model_type=cfg.model_type, layers=item["layers"][: cfg.num_hidden_layers])
+  for layer in item["layers"]:
+    layer["type"] = "linear_attention"
+  item["architecture"].update(dict.fromkeys(_RECURRENT_INACTIVE))
+  item["parameters"]["breakdown"].update(attention_or_ssm=ssm, dense_ffn=ffn, norm=norm)
+  with torch.device("meta"):
+    return tf.AutoModel.from_config(cfg), doc
+
+
+def check_recurrent_evidence(model, doc):
+  from evidence_mutations import measure_framework
+
+  def check():
+    rows = {r["field"]: r for r in verify.compare_framework_fields(model, doc, "text")}
+    assert rows.pop("layer_types")["status"] == "match"
+    assert rows.keys() == set(_RECURRENT_INACTIVE)
+    return {k: r["status"] for k, r in rows.items()}
+
+  assert check() == dict.fromkeys(_RECURRENT_INACTIVE, "not_applicable")
+  assert set(measure_framework(model.config.to_dict(), doc, 0, list(_RECURRENT_INACTIVE))) == {
+    (field, case, status)
+    for field in _RECURRENT_INACTIVE
+    for case, status in (
+      ("unchanged", "not_applicable"),
+      ("changed", "mismatch"),
+      ("absent", "unknown"),
+    )
+  }
+  counts = doc["components"][0]["parameters"]["breakdown"]
+  for key in ("attention_or_ssm", "dense_ffn", "norm", "router", "moe_routed", "moe_shared"):
+    value = counts.pop(key)
+    assert check() == dict.fromkeys(_RECURRENT_INACTIVE, "unknown")
+    counts[key] = value + 1
+    assert check() == dict.fromkeys(_RECURRENT_INACTIVE, "mismatch")
+    counts[key] = value
+  path = "/components/0/parameters/breakdown/attention_or_ssm"
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "config"}]}
+  assert check() == dict.fromkeys(_RECURRENT_INACTIVE, "unknown")
+  doc["evidence"][path] = {"state": "conflict"}
+  assert check() == dict.fromkeys(_RECURRENT_INACTIVE, "conflict")
+  del doc["evidence"][path]
+  doc["evidence"]["/components/0/architecture/head_dim"] = {"state": "conflict"}
+  assert check()["head_dim"] == "conflict"
+
+
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+@pytest.mark.parametrize("bias", [True, False])
+def test_mamba_framework_inventory(pair, family, bias):
+  from transformers import AutoConfig
+
+  cfg = AutoConfig.for_model(
+    family,
+    vocab_size=64,
+    hidden_size=32,
+    num_hidden_layers=3,
+    state_size=8,
+    conv_kernel=5,
+    time_step_rank=3,
+    expand=2,
+    use_bias=bias,
+    use_conv_bias=not bias,
+  )
+  # Per channel: three hidden widths, two ranks, three states, convolution, D and dt bias.
+  ssm = 64 * (3 * 32 + 2 * 3 + 3 * 8 + 5 + 2) + (160 if bias else 64)
+  check_recurrent_evidence(*recurrent_pair(pair, cfg, 3 * ssm, 0, 4 * 32))
+
+
+@pytest.mark.parametrize(
+  "fault",
+  ["index", "alias", "state", "rank", "groups", "bias", "router", "rotary", "norm", "buffer"],
+)
+def test_mamba_framework_bad_owner(pair, fault):
+  import torch
+  from transformers import FalconMambaConfig
+
+  cfg = FalconMambaConfig(vocab_size=64, hidden_size=32, num_hidden_layers=3)
+  model, doc = recurrent_pair(pair, cfg, 1, 0, 128)
+  mixer = model.layers[-1].mixer
+  with torch.device("meta"):
+    if fault == "index":
+      mixer.layer_idx = 0
+    elif fault == "alias":
+      mixer.dt_proj = model.layers[0].mixer.dt_proj
+    elif fault == "state":
+      mixer.A_log = torch.nn.Parameter(mixer.A_log.T)
+    elif fault == "rank":
+      mixer.time_step_rank += 1
+    elif fault == "groups":
+      mixer.conv1d.groups = 1
+    elif fault == "bias":
+      mixer.dt_proj.bias = None
+    elif fault == "router":
+      model.layers[1].router = torch.nn.Identity()
+    elif fault == "rotary":
+      model.rotary_emb = torch.nn.Identity()
+    elif fault == "norm":
+      model.norm_f.weight = model.layers[1].norm.weight
+    else:
+      mixer.dt_layernorm.weight = torch.empty(8)
+  with pytest.raises(ValueError, match="recurrent|Mamba"):
+    verify.compare_framework_fields(model, doc, "text")
+
+
+def test_falcon_mamba_framework_explicit_width(pair):
+  from transformers import FalconMambaConfig
+
+  # The release has an explicit width of 2h alongside expand=16.
+  raw = {"vocab_size": 64, "hidden_size": 32, "num_hidden_layers": 3, "expand": 16}
+  for width in (64, 512):
+    cfg = FalconMambaConfig.from_dict({**raw, "intermediate_size": width} if width == 64 else raw)
+    ssm = 3 * width * (3 * 32 + 2 * 2 + 3 * 16 + 4 + 3)
+    model, doc = recurrent_pair(pair, cfg, ssm, 0, 128)
+    assert model.layers[-1].mixer.in_proj.weight.shape == (2 * width, 32)
+    rows = verify.compare_framework_fields(model, doc, "text")
+    assert sum(r["status"] == "not_applicable" for r in rows) == 9
+    cfg.intermediate_size += 1
+    with pytest.raises(ValueError, match="Mamba"):
+      verify.compare_framework_fields(model, doc, "text")
+
+
 def test_dense_framework_fields_require_positive_ffn_evidence(pair):
   import torch
   import transformers as tf

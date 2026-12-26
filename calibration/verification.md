@@ -10493,3 +10493,27 @@ three checks, require framework evidence for every inventory role.
 An absent role leaves the result unknown, a competing source remains
 a conflict and an invented value fails. The reference itself must
 reject wrong shapes, incomplete depth or broken weight ownership.
+
+### T467 results
+
+Both T466 installations passed 24 focused checks, Ruff and focused
+Pyright. The first fourteen new tests failed before implementation.
+A fifteenth reproduced a real exception to the proposed width formula.
+In the [pinned Falcon-Mamba-7B configuration](https://huggingface.co/tiiuae/falcon-mamba-7b/blob/080ad94b3619e2c2d0afa59bafdc6113465b7006/config.json)
+`expand=16` coexists with a width of 8,192. Both official constructors
+produced an input projection of [16,384, 4,096]. Omitting the explicit
+width gave [131,072, 4,096]. The comparison checks the effective width
+against all projection shapes. No declaration was rewritten.
+
+For hidden width H, inner width W, state S, rank R and kernel K, each
+mixer owns W × (3H + 3S + 2R + K + 2) elements before optional biases.
+Add W for convolution bias and 2W + H for projection biases when present.
+The two fixed vectors are D and the time-step bias. The 64 Falcon mixers
+own 6,739,722,240 parameters. Their 526,336 non-persistent normalization
+elements are separate. The six full stacks cover 296 layers.
+
+Each installation added 54 independently inapplicable positions in 27
+groups across the two T466 batches. Every value injection failed and each
+removal of the positive state inventory left the result unknown. Deleting
+only these groups restored both T466 scorecards. The six context limits
+are still unknown.

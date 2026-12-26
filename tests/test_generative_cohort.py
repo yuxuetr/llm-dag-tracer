@@ -558,11 +558,18 @@ def test_semantic_changes_preserve_nested_inputs_and_detect_conflicts():
 def add_synthetic_coverage(report, components):
   from evidence_mutations import FIELDS, SEMANTIC_FIELDS
 
-  from llm_dag_tracer.verify import _INACTIVE_EXPERT_FIELDS
+  from llm_dag_tracer.verify import _INACTIVE_ATTENTION_FIELDS, _INACTIVE_EXPERT_FIELDS
 
   dense = 26 if components == 44 else 38
+  recurrent = {"mamba": 1} if components == 44 else {"mamba": 4, "falcon_mamba": 1}
   schedules = 33 if components == 44 else 45
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
+  for family, count in recurrent.items():
+    for field in _INACTIVE_EXPERT_FIELDS:
+      gaps[f"{family}/{field}"] = {"zero_inventory": count}
+    for field in _INACTIVE_ATTENTION_FIELDS:
+      gaps[f"{family}/{field}"] = {"missing_declaration": count}
+  inactive = {k: sum(v.values()) for k, v in gaps.items()}
   gaps["qwen3/layer_types"] = {"graph": schedules}
   for tally, fields in (("counts", FIELDS), ("semantic_counts", SEMANTIC_FIELDS)):
     counts = report[tally]
@@ -572,7 +579,7 @@ def add_synthetic_coverage(report, components):
       - counts.get("unchanged.not_applicable", 0)
     )
     counts["unchanged.undeclared"] = n
-    n -= dense * len(set(fields).intersection(_INACTIVE_EXPERT_FIELDS))
+    n -= sum(v for k, v in inactive.items() if k.split("/")[1] in fields)
     if "layer_types" in fields:
       n -= schedules
     for field in fields:
@@ -580,17 +587,17 @@ def add_synthetic_coverage(report, components):
         gaps[f"synthetic/{field}"] = {"missing_declaration": min(components, n)}
         n -= min(components, n)
   n = 35 if components == 44 else 18
-  key = "synthetic/hidden_size"
+  key = "synthetic/activation"
   gaps[key]["missing_declaration"] -= n
   gaps[key]["derived"] = n
   report["framework_checks"] = {
     **{
-      f"qwen3/{field}": {
-        "unchanged.not_applicable": dense,
-        "changed.mismatch": dense,
-        "absent.unknown": dense,
+      group: {
+        "unchanged.not_applicable": count,
+        "changed.mismatch": count,
+        "absent.unknown": count,
       }
-      for field in _INACTIVE_EXPERT_FIELDS
+      for group, count in inactive.items()
     },
     key: {"unchanged.match": n, "changed.mismatch": n, "absent.unknown": n},
     "qwen3/layer_types": {
@@ -607,7 +614,7 @@ def add_synthetic_coverage(report, components):
     "positions": 17 * components,
     "gap_counts": {
       "missing_declaration": sum(v.get("missing_declaration", 0) for v in gaps.values()),
-      "zero_inventory": dense * len(_INACTIVE_EXPERT_FIELDS),
+      "zero_inventory": sum(v.get("zero_inventory", 0) for v in gaps.values()),
       "derived": n,
       "graph": schedules,
     },
@@ -666,7 +673,7 @@ def test_mutation_gate_rejects_lost_coverage():
     schedules[case] -= 1
     assert not passed(report)
     schedules[case] += 1
-  checks = report["framework_checks"]["synthetic/hidden_size"]
+  checks = report["framework_checks"]["synthetic/activation"]
   assert not passed({**report, "framework_checks": {"other/hidden_size": checks}})
   for case in checks:
     checks[case] -= 1
@@ -713,6 +720,12 @@ def test_expansion_gate_rejects_lost_measurements_and_displaced_pins():
   shared = {"unchanged.match": 2, "changed.mismatch": 2, "absent.unknown": 2}
   report["by_family_field"]["granitemoehybrid/shared_intermediate_size"] = shared
   assert passed(report, expansion=True)
+  for key in ("falcon_mamba/head_dim", "mamba/rope_theta", "mamba/num_experts"):
+    checks = report["framework_checks"][key]
+    for case in checks:
+      checks[case] -= 1
+      assert not passed(report, expansion=True)
+      checks[case] += 1
   assert not passed({**report, "framework_checks": {}}, expansion=True)
   shared["changed.mismatch"] = 1
   assert not passed(report, expansion=True)

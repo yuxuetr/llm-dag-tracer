@@ -625,7 +625,11 @@ def test_audit_partitions_paths_repeats_and_fused_work(attention):
   extra.op, extra.id, extra.flops, extra.repeat_count = "custom.kernel", "opaque", 12, 2
   graph.nodes.append(extra)
   graph.summary.num_ops = len(graph.nodes)
+  graph.summary.traced_flops = sum(n.flops for n in graph.nodes)
+  graph.summary.full_flops = sum(n.flops * (n.repeat_count or 0) for n in graph.nodes)
   measured = audit([("tiny", graph)])
+  assert measured["recorded_flops"] == graph.summary.full_flops
+  assert measured["recorded_expert_bmm"] == {}
   assert measured["paths"] == 1
   assert sum(measured["nodes"].values()) == len(graph.nodes)
   assert measured["nodes"]["layout"] > 0
@@ -640,6 +644,21 @@ def test_audit_partitions_paths_repeats_and_fused_work(attention):
   assert row["nodes"] == 3
   with pytest.raises(ValueError, match="duplicate"):
     audit([("tiny", graph), ("tiny", graph)])
+
+
+@pytest.mark.parametrize("counter", ["traced_flops", "full_flops"])
+def test_audit_reconciles_each_path(attention, counter):
+  graph = attention.model_copy(deep=True)
+  value = getattr(graph.summary, counter)
+  setattr(graph.summary, counter, value + 1)
+  other = attention.model_copy(deep=True)
+  setattr(other.summary, counter, value - 1)
+  with pytest.raises(ValueError, match=f"{counter}.*first/"):
+    audit([("first", graph), ("second", other)])
+  setattr(graph.summary, counter, value)
+  graph.summary.model_fields_set.discard(counter)
+  with pytest.raises(ValueError, match=counter):
+    audit([("first", graph)])
 
 
 @pytest.mark.parametrize("missing", ["repeat", "counter", "size", "output"])

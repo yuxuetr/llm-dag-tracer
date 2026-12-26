@@ -235,6 +235,7 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
 
   import torch
   from generative_cohort import expert_activity
+  from operator_gaps import audit
   from transformers import DeepseekV2Config, DeepseekV2ForCausalLM
 
   from llm_dag_tracer import trace_model
@@ -272,6 +273,47 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
   assert batch_result["layers"][3]["visited"] == 4
   assert batch_result["batch_incl_embedding"] == active + 2 * expert
   assert batch_result["active_incl_embedding"] == active
+  census = audit([("tiny", graph)])
+  assert census["recorded_flops"] == graph.summary.full_flops
+  assert census["recorded_expert_bmm"] == {
+    "tiny/text/prefill": {
+      "expanded_assignments": 12,
+      "expanded_flops": 12 * 2 * expert,
+      "distinct_experts": None,
+    }
+  }
+  products = [
+    n for n in graph.nodes if n.op == "aten.bmm.default" and n.namespace.endswith("/experts")
+  ]
+  up, down = products[:2]
+  up.flops += 1
+  down.flops -= 1
+  with pytest.raises(ValueError, match=up.id):
+    audit([("tiny", graph)])
+  up.flops -= 1
+  down.flops += 1
+  indices = [
+    next(n for n in graph.nodes if n.id == mm.inputs[0].source_node_id) for mm in (up, down)
+  ]
+  original = indices[0].inputs[1].source_node_id
+  for node in indices:
+    node.inputs[1].source_node_id = "missing"
+  with pytest.raises(ValueError, match=up.id):
+    audit([("tiny", graph)])
+  for node in indices:
+    node.inputs[1].source_node_id = original
+  for obj, attr, value in (
+    (up.inputs[0], "source_output_index", 1),
+    (down.inputs[0], "source_node_id", up.inputs[0].source_node_id),
+    (down.outputs[0], "shape", [4, 1, 128]),
+    (graph.model, "num_experts_per_tok", None),
+    (graph.summary, "param_breakdown", None),
+  ):
+    previous = getattr(obj, attr)
+    setattr(obj, attr, value)
+    with pytest.raises(ValueError, match="expert"):
+      audit([("tiny", graph)])
+    setattr(obj, attr, previous)
   for invalid in ([], [[1, 2]], [[1, 2], [1, 1]], [[0, 1], [2, 4]], [[0, 1], [True, 2]]):
     with pytest.raises(ValueError, match="layer 3"):
       expert_activity(model, graph, {**repeated, 3: invalid})
@@ -620,7 +662,8 @@ def add_synthetic_coverage(report, components):
   selectors = {"qwen3/layer_types": schedules}
   gaps = {f"qwen3/{f}": {"zero_inventory": dense} for f in _INACTIVE_EXPERT_FIELDS}
   if components == 44:
-    gaps.update({f"zamba/{f}": {"zero_inventory": 1} for f in _INACTIVE_EXPERT_FIELDS})
+    for family in ("zamba", "bert", "distilbert", "electra", "roberta", "xlm-roberta"):
+      gaps.update({f"{family}/{f}": {"zero_inventory": 1} for f in _INACTIVE_EXPERT_FIELDS})
     gaps["qwen4_moe/intermediate_size"] = {"missing_declaration": 1}
     encoders = ("bert", "bloom", "distilbert", "electra", "roberta", "xlm-roberta")
     selectors.update({f"{f}/layer_types": 1 for f in encoders})
@@ -644,7 +687,7 @@ def add_synthetic_coverage(report, components):
   if components == 44:
     derived.update({f"{family}/activation": 1 for family in ("bloom", "rwkv", "lfm2_moe")})
     derived.update({"bart/norm_eps": 2, "opt/norm_eps": 3, "distilbert/norm_eps": 1})
-    derived.update({"gptj/rope_theta": 1, "synthetic/hidden_size": 10})
+    derived.update({"gptj/rope_theta": 1, "synthetic/hidden_size": 18})
   else:
     derived.update({"lfm2/activation": 3, "olmo/norm_eps": 1})
   gaps.update({key: {"derived": count} for key, count in derived.items()})
@@ -662,7 +705,7 @@ def add_synthetic_coverage(report, components):
       if n:
         gaps.setdefault(f"synthetic/{field}", {})["missing_declaration"] = min(components, n)
         n -= min(components, n)
-  n = 25 if components == 44 else 18
+  n = 17 if components == 44 else 18
   key = "synthetic/activation"
   gaps[key]["missing_declaration"] -= n
   gaps[key]["derived"] = n
@@ -742,6 +785,7 @@ def test_mutation_gate_rejects_lost_coverage():
     "rwkv/activation",
     "bart/norm_eps",
     "bloom/layer_types",
+    "distilbert/num_experts",
     "gptj/rope_theta",
     "t5/rope_theta",
   ):

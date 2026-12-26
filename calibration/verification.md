@@ -12663,3 +12663,58 @@ paired audit found 62 matches and seven exceptions on both builds.
   files only. Dots1 lacks 67 indexed shards. Its standalone file
   shares just 173 of its 338 names with the separate 24,231-name
   inventory. No substitute release or weight payload was used.
+
+### T512 design
+
+At cd9be87 on both builds, add one to either summary FLOP counter
+on the T503 Qwen3-30B-A3B prefill graph, or move one FLOP from the
+second expert BMM to the first. The operator census accepts all
+three edits and reports 48,716,840,960 each time. The 179 paths
+contain 90 packed expert products across 37 paths. These are already
+in the recorded totals. Check both summary counters per path and
+bind every routed pair to its selected weight shapes, token count,
+top-k, repeats and full bank size. For the observed packed MLPs,
+count two operations per selected matrix element per token. For
+example two tokens, top two and three routed layers imply 12
+assignments whether they reuse or change experts. Report the
+recorded subset by path, keeping distinct visits unknown on meta.
+Leave branch bounds and conditional additions outside the recorded
+total. Test folded and unfolded paths, counter edits that cancel,
+missing evidence and the original census on both builds.
+
+The two expanded test runs also exposed a stale synthetic positive
+control for T509. Its scorer now requires every encoder family but
+the fixture still omits all 25 encoder positions. Add them to the
+synthetic evidence and move eight synthetic derived cases from
+activation to hidden width to keep each field group within its
+denominator. Test a displaced encoder family. Keep the scorer and
+the captured scorecards unchanged.
+
+### T512 results
+
+Seven initial controls failed on each build. Both then passed all
+234 operator and cohort cases, Ruff and full Pyright after the
+fixture correction and an additional missing-index control. Replayed
+the 32 T486 references and 69 T503 public reports on each build.
+With only the new `recorded_expert_bmm` rows removed, the entire
+[T486 census](#t486-results) matched, including the report digest.
+
+| Mode | Routed paths | BMM nodes | Expanded assignments | Included matrix FLOPs |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill | 19 | 48 | 48,032 | 2,714,335,444,992 |
+| Decode | 18 | 42 | 5,684 | 337,278,664,704 |
+
+The two matrix subtotals are part of the recorded 20,729,688,668,416
+FLOPs across all 179 paths. These are shape counts with two FLOPs
+per MAC. Actual distinct expert visits remain unknown. Repeated
+and disjoint selections in the small DeepSeek control change the
+parameter union without changing assignments. The 327 Softplus
+and five conditional scatter sites still give the [T485
+bounds](#t485-results), outside the recorded sum.
+
+Each installation rejected 358 single summary edits, 90 changed
+products, 45 cancelling pairs and 332 conditional increments.
+Removing the first expert index producer reference on each of the
+37 routed paths also failed. The full bank comparison uses
+`expanded_flops * available == 2 * tokens * selected * routed_parameters`.
+Router scoring and shared projections are outside this subset.

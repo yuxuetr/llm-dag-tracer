@@ -178,6 +178,72 @@ def _category(node: OpNode, status: str | None) -> str:
   return "opaque"
 
 
+def _expert_bmm(graph: GraphIR, nodes: list[OpNode], path: str) -> dict | None:
+  """Recount the indexed gate/up and down products already in recorded FLOPs."""
+  groups: dict[str, list[OpNode]] = {}
+  for node in nodes:
+    if node.op == "aten.bmm.default" and node.namespace.endswith("/experts"):
+      groups.setdefault(node.namespace, []).append(node)
+  counts = graph.summary.param_breakdown
+  bank = counts.moe_routed if counts else None
+  if not bank and not groups:
+    return None
+  n, k, h = graph.model.num_experts, graph.model.num_experts_per_tok, graph.model.hidden_size
+  if not groups or not bank or not n or not k or not 0 < k <= n or not h or h < 1:
+    raise ValueError(f"incomplete expert inventory at {path}")
+  selected = graph.trace.batch_size * graph.trace.seq_len * k
+  by_id = {node.id: node for node in nodes}
+  assignments = flops = 0
+  for namespace, pair in groups.items():
+    if len(pair) != 2 or not pair[1].inputs or len(pair[1].inputs[0].shape) != 3:
+      raise ValueError(f"incomplete expert pair at {path}/{namespace}")
+    width = pair[1].inputs[0].shape[2]
+    repeat = pair[0].repeat_count
+    if not repeat or width <= 0 or selected <= 0:
+      raise ValueError(f"invalid expert dimensions at {path}/{namespace}")
+    ids = None
+    for mm, (rows, cols) in zip(pair, ((2 * width, h), (h, width)), strict=True):
+      index = by_id.get(mm.inputs[0].source_node_id or "") if mm.inputs else None
+      source = (
+        by_id.get(index.inputs[1].source_node_id or "")
+        if index and len(index.inputs) == 2
+        else None
+      )
+      shape = [selected, rows, cols]
+      if (
+        index is None
+        or mm.inputs[0].source_output_index != 0
+        or index.op != "aten.index.Tensor"
+        or index.namespace != namespace
+        or index.repeat_count != repeat
+        or len(index.inputs) != 2
+        or index.inputs[0].role != "weight"
+        or index.inputs[0].shape != [n, rows, cols]
+        or index.inputs[1].shape != [selected]
+        or index.inputs[1].dtype != "int64"
+        or index.inputs[1].source_output_index != 0
+        or source is None
+        or source.namespace != namespace
+        or source.op != "aten.reshape.default"
+        or len(source.outputs) != 1
+        or source.outputs[0].dtype != "int64"
+        or source.outputs[0].shape != [selected]
+        or (ids is not None and ids is not source)
+        or [t.shape for t in index.outputs] != [shape]
+        or mm.repeat_count != repeat
+        or [t.shape for t in mm.inputs] != [shape, [selected, cols, 1]]
+        or [t.shape for t in mm.outputs] != [[selected, rows, 1]]
+        or mm.flops != 2 * selected * rows * cols
+      ):
+        raise ValueError(f"invalid expert product at {path}/{mm.id}")
+      ids = source
+      flops += repeat * mm.flops
+    assignments += repeat * selected
+  if flops * n != 2 * selected * bank:
+    raise ValueError(f"expert bank disagrees with matrix work at {path}")
+  return {"expanded_assignments": assignments, "expanded_flops": flops, "distinct_experts": None}
+
+
 def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
   paths = set()
   rows: dict[tuple[str, str], dict] = {}
@@ -186,6 +252,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
   other: Counter[str] = Counter()
   sdpa: Counter[str] = Counter()
   conditional = {}
+  expert_bmm = {}
   scalar = recorded = 0
   for name, graph in graphs:
     path = f"{name}/{graph.model.component}/{graph.trace.mode}"
@@ -203,6 +270,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
     other.update(explicit["expanded_other"])
     sdpa.update(fused["expanded"])
     statuses = {r["node_id"]: r["status"] for r in explicit["rows"] + fused["rows"]}
+    traced = expanded = 0
     for node in nodes:
       repeat = node.repeat_count
       if (
@@ -241,7 +309,8 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
         scatter["expanded_nodes"] += repeat
         scatter["expanded_flops"] += detail["if_binary_attention_mask"]["expanded_flops"]
       counts[kind] += 1
-      recorded += node.flops * repeat
+      traced += node.flops
+      expanded += node.flops * repeat
       row = rows.setdefault(
         (kind, node.op),
         {
@@ -260,6 +329,12 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
       row["expanded_outputs"] += size
       row["paths"][path] += size
       row["namespaces"].add(node.namespace)
+    if products := _expert_bmm(graph, nodes, path):
+      expert_bmm[path] = products
+    for key, total in (("traced_flops", traced), ("full_flops", expanded)):
+      if key not in graph.summary.model_fields_set or total != getattr(graph.summary, key):
+        raise ValueError(f"inconsistent {key} at {path}")
+    recorded += expanded
   for row in rows.values():
     row["namespaces"] = sorted(row["namespaces"])
   return {
@@ -267,6 +342,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
     "modes": modes,
     "nodes": counts,
     "recorded_flops": recorded,
+    "recorded_expert_bmm": expert_bmm,
     "scalar_flops": scalar,
     "conditional": conditional,
     "other": other,

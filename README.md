@@ -475,6 +475,13 @@ describe visible operators. They leave the original MAC counters and
 partial coverage unchanged. See the [full-depth check](calibration/verification.md#operator-work)
 and the [179-path bias audit](calibration/verification.md#t324-results).
 
+The [offline census](tests/operator_gaps.py) reconciles both GraphIR
+FLOP counters for each path. Its `recorded_expert_bmm` rows are a
+subset of `recorded_flops`. Each token contributes top-k assignments
+per routed layer, including repeated visits. The number of distinct
+experts visited stays unknown without selections. Softplus bounds and
+mask-dependent scatters remain separate in `conditional`.
+
 ### Audit fused attention
 
 Add `--with-sdpa-work` to the Python extraction command to save

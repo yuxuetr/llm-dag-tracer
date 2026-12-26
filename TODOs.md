@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **7/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **8/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2690,9 +2690,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P270 — Verify Qwen4 hybrid generation
 
-**Progress** — **0/1 engine tasks complete** (T521). **P1**
+**Progress** — **1/1 engine tasks complete** (T521). **P1**
 
-- [ ] **T521** *(TODO)* T520. Bind compressed index selection, per-layer embeddings and expert work to their owners.
+- [x] **T521** *(DONE)* T520. Bind compressed index selection, per-layer embeddings and expert work to their owners. — Both builds matched 40 expert layers, ten grouped selectors and one PLE in folded and full graphs. Each rejected 102 original-layer changes and five unfolded substitutions. [T521](calibration/verification.md#t521-results).
 
 ## P271 — Verify Gemma 3 multimodal generation
 

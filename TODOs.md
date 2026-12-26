@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P200–P209](#p200--verify-standard-cache-ports) — **8/10 tasks complete** (T451–T460).
+[P200–P209](#p200--verify-standard-cache-ports) — **9/10 tasks complete** (T451–T460).
 See the [design and acceptance checks](calibration/verification.md#p200p209-decode-caches-and-independent-evidence).
 
 [P197–P199](#p197--verify-causal-prefill) — **3/3 tasks complete** (T448–T450).
@@ -2303,9 +2303,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P208 — Recheck six blocked releases
 
-**Progress** — **0/1 engine tasks complete** (T459). **P1**
+**Progress** — **1/1 engine tasks complete** (T459). **P1**
 
-- [ ] **T459** *(TODO)* T458. Review pinned architecture and model sources and replay both modes without release overrides.
+- [x] **T459** *(DONE)* T458. Review pinned architecture and model sources and replay both modes without release overrides. — Both builds reproduced all 12 failures per installation by snapshot and repository. All 61 source references matched. [T459](calibration/verification.md#t459-results).
 
 ## P209 — Bound conditional arithmetic
 

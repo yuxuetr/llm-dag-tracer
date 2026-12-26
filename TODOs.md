@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P210–P215](#p210--verify-native-xlstm-inventory) — **1/6 tasks complete** (T461–T466).
+[P210–P215](#p210--verify-native-xlstm-inventory) — **2/6 tasks complete** (T461–T466).
 See the [design and acceptance checks](calibration/verification.md#p210p215-recurrent-paths-and-generative-field-coverage).
 
 [P200–P209](#p200--verify-standard-cache-ports) — **10/10 tasks complete** (T451–T460).
@@ -2324,9 +2324,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P211 — Check native xLSTM recurrence
 
-**Progress** — **0/1 engine tasks complete** (T462). **P0**
+**Progress** — **1/1 engine tasks complete** (T462). **P0**
 
-- [ ] **T462** *(TODO)* T461. Verify each prefill and decode update, gating, readout and final state writes from operand edges.
+- [x] **T462** *(DONE)* T461. Verify each prefill and decode update, gating, readout and final state writes from operand edges. — Each build passed 40 tests and rejected all 629 individual operator substitutions. [T462](calibration/verification.md#t462-results).
 
 ## P212 — Check Qwen2.5 multimodal text towers
 

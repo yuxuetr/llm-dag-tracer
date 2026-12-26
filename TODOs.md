@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P220–P235](#p220--bind-xlstm-operand-roles) — **7/16 tasks complete** (T471–T486).
+[P220–P235](#p220--bind-xlstm-operand-roles) — **8/16 tasks complete** (T471–T486).
 See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
 
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
@@ -2426,9 +2426,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P227 — Distinguish position mechanisms
 
-**Progress** — **0/1 engine tasks complete** (T478). **P1**
+**Progress** — **1/1 engine tasks complete** (T478). **P1**
 
-- [ ] **T478** *(TODO)* T477. Verify rotary, ALiBi, learned absolute and relative bias paths and their layer selectors.
+- [x] **T478** *(DONE)* T477. Verify rotary, ALiBi, learned absolute and relative bias paths and their layer selectors. — Both builds checked 286 selectors and 114 layer labels. Coverage reached 1,629/1,666. [T478](calibration/verification.md#t478-results).
 
 ## P228 — Verify hybrid expert fields
 

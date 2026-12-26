@@ -427,6 +427,25 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
     return report
 
 
+def unavailable_archive(pin: dict) -> str:
+  """T457 release listings. Reasons apply only to the exact original revision."""
+  reasons = {
+    ("RWKV/rwkv-4-169m-pile", "46bdc280eb97b6141d5d51a935e0c4870ecaefcc"): "no_safetensors",
+    (
+      "nvidia/Nemotron-Mini-4B-Instruct",
+      "791833e92ebddb0bc2c1007f6d2b6764f886a2ae",
+    ): "no_safetensors",
+    (
+      "rednote-hilab/dots.llm1.base",
+      "da55f63a92cbe602f2d8afc04d24b6383b928d9e",
+    ): "missing_indexed_shards",
+  }
+  key = pin["repo"], pin["revision"]
+  if key not in reasons:
+    raise ValueError(f"unreviewed missing archive for {key}")
+  return reasons[key]
+
+
 def audit(
   binary: Path, first: Path, second: Path, paired: Path | None = None, graphs: Path | None = None
 ) -> dict:
@@ -456,6 +475,8 @@ def audit(
           "conflict": "archive_conflict",
         }[result["inventory"]["status"]]
         rows[pin["repo"]][key] = result
+      elif paired is not None:
+        rows[pin["repo"]]["archive_unavailable"] = unavailable_archive(pin)
   return {
     "public": len(rows) + sum(v == "unresolved" for v in excluded.values()),
     "captured": len(rows),

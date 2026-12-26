@@ -215,6 +215,29 @@ def test_paired_replays_cover_all_pinned_public_passes():
   assert len(eligible - pinned.keys()) == 3
 
 
+def test_unavailable_archives_require_reviewed_revisions():
+  from checkpoint_cohort import unavailable_archive
+  from evidence_mutations import unavailable_pins
+  from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
+
+  pins = [
+    pin
+    for expanded in (False, True)
+    for pin in load_pins(expansion=expanded)
+    if pin["repo"] not in unavailable_pins(expanded)
+    and pin["repo"] not in (*PAIRED, SMOL, *DEEPSEEK_FP8)
+  ]
+  assert {p["repo"]: unavailable_archive(p) for p in pins} == {
+    "RWKV/rwkv-4-169m-pile": "no_safetensors",
+    "nvidia/Nemotron-Mini-4B-Instruct": "no_safetensors",
+    "rednote-hilab/dots.llm1.base": "missing_indexed_shards",
+  }
+  for pin in pins:
+    for change in ({"revision": "0" * 40}, {"repo": SMOL}):
+      with pytest.raises(ValueError, match="unreviewed"):
+        unavailable_archive({**pin, **change})
+
+
 @pytest.mark.parametrize("expansion,count", [(False, 15), (True, 54)])
 def test_batch_reports_require_exact_filenames(tmp_path, expansion, count):
   from checkpoint_cohort import batch_reports

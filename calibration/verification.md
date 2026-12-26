@@ -12625,3 +12625,41 @@ forwards. This is evidence about these forward paths only. A raw
 declaration is not a measured maximum. Training context, tokenizer
 truncation and generation budget cannot fill the seven gaps.
 Coverage remains 1,659/1,666.
+
+### T511 design
+
+At c2a686c the T457 paired files still match 58 of the 66 T503
+captures in each environment. The other eight differ in executed
+component observations, so replay those pairs with the current
+exporter before comparing. Re-export the four disputed archives too.
+Recheck the seven T457 listings and header-only material against
+their exact pins. The three unavailable rows currently have the
+same structure as an audit run without any pairing requested.
+In paired mode only, include the reviewed unavailability reason
+bound to each original revision. Reject an unreviewed identity or a
+new missing pair. Keep native trace states, all three index conflicts,
+the dtype discrepancy and the separate Dots1 revision independent.
+Use local captures only. Do not loosen the execution comparison.
+
+### T511 results
+
+Both builds passed 149 checkpoint and shard tests after the initial
+missing-helper failure, plus Ruff and full Pyright. Replayed the 66
+paired reports per build against T503 graphs, refreshing eight stale
+pairs and the four disputed pairs from the original archives. Removing
+only the new unavailable reasons reproduced the T485 comparisons.
+All 69 native inventories in each mode remain absent. The separate
+paired audit found 62 matches and seven exceptions on both builds.
+
+* Confirmed exact shard lengths, index membership and contiguous
+  payload spans for all 489 DeepSeek shards. V3 and R1 each have
+  91,991 tensors covering 688,574,839,360 bytes, 680,487,932,640
+  bytes below the declared total. V3.2 has 92,425 tensors covering
+  689,471,107,200 bytes, a difference of 681,322,735,552 bytes.
+  All three conflicts remain visible.
+* SmolLM-135M has 272 FP32 tensors against a BF16 declaration.
+  Matching parameter shapes do not resolve this dtype mismatch.
+* The pinned RWKV and Nemotron Mini listings provide PyTorch binary
+  files only. Dots1 lacks 67 indexed shards. Its standalone file
+  shares just 173 of its 338 names with the separate 24,231-name
+  inventory. No substitute release or weight payload was used.

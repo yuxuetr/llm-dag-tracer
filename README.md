@@ -571,6 +571,10 @@ The additional `dots-studio--dots.llm1.base.json` replay checks 23,424
 routed matrices and accounts for BF16 correction buffers separately
 from the FP32 buffers in memory. Its repository and revision differ
 from the rednote-hilab capture, which remains unpaired.
+In paired mode, [`archive_unavailable`](calibration/verification.md#t511-results)
+records `missing_indexed_shards` for that capture and
+`no_safetensors` for the reviewed RWKV and Nemotron Mini revisions.
+These reasons are tied to the original release listings.
 These checks establish geometry and storage. Learned values remain untested.
 Omit both flags to audit original coverage without a graph archive.
 

@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P220–P235](#p220--bind-xlstm-operand-roles) — **0/16 tasks complete** (T471–T486).
+See the [design and acceptance checks](calibration/verification.md#p220p235-generative-graph-and-field-verification).
+
 [P216–P219](#p216--verify-mamba-mixer-ownership) — **4/4 tasks complete** (T467–T470).
 See the [design and acceptance checks](calibration/verification.md#p216p219-recurrent-parameter-ownership).
 
@@ -2378,6 +2381,102 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T470). **P1**
 
 - [x] **T470** *(DONE)* T469. Replay both scorecards and mutation controls, compare to T466 and run both warning and static gates. — Both builds retained 1,194 matches, verified 392 inactive positions and left 80 unscored. Strict passes stayed at 69/75. [T470](calibration/verification.md#t470-results).
+
+## P220 — Bind xLSTM operand roles
+
+**Progress** — **0/1 engine tasks complete** (T471). **P0**
+
+- [ ] **T471** *(TODO)* T470. Separate activation edges, constants and parameters and reject substituted state inputs.
+
+## P221 — Verify xLSTM intermediate tensors
+
+**Progress** — **0/1 engine tasks complete** (T472). **P0**
+
+- [ ] **T472** *(TODO)* T471. Derive expected shapes and dtypes independently of reported consumer metadata for both native modes.
+
+## P222 — Audit shared graph operand checks
+
+**Progress** — **0/1 engine tasks complete** (T473). **P0**
+
+- [ ] **T473** *(TODO)* T472. Challenge shared path checks on adjacent architectures with incorrect roles, ports and tensor metadata.
+
+## P223 — Verify Mamba prefill recurrence
+
+**Progress** — **0/1 engine tasks complete** (T474). **P0**
+
+- [ ] **T474** *(TODO)* T473. Follow each explicit Mamba and Falcon-Mamba prefill update, ordered read and gate.
+
+## P224 — Check recurrent state continuity
+
+**Progress** — **0/1 engine tasks complete** (T475). **P0**
+
+- [ ] **T475** *(TODO)* T474. Compare the prefill state handed to decode with an independent continuation, including convolution history.
+
+## P225 — Verify effective FFN widths
+
+**Progress** — **0/1 engine tasks complete** (T476). **P1**
+
+- [ ] **T476** *(TODO)* T475. Compare undocumented FFN widths to the original projections and independent framework defaults.
+
+## P226 — Verify activations and normalization
+
+**Progress** — **0/1 engine tasks complete** (T477). **P1**
+
+- [ ] **T477** *(TODO)* T476. Check effective activation functions and norm epsilon values against framework behavior.
+
+## P227 — Distinguish position mechanisms
+
+**Progress** — **0/1 engine tasks complete** (T478). **P1**
+
+- [ ] **T478** *(TODO)* T477. Verify rotary, ALiBi, learned absolute and relative bias paths and their layer selectors.
+
+## P228 — Verify hybrid expert fields
+
+**Progress** — **0/1 engine tasks complete** (T479). **P1**
+
+- [ ] **T479** *(TODO)* T478. Reconcile GraniteMoEHybrid and Nemotron-H routed, dense and shared inventories.
+
+## P229 — Deepen DeepSeek V4.1 verification
+
+**Progress** — **0/1 engine tasks complete** (T480). **P1**
+
+- [ ] **T480** *(TODO)* T479. Test Engram, compressed attention and DSpark boundaries with independent pinned evidence.
+
+## P230 — Check three decoder controls
+
+**Progress** — **0/1 engine tasks complete** (T481). **P1**
+
+- [ ] **T481** *(TODO)* T480. Exercise PhiMoE cache boundaries, OpenELM layer layouts and xLSTM chunk boundaries.
+
+## P231 — Verify OCR and SVG parent behavior
+
+**Progress** — **0/1 engine tasks complete** (T482). **P1**
+
+- [ ] **T482** *(TODO)* T481. Check processor-specific tiling, fusion and token placement for DeepSeek-OCR and Unlimited-SVG.
+
+## P232 — Check variable visual token counts
+
+**Progress** — **0/1 engine tasks complete** (T483). **P1**
+
+- [ ] **T483** *(TODO)* T482. Vary grid dimensions and padding and verify merged positions, text injection and cache length.
+
+## P233 — Extend Omni generation checks
+
+**Progress** — **0/1 engine tasks complete** (T484). **P1**
+
+- [ ] **T484** *(TODO)* T483. Verify audio lengths, Thinker to Talker interfaces and supported speech generation stages.
+
+## P234 — Audit conditional costs and storage
+
+**Progress** — **0/1 engine tasks complete** (T485). **P2**
+
+- [ ] **T485** *(TODO)* T484. Reconcile conditional arithmetic, activated elements, aliases and physical archive differences.
+
+## P235 — Qualify generative verification
+
+**Progress** — **0/1 engine tasks complete** (T486). **P0**
+
+- [ ] **T486** *(TODO)* T485. Replay both environments, old and new mutation controls, warnings, static gates and public cohorts.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

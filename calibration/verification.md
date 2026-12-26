@@ -10625,3 +10625,54 @@ passed all 532 tests including these two, with no warnings. Replaying
 the final scorecards on fresh reports gave identical JSON to the
 pre-fix T470 run. Ruff check and format passed. Both Pyright runs
 reported zero diagnostics across 62 files.
+
+## P220–P235 Generative graph and field verification
+
+At `1c30b49`, both T470 installations accepted two altered native
+xLSTM graphs in each mode after JSON round-trip. At the first
+`log_sigmoid`, replace the activation by a constant named `@<producer id>`
+and clear both source fields. Alternatively change its output and all
+consumers to shape [99, 99]. An unrelated name and a negated operator
+were rejected. This affects the local control. T470's 69 public passes
+exclude that release. In each T470 capture, `check_paths` also returned
+`unsupported` on six Mamba prefill graphs and matched five decode graphs.
+
+1. T471–T473. Check operand identity in the existing native comparison
+   and validate intermediate metadata from the computation itself.
+   Exercise valid graphs, conflicting roles, absent or incorrect ports,
+   and coordinated producer/consumer edits. Probe the shared path walker
+   before applying any general rule. Compare results on the saved
+   179 paths. Keep opaque and missing observations distinct from failure.
+2. T474–T475. Start with the explicit Mamba and Falcon-Mamba graph.
+   Check the causal convolution, per-token decay, input and output
+   factors, ordered state updates and readout. Compare split execution
+   to an uninterrupted sequence on small CPU models. Test lengths
+   around the convolution width and corrupt a single position or cache
+   owner. Don't infer a returned cache from a logits-only export.
+3. T476–T479. Audit the six missing FFN widths, eight activations,
+   seven normalization settings, 17 rotary bases, six schedules and
+   29 zero inventories by family. Prefer generative stacks. Require
+   positive structural evidence for inactive fields and an independent
+   source for effective defaults. Preserve seven unknown context limits
+   absent new evidence. Count edits, omissions and conflicts separately.
+4. T480–T482. Use the [original six releases](#t459-results). Compare
+   named behavior with the author implementation and an independent
+   pinned source. Include boundary crossings, reordered inputs and a
+   missing premise. Distinguish static review, numerical controls and
+   direct exports. Only unchanged original releases passing both modes
+   qualify for the strict cohort.
+5. T483–T484. Extend the existing joint VL and Omni controls to varied
+   grid and audio lengths. Check token ordering, alignment and the
+   parent interface into the next component. Reject incompatible but
+   equal-size inputs. Identify the last observed generation stage.
+6. T485–T486. Reconcile the 332 conditional sites and seven unresolved
+   archive comparisons against T460 and T457. Keep conditional work
+   outside exact totals. Repeat the T470 gates with both installations,
+   retaining the 1,666-position denominator, 1,194 matches and 69/75
+   public baseline. Reaching 97% coverage would require 31 more
+   substantiated positions. This is a target, never an acceptance rule.
+
+Use local pinned inputs and meta models without downloading weights
+or executing remote code. Check each task on the locked and source
+installations. Keep portable schemas and downstream behavior stable,
+running protocol compatibility checks if an exported value changes.

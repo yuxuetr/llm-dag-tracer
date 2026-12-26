@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P236–P262](#p236--verify-sdpa-scales) — **15/27 tasks complete** (T487–T513).
+[P236–P262](#p236--verify-sdpa-scales) — **16/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
 [P220–P235](#p220--bind-xlstm-operand-roles) — **16/16 tasks complete** (T471–T486).
@@ -2573,9 +2573,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P251 — Reconcile DeepSeek OCR vision
 
-**Progress** — **0/1 engine tasks complete** (T502). **P1**
+**Progress** — **1/1 engine tasks complete** (T502). **P1**
 
-- [ ] **T502** *(TODO)* T501. Check original vision config and parent fusion evidence.
+- [x] **T502** *(DONE)* T501. Check original vision config and parent fusion evidence. — Verified each live SAM path with 106 rejected edits per build. Both original vision config failures remain. [T502](calibration/verification.md#t502-results).
 
 ## P252 — Reconcile Unlimited SVG generation
 

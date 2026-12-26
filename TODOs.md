@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P263–P286](#p263--verify-split-half-rotation) — **0/24 tasks complete** (T514–T537).
+See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
+
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
 See the [design and acceptance checks](calibration/verification.md#p236p262-generative-operator-and-architecture-verification).
 
@@ -2642,6 +2645,150 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T513). **P0**
 
 - [x] **T513** *(DONE)* T512. Repeat both offline suites, mutation checks, report replay and protocol compatibility. — Each build passed 1,927 default and 59 optional cases and reproduced 101 reports. Readers agreed. Strict public coverage remains 69/75. [T513](calibration/verification.md#t513-results).
+
+## P263 — Verify split-half rotation
+
+**Progress** — **0/1 engine tasks complete** (T514). **P0**
+
+- [ ] **T514** *(TODO)* T513. Bind both live Q/K rotations to the projected heads, slices, signs and trigonometric factors.
+
+## P264 — Verify rotary frequencies and positions
+
+**Progress** — **0/1 engine tasks complete** (T515). **P0**
+
+- [ ] **T515** *(TODO)* T514. Compare inverse frequencies, angle construction, position inputs and offsets with independent arithmetic.
+
+## P265 — Require Mistral dense paths
+
+**Progress** — **0/1 engine tasks complete** (T516). **P0**
+
+- [ ] **T516** *(TODO)* T515. Check both residuals, RMSNorm and SwiGLU on all three pinned Mistral releases.
+
+## P266 — Distinguish dense decoder variants
+
+**Progress** — **0/1 engine tasks complete** (T517). **P0**
+
+- [ ] **T517** *(TODO)* T516. Check Granite, OLMo, Phi and StarCoder2 scaling, normalization and branch order.
+
+## P267 — Verify long-context transitions
+
+**Progress** — **0/1 engine tasks complete** (T518). **P0**
+
+- [ ] **T518** *(TODO)* T517. Exercise YaRN, LongRoPE, dynamic scaling and sliding windows across their boundaries.
+
+## P268 — Verify chunked generation
+
+**Progress** — **0/1 engine tasks complete** (T519). **P0**
+
+- [ ] **T519** *(TODO)* T518. Compare full and chunked prefill with multiple decode steps and retained state.
+
+## P269 — Verify Qwen3.5 hybrid generation
+
+**Progress** — **0/1 engine tasks complete** (T520). **P1**
+
+- [ ] **T520** *(TODO)* T519. Check hybrid attention, recurrent state and visual fusion on the same path.
+
+## P270 — Verify Qwen4 hybrid generation
+
+**Progress** — **0/1 engine tasks complete** (T521). **P1**
+
+- [ ] **T521** *(TODO)* T520. Bind compressed index selection, per-layer embeddings and expert work to their owners.
+
+## P271 — Verify Gemma 3 multimodal generation
+
+**Progress** — **0/1 engine tasks complete** (T522). **P1**
+
+- [ ] **T522** *(TODO)* T521. Check local and global attention and projected vision states in the original parent.
+
+## P272 — Verify Llama 4 Scout fusion
+
+**Progress** — **0/1 engine tasks complete** (T523). **P1**
+
+- [ ] **T523** *(TODO)* T522. Check multi-image ownership across fusion and routed layers.
+
+## P273 — Verify Qwen3 Omni generation
+
+**Progress** — **0/1 engine tasks complete** (T524). **P1**
+
+- [ ] **T524** *(TODO)* T523. Connect joint inputs to audio generation and check continuation state.
+
+## P274 — Verify multimodal positions
+
+**Progress** — **0/1 engine tasks complete** (T525). **P1**
+
+- [ ] **T525** *(TODO)* T524. Check image ordering, video timestamps, unequal resolutions and batch boundaries.
+
+## P275 — Verify diffusion scheduling
+
+**Progress** — **0/1 engine tasks complete** (T526). **P1**
+
+- [ ] **T526** *(TODO)* T525. Compare recorded scheduler settings, multiple updates and VAE handoff.
+
+## P276 — Recheck DeepSeek V4.1 Flash
+
+**Progress** — **0/1 engine tasks complete** (T527). **P1**
+
+- [ ] **T527** *(TODO)* T526. Test Engram mapping, DSpark and original parent execution at the pinned revision.
+
+## P277 — Recheck Phi 3.5 MoE
+
+**Progress** — **0/1 engine tasks complete** (T528). **P1**
+
+- [ ] **T528** *(TODO)* T527. Compare the original task class and behavior at positions 4096 and 4097.
+
+## P278 — Recheck OpenELM
+
+**Progress** — **0/1 engine tasks complete** (T529). **P1**
+
+- [ ] **T529** *(TODO)* T528. Check variable attention widths and original parent mapping for OpenELM-270M.
+
+## P279 — Recheck xLSTM
+
+**Progress** — **0/1 engine tasks complete** (T530). **P1**
+
+- [ ] **T530** *(TODO)* T529. Test xLSTM-7b state against the original Triton backend where executable.
+
+## P280 — Recheck DeepSeek OCR
+
+**Progress** — **0/1 engine tasks complete** (T531). **P1**
+
+- [ ] **T531** *(TODO)* T530. Bind the original vision configuration and processor to the pinned parent.
+
+## P281 — Recheck Unlimited SVG
+
+**Progress** — **0/1 engine tasks complete** (T532). **P1**
+
+- [ ] **T532** *(TODO)* T531. Check processor, vision and generation boundaries under the original task.
+
+## P282 — Extend generative field verification
+
+**Progress** — **0/1 engine tasks complete** (T533). **P2**
+
+- [ ] **T533** *(TODO)* T532. Measure rotary, normalization, cache and hybrid policy evidence independently.
+
+## P283 — Reconcile auxiliary storage
+
+**Progress** — **0/1 engine tasks complete** (T534). **P2**
+
+- [ ] **T534** *(TODO)* T533. Distinguish shared parameters, quantized storage and auxiliary prediction heads.
+
+## P284 — Verify dynamic expert work
+
+**Progress** — **0/1 engine tasks complete** (T535). **P2**
+
+- [ ] **T535** *(TODO)* T534. Separate conditional FLOPs and observed expert activity from bounds.
+
+## P285 — Qualify optional generation warnings
+
+**Progress** — **0/1 engine tasks complete** (T536). **P2**
+
+- [ ] **T536** *(TODO)* T535. Automate optional checks and classify warnings by test and upstream cause.
+
+## P286 — Qualify rotary and generative verification
+
+**Progress** — **0/1 engine tasks complete** (T537). **P0**
+
+- [ ] **T537** *(TODO)* T536. Compare both offline suites, reports, mutations and Python and Rust compatibility against T513.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

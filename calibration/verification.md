@@ -12785,3 +12785,54 @@ stopped at mapping on the locked version and official config on the
 checkout. Llama-3.1-8B-Instruct remains a separate access exclusion.
 Component checks did not qualify these parents. No model weights,
 remote code or downstream adapters were used.
+
+## P263–P286 Rotary and generative verification
+
+At `bd8b64b` replay the [T513](#t513-results) captures from both
+installations. Select passing Llama (6), Qwen2 (8), Qwen3 (5) and
+Mistral (3) pins. Recheck each raw config digest and revision, build
+the full official causal LM on meta, and run `attention_geometry`
+on each of 44 graphs. Also run `dense_decoder_paths` on eligible
+pairs. Edit one node, round-trip JSON, check again and restore.
+Both installations accepted all 88 zero coefficients on live Q/K
+rotary additions and all 88 replacements of the right slice with
+the left one. They rejected all 44 negative SDPA scales. The six
+Mistral graphs also accepted 12 zero residual coefficients. These
+measure gaps in the checks, not errors in the pinned models.
+
+1. **T514**. Walk back from each live SDPA port through KV expansion
+   and decode history. Verify the full-width split-half expression
+   `x * cos + cat(-x[..., d/2:], x[..., :d/2]) * sin` using the same
+   projected head on both branches. Check axis, bounds, sign, unit
+   coefficient, shape, casts and trigonometric roles. Require correct
+   bindings after renumbering. Reject a lost edge or a same-shape
+   substitution. Preserve separate semantics for MLA, partial rotation
+   and mixed stacks. Replay the 176 edits and the SDPA controls.
+2. **T515**. Bind angles to the official frequency buffer and position
+   source. Compare default and Llama 3 frequencies and sin/cos with an
+   independent CPU calculation at prefill and cache offsets. Distinguish
+   a decode placeholder from its values. Test changed scaling, ownership,
+   angle concatenation, range and missing evidence.
+3. **T516–T519**. Require existing dense checks for the three Mistral
+   pins and 112 original layers. Then distinguish scaled, parallel and
+   post-norm families using their actual operations. Compare long-context
+   transitions and state across full, chunked and cached paths. Keep
+   path coverage separate from the full inventory.
+4. **T520–T526**. Follow each additional hybrid, vision, speech and
+   diffusion boundary into its consumer. Change one source, component,
+   time step or position at a time. Record real versus synthetic inputs
+   and the last executed operation.
+5. **T527–T532**. Revisit the same six original releases using new
+   executable evidence where available. Require the original repository,
+   revision, config digest, task class and both modes. Keep partial ports
+   and component evidence separate. Record the exact remaining boundary
+   when the parent cannot run.
+6. **T533–T537**. Recount field, storage and dynamic work evidence with
+   their denominators. Check optional warning attribution separately.
+   Compare both offline installations, old reports and both readers with
+   T513, retaining the access exclusion and any unresolved pins.
+
+Use the [offline environments](#reproduce-the-two-test-environments).
+No payloads, remote model code, downstream catalog rules or new protocol
+versions are required. For each change run clean, altered and missing
+evidence controls on both installations before advancing.

@@ -27,6 +27,7 @@ DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
   "phi",
   "starcoder2",
 }
+FULL_ROTARY_FAMILIES = (DENSE_DECODER_FAMILIES - {"phi"}) | {"falcon", "smollm3"}
 
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
@@ -626,13 +627,22 @@ class _Paths:
     full = [batch, heads, length, d]
     half = [*full[:-1], d // 2]
     dtype = attn.inputs[port].dtype
+    # OLMo keeps both factors and the sum in float32 and casts the resulting heads back.
+    olmo = self.family in ("olmo", "olmo2", "olmo3")
+    compute = "float32" if olmo else dtype
 
-    def matches(node, shape):
+    def matches(node, shape, expected=dtype):
       return (
-        len(node.outputs) == 1 and node.outputs[0].shape == shape and node.outputs[0].dtype == dtype
+        len(node.outputs) == 1
+        and node.outputs[0].shape == shape
+        and node.outputs[0].dtype == expected
       )
 
     try:
+      if olmo:
+        if not matches(join, full):
+          return False
+        join = self.unary(join, "to.dtype", dtype)
       if not self.unit_add(join):
         return False
       plain, rotated = self.parents(join)
@@ -649,7 +659,8 @@ class _Paths:
         self.unary(left, "slice.Tensor", 3, 0, d // 2) is not x
         or self.unary(right, "slice.Tensor", 3, d // 2, 2**63 - 1) is not x
         or not all(matches(node, half) for node in (neg, left, right))
-        or not all(matches(node, full) for node in (x, plain, cat, rotated, join))
+        or not all(matches(node, full) for node in (x, cat))
+        or not all(matches(node, full, compute) for node in (plain, rotated, join))
       ):
         return False
       if x is not head:
@@ -657,32 +668,35 @@ class _Paths:
 
       rows = batch if self.trace.mode == "decode" else 1
       angles = []
+      owner = "transformer/rotary_emb" if self.family == "falcon" else "model/rotary_emb"
+      params = self.model.rope_scaling or {}
+      known = params.get("rope_type", "default") in ROTARY_GRIDS
       for factor, op in ((cos, "cos.default"), (sin, "sin.default")):
         cast = self.unary(factor, "unsqueeze.default", 1)
-        scaled = self.unary(cast, "to.dtype", dtype)
+        scaled = cast if olmo else self.unary(cast, "to.dtype", dtype)
         if (
-          not matches(factor, [rows, 1, length, d])
-          or not matches(cast, [rows, length, d])
+          not matches(factor, [rows, 1, length, d], compute)
+          or not matches(cast, [rows, length, d], compute)
           or scaled.op != "aten.mul.Tensor"
           or len(scaled.inputs) != 1
-          or self.source(scaled).op != "aten." + op
         ):
           return False
-        params = self.model.rope_scaling or {}
-        if params.get("rope_type", "default") in ROTARY_GRIDS:
+        # OLMo 3 selects a separate scale per layer type in _check_olmo3_rotary.
+        if known and self.family != "olmo3":
           _, scale = rotary_factors(params, self.model.max_position_embeddings)
           trig = self.unary(scaled, "mul.Tensor", scale)
-          angles.append(self.unary(trig, op))
-          if any(
-            node.namespace != "model/rotary_emb"
-            or len(node.outputs) != 1
-            or node.outputs[0].shape != [rows, length, d]
-            or node.outputs[0].dtype != "float32"
-            for node in (scaled, trig)
-          ):
-            return False
-      if angles:
-        return angles[0] is angles[1] and self.rotary_angles(angles[0], rows, d)
+        else:
+          trig = self.source(scaled)
+        angles.append(self.unary(trig, op))
+        if any(
+          node.namespace != owner or not matches(node, [rows, length, d], "float32")
+          for node in (scaled, trig)
+        ):
+          return False
+      if angles[0] is not angles[1]:
+        return False
+      if known and self.family in DENSE_ROTARY_FAMILIES:
+        return self.rotary_angles(angles[0], rows, d)
     except (KeyError, ValueError):
       return False
     return True
@@ -770,7 +784,7 @@ class _Paths:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary or (
-        self.family in DENSE_ROTARY_FAMILIES
+        self.family in FULL_ROTARY_FAMILIES
         and not self.split_half_rotation(attn, port, current, head)
       ):
         return False

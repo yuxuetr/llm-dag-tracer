@@ -375,7 +375,19 @@ def test_equal_token_and_head_axes(family):
   assert_renumbering_preserves_paths(ir)
 
 
-@pytest.mark.parametrize("family,kv", [("llama", 4), ("qwen2", 1), ("qwen3", 2), ("mistral", 2)])
+@pytest.mark.parametrize(
+  "family,kv",
+  [
+    ("llama", 4),
+    ("qwen2", 1),
+    ("qwen3", 2),
+    ("mistral", 2),
+    ("granite", 2),
+    ("olmo", 4),
+    ("olmo2", 2),
+    ("starcoder2", 2),
+  ],
+)
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 def test_split_half_rotation_on_both_live_ports(family, kv, mode):
   import torch

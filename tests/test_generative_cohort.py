@@ -1423,6 +1423,16 @@ def test_separate_projection_ownership(family, options):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
+  if family in ("smollm3", "olmo3"):
+    negations = [
+      n for n in graph.nodes if n.op == "aten.neg.default" and n.namespace.endswith("/self_attn")
+    ]
+    assert len(negations) == (2 if family == "smollm3" else 4)
+    for op in negations:
+      op.op = "aten.abs.default"
+      with pytest.raises(ValueError, match="rotary"):
+        verify.attention_geometry(model, graph)
+      op.op = "aten.neg.default"
   last = model.model.layers[-1].self_attn
   last.num_key_value_groups = 1
   with pytest.raises(ValueError, match="layer 1.*grouping"):
@@ -2160,6 +2170,13 @@ def test_packed_falcon_group_selectors(mode):
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
   last = model.transformer.h[-1].self_attention
+  for op in [
+    n for n in graph.nodes if n.op == "aten.neg.default" and n.namespace.endswith("/self_attention")
+  ]:
+    op.op = "aten.abs.default"
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    op.op = "aten.neg.default"
   last.num_kv_heads = 1
   with pytest.raises(ValueError, match="layer 1"):
     verify.attention_geometry(model, graph)

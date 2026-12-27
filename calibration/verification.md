@@ -14226,3 +14226,18 @@ Both T537 installations passed 118 selected tests, including indexed
 attention, grouped heads, gated context, missing edges and equal axes.
 All 138 public classifications remained stable. Each run rejected
 all 56 axis edits, including the Falcon3 output missed in T539.
+
+### T542 results
+
+At `222a2ed` twelve additional dense, grouped and alternating-layer
+cases accepted changed rotary terms. On both installations all 42
+selected tests passed after checking the two live products, slice
+bounds, sign, ordered halves, unit sum and shared trig input. OLMo
+uses float32 arithmetic and a final cast. OLMo 3's scale remains
+layer-specific. Falcon uses the transformer's own rotary module.
+
+All 138 public captures kept their classifications. Replacing negation
+on the live branches now failed on 136 of the 232 T538 sign edits
+per installation, up from 88. This extends arithmetic coverage on
+Granite, Falcon, SmolLM3, StarCoder2, OLMo, OLMo2 and OLMo3.
+Independent frequency values for the new paths remain separate.

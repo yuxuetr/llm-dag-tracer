@@ -1131,7 +1131,7 @@ def test_decode_rejects_incompatible_cache_slots(kind):
   ids = torch.empty((1, 1), dtype=torch.long, device="meta")
   states = [torch.empty((1, 1, 2, 8), device="meta")] * (2 if kind == "kv" else 1)
   with pytest.raises(ValueError, match=rf"layer 0.*{kind}"):
-    wrapper(ids, ids, ids, *states)
+    wrapper(ids, ids.new_empty((1, 3)), ids, *states)
 
 
 def test_decode_legacy_cache_requires_complete_kv_pairs():
@@ -1154,16 +1154,17 @@ def test_decode_legacy_cache_requires_complete_kv_pairs():
   model = LegacyModel()
   wrapper = DecodeWrapper(model, cfg, [_DecodeCacheSlot(0, "kv")], cache_len=2)
   ids = torch.empty((1, 1), dtype=torch.long, device="meta")
+  mask = ids.new_empty((1, 3))
   k, v = (torch.empty((1, 1, 2, 8), device="meta") for _ in range(2))
-  logits, key, value = wrapper(ids, ids, ids, k, v)
+  logits, key, value = wrapper(ids, mask, ids, k, v)
   assert logits is ids and key.shape == value.shape == (1, 1, 3, 8)
   with pytest.raises(ValueError, match="cache.*tensors"):
-    wrapper(ids, ids, ids, k)
+    wrapper(ids, mask, ids, k)
   with pytest.raises(ValueError, match="cache.*tensors"):
-    wrapper(ids, ids, ids, k, v, v)
+    wrapper(ids, mask, ids, k, v, v)
   model.incomplete = True
   with pytest.raises(TypeError, match="legacy cache"):
-    wrapper(ids, ids, ids, k, v)
+    wrapper(ids, mask, ids, k, v)
 
 
 @pytest.mark.parametrize("legacy", [True, False])
@@ -1199,7 +1200,7 @@ def test_decode_rejects_invalid_cache_step(legacy, change):
   k = torch.empty((2, 1, 1 if change == "shift" else 2, 8), device="meta")
   v = torch.empty((2, 1, 2, 4), device="meta")
   with pytest.raises(ValueError, match="cache.*layer 0"):
-    wrapper(ids, ids, ids, k, v)
+    wrapper(ids, ids.new_empty((2, 3)), ids, k, v)
 
 
 def test_whisper_decode_requires_both_self_and_cross_cache():
@@ -1568,12 +1569,13 @@ def test_decode_sliding_cache_replacement_and_stale_pair():
   model = Model()
   wrapper = DecodeWrapper(model, cfg, [_DecodeCacheSlot(0, "kv")], cache_len=9)
   ids = torch.ones((1, 1), dtype=torch.long)
+  mask = ids.new_ones((1, 10))
   k, v = (torch.zeros((1, 1, 3, 4)) for _ in range(2))
-  _, key, value = wrapper(ids, ids, ids, k, v)
+  _, key, value = wrapper(ids, mask, ids, k, v)
   assert torch.equal(key, k + 1) and torch.equal(value, v + 2)
   model.stale = True
   with pytest.raises(ValueError, match="cache.*layer 0"):
-    wrapper(ids, ids, ids, k, v)
+    wrapper(ids, mask, ids, k, v)
 
 
 @pytest.mark.parametrize("change", ["dtype", "shape"])

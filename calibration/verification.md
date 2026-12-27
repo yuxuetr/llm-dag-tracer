@@ -15323,3 +15323,54 @@ The six original Phi3-family modes from T566 passed. Both altered
 Phi-4-mini limits failed and restored graphs passed. The public
 captures remain below the transition. Ruff and Pyright passed.
 This check does not resolve the original Phi-3.5-MoE task class.
+
+### T570 acceptance plan
+
+At T569, a two-row CPU probe with 257 previous tokens and seed 570
+accepted a Qwen3 attention mask missing the current column and a
+Mamba or Falcon-Mamba convolution history shortened from four slots
+to three. The logits changed on both builds. Output size checks
+alone can agree with an already truncated input.
+
+Keep the previous 127-token controls and extend the eight fixtures
+through 261 tokens, crossing 192 and 256 with mixed window and
+recurrent layers. Restart selective scans with a fresh long prefill
+because their cached step takes a single token. Compare every layer
+and logits against full-prefix recomputation and the native cache.
+Require the mask consumed by explicit decode to span history and
+the current token. Reuse the cache plan's dimensions for convolution
+and recurrent inputs before binding, including the layer number
+in errors. Keep generation's mask omission for selective scans.
+Use the same CPU tolerances in both Transformers environments.
+
+### T570 results
+
+At T569 the maximum absolute logit errors from the seed 570 probe
+were 0.07290 for Qwen3 with a sliding window of five, 0.68831 for
+Mamba and 0.66906 for Falcon-Mamba. The original wrapper accepted
+each edit on both builds. All eight extended fixtures failed the
+first rejection test before the fix. Requiring a mask unconditionally
+also broke four unpadded Qwen multimodal controls. They still pass
+`None` to the full meta decoder. When used, a supplied mask must now
+cover the entire batch and prefix, including the new token.
+
+Run `python -m pytest -q tests/test_generative_cohort.py tests/test_config.py tests/test_upstream.py -k 'long_cache_continuity or decode or chunked_prefill_and_retained_decode or phi3_longrope_generation_rebuild or single_position_window'`.
+Both builds passed 112 tests. The eight two-row CPU controls from
+[T552](#t552-results) extend through token 261. The six mixed paths
+add stops at 191, 192, 193 and 255 before six more one-token steps.
+Mamba and Falcon-Mamba use separate prefills of 127 and 255 tokens.
+All 160 native checkpoints matched independent full forwards. The
+120 explicit single-token steps matched native logits and every
+returned state, preserving inputs. With 257 tokens of history, the
+wrapper rejected a missing mask column or row on all six mixed paths
+and shortened convolution or recurrent states at each planned layer.
+Ruff and Pyright passed. These are seeded reference CPU results and
+do not establish numerical equivalence for released checkpoints.
+
+Using the [T546 commands](#t546-acceptance-plan) with the T566
+pins that had positive `cache_step.fixed_state_bytes` and use the
+common decoder (excluding RWKV), both builds reproduced three
+original and twelve expansion reports byte for byte. All 60 cache
+edits failed. Removing the [T568](#t568-results) expert bounds from
+the comparison left all 15 verification rows identical to T566.
+These public traces use a cache length of 13.

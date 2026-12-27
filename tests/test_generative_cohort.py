@@ -4104,11 +4104,17 @@ def test_long_cache_continuity(family, window):
   with torch.random.fork_rng(devices=[]), torch.no_grad():
     torch.manual_seed(552)
     model = AutoModelForCausalLM.from_config(cfg).eval()
-    ids = torch.randint(1, 100, (2, 133))
+    ids = torch.randint(1, 100, (2, 261))
     # Cached selective scans consume the recurrent state only on single-token steps.
     ends = [127] if selective else [2, 5, 63, 64, 65, 127]
+    ends.extend(range(128, 134))
+    if not selective:
+      ends.extend([191, 192, 193])
+    ends.extend(range(255, 262))
     cache, start, history = None, 0, []
-    for end in [*ends, *range(128, 134)]:
+    for end in ends:
+      if selective and end == 255:
+        cache, start = None, 0
       prefix, current = ids[:, :end], ids[:, start:end]
       positions = torch.arange(start, end)[None].expand(2, -1)
       whole = model(input_ids=prefix, use_cache=True)
@@ -4134,6 +4140,20 @@ def test_long_cache_continuity(family, window):
         torch.testing.assert_close(history, before, rtol=0, atol=0)
         torch.testing.assert_close(logits, chunk.logits)
         torch.testing.assert_close(updated, native)
+        if start == 257:
+          if not selective:
+            for bad_mask in (inputs[1][:, :-1], inputs[1][:1]):
+              with pytest.raises(ValueError, match="attention mask"):
+                wrapper(current, bad_mask, positions, *history)
+          index = 0
+          for slot in slots:
+            if slot.kind in ("conv", "recurrent"):
+              shortened = history.copy()
+              shortened[index] = history[index][..., :-1]
+              with pytest.raises(ValueError, match=f"{slot.kind}.*layer {slot.layer_idx}"):
+                wrapper(*inputs, *shortened)
+            index += 2 if slot.kind == "kv" else 1
+          torch.testing.assert_close(history, before, rtol=0, atol=0)
         if start == 127:
           swapped = wrapper(*inputs, *(t.flip(0) for t in history))
           assert not torch.allclose(swapped[0], logits)

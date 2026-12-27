@@ -2872,6 +2872,7 @@ class _DecodeCacheSlot:
   layer_idx: int
   kind: Literal["kv", "indexer", "compression_tail", "conv", "recurrent"]
   state_idx: int = 0
+  state_dims: tuple[int, ...] | None = None  # Fixed linear state dimensions after the batch axis.
 
 
 def _present_kv(layer: object, index: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -2912,7 +2913,7 @@ class DecodeWrapper(nn.Module):
   def forward(
     self,
     input_ids: torch.Tensor,
-    attention_mask: torch.Tensor,
+    attention_mask: torch.Tensor | None,
     position_ids: torch.Tensor,
     *state_tensors: torch.Tensor,
   ) -> tuple[torch.Tensor, ...]:
@@ -2922,6 +2923,15 @@ class DecodeWrapper(nn.Module):
       raise ValueError(
         f"Expected {self._state_count} cache state tensors, got {len(state_tensors)}."
       )
+    # Mamba generation drops the mask after prefill. Passing it would broadcast
+    # the new token across the entire cached sequence.
+    if self.traced_cfg.model_type in ("mamba", "falcon_mamba"):
+      attention_mask = None
+    elif attention_mask is not None and attention_mask.shape != (
+      input_ids.shape[0],
+      self.cache_len + 1,
+    ):
+      raise ValueError("Decode attention mask must cover the full history and token in each row.")
     cache = DynamicCache(config=self.traced_cfg)
     if not cache.layers:
       # Fallback for custom configs where DynamicCache(config=...) stays lazy.
@@ -2935,6 +2945,13 @@ class DecodeWrapper(nn.Module):
       cursor = 0
       for slot in self.cache_slots:
         layer = cache.layers[slot.layer_idx]
+        if slot.state_dims is not None:
+          expected = (input_ids.shape[0], *slot.state_dims)
+          if state_tensors[cursor].shape != expected:
+            raise ValueError(
+              f"Invalid {slot.kind} state {slot.state_idx} for layer {slot.layer_idx}. "
+              f"Expected shape {expected}, got {tuple(state_tensors[cursor].shape)}."
+            )
         if slot.kind == "kv":
           if not isinstance(layer, DynamicLayer):
             raise ValueError(f"Cache layer {slot.layer_idx} cannot bind kv tensors.")
@@ -2984,13 +3001,9 @@ class DecodeWrapper(nn.Module):
           if layer.dtype is None:
             layer.dtype = rec_t.dtype
 
-    # Mamba generation drops the padding mask after prefill. A history-length
-    # mask would broadcast the new token across the entire cached sequence.
     call_kwargs: dict[str, Any] = {
       "input_ids": input_ids,
-      "attention_mask": None
-      if self.traced_cfg.model_type in ("mamba", "falcon_mamba")
-      else attention_mask,
+      "attention_mask": attention_mask,
       "position_ids": position_ids,
       self._cache_kwarg: cache,
       "use_cache": True,
@@ -4672,18 +4685,18 @@ def _build_decode_cache_plan(
         if conv_spec is not None:
           c_shape, c_dtype = conv_spec
           c_suffix = "_0" if extra_conv_specs else ""
-          slots.append(_DecodeCacheSlot(layer_idx=i, kind="conv", state_idx=0))
+          slots.append(_DecodeCacheSlot(i, "conv", state_dims=c_shape[1:]))
           state_tensors.append(torch.empty(c_shape, dtype=c_dtype, device="meta"))
           in_names.append(f"past_conv_{i}{c_suffix}")
           out_names.append(f"present_conv_{i}{c_suffix}")
         for s_idx, e_shape, e_dtype in extra_conv_specs:
-          slots.append(_DecodeCacheSlot(layer_idx=i, kind="conv", state_idx=s_idx))
+          slots.append(_DecodeCacheSlot(i, "conv", s_idx, e_shape[1:]))
           state_tensors.append(torch.empty(e_shape, dtype=e_dtype, device="meta"))
           in_names.append(f"past_conv_{i}_{s_idx}")
           out_names.append(f"present_conv_{i}_{s_idx}")
         if rec_spec is not None:
           r_shape, r_dtype = rec_spec
-          slots.append(_DecodeCacheSlot(layer_idx=i, kind="recurrent", state_idx=0))
+          slots.append(_DecodeCacheSlot(i, "recurrent", state_dims=r_shape[1:]))
           state_tensors.append(torch.empty(r_shape, dtype=r_dtype, device="meta"))
           in_names.append(f"past_recurrent_{i}")
           out_names.append(f"present_recurrent_{i}")
@@ -4693,13 +4706,13 @@ def _build_decode_cache_plan(
         suffix = "" if num_states == 1 else f"_{s}"
         if conv_spec is not None:
           c_shape, c_dtype = conv_spec
-          slots.append(_DecodeCacheSlot(layer_idx=i, kind="conv", state_idx=s))
+          slots.append(_DecodeCacheSlot(i, "conv", s, c_shape[1:]))
           state_tensors.append(torch.empty(c_shape, dtype=c_dtype, device="meta"))
           in_names.append(f"past_conv_{i}{suffix}")
           out_names.append(f"present_conv_{i}{suffix}")
         if rec_spec is not None:
           r_shape, r_dtype = rec_spec
-          slots.append(_DecodeCacheSlot(layer_idx=i, kind="recurrent", state_idx=s))
+          slots.append(_DecodeCacheSlot(i, "recurrent", s, r_shape[1:]))
           state_tensors.append(torch.empty(r_shape, dtype=r_dtype, device="meta"))
           in_names.append(f"past_recurrent_{i}{suffix}")
           out_names.append(f"present_recurrent_{i}{suffix}")

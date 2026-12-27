@@ -16280,3 +16280,81 @@ above are a subset of the rejections. Unavailable checks on clean
 inputs always fail the replay. The two new tests first failed on
 both installations. All 205 cohort tests then passed on each, as
 did Ruff and Pyright. No learned weights were involved.
+
+### T587 acceptance plan
+
+Qualify `01e7a4e` against [T559](#t559-results) in the same two
+offline installations. Run the warning-gated Python suite with
+generator tests, Rust with PyO3 and standalone readers, wasm32
+compilation, Clippy, formatting, Ruff and Pyright. Compare warning
+sites, messages and categories. Require identical reference and
+public native reports per build, original revisions, exclusions and
+failure stages. Reconcile T585 depth totals, T586 controls, attention,
+normalization and cache edits. Compare legacy and current reader
+profiles, field scores, archive layouts and operator totals. Isolate
+the new predictor, byte-delta and work measurements before comparing
+older records. A new observation cannot upgrade a blocked release.
+
+### T587 results
+
+Checked `01e7a4e` offline on CPython 3.12.9 and PyTorch 2.15.0 with
+Transformers 5.26.0 and local 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All comparisons with
+[T559](#t559-results) use the corresponding build. Counts below
+are per installation unless marked standalone.
+
+Ran the [two batches and reference export](#t546-acceptance-plan)
+under new roots. Both batches returned 1, with 15/19 and 54/56
+strict passes. The [six original blockers](#t558-results) retained
+their revisions and failure stages. Gated Llama remained separate.
+The 69 public and 32 reference reports matched T559 byte for byte.
+The reference conformance counts were identical. The offline
+batch rows now finish at `report` on success. Their new fields
+cover 69 full parameter counts, activation port counts and output
+sharing checks, 31 normalization results outside the 38 dense
+decoders and 18 routed decoder batch estimates. All other successful
+row fields matched T559.
+
+* Recomputed the [T585 breakdown](#t585-results) across 38 families,
+  including all 2,770 original layers. For each of 18 routed models,
+  recomputed distinct expert and parameter bounds from original
+  layer banks for eight prefill tokens and one decode token.
+  All 36 paths agreed. Actual expert IDs remain unknown.
+* Rejected 468 cache changes and 288 attention edits. The
+  [normalization replay](#t560-results) rejected 138 final and 720
+  internal edits. The [additional controls](#t586-results) reproduced
+  all seven groups of rejections, including 86 losses of evidence.
+  The suites can target the same sites.
+* Python and Rust readers agreed on all 69 public decode profiles.
+  Native validation, v1.0 and v1.1 examples and invalid inputs passed
+  their expected checks. Both field scorecards were byte-identical
+  to T559. Across 98 components, 1,219 fields matched, 440 were
+  verified inactive and [seven limits](#t584-results) remain unknown.
+* The 179-path census matched T559 after separating the new
+  [opaque operator measurements](#t582-results). It covers 108
+  prefill and 71 decode paths. Unknown kernel cost stays unknown.
+* Of 70 offline paired files, 69 matched the T559 replay byte for
+  byte. The only difference was the five new
+  [Phi generation observations](#t576-results) in the built-in
+  control. For the public cohort, 62 archives matched, three
+  retained index conflicts, one retained its dtype mismatch and
+  three were unavailable. Removing just the four new predictor
+  and four byte-delta records reproduced the previous layout audit.
+
+Rust passed 93 tests with CLI and PyO3 per build. The standalone
+evidence and reader targets passed 27 and two tests. Rust formatting,
+no-default-feature host and wasm32 checks and all-target Clippy with
+warnings denied passed. Clippy covered default, CLI and standalone
+builds. Ruff lint and format and both full Pyright runs passed.
+
+The command `python tests/check_warnings.py --with-generation -q -rs`
+passed 2,387 tests in each environment, up 134 from T559. This
+included 102 optional generator cases, up 14. The locked run took
+877.12 seconds and the source run 871.34 seconds while the separate
+capture jobs ran concurrently. All 19 warnings on eight default
+tests matched T559 by test, category and message after sorting
+tensor names. There were 18 export assignment warnings and one legacy
+weight normalization warning. Optional generation tests emitted none.
+
+These checks qualify the observed structural and meta paths. Release
+weight inference remains unknown on all 75 eligible public pins.

@@ -2212,6 +2212,63 @@ class _Paths:
       return False
     return self.attention_output(prefix, attn)
 
+  def rms_norm(self, site: str, width: int, eps: float, post: bool = False) -> OpNode:
+    """Check one live weighted RMSNorm and return the input before the FP32 cast."""
+    unary = self.unary
+    norm = self.by_weight[site + ".weight"]
+    if (
+      norm.id not in self.logits_path
+      or norm.namespace.replace("/", ".") != site
+      or norm.op != "aten.mul.Tensor"
+      or norm.attrs
+      or len(norm.inputs) != 2
+      or norm.inputs[0].role != "weight"
+      or norm.inputs[0].shape != [width]
+      or norm.inputs[1].shape[-1:] != [width]
+    ):
+      raise ValueError(site)
+    # OLMo 2/3 multiplies by the norm weight before restoring the input dtype.
+    product = self.source(norm, 1)
+    if not post:
+      product = unary(product, "to.dtype", norm.inputs[1].dtype)
+    if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
+      raise ValueError(site)
+    value, inverse = self.parents(product)
+    shifted = unary(inverse, "rsqrt.default")
+    mean = unary(shifted, "add.Tensor", eps)
+    square = unary(mean, "mean.dim", [-1], True)
+    if unary(square, "pow.Tensor_Scalar", 2) is not value:
+      raise ValueError(site)
+    source = unary(value, "to.dtype", "float32")
+    full = norm.inputs[1].shape
+    if post:
+      cast = self.unique(
+        node
+        for node in self.nodes.values()
+        if node.id in self.logits_path and self.links.get((node.id, 0)) is norm
+      )
+      unary(cast, "to.dtype", value.inputs[0].dtype)
+      if (
+        cast.namespace != norm.namespace
+        or len(cast.outputs) != 1
+        or cast.outputs[0].dtype != value.inputs[0].dtype
+      ):
+        raise ValueError(site)
+    elif value.inputs[0].dtype != norm.inputs[1].dtype:
+      raise ValueError(site)
+    if value.inputs[0].shape != full:
+      raise ValueError(site)
+    for node in (value, square, mean, shifted, inverse, product):
+      shape = full[:-1] + [1] if node in (mean, shifted, inverse) else full
+      if (
+        node.namespace != norm.namespace
+        or len(node.outputs) != 1
+        or node.outputs[0].shape != shape
+        or node.outputs[0].dtype != "float32"
+      ):
+        raise ValueError(site)
+    return source
+
   def dense_rms_norm(self) -> bool | None:
     """Check each live RMSNorm, including Qwen3's per-head query and key norms."""
     eps = self.model.norm_eps
@@ -2228,11 +2285,8 @@ class _Paths:
       roles.extend(("self_attn.q_norm", "self_attn.k_norm"))
     sites = [f"model.layers.{i}.{role}" for i in range(self.depth) for role in roles]
 
-    unary = self.unary
-
     try:
       for site in [*sites, "model.norm"]:
-        norm = self.by_weight[site + ".weight"]
         width = self.model.head_dim if ".self_attn." in site else self.model.hidden_size
         if post and ".self_attn." in site:
           heads = (
@@ -2243,56 +2297,9 @@ class _Paths:
           if not width or not heads:
             return None
           width *= heads
-        if (
-          norm.id not in self.logits_path
-          or norm.namespace.replace("/", ".") != site
-          or norm.op != "aten.mul.Tensor"
-          or norm.attrs
-          or len(norm.inputs) != 2
-          or norm.inputs[0].shape != [width]
-          or norm.inputs[1].shape[-1:] != [width]
-        ):
-          return False
-        # OLMo 2/3 multiplies by the norm weight before restoring the input dtype.
-        product = self.source(norm, 1)
-        if not post:
-          product = unary(product, "to.dtype", norm.inputs[1].dtype)
-        if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
-          return False
-        value, inverse = self.parents(product)
-        shifted = unary(inverse, "rsqrt.default")
-        mean = unary(shifted, "add.Tensor", eps)
-        square = unary(mean, "mean.dim", [-1], True)
-        if unary(square, "pow.Tensor_Scalar", 2) is not value:
-          return False
-        unary(value, "to.dtype", "float32")
-        full = norm.inputs[1].shape
-        if post:
-          cast = self.unique(
-            node
-            for node in self.nodes.values()
-            if node.id in self.logits_path and self.links.get((node.id, 0)) is norm
-          )
-          unary(cast, "to.dtype", value.inputs[0].dtype)
-          if (
-            cast.namespace != norm.namespace
-            or len(cast.outputs) != 1
-            or cast.outputs[0].dtype != value.inputs[0].dtype
-          ):
-            return False
-        elif value.inputs[0].dtype != norm.inputs[1].dtype:
-          return False
-        if value.inputs[0].shape != full:
-          return False
-        for node in (value, square, mean, shifted, inverse, product):
-          shape = full[:-1] + [1] if node in (mean, shifted, inverse) else full
-          if (
-            node.namespace != norm.namespace
-            or len(node.outputs) != 1
-            or node.outputs[0].shape != shape
-            or node.outputs[0].dtype != "float32"
-          ):
-            return False
+        if not width:
+          return None
+        self.rms_norm(site, width, eps, post)
     except KeyError:
       return None
     except ValueError:

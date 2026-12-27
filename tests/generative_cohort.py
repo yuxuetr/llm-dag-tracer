@@ -25,6 +25,7 @@ from llm_dag_tracer.verify import (
   evaluate,
   framework_layer_type,
   layer_structure,
+  normalization_paths,
   recurrent_geometry,
   verify_sources,
 )
@@ -791,6 +792,13 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       if pin["family"] in DENSE_DECODER_FAMILIES:
         row["stage"] = "dense_paths"
         row["dense_paths"] = dense_decoder_paths(model, traces)
+      else:
+        row["stage"] = "normalization"
+        first, second = (normalization_paths(model, graph) for graph in traces)
+        if first != second:
+          raise ValueError("inconsistent prefill and decode normalization")
+        if first is not None:
+          row["normalization"] = first
       # The full inventory already bound these counts to the official objects.
       breakdown = item["parameters"]["breakdown"]
       if breakdown["moe_routed"]:

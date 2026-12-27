@@ -80,17 +80,24 @@ def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
             raise ValueError(f"unverified routing for {report.stem}")
         if cohort.expert_activity(model, original) != cohort.expert_activity(model, changed):
           raise ValueError(f"changed expert activity for {report.stem}")
-      if group == "dense":
-        try:
+      if group != "dense":
+        cohort.normalization_paths(model, original)
+      try:
+        if group == "dense":
           cohort.dense_decoder_paths(model, altered)
-        except ValueError as error:
-          if original.trace.mode not in str(error):
-            raise
-          rejected[group] += 1
-          continue
+        else:
+          cohort.normalization_paths(model, changed)
+      except ValueError as error:
+        if original.trace.mode not in str(error):
+          raise
+        rejected[group] += 1
+        continue
       missed.append((pin["repo"], original.trace.mode, node))
     if group == "dense":
       cohort.dense_decoder_paths(model, pair)
+    else:
+      for original in pair:
+        cohort.normalization_paths(model, original)
   if edits != {"routed": 36, "dense": 76, "other": 26}:
     raise ValueError(f"changed T560 controls {edits}")
   return {

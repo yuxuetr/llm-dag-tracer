@@ -41,6 +41,67 @@ def test_final_epsilon_mutation_requires_one_site(dense):
     final_mutation(changed)
 
 
+@pytest.mark.parametrize("family", ["qwen3_moe", "olmoe", "mixtral"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_routed_normalization(family, mode):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import verify
+
+  options = {"num_local_experts": 4} if family == "mixtral" else {"num_experts": 4}
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_hidden_layers=3,
+    vocab_size=64,
+    intermediate_size=48,
+    moe_intermediate_size=16,
+    num_experts_per_tok=2,
+    rms_norm_eps=3e-5,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = extract_graph(cfg, seq_len=5, mode=mode, cache_len=7, fold_layers=True, enrich=False)
+  per_layer = 2 if family == "mixtral" else 4
+  expected = {"modules": 3 * per_layer + 1, "calls": per_layer + 1}
+  assert verify.normalization_paths(model, graph) == expected
+  additions = [n for n in graph.nodes if n.op == "aten.add.Tensor" and n.namespace.endswith("norm")]
+  assert len(additions) == expected["calls"]
+  for add in additions:
+    site = add.namespace.split("/")[-1]
+    mean = parent(graph, add)
+    for node, value in ((add, "0.25"), (mean, "[0]")):
+      old = node.attrs["arg_1"]
+      node.attrs["arg_1"] = value
+      with pytest.raises(ValueError, match=site):
+        verify.normalization_paths(model, graph)
+      node.attrs["arg_1"] = old
+    edge = next(e for e in graph.edges if e.dst_node == add.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="normalization"):
+      verify.normalization_paths(model, graph)
+    graph.edges.append(edge)
+  scale = find(graph, "0.input_layernorm.weight").inputs[0]
+  original = scale.weight_id
+  scale.weight_id = find(graph, "0.post_attention_layernorm.weight").inputs[0].weight_id
+  with pytest.raises(ValueError, match="input_layernorm"):
+    verify.normalization_paths(model, graph)
+  scale.weight_id = original
+  late = model.model.layers[-1].input_layernorm
+  late.variance_epsilon = 0.25
+  with pytest.raises(ValueError, match="layers.2.input_layernorm"):
+    verify.normalization_paths(model, graph)
+  late.variance_epsilon = cfg.rms_norm_eps
+  assert verify.normalization_paths(model, graph) == expected
+  graph.model.norm_eps = 0.25
+  with pytest.raises(ValueError, match=mode):
+    verify.normalization_paths(model, graph)
+
+
 def rewire(ir, node, port, source, output=0):
   edge = next(e for e in ir.edges if (e.dst_node, e.dst_port) == (node.id, port))
   assert node.inputs[port].shape == source.outputs[output].shape

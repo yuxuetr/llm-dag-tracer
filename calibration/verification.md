@@ -15047,3 +15047,28 @@ configuration, including the wider pre-split OLMoE query and key.
 Match each live representative, retaining folded layers in the full
 denominator. Test wrong epsilon, axis, owner, absent edges and drift
 in a non-representative module. Recheck all public routed controls.
+
+### T561 results
+
+On both T559 installations the ten Qwen2/3 MoE, Mixtral, Dots,
+Granite MoE and OLMoE releases passed full-depth checks for 1,602
+module sites. Each mode had 46 representative calls. Changing the
+scalar independently on every call rejected 20 final and 72 internal
+edits per build. Clean and restored pairs passed. No other families
+are counted here. The public cohort now checks both modes before
+accepting a report.
+
+Run `python -m pytest -q tests/test_semantics.py -k 'routed_normalization or rms_norm or dense_variant'`.
+Each build passed 15 tests. The controls include folded module drift,
+wrong weight, axis, missing edge and a nondefault epsilon. Ruff and
+Pyright passed.
+
+### T562 acceptance plan
+
+DeepSeek V2, V3 and V3.2 construct the low-rank norms with the
+framework default 1e-6, independent of the decoder epsilon. V3.2
+also uses LayerNorm on the index key. Check these separately with
+equal-sized latent and rotary branches, a distinct decoder epsilon,
+and a query without low-rank projection. Bind the first split output
+to the KV norm and the normalized query to both consumers where
+applicable. Check the incoming cache and current slice independently.

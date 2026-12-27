@@ -3593,6 +3593,58 @@ def _check_rotary_reference(
         raise ValueError(f"{error} angles")
 
 
+def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
+  """Check full decoder norms and the calls retained after layer_structure validation."""
+  cfg, mode = model.config, graph.trace.mode
+  family = cfg.model_type
+  if family not in ("qwen2_moe", "qwen3_moe", "mixtral", "granitemoe", "dots1", "olmoe"):
+    return None
+  eps, hidden = cfg.rms_norm_eps, cfg.hidden_size
+  layers = model.model.layers
+  depth = graph.layer_folding.traced_num_layers
+  if (
+    not depth
+    or len(layers) != cfg.num_hidden_layers
+    or graph.model.model_type != family
+    or graph.model.num_hidden_layers != len(layers)
+    or graph.model.hidden_size != hidden
+    or graph.model.norm_eps != eps
+    or type(eps) not in (float, int)
+    or not 0 < eps < math.inf
+  ):
+    raise ValueError(f"{mode} wrong normalization configuration")
+  widths = {"input_layernorm": hidden, "post_attention_layernorm": hidden}
+  if family in ("qwen3_moe", "dots1", "olmoe"):
+    width = getattr(cfg, "head_dim", None) or hidden // cfg.num_attention_heads
+    for role, heads in (("q", cfg.num_attention_heads), ("k", cfg.num_key_value_heads)):
+      widths[f"self_attn.{role}_norm"] = width * heads if family == "olmoe" else width
+  modules = dict(model.named_modules(remove_duplicate=False))
+  paths = _Paths(graph)
+  sites = {"model.norm": hidden}
+  for i in range(len(layers)):
+    for role, width in widths.items():
+      sites[f"model.layers.{i}.{role}"] = width
+  for site, width in sites.items():
+    norm = modules.get(site)
+    if (
+      not type(norm).__name__.endswith("RMSNorm")
+      or getattr(norm, "variance_epsilon", None) != eps
+      or (weight := getattr(norm, "weight", None)) is None
+      or weight.shape != (width,)
+    ):
+      raise ValueError(f"{mode} wrong normalization module at {site}")
+  calls = {"model.norm": hidden}
+  for i in range(depth):
+    for role, width in widths.items():
+      calls[f"model.layers.{i}.{role}"] = width
+  for site, width in calls.items():
+    try:
+      paths.rms_norm(site, width, eps)
+    except (ValueError, KeyError) as exc:
+      raise ValueError(f"{mode} invalid normalization at {site}") from exc
+  return {"modules": len(sites), "calls": len(calls)}
+
+
 def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
   """Check both modes against the original dense decoder after layer and attention checks."""
   import torch

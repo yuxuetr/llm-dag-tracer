@@ -14916,3 +14916,64 @@ Run `python -m pytest -q tests/test_deepseek_ocr.py tests/test_deepseek_v41.py t
 All 440 local controls passed per build. These are additional
 component checks. Strict coverage stays at 69/75. No downloaded
 weights, executed remote code or changed release locks.
+
+### T559 acceptance plan
+
+Qualify `cd45492` on both T546 installations. Run the offline Python
+suite with the optional generator tests and review warning counts
+against T537. Build and test the native CLIs, standalone Rust
+evidence and reader. Check Rust formatting, Clippy, wasm32, Ruff and
+Pyright. Re-run the T546 commands under fresh roots. Require the
+same 69 public and 32 reference documents per build, unchanged
+failure stages and exclusions, T557 depth totals, 468 cache edits
+and all 288 T538 edits rejected. Compare Python and Rust readers,
+legacy reports, field scores, archive layouts and operator counts
+with T537. Investigate any drift before closing the plan.
+
+### T559 results
+
+Qualified `cd45492` offline on CPython 3.12.9, PyTorch 2.15.0,
+locked Transformers 5.26.0 and local 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Results are per
+installation unless marked standalone.
+
+| Check | Result against [T537](#t537-results) |
+| --- | --- |
+| `python tests/check_warnings.py --with-generation -q -rs` | 2,253 passed, up 88, including 88 optional tests |
+| Reviewed warnings | Same 19 on eight default tests, zero optional warnings |
+| Native reports | All 69 public and 32 reference JSON files identical byte for byte |
+| Paired dense checks | 38 public releases, up from 32 |
+| Field scorecards | Unchanged across 98 components, with 1,219 matches, 440 verified inactive and seven unknown fields |
+| [Archive comparison](#t558-results) | Same 66 pairs, with 62 matches, three index conflicts and one dtype mismatch |
+| Operator census | Same 108 prefill and 71 decode paths including conditional work |
+| Rust CLI with PyO3 | 93 tests passed |
+| Standalone Rust evidence and reader | 27 and two tests passed, respectively |
+
+Python took 703.80 seconds locked and 709.16 seconds from source.
+The 18 `torch.export` assignment warnings and one legacy
+`torch.nn.utils.weight_norm` warning matched the previous tests,
+categories and messages after sorting tensor names. Ruff lint and
+format, Pyright, Rust formatting, wasm32 without default features and
+Clippy passed. Clippy denied warnings on all targets for default,
+CLI and no default features.
+
+Ran the [two batches](#t546-acceptance-plan) in fresh directories
+with `HF_HUB_OFFLINE=1`. Both returned 1 as expected, with 15/19
+and 54/56 strict passes, the same [six blockers](#t558-results) at
+the same stages and the separate gated Llama exclusion. The fresh
+summaries reproduced the [T557 breakdown](#t557-results) including
+rejected and unknown configurations. Of 75 eligible pins, 70 loaded
+their original config and 69 passed structural, operator and meta
+cache checks. All 2,770 original layer labels in those 69 matched.
+Numerical release inference remains unknown for all 75.
+
+The Rust CLI validated the reports. Python and Rust readers agreed
+on the reference and public profiles, legacy v1.0 and v1.1 reports
+and invalid controls. Expert bounds held for 36 public modes and
+the reference case. All 468 cache changes were rejected. Across 56
+pins, all 288 attention changes were rejected, including 232 sign
+and 56 axis changes. Separate probes on fresh captures rejected
+all 2,581 additional edits across KV axes (196), MLA (88), dense
+blocks (90), MoE arithmetic (672), missing MoE edges (1,134),
+hybrid residuals (86) and batch axes (315). These counts describe
+the tested edits only.

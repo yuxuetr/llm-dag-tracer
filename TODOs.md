@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **26/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **27/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3086,9 +3086,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P335 — Preserve additional regression controls
 
-**Progress** — **0/1 engine tasks complete** (T586). **P2**
+**Progress** — **1/1 engine tasks complete** (T586). **P2**
 
-- [ ] **T586** *(TODO)* T585. Turn the 2,581 extra T559 mutation probes into reproducible offline controls.
+- [x] **T586** *(DONE)* T585. Turn the 2,581 extra T559 mutation probes into reproducible offline controls. — Both builds rejected all 2,581 edits, including 86 losses of required evidence. Restored paths passed. [T586](calibration/verification.md#t586-results).
 
 ## P336 — Qualify generative verification depth
 

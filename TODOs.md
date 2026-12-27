@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P337–P343](#p337--replay-residual-mutations) — **1/7 tasks complete** (T588–T594).
+[P337–P343](#p337--replay-residual-mutations) — **2/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
@@ -3107,9 +3107,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P338 — Verify routed attention residuals
 
-**Progress** — **0/1 engine tasks complete** (T589). **P0**
+**Progress** — **1/1 engine tasks complete** (T589). **P0**
 
-- [ ] **T589** *(TODO)* T588. Bind the attention skip, projection and normalization inputs across nine families.
+- [x] **T589** *(DONE)* T588. Bind the attention skip, projection and normalization inputs across nine families. — Both builds rejected all 42 attention edits and passed 16 focused tests. [T589](calibration/verification.md#t589-results).
 
 ## P339 — Verify mixed dense SwiGLU
 

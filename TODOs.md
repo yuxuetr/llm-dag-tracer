@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P352–P357](#p352--verify-selective-scan-numerics) — **4/6 tasks complete** (T603–T608).
+[P352–P357](#p352--verify-selective-scan-numerics) — **5/6 tasks complete** (T603–T608).
 See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
 
 [P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
@@ -3221,9 +3221,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P356 — Verify RWKV numerics
 
-**Progress** — **0/1 engine tasks complete** (T607). **P1**
+**Progress** — **1/1 engine tasks complete** (T607). **P1**
 
-- [ ] **T607** *(TODO)* T606. Compare RWKV reads and five stored planes with explicit history and check batch isolation.
+- [x] **T607** *(DONE)* T606. Compare RWKV reads and five stored planes with explicit history and check batch isolation. — Both builds rejected each plane loss and detected both multi-row conflicts. [T607](calibration/verification.md#t607-results).
 
 ## P357 — Qualify numerical replay
 

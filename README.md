@@ -994,7 +994,12 @@ keeps unsupported, failed and gated inputs visible.
 
 With the [pinned generator configurations](tests/generation_components.py)
 in the local Hub cache, run
-`HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/generation_components.py`.
+`.venv/bin/python tests/check_warnings.py --with-generation -q`
+to include them in the offline suite. The command fails if it collects
+no generator tests. It lists reviewed warnings by test and cause and
+fails on unexpected warnings, including any in the generator suite.
+To check just those configurations, run
+`HF_HUB_OFFLINE=1 .venv/bin/python tests/check_warnings.py -q tests/generation_components.py`.
 The [component checks](calibration/verification.md#t413-results) include
 PixArt-Sigma, Wan 2.1 14B and AudioLDM. The parameter counts cover the
 tested denoisers only.

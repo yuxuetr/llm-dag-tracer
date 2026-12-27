@@ -38,6 +38,11 @@ def test_warning_guard_rejects_additional_copies():
   )
   warning = WarningMessage(message, FutureWarning, "weight_norm.py", 145)
   check = WarningCheck()
+  check.pytest_warning_recorded(
+    WarningMessage(message, FutureWarning, "other.py", 145), "runtest", OOBLECK
+  )
+  assert check.unexpected
+  check = WarningCheck()
   check.pytest_warning_recorded(warning, "runtest", OOBLECK)
   assert not check.unexpected
   check.pytest_warning_recorded(warning, "runtest", OOBLECK)
@@ -67,3 +72,35 @@ def test_warning_guard_exit_status(tmp_path):
   assert "1 passed" in result.stdout
   assert "unreviewed export state" in result.stdout
   assert "Unexpected warning" in result.stderr
+
+
+def test_generation_gate_runs_both_suites_offline(tmp_path):
+  guard = Path(__file__).with_name("check_warnings.py")
+  tests = tmp_path / "tests"
+  tests.mkdir()
+  (tests / "test_default.py").write_text("def test_default():\n  pass\n")
+  optional = tests / "generation_components.py"
+  optional.write_text(
+    "import os, warnings\ndef test_generation():\n  assert os.environ['HF_HUB_OFFLINE'] == '1'\n"
+  )
+
+  def run(*args):
+    return subprocess.run(
+      [sys.executable, str(guard), "-q", *args],
+      cwd=tmp_path,
+      check=False,
+      capture_output=True,
+      text=True,
+    )
+
+  assert "1 passed" in run().stdout
+  result = run("--with-generation")
+  assert result.returncode == 0 and "2 passed" in result.stdout
+  optional.write_text(optional.read_text() + "  warnings.warn('new scheduler warning')\n")
+  result = run("--with-generation")
+  assert result.returncode == 1 and "2 passed" in result.stdout
+  assert "new scheduler warning" in result.stdout
+  assert "tests/generation_components.py::test_generation" in result.stderr
+  optional.rename(tests / "absent.py")
+  missing = run("--with-generation")
+  assert missing.returncode != 0 and "generation_components.py" in missing.stderr

@@ -1,8 +1,10 @@
 """Run pytest and reject unreviewed warnings without changing warning filters."""
 
+import os
 import re
 import sys
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -69,10 +71,33 @@ class WarningCheck:
     self.unexpected = set()
     self.counts = Counter()
 
+  def pytest_addoption(self, parser):
+    parser.addoption(
+      "--with-generation", action="store_true", help="include pinned offline generator tests"
+    )
+
+  def pytest_configure(self, config):
+    if config.getoption("--with-generation"):
+      os.environ["HF_HUB_OFFLINE"] = "1"
+      # Passing both a directory and a file under it can drop the explicit file.
+      config.addinivalue_line("python_files", "generation_components.py")
+
+  def pytest_collection_finish(self, session):
+    if session.config.getoption("--with-generation") and not any(
+      item.path.name == "generation_components.py" for item in session.items
+    ):
+      raise pytest.UsageError("--with-generation collected no tests from generation_components.py")
+
   def pytest_warning_recorded(self, warning_message, when, nodeid):
     category = warning_message.category
-    if when != "runtest" or not reviewed(nodeid, category, str(warning_message.message)):
-      self.unexpected.add(f"{nodeid or when} ({category.__name__})")
+    origin = Path(warning_message.filename).name
+    expected = "weight_norm.py" if category is FutureWarning else "contextlib.py"
+    if (
+      when != "runtest"
+      or origin != expected
+      or not reviewed(nodeid, category, str(warning_message.message))
+    ):
+      self.unexpected.add(f"{nodeid or when} ({category.__name__} in {origin})")
       return
     limit = 1 if category is FutureWarning else ATTRIBUTES[nodeid][0]
     self.counts[nodeid, category] += 1
@@ -83,6 +108,15 @@ class WarningCheck:
 if __name__ == "__main__":
   check = WarningCheck()
   status = pytest.main(sys.argv[1:], plugins=[check])
+  for (test, category), count in sorted(
+    check.counts.items(), key=lambda item: (item[0][0], item[0][1].__name__)
+  ):
+    cause = (
+      "legacy torch.nn.utils.weight_norm"
+      if category is FutureWarning
+      else "torch.export tensor assignment"
+    )
+    print(f"{test} — {cause} × {count}")
   for origin in sorted(check.unexpected):
     print(f"Unexpected warning in {origin}", file=sys.stderr)
   sys.exit(status or int(bool(check.unexpected)))

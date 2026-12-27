@@ -14008,3 +14008,44 @@ paths, not a single model's memory requirement.
 The 327 Softplus and five conditional scatter sites retain the
 [T512 limits](#t512-results). No conditional counts or additional
 matrix work were added to recorded FLOPs.
+
+### T536 design
+
+At `b7f32ad` the default warning gate omits the pinned generator
+suite. Running that file directly through pytest skips the warning
+gate. The T513 review counted 19 default warnings, plus 12 optional
+UniPC warnings before T526. The gate also accepts the same message
+from an unrelated file at an approved test and gives no summary for
+reviewed causes.
+
+Add one opt-in offline run of the default tests and the pinned
+generator file. Keep default CI independent of the local Hub cache.
+Check the reporting file as well as the exact category, message,
+test and frequency cap. Print per-test counts for export assignments
+and legacy weight normalization. Treat an unexpected origin or
+return of the optional warnings as a failure. Check collection,
+exit codes and both environments with no warning filters.
+
+### T536 results
+
+Use `python tests/check_warnings.py --with-generation -q -rs` with
+the pinned local snapshots. Both installations collected 2,088
+default cases plus 77 optional cases. Passing a directory and the
+optional filename together initially collected only the defaults.
+The opt-in flag now enables offline mode and extends pytest's file
+patterns. Removing the file causes a nonzero exit. The normal CI
+command keeps its original scope.
+
+After initial failures, both builds passed four guard tests and a
+targeted replay of the 77 generator cases plus all eight tests with
+reviewed warnings. Ruff and both full Pyright runs passed. There
+were no generator warnings, including on the new Wan flow controls.
+The remaining 19 all came from the eight default cases. The
+[guard](../tests/check_warnings.py) checks the reporting basename
+and prints counts for each test and cause. The 18 tensor assignments
+were reported through `contextlib.py` and the one legacy weight
+normalization warning through `weight_norm.py`. Assignment totals
+were nine in audio, six in calibration, two in Diffusers and one
+in the meta loader. The normalization warning came from the same
+Diffusers test. A wrong reporting file, changed path, additional
+copy or new generator warning failed. No warning was suppressed.

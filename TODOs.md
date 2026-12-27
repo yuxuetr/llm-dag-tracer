@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **27/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3092,9 +3092,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P336 — Qualify generative verification depth
 
-**Progress** — **0/1 engine tasks complete** (T587). **P0**
+**Progress** — **1/1 engine tasks complete** (T587). **P0**
 
-- [ ] **T587** *(TODO)* T586. Compare Python, Rust, WASM, protocol readers and both Transformers installations against T559.
+- [x] **T587** *(DONE)* T586. Compare Python, Rust, WASM, protocol readers and both Transformers installations against T559. — Both builds passed 2,387 Python and 93 Rust tests. All 101 native reports matched T559, with the same 19 warnings and 69/75 strict passes. [T587](calibration/verification.md#t587-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

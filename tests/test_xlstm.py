@@ -421,6 +421,71 @@ def test_native_folding_labels(native):
   assert classify_param_bucket("backbone.blocks.0.ffn.proj_up.weight") == "dense_ffn"
 
 
+def test_native_cache_needs_independently_writable_state(native):
+  cache = xLSTMCache(native.model.config, 2, dtype=torch.float32, device="meta")
+  states: dict = cache.rnn_state
+  saved = states[31]
+  for port, tensor in enumerate(saved):
+    for axis, size in enumerate(tensor.shape):
+      if size == 1:
+        continue
+      shape = list(tensor.shape)
+      shape[axis] = 1
+      broadcast = tensor.new_empty(shape).expand_as(tensor)
+      states[31] = (*saved[:port], broadcast, *saved[port + 1 :])
+      with pytest.raises(ValueError, match=rf"state 31\.{('C', 'n', 'm')[port]}"):
+        native.state_bytes(cache, 2)
+    # A contiguous slice may also understate the backing allocation.
+    extra = tensor.new_empty((3, *tensor.shape[1:]))[:2]
+    states[31] = (*saved[:port], extra, *saved[port + 1 :])
+    with pytest.raises(ValueError, match="state 31"):
+      native.state_bytes(cache, 2)
+  states[31] = saved
+  assert native.state_bytes(cache, 2) == 268_961_792
+
+
+@torch.no_grad()
+def test_native_blocks_resume_and_copy_their_own_states(native):
+  from torch.utils._python_dispatch import TorchDispatchMode
+
+  cache = xLSTMCache(native.model.config, 2, dtype=torch.float32, device="meta")
+  cache.seqlen_offset = torch.zeros(1, dtype=torch.long)
+  owners = {t: (i, j) for i, group in cache.rnn_state.items() for j, t in enumerate(group)}
+  pending = {}
+  writes = []
+
+  class StateWrites(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      if func == torch.ops.aten.copy_.default and args[0] in owners:
+        owner = owners[args[0]]
+        assert args[1] is pending.pop(owner)
+        writes.append(owner)
+      return func(*args, **(kwargs or {}))
+
+  def observe(module, args, kwargs, result):
+    layer = layers[module]
+    for j, (key, state) in enumerate(
+      zip(("c_initial", "n_initial", "m_initial"), result[1], strict=True)
+    ):
+      owner = (layer, j)
+      assert owners[kwargs[key]] == owner and owner not in pending
+      pending[owner] = state
+
+  layers = {b.mlstm_layer.mlstm_backend: i for i, b in enumerate(native.model.backbone.blocks)}
+  assert len(layers) == 32 and len(owners) == 96
+  for backend in layers:
+    backend.register_forward_hook(observe, with_kwargs=True)
+  with StateWrites():
+    for length, end in ((63, 63), (1, 64), (65, 129)):
+      tokens = torch.empty(2, length, dtype=torch.long, device="meta")
+      out = native.model(tokens, cache=cache, use_cache=True)
+      assert out.cache is cache and cache.seqlen_offset.item() == end
+      assert writes == list(owners.values()) and not pending
+      assert native.state_bytes(cache, 2) == 268_961_792
+      writes.clear()
+  assert native.report["requested_backend_verified"] is False
+
+
 def test_full_states_and_geometry(native):
   for batch in (1, 2):
     ids = torch.zeros(batch, 8, device="meta", dtype=torch.long)

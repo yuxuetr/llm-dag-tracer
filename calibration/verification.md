@@ -13712,3 +13712,47 @@ T500 summary, Model Evidence file and four graphs byte for byte.
 The cache still totals 32,256 bytes per token.
 
 Both builds passed 102 OpenELM tests, Ruff and full Pyright.
+
+### T530 design
+
+The T529 hosts are Darwin arm64 without CUDA, Triton or
+`mlstm_kernels`. Both Transformers builds reject the three requested
+kernel names individually. The [original state contract](#t364-results)
+remains reviewable, including the in-place writes in NX-AI's
+`xLSTMLargeBlockStack.forward`. The native cache is a separate control.
+
+At `c66f7a7`, replace just one axis at block 31 by an expanded singleton.
+All nine nontrivial C, n and m axes at batch two still report 268,961,792
+bytes. The largest replacement uses only 16,384 bytes to represent an
+8,388,608-byte C state. An in-place update cannot store independent
+values there. Check the compact FP32 native allocation, then observe
+every block's input and each in-place write at 63 + 1 + 65 tokens.
+Use a CPU position counter with meta projections. Keep pinned Triton
+and native execution status separate and retain the numerical CPU
+controls.
+
+### T530 results
+
+Rechecked both NX-AI sources and the [ten pinned references](#t364-results).
+The [original revision and config digest](#t364-results) matched.
+Neither installation accepted the requested chunk, sequence or step
+selector. CUDA was unavailable and no Triton or `mlstm_kernels`
+installation was present. No requested kernel executed. Retest on a
+CUDA installation with the pinned NX-AI implementation and all three
+selectors available. The report retains `requested_backend_verified=false`.
+
+Both native builds failed the new allocation test before the change.
+All nine broadcasts and three oversized backing allocations now fail.
+The native FP32 cache allocates 134,480,896 bytes per sequence and
+stores the position separately. At batch two all 96 original state
+objects persisted across 63 + 1 + 65 tokens. Backend hooks checked
+each input owner. A Torch dispatch observer matched each of 288
+in-place writes with the exact state returned by its backend. Giving
+block 31 the same-shaped block-zero C, n or m result instead failed
+at the copy in each case. The CPU counter advanced to 63, 64 and 129.
+These are meta storage and transfer checks. Numerical comparisons
+remain the separate [native and padded CPU controls](#t501-results).
+
+Both builds passed 57 xLSTM tests, Ruff and full Pyright. Native
+examples reproduced the T501 summary, Model Evidence and prefill
+graph. The decode graphs differed only in source line numbers.

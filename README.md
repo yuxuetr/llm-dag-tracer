@@ -677,7 +677,10 @@ including an emulation of NX-AI's padding rules.
 The two graphs and `model.evidence.json`
 identify the local native control. Its 32 recurrent blocks require
 134,480,896 fixed state bytes per sequence with no token-growing KV
-storage. The [native graph checks](calibration/verification.md#t462-results)
+storage. The [state check](calibration/verification.md#t530-results)
+requires a separate compact FP32 allocation per native C, n and m
+tensor. It rejects broadcast views and slices of larger allocations.
+The [native graph checks](calibration/verification.md#t462-results)
 verify each gate, state update, normalized readout and cache write for
 an eight-token prompt and one decoded token after 13 prior tokens.
 The original Triton backend remains unverified.

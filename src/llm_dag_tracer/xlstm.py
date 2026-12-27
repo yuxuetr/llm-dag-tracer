@@ -415,7 +415,7 @@ class NativeControl:
     )
 
   def state_bytes(self, cache, batch: int) -> int:
-    """Measure C, n and m for every block. The position counter is separate."""
+    """Measure the native cache's compact C, n and m allocations, excluding the counter."""
     states = getattr(cache, "rnn_state", None)
     expected = set(range(self.model.config.num_blocks))
     if not isinstance(states, dict) or type(batch) is not int or batch < 1:
@@ -432,9 +432,15 @@ class NativeControl:
           not isinstance(t, torch.Tensor)
           or t.shape != (batch, *shape)
           or t.dtype != torch.float32
+          # In-place updates need a writable slot per element. nbytes alone
+          # counts broadcasts repeatedly and omits unused storage in slices.
+          or not t.is_contiguous()
+          or t.untyped_storage().nbytes() != t.nbytes
           or t.untyped_storage() in seen
         ):
-          raise ValueError(f"state {layer}.{name} requires independent FP32 {(batch, *shape)}")
+          raise ValueError(
+            f"state {layer}.{name} requires independent compact FP32 {(batch, *shape)}"
+          )
         seen.add(t.untyped_storage())
         total += t.nbytes
     return total

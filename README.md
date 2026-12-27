@@ -589,7 +589,12 @@ allowing direct shape checks.
 layers and one separately stored multi-token predictor. Its
 `archive.inventory.mtp` records 1,553 tensors outside the decoder's
 unique and active counts. The full archive includes their 3,300,942,848
-bytes. No predictor execution was measured.
+bytes. The offline [predictor check](calibration/verification.md#t571-results)
+records the framework config blocker, any diagnostic overrides, additional
+parameters, meta logits and draft cache under `predictor`. DeepSeek V3 and
+R1 run with their original configs. Qwen3 Next and DeepSeek V3.2 need
+explicit predictor schedules on a copy. All four leave `accepted_tokens`
+unknown. Only the synthetic CPU control observes numerical acceptance.
 The three [DeepSeek FP8 releases](calibration/verification.md#t429-results)
 have `archive_conflict`. Their full decoder shapes and counts agree with
 the headers. Their declared index byte totals exceed the sum of all

@@ -411,6 +411,7 @@ def check_mtp_steps(model, ids, budget: int) -> dict:
   head_outputs = []
   layers = []
   target = None
+  retained_hidden = []
 
   def layer(module, args, out):
     layers.append(module)
@@ -419,6 +420,11 @@ def check_mtp_steps(model, ids, budget: int) -> dict:
     nonlocal proposed
     proposed, scores, _ = out
     n = kw["input_ids"].size(1)
+    hidden = torch.cat(retained_hidden, dim=1)
+    if hidden.size(1) != prefix.size(1) - 1 or not torch.equal(
+      kw["last_hidden_states"], hidden[:, -n:]
+    ):
+      raise ValueError("MTP hidden history")
     if (
       layers != list(mtp.layers)
       or len(head_outputs) != depth
@@ -496,6 +502,8 @@ def check_mtp_steps(model, ids, budget: int) -> dict:
         raise ValueError("MTP accepted prefix")
       if target.cache.get_seq_length() != end - 1:
         raise ValueError("MTP cache after rejection")
+      start = prefix.size(1) - 1 if report["accepted"] else 0
+      retained_hidden.append(target.hidden_states[-1][:, : end - 1 - start].clone())
       report["accepted"].append(accepted)
       report["retained"].append(target.cache.get_seq_length())
       prefix = new_ids

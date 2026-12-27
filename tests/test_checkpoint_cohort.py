@@ -2,6 +2,97 @@
 
 import pytest
 from generative_cohort import load_pins
+from test_sharded_headers import DEEPSEEK_FP8, NEXT
+
+
+@pytest.mark.parametrize("repo", [*DEEPSEEK_FP8, NEXT])
+def test_released_mtp_scope(tmp_path, repo):
+  import json
+
+  from checkpoint_cohort import check_released_mtp
+  from test_sharded_headers import full_inventory, unpack_pair
+
+  from llm_dag_tracer import verify
+  from llm_dag_tracer.repo_probe import read_indexed_safetensors
+
+  raw, index, lock = unpack_pair(tmp_path, repo)
+  model, _ = full_inventory(index, repo)
+  cfg = json.loads(raw)
+  tensors = read_indexed_safetensors(
+    index,
+    index_sha256=lock["header"]["sha256"],
+    shard_digests={k: v["sha256"] for k, v in lock["header"]["shards"].items()},
+  ).tensors
+  if repo == NEXT:
+    mtp = verify._qwen3_next_mtp(
+      cfg, {k: (v.shape, v.dtype) for k, v in tensors.items() if k.startswith("mtp.")}
+    )
+  else:
+    from llm_dag_tracer.deepseek_fp8 import verify_storage
+
+    mtp = verify_storage(cfg, tensors)["mtp"]
+  assert mtp
+  overrides = {}
+  if repo == NEXT:
+    overrides = {"num_mtp_layers": 1, "mtp_layer_types": ["full_attention"]}
+  elif repo == DEEPSEEK_FP8[-1]:
+    overrides = {
+      "num_mtp_layers": 1,
+      "mtp_layer_types": ["indexed_attention"],
+      "mtp_mlp_layer_types": ["sparse"],
+    }
+  before = model.config.to_dict()
+  result = check_released_mtp(model, tensors, mtp)
+  assert result == {
+    "stored_tensors": mtp["tensors"],
+    "config_blocker": "num_mtp_layers" if overrides else None,
+    "overrides": overrides,
+    "additional_parameters": {
+      "deepseek_v3": 11_610_067_968,
+      "deepseek_v32": 11_624_027_392,
+      "qwen3_next": 1_650_471_424,
+    }[cfg["model_type"]],
+    "meta_logits": [1, 1, cfg["vocab_size"]],
+    "draft_cache_length": 8,
+    "accepted_tokens": None,
+  }
+  assert model.config.to_dict() == before
+  key = "mtp.fc.weight" if repo == NEXT else "model.layers.61.eh_proj.weight"
+  with pytest.raises(ValueError, match="MTP storage"):
+    check_released_mtp(model, tensors.keys() - {key}, mtp)
+  with pytest.raises(ValueError, match="MTP parameters"):
+    check_released_mtp(model, tensors, dict(mtp, elements=mtp["elements"] + 1))
+  model.config.num_mtp_layers = 2
+  with pytest.raises(ValueError, match="MTP depth"):
+    check_released_mtp(model, tensors, mtp)
+
+
+@pytest.mark.parametrize("change", ["head", "block", "parameters", "calls"])
+def test_released_mtp_requires_live_shared_path(tmp_path, change, monkeypatch):
+  from copy import deepcopy
+
+  from checkpoint_cohort import check_released_mtp
+  from test_sharded_headers import full_inventory, unpack_pair
+  from transformers.modeling_layers import MtpModel
+
+  _, index, _ = unpack_pair(tmp_path, DEEPSEEK_FP8[0])
+  model, tensors = full_inventory(index, DEEPSEEK_FP8[0])
+  init = MtpModel.__init__
+
+  def altered(self, *args, **kwargs):
+    init(self, *args, **kwargs)
+    if change == "head":
+      self.shared_head = deepcopy(self.shared_head)
+    elif change == "block":
+      self.layers[0].mtp_block = model.model.layers[0]
+    elif change == "parameters":
+      self.layers[0].mtp_block.mlp = args[0].model.layers[-1].mlp
+    else:
+      self.layers[0].forward = lambda embeddings, hidden, **kw: hidden
+
+  monkeypatch.setattr(MtpModel, "__init__", altered)
+  with pytest.raises(ValueError, match=f"MTP {change}"):
+    check_released_mtp(model, tensors, {"tensors": 1564, "elements": 13_463_426_048})
 
 
 @pytest.fixture

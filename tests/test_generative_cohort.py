@@ -3925,7 +3925,7 @@ def test_mtp_steps(mtp_control, budget):
   assert result["tokens"] == list(range(2, 2 + budget))
 
 
-@pytest.mark.parametrize("change", ["head", "missing", "proposal", "target", "cache"])
+@pytest.mark.parametrize("change", ["head", "missing", "proposal", "target", "cache", "hidden"])
 def test_mtp_rejects_wrong_handoff(mtp_control, change, monkeypatch):
   from copy import deepcopy
   from typing import Any
@@ -3934,13 +3934,22 @@ def test_mtp_rejects_wrong_handoff(mtp_control, change, monkeypatch):
   from transformers.generation.candidate_generator import MTPCandidateGenerator
   from transformers.modeling_layers import MtpModel
 
-  if change in ("head", "missing"):
+  if change in ("head", "missing", "hidden"):
     load = MtpModel.from_pretrained
 
     def altered(*a, **kw):
       model = load(*a, **kw)
       if change == "head":
         model.shared_head = deepcopy(model.shared_head)
+      elif change == "hidden":
+        # Only corrupt the old positions replayed after the first rejected draft.
+        def corrupt(_, args, kwargs):
+          if kwargs["position_ids"][0, -1] == 9:
+            hidden = kwargs["last_hidden_states"].clone()
+            hidden[:, 0].zero_()
+            kwargs["last_hidden_states"] = hidden
+
+        model.register_forward_pre_hook(corrupt, with_kwargs=True)
       else:
         del model.layers[-1]
       return model

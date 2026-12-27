@@ -305,6 +305,99 @@ def reconcile_layout(
   return converted
 
 
+def check_released_mtp(model, names, stored: dict) -> dict:
+  """Compare one reconciled predictor with an independent, zero-weight draft."""
+  from contextlib import ExitStack
+  from copy import deepcopy
+  from typing import Any
+
+  import torch
+  from transformers.cache_utils import MtpCache
+  from transformers.modeling_layers import MtpModel
+
+  model = deepcopy(model).eval()
+  cfg = model.config
+  qwen = cfg.model_type == "qwen3_next"
+  prefix = "mtp." if qwen else f"model.layers.{cfg.num_hidden_layers}."
+  selected = MtpModel.get_mtp_weights_regex(model)
+  keys = {k for k in names if k.startswith(prefix)}
+  if len(keys) != stored["tensors"] or keys != {k for k in names if selected.search(k)}:
+    raise ValueError("MTP storage does not match the framework selection")
+  overrides = {}
+  depth = getattr(cfg, "num_mtp_layers", None)
+  if depth is None and cfg.model_type in ("qwen3_next", "deepseek_v32"):
+    try:
+      cfg.get_mtp_config()
+    except ValueError as exc:
+      if "num_mtp_layers" not in str(exc):
+        raise
+    else:
+      raise ValueError("expected MTP depth rejection")
+    overrides = {"num_mtp_layers": 1, "mtp_layer_types": ["full_attention"]}
+    if not qwen:
+      overrides.update(mtp_layer_types=["indexed_attention"], mtp_mlp_layer_types=["sparse"])
+    for name, value in overrides.items():
+      if getattr(cfg, name, None) is not None:
+        raise ValueError(f"conflicting MTP config {name}")
+      setattr(cfg, name, value)
+  if type(getattr(cfg, "num_mtp_layers", None)) is not int or cfg.num_mtp_layers != 1:
+    raise ValueError("MTP depth must match one stored layer")
+
+  with torch.no_grad(), torch.device("meta"):
+    mtp: Any = MtpModel(model, 1).eval()
+    if mtp.shared_head is not model.lm_head or mtp.embed_tokens is not model.get_input_embeddings():
+      raise ValueError("MTP head or embeddings are independent")
+    layer = mtp.layers[0]
+    # Qwen's first linear layer tracks time as a scalar that has no value on meta.
+    owner = cfg.layer_types.index("full_attention") if qwen else cfg.num_hidden_layers - 1
+    reference = model.model.layers[owner]
+
+    def shapes(module):
+      return {key: t.shape for key, t in module.state_dict().items()}
+
+    if shapes(layer.mtp_block) != shapes(reference):
+      raise ValueError("MTP block differs from the stored routed layer")
+    additional = sum(p.numel() for p in set(mtp.layers.parameters()) - set(model.parameters()))
+    copies = 0 if qwen else 2 * cfg.vocab_size * cfg.hidden_size
+    if additional + copies != stored["elements"]:
+      raise ValueError("MTP parameters disagree with stored tables")
+    mtp.layers.to(dtype=cfg.dtype)
+    ids = torch.ones(1, 8, dtype=torch.long)
+    target = model(input_ids=ids, output_hidden_states=True, use_cache=True)
+    next_id = target.logits[:, -1].argmax(-1, keepdim=True)
+    cache = MtpCache(config=mtp.config)
+    calls = []
+    expected = [mtp.embed_tokens, layer.eh_proj, layer.mtp_block, layer.post_norm, model.lm_head]
+    with ExitStack() as hooks:
+      for module in expected:
+        hooks.enter_context(module.register_forward_hook(lambda m, a, out: calls.append(m)))
+      draft, scores, _ = mtp(
+        input_ids=torch.cat([ids[:, 1:], next_id], dim=1),
+        last_hidden_states=target.hidden_states[-1],
+        attention_mask=None,
+        position_ids=torch.arange(1, ids.size(1) + 1)[None],
+        mtp_cache=cache,
+      )
+    if (
+      calls != expected
+      or draft.shape != (1, 1)
+      or scores.shape != (1, 1, cfg.vocab_size)
+      or not scores.is_meta
+      or cache.get_seq_length() != ids.size(1)
+      or target.cache.get_seq_length(owner) != ids.size(1)
+    ):
+      raise ValueError("MTP calls, logits or cache")
+    return {
+      "stored_tensors": len(keys),
+      "config_blocker": "num_mtp_layers" if overrides else None,
+      "overrides": overrides,
+      "additional_parameters": additional,
+      "meta_logits": list(scores.shape),
+      "draft_cache_length": cache.get_seq_length(),
+      "accepted_tokens": None,
+    }
+
+
 def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = None) -> dict:
   import torch
   import transformers
@@ -424,6 +517,8 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
       report["replayed_modes"] = sorted(g.trace.mode for g in graphs)
       if first:
         report["converted"] = first
+    if "mtp" in inventory:
+      report["predictor"] = check_released_mtp(model, tensors, inventory["mtp"])
     return report
 
 

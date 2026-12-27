@@ -15374,3 +15374,69 @@ original and twelve expansion reports byte for byte. All 60 cache
 edits failed. Removing the [T568](#t568-results) expert bounds from
 the comparison left all 15 verification rows identical to T566.
 These public traces use a cache length of 13.
+
+### T571 acceptance plan
+
+At T570 the archived replay verifies predictor storage but never
+calls a predictor for these four releases. Both installed
+`MtpModel.get_mtp_weights_regex` implementations select all predictor
+keys. However `get_mtp_config()` rejects DeepSeek V3.2 and Qwen3 Next
+because the effective config lacks `num_mtp_layers`. V3.2 declares
+`num_nextn_predict_layers` without the V3 alias. Qwen omits the depth.
+A one-layer override alone still lacks the attention schedule.
+
+In the offline checkpoint replay, bind the framework's selected keys
+to the separately reconciled archive. Compare the actual predictor block
+with the corresponding full decoder block, exclude the two duplicate
+DeepSeek tables from its additional parameter count and check shared
+objects. Use the original V3 and R1 configs. For the two blocked
+configs, retain the original rejection and show the exact overrides
+on a private copy as a separate diagnostic. Run the official target,
+shift its input by one and check the predictor, shared head, cache
+and logits on meta. Leave release acceptance unknown. Reject a missing
+tensor, incorrect depth, substituted block or head and missing calls.
+
+Separately perturb the hidden states entering the T556 CPU predictor.
+Its basis-vector projections ignore the hidden half, so the same greedy
+tokens can conceal a broken handoff. Compare the live inputs with the
+retained target outputs, including replay after rejection. Keep the
+two framework budget behaviors and four archived statuses unchanged.
+
+### T571 results
+
+Run the [archive replay](../README.md#checkpoint-shape-and-sharing-evidence)
+or `python -m pytest -q tests/test_generative_cohort.py tests/test_checkpoint_cohort.py tests/test_sharded_headers.py tests/test_verify.py -k 'mtp or fp8_release or qwen3_next or cache_step or archive_must_match'`.
+Both T566 builds passed 45 tests plus Ruff and Pyright. For each of
+the four releases a fresh offline paired export reconciled with both
+T566 graph modes and the pinned headers on each build.
+
+| Release | Selected tensors | Additional parameters | Meta call |
+| --- | ---: | ---: | --- |
+| DeepSeek V3 | 1,564 | 11,610,067,968 | Original config |
+| DeepSeek R1 | 1,564 | 11,610,067,968 | Original config |
+| DeepSeek V3.2 | 1,571 | 11,624,027,392 | Diagnostic, indexed attention and sparse MLP |
+| Qwen3 Next 80B A3B Instruct | 1,553 | 1,650,471,424 | Diagnostic, full attention |
+
+The last two require `num_mtp_layers=1` and `mtp_layer_types`
+on a copy. V3.2 also requires `mtp_mlp_layer_types`. Both unmodified
+configs failed at the missing effective depth. The MTP layer and
+target share the actual input and output modules. Each DeepSeek
+header has two extra tables of 129,280 × 7,168 elements. Their
+numerical equality remains unknown. Counting a decoder MLP again
+when it was substituted into the predictor at the same shape
+initially passed. The parameter comparison now excludes all shared
+objects. Incorrect storage, depth, block, head and missing calls
+also failed.
+
+One full eight-token target prefill supplies the last hidden states
+and shifted IDs to the BF16 meta predictor. Each produces a single
+draft score row with 129,280 or 151,936 columns. The target and
+draft caches both retain eight positions. Qwen's target length
+comes from a full attention layer. This establishes a shape path
+without loading FP8 weights or validating values. Three index size
+conflicts remain. No release has an observed acceptance count.
+
+In [T556](#t556-results), clearing only the first hidden row replayed
+after rejection previously passed on both builds. The CPU control
+now checks the retained target history at each draft. All four
+original budget outcomes are unchanged.

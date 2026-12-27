@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P337–P343](#p337--replay-residual-mutations) — **6/7 tasks complete** (T588–T594).
+[P337–P343](#p337--replay-residual-mutations) — **7/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
@@ -3137,9 +3137,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P343 — Qualify residual verification
 
-**Progress** — **0/1 engine tasks complete** (T594). **P0**
+**Progress** — **1/1 engine tasks complete** (T594). **P0**
 
-- [ ] **T594** *(TODO)* T593. Compare both installations with T587 and require every T588 edit to fail for the intended reason.
+- [x] **T594** *(DONE)* T593. Compare both installations with T587 and require every T588 edit to fail for the intended reason. — Both builds rejected all 113 edits and retained 69/75 strict passes. RWKV decode failed at batch sizes two and three. [T594](calibration/verification.md#t594-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

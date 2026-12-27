@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **1/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **2/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2801,9 +2801,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P288 — Verify projection layouts
 
-**Progress** — **0/1 engine tasks complete** (T539). **P0**
+**Progress** — **1/1 engine tasks complete** (T539). **P0**
 
-- [ ] **T539** *(TODO)* T538. Check Q, K and V head views and token/head transposes from separate, packed and grouped projections on the live SDPA branches.
+- [x] **T539** *(DONE)* T538. Check Q, K and V head views and token/head transposes from separate, packed and grouped projections on the live SDPA branches. — Rejected all 55 input transposes on both builds. All 138 original graphs retained their classifications. [T539](calibration/verification.md#t539-results).
 
 ## P289 — Verify KV expansion
 

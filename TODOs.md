@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **3/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **4/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2948,9 +2948,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P312 — Verify recurrent normalization
 
-**Progress** — **0/1 engine tasks complete** (T563). **P0**
+**Progress** — **1/1 engine tasks complete** (T563). **P0**
 
-- [ ] **T563** *(TODO)* T562. Cover Mamba, RWKV, Zamba, LFM2, Bamba and mixed stacks, including repeated and gated sites.
+- [x] **T563** *(DONE)* T562. Cover Mamba, RWKV, Zamba, LFM2, Bamba and mixed stacks, including repeated and gated sites. — Both builds rejected 62 final and 526 internal epsilon edits on 31 non-dense pairs. [T563](calibration/verification.md#t563-results).
 
 ## P313 — Verify normalization arithmetic
 

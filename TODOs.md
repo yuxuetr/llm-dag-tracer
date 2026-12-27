@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **1/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **2/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2936,9 +2936,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P310 — Verify routed normalization
 
-**Progress** — **0/1 engine tasks complete** (T561). **P0**
+**Progress** — **1/1 engine tasks complete** (T561). **P0**
 
-- [ ] **T561** *(TODO)* T560. Bind Qwen MoE, Mixtral, Dots, Granite and OLMoE block, attention and final norms to official modules.
+- [x] **T561** *(DONE)* T560. Bind Qwen MoE, Mixtral, Dots, Granite and OLMoE block, attention and final norms to official modules. — Both builds verified ten pairs and rejected 20 final and 72 internal edits. [T561](calibration/verification.md#t561-results).
 
 ## P311 — Verify MLA normalization
 

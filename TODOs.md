@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **14/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **15/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2879,9 +2879,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P301 — Verify long state continuity
 
-**Progress** — **0/1 engine tasks complete** (T552). **P1**
+**Progress** — **1/1 engine tasks complete** (T552). **P1**
 
-- [ ] **T552** *(TODO)* T551. Compare chunked and incremental updates across sliding, mixed and persistent state boundaries.
+- [x] **T552** *(DONE)* T551. Compare chunked and incremental updates across sliding, mixed and persistent state boundaries. — Both builds passed 86 prefix comparisons and 60 wrapper steps through length 133 and rejected three invalid continuations. [T552](calibration/verification.md#t552-results).
 
 ## P302 — Verify visual token placement
 

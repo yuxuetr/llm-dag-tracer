@@ -2225,7 +2225,7 @@ class _Paths:
           n for n in local if n.op == "aten.copy_.default" and source(n) in selects
         )
         reads.append(self.unique(n for n in selects if n != source(write)))
-        values.append(source(write, 1))
+        values.append(self.binary(write, "copy_.default")[1])
 
       for plane, role, norm in ((0, "feed_forward", "ln2"), (1, "attention", "ln1")):
         hidden = self.by_weight[base + norm + ".weight"]
@@ -2238,79 +2238,42 @@ class _Paths:
           return False
         for name in ("key", "receptance") if plane == 0 else ("key", "receptance", "value"):
           mix = source(self.by_weight[base + role + "." + name + ".weight"])
+          current, previous = self.binary(mix, "add.Tensor")
+          shifted, complement = self.binary(previous, "mul.Tensor")
+          weight = base + role + ".time_mix_" + name
           if (
-            mix.op != "aten.add.Tensor"
-            or source(source(mix)) != hidden
-            or source(source(mix, 1)) != reads[plane]
+            current.op != "aten.mul.Tensor"
+            or current.attrs
+            or len(current.inputs) != 2
+            or source(current) is not hidden
+            or shifted is not reads[plane]
+            or complement.op != "aten.rsub.Scalar"
+            or complement.attrs != {"arg_1": "1"}
+            or complement.inputs != current.inputs[1:]
+            or self.by_weight[weight] not in (current, complement)
           ):
             return False
 
-      # The current output uses time_first. Only the next state uses time_decay.
-      key = self.by_weight[base + "attention.key.weight"]
-      value = self.by_weight[base + "attention.value.weight"]
-      decay = self.by_weight[base + "attention.time_decay"]
-      first = self.by_weight[base + "attention.time_first"]
+      prefix = base + "attention."
+      key = self.by_weight[prefix + "key.weight"]
       buffer = self.unique(
         n for n in local if n.op == "aten.zeros_like.default" and source(n) == key
       )
       write = self.unique(
         n for n in local if n.op == "aten.copy_.default" and source(source(n)) == buffer
       )
-      ratio = source(source(write, 1))
-      if ratio.op != "aten.div.Tensor" or buffer.id not in self.logits_path:
+      slot, cast = self.binary(write, "copy_.default")
+      if self.unary(slot, "select.int", 1, 0) is not buffer or buffer.id not in self.logits_path:
         return False
-      if values[4].op != "aten.maximum.default":
-        return False
-      current = source(values[4], 1)
-      if source(source(current)) != key or decay.op != "aten.exp.default":
-        return False
-      for numerator, denominator, maximum in (
-        (source(ratio), source(ratio, 1), None),
-        tuple(values[2:]),
-      ):
-        if numerator.op != "aten.add.Tensor" or denominator.op != "aten.add.Tensor":
-          return False
-        old, new = source(numerator), source(numerator, 1)
-        weight, increment = source(old), source(new)
-        if (
-          old.op != "aten.mul.Tensor"
-          or new.op != "aten.mul.Tensor"
-          or weight.op != "aten.exp.default"
-          or increment.op != "aten.exp.default"
-          or source(denominator).op != "aten.mul.Tensor"
-          or source(weight).op != "aten.sub.Tensor"
-          or source(increment).op != "aten.sub.Tensor"
-          or source(old, 1) != reads[2]
-          or source(source(new, 1)) != value
-          or self.parents(source(denominator)) != [weight, reads[3]]
-          or source(denominator, 1) != increment
-        ):
-          return False
-        peak = source(source(weight), 1)
-        if peak.op != "aten.maximum.default" or source(source(increment), 1) != peak:
-          return False
-        for left, right in (
-          (source(peak), source(peak, 1)),
-          (source(source(weight)), source(source(increment))),
-        ):
-          if maximum is None:
-            if (
-              left != reads[4]
-              or right.op != "aten.add.Tensor"
-              or source(right) != current
-              or right.inputs[1].weight_id != first.inputs[1].weight_id
-            ):
-              return False
-          elif (
-            peak != maximum
-            or right != current
-            or left.op != "aten.add.Tensor"
-            or source(left) != reads[4]
-            or source(left, 1).op != "aten.neg.default"
-            or source(source(left, 1)) != decay
-          ):
-            return False
-      return True
+      ratio = self.unary(cast, "to.dtype", self.model.dtype)
+      # Both the read and the update must start from the same three cache planes.
+      history = tuple(reads[2:])
+      return (
+        self.rwkv_history(prefix, 0, *self.binary(ratio, "div.Tensor")) == history
+        and self.rwkv_history(prefix, 0, values[2], values[3], values[4]) == history
+      )
+    except ValueError:
+      return False
     except (KeyError, IndexError):
       return None
 

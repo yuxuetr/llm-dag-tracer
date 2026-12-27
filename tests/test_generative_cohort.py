@@ -2558,6 +2558,38 @@ def test_rwkv_residuals(mode, rescale):
   assert verify.recurrent_geometry(model, graph) == expected
 
 
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_rwkv_decode_arithmetic(dtype):
+  import torch
+  from test_semantics import parent, reject_rewire
+  from transformers import AutoModelForCausalLM, RwkvConfig
+
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = RwkvConfig(
+    hidden_size=32, num_hidden_layers=2, intermediate_size=64, vocab_size=64, dtype=dtype
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  local = [n for n in graph.nodes if n.namespace == "rwkv/blocks.1/attention"]
+  nodes = [
+    n for n in local if n.op in ("aten.add.Tensor", "aten.sub.Tensor") and len(n.inputs) == 2
+  ]
+  assert len(nodes) == 15
+  check_recurrent_arithmetic(model, graph, nodes[3:], "rwkv_state")
+  key = "rwkv_state"
+  reject_rewire(graph, key, nodes[0], 1, parent(graph, nodes[1], 1))
+  for name in ("aten.exp.default", "aten.maximum.default", "aten.rsub.Scalar"):
+    node = next(n for n in local if n.op == name)
+    saved = node.attrs
+    node.attrs = {"arg_1": "0"}
+    assert check_paths(graph)[key] == "mismatch"
+    node.attrs = saved
+  assert check_paths(graph)[key] == "match"
+
+
 @pytest.mark.parametrize("rescale", [0, 2])
 def test_rwkv_state_paths(rescale):
   import torch

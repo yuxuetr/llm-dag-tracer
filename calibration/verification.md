@@ -5403,6 +5403,16 @@ tests, including one-element transfers, all nine omissions and a changed
 tie flag on dense, MoE and alternating convolution/attention controls.
 Ruff and Pyright passed.
 
+### T601 results
+
+The original decode accepted a zero time bonus coefficient.
+The stable read and the stored update now independently recover
+the same incoming cache planes. Check each shifted term against
+its own complement and check the destination of the ratio write.
+Both builds passed 15 focused tests with FP32 and BF16 controls,
+rejected all 60 decode edits and retained the 61 prefill rejections.
+Both explicit unit spellings passed. Ruff and Pyright passed.
+
 ### T600 results
 
 The original second-token substitution escaped both installations.

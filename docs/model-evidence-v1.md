@@ -1428,7 +1428,7 @@ before multiplication. These checks cover the observed
 representative blocks. They cannot prove numerical equality of full
 outputs or execution of every folded layer. Fused operators can hide these paths.
 
-For 32 dense releases the public batch runs
+For 38 dense releases the public batch runs
 `verify.dense_decoder_paths(model, [prefill, decode])` after layer and
 attention verification. The [22 Llama, Qwen2, Qwen3 and Mistral releases](../calibration/verification.md#t516-results)
 require all three dense checks described above. For the
@@ -1441,12 +1441,28 @@ Phi feeds attention and the MLP in parallel from one normalized input.
 StarCoder2 uses a second LayerNorm after the attention residual.
 Both GELU families require inference dropout and ordered LayerNorm
 weight and bias inputs. The Phi check covers the pinned architecture
-with Q/K LayerNorm disabled.
+with Q/K LayerNorm disabled. The [remaining six releases](../calibration/verification.md#t548-results)
+cover SmolLM3, Falcon, Nemotron and Phi3.
 
 The batch compares epsilon with the full module inventory and tests
 each activation on a small fixed CPU input. Its local summary counts
 normalization sites and gated or GELU layers separately from the
 number of traced operator instances. The v1 document is unchanged.
+
+For the other 31 releases, run `verify.normalization_paths(model, graph)`
+after layer and attention verification. For non-hybrid routed stacks
+it checks the skip and projected attention output at the input to
+the next norm. On mixed DeepSeek and Dots stacks it also compares
+the dense representatives with the full model and follows the
+activated gate and unactivated up projection into the residual.
+
+In both modes, `verify.output_projection(model, graph)` checks that
+the live token lookup reads the unique declared `input_ids` and
+that the final normalization reaches the logits head. Its Boolean
+result records whether the weights are shared. An invalid path
+raises `ValueError`. The [offline controls](../calibration/verification.md#t588-results)
+show why these checks require the original graph and full meta model
+even when the native evidence report is unchanged.
 
 The path walker follows an activation only when exactly one edge binds
 the consumer port to the reported producer port. Both endpoints and
@@ -1512,13 +1528,27 @@ graphs require the corresponding writes. Storage isolation is tested
 separately on small CPU models.
 
 For Mamba and Falcon-Mamba, `verify.recurrent_geometry(model, graph)`
-checks both modes against the original full causal meta model. A
+checks the live mixer output, skip and configured residual precision
+in both modes against the original full causal meta model. A
 decode representative consumes and returns one convolution history
 in the traced dtype and one FP32 recurrent state. The strict cohort
 checks the explicit eight-token prefill independently from the
 13-token history used for the single decode step. The [continuation
 test](../calibration/verification.md#t475-results) compares actual
 states on small randomly initialized CPU models.
+
+For RWKV the same function checks both residuals, the initial
+normalization and periodic inference scaling. Prefill checks the
+readout writes for every traced position and returns `None` because
+it has no returned state. Decode separately requires `rwkv_state`.
+The [RWKV-4 batch probe](../calibration/verification.md#t594-rwkv-batch-probe)
+passed strict replay at batch size one. At batch sizes two and three
+the framework broadcast a single step across extra positions and
+strict replay rejected `decode_output`. Comparing the wrapper only to
+the same framework step would miss this shape error.
+
+| Path | Evidence required in the trace |
+| --- | --- |
 | `cross_attention` | Whisper decoder queries use encoder states for keys and values. Cached K/V alone cannot prove their source. |
 | `diffusion_conditioning` | FLUX joint attention and Wan, PixArt and Stable Audio cross-attention require separate latent and encoder streams. Each observed block must connect Q/K/V to the correct SDPA ports and reach the sample. Wan and PixArt also check the input width at the first text projection. For AudioLDM's class-conditioned UNet, check the class input, time and class concatenation order, residual projections and sample output. |
 | `action_prediction` | For a LeRobot X-VLA policy, require noisy action dimensions, domain-selected projection and bias, visual and language features, proprioception and timestep to reach the predicted action. |

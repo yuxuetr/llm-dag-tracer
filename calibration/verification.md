@@ -16489,3 +16489,134 @@ for decode, restoring input_ids after each edit. Both builds
 rejected 69 masks and 68 position inputs and accepted the restored
 graphs. RWKV decode has no position_ids. The 137 substitutions
 include the T588 token edit and are not additive.
+
+### T594 RWKV batch probe
+
+The two-row ATen control exposed a shape conflict in both
+installations. The public [RWKV-4-169M](https://huggingface.co/RWKV/rwkv-4-169m-pile/tree/46bdc280eb97b6141d5d51a935e0c4870ecaefcc)
+config reproduces it without loading weights. Keep the original
+batch-one pass scoped to its input profile.
+
+| Batch | Prefill logits | Decode logits for one token per row | Strict result |
+| ---: | --- | --- | --- |
+| 1 | [1, 8, 50277] | [1, 1, 50277] | pass |
+| 2 | [2, 8, 50277] | [2, 2, 50277] | fail on `field:decode_output` |
+| 3 | [3, 8, 50277] | [3, 3, 50277] | fail on `field:decode_output` |
+
+Repeat [the public replay](../tests/generative_cohort.py) for the
+RWKV pin with `batch_size` set to 1, 2 and 3 on **both** traces,
+`seq_len=8`, `cache_len=13` and `enrich=False`. Export the pair
+with the native CLI and run `verify_sources` and `evaluate` with
+the same captured identity and both required modes. Native v1
+validation passes for all three pairs. Strict verification rejects
+the two expanded outputs independently of the GraphIR state check.
+
+For an independent CPU shape check use a fresh seeded
+`RwkvForCausalLM` with three layers, hidden size 32, intermediate
+size 64, vocabulary 128 and `rescale_every=2`. Prefill seven
+positions and pass the returned state to the model with one new
+token per row. CPU and meta results both have shape [B, B, 128]
+at the three tested batch sizes. In the first attention mix the
+current term has shape [B, 1, 32] and the shifted term has shape
+[1, B, 32]. The time dimension expands before the output head.
+Preserve these observations even when the wrapper and the framework
+agree. Slicing the final output cannot establish independent rows.
+
+Run the [independent row test](../tests/test_upstream.py) with
+`python -m pytest -q tests/test_upstream.py -k rwkv`. The first
+direct comparison failed on [2, 2, 128] versus [2, 1, 128]. With
+seed 19 and consecutive token IDs, decoding each row separately
+matched the final position of a full forward pass within 0.000002.
+Adding 31 to only the last row's seven history tokens changed the
+first row's final logit vector by up to 0.446 at batch two and
+0.833 at batch three. Both `output_projection` and
+`recurrent_geometry` rejected the expanded graphs. These numerical
+controls used a tiny randomly initialized model. They establish no
+logit values for the public checkpoint.
+
+### T594 results
+
+Qualified `f46078e` offline with CPython 3.12.9, PyTorch 2.15.0,
+Transformers 5.26.0 and 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Counts below are
+per installation. Use the [T546 commands](#t546-acceptance-plan)
+under fresh roots and the [T588 replay](#t588-results) against
+both the original and new captures.
+
+Both public batches returned 1 as expected. The summaries matched
+[T587](#t587-results) byte for byte, including 15/19 and 54/56
+strict passes, the failure stages of [six releases](#t558-results)
+and the gated Llama exclusion. All 69 public and 32 reference
+reports and the reference conformance summary were unchanged.
+The 179 paths include prefill and decode for all 69 passing pins.
+
+| Independent single edit | T587 misses | T594 rejected |
+| --- | ---: | ---: |
+| Zero attention residual coefficient | 42 | 42/42 |
+| Exchange dense gate and up operands | 12 | 12/12 |
+| Zero selective residual coefficient | 10 | 10/10 |
+| Zero RWKV residual coefficient | 48 | 48/48 |
+| Replace token IDs with the mask | 1 | 1/1 |
+| Total across 21 public pins | 113 | 113/113 |
+
+The four dense controls stayed rejected. On the original captures
+we removed one edge at a time from the 100 affected additions
+(two inputs each), the 12 dense down projections (activation) and
+all 138 token lookups (indices). All 350 edits failed. All 200
+explicit unit coefficients (`1` and `1.0`) and 42 reversed node
+lists passed after restoring the edges. The controls overlap and
+do not increase the public denominator.
+
+The [attention](#t538-results), [normalization](#t566-results)
+and [additional path](#t586-results) replays matched the T587
+results exactly, rejecting 288, 858 and 2,581 edits respectively.
+The replay checked 2,770 original cache layers and rejected all
+468 cache edits.
+The [operator census](../tests/operator_gaps.py) matched T587
+across all 108 prefill and 71 decode graphs.
+
+Of the 179 raw graph files, 176 were identical to T587. One Qwen3
+embedding fixture had a new temporary directory. OLMo 3 exported
+the two rotary tables in the opposite order in both modes. Each
+consumer retained the correct frequency buffer and scale. In both
+orders and modes we changed each of four sine and cosine inputs
+one at a time. Swapping the source with its counterpart on the
+other branch or substituting just the other scale produced 32
+rejections. Restoring each input passed.
+
+Additional two-row ATen traces used three unfolded layers, width
+32, intermediate size 64, prefill length five and decode history
+seven, in FP32 and BF16. Granite MoE, DeepSeek V3.2 with a
+sparse/dense/sparse schedule, Mamba and Falcon-Mamba passed both
+modes. RWKV passed prefill. The [RWKV batch probe](#t594-rwkv-batch-probe)
+explains the two decode conflicts outside the original profile.
+These 20 traces are synthetic controls.
+
+Both field scorecards matched T587. Of 1,666 fields, 1,219 matched
+and 440 were verified inactive. The [seven context limits](#t584-results)
+remain unknown. Python and Rust readers agreed on all 69 public
+decode profiles. Legacy v1.0 and v1.1 examples and invalid controls
+retained their expected outcomes.
+
+Rust passed 93 CLI and PyO3 tests per build. For the offline mock
+module tests, set `HF_MODULES_CACHE` to a fresh writable directory
+before running Cargo. The default cache was read-only on the first
+attempt. The standalone Rust suite passed 22 unit and 27 evidence
+tests and the standalone reader passed two. Host and wasm32 checks,
+Clippy with warnings denied, Rust formatting, Ruff lint and format
+and both full Pyright runs passed.
+
+The full `python tests/check_warnings.py --with-generation -q -rs`
+run passed 2,420 tests including 102 optional generator cases in
+each environment. It took 946.73 seconds on the lock and 956.87
+seconds on the source build. All 19 warnings matched T587 across
+eight tests by origin, category and message after sorting tensor
+names. There were 18 assignment warnings during export and one
+legacy weight normalization warning.
+
+The RWKV independent row test was added after collection. A separate
+`python tests/check_warnings.py -q -rs tests/test_upstream.py` run
+passed all 164 tests including that case on each installation. Final
+collection lists 2,421 distinct tests with all 2,387 T587 cases
+retained. No public weights were loaded. Structural verification
+does not establish numerical equivalence on trained weights.

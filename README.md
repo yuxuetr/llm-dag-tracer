@@ -295,7 +295,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t566-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t594-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -319,7 +319,9 @@ The [output checks](calibration/verification.md#t565-results) follow
 the final normalization into the logits head. They confirm 28 shared
 and 41 independent embedding and output weight pairs. These checks
 use the original GraphIR and official meta model alongside the native
-report. Numerical logits on learned weights remain unverified.
+report. The [token lookup](calibration/verification.md#t593-results)
+must use the declared input IDs in both modes. Numerical logits
+on learned weights remain unverified.
 All 18 releases with routed experts require router policy checks in both
 modes. Of 848 layer positions, 834 have routed banks. Nine releases
 also require [shared expert aggregation](calibration/verification.md#t567-results).
@@ -328,7 +330,17 @@ Per-token parameter counts agree with the full inventories. The
 the full expert banks with the traced matrix products and reports
 separate prefill and decode parameter bounds. Exact visits remain
 unknown without observed expert IDs.
+For the 15 non-hybrid routed models, the batch follows
+[attention residuals](calibration/verification.md#t589-results)
+through the normalization inputs. Six mixed DeepSeek and Dots
+models also require the [dense SwiGLU gate](calibration/verification.md#t590-results).
 The six verified models without SDPA use recurrent stacks. The
+[Mamba](calibration/verification.md#t591-results) and
+[RWKV](calibration/verification.md#t592-results) checks follow the
+live residuals through the final normalization. RWKV's strict pass
+is limited to the tested single-row profile. The
+[two- and three-row controls](calibration/verification.md#t594-rwkv-batch-probe)
+failed the single-token output check. The
 [six unresolved releases](calibration/verification.md#t558-results) have
 [separate source comparisons](calibration/verification.md#t440-results). The
 [field checks](calibration/verification.md#t509-results)

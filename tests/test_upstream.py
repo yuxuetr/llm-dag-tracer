@@ -2216,6 +2216,46 @@ def test_rwkv_fixed_state_decode_matches_official_step(dtype):
 
 
 @torch.no_grad()
+def test_rwkv_single_token_decode_checks_independent_rows():
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = tf.RwkvConfig(
+    hidden_size=32, num_hidden_layers=3, intermediate_size=64, vocab_size=128, rescale_every=2
+  )
+  with torch.random.fork_rng(devices=[]):
+    torch.manual_seed(19)
+    model = tf.RwkvForCausalLM(cfg).eval()
+
+  def step(ids):
+    state = model(input_ids=ids[:, :-1], use_cache=True).state
+    return model(input_ids=ids[:, -1:], state=state, use_cache=True).logits
+
+  for batch in (1, 2, 3):
+    ids = torch.arange(batch * 8).reshape(batch, 8)
+    expected = model(input_ids=ids, use_cache=False).logits[:, -1:]
+    isolated = torch.cat([step(row[None]) for row in ids])
+    torch.testing.assert_close(isolated, expected, atol=2e-5, rtol=1e-5)
+    logits = step(ids)
+    graph = trace_model(cfg, mode="decode", batch_size=batch, cache_len=7, enrich=False)
+    assert graph.outputs[0].shape == list(logits.shape)
+    if logits.shape == expected.shape:
+      torch.testing.assert_close(logits, expected, atol=2e-5, rtol=1e-5)
+      assert verify.output_projection(model, graph) is cfg.tie_word_embeddings
+      assert verify.recurrent_geometry(model, graph) == "rwkv_state"
+      continue
+
+    # A broadcast can mix rows before the head, even if we keep only its last position.
+    assert batch > 1 and logits.shape == (batch, batch, cfg.vocab_size)
+    changed = ids.clone()
+    changed[-1, :-1] += 31
+    assert not torch.allclose(step(changed)[0, -1], logits[0, -1])
+    with pytest.raises(ValueError, match="decode wrong output projection shape or dtype"):
+      verify.output_projection(model, graph)
+    with pytest.raises(ValueError, match="rwkv_state"):
+      verify.recurrent_geometry(model, graph)
+
+
+@torch.no_grad()
 def _window_config(dynamic):
   rope = (
     {"rope_type": "dynamic", "factor": 2.0, "rope_theta": 10000.0}

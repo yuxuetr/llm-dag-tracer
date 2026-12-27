@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P358–P362](#p358--verify-grouped-attention-numerics) — **3/5 tasks complete** (T609–T613).
+[P358–P362](#p358--verify-grouped-attention-numerics) — **4/5 tasks complete** (T609–T613).
 See the [design and acceptance checks](calibration/verification.md#p358p362-attention-numerical-verification).
 
 [P352–P357](#p352--verify-selective-scan-numerics) — **6/6 tasks complete** (T603–T608).
@@ -3255,9 +3255,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P361 — Verify grouped routing numerics
 
-**Progress** — **0/1 engine tasks complete** (T612). **P1**
+**Progress** — **1/1 engine tasks complete** (T612). **P1**
 
-- [ ] **T612** *(TODO)* T611. Check DeepSeek-V3 group selection, corrected scores, expert IDs, weights and routed plus shared output.
+- [x] **T612** *(DONE)* T611. Check DeepSeek-V3 group selection, corrected scores, expert IDs, weights and routed plus shared output. — Both builds passed 50 tests, including seven routing errors, an equivalent reorder and two ambiguous cutoffs. [T612](calibration/verification.md#t612-results).
 
 ## P362 — Qualify attention replay
 

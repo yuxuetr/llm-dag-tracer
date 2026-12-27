@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P344–P351](#p344--replay-recurrent-mutations) — **5/8 tasks complete** (T595–T602).
+[P344–P351](#p344--replay-recurrent-mutations) — **6/8 tasks complete** (T595–T602).
 See the [design and acceptance checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification).
 
 [P337–P343](#p337--replay-residual-mutations) — **7/7 tasks complete** (T588–T594).
@@ -3176,9 +3176,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P349 — Verify RWKV prefill recurrence
 
-**Progress** — **0/1 engine tasks complete** (T600). **P0**
+**Progress** — **1/1 engine tasks complete** (T600). **P0**
 
-- [ ] **T600** *(TODO)* T599. Follow the stable read and retained numerator, denominator and peak across the ordered tokens.
+- [x] **T600** *(DONE)* T599. Follow the stable read and retained numerator, denominator and peak across the ordered tokens. — Both builds rejected the history substitution and 60 prefill edits. [T600](calibration/verification.md#t600-results).
 
 ## P350 — Verify RWKV decode recurrence
 

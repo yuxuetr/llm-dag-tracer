@@ -3952,6 +3952,62 @@ def mamba_config(family):
 
 
 @pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+@pytest.mark.parametrize("fp32", [True, False])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_selective_residual(family, fp32, mode):
+  import torch
+  from test_semantics import find, parent, rewire
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = mamba_config(family)
+  cfg.residual_in_fp32 = fp32
+  cfg.dtype = torch.bfloat16
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=3, cache_len=5, fold_layers=False, enrich=False)
+  assert verify.recurrent_geometry(model, graph) == "selective_state"
+  if family == "mamba":
+    casts = [n for n in graph.nodes if n.inputs and n.inputs[0].name.endswith("1.mixer.A_log")]
+    assert len(casts) == 2
+    live = casts[-1]
+    saved = live.inputs[0].weight_id
+    live.inputs[0].weight_id = find(graph, "0.mixer.A_log").inputs[0].weight_id
+    with pytest.raises(ValueError, match="selective_state"):
+      verify.recurrent_geometry(model, graph)
+    live.inputs[0].weight_id = saved
+  add = next(
+    n for n in graph.nodes if n.namespace == "backbone/layers.1" and n.op == "aten.add.Tensor"
+  )
+  error = f"{mode} selective residual.*layers.1"
+  add.attrs["alpha"] = "0"
+  with pytest.raises(ValueError, match=error):
+    verify.recurrent_geometry(model, graph)
+  add.attrs.clear()
+  skip = parent(graph, add)
+  if fp32:
+    skip.attrs["arg_1"] = "bfloat16"
+    with pytest.raises(ValueError, match=error):
+      verify.recurrent_geometry(model, graph)
+    skip.attrs["arg_1"] = "float32"
+  first = next(
+    n for n in graph.nodes if n.namespace == "backbone/layers.0" and n.op == "aten.add.Tensor"
+  )
+  rewire(graph, add, 0, parent(graph, first))
+  with pytest.raises(ValueError, match=error):
+    verify.recurrent_geometry(model, graph)
+  rewire(graph, add, 0, skip)
+  edge = next(e for e in graph.edges if e.dst_node == add.id and e.dst_port == 1)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match="selective"):
+    verify.recurrent_geometry(model, graph)
+  graph.edges.append(edge)
+  graph.nodes.reverse()
+  assert verify.recurrent_geometry(model, graph) == "selective_state"
+
+
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
 @pytest.mark.parametrize("fold", [True, False])
 def test_mamba_decode_has_constant_single_token_work(family, fold):
   from llm_dag_tracer import trace_model

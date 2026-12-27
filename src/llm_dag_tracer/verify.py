@@ -1072,6 +1072,7 @@ def _mamba_inventory(stack, cfg, depth: int) -> dict[str, int]:
       or set(dict(block.named_children())) != {"mixer", "norm"}
       or type(block.norm).__name__ != prefix + "RMSNorm"
       or block.norm.variance_epsilon != cfg.layer_norm_epsilon
+      or block.residual_in_fp32 != cfg.residual_in_fp32
       or block.layer_idx != i
       or m.layer_idx != i
       or m.layer_type != "linear_attention"
@@ -3354,6 +3355,10 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
   if selective or family in ("zamba", "rwkv"):
     if selective:
       _mamba_states(model, graph)
+      try:
+        _Paths(graph).selective_residuals(cfg)
+      except (KeyError, ValueError) as exc:
+        raise ValueError(f"{graph.trace.mode} selective residual: {exc}") from exc
       path = "selective_state"
     else:
       path = _check_state_owners(model, graph)

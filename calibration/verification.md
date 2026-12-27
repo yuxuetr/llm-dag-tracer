@@ -16439,3 +16439,20 @@ Both installations passed 24 focused tests, Ruff and Pyright.
 The [T588 replay](#t588-results) rejected all 12 swaps on the six
 mixed pins and retained the 42 attention and four control
 rejections. All originals passed. There were 59 remaining misses.
+
+### T591 results
+
+A zero coefficient first passed on Falcon-Mamba. The unfolded
+BF16 Mamba control exposed a separate false rejection. The
+official mixer calls A_log.float() twice. FP32 exports reuse
+the earlier cast, while BF16 exports read the parameter twice.
+The live decay operand now establishes the parameter in both
+modes independently of graph order. A same-shaped weight from
+the preceding layer fails. The residual must preserve the stream
+even when the norm casts down from FP32.
+
+Both builds passed 20 focused tests, including reversed nodes,
+missing edges, both residual precision policies, folded graphs
+and direct ATen exports. The [T588 replay](#t588-results) rejected
+ten selective residual edits with all 69 originals intact and
+49 RWKV edits remaining. Ruff and Pyright passed.

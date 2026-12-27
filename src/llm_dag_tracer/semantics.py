@@ -1097,6 +1097,19 @@ class _Paths:
       return None
     return join, last
 
+  def selective_rate(self, rate: OpNode, prefix: str) -> bool:
+    """Check the live -exp(A_log.float()) when two calls can read the same parameter."""
+    log = self.unary(self.unary(rate, "neg.default"), "exp.default")
+    # FP32 Mamba reuses the earlier cast. With BF16 both calls read A_log directly.
+    if self.family == "mamba" and self.model.dtype == "float32":
+      log = self.unary(log, "to.dtype", "float32")
+    return (
+      log.op == "aten.to.dtype"
+      and log.attrs == {"arg_1": "float32"}
+      and len(log.inputs) == 1
+      and log.inputs == self.by_weight[prefix + "A_log"].inputs
+    )
+
   def selective_prefill(self, i: int, batch: int, length: int) -> bool | None:
     """Follow the explicit zero-state scan from its ordered reads to the mixer inputs."""
     prefix = f"backbone.layers.{i}.mixer."
@@ -1190,16 +1203,13 @@ class _Paths:
       a, drive, c = scan_inputs
       coefficient, step = pair(one(a, "exp.default"), "mul.Tensor")
       rate = one(one(coefficient, "unsqueeze.default", 2), "unsqueeze.default", 0)
-      log = one(one(rate, "neg.default"), "exp.default")
-      if self.family == "mamba":
-        log = one(log, "to.dtype", "float32")
       dt = one(step, "unsqueeze.default", 3)
       times, bias = pair(one(dt, "softplus.default"), "add.Tensor")
       if (
-        log is not weight("A_log")
+        not self.selective_rate(rate, prefix)
         or any(
           weight(w).op != "aten.to.dtype" or weight(w).attrs != {"arg_1": "float32"}
-          for w in ("A_log", "D", "dt_proj.bias")
+          for w in ("D", "dt_proj.bias")
         )
         or one(times, "tensor_split.indices", [length], 2) is not weight("dt_proj.weight")
         or one(one(bias, "unsqueeze.default", 1), "to.dtype", dtype) is not weight("dt_proj.bias")
@@ -1288,6 +1298,47 @@ class _Paths:
     except (IndexError, KeyError, ValueError):
       return False
 
+  def selective_residuals(self, cfg) -> None:
+    """Walk the stream backwards from the final norm, allowing only identity cast reuse."""
+    final = self.by_weight["backbone.norm_f.weight"]
+    if final.id not in self.logits_path:
+      raise ValueError("backbone.norm_f")
+    state = self.nodes[self.norm_input(final) or ""]
+    for i in reversed(range(self.depth)):
+      layer = f"backbone.layers.{i}"
+      norm = self.by_weight[layer + ".norm.weight"]
+      if (
+        not self.unit_add(state)
+        or state.namespace.replace("/", ".") != layer
+        or state.id in self.broken
+      ):
+        raise ValueError(layer)
+      skip, branch = self.parents(state)
+      if branch is not self.by_weight[layer + ".mixer.out_proj.weight"]:
+        raise ValueError(layer + " mixer output")
+      project = self.by_weight[layer + ".mixer.in_proj.weight"]
+      incoming = self.source(project)
+      if self.trace.mode == "prefill":
+        masked = self.unary(incoming, "to.dtype", self.model.dtype)
+        incoming = self.source(masked)
+      if incoming is not norm:
+        raise ValueError(layer + " mixer input")
+      cast = self.nodes[self.norm_input(norm) or ""]
+      state = self.unary(cast, "to.dtype", self.model.dtype)
+      if cfg.residual_in_fp32:
+        if skip.op != "aten.to.dtype" or skip.attrs != {"arg_1": "float32"}:
+          raise ValueError(layer + " precision")
+        skip = self.unary(skip, "to.dtype", "float32")
+      # An unfolded BF16 stack must bypass the lossy downcast of its FP32 stream.
+      if skip.namespace == norm.namespace and skip.inputs and skip.inputs[0].dtype == "float32":
+        skip = self.unary(skip, "to.dtype", "float32")
+      if skip is cast and cast.inputs[0].dtype == self.model.dtype:
+        skip = state
+      if skip is not state:
+        raise ValueError(layer + " bypass")
+    if state is not self.tables["backbone.embeddings.weight"]:
+      raise ValueError("backbone.embeddings")
+
   def selective_state(self, i: int) -> bool | None:
     """Check the explicit single-token Mamba update and both cache writes."""
     prefix = f"backbone.layers.{i}.mixer."
@@ -1343,13 +1394,17 @@ class _Paths:
       if retained.op != "aten.mul.Tensor" or added.op != "aten.mul.Tensor":
         return False
       decay = source(retained, 1)
+      exponent = self.unary(source(decay), "exp.default")
+      if exponent.op != "aten.mul.Tensor" or exponent.attrs or len(exponent.inputs) != 2:
+        return False
+      rate = self.unary(source(exponent, 1), "to.dtype", "float32")
       drive = source(added)
       gate = unique(n for n in local if n.op == "aten.select.int" and source(n) == chunk)
       return (
         source(previous) == state
         and source(retained) == previous
-        and source(decay).op == "aten.exp.default"
-        and {dt.id, self.by_weight[prefix + "A_log"].id} <= self.ancestors(decay, {split.id})
+        and self.selective_rate(rate, prefix)
+        and dt.id in self.ancestors(source(exponent), {split.id})
         and self.by_weight[prefix + "dt_proj.weight"].id in self.ancestors(dt, {split.id})
         and self.ports(dt, split) == {0}
         and drive.op == "aten.mul.Tensor"

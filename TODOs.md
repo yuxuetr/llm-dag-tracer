@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P352–P357](#p352--verify-selective-scan-numerics) — **5/6 tasks complete** (T603–T608).
+[P352–P357](#p352--verify-selective-scan-numerics) — **6/6 tasks complete** (T603–T608).
 See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
 
 [P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
@@ -3227,9 +3227,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P357 — Qualify numerical replay
 
-**Progress** — **0/1 engine tasks complete** (T608). **P1**
+**Progress** — **1/1 engine tasks complete** (T608). **P1**
 
-- [ ] **T608** *(TODO)* T607. Exercise actual exported decode programs, check precision and cache handoffs and publish reproducible offline results.
+- [x] **T608** *(DONE)* T607. Exercise actual exported decode programs, check precision and cache handoffs and publish reproducible offline results. — Both builds passed 55/57 profiles and 714 tests. Two RWKV batch conflicts remain visible. [T608](calibration/verification.md#t608-results).
 
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

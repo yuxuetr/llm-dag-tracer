@@ -16817,3 +16817,48 @@ full optional generation sweep and Rust unit suites were not
 rerun. The native CLI was used for evidence replay. These
 offline checks used no trained model weights and do not
 establish numerical equivalence.
+
+## P352–P357 recurrent numerical verification
+
+### T603–T608 acceptance plan
+
+T602 verifies the recorded operators. Existing CPU prefix vs cache
+tests also compare two paths in the same implementation. On both
+installations, seed 603, the two-layer 32-wide Mamba fixture and two
+six-token rows, temporarily zeroing D inside `mamba_scan_forward`
+on both paths changed logits by up to 0.7982195. The last-token
+difference between the altered paths was only 4.77e-7. Both cache
+planes in both layers still agreed. A common mistake can pass that
+comparison.
+
+Add offline synthetic controls alongside the other calibration
+programs in `tests`. Use tiny seeded CPU inputs and parameters, no
+trained weights, remote code or public evidence changes. Compare
+official FP32 mixers with independent FP64 calculations from the raw
+inputs and parameters. Derive convolution windows and states from
+scratch. Require matching dimensions and finite values before checking
+errors. Compare every prefill output and the returned state after
+prefill and consecutive single-token steps. Include short inputs,
+chunk boundaries, independent rows, and deliberate one-term changes.
+Report the family, stage and failing tensor. Count only exercised
+profiles and keep synthetic observations outside release denominators.
+
+1. T603 covers the selective state equation, the direct D path,
+   time bias and Falcon-Mamba normalization. Reject a shared skip
+   omission even when both official paths agree.
+2. T604 adds Zamba's independent per-head parameters and interleaved
+   input. Test a same-shape head swap.
+3. T605 exercises grouped state updates and gated group normalization
+   in three implementations. Check before, at and after a chunk end.
+4. T606 compares the chunk algorithm with a token-wise gated delta
+   recurrence including grouped key heads and unequal dimensions.
+5. T607 derives RWKV scores from all prior keys and ages. Keep
+   single-row decode and the known multi-row failure separate.
+6. T608 runs exported decode on real CPU tensors, compares logits
+   and state handoffs, and separates precision-specific comparisons
+   from the FP64 reference. Report unsupported paths explicitly.
+
+Run each selection on the locked and source installations. Finish with
+the existing recurrent and generative regression tests, Ruff and
+Pyright. Revisit a public numerical evidence field only when there is
+a reproducible numerical observation on the identified release.

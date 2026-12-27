@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P352–P357](#p352--verify-selective-scan-numerics) — **0/6 tasks complete** (T603–T608).
+See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
+
 [P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
 See the [design and acceptance checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification).
 
@@ -3191,6 +3194,43 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T602). **P0**
 
 - [x] **T602** *(DONE)* T601. Recheck the offline edits and fresh public outcomes on both installations against T594. — Both builds rejected all 251 edits and preserved 69/75 strict passes. Each passed 1,451 tests. [T602](calibration/verification.md#t602-results).
+
+## P352 — Verify selective scan numerics
+
+**Progress** — **0/1 engine tasks complete** (T603). **P1**
+
+- [ ] **T603** *(TODO)* T602. Compare Mamba and Falcon-Mamba to an independent FP64 mixer and challenge a shared skip error.
+
+## P353 — Verify Zamba head numerics
+
+**Progress** — **0/1 engine tasks complete** (T604). **P1**
+
+- [ ] **T604** *(TODO)* T603. Reconstruct interleaved gates and per-head scans and test head isolation.
+
+## P354 — Verify grouped scan numerics
+
+**Progress** — **0/1 engine tasks complete** (T605). **P1**
+
+- [ ] **T605** *(TODO)* T604. Check Bamba, Granite MoE Hybrid and Nemotron-H around chunk boundaries against sequential updates.
+
+## P355 — Verify DeltaNet numerics
+
+**Progress** — **0/1 engine tasks complete** (T606). **P1**
+
+- [ ] **T606** *(TODO)* T605. Recompute Qwen3-Next grouped value updates across the 64-token boundary and challenge a missing correction.
+
+## P356 — Verify RWKV numerics
+
+**Progress** — **0/1 engine tasks complete** (T607). **P1**
+
+- [ ] **T607** *(TODO)* T606. Compare RWKV reads and five stored planes with explicit history and check batch isolation.
+
+## P357 — Qualify numerical replay
+
+**Progress** — **0/1 engine tasks complete** (T608). **P1**
+
+- [ ] **T608** *(TODO)* T607. Exercise actual exported decode programs, check precision and cache handoffs and publish reproducible offline results.
+
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

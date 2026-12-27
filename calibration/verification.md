@@ -14180,3 +14180,19 @@ dense and routing checks and produced byte-identical native evidence.
 Each of four Qwen3 prefill edits changed only the selected node,
 kept accurate operator counts and left the original graph intact.
 These are controlled changes to copies of valid graphs.
+
+### T539 results
+
+On both T537 installations the five new equal-size controls first
+accepted a wrong input permutation on Granite, Qwen3, OLMo2, Phi3
+and Falcon. The checker now binds each live transpose to its projection,
+head view and normalization site. Falcon splits grouped heads and
+Qwen3 Next also splits off a gate. Missing links, altered view arguments
+and renumbered IDs are covered.
+
+Each installation passed 80 selected tests in `test_semantics.py` and
+`test_generative_cohort.py`. All 138 public captures kept their original
+classification. Following the SDPA edges classified the 56 T538 axis
+edits as one Q, 27 K, 27 V and one output. All 55 input edits failed.
+The remaining output belongs to `tiiuae/Falcon3-1B-Base` and is covered
+by the T541 plan. The 144 sign misses remain separate.

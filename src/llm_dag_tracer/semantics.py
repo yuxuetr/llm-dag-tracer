@@ -255,10 +255,21 @@ class _Paths:
     if packed is None or not n or not kv or not dim or n % kv:
       return None
     local = [op for op in self.nodes.values() if op.namespace.replace("/", ".") == prefix[:-1]]
-    for axes in ([n + 2 * kv, dim], [kv, n // kv + 2, dim]):
+    tokens = [self.trace.batch_size, self.trace.seq_len]
+    for axes, requested in (
+      ([n + 2 * kv, dim], [-1, dim]),
+      ([kv, n // kv + 2, dim], [kv, -1, dim]),
+    ):
       views = [op for op in local if op.op == "aten.view.default" and self.parents(op) == [packed]]
-      if len(views) != 1 or len(views[0].outputs) != 1 or views[0].outputs[0].shape[2:] != axes:
+      if (
+        len(views) != 1
+        or len(views[0].inputs) != 1
+        or len(views[0].outputs) != 1
+        or views[0].outputs[0].shape != tokens + axes
+      ):
         return None
+      if views[0].attrs != {"arg_1": str(tokens + requested)}:
+        return []
       packed = views[0]
     # Each group contains its queries and exactly one trailing K/V pair.
     selectors = [
@@ -504,7 +515,63 @@ class _Paths:
       return False
     return True
 
-  def split_half_rotation(self, attn: OpNode, port: int, prefix: str) -> bool:
+  def projected_head(
+    self, prefix: str, port: int, projection: OpNode, head: OpNode, dtype: str
+  ) -> bool:
+    """Check the actual token/head permutation even when the two extents agree."""
+    heads = self.model.num_key_value_heads if port else self.model.num_attention_heads
+    width = self.model.head_dim
+    if not heads or not width or min(heads, width) <= 0:
+      return False
+    batch, length = self.trace.batch_size, self.trace.seq_len
+    tokens = [batch, length]
+    role = "qkv"[port]
+
+    def matches(node, shape):
+      return (
+        len(node.outputs) == 1 and node.outputs[0].shape == shape and node.outputs[0].dtype == dtype
+      )
+
+    def before_norm(node, suffix):
+      name = prefix + role + suffix
+      weight = self.by_weight[name + ".weight"]
+      if self.family == "qwen3" and node is not weight:
+        raise ValueError(name)
+      source = self.nodes[self.norm_input(node) or ""]
+      if node.namespace.replace("/", ".") != name or weight.id not in self.ancestors(
+        node, {source.id, weight.id}
+      ):
+        raise ValueError(name)
+      return source
+
+    view = self.unary(head, "transpose.int", 1, 2)
+    if not matches(head, [batch, heads, length, width]) or not matches(
+      view, tokens + [heads, width]
+    ):
+      return False
+    if self.family == "falcon":
+      return view is projection
+    if port != 2:
+      if self.family in ("qwen3", "qwen3_moe", "qwen3_next", "dots1"):
+        view = before_norm(view, "_norm")
+      elif self.family in ("lfm2", "lfm2_moe"):
+        view = before_norm(view, "_layernorm")
+    source = self.unary(view, "view.default", [batch, length, -1, width])
+    if not matches(view, tokens + [heads, width]):
+      return False
+    if self.family == "qwen3_next" and port == 0:
+      if source.op != "aten.chunk.default" or view.inputs[0].source_output_index != 0:
+        return False
+      # gated_context checks both chunk outputs and the independent gate branch.
+      return (
+        self.unary(self.source(source), "view.default", [batch, length, -1, 2 * width])
+        is projection
+      )
+    if port != 2 and self.family in ("olmo2", "olmo3", "olmoe"):
+      source = before_norm(source, "_norm")
+    return source is projection and matches(projection, tokens + [heads * width])
+
+  def split_half_rotation(self, attn: OpNode, port: int, prefix: str, head: OpNode) -> bool:
     """Follow the current Q or K from SDPA back through both terms of rotate_half."""
     n, kv, d = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
     if not n or not kv or not d or min(n, kv, d) <= 0 or d % 2 or n % kv:
@@ -561,18 +628,7 @@ class _Paths:
         or not all(matches(node, full) for node in (x, plain, cat, rotated, join))
       ):
         return False
-      view = self.unary(x, "transpose.int", 1, 2)
-      role = "k" if port else "q"
-      if self.family == "qwen3":
-        if view is not self.by_weight[prefix + role + "_norm.weight"]:
-          return False
-        view = self.nodes[self.norm_input(view) or ""]
-      projection = self.unary(view, "view.default", [batch, length, -1, d])
-      if (
-        projection is not self.by_weight[prefix + role + "_proj.weight"]
-        or not matches(view, [batch, length, heads, d])
-        or not matches(projection, [batch, length, heads * d])
-      ):
+      if x is not head:
         return False
 
       rows = batch if self.trace.mode == "decode" else 1
@@ -669,6 +725,18 @@ class _Paths:
         return False
       if cross:
         continue
+      try:
+        head = self.unique(
+          self.nodes[i]
+          for i in branch
+          if self.nodes[i].namespace == attn.namespace and self.nodes[i].op == "aten.transpose.int"
+        )
+        if not self.projected_head(
+          prefix, port, self.nodes[expected], head, attn.inputs[port].dtype
+        ):
+          return False
+      except (KeyError, ValueError):
+        return False
       rotary = {self.nodes[i].op for i in branch if self.nodes[i].namespace.endswith("rotary_emb")}
       if port == 2 or not use_rope:
         if rotary:
@@ -677,7 +745,8 @@ class _Paths:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary or (
-        self.family in DENSE_ROTARY_FAMILIES and not self.split_half_rotation(attn, port, prefix)
+        self.family in DENSE_ROTARY_FAMILIES
+        and not self.split_half_rotation(attn, port, prefix, head)
       ):
         return False
     if cross:

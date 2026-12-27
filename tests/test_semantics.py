@@ -315,6 +315,56 @@ def test_qkv_and_rope(dense):
   assert check_paths(ir)["qkv_rope"] == "unsupported"
 
 
+@pytest.mark.parametrize("family", ["granite", "qwen3", "olmo2", "phi3", "falcon"])
+def test_equal_token_and_head_axes(family):
+  from attention_mutations import mutations
+  from transformers import AutoConfig
+
+  from llm_dag_tracer import trace_model
+
+  options = (
+    {"num_kv_heads": 4, "new_decoder_architecture": True}
+    if family == "falcon"
+    else {"num_key_value_heads": 4, "head_dim": 8}
+  )
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=1,
+    num_attention_heads=4,
+    vocab_size=64,
+    pad_token_id=0,
+    eos_token_id=2,
+    **options,
+  )
+  ir = trace_model(cfg, batch_size=2, seq_len=4, enrich=False)
+  path = "qkv_rope"
+  assert check_paths(ir)[path] == "match"
+  sdpa = next(n for n in ir.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  context = next(n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == sdpa.id)
+  axes = [(i, g) for kind, i, g in mutations(ir) if kind == "axis"]
+  assert len(axes) == 4
+  for i, edited in axes:
+    node = next(n for n in ir.nodes if n.id == i)
+    if parent(ir, node) is context:
+      continue
+    assert check_paths(edited)[path] == "mismatch", i
+    edge = next(e for e in ir.edges if e.dst_node == i)
+    ir.edges.remove(edge)
+    assert check_paths(ir)[path] != "match"
+    ir.edges.append(edge)
+  views = [n for n in ir.nodes if n.namespace == sdpa.namespace and n.op == "aten.view.default"]
+  assert len(views) == (2 if family == "falcon" else 3)
+  for view in views:
+    original = view.attrs
+    view.attrs = {"arg_1": "[2, -1, 4, 8]"}
+    assert check_paths(ir)[path] == "mismatch"
+    view.attrs = original
+  assert check_paths(ir)[path] == "match"
+  assert_renumbering_preserves_paths(ir)
+
+
 @pytest.mark.parametrize("family,kv", [("llama", 4), ("qwen2", 1), ("qwen3", 2), ("mistral", 2)])
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 def test_split_half_rotation_on_both_live_ports(family, kv, mode):

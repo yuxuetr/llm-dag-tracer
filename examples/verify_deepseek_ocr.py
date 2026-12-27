@@ -12,14 +12,19 @@ from llm_dag_tracer.deepseek_ocr import ParentReplay
 from llm_dag_tracer.verify import evaluate, verify_sources
 
 
-def replay(pin: dict, root: Path, out: Path, tracer: str) -> dict:
+def replay(pin: dict, root: Path, out: Path, tracer: str, tokenizer: Path | None = None) -> dict:
   raw = (root / "config.json").read_bytes()
   repo = pin["repo"]
-  model = ParentReplay(repo, pin["revision"], raw, task_class=pin["architecture"])
+  model = ParentReplay(
+    repo, pin["revision"], raw, task_class=pin["architecture"], release_prompt=True
+  )
   processor = (
     Path(__file__).resolve().parents[1] / "tests/fixtures/upstream/deepseek-ocr-processor.json"
   )
   settings = model.check_processor(processor.read_bytes(), revision=pin["revision"])
+  tokenizer_digest = (
+    model.check_tokenizer(tokenizer.read_bytes()) if tokenizer is not None else None
+  )
   report = model.inventory(root / "model.safetensors.index.json")
   if report["status"] != "matched_inventory":
     raise ValueError(f"{repo} inventory mismatch: {report['issues']}")
@@ -78,6 +83,12 @@ def replay(pin: dict, root: Path, out: Path, tracer: str) -> dict:
   report.update(
     scope="local_replay",
     processor=settings,
+    prompt={
+      "source": "local_tokenizer" if tokenizer_digest else "recorded_ids",
+      "tokenizer_sha256": tokenizer_digest,
+      "prefix": model.prompt_ids[: model.text_lengths[0]],
+      "suffix": model.prompt_ids[-model.text_lengths[1] :],
+    },
     resolved_class=prefill.model.resolved_class,
     image_size=model.side,
     image_positions=model.slots,
@@ -92,6 +103,11 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("output", type=Path, help="a new output directory")
   parser.add_argument("--tracer", default="llm-dag-tracer", help="native CLI with evidence support")
+  parser.add_argument(
+    "--tokenizers",
+    type=Path,
+    help="directory with <organization>/<model>/tokenizer.json at both pinned revisions",
+  )
   options = parser.parse_args()
   fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures"
   pins = {p["repo"]: p for p in json.loads((fixtures / "generative-pins.json").read_bytes())}
@@ -103,7 +119,8 @@ def main():
     with tempfile.TemporaryDirectory() as root:
       with tarfile.open(fixtures / "headers" / f"{name}.tar.xz") as archive:
         archive.extractall(root, filter="data")
-      report = replay(pins[repo], Path(root), out, options.tracer)
+      tokenizer = options.tokenizers / repo / "tokenizer.json" if options.tokenizers else None
+      report = replay(pins[repo], Path(root), out, options.tracer, tokenizer)
     (out / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(repo, report["status"], report["matched"], out / "summary.json")
 

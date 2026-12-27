@@ -809,6 +809,52 @@ def test_parent_cache_boundaries(pair):
       model(ids, *invalid)
 
 
+def test_published_prompt_and_first_two_decode_positions(pair):
+  Image = pytest.importorskip("PIL.Image")
+  raw, _, lock = pair
+  repo = lock["model_id"]
+  model = ParentReplay(
+    repo, lock["revision"], raw, task_class=json.loads(raw)["architectures"][0], release_prompt=True
+  )
+  with pytest.raises(ValueError, match="tokenizer.json"):
+    model.check_tokenizer(b"{}")
+  suffix = [125430, 28] if repo == SVG else [201, 21431, 126041, 16]
+  n = 1060 if repo == SVG else 278
+  ids, pixels = model.prepare_prompt(Image.new("RGB", (600, 300), "white"))
+  assert ids.tolist() == [[0, *([128815] * model.slots), *suffix]]
+  assert ids.shape == (1, n)
+  for position in [0, 1, model.slots, -1]:
+    changed = ids.clone()
+    changed[0, position] += 1
+    with pytest.raises(ValueError, match="prompt"):
+      model(changed, pixels.to("meta"))
+
+  outputs = model(ids, pixels.to("meta"))
+  graph = model.trace()
+  assert graph.trace.seq_len == n
+  scatter = next(node for node in graph.nodes if node.op == "aten.masked_scatter.default")
+  from test_semantics import parent as source
+
+  mask = source(graph, source(graph, scatter, 1))
+  for i, limit in enumerate((1, model.slots + 1)):
+    bound = source(graph, mask, i)
+    assert bound.attrs["arg_1"] == str(limit)
+    bound.attrs["arg_1"] = str(limit + 1)
+    with pytest.raises(ValueError, match="insertion bounds"):
+      model.check_prompt(graph)
+    bound.attrs["arg_1"] = str(limit)
+  assert all(t.shape == (1, 10, n, 128) for t in outputs[1:])
+  for step in (0, 1):
+    next_graph = model.trace(cache_len=n + step)
+    model.check_boundary(next_graph, previous=graph)
+    outputs = model(torch.tensor([[step + 4]]), *outputs[1:])
+    assert outputs[0].shape == (1, 1, 129280)
+    assert all(t.shape == (1, 10, n + step + 1, 128) for t in outputs[1:])
+    graph = next_graph
+  with pytest.raises(ValueError, match="continuation"):
+    model.check_boundary(graph, previous=graph)
+
+
 def test_parent_generation_handoff(pair):
   model = parent(pair)
   prompt = model.trace()

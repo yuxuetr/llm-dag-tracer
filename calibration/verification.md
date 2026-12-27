@@ -13799,3 +13799,55 @@ code on 5.26.0 and stop at the unrecognized `vision` subconfig on
 `preprocessor_config.json` or `generation_config.json` at these pins
 (HTTP 404). These checks use the declared settings and a local
 processor, with no original parent or remote code execution.
+
+### T532 design
+
+At `16affb9` both local parents always insert image features between
+two pairs of text tokens. The pinned [Baidu example](https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/README.md)
+instead uses one BOS, the image and two text IDs. The [OCR example](https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/README.md)
+uses one BOS and four suffix IDs after trimming. The author's plain
+template adds no separators. Both pinned tokenizers assign the same
+image ID but encode the SVG closing tag differently.
+
+Keep the four-token scenario for regression. Add a release-prompt
+path for the paired example using the recorded text IDs. Verify
+them with each original tokenizer as an optional local file. Require
+the exact mask bounds and concrete text positions, trace the last
+image row and separator through the primary local replay, then
+continue through the first two decode positions. Reject a swapped
+tokenizer, shifted span, altered suffix and a one-position cache gap.
+Keep template source checks, actual tokenization and forced token
+continuation distinct from original class execution and generation.
+
+### T532 results
+
+The two pinned plain templates have the same SHA-256
+`ec7b6ce89bcda643de1f43269ffa66a7b2e65dc3ed30e427958f776546b4ba03`.
+Source review showed that trimming removes the final space from the
+OCR prompt and keeps the space after the SVG image marker.
+Using `tokenizers` 0.23.3 on the original JSON files gave the following
+results with automatic special tokens disabled. Each local replay
+prepends BOS 0 and expands marker 128815.
+
+| Release | tokenizer.json SHA-256 | Text after image | Image positions, end exclusive | Prefill |
+| --- | --- | --- | --- | ---: |
+| [OCR](https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/tokenizer.json) | `a02f8fd5228c90256bb4f6554c34a579d48f909e5beb232dc4afad870b55a8b4` | 201, 21431, 126041, 16 | [1, 274) | 278 |
+| [SVG](https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/tokenizer.json) | `1c48b414abc79b697aeda45882188988393557ac349850e684fa1cd5c47304ad` | 125430, 28 | [1, 1058) | 1060 |
+
+Both files expose 128,827 IDs including additions. The output tables
+have 129,280 rows. OCR encodes `</svg>` as 1718, 63865, 32 and SVG as
+127986. Swapped files, an extra byte and empty input all failed on
+both builds. The [paired example](../examples/verify_deepseek_ocr.py)
+produced byte-identical graphs and native Model Evidence with local
+tokenizers and recorded IDs on each build. Only the prompt source
+and tokenizer digest differed in the summaries. Both inventories
+still matched 2,710 tensors each.
+
+Both new tests failed before the change. Changes to BOS, either end
+of the image span, a suffix ID, either mask bound or the decode
+offset now fail. With a synthetic white image and forced IDs 4 and 5,
+the 24 BF16 cache tensors grew to 280 or 1,062 positions at 61,440
+bytes per token. Both builds passed 93 OCR/SVG tests, Ruff and Pyright.
+The [original configuration blockers](#t531-results) remain. Neither
+author task ran. The meta tensors show cache shapes and connections
+only. No weights, remote code or generated text were used.

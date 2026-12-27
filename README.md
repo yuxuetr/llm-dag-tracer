@@ -646,6 +646,16 @@ view from its stride-16 pixel projection through 12 attention blocks
 and both stride-2 downsamplers. It distinguishes 14 × 14 windows from
 global attention at blocks 2, 5, 8 and 11. See the [image layouts](calibration/verification.md#t316-results)
 for how row markers and the final separator affect context length.
+The example uses [recorded prompt IDs](calibration/verification.md#t532-results)
+by default. OCR uses one BOS, 273 image positions and four text tokens
+for a total of 278. SVG uses one BOS, 1,057 image positions and two text
+tokens for a total of 1,060. To reproduce the IDs locally, add
+`--tokenizers DIR` with `DIR/deepseek-ai/DeepSeek-OCR/tokenizer.json`
+and `DIR/baidu/Unlimited-SVG/tokenizer.json` from the pinned revisions.
+The summary records the digest only when the file was checked.
+`ParentReplay` retains its four-token synthetic control unless called
+with `release_prompt=True`.
+
 The [fusion check](calibration/verification.md#t503-results) follows
 the class token, position grid, all 24 CLIP blocks, CLS removal, SAM
 patch order, projector parameters and crop rows into the prompt.

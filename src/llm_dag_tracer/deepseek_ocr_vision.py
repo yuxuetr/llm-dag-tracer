@@ -146,7 +146,11 @@ class DeepEncoder(nn.Module):
 
 
 def check_fusion(
-  graph: GraphIR, insertion: OpNode | None = None, *, grid: tuple[int, int] | None = None
+  graph: GraphIR,
+  insertion: OpNode | None = None,
+  *,
+  grid: tuple[int, int] | None = None,
+  text_lengths: tuple[int, int] = (2, 2),
 ) -> list[int]:
   """Verify the order and common source of the equally wide projector inputs."""
   paths = _Paths(graph)
@@ -417,8 +421,8 @@ def check_fusion(
     n = graph.trace.seq_len
     if (
       mask.attrs != {"arg_1": "1"}
-      or lower.attrs != {"arg_1": "2"}
-      or upper.attrs != {"arg_1": str(n - 2)}
+      or lower.attrs != {"arg_1": str(text_lengths[0])}
+      or upper.attrs != {"arg_1": str(n - text_lengths[1])}
       or source(upper, 0, "arange.default", "image insertion") is not positions
       or positions.attrs.get("arg_0") != str(n)
       or positions.outputs[0].shape != [n]

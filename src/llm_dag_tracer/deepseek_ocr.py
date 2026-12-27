@@ -336,17 +336,21 @@ class DecoderReplay(nn.Module):
     return graph
 
 
-def insert_image(text: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
-  """Specialize images_seq_mask to one image between two pairs of prompt tokens."""
+def insert_image(
+  text: torch.Tensor, image: torch.Tensor, *, text_lengths: tuple[int, int] = (2, 2)
+) -> torch.Tensor:
+  """Specialize images_seq_mask to a single contiguous image span."""
+  before, after = text_lengths
   if (
     text.ndim != 3
     or text.size(0) != 1
-    or text.size(1) <= 4
-    or image.shape != (text.size(1) - 4, text.size(2))
+    or min(before, after) < 0
+    or text.size(1) <= before + after
+    or image.shape != (text.size(1) - before - after, text.size(2))
   ):
     raise ValueError("feature count or width disagrees with image slots")
   positions = torch.arange(text.size(1), device=text.device)
-  mask = (positions >= 2) & (positions < text.size(1) - 2)
+  mask = (positions >= before) & (positions < text.size(1) - after)
   return text.masked_scatter(mask[:, None], image)
 
 
@@ -452,7 +456,14 @@ class ParentReplay(DecoderReplay):
   """Batch-one image prefill and continuation, bound to the primary release task."""
 
   def __init__(
-    self, repo: str, revision: str, raw: bytes, *, task_class: str, grid: tuple[int, int] = (1, 1)
+    self,
+    repo: str,
+    revision: str,
+    raw: bytes,
+    *,
+    task_class: str,
+    grid: tuple[int, int] = (1, 1),
+    release_prompt: bool = False,
   ):
     super().__init__(repo, revision, raw)
     if task_class != self.metadata.architectures[0]:
@@ -465,6 +476,39 @@ class ParentReplay(DecoderReplay):
     n = self.side // 64
     cols, rows = grid
     self.slots = n * (n + 1) + 1 + (10 * rows * (10 * cols + 1) if grid != (1, 1) else 0)
+    # The authors strip the plain prompt, split on <image> and prepend BOS once.
+    self.release_prompt = release_prompt
+    before, after = (0, 1), (2, 3)
+    if release_prompt:
+      before = (0,)
+      after = (125430, 28) if repo == _SVG else (201, 21431, 126041, 16)
+    self.text_lengths = (len(before), len(after))
+    self.prompt_ids = before + (128815,) * self.slots + after
+
+  def check_tokenizer(self, raw: bytes) -> str:
+    """Reproduce the recorded prompt IDs with the pinned local tokenizer backend."""
+    from tokenizers import Tokenizer
+
+    if not self.release_prompt:
+      raise ValueError("tokenizer check requires the release prompt")
+    svg = self.metadata.model_id == _SVG
+    expected = (
+      "1c48b414abc79b697aeda45882188988393557ac349850e684fa1cd5c47304ad"
+      if svg
+      else "a02f8fd5228c90256bb4f6554c34a579d48f909e5beb232dc4afad870b55a8b4"
+    )
+    if hashlib.sha256(raw).hexdigest() != expected:
+      raise ValueError("tokenizer.json differs from the pinned parent")
+    backend = Tokenizer.from_buffer(raw)
+    marker = backend.encode("<image>", add_special_tokens=False).ids
+    suffix = backend.encode(" SVG:" if svg else "\nFree OCR.", add_special_tokens=False).ids
+    if (
+      backend.get_vocab_size() != 128827
+      or marker != [128815]
+      or (self.config.bos_token_id, *marker * self.slots, *suffix) != self.prompt_ids
+    ):
+      raise ValueError("tokenizer.json does not reproduce the release prompt")
+    return expected
 
   def check_processor(self, raw: bytes | None, *, revision: str) -> dict:
     """Check the shared processor declaration against this pinned parent and its live SAM."""
@@ -519,7 +563,7 @@ class ParentReplay(DecoderReplay):
     }
 
   def prepare_prompt(self, image) -> tuple[torch.Tensor, ...]:
-    """Replay the reviewed Pillow recipes on CPU with four synthetic surrounding text IDs."""
+    """Replay the reviewed Pillow recipes on CPU for the selected prompt."""
     from PIL import Image, ImageOps
 
     image = ImageOps.exif_transpose(image)
@@ -559,7 +603,7 @@ class ParentReplay(DecoderReplay):
       views.append(tiles.reshape(rows * cols, 3, 640, 640))
     if any(view.sum().item() == 0 for view in views):
       raise ValueError("zero pixel sum would bypass a required image path")
-    ids = torch.tensor([[0, 1, *([128815] * self.slots), 2, 3]])
+    ids = torch.tensor([self.prompt_ids])
     return (ids, *views)
 
   def forward(self, ids: torch.Tensor, *inputs: torch.Tensor):
@@ -572,14 +616,19 @@ class ParentReplay(DecoderReplay):
       if not inputs:
         raise ValueError("expected cache for a one-token decode")
       return super().forward(ids, *inputs)
-    if ids.shape != (1, self.slots + 4):
-      raise ValueError("expected one image with four surrounding text tokens")
+    if ids.shape != (1, len(self.prompt_ids)):
+      raise ValueError("expected one image with the selected prompt length")
     if concrete:
+      if self.release_prompt and not torch.equal(ids[0], ids.new_tensor(self.prompt_ids)):
+        raise ValueError("concrete IDs differ from the release prompt")
       placeholders = ids == 128815
-      if not placeholders[:, 2:-2].all() or placeholders.sum() != self.slots:
-        raise ValueError("image slots must occupy the entire span between the two text pairs")
+      start = self.text_lengths[0]
+      if not placeholders[:, start : start + self.slots].all() or placeholders.sum() != self.slots:
+        raise ValueError("image slots must occupy the entire reserved span")
     image = self.vision(*inputs)
-    return self.decode(insert_image(self.model.embed_tokens(ids), image), ())
+    return self.decode(
+      insert_image(self.model.embed_tokens(ids), image, text_lengths=self.text_lengths), ()
+    )
 
   def inventory(self, index: Path | None) -> dict:
     repo = self.metadata.model_id
@@ -621,7 +670,7 @@ class ParentReplay(DecoderReplay):
       or graph.model.model_id != self.metadata.model_id
     ):
       raise ValueError("primary task does not match the local replay")
-    n, width = self.slots + 4, self.config.hidden_size
+    n, width = len(self.prompt_ids), self.config.hidden_size
     inputs = [
       ("input_ids", [1, n], "int64"),
       ("global_image", [1, 3, self.side, self.side], "bfloat16"),
@@ -643,7 +692,7 @@ class ParentReplay(DecoderReplay):
       or [(t.shape, t.dtype) for t in nodes[0].outputs] != [(merged, "bfloat16")]
     ):
       raise ValueError("image insertion disagrees with the reserved prompt span")
-    paths = check_fusion(graph, nodes[0], grid=self.vision.grid)
+    paths = check_fusion(graph, nodes[0], grid=self.vision.grid, text_lengths=self.text_lengths)
     expected = [(self.side // 64) ** 2] if self.vision.grid == (1, 1) else [100, 256]
     if paths != expected:
       raise ValueError("unexpected local and global path order")
@@ -678,7 +727,7 @@ class ParentReplay(DecoderReplay):
       or graph.trace.batch_size != 1
       or offset < 0
       or offset + length > self.config.max_position_embeddings
-      or length != (1 if offset else self.slots + 4)
+      or length != (1 if offset else len(self.prompt_ids))
     ):
       raise ValueError("invalid parent identity or trace")
     # Both modes describe the entire parent, including the vision path skipped in decode.
@@ -782,7 +831,7 @@ class ParentReplay(DecoderReplay):
   def trace(self, cache_len: int = 0) -> GraphIR:
     if type(cache_len) is not int or not 0 <= cache_len < self.config.max_position_embeddings:
       raise ValueError("invalid cache length")
-    n = 1 if cache_len else self.slots + 4
+    n = 1 if cache_len else len(self.prompt_ids)
     inputs = [torch.empty(1, n, dtype=torch.long, device="meta")]
     names = ["input_ids"]
     if cache_len:

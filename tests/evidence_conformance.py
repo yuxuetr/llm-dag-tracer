@@ -1203,7 +1203,7 @@ def check_paired_header(binary: Path, output: Path, *, live: bool) -> None:
 def check_cohort_pairs(binary: Path, output: Path) -> None:
   from checkpoint_cohort import reconcile_layout
   from generative_cohort import check_inventory
-  from test_phimoe import phi_pair
+  from test_phimoe import phi_generation_control, phi_pair
   from test_sharded_headers import (
     DEEPSEEK_FP8,
     DOTS,
@@ -1342,6 +1342,7 @@ def check_cohort_pairs(binary: Path, output: Path) -> None:
       "inventory": inventory,
       "built_in_control": {
         "config_sha256": doc["identity"]["config_sha256"],
+        "generation": phi_generation_control(phi, raw),
         "provenance": doc["provenance"],
         "moe_intermediate_size": item["architecture"]["moe_intermediate_size"],
         "parameters": item["parameters"],

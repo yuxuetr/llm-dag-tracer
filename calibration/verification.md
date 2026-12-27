@@ -15680,3 +15680,67 @@ end-to-end parent execution, publisher FP8/FP4 numerics, sparse
 attention, fused Sinkhorn, or acceptance of any draft. No publisher
 code was imported and no weights were fetched. The original strict
 cohort receives no additional pass.
+
+### T576 acceptance plan
+
+At T575 the unmodified [Microsoft release](#t313-results) still
+declares `PhiMoEForCausalLM`. AutoModel resolves `PhimoeForCausalLM`
+without remote code. Independently changing the declared head bias,
+tying flag, live vocabulary size or final LayerNorm epsilon still
+returned the complete 1,957-entry mapping in both installations.
+
+* Fail the inventory on inconsistent decoder or task class, embedding,
+  vocabulary, tying, output projection or affine LayerNorm at any
+  depth. Preserve exact class resolution for the original trace.
+* Extend the T528 built-in replay and reuse it in the paired summary.
+  Bind the last normalized position to the live head output. Report
+  its dtype and actual rotations against the Microsoft source at
+  4,095–4,098 and after a longer continuation. Keep observed counts
+  distinct from the selected inverse frequency buffer and the release
+  formula. Check the input to each live attention module.
+* Reject same-shaped edits. Check the original still fails exact
+  resolution and the diagnostic control still fails source binding.
+  Compare the paired command against T559 under both installations.
+  Do not change Model Evidence, relabel the parent or execute remote code.
+
+### T576 results
+
+The archived [Microsoft implementation](https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/modeling_phimoe.py)
+matched the [T313 digest](#t313-results). Lines 218–237 select factors
+by KV length, lines 1,455–1,466 define the task and biased output
+projection, and lines 1,554–1,556 cast logits to FP32. Both built-in
+installations resolve a different class. Their rotary forward calls
+the frequency initializer without the runtime length after the
+decorator updates the buffer. The built-in head returns the projected
+BF16 row directly. Even on the short side the output dtype differs.
+Changing just the class spelling cannot establish equivalence.
+
+The inventory now requires the expected built-in decoder and config,
+an untied biased head with consistent vocabulary and all 65 affine
+LayerNorms with the configured epsilon. The earlier four edits and
+an alias with a different Parameter object but the same storage failed.
+The original 17-shard match remains 1,957 tensors and 41,873,153,344
+unique parameters. Both original task modes still failed selection at
+8,193. No original task code ran.
+
+The [paired command](#t313-results) now records five observations
+inside `built_in_control.generation`. Both builds reproduced the first
+four [T528 rows](#t528-results). From 4,098 to 8,193 the generation
+helper submitted 4,095 more positions and retained the cache. The
+active buffer matched the long grid, the emitted BF16 phases matched
+the short grid, and 497,780 cosine and 498,218 sine entries differed
+from the Microsoft formula out of 524,160 each. Each call handed the
+rotary outputs to all 32 attention layers and projected the last
+normalized position. Replacing the phase at layer 31, cloning the head
+input or selecting the first position at the same stride failed.
+Only the weightless rotary ran on CPU. These observations concern
+tensor identity, positions, shapes, dtypes and phases, not logit values.
+
+Both builds passed 168 tests across the Phi and sharded-header suites
+and all 58 Phi tests again after the storage-alias guard. Ruff and
+Pyright passed. Replayed the paired command on an isolated T559
+archive (`6ead8e2`), the pre-change tree and this revision. In each
+installation 69 of 70 files matched byte for byte. Removing the one
+new array gave equal Phi diagnostic JSON. The final inventory and
+generation replay matched that updated file. The strict cohort and
+public schemas are unchanged.

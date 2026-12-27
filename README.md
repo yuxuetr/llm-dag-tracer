@@ -627,7 +627,8 @@ For [Phi-3.5-MoE](calibration/verification.md#p97-phi-35-moe),
 `llm_dag_tracer.verify.phimoe_inventory(model)` reverses the built-in
 expert packing for comparison against the original 17 shards. It
 checks cache ownership, grouped heads, scaling and the four attention
-projections at all 32 layers. The command also writes
+projections at all 32 layers, plus all 65 affine LayerNorms, the
+embedding and the untied, biased language head. The command also writes
 `phi-3.5-moe-instruct.inventory.json`. It keeps
 Microsoft's declared config and task mappings separate from the built-in
 classes. A complete storage match alone cannot establish equivalent model
@@ -636,11 +637,14 @@ The [LongRoPE check](calibration/verification.md#t499-results) compares
 both FP32 frequency tables, the selected buffer and the actual rotations
 at contiguous positions. The summary records the built-in control's
 own config hash, prefill and direct decode observations at length 4,097.
-The [32-layer generation replay](calibration/verification.md#t528-results)
-checks that generation and rotation use the same threshold. At length
-4,097 the built-in model rebuilds its cache and switches the frequency
-buffer, but its actual rotation still uses the short factors. The
-original release remains outside the strict passing set.
+The [32-layer generation replay](calibration/verification.md#t576-results)
+records the selected buffer, actual rotations, differences from the
+publisher formula and logits dtype under `built_in_control.generation`.
+At length 4,097 the built-in model rebuilds its cache and switches the
+frequency buffer. Its emitted rotations still match the short factors
+through the final chunk ending at 8,193. The built-in head returns BF16
+logits where the publisher code casts to FP32. The original release
+remains outside the strict passing set.
 
 To compare [OpenELM-270M layer layouts](calibration/verification.md#t529-results),
 run the full decoder and the three folded attention profiles offline.

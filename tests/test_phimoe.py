@@ -2,6 +2,7 @@
 
 import json
 import math
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,27 @@ def test_phi_config_identity(tmp_path, target):
     mapping["AutoConfig"] = target
   with pytest.raises(ValueError, match="auto_map.*PhiMoEConfig"):
     verify.phimoe_inventory(model)
+
+
+def test_phi_task_head_and_affine_norms_match_the_declared_config(tmp_path):
+  model, _, _ = phi_pair(tmp_path)
+  for obj, field, bad, reason in (
+    (model.config, "lm_head_bias", False, "head"),
+    (model.config, "tie_word_embeddings", True, "head"),
+    (model, "vocab_size", 1, "head"),
+    (model.lm_head, "bias", None, "head"),
+    (model.lm_head, "weight", model.model.embed_tokens.weight, "head"),
+    (model.lm_head, "weight", torch.nn.Parameter(model.model.embed_tokens.weight), "head"),
+    (model.model.norm, "eps", 2e-5, "model.norm"),
+    (model.model.layers[0].input_layernorm, "bias", None, "layers.0.input_layernorm"),
+    (model.model.layers[31].post_attention_layernorm, "eps", 1e-6, "layers.31.post_attention"),
+  ):
+    old = getattr(obj, field)
+    setattr(obj, field, bad)
+    with pytest.raises(ValueError, match=reason):
+      verify.phimoe_inventory(model)
+    setattr(obj, field, old)
+  assert len(verify.phimoe_inventory(model)) == 1957
 
 
 def test_phi_reject_late_changes(tmp_path):
@@ -379,56 +401,151 @@ def test_phi_specialization_checks_live_rotary_grids(tmp_path, field):
     rotary(x, pos.float())
 
 
-@torch.no_grad()
-def test_phi_generation_crosses_boundary_with_full_meta_cache(tmp_path):
+def test_phi_generation_handoffs_reject_same_shape_substitutions(tmp_path):
   model, index, _ = phi_pair(tmp_path)
-  rope = json.loads((index.parent / "config.json").read_bytes())["rope_scaling"]
-  # The native scalar branch needs real positions. Only the parameter-free rotary
-  # module runs on CPU. Its x argument supplies device and dtype, never data.
-  rotary = model.model.rotary_emb = PhimoeRotaryEmbedding(model.config)
-  phases = []
+  raw = (index.parent / "config.json").read_bytes()
+  rotary = model.model.rotary_emb
+
+  def detach_phase(_, args, kwargs):
+    cos, sin = kwargs["position_embeddings"]
+    return args, dict(kwargs, position_embeddings=(cos.clone(), sin))
+
+  def first_token(_, args):
+    x = args[0]
+    return (x.as_strided(x.size(), x.stride(), storage_offset=0),)
+
+  for module, hook, kwargs, reason in (
+    (model.model.layers[31].self_attn, detach_phase, True, "layer 31"),
+    (model.lm_head, lambda _, args: (args[0].clone(),), False, "head"),
+    (model.lm_head, first_token, False, "head"),
+  ):
+    with (
+      module.register_forward_pre_hook(hook, with_kwargs=kwargs),
+      pytest.raises(AssertionError, match=reason),
+    ):
+      phi_generation_control(model, raw)
+    assert model.model.rotary_emb is rotary
+
+
+@torch.no_grad()
+def phi_generation_control(model, raw: bytes) -> list[dict]:
+  """Compare generation on the built-in task with the pinned Microsoft formula."""
+  config = json.loads(raw)
+  rope = config["rope_scaling"]
+  assert type(model).__name__ == BUILTIN and config["architectures"] == [DECLARED]
+  # Only the parameter-free rotary module needs real positions and CPU data.
+  rotary = PhimoeRotaryEmbedding(model.config)
+  phases, attention, norms, heads = [], [], [], []
 
   def capture(module, args, result):
-    phases.append(result)
-    return tuple(t.to("meta") for t in result)
+    meta = tuple(t.to("meta") for t in result)
+    phases.append((result, meta))
+    return meta
 
-  rotary.register_forward_pre_hook(lambda _, args: (torch.empty(1, dtype=args[0].dtype),))
-  rotary.register_forward_hook(capture)
-  cache = None
-  powers = 10000.0 ** (torch.arange(64).float() / 64)
-  for total, start in ((4095, 0), (4096, 4095), (4097, 0), (4098, 4097)):
-    positions = torch.arange(total)[None]
-    inputs = model.prepare_inputs_for_generation(
-      positions,
-      position_ids=positions,
-      cache=cache,
-      next_sequence_length=1 if cache else None,
-      logits_to_keep=1,
+  def check_attention(module, args, kwargs):
+    attention.append(module.layer_idx)
+    for actual, expected in zip(kwargs["position_embeddings"], phases[-1][1], strict=True):
+      assert actual is expected, f"unrelated rotary input at layer {module.layer_idx}"
+
+  with ExitStack() as hooks:
+    hooks.callback(setattr, model.model, "rotary_emb", model.model.rotary_emb)
+    model.model.rotary_emb = rotary
+    hooks.enter_context(
+      rotary.register_forward_pre_hook(lambda _, args: (torch.empty(1, dtype=args[0].dtype),))
     )
-    for key in ("input_ids", "position_ids"):
-      assert torch.equal(inputs[key], positions[:, start:])
-    inputs["input_ids"] = inputs["input_ids"].to("meta")
-    output = model(**inputs)
-    assert output.logits.is_meta and output.logits.shape == (1, 1, 32064)
-    assert (output.cache is cache) == bool(start)
-    if total == 4097:
-      assert cache is not None and cache.get_seq_length() == 4096
-    cache = output.cache
-    assert len(cache.layers) == 32
-    tensors = [t for layer in cache.layers for t in (layer.keys, layer.values)]
-    assert all(t.is_meta and t.shape == (1, 8, total, 128) for t in tensors)
-    assert len({t.untyped_storage() for t in tensors}) == 64
+    hooks.enter_context(rotary.register_forward_hook(capture))
+    for layer in model.model.layers:
+      hooks.enter_context(
+        layer.self_attn.register_forward_pre_hook(check_attention, with_kwargs=True)
+      )
+    hooks.enter_context(
+      model.model.norm.register_forward_hook(lambda _, args, out: norms.append(out))
+    )
+    hooks.enter_context(
+      model.lm_head.register_forward_hook(lambda _, args, out: heads.append((args[0], out)))
+    )
+    cache = None
+    steps = []
+    powers = config["rope_theta"] ** (torch.arange(64).float() / 64)
+    for total, start in ((4095, 0), (4096, 4095), (4097, 0), (4098, 4097), (8193, 4098)):
+      positions = torch.arange(total)[None]
+      inputs = model.prepare_inputs_for_generation(
+        positions,
+        position_ids=positions,
+        cache=cache,
+        next_sequence_length=total - cache.get_seq_length() if cache else None,
+        logits_to_keep=1,
+      )
+      for key in ("input_ids", "position_ids"):
+        assert torch.equal(inputs[key], positions[:, start:])
+      inputs["input_ids"] = inputs["input_ids"].to("meta")
+      output = model(**inputs)
+      assert output.logits.is_meta and output.logits.shape == (1, 1, 32064)
+      assert attention == list(range(32))
+      attention.clear()
+      (hidden,), ((projected, logits),) = norms, heads
+      norms.clear()
+      heads.clear()
+      last = hidden[:, -1:]
+      assert (
+        projected.untyped_storage() == last.untyped_storage()
+        and projected.storage_offset() == last.storage_offset()
+        and projected.stride() == last.stride()
+        and projected.shape == last.shape
+        and projected.dtype == last.dtype
+      ), "LM head lost the final normalized token"
+      assert output.logits is logits and logits.dtype == model.dtype, "LM head output changed"
+      assert (output.cache is cache) == bool(start)
+      if total == 4097:
+        assert cache is not None and cache.get_seq_length() == 4096
+      cache = output.cache
+      assert len(cache.layers) == 32
+      tensors = [t for layer in cache.layers for t in (layer.keys, layer.values)]
+      assert all(t.is_meta and t.shape == (1, 8, total, 128) for t in tensors)
+      assert len({t.untyped_storage() for t in tensors}) == 64
 
-    (observed,) = phases
-    phases.clear()
-    for branch in ("short", "long"):
-      inv = 1 / (powers * torch.tensor(rope[branch + "_factor"]))
-      selected = (branch == "long") == (total > 4096)
-      assert torch.equal(rotary.inv_freq, inv) == selected
-      angle = torch.outer(positions[0, start:].float(), inv).repeat(1, 2)[None]
-      for actual, trig in zip(observed, (angle.cos(), angle.sin()), strict=True):
-        reference = (trig * rope[branch + "_mscale"]).to(model.dtype)
-        assert torch.equal(actual, reference) == (branch == "short")
+      ((observed, _),) = phases
+      expected = "long" if total > rope["original_max_position_embeddings"] else "short"
+      differences = {}
+      phases.clear()
+      for branch in ("short", "long"):
+        inv = 1 / (powers * torch.tensor(rope[branch + "_factor"]))
+        assert torch.equal(rotary.inv_freq, inv) == (branch == expected)
+        differences[branch] = []
+        angle = torch.outer(positions[0, start:].float(), inv).repeat(1, 2)[None]
+        for actual, trig in zip(observed, (angle.cos(), angle.sin()), strict=True):
+          reference = (trig * rope[branch + "_mscale"]).to(model.dtype)
+          differences[branch].append(int(torch.count_nonzero(actual != reference)))
+      matches = [branch for branch, counts in differences.items() if counts == [0, 0]]
+      steps.append(
+        {
+          "length": total,
+          "tokens": total - start,
+          "cache": "append" if start else ("new" if len(steps) == 0 else "rebuild"),
+          "selected_buffer": expected,
+          "emitted_grid": matches[0] if len(matches) == 1 else "unknown",
+          "elements_per_phase": observed[0].numel(),
+          "cosine_differences": differences[expected][0],
+          "sine_differences": differences[expected][1],
+          "logits_dtype": str(logits.dtype).removeprefix("torch."),
+        }
+      )
+    return steps
+
+
+def test_phi_generation_crosses_boundary_with_full_meta_cache(tmp_path):
+  model, index, _ = phi_pair(tmp_path)
+  steps = phi_generation_control(model, (index.parent / "config.json").read_bytes())
+  assert [step["tokens"] for step in steps] == [4095, 1, 4097, 1, 4095]
+  assert [step["cache"] for step in steps] == ["new", "append", "rebuild", "append", "append"]
+  for step in steps:
+    long = step["length"] > 4096
+    assert step["selected_buffer"] == ("long" if long else "short")
+    assert step["emitted_grid"] == "short"
+    assert step["logits_dtype"] == "bfloat16"
+    assert step["elements_per_phase"] == 128 * step["tokens"]
+    for key in ("cosine_differences", "sine_differences"):
+      assert (step[key] > 0) == long
 
 
 def test_phi_generation_rebuilds_cache_once(tmp_path):

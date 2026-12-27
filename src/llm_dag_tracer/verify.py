@@ -5377,10 +5377,13 @@ def _expert_layout(
 
 def phimoe_inventory(model) -> dict[str, list]:
   """Map a full built-in meta model to Microsoft's storage names, preserving task identity."""
-  from transformers import PhimoeForCausalLM
+  from torch import nn
+  from transformers import PhimoeConfig, PhimoeForCausalLM
   from transformers.models.phimoe.modeling_phimoe import (
     PhimoeAttention,
     PhimoeDecoderLayer,
+    PhimoeModel,
+    PhimoeRotaryEmbedding,
     PhimoeTopKRouter,
   )
 
@@ -5388,6 +5391,12 @@ def phimoe_inventory(model) -> dict[str, list]:
     raise ValueError("expected PhimoeForCausalLM")
   cfg = model.config
   declared = "PhiMoEForCausalLM"
+  if (
+    type(cfg) is not PhimoeConfig
+    or type(model.model) is not PhimoeModel
+    or model.model.config is not cfg
+  ):
+    raise ValueError("expected the built-in Phi MoE decoder and task to share one config")
   if cfg.model_type != "phimoe" or cfg.architectures != [declared]:
     raise ValueError(f"expected phimoe declaration {declared}")
   mapping = getattr(cfg, "auto_map", None)
@@ -5400,13 +5409,55 @@ def phimoe_inventory(model) -> dict[str, list]:
     raise ValueError("expected auto_map.AutoConfig to select configuration_phimoe.PhiMoEConfig")
   phimoe_longrope_limit(cfg)
   rotary = model.model.rotary_emb
-  if rotary.config is not cfg or rotary.rope_type != "longrope":
+  if (
+    type(rotary) is not PhimoeRotaryEmbedding
+    or rotary.config is not cfg
+    or rotary.rope_type != "longrope"
+  ):
     raise ValueError("expected Phi MoE LongRoPE to use the generation config")
   if len(model.model.layers) != cfg.num_hidden_layers:
     raise ValueError("expected full Phi MoE depth")
   h, heads, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
   if any(type(x) is not int or x <= 0 for x in (h, heads, kv)) or heads % kv or h % heads:
     raise ValueError("invalid Phi MoE cache head grouping")
+  embed, head = model.model.embed_tokens, model.lm_head
+  vocab = cfg.vocab_size
+  if (
+    type(embed) is not nn.Embedding
+    or type(head) is not nn.Linear
+    or model.vocab_size != vocab
+    or model.model.vocab_size != vocab
+    or head.out_features != vocab
+    or embed.num_embeddings != vocab
+    or head.in_features != h
+    or embed.embedding_dim != h
+    or not isinstance(head.weight, nn.Parameter)
+    or not isinstance(embed.weight, nn.Parameter)
+    or head.weight.shape != (vocab, h)
+    or embed.weight.shape != (vocab, h)
+    or cfg.tie_word_embeddings is not False
+    or head.weight.untyped_storage() == embed.weight.untyped_storage()
+    or cfg.lm_head_bias is not True
+    or head.bias is None
+    or head.bias.shape != (vocab,)
+  ):
+    raise ValueError("expected the released Phi MoE vocabulary and untied biased LM head")
+
+  def check_norm(norm, name):
+    # The release uses affine LayerNorm despite the config field's name.
+    if (
+      type(norm) is not nn.LayerNorm
+      or norm.normalized_shape != (h,)
+      or norm.eps != cfg.rms_norm_eps
+      or not norm.elementwise_affine
+      or norm.weight is None
+      or norm.weight.shape != (h,)
+      or norm.bias is None
+      or norm.bias.shape != (h,)
+    ):
+      raise ValueError(f"{name} must match the released affine LayerNorm")
+
+  check_norm(model.model.norm, "model.norm")
   dim = h // heads
   # The cache stores K/V before query-group expansion. Compare all four affine maps.
   shapes: dict[str, tuple[int, ...]] = {
@@ -5420,6 +5471,8 @@ def phimoe_inventory(model) -> dict[str, list]:
   for i, layer in enumerate(model.model.layers):
     if type(layer) is not PhimoeDecoderLayer:
       raise ValueError(f"model.layers.{i} must be a PhimoeDecoderLayer")
+    for field in ("input_layernorm", "post_attention_layernorm"):
+      check_norm(getattr(layer, field), f"model.layers.{i}.{field}")
     router = layer.mlp.router
     if (
       type(router) is not PhimoeTopKRouter

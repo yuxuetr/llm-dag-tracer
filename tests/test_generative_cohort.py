@@ -63,6 +63,52 @@ def test_batch_preserves_failures(tmp_path):
   assert "direct" not in row
 
 
+def test_verification_depth_independent_denominators():
+  from generative_cohort import verification_depth
+
+  config = {"config_loaded": True}
+  structure = {"layer_structure": {"layers": 4, "verified": 3, "unknown": 1}}
+  arithmetic = {"operator_nodes": {"prefill": {"matrix": 3, "counted": 5}, "decode": {"opaque": 1}}}
+  full = dict(config, **structure, **arithmetic, cache_step={"layers": 4})
+  rows = [
+    dict(repo="one", status="passed", **full),
+    dict(repo="two", status="failed", **config, **structure),
+    dict(repo="three", status="failed", **config),
+    {"repo": "four", "status": "failed", "stage": "official_config"},
+    {"repo": "five", "status": "skipped", "skip": "gated"},
+    {"repo": "six", "status": "missing"},
+  ]
+  result = verification_depth(rows)
+  assert result["planned"] == 6 and result["eligible"] == 5 and result["excluded"] == ["five"]
+  assert result["pins"] == {
+    "official_config": {"observed": 3, "rejected": 1, "unknown": 1},
+    "paired_structure": {"observed": 2, "rejected": 0, "unknown": 3},
+    "operator_census": {"observed": 1, "rejected": 0, "unknown": 4},
+    "meta_cache_step": {"observed": 1, "rejected": 0, "unknown": 4},
+    "numerical_inference": {"observed": 0, "rejected": 0, "unknown": 5},
+  }
+  assert result["layer_labels"] == {"total": 8, "verified": 6, "unknown": 2}
+  assert result["traced_operators"]["prefill"] == {"total": 8, "matrix": 3, "counted": 5}
+  assert result["traced_operators"]["decode"] == {"total": 1, "opaque": 1}
+  excluded = verification_depth([rows[4]])
+  assert excluded["eligible"] == 0
+  assert excluded["pins"].keys() == result["pins"].keys()
+  assert all(sum(values.values()) == 0 for values in excluded["pins"].values())
+  with pytest.raises(ValueError, match="duplicate"):
+    verification_depth(rows + [rows[0]])
+  for altered in (
+    {"layer_structure": {"layers": 4, "verified": 4, "unknown": 1}},
+    {"cache_step": {"layers": 3}},
+    {"cache_step": {"layers": 4.0}},
+    {"operator_nodes": {"prefill": {"matrix": 3}}},
+    {"operator_nodes": {"prefill": {"matrix": True}, "decode": {"opaque": 1}}},
+    {"config_loaded": False},
+    {"status": "failed", "stage": "official_config"},
+  ):
+    with pytest.raises(ValueError, match="one"):
+      verification_depth([{**rows[0], **altered}])
+
+
 def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypatch):
   import generative_cohort
 
@@ -98,6 +144,7 @@ def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypa
   assert rejected["status"] == failed["status"] == "failed"
   assert rejected["stage"] == "official_config" and "chunkwise_kernel" in rejected["error"]
   assert failed["stage"] == "replay" and "trace failure" in failed["error"]
+  assert failed["config_loaded"] is True and "config_loaded" not in rejected
   for row in (rejected, failed):
     assert row["direct"] == {
       "prefill": {"error": "ValueError trace failure"},

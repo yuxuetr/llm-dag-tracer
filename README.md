@@ -873,6 +873,9 @@ prompt packs three images and two videos, with 24 masked slots in the second
 row. Each span gives the row, physical start and exclusive end. The probe
 checks window and frame boundaries, media ownership, generation positions,
 logits shapes and BF16 cache bytes through one decode step.
+The [placement checks](calibration/verification.md#t553-results) follow
+patch rows and both rotary tables through window gathers, then check
+the merged rows and text positions at the first decoder layer.
 The two values in `seconds_per_grid=(0.5, 1.0)` specify seconds per temporal
 group for each video. With `(1.25, 0.5)` on the pinned 72B config, Transformers
 5.26.0 puts text inside the video's time range. The probe reports the first
@@ -928,6 +931,11 @@ when preparing positions for speech. The probe records the failure and
 uses independently checked Thinker positions to exercise the remaining
 Talker, code predictor and Code2Wav stages. The returned shapes describe
 forced tokens and meta tensors. Automatic generation remains unverified.
+The [chunk control](calibration/verification.md#t554-results) verifies
+100 + 1 real mel frames before padding. It decodes the same three code
+frames in one pass and in two overlapping chunks. Compare
+`report["waveform"]`, `report["chunked_waveform"]` and
+`report["chunk_samples"]` for the effect of context cropping.
 
 Use `qwen3_media_batch(config)` from the same module to check the
 [two-row Thinker batch](calibration/verification.md#t525-results).
@@ -989,11 +997,22 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [latest offline comparison](calibration/verification.md#t537-results)
-reproduced 69 of 75 public releases in both modes. For 32 of those 69
+order from compact declarations. The [offline comparison](calibration/verification.md#t557-results)
+reproduced 69 of 75 public releases in both modes. For 38 of those 69
 models, it also checked the traced dense decoder paths against the
 full model on meta. The six unresolved releases and one separate
 access exclusion remain visible.
+
+Each [batch command](calibration/verification.md#t546-acceptance-plan)
+returns a `verification_depth` summary. Read `pins` for the number of
+observed, rejected and unknown checks at each stage. A successful
+config load establishes that the official parser accepted the snapshot.
+`layer_labels` counts original layers. `traced_operators` counts nodes
+before expansion, split by mode and arithmetic category. Opaque and
+conditional operations can still have unknown cost. The cache check
+executes a full model on meta and leaves numerical inference unknown.
+The separate [CPU MTP control](calibration/verification.md#t556-results)
+tracks calculated, submitted and accepted tokens on a synthetic checkpoint.
 
 With the [pinned generator configurations](tests/generation_components.py)
 in the local Hub cache, run
@@ -1020,6 +1039,10 @@ Both Wan pins use the [same UniPC config](tests/fixtures/upstream/wan2.1-unipc.j
 The three-step replay checks the flow schedule, time, row and column
 rotations at each block, the handoff between steps and the final
 per-channel conversion before VAE decoding.
+With `wan_video(files, frames=5, guidance_scale=5.0)`, the
+[guidance check](calibration/verification.md#t555-results) also follows
+both prompt projections to cross-attention and checks their combined
+prediction at each scheduler input. Scale one remains the default.
 The [X-VLA Base replay](calibration/verification.md#t508-results)
 checks the configured ten action predictions and a masked camera case.
 It traces the original noise and previous action at each step and

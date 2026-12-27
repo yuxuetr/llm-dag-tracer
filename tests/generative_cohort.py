@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 from huggingface_hub.constants import HF_HUB_CACHE, HF_HUB_OFFLINE
-from operator_gaps import capture
+from operator_gaps import audit, capture
 from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
@@ -656,6 +656,79 @@ def _direct_modes(directory: Path) -> dict:
   return results
 
 
+def verification_depth(rows: list[dict]) -> dict:
+  """Measure actual checks, keeping failed pins and unmeasured work in their denominators."""
+  if len({row["repo"] for row in rows}) != len(rows):
+    raise ValueError("duplicate repository in verification results")
+  excluded = []
+  labels = Counter(total=0, verified=0, unknown=0)
+  operators = {mode: Counter(total=0) for mode in ("prefill", "decode")}
+  stages = {
+    "official_config": ("official_config", "config_loaded"),
+    "paired_structure": ("layer_structure", "layer_structure"),
+    "operator_census": ("operator_census", "operator_nodes"),
+    "meta_cache_step": ("cache_step", "cache_step"),
+  }
+  observed = Counter(dict.fromkeys(stages, 0))
+  rejected = Counter()
+  for row in rows:
+    repo = row["repo"]
+    if row.get("skip") and row["status"] == "skipped":
+      excluded.append(repo)
+      continue
+    for key, (stage, evidence) in stages.items():
+      present = evidence in row
+      failed = row["status"] == "failed" and row.get("stage") == stage
+      if (present and failed) or (not present and row["status"] == "passed"):
+        raise ValueError(f"inconsistent {stage} evidence for {repo}")
+      observed[key] += int(present)
+      rejected[key] += int(failed)
+    if "config_loaded" in row and row["config_loaded"] is not True:
+      raise ValueError(f"invalid config observation for {repo}")
+    if "layer_structure" in row:
+      layers = row["layer_structure"]
+      if (
+        any(
+          type(layers.get(k)) is not int or layers[k] < 0 for k in ("layers", "verified", "unknown")
+        )
+        or not layers["layers"]
+        or layers["verified"] + layers["unknown"] != layers["layers"]
+      ):
+        raise ValueError(f"inconsistent layer labels for {repo}")
+      labels.update(total=layers["layers"], verified=layers["verified"], unknown=layers["unknown"])
+    if "operator_nodes" in row:
+      work = row["operator_nodes"]
+      if work.keys() != operators.keys():
+        raise ValueError(f"incomplete arithmetic modes for {repo}")
+      for mode, counts in work.items():
+        if (
+          not counts
+          or "total" in counts
+          or any(type(n) is not int or n <= 0 for n in counts.values())
+        ):
+          raise ValueError(f"invalid {mode} arithmetic counts for {repo}")
+        operators[mode].update(counts)
+        operators[mode]["total"] += sum(counts.values())
+    if "cache_step" in row:
+      count = row["cache_step"].get("layers")
+      if type(count) is not int or count != row.get("layer_structure", {}).get("layers"):
+        raise ValueError(f"inconsistent cache execution for {repo}")
+  eligible = len(rows) - len(excluded)
+  # This batch never loads learned values or compares numerical logits.
+  observed["numerical_inference"] = 0
+  return {
+    "planned": len(rows),
+    "eligible": eligible,
+    "excluded": sorted(excluded),
+    "pins": {
+      key: {"observed": n, "rejected": rejected[key], "unknown": eligible - n - rejected[key]}
+      for key, n in observed.items()
+    },
+    "layer_labels": labels,
+    "traced_operators": operators,
+  }
+
+
 def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[dict]:
   from evidence_conformance import check_cache_ports
 
@@ -689,6 +762,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       # Isolate upstream rejection of the exact snapshot before running the tracer.
       row["stage"] = "official_config"
       cfg = AutoConfig.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
+      row["config_loaded"] = True
       row["stage"] = "replay"
       data, traces = replay(pin, raw, binary)
       row["stage"] = "full_inventory"
@@ -705,6 +779,10 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         raise ValueError("prefill and decode layer structure differs")
       blocks = model.get_submodule(first["stack"])
       row["layer_structure"] = {**first, **layer_semantics(blocks, item["layers"])}
+      row["stage"] = "operator_census"
+      row["operator_nodes"] = {
+        graph.trace.mode: audit([(name, graph)])["nodes"] for graph in traces
+      }
       row["stage"] = "attention_geometry"
       prefill, decode = (attention_geometry(model, graph) for graph in traces)
       if prefill != decode:
@@ -762,7 +840,14 @@ if __name__ == "__main__":
     by_family.setdefault(row["family"], Counter())[row["status"]] += 1
   print(
     json.dumps(
-      {"total": len(rows), "counts": counts, "by_family": by_family, "rows": rows}, sort_keys=True
+      {
+        "total": len(rows),
+        "counts": counts,
+        "by_family": by_family,
+        "rows": rows,
+        "verification_depth": verification_depth(rows),
+      },
+      sort_keys=True,
     )
   )
   raise SystemExit(int(counts["passed"] != len(rows)))

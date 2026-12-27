@@ -14783,3 +14783,62 @@ target inputs and a prematurely cropped cache all failed.
 Both builds passed 72 MTP and cache tests, Ruff and full Pyright.
 This local control does not estimate a release's acceptance rate.
 No downloaded weights or public release status changes.
+
+### T557 design
+
+At `f10e583` the public batch counts a pass only at the final
+stage. Phi-3.5-MoE reaches the original config but fails replay.
+A passing cache probe executes the original full model on meta
+without numerical results. Neither fact can be read from the
+aggregate pass count.
+
+Extend only the offline batch summary. Count planned pins, explicit
+access exclusions and eligible pins. Independently record the
+original config load, paired layer structure, arithmetic census
+on both graphs and the full-model meta cache step. Preserve unknown
+and failed stages without inferring checks from a passing status.
+Report label denominators and traced operator categories, including
+gaps and opaque work, separately. Never convert an operator census
+to complete FLOPs or meta execution to numerical inference. Reject
+duplicate pins and inconsistent totals. Leave native evidence
+unchanged and compare new counts in both installations.
+
+### T557 results
+
+Run the [two batch commands](#t546-acceptance-plan) and use
+`verification_depth(first["rows"] + expansion["rows"])` in
+[generative_cohort.py](../tests/generative_cohort.py) for the union.
+The T546 installations returned the following counts over 75 eligible
+pins out of 76. The gated Llama pin is listed under `excluded`.
+
+| Stage | 5.26.0 observed / rejected / unknown | Source observed / rejected / unknown |
+| --- | ---: | ---: |
+| Original AutoConfig load | 70 / 1 / 4 | 70 / 3 / 2 |
+| Full inventory and paired layer structure | 69 / 0 / 6 | 69 / 0 / 6 |
+| Operator census in both modes | 69 / 0 / 6 | 69 / 0 / 6 |
+| Full meta cache step | 69 / 0 / 6 | 69 / 0 / 6 |
+| Numerical release inference | 0 / 0 / 75 | 0 / 0 / 75 |
+
+Rejection means the named check failed. A missing mapping leaves
+config loading unknown. Earlier failures leave later stages unknown.
+The 70 loads include PhiMoE, which fails at replay. This count
+measures parser acceptance. Field tests retain their own denominator.
+All 2,770 original layer labels in the 69 successful pairs matched
+their independent selectors. Six additional dense checks brought
+the total to 38. All 468 cache mutations failed. The 69 public
+documents were byte-identical to T546 on each build.
+
+| Traced nodes | Total locked / source | Counted scalar nodes | Matrix category | SDPA | Arithmetic gaps | Opaque |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 35,644 / 35,636 | 11,414 | 2,389 | 83 | 164 | 34 |
+| Decode | 22,215 / 22,205 | 6,692 | 1,266 | 83 | 164 | 36 |
+
+These are selected categories from the [operator census](../tests/operator_gaps.py)
+before expanding repeats. Totals include layout, data and mask nodes.
+No complete FLOP count follows. Each row's mode total matched a
+separate count of all operation nodes in the corresponding GraphIR.
+The first expansion ran before splitting rejections out of unknowns.
+An exact summary comparison caught that difference. Recomputing both
+summaries from the saved rows preserved every observed count and
+denominator. The focused 22 tests and final five batch checks passed
+on both installations, as did Ruff and Pyright.

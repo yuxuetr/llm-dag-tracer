@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **6/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **7/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2831,9 +2831,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P293 — Verify mixed rotation
 
-**Progress** — **0/1 engine tasks complete** (T544). **P0**
+**Progress** — **1/1 engine tasks complete** (T544). **P0**
 
-- [ ] **T544** *(TODO)* T543. Check MoE and hybrid rotation per active layer, including partial and bypass paths.
+- [x] **T544** *(DONE)* T543. Check MoE and hybrid rotation per active layer, including partial and bypass paths. — Both builds rejected 224/232 sign edits. The remaining eight were on the DeepSeek V3.2 indexer. [T544](calibration/verification.md#t544-results).
 
 ## P294 — Verify MLA and indexer rotation
 

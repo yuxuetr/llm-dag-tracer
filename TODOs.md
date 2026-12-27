@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **17/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **18/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3032,9 +3032,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P326 — Compare xLSTM state updates
 
-**Progress** — **0/1 engine tasks complete** (T577). **P1**
+**Progress** — **1/1 engine tasks complete** (T577). **P1**
 
-- [ ] **T577** *(TODO)* T576. Check xLSTM-7b native kernel declarations and state transitions against reference execution.
+- [x] **T577** *(DONE)* T576. Check xLSTM-7b native kernel declarations and state transitions against reference execution. — Both builds passed 63 tests. All 32 native backends stayed below 2.93e−7 against FP64. Requested Triton remains unverified. [T577](calibration/verification.md#t577-results).
 
 ## P327 — Compare Apple OpenELM execution
 

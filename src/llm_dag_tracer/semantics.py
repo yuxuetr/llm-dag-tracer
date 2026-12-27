@@ -20,11 +20,15 @@ HYBRID_ATTENTION_TYPES = {
 # Full-width split-half RoPE, two pre-norm residuals and a gated SiLU MLP.
 DENSE_ROTARY_FAMILIES = frozenset({"llama", "qwen2", "qwen3", "mistral"})
 DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
+  "falcon",
   "granite",
+  "nemotron",
   "olmo",
   "olmo2",
   "olmo3",
   "phi",
+  "phi3",
+  "smollm3",
   "starcoder2",
 }
 PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3", "bamba", "nemotron", "qwen3_next"})
@@ -2264,18 +2268,39 @@ class _Paths:
       self.unary(cube, "pow.Tensor_Scalar", 3.0) is x and self.unary(half, "mul.Tensor", 0.5) is x
     )
 
+  def phi3_mlp(self, prefix: str, packed: OpNode, down: OpNode, width: int) -> bool:
+    if down is not self.by_weight[prefix + "down_proj.weight"] or any(
+      n.op not in ("nn.Linear", "aten.linear.default") for n in (packed, down)
+    ):
+      return False
+    product = self.source(down)
+    if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
+      return False
+    split, gate = self.parents(product)
+    return (
+      self.unary(gate, "silu.default") is split
+      and self.unary(split, "chunk.default", 2, -1) is packed
+      and gate.inputs[0].source_output_index == 0
+      and product.inputs[0].source_output_index == 1
+      and len(split.outputs) == 2
+      and all(t.shape == [*packed.inputs[0].shape[:-1], width] for t in split.outputs)
+      and split.inputs[0].shape[-1:] == [2 * width]
+    )
+
   def dense_variant(self, cfg) -> None:
     """Walk the serial or parallel residual stream from the live head back to the embedding."""
     phi, star = self.family == "phi", self.family == "starcoder2"
     granite, olmo = self.family == "granite", self.family == "olmo"
     post = self.family in ("olmo2", "olmo3")
+    phi3, falcon = self.family == "phi3", self.family == "falcon"
+    rms = post or granite or phi3 or self.family == "smollm3"
 
     def norm_input(node, site):
       if post or olmo:
         node = self.unary(node, "to.dtype", self.model.dtype)
       if node.namespace.replace("/", ".") != site:
         raise ValueError(site)
-      if post or granite:
+      if rms:
         if node is not self.by_weight[site + ".weight"]:
           raise ValueError(site)
         return self.nodes[self.norm_input(node) or ""]
@@ -2286,13 +2311,28 @@ class _Paths:
         if len(node.inputs) != 1:
           raise ValueError(site)
         return self.unary(self.source(node), "to.dtype", "float32")
-      if len(node.inputs) != 3 or any(
+      if len(node.inputs) != 3:
+        raise ValueError(site)
+      weight, bias = node.inputs[1:]
+      owner = node
+      if self.family == "nemotron":
+        # LayerNorm1P uses (1 + scale), while the bias remains unshifted.
+        owner = self.source(node, 1)
+        if (
+          owner.op != "aten.add.Tensor"
+          or owner.attrs != {"arg_1": "1.0"}
+          or owner.namespace != node.namespace
+          or weight.shape != [cfg.hidden_size]
+        ):
+          raise ValueError(site)
+        (weight,) = owner.inputs
+      if any(
         t.weight_id is None
         or t.role != "weight"
-        or self.by_weight[site + suffix] is not node
+        or self.by_weight[site + suffix] is not op
         or self.weights[t.weight_id].fqn != site + suffix
         or t.shape != [cfg.hidden_size]
-        for t, suffix in zip(node.inputs[1:], (".weight", ".bias"), strict=True)
+        for t, op, suffix in ((weight, owner, ".weight"), (bias, node, ".bias"))
       ):
         raise ValueError(site)
       return self.source(node)
@@ -2306,7 +2346,7 @@ class _Paths:
       source = norm_input(normalized, site)
       # FP32 exports can reuse the normalization input cast as the residual.
       if (
-        (granite or olmo)
+        (rms or olmo)
         and skip.namespace.replace("/", ".") == site
         and skip.op == "aten.to.dtype"
         and len(skip.inputs) == 1
@@ -2318,29 +2358,57 @@ class _Paths:
         raise ValueError(site)
       return source
 
-    if not self.depth or ((post or granite) and not self.dense_rms_norm()):
+    if not self.depth or (rms and not self.dense_rms_norm()):
       raise ValueError("RMSNorm")
     head = self.source(self.slot("output", "logits"))
     if granite:
       head = self.unary(head, "div.Tensor", cfg.logits_scaling)
     if head is not self.by_weight["lm_head.weight"]:
       raise ValueError("output projection")
-    state = norm_input(self.source(head), "model.final_layernorm" if phi else "model.norm")
+    final = "transformer.ln_f" if falcon else "model.final_layernorm" if phi else "model.norm"
+    state = norm_input(self.source(head), final)
     for i in reversed(range(self.depth)):
+      mid, tail = terms(state)
+      if falcon:
+        prefix = f"transformer.h.{i}."
+        combined = self.unary(tail, "dropout.default", cfg.hidden_dropout, False)
+        if combined.op != "aten.add_.Tensor" or combined.attrs or len(combined.inputs) != 2:
+          raise ValueError(prefix + "parallel addition")
+        ff, attention = self.parents(combined)
+        packed = self.falcon_linear(prefix + "self_attention.query_key_value")
+        first = self.falcon_linear(prefix + "mlp.dense_h_to_4h")
+        if (
+          packed is None
+          or first is None
+          or norm_input(self.source(packed), prefix + "ln_attn") is not mid
+          or norm_input(self.source(first), prefix + "ln_mlp") is not mid
+          or attention is not self.falcon_linear(prefix + "self_attention.dense")
+          or ff is not self.falcon_linear(prefix + "mlp.dense_4h_to_h")
+          or self.unary(self.source(ff), "gelu.default") is not first
+        ):
+          raise ValueError(prefix + "parallel branches")
+        state = mid
+        continue
       prefix = f"model.layers.{i}."
       attn, mlp = prefix + "self_attn.", prefix + "mlp."
-      q, k, v = (self.by_weight[attn + role + "_proj.weight"] for role in "qkv")
-      incoming = self.source(q)
-      if any(self.parents(n) != [incoming] for n in (q, k, v)):
+      roles = ("qkv",) if phi3 else ("q", "k", "v")
+      projections = [self.by_weight[attn + role + "_proj.weight"] for role in roles]
+      incoming = self.source(projections[0])
+      if any(self.parents(n) != [incoming] for n in projections):
         raise ValueError(attn + "input")
-      mid, tail = terms(state)
+      role = {
+        "phi": "fc1",
+        "starcoder2": "c_fc",
+        "phi3": "gate_up_proj",
+        "nemotron": "up_proj",
+      }.get(self.family, "gate_proj")
+      first = self.by_weight[mlp + role + ".weight"]
       if phi:
         attention, ff = terms(mid)
         state = skip_input(tail, incoming, prefix + "input_layernorm")
         hidden = incoming
       else:
         ff = tail
-        first = self.by_weight[mlp + ("c_fc.weight" if star else "gate_proj.weight")]
         hidden = self.source(first)
         if not post:
           mid = skip_input(mid, hidden, prefix + "post_attention_layernorm")
@@ -2356,12 +2424,23 @@ class _Paths:
       if granite:
         attention = self.unary(attention, "mul.Tensor", cfg.residual_multiplier)
         ff = self.unary(ff, "mul.Tensor", cfg.residual_multiplier)
-      if phi or star:
-        p = cfg.resid_pdrop if phi else cfg.residual_dropout
+      if phi or phi3 or star:
+        p = cfg.residual_dropout if star else cfg.resid_pdrop
         attention = self.unary(attention, "dropout.default", p, False)
         ff = self.unary(ff, "dropout.default", p, False)
+      if phi or star:
         if not self.gelu_mlp(mlp, hidden, ff):
           raise ValueError(mlp + "GELU")
+      elif phi3:
+        if not self.phi3_mlp(mlp, first, ff, cfg.intermediate_size):
+          raise ValueError(mlp + "packed SwiGLU")
+      elif self.family == "nemotron":
+        if (
+          ff is not self.by_weight[mlp + "down_proj.weight"]
+          or any(n.op not in ("nn.Linear", "aten.linear.default") for n in (first, ff))
+          or self.unary(self.unary(self.source(ff), "square.default"), "relu.default") is not first
+        ):
+          raise ValueError(mlp + "squared ReLU")
       elif (
         ff is not self.by_weight[mlp + "down_proj.weight"]
         or any(
@@ -2379,7 +2458,8 @@ class _Paths:
       state = self.unary(
         state, "dropout.default", cfg.embd_pdrop if phi else cfg.embedding_dropout, False
       )
-    if state is not self.tables["model.embed_tokens.weight"]:
+    table = "transformer.word_embeddings.weight" if falcon else "model.embed_tokens.weight"
+    if state is not self.tables[table]:
       raise ValueError("embedding")
 
   def softmax_weights(self, router, score, top, weights, division, k: int) -> bool:

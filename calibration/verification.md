@@ -14395,3 +14395,40 @@ decode at total lengths 4,095, 4,096 and 4,097. The model rotates
 changed to 4,095 failed. Direct decode beyond the switch warns about
 previous keys. This test does not establish cache equivalence across
 the transition or resolve the separate [Phi-3.5-MoE case](#t528-results).
+
+### T548 design
+
+At `51c7e68` the T546 strict cohort calls the dense check on 32 pins.
+The other six pure dense pins have attention checks only. On both builds
+all 90 single edits survived that combination. In each prefill and decode
+capture change one layer-zero residual alpha to zero, one layer norm
+epsilon, RMS epsilon or Nemotron weight offset to 0.25, replace one MLP
+GELU, SiLU or square with abs, or move a packed MLP split to axis zero.
+The totals are 42 Phi3, 18 SmolLM3, 18 Nemotron and 12 Falcon.
+
+Extend the paired dense check using the official meta stack and the
+existing backwards walk. Check both ports of Phi3's packed gate, both
+residual dropouts, SmolLM3's two pre-norm branches, Nemotron's weight
+plus one and squared ReLU, and Falcon's parallel two-norm GELU branch
+before its single residual. Keep alternative Falcon layouts unsupported.
+Require all 38 original pairs, all 90 rejections, missing-edge controls
+and changes outside a folded representative. Do not change GraphIR or
+claim all layers executed in a folded capture.
+
+### T548 results
+
+Both environments first failed four new layout tests. A second red
+case replaced the last official Nemotron squared ReLU with ReLU.
+Both functions agree on all the old probe inputs, so the CPU test
+now includes 2.0, giving 4.0 versus 2.0. The new graph checks retain
+the activation, norm weight, branch, split port and dropout identities
+in the traced blocks and check the full official module stack separately.
+
+Using the T546 graphs and their pinned configs, the paired dense and
+attention checks passed 38/38 pairs on each build. All 90 edits in
+the design failed, and the restored graphs passed. Both builds passed
+50 selected tests from `test_semantics.py` and `test_generative_cohort.py`
+with `-k 'dense or falcon or packed_phi3 or smollm3 or nemotron'`.
+Ruff lint, format and both Pyright runs passed. These six additions
+deepen checks on existing passing pins. They do not change the number
+of original strict passes or establish numerical equivalence of logits.

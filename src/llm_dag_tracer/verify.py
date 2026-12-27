@@ -3592,20 +3592,38 @@ def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
   """Check both modes against the original dense decoder after layer and attention checks."""
   import torch
 
-  cfg, stack = model.config, model.model
+  cfg = model.config
   family = cfg.model_type
+  falcon, nemotron = family == "falcon", family == "nemotron"
+  if falcon and (
+    not cfg.new_decoder_architecture
+    or not cfg.parallel_attn
+    or cfg.num_ln_in_parallel_attn != 2
+    or cfg.bias
+    or cfg.alibi
+  ):
+    raise ValueError("unsupported Falcon dense layout")
+  stack = model.transformer if falcon else model.model
+  layers = stack.h if falcon else stack.layers
   phi, star = family == "phi", family == "starcoder2"
   post = family in ("olmo2", "olmo3")
-  act = {"phi": "gelu_new", "starcoder2": "gelu_pytorch_tanh"}.get(family, "silu")
-  if family not in DENSE_DECODER_FAMILIES or cfg.hidden_act != act:
+  act = {
+    "phi": "gelu_new",
+    "starcoder2": "gelu_pytorch_tanh",
+    "nemotron": "relu2",
+    "falcon": "gelu",
+  }.get(family, "silu")
+  if family not in DENSE_DECODER_FAMILIES or (cfg.activation if falcon else cfg.hidden_act) != act:
     raise ValueError("unsupported dense activation or family")
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode modes")
-  if len(stack.layers) != cfg.num_hidden_layers or not stack.layers:
+  if len(layers) != cfg.num_hidden_layers or not layers:
     raise ValueError("incomplete dense decoder")
-  sites = {"final_layernorm" if phi else "norm": cfg.hidden_size}
+  sites = {"ln_f" if falcon else "final_layernorm" if phi else "norm": cfg.hidden_size}
   if family == "olmo":
-    eps = _stack_norm_eps(stack, cfg, len(stack.layers), True)
+    eps = _stack_norm_eps(stack, cfg, len(layers), True)
+  elif falcon or nemotron:
+    eps = cfg.layer_norm_epsilon if falcon else cfg.norm_eps
   elif phi or star:
     eps = cfg.layer_norm_eps if phi else cfg.norm_epsilon
     if phi and (cfg.qk_layernorm or stack.embed_dropout.p != cfg.embd_pdrop):
@@ -3617,11 +3635,24 @@ def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
   if family == "granite" and stack.embedding_multiplier != cfg.embedding_multiplier:
     raise ValueError("wrong embedding multiplier")
   # Distinguish a changed activation module from an unchanged configuration.
-  probe = torch.tensor([-2.0, -0.5, 0.0, 1.0], device="cpu")
-  expected = (
-    torch.nn.functional.gelu(probe, approximate="tanh") if phi or star else probe * probe.sigmoid()
-  )
-  for i, layer in enumerate(stack.layers):
+  # ReLU and squared ReLU agree at every nonpositive number and at one.
+  probe = torch.tensor([-2.0, -0.5, 0.0, 1.0, 2.0], device="cpu")
+  if phi or star or falcon:
+    expected = torch.nn.functional.gelu(probe, approximate="none" if falcon else "tanh")
+  elif nemotron:
+    expected = probe.relu().square()
+  else:
+    expected = probe * probe.sigmoid()
+  key = "activation_fn" if phi or family == "phi3" else "act" if star or falcon else "act_fn"
+  for i, layer in enumerate(layers):
+    activation = getattr(layer.mlp, key, None)
+    if activation is None or not torch.allclose(activation(probe.clone()), expected):
+      raise ValueError(f"wrong activation at layer {i}")
+    if falcon:
+      sites[f"h.{i}.ln_attn"] = sites[f"h.{i}.ln_mlp"] = cfg.hidden_size
+      if layer.hidden_dropout != cfg.hidden_dropout:
+        raise ValueError(f"wrong residual dropout at layer {i}")
+      continue
     first = "post_feedforward_layernorm" if post else "input_layernorm"
     sites[f"layers.{i}.{first}"] = cfg.hidden_size
     if not phi:
@@ -3638,17 +3669,23 @@ def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
       star and any(m.residual_dropout != cfg.residual_dropout for m in (layer.self_attn, layer.mlp))
     ):
       raise ValueError(f"wrong residual dropout at layer {i}")
-    activation = getattr(layer.mlp, "activation_fn" if phi else "act" if star else "act_fn", None)
-    if activation is None or not torch.allclose(activation(probe.clone()), expected):
-      raise ValueError(f"wrong activation at layer {i}")
+    if family == "phi3" and any(
+      m.p != cfg.resid_pdrop for m in (layer.resid_attn_dropout, layer.resid_mlp_dropout)
+    ):
+      raise ValueError(f"wrong residual dropout at layer {i}")
   norms = dict(stack.named_modules())
   for site, width in sites.items():
     norm = norms.get(site)
     if family == "olmo":
       continue  # The parameter-free modules were exercised by _stack_norm_eps.
-    if phi or star:
+    if phi or star or falcon or nemotron:
       if (
-        type(norm) is not torch.nn.LayerNorm
+        not isinstance(norm, torch.nn.LayerNorm)
+        or (
+          type(norm).__name__ != "NemotronLayerNorm1P"
+          if nemotron
+          else type(norm) is not torch.nn.LayerNorm
+        )
         or norm.eps != eps
         or norm.normalized_shape != (width,)
         or norm.weight is None
@@ -3672,7 +3709,7 @@ def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
       or graph.model.num_hidden_layers != cfg.num_hidden_layers
     ):
       raise ValueError(f"{mode} wrong dense stack")
-    if graph.model.activation != cfg.hidden_act:
+    if graph.model.activation != act:
       raise ValueError(f"{mode} activation mismatch")
     if graph.model.norm_eps != eps:
       raise ValueError(f"{mode} epsilon mismatch")
@@ -3686,10 +3723,8 @@ def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
     for key in ("pre_norm_residual", "rms_norm", "swiglu"):
       if paths[key] != "match":
         raise ValueError(f"{mode} {key}: {paths[key]}")
-  return {
-    "norm_sites": len(sites),
-    "gelu_layers" if phi or star else "gated_layers": len(stack.layers),
-  }
+  kind = "relu2_layers" if nemotron else "gelu_layers" if phi or star or falcon else "gated_layers"
+  return {"norm_sites": len(sites), kind: len(layers)}
 
 
 def attention_geometry(model, graph: GraphIR) -> str | None:

@@ -889,7 +889,10 @@ def test_retained_kv_must_match_the_live_attention_update(past, kv):
   assert verify.attention_geometry(model, ir) == expected
 
 
-@pytest.mark.parametrize("family", ["granite", "olmo", "olmo2", "olmo3", "phi", "starcoder2"])
+@pytest.mark.parametrize(
+  "family",
+  ["granite", "olmo", "olmo2", "olmo3", "phi", "starcoder2", "phi3", "smollm3", "nemotron"],
+)
 def test_dense_variant_residual_order_and_normalization(family):
   import torch
   from transformers import AutoConfig, AutoModelForCausalLM
@@ -901,6 +904,10 @@ def test_dense_variant_residual_order_and_normalization(family):
     options.update(embedding_multiplier=12.0, residual_multiplier=0.22, logits_scaling=8.0)
   if family == "olmo3":
     options.update(layer_types=["sliding_attention", "full_attention"], sliding_window=4)
+  if family == "smollm3":
+    options.update(no_rope_layers=[1, 0])
+  if family == "phi3":
+    options.update(resid_pdrop=0.125)
   cfg = AutoConfig.for_model(
     family,
     hidden_size=32,
@@ -923,7 +930,8 @@ def test_dense_variant_residual_order_and_normalization(family):
   gelu = family in ("starcoder2", "phi")
   post = family in ("olmo2", "olmo3")
   count = 9 if post else 3 if family == "phi" else 5
-  expected = {"norm_sites": count, "gelu_layers" if gelu else "gated_layers": 2}
+  kind = "relu2_layers" if family == "nemotron" else "gelu_layers" if gelu else "gated_layers"
+  expected = {"norm_sites": count, kind: 2}
   assert verify.dense_decoder_paths(model, pair) == expected
   for ir in pair:
     joins = [n for n in ir.nodes if n.op == "aten.add.Tensor" and n.namespace == "model/layers.0"]
@@ -940,8 +948,16 @@ def test_dense_variant_residual_order_and_normalization(family):
         edits.append((node, "attrs", {"arg_1": "0.5"}))
       elif node.op == "aten.dropout.default":
         edits.append((node, "attrs", {**node.attrs, "arg_2": "True"}))
-      elif node.op in ("aten.tanh.default", "aten.silu.default", "aten.gelu.default"):
-        edits.append((node, "op", "aten.relu.default"))
+      elif node.op in (
+        "aten.tanh.default",
+        "aten.silu.default",
+        "aten.gelu.default",
+        "aten.relu.default",
+        "aten.square.default",
+      ):
+        edits.append((node, "op", "aten.abs.default"))
+      elif family == "phi3" and node.op == "aten.chunk.default":
+        edits.append((node, "attrs", {**node.attrs, "arg_2": "0"}))
       elif (
         family == "granite"
         and node.namespace in ("model", "model/layers.0", "")
@@ -955,8 +971,26 @@ def test_dense_variant_residual_order_and_normalization(family):
         verify.dense_decoder_paths(model, pair)
       setattr(target, key, saved)
     # Feed the MLP from the raw skip, preserving widths and the other branch.
-    role = {"phi": "fc1", "starcoder2": "c_fc"}.get(family, "gate_proj")
+    role = {"phi": "fc1", "starcoder2": "c_fc", "phi3": "gate_up_proj", "nemotron": "up_proj"}.get(
+      family, "gate_proj"
+    )
     first = find(ir, f"0.mlp.{role}.weight")
+    if family == "phi3":
+      product = parent(ir, find(ir, "0.mlp.down_proj.weight"))
+      split, act = parent(ir, product), parent(ir, product, 1)
+      for consumer, port in ((product, 1), (act, 0)):
+        rewire(ir, consumer, 0, split, 1 - port)
+        with pytest.raises(ValueError, match=ir.trace.mode):
+          verify.dense_decoder_paths(model, pair)
+        rewire(ir, consumer, 0, split, port)
+    if family == "nemotron":
+      norm = parent(ir, first)
+      offset = parent(ir, norm, 1)
+      original = offset.inputs[0].weight_id
+      offset.inputs[0].weight_id = norm.inputs[2].weight_id
+      with pytest.raises(ValueError, match=ir.trace.mode):
+        verify.dense_decoder_paths(model, pair)
+      offset.inputs[0].weight_id = original
     old = parent(ir, first)
     skip = parent(ir, joins[1], 1) if family == "phi" else parent(ir, joins[0])
     assert skip is not old
@@ -983,9 +1017,78 @@ def test_dense_variant_residual_order_and_normalization(family):
     last.input_layernorm = torch.nn.Identity()
   elif post:
     last.self_attn.k_norm.variance_epsilon *= 2
+  elif family == "phi3":
+    last.resid_mlp_dropout.p = 0.5
+  elif family in ("smollm3", "nemotron"):
+    last.mlp.act_fn = torch.nn.ReLU()
   else:
     last.input_layernorm.eps *= 2
   with pytest.raises(ValueError, match="layer|norm"):
+    verify.dense_decoder_paths(model, pair)
+
+
+def test_falcon_parallel_dense_path():
+  import torch
+  from transformers import AutoModelForCausalLM, FalconConfig
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = FalconConfig(
+    vocab_size=64,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_kv_heads=2,
+    num_hidden_layers=2,
+    new_decoder_architecture=True,
+    hidden_dropout=0.125,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  pair = [
+    trace_model(cfg, mode=m, seq_len=5, cache_len=6, fold_layers=m == "decode", enrich=False)
+    for m in ("prefill", "decode")
+  ]
+  expected = {"norm_sites": 5, "gelu_layers": 2}
+  assert verify.dense_decoder_paths(model, pair) == expected
+  for ir in pair:
+    mlp = find(ir, "0.ln_mlp.weight")
+    attn = find(ir, "0.ln_attn.weight")
+    residual = next(
+      n for n in ir.nodes if n.namespace == "transformer/h.0" and n.op == "aten.add.Tensor"
+    )
+    drop = parent(ir, residual, 1)
+    combined = parent(ir, drop)
+    gelu = parent(ir, parent(ir, combined))
+    for node, attrs in (
+      (residual, {"alpha": "0"}),
+      (combined, {"alpha": "0"}),
+      (drop, {**drop.attrs, "arg_2": "True"}),
+      (gelu, {"approximate": "'tanh'"}),
+      (attn, {**attn.attrs, "arg_4": "1e-2"}),
+    ):
+      old = node.attrs
+      node.attrs = attrs
+      with pytest.raises(ValueError, match=ir.trace.mode):
+        verify.dense_decoder_paths(model, pair)
+      node.attrs = old
+    for node, alternate in (
+      (parent(ir, gelu), attn),
+      (combined, parent(ir, combined, 1)),
+      (residual, mlp),
+    ):
+      old = parent(ir, node)
+      rewire(ir, node, 0, alternate)
+      with pytest.raises(ValueError, match=ir.trace.mode):
+        verify.dense_decoder_paths(model, pair)
+      rewire(ir, node, 0, old)
+    edge = next(e for e in ir.edges if e.dst_node == combined.id)
+    ir.edges.remove(edge)
+    with pytest.raises(ValueError, match=ir.trace.mode):
+      verify.dense_decoder_paths(model, pair)
+    ir.edges.append(edge)
+  assert verify.dense_decoder_paths(model, pair) == expected
+  model.transformer.h[-1].ln_mlp.eps *= 2
+  with pytest.raises(ValueError, match="LayerNorm"):
     verify.dense_decoder_paths(model, pair)
 
 

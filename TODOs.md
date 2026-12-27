@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **4/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **5/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2954,9 +2954,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P313 — Verify normalization arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T564). **P0**
+**Progress** — **1/1 engine tasks complete** (T564). **P0**
 
-- [ ] **T564** *(TODO)* T563. Check the live reduction, epsilon, inverse root, dtype conversions, learned scale and gate order.
+- [x] **T564** *(DONE)* T563. Check the live reduction, epsilon, inverse root, dtype conversions, learned scale and gate order. — Both builds passed 35 controls and retained all 588 non-dense scalar rejections. [T564](calibration/verification.md#t564-results).
 
 ## P314 — Verify output projections
 

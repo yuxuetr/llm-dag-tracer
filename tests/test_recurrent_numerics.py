@@ -142,3 +142,44 @@ def test_delta_decode_needs_prediction_correction(monkeypatch):
   monkeypatch.setattr(impl, "torch_recurrent_gated_delta_rule", uncorrected)
   with pytest.raises(ValueError, match="qwen3_next.65.decode.1.state"):
     check_mixer("qwen3_next", 65)
+
+
+@pytest.mark.parametrize("length", [1, 5, 17])
+def test_rwkv_explicit_history(length):
+  from recurrent_numerics import check_rwkv
+
+  errors = check_rwkv(length)
+  assert len(errors) == 18 and max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize("batch", [2, 3])
+def test_rwkv_batch_mismatch_is_localized(batch):
+  from recurrent_numerics import check_rwkv
+
+  # Upstream versions with the [B, B, H] broadcast must fail at decode.
+  try:
+    errors = check_rwkv(5, batch)
+  except ValueError as exc:
+    assert str(exc) == (
+      f"rwkv.5.decode.1.output: expected ({batch}, 1, 32), got ({batch}, {batch}, 32)"
+    )
+  else:
+    assert len(errors) == 18
+
+
+@pytest.mark.parametrize("plane", range(5))
+def test_rwkv_dropped_state(monkeypatch, plane):
+  from recurrent_numerics import RWKV_PLANES, check_rwkv
+  from transformers.models.rwkv.modeling_rwkv import RwkvBlock
+
+  forward = RwkvBlock.forward
+
+  def erase(block, hidden, **kwargs):
+    output, state, *rest = forward(block, hidden, **kwargs)
+    if hidden.size(1) == 1:
+      state[plane][:, :, block.layer_id] = 0
+    return output, state, *rest
+
+  monkeypatch.setattr(RwkvBlock, "forward", erase)
+  with pytest.raises(ValueError, match=f"rwkv.5.decode.1.{RWKV_PLANES[plane]}"):
+    check_rwkv(5)

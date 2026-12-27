@@ -16906,3 +16906,16 @@ decode routine. Prefills of 1, 63, 64, 65 and 129 tokens and
 the two subsequent steps added 45 comparisons below 1e-5
 absolute error. Adding the previous prediction to the value
 to cancel the correction failed the first decode state check.
+
+### T607 results
+
+Both installations passed all 51 cumulative tests. For block 1
+(zero-based), compute a causal score matrix from token ages and
+apply the current-key bonus only to the read. Rebuild the stored
+peak, numerator and denominator separately and evaluate the
+feed-forward branch. Prefixes 1, 5 and 17 with one row added 54
+comparisons below 1e-5 absolute error. Erasing any of the five
+planes failed at that plane on the first step. With two and three
+rows, prefill agreed but the first decode returned [B,B,32] for
+[B,1,32] on both builds. These two detected conflicts are excluded
+from the successful numerical profiles.

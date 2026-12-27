@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P352–P357](#p352--verify-selective-scan-numerics) — **0/6 tasks complete** (T603–T608).
+[P352–P357](#p352--verify-selective-scan-numerics) — **1/6 tasks complete** (T603–T608).
 See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
 
 [P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
@@ -3197,9 +3197,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P352 — Verify selective scan numerics
 
-**Progress** — **0/1 engine tasks complete** (T603). **P1**
+**Progress** — **1/1 engine tasks complete** (T603). **P1**
 
-- [ ] **T603** *(TODO)* T602. Compare Mamba and Falcon-Mamba to an independent FP64 mixer and challenge a shared skip error.
+- [x] **T603** *(DONE)* T602. Compare Mamba and Falcon-Mamba to an independent FP64 mixer and challenge a shared skip error. — Both builds passed 13 tests including the shared-error control. [T603](calibration/verification.md#t603-results).
 
 ## P353 — Verify Zamba head numerics
 

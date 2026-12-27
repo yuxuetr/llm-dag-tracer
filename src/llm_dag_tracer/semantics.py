@@ -27,8 +27,7 @@ DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
   "phi",
   "starcoder2",
 }
-FULL_ROTARY_FAMILIES = (DENSE_DECODER_FAMILIES - {"phi"}) | {"falcon", "smollm3"}
-PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3"})
+PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3", "bamba", "nemotron", "qwen3_next"})
 
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
@@ -834,10 +833,7 @@ class _Paths:
       elif self.family == "falcon" and not rotary:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
-      elif not {"aten.cos.default", "aten.sin.default"} <= rotary or (
-        self.family in FULL_ROTARY_FAMILIES | PARTIAL_ROTARY_FAMILIES
-        and not self.split_half_rotation(attn, port, current, head)
-      ):
+      elif not self.split_half_rotation(attn, port, current, head):
         return False
     if cross:
       return True

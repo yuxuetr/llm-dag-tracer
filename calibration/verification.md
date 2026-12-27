@@ -14256,3 +14256,17 @@ edges, invalid factors, wrong signs and changed join axes. All 138
 public classifications held. All four Phi and twelve Phi3 sign
 edits failed, bringing the running total to 152/232. The Phi3
 LongRoPE capture exercises the original short range only.
+
+### T544 results
+
+Bind each supported rotary Q/K path to the arithmetic check after
+selecting the active owner. Bamba, Nemotron and Qwen3 Next use
+a rotated prefix. Layers without RoPE require the projected tensor
+itself. Nine cases first accepted an incorrect sign. Test both the
+sign and a missing incoming edge on each live representative. The
+number of attention calls can exceed one even with folding enabled.
+
+Both T537 installations passed 37 selected tests. All 138 original
+graphs kept their classifications. The two runs rejected another
+72 sign edits across eleven families. The remaining eight of 232
+were on DeepSeek V3.2's indexer.

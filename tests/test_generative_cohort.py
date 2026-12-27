@@ -1376,6 +1376,27 @@ def test_full_layer_structure_and_late_mutations(family, folded):
     verify.layer_structure(model, graph)
 
 
+def check_rotary_signs(model, graph, pairs):
+  from llm_dag_tracer import verify
+
+  signs = [
+    n
+    for n in graph.nodes
+    if n.op == "aten.neg.default" and n.namespace.endswith(("/self_attn", "/self_attention"))
+  ]
+  assert len(signs) == 2 * pairs
+  for op in signs:
+    op.op = "aten.abs.default"
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    op.op = "aten.neg.default"
+    edge = next(e for e in graph.edges if e.dst_node == op.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    graph.edges.append(edge)
+
+
 @pytest.mark.parametrize(
   "family,options",
   [
@@ -1423,16 +1444,9 @@ def test_separate_projection_ownership(family, options):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
-  if family in ("smollm3", "olmo3"):
-    negations = [
-      n for n in graph.nodes if n.op == "aten.neg.default" and n.namespace.endswith("/self_attn")
-    ]
-    assert len(negations) == (2 if family == "smollm3" else 4)
-    for op in negations:
-      op.op = "aten.abs.default"
-      with pytest.raises(ValueError, match="rotary"):
-        verify.attention_geometry(model, graph)
-      op.op = "aten.neg.default"
+  check_rotary_signs(
+    model, graph, 1 if family == "smollm3" else graph.layer_folding.traced_num_layers
+  )
   last = model.model.layers[-1].self_attn
   last.num_key_value_groups = 1
   with pytest.raises(ValueError, match="layer 1.*grouping"):
@@ -1583,6 +1597,8 @@ def test_hybrid_attention_owners(family, options, fold):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, fold_layers=fold, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
+  calls = sum(n.op == "aten.scaled_dot_product_attention.default" for n in graph.nodes)
+  check_rotary_signs(model, graph, 0 if family == "nemotron_h" else calls)
   block = model.model.layers[3]
   attn = block.mixer if family == "nemotron_h" else block.self_attn
   sdpa = next(n for n in graph.nodes if "scaled_dot_product_attention" in n.op)
@@ -1742,6 +1758,7 @@ def test_qwen3_next_gated_attention(mode):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
+  check_rotary_signs(model, graph, 1)
   nodes = [n for n in graph.nodes if n.namespace.endswith("/self_attn")]
   chunk = next(n for n in nodes if n.op == "aten.chunk.default")
   ports = [t for n in nodes for t in n.inputs if t.source_node_id == chunk.id]
@@ -2170,13 +2187,7 @@ def test_packed_falcon_group_selectors(mode):
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
   last = model.transformer.h[-1].self_attention
-  for op in [
-    n for n in graph.nodes if n.op == "aten.neg.default" and n.namespace.endswith("/self_attention")
-  ]:
-    op.op = "aten.abs.default"
-    with pytest.raises(ValueError, match="rotary"):
-      verify.attention_geometry(model, graph)
-    op.op = "aten.neg.default"
+  check_rotary_signs(model, graph, 1)
   last.num_kv_heads = 1
   with pytest.raises(ValueError, match="layer 1"):
     verify.attention_geometry(model, graph)

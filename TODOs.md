@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P337–P343](#p337--replay-residual-mutations) — **3/7 tasks complete** (T588–T594).
+[P337–P343](#p337--replay-residual-mutations) — **4/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
@@ -3119,9 +3119,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P340 — Verify selective residuals
 
-**Progress** — **0/1 engine tasks complete** (T591). **P0**
+**Progress** — **1/1 engine tasks complete** (T591). **P0**
 
-- [ ] **T591** *(TODO)* T590. Bind Mamba and Falcon-Mamba residuals to the mixer output and incoming stream.
+- [x] **T591** *(DONE)* T590. Bind Mamba and Falcon-Mamba residuals to the mixer output and incoming stream. — Both builds rejected ten residual edits and passed 20 focused tests. [T591](calibration/verification.md#t591-results).
 
 ## P341 — Verify RWKV residuals
 

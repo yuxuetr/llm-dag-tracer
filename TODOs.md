@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P344–P351](#p344--replay-recurrent-mutations) — **3/8 tasks complete** (T595–T602).
+[P344–P351](#p344--replay-recurrent-mutations) — **4/8 tasks complete** (T595–T602).
 See the [design and acceptance checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification).
 
 [P337–P343](#p337--replay-residual-mutations) — **7/7 tasks complete** (T588–T594).
@@ -3164,9 +3164,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P347 — Verify DeltaNet corrections
 
-**Progress** — **0/1 engine tasks complete** (T598). **P0**
+**Progress** — **1/1 engine tasks complete** (T598). **P0**
 
-- [ ] **T598** *(TODO)* T597. Check the live Gated DeltaNet bias, triangular corrections, memory subtraction and state additions.
+- [x] **T598** *(DONE)* T597. Check the live Gated DeltaNet bias, triangular corrections, memory subtraction and state additions. — Both builds rejected 15 edits and a stale second chunk. [T598](calibration/verification.md#t598-results).
 
 ## P348 — Verify per-head scan arithmetic
 

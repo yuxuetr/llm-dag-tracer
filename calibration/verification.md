@@ -14690,3 +14690,44 @@ sample equivalence at boundaries. Both installations rejected
 three encoder edits and four context, crop, order or missing-output
 edits. The audio suite passed 102 cases with nine existing codec
 warnings per build. Ruff and full Pyright passed.
+
+### T555 design
+
+At `977809d` reversing the text rows at the first Wan cross-attention
+value projection passed on the T526 1.3B pin in both builds. The
+probe runs only scale one. Keep that control and exercise both
+Wan pins at scale five with distinct synthetic text tensors.
+
+Require the positive projection and, when enabled, the negative
+projection at every layer's cross-attention key and value. Both
+calls at step i must use the same latent view and time. At the
+actual UniPC input require U + 5 × (C − U), where C and U are
+the outputs of that pair. Reject wrong or absent branches, swapped
+inputs, changed coefficients and stale predictions. Keep the
+existing history, final VAE and no-guidance checks. Report depth,
+calls and scheduler steps separately.
+
+### T555 results
+
+Run `HF_HUB_OFFLINE=1 python -m pytest -q tests/generation_components.py -k wan`
+with the T526 pins. Each T546 build passed 44 cases. The final
+guidance and geometry rerun passed 24. Ruff and full Pyright passed.
+
+| Wan 2.1 | Depth | Scale | Transformer calls | Self SDPA | Cross SDPA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.3B | 30 | 1 | 3 | 90 | 90 |
+| 1.3B | 30 | 5 | 6 | 180 | 180 |
+| 14B | 40 | 1 | 3 | 120 | 120 |
+| 14B | 40 | 5 | 6 | 240 | 240 |
+
+At scale five both five-frame requests delivered three guided
+predictions at time IDs 999, 857, 600. The last sample reached
+the VAE and produced chunks of one and four frames. Each branch
+used its own eight text rows and shared the current latent and time.
+A check before the projection missed two late changes. Both builds
+now reject altered key or value inputs and a final K/V exchange
+at SDPA. Reusing the positive prompt, omitting guidance, changing
+the scale, reversing the difference, using the prior prediction
+or changing the base also failed. Synthetic meta inputs provide
+operator and source evidence only. The T526 solver control remains
+a separate CPU measurement.

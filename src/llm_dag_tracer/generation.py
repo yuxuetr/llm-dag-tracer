@@ -306,6 +306,7 @@ def _wan_attention(model, edges, grid, heads):
     if checks.count == len(model.blocks):
       tables.clear()
       checks.count = 0
+      checks.cross_count = 0
     if tables or args[0].shape != (1, 16, grid[0], 8, 12) or len(out) != 2:
       raise ValueError("Wan rotary grid")
     for actual, expected in zip(out, (phase.cos(), phase.sin())):
@@ -323,41 +324,57 @@ def _wan_attention(model, edges, grid, heads):
 
   class Attention(TorchFunctionMode):
     count = 0
+    cross_count = 0
+    context = None
     active = None
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
       kw = kwargs or {}
       if self.active is not None and func is torch.nn.functional.scaled_dot_product_attention:
-        stage = f"Wan block {self.count}"
         layer = self.active
+        cross = layer.is_cross_attention
+        stage = f"Wan cross-attention {self.cross_count}" if cross else f"Wan block {self.count}"
         if (
-          len(edges.writes) != 4
+          len(edges.writes) != (0 if cross else 4)
           or kw.get("attn_mask") is not None
           or kw.get("is_causal")
           or kw.get("dropout_p")
           or kw.get("scale") not in (None, 128**-0.5)
         ):
-          raise ValueError(f"{stage} global self-attention")
-        shape = [1, tokens, heads, 128]
+          raise ValueError(f"{stage} global attention")
         for i, (name, owner) in enumerate(
           zip(("query", "key", "value"), (layer.norm_q, layer.norm_k, layer.to_v))
         ):
+          # Only cross-attention K and V use the eight synthetic text positions.
+          shape = [1, 8 if cross and i else tokens, heads, 128]
           x = edges.source(kw.get(name), torch.ops.aten.permute.default, stage, [0, 2, 1, 3])
           if list(x.shape) != shape or owner not in projected:
             raise ValueError(f"{stage} {name} geometry")
-          if i < 2:
+          if not cross and i < 2:
             _wan_rotation(
               edges, x, projected[owner], tables, edges.writes[2 * i : 2 * i + 2], stage
             )
           elif edges.source(x, torch.ops.aten.view.default, stage, shape) is not projected[owner]:
-            raise ValueError(f"{stage} value source")
-        self.count += 1
+            raise ValueError(f"{stage} {name} source")
+        if cross:
+          self.cross_count += 1
+        else:
+          self.count += 1
       return func(*args, **kw)
 
   checks = Attention()
 
   def begin(layer, args):
-    if (
+    if layer.is_cross_attention:
+      if (
+        checks.context is None
+        or args[1] is not checks.context
+        or args[3] is not None
+        or checks.cross_count + 1 != checks.count
+        or layer is not model.blocks[checks.cross_count].attn2
+      ):
+        raise ValueError(f"Wan cross-attention {checks.cross_count} conditioning")
+    elif (
       checks.count >= len(model.blocks)
       or layer is not model.blocks[checks.count].attn1
       or len(tables) != 2
@@ -377,22 +394,28 @@ def _wan_attention(model, edges, grid, heads):
     if layer is None or module in projected:
       raise ValueError(f"Wan block {checks.count} unexpected projection")
     source = {layer.norm_q: layer.to_q, layer.norm_k: layer.to_k}.get(module, layer)
-    if args[0] is not projected.get(source):
+    if layer.is_cross_attention and module in (layer.to_k, layer.to_v):
+      if args[0] is not checks.context:
+        raise ValueError(f"Wan cross-attention {checks.cross_count} projection input")
+    elif args[0] is not projected.get(source):
       raise ValueError(f"Wan block {checks.count} projection source")
     projected[module] = out
 
   def end(layer, args, out):
-    if not checks.count or model.blocks[checks.count - 1].attn1 is not layer:
+    if layer.is_cross_attention:
+      if checks.cross_count != checks.count:
+        raise ValueError(f"Wan cross-attention {checks.cross_count} missing SDPA")
+    elif not checks.count or model.blocks[checks.count - 1].attn1 is not layer:
       raise ValueError(f"Wan block {checks.count} missing self-attention")
     checks.active = None
     edges.record = False
 
   for block in model.blocks:
-    attn = block.attn1
-    attn.register_forward_pre_hook(begin)
-    attn.register_forward_hook(end)
-    for module in (attn.to_q, attn.to_k, attn.to_v, attn.norm_q, attn.norm_k):
-      module.register_forward_hook(projection)
+    for attn in (block.attn1, block.attn2):
+      attn.register_forward_pre_hook(begin)
+      attn.register_forward_hook(end)
+      for module in (attn.to_q, attn.to_k, attn.to_v, attn.norm_q, attn.norm_k):
+        module.register_forward_hook(projection)
   return checks
 
 
@@ -501,12 +524,14 @@ def _wan_vae_input(edges, latent, latest, stats):
 
 
 @torch.no_grad()
-def wan_video(files: dict, *, frames: int) -> dict:
+def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
   """Check three Wan 2.1 flow updates and VAE decode at 64 × 96 with synthetic conditioning."""
   from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
   from diffusers.models.transformers.transformer_wan import WanTransformer3DModel
   from diffusers.pipelines.wan.pipeline_wan import WanPipeline
 
+  if type(guidance_scale) not in (int, float) or not 1 <= guidance_scale < math.inf:
+    raise ValueError("Wan guidance scale must be finite and at least one")
   index = files["model_index.json"]
   cfg = files["transformer/config.json"]
   vae_cfg = files["vae/config.json"]
@@ -551,6 +576,7 @@ def wan_video(files: dict, *, frames: int) -> dict:
     model: Any = WanTransformer3DModel.from_config(cfg)
     vae: Any = AutoencoderKLWan.from_config(vae_cfg)
     prompt = torch.empty(1, 8, 4096, dtype=torch.bfloat16)
+    negative = torch.empty_like(prompt) if guidance_scale > 1 else None
     latent = torch.empty(1, 16, grid[0], 8, 12, dtype=torch.float32)
   components: dict[str, Any] = {
     "tokenizer": None,
@@ -574,21 +600,29 @@ def wan_video(files: dict, *, frames: int) -> dict:
   aten = torch.ops.aten
   current = latent
   history = (None, None)
-  prediction = time = None
+  branches = [prompt] if negative is None else [prompt, negative]
+  predictions = []
+  time = latent_view = clock = None
   orders = []
   calls = []
   step = scheduler.step
 
   def denoise(_, args, kw):
-    nonlocal time
+    nonlocal time, latent_view, clock
     i = len(orders)
+    branch = len(predictions)
+    if i >= 3 or branch >= len(branches) or kw["encoder_hidden_states"] is not branches[branch]:
+      raise ValueError(f"Wan conditioning at step {i} branch {branch}")
+    if branch and (kw["hidden_states"] is not latent_view or kw["timestep"] is not clock):
+      raise ValueError("Wan guidance changed sample or time")
+    latent_view, clock = kw["hidden_states"], kw["timestep"]
+    attention.context = None
     if (
-      i >= 3
-      or kw["encoder_hidden_states"] is not prompt
-      or links.source(kw["hidden_states"], aten._to_copy.default, "Wan sample") is not current
+      links.source(latent_view, aten._to_copy.default, "Wan sample") is not current
+      or latent_view.dtype != torch.bfloat16
     ):
-      raise ValueError("Wan sample or conditioning")
-    time = links.source(kw["timestep"], aten.expand.default, "Wan timestep", [1])
+      raise ValueError("Wan sample source")
+    time = links.source(clock, aten.expand.default, "Wan timestep", [1])
     if links.source(time, aten.unbind.int, "Wan timestep", i) is not scheduler.timesteps:
       raise ValueError("Wan timestep index")
     raw_times = links.source(scheduler.timesteps, aten._to_copy.default, "Wan timestep")
@@ -600,16 +634,40 @@ def wan_video(files: dict, *, frames: int) -> dict:
       raise ValueError("Wan timestep values")
     links.record = False
 
+  def condition(_, args, out):
+    if (
+      attention.context is not None
+      or args[0] is not branches[len(predictions)]
+      or out.shape != (1, 8, cfg["num_attention_heads"] * 128)
+    ):
+      raise ValueError("Wan conditioning projection")
+    attention.context = out
+
   def predicted(_, args, out):
-    nonlocal prediction
+    if attention.cross_count != len(model.blocks):
+      raise ValueError("Wan cross-attention missing layer")
     links.record = True
-    prediction = out[0]
+    predictions.append(out[0])
     calls.append(attention.count)
 
   def update(model_output, timestep, sample, **kwargs):
     nonlocal current, history
-    if sample is not current or timestep is not time or model_output is not prediction:
-      raise ValueError("Wan sample, timestep or prediction source")
+    if sample is not current or timestep is not time:
+      raise ValueError("Wan sample or timestep source")
+    if len(predictions) != len(branches):
+      raise ValueError("Wan guidance missing prediction")
+    if negative is None:
+      if model_output is not predictions[0]:
+        raise ValueError("Wan prediction source")
+    else:
+      # Classifier-free guidance uses the negative prediction as its base.
+      stage = f"Wan guidance at step {len(orders)}"
+      positive, uncond = predictions
+      base, scaled = links.pair(model_output, aten.add.Tensor, stage)
+      delta = links.source(scaled, aten.mul.Tensor, stage, guidance_scale)
+      if base is not uncond or links.source(delta, aten.sub.Tensor, stage, uncond) is not positive:
+        raise ValueError(f"{stage} prediction source")
+    predictions.clear()
     previous = scheduler.last_sample
     result = step(model_output, timestep, sample, **kwargs)
     if scheduler.sigmas.is_meta or not torch.equal(scheduler.sigmas, expected):
@@ -629,6 +687,7 @@ def wan_video(files: dict, *, frames: int) -> dict:
 
   model.register_forward_pre_hook(denoise, with_kwargs=True)
   model.register_forward_hook(predicted)
+  model.condition_embedder.text_embedder.register_forward_hook(condition)
   scheduler.step = update
   vae.post_quant_conv.register_forward_pre_hook(decoder_input)
   chunks = []
@@ -658,15 +717,16 @@ def wan_video(files: dict, *, frames: int) -> dict:
   with links, edges, attention:
     video = pipe(
       prompt_embeds=prompt,
+      negative_prompt_embeds=negative,
       latents=latent,
       height=64,
       width=96,
       num_frames=frames,
-      guidance_scale=1.0,
+      guidance_scale=guidance_scale,
       num_inference_steps=3,
       output_type="pt",
     ).frames
-  if calls != [cfg["num_layers"]] * 3:
+  if calls != [cfg["num_layers"]] * (3 * len(branches)):
     raise ValueError("incomplete Wan self-attention")
   if len(chunks) != grid[0] or video.shape != (1, sum(chunks), 3, 64, 96):
     raise ValueError("Wan VAE duration")
@@ -674,6 +734,9 @@ def wan_video(files: dict, *, frames: int) -> dict:
     "grid": grid,
     "self_attention_layers": attention.count,
     "self_attention_calls": sum(calls),
+    "cross_attention_calls": len(calls) * attention.cross_count,
+    "guidance_scale": guidance_scale,
+    "transformer_calls": len(calls),
     "sigmas": scheduler.sigmas.tolist(),
     "timesteps": times,
     "solver_orders": orders,

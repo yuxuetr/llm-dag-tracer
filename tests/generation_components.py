@@ -603,6 +603,9 @@ def test_wan_geometry(repo, frames, latent, depth):
     "grid": [latent, 4, 6],
     "self_attention_layers": depth,
     "self_attention_calls": 3 * depth,
+    "guidance_scale": 1.0,
+    "transformer_calls": 3,
+    "cross_attention_calls": 3 * depth,
     "timesteps": [999, 857, 600],
     "sigmas": pytest.approx([0.999999, 0.85732651, 0.60071945, 0.0], abs=1e-7),
     "solver_orders": [1, 2, 1],
@@ -610,6 +613,77 @@ def test_wan_geometry(repo, frames, latent, depth):
     "decoded_chunks": [1] + [4] * (latent - 1),
     "video": [1, 4 * (latent - 1) + 1, 3, 64, 96],
   }
+
+
+@pytest.mark.parametrize("repo,depth", [(WAN, 30), (WAN14, 40)])
+def test_wan_guidance(repo, depth):
+  from llm_dag_tracer.generation import wan_video
+
+  result = wan_video(_generation_files(repo), frames=5, guidance_scale=5.0)
+  assert result["self_attention_layers"] == depth
+  assert result["guidance_scale"] == 5.0
+  assert result["transformer_calls"] == 6
+  assert result["self_attention_calls"] == result["cross_attention_calls"] == 6 * depth
+  assert result["solver_orders"] == [1, 2, 1]
+  assert result["decoded_chunks"] == [1, 4]
+  assert result["video"] == [1, 5, 3, 64, 96]
+
+
+@pytest.mark.parametrize(
+  "change", ["value", "key", "swap_kv", "repeat", "missing", "scale", "reverse", "stale", "base"]
+)
+def test_wan_wrong_guidance(monkeypatch, change):
+  from diffusers.pipelines.wan.pipeline_wan import WanPipeline
+
+  from llm_dag_tracer.generation import wan_video
+
+  call = WanPipeline.__call__
+
+  def altered(self, **kw):
+    predictions = []
+    model = self.transformer
+    model.register_forward_hook(lambda _, a, out: predictions.append(out[0]))
+    if change in ("key", "value"):
+      cross = model.blocks[0].attn2
+      target = cross.to_k if change == "key" else cross.to_v
+      target.register_forward_pre_hook(lambda _, a: (a[0].flip(1),))
+    elif change == "swap_kv":
+      from diffusers.models.attention_dispatch import dispatch_attention_fn as dispatch
+      from diffusers.models.transformers import transformer_wan as wan
+
+      def swapped(q, k, v, **kwargs):
+        if q.size(1) != k.size(1):
+          k, v = v, k
+        return dispatch(q, k, v, **kwargs)
+
+      monkeypatch.setattr(wan, "dispatch_attention_fn", swapped)
+    elif change == "repeat":
+      kw["negative_prompt_embeds"] = kw["prompt_embeds"]
+    elif change == "missing":
+      kw["guidance_scale"] = 1.0
+    elif change == "scale":
+      kw["guidance_scale"] = 4.0
+    else:
+      step = self.scheduler.step
+
+      def replace(output, *args, **kwargs):
+        if len(predictions) == 4:
+          c, u = predictions[-2:]
+          if change == "reverse":
+            output = u + 5.0 * (u - c)
+          elif change == "stale":
+            output = u + 5.0 * (predictions[0] - u)
+          else:
+            output = c + 5.0 * (c - u)
+        return step(output, *args, **kwargs)
+
+      self.scheduler.step = replace
+    return call(self, **kw)
+
+  monkeypatch.setattr(WanPipeline, "__call__", altered)
+  options = {} if change == "value" else {"guidance_scale": 5.0}
+  with pytest.raises(ValueError, match="Wan (conditioning|guidance|cross-attention)"):
+    wan_video(_generation_files(WAN), frames=5, **options)
 
 
 @pytest.mark.parametrize(

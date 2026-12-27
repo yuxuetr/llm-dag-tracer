@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **3/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **4/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2813,9 +2813,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P290 — Verify attention output layout
 
-**Progress** — **0/1 engine tasks complete** (T541). **P0**
+**Progress** — **1/1 engine tasks complete** (T541). **P0**
 
-- [ ] **T541** *(TODO)* T540. Bind SDPA output axes and head flattening to the output projection, including gated context.
+- [x] **T541** *(DONE)* T540. Bind SDPA output axes and head flattening to the output projection, including gated context. — Both builds rejected all 56 axis edits, including the Falcon3 output. All 138 originals passed. [T541](calibration/verification.md#t541-results).
 
 ## P291 — Verify full-width rotation
 

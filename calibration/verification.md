@@ -13851,3 +13851,60 @@ bytes per token. Both builds passed 93 OCR/SVG tests, Ruff and Pyright.
 The [original configuration blockers](#t531-results) remain. Neither
 author task ran. The meta tensors show cache shapes and connections
 only. No weights, remote code or generated text were used.
+
+### T533 design
+
+At `9643fb3`, bind the two T513 batches to the original revisions
+and config bytes and call the Python comparator directly. On each
+installation 53 zero fixed sizes, 16 growth vectors containing zero
+and six zero totals in each unit still matched after replacing zero
+with JSON false. All 12 declared schedules accepted false for the
+first index. Python equates booleans with integers. In all seven
+explicit rotary settings, changing one setting and deleting a second
+produced unknown, masking the contradiction in non-strict evaluation.
+
+Require integer cache counts, owner IDs and layer indices, including
+the indexed cache. Keep numeric equivalence for valid rotary settings
+and normalization epsilon. Check each present rotary value even when
+a sibling is missing, preserving unknown for missing evidence alone.
+Recount direct declaration checks, cache layouts and supplemental
+framework checks separately on both installations. Retain the T513
+17-field denominator and the distinction between native validation
+and the independently callable Python comparator.
+
+### T533 results
+
+Both builds first failed eight controls, including the Qwen3 Next
+and LFM2 hybrid schedules, folded and unfolded indexed caches,
+nested RoPE settings and LongRoPE. After the fix both passed 471
+verification tests, Ruff and Pyright. On the original 69 public
+decode reports per build, the Python comparator rejected all 81
+false-for-zero cache edits, 12 changed layer indices and seven mixed
+RoPE changes. For the latter, change the first declared setting and
+remove the second from the observation. Removing a setting alone
+still yields unknown. These mutations bypass the native schema gate
+to exercise Python directly.
+
+| Public declaration or decode check | Matching reports | Denominator |
+| --- | ---: | ---: |
+| Normalization epsilon | 67 | 69 |
+| Rotary base | 58 | 69 |
+| Explicit rotary settings | 7 | 69 |
+| Explicit layer schedule | 12 | 69 |
+| Ordered inputs, outputs and storage, each | 68 | 68 |
+| Indexed cache | 1 | 1 |
+
+The [complete mutation scorecards](#t466-results) matched T513 byte
+for byte in both environments. These include the reference components
+and count three different sources of coverage separately.
+
+| Field | Raw matches | Framework matches | Verified inactive | Components |
+| --- | ---: | ---: | ---: | ---: |
+| Rotary base | 67 | 6 | 25 | 98 |
+| Normalization epsilon | 90 | 8 | 0 | 98 |
+| Layer schedule | 14 | 84 | 0 | 98 |
+
+All 13 heterogeneous explicit schedules rejected reordering. The
+remaining explicit schedule is homogeneous. Cache and rotary settings
+are separate controls outside the 1,659/1,666 score. The seven context
+limits remain unknown. No protocol changes were needed.

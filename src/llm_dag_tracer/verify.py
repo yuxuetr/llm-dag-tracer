@@ -309,6 +309,7 @@ def _schedule_row(
         i
         for i, kind in enumerate(ordered)
         if i >= len(declared)
+        or type(layers[i].get("index")) is not int
         or layers[i].get("index") != i
         or (kind is not None and kind != declared[i])
       ]
@@ -2204,13 +2205,17 @@ def _cache_rows(
   for i, layer in enumerate(layers):
     owner = layer.get("representative") if folded else i
     if (
-      layer.get("index") != i
+      type(layer.get("index")) is not int
+      or layer.get("index") != i
       or layer.get("stack") != "layers"
       or (folded is False and layer.get("representative") is not None)
     ):
       invalid = True
     if owner is None:
       missing = True
+      continue
+    if type(owner) is not int:
+      invalid = True
       continue
     kind = schedule[i] if i < len(schedule) else None
     if kind not in growing | recurrent | {"moe", "mlp"}:
@@ -2331,14 +2336,23 @@ def _indexed_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
     or trace.get("folded") is None
   ):
     return dict(row, status="unknown", reason="missing_decode_layout")
-  owners = {layer.get("representative" if trace["folded"] else "index") for layer in layers}
-  if None in owners or owners != set(range(len(owners))):
-    return dict(row, status="mismatch", reason="invalid_cache_owner")
+  owners = set()
+  for i, layer in enumerate(layers):
+    owner = layer.get("representative") if trace["folded"] else i
+    if (
+      type(layer.get("index")) is not int
+      or layer.get("index") != i
+      or type(owner) is not int
+      or not 0 <= owner <= len(owners)
+      or (not trace["folded"] and layer.get("representative") is not None)
+    ):
+      return dict(row, status="mismatch", reason="invalid_cache_owner")
+    owners.add(owner)
   if (
     cache.get("cache_kind") != "mla_compressed"
-    or cache.get("fixed_state_bytes") != 0
-    or cache.get("total_elems_per_token") != depth * width
-    or cache.get("per_layer_elems_per_token") != [width] * depth
+    or not _cache_value_matches(cache.get("fixed_state_bytes"), 0)
+    or not _cache_value_matches(cache.get("total_elems_per_token"), depth * width)
+    or not _cache_value_matches(cache.get("per_layer_elems_per_token"), [width] * depth)
   ):
     return dict(row, status="mismatch", reason="wrong_cache_growth")
 
@@ -2435,16 +2449,26 @@ def _whisper_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
   for i, layer in enumerate(layers):
     owner = layer.get("representative")
     if (
-      layer.get("index") != i
+      type(layer.get("index")) is not int
+      or layer.get("index") != i
       or layer.get("stack") != "layers"
       or layer.get("type") not in ("full_attention", None)
-      or (folded and owner not in (0, None))
+      or (folded and owner is not None and (type(owner) is not int or owner != 0))
       or (folded is False and owner is not None)
     ):
       return dict(row, status="mismatch", reason="invalid_cache_owner", layer=i)
     if layer.get("type") is None or (folded and owner is None):
       missing = True
   return _cache_measurements(row, missing)
+
+
+def _cache_value_matches(got, want) -> bool:
+  # Zero growth is common for recurrent layers. False and 0.0 are not counts.
+  return (
+    type(got) is type(want)
+    and got == want
+    and (not isinstance(want, list) or all(type(n) is int for n in got))
+  )
 
 
 def _cache_measurements(row: dict, missing: bool = False) -> dict:
@@ -2456,7 +2480,7 @@ def _cache_measurements(row: dict, missing: bool = False) -> dict:
     got = cache.get(key)
     if got is None or want is None:
       missing = True
-    elif got != want:
+    elif not _cache_value_matches(got, want):
       return dict(row, status="mismatch", reason="wrong_cache_storage", measurement=key)
   if missing:
     return dict(row, status="unknown", reason="incomplete_cache")
@@ -2632,8 +2656,12 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
         expected[k], observed[k] = v, actual.get(k)
     return expected, observed
 
-  def missing(data: dict) -> bool:
-    return any(v is None or (isinstance(v, dict) and missing(v)) for v in data.values())
+  def agrees_where_present(expected: dict, observed: dict) -> bool:
+    return all(
+      agrees_where_present(expected[k], v) if isinstance(expected[k], dict) else v == expected[k]
+      for k, v in observed.items()
+      if v is not None
+    )
 
   rows = [theta]
   actual = arch.get("rope_scaling")
@@ -2648,14 +2676,15 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
       location,
       "settings",
     )
-    if scaling["status"] in {"match", "mismatch"} and missing(obs):
-      scaling.update(status="unknown", reason="missing_rope_setting")
-    elif scaling["status"] == "match":
+    if scaling["status"] in {"match", "mismatch"}:
       # Python dictionary equality treats True as 1, including inside arrays.
       try:
         check_config_scalars({"rope_scaling": obs})
       except ValueError:
         scaling.update(status="mismatch", reason="invalid_rope_setting")
+      else:
+        if scaling["status"] == "mismatch" and agrees_where_present(exp, obs):
+          scaling.update(status="unknown", reason="missing_rope_setting")
     rows.append(scaling)
   return rows
 

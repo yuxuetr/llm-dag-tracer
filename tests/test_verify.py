@@ -2126,6 +2126,8 @@ def test_longrope_scale_swap_and_omission(pair):
   rope.update(short_mscale=1.5, long_mscale=1.25)
   assert fields(pair)["rope_scaling"]["status"] == "mismatch"
   del rope["long_mscale"]
+  assert fields(pair)["rope_scaling"]["status"] == "mismatch"
+  rope["short_mscale"] = 1.25
   assert fields(pair)["rope_scaling"]["status"] == "unknown"
 
 
@@ -2147,6 +2149,8 @@ def test_rope_settings(pair):
   }
   assert fields(pair)["rope_scaling"]["status"] == "match"
   arch["rope_scaling"]["full_attention"]["partial_rotary_factor"] = 0.5
+  assert fields(pair)["rope_scaling"]["status"] == "mismatch"
+  del arch["rope_scaling"]["sliding_attention"]
   assert fields(pair)["rope_scaling"]["status"] == "mismatch"
   del arch["rope_scaling"]["full_attention"]["partial_rotary_factor"]
   assert fields(pair)["rope_scaling"]["status"] == "unknown"
@@ -3303,6 +3307,13 @@ def test_indexed_cache_report_requires_the_original_history(folded):
     return verify.evaluate(result, strict=strict, modes=(trace["mode"],))
 
   assert check()["passed"]
+  layers[0]["index"] = False
+  assert check()["failures"] == ["field:indexed_cache"]
+  layers[0]["index"] = 0
+  if folded:
+    layers[0]["representative"] = False
+    assert check()["failures"] == ["field:indexed_cache"]
+    layers[0]["representative"] = 0
   trace["seq_len"] = 2
   assert check()["failures"] == ["field:indexed_cache"]
   trace["seq_len"] = 1
@@ -3328,6 +3339,8 @@ def test_indexed_cache_report_requires_the_original_history(folded):
     ("per_layer_elems_per_token", [19, 21]),
     ("total_elems_per_token", 24),
     ("fixed_state_bytes", 8),
+    ("fixed_state_bytes", False),
+    ("per_layer_elems_per_token", [20, 20.0]),
   ):
     original = cache[key]
     cache[key] = value
@@ -3561,6 +3574,8 @@ def test_cache_port_replay_is_independent_of_reported_kind(pair, side, index, ed
     ("total_elems_per_token", 73727),
     ("total_bytes_per_token", 294912),
     ("fixed_state_bytes", 1),
+    ("fixed_state_bytes", False),
+    ("per_layer_elems_per_token", [2048.0] * 36),
   ],
 )
 def test_cache_storage_recounts_every_original_layer(pair, key, bad):
@@ -3750,6 +3765,13 @@ def test_specialized_decode_layouts(pair, family):
   for field in ("cache_input", "cache_output", "cache_storage"):
     assert check()[field]["status"] == "match"
   if family in ("lfm2", "qwen3_next"):
+    item["layers"][0]["index"] = False
+    rows = check()
+    assert rows["layer_types"]["status"] == rows["cache_input"]["status"] == "mismatch"
+    item["layers"][0]["index"] = 0
+    trace["cache"]["per_layer_elems_per_token"] = [False, 16]
+    assert check()["cache_storage"]["status"] == "mismatch"
+    trace["cache"]["per_layer_elems_per_token"] = rates
     # The layer declaration owns label errors. A lost label must still fail strict replay.
     item["layers"][0]["type"] = None
     rows = check()

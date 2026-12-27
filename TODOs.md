@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **5/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **6/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2960,9 +2960,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P314 — Verify output projections
 
-**Progress** — **0/1 engine tasks complete** (T565). **P0**
+**Progress** — **1/1 engine tasks complete** (T565). **P0**
 
-- [ ] **T565** *(TODO)* T564. Connect the final norm to logits through the expected head, tied weights, casts and scaling.
+- [x] **T565** *(DONE)* T564. Connect the final norm to logits through the expected head, tied weights, casts and scaling. — Both builds matched 28 tied and 41 independent heads and rejected all 138 head edits. [T565](calibration/verification.md#t565-results).
 
 ## P315 — Qualify normalization checks
 

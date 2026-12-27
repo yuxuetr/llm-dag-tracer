@@ -14842,3 +14842,77 @@ An exact summary comparison caught that difference. Recomputing both
 summaries from the saved rows preserved every observed count and
 denominator. The focused 22 tests and final five batch checks passed
 on both installations, as did Ruff and Pyright.
+
+### T558 design
+
+Use the new T557 strict replays and the original pins. Re-read
+the model publishers' configuration declarations and compare with
+the local original bytes where available. Distinguish a moving
+reference from an immutable release, and a custom implementation
+from a built-in mapping. Reconcile all T534 header pairs against
+the new public reports. Check the three FP8 size conflicts and
+SmolLM dtype separately, and recheck availability for the three
+incomplete archives. No checkpoint payload downloads or remote
+Python execution. Promote a release only if its unchanged original
+declarations, both execution modes and missing evidence all pass.
+
+### T558 results
+
+On 2026-12-27, compared the publishers' current `config.json`
+bytes and resolved revisions with the six original locks. Every
+config matched its SHA-256. The T557 replays used the original
+revisions throughout. Both strict batches still exit 1.
+
+| Original configuration | 5.26.0 | Local 5.28.0.dev0 |
+| --- | --- | --- |
+| [DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json) | Missing mapping | Missing mapping |
+| [OpenELM-270M](https://huggingface.co/apple/OpenELM-270M/blob/e2b9003235d55a404567faf06e74883081c65e65/config.json) | Custom AutoConfig required | Same |
+| [xLSTM-7b](https://huggingface.co/NX-AI/xLSTM-7b/blob/9dc507bd0939cf372a4a4f667335651d8e49dddb/config.json) | Kernel declaration rejected | Same |
+| [Phi-3.5-MoE-instruct](https://huggingface.co/microsoft/Phi-3.5-MoE-instruct/blob/43688451b462a3351d8580625ebe1931adb3986d/config.json) | Original task rejected by tracer | Same |
+| [DeepSeek-OCR](https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/config.json) | Missing mapping | Vision config rejected |
+| [Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/config.json) | Missing mapping | Vision config rejected |
+
+Only [Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG/tree/63a509cb38ff64917dbc76662bf2fdf4856e47b2)
+moved. Compared both file trees. The Python files, config, tokenizer,
+processor and index kept their object IDs. The README and attributes
+changed, a PDF appeared and the shard's LFS object changed from
+`50b172bc0f6537cb5c941f3fd0e449e0a96758f2dafde79d42799c648f818cdc`
+to `d37b9687838eebfd01cb672ef35257e4aa8cddb3b43418545e4f3499b82f8282`.
+Read bytes 0–7, then 0–334607 from each pinned shard using bounded
+range requests. Both prefixes equal the existing fixture. The
+334,600-byte JSON header has SHA-256
+`ef39969cd84f241471fb65ba8c56bcf3c9fb066cda1b64b719e78afdcbd34245`.
+All 2,710 BF16 tensors match the index and have contiguous ranges
+covering 6,672,212,480 bytes. This does not establish equal values.
+
+The [author paper, §3.1](https://arxiv.org/pdf/2612.24780#page=4)
+independently supports the global 2,048-square view and 1,024
+visual tokens. The [local parent](#t532-results) adds 32 row
+markers and one separator for 1,057 physical slots. Its text
+decoder has 2,934,734,080 parameters. The paper's approximate
+active count does not establish an exact counting scope. The
+decoder control yields 574,127,360 excluding the input embedding
+and 739,605,760 including it. Parent activity remains unknown.
+
+Both fresh archive comparisons matched T537 byte for byte. Of 66
+pairs, 62 matched. All three publisher index digests still agree
+with the archived indexes. The following size conflicts remain.
+
+| Index | Declared bytes | Bytes from stored tensor ranges |
+| --- | ---: | ---: |
+| [V3](https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/e815299b0bcbac849fa540c768ef21845365c9eb/model.safetensors.index.json) and [R1](https://huggingface.co/deepseek-ai/DeepSeek-R1/blob/56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad/model.safetensors.index.json), each | 1,369,062,772,000 | 688,574,839,360 |
+| [V3.2](https://huggingface.co/deepseek-ai/DeepSeek-V3.2/blob/a7e62ac04ecb2c0a54d736dc46601c5606cf10a6/model.safetensors.index.json) | 1,370,793,842,752 | 689,471,107,200 |
+
+[SmolLM-135M](https://huggingface.co/HuggingFaceTB/SmolLM-135M/blob/1d461723eec654e65efdc40cf49301c89c0c92f4/config.json)
+retains its BF16 declaration and 272 stored FP32 tensors.
+The current file lists at the pins for [RWKV](https://huggingface.co/RWKV/rwkv-4-169m-pile/tree/46bdc280eb97b6141d5d51a935e0c4870ecaefcc)
+and [Nemotron Mini](https://huggingface.co/nvidia/Nemotron-Mini-4B-Instruct/tree/791833e92ebddb0bc2c1007f6d2b6764f886a2ae)
+still lack Safetensors. [Dots](https://huggingface.co/rednote-hilab/dots.llm1.base/tree/da55f63a92cbe602f2d8afc04d24b6383b928d9e)
+lists a single file and an index. None of the 67 shard names
+referenced by its 24,231 entries appear in that listing. All three
+remain outside the paired denominator.
+
+Run `python -m pytest -q tests/test_deepseek_ocr.py tests/test_deepseek_v41.py tests/test_openelm.py tests/test_xlstm.py tests/test_phimoe.py`.
+All 440 local controls passed per build. These are additional
+component checks. Strict coverage stays at 69/75. No downloaded
+weights, executed remote code or changed release locks.

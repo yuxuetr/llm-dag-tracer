@@ -1439,6 +1439,49 @@ class _Paths:
     except (KeyError, IndexError, ValueError):
       return None
 
+  @staticmethod
+  def unit_sub(node: OpNode) -> bool:
+    return (
+      node.op == "aten.sub.Tensor"
+      and len(node.inputs) == 2
+      and node.attrs in ({}, {"alpha": "1"}, {"alpha": "1.0"})
+    )
+
+  def grouped_prefill(self, prefix: str, path: set[str]) -> None:
+    """Bind the within-chunk and carried reads, the decay difference and the D skip."""
+    src = self.source
+    live = [
+      self.nodes[j] for j in path if self.nodes[j].namespace.replace("/", ".") + "." == prefix
+    ]
+    dt = self.unique(n for n in live if n.op == "aten.softplus.default")
+    diff = self.unique(n for n in live if n.op == "aten.sub.Tensor")
+    total = self.unique(n for n in live if self.unit_add(n) and src(n).op == "aten.reshape.default")
+    combined = self.unary(src(src(total)), "contiguous.default")
+    diag, carried = self.parents(combined)
+    tail, cumulative = self.parents(diff)
+    skip = src(total, 1)
+    times, bias = self.parents(src(dt))
+    if (
+      not self.unit_add(src(dt))
+      or bias is not self.by_weight[prefix + "dt_bias"]
+      or times.op != "aten.tensor_split.indices"
+      or times.inputs[0].source_output_index != 2
+      or not self.unit_sub(diff)
+      or self.unary(tail, "slice.Tensor", 3, -1, 2**63 - 1) is not cumulative
+      or cumulative.op != "aten.cumsum.default"
+      or cumulative.attrs != {"arg_1": "-1"}
+      or dt.id not in self.ancestors(cumulative, {times.id})
+      or not self.unit_add(combined)
+      or diag.op != "aten.einsum.default"
+      or diag.attrs.get("arg_0") != "'bclsh,bcshp->bclhp'"
+      or carried.op != "aten.mul.Tensor"
+      or diff.id not in self.ancestors(src(carried), {cumulative.id})
+      or skip.op != "aten.mul.Tensor"
+      or src(skip) is not self.by_weight[prefix + "D"]
+      or src(skip, 1).op != "aten.pad.default"
+    ):
+      raise ValueError(prefix)
+
   def grouped_state(self, i: int) -> bool | None:
     """Follow the one-token Mamba2 update, including the grouped B and C branches."""
     layer = f"model.layers.{i}."
@@ -1491,7 +1534,7 @@ class _Paths:
       if value.op != "aten.to.dtype":
         return False
       update = source(value)
-      if update.op != "aten.add.Tensor" or len(update.inputs) != 2:
+      if not self.unit_add(update):
         return False
       retained, added = source(update), source(source(update, 1))
       if (
@@ -1521,6 +1564,20 @@ class _Paths:
         ):
           return False
       out = self.by_weight[prefix + "out_proj.weight"]
+      total = unique(
+        n for n in local if n.op == "aten.add.Tensor" and source(n).op == "aten.view.default"
+      )
+      skip = source(total, 1)
+      if (
+        not self.unit_add(source(dt))
+        or not self.unit_add(total)
+        or source(source(total)) is not read
+        or skip.op != "aten.mul.Tensor"
+        or source(skip) is not source(source(added, 1))
+        or source(source(skip, 1)) is not self.by_weight[prefix + "D"]
+        or total.id not in self.ancestors(out, {split.id, packed.id})
+      ):
+        return False
       gate = unique(
         n
         for n in self.nodes.values()
@@ -1531,7 +1588,8 @@ class _Paths:
         and source(decay).op == "aten.mul.Tensor"
         and {dt.id, self.by_weight[prefix + "A_log"].id} <= self.ancestors(decay, {packed.id})
         and self.ports(dt, packed) == {2}
-        and self.by_weight[prefix + "dt_bias"].id in self.ancestors(dt, {packed.id})
+        and self.by_weight[prefix + "dt_bias"].id
+        in self.ancestors(source(source(dt), 1), {packed.id})
         and drive.op == "aten.mul.Tensor"
         and dt.id in self.ancestors(source(drive), {packed.id})
         and self.ports(source(added, 1), split) == {0}
@@ -1799,6 +1857,15 @@ class _Paths:
       path = self.ancestors(branch, {norm.id})
       if any(self.source(p) is not norm for p in projections) or projections[0].id not in path:
         raise ValueError(op + "input")
+      if (
+        self.trace.mode == "prefill"
+        and kind not in ("full_attention", "mlp")
+        and (granite or nemotron or self.family == "bamba")
+      ):
+        try:
+          self.grouped_prefill(op, path)
+        except (KeyError, IndexError, ValueError) as exc:
+          raise ValueError(op + "recurrent arithmetic") from exc
       # The official masking helper bypasses every single-token call, including prefill.
       if mask_input is not None and kind not in ("full_attention", "mlp"):
         product = self.unary(norm, "to.dtype", self.model.dtype)

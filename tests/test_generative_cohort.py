@@ -1811,6 +1811,70 @@ def check_normalization_edits(model, graph):
   assert verify.normalization_paths(model, graph) == result
 
 
+def check_recurrent_arithmetic(model, graph, nodes, error):
+  from llm_dag_tracer import verify
+
+  expected = verify.recurrent_geometry(model, graph)
+  assert nodes
+  for node in nodes:
+    assert not node.attrs
+    node.attrs["alpha"] = "0"
+    with pytest.raises(ValueError, match=error):
+      verify.recurrent_geometry(model, graph)
+    node.attrs.clear()
+    edge = next(e for e in graph.edges if e.dst_node == node.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError):
+      verify.recurrent_geometry(model, graph)
+    graph.edges.append(edge)
+  for unit in ("1", "1.0"):
+    for node in nodes:
+      node.attrs["alpha"] = unit
+    assert verify.recurrent_geometry(model, graph) == expected
+  for node in nodes:
+    node.attrs.clear()
+  assert verify.recurrent_geometry(model, graph) == expected
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_grouped_arithmetic(mode):
+  import torch
+  from test_semantics import parent, rewire
+  from transformers import AutoModelForCausalLM, BambaConfig
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = BambaConfig(
+    hidden_size=64,
+    num_hidden_layers=2,
+    intermediate_size=128,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+    attn_layer_indices=[1],
+    mamba_n_heads=8,
+    mamba_d_head=16,
+    mamba_d_state=8,
+    mamba_n_groups=2,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, seq_len=5, mode=mode, cache_len=5, enrich=False)
+  nodes = [
+    n
+    for n in graph.nodes
+    if n.namespace == "model/layers.0/mamba"
+    and n.op in ("aten.add.Tensor", "aten.sub.Tensor")
+    and len(n.inputs) == 2
+  ]
+  assert len(nodes) == (4 if mode == "prefill" else 3)
+  error = "recurrent arithmetic" if mode == "prefill" else "grouped_state"
+  check_recurrent_arithmetic(model, graph, nodes, error)
+  rewire(graph, nodes[-1], 1, parent(graph, nodes[-1]))
+  with pytest.raises(ValueError, match=error):
+    verify.recurrent_geometry(model, graph)
+
+
 def check_hybrid_handoffs(model, graph):
   from test_semantics import find, parent, rewire
 

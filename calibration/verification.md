@@ -16684,3 +16684,13 @@ retained term as the drive now gives a mismatch. Both builds
 passed 25 selective tests, the five original pairs and both
 explicit units. Each rejected all 55 sampled edits including the
 15 decode misses. Ruff and Pyright passed.
+
+### T597 results
+
+The original Bamba prefill accepted a missing term. Check the
+cumulative tail difference, diagonal and carried reads and D
+skip on the projection path. Decode also checks the input shared
+with the drive. Each installation passed 12 grouped and hybrid
+tests and rejected all 28 coefficient edits on Bamba, two Granite
+hybrids and Nemotron-H. Both explicit unit spellings passed.
+Ruff and Pyright passed.

@@ -2212,6 +2212,27 @@ class _Paths:
       return False
     return self.attention_output(prefix, attn)
 
+  def rms_product(self, product: OpNode, full: list[int], eps: float, namespace: str) -> OpNode:
+    unary = self.unary
+    if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
+      raise ValueError(namespace)
+    value, inverse = self.parents(product)
+    shifted = unary(inverse, "rsqrt.default")
+    mean = unary(shifted, "add.Tensor", eps)
+    square = unary(mean, "mean.dim", [-1], True)
+    if unary(square, "pow.Tensor_Scalar", 2) is not value:
+      raise ValueError(namespace)
+    for node in (value, square, mean, shifted, inverse, product):
+      shape = full[:-1] + [1] if node in (mean, shifted, inverse) else full
+      if (
+        node.namespace != namespace
+        or len(node.outputs) != 1
+        or node.outputs[0].shape != shape
+        or node.outputs[0].dtype != "float32"
+      ):
+        raise ValueError(namespace)
+    return value
+
   def rms_norm(self, site: str, width: int, eps: float, post: bool = False) -> OpNode:
     """Check one live weighted RMSNorm and return the input before the FP32 cast."""
     unary = self.unary
@@ -2231,14 +2252,7 @@ class _Paths:
     product = self.source(norm, 1)
     if not post:
       product = unary(product, "to.dtype", norm.inputs[1].dtype)
-    if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
-      raise ValueError(site)
-    value, inverse = self.parents(product)
-    shifted = unary(inverse, "rsqrt.default")
-    mean = unary(shifted, "add.Tensor", eps)
-    square = unary(mean, "mean.dim", [-1], True)
-    if unary(square, "pow.Tensor_Scalar", 2) is not value:
-      raise ValueError(site)
+    value = self.rms_product(product, norm.inputs[1].shape, eps, norm.namespace)
     source = unary(value, "to.dtype", "float32")
     full = norm.inputs[1].shape
     if post:
@@ -2258,40 +2272,134 @@ class _Paths:
       raise ValueError(site)
     if value.inputs[0].shape != full:
       raise ValueError(site)
-    for node in (value, square, mean, shifted, inverse, product):
-      shape = full[:-1] + [1] if node in (mean, shifted, inverse) else full
-      if (
-        node.namespace != norm.namespace
-        or len(node.outputs) != 1
-        or node.outputs[0].shape != shape
-        or node.outputs[0].dtype != "float32"
-      ):
-        raise ValueError(site)
     return source
 
-  def recurrent_norm(self, site: str, width: int, eps: float) -> None:
-    """Locate the live variance reduction in a gated, shifted or weightless norm."""
-    inverse = self.unique(
+  def recurrent_norm(self, site: str, width: int, eps: float, cfg) -> None:
+    """Check the order of gating, scale and casts on non-standard RMSNorm paths."""
+    local = [
       n
       for n in self.nodes.values()
-      if n.namespace.replace("/", ".") == site
-      and n.op == "aten.rsqrt.default"
-      and n.id in self.logits_path
-    )
-    shifted = self.unary(inverse, "rsqrt.default")
-    mean = self.unary(shifted, "add.Tensor", eps)
-    square = self.unary(mean, "mean.dim", [-1], True)
-    self.unary(square, "pow.Tensor_Scalar", 2)
-    if any(n.namespace != inverse.namespace for n in (shifted, mean, square)):
-      raise ValueError(site)
-    if self.family != "falcon_mamba":
-      scale = self.by_weight[site + ".weight"]
+      if n.namespace.replace("/", ".") == site and n.id in self.logits_path
+    ]
+
+    def product(node):
+      if node.op != "aten.mul.Tensor" or node.attrs or len(node.inputs) != 2:
+        raise ValueError(site)
+      left, right = self.parents(node)
+      return left, right
+
+    def gate(node, value):
+      cast = self.unary(node, "silu.default")
+      raw = self.unary(cast, "to.dtype", "float32")
+      if raw is value or cast.inputs[0].shape != node.outputs[0].shape:
+        raise ValueError(site)
+
+    if site.endswith((".mamba.norm", ".mixer.norm")):
+      # The grouped SSM applies SiLU before computing a separate variance per group.
+      groups = cfg.n_groups if self.family == "nemotron_h" else cfg.mamba_n_groups
+      norm = self.by_weight[site + ".weight"]
       if (
-        scale.id not in self.logits_path
-        or scale.namespace != inverse.namespace
-        or scale.inputs[0].shape != [width]
+        groups <= 0
+        or width % groups
+        or norm.op != "aten.mul.Tensor"
+        or norm.attrs
+        or len(norm.inputs) != 2
+        or norm.inputs[0].role != "weight"
+        or norm.inputs[0].shape != [width]
+        or norm.namespace.replace("/", ".") != site
+        or norm.id not in self.logits_path
       ):
         raise ValueError(site)
+      full = [self.trace.batch_size, self.trace.seq_len, width]
+      shape = [*full[:-1], groups, width // groups]
+      cast = self.source(norm, 1)
+      flat = self.unary(cast, "to.dtype", norm.inputs[1].dtype)
+      scaled = self.unary(flat, "view.default", full)
+      view = self.rms_product(scaled, shape, eps, norm.namespace)
+      gated = self.unary(view, "view.default", shape)
+      data, activation = product(gated)
+      raw = self.unary(data, "to.dtype", "float32")
+      gate(activation, raw)
+      if data.inputs[0].dtype != norm.inputs[1].dtype or norm.inputs[1].shape != full:
+        raise ValueError(site)
+      return
+
+    # Locked and source exports use type_as and explicit dtype casts respectively.
+    result = self.unique(
+      n
+      for n in local
+      if n.op in ("aten.type_as.default", "aten.to.dtype")
+      and (src := self.links.get((n.id, 0))) is not None
+      and src.op == "aten.mul.Tensor"
+      and src.namespace == n.namespace
+      and all(n not in self.parents(other) for other in local)
+    )
+    scaled = self.source(result)
+    full = result.inputs[0].shape
+    if not full or len(result.outputs) != 1 or result.outputs[0].shape != full:
+      raise ValueError(site)
+    if site.endswith(".linear_attn.norm"):
+      # Delta attention gates the weighted result instead of the input.
+      norm, activation = product(scaled)
+      raw = self.rms_norm(site, width, eps)
+      if norm is not self.by_weight[site + ".weight"]:
+        raise ValueError(site)
+      gate(activation, raw)
+      dtype = norm.inputs[1].dtype
+      if self.unary(result, "to.dtype", dtype) is not scaled or result.outputs[0].dtype != dtype:
+        raise ValueError(site)
+      return
+
+    if self.family == "falcon_mamba":
+      # The dummy module buffer is absent from the arithmetic.
+      port = {"dt_layernorm": 0, "b_layernorm": 1, "c_layernorm": 2}[site.rsplit(".", 1)[1]]
+      expected = cfg.time_step_rank if port == 0 else cfg.state_size
+    else:
+      port, expected = 0, width
+      scale = self.by_weight[site + ".weight"]
+      if scale.op == "aten.mul.Tensor" and self.family == "nemotron_h":
+        if scaled is not scale or scale.attrs or len(scale.inputs) != 2:
+          raise ValueError(site)
+        scaled = self.source(scale, 1)
+      else:
+        if (
+          scale.op != "aten.to.dtype"
+          or scale.attrs != {"arg_1": "float32"}
+          or len(scale.inputs) != 1
+        ):
+          raise ValueError(site)
+        left, right = product(scaled)
+        if self.family == "qwen3_next":
+          if self.unary(right, "add.Tensor", 1.0) is not scale:
+            raise ValueError(site)
+          scaled = left
+        else:
+          if left is not scale:
+            raise ValueError(site)
+          scaled = right
+      if scale.inputs[0].shape != [width] or scale.namespace != result.namespace:
+        raise ValueError(site)
+    value = self.rms_product(scaled, full, eps, result.namespace)
+    raw = self.unary(value, "to.dtype", "float32")
+    dtype = value.inputs[0].dtype
+    if (
+      full[-1] != expected
+      or full != value.inputs[0].shape
+      or value.inputs[0].source_output_index != port
+      or result.outputs[0].dtype != dtype
+    ):
+      raise ValueError(site)
+    if result.op == "aten.to.dtype":
+      self.unary(result, "to.dtype", dtype)
+    elif (
+      len(result.inputs) != 2
+      or result.attrs
+      or not (
+        (self.source(result, 1) is raw and result.inputs[1].source_output_index == port)
+        or (dtype == "float32" and self.source(result, 1) is value)
+      )
+    ):
+      raise ValueError(site)
 
   def layer_norm(self, site: str, width: int, eps: float) -> OpNode:
     norm = self.by_weight[site + ".weight"]

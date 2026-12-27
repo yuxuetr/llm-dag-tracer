@@ -15123,3 +15123,27 @@ Nemotron-H and grouped state-space norms. Falcon-Mamba must retain
 the weightless type reference. Mutate the operation or operand
 without changing shape, then remove the corresponding edge. Require
 clean controls and recheck every T563 scalar change.
+
+### T564 results
+
+Reran the T563 selection plus `routed_normalization`, `mla_normalization`,
+`dense_variant` and `rms_norm` across both test files. Six locked
+controls initially accepted altered operators. Both builds passed
+35/35 tests after checking the actual normalized value and gate
+order, with individual operator replacements and missing edges.
+Qwen3-Next has an intermediate cast consumed on port one. Checking
+all consumer ports distinguishes that cast from the returned result.
+The source build casts explicitly in places where the locked build
+uses type_as. Both layouts retained all 31 T563 pairs and rejected
+62 final plus 526 internal edits per installation. Ruff and
+Pyright passed.
+
+### T565 acceptance plan
+
+Start at the actual logits output in both modes. Check head weight
+and bias ports against the full model, including the input embedding
+identity, any required FP32 conversions and Granite scaling. Bind
+the input to the checked final norm result, including post-scale
+casts. Test an equal-width bypass, missing edge, changed head,
+alias and scale. Recheck all 69 pairs independently of normalization
+mutations.

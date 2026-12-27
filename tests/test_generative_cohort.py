@@ -1628,14 +1628,36 @@ def check_normalization_edits(model, graph):
         verify.normalization_paths(model, graph)
     node.attrs[key] = saved
   assert result["modules"] >= result["calls"] == calls > 0
+  for node in graph.nodes:
+    if "norm" not in node.namespace or node.op not in (
+      "aten.mul.Tensor",
+      "aten.to.dtype",
+      "aten.silu.default",
+      "aten.type_as.default",
+      "aten.view.default",
+      "aten.add.Tensor",
+    ):
+      continue
+    old = node.op
+    node.op = "aten.abs.default"
+    with pytest.raises(ValueError, match="normalization"):
+      verify.normalization_paths(model, graph)
+    node.op = old
+    edge = next((e for e in graph.edges if e.dst_node == node.id), None)
+    if edge is not None:
+      graph.edges.remove(edge)
+      with pytest.raises(ValueError, match="normalization"):
+        verify.normalization_paths(model, graph)
+      graph.edges.append(edge)
   assert verify.normalization_paths(model, graph) == result
 
 
 def check_hybrid_handoffs(model, graph):
-  check_normalization_edits(model, graph)
   from test_semantics import find, parent, rewire
 
   from llm_dag_tracer import verify
+
+  check_normalization_edits(model, graph)
 
   def check():
     return verify.recurrent_geometry(model, graph)

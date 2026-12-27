@@ -3758,7 +3758,7 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
         or site.endswith(".mamba.norm")
         or (family == "falcon_mamba" and ".mixer." in site)
       ):
-        paths.recurrent_norm(site, width, epsilon(site))
+        paths.recurrent_norm(site, width, epsilon(site), cfg)
         continue
       else:
         source = paths.rms_norm(site, width, epsilon(site))

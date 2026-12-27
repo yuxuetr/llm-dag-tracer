@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **19/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **20/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2762,9 +2762,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P282 — Extend generative field verification
 
-**Progress** — **0/1 engine tasks complete** (T533). **P2**
+**Progress** — **1/1 engine tasks complete** (T533). **P2**
 
-- [ ] **T533** *(TODO)* T532. Measure rotary, normalization, cache and hybrid policy evidence independently.
+- [x] **T533** *(DONE)* T532. Measure rotary, normalization, cache and hybrid policy evidence independently. — Replayed 98 components and 69 caches per build. Rejected 100 previously missed or obscured edits and retained T513 scores. [T533](calibration/verification.md#t533-results).
 
 ## P283 — Reconcile auxiliary storage
 

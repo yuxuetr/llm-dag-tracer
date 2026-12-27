@@ -15254,3 +15254,42 @@ the fixed inventory once. Keep actual visits unknown without IDs,
 including for a one-token decode. Use repeated, partially overlapping
 and disjoint CPU choices as controls. Fail on changed assignments,
 bounds or FLOPs even if the per-token count stays constant.
+
+### T568 results
+
+Ran the [T546 batch](#t546-acceptance-plan) on the nine routed
+pins from each cohort in separate processes with the corresponding
+offline cache. All 18 original pairs matched on both installations.
+The new `expert_batch` entries agreed across builds for 36 modes.
+Removing that field reproduced the T566 rows exactly and all 18
+native documents remained byte-identical to T566.
+
+For DeepSeek V3 with 58 routed layers, eight selections per token
+give 464 assignments in decode and 3,712 for the eight-token
+prefill. The latter visits between 464 and 3,712 layer-local
+experts. Including embeddings, the per-token count is
+37,552,282,624 and the prefill union is bounded above by
+180,594,826,240. The indexed products cost 40,869,298,176 and
+326,954,385,408 FLOPs respectively. These are expert matrix
+products alone. Public graphs contain no observed expert IDs.
+The bounds do not claim that either extreme occurs in inference.
+
+`python -m pytest -q tests/test_generative_cohort.py` passed 198
+tests on each build, including the five initially failing activity
+controls. CPU gate choices covered repeated, overlapping and disjoint
+sets. Edited assignments, FLOPs, bounds, invented observations and
+cross-mode substitution were rejected. The T566 command still
+rejected all 858 changes on each fresh set. Ruff and Pyright passed.
+
+### T569 acceptance plan
+
+The [T519 direct forward](#t519-results) retains earlier keys.
+Phi3's generation helper can instead drop the cache and submit the
+full prefix when switching from short to long factors. In both
+builds a small Phi3 with limit eight submitted nine tokens at that
+boundary. Changing only the live model's generation limit to ten
+submitted one token with history while the attention check still
+passed. Require agreement with the rotary selector, verify the
+official rebuild and the following one-token continuation, and
+keep direct decode distinct from generation. Use a seeded CPU model
+and compare every returned layer state against full-prefix replay.

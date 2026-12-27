@@ -305,6 +305,10 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
   assert result["active_incl_embedding"] == active
   assert result["active_excl_embedding"] == active - 512 * 128
   assert result["batch_incl_embedding"] is None
+  assert result["batch"]["bounds_incl_embedding"] == [active, full]
+  embedded = cfg.vocab_size * cfg.hidden_size
+  assert result["batch"]["bounds_excl_embedding"] == [active - embedded, full - embedded]
+  assert result["batch"]["distinct_experts"] is None
   assert result["layers"][0]["dense_ffn"] == 3 * 128 * 256
   for row in result["layers"][1:]:
     assert row == {
@@ -322,6 +326,8 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
   batch_result = expert_activity(model, graph, distinct)
   assert batch_result["layers"][3]["visited"] == 4
   assert batch_result["batch_incl_embedding"] == active + 2 * expert
+  assert batch_result["batch"]["distinct_experts"] == 8
+  assert batch_result["batch"]["bounds_incl_embedding"] == [active, full]
   assert batch_result["active_incl_embedding"] == active
   census = audit([("tiny", graph)])
   assert census["recorded_flops"] == graph.summary.full_flops
@@ -428,6 +434,23 @@ def test_expert_activity_binds_packed_axes_and_real_gate_selections():
   single = trace_model(cfg, seq_len=1, mode="decode", cache_len=3, enrich=False)
   step = audit([("tiny", single)])["recorded_expert_bmm"]["tiny/text/decode"]
   assert step["distinct_expert_bounds"] == [4, 4] and step["distinct_experts"] is None
+  batch = expert_activity(model, graph, products=work)["batch"]
+  assert batch["bounds_incl_embedding"] == [active, full]
+  assert batch["distinct_experts"] is None
+  single_batch = expert_activity(model, single, products=step)["batch"]
+  assert single_batch["bounds_incl_embedding"] == [active, active]
+  assert single_batch["distinct_experts"] is None
+  for key, wrong in (
+    ("expanded_assignments", 15),
+    ("expanded_flops", work["expanded_flops"] + 2),
+    ("distinct_expert_bounds", [4, 7]),
+    ("routed_parameter_bounds", [4 * expert, 7 * expert]),
+    ("distinct_experts", 4),
+  ):
+    with pytest.raises(ValueError, match="expert products"):
+      expert_activity(model, graph, products={**work, key: wrong})
+  with pytest.raises(ValueError, match="expert products"):
+    expert_activity(model, single, products=work)
   x = torch.tensor([3.0, 2.0, 1.0, -1.0])
   with torch.no_grad():
     for gate in (a.gate, b.gate):
@@ -440,8 +463,10 @@ def test_expert_activity_binds_packed_axes_and_real_gate_selections():
         inputs = torch.stack([x, x, last, last]).view(2, 2, 4)
         _, _, indices = layer.gate(torch.nn.functional.pad(inputs, (0, 28)))
         ids[i] = indices.tolist()
-      counts = expert_activity(model, graph, ids)
+      counts = expert_activity(model, graph, ids, products=work)
       assert [row["visited"] for row in counts["layers"]] == [2 + shift for shift in shifts]
+      assert counts["batch"]["distinct_experts"] == 4 + sum(shifts)
+      assert counts["batch"]["bounds_incl_embedding"] == [active, full]
       assert counts["active_incl_embedding"] == active
       assert counts["batch_incl_embedding"] == active + sum(shifts) * expert
 

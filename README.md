@@ -322,9 +322,12 @@ use the original GraphIR and official meta model alongside the native
 report. Numerical logits on learned weights remain unverified.
 All 18 releases with routed experts require router policy checks in both
 modes. Of 848 layer positions, 834 have routed banks. Nine releases
-also require shared expert aggregation. Per-token parameter counts
-agree with the full inventories. Batch visits remain unknown without
-observed expert IDs.
+also require [shared expert aggregation](calibration/verification.md#t567-results).
+Per-token parameter counts agree with the full inventories. The
+[offline batch](calibration/verification.md#t568-results) compares
+the full expert banks with the traced matrix products and reports
+separate prefill and decode parameter bounds. Exact visits remain
+unknown without observed expert IDs.
 The six verified models without SDPA use recurrent stacks. The
 [six unresolved releases](calibration/verification.md#t558-results) have
 [separate source comparisons](calibration/verification.md#t440-results). The

@@ -246,7 +246,11 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
 
 
 def expert_activity(
-  model, graph: GraphIR, choices: dict[int, list[list[int]]] | None = None
+  model,
+  graph: GraphIR,
+  choices: dict[int, list[list[int]]] | None = None,
+  *,
+  products: dict | None = None,
 ) -> dict:
   """Reconcile packed MLPs after the full inventory and layer structure checks."""
   blocks = model.model.layers
@@ -267,6 +271,7 @@ def expert_activity(
   rows = []
   seen = set()
   active = visited_params = 0
+  min_visits = max_visits = max_params = 0
   for i, layer in enumerate(blocks):
     routed = i in banks
     if schedule.get(i) != (routed_label if routed else "dense"):
@@ -309,6 +314,10 @@ def expert_activity(
       if total != bank + shared + router:
         raise ValueError(f"inconsistent expert counts at layer {i}")
       active += k * per_expert
+      # Selection is without replacement per token. IDs from different banks never overlap.
+      min_visits += k
+      max_visits += min(n, tokens * k)
+      max_params += min(n, tokens * k) * per_expert
       if choices is not None:
         selected = choices[i]
         if len(selected) != tokens or any(
@@ -346,8 +355,22 @@ def expert_activity(
     raise ValueError("wrong active_incl_embedding")
   if stats.active_param_count_excl_embedding != excl:
     raise ValueError("wrong active_excl_embedding")
+  batch = {
+    "expanded_assignments": tokens * min_visits,
+    "expanded_flops": 2 * tokens * active,
+    "distinct_experts": None,
+    "distinct_expert_bounds": [min_visits, max_visits],
+    "routed_parameter_bounds": [active, max_params],
+  }
+  if products is not None and products != batch:
+    raise ValueError(f"{graph.trace.mode} expert products disagree with full banks")
+  if choices is not None:
+    batch["distinct_experts"] = sum(row["visited"] for row in rows if row["visited"] is not None)
+  batch["bounds_incl_embedding"] = [incl, fixed + max_params]
+  batch["bounds_excl_embedding"] = [excl, excl - active + max_params]
   return {
     "layers": rows,
+    "batch": batch,
     "active_incl_embedding": incl,
     "active_excl_embedding": excl,
     "batch_incl_embedding": fixed + visited_params if choices is not None else None,
@@ -782,9 +805,8 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       blocks = model.get_submodule(first["stack"])
       row["layer_structure"] = {**first, **layer_semantics(blocks, item["layers"])}
       row["stage"] = "operator_census"
-      row["operator_nodes"] = {
-        graph.trace.mode: audit([(name, graph)])["nodes"] for graph in traces
-      }
+      census = {graph.trace.mode: audit([(name, graph)]) for graph in traces}
+      row["operator_nodes"] = {mode: counts["nodes"] for mode, counts in census.items()}
       row["stage"] = "attention_geometry"
       prefill, decode = (attention_geometry(model, graph) for graph in traces)
       if prefill != decode:
@@ -820,10 +842,21 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
               raise ValueError(f"{graph.trace.mode} {key}: {paths[key]}")
         row["router_policy"] = required
         row["stage"] = "expert_activity"
-        prefill_work, decode_work = (expert_activity(model, graph) for graph in traces)
-        if prefill_work != decode_work:
-          raise ValueError("inconsistent prefill and decode expert activity")
-        row["expert_activity"] = prefill_work
+        batches = {}
+        per_token = None
+        for graph in traces:
+          mode = graph.trace.mode
+          products = census[mode]["recorded_expert_bmm"]
+          path = f"{name}/text/{mode}"
+          if products.keys() != {path} or not products[path]:
+            raise ValueError(f"{mode} missing expert products")
+          work = expert_activity(model, graph, products=products[path])
+          batches[mode] = work.pop("batch")
+          if per_token is not None and per_token != work:
+            raise ValueError("inconsistent prefill and decode expert activity")
+          per_token = work
+        row["expert_activity"] = per_token
+        row["expert_batch"] = batches
       row["stage"] = "cache_step"
       recurrent_geometry(model, traces[0])
       if traces[1].trace.cache_len != 13:

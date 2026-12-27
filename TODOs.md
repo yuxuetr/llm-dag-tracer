@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **16/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **17/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2744,9 +2744,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P279 — Recheck xLSTM
 
-**Progress** — **0/1 engine tasks complete** (T530). **P1**
+**Progress** — **1/1 engine tasks complete** (T530). **P1**
 
-- [ ] **T530** *(TODO)* T529. Test xLSTM-7b state against the original Triton backend where executable.
+- [x] **T530** *(DONE)* T529. Test xLSTM-7b state against the original Triton backend where executable. — Verified 288 native writes and rejected 12 allocation errors per build. The original Triton selectors fail config validation and this host lacks CUDA. [T530](calibration/verification.md#t530-results).
 
 ## P280 — Recheck DeepSeek OCR
 

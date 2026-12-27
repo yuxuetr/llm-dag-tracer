@@ -630,6 +630,56 @@ def test_long_context_rotary_paths(kind, total, mode, monkeypatch):
     verify.attention_geometry(model, ir)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("kv", [1, 2, 4])
+def test_kv_head_repetition_order(mode, kv):
+  from transformers import GraniteConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = GraniteConfig(
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=kv,
+    intermediate_size=64,
+    num_hidden_layers=1,
+    vocab_size=64,
+  )
+  graph = trace_model(cfg, batch_size=2, seq_len=4, cache_len=3, mode=mode, enrich=False)
+  attn = next(n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  path = "qkv_rope"
+  assert check_paths(graph)[path] == "match"
+  for port in (1, 2):
+    update = parent(graph, attn, port)
+    if kv != 4:
+      expand = parent(graph, update)
+      insert = parent(graph, expand)
+      for node, wrong in (
+        (insert, "1"),
+        (expand, str([2, kv, 1, 4, 8])),
+        (update, str([2, 4, 8, 4])),
+      ):
+        original = node.attrs["arg_1"]
+        node.attrs["arg_1"] = wrong
+        assert check_paths(graph)[path] == "mismatch", node.id
+        node.attrs["arg_1"] = original
+      update = parent(graph, insert)
+    if mode == "decode":
+      update.attrs["arg_1"] = "1"
+      assert check_paths(graph)[path] == "mismatch"
+      update.attrs["arg_1"] = "-2"
+      past = parent(graph, update)
+      label = past.label
+      past.label = "past_key_9"
+      assert check_paths(graph)[path] == "mismatch"
+      past.label = label
+    edge = next(e for e in graph.edges if e.dst_node == attn.id and e.dst_port == port)
+    graph.edges.remove(edge)
+    assert check_paths(graph)[path] == "mismatch"
+    graph.edges.append(edge)
+  assert check_paths(graph)[path] == "match"
+
+
 @pytest.mark.parametrize("past,kv", [(2, 4), (3, 1), (8, 2)])
 def test_retained_kv_must_match_the_live_attention_update(past, kv):
   import torch

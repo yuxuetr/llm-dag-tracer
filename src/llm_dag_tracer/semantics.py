@@ -456,12 +456,57 @@ class _Paths:
   def kv_before_repeat(self, attn: OpNode, port: int, kv: int) -> OpNode:
     """Recover the unexpanded KV heads consumed by this exact SDPA port."""
     batch, heads, length, width = attn.inputs[port].shape
+    if (
+      kv <= 0
+      or heads < kv
+      or heads % kv
+      or heads != self.model.num_attention_heads
+      or batch != self.trace.batch_size
+      or width != self.model.head_dim
+    ):
+      raise ValueError("invalid KV grouping")
     node = self.source(attn, port)
     if heads == kv:
       return node
     expand = self.unary(node, "reshape.default", [batch, heads, length, width])
-    insert = self.unary(expand, "expand.default", [batch, kv, heads // kv, length, width])
-    return self.unary(insert, "unsqueeze.default", 2)
+    repeated = [batch, kv, heads // kv, length, width]
+    insert = self.unary(expand, "expand.default", repeated)
+    source = self.unary(insert, "unsqueeze.default", 2)
+    for step, shape in (
+      (node, repeated),
+      (expand, [batch, kv, 1, length, width]),
+      (insert, [batch, kv, length, width]),
+    ):
+      if step.inputs[0].shape != shape or step.inputs[0].dtype != attn.inputs[port].dtype:
+        raise ValueError("wrong KV expansion")
+    return source
+
+  def current_kv(self, attn: OpNode, port: int, prefix: str) -> OpNode:
+    """Separate the new K/V from the ordered cache update before checking its projection."""
+    kv = self.model.num_key_value_heads
+    update = self.kv_before_repeat(attn, port, kv or 0)
+    batch, _, total, width = attn.inputs[port].shape
+    length = self.trace.seq_len
+    if self.trace.mode == "prefill":
+      if total != length:
+        raise ValueError("wrong prefill length")
+      return update
+    # Sliding layers can retain fewer positions than the absolute cache offset.
+    index = prefix.split(".")[2]
+    role = "key" if port == 1 else "value"
+    if (
+      not length <= total <= length + self.trace.cache_len
+      or update.op != "aten.cat.default"
+      or update.attrs != {"arg_1": "-2"}
+      or len(update.inputs) != 2
+      or len(update.outputs) != 1
+      or update.inputs[0].shape != [batch, kv, total - length, width]
+      or update.inputs[1].shape != [batch, kv, length, width]
+      or any(t.dtype != attn.inputs[port].dtype for t in update.inputs)
+      or self.source(update) is not self.slot("input", f"past_{role}_{index}")
+    ):
+      raise ValueError("wrong KV update")
+    return self.source(update, 1)
 
   def retained_kv(
     self, graph: GraphIR, attn: OpNode, idx: int, kv: int, window: int | None
@@ -571,7 +616,7 @@ class _Paths:
       source = before_norm(source, "_norm")
     return source is projection and matches(projection, tokens + [heads * width])
 
-  def split_half_rotation(self, attn: OpNode, port: int, prefix: str, head: OpNode) -> bool:
+  def split_half_rotation(self, attn: OpNode, port: int, join: OpNode, head: OpNode) -> bool:
     """Follow the current Q or K from SDPA back through both terms of rotate_half."""
     n, kv, d = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
     if not n or not kv or not d or min(n, kv, d) <= 0 or d % 2 or n % kv:
@@ -588,27 +633,6 @@ class _Paths:
       )
 
     try:
-      join = self.source(attn, port)
-      if port:
-        # Sliding layers can retain fewer positions than the absolute cache offset.
-        axes = attn.inputs[port].shape
-        if len(axes) != 4 or not isinstance(total := axes[2], int):
-          return False
-        if axes != [batch, n, total, d] or not length <= total <= length + self.trace.cache_len:
-          return False
-        join = self.kv_before_repeat(attn, port, kv)
-        if self.trace.mode == "decode":
-          index = prefix.split(".")[-3]
-          if (
-            join.op != "aten.cat.default"
-            or join.attrs != {"arg_1": "-2"}
-            or len(join.inputs) != 2
-            or join.inputs[0].shape != [batch, kv, total - length, d]
-            or self.source(join) is not self.slot("input", f"past_key_{index}")
-            or not matches(join, [batch, kv, total, d])
-          ):
-            return False
-          join = self.source(join, 1)
       if not self.unit_add(join):
         return False
       plain, rotated = self.parents(join)
@@ -726,6 +750,7 @@ class _Paths:
       if cross:
         continue
       try:
+        current = self.current_kv(attn, port, prefix) if port else source
         head = self.unique(
           self.nodes[i]
           for i in branch
@@ -739,14 +764,14 @@ class _Paths:
         return False
       rotary = {self.nodes[i].op for i in branch if self.nodes[i].namespace.endswith("rotary_emb")}
       if port == 2 or not use_rope:
-        if rotary:
+        if rotary or current is not head:
           return False
       elif self.family == "falcon" and not rotary:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary or (
         self.family in DENSE_ROTARY_FAMILIES
-        and not self.split_half_rotation(attn, port, prefix, head)
+        and not self.split_half_rotation(attn, port, current, head)
       ):
         return False
     if cross:

@@ -14196,3 +14196,19 @@ classification. Following the SDPA edges classified the 56 T538 axis
 edits as one Q, 27 K, 27 V and one output. All 55 input edits failed.
 The remaining output belongs to `tiiuae/Falcon3-1B-Base` and is covered
 by the T541 plan. The 144 sign misses remain separate.
+
+### T540 results
+
+On each T537 installation change the singleton insertion axis from
+2 to 1 on each expanded K and V branch. Call the local attention
+path check before and after each edit, with the original layer's
+rotary policy. Across the public captures this initially rejected
+21/98 edits in each mode. All 98 prefill and 98 decode edits now
+fail. This comparison isolates the path check. The separate retained
+cache check already rejected malformed decode expansions.
+
+Both installations retained all 138 public classifications and
+passed 100 selected tests. The six new Granite cases cover MHA bypass,
+MQA, GQA, repeated groups, shape arguments, retained roles and missing
+edges. Five initially accepted a changed axis or an invalid update.
+The MHA prefill bypass remained valid.

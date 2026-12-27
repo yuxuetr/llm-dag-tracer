@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **20/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **21/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2768,9 +2768,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P283 — Reconcile auxiliary storage
 
-**Progress** — **0/1 engine tasks complete** (T534). **P2**
+**Progress** — **1/1 engine tasks complete** (T534). **P2**
 
-- [ ] **T534** *(TODO)* T533. Distinguish shared parameters, quantized storage and auxiliary prediction heads.
+- [x] **T534** *(DONE)* T533. Distinguish shared parameters, quantized storage and auxiliary prediction heads. — Verified additive bytes on 65 complete matches, including four stored aliases and four predictors. One dtype mismatch stays unknown. [T534](calibration/verification.md#t534-results).
 
 ## P284 — Verify dynamic expert work
 

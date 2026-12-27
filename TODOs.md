@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P337–P343](#p337--replay-residual-mutations) — **0/7 tasks complete** (T588–T594).
+[P337–P343](#p337--replay-residual-mutations) — **1/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
@@ -3101,9 +3101,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P337 — Replay residual mutations
 
-**Progress** — **0/1 engine tasks complete** (T588). **P0**
+**Progress** — **1/1 engine tasks complete** (T588). **P0**
 
-- [ ] **T588** *(TODO)* T587. Reproduce the 113 missed edits and four dense controls on the T587 captures.
+- [x] **T588** *(DONE)* T587. Reproduce the 113 missed edits and four dense controls on the T587 captures. — Both builds reproduced all 113 misses and rejected four controls. [T588](calibration/verification.md#t588-results).
 
 ## P338 — Verify routed attention residuals
 

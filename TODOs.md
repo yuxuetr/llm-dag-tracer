@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **16/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **17/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3026,9 +3026,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P325 — Resolve Phi MoE task evidence
 
-**Progress** — **0/1 engine tasks complete** (T576). **P1**
+**Progress** — **1/1 engine tasks complete** (T576). **P1**
 
-- [ ] **T576** *(TODO)* T575. Reconcile the original Phi-3.5-MoE task class and test LongRoPE above 4,096 tokens.
+- [x] **T576** *(DONE)* T575. Reconcile the original Phi-3.5-MoE task class and test LongRoPE above 4,096 tokens. — Both builds passed 168 tests. Actual rotations still use the short grid at 8,193 and the built-in head returns BF16. [T576](calibration/verification.md#t576-results).
 
 ## P326 — Compare xLSTM state updates
 

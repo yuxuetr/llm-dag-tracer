@@ -3188,13 +3188,46 @@ class _Paths:
     except (KeyError, ValueError):
       return False
 
+  def shared_projection(self, name: str) -> OpNode:
+    """Bind both linear ports. Filtering down to activation parents loses their positions."""
+    node = self.by_weight[name + ".weight"]
+    scope = node.namespace.replace("/", ".")
+    if node.op == "nn.Linear":
+      scope += "." + node.label
+      valid = node.attrs == {"aten_op": "aten.linear.default"}
+    else:
+      valid = node.op == "aten.linear.default" and not node.attrs
+    if (
+      not valid
+      or scope != name
+      or len(node.inputs) != 2
+      or len(node.outputs) != 1
+      or node.id not in self.logits_path
+      or (node.id, 0) not in self.links
+    ):
+      raise ValueError(name)
+    data, weight = node.inputs
+    result = node.outputs[0]
+    if (
+      weight.role != "weight"
+      or weight.weight_id is None
+      or self.weights[weight.weight_id].fqn != name + ".weight"
+      or len(weight.shape) != 2
+      or data.shape[-1:] != weight.shape[1:]
+      or result.shape != data.shape[:-1] + weight.shape[:1]
+      or data.dtype != weight.dtype
+      or result.dtype != data.dtype
+    ):
+      raise ValueError(name)
+    return node
+
   def granite_shared(self, prefix, total, cfg) -> bool | None:
     """The fused shared MLP receives the unflattened input to the routed branch."""
     layer = prefix.removesuffix("block_sparse_moe.")
     try:
       router = self.by_weight[prefix + "router.weight"]
-      shared = self.by_weight[layer + "shared_mlp.input_linear.weight"]
-      down = self.by_weight[layer + "shared_mlp.output_linear.weight"]
+      shared = self.shared_projection(layer + "shared_mlp.input_linear")
+      down = self.shared_projection(layer + "shared_mlp.output_linear")
       tokens = self.unary(self.source(router), "reshape.default", [-1, cfg.hidden_size])
       product = self.source(down)
       gate, split = self.parents(product)
@@ -3374,7 +3407,6 @@ class _Paths:
     valid = self.swiglu(shared)
     if not valid:
       return valid
-    down = self.by_weight[shared + "down_proj.weight"]
     mlp = prefix.rstrip(".")
     merges = [
       n
@@ -3388,10 +3420,11 @@ class _Paths:
       return False
 
     try:
+      down = self.shared_projection(shared + "down_proj")
       routed, branch = self.parents(merge)
       shape = [-1, self.model.hidden_size]
       if gated:
-        gate = self.by_weight[prefix + "shared_expert_gate.weight"]
+        gate = self.shared_projection(prefix + "shared_expert_gate")
         router = self.by_weight[prefix + "gate.weight"]
         tokens = self.unary(self.source(router), "reshape.default", shape)
         norm = self.unary(tokens, "view.default", shape)
@@ -3399,7 +3432,7 @@ class _Paths:
           return False
         sigmoid, value = self.parents(branch)
         if (
-          self.parents(gate) != [tokens]
+          self.source(gate) is not tokens
           or self.unary(sigmoid, "sigmoid.default") is not gate
           or value is not down
         ):
@@ -3412,7 +3445,7 @@ class _Paths:
         if branch is not down:
           return False
       if self.expert_sum(routed, norm) is not total or any(
-        self.parents(self.by_weight[shared + name + ".weight"]) != [tokens]
+        self.source(self.shared_projection(shared + name)) is not tokens
         for name in ("gate_proj", "up_proj")
       ):
         return False

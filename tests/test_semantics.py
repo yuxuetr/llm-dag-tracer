@@ -1916,15 +1916,45 @@ def test_lfm2_router_selects_before_normalizing(bias, normalize):
   assert status() == "match"
 
 
+def check_shared_projections(graph, config):
+  def status():
+    return check_paths(graph, router_config=config)["shared_expert_aggregation"]
+
+  weights = {w.id for w in graph.weights if ".shared_expert" in w.fqn or ".shared_mlp." in w.fqn}
+  nodes = [n for n in graph.nodes if any(t.weight_id in weights for t in n.inputs)]
+  assert nodes and status() == "match"
+  for node in nodes:
+    (edge,) = (e for e in graph.edges if e.dst_node == node.id)
+    assert edge.dst_port == 0 and len(node.inputs) == 2
+    node.inputs.reverse()
+    edge.dst_port = 1
+    assert status() == "mismatch"
+    node.inputs.reverse()
+    edge.dst_port = 0
+    graph.edges.remove(edge)
+    assert status() != "match"
+    graph.edges.append(edge)
+    op = node.op
+    node.op = "aten.matmul.default"
+    assert status() == "mismatch"
+    node.op = op
+    namespace = node.namespace
+    node.namespace = "model/layers.99/mlp/shared_expert"
+    assert status() == "mismatch"
+    node.namespace = namespace
+    assert status() == "match"
+
+
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "qwen3_next", "qwen2_moe"])
-def test_shared_expert_aggregation_and_routing_weights(family):
+@pytest.mark.parametrize("fold,granularity", [(True, "aten"), (False, "module")])
+def test_shared_expert_aggregation_and_routing_weights(family, fold, granularity):
   from transformers import AutoConfig
 
   cfg = AutoConfig.for_model(
     family,
     hidden_size=64,
     intermediate_size=128,
-    num_hidden_layers=1,
+    num_hidden_layers=2 if fold else 1,
     num_attention_heads=4,
     num_key_value_heads=4,
     **({"head_dim": 16} if family == "qwen3_next" else {}),
@@ -1943,14 +1973,15 @@ def test_shared_expert_aggregation_and_routing_weights(family):
     topk_group=1,
     moe_intermediate_size=32,
     shared_expert_intermediate_size=64,
-    layer_types=["full_attention"],
+    layer_types=["full_attention"] * (2 if fold else 1),
   )
-  ir = extract_graph(cfg, seq_len=8, fold_layers=False, enrich=False)
+  ir = extract_graph(cfg, seq_len=8, fold_layers=fold, granularity=granularity, enrich=False)
 
   def status():
     return check_paths(ir)["shared_expert_aggregation"]
 
   assert status() == "match"
+  check_shared_projections(ir, cfg)
   assert_renumbering_preserves_paths(ir)
   merge = next(
     n
@@ -2051,6 +2082,8 @@ def test_granite_selects_logits_before_softmax(hybrid):
     if n.namespace == "model/layers.1" and n.op == "aten.add.Tensor"
   )
   key = "shared_expert_aggregation" if hybrid else "expert_routing"
+  if hybrid:
+    check_shared_projections(graph, cfg)
   residual.attrs["alpha"] = "0"
   assert check()[key] == "mismatch"
   residual.attrs.clear()

@@ -15225,3 +15225,32 @@ arithmetic, shared addition and residual checks. Test absent edges
 and isolated role changes, both folded and explicit layouts.
 Require all 36 clean routed modes and all 98 port rejections on
 each build. Rerun the [T549 controls](#t549-results).
+
+### T567 results
+
+Both builds now reject all 68 shared and 30 direct router port
+swaps across the 36 T566 routed modes. All clean and restored
+graphs passed. The 60 former misses were in Qwen1.5 MoE, Qwen3-Next,
+DeepSeek V2, V2 Lite, V3, R1, V3.2 and Dots. The gate, up and
+down projections, the additional Qwen gate and Granite's fused pair
+now check the weight on port one and the live activation on port
+zero. Module and ATen layouts retain their own owner names.
+
+Run `python -m pytest -q tests/test_semantics.py`. Both builds passed
+172 tests including folded ATen and unfolded module controls.
+Before the fix nine of ten targeted cases failed. Both builds also
+rejected the 672 arithmetic changes and 1,134 missing edges from
+T549. Ruff and Pyright passed.
+
+### T568 acceptance plan
+
+At `e8d714f`, the batch compares the same per-token inventory between
+prefill and decode. Its operator census computes expert bounds but
+drops them before saving the row. Compare the indexed products with
+the independent full-layer banks and store the two modes separately.
+For a bank of N experts, K choices and T tokens, count K through
+min(N, T × K) distinct experts. Sum per-bank parameter bounds, adding
+the fixed inventory once. Keep actual visits unknown without IDs,
+including for a one-token decode. Use repeated, partially overlapping
+and disjoint CPU choices as controls. Fail on changed assignments,
+bounds or FLOPs even if the per-token count stays constant.

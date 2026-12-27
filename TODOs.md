@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **22/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **23/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3062,9 +3062,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P331 — Classify opaque operators
 
-**Progress** — **0/1 engine tasks complete** (T582). **P2**
+**Progress** — **1/1 engine tasks complete** (T582). **P2**
 
-- [ ] **T582** *(TODO)* T581. Recheck topk, searchsorted, index_put_ and build-specific baddbmm without assigning unknown work to zero.
+- [x] **T582** *(DONE)* T581. Recheck topk, searchsorted, index_put_ and build-specific baddbmm without assigning unknown work to zero. — Both builds retained T559 totals. All 152 locked and 150 source edits failed with the original paths restored. [T582](calibration/verification.md#t582-results).
 
 ## P332 — Reconcile checkpoint conflicts
 

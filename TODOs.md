@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **15/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **16/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3020,9 +3020,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P324 — Compare DeepSeek V4.1 Flash execution
 
-**Progress** — **0/1 engine tasks complete** (T575). **P1**
+**Progress** — **1/1 engine tasks complete** (T575). **P1**
 
-- [ ] **T575** *(TODO)* T574. Compare publisher inference operators with local graphs and record unresolved original task differences.
+- [x] **T575** *(DONE)* T574. Compare publisher inference operators with local graphs and record unresolved original task differences. — Both builds passed 134 tests and retained nine identical exports each. The original parent remains unresolved. [T575](calibration/verification.md#t575-results).
 
 ## P325 — Resolve Phi MoE task evidence
 

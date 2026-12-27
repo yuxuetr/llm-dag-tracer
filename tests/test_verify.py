@@ -5377,6 +5377,70 @@ def test_qwen_vl_batched_media():
   assert result["cache_bytes"] == [2 * length * 327680 for length in (55, 56)]
 
 
+@pytest.mark.parametrize(
+  "change",
+  ["axes", "missing", "frames", "patch", "rotary", "block", "merge", "prefill", "decode", "layer"],
+)
+def test_qwen_vl_batch_live_rows(monkeypatch, change):
+  from test_upstream import public_config
+  from transformers import Qwen2_5_VLForConditionalGeneration as Parent
+  from transformers.models.qwen2_5_vl import modeling_qwen2_5_vl as vl
+
+  if change in ("axes", "missing"):
+    from transformers.vision_utils import get_vision_position_ids
+
+    def positions(*args, **kwargs):
+      ids = get_vision_position_ids(*args, **kwargs)
+      return ids.flip(1) if change == "axes" else ids[:-1]
+
+    monkeypatch.setattr(vl, "get_vision_position_ids", positions)
+  else:
+    init = Parent.__init__
+
+    def altered(self, *args, **kwargs):
+      init(self, *args, **kwargs)
+      tower, text = self.model.visual, self.model.language_model
+
+      def reorder(_, a):
+        x, *rest = a
+        if change == "frames":
+          # Exchange the first two six-token frames of the first video.
+          if x.shape[0] == 144:
+            x = x.view(6, 24, -1)[[1, 0, 2, 3, 4, 5]].reshape_as(x)
+        elif change in ("prefill", "decode"):
+          if (x.shape[1] == 1) == (change == "decode"):
+            rest[0] = rest[0].flip(1)
+        else:
+          x = x.flip(0)
+        return (x, *rest)
+
+      if change == "rotary":
+
+        def swap(_, a, kw):
+          kw["position_embeddings"] = kw["position_embeddings"][::-1]
+          return a, kw
+
+        tower.blocks[1].register_forward_pre_hook(swap, with_kwargs=True)
+      else:
+        target = {
+          "frames": tower.patch_embed,
+          "patch": tower.patch_embed.proj,
+          "block": tower.blocks[1],
+          "merge": tower.merger.mlp,
+          "prefill": text.rotary_emb,
+          "decode": text.rotary_emb,
+          "layer": text.layers[0],
+        }[change]
+        target.register_forward_pre_hook(reorder)
+
+    monkeypatch.setattr(Parent, "__init__", altered)
+  raw = public_config("qwen2-5-vl-72b")
+  raw["num_hidden_layers"] = 2
+  raw["vision_config"].update(depth=2, fullatt_block_indexes=[1])
+  with pytest.raises(ValueError, match="Qwen2.5-VL.*(position|patch|block|merge|decoder)"):
+    verify.qwen_vl_batch(raw)
+
+
 def test_qwen_vl_batched_video_time_dominates_space():
   import transformers
   from test_upstream import public_config

@@ -14620,3 +14620,35 @@ tensors. Swapping histories between rows at length 127 changed
 the next logits in all eight cases. Both installations passed
 59 targeted tests, Ruff lint and format, and Pyright. No public
 checkpoint weights or remote code were used.
+
+### T553 design
+
+At `aaf7fc8` flipping the two columns of `get_vision_position_ids`
+on Qwen2.5-VL-72B passed the batch probe on 5.26.0. The three images
+and both videos retained the expected spans and cache sizes.
+For each frame enumerate the unmerged row and column within each
+merge group. Require the actual pixel view, window gather and
+flattening of patch, cosine and sine rows, ordered block handoffs
+and normalized merge input. Bind the initial scatter to the token
+embedding, then check positions and fused embeddings at text rotary
+and the first layer for both calls. Mutate individual edges, including
+a frame reorder and missing coordinates. Preserve the T504 time
+boundary difference and the public result format.
+
+### T553 results
+
+Both T546 installations originally accepted nine changed paths.
+Removing one coordinate row instead raised a reshape error. Both now
+reject all ten with a stage-specific error. Run
+`python -m pytest -q tests/test_verify.py -k qwen_vl_batch`.
+The 26 cases include two-layer controls for altered spatial axes,
+missing positions, exchanged video frames, patch input, rotary order,
+block handoff, merger, both text rotary calls and first decoder layer.
+
+The original Qwen2.5-VL-72B configuration still passes the default
+two-row prompt with 152 image and 144 video patches, 38 and 36 merged
+rows, 32 visual blocks per view and continuation positions 20 and 12.
+At 1.25 seconds per temporal group on row zero, 5.26.0 still fails
+the position check and the source build gives 23 and 12. The checks
+start at packed inputs, excluding raw preprocessing and learned values.
+Both builds passed 62 related parent tests and full Pyright. Ruff passed.

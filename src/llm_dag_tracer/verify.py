@@ -6679,14 +6679,51 @@ def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5,
   # Bind each split to the actual tower output, including the order within equal-sized pairs.
   tower = parent.model.visual
   projected, features, parts = [], [], []
-  gathers, blocks = [0, 0], [0, 0]
+  gathers, blocks = [[], []], [0, 0]
   masks = [(ids == token).unsqueeze(-1) for token in markers]
-  calls = 0
+  calls = rotations = layers = 0
+  views, sources = {}, []
 
   def vision_input(_, args, kwargs):
     i = len(features)
     if i >= 2 or args[0] is not pixels[i] or not torch.equal(kwargs["grid_thw"], grids[i]):
       raise ValueError("unexpected Qwen2.5-VL pixel owner or grid")
+    views.clear()
+    sources.clear()
+
+  def patch_projection(_, args, out):
+    if views.get(args[0]) is not pixels[len(features)] or args[0].shape[1:] != (
+      vision.in_channels,
+      temporal,
+      patch,
+      patch,
+    ):
+      raise ValueError("unexpected Qwen2.5-VL patch order")
+    sources.append(out)
+
+  def spatial(_, args):
+    view = len(features)
+    coords = torch.tensor(
+      [
+        (row * merge + y, col * merge + x)
+        for frames, height, width in layouts[view]
+        for _ in range(frames)
+        for row in range(height)
+        for col in range(width)
+        for y in range(merge)
+        for x in range(merge)
+      ]
+    )
+    if (
+      len(gathers[view]) != 1
+      or views.get(args[0]) is not gathers[view][0]
+      or len(args) != 2
+      or not isinstance(args[1], torch.Tensor)
+      or args[1].dtype != torch.long
+      or not torch.equal(args[1], coords)
+    ):
+      raise ValueError("unexpected Qwen2.5-VL patch positions")
+    return args[0], args[1].to(args[0].device)
 
   def attention(_, args, kwargs, *, index):
     view = len(features)
@@ -6694,33 +6731,85 @@ def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5,
     boundaries = full if index in vision.fullatt_block_indexes else local
     if index != blocks[view] or kwargs["cu_seqlens"].tolist() != boundaries:
       raise ValueError(f"unexpected Qwen2.5-VL window boundaries in view {view} block {index}")
+    tables = kwargs.get("position_embeddings") or ()
+    if (
+      len(gathers[view]) != 3
+      or len(tables) != 2
+      or any(views.get(t) is not g for t, g in zip(tables, gathers[view][1:]))
+      or (views.get(args[0]) is not gathers[view][0] if not index else args[0] is not track.hidden)
+    ):
+      raise ValueError(f"unexpected Qwen2.5-VL block {index} patch or rotary order")
     blocks[view] += 1
+
+  def merge_norm(_, args, out):
+    if args[0] is not track.hidden:
+      raise ValueError("unexpected Qwen2.5-VL merge source")
+    track.normalized = out
+
+  def merge_output(_, args, out):
+    if (
+      track.normalized is None
+      or views.get(args[0]) is not track.normalized
+      or args[0].shape != (sum(sizes[len(features)]), vision.hidden_size * merge**2)
+    ):
+      raise ValueError("unexpected Qwen2.5-VL merge rows")
+    projected.append(out)
 
   def decoder(_, args, kwargs):
     nonlocal calls
     if kwargs["position_ids"] is not positions or kwargs["attention_mask"] is not padding:
       raise ValueError("unexpected Qwen2.5-VL decoder positions or mask")
-    if calls == 0 and (track.count != 2 or kwargs["inputs_embeds"] is not track.merged):
+    if track.count != 2 or kwargs["inputs_embeds"] is not track.merged:
       raise ValueError("unexpected Qwen2.5-VL decoder media owner")
     calls += 1
+
+  def text_rotary(_, args, out):
+    nonlocal rotations
+    expected_ids = track.axes if calls == 1 else positions
+    if expected_ids is None or args[1] is not expected_ids or args[0] is not track.merged:
+      raise ValueError("unexpected Qwen2.5-VL decoder rotary positions")
+    track.tables = out
+    rotations += 1
+
+  def first_layer(_, args, kwargs):
+    nonlocal layers
+    if args[0] is not track.merged or kwargs.get("position_embeddings") is not track.tables:
+      raise ValueError("unexpected Qwen2.5-VL decoder layer input")
+    layers += 1
 
   class MediaInsertion(TorchDispatchMode):
     count = 0
     merged = joined = slot = None
+    hidden = normalized = axes = tables = None
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
       out = func(*args, **(kwargs or {}))
       i = self.count
       view = len(features)
+      if func is torch.ops.aten.view.default and view < 2 and args[0].is_meta:
+        views[out] = args[0]
+      if (
+        func is torch.ops.aten.slice.Tensor
+        and args[0] is positions
+        and args[1:3] == (0, 1)
+        and out.shape == (3, 2, 55)
+      ):
+        self.axes = out
       if func is torch.ops.aten.index.Tensor and view < 2 and args[0].is_meta:
         tensor, indices = args
         if tensor.ndim == 3 and tensor.shape[:2] == (sum(sizes[view]), merge**2):
           if len(indices) != 1 or indices[0] is None or not torch.equal(indices[0], orders[view]):
             raise ValueError("unexpected Qwen2.5-VL vision window order")
-          gathers[view] += 1
+          n = len(gathers[view])
+          source = views.get(tensor)
+          if n == 0:
+            source = views.get(source)  # Flatten the output of the patch convolution.
+          if n >= len(sources) or source is not sources[n]:
+            raise ValueError("unexpected Qwen2.5-VL patch window source")
+          gathers[view].append(out)
         elif view < len(projected) and tensor is projected[view]:
           if (
-            gathers[view] != 3
+            len(gathers[view]) != 3
             or blocks[view] != vision.depth
             or len(indices) != 1
             or indices[0] is None
@@ -6754,7 +6843,7 @@ def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5,
           i >= 2
           or args[2] is not self.joined
           or args[1] is not self.slot
-          or (i and args[0] is not self.merged)
+          or args[0] is not self.merged
         ):
           raise ValueError("unexpected Qwen2.5-VL media owner or placeholder mask")
         self.count += 1
@@ -6764,11 +6853,19 @@ def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5,
 
   track = MediaInsertion()
   tower.register_forward_pre_hook(vision_input, with_kwargs=True)
-  tower.rotary_emb.register_forward_pre_hook(lambda _, a: (a[0], a[1].to(a[0].device)))
+  tower.patch_embed.proj.register_forward_hook(patch_projection)
+  tower.rotary_emb.register_forward_pre_hook(spatial)
+  tower.rotary_emb.register_forward_hook(lambda _, a, out: sources.extend(out))
   for index, block in enumerate(tower.blocks):
     block.register_forward_pre_hook(partial(attention, index=index), with_kwargs=True)
-  tower.merger.mlp.register_forward_hook(lambda _, args, out: projected.append(out))
-  parent.model.language_model.register_forward_pre_hook(decoder, with_kwargs=True)
+    block.register_forward_hook(lambda _, a, out: setattr(track, "hidden", out))
+  tower.merger.ln_q.register_forward_hook(merge_norm)
+  tower.merger.mlp.register_forward_hook(merge_output)
+  language = parent.model.language_model
+  language.embed_tokens.register_forward_hook(lambda _, a, out: setattr(track, "merged", out))
+  language.register_forward_pre_hook(decoder, with_kwargs=True)
+  language.rotary_emb.register_forward_hook(text_rotary)
+  language.layers[0].register_forward_pre_hook(first_layer, with_kwargs=True)
   logits, cache_bytes = [], []
   with torch.no_grad(), track:
     positions, padding = pos.to("meta"), mask.to("meta")
@@ -6801,7 +6898,11 @@ def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5,
         t.shape != shape or t.dtype != torch.bfloat16 for t in states
       ):
         raise ValueError("unexpected Qwen2.5-VL batch cache")
-      if calls != step + 1 or out.logits.shape != (2, 1 if step else 55, text.vocab_size):
+      if not calls == rotations == layers == step + 1 or out.logits.shape != (
+        2,
+        1 if step else 55,
+        text.vocab_size,
+      ):
         raise ValueError("unexpected Qwen2.5-VL batch decoder output")
       logits.append(list(out.logits.shape))
       cache_bytes.append(sum(t.nbytes for t in states))

@@ -45,10 +45,7 @@ def mutations(graph: GraphIR) -> Iterator[tuple[str, str, GraphIR]]:
     yield kind, node.id, GraphIR.model_validate_json(changed.model_dump_json())
 
 
-def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
-  edits, rejected = Counter(), Counter()
-  tested = {"axis": set(), "sign": set()}
-  missed = []
+def verified_pairs(binary: Path, root: Path, expansion_cache: Path):
   for name, cache in (("e", Path(HF_HUB_CACHE)), ("p73", expansion_cache)):
     for report, pin in batch_reports(root / name / "reports", name == "p73").items():
       raw = report.read_bytes()
@@ -66,46 +63,52 @@ def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
         model.tie_weights()
       if type(model).__name__ != pin["architecture"]:
         raise ValueError(f"unexpected task for {report.stem}")
-      breakdown = doc["components"][0]["parameters"]["breakdown"]
-      required = []
-      if breakdown["moe_routed"]:
-        required.append("expert_routing")
-        if breakdown["moe_shared"]:
-          required.append("shared_expert_aggregation")
-      for index, graph in enumerate(pair):
-        expected = verify.attention_geometry(model, graph)
-        for kind, node, changed in mutations(graph):
-          if expected is None:
-            raise ValueError(f"unverified original for {report.stem}")
-          tested[kind].add(pin["repo"])
-          edits[kind] += 1
-          try:
-            actual = verify.attention_geometry(model, changed)
-          except ValueError:
-            rejected[kind] += 1
-            continue
-          if actual != expected:
-            raise ValueError(f"changed geometry category for {report.stem}")
-          altered = pair.copy()
-          altered[index] = changed
-          if pin["family"] in DENSE_DECODER_FAMILIES:
-            verify.dense_decoder_paths(model, altered)
-          if required:
-            paths = check_paths(changed, router_config=cfg)
-            if any(paths[k] != "match" for k in required):
-              raise ValueError(f"changed routing for {report.stem}")
-          files = [
-            root / "graphs" / hashlib.sha256(raw).hexdigest() / f"{i}.json" for i in range(2)
-          ]
-          files[index] = Path("-")
-          result = subprocess.check_output(
-            [binary, "evidence", "export", *files], input=changed.model_dump_json().encode()
-          )
-          if result != raw:
-            raise ValueError(f"changed native evidence for {report.stem}")
-          missed.append((pin["repo"], graph.trace.mode, kind, node))
-        if verify.attention_geometry(model, graph) != expected:
-          raise ValueError(f"changed original for {report.stem}")
+      yield report, pin, raw, doc, pair, model
+
+
+def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
+  edits, rejected = Counter(), Counter()
+  tested = {"axis": set(), "sign": set()}
+  missed = []
+  for report, pin, raw, doc, pair, model in verified_pairs(binary, root, expansion_cache):
+    breakdown = doc["components"][0]["parameters"]["breakdown"]
+    required = []
+    if breakdown["moe_routed"]:
+      required.append("expert_routing")
+      if breakdown["moe_shared"]:
+        required.append("shared_expert_aggregation")
+    for index, graph in enumerate(pair):
+      expected = verify.attention_geometry(model, graph)
+      for kind, node, changed in mutations(graph):
+        if expected is None:
+          raise ValueError(f"unverified original for {report.stem}")
+        tested[kind].add(pin["repo"])
+        edits[kind] += 1
+        try:
+          actual = verify.attention_geometry(model, changed)
+        except ValueError:
+          rejected[kind] += 1
+          continue
+        if actual != expected:
+          raise ValueError(f"changed geometry category for {report.stem}")
+        altered = pair.copy()
+        altered[index] = changed
+        if pin["family"] in DENSE_DECODER_FAMILIES:
+          verify.dense_decoder_paths(model, altered)
+        if required:
+          paths = check_paths(changed, router_config=model.config)
+          if any(paths[k] != "match" for k in required):
+            raise ValueError(f"changed routing for {report.stem}")
+        files = [root / "graphs" / hashlib.sha256(raw).hexdigest() / f"{i}.json" for i in range(2)]
+        files[index] = Path("-")
+        result = subprocess.check_output(
+          [binary, "evidence", "export", *files], input=changed.model_dump_json().encode()
+        )
+        if result != raw:
+          raise ValueError(f"changed native evidence for {report.stem}")
+        missed.append((pin["repo"], graph.trace.mode, kind, node))
+      if verify.attention_geometry(model, graph) != expected:
+        raise ValueError(f"changed original for {report.stem}")
   counts = {kind: len(pins) for kind, pins in tested.items()}
   counts["union"] = len(tested["sign"] | tested["axis"])
   if counts != {"sign": 55, "axis": 28, "union": 56} or edits != {"sign": 232, "axis": 56}:

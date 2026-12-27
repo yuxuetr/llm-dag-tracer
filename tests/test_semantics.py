@@ -21,6 +21,26 @@ def dense():
   return extract_graph(cfg, seq_len=8, fold_layers=False, enrich=False)
 
 
+def test_final_epsilon_mutation_requires_one_site(dense):
+  from normalization_mutations import final_mutation
+
+  node, changed = final_mutation(dense)
+  original = next(n for n in dense.nodes if n.id == node)
+  assert original.namespace == "model/norm"
+  assert original.attrs == {"arg_1": str(dense.model.norm_eps)}
+  edited = next(n for n in changed.nodes if n.id == node)
+  assert edited.attrs == {"arg_1": "0.25"}
+  edited.attrs = original.attrs.copy()
+  assert dense == changed
+  changed.nodes.append(edited.model_copy(update={"id": "duplicate"}))
+  with pytest.raises(ValueError, match="found 2"):
+    final_mutation(changed)
+  changed.nodes.pop()
+  edited.attrs.clear()
+  with pytest.raises(ValueError, match="found 0"):
+    final_mutation(changed)
+
+
 def rewire(ir, node, port, source, output=0):
   edge = next(e for e in ir.edges if (e.dst_node, e.dst_port) == (node.id, port))
   assert node.inputs[port].shape == source.outputs[output].shape

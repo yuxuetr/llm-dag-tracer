@@ -15020,3 +15020,30 @@ cannot establish the value on the live normalized path.
 For each new gate, test a clean case, an isolated alteration and missing
 evidence. Keep graph checks separate from numerical claims. Retain the
 existing public protocols, offline policy and downstream boundary.
+
+### T560 results
+
+Using the [T559](#t559-results) captures on Transformers 5.26.0 and
+5.28.0.dev0, run the following once per build with its own root and CLI.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/normalization_mutations.py "$BIN" "$ROOT" "$EXPANSION_CACHE"
+```
+
+Each original pair passed the pinned identity, meta and export checks.
+The command reported 62 misses across 31 releases and exited 1 on both
+builds. Dense paths rejected 76/76 changes. Routed paths missed 36/36
+and the remaining paths missed 26/26. All 138 edited pairs reproduced
+the original native report byte for byte. These are single-scalar
+changes in the final active normalization, one per mode. Missing and
+duplicate candidates abort the test. The shared capture loader also
+reproduced all 288 T538 attention rejections on both builds.
+
+### T561 acceptance plan
+
+Reuse the dense RMSNorm expression for the routed families with the
+same formula. Check full-depth module widths and epsilon against the
+configuration, including the wider pre-split OLMoE query and key.
+Match each live representative, retaining folded layers in the full
+denominator. Test wrong epsilon, axis, owner, absent edges and drift
+in a non-representative module. Recheck all public routed controls.

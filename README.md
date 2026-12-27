@@ -656,7 +656,10 @@ HF_HUB_OFFLINE=1 python examples/verify_openelm.py out/openelm --tracer "$tracer
 The replay follows the 12/3, 16/4 and 20/5 query/KV head counts through
 normalization, rotation, the unexpanded cache and grouped attention.
 It checks the V connections, rotary buffers, both rotation terms
-and gate/up widths against each layer's own dimensions. The config check
+and gate/up widths against each layer's own dimensions. An independent
+[CPU control](calibration/verification.md#t578-results) compares cached
+FP32 block outputs, keys and values against full FP64 causal attention
+across all 16 profiles with synthetic parameters. The config check
 reports each original class mapping separately. The summary retains the 16 KV
 costs individually. Varying head counts and intermediate widths remain
 unset in the scalar Model Evidence fields.

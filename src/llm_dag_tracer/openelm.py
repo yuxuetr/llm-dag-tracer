@@ -26,7 +26,7 @@ _REVISION = "e2b9003235d55a404567faf06e74883081c65e65"
 _CONFIG = "5b3dc45252114c1917555f89b0870000b5741d4a022c747a6861e8c296b279df"
 _HEADER = "7a104a07e135459f3d09191db9afb13ebb639030903bb3166997be1536ee62ce"
 _DEPTH, _DIM, _HEAD, _GROUPS, _VOCAB = 16, 1280, 64, 4, 32000
-_DIVISOR = 256
+_DIVISOR, _CONTEXT = 256, 2048
 
 
 def _width(value: float, divisor: int) -> int:
@@ -63,7 +63,7 @@ def _preset() -> dict:
     "share_input_output_layers": True,
     "rope_freq_constant": 10000,
     "rope_max_length": 4096,
-    "max_context_length": 2048,
+    "max_context_length": _CONTEXT,
     "torch_dtype": "float32",
     "use_cache": True,
   }
@@ -232,7 +232,7 @@ class _Decoder(nn.Module):
       self.token_embeddings = nn.Embedding(_VOCAB, _DIM)
       self.norm = LlamaRMSNorm(_DIM, eps=1e-6)
     self.register_buffer(
-      "causal_mask", torch.ones(2048, 2048, dtype=torch.bool).triu(1), persistent=False
+      "causal_mask", torch.ones(_CONTEXT, _CONTEXT, dtype=torch.bool).triu(1), persistent=False
     )
 
   def forward(self, tokens, *past):
@@ -306,7 +306,7 @@ def _metadata(attention_only):
   if not attention_only:
     model.activation = "swish"
     model.vocab_size = _VOCAB
-    model.max_position_embeddings = 2048
+    model.max_position_embeddings = _CONTEXT
     model.config_sources.update(
       activation="config",
       vocab_size="config",
@@ -452,14 +452,18 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
     for node in paths.nodes.values()
     if node.namespace == sdpa.namespace and node.op == "aten.outer.default"
   )
+  positions = source(table)
+  length = n + start
   if (
     table.inputs[1].name != prefix + "inv_freq"
     or paths.by_weight.get(prefix + "inv_freq") is not table
     or table.inputs[1].shape != [_HEAD // 2]
     or table.inputs[1].dtype != "float32"
-    or table.outputs[0].shape != [n + start, _HEAD // 2]
-    or source(table).op != "aten.arange.default"
-    or source(table).attrs.get("arg_0") != str(n + start)
+    or not _fp32_output(table, [length, _HEAD // 2])
+    or positions.op != "aten.arange.default"
+    or positions.attrs.get("arg_0") != str(length)
+    or positions.attrs.get("dtype") != "float32"
+    or not _fp32_output(positions, [length])
   ):
     return False
   stop = str(2**63 - 1)
@@ -471,18 +475,25 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
       product = source(addition, port)
       phase = source(product, 1)
       if raw is q:
-        if phase.op != "aten.slice.Tensor" or phase.attrs != {
-          "arg_1": "0",
-          "arg_2": str(-n),
-          "arg_3": stop,
-        }:
+        if (
+          not _fp32_output(phase, [n, _HEAD])
+          or phase.op != "aten.slice.Tensor"
+          or phase.attrs
+          != {
+            "arg_1": "0",
+            "arg_2": str(-n),
+            "arg_3": stop,
+          }
+        ):
           return False
         phase = source(phase)
       if (
         product.op != "aten.mul.Tensor"
         or not _fp32_output(product, shape)
         or phase.op != f"aten.{fn}.default"
+        or not _fp32_output(phase, [length, _HEAD])
         or source(phase).op != "aten.repeat.default"
+        or not _fp32_output(source(phase), [length, _HEAD])
         or source(phase).attrs != {"arg_1": "[1, 2]"}
         or source(source(phase)) is not table
       ):
@@ -496,6 +507,7 @@ def _rotary_path(paths: _Paths, sdpa: OpNode, layer: int, n: int, start: int) ->
       or halves.attrs != {"arg_1": "-1"}
       or len(halves.inputs) != 2
       or source(halves).op != "aten.neg.default"
+      or not _fp32_output(source(halves), [*shape[:-1], _HEAD // 2])
     ):
       return False
     for part, lo, hi in ((source(source(halves)), "32", stop), (source(halves, 1), "0", "32")):
@@ -557,11 +569,18 @@ def _decoder_path(
     or mask.attrs != {"arg_1": str(torch.finfo(torch.float32).min)}
     or cast.op != "aten.to.dtype"
     or cast.attrs != {"arg_1": "float32"}
+    or not _fp32_output(cast, [n, start + n])
     or columns.op != "aten.slice.Tensor"
     or columns.attrs != {"arg_1": "1", "arg_2": "0", "arg_3": end}
+    or columns.outputs[0].shape != [n, start + n]
+    or columns.outputs[0].dtype != "bool"
     or rows.op != "aten.slice.Tensor"
     or rows.attrs != {"arg_1": "0", "arg_2": str(start), "arg_3": end}
     or rows is not weights["transformer.causal_mask"]
+    or rows.inputs[0].shape != [_CONTEXT, _CONTEXT]
+    or rows.inputs[0].dtype != "bool"
+    or rows.outputs[0].shape != [n, _CONTEXT]
+    or rows.outputs[0].dtype != "bool"
     or any(source(node, 3) is not mask or node.attrs for node in attention)
   ):
     raise ValueError("invalid OpenELM decoder mask")
@@ -604,6 +623,7 @@ def _decoder_path(
     if (
       product.op != "aten.mul.Tensor"
       or gate.op != "aten.silu.default"
+      or not _fp32_output(gate, [1, n, width])
       or source(gate) is not chunk
       or gate.inputs[0].source_output_index != 0
       or product.inputs[1].source_output_index != 1

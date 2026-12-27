@@ -11,7 +11,7 @@ from generative_cohort import load_pins
 from transformers import AutoConfig, LlamaConfig
 
 from llm_dag_tracer.meta_loader import classify_param_bucket, plan_layer_folding
-from llm_dag_tracer.openelm import _Attention, check_graph, compare_release, trace
+from llm_dag_tracer.openelm import _Attention, _Block, check_graph, compare_release, trace
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ROOT = FIXTURES / "upstream/openelm-270m"
@@ -403,6 +403,38 @@ def test_attention_widths_follow_each_profile_through_the_cache(graphs):
     check_graph(graph, attention_only=graph.layer_folding.folded)
 
 
+def test_openelm_mask_rotary_and_swish_intermediates_preserve_rank(graphs):
+  for original in graphs:
+    graph = original.model_copy(deep=True)
+    checked = 0
+    for node in graph.nodes:
+      if (
+        node.op
+        in {
+          "aten.arange.default",
+          "aten.outer.default",
+          "aten.repeat.default",
+          "aten.cos.default",
+          "aten.sin.default",
+          "aten.neg.default",
+          "aten.silu.default",
+        }
+        or (node.op == "aten.slice.Tensor" and node.attrs["arg_1"] != "3")
+        or (node.op == "aten.to.dtype" and node.namespace == "transformer")
+      ):
+        reject_layout(graph, node, 0, [1, *node.outputs[0].shape], "OpenELM decoder")
+        checked += 1
+    assert checked == (
+      3 + 9 * graph.layer_folding.traced_num_layers + (0 if graph.layer_folding.folded else 16)
+    )
+    positions = next(node for node in graph.nodes if node.op == "aten.arange.default")
+    positions.attrs["dtype"] = "bfloat16"
+    with pytest.raises(ValueError, match="OpenELM decoder rotary"):
+      check_graph(graph, attention_only=graph.layer_folding.folded)
+    positions.attrs["dtype"] = "float32"
+    check_graph(graph, attention_only=graph.layer_folding.folded)
+
+
 def test_value_expansion_and_append_need_live_edges(graphs):
   for original in graphs:
     graph = original.model_copy(deep=True)
@@ -586,6 +618,56 @@ def test_decoder_path(graphs, fault):
       next(n for n in edited.nodes if n.kind == "output").inputs[0].source_node_id = None
     with pytest.raises(ValueError, match="OpenELM decoder"):
       check_graph(edited, attention_only=graph.layer_folding.folded)
+
+
+@torch.no_grad()
+def test_apple_block_equations_across_all_profiles_and_cached_suffix():
+  # One synthetic block at a time. The independent stream uses full causal
+  # attention in FP64, grouping Q without expanding or caching K and V.
+  cfg = json.loads(RAW)
+  profiles = compare_release(REV, RAW, HEADER)["layers"]
+  batch, length, prefix = 2, 10, 7
+  pos = torch.arange(length)
+  future = pos[:, None] < pos[None, :]
+  mask = future.float() * torch.finfo(torch.float32).min
+  angles = pos[:, None] / cfg["rope_freq_constant"] ** (torch.arange(32).double() / 32)
+  phase = torch.polar(torch.ones_like(angles), angles)
+
+  def rotate(x):
+    z = torch.complex(x[..., :32], x[..., 32:]) * phase
+    return torch.cat((z.real, z.imag), -1)
+
+  def normalize(x, norm):
+    return x / torch.sqrt(x.square().mean(-1, keepdim=True) + 1e-6) * norm.weight.double()
+
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(578)
+    hidden = torch.randn(batch, length, 1280)
+    reference = hidden.double()
+    for profile, heads, width in zip(profiles, KV, FFN, strict=True):
+      block = _Block(profile, False).eval()
+      attn = block.attn
+      for norm in (attn.q_norm, attn.k_norm, block.attn_norm, block.ffn_norm):
+        norm.weight.uniform_(0.75, 1.25)
+      first, past_k, past_v = block(hidden[:, :prefix], mask[:prefix, :prefix], ())
+      last, keys, values = block(hidden[:, prefix:], mask[prefix:], (past_k, past_v))
+      hidden = torch.cat((first, last), 1)
+
+      packed = normalize(reference, block.attn_norm) @ attn.qkv_proj.weight.double().T
+      packed = packed.reshape(batch, length, 6 * heads, 64).transpose(1, 2)
+      query = normalize(packed[:, : 4 * heads], attn.q_norm)
+      key = normalize(packed[:, 4 * heads : 5 * heads], attn.k_norm)
+      value = packed[:, 5 * heads :]
+      grouped = rotate(query).reshape(batch, heads, 4, length, 64)
+      scores = grouped @ rotate(key)[:, :, None].transpose(-1, -2) / 8
+      probs = scores.masked_fill(future, -torch.inf).softmax(-1)
+      context = (probs @ value[:, :, None]).permute(0, 3, 1, 2, 4).flatten(2)
+      reference = reference + context @ attn.out_proj.weight.double().T
+      packed = normalize(reference, block.ffn_norm) @ block.ffn.proj_1.weight.double().T
+      gate, up = packed[..., :width], packed[..., width:]
+      reference = reference + (gate * gate.sigmoid() * up) @ block.ffn.proj_2.weight.double().T
+      for actual, expected in ((keys, key), (values, value), (hidden, reference)):
+        torch.testing.assert_close(actual.double(), expected, atol=1e-5, rtol=1e-5)
 
 
 def rotated_cache_step(layer, fused, offset):

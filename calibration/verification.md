@@ -15800,3 +15800,51 @@ matched. Both installations rejected each of the original three
 selectors. CUDA was unavailable and neither Triton nor mlstm_kernels
 was installed. The reference checks native CPU state evolution only.
 The requested backend remains unverified.
+
+### T578 acceptance plan
+
+Both T577 installations accepted 348 of 386 single rank changes
+in the four OpenELM example graphs. The edits added one singleton
+axis to a producer and every outgoing edge and input, retaining all
+element counts. Only the 38 outer products were already protected.
+Apple's [pinned implementation](#t320-results) derives the rotary
+table and mask from the key length and takes the query suffix. It
+applies Swish to the first FFN half.
+
+Check these intermediate dimensions and dtypes in the existing path
+walk. Replay the whole sweep after deserialization. Separately compare
+all 16 local blocks at release widths with a CPU reference using
+independent normalization, grouped attention without repeated K/V,
+complex rotation, Swish and two residual additions. Feed a short
+prefix followed by multiple new positions. Use synthetic parameters
+one block at a time. No Apple Python imports or checkpoint payloads.
+Recheck both examples, source pins and the original mapping.
+
+### T578 results
+
+Both installations passed 105 tests in `tests/test_openelm.py`.
+Ruff and Pyright passed. The two new rank cases failed first in
+prefill and decode. Replaying on both fresh and deserialized
+[T577 example outputs](../examples/verify_openelm.py) rejected 386
+of 386 rank edits per installation, up from 38. The changes covered
+84 slices, four casts, 38 each of the position ranges, outer
+products, repeats, cosines and sines, 76 negations and 32 Swish
+outputs. Declaring a BF16 position range while keeping FP32 tensor
+descriptors failed on all four graphs. Restored inputs passed.
+
+The [Apple sources](#t320-results) and all eight port files matched
+their digests. Compared the forward order at lines 340–399, 456–460
+and 503–523 of [modeling_openelm.py](https://huggingface.co/apple/OpenELM-270M/blob/e2b9003235d55a404567faf06e74883081c65e65/modeling_openelm.py)
+against a seeded CPU control with two sequences of ten positions.
+At each of the 16 published widths, the local FP32 block consumed
+seven tokens then three with retained unrotated K/V. The FP64
+reference consumed all ten, used complex phases and grouped queries
+against an unexpanded key and value bank, and computed Swish as
+x times sigmoid(x). Independent residual streams continued across
+layers. All 48 output and K/V comparisons passed at absolute and
+relative tolerance 1e-5. Parameters were synthetic.
+
+Both native examples still matched all 130 stored tensor descriptors.
+All four graph files, the native evidence and the summary matched the
+pre-change run byte for byte. AutoConfig still requires custom code.
+This local replay does not establish execution of the Apple task.

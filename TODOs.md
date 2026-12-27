@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **21/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **22/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2774,9 +2774,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P284 — Verify dynamic expert work
 
-**Progress** — **0/1 engine tasks complete** (T535). **P2**
+**Progress** — **1/1 engine tasks complete** (T535). **P2**
 
-- [ ] **T535** *(TODO)* T534. Separate conditional FLOPs and observed expert activity from bounds.
+- [x] **T535** *(DONE)* T534. Separate conditional FLOPs and observed expert activity from bounds. — Rejected 270 top-k edits. Verified visit and parameter bounds on 37 routed paths with conditional FLOPs separate. [T535](calibration/verification.md#t535-results).
 
 ## P285 — Qualify optional generation warnings
 

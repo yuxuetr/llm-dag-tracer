@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **17/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **18/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2750,9 +2750,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P280 — Recheck DeepSeek OCR
 
-**Progress** — **0/1 engine tasks complete** (T531). **P1**
+**Progress** — **1/1 engine tasks complete** (T531). **P1**
 
-- [ ] **T531** *(TODO)* T530. Bind the original vision configuration and processor to the pinned parent.
+- [x] **T531** *(DONE)* T530. Bind the original vision configuration and processor to the pinned parent. — Bound both processor pins to SAM and image slots. OCR uses 273 positions. The original vision config still blocks both releases. [T531](calibration/verification.md#t531-results).
 
 ## P281 — Recheck Unlimited SVG
 

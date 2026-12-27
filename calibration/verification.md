@@ -14152,3 +14152,31 @@ Existing ancestry checks can accept both changes.
 Use one clean, one altered and one missing-evidence control for each
 new check. Keep real and synthetic results separate. No weight downloads,
 remote model code, catalog dependencies or protocol changes are needed.
+
+### T538 results
+
+Use each installation's T537 root containing `e/reports`,
+`p73/reports` and `graphs`. Set `HF_HUB_CACHE` to the first batch's
+local cache and pass the second cache separately.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/attention_mutations.py "$BIN" "$ROOT" "$EXPANSION_CACHE"
+```
+
+The command checks all 69 reports, both modes and the pinned meta
+models before reporting missed edits by repository, mode and node.
+Exit 1 with a scorecard indicates remaining misses. A missing capture
+or changed denominator aborts the comparison.
+
+| Control | Distinct releases | Edits | Rejected | Missed |
+| --- | ---: | ---: | ---: | ---: |
+| Replace negation with absolute value | 55 | 232 | 88 | 144 |
+| Replace transpose(1, 2) with transpose(1, 1) | 28 | 56 | 13 | 43 |
+| Union | 56 | 288 | 101 | 187 |
+
+Both T537 installations gave the same counts. The overlap is 27
+releases. All 187 misses across 47 releases also passed applicable
+dense and routing checks and produced byte-identical native evidence.
+Each of four Qwen3 prefill edits changed only the selected node,
+kept accurate operator counts and left the original graph intact.
+These are controlled changes to copies of valid graphs.

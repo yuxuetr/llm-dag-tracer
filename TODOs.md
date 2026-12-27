@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P352–P357](#p352--verify-selective-scan-numerics) — **2/6 tasks complete** (T603–T608).
+[P352–P357](#p352--verify-selective-scan-numerics) — **3/6 tasks complete** (T603–T608).
 See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
 
 [P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
@@ -3209,9 +3209,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P354 — Verify grouped scan numerics
 
-**Progress** — **0/1 engine tasks complete** (T605). **P1**
+**Progress** — **1/1 engine tasks complete** (T605). **P1**
 
-- [ ] **T605** *(TODO)* T604. Check Bamba, Granite MoE Hybrid and Nemotron-H around chunk boundaries against sequential updates.
+- [x] **T605** *(DONE)* T604. Check Bamba, Granite MoE Hybrid and Nemotron-H around chunk boundaries against sequential updates. — Both builds detected all six group swaps and passed 35 tests. [T605](calibration/verification.md#t605-results).
 
 ## P355 — Verify DeltaNet numerics
 

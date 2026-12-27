@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **20/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **21/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3050,9 +3050,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P329 — Verify Unlimited SVG activity
 
-**Progress** — **0/1 engine tasks complete** (T580). **P1**
+**Progress** — **1/1 engine tasks complete** (T580). **P1**
 
-- [ ] **T580** *(TODO)* T579. Separate visual branch and SVG decoding activity and account for parent parameter sharing.
+- [x] **T580** *(DONE)* T579. Separate visual branch and SVG decoding activity and account for parent parameter sharing. — Both builds passed 97 parent and 28 related tests. All 44 top-k edits failed. Tiled views reuse 474 parameters. [T580](calibration/verification.md#t580-results).
 
 ## P330 — Bound conditional arithmetic
 

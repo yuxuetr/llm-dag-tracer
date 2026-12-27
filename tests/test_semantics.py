@@ -332,6 +332,56 @@ def test_mla_normalization(family, rank, mode):
   assert verify.normalization_paths(model, graph) == expected
 
 
+@pytest.mark.parametrize("family", ["rwkv", "mamba", "qwen3"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_token_embedding_source(family, mode):
+  import torch
+  from residual_mutations import redirect
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import GraphIR, verify
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  raw = extract_graph(cfg, seq_len=3, mode=mode, cache_len=5, enrich=False).model_dump_json()
+  graph = GraphIR.model_validate_json(raw)
+  expected = verify.output_projection(model, graph)
+  lookup = next(n for n in graph.nodes if n.op == "nn.Embedding")
+  tokens = parent(graph, lookup, 1)
+  error = f"{mode}.*embedding source"
+  if mode == "prefill" or family != "rwkv":
+    label = "attention_mask" if mode == "prefill" else "position_ids"
+    other = next(n for n in graph.nodes if n.kind == "input" and n.label == label)
+    redirect(graph, lookup, 1, other)
+    with pytest.raises(ValueError, match=error):
+      verify.output_projection(model, graph)
+    redirect(graph, lookup, 1, tokens)
+  graph.inputs.append(graph.inputs[0])
+  with pytest.raises(ValueError, match=error):
+    verify.output_projection(model, graph)
+  graph.inputs.pop()
+  graph.inputs[0].dtype = "float32"
+  with pytest.raises(ValueError, match=error):
+    verify.output_projection(model, graph)
+  graph.inputs[0].dtype = "int64"
+  edge = next(e for e in graph.edges if e.dst_node == lookup.id)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match=error):
+    verify.output_projection(model, graph)
+  graph.edges.append(edge)
+  assert verify.output_projection(model, graph) == expected
+
+
 @pytest.mark.parametrize(
   "family,tied", [("granite", True), ("qwen3_moe", False), ("mamba", True), ("phi", False)]
 )

@@ -3834,7 +3834,7 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
 
 
 def output_projection(model, graph: GraphIR) -> bool:
-  """Verify the live norm-to-logits path and return whether the embedding is shared."""
+  """Check token lookup and norm-to-logits paths and return whether their weights are shared."""
   import torch
 
   cfg, mode = model.config, graph.trace.mode
@@ -3918,8 +3918,20 @@ def output_projection(model, graph: GraphIR) -> bool:
       for n in graph.nodes
       if n.id in paths.logits_path and n.op in ("nn.Embedding", "aten.embedding.default")
     )
-    if not embedding.inputs:
-      raise ValueError(error + " embedding")
+    tokens = paths.slot("input", "input_ids")
+    expected = TensorSpec(name="input_ids", shape=shape, dtype="int64")
+    if (
+      graph.inputs[:1] != [expected]
+      or any(t.name == expected.name for t in graph.inputs[1:])
+      or tokens.outputs != [expected]
+      or len(embedding.inputs) != 2
+      or paths.links.get((embedding.id, 1)) is not tokens
+      or embedding.inputs[1].name != expected.name
+      or len(embedding.outputs) != 1
+      or embedding.outputs[0].shape != shape + size[1:]
+      or embedding.outputs[0].dtype != dtype
+    ):
+      raise ValueError("wrong embedding source or layout")
     parameter(embedding, 0, table.weight)
 
     norm = paths.source(head)

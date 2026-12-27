@@ -16473,3 +16473,19 @@ Each build rejected 48/48 public residual edits, with one token
 substitution remaining. Eleven focused tests passed, including
 folded and unfolded controls, disabled rescaling, wrong divisors,
 rewired skips and missing edges. Ruff and Pyright passed.
+
+### T593 results
+
+RWKV prefill initially accepted the mask as the embedding index.
+The output projection check now binds its live lookup to the first,
+unique input_ids declaration, the corresponding int64 placeholder
+and its verified edge. Both builds passed 14 focused tests, Ruff
+and Pyright. The [T588 replay](#t588-results) now exits zero on
+both installations with all 113 edits and four controls rejected.
+
+As a separate check on the same 69 pairs, redirected port 1 with
+the replay helper to attention_mask for prefill and position_ids
+for decode, restoring input_ids after each edit. Both builds
+rejected 69 masks and 68 position inputs and accepted the restored
+graphs. RWKV decode has no position_ids. The 137 substitutions
+include the T588 token edit and are not additive.

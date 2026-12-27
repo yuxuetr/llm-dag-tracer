@@ -10,7 +10,13 @@ from transformers import AutoConfig, AutoModelForCausalLM
 
 
 def config(case: str):
-  if case not in ("llama", "qwen3"):
+  options = {}
+  if case == "qwen3_window":
+    case = "qwen3"
+    options.update(
+      use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
+    )
+  elif case not in ("llama", "qwen3"):
     raise ValueError(f"Unsupported decoder fixture {case}")
   return AutoConfig.for_model(
     case,
@@ -22,6 +28,7 @@ def config(case: str):
     num_key_value_heads=2,
     head_dim=16,
     rope_parameters={"rope_type": "default", "rope_theta": 4096.0},
+    **options,
   )
 
 
@@ -33,6 +40,17 @@ def fixture(case: str, prefix: int):
     )
     ids = torch.randint(2, 127, (2, prefix + 2))
   return model, ids
+
+
+def layout(case: str, ids: Tensor):
+  mask = torch.ones_like(ids)
+  positions = torch.arange(ids.size(1)).expand_as(ids)
+  if case == "qwen3_window":
+    # Nonzero IDs behind the mask expose accidental reads of padded keys.
+    mask[0, 0] = 0
+    mask[1, -4] = 0
+    positions = mask.cumsum(1) + torch.tensor([[2], [9]])
+  return mask, positions
 
 
 def rotate(x: Tensor, positions: Tensor, theta: float) -> Tensor:
@@ -62,7 +80,8 @@ def attend(q: Tensor, k: Tensor, v: Tensor, allowed: Tensor):
   # Each KV head owns a contiguous group of queries. Do not repeat KV.
   groups = q.unflatten(1, (k.size(1), -1))
   scores = torch.einsum("bngtd,bnsd->bngts", groups, k) / q.size(-1) ** 0.5
-  probs = scores.masked_fill(~allowed, -torch.inf).softmax(-1)
+  # The first padded query has no legal keys. Exclude it from measurements.
+  probs = scores.masked_fill(~allowed, -torch.inf).softmax(-1).masked_fill(~allowed, 0)
   out = torch.einsum("bngts,bnsd->btngd", probs, v)
   return out.flatten(2), probs.flatten(1, 2)
 
@@ -71,21 +90,26 @@ def dense(mlp, x: Tensor) -> Tensor:
   return project(mlp.down_proj, F.silu(project(mlp.gate_proj, x)) * project(mlp.up_proj, x))
 
 
-def reference(model, ids: Tensor, positions: Tensor, start: int) -> dict[str, Tensor]:
+def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -> dict[str, Tensor]:
   """Recompute the full prefix, retaining the observations visible at this step."""
   cfg = model.config
   hidden = model.model.embed_tokens.weight[ids]
   index = torch.arange(ids.size(1))
-  causal = index[:, None] >= index
+  age = index[:, None] - index
+  causal = (age >= 0) & mask[:, None, None, None, :].bool()
   expected = {}
   for i, layer in enumerate(model.model.layers):
     attn = layer.self_attn
     x = rms(hidden, cfg.rms_norm_eps) * layer.input_layernorm.weight
     q, k, v = grouped_qkv(attn, cfg, x, positions)
-    output, probs = attend(q, k, v, causal)
-    expected[f"key_{i}"] = k
-    expected[f"value_{i}"] = v
-    expected[f"probabilities_{i}"] = probs[:, :, start:]
+    sliding = getattr(cfg, "layer_types", None) and cfg.layer_types[i] == "sliding_attention"
+    allowed = causal & (age < cfg.sliding_window) if sliding else causal
+    output, probs = attend(q, k, v, allowed)
+    # During decode the current token joins the retained window before eviction.
+    keep = 1 - cfg.sliding_window if sliding else 0
+    expected[f"key_{i}"] = k[:, :, keep:]
+    expected[f"value_{i}"] = v[:, :, keep:]
+    expected[f"probabilities_{i}"] = probs[:, :, start:, max(0, start + keep) if sliding else 0 :]
     hidden = hidden + project(attn.o_proj, output)
     x = rms(hidden, cfg.rms_norm_eps) * layer.post_attention_layernorm.weight
     hidden = hidden + dense(layer.mlp, x)
@@ -94,21 +118,30 @@ def reference(model, ids: Tensor, positions: Tensor, start: int) -> dict[str, Te
   return expected
 
 
+def compare_tokens(field: str, actual: Tensor | None, target: Tensor, mask: Tensor) -> float:
+  if isinstance(actual, Tensor) and actual.shape == target.shape:
+    valid = mask[:, -target.size(-2) :].bool()
+    actual = actual.movedim(-2, 1)[valid]
+    target = target.movedim(-2, 1)[valid]
+  return compare(field, actual, target)
+
+
 @torch.no_grad()
 def check_decoder(case: str, prefix: int) -> dict[str, float]:
   model, ids = fixture(case, prefix)
   weights = deepcopy(model).double()
-  positions = torch.arange(ids.size(1)).expand_as(ids)
+  mask, positions = layout(case, ids)
   errors = {}
   cache = None
   for step in range(3):
     stage = f"decode.{step}" if step else "prefill"
     end = prefix + step
     start = end - 1 if step else 0
-    expected = reference(weights, ids[:, :end], positions[:, :end], start)
+    expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
     result = model(
       input_ids=ids[:, start:end],
       position_ids=positions[:, start:end],
+      attention_mask=mask[:, :end],
       use_cache=True,
       cache=cache,
       output_attentions=True,
@@ -126,5 +159,5 @@ def check_decoder(case: str, prefix: int) -> dict[str, float]:
         observed[f"probabilities_{i}"] = result.attentions[i]
     for name, target in expected.items():
       field = f"{stage}.{name}"
-      errors[field] = compare(field, observed.get(name), target)
+      errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end])
   return errors

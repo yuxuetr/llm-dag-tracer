@@ -17035,3 +17035,15 @@ the common scale change at prefill probabilities even though cached
 and full calls still agreed. Repeating the whole KV head list instead
 of repeating each head also failed there. Missing probabilities
 were unavailable.
+
+### T610 results
+
+Both builds passed all 18 cumulative tests. Five Qwen3 prefixes
+(3, 4, 5, 9 and 17) with a four-position window in layer 0 and full
+attention in layer 1 added 105 comparisons below 1e-5. One row has
+left padding, the other a masked interior token. Both use nonzero
+IDs there and distinct position offsets. Shapes include padding.
+Numerical checks exclude padded queries and stored padded slots,
+but check all key probabilities for each real query. Dropping the
+mask, enabling one expired key, crossing row positions and rotating
+the evicted value history each failed at its expected field.

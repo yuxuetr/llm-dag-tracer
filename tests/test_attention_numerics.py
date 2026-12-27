@@ -64,3 +64,52 @@ def test_missing_probabilities_are_unavailable(monkeypatch):
   with pytest.raises(ValueError, match="prefill.probabilities_0: missing") as info:
     a.check_decoder("qwen3", 6)
   assert not isinstance(info.value, NumericalConflict)
+
+
+@pytest.mark.parametrize("prefix", [3, 4, 5, 9, 17])
+def test_mixed_window(prefix):
+  from attention_numerics import check_decoder
+
+  errors = check_decoder("qwen3_window", prefix)
+  assert len(errors) == 21
+  assert max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("mask", "prefill.probabilities_0"),
+    ("positions", "decode.1.key_0"),
+    ("eviction", "decode.1.value_0"),
+    ("window", "prefill.probabilities_0"),
+  ],
+)
+def test_mixed_window_detects_one_change(monkeypatch, fault, field):
+  import attention_numerics as a
+
+  model, ids = a.fixture("qwen3_window", 9)
+
+  def change(module, args, kwargs):
+    if fault == "mask":
+      kwargs["attention_mask"] = torch.ones_like(kwargs["attention_mask"])
+    if fault == "positions" and kwargs["cache"] is not None:
+      kwargs["position_ids"] = kwargs["position_ids"].flip(0)
+
+  def observe(module, args, result):
+    if fault == "eviction" and result.logits.size(1) == 1:
+      layer = result.cache.layers[0]
+      layer.values = layer.values.roll(1, 2)
+
+  if fault == "window":
+
+    def change_mask(module, args, kwargs):
+      mask = kwargs["attention_mask"].clone()
+      mask[..., -1, -5] = 0
+      kwargs["attention_mask"] = mask
+
+    model.model.layers[0].self_attn.register_forward_pre_hook(change_mask, with_kwargs=True)
+  model.register_forward_pre_hook(change, with_kwargs=True)
+  model.register_forward_hook(observe)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  with pytest.raises(NumericalConflict, match=field):
+    a.check_decoder("qwen3_window", 9)

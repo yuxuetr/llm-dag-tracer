@@ -14212,3 +14212,17 @@ passed 100 selected tests. The six new Granite cases cover MHA bypass,
 MQA, GQA, repeated groups, shape arguments, retained roles and missing
 edges. Five initially accepted a changed axis or an invalid update.
 The MHA prefill bypass remained valid.
+
+### T541 results
+
+Seven cases first accepted an output-axis or gate reshape edit on
+each installation. Check the SDPA result as [batch, heads, tokens,
+value width], the swap to token order and the flattening into the
+projection. The official SDPA implementation uses the value width
+even for MLA. With a singleton axis PyTorch can elide the contiguous
+copy. Preserve an unsupported verdict for an opaque final consumer.
+
+Both T537 installations passed 118 selected tests, including indexed
+attention, grouped heads, gated context, missing edges and equal axes.
+All 138 public classifications remained stable. Each run rejected
+all 56 axis edits, including the Falcon3 output missed in T539.

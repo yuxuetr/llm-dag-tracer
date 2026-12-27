@@ -776,33 +776,34 @@ class _Paths:
         return False
     if cross:
       return True
-    return self.attention_output(prefix, attn, stops)
+    return self.attention_output(prefix, attn)
 
   def gated_context(self, prefix: str, attn: OpNode, out: OpNode) -> OpNode | None:
     # Each head is split independently. Both ports have identical shapes.
     n, width = self.model.num_attention_heads, self.model.head_dim
     if not n or not width or len(self.parents(out)) != 1:
       return None
+    tokens = [self.trace.batch_size, self.trace.seq_len]
     product = self.parents(out)[0]
     if (
       product.op != "aten.mul.Tensor"
+      or product.attrs
+      or len(product.inputs) != 2
       or len(self.parents(product)) != 2
       or product.inputs[0].shape != product.inputs[1].shape
-      or product.inputs[0].shape[2:] != [n * width]
+      or product.inputs[0].shape != tokens + [n * width]
+      or out.inputs[0].shape != product.inputs[0].shape
     ):
       return None
     context, gate = self.parents(product)
-    for op in ("aten.sigmoid.default", "aten.reshape.default"):
-      if gate.op != op or len(self.parents(gate)) != 1:
-        return None
-      if op == "aten.reshape.default" and gate.inputs[0].source_output_index != 1:
-        return None
-      gate = self.parents(gate)[0]
-    chunk = gate
+    flattened = self.unary(gate, "sigmoid.default")
+    chunk = self.unary(flattened, "reshape.default", tokens + [-1])
     if (
-      chunk.op != "aten.chunk.default"
+      flattened.inputs[0].source_output_index != 1
+      or gate.inputs[0].shape != tokens + [n * width]
+      or chunk.op != "aten.chunk.default"
       or chunk.attrs != {"arg_1": "2", "arg_2": "-1"}
-      or [t.shape[2:] for t in chunk.outputs] != [[n, width], [n, width]]
+      or [t.shape for t in chunk.outputs] != [tokens + [n, width]] * 2
       or len(self.parents(chunk)) != 1
     ):
       return None
@@ -819,41 +820,57 @@ class _Paths:
       return None
     return context
 
-  def attention_output(self, prefix: str, attn: OpNode, stops: set[str]) -> bool | None:
+  def attention_output(self, prefix: str, attn: OpNode) -> bool | None:
     if self.family == "falcon":
       out = self.falcon_linear(prefix + "dense")
     else:
       out = self.by_weight.get(prefix + attention_output_name(self.family) + ".weight")
     if out is None:
       return None
-    if self.family == "qwen3_next":
-      out = self.gated_context(prefix, attn, out)
-      if out is None or out.op != "aten.reshape.default":
+    # MLA can use a value width distinct from the Q/K head width.
+    if len(attn.inputs) < 3 or len(attn.inputs[2].shape) != 4:
+      return False
+    batch, length = self.trace.batch_size, self.trace.seq_len
+    heads, width = self.model.num_attention_heads, attn.inputs[2].shape[-1]
+    if not heads or width <= 0 or len(attn.outputs) != 1:
+      return False
+    if self.family != "falcon" and len(self.parents(out)) != 1:
+      return False
+    try:
+      flat = (
+        self.gated_context(prefix, attn, out) if self.family == "qwen3_next" else self.source(out)
+      )
+      if flat is None:
         return False
-    # An earlier layer's SDPA is also an ancestor of this output. Follow
-    # the local context through layout changes only, stopping at the first op.
-    seen = set()
-    while out.id not in seen:
-      seen.add(out.id)
-      parents = self.parents(out)
-      if self.family == "falcon" and out.op == "aten.matmul.default":
-        # The second operand was checked by falcon_linear.
-        parents = parents[:1]
-      if len(parents) != 1:
+      if flat.op != "aten.reshape.default":
+        # An opaque consumer can retain the correct provenance while hiding its layout.
+        return None if attn.id in self.ancestors(flat, {attn.id}) else False
+      contiguous = self.unary(flat, "reshape.default", [batch, length, -1])
+      # With a singleton token or head axis, transpose already gives contiguous storage.
+      swap = (
+        contiguous
+        if (length == 1 or heads == 1) and contiguous.op == "aten.transpose.int"
+        else self.unary(contiguous, "contiguous.default")
+      )
+      context = self.unary(swap, "transpose.int", 1, 2)
+      if self.unary(context, "reshape.default", [batch, -1, length, width]) is not attn:
         return False
-      out = parents[0]
-      if out.op == "aten.scaled_dot_product_attention.default":
-        return out.id == attn.id
-      if out.op not in {
-        "aten.reshape.default",
-        "aten.view.default",
-        "aten.transpose.int",
-        "aten.contiguous.default",
-        "aten.to.dtype",
-        "aten.clone.default",
-      }:
-        return None if attn.id in self.ancestors(out, stops) else False
-    return False
+    except (KeyError, ValueError):
+      return False
+    per_head = [batch, heads, length, width]
+    per_token = [batch, length, heads, width]
+    return all(
+      len(node.outputs) == 1
+      and node.outputs[0].shape == shape
+      and node.outputs[0].dtype == attn.inputs[2].dtype
+      for node, shape in (
+        (attn, per_head),
+        (context, per_head),
+        (swap, per_token),
+        (contiguous, per_token),
+        (flat, [batch, length, heads * width]),
+      )
+    )
 
   def causal_mask(self, graph: GraphIR, call: OpNode, window: int | None) -> bool:
     """Follow the live padding lookup and absolute key bounds in a causal SDPA call."""
@@ -1863,7 +1880,7 @@ class _Paths:
       } <= {n.op for n in branch if n.namespace.replace("/", ".") == prefix[:-1]}
     else:
       rotated_key = {"aten.sin.default", "aten.cos.default"} <= frequencies
-    return rotated_key and self.attention_output(prefix, attn, {projection.id})
+    return rotated_key and self.attention_output(prefix, attn)
 
   def dense_rms_norm(self) -> bool | None:
     """Check each live RMSNorm, including Qwen3's per-head query and key norms."""

@@ -1747,6 +1747,12 @@ def test_qwen3_next_gated_attention(mode):
     verify.attention_geometry(model, graph)
   chunk.attrs["arg_2"] = "-1"
   sigmoid = next(n for n in nodes if n.op == "aten.sigmoid.default")
+  flattened = next(n for n in nodes if n.id == sigmoid.inputs[0].source_node_id)
+  original = flattened.attrs["arg_1"]
+  flattened.attrs["arg_1"] = "[1, -1, 4]"
+  with pytest.raises(ValueError, match="split"):
+    verify.attention_geometry(model, graph)
+  flattened.attrs["arg_1"] = original
   sigmoid.op = "aten.tanh.default"
   with pytest.raises(ValueError, match="split"):
     verify.attention_geometry(model, graph)

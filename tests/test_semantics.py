@@ -346,14 +346,24 @@ def test_equal_token_and_head_axes(family):
   axes = [(i, g) for kind, i, g in mutations(ir) if kind == "axis"]
   assert len(axes) == 4
   for i, edited in axes:
-    node = next(n for n in ir.nodes if n.id == i)
-    if parent(ir, node) is context:
-      continue
     assert check_paths(edited)[path] == "mismatch", i
     edge = next(e for e in ir.edges if e.dst_node == i)
     ir.edges.remove(edge)
     assert check_paths(ir)[path] != "match"
     ir.edges.append(edge)
+  flat = (
+    parent(ir, find(ir, "o_proj.weight"))
+    if family != "falcon"
+    else parent(
+      ir,
+      next(n for n in ir.nodes if n.namespace.endswith("/dense") and n.op == "aten.matmul.default"),
+    )
+  )
+  for target, wrong in ((context, "[2, 4, -1, 8]"), (flat, "[2, -1, 4]")):
+    original = target.attrs["arg_1"]
+    target.attrs["arg_1"] = wrong
+    assert check_paths(ir)[path] == "mismatch"
+    target.attrs["arg_1"] = original
   views = [n for n in ir.nodes if n.namespace == sdpa.namespace and n.op == "aten.view.default"]
   assert len(views) == (2 if family == "falcon" else 3)
   for view in views:

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **2/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **3/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2807,9 +2807,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P289 — Verify KV expansion
 
-**Progress** — **0/1 engine tasks complete** (T540). **P0**
+**Progress** — **1/1 engine tasks complete** (T540). **P0**
 
-- [ ] **T540** *(TODO)* T539. Require GQA and MQA to preserve head order, group count and the unexpanded cache source. Include the MHA bypass.
+- [x] **T540** *(DONE)* T539. Require GQA and MQA to preserve head order, group count and the unexpanded cache source. Include the MHA bypass. — Both builds rejected all 196 group-axis edits across prefill and decode. The 138 original captures still passed. [T540](calibration/verification.md#t540-results).
 
 ## P290 — Verify attention output layout
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **10/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **11/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2990,9 +2990,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P319 — Verify long generation state
 
-**Progress** — **0/1 engine tasks complete** (T570). **P1**
+**Progress** — **1/1 engine tasks complete** (T570). **P1**
 
-- [ ] **T570** *(TODO)* T569. Compare chunk boundaries, sliding windows and recurrent state continuation on longer sequences.
+- [x] **T570** *(DONE)* T569. Compare chunk boundaries, sliding windows and recurrent state continuation on longer sequences. — Both builds matched 160 native checkpoints, 120 explicit steps and all 15 fixed-state reports. [T570](calibration/verification.md#t570-results).
 
 ## P320 — Verify released predictor heads
 

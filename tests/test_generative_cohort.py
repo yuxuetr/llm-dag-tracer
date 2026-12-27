@@ -3715,6 +3715,113 @@ def test_mamba_transition_requires_the_full_owner_and_state_layout(family, fold)
   assert check_cache_step(model, step)["layers"] == 2
 
 
+@pytest.fixture
+def mtp_control(tmp_path):
+  from typing import Any
+
+  import torch
+  from safetensors.torch import save_file
+  from transformers import LlamaConfig, LlamaForCausalLM
+  from transformers.modeling_layers import MtpModel
+
+  cfg = LlamaConfig(
+    vocab_size=16,
+    hidden_size=16,
+    intermediate_size=32,
+    num_hidden_layers=3,
+    num_attention_heads=2,
+    num_key_value_heads=1,
+    pad_token_id=0,
+    eos_token_id=None,
+    dtype=torch.float32,
+  )
+  cfg.num_mtp_layers = 3
+  with torch.random.fork_rng(devices=[]), torch.no_grad():
+    model = LlamaForCausalLM(cfg).eval()
+    model.config.name_or_path = str(tmp_path)
+    # Supply the local MTP key convention on this instance only.
+    model._keys_to_ignore_on_load_unexpected = [r"^mtp\."]
+    mtp: Any = MtpModel(model, 3).eval()
+    for module in (model, mtp):
+      for p in module.parameters():
+        p.fill_(1 if p.ndim == 1 else 0)
+    model.model.embed_tokens.weight.copy_(torch.eye(16))
+    model.lm_head.weight.copy_(torch.eye(16).roll(1, 0))
+    for layer in mtp.layers:
+      layer.eh_proj.weight[:, :16].copy_(torch.eye(16))
+    mtp.layers[0].eh_proj.weight[7, 6] = 2
+    mtp.layers[1].eh_proj.weight[9, 8] = 2
+    weights = {f"mtp.layers.{k}": v for k, v in mtp.layers.state_dict().items()}
+    save_file(weights, tmp_path / "model.safetensors")
+  return model, torch.tensor([[12, 11, 13, 1]])
+
+
+@pytest.mark.parametrize("budget", [9, 10, 11, 12])
+def test_mtp_steps(mtp_control, budget):
+  import transformers
+  from generative_cohort import check_mtp_steps
+
+  model, ids = mtp_control
+  result = check_mtp_steps(model, ids, budget)
+  assert result["stored"] == {"layers": 3, "tensors": 39, "elements": 8688}
+  assert result["shared_heads"] == 1
+  capped = transformers.__version__ != "5.26.0"
+  last = budget - 9 if capped else 3
+  assert result["executed"] == [0, 3, 3, 3, 3 if last else 0]
+  assert result["submitted"] == [0, 3, 3, 2 if capped and budget == 9 else 3, last]
+  assert result["accepted"] == [0, 3, 0, 1, budget - 9]
+  assert result["retained"] == [4, 8, 9, 11, 3 + budget]
+  assert result["tokens"] == list(range(2, 2 + budget))
+
+
+@pytest.mark.parametrize("change", ["head", "missing", "proposal", "target", "cache"])
+def test_mtp_rejects_wrong_handoff(mtp_control, change, monkeypatch):
+  from copy import deepcopy
+  from typing import Any
+
+  from generative_cohort import check_mtp_steps
+  from transformers.generation.candidate_generator import MTPCandidateGenerator
+  from transformers.modeling_layers import MtpModel
+
+  if change in ("head", "missing"):
+    load = MtpModel.from_pretrained
+
+    def altered(*a, **kw):
+      model = load(*a, **kw)
+      if change == "head":
+        model.shared_head = deepcopy(model.shared_head)
+      else:
+        del model.layers[-1]
+      return model
+
+    monkeypatch.setattr(MtpModel, "from_pretrained", staticmethod(altered))
+  elif change == "proposal":
+    forward: Any = MtpModel.forward
+
+    def swapped(*a, **kw):
+      ids, logits, loss = forward(*a, **kw)
+      return ids.flip(1), logits, loss
+
+    monkeypatch.setattr(MtpModel, "forward", swapped)
+  else:
+    candidates = MTPCandidateGenerator.get_candidates
+
+    def changed(self, *a, **kw):
+      ids, logits = candidates(self, *a, **kw)
+      if not kw["is_first_iteration"]:
+        if change == "cache":
+          kw["model_outputs"].cache.crop(-1)
+        else:
+          ids = ids.clone()
+          ids[0, -1] += 1
+      return ids, logits
+
+    monkeypatch.setattr(MTPCandidateGenerator, "get_candidates", changed)
+  with pytest.raises(ValueError, match="MTP.*" + change):
+    model, ids = mtp_control
+    check_mtp_steps(model, ids, 11)
+
+
 def cache_tensors(cache):
   result = []
   for layer in cache.layers:

@@ -14731,3 +14731,55 @@ the scale, reversing the difference, using the prior prediction
 or changing the base also failed. Synthetic meta inputs provide
 operator and source evidence only. The T526 solver control remains
 a separate CPU measurement.
+
+### T556 design
+
+At `9ea28ef` a three-layer synthetic Llama and the official
+`MtpModel` loader and greedy generation loop gave different final
+target inputs on the T546 builds. Starting at 1 and asking for
+11 new tokens, the last MTP call computed 10, 11, 12. Version
+5.26.0 passed all three to the main model and capped its output.
+The source build sent two, reserving the final position for the
+target. Both strategies credited two matches on this step.
+
+Use a tiny local CPU safetensors control with three predictor layers
+and a single shared head. Set residual branches to zero and input
+embeddings to basis vectors. The target advances one ID. Advance
+an extra ID for layer zero at 6 and layer one at 8. This forces
+full, zero and partial matches even when a later token coincides.
+Compare each loaded predictor tensor, actual layer and head calls,
+target inputs and positions, accepted prefix, target cache crop
+and final greedy sequence. Exercise the budget boundary and reject
+missing or substituted sources. Keep this calibration beside the
+cohort cache checks. The synthetic MTP checkpoint supplies no
+execution evidence for public Qwen or DeepSeek archives.
+
+### T556 results
+
+Run `python -m pytest -q tests/test_generative_cohort.py -k mtp`.
+Both T546 installations loaded 39 local synthetic predictor tensors
+with 8,688 FP32 elements across three layers. One embedding and
+one output head are shared with the three-layer Llama target. The
+probe checks actual layer calls, uses the unmodified Transformers
+candidate and acceptance logic and reads the cache after each crop.
+
+| New-token budget | Draft logits computed (locked / source) | Submitted (locked / source) | Accepted by both |
+| ---: | ---: | ---: | ---: |
+| 9 | 12 / 9 | 12 / 8 | 4 |
+| 10 | 12 / 12 | 12 / 10 | 5 |
+| 11 | 12 / 12 | 12 / 11 | 6 |
+| 12 | 12 / 12 | 12 / 12 | 7 |
+
+Each run includes five target calls. With budget 11 the counts
+credited by the framework are 0, 3, 0, 1, 2 and the retained
+target cache lengths are 4, 8, 9, 11, 14. The prefill and each
+verification round contribute one additional target token. For
+budget nine the source build sends only two of the third round's
+three proposals, then skips drafting for the last call. Both
+installations emitted the same tokens as ordinary greedy generation.
+Copied shared heads, missing layers, changed proposals, substituted
+target inputs and a prematurely cropped cache all failed.
+
+Both builds passed 72 MTP and cache tests, Ruff and full Pyright.
+This local control does not estimate a release's acceptance rate.
+No downloaded weights or public release status changes.

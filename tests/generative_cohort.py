@@ -366,6 +366,134 @@ def layer_semantics(blocks, rows: list[dict]) -> dict:
 
 
 @torch.no_grad()
+def check_mtp_steps(model, ids, budget: int) -> dict:
+  """Replay a local CPU MTP control against greedy decoding without a draft model."""
+  from contextlib import ExitStack
+  from unittest.mock import patch
+
+  from safetensors.torch import load_file
+
+  path = Path(model.config.name_or_path) / "model.safetensors"
+  if not path.is_file() or ids.size(0) != 1 or model.config.eos_token_id is not None:
+    raise ValueError("MTP requires a local, single-row, fixed-length control")
+  stored = load_file(path)
+  depth = model.config.num_mtp_layers
+  reference = model.generate(ids, use_mtp=False, do_sample=False, max_new_tokens=budget)
+  make = model._get_candidate_generator
+  report: dict = {"executed": [], "submitted": [], "accepted": [], "retained": []}
+  prefix = ids
+  proposed = ids[:, :0]
+  head_outputs = []
+  layers = []
+  target = None
+
+  def layer(module, args, out):
+    layers.append(module)
+
+  def draft(mtp, args, kw, out):
+    nonlocal proposed
+    proposed, scores, _ = out
+    n = kw["input_ids"].size(1)
+    if (
+      layers != list(mtp.layers)
+      or len(head_outputs) != depth
+      or not torch.equal(torch.cat(head_outputs, dim=1), scores)
+      or not torch.equal(scores.argmax(-1), proposed)
+      or not torch.equal(kw["input_ids"], prefix[:, -n:])
+      or kw["position_ids"].tolist() != [list(range(prefix.size(1) - n, prefix.size(1)))]
+      or kw["mtp_cache"].get_seq_length() != prefix.size(1) - 1
+    ):
+      raise ValueError("MTP proposal, layer order or draft history")
+
+  def before_target(_, args, kw):
+    # Prefill consumes the prompt. Each later call replays the last target token.
+    start = prefix.size(1) - 1 if report["accepted"] else 0
+    if kw["cache"].get_seq_length() != start:
+      raise ValueError("MTP cache before target")
+    n = kw["input_ids"].size(1) - prefix.size(1) + start
+    remaining = reference.size(1) - prefix.size(1)
+    expected = torch.cat((prefix[:, start:], proposed[:, :n]), dim=1)
+    if (
+      n not in (proposed.size(1), min(proposed.size(1), remaining - 1))
+      or not torch.equal(kw["input_ids"], expected)
+      or kw["position_ids"].tolist() != [list(range(start, prefix.size(1) + n))]
+      or (start and remaining > 1 and not layers)
+    ):
+      raise ValueError("MTP target input or positions")
+    report["executed"].append(len(layers))
+    report["submitted"].append(n)
+
+  def after_target(_, args, out):
+    nonlocal target
+    target = out
+
+  def observe(*args, **kw):
+    generator = make(*args, **kw)
+    mtp = generator.mtp_model
+    if mtp.shared_head is not model.lm_head or mtp.embed_tokens is not model.get_input_embeddings():
+      raise ValueError("MTP head or embedding is not shared")
+    state = {f"mtp.layers.{k}": v for k, v in mtp.layers.state_dict().items()}
+    if (
+      len(mtp.layers) != depth
+      or state.keys() != stored.keys()
+      or any(not torch.equal(v, stored[k]) or v.dtype != stored[k].dtype for k, v in state.items())
+    ):
+      raise ValueError("MTP missing or altered predictor tensors")
+    report["stored"] = {
+      "layers": depth,
+      "tensors": len(state),
+      "elements": sum(v.numel() for v in state.values()),
+    }
+    report["shared_heads"] = 1
+    for block in mtp.layers:
+      hooks.enter_context(block.register_forward_hook(layer))
+    hooks.enter_context(mtp.register_forward_hook(draft, with_kwargs=True))
+    hooks.enter_context(
+      model.lm_head.register_forward_hook(lambda _, a, out: head_outputs.append(out))
+    )
+    update = generator.update_candidate_strategy
+
+    def validated(new_ids, scores, matches):
+      nonlocal prefix, proposed
+      n = report["submitted"][-1]
+      if target is None or scores.size(1) != n + 1 or not torch.equal(scores, target.logits):
+        raise ValueError("MTP target scores")
+      # Stop at the first mismatch. Reserve one output for the target, even at the cap.
+      accepted = 0
+      for token, best in zip(
+        proposed[0, :n].tolist(), scores[0, :n].argmax(-1).tolist(), strict=True
+      ):
+        if token != best or prefix.size(1) + accepted + 1 == reference.size(1):
+          break
+        accepted += 1
+      end = prefix.size(1) + accepted + 1
+      if matches != accepted or not torch.equal(new_ids, reference[:, :end]):
+        raise ValueError("MTP accepted prefix")
+      if target.cache.get_seq_length() != end - 1:
+        raise ValueError("MTP cache after rejection")
+      report["accepted"].append(accepted)
+      report["retained"].append(target.cache.get_seq_length())
+      prefix = new_ids
+      proposed = ids[:, :0]
+      layers.clear()
+      head_outputs.clear()
+      return update(new_ids, scores, matches)
+
+    generator.update_candidate_strategy = validated
+    return generator
+
+  with ExitStack() as hooks:
+    hooks.enter_context(patch.object(model, "_get_candidate_generator", observe))
+    hooks.enter_context(model.register_forward_pre_hook(before_target, with_kwargs=True))
+    hooks.enter_context(model.register_forward_hook(after_target))
+    result = model.generate(ids, use_mtp=True, do_sample=False, max_new_tokens=budget)
+  if not torch.equal(reference, result) or not torch.equal(prefix, result):
+    raise ValueError("MTP target sequence")
+  report["tokens"] = result[0, ids.size(1) :].tolist()
+  return report
+
+
+@torch.no_grad()
 def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
   """Match each original layer to official prefill and one-step state, including folded owners."""
   summary = graph.summary.kv_cache

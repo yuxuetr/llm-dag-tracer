@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **11/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **12/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2996,9 +2996,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P320 — Verify released predictor heads
 
-**Progress** — **0/1 engine tasks complete** (T571). **P1**
+**Progress** — **1/1 engine tasks complete** (T571). **P1**
 
-- [ ] **T571** *(TODO)* T570. Distinguish stored, executable and accepted DeepSeek and Qwen multi-token prediction paths.
+- [x] **T571** *(DONE)* T570. Distinguish stored, executable and accepted DeepSeek and Qwen multi-token prediction paths. — Both builds verified two original and two diagnostic meta drafts. Release acceptance remains unknown. [T571](calibration/verification.md#t571-results).
 
 ## P321 — Verify visual preprocessing
 

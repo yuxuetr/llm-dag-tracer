@@ -16358,3 +16358,39 @@ weight normalization warning. Optional generation tests emitted none.
 
 These checks qualify the observed structural and meta paths. Release
 weight inference remains unknown on all 75 eligible public pins.
+
+## P337–P343 Generative residual and embedding verification
+
+At [T587](#t587-results) the public checks accept 113 isolated
+changes on 21 of the 69 passing pins in each installation. These
+are artificial edits to the captured graphs. They do not indicate
+defects in the published models. A zero addition coefficient can
+remove a branch without changing its dimensions. Moving SiLU from
+gate to up preserves the operators and parameter counts. RWKV
+prefill also accepts a mask as the embedding index.
+
+1. Replay those edits with the existing offline cohort loader.
+   Require identical native reports after editing and separately
+   track four already detected Qwen2.5 controls. Reject changed
+   denominators, broken originals and unrelated exceptions.
+2. On non-hybrid routed decoders follow the two live normalization
+   inputs, checking the skip, attention projections, Granite scales
+   and inter-layer handoff. Reuse the existing SwiGLU check for
+   dense blocks in mixed stacks and require their own down projection.
+3. In recurrent verification check the Mamba residual cast and mixer
+   output, then both RWKV additions, normalization and rescaling.
+   Run the RWKV handoff in both modes. Keep decode state evidence
+   separate from prefill.
+4. Check the token lookup alongside the existing output and sharing
+   checks. Reject a wrong input even with identical dimensions.
+5. Run both Python suites, static checks and offline replays with
+   the T587 locked and source installations. Require all 69 clean
+   pairs to pass unchanged, 42 attention, 12 SwiGLU, ten selective,
+   48 RWKV and one token-source mutation to fail, and four dense
+   controls to stay rejected. Preserve all existing strict outcomes.
+
+Use existing GraphIR edges, parameter ownership and the effective
+configuration. No new evidence fields or framework dependencies
+are needed. Missing required links cannot establish a match. Keep
+the six original release failures and numerical inference outside
+the claims of these structural tests.

@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P337–P343](#p337--replay-residual-mutations) — **0/7 tasks complete** (T588–T594).
+See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
+
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
@@ -3095,6 +3098,48 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T587). **P0**
 
 - [x] **T587** *(DONE)* T586. Compare Python, Rust, WASM, protocol readers and both Transformers installations against T559. — Both builds passed 2,387 Python and 93 Rust tests. All 101 native reports matched T559, with the same 19 warnings and 69/75 strict passes. [T587](calibration/verification.md#t587-results).
+
+## P337 — Replay residual mutations
+
+**Progress** — **0/1 engine tasks complete** (T588). **P0**
+
+- [ ] **T588** *(TODO)* T587. Reproduce the 113 missed edits and four dense controls on the T587 captures.
+
+## P338 — Verify routed attention residuals
+
+**Progress** — **0/1 engine tasks complete** (T589). **P0**
+
+- [ ] **T589** *(TODO)* T588. Bind the attention skip, projection and normalization inputs across nine families.
+
+## P339 — Verify mixed dense SwiGLU
+
+**Progress** — **0/1 engine tasks complete** (T590). **P0**
+
+- [ ] **T590** *(TODO)* T589. Check dense feed-forward roles and the live residual in DeepSeek and Dots stacks.
+
+## P340 — Verify selective residuals
+
+**Progress** — **0/1 engine tasks complete** (T591). **P0**
+
+- [ ] **T591** *(TODO)* T590. Bind Mamba and Falcon-Mamba residuals to the mixer output and incoming stream.
+
+## P341 — Verify RWKV residuals
+
+**Progress** — **0/1 engine tasks complete** (T592). **P0**
+
+- [ ] **T592** *(TODO)* T591. Follow both residuals per block and the periodic rescaling in prefill and decode.
+
+## P342 — Verify token lookup sources
+
+**Progress** — **0/1 engine tasks complete** (T593). **P0**
+
+- [ ] **T593** *(TODO)* T592. Require the live embedding to consume the declared token IDs across all 69 decoder pairs.
+
+## P343 — Qualify residual verification
+
+**Progress** — **0/1 engine tasks complete** (T594). **P0**
+
+- [ ] **T594** *(TODO)* T593. Compare both installations with T587 and require every T588 edit to fail for the intended reason.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **11/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **12/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2861,9 +2861,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P298 — Verify expert arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T549). **P1**
+**Progress** — **1/1 engine tasks complete** (T549). **P1**
 
-- [ ] **T549** *(TODO)* T548. Trace selected experts through activation, down projection, combination and residual addition.
+- [x] **T549** *(DONE)* T548. Trace selected experts through activation, down projection, combination and residual addition. — Both builds passed 18 routed pairs and rejected 672 edits and 1,134 missing edges each. [T549](calibration/verification.md#t549-results).
 
 ## P299 — Verify hybrid execution order
 

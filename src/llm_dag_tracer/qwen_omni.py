@@ -567,7 +567,10 @@ def _qwen3_speech_config(raw):
     ("thinker_config", "image_token_id audio_token_id"),
     ("thinker_config.text_config", "num_hidden_layers hidden_size vocab_size"),
     ("thinker_config.vision_config", "out_hidden_size spatial_merge_size depth"),
-    ("thinker_config.audio_config", "output_dim n_window num_mel_bins encoder_layers"),
+    (
+      "thinker_config.audio_config",
+      "output_dim n_window n_window_infer num_mel_bins encoder_layers",
+    ),
     ("talker_config", "accept_hidden_layer num_code_groups thinker_hidden_size speaker_id"),
     ("talker_config.text_config", "num_hidden_layers hidden_size vocab_size"),
     (
@@ -596,6 +599,7 @@ def _qwen3_speech_config(raw):
     and 0 < k.accept_hidden_layer < t.text_config.num_hidden_layers
     and t.vision_config.spatial_merge_size == k.spatial_merge_size == 2
     and t.audio_config.n_window == 50
+    and t.audio_config.n_window_infer == 800
     and t.audio_token_id == k.audio_token_id
     and t.image_token_id == k.image_token_id
     and k.num_code_groups == cp.num_code_groups == w.num_quantizers == 16
@@ -725,8 +729,40 @@ def _omni3_thinker(parent, ids, grid, report):
 
     return capture
 
+  # One full 100-frame chunk and one real frame in the padded tail.
+  audio = model.model.audio_tower
+  mel = torch.arange(1, 104, dtype=torch.bfloat16).expand(1, cfg.audio_config.num_mel_bins, -1)
+  audio_layers = 0
+
+  def convolution(_, args):
+    x = args[0]
+    if (
+      x.shape != (2, 1, mel.size(1), 100)
+      or not torch.equal(x[0], mel[:, :, :100])
+      or not torch.equal(x[1, :, :, :1], mel[:, :, 100:101])
+      or x[1, :, :, 1:].any()
+    ):
+      raise ValueError("wrong audio frame order or padding")
+    report["audio_chunks"] = [100, 1]
+    return (x.to("meta"),)
+
+  def encoder(module, args, out):
+    nonlocal audio_layers
+    if (
+      audio_layers >= len(audio.layers)
+      or module is not audio.layers[audio_layers]
+      or args[0] is not features.get("encoded")
+      or args[1].tolist() != [0, 14]
+    ):
+      raise ValueError(f"wrong audio window or input at layer {audio_layers}")
+    features["encoded"] = out[0]
+    audio_layers += 1
+
   model.get_input_embeddings().register_forward_hook(save("words"))
-  model.model.audio_tower.proj2.register_forward_hook(save("audio"))
+  audio.conv2d1.register_forward_pre_hook(convolution)
+  for block in audio.layers:
+    block.register_forward_hook(encoder)
+  audio.proj2.register_forward_hook(save("audio"))
   tower.merger.register_forward_hook(save("image"))
   layer = parent.config.talker_config.accept_hidden_layer
   text.layers[layer].register_forward_pre_hook(lambda _, a: features.update(hidden=a[0]))
@@ -738,6 +774,11 @@ def _omni3_thinker(parent, ids, grid, report):
       if fn is torch.Tensor.to and args[0].dtype == torch.bool and args[0].shape[:2] == ids.shape:
         return args[0]
       out = fn(*args, **(kwargs or {}))
+      if fn is torch.index_select and "audio_chunks" in report and not audio_layers:
+        # Three stride-two convolutions give 13 positions per padded chunk.
+        if args[0].size(0) != 26 or args[1] != 0 or not torch.equal(args[2], torch.arange(14)):
+          raise ValueError("wrong audio gather order")
+        features["encoded"] = out
       if (
         fn is torch.cat
         and len(args[0]) == 1
@@ -773,10 +814,8 @@ def _omni3_thinker(parent, ids, grid, report):
     "image_grid_thw": grid,
     "interp_indices": indices.to("meta"),
     "interp_weights": weights.to("meta"),
-    "input_features": torch.empty(
-      1, cfg.audio_config.num_mel_bins, 101, device="meta", dtype=torch.bfloat16
-    ),
-    "feature_attention_mask": torch.ones(1, 101, dtype=torch.long),
+    "input_features": mel,
+    "feature_attention_mask": (mel[:, 0] <= 101).long(),
   }
   history = []
   cache = None
@@ -793,6 +832,8 @@ def _omni3_thinker(parent, ids, grid, report):
         **extra,
       )
     extra.clear()
+    if audio_layers != cfg.audio_config.encoder_layers or "audio_chunks" not in report:
+      raise ValueError("missing audio chunks or encoder layers")
     if (
       spans
       or out.hidden_states is None
@@ -1027,19 +1068,24 @@ def _omni3_wave(model, codes, report):
   ):
     raise ValueError("wrong Code2Wav codebook layout")
   model.code_offset = offset
-  seen = []
+  stride = math.prod(cfg.upsampling_ratios) * math.prod(cfg.upsample_rates)
+  if model.total_upsample != stride or codes.size(-1) != 3:
+    raise ValueError("wrong Code2Wav waveform geometry")
+  chunks = []
 
   def rows(_, args, out):
-    if not torch.equal(args[0], codes + offset):
+    if len(chunks) >= len(plan):
+      raise ValueError("extra Code2Wav waveform chunk")
+    start, end, _ = plan[len(chunks)]
+    if not torch.equal(args[0], codes[..., start:end] + offset):
       raise ValueError("wrong Code2Wav codebook indices")
     path.embeddings = out
-    seen.append("rows")
 
   def causal(_, args, kwargs):
     if path.reduced is None or kwargs["inputs_embeds"] is not path.reduced:
       raise ValueError("wrong Code2Wav codebook mean")
     # SDPA's packed-sequence detection would read an unknown scalar on meta.
-    n = codes.shape[-1]
+    n = path.reduced.size(1)
     kwargs["attention_mask"] = torch.ones(1, 1, n, n, dtype=torch.bool).tril().to("meta")
     return args, kwargs
 
@@ -1052,35 +1098,48 @@ def _omni3_wave(model, codes, report):
         self.reduced = result
       if fn is torch.Tensor.clamp and args[0] is self.final and kwargs == {"min": -1, "max": 1}:
         self.clamped = result
-      if (
-        fn is torch.cat
-        and self.clamped is not None
-        and len(args[0]) == 1
-        and args[0][0]._base is self.clamped
-      ):
+      if fn is torch.cat and len(chunks) == len(plan) and len(args[0]) == len(plan):
+        for part, (source, crop) in zip(args[0], chunks, strict=True):
+          if (
+            part._base is not source
+            or part.storage_offset() != source.storage_offset() + crop
+            or part.stride() != source.stride()
+            or part.shape != source[..., crop:].shape
+          ):
+            raise ValueError("wrong waveform chunk order or context crop")
         self.joined = result
       return result
 
-  path = Wave()
-
   def samples(_, args, out):
-    if path.clamped is None or out is not path.clamped:
+    start, end, context = plan[len(chunks)]
+    length = (end - start) * math.prod(cfg.upsampling_ratios)
+    for rate in cfg.upsample_rates:
+      length = (length - 1) * rate
+    if path.clamped is None or out is not path.clamped or out.shape != (1, 1, length):
       raise ValueError("wrong waveform source")
-    seen.append("samples")
+    chunks.append((out, context * stride))
+    path.embeddings = path.reduced = path.clamped = path.final = None
 
   model.code_embedding.register_forward_hook(rows)
   model.pre_transformer.register_forward_pre_hook(causal, with_kwargs=True)
   model.decoder[-1].register_forward_hook(lambda _, a, o: setattr(path, "final", o))
   model.register_forward_hook(samples)
-  with path:
-    wav = model.chunked_decode(codes)
-  length = codes.size(-1) * math.prod(cfg.upsampling_ratios)
-  for rate in cfg.upsample_rates:
-    length = (length - 1) * rate
-  if wav is not path.joined or wav.shape != (1, 1, length) or seen != ["rows", "samples"]:
-    raise ValueError("wrong Code2Wav waveform")
   report["codes"] = list(codes.shape)
-  report["waveform"] = list(wav.shape)
+  # Each tuple gives the code slice [start, end) and its repeated left context.
+  for name, plan in (("waveform", [(0, 3, 0)]), ("chunked_waveform", [(0, 2, 0), (1, 3, 1)])):
+    chunks.clear()
+    with Wave() as path:
+      wav = (
+        model.chunked_decode(codes)
+        if len(plan) == 1
+        else model.chunked_decode(codes, chunk_size=2, left_context_size=1)
+      )
+    lengths = [out.size(-1) - crop for out, crop in chunks]
+    if len(chunks) != len(plan) or wav is not path.joined or wav.shape != (1, 1, sum(lengths)):
+      raise ValueError("wrong Code2Wav waveform")
+    report[name] = list(wav.shape)
+    if len(plan) > 1:
+      report["chunk_samples"] = lengths
 
 
 @torch.no_grad()

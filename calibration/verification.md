@@ -14652,3 +14652,41 @@ At 1.25 seconds per temporal group on row zero, 5.26.0 still fails
 the position check and the source build gives 23 and 12. The checks
 start at packed inputs, excluding raw preprocessing and learned values.
 Both builds passed 62 related parent tests and full Pyright. Ruff passed.
+
+### T554 design
+
+At `02c12dd` both builds returned the same speech report after
+reversing all 14 audio gather indices. The Code2Wav check accepts
+only one call with the entire code sequence. Use the Instruct
+configuration and forced sequence from T524. Give 101 CPU mel
+frames distinct values and mask two extra frames. Check the two
+padded inputs at the first convolution, the 13 + 1 valid rows and
+the boundaries at every encoder layer before the audio scatter.
+
+Replay the same three Talker frames with both default decoding and
+a two-frame chunk with one frame of left context. Verify each codebook
+lookup, mask length, actual clamped output, context crop and final
+join. Each decoder pass loses 555 samples through the four cropped
+upsamplers. The expected lengths are 5,205 and 4,650. Keep the native
+Talker position failure visible. This is an interface control with
+forced codes and meta tensors, excluding waveform values.
+
+### T554 results
+
+Run `python -m pytest -q tests/test_audio.py -k qwen3_omni`.
+On both T546 builds the 100 + 1 real frames and padding reached
+the checked convolution and the encoder consumed 14 rows as a
+single attention segment at each of 32 layers. The original two
+Thinker continuations and three forced Talker frames still pass.
+The T524 native position failure remains.
+
+Code2Wav consumed frames [0, 3) in one pass and [0, 2), [1, 3)
+in a second test. In the latter case both calls produced 3,285
+samples. The second dropped 1,920 for context, leaving 1,365
+samples to append. The resulting 4,650 is 555 fewer than the
+single pass. This short chunk size is a control. The probe checks
+code indices, crop offsets and exact source views, without asserting
+sample equivalence at boundaries. Both installations rejected
+three encoder edits and four context, crop, order or missing-output
+edits. The audio suite passed 102 cases with nine existing codec
+warnings per build. Ruff and full Pyright passed.

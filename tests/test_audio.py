@@ -346,6 +346,57 @@ def test_qwen3_omni_forced_generation():
   assert result["predictor_lengths"] == [list(range(2, 17))] * 3
   assert result["codes"] == [1, 16, 3]
   assert result["waveform"] == [1, 1, 5205]
+  assert result["audio_chunks"] == [100, 1]
+  assert result["chunk_samples"] == [3285, 1365]
+  assert result["chunked_waveform"] == [1, 1, 4650]
+
+
+@pytest.mark.parametrize(
+  "change", ["frames", "indices", "boundary", "context", "crop", "order", "missing"]
+)
+def test_qwen3_omni_audio_continuity(monkeypatch, change):
+  import torch
+  from test_upstream import public_config
+  from transformers.models.qwen3_omni_moe import modeling_qwen3_omni_moe as om
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  if change in ("frames", "indices", "boundary"):
+    name = {
+      "frames": "chunk_and_pad_features",
+      "indices": "get_valid_indices",
+      "boundary": "get_audio_cu_seqlens",
+    }[change]
+    original = getattr(om, name)
+
+    def altered(*a, **kw):
+      out = original(*a, **kw)
+      if change == "frames":
+        return out[0].flip(0), out[1]
+      if change == "indices":
+        return out.flip(0)
+      return torch.tensor([0, 13, 14], dtype=out.dtype)
+
+    monkeypatch.setattr(om, name, altered)
+  else:
+    wave = om.Qwen3OmniMoeCode2Wav
+    decode = wave.chunked_decode
+
+    def changed(self, codes, chunk_size=300, left_context_size=25):
+      if chunk_size != 2:
+        return decode(self, codes, chunk_size, left_context_size)
+      first = self(codes[..., :2])
+      if change == "missing":
+        return first
+      context = codes[..., :2] if change == "context" else codes[..., 1:]
+      second = self(context)
+      cut = int(self.total_upsample)
+      tail = second[..., cut - 1 : -1] if change == "crop" else second[..., cut:]
+      return torch.cat([tail, first] if change == "order" else [first, tail], dim=-1)
+
+    monkeypatch.setattr(wave, "chunked_decode", changed)
+  with pytest.raises(ValueError, match="audio|codebook|waveform"):
+    qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"))
 
 
 @pytest.mark.parametrize(
@@ -354,6 +405,7 @@ def test_qwen3_omni_forced_generation():
     "code2wav_config",
     "talker_config.code_predictor_config",
     "thinker_config.audio_config",
+    "thinker_config.audio_config.n_window_infer",
     "talker_config.accept_hidden_layer",
     "talker_config.num_code_groups",
     "thinker_config.vision_config.out_hidden_size",

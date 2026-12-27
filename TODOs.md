@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **0/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **1/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2795,9 +2795,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P287 — Replay attention mutations
 
-**Progress** — **0/1 engine tasks complete** (T538). **P0**
+**Progress** — **1/1 engine tasks complete** (T538). **P0**
 
-- [ ] **T538** *(TODO)* T537. Bind both T537 capture sets to raw configs and native reports. Measure same-shape axis and rotation edits by distinct release and by operation.
+- [x] **T538** *(DONE)* T537. Bind both T537 capture sets to raw configs and native reports. Measure same-shape axis and rotation edits by distinct release and by operation. — Both builds rejected 101/288 edits. The 187 misses across 47 of 56 tested releases retained identical evidence. [T538](calibration/verification.md#t538-results).
 
 ## P288 — Verify projection layouts
 

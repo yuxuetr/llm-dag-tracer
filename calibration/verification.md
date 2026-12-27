@@ -14566,3 +14566,57 @@ Both installations first failed all three graph cases. Each passed
 47 selected tests across semantics, cohort, checkpoint and upstream
 suites after the fix, including dtype, ordering, omission and missing
 edge controls. Ruff and both Pyright runs passed.
+
+### T552 design
+
+At `9e9a3f7` the single-step wrapper accepts a multiple-token
+continuation on fixed-state Mamba and Falcon-Mamba. The official
+multi-token scan does not consume the previous recurrent state in
+these installations. For a two-row CPU fixture (seed 552, seven
+past tokens, three new) the maximum absolute logit differences
+from full replay were 0.001188 and 0.108528 respectively.
+
+For a Qwen3 mixed stack with window one and seven past tokens, the
+official sliding cache slices from index zero and retains everything,
+but its mask advertises one visible key during decode. Native and
+wrapper execution can silently broadcast that mask. A single step
+differed from full recomputation by 0.448417 in the seed 552 case,
+and continuing a two-token prefix with three tokens raised a shape
+error. The T551 attention gate already rejects the resulting graph.
+
+Fail before executing invalid single-step calls and active one-token
+sliding cache decodes. Keep valid prefill and full-attention paths.
+Compare incremental and chunked state, every retained tensor, visible
+logits and input immutability with small official CPU models across
+63–65 and 127–129, using absolute Bamba positions. For selective
+scans use one prefill followed by single-token updates, keeping
+multi-token continuation outside the supported claim. Distinguish
+physical window eviction and fixed state from full KV growth.
+
+### T552 results
+
+The first run failed three cases per installation. Both selective
+models accepted three new tokens and an active window of one
+produced an unverifiable decode. The wrapper now enforces one
+token per batch row. The cache plan and wrapper reject active
+window-one layers before execution. Prefill and models with an
+inactive window-one setting still export.
+
+Run `test_long_cache_continuity` and
+`test_single_position_window_cannot_reuse_old_keys` in
+`tests/test_generative_cohort.py`. Eight seeded FP32 CPU cases
+use two sequences of length 133. Mixed Qwen3 (windows two and
+five), LFM2, Bamba, Qwen3-Next and Zamba stop at 2, 5, 63, 64,
+65 and 127, then at every length through 133. With explicit Bamba
+positions, all chunk logits and cache tensors agree with fresh
+prefix execution. Mamba and Falcon-Mamba start with one prefill
+of 127 and continue one token at a time. This leaves chunked
+selective continuation unverified by design.
+
+Across the eight cases there were 86 native prefix comparisons
+and 60 explicit wrapper steps per environment. Every wrapper
+step preserved input values and matched native logits and cache
+tensors. Swapping histories between rows at length 127 changed
+the next logits in all eight cases. Both installations passed
+59 targeted tests, Ruff lint and format, and Pyright. No public
+checkpoint weights or remote code were used.

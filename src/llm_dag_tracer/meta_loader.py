@@ -2880,6 +2880,16 @@ def _present_kv(layer: object, index: int) -> tuple[torch.Tensor, torch.Tensor]:
   return layer.keys, layer.values
 
 
+def _decode_window(layer: object, index: int) -> int | None:
+  window = getattr(layer, "sliding_window", None) if getattr(layer, "is_sliding", False) else None
+  if window == 1:
+    # Transformers keeps keys[:, :, 1 - window:] but advertises no history to the mask.
+    raise ValueError(
+      f"Cannot verify sliding_window=1 decode at layer {index}: inconsistent KV history."
+    )
+  return window if isinstance(window, int) and window > 1 else None
+
+
 class DecodeWrapper(nn.Module):
   """Explicit single-step decode wrapper supporting KV, sliding, and linear-attention caches."""
 
@@ -2906,6 +2916,8 @@ class DecodeWrapper(nn.Module):
     position_ids: torch.Tensor,
     *state_tensors: torch.Tensor,
   ) -> tuple[torch.Tensor, ...]:
+    if input_ids.ndim != 2 or input_ids.shape[1] != 1:
+      raise ValueError("Decode requires a single token per batch row.")
     if len(state_tensors) != self._state_count:
       raise ValueError(
         f"Expected {self._state_count} cache state tensors, got {len(state_tensors)}."
@@ -2926,6 +2938,7 @@ class DecodeWrapper(nn.Module):
         if slot.kind == "kv":
           if not isinstance(layer, DynamicLayer):
             raise ValueError(f"Cache layer {slot.layer_idx} cannot bind kv tensors.")
+          _decode_window(layer, slot.layer_idx)
           k = state_tensors[cursor]
           v = state_tensors[cursor + 1]
           cursor += 2
@@ -3047,8 +3060,9 @@ class DecodeWrapper(nn.Module):
         continue
       layer = cache.layers[slot.layer_idx]
       before, after = self.cache_len, self.cache_len + 1
-      if isinstance(layer, DynamicSlidingWindowLayer) and layer.sliding_window > 1:
-        limit = layer.sliding_window - 1
+      window = _decode_window(layer, slot.layer_idx)
+      if window is not None:
+        limit = window - 1
         before, after = min(before, limit), min(after, limit)
       for member in ("key", "value"):
         source, result = state_tensors[cursor], outputs[cursor + 1]
@@ -4582,11 +4596,8 @@ def _build_decode_cache_plan(
       num_kv_heads, k_dim, v_dim, is_mla_compressed = _resolve_kv_head_dims(traced_cfg, layer_idx=i)
       k_prefix = "kv_latent" if is_mla_compressed else "key"
       v_prefix = "k_rope" if is_mla_compressed else "value"
-      sliding_win = getattr(layer, "sliding_window", None)
-      if getattr(layer, "is_sliding", False) and isinstance(sliding_win, int) and sliding_win > 1:
-        effective_kv_len = min(cache_len, sliding_win - 1)
-      else:
-        effective_kv_len = cache_len
+      window = _decode_window(layer, i)
+      effective_kv_len = min(cache_len, window - 1) if window is not None else cache_len
       slots.append(_DecodeCacheSlot(layer_idx=i, kind="kv"))
       state_tensors.append(
         torch.empty(

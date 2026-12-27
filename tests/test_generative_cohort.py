@@ -3715,6 +3715,18 @@ def test_mamba_transition_requires_the_full_owner_and_state_layout(family, fold)
   assert check_cache_step(model, step)["layers"] == 2
 
 
+def cache_tensors(cache):
+  result = []
+  for layer in cache.layers:
+    if getattr(layer, "keys", None) is not None:
+      result.extend((layer.keys, layer.values))
+    for name in ("conv_states", "recurrent_states"):
+      state = getattr(layer, name, {}).get(0)
+      if state is not None:
+        result.append(state)
+  return result
+
+
 @pytest.mark.parametrize(
   "family,start",
   [(f, n) for f in ("mamba", "falcon_mamba") for n in (1, 3, 4, 5)]
@@ -3725,15 +3737,6 @@ def test_consecutive_decode_matches_full_prefix(family, start):
   from transformers import AutoModelForCausalLM, Qwen2Config
 
   from llm_dag_tracer.meta_loader import DecodeWrapper, _build_decode_cache_plan
-
-  def states(cache):
-    result = []
-    for layer in cache.layers:
-      if getattr(layer, "keys", None) is not None:
-        result.extend((layer.keys, layer.values))
-      if getattr(layer, "conv_states", {}).get(0) is not None:
-        result.extend((layer.conv_states[0], layer.recurrent_states[0]))
-    return result
 
   if family == "qwen2":
     cfg = Qwen2Config(
@@ -3755,7 +3758,7 @@ def test_consecutive_decode_matches_full_prefix(family, start):
     model = AutoModelForCausalLM.from_config(cfg).eval().float()
     ids = torch.randint(1, 128, (2, start + 3))
     native = model(input_ids=ids[:, :start], use_cache=True)
-    history = [t.clone() for t in states(native.cache)]
+    history = [t.clone() for t in cache_tensors(native.cache)]
     selective = family in ("mamba", "falcon_mamba")
     for past in range(start, start + 3):
       prefix = ids[:, : past + 1]
@@ -3776,14 +3779,14 @@ def test_consecutive_decode_matches_full_prefix(family, start):
       torch.testing.assert_close(logits, full.logits[:, -1:])
       torch.testing.assert_close(logits, native.logits)
       if selective:
-        for current, expected in zip(updated, states(full.cache), strict=True):
+        for current, expected in zip(updated, cache_tensors(full.cache), strict=True):
           torch.testing.assert_close(current, expected)
         for i in range(len(history)):
           wrong = list(history)
           wrong[i] = history[(i + 2) % len(history)]
           other = wrapper(*inputs, *wrong)
           assert not torch.allclose(other[i + 1], updated[i])
-      for current, expected in zip(updated, states(native.cache), strict=True):
+      for current, expected in zip(updated, cache_tensors(native.cache), strict=True):
         torch.testing.assert_close(current, expected)
       for original, consumed in zip(before, history, strict=True):
         torch.testing.assert_close(original, consumed, rtol=0, atol=0)
@@ -3791,6 +3794,125 @@ def test_consecutive_decode_matches_full_prefix(family, start):
       swapped = wrapper(*inputs, *(t.flip(0) for t in history))
       assert not torch.allclose(swapped[0], logits)
       history = updated
+
+
+@pytest.mark.parametrize(
+  "family,window",
+  [("qwen3", 2), ("qwen3", 5)]
+  + [(f, None) for f in ("lfm2", "bamba", "qwen3_next", "zamba", "mamba", "falcon_mamba")],
+)
+def test_long_cache_continuity(family, window):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, _build_decode_cache_plan
+
+  selective = family in ("mamba", "falcon_mamba")
+  if selective:
+    cfg = mamba_config(family)
+  elif family == "qwen3_next":
+    cfg = qwen3_next_config(8)
+  elif family == "zamba":
+    cfg = zamba_config()
+  else:
+    options = {
+      "qwen3": {
+        "head_dim": 16,
+        "use_sliding_window": True,
+        "sliding_window": window,
+        "layer_types": ["sliding_attention", "full_attention"],
+      },
+      "lfm2": {"layer_types": ["conv", "full_attention"], "block_multiple_of": 8},
+      "bamba": {
+        "attn_layer_indices": [1],
+        "mamba_n_heads": 8,
+        "mamba_d_head": 16,
+        "mamba_d_state": 8,
+        "mamba_n_groups": 1,
+        "mamba_expand": 2,
+        "mamba_chunk_size": 8,
+      },
+    }
+    cfg = AutoConfig.for_model(
+      family,
+      hidden_size=64,
+      num_hidden_layers=2,
+      num_attention_heads=4,
+      num_key_value_heads=2,
+      intermediate_size=128,
+      vocab_size=128,
+      **options[family],
+    )
+  with torch.random.fork_rng(devices=[]), torch.no_grad():
+    torch.manual_seed(552)
+    model = AutoModelForCausalLM.from_config(cfg).eval()
+    ids = torch.randint(1, 100, (2, 133))
+    # Cached selective scans consume the recurrent state only on single-token steps.
+    ends = [127] if selective else [2, 5, 63, 64, 65, 127]
+    cache, start, history = None, 0, []
+    for end in [*ends, *range(128, 134)]:
+      prefix, current = ids[:, :end], ids[:, start:end]
+      positions = torch.arange(start, end)[None].expand(2, -1)
+      whole = model(input_ids=prefix, use_cache=True)
+      # Bamba's default positions restart from zero on each forward.
+      kwargs = {"position_ids": positions} if family == "bamba" else {}
+      chunk = model(input_ids=current, cache=cache, use_cache=True, **kwargs)
+      cache = chunk.cache
+      native = cache_tensors(cache)
+      torch.testing.assert_close(chunk.logits, whole.logits[:, start:])
+      torch.testing.assert_close(native, cache_tensors(whole.cache))
+      if window:
+        assert [x.shape[2] for x in native] == [min(end, window - 1)] * 2 + [end] * 2
+      if end - start > 1:
+        history = [t.clone() for t in native]
+      else:
+        slots, _, _, _ = _build_decode_cache_plan(
+          model, cfg, cfg.num_hidden_layers, 2, start, torch.float32
+        )
+        wrapper = DecodeWrapper(model, cfg, slots, start)
+        before = [t.clone() for t in history]
+        inputs = current, torch.ones_like(prefix), positions
+        logits, *updated = wrapper(*inputs, *history)
+        torch.testing.assert_close(history, before, rtol=0, atol=0)
+        torch.testing.assert_close(logits, chunk.logits)
+        torch.testing.assert_close(updated, native)
+        if start == 127:
+          swapped = wrapper(*inputs, *(t.flip(0) for t in history))
+          assert not torch.allclose(swapped[0], logits)
+          if selective:
+            with pytest.raises(ValueError, match="single token"):
+              wrapper(
+                ids[:, start : start + 3],
+                torch.ones_like(ids[:, : start + 3]),
+                torch.arange(start, start + 3)[None].expand(2, -1),
+                *history,
+              )
+        history = updated
+      start = end
+
+
+def test_single_position_window_cannot_reuse_old_keys():
+  from transformers import Qwen3Config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = Qwen3Config(
+    num_hidden_layers=2,
+    hidden_size=32,
+    intermediate_size=64,
+    vocab_size=64,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    head_dim=8,
+    use_sliding_window=True,
+    sliding_window=1,
+    layer_types=["sliding_attention", "full_attention"],
+  )
+  trace_model(cfg, seq_len=7, enrich=False)
+  with pytest.raises(ValueError, match="sliding_window=1"):
+    trace_model(cfg, mode="decode", cache_len=7, enrich=False)
+  cfg.layer_types = ["full_attention"] * 2
+  trace_model(cfg, mode="decode", cache_len=7, enrich=False)
 
 
 def test_native_cache_check_rejects_stale_selective_output():

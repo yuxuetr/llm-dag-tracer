@@ -22,7 +22,11 @@ def dense():
 
 
 def test_final_epsilon_mutation_requires_one_site(dense):
-  from normalization_mutations import final_mutation
+  from normalization_mutations import final_mutation, internal_sites
+
+  sites = internal_sites(dense)
+  assert len(sites) == 8
+  assert all(n.namespace.startswith("model/layers.") and key == "arg_1" for n, key in sites)
 
   node, changed = final_mutation(dense)
   original = next(n for n in dense.nodes if n.id == node)
@@ -39,6 +43,15 @@ def test_final_epsilon_mutation_requires_one_site(dense):
   edited.attrs.clear()
   with pytest.raises(ValueError, match="found 0"):
     final_mutation(changed)
+  changed.nodes.append(
+    edited.model_copy(
+      update={
+        "namespace": "model/layers.0/input_layernorm",
+        "attrs": {"arg_1": "1.0"},
+      }
+    )
+  )
+  assert len(internal_sites(changed)) == 8
 
 
 @pytest.mark.parametrize("family", ["qwen3_moe", "olmoe", "mixtral"])

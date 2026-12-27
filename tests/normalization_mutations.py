@@ -42,8 +42,26 @@ def final_mutation(graph: GraphIR) -> tuple[str, GraphIR]:
   return changed.nodes[i].id, GraphIR.model_validate_json(changed.model_dump_json())
 
 
+def internal_sites(graph: GraphIR):
+  sites = []
+  for node in graph.nodes:
+    if node.namespace in FINAL:
+      continue
+    if node.op == "aten.layer_norm.default":
+      sites.append((node, "arg_4"))
+    elif (
+      node.op == "aten.add.Tensor"
+      and "norm" in node.namespace
+      # Keep the unit offset of Nemotron and Qwen3-Next separate.
+      and node.attrs.get("arg_1") != "1.0"
+    ):
+      sites.append((node, "arg_1"))
+  return sites
+
+
 def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
   edits, rejected = Counter(), Counter()
+  internal, internal_rejected = Counter(), Counter()
   missed = []
   for report, pin, raw, doc, pair, model in verified_pairs(binary, root, expansion_cache):
     item = doc["components"][0]
@@ -68,7 +86,12 @@ def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
         raise ValueError(f"changed native evidence for {report.stem}")
       cohort.check_inventory(model, item, altered)
       cohort.bind_layer_rows(doc, altered)
-      for check in (cohort.layer_structure, cohort.attention_geometry, cohort.recurrent_geometry):
+      for check in (
+        cohort.layer_structure,
+        cohort.attention_geometry,
+        cohort.recurrent_geometry,
+        cohort.output_projection,
+      ):
         if check(model, original) != check(model, changed):
           raise ValueError(f"changed {check.__name__} for {report.stem}")
       if group == "routed":
@@ -80,8 +103,29 @@ def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
             raise ValueError(f"unverified routing for {report.stem}")
         if cohort.expert_activity(model, original) != cohort.expert_activity(model, changed):
           raise ValueError(f"changed expert activity for {report.stem}")
-      if group != "dense":
-        cohort.normalization_paths(model, original)
+      if group != "dense" and cohort.normalization_paths(model, original) is None:
+        raise ValueError(f"unverified original for {report.stem}")
+      for target, key in internal_sites(original):
+        internal[group] += 1
+        saved = target.attrs[key]
+        if saved == "0.25":
+          raise ValueError(f"unchanged epsilon for {report.stem}")
+        target.attrs[key] = "0.25"
+        try:
+          if group == "dense":
+            cohort.dense_decoder_paths(model, pair)
+          else:
+            cohort.normalization_paths(model, original)
+        except ValueError as error:
+          if original.trace.mode not in str(error) or (
+            group != "dense" and target.namespace.replace("/", ".") not in str(error)
+          ):
+            raise
+          internal_rejected[group] += 1
+        else:
+          missed.append((pin["repo"], original.trace.mode, target.id))
+        finally:
+          target.attrs[key] = saved
       try:
         if group == "dense":
           cohort.dense_decoder_paths(model, altered)
@@ -100,9 +144,13 @@ def audit(binary: Path, root: Path, expansion_cache: Path) -> dict:
         cohort.normalization_paths(model, original)
   if edits != {"routed": 36, "dense": 76, "other": 26}:
     raise ValueError(f"changed T560 controls {edits}")
+  if internal != {"routed": 192, "dense": 194, "other": 334}:
+    raise ValueError(f"changed T566 internal controls {internal}")
   return {
     "edits": edits,
     "rejected": rejected,
+    "internal_edits": internal,
+    "internal_rejected": internal_rejected,
     "affected": len({m[0] for m in missed}),
     "missed": missed,
   }

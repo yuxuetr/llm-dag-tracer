@@ -295,7 +295,7 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t517-results)
+tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t566-results)
 verified 69 of 75 public candidates in both modes. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
@@ -307,17 +307,26 @@ For 22 dense Llama, Qwen2, Qwen3 and Mistral releases, both modes
 require [split-half rotary arithmetic](calibration/verification.md#t514-results),
 residual, RMSNorm and SwiGLU paths. The [rotary reference](calibration/verification.md#t515-results)
 checks default and Llama 3 frequencies and samples positions on CPU.
-Another ten [dense releases](calibration/verification.md#t517-results)
-check Granite scaling, OLMo normalization order and the parallel Phi
-or serial StarCoder2 GELU paths. Together the 32 full models provide
-2,872 normalization sites, 1,006 gated layers and 126 GELU layers.
+Another 16 [dense releases](calibration/verification.md#t548-results)
+include Granite scaling, OLMo normalization order, parallel and
+serial GELU paths, packed Phi3 gates and Nemotron squared ReLU.
+The 38 full dense models have 3,358 normalization sites, 1,154 gated
+layers, 186 GELU layers and 32 squared ReLU layers. The remaining
+31 releases have [4,116 normalization sites](calibration/verification.md#t563-results)
+counting repeated calls by layer. After folding, the graph checks cover
+429 normalization calls per mode across all 69 releases.
+The [output checks](calibration/verification.md#t565-results) follow
+the final normalization into the logits head. They confirm 28 shared
+and 41 independent embedding and output weight pairs. These checks
+use the original GraphIR and official meta model alongside the native
+report. Numerical logits on learned weights remain unverified.
 All 18 releases with routed experts require router policy checks in both
 modes. Of 848 layer positions, 834 have routed banks. Nine releases
 also require shared expert aggregation. Per-token parameter counts
 agree with the full inventories. Batch visits remain unknown without
 observed expert IDs.
 The six verified models without SDPA use recurrent stacks. The
-[six unresolved releases](calibration/verification.md#t365-results) have
+[six unresolved releases](calibration/verification.md#t558-results) have
 [separate source comparisons](calibration/verification.md#t440-results). The
 [field checks](calibration/verification.md#t509-results)
 cover 17 fields across 98 components. Of 1,666 positions, 1,219 match,

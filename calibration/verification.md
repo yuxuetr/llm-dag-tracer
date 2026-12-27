@@ -15173,3 +15173,55 @@ final changes to fail, including the 62 prior misses. Count every
 internal epsilon change separately by group. Run the two affected
 Python test files in full and compare the retained T538 controls.
 A strict batch exit of 1 is expected only for the T559 blockers.
+
+### T566 results
+
+Qualified the T565 implementation at `2a67933` on the two offline
+[T559 installations](#t559-results). Run the [T546 commands](#t546-acceptance-plan)
+and the [T560 command](#t560-results) on both the original and fresh
+roots. The latter now reports internal edits separately. They change
+one live scalar in memory and restore it before the next check.
+Final edits still round-trip GraphIR and reproduce the native report.
+
+| Cohort | Releases | Final edits rejected | Internal edits rejected |
+| --- | ---: | ---: | ---: |
+| Dense | 38 | 76/76 | 194/194 |
+| Routed | 18 | 36/36 | 192/192 |
+| Other recurrent or hybrid | 13 | 26/26 | 334/334 |
+| Total per installation and capture set | 69 | 138/138 | 720/720 |
+
+Both original and fresh runs rejected all 858 edits with no failures
+on clean graphs. An empty report directory aborted before printing
+a scorecard. The 38 dense models had 3,358 full normalization sites
+and 135 calls per mode. The other 31 had 4,116 sites and 294 calls
+per mode. Counting each layer's use of a shared module separately,
+this gives 7,474 sites and 429 traced calls per mode. Neither count
+measures unique tensors.
+
+Both fresh strict commands returned 1 per installation, with 15/19
+and 54/56 passes, the same [six blockers](#t558-results) at the same
+stages and the gated Llama exclusion. T559 row data matched after
+excluding the two newly reported observations, `normalization` and
+`output_tied`. The 2,770 verified layer labels, 468 cache rejections and
+all 69 public and 32 reference native documents were unchanged. The
+T538 probe rejected all 288 attention edits. Each build passed 366
+tests across the two main files and 41 checkpoint and rotary tests.
+Ruff and Pyright passed on the changed files. The full warning suite,
+Rust unit tests and WASM build remain part of T587.
+
+### T567 acceptance plan
+
+A second probe on both fresh T566 sets reversed the activation
+and weight inputs of one linear operation at a time, moving the
+activation edge to the new port as well. All 30 direct router
+changes failed, but 60/68 shared projection changes passed across
+eight releases. Their GraphIR round-tripped and the Rust reports
+were byte-identical. The routed checks accepted the same parents
+independently of operand order.
+
+Bind shared projection operands, operation, widths and ownership
+to the correct layer and gate. Retain the existing routed
+arithmetic, shared addition and residual checks. Test absent edges
+and isolated role changes, both folded and explicit layouts.
+Require all 36 clean routed modes and all 98 port rejections on
+each build. Rerun the [T549 controls](#t549-results).

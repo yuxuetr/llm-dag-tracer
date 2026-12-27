@@ -16426,3 +16426,16 @@ wrong projections, reordered nodes and the MLA variants. The
 15 pins in nine families and all four controls. The other 71
 edits remained detectable as misses. All originals, Ruff and
 Pyright passed.
+
+### T590 results
+
+The folded Dots control accepted a gate/up swap before the fix.
+Read every original MLP in the group to check the dense label,
+including the configurable V3.2 schedule. Both projections must
+consume the post-attention norm. SiLU must act on gate, and the
+down projection must reach the live residual.
+
+Both installations passed 24 focused tests, Ruff and Pyright.
+The [T588 replay](#t588-results) rejected all 12 swaps on the six
+mixed pins and retained the 42 attention and four control
+rejections. All originals passed. There were 59 remaining misses.

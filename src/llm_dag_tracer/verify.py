@@ -3792,11 +3792,32 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
     except (ValueError, KeyError) as exc:
       raise ValueError(f"{mode} invalid normalization at {site}") from exc
   if stack == "model.layers" and family not in HYBRID_ATTENTION_TYPES:
-    for i in range(folding.traced_num_layers):
+    for group in folding.mappings:
+      i = group.traced_layer_idx
       try:
-        paths.routed_handoffs(i, cfg, sources)
+        result = paths.routed_handoffs(i, cfg, sources)
       except (KeyError, ValueError) as exc:
         raise ValueError(f"{mode} attention residual at model.layers.{i}: {exc}") from exc
+      if not (mla or family == "dots1"):
+        continue
+      # Read the actual MLPs. V3.2 can override the dense prefix per layer.
+      dense = group.archetype.endswith("|dense")
+      error = f"{mode} dense SwiGLU at model.layers.{i}"
+      if any(hasattr(layers[j].mlp, "gate_proj") != dense for j in group.original_layer_indices):
+        raise ValueError(error + " owners")
+      if dense:
+        prefix = f"model.layers.{i}.mlp."
+        post = paths.by_weight[f"model.layers.{i}.post_attention_layernorm.weight"]
+        if (
+          cfg.hidden_act != "silu"
+          or not paths.swiglu(prefix, dense=True)
+          or paths.by_weight[prefix + "down_proj.weight"] is not result
+          or any(
+            paths.parents(paths.by_weight[prefix + role + "_proj.weight"]) != [post]
+            for role in ("gate", "up")
+          )
+        ):
+          raise ValueError(error)
   return {"modules": len(sites), "calls": len(calls)}
 
 

@@ -194,6 +194,69 @@ def test_routed_normalization(family, mode):
     verify.normalization_paths(model, graph)
 
 
+@pytest.mark.parametrize("family", ["dots1", "deepseek_v2", "deepseek_v3", "deepseek_v32"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_mixed_dense_swiglu(family, mode):
+  import torch
+  from residual_mutations import mutations
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import verify
+
+  options = {}
+  if family != "dots1":
+    options.update(
+      kv_lora_rank=8, q_lora_rank=16, qk_nope_head_dim=4, qk_rope_head_dim=4, v_head_dim=8
+    )
+  if family == "deepseek_v32":
+    options.update(index_topk=3, index_n_heads=2, index_head_dim=8)
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_hidden_layers=3,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    intermediate_size=64,
+    vocab_size=64,
+    first_k_dense_replace=2,
+    n_routed_experts=8,
+    n_shared_experts=1,
+    moe_intermediate_size=16,
+    num_experts_per_tok=2,
+    n_group=2,
+    topk_group=1,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = extract_graph(cfg, seq_len=4, mode=mode, cache_len=5, fold_layers=True, enrich=False)
+  assert graph.layer_folding.traced_num_layers == 2
+  expected = verify.normalization_paths(model, graph)
+  (swapped,) = (g for kind, g in mutations(graph) if kind == "gate")
+  error = f"{mode} dense SwiGLU.*layers.0"
+  with pytest.raises(ValueError, match=error):
+    verify.normalization_paths(model, swapped)
+  gate = find(graph, "0.mlp.gate_proj.weight")
+  original = parent(graph, gate)
+  rewire(graph, gate, 0, find(graph, "0.input_layernorm.weight"))
+  with pytest.raises(ValueError, match=error):
+    verify.normalization_paths(model, graph)
+  rewire(graph, gate, 0, original)
+  down = find(graph, "0.mlp.down_proj.weight")
+  weight = down.inputs[1].weight_id
+  down.inputs[1].weight_id = None
+  with pytest.raises(ValueError, match=error):
+    verify.normalization_paths(model, graph)
+  down.inputs[1].weight_id = weight
+  group = graph.layer_folding.mappings[0]
+  saved = group.archetype
+  group.archetype = graph.layer_folding.mappings[1].archetype
+  with pytest.raises(ValueError, match=error + " owners"):
+    verify.normalization_paths(model, graph)
+  group.archetype = saved
+  assert verify.normalization_paths(model, graph) == expected
+
+
 @pytest.mark.parametrize(
   "family,rank", [("deepseek_v2", None), ("deepseek_v3", 8), ("deepseek_v32", 8)]
 )

@@ -2522,7 +2522,7 @@ class _Paths:
       and node.attrs in ({}, {"alpha": "1"}, {"alpha": "1.0"})
     )
 
-  def routed_handoffs(self, i: int, cfg, sources: dict[str, OpNode]) -> None:
+  def routed_handoffs(self, i: int, cfg, sources: dict[str, OpNode]) -> OpNode:
     """Bind both additions to the verified norm inputs, including the next block."""
     layer = f"model.layers.{i}"
     pre, post = layer + ".input_layernorm", layer + ".post_attention_layernorm"
@@ -2560,7 +2560,7 @@ class _Paths:
       raise ValueError(pre)
     if branch(sources[post], pre) is not self.by_weight[attn + "o_proj.weight"]:
       raise ValueError(post)
-    branch(sources[following], post)
+    return branch(sources[following], post)
 
   def residual(self, prefix: str) -> bool | None:
     roles = (

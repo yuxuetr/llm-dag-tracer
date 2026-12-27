@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **23/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **24/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3068,9 +3068,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P332 — Reconcile checkpoint conflicts
 
-**Progress** — **0/1 engine tasks complete** (T583). **P2**
+**Progress** — **1/1 engine tasks complete** (T583). **P2**
 
-- [ ] **T583** *(TODO)* T582. Audit the three DeepSeek FP8 size conflicts and SmolLM dtype declaration against storage evidence.
+- [x] **T583** *(DONE)* T582. Audit the three DeepSeek FP8 size conflicts and SmolLM dtype declaration against storage evidence. — Both builds reconciled all four byte differences by dtype. Three index conflicts and one dtype mismatch remain. [T583](calibration/verification.md#t583-results).
 
 ## P333 — Resolve context evidence
 

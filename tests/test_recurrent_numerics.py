@@ -61,3 +61,27 @@ def test_invalid_measurement(change):
   }[change]
   with pytest.raises(ValueError, match="decode.2.state"):
     compare("decode.2.state", changed, original.double())
+
+
+@pytest.mark.parametrize("length", [1, 4, 9])
+def test_zamba_interleaved_heads(length):
+  from recurrent_numerics import check_mixer
+
+  errors = check_mixer("zamba", length)
+  assert len(errors) == 9 and max(errors.values()) < 1e-5
+
+
+def test_zamba_decode_cannot_swap_head_projections(monkeypatch):
+  from recurrent_numerics import check_mixer
+  from transformers.models.zamba.modeling_zamba import ZambaMambaMixer
+
+  forward = ZambaMambaMixer.forward
+
+  def other_head(m, hidden, **kwargs):
+    if hidden.size(1) == 1:
+      m.x_proj_weight.copy_(m.x_proj_weight.flip(0))
+    return forward(m, hidden, **kwargs)
+
+  monkeypatch.setattr(ZambaMambaMixer, "forward", other_head)
+  with pytest.raises(ValueError, match=r"zamba.5.decode.1.state"):
+    check_mixer("zamba", 5)

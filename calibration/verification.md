@@ -16876,3 +16876,12 @@ All 72 tensor comparisons had maximum absolute error below 1e-5.
 The shared D omission still passes model prefix vs step, and fails
 the independent prefill output check. Missing, broadcastable,
 non-finite and sign-changed observations were rejected.
+
+### T604 results
+
+Both builds passed the 17 cumulative tests. The Zamba two-head
+fixture uses distinct seeded input and time projections. A zero
+projection would hide a cross-head substitution. Prefix lengths
+1, 4 and 9 added 27 tensor comparisons below 1e-5 absolute error.
+Reversing only the two input projection heads during decode
+failed on the first recurrent state, with dimensions intact.

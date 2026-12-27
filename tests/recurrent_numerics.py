@@ -9,7 +9,16 @@ from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
 
 
 def tiny_model(family: str):
-  if family in ("mamba", "falcon_mamba"):
+  options = {
+    "hidden_size": 64,
+    "num_hidden_layers": 4,
+    "intermediate_size": 128,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 4,
+  }
+  if family == "zamba":
+    options.update(num_hidden_layers=6, attn_layer_period=3, attn_layer_offset=2, mamba_d_state=8)
+  elif family in ("mamba", "falcon_mamba"):
     options = {"hidden_size": 32, "num_hidden_layers": 2, "state_size": 8, "conv_kernel": 4}
   else:
     raise ValueError(f"Unsupported numerical fixture {family}")
@@ -72,6 +81,18 @@ def selective(m, hidden: Tensor):
   return project(m.out_proj, reads * F.silu(gate)), window, state
 
 
+def zamba(m, hidden: Tensor):
+  packed = project(m.in_proj, hidden)
+  x, window = causal_windows(m.conv1d, packed[..., ::2])
+  x = x.unflatten(-1, (m.n_mamba_heads, m.mamba_head_dim))
+  sizes = [m.time_step_rank, m.ssm_state_size, m.ssm_state_size]
+  dt, b, c = torch.einsum("bthd,hpd->bthp", x, m.x_proj_weight).split(sizes, -1)
+  dt = F.softplus(torch.einsum("bthr,hdr->bthd", dt, m.dt_proj_weight) + m.dt_proj_bias)
+  reads, state = scan(x, dt, b, c, m.A_log.exp(), m.D)
+  gated = reads.flatten(2) * F.silu(packed[..., 1::2])
+  return project(m.out_proj, gated), window, state
+
+
 @torch.no_grad()
 def check_mixer(family: str, length: int) -> dict[str, float]:
   """Compare one prefill and two cache updates to fresh full-history FP64 references."""
@@ -80,7 +101,14 @@ def check_mixer(family: str, length: int) -> dict[str, float]:
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(603)
     model = tiny_model(family)
-    mixer = model.backbone.layers[0].mixer
+    if family == "zamba":
+      mixer, reference = model.model.layers[0].mamba, zamba
+      # The default synthetic head projections can be identical or zero.
+      mixer.x_proj_weight.uniform_(-0.2, 0.2)
+      mixer.dt_proj_weight.uniform_(-0.3, 0.3)
+      mixer.dt_proj_bias.uniform_(-2, 0)
+    else:
+      mixer, reference = model.backbone.layers[0].mixer, selective
     # Exercise non-negligible writes even on a very narrow model.
     mixer.conv1d.weight.uniform_(-0.5, 0.5)
     hidden = torch.randn(2, length + 2, model.config.hidden_size)
@@ -91,7 +119,7 @@ def check_mixer(family: str, length: int) -> dict[str, float]:
   for i in range(3):
     end = length + i
     stage = "prefill" if i == 0 else f"decode.{i}"
-    output, window, state = selective(frozen, hidden[:, :end].double())
+    output, window, state = reference(frozen, hidden[:, :end].double())
     observed = mixer(hidden[:, start:end], cache=cache)
     for name, actual, expected in (
       ("conv", cache.get_conv_state(0), window),

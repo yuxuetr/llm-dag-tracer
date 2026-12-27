@@ -160,6 +160,59 @@ def test_activation_ports_require_a_unique_edge():
     activation_ports(graph)
 
 
+def test_path_mutations_restore_and_require_a_rejection():
+  import torch
+  from generative_cohort import activation_ports
+  from path_mutations import probe
+
+  from llm_dag_tracer import trace_nn_module
+
+  graph = trace_nn_module(torch.nn.ReLU(), (torch.empty(2, 3, device="meta"),), model_id="relu")
+  original = graph.edges
+  missing = original[:-1]
+
+  def linked():
+    try:
+      return activation_ports(graph) == len(original)
+    except ValueError:
+      return False
+
+  probe(graph, "edges", missing, linked)
+  assert graph.edges is original
+  for check, message in (
+    (lambda: True, "accepted"),
+    (lambda: False, "original"),
+    (lambda: True if graph.edges else None, "unavailable"),
+    (lambda: bool(graph.edges[0]), "list index"),
+  ):
+    with pytest.raises((ValueError, IndexError), match=message):
+      probe(graph, "edges", [], check)
+    assert graph.edges is original
+  with pytest.raises(ValueError, match="unchanged"):
+    probe(graph, "edges", original.copy(), linked)
+  probe(graph, "edges", [], lambda: True if graph.edges else None, missing=True)
+  with pytest.raises(ValueError, match="unexpected rejection"):
+    probe(graph, "edges", [], linked, missing=True)
+  with pytest.raises(ValueError, match="original"):
+    probe(graph, "edges", [], lambda: None, missing=True)
+  calls = iter([True, False, False])
+  with pytest.raises(ValueError, match="restored"):
+    probe(graph, "edges", missing, lambda: next(calls))
+
+
+def test_path_mutations_preserve_site_counts():
+  from copy import deepcopy
+
+  from path_mutations import EXPECTED, verify_counts
+
+  counts = deepcopy(EXPECTED)
+  assert verify_counts(counts) == 2581
+  counts["kv"]["decode"] -= 1
+  counts["kv"]["prefill"] += 1
+  with pytest.raises(ValueError, match="kv"):
+    verify_counts(counts)
+
+
 def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypatch):
   import generative_cohort
 

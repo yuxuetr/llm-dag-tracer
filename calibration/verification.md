@@ -16229,3 +16229,54 @@ six unresolved pins and one gated exclusion are unchanged. None
 of the 75 eligible pins has measured release-weight inference.
 The focused tests failed first and all 203 cohort tests passed
 afterwards in both environments. Ruff and Pyright passed.
+
+### T586 acceptance plan
+
+At `0122ca7` the T559 attention and normalization replays are
+executable. The seven other totals depend on separate one-off
+probes. Use the same offline pin, graph, native report and official
+meta-model checks as the attention replay. For each edit require
+a passing original, rejection by the intended check, restoration
+even on exceptions and a passing restored graph. Fail if an edit
+has no effect, the check is unavailable, a different error occurs
+or counts drift within a group. Exercise these failure cases with
+a small graph before replaying all 69 pairs in both installations.
+
+Retain the T559 selectors, including the four sampled additions per
+Zamba mode. Compare per-mode KV axes, per-operation MLA and expert
+arithmetic, per-family dense, expert edge and hybrid sites and
+per-input batch axes. No new verifier or protocol field is needed.
+
+### T586 results
+
+Use the [T546 captures](#t546-acceptance-plan) and both local
+config caches in the environment that created them.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/path_mutations.py "$BIN" "$ROOT" "$EXPANSION_CACHE"
+```
+
+Both builds returned identical output on the T585 captures. The
+command rejected 2,581/2,581 edits per installation and verified
+each original before and after the edit. The first replay exposed
+two cases where a required check becomes unsupported on the edited
+graph. Replacing the expert reduction removes the routing anchor.
+Removing an input to a cast after the reduction can leave routing
+intact but remove the evidence for shared aggregation. Require
+these outcomes only at the corresponding sites.
+
+| Isolated change | Rejected | Of which missing evidence |
+| --- | ---: | ---: |
+| KV repeat axis | 196 | 0 |
+| MLA stride, subtraction or complex representation | 88 | 0 |
+| Dense block | 90 | 0 |
+| Expert arithmetic | 672 | 42 |
+| Incoming expert or residual edge | 1,134 | 44 |
+| Hybrid residual coefficient | 86 | 0 |
+| Token, mask or position batch axis | 315 | 0 |
+
+The other 2,495 edits produced explicit failures. The 86 cases
+above are a subset of the rejections. Unavailable checks on clean
+inputs always fail the replay. The two new tests first failed on
+both installations. All 205 cohort tests then passed on each, as
+did Ruff and Pyright. No learned weights were involved.

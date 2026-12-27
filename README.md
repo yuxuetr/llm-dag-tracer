@@ -1092,6 +1092,19 @@ producer, edge and consumer, including returned tensors. These checks
 establish connectivity. Semantic checks separately verify which
 producer belongs at an input.
 
+To replay [2,581 isolated changes](calibration/verification.md#t586-results)
+after capturing both batches, keep the original graphs, reports and
+offline config snapshots together. Use the same CLI and environment
+that produced the reports.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/path_mutations.py "$BIN" "$ROOT" "$EXPANSION_CACHE"
+```
+
+The command checks the original and restored graph for each change.
+It fails on accepted edits or changed counts and reports the subset
+where an edit removed required evidence.
+
 The separate [CPU MTP control](calibration/verification.md#t556-results)
 tracks calculated, submitted and accepted tokens on a synthetic checkpoint.
 
@@ -1278,8 +1291,9 @@ lookup = engram_token_map(args, Path("tokenizer.json").read_bytes())
 pad = int(lookup[args["engram_pad_id"]])
 raw = torch.tensor([[270, 455, 39922, 97, 98]])
 assert lookup[raw].tolist() == [[237, 237, 237, 71, 72]]
-rows = engram_addresses(args, lookup[raw], torch.zeros_like(raw, dtype=torch.bool),
-                        compressed_pad_id=pad)
+rows = engram_addresses(
+  args, lookup[raw], torch.zeros_like(raw, dtype=torch.bool), compressed_pad_id=pad
+)
 ```
 
 To follow one prompt through the [vision path](calibration/verification.md#t308-image-packing-and-the-vision-path),

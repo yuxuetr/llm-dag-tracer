@@ -14349,3 +14349,49 @@ Require `mla_latent_rope` to reject the edit and accept the restored
 graph. The T538 and T546 results measure sensitivity to these specific
 controls. Full frequency coverage and the combined Python and Rust
 release checks remain separate tasks.
+
+### T547 design
+
+At `f1b55d7`, replace each active full-model inverse-frequency
+buffer with a CPU float32 zero tensor of the same shape. Check
+prefill and decode separately and restore the original object.
+The 59 active pins supply 60 tables per mode because OLMo 3 has
+separate sliding and full grids. Only 44/120 replacements failed
+on either installation. The ten remaining pins have no active
+rotary SDPA path.
+
+Reuse the existing independent float64 formula with the effective
+rotated width. Select Falcon's parent, both OLMo 3 layer types
+and the MLA rotary width explicitly. Compare DeepSeek V2's complex
+outputs to the scalar cosine and sine components. Test missing and
+wrong buffers, incorrect angles and range changes on both sides of
+a partial LongRoPE transition. Keep inactive layers out of the
+denominator and rerun the T546 controls.
+
+### T547 results
+
+On each T546 installation 25 cases first accepted a missing or zeroed
+table. The independent check now covers the active standard, mixed,
+partial and MLA rotations in the cohort. OLMo 3 checks each active
+table separately, Falcon uses its transformer parent, and DeepSeek V2
+uses the real and imaginary parts of the complex phase. Each check
+compares the official CPU table with the formula at the effective
+width. Meta tensors provide only shape and dtype. The zeroed controls
+supply actual CPU data.
+
+Both builds rejected 120/120 buffer replacements and retained all
+original classifications. Each passed 360 targeted tests, including
+six new partial LongRoPE cases at lengths 7, 8 and 9. Registering the
+lazy Phi3 long table before export eliminated the six assignment
+warnings. The tests treat that warning as an error. Ruff lint and
+format, both Pyright runs and both 288-edit T546 replays passed.
+
+Re-exported the three Phi3-family pins in each environment. All
+three strict reports matched T546 byte for byte. For
+`microsoft/Phi-4-mini-instruct` at
+`cfbefacb99257ffa30c83adab238a50856ac3083`, traced prefill and
+decode at total lengths 4,095, 4,096 and 4,097. The model rotates
+96 of 128 coordinates. All six paths matched and all six thresholds
+changed to 4,095 failed. Direct decode beyond the switch warns about
+previous keys. This test does not establish cache equivalence across
+the transition or resolve the separate [Phi-3.5-MoE case](#t528-results).

@@ -653,6 +653,67 @@ def test_long_context_rotary_paths(kind, total, mode, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("total", [7, 8, 9])
+@pytest.mark.filterwarnings("error:The tensor attribute .*long_inv_freq was assigned during export")
+def test_partial_longrope_frequency_switch(total, mode, monkeypatch):
+  import torch
+  from transformers import AutoModelForCausalLM, Phi3Config
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = Phi3Config(
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    num_hidden_layers=1,
+    vocab_size=64,
+    pad_token_id=0,
+    eos_token_id=2,
+    max_position_embeddings=16,
+    original_max_position_embeddings=8,
+    rope_parameters={
+      "rope_type": "longrope",
+      "partial_rotary_factor": 0.5,
+      "original_max_position_embeddings": 8,
+      "factor": 2.0,
+      "short_factor": [1.0, 1.25],
+      "long_factor": [2.0, 3.0],
+    },
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=total, cache_len=total - 1, enrich=False)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  assert any("cached keys" in w for w in graph.trace.warnings) == (mode == "decode" and total > 8)
+  selector = next(
+    n for n in graph.nodes if n.namespace == "model/rotary_emb" and n.op == "aten.gt.Scalar"
+  )
+  selector.attrs["arg_1"] = "7"
+  with pytest.raises(ValueError, match="rotary"):
+    verify.attention_geometry(model, graph)
+  selector.attrs["arg_1"] = "8"
+  rotary = model.model.rotary_emb
+  saved = rotary.inv_freq
+  rotary.inv_freq = torch.zeros(2)
+  with pytest.raises(ValueError, match="rotary inverse frequencies"):
+    verify.attention_geometry(model, graph)
+  rotary.inv_freq = saved
+  assert verify.attention_geometry(model, graph) == "gqa"
+  original = type(rotary).forward
+
+  def shifted(self, x, position_ids):
+    cos, sin = original(self, x, position_ids)
+    assert position_ids.max().item() == total - 1
+    assert cos.shape[-1] == 4
+    return cos, -sin
+
+  monkeypatch.setattr(type(rotary), "forward", shifted)
+  with pytest.raises(ValueError, match="rotary angles"):
+    verify.attention_geometry(model, graph)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("family,factor", [("phi", 0.5), ("phi3", 0.75), ("phi3", 1.0)])
 def test_partial_rotation_bounds_and_tail(family, factor, mode):
   import torch

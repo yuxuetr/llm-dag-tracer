@@ -3448,13 +3448,16 @@ def _check_olmo3_rotary(model, graph: GraphIR) -> None:
         raise ValueError(error)
 
 
-def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
+def _check_rotary_reference(
+  model, graph: GraphIR, width: int, layer_type: str | None = None
+) -> None:
   """Check a weight-free CPU rotary module against the independent frequency grid."""
   import torch
 
   cfg = model.config
   error = f"{graph.trace.mode} wrong rotary"
-  params = getattr(cfg, "rope_parameters", None)
+  tables = getattr(cfg, "rope_parameters", None)
+  params = tables.get(layer_type) if layer_type and isinstance(tables, dict) else tables
   if not isinstance(params, dict) or not params.get("rope_type"):
     raise ValueError(f"{error} parameters")
   kind = params.get("rope_type")
@@ -3471,18 +3474,26 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
   limit = cfg.max_position_embeddings
   ratio, scale = rotary_factors(params, limit)
   scaling = {k: v for k, v in params.items() if v is not None}
-  if kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
+  if not layer_type and kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
     scaling = None
-  rotary = getattr(model.model, "rotary_emb", None)
-  buffer = getattr(rotary, "inv_freq", None)
+  stack = model.transformer if cfg.model_type == "falcon" else model.model
+  rotary = getattr(stack, "rotary_emb", None)
+  prefix = f"{layer_type}_" if layer_type else ""
+  name = prefix + "inv_freq"
+  buffer = getattr(rotary, name, None)
+  observed = graph.model.rope_scaling
+  policy = getattr(rotary, "rope_type", None)
+  if layer_type:
+    observed = (observed or {}).get(layer_type)
+    policy = policy.get(layer_type) if isinstance(policy, dict) else None
   if (
-    graph.model.rope_theta != theta
-    or graph.model.rope_scaling != scaling
+    (layer_type in (None, "full_attention") and graph.model.rope_theta != theta)
+    or observed != scaling
     or graph.model.max_position_embeddings != limit
     or rotary is None
-    or getattr(getattr(rotary, "config", None), "rope_parameters", None) != params
-    or getattr(rotary, "rope_type", None) != kind
-    or getattr(rotary, "attention_scaling", None) != scale
+    or getattr(getattr(rotary, "config", None), "rope_parameters", None) != tables
+    or policy != kind
+    or getattr(rotary, prefix + "attention_scaling", None) != scale
     or buffer is None
     or buffer.shape != (width // 2,)
     or buffer.dtype != torch.float32
@@ -3541,7 +3552,7 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
       else:
         frequencies = initial
 
-    reference = type(model.model.rotary_emb)(cfg)
+    reference = type(rotary)(cfg)
 
     def check_grid(actual, expected):
       if (
@@ -3551,7 +3562,7 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
       ):
         raise ValueError(f"{error} inverse frequencies")
 
-    check_grid(reference.inv_freq, initial)
+    check_grid(getattr(reference, name), initial)
     if not buffer.is_meta:
       check_grid(buffer, initial)
     # Meta inputs have no values. Exercise the declared contiguous range separately.
@@ -3559,10 +3570,19 @@ def _check_rotary_reference(model, graph: GraphIR, width: int) -> None:
       [graph.trace.cache_len] if graph.trace.mode == "decode" else [0, length // 2, length - 1]
     )
     ids = torch.tensor([positions])
-    cos, sin = reference(torch.empty(1, len(positions), width), ids)
-    check_grid(reference.inv_freq, frequencies)
+    x = torch.empty(1, len(positions), width)
+    output = reference(x, ids, layer_type) if layer_type else reference(x, ids)
+    grid = getattr(reference, name)
+    check_grid(grid, frequencies)
     # Use the checked float32 grid to avoid magnifying ULP differences at long offsets.
-    phase = torch.outer(ids[0].float(), reference.inv_freq).repeat(1, 2).unsqueeze(0)
+    phase = torch.outer(ids[0].float(), grid).unsqueeze(0)
+    if cfg.model_type == "deepseek_v2":
+      if not isinstance(output, torch.Tensor) or output.dtype != torch.complex64:
+        raise ValueError(f"{error} complex phase")
+      cos, sin = output.real, output.imag
+    else:
+      cos, sin = output
+      phase = phase.repeat(1, 1, 2)
     for actual, expected in ((cos, phase.cos() * scale), (sin, phase.sin() * scale)):
       if actual.shape != expected.shape or not torch.allclose(actual, expected, atol=1e-6):
         raise ValueError(f"{error} angles")
@@ -3781,7 +3801,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   layers = model.transformer.h if falcon else model.model.layers
   if graph.model.head_dim != width or len(layers) != cfg.num_hidden_layers:
     raise ValueError("wrong head_dim or incomplete attention stack")
-  rotary_width = None
+  rotary_width = cfg.qk_rope_head_dim if mla else width
   if family in PARTIAL_ROTARY_FAMILIES:
     factor = (cfg.rope_parameters or {}).get("partial_rotary_factor")
     if (
@@ -3864,8 +3884,11 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   branch = "mla_latent_rope" if mla else "qkv_rope"
   if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
-  if family in DENSE_ROTARY_FAMILIES:
-    _check_rotary_reference(model, graph, width)
+  if family == "olmo3":
+    for layer_type in sorted(set(cfg.layer_types)):
+      _check_rotary_reference(model, graph, rotary_width, layer_type)
+  elif not rotary or any(rotary.values()):
+    _check_rotary_reference(model, graph, rotary_width)
   if mla:
     return "mla"
   if n == kv:

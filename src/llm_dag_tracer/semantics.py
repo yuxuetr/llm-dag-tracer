@@ -743,7 +743,7 @@ class _Paths:
           return False
       if angles[0] is not angles[1]:
         return False
-      if known and self.family in DENSE_ROTARY_FAMILIES:
+      if known and self.family in DENSE_ROTARY_FAMILIES | {"phi3"}:
         return self.rotary_angles(angles[0], rows, d)
     except (KeyError, ValueError):
       return False

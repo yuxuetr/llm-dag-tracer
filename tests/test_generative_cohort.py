@@ -1377,6 +1377,8 @@ def test_full_layer_structure_and_late_mutations(family, folded):
 
 
 def check_rotary_signs(model, graph, pairs):
+  import torch
+
   from llm_dag_tracer import verify
 
   signs = [
@@ -1385,6 +1387,21 @@ def check_rotary_signs(model, graph, pairs):
     if n.op == "aten.neg.default" and n.namespace.endswith(("/self_attn", "/self_attention"))
   ]
   assert len(signs) == 2 * pairs
+  if pairs:
+    stack = model.transformer if model.config.model_type == "falcon" else model.model
+    table = stack.rotary_emb
+    names = (
+      ("sliding_attention_inv_freq", "full_attention_inv_freq")
+      if model.config.model_type == "olmo3"
+      else ("inv_freq",)
+    )
+    for name in names:
+      saved = getattr(table, name)
+      for wrong in (None, torch.zeros(saved.shape)):
+        setattr(table, name, wrong)
+        with pytest.raises(ValueError, match="rotary"):
+          verify.attention_geometry(model, graph)
+      setattr(table, name, saved)
   for op in signs:
     op.op = "aten.abs.default"
     with pytest.raises(ValueError, match="rotary"):
@@ -2465,6 +2482,13 @@ def test_projection_geometry_follows_sdpa_inputs(family):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == ("mla" if mla else "gqa")
+  if mla:
+    table = model.model.rotary_emb
+    saved = table.inv_freq
+    table.inv_freq = torch.zeros(saved.shape)
+    with pytest.raises(ValueError, match="rotary inverse frequencies"):
+      verify.attention_geometry(model, graph)
+    table.inv_freq = saved
   if family == "deepseek_v3":
     cfg.rope_interleave = False
     with pytest.raises(ValueError, match="rotary"):

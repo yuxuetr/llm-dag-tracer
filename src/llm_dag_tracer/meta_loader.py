@@ -5018,7 +5018,7 @@ def prepare_meta_model(
 
   identity = _embedding_identity(model) if resolved_component in ("text", "decoder") else None
   _cast_floating_params_inplace(model, target_dtype)
-  if traced_cfg.model_type in DENSE_ROTARY_FAMILIES and (
+  if traced_cfg.model_type in DENSE_ROTARY_FAMILIES | {"phi3"} and (
     kind := (traced_cfg.rope_parameters or {}).get("rope_type")
   ) in ("longrope", "dynamic"):
     rotary = model.get_submodule("model.rotary_emb" if hasattr(model, "model") else "rotary_emb")

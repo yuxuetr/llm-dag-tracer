@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P337–P343](#p337--replay-residual-mutations) — **2/7 tasks complete** (T588–T594).
+[P337–P343](#p337--replay-residual-mutations) — **3/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
@@ -3113,9 +3113,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P339 — Verify mixed dense SwiGLU
 
-**Progress** — **0/1 engine tasks complete** (T590). **P0**
+**Progress** — **1/1 engine tasks complete** (T590). **P0**
 
-- [ ] **T590** *(TODO)* T589. Check dense feed-forward roles and the live residual in DeepSeek and Dots stacks.
+- [x] **T590** *(DONE)* T589. Check dense feed-forward roles and the live residual in DeepSeek and Dots stacks. — Both builds rejected the 12 swaps and passed 24 focused tests. [T590](calibration/verification.md#t590-results).
 
 ## P340 — Verify selective residuals
 

@@ -452,7 +452,9 @@ def _wan_schedule(raw):
 def _wan_update(edges, scheduler, index, previous, history, sample, prediction, result):
   aten = torch.ops.aten
   oldest, recent = history
-  if scheduler.step_index != index + 1 or scheduler.this_order != (1, 2, 1)[index]:
+  # Warm up with one prediction and reduce order again at the terminal sigma.
+  order = 1 if index in (0, len(scheduler.timesteps) - 1) else 2
+  if scheduler.step_index != index + 1 or scheduler.this_order != order:
     raise ValueError("Wan scheduler order")
   earlier, current = scheduler.model_outputs
   stage = f"Wan history at step {index}"
@@ -501,7 +503,7 @@ def _wan_update(edges, scheduler, index, previous, history, sample, prediction, 
   elif scheduler.last_sample is not sample:
     raise ValueError("Wan first sample")
   adjustment = check_base(result, scheduler.last_sample, current, "Wan predictor")
-  if index == 1:
+  if order == 2:
     check_difference(adjustment, recent, current, "Wan predictor")
   elif type(adjustment) is not int or adjustment != 0:
     raise ValueError("Wan predictor order")
@@ -523,15 +525,41 @@ def _wan_vae_input(edges, latent, latest, stats):
       raise ValueError(f"Wan VAE {name}")
 
 
+def _wan_frames(edges, video, outputs):
+  """Trace the returned batch back through the processor to each decoder chunk."""
+  aten = torch.ops.aten
+  stage = "Wan video"
+  batch = edges.source(video, aten.stack.default, stage)
+  if len(batch) != 1:
+    raise ValueError("Wan video batch")
+  x = edges.source(batch[0], aten.clamp.default, stage, 0, 1)
+  x = edges.source(x, aten.add.Tensor, stage, 0.5)
+  x = edges.source(x, aten.mul.Tensor, stage, 0.5)
+  x = edges.source(x, aten.permute.default, stage, [1, 0, 2, 3])
+  x = edges.source(x, aten.select.int, stage, 0, 0)
+  x = edges.source(x, aten.clamp.default, stage, -1.0, 1.0)
+  for i in range(len(outputs) - 1, 0, -1):
+    parts = edges.source(x, aten.cat.default, stage, 2)
+    if len(parts) != 2 or parts[1] is not outputs[i]:
+      raise ValueError(f"Wan video chunk order at {i}")
+    x = parts[0]
+  if x is not outputs[0]:
+    raise ValueError("Wan video first frame")
+
+
 @torch.no_grad()
-def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
-  """Check three Wan 2.1 flow updates and VAE decode at 64 × 96 with synthetic conditioning."""
+def wan_video(
+  files: dict, *, frames: int, guidance_scale: float = 1.0, num_inference_steps: int = 3
+) -> dict:
+  """Check Wan 2.1 flow updates and VAE decode at 64 × 96 with synthetic conditioning."""
   from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
   from diffusers.models.transformers.transformer_wan import WanTransformer3DModel
   from diffusers.pipelines.wan.pipeline_wan import WanPipeline
 
   if type(guidance_scale) not in (int, float) or not 1 <= guidance_scale < math.inf:
     raise ValueError("Wan guidance scale must be finite and at least one")
+  if type(num_inference_steps) is not int or num_inference_steps < 1:
+    raise ValueError("Wan inference steps must be a positive integer")
   index = files["model_index.json"]
   cfg = files["transformer/config.json"]
   vae_cfg = files["vae/config.json"]
@@ -591,8 +619,8 @@ def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
   edges.record = False
   attention = _wan_attention(model, edges, grid, cfg["num_attention_heads"])
   # UniPC starts one epsilon below one for finite log-SNR. The zero is a terminal
-  # sigma only, never a fourth denoising call.
-  unshifted = [1 - i * 999 / 3000 for i in (1, 2)]
+  # sigma only, never an extra denoising call.
+  unshifted = [1 - i * (0.999 / num_inference_steps) for i in range(1, num_inference_steps)]
   sigmas = [1 - 1e-6, *[3 * x / (1 + 2 * x) for x in unshifted]]
   times = [int(1000 * x) for x in sigmas]
   expected = torch.tensor([*sigmas, 0.0])
@@ -602,6 +630,7 @@ def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
   history = (None, None)
   branches = [prompt] if negative is None else [prompt, negative]
   predictions = []
+  projection = None
   time = latent_view = clock = None
   orders = []
   calls = []
@@ -611,7 +640,11 @@ def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
     nonlocal time, latent_view, clock
     i = len(orders)
     branch = len(predictions)
-    if i >= 3 or branch >= len(branches) or kw["encoder_hidden_states"] is not branches[branch]:
+    if (
+      i >= num_inference_steps
+      or branch >= len(branches)
+      or kw["encoder_hidden_states"] is not branches[branch]
+    ):
       raise ValueError(f"Wan conditioning at step {i} branch {branch}")
     if branch and (kw["hidden_states"] is not latent_view or kw["timestep"] is not clock):
       raise ValueError("Wan guidance changed sample or time")
@@ -643,10 +676,31 @@ def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
       raise ValueError("Wan conditioning projection")
     attention.context = out
 
+  def project(_, args, out):
+    nonlocal projection
+    if projection is not None or out.shape != (1, math.prod(grid), 64):
+      raise ValueError("Wan prediction projection")
+    projection = out
+    links.record = True
+
   def predicted(_, args, out):
+    nonlocal projection
     if attention.cross_count != len(model.blocks):
       raise ValueError("Wan cross-attention missing layer")
-    links.record = True
+    # Flatten width, height and time only after exchanging the patch and channel axes.
+    stage = f"Wan prediction at step {len(orders)} branch {len(predictions)}"
+    t = grid[0]
+    x = links.source(out[0], aten.view.default, stage, [1, 16, t, 8, 12])
+    x = links.source(x, aten.view.default, stage, [1, 16, t, 1, 8, 12])
+    x = links.source(x, aten._unsafe_view.default, stage, [1, 16, t, 1, 4, 2, 12])
+    x = links.source(x, aten.clone.default, stage)
+    x = links.source(x, aten.permute.default, stage, [0, 7, 1, 4, 2, 5, 3, 6])
+    if (
+      projection is None
+      or links.source(x, aten.view.default, stage, [1, *grid, 1, 2, 2, -1]) is not projection
+    ):
+      raise ValueError(f"{stage} projection source")
+    projection = None
     predictions.append(out[0])
     calls.append(attention.count)
 
@@ -680,12 +734,13 @@ def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
     return result
 
   def decoder_input(_, args):
-    if len(orders) != 3:
+    if len(orders) != num_inference_steps:
       raise ValueError("Wan VAE before final update")
     _wan_vae_input(links, args[0], current, stats)
     links.record = False
 
   model.register_forward_pre_hook(denoise, with_kwargs=True)
+  model.proj_out.register_forward_hook(project)
   model.register_forward_hook(predicted)
   model.condition_embedder.text_embedder.register_forward_hook(condition)
   scheduler.step = update
@@ -710,8 +765,10 @@ def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
     ):
       raise ValueError(f"Wan VAE chunk {i}")
     chunks.append(n)
+    links.record = True
 
   vae.post_quant_conv.register_forward_hook(lambda m, args, out: sequence.append(out))
+  vae.decoder.register_forward_pre_hook(lambda m, a: setattr(links, "record", False))
   vae.decoder.conv_out.register_forward_hook(lambda m, args, out: outputs.append(out))
   vae.decoder.register_forward_hook(chunk, with_kwargs=True)
   with links, edges, attention:
@@ -723,13 +780,14 @@ def wan_video(files: dict, *, frames: int, guidance_scale: float = 1.0) -> dict:
       width=96,
       num_frames=frames,
       guidance_scale=guidance_scale,
-      num_inference_steps=3,
+      num_inference_steps=num_inference_steps,
       output_type="pt",
     ).frames
-  if calls != [cfg["num_layers"]] * (3 * len(branches)):
+  if calls != [cfg["num_layers"]] * (num_inference_steps * len(branches)):
     raise ValueError("incomplete Wan self-attention")
   if len(chunks) != grid[0] or video.shape != (1, sum(chunks), 3, 64, 96):
     raise ValueError("Wan VAE duration")
+  _wan_frames(links, video, outputs)
   return {
     "grid": grid,
     "self_attention_layers": attention.count,

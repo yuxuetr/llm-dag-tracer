@@ -15556,3 +15556,53 @@ or numerical streaming equivalence.
 Run `python -m pytest -q tests/test_audio.py`. Each build passed
 132 tests with the nine existing codec export warnings. Ruff and
 Pyright passed. No original task coverage or model protocol changes.
+
+### T574 acceptance plan
+
+At T573 the [T555](#t555-results) Wan 1.3B control accepts a
+time reversal in the fourth transformer call (the second negative
+prediction). It also accepts a separate reversal of the final nine
+frames. Both T566 builds return the original report at scale five.
+The three-step control has a single second-order predictor, so it
+cannot check replacement of its oldest entry between two consecutive
+second-order predictions.
+
+Extend the same probe to five guided steps on both pinned Wan
+models. Keep the default three steps. Check the independently shifted
+time grid and warmup, interior and terminal orders. Follow each
+branch from its output projection through patch reconstruction to
+the current guidance pair. At the other end, trace the returned
+tensor through batch stacking, denormalization, RGB layout and the
+VAE clamp to each ordered decoder result. Exclude the internal VAE
+ops from the retained edges. Reject a stale late branch, history
+loss, exchanged chunks, changed pixel scale or missing frame source.
+Check the single-chunk path as well as two and three chunks.
+
+### T574 results
+
+Run `HF_HUB_OFFLINE=1 python tests/check_warnings.py -q tests/generation_components.py -k wan`.
+Both T566 builds with Diffusers 0.43.0 passed 58 tests, Ruff and
+Pyright. Five changes passed the original three-step run before
+the fix. Reversed negative predictions, reversed final frames,
+a missing video source, a changed RGB scale and swapped VAE chunks
+now fail. Both runs also rejected using the fourth positive
+prediction at step five and downgrading the fourth predictor.
+
+On both [Wan pins](#t526-design), five guided updates at scale 5
+used times 999, 923, 818, 667, 429 and orders 1, 2, 2, 2, 1.
+Each of ten transformer calls reconstructs the temporal and
+spatial axes of its own output projection. The 1.3B model made
+300 self and 300 cross attention calls, the 14B model 400 each.
+Nine output frames came from the decoder outputs in lengths 1,
+4, 4. The check follows concatenation, clamping to [−1, 1], batch
+selection, permutation, scaling by 0.5 and adding 0.5, clamping
+to [0, 1] and stacking the returned batch. No pixel values were
+materialized.
+
+The two-step, one-frame control also passed. Additional 1.3B runs
+at scale 2.5 with 1, 4 and 6 steps each retained four ordered
+chunks for 13 frames. For each step count n from 1 to 1,000 we
+separately called the pinned scheduler's `set_timesteps(n)` on CPU.
+All FP32 sigma arrays and integer time IDs matched the T526 formula
+with u = 1 − i × (0.999 / n). This sweep checks schedules only.
+The numerical solver reference remains the three-step T526 case.

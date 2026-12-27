@@ -629,6 +629,106 @@ def test_wan_guidance(repo, depth):
   assert result["video"] == [1, 5, 3, 64, 96]
 
 
+@pytest.mark.parametrize("repo,depth", [(WAN, 30), (WAN14, 40)])
+def test_wan_guided_history(repo, depth):
+  from llm_dag_tracer.generation import wan_video
+
+  result = wan_video(_generation_files(repo), frames=9, guidance_scale=5.0, num_inference_steps=5)
+  assert result["solver_orders"] == [1, 2, 2, 2, 1]
+  assert result["timesteps"] == [999, 923, 818, 667, 429]
+  assert result["sigmas"] == pytest.approx(
+    [0.999999, 0.92316568, 0.81842965, 0.66722184, 0.42979452, 0], abs=1e-7
+  )
+  assert result["self_attention_calls"] == result["cross_attention_calls"] == 10 * depth
+  assert result["transformer_calls"] == 10
+  assert result["decoded_chunks"] == [1, 4, 4]
+  assert result["video"] == [1, 9, 3, 64, 96]
+
+
+def test_wan_single_frame():
+  from llm_dag_tracer.generation import wan_video
+
+  result = wan_video(_generation_files(WAN), frames=1, num_inference_steps=2)
+  assert result["solver_orders"] == [1, 1]
+  assert result["timesteps"] == [999, 750]
+  assert result["decoded_chunks"] == [1]
+  assert result["video"] == [1, 1, 3, 64, 96]
+
+
+@pytest.mark.parametrize("steps", [0, -1, 3.0, True])
+def test_wan_invalid_steps(steps):
+  from llm_dag_tracer.generation import wan_video
+
+  with pytest.raises(ValueError, match="Wan inference steps"):
+    wan_video(_generation_files(WAN), frames=5, num_inference_steps=steps)
+
+
+@pytest.mark.parametrize(
+  "change", ["reverse", "stale", "history", "chunks", "scale", "frames", "missing"]
+)
+def test_wan_continuity(monkeypatch, change):
+  from diffusers.models.transformers.transformer_wan import WanTransformer3DModel
+  from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler
+  from diffusers.video_processor import VideoProcessor
+
+  from llm_dag_tracer.generation import wan_video
+
+  options = {}
+  where = "Wan video"
+  if change in ("reverse", "stale"):
+    forward = WanTransformer3DModel.forward
+    predictions = []
+
+    def substitute(self, *args, **kw):
+      out = forward(self, *args, **kw)
+      predictions.append(out[0])
+      if change == "reverse" and len(predictions) == 4:
+        return (out[0].flip(2),)
+      if change == "stale" and len(predictions) == 9:
+        return (predictions[6],)
+      return out
+
+    if change == "stale":
+      options["num_inference_steps"] = 5
+    where = "Wan prediction"
+    monkeypatch.setattr(WanTransformer3DModel, "forward", substitute)
+  elif change == "history":
+    method = UniPCMultistepScheduler.multistep_uni_p_bh_update
+
+    def forgotten(self, **kwargs):
+      if self.step_index == 3:
+        kwargs["order"] = 1
+      return method(self, **kwargs)
+
+    where = "Wan predictor"
+    options["num_inference_steps"] = 5
+    monkeypatch.setattr(UniPCMultistepScheduler, "multistep_uni_p_bh_update", forgotten)
+  elif change == "chunks":
+    cat = torch.cat
+
+    def reversed_chunks(parts, *args, **kwargs):
+      if args == (2,) and len(parts) == 2 and parts[0].shape == (1, 3, 5, 64, 96):
+        parts = parts[::-1]
+      return cat(parts, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", reversed_chunks)
+  elif change == "scale":
+    monkeypatch.setattr(
+      VideoProcessor, "denormalize", staticmethod(lambda x: (x * 0.25 + 0.5).clamp(0, 1))
+    )
+  else:
+    postprocess = VideoProcessor.postprocess_video
+
+    def changed(*args, **kw):
+      out = postprocess(*args, **kw)
+      assert isinstance(out, torch.Tensor)
+      return out.flip(1) if change == "frames" else torch.empty_like(out)
+
+    monkeypatch.setattr(VideoProcessor, "postprocess_video", changed)
+  with pytest.raises(ValueError, match=where):
+    wan_video(_generation_files(WAN), frames=9, guidance_scale=5.0, **options)
+
+
 @pytest.mark.parametrize(
   "change", ["value", "key", "swap_kv", "repeat", "missing", "scale", "reverse", "stale", "base"]
 )
@@ -681,9 +781,8 @@ def test_wan_wrong_guidance(monkeypatch, change):
     return call(self, **kw)
 
   monkeypatch.setattr(WanPipeline, "__call__", altered)
-  options = {} if change == "value" else {"guidance_scale": 5.0}
   with pytest.raises(ValueError, match="Wan (conditioning|guidance|cross-attention)"):
-    wan_video(_generation_files(WAN), frames=5, **options)
+    wan_video(_generation_files(WAN), frames=5, guidance_scale=1.0 if change == "value" else 5.0)
 
 
 @pytest.mark.parametrize(

@@ -1073,6 +1073,12 @@ With `wan_video(files, frames=5, guidance_scale=5.0)`, the
 [guidance check](calibration/verification.md#t555-results) also follows
 both prompt projections to cross-attention and checks their combined
 prediction at each scheduler input. Scale one remains the default.
+Use `wan_video(files, frames=9, guidance_scale=5.0, num_inference_steps=5)`
+for [consecutive second-order updates](calibration/verification.md#t574-results).
+The probe checks patch reconstruction from each output projection,
+the order of the three decoded chunks and the layout and scaling
+of the returned video tensor. Meta tensors establish the path and
+shapes only.
 The [X-VLA Base replay](calibration/verification.md#t508-results)
 checks the configured ten action predictions and a masked camera case.
 It traces the original noise and previous action at each step and

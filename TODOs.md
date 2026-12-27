@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **18/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **19/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2903,9 +2903,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P305 — Verify multi-token prediction
 
-**Progress** — **0/1 engine tasks complete** (T556). **P1**
+**Progress** — **1/1 engine tasks complete** (T556). **P1**
 
-- [ ] **T556** *(TODO)* T555. Separate stored heads, executed proposals and accepted tokens across multiple generation steps.
+- [x] **T556** *(DONE)* T555. Separate stored heads, executed proposals and accepted tokens across multiple generation steps. — Four greedy CPU budgets matched in both builds, including different submission counts near the limit. [T556](calibration/verification.md#t556-results).
 
 ## P306 — Report verification depth
 

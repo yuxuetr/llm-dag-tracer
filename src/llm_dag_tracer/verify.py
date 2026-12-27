@@ -6884,7 +6884,142 @@ def qwen35_forward(config: dict) -> dict:
   }
 
 
-def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5, 1.0)) -> dict:
+def _qwen_vl_raw_batch(settings, vision, seconds):
+  """Compare the Qwen2.5-VL processor with explicit crops of five CPU controls."""
+  import torch
+  from tokenizers import Tokenizer, models
+  from transformers import (
+    PreTrainedTokenizerFast,
+    Qwen2_5_VLProcessor,
+    Qwen2VLImageProcessor,
+    Qwen2VLVideoProcessor,
+  )
+  from transformers.video_utils import VideoMetadata
+
+  # These controls assume the released 28-pixel merge cells and two-frame patches.
+  geometry = {
+    "patch_size": 14,
+    "temporal_patch_size": 2,
+    "merge_size": 2,
+    "min_pixels": 3136,
+    "max_pixels": 12845056,
+  }
+  if (
+    settings.get("processor_class") != "Qwen2_5_VLProcessor"
+    or settings.get("image_processor_type") != "Qwen2VLImageProcessor"
+    or (
+      vision.in_channels,
+      vision.patch_size,
+      vision.temporal_patch_size,
+      vision.spatial_merge_size,
+    )
+    != (3, 14, 2, 2)
+    or any(type(settings.get(k)) is not int or settings[k] != v for k, v in geometry.items())
+  ):
+    raise ValueError("Qwen2.5-VL preprocessor class or patch geometry")
+  for key in ("image_mean", "image_std"):
+    values = settings.get(key)
+    if (
+      not isinstance(values, list)
+      or len(values) != 3
+      or any(
+        type(v) not in (int, float) or not math.isfinite(v) or (key == "image_std" and v <= 0)
+        for v in values
+      )
+    ):
+      raise ValueError(f"Qwen2.5-VL preprocessor {key}")
+  if settings.keys() != geometry.keys() | {
+    "image_mean",
+    "image_std",
+    "processor_class",
+    "image_processor_type",
+  }:
+    raise ValueError("unexpected Qwen2.5-VL preprocessor settings")
+  options: dict[str, Any] = {
+    **geometry,
+    "image_mean": settings["image_mean"][:],
+    "image_std": settings["image_std"][:],
+  }
+  # Only exercise marker expansion. No checkpoint vocabulary or chat template is required.
+  words = ["<pad>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>", "<|video_pad|>", "x"]
+  tokenizer = PreTrainedTokenizerFast(
+    tokenizer_object=Tokenizer(models.WordLevel({word: i for i, word in enumerate(words)})),
+    pad_token=words[0],
+    additional_special_tokens=words[1:-1],
+    padding_side="left",
+  )
+  processor = Qwen2_5_VLProcessor(
+    image_processor=Qwen2VLImageProcessor(**options),
+    video_processor=Qwen2VLVideoProcessor(**options, cap_pixels_per_frame=True),
+    tokenizer=tokenizer,
+  )
+  generator = torch.Generator().manual_seed(572)
+  images = [
+    torch.randint(256, (3, h, w), generator=generator, dtype=torch.uint8)
+    for h, w in ((84, 140), (137, 83), (112, 56))
+  ]
+  videos = [
+    torch.randint(256, (n, 3, h, w), generator=generator, dtype=torch.uint8)
+    for n, h, w in ((5, 56, 84), (4, 84, 84))
+  ]
+  image, video = (words[1] + t + words[2] for t in words[3:5])
+  batch = processor(
+    text=[image + image + video + "x", image + video + "x"],
+    # Keep the pixel reference independent even if preprocessing writes in place.
+    images=[x.clone() for x in images],
+    videos=[x.clone() for x in videos],
+    text_kwargs={"padding": True, "return_tensors": "pt"},
+    videos_kwargs={
+      "video_metadata": [
+        VideoMetadata(total_num_frames=len(v), fps=2 / s)
+        for v, s in zip(videos, seconds, strict=True)
+      ]
+    },
+  )
+  mean = torch.tensor(settings["image_mean"])[:, None, None]
+  std = torch.tensor(settings["image_std"])[:, None, None]
+  for key, clips in (("pixel_values", [x[None] for x in images]), ("pixel_values_videos", videos)):
+    rows = []
+    for frames in clips:
+      if frames.shape[-2:] == (137, 83):
+        frames = torch.nn.functional.interpolate(
+          frames, size=(140, 84), mode="bicubic", align_corners=False, antialias=True
+        )
+      frames = (frames.float() / 255 - mean) / std
+      n, _, height, width = frames.shape
+      for t in range(0, n, 2):
+        pair = frames[[t, min(t + 1, n - 1)]].transpose(0, 1)
+        for y in range(0, height, 28):
+          for x in range(0, width, 28):
+            for dy, dx in ((0, 0), (0, 14), (14, 0), (14, 14)):
+              rows.append(pair[:, :, y + dy : y + dy + 14, x + dx : x + dx + 14].flatten())
+    actual = batch.get(key)
+    expected = torch.stack(rows)
+    if (
+      not isinstance(actual, torch.Tensor)
+      or actual.shape != expected.shape
+      or actual.dtype != torch.float32
+      or not torch.allclose(actual, expected, rtol=0, atol=1e-6)
+    ):
+      raise ValueError(f"unexpected Qwen2.5-VL preprocessor {key}")
+  ids = batch.get("input_ids")
+  if (
+    not isinstance(ids, torch.Tensor)
+    or ids.dtype != torch.long
+    or not ((ids >= 0) & (ids < len(words))).all()
+  ):
+    raise ValueError("unexpected Qwen2.5-VL preprocessor input_ids")
+  # Marker IDs from the pinned tokenizer_config.json, independent of the parent config.
+  batch["input_ids"] = torch.tensor([0, 151652, 151653, 151655, 151656, 7])[ids]
+  return batch
+
+
+def qwen_vl_batch(
+  config: dict,
+  *,
+  seconds_per_grid: tuple[float, float] = (0.5, 1.0),
+  preprocessor: dict | None = None,
+) -> dict:
   """Probe three images and two videos across two left-padded Qwen2.5-VL prompts."""
   import torch
   from torch.utils._python_dispatch import TorchDispatchMode
@@ -6956,20 +7091,36 @@ def qwen_vl_batch(config: dict, *, seconds_per_grid: tuple[float, float] = (0.5,
   text._attn_implementation = "eager"
   with torch.device("meta"):
     parent: Any = Qwen2_5_VLForConditionalGeneration(cfg).eval().bfloat16()
-    pixels = [
-      torch.empty(
-        sum(parts) * merge**2,
-        vision.in_channels * temporal * patch**2,
-        dtype=torch.bfloat16,
-      )
-      for parts in sizes
-    ]
   media = {
     "image_grid_thw": grids[0].clone(),
     "video_grid_thw": grids[1].clone(),
     "second_per_grid_ts": torch.tensor(seconds_per_grid, dtype=torch.float32),
     "mm_token_type_ids": (ids == markers[0]).long() + 2 * (ids == markers[1]).long(),
   }
+  if preprocessor is None:
+    pixels = [
+      torch.empty(
+        sum(parts) * merge**2,
+        vision.in_channels * temporal * patch**2,
+        dtype=torch.bfloat16,
+        device="meta",
+      )
+      for parts in sizes
+    ]
+  else:
+    batch = _qwen_vl_raw_batch(preprocessor, vision, seconds_per_grid)
+    ids[mask == 0] = 0
+    for key, want in dict(media, input_ids=ids, attention_mask=mask).items():
+      value = batch.get(key)
+      if (
+        not isinstance(value, torch.Tensor)
+        or value.dtype != want.dtype
+        or not torch.equal(value, want)
+      ):
+        raise ValueError(f"unexpected Qwen2.5-VL preprocessor {key}")
+    ids, mask = batch["input_ids"], batch["attention_mask"]
+    media = {k: batch[k] for k in media}
+    pixels = [batch[k].to("meta", torch.bfloat16) for k in ("pixel_values", "pixel_values_videos")]
   prepare = parent._prepare_position_ids_for_generation
   pos = prepare(ids, dict(attention_mask=mask, **media))
   if pos.shape != (4, 2, 55) or pos.dtype != torch.long:

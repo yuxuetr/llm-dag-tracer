@@ -5365,6 +5365,118 @@ def test_omni_image_requires_declared_children(field):
     verify.qwen_vl_forward(raw, height=112, width=112)
 
 
+@pytest.fixture
+def qwen_vl_preprocessor():
+  import hashlib
+
+  pytest.importorskip("torchvision")
+  path = Path(__file__).parent / "fixtures/upstream/qwen2-5-vl-72b/preprocessor_config.json"
+  raw = path.read_bytes()
+  assert (
+    hashlib.sha256(raw).hexdigest()
+    == "f2058c716eef96ccaed1cc1e2d0c08306b62586d535b28d9d08e691b2fab7ca0"
+  )
+  return json.loads(raw)
+
+
+def test_qwen_vl_batch_raw(qwen_vl_preprocessor):
+  import torch
+  from test_upstream import public_config
+
+  cfg = public_config("qwen2-5-vl-72b")
+  packed = verify.qwen_vl_batch(cfg)
+  state = torch.get_rng_state()
+  actual = verify.qwen_vl_batch(cfg, preprocessor=qwen_vl_preprocessor)
+  assert torch.equal(torch.get_rng_state(), state)
+  assert actual == packed
+
+
+def test_qwen_vl_batch_raw_marker_ids(qwen_vl_preprocessor):
+  from test_upstream import public_config
+
+  cfg = public_config("qwen2-5-vl-72b")
+  cfg["video_token_id"], cfg["image_token_id"] = cfg["image_token_id"], cfg["video_token_id"]
+  with pytest.raises(ValueError, match="Qwen2.5-VL.*input_ids"):
+    verify.qwen_vl_batch(cfg, preprocessor=qwen_vl_preprocessor)
+
+
+@pytest.mark.parametrize(
+  "field",
+  [
+    "merge_size",
+    "temporal_patch_size",
+    "patch_size",
+    "image_std",
+    "processor_class",
+    "image_processor_type",
+    "min_pixels",
+    "max_pixels",
+  ],
+)
+def test_qwen_vl_batch_raw_settings(qwen_vl_preprocessor, field):
+  from test_upstream import public_config
+
+  if field == "image_std":
+    qwen_vl_preprocessor[field][0] = 0
+  elif field in ("min_pixels", "max_pixels"):
+    del qwen_vl_preprocessor[field]
+  else:
+    qwen_vl_preprocessor[field] = 1
+  with pytest.raises(ValueError, match="Qwen2.5-VL preprocessor"):
+    verify.qwen_vl_batch(public_config("qwen2-5-vl-72b"), preprocessor=qwen_vl_preprocessor)
+
+
+@pytest.mark.parametrize(
+  "change,field",
+  [
+    ("images", "pixel_values"),
+    ("resize", "pixel_values"),
+    ("inplace", "pixel_values_videos"),
+    ("frames", "pixel_values_videos"),
+    ("repeat", "pixel_values_videos"),
+    ("missing", "video_grid_thw"),
+    ("grid", "image_grid_thw"),
+    ("time", "second_per_grid_ts"),
+    ("marker", "input_ids"),
+    ("padding", "attention_mask"),
+    ("modality", "mm_token_type_ids"),
+  ],
+)
+def test_qwen_vl_batch_raw_handoff(qwen_vl_preprocessor, monkeypatch, change, field):
+  from test_upstream import public_config
+  from transformers import Qwen2_5_VLProcessor
+
+  call = Qwen2_5_VLProcessor.__call__
+
+  def altered(*args, **kwargs):
+    if change == "inplace":
+      kwargs["videos"][0][0].zero_()
+      return call(*args, **kwargs)
+    batch = call(*args, **kwargs)
+    data = batch[field]
+    if change == "images":
+      data[:120] = data[:120].roll(60, 0)
+    elif change == "resize":
+      data[68, 47] += 0.01
+    elif change == "frames":
+      data[:24] = data[:24].view(24, 3, 2, 14, 14).flip(2).flatten(1)
+    elif change == "repeat":
+      data[48:72] = data[24:48]
+    elif change == "missing":
+      del batch[field]
+    elif change == "padding":
+      data[1, 23] = 1
+    elif change in ("marker", "modality"):
+      data[0, 1] = data[0, 35]
+    else:
+      batch[field] = data.flip(0)
+    return batch
+
+  monkeypatch.setattr(Qwen2_5_VLProcessor, "__call__", altered)
+  with pytest.raises(ValueError, match="Qwen2.5-VL.*" + field):
+    verify.qwen_vl_batch(public_config("qwen2-5-vl-72b"), preprocessor=qwen_vl_preprocessor)
+
+
 def test_qwen_vl_batched_media():
   from test_upstream import public_config
 

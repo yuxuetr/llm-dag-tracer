@@ -15440,3 +15440,56 @@ In [T556](#t556-results), clearing only the first hidden row replayed
 after rejection previously passed on both builds. The CPU control
 now checks the retained target history at each draft. All four
 original budget outcomes are unchanged.
+
+### T572 acceptance plan
+
+At T571 the [T553](#t553-results) control starts at empty packed
+tensors. With a seeded CPU input (572) the first video frame pair
+can be reversed inside its 24 packed rows. The old two-layer check
+still returns the same spans and logits shapes. On each build 28,136
+values then differ from the raw-frame reference by more than 1e-6.
+
+Allow the existing Qwen2.5-VL batch probe to take the pinned
+preprocessor settings. Use the three image and two video layouts
+from T553, including a 137 × 83 resize and an odd five-frame video.
+Call the installed processor with a small synthetic marker vocabulary.
+Check normalized CPU rows by slicing the source pixels independently.
+Verify token expansion, left padding, grids, modality labels and
+sampling times against the existing layout before transferring the
+actual outputs to the parent. Retain the packed-only path for users
+without TorchVision. Test equal-size swaps, last-frame padding,
+missing inputs and altered processor metadata in both builds.
+This does not test natural-language tokenization or learned values.
+
+### T572 results
+
+The preprocessor [fixture](../tests/fixtures/upstream/qwen2-5-vl-72b/preprocessor_config.json)
+came from the cached Qwen/Qwen2.5-VL-72B-Instruct revision
+`89c86200743eec961a297729e7990e8f2ddbc4c5` with SHA-256
+`f2058c716eef96ccaed1cc1e2d0c08306b62586d535b28d9d08e691b2fab7ca0`.
+The four vision marker IDs 151652, 151653, 151655 and 151656 come
+from the same revision's tokenizer_config.json, SHA-256
+`4abd3520120e266da84c0864fee064d1fb10806f02225911a47253dd38dc5f56`.
+A synthetic six-entry vocabulary handles padding, the four markers
+and one text token. It does not load the text vocabulary.
+
+Run `python -m pytest -q tests/test_verify.py tests/test_upstream.py tests/test_semantics.py -k 'qwen_vl or qwen2_5_vl or qwen2_5_omni or qwen2-5-vl or qwen2-5-omni'`.
+Both T566 environments with TorchVision 0.29.2 passed 77 tests.
+Ruff and Pyright passed. The optional raw control uses TorchVision
+and the installed image, video and parent processors. Both media
+types use the same pinned size bounds, with the video pixel cap
+enabled. The five inputs are decoded synthetic RGB arrays. The
+second image resizes to 140 × 84. The first video repeats its fifth
+frame and the second has four frames. At 4 and 2 fps the time steps
+are 0.5 and 1 second per pair.
+
+Both builds checked all 348,096 normalized scalar values across
+152 image and 144 video rows. The maximum absolute error in the
+CPU probe was 2.39e-7 against a tolerance of 1e-6. The actual grids,
+38 image and 36 video tokens, two spans of video time, positions
+20 and 12 and both cache sizes reproduced T553. The BF16 meta
+transfer ends numerical coverage. Missing grids, changed times,
+row exchanges, reversed frames and incorrect padding all failed.
+Two additional misses were fixed. Using the parent's own marker IDs
+as reference hid a swap. Mutating a video in place before processing
+also changed the reference until the processor received a copy.

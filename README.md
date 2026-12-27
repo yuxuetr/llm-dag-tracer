@@ -893,6 +893,13 @@ logits shapes and BF16 cache bytes through one decode step.
 The [placement checks](calibration/verification.md#t553-results) follow
 patch rows and both rotary tables through window gathers, then check
 the merged rows and text positions at the first decoder layer.
+With TorchVision installed, pass the parsed [72B preprocessor
+settings](tests/fixtures/upstream/qwen2-5-vl-72b/preprocessor_config.json)
+as `preprocessor=` to the same call. The [raw controls](calibration/verification.md#t572-results)
+start with three synthetic RGB images and two videos on CPU. They check
+the resized and normalized patch rows, repeated frames, expanded marker
+IDs, modality labels, padding and timing before the BF16 meta forward.
+The six-token control vocabulary only exercises marker placement.
 The two values in `seconds_per_grid=(0.5, 1.0)` specify seconds per temporal
 group for each video. With `(1.25, 0.5)` on the pinned 72B config, Transformers
 5.26.0 puts text inside the video's time range. The probe reports the first

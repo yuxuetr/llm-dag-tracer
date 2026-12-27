@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P344–P351](#p344--replay-recurrent-mutations) — **7/8 tasks complete** (T595–T602).
+[P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
 See the [design and acceptance checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification).
 
 [P337–P343](#p337--replay-residual-mutations) — **7/7 tasks complete** (T588–T594).
@@ -3188,9 +3188,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P351 — Qualify recurrent verification
 
-**Progress** — **0/1 engine tasks complete** (T602). **P0**
+**Progress** — **1/1 engine tasks complete** (T602). **P0**
 
-- [ ] **T602** *(TODO)* T601. Recheck the offline edits and fresh public outcomes on both installations against T594.
+- [x] **T602** *(DONE)* T601. Recheck the offline edits and fresh public outcomes on both installations against T594. — Both builds rejected all 251 edits and preserved 69/75 strict passes. Each passed 1,451 tests. [T602](calibration/verification.md#t602-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

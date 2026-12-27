@@ -244,3 +244,100 @@ def test_ambiguous_cutoff_is_unavailable(monkeypatch, cutoff):
   with pytest.raises(ValueError, match=f"ambiguous {cutoff}") as info:
     a.check_decoder("moe", 7)
   assert not isinstance(info.value, NumericalConflict)
+
+
+@pytest.mark.parametrize("case", ["llama", "qwen3_window", "mla_direct", "mla_rank_pairs", "moe"])
+def test_export_vs_reference(case):
+  from attention_numerics import check_export
+
+  errors = check_export(case, 7)
+  key, value = ("key", "value") if case in ("llama", "qwen3_window") else ("kv_latent", "k_rope")
+  assert set(errors) == {"prefill.logits", "decode.1.logits", "decode.2.logits"} | {
+    f"decode.{i}.present_{name}_{layer}"
+    for i in (1, 2)
+    for name in (key, value)
+    for layer in (0, 1)
+  }
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("positions", "decode.1.present_key_0"),
+    ("mask", "decode.1.present_key_1"),
+    ("state", "decode.2.present_kv_latent_0"),
+    ("missing", "decode.1.outputs"),
+  ],
+)
+def test_export_rejects_wrong_inputs_and_outputs(monkeypatch, fault, field):
+  from attention_numerics import check_export
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper
+
+  forward = DecodeWrapper.forward
+
+  def corrupt(self, ids, mask, positions, *state):
+    if fault == "positions":
+      positions = torch.full_like(positions, self.cache_len)
+    if fault == "mask":
+      mask = torch.ones_like(mask)
+    outputs = forward(self, ids, mask, positions, *state)
+    if fault == "state" and self.cache_len == 8:
+      return outputs[0], outputs[1].flip(0), *outputs[2:]
+    if fault == "missing":
+      return outputs[:-1]
+    return outputs
+
+  monkeypatch.setattr(DecodeWrapper, "forward", corrupt)
+  with pytest.raises(NumericalConflict, match=field):
+    check_export("mla_rank_pairs" if fault == "state" else "qwen3_window", 7)
+
+
+def test_export_examples_differ_from_live_mask_and_positions(monkeypatch):
+  import recurrent_numerics as shared
+  from attention_numerics import check_export
+
+  export = shared._export_program
+
+  def inspect(prepared):
+    example = dict(zip(prepared.input_names, prepared.example_inputs, strict=True))
+    assert (example["attention_mask"] == 1).all()
+    if "position_ids" in example:
+      assert not example["position_ids"].any()
+    return export(prepared)
+
+  monkeypatch.setattr(shared, "_export_program", inspect)
+  check_export("qwen3_window", 7)
+
+
+def test_attention_profile_denominators():
+  from attention_numerics import profiles
+
+  cases = list(profiles())
+  assert len(cases) == len(set(cases)) == 38
+  assert sum(1 for _, _, export in cases if export) == 9
+
+
+def test_attention_report_preserves_unavailable_and_conflicting_cases(monkeypatch):
+  import attention_numerics as a
+
+  monkeypatch.setattr(
+    a, "profiles", lambda: [("llama", 1, False), ("llama", 6, False), ("llama", 7, True)]
+  )
+
+  def unavailable(*args):
+    raise RuntimeError("operator unavailable")
+
+  def disagree(case, prefix):
+    if prefix == 1:
+      return {"prefill.logits": 0.0}
+    raise NumericalConflict("decode.2.key_0: mismatch")
+
+  monkeypatch.setattr(a, "check_export", unavailable)
+  monkeypatch.setattr(a, "check_decoder", disagree)
+  report = a.audit()
+  assert report["scope"] == "synthetic_cpu"
+  assert len(report["fixture_config_sha256"]["llama"]) == 64
+  assert report["counts"] == {"verified": 1, "conflict": 1, "unknown": 1}
+  assert "decode.2.key_0" in report["profiles"][1]["reason"]
+  assert "operator unavailable" in report["profiles"][2]["reason"]

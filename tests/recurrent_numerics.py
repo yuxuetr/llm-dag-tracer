@@ -354,14 +354,16 @@ def replay_program(prepared, inputs: dict[str, Tensor], stage: str, vocab: int):
       raise NumericalConflict(f"{stage}.{name}: input shape or dtype mismatch")
   args = tuple(inputs[name] for name in prepared.input_names)
   # Use distinct example values so a constant captured at export cannot pass replay.
-  prepared.example_inputs = tuple(
-    torch.zeros_like(t)
-    if name.startswith("past_")
-    else (t + 1) % vocab
-    if name == "input_ids"
-    else t.clone()
-    for name, t in zip(prepared.input_names, args, strict=True)
-  )
+  examples = []
+  for name in prepared.input_names:
+    t = inputs[name]
+    if name == "input_ids":
+      examples.append((t + 1) % vocab)
+    elif name == "attention_mask":
+      examples.append(torch.ones_like(t))
+    else:
+      examples.append(torch.zeros_like(t))
+  prepared.example_inputs = tuple(examples)
   before = [t.clone() for t in args]
   program, strategy, _ = _export_program(prepared)
   if strategy != "export_non_strict":

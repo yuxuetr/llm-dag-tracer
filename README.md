@@ -1053,6 +1053,24 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 
 ## Calibration, Sweep & Examples
 
+### Offline attention and routing checks
+
+Run the [synthetic decoder checks](calibration/verification.md#t613-results)
+from the repository root with the development dependencies installed.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/attention_numerics.py > attention.json
+```
+
+The JSON reports 29 eager attention profiles and nine exported
+SDPA profiles for tiny Llama, Qwen3 and DeepSeek-V3 decoders.
+Each FP32 run checks a prefill and two decode steps against fresh
+FP64 calculations. The eager checks include attention probabilities,
+window eviction, latent KV expansion and grouped expert selection.
+The exported checks cover vocabulary logits and named cache outputs.
+All 38 profiles passed on the two tested builds. The command exits 1
+on a conflict or unknown. No trained checkpoint is loaded or scored.
+
 ### Offline recurrent numerical checks
 
 Run the [synthetic CPU checks](calibration/verification.md#t608-results)

@@ -1,13 +1,19 @@
 """Offline FP64 full-prefix references for tiny synthetic causal decoders."""
 
+import hashlib
+import json
+from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
 
 import torch
-from recurrent_numerics import NumericalConflict, compare, project, rms
+import transformers
+from recurrent_numerics import NumericalConflict, compare, project, replay_program, rms
 from torch import Tensor
 from torch.nn import functional as F
-from transformers import AutoConfig, AutoModelForCausalLM
+from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
+
+from llm_dag_tracer.meta_loader import prepare_meta_model
 
 
 def config(case: str):
@@ -300,3 +306,136 @@ def check_decoder(case: str, prefix: int) -> dict[str, float]:
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end])
   return errors
+
+
+@torch.no_grad()
+def check_export(case: str, prefix: int) -> dict[str, float]:
+  """Run the prepared SDPA model with seed parameters and independent starting history."""
+  model, ids = fixture(case, prefix)
+  weights = deepcopy(model).double()
+  mask, _ = layout(case, ids)
+  # Prefill has no position input. Decode must use the supplied positions even
+  # when they differ from the absolute cache length or the other batch row.
+  positions = torch.arange(ids.size(1)).repeat(ids.size(0), 1)
+  positions[:, prefix:] += torch.tensor([[1], [4]])
+  errors = {}
+  history = {}
+  for step in range(3):
+    end = prefix + step
+    start = end - 1 if step else 0
+    stage = f"decode.{step}" if step else "prefill"
+    expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
+    states = {
+      k: v for k, v in expected.items() if k.startswith(("key_", "value_", "kv_latent_", "k_rope_"))
+    }
+    prepared = prepare_meta_model(
+      config(case),
+      mode="decode" if step else "prefill",
+      batch_size=ids.size(0),
+      seq_len=prefix,
+      cache_len=end - 1,
+      fold_layers=False,
+      dtype_override="float32",
+    )
+    # Preserve the selected model class and export backends, including batched MoE.
+    live = prepared.wrapper.get_submodule("m")
+    if not isinstance(live, PreTrainedModel) or type(live) is not type(model):
+      raise NumericalConflict(f"{stage}: wrong decoder class")
+    if live.config._attn_implementation != "sdpa":
+      raise ValueError(f"{stage}: unavailable SDPA decoder")
+    if case in ("moe", "moe_raw") and live.config._experts_implementation != "batched_mm":
+      raise ValueError(f"{stage}: unavailable batched experts")
+    live.load_state_dict(deepcopy(model.state_dict()), assign=True)
+    for name, buffer in live.named_buffers():
+      if buffer.is_meta:
+        owner, _, attr = name.rpartition(".")
+        live.get_submodule(owner).register_buffer(
+          attr, model.get_buffer(name).clone(), persistent=False
+        )
+
+    inputs = {"input_ids": ids[:, start:end], "attention_mask": mask[:, :end]}
+    targets = {}
+    if step:
+      inputs["position_ids"] = positions[:, start:end]
+      inputs.update({f"past_{k}": v for k, v in history.items()})
+      targets.update({f"present_{k}": v for k, v in states.items()})
+    targets["logits"] = expected["logits"]
+    outputs = replay_program(prepared, inputs, stage, model.config.vocab_size)
+    values = outputs if isinstance(outputs, tuple) else (outputs,)
+    if (
+      len(values) != len(targets)
+      or len(prepared.output_names) != len(values)
+      or set(prepared.output_names) != set(targets)
+    ):
+      raise NumericalConflict(f"{stage}.outputs: unexpected names or count")
+    results = dict(zip(prepared.output_names, values, strict=True))
+    for name, target in targets.items():
+      field = f"{stage}.{name}"
+      errors[field] = compare_tokens(field, results[name], target, mask[:, :end])
+    # The prefill wrapper only returns logits. Decode two consumes decode one's actual outputs.
+    history = {k: results[f"present_{k}"] if step else v.float() for k, v in states.items()}
+  return errors
+
+
+def profiles():
+  for case in (
+    "llama",
+    "qwen3",
+    "qwen3_window",
+    "mla_direct",
+    "mla_direct_pairs",
+    "mla_rank",
+    "mla_rank_pairs",
+    "moe",
+    "moe_raw",
+  ):
+    if case == "qwen3_window":
+      lengths = (3, 4, 5, 9, 17)
+    elif case in ("llama", "qwen3"):
+      lengths = (1, 6, 17)
+    else:
+      lengths = (1, 7, 17)
+    for prefix in lengths:
+      yield case, prefix, False
+    yield case, 7, True
+
+
+def audit() -> dict:
+  rows = []
+  digests = {}
+  for case, prefix, export in profiles():
+    row = {
+      "case": case,
+      "prefix": prefix,
+      "batch": 2,
+      "requested_decode_steps": 2,
+      "seed": 609,
+      "comparison": "export_sdpa_fp32_vs_fp64" if export else "eager_attention_fp32_vs_fp64",
+    }
+    try:
+      if case not in digests:
+        raw = config(case).to_json_string(use_diff=False)
+        digests[case] = hashlib.sha256(raw.encode()).hexdigest()
+      check = check_export if export else check_decoder
+      errors = check(case, prefix)
+    except NumericalConflict as exc:
+      row.update(status="conflict", reason=str(exc))
+    except (ValueError, RuntimeError) as exc:
+      row.update(status="unknown", reason=f"{type(exc).__name__}: {exc}")
+    else:
+      row.update(status="verified", max_absolute_errors=errors)
+    rows.append(row)
+  return {
+    "scope": "synthetic_cpu",
+    "torch": torch.__version__,
+    "transformers": transformers.__version__,
+    "fixture_config_sha256": digests,
+    "profiles": rows,
+    "counts": dict(Counter(row["status"] for row in rows)),
+  }
+
+
+if __name__ == "__main__":
+  report = audit()
+  print(json.dumps(report, sort_keys=True, allow_nan=False, indent=2))
+  raise SystemExit(int(report["counts"].get("verified", 0) != len(report["profiles"])))

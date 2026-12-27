@@ -17077,3 +17077,59 @@ choice bias, using corrected weights, dropping scale, and zeroing
 each branch or the sum. Joint reversal of weights and IDs passed.
 Group or expert gaps of 1e-6 or less at the selection boundary
 are inconclusive. Ties at both cutoffs were tested.
+
+### T613 results
+
+Both runs used CPython 3.12.9 and PyTorch 2.15.0 on CPU. The locked
+Transformers version was 5.26.0. The 5.28.0.dev0 source checkout at
+`/Users/hal/build/google-ai/transformers` was
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Run from the repository
+root once per activated environment, keeping separate output files.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+python tests/attention_numerics.py > attention.json
+python tests/check_warnings.py -q -rs tests/test_attention_numerics.py \
+  tests/test_recurrent_numerics.py tests/test_semantics.py \
+  tests/test_generative_cohort.py tests/test_checkpoint_cohort.py tests/test_upstream.py
+python tests/recurrent_numerics.py > recurrent.json
+```
+
+Each report command exits 1 for any conflict or unavailable computation.
+The attention reports exited 0 and matched on all 38 profile records.
+The nine full configuration digests differed between installations.
+Comparing the serialized fields found only the Transformers version changed.
+
+| FP32 vs independent FP64 per build | Profiles passed | Tensor comparisons | Largest absolute error |
+| --- | ---: | ---: | ---: |
+| Eager attention and live caches | 29/29 | 933 | 1.193e-6 or less |
+| Static exported SDPA programs | 9/9 | 99 | 4.013e-7 or less |
+
+All fixtures use seed 609, two rows and two layers. Each stage
+recomputes the prefix independently. Floating point agreement requires
+absolute error at most 2e-6 plus 2e-5 times the absolute reference
+value per element. The largest logit difference was below 1.742e-7.
+The largest eager difference was the second decode's first-layer
+Qwen3 sliding key with a 17-token prefill. For export it was the
+second decode's second-layer DeepSeek-V3 latent with low-rank
+queries and interleaved rotary input.
+
+The export check binds copied CPU parameters and nonpersistent rotary
+buffers to the prepared model without replacing its backend. It uses
+unfolded SDPA layers and batched matrix products for routed experts.
+The seven-token prefill takes the default physical positions and returns
+only logits. The first decode takes FP64 reference history rounded to
+FP32. The second takes the actual first decode outputs. Positions jump
+by different offsets per row. Export examples use different IDs, all
+ones for masks and zeros for positions and caches. The live sliding
+fixture includes padding. The controls caught constant positions,
+ignored padding, swapped second-step latent rows and a missing output.
+Only non-strict PyTorch exports were accepted. This does not execute
+serialized GraphIR or establish trained checkpoint accuracy.
+
+Both recurrent reports exited 1 and reproduced T608 exactly, including
+the two RWKV batch conflicts. All 62 attention tests, 68 recurrent tests
+and 646 related tests passed without warnings per build. Ruff checked
+and verified formatting for 86 files. Pyright passed on `src tests`
+in both environments. No production or protocol changes were made.
+The full optional sweep, release batches and Rust tests were not rerun.

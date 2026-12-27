@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P358–P362](#p358--verify-grouped-attention-numerics) — **0/5 tasks complete** (T609–T613).
+[P358–P362](#p358--verify-grouped-attention-numerics) — **1/5 tasks complete** (T609–T613).
 See the [design and acceptance checks](calibration/verification.md#p358p362-attention-numerical-verification).
 
 [P352–P357](#p352--verify-selective-scan-numerics) — **6/6 tasks complete** (T603–T608).
@@ -3237,9 +3237,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P358 — Verify grouped attention numerics
 
-**Progress** — **0/1 engine tasks complete** (T609). **P1**
+**Progress** — **1/1 engine tasks complete** (T609). **P1**
 
-- [ ] **T609** *(TODO)* T608. Reconstruct Llama and Qwen3 probabilities, KV and logits in FP64 and detect a shared scaling error.
+- [x] **T609** *(DONE)* T608. Reconstruct Llama and Qwen3 probabilities, KV and logits in FP64 and detect a shared scaling error. — Both builds passed nine tests and detected both shared scale and head mapping errors. [T609](calibration/verification.md#t609-results).
 
 ## P359 — Verify masked attention numerics
 

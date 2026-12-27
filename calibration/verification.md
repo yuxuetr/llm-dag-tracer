@@ -13956,3 +13956,55 @@ stored copies.
 its architecture and storage checks establish the predictor. Both
 preserve physical storage totals. No additional execution or generated
 tokens are inferred from the headers.
+
+### T535 design
+
+At `abf4786`, the standalone operator census checks that both packed
+matrix products use a common index reshape. Across the T513 captures
+it accepts 270 edits on each installation. For each of 45 pairs,
+redirect the reshape to values, remove the source, change the top-k
+axis or k, alter its repeat count or substitute another layer's gate.
+Full model routing checks are separate and do not run in this census.
+
+Require index port 1 of the local top-k on the expert axis with
+consistent repeats, dtype and dimensions. For each independent bank
+and T tokens, bound distinct visits by k and min(T × k, n). Count
+the same expert index in different layers separately. Use the verified
+matrices to bound the routed parameter union. Test repeated, overlapping
+and disjoint selections on actual CPU gates and a one-token path.
+Keep both bounds separate from observations, BMM FLOPs and conditional
+Softplus and scatter work. Compare all paths with T513.
+
+The first full census also failed the 32-report input check in both
+installations. The Qwen3 Omni Thinker probe from T524 shares the
+speech export list, but does not supply a Whisper encoder/decoder
+pair. Move that pin to the joint inputs, preserve all its independent
+checks and require the exact speech pair set. Keep the original
+reference denominator.
+
+### T535 results
+
+Both builds first failed the five expert tests and the cohort
+membership check. Following the fix, 241 operator, cohort and joint
+input cases passed on each, including both Qwen3 Omni primary checks.
+Ruff and both full Pyright checks passed. All 270 top-k edits now
+fail. In the two-layer CPU Qwen3 MoE control, four tokens and top two
+produced 16 assignments and 49,152 matrix FLOPs. The observed union
+ranged from four to eight layer-specific experts with 1,536 elements
+each. The one-token control has equal bounds but no observed IDs.
+
+Replayed [the census](../tests/operator_gaps.py) on the 101 T513
+reports in each installation. All 179 paths and both conditional
+categories matched T513 exactly after removing only the new bounds.
+Compared each of the 36 public rows to the full model inventory.
+Qwen4 adds one separate reference prefill. The sums below are across
+paths, not a single model's memory requirement.
+
+| Mode | Paths with expert products | Assignments | Distinct layer-specific experts | Routed parameter union |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill | 19 | 48,032 | 6,004–46,560 | 169,645,965,312–1,175,571,136,512 |
+| Decode | 18 | 5,684 | 5,684–5,684 | 168,639,332,352–168,639,332,352 |
+
+The 327 Softplus and five conditional scatter sites retain the
+[T512 limits](#t512-results). No conditional counts or additional
+matrix work were added to recorded FLOPs.

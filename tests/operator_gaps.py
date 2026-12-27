@@ -191,9 +191,10 @@ def _expert_bmm(graph: GraphIR, nodes: list[OpNode], path: str) -> dict | None:
   n, k, h = graph.model.num_experts, graph.model.num_experts_per_tok, graph.model.hidden_size
   if not groups or not bank or not n or not k or not 0 < k <= n or not h or h < 1:
     raise ValueError(f"incomplete expert inventory at {path}")
-  selected = graph.trace.batch_size * graph.trace.seq_len * k
+  tokens = graph.trace.batch_size * graph.trace.seq_len
+  selected = tokens * k
   by_id = {node.id: node for node in nodes}
-  assignments = flops = 0
+  layers = flops = 0
   for namespace, pair in groups.items():
     if len(pair) != 2 or not pair[1].inputs or len(pair[1].inputs[0].shape) != 3:
       raise ValueError(f"incomplete expert pair at {path}/{namespace}")
@@ -238,10 +239,38 @@ def _expert_bmm(graph: GraphIR, nodes: list[OpNode], path: str) -> dict | None:
         raise ValueError(f"invalid expert product at {path}/{mm.id}")
       ids = source
       flops += repeat * mm.flops
-    assignments += repeat * selected
+    # Only the index output of top-k guarantees k different experts per token.
+    gate = by_id.get(ids.inputs[0].source_node_id or "") if ids and len(ids.inputs) == 1 else None
+    owner = namespace.removesuffix("/experts")
+    if (
+      ids is None
+      or gate is None
+      or gate.op != "aten.topk.default"
+      or gate.namespace not in (owner + "/gate", owner + "/router")
+      or gate.repeat_count != repeat
+      or ids.repeat_count != repeat
+      or ids.inputs[0].source_output_index != 1
+      or ids.inputs[0].shape != [tokens, k]
+      or ids.inputs[0].dtype != "int64"
+      or gate.attrs.get("arg_1") != str(k)
+      or gate.attrs.get("arg_2", "-1") not in ("-1", "1")
+      or [t.shape for t in gate.inputs] != [[tokens, n]]
+      or [t.shape for t in gate.outputs] != [[tokens, k], [tokens, k]]
+      or gate.outputs[1].dtype != "int64"
+    ):
+      raise ValueError(f"invalid expert selection at {path}/{namespace}")
+    layers += repeat
   if flops * n != 2 * selected * bank:
     raise ValueError(f"expert bank disagrees with matrix work at {path}")
-  return {"expanded_assignments": assignments, "expanded_flops": flops, "distinct_experts": None}
+  # IDs are local to each bank. Reuse changes the parameter union, never the BMM count.
+  visits = (k, min(n, selected))
+  return {
+    "expanded_assignments": layers * selected,
+    "expanded_flops": flops,
+    "distinct_experts": None,
+    "distinct_expert_bounds": [layers * count for count in visits],
+    "routed_parameter_bounds": [bank // n * count for count in visits],
+  }
 
 
 def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:

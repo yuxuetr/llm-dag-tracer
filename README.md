@@ -484,8 +484,14 @@ The [offline census](tests/operator_gaps.py) reconciles both GraphIR
 FLOP counters for each path. Its `recorded_expert_bmm` rows are a
 subset of `recorded_flops`. Each token contributes top-k assignments
 per routed layer, including repeated visits. The number of distinct
-experts visited stays unknown without selections. Softplus bounds and
-mask-dependent scatters remain separate in `conditional`.
+experts visited stays unknown without selections.
+[`distinct_expert_bounds`](calibration/verification.md#t535-results)
+counts each expert once per layer, and `routed_parameter_bounds`
+bounds the corresponding parameter union. For T tokens choosing k
+different experts out of n per token, one layer visits between k and
+min(T × k, n) experts. A repeated selection still incurs the same
+matrix work. Softplus bounds and mask-dependent scatters remain
+separate in `conditional`.
 
 ### Audit fused attention
 

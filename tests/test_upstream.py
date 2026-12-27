@@ -171,11 +171,6 @@ T5_VARIANTS = {
 
 # The Qwen2-Audio fixture strips a trailing space after the architectures array.
 SPEECH_CONFIGS = {
-  "qwen3-omni-30b-a3b-instruct": (
-    "Qwen/Qwen3-Omni-30B-A3B-Instruct",
-    "26291f793822fb6be9555850f06dfe95f2d7e695",
-    "eab5093d47807aaf894119506b238b2b1cee70d08456e894fee9a012d88f2e0d",
-  ),
   "whisper-large-v3": (
     "openai/whisper-large-v3",
     "06f233fe06e710322aca913c1bc4249a0d71fce1",
@@ -231,6 +226,11 @@ REFERENCES = [
 
 # These parents run with joint modality inputs, outside the single-component export cohort.
 JOINT_CONFIGS = {
+  "qwen3-omni-30b-a3b-instruct": (
+    "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+    "26291f793822fb6be9555850f06dfe95f2d7e695",
+    "eab5093d47807aaf894119506b238b2b1cee70d08456e894fee9a012d88f2e0d",
+  ),
   "qwen3.5-2b": (
     "Qwen/Qwen3.5-2B",
     "15852e8c16360a2fea060d615a32b45270f8a8fc",
@@ -2084,7 +2084,9 @@ def test_omni_static_towers_reject_decode(component):
     prepare_meta_model(public_config("qwen2-5-omni-7b"), component=component, mode="decode")
 
 
-@pytest.mark.parametrize("name", [*JOINT_CONFIGS, "qwen4-35b-a3b", "qwen2-5-omni-7b"])
+@pytest.mark.parametrize(
+  "name", ["qwen3.5-2b", "qwen3.5-35b-a3b", "qwen4-35b-a3b", "qwen2-5-omni-7b"]
+)
 def test_multimodal_qwen_outputs_and_decode_state(name):
   from llm_dag_tracer import trace_model
   from llm_dag_tracer.meta_loader import prepare_meta_model

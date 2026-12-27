@@ -5,12 +5,15 @@ import json
 
 import pytest
 from generative_cohort import batch, check_cache_step, load_pins
-from test_upstream import SOURCES, SPEECH_CONFIGS, T5_VARIANTS
+from test_upstream import JOINT_CONFIGS, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
 
 def test_locked_batch_excludes_previous_snapshots():
   pins = load_pins()
   previous = SOURCES | T5_VARIANTS | SPEECH_CONFIGS
+  assert set(SPEECH_CONFIGS) == {"whisper-large-v3", "qwen2-audio-7b"}
+  assert len(previous) == 32
+  previous.update(JOINT_CONFIGS)
   assert len(pins) == 20
   assert {p["repo"] for p in pins}.isdisjoint({r for r, _, _ in previous.values()})
   assert len({p["sha256"] for p in pins}) == len(pins)
@@ -21,7 +24,7 @@ def test_locked_batch_excludes_previous_snapshots():
 
 
 def test_expansion_adds_56_distinct_public_causal_configs():
-  previous = list((SOURCES | T5_VARIANTS | SPEECH_CONFIGS).values())
+  previous = list((SOURCES | T5_VARIANTS | SPEECH_CONFIGS | JOINT_CONFIGS).values())
   previous.extend((p["repo"], p["revision"], p["sha256"]) for p in load_pins())
   extra = load_pins(expansion=True)
   assert len(extra) == 56
@@ -280,6 +283,8 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
       "expanded_assignments": 12,
       "expanded_flops": 12 * 2 * expert,
       "distinct_experts": None,
+      "distinct_expert_bounds": [6, 12],
+      "routed_parameter_bounds": [6 * expert, 12 * expert],
     }
   }
   products = [
@@ -302,7 +307,19 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
     audit([("tiny", graph)])
   for node in indices:
     node.inputs[1].source_node_id = original
+  ids = next(n for n in graph.nodes if n.id == original)
+  top = next(n for n in graph.nodes if n.id == ids.inputs[0].source_node_id)
+  assert ids.repeat_count is not None and top.repeat_count is not None
   for obj, attr, value in (
+    (ids.inputs[0], "source_output_index", 0),
+    (ids.inputs[0], "source_node_id", None),
+    (ids, "repeat_count", ids.repeat_count + 1),
+    (top, "attrs", dict(top.attrs, arg_1="3")),
+    (top, "attrs", dict(top.attrs, arg_2="0")),
+    (top, "namespace", "other/gate"),
+    (top, "repeat_count", top.repeat_count + 1),
+    (top.outputs[1], "dtype", "float32"),
+    (top.inputs[0], "shape", [2, 5]),
     (up.inputs[0], "source_output_index", 1),
     (down.inputs[0], "source_node_id", up.inputs[0].source_node_id),
     (down.outputs[0], "shape", [4, 1, 128]),
@@ -333,6 +350,7 @@ def test_expert_activity_separates_token_and_batch(tied, fold):
 def test_expert_activity_binds_packed_axes_and_real_gate_selections():
   import torch
   from generative_cohort import expert_activity
+  from operator_gaps import audit
   from transformers import AutoModelForCausalLM, Qwen3MoeConfig
 
   from llm_dag_tracer import trace_model
@@ -355,21 +373,30 @@ def test_expert_activity_binds_packed_axes_and_real_gate_selections():
   full = sum(p.numel() for p in model.parameters())
   active = full - 2 * (4 - 2) * expert
   assert expert_activity(model, graph)["batch_incl_embedding"] is None
+  work = audit([("tiny", graph)])["recorded_expert_bmm"]["tiny/text/prefill"]
+  assert work["expanded_assignments"] == 16
+  assert work["expanded_flops"] == 2 * 16 * expert
+  assert work["distinct_expert_bounds"] == [4, 8]
+  assert work["routed_parameter_bounds"] == [4 * expert, 8 * expert]
+  single = trace_model(cfg, seq_len=1, mode="decode", cache_len=3, enrich=False)
+  step = audit([("tiny", single)])["recorded_expert_bmm"]["tiny/text/decode"]
+  assert step["distinct_expert_bounds"] == [4, 4] and step["distinct_experts"] is None
   x = torch.tensor([3.0, 2.0, 1.0, -1.0])
   with torch.no_grad():
     for gate in (a.gate, b.gate):
       gate.weight.copy_(torch.eye(4, 32))
-    for shift, visited in ((0, 2), (1, 3), (2, 4)):
-      # Each gate sees four tokens. Only the second gate can change its second pair.
+    for shifts in ((0, 0), (0, 1), (0, 2), (1, 1), (2, 2)):
+      # Both gates see repeated, partially overlapping or disjoint pairs.
       ids = {}
-      for i, last in enumerate((x, x.roll(shift))):
+      for i, layer in enumerate((a, b)):
+        last = x.roll(shifts[i])
         inputs = torch.stack([x, x, last, last]).view(2, 2, 4)
-        _, _, indices = (a, b)[i].gate(torch.nn.functional.pad(inputs, (0, 28)))
+        _, _, indices = layer.gate(torch.nn.functional.pad(inputs, (0, 28)))
         ids[i] = indices.tolist()
       counts = expert_activity(model, graph, ids)
-      assert [row["visited"] for row in counts["layers"]] == [2, visited]
+      assert [row["visited"] for row in counts["layers"]] == [2 + shift for shift in shifts]
       assert counts["active_incl_embedding"] == active
-      assert counts["batch_incl_embedding"] == active + (visited - 2) * expert
+      assert counts["batch_incl_embedding"] == active + sum(shifts) * expert
 
   # Each edit preserves the aggregate active or total parameter count.
   a.gate.top_k, b.gate.top_k = 1, 3

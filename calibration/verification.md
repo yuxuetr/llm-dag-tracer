@@ -16652,3 +16652,24 @@ checks alone cannot distinguish these changes.
    clean unit-coefficient controls. No protocol, dependency or
    downstream edits. This verifies the sampled graph structure.
    Numerical equivalence on trained weights remains unknown.
+
+### T595 results
+
+Use the [T594](#t594-results) environments and captures.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/recurrent_mutations.py "$BIN" "$ROOT" "$EXPANSION_CACHE"
+```
+
+Both runs returned 1. All 69 original pairs passed. For each of
+12 target pairs sample the first eight floating binary additions
+or subtractions per mode, relative module scope, operation and
+second operand role (20 for RWKV). This retains 250 of the 618
+original probes. The 368 excluded controls were outside these
+recurrent scopes. The two installations each rejected 40 selective
+prefill and 17 RWKV controls. Both missed 15 selective, 28 grouped,
+15 DeltaNet, 32 Zamba and 103 RWKV edits. Substituting the previous
+denominator in the numerator of the second RWKV read also passed.
+All 251 native reports and activation port counts stayed unchanged.
+The isolated mutation test passed in both builds after adding
+the missing replay. Ruff and Pyright passed.

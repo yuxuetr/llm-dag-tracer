@@ -21,6 +21,33 @@ def dense():
   return extract_graph(cfg, seq_len=8, fold_layers=False, enrich=False)
 
 
+def test_recurrent_sample_preserves_evidence():
+  from generative_cohort import activation_ports
+  from recurrent_mutations import mutations, sites
+  from transformers import RwkvConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = RwkvConfig(hidden_size=32, num_hidden_layers=2, intermediate_size=64, vocab_size=64)
+  graph = trace_model(cfg, seq_len=3, enrich=False)
+  original = graph.model_dump_json()
+  sample = list(sites(graph))
+  assert sample and all(n.namespace.endswith("/attention") and not n.attrs for n in sample)
+  assert len({n.id for n in sample}) == len(sample)
+  edits = mutations(graph)
+  changed, kind, _ = next(edits)
+  assert kind == "history"
+  for expected, (altered, kind, site) in zip(sample, edits, strict=True):
+    assert kind == "rwkv" and site == expected.id
+    assert [n.id for n in altered.nodes if n.attrs.get("alpha") == "0"] == [site]
+  assert activation_ports(changed) == activation_ports(graph)
+  assert changed.summary == graph.summary
+  (edit,) = [n for n, old in zip(changed.nodes, graph.nodes, strict=True) if n != old]
+  assert edit.op == "aten.mul.Tensor"
+  assert parent(changed, parent(changed, edit, 1), 1).op == "aten.exp.default"
+  assert graph.model_dump_json() == original
+
+
 def test_residual_controls_change_only_the_target(dense):
   from generative_cohort import activation_ports
   from residual_mutations import mutations

@@ -2328,6 +2328,74 @@ def test_zamba_state_paths():
   assert check_paths(graph)[key] == "unsupported"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("rescale", [0, 2, 6])
+def test_rwkv_residuals(mode, rescale):
+  import torch
+  from test_semantics import find, parent, rewire
+  from transformers import AutoModelForCausalLM, RwkvConfig
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = RwkvConfig(
+    hidden_size=32, num_hidden_layers=4, vocab_size=64, intermediate_size=64, rescale_every=rescale
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=3, cache_len=5, enrich=False)
+  expected = "rwkv_state" if mode == "decode" else None
+  assert verify.recurrent_geometry(model, graph) == expected
+  error = f"{mode} RWKV residual"
+  both = [n for n in graph.nodes if n.namespace == "rwkv/blocks.1" and n.op == "aten.add.Tensor"]
+  assert len(both) == 2
+  for add in both:
+    add.attrs["alpha"] = "0"
+    with pytest.raises(ValueError, match=error + ".*blocks.1"):
+      verify.recurrent_geometry(model, graph)
+    add.attrs.clear()
+    for port in (0, 1):
+      original = parent(graph, add, port)
+      rewire(graph, add, port, find(graph, "0.pre_ln.weight"))
+      with pytest.raises(ValueError, match=error):
+        verify.recurrent_geometry(model, graph)
+      rewire(graph, add, port, original)
+  edge = next(e for e in graph.edges if e.dst_node == both[0].id)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match=error):
+    verify.recurrent_geometry(model, graph)
+  graph.edges.append(edge)
+  if mode == "prefill":
+    write = next(
+      n
+      for n in graph.nodes
+      if n.namespace == "rwkv/blocks.1/attention" and n.op == "aten.copy_.default"
+    )
+    position = parent(graph, write)
+    position.attrs["arg_2"] = "1"
+    with pytest.raises(ValueError, match=error):
+      verify.recurrent_geometry(model, graph)
+    position.attrs["arg_2"] = "0"
+    ratio = parent(graph, parent(graph, write, 1))
+    numerator, denominator = parent(graph, ratio), parent(graph, ratio, 1)
+    rewire(graph, ratio, 0, denominator)
+    with pytest.raises(ValueError, match=error):
+      verify.recurrent_geometry(model, graph)
+    rewire(graph, ratio, 0, numerator)
+  if rescale == 2:
+    for node in (
+      find(graph, "2.attention.output.weight"),
+      find(graph, "2.feed_forward.value.weight"),
+      parent(graph, find(graph, "2.ln1.weight")),
+    ):
+      assert node.attrs["arg_1"] == "2"
+      node.attrs["arg_1"] = "1"
+      with pytest.raises(ValueError, match=error):
+        verify.recurrent_geometry(model, graph)
+      node.attrs["arg_1"] = "2"
+  graph.nodes.reverse()
+  assert verify.recurrent_geometry(model, graph) == expected
+
+
 @pytest.mark.parametrize("rescale", [0, 2])
 def test_rwkv_state_paths(rescale):
   import torch

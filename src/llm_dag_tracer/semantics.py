@@ -1847,6 +1847,102 @@ class _Paths:
     except (KeyError, IndexError, ValueError):
       return None
 
+  def rwkv_prefill_writes(self, prefix: str, buffer: OpNode) -> None:
+    """The readout reaches the residual through writes into a zeros_like buffer."""
+    positions = set()
+    for write in self.nodes.values():
+      if write.op != "aten.copy_.default" or write.namespace != buffer.namespace:
+        continue
+      slot, cast = self.parents(write)
+      index = int(slot.attrs["arg_2"])
+      if self.unary(slot, "select.int", 1, index) is not buffer or index in positions:
+        raise ValueError(prefix + "write position")
+      positions.add(index)
+      ratio = self.unary(cast, "to.dtype", self.model.dtype)
+      numerator, denominator = self.parents(ratio)
+      if (
+        ratio.op != "aten.div.Tensor"
+        or ratio.attrs
+        or not self.unit_add(numerator)
+        or not self.unit_add(denominator)
+      ):
+        raise ValueError(prefix + "readout")
+      addend = self.source(numerator, 1)
+      scale, current = self.parents(addend)
+      if (
+        addend.op != "aten.mul.Tensor"
+        or addend.attrs
+        or self.source(denominator, 1) is not scale
+        or self.unary(current, "select.int", 1, index)
+        is not self.by_weight[prefix + "value.weight"]
+      ):
+        raise ValueError(prefix + "current value")
+    if positions != set(range(self.trace.seq_len)):
+      raise ValueError(prefix + "incomplete readout")
+
+  def rwkv_residuals(self, cfg) -> None:
+    """Follow the time and channel branches, including RWKV's inference rescaling."""
+    every = cfg.rescale_every
+    final = self.by_weight["rwkv.ln_out.weight"]
+    if final.id not in self.logits_path or (
+      0 < every <= cfg.num_hidden_layers and self.depth != cfg.num_hidden_layers
+    ):
+      raise ValueError("rwkv.ln_out or rescale schedule")
+    state = self.source(final)
+    for i in reversed(range(self.depth)):
+      layer = f"rwkv.blocks.{i}"
+      if every > 0 and (i + 1) % every == 0:
+        state = self.unary(state, "div.Tensor", 2)
+      for part, site in (("feed_forward", "ln2"), ("attention", "ln1")):
+        prefix = f"{layer}.{part}."
+        norm = self.by_weight[f"{layer}.{site}.weight"]
+        if not self.unit_add(state) or state.namespace.replace("/", ".") != layer:
+          raise ValueError(layer + " " + part)
+        state, branch = self.parents(state)
+        if self.source(norm) is not state:
+          raise ValueError(prefix + "bypass")
+        attention = part == "attention"
+        # In evaluation mode the two output weights are divided in-place before use.
+        product = self.source(branch) if attention else branch
+        if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
+          raise ValueError(prefix + "receptance")
+        gate, value = self.parents(product)
+        projection = branch if attention else value
+        if self.unary(gate, "sigmoid.default") is not self.by_weight[prefix + "receptance.weight"]:
+          raise ValueError(prefix + "gate")
+        key = self.by_weight[prefix + "key.weight"]
+        if attention:
+          if value.op != "aten.zeros_like.default" or self.source(value) is not key:
+            raise ValueError(prefix + "readout")
+          if self.trace.mode == "prefill":
+            self.rwkv_prefill_writes(prefix, value)
+        else:
+          relu = self.unary(self.source(value), "square.default")
+          if self.unary(relu, "relu.default") is not key:
+            raise ValueError(prefix + "key")
+        weight = self.by_weight[prefix + ("output.weight" if attention else "value.weight")]
+        if projection.op not in ("nn.Linear", "aten.linear.default") or len(projection.inputs) != 2:
+          raise ValueError(prefix + "projection")
+        if every > 0:
+          if (
+            self.source(projection, 1) is not weight
+            or weight.op != "aten.div_.Tensor"
+            or weight.attrs != {"arg_1": str(2 ** (i // every))}
+            or len(weight.inputs) != 1
+          ):
+            raise ValueError(prefix + "weight scale")
+        elif projection is not weight:
+          raise ValueError(prefix + "weight")
+        for name in ("key", "receptance", "value") if attention else ("key", "receptance"):
+          mix = self.source(self.by_weight[prefix + name + ".weight"])
+          if not self.unit_add(mix) or self.source(self.source(mix)) is not norm:
+            raise ValueError(prefix + name)
+    if (
+      state is not self.by_weight["rwkv.blocks.0.pre_ln.weight"]
+      or self.source(state) is not self.tables["rwkv.embeddings.weight"]
+    ):
+      raise ValueError("rwkv.blocks.0.pre_ln")
+
   def rwkv_state(self, i: int) -> bool | None:
     """RWKV writes two shifts and three accumulator planes through selected views."""
     base = f"rwkv.blocks.{i}."

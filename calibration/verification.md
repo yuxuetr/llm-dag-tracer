@@ -16456,3 +16456,20 @@ missing edges, both residual precision policies, folded graphs
 and direct ATen exports. The [T588 replay](#t588-results) rejected
 ten selective residual edits with all 69 originals intact and
 49 RWKV edits remaining. Ruff and Pyright passed.
+
+### T592 results
+
+Both builds initially accepted a zero coefficient in prefill.
+The new traversal checks the two live additions in reverse from
+ln_out, including the initial pre_ln, receptance gates, squared
+ReLU, per-block output weights and periodic divisions. A second
+negative control showed that merely finding the readout buffer
+could miss a duplicated write. Prefill now requires one write per
+position and checks that its ratio uses the current projected value.
+This does not certify every step of the accumulator recurrence.
+Decode retains its independent five-plane state checks.
+
+Each build rejected 48/48 public residual edits, with one token
+substitution remaining. Eleven focused tests passed, including
+folded and unfolded controls, disabled rescaling, wrong divisors,
+rewired skips and missing edges. Ruff and Pyright passed.

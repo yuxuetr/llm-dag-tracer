@@ -3350,7 +3350,7 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
       _Paths(graph).hybrid_handoffs(cfg, graph.layer_folding.mappings)
     except (KeyError, IndexError, ValueError) as exc:
       raise ValueError(f"{graph.trace.mode} hybrid handoff: {exc}") from exc
-  if not selective and graph.trace.mode != "decode":
+  if not selective and family != "rwkv" and graph.trace.mode != "decode":
     return None
   if selective or family in ("zamba", "rwkv"):
     if selective:
@@ -3362,6 +3362,13 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
       path = "selective_state"
     else:
       path = _check_state_owners(model, graph)
+      if family == "rwkv":
+        try:
+          _Paths(graph).rwkv_residuals(cfg)
+        except (KeyError, ValueError) as exc:
+          raise ValueError(f"{graph.trace.mode} RWKV residual: {exc}") from exc
+        if graph.trace.mode != "decode":
+          return None
     status = check_paths(graph)[path]
     if status != "match":
       raise ValueError(f"{path}: {status}")

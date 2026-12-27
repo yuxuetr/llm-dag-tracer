@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **4/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **5/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2819,9 +2819,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P291 — Verify full-width rotation
 
-**Progress** — **0/1 engine tasks complete** (T542). **P0**
+**Progress** — **1/1 engine tasks complete** (T542). **P0**
 
-- [ ] **T542** *(TODO)* T541. Check complementary slices, sign, products and sum on standard full-width Q and K paths beyond the original four dense families.
+- [x] **T542** *(DONE)* T541. Check complementary slices, sign, products and sum on standard full-width Q and K paths beyond the original four dense families. — Both builds rejected 136/232 sign edits, up from 88. All 138 original captures passed. [T542](calibration/verification.md#t542-results).
 
 ## P292 — Verify partial rotation
 

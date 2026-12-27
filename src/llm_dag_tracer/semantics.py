@@ -32,6 +32,7 @@ DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
   "starcoder2",
 }
 PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3", "bamba", "nemotron", "qwen3_next"})
+FP32_EXPERT_ROUTERS = frozenset({"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"})
 
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
@@ -2506,8 +2507,8 @@ class _Paths:
     except (KeyError, ValueError):
       return False
 
-  def sigmoid_weights(self, prefix, router, weights, top, gather, cfg) -> bool:
-    """Check the selected sigmoid scores, including where the correction stops."""
+  def scaled_weights(self, prefix, router, weights, top, gather, cfg) -> bool:
+    """Check the actual scaled scores, including where the correction stops."""
     lfm = self.family == "lfm2_moe"
     experts = cfg.num_experts if lfm else cfg.n_routed_experts
     if (
@@ -2524,6 +2525,8 @@ class _Paths:
       flat = self.unary(view, "view.default", top.outputs[0].shape)
       scaled = self.unary(flat, "reshape.default", [-1])
       selected = self.unary(scaled, "mul.Tensor", cfg.routed_scaling_factor)
+      if self.family == "deepseek_v2":
+        return selected is top and scaled.inputs[0].source_output_index == 0
       if cfg.norm_topk_prob:
         if selected.op != ("aten.div.Tensor" if lfm else "aten.div_.Tensor"):
           return False
@@ -2717,6 +2720,24 @@ class _Paths:
       and reduction.inputs[0].shape[-2:] == [cfg.n_group, experts // cfg.n_group]
     )
 
+  def expert_router(self, prefix: str) -> OpNode:
+    # DeepSeek and Dots lift the FP32 weight conversion, not the projection.
+    weight = self.by_weight[prefix + "gate.weight"]
+    projection = self.unique(
+      n
+      for n in self.nodes.values()
+      if n.op == "aten.linear.default" and n.namespace.replace("/", ".") == prefix + "gate"
+    )
+    if (
+      weight.op != "aten.to.dtype"
+      or weight.attrs != {"arg_1": "float32"}
+      or len(weight.inputs) != 1
+      or len(projection.inputs) != 2
+      or self.source(projection, 1) is not weight
+    ):
+      raise ValueError(prefix + "router")
+    return projection
+
   def packed_experts(self, router, top, banks, values, cfg) -> bool:
     """Follow both indexed products back to the tokens used to score the router."""
 
@@ -2724,18 +2745,25 @@ class _Paths:
 
     def project(result, bank):
       mm = unary(result, "squeeze.dim", -1)
-      if mm.op != "aten.bmm.default" or len(mm.inputs) != 2 or self.source(mm) is not bank:
+      if (
+        mm.op != "aten.bmm.default"
+        or mm.attrs
+        or len(mm.inputs) != 2
+        or self.source(mm) is not bank
+      ):
         raise ValueError(mm.id)
       return unary(self.source(mm, 1), "unsqueeze.default", -1)
 
     try:
       for bank in banks:
+        if len(bank.inputs) != 2 or bank.inputs[0].role != "weight" or bank.attrs:
+          return False
         ids = self.source(bank, 1)
         if unary(ids, "reshape.default", [-1]) is not top or ids.inputs[0].source_output_index != 1:
           return False
       flat = unary(values, "view.default", [*top.outputs[0].shape, cfg.hidden_size])
       product = project(flat, banks[1])
-      if product.op != "aten.mul.Tensor" or len(product.inputs) != 2:
+      if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
         return False
       gate, split = self.parents(product)
       if (
@@ -2748,7 +2776,7 @@ class _Paths:
       tokens = unary(repeated, "repeat_interleave.self_int", cfg.num_experts_per_tok, 0)
       if self.family in ("granitemoe", "granitemoehybrid", "lfm2_moe"):
         return self.source(router) is tokens
-      if self.family == "dots1":
+      if self.family in FP32_EXPERT_ROUTERS:
         shape = [-1, cfg.hidden_size]
         gate_input = unary(self.source(router), "to.dtype", "float32")
         return unary(gate_input, "view.default", shape) is unary(tokens, "view.default", shape)
@@ -2813,37 +2841,24 @@ class _Paths:
       if not self.unit_add(join):
         return False
       routed = self.unary(self.source(join), "view.default", tokens.outputs[0].shape)
-      for _ in range(2):
-        routed = self.unary(routed, "to.dtype", tokens.outputs[0].dtype)
-      if routed is not total:
-        return False
-      bypass = self.norm_input(tokens)
-      residual = self.unique(
-        n
-        for n in self.nodes.values()
-        if n.namespace.replace("/", ".") == layer.rstrip(".")
-        and n.op == "aten.add.Tensor"
-        and len(n.inputs) == 2
-        and self.source(n, 1).op == "aten.mul.Tensor"
-        and self.parents(self.source(n, 1)) == [join]
-      )
-      skip, scaled = self.parents(residual)
-      # FP32 exports can reuse the norm's no-op cast as the residual.
-      if skip.op == "aten.to.dtype" and skip.inputs and skip.inputs[0].dtype == "float32":
-        skip = self.unary(skip, "to.dtype", "float32")
-      return (
-        self.unit_add(residual)
-        and residual.id in self.logits_path
-        and skip.id == bypass
-        and self.unary(scaled, "mul.Tensor", cfg.residual_multiplier) is join
+      return self.expert_sum(routed, tokens) is total and self.expert_residual(
+        prefix, tokens, join, cfg
       )
     except KeyError:
       return None
     except ValueError:
       return False
 
-  def expert_residual(self, prefix, tokens, result) -> bool:
+  def expert_sum(self, node: OpNode, tokens: OpNode) -> OpNode:
+    for _ in range(2):
+      node = self.unary(node, "to.dtype", tokens.outputs[0].dtype)
+    return node
+
+  def expert_residual(self, prefix, tokens, result, cfg=None) -> bool:
     layer = prefix.rstrip(".").rsplit(".", 1)[0]
+    norm = "ffn_norm" if self.family == "lfm2_moe" else "post_attention_layernorm"
+    if tokens.namespace.replace("/", ".") != layer + "." + norm:
+      return False
     bypass = self.norm_input(tokens)
     for add in self.nodes.values():
       if (
@@ -2854,14 +2869,25 @@ class _Paths:
         continue
       try:
         skip, branch = self.parents(add)
-        if skip.op == "aten.to.dtype" and skip.inputs and skip.inputs[0].dtype == "float32":
+        if (
+          skip.namespace == tokens.namespace
+          and skip.op == "aten.to.dtype"
+          and skip.inputs
+          and skip.inputs[0].dtype == "float32"
+        ):
           skip = self.unary(skip, "to.dtype", "float32")
         if skip.id != bypass:
           continue
-        if self.family == "lfm2_moe":
+        if self.family in ("granitemoe", "granitemoehybrid"):
+          if cfg is None:
+            return False
+          branch = self.unary(branch, "mul.Tensor", cfg.residual_multiplier)
+        if self.family == "granitemoe":
+          branch = self.unary(branch, "view.default", tokens.outputs[0].shape)
+        elif self.family not in FP32_EXPERT_ROUTERS and self.family != "granitemoehybrid":
           branch = self.unary(branch, "reshape.default", tokens.outputs[0].shape)
-          for _ in range(2):
-            branch = self.unary(branch, "to.dtype", tokens.outputs[0].dtype)
+        if result.op == "aten.sum.dim_IntList":
+          branch = self.expert_sum(branch, tokens)
         return branch is result
       except (KeyError, ValueError):
         continue
@@ -2902,17 +2928,6 @@ class _Paths:
         or gather.inputs[1].source_output_index != 1
       ):
         return False
-      if self.family == "dots1":
-        projection = self.source(scores)
-        if (
-          projection.op != "aten.linear.default"
-          or len(projection.inputs) != 2
-          or self.parents(projection)[1:] != [router]
-          or router.op != "aten.to.dtype"
-          or router.attrs != {"arg_1": "float32"}
-        ):
-          return False
-        router = projection
     else:
       tops = [n for n in local if n.op == "aten.topk.default"]
       if self.family == "deepseek_v2" and len(tops) == 2:
@@ -2923,12 +2938,23 @@ class _Paths:
       top = tops[0]
     if router.id not in self.ancestors(top, {router.id}):
       return False
+    if self.family in FP32_EXPERT_ROUTERS:
+      try:
+        router = self.expert_router(prefix)
+        if self.family == "deepseek_v2":
+          scores = self.unique(n for n in local if n.op == "aten.softmax.int")
+          if self.unary(scores, "softmax.int", -1, "float32") is not router:
+            return False
+        elif gather is None or self.unary(self.source(gather), "sigmoid.default") is not router:
+          return False
+      except (KeyError, ValueError):
+        return False
 
     # Top-k output 0 carries probabilities, output 1 addresses both expert banks.
     if any(self.ports(n, top) != {1} for n in selected):
       return False
     terms = self.parents(total)
-    if len(terms) != 1 or terms[0].op != "aten.mul.Tensor":
+    if len(terms) != 1 or terms[0].op != "aten.mul.Tensor" or terms[0].attrs:
       return False
     factors = self.parents(terms[0])
     banks = {n.id for n in selected}
@@ -2940,35 +2966,28 @@ class _Paths:
       if cfg is not None:
         if granite:
           policy = self.granite_weights(router, top, weights, cfg)
-        elif self.family in ("lfm2_moe", "dots1"):
-          policy = self.sigmoid_weights(prefix, router, weights, top, gather, cfg)
-          if policy and self.family == "dots1":
+        elif self.family == "lfm2_moe" or self.family in FP32_EXPERT_ROUTERS:
+          policy = self.scaled_weights(prefix, router, weights, top, gather, cfg)
+          if policy and self.family in FP32_EXPERT_ROUTERS:
             policy = self.router_policy(prefix, weights, top, cfg)
-          if policy and self.family == "lfm2_moe":
-            try:
-              tokens = self.unary(self.source(router), "view.default", [-1, cfg.hidden_size])
-              policy = self.expert_residual(prefix, tokens, total)
-            except (KeyError, ValueError):
-              return False
         else:
           policy = self.router_policy(prefix, weights, top, cfg)
         if not policy:
           return policy
-        if (
-          granite
-          or self.family
-          in (
-            "mixtral",
-            "olmoe",
-            "lfm2_moe",
-            "dots1",
-            "qwen2_moe",
-            "qwen3_moe",
-            "qwen3_next",
-            "qwen4_moe_text",
-          )
-        ) and not self.packed_experts(router, top, selected, values, cfg):
+        if not self.packed_experts(router, top, selected, values, cfg):
           return False
+        if self.family in ("mixtral", "olmoe", "lfm2_moe", "qwen3_moe", "granitemoe"):
+          try:
+            flat = self.source(router)
+            if not granite and self.family != "lfm2_moe":
+              flat = self.source(flat)
+            tokens = self.unary(
+              flat, "reshape.default" if granite else "view.default", [-1, cfg.hidden_size]
+            )
+            if not self.expert_residual(prefix, tokens, total, cfg):
+              return False
+          except (KeyError, ValueError):
+            return False
       if gather is None:
         return self.ports(weights, top) == {0}
       sources = banks | {gather.id}
@@ -2983,96 +3002,51 @@ class _Paths:
       return valid
     down = self.by_weight[shared + "down_proj.weight"]
     mlp = prefix.rstrip(".")
-    adds = [n for n in self.nodes.values() if n.op == "aten.add.Tensor"]
-    merges = [n for n in adds if n.namespace.replace("/", ".") == mlp]
+    merges = [
+      n
+      for n in self.nodes.values()
+      if n.op == "aten.add.Tensor" and n.namespace.replace("/", ".") == mlp
+    ]
     if len(merges) != 1:
       return None
     merge = merges[0]
     if not self.unit_add(merge):
       return False
 
-    def origin(node):
-      seen = set()
-      while (
-        node.op
-        in {
-          "aten.reshape.default",
-          "aten.view.default",
-          "aten.to.dtype",
-          "aten.to.dtype_layout",
-        }
-        and len(self.parents(node)) == 1
-        and node.id not in seen
-      ):
-        seen.add(node.id)
-        node = self.parents(node)[0]
-      return node
-
-    branches = [origin(n) for n in self.parents(merge)]
-    if len(branches) != 2 or total not in branches:
-      return False
-    branches.remove(total)
-    branch = branches[0]
-    if gated:
-      gate = self.by_weight.get(prefix + "shared_expert_gate.weight")
-      if gate is None:
-        return None
-      router = self.by_weight[prefix + "gate.weight"]
-      try:
-        live = self.logits_path
-        tokens = self.source(self.source(router))
-        inputs = [
-          gate,
-          self.by_weight[shared + "gate_proj.weight"],
-          self.by_weight[shared + "up_proj.weight"],
-        ]
-        if any(self.parents(p) != [tokens] for p in inputs):
+    try:
+      routed, branch = self.parents(merge)
+      shape = [-1, self.model.hidden_size]
+      if gated:
+        gate = self.by_weight[prefix + "shared_expert_gate.weight"]
+        router = self.by_weight[prefix + "gate.weight"]
+        tokens = self.unary(self.source(router), "reshape.default", shape)
+        norm = self.unary(tokens, "view.default", shape)
+        if branch.op != "aten.mul.Tensor" or branch.attrs or len(branch.inputs) != 2:
           return False
-        norm = self.source(tokens)
-        bypass = self.norm_input(norm)
-        if bypass is None:
-          return False
-      except KeyError:
-        return None
-      factors = self.parents(branch)
-      if not (
-        branch.op == "aten.mul.Tensor"
-        and len(factors) == 2
-        and down in factors
-        and any(n.op == "aten.sigmoid.default" and self.parents(n) == [gate] for n in factors)
-      ):
-        return False
-      return any(
-        self.unit_add(add)
-        and add.id in live
-        and {origin(t).id for t in self.parents(add)} == {merge.id, bypass}
-        for add in adds
-        if add.namespace.replace("/", ".") == mlp.removesuffix(".mlp")
-      )
-    elif branch != down:
-      return False
-    if self.family == "dots1":
-      try:
-        projection = self.unique(
-          n
-          for n in self.nodes.values()
-          if n.op == "aten.linear.default" and n.namespace.replace("/", ".") == prefix + "gate"
-        )
-        tokens = origin(self.source(projection))
-        if any(
-          self.parents(self.by_weight[shared + name + ".weight"]) != [tokens]
-          for name in ("gate_proj", "up_proj")
+        sigmoid, value = self.parents(branch)
+        if (
+          self.parents(gate) != [tokens]
+          or self.unary(sigmoid, "sigmoid.default") is not gate
+          or value is not down
         ):
           return False
-        return self.expert_residual(prefix, tokens, merge)
-      except KeyError:
-        return None
-    return any(
-      origin(n) == merge
-      for add in adds
-      if add.namespace.replace("/", ".") == mlp.removesuffix(".mlp")
-      for n in self.parents(add)
-    )
+      else:
+        projection = self.expert_router(prefix)
+        flat = self.unary(self.source(projection), "to.dtype", "float32")
+        tokens = norm = self.unary(flat, "view.default", shape)
+        routed = self.unary(routed, "view.default", tokens.outputs[0].shape)
+        if branch is not down:
+          return False
+      if self.expert_sum(routed, norm) is not total or any(
+        self.parents(self.by_weight[shared + name + ".weight"]) != [tokens]
+        for name in ("gate_proj", "up_proj")
+      ):
+        return False
+      return self.expert_residual(prefix, norm, merge)
+    except KeyError:
+      return None
+    except ValueError:
+      return False
 
   def injection(self, token_id: int | None, *, audio: bool = False) -> bool | None:
     inputs = {n.label: n for n in self.nodes.values() if n.kind == "input"}
@@ -3463,7 +3437,7 @@ def check_paths(
     routing.append(result)
     if family == "granitemoehybrid" and router_config is not None:
       aggregation.append(paths.granite_shared(prefix, sums[0], router_config) if result else result)
-    if family in {"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1", "qwen2_moe", "qwen3_next"}:
+    if family in FP32_EXPERT_ROUTERS or family in ("qwen2_moe", "qwen3_next"):
       aggregation.append(paths.aggregation(prefix, sums[0]) if result else result)
 
   suffix = {

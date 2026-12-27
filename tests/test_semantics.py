@@ -1446,6 +1446,54 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
   assert status() == "match"
   if family not in ("qwen3_moe", "mixtral", "olmoe"):
     assert check_paths(graph)["shared_expert_aggregation"] == "match"
+  key = (
+    "shared_expert_aggregation"
+    if grouped or family in ("qwen2_moe", "qwen3_next")
+    else "expert_routing"
+  )
+  residual = next(
+    n
+    for n in reversed(graph.nodes)
+    if n.namespace == "model/layers.0" and n.op == "aten.add.Tensor"
+  )
+  residual.attrs["alpha"] = "0"
+  assert check_paths(graph, router_config=cfg)[key] == "mismatch"
+  residual.attrs.clear()
+  edge = next(e for e in graph.edges if e.dst_node == residual.id and e.dst_port == 0)
+  graph.edges.remove(edge)
+  assert check_paths(graph, router_config=cfg)[key] != "match"
+  graph.edges.append(edge)
+  for node in graph.nodes:
+    if node.namespace.endswith("mlp/experts") and node.op == "aten.to.dtype":
+      old = node.attrs.copy()
+      node.attrs["arg_1"] = "float64"
+      assert check_paths(graph, router_config=cfg)[key] == "mismatch"
+      node.attrs = old
+  if grouped:
+    split = next(
+      n for n in graph.nodes if n.namespace.endswith("mlp/experts") and n.op == "aten.chunk.default"
+    )
+    gate = next(
+      n
+      for n in graph.nodes
+      if n.op == "aten.silu.default" and n.inputs[0].source_node_id == split.id
+    )
+    rewire(graph, gate, 0, split, 1)
+    assert status() == "mismatch"
+    rewire(graph, gate, 0, split, 0)
+    projection = next(
+      n for n in graph.nodes if n.namespace.endswith("mlp/gate") and n.op == "aten.linear.default"
+    )
+    source = parent(graph, projection)
+    source.attrs["arg_1"] = "float16"
+    assert status() == "mismatch"
+    source.attrs["arg_1"] = "float32"
+    shared = find(graph, "shared_experts.gate_proj.weight")
+    saved = parent(graph, shared)
+    rewire(graph, shared, 0, parent(graph, residual))
+    assert check_paths(graph, router_config=cfg)[key] != "match"
+    rewire(graph, shared, 0, saved)
+  assert check_paths(graph, router_config=cfg)[key] == "match"
   if sigmoid:
     correction = find(graph, "gate.e_score_correction_bias")
     correction.attrs["alpha"] = "0"
@@ -1467,12 +1515,16 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
         assert status() == "mismatch", node.id
         node.attrs = original
     assert status() == "match"
-  if family in ("mixtral", "olmoe"):
+  if family in ("mixtral", "olmoe") or grouped:
     cfg.num_experts_per_tok = 1
     assert status() == "mismatch"
     cfg.num_experts_per_tok = 2
     for node in graph.nodes:
-      if node.namespace.endswith("mlp/gate") and node.op in ("aten.to.dtype", "aten.softmax.int"):
+      if (
+        not grouped
+        and node.namespace.endswith("mlp/gate")
+        and node.op in ("aten.to.dtype", "aten.softmax.int")
+      ):
         original = node.attrs.copy()
         node.attrs["arg_1" if node.op == "aten.to.dtype" else "arg_2"] = "float16"
         assert status() == "mismatch"
@@ -1499,19 +1551,6 @@ def test_router_policy_matches_official_cpu_block(family, normalize):
         assert status() == "mismatch", node.id
         node.op = "aten.bmm.default"
   if family == "dots1":
-    residual = next(
-      n
-      for n in reversed(graph.nodes)
-      if n.namespace == "model/layers.0" and n.op == "aten.add.Tensor"
-    )
-    residual.attrs["alpha"] = "0"
-    assert check_paths(graph, router_config=cfg)["shared_expert_aggregation"] == "mismatch"
-    residual.attrs.clear()
-    shared = find(graph, "shared_experts.gate_proj.weight")
-    saved = parent(graph, shared)
-    rewire(graph, shared, 0, parent(graph, find(graph, "self_attn.q_proj.weight")))
-    assert check_paths(graph, router_config=cfg)["shared_expert_aggregation"] != "match"
-    rewire(graph, shared, 0, saved)
     cast = find(graph, "gate.weight")
     cast.attrs["arg_1"] = "float16"
     assert status() == "mismatch"
@@ -1759,6 +1798,19 @@ def test_granite_selects_logits_before_softmax(hybrid):
 
   assert check()["expert_routing"] == "match"
   activity = expert_activity(model, graph)
+  residual = next(
+    n
+    for n in reversed(graph.nodes)
+    if n.namespace == "model/layers.1" and n.op == "aten.add.Tensor"
+  )
+  key = "shared_expert_aggregation" if hybrid else "expert_routing"
+  residual.attrs["alpha"] = "0"
+  assert check()[key] == "mismatch"
+  residual.attrs.clear()
+  scale = parent(graph, residual, 1)
+  scale.attrs["arg_1"] = "1.0"
+  assert check()[key] == "mismatch"
+  scale.attrs["arg_1"] = "0.22"
   for row in activity["layers"]:
     assert row["moe_shared"] == (3 * 24 * 64 if hybrid else 0)
     assert row["moe_routed"] == 4 * 3 * 48 * 64
@@ -1785,14 +1837,6 @@ def test_granite_selects_logits_before_softmax(hybrid):
         node.attrs["arg_2"] = "0"
         assert check()["shared_expert_aggregation"] == "mismatch"
         node.attrs["arg_2"] = "-1"
-    scale = next(
-      n
-      for n in reversed(graph.nodes)
-      if n.namespace.endswith("layers.1") and n.op == "aten.mul.Tensor"
-    )
-    scale.attrs["arg_1"] = "1.0"
-    assert check()["shared_expert_aggregation"] == "mismatch"
-    scale.attrs["arg_1"] = "0.22"
     assert check()["shared_expert_aggregation"] == "match"
   assert check()["expert_routing"] == "match"
 

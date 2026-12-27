@@ -14432,3 +14432,43 @@ with `-k 'dense or falcon or packed_phi3 or smollm3 or nemotron'`.
 Ruff lint, format and both Pyright runs passed. These six additions
 deepen checks on existing passing pins. They do not change the number
 of original strict passes or establish numerical equivalence of logits.
+
+### T549 design
+
+At `c3ae11a`, check each T546 routed graph against the required
+`router_policy` keys with its original config. Across 18 public pins,
+36 paths and 42 routed representatives on each build, only 468 of
+672 single edits fail. The 204 misses are 110 DeepSeek product,
+activation and layout edits, 68 output cast edits and 26 residual
+edits. Each representative has two BMMs, two multiplies, SiLU, sum
+(replace one with abs), three unsqueezes, two views, one repeat,
+one chunk (change arg_1 to zero), two output casts (float64), and
+one last layer add (alpha zero).
+
+Reuse the packed product walk for DeepSeek V2, V3 and V3.2. Bind the
+FP32 score projection and selected weights to the flattened tokens,
+then verify both indexed matrices and both gate ports. Bind the two
+casts, token layout, optional shared merge and residual to the actual
+expert sum. Check projection and skip substitutions, missing edges,
+both normalization settings and all 672 edits. Keep the independent
+CPU expert comparisons and unconfigured structural checks separate.
+
+### T549 results
+
+On both installations 19 new controls first failed. The paired
+strict routing checks now follow the two expert matrices, SiLU
+gate, up branch, broadcast probabilities, reduction, both casts and
+the family-specific route to the live residual. DeepSeek V2 uses
+the selected softmax values directly before scaling. V3, V3.2 and
+Dots gather uncorrected probabilities. Granite also checks the
+residual multiplier. The shared path must use the same tokens.
+
+Per installation the 18 T546 pairs passed before and after edits.
+All 672 edits failed. Separately removing each incoming edge to the
+expert subtree or final layer add rejected 1,134/1,134 deletions
+(27 per representative). The two suites passed 76 selected cases
+each from `test_semantics.py` and `test_generative_cohort.py` with
+`-k 'router or expert or granite or moe or deepseek or dots1'`,
+including tiny CPU expert calculations. Ruff and both Pyright
+runs passed. Public routing is a graph check with the pinned
+configuration, not an observation of real-weight expert IDs.

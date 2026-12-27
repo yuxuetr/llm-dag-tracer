@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P358–P362](#p358--verify-grouped-attention-numerics) — **4/5 tasks complete** (T609–T613).
+[P358–P362](#p358--verify-grouped-attention-numerics) — **5/5 tasks complete** (T609–T613).
 See the [design and acceptance checks](calibration/verification.md#p358p362-attention-numerical-verification).
 
 [P352–P357](#p352--verify-selective-scan-numerics) — **6/6 tasks complete** (T603–T608).
@@ -3261,9 +3261,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P362 — Qualify attention replay
 
-**Progress** — **0/1 engine tasks complete** (T613). **P1**
+**Progress** — **1/1 engine tasks complete** (T613). **P1**
 
-- [ ] **T613** *(TODO)* T612. Run exported programs against independent history and publish reproducible offline profiles and failure controls.
+- [x] **T613** *(DONE)* T612. Run exported programs against independent history and publish reproducible offline profiles and failure controls. — Both builds passed all 38 profiles and 776 tests. Both T608 RWKV conflicts remain visible. [T613](calibration/verification.md#t613-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **12/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **13/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2867,9 +2867,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P299 — Verify hybrid execution order
 
-**Progress** — **0/1 engine tasks complete** (T550). **P1**
+**Progress** — **1/1 engine tasks complete** (T550). **P1**
 
-- [ ] **T550** *(TODO)* T549. Check attention, state-space and convolution handoffs across mixed blocks and cache updates.
+- [x] **T550** *(DONE)* T549. Check attention, state-space and convolution handoffs across mixed blocks and cache updates. — Both builds passed 20 public paths and 14 synthetic boundary cases and rejected 86/86 residual edits. [T550](calibration/verification.md#t550-results).
 
 ## P300 — Exercise asymmetric decode inputs
 

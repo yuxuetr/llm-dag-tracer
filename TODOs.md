@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **2/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **3/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2942,9 +2942,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P311 — Verify MLA normalization
 
-**Progress** — **0/1 engine tasks complete** (T562). **P0**
+**Progress** — **1/1 engine tasks complete** (T562). **P0**
 
-- [ ] **T562** *(TODO)* T561. Check DeepSeek query and compressed KV normalization against their actual low-rank inputs and projections.
+- [x] **T562** *(DONE)* T561. Check DeepSeek query and compressed KV normalization against their actual low-rank inputs and projections. — Both builds verified five more releases and rejected ten final and 80 internal edits. [T562](calibration/verification.md#t562-results).
 
 ## P312 — Verify recurrent normalization
 

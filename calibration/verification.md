@@ -15968,3 +15968,60 @@ single-layer top-k edits failed as intended. Changed scale, cross-layer
 expert IDs, missing banks, altered sizes, fictitious aliases and
 separate parameters sharing storage also failed. Ruff and Pyright
 passed.
+
+### T581 acceptance plan
+
+On both T559 captures, remove input edges by graph and destination
+port while retaining the descriptors on the nodes. At `26c72ed`,
+327/327 Softplus estimates and 15/15 floating scatter estimates
+(five sites × three ports) survived removal of the relevant edge.
+The formulas alone do not establish the source of their operands.
+
+For Softplus, require a single matching activation edge or a verified
+lifted tensor before granting any conditional range or comparisons.
+For scatter, require consistent edges through the mask and slot
+calculation as well as the three writes' inputs. Reuse the existing
+GraphIR port checks. Exercise missing, duplicate and conflicting
+edges, valid non-activation inputs and restored paths. Keep invalid
+sites unknown and outside subtotals. Replay the 101 native exports
+and independently reconcile conditional work per mode on all 179
+paths. Preserve valid report contents including the unconditional
+subtotals in each build.
+
+### T581 results
+
+On each [T559 installation](#t559-results), rebuilt the operator
+census with the following command using the archived GraphIR
+directory, 32 reference reports and the 15- and 54-report public
+directories in that order.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/operator_gaps.py "$tracer" "$root/graphs" \
+  "$root/reports" "$root/e/reports" "$root/p73/reports"
+```
+
+All 101 native re-exports and the complete census matched T559
+byte for byte. Independently multiplied the element count of each
+producer output by the consumer repeat count. For Softplus the
+count is comparisons. For the scatter it is additions conditional
+on the mask, measured from input port 2 even when the destination
+has extra capacity.
+
+| Mode | Paths | Softplus sites / expanded | Comparisons | Scatter sites / expanded | Conditional additions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 108 | 165 / 642 | 15,269,888 | 3 / 71 | 82,944 |
+| Decode | 71 | 162 / 588 | 2,631,808 | 2 / 61 | 7,808 |
+
+All 327 Softplus sites have unit beta. The nonlinear branch takes
+between zero and 17,901,696 exponentials and the same number of
+log1p calls. The 90,752 scatter additions require binary masks.
+No branch frequencies or mask values were inferred. Removing the
+edges by graph and port now withholds all 342 affected estimates
+in each build. Valid sibling rows remain available.
+
+Each build first failed five targeted cases and then passed 259
+tests across `tests/test_operator_work.py` and
+`tests/test_generative_cohort.py`. An additional Softplus self-edge
+control failed before the final guard. All seven targeted cases
+and both full census replays passed again after it. Ruff and
+Pyright passed.

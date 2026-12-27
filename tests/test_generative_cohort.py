@@ -3476,6 +3476,15 @@ def test_binary_mask_compaction_work(mode):
   def local(op):
     return next(n for n in graph.nodes if n.op == "aten." + op and n.namespace == scatter.namespace)
 
+  for site in (scatter, local("clamp_min.default"), local("gt.Scalar")):
+    for edge in [e for e in graph.edges if e.dst_node == site.id]:
+      graph.edges.remove(edge)
+      check_rejected()
+      graph.edges.extend([edge, edge])
+      check_rejected()
+      graph.edges.pop()
+      assert work() == row
+
   updates = [
     (local("clamp_min.default"), "arg_1", "1"),
     (local("gt.Scalar"), "arg_1", "1"),

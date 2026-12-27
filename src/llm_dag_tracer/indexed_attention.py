@@ -5,6 +5,7 @@ import re
 from functools import partial
 
 from .schema import OpNode, TensorSpec
+from .semantics import _Paths
 
 _END = str(2**63 - 1)
 
@@ -193,6 +194,13 @@ def check_compaction(graph, nodes, scatter, *, group_size=None):
     or inputs(previous, "slice.Tensor", arg_1="1", arg_2="0", arg_3="1") != [counts]
   ):
     raise ValueError("wrong relative slots or capacity")
+  # The slot proof starts at the projected states. An unrelated missing
+  # edge upstream of that projection does not change the write count.
+  paths = _Paths(graph)
+  if len(paths.nodes) != len(graph.nodes) or (
+    paths.broken and (paths.ancestors(scatter, {producer.id}) - {producer.id}) & paths.broken
+  ):
+    raise ValueError("incomplete compaction edges")
   return prefix
 
 

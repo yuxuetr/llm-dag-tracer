@@ -627,7 +627,9 @@ This diagnostic is separate from Model Evidence 1.1.
 For floating `aten.scatter_add_.default`, the diagnostic checks the
 DeepSeek-V3.2 dynamic key compaction and the Qwen4 MoE grouped window
 in prefill and single-token decode. It follows the mask input through
-a padded cumulative sum, relative slots and a validity filter. Qwen4
+a padded cumulative sum, relative slots and a validity filter. Each
+activation input along this path requires a unique matching graph
+edge, including the destination, index and source of the write. Qwen4
 decode must also pad the matching layer's retained tail by one group.
 For a binary attention mask these paths add once per **source** element,
 including zero additions to repeated slots. The Qwen4 example adds
@@ -675,6 +677,9 @@ For pointwise operations, `N` is the output element count.
 | ReLU | 0 | N comparisons |
 | Explicit sin, cos, log, sqrt, exp, tanh or rsqrt | 0 | N corresponding calls |
 
+Softplus needs one matching activation edge or a matching entry for
+a lifted parameter, buffer or constant. Missing or conflicting source
+evidence gives `unverified_softplus_input` without bounds or comparisons.
 For valid, nonempty Softplus inputs, the optional operator diagnostic
 includes `softplus_bounds` for `traced` and `expanded` work. Each pair
 is an inclusive [minimum, maximum]. For N elements let M be the number

@@ -1002,6 +1002,54 @@ def test_square_and_inplace_residual(dtype):
   )
 
 
+def test_softplus_requires_a_bound_operand():
+  class Rates(torch.nn.Module):
+    def __init__(self):
+      super().__init__()
+      self.rate = torch.nn.Parameter(torch.ones(3, device="meta"))
+
+    def forward(self, x):
+      return torch.nn.functional.softplus(x), torch.nn.functional.softplus(self.rate)
+
+  graph = trace_nn_module(
+    Rates(), (torch.empty(4, device="meta"),), model_id="rates", granularity="aten"
+  )
+  sites = [node for node in graph.nodes if node.op == "aten.softplus.default"]
+  dynamic = next(node for node in sites if node.inputs[0].role == "activation")
+  fixed = next(node for node in sites if node.inputs[0].role == "weight")
+
+  def check(missing=None):
+    report = verify.operator_work(graph)
+    assert report["expanded_other"] == {
+      "comparisons": sum(n.inputs[0].shape[0] for n in sites if n is not missing)
+    }
+    for row in report["rows"]:
+      if missing is not None and row["node_id"] == missing.id:
+        assert row["reason"] == "unverified_softplus_input"
+        assert "softplus_bounds" not in row
+      else:
+        assert row["reason"] == "data_dependent_softplus"
+
+  check()
+  edge = next(e for e in graph.edges if e.dst_node == dynamic.id)
+  graph.edges.remove(edge)
+  check(dynamic)
+  graph.edges.extend([edge, edge])
+  check(dynamic)
+  graph.edges.pop()
+  edge.shape = [3]
+  check(dynamic)
+  edge.shape = [4]
+  original = edge.src_node
+  dynamic.inputs[0].source_node_id = edge.src_node = dynamic.id
+  check(dynamic)
+  dynamic.inputs[0].source_node_id = edge.src_node = original
+  weight = graph.weights.pop()
+  check(fixed)
+  graph.weights.append(weight)
+  check()
+
+
 @pytest.mark.parametrize("beta,threshold", [(1.0, 20.0), (2.0, 2.0)])
 def test_softplus_unknown_branch_work(beta, threshold):
   import math

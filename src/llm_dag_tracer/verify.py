@@ -7470,6 +7470,22 @@ def sdpa_work(graph: GraphIR) -> dict:
   }
 
 
+def _bound_softplus_input(paths: _Paths, node) -> bool:
+  operand = node.inputs[0]
+  if operand.role == "activation":
+    source = paths.links.get((node.id, 0))
+    return source is not None and source is not node and source.kind in ("input", "op")
+  # Lifted weights and constants have no activation edge.
+  weight = paths.weights.get(operand.weight_id) if operand.weight_id is not None else None
+  return (
+    weight is not None
+    and operand.source_node_id is operand.source_output_index is None
+    and operand.role == ("weight" if weight.kind == "param" else weight.kind)
+    and operand.dtype == weight.dtype
+    and operand.shape == weight.shape
+  )
+
+
 def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   from llm_dag_tracer.schema import tensor_numel
 
@@ -7488,6 +7504,7 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   rows = []
   traced = expanded = 0
   sources = {n.id: n for n in graph.nodes}
+  paths = None
   for node in graph.nodes:
     if node.kind != "op" or node.op not in operations:
       continue
@@ -7508,6 +7525,15 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
         result = "unverified_compaction"
     else:
       result = arithmetic.count(node, destination=destination)
+      if node.op == "aten.softplus.default" and isinstance(result, tuple):
+        if paths is None:
+          paths = _Paths(graph)
+        if (
+          len(sources) != len(graph.nodes)
+          or len(paths.weights) != len(graph.weights)
+          or not _bound_softplus_input(paths, node)
+        ):
+          result = "unverified_softplus_input"
     if isinstance(result, str):
       status = result if result in counts else "unknown"
       value, other = (0 if status == "non_floating" else None), {}

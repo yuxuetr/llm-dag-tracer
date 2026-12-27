@@ -3457,7 +3457,12 @@ def test_binary_mask_compaction_work(mode):
   assert row["status"] == "unknown" and row["reason"] == "requires_binary_attention_mask"
   assert row["traced_flops"] is row["expanded_flops"] is None
   assert row["if_binary_attention_mask"] == {"traced_flops": size, "expanded_flops": size * repeat}
-  assert audit([("control", graph)])["conditional"]["if_binary_attention_mask"] == {
+  census = audit([("control", graph)])
+  if mode in ("decode", "grouped_decode"):
+    write = next(r for r in census["operators"] if r["op"] == "aten.index_put_.default")
+    width = 8 if mode == "decode" else 128
+    assert write["expanded_work"] == {"indexed_elements": 2 * width * repeat, "flops": None}
+  assert census["conditional"]["if_binary_attention_mask"] == {
     "nodes": 1,
     "expanded_nodes": repeat,
     "expanded_flops": size * repeat,

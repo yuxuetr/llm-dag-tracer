@@ -11,7 +11,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from llm_dag_tracer import GraphIR, verify
-from llm_dag_tracer.schema import OpNode
+from llm_dag_tracer.schema import OpNode, read_json_unique
+from llm_dag_tracer.semantics import _Paths
 
 
 def capture(files: list[Path], evidence: bytes) -> None:
@@ -273,6 +274,91 @@ def _expert_bmm(graph: GraphIR, nodes: list[OpNode], path: str) -> dict | None:
   }
 
 
+def _opaque_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
+  """Recount the visible items for the reviewed overloads, leaving kernel work unknown."""
+  error = f"unverified opaque operator {node.op} at {path}/{node.id}"
+  args, outputs, attrs = node.inputs, node.outputs, node.attrs
+  if (
+    "attrs" not in node.model_fields_set
+    or any((node.id, i) not in links.links for i in range(len(args)))
+    or any(d <= 0 for t in args + outputs for d in t.shape)
+    or (node.op != "aten.baddbmm.default" and node.flops)
+  ):
+    raise ValueError(error)
+  if node.op == "aten.topk.default" and len(args) == 1 and len(outputs) == 2:
+    scores = args[0]
+    values, ids = outputs
+    # Routing, group selection and sparse attention all return one pair per choice.
+    if (
+      scores.shape
+      and values.shape
+      and values.shape == ids.shape
+      and values.shape[:-1] == scores.shape[:-1]
+      and values.shape[-1] <= scores.shape[-1]
+      and values.dtype == scores.dtype
+      and ids.dtype == "int64"
+      and attrs.get("arg_1") == str(values.shape[-1])
+      and attrs.get("arg_2", "-1") in ("-1", str(len(scores.shape) - 1))
+      and attrs.get("arg_3", "True") == "True"
+      and attrs.get("arg_4", "True") in ("True", "False")
+      and attrs.keys() <= {"arg_1", "arg_2", "arg_3", "arg_4"}
+    ):
+      return {"selected_pairs": math.prod(ids.shape)}
+  if len(outputs) != 1:
+    raise ValueError(error)
+  out = outputs[0]
+  if node.op == "aten.searchsorted.Tensor" and len(args) == 2:
+    boundaries, queries = args
+    if (
+      attrs == {"out_int32": "True", "right": "True"}
+      and boundaries.dtype == queries.dtype == "int64"
+      and len(boundaries.shape) == 2
+      and boundaries.shape[:-1] == queries.shape[:-1]
+      and out.shape == queries.shape
+      and out.dtype == "int32"
+    ):
+      return {"queries": math.prod(queries.shape)}
+  if node.op == "aten.index_put_.default" and len(args) == 4:
+    dest, batch, slots, values = args
+    if (
+      not attrs
+      and len(dest.shape) == 3
+      and out.shape == dest.shape
+      and dest.dtype == values.dtype == out.dtype
+      and batch.dtype == slots.dtype == "int64"
+      and batch.shape == slots.shape == [dest.shape[0], 1]
+      and values.shape in (dest.shape[2:], [*slots.shape, dest.shape[2]])
+    ):
+      # Each pair addresses a row. Repeated IDs need not touch distinct rows.
+      return {"indexed_elements": math.prod(slots.shape) * dest.shape[2]}
+  if node.op == "aten.baddbmm.default" and len(args) == 3:
+    bias, q, k = args
+    if len(q.shape) != 3 or len(k.shape) != 3:
+      raise ValueError(error)
+    batch, rows, inner = q.shape
+    cols = k.shape[-1]
+    size = batch * rows * cols
+    try:
+      scales = [read_json_unique(attrs.get(key, "1")) for key in ("alpha", "beta")]
+    except ValueError as exc:
+      raise ValueError(error) from exc
+    if (
+      attrs.keys() <= {"alpha", "beta"}
+      and all(type(v) in (int, float) and v != 0 for v in scales)
+      and bias.shape == [batch, 1, cols]
+      and k.shape == [batch, inner, cols]
+      and out.shape == [batch, rows, cols]
+      and bias.dtype == q.dtype == k.dtype == out.dtype
+      and node.flops == 2 * size * inner
+    ):
+      return {
+        "recorded_matrix_flops": node.flops,
+        "output_additions": size,
+        "output_scales": size * sum(v != 1 for v in scales),
+      }
+  raise ValueError(error)
+
+
 def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
   paths = set()
   rows: dict[tuple[str, str], dict] = {}
@@ -299,6 +385,9 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
     other.update(explicit["expanded_other"])
     sdpa.update(fused["expanded"])
     statuses = {r["node_id"]: r["status"] for r in explicit["rows"] + fused["rows"]}
+    if products := _expert_bmm(graph, nodes, path):
+      expert_bmm[path] = products
+    links = None
     traced = expanded = 0
     for node in nodes:
       repeat = node.repeat_count
@@ -358,8 +447,17 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
       row["expanded_outputs"] += size
       row["paths"][path] += size
       row["namespaces"].add(node.namespace)
-    if products := _expert_bmm(graph, nodes, path):
-      expert_bmm[path] = products
+      if kind == "opaque" and node.op in (
+        "aten.topk.default",
+        "aten.searchsorted.Tensor",
+        "aten.index_put_.default",
+        "aten.baddbmm.default",
+      ):
+        if links is None:
+          links = _Paths(graph)
+        measured = row.setdefault("expanded_work", {"flops": None})
+        for unit, amount in _opaque_work(node, links, path).items():
+          measured[unit] = measured.get(unit, 0) + repeat * amount
     for key, total in (("traced_flops", traced), ("full_flops", expanded)):
       if key not in graph.summary.model_fields_set or total != getattr(graph.summary, key):
         raise ValueError(f"inconsistent {key} at {path}")

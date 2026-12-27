@@ -16025,3 +16025,63 @@ tests across `tests/test_operator_work.py` and
 control failed before the final guard. All seven targeted cases
 and both full census replays passed again after it. Ruff and
 Pyright passed.
+
+### T582 acceptance plan
+
+At `5708dca`, adding one recorded FLOP per opaque site and updating
+both graph summaries to agree was accepted across all 76 locked
+and 75 source sites when grouped by path and overload. BLOOM on
+5.26.0 has a scaled `baddbmm` with a matrix counter. The checkout
+uses SDPA. The differences in indexer namespaces
+do not change the shapes of the searches and writes.
+
+In the offline census, verify the observed signatures against live
+input edges and the independent product dimensions. Report selected
+value/index pairs once, query counts and indexed source writes.
+Preserve unknown comparison and kernel costs. Verify the matrix
+portion of the scaled add-product separately from output scaling
+and addition. Preserve the existing operator categories, public
+protocols and totals. Use a small PyTorch control, independent
+counter and port edits, then replay both full T559 report sets.
+
+### T582 results
+
+Repeated the [179-path replay](#t581-results). Both builds matched
+every T559 census field after removing only `expanded_work` from
+the reviewed opaque rows. The 101 native reports on each build were
+unchanged. The rows count logical items and keep total kernel FLOPs
+null. Selection comparisons and search algorithms are unobserved.
+
+| Operator | Sites | Expanded calls | Paths | Expanded work |
+| --- | ---: | ---: | ---: | --- |
+| topk | 68 | 2,898 | 37 | 93,194 value/index pairs |
+| searchsorted | 5 | 132 | 3 | 1,288,432 queries |
+| index_put_ | 2 | 61 | 1 | 7,808 elements written |
+| baddbmm, 5.26.0 only | 1 | 24 | 1 | 3,145,728 recorded matrix FLOPs |
+
+The first row includes both routing and sparse attention. These
+counts cannot identify which experts ran. DeepSeek V3.2 decode
+addresses one 128-wide row per layer. The other 13 cache rows are
+outside that indexed write. The two-sample DeepSeek and Qwen4
+controls use a separate value row per sample. A CPU control also
+checks broadcasting one row across two distinct destinations.
+
+On the locked BLOOM reference, 24 × 16 × 8 × 8 scores each have
+a 64-wide inner product. The existing matrix total already includes
+two FLOPs per MAC. Adding the broadcast bias and scaling the product
+by 0.125 give 24,576 additions and 24,576 multiplications under the
+output formula. These separate shape estimates do not increase the
+recorded total or assert an instruction count. The source checkout
+uses SDPA for this path.
+
+On each site separately, incrementing the node and both matching
+summaries was rejected, as was removing one input edge. All restored
+paths passed. The locked build rejected 152 edits and the checkout
+150.
+
+The new synthetic control first failed for absent detail. The
+initial check then missed the two valid batched write layouts and
+the independent scale control. After correction, each installation
+passed all 260 operator and generative cohort tests and the
+`test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode`
+calibration. Ruff lint, formatting and full Pyright passed on both.

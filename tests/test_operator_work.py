@@ -646,6 +646,89 @@ def test_audit_partitions_paths_repeats_and_fused_work(attention):
     audit([("tiny", graph), ("tiny", graph)])
 
 
+def test_opaque_work_distinguishes_items_from_output_volume():
+  from torch.utils.flop_counter import FlopCounterMode
+
+  class Ops(torch.nn.Module):
+    def forward(self, scores, boundaries, items, dest, batch, slots, values, bias, q, k):
+      return (
+        torch.topk(scores, 2),
+        torch.searchsorted(boundaries, items, out_int32=True, right=True),
+        dest.index_put_((batch, slots), values),
+        torch.baddbmm(bias, q, k, beta=1.0, alpha=0.125),
+      )
+
+  args = (
+    torch.arange(10, dtype=torch.float32).reshape(2, 5),
+    torch.arange(8).reshape(2, 4),
+    torch.tensor([[1, 2, 4], [3, 6, 7]]),
+    torch.zeros(2, 6, 8),
+    torch.tensor([[0], [1]]),
+    torch.tensor([[2], [5]]),
+    torch.ones(8),
+    torch.ones(2, 1, 3),
+    torch.ones(2, 4, 5),
+    torch.ones(2, 5, 3),
+  )
+  with FlopCounterMode(display=False) as counter:
+    (_, ids), positions, written, result = Ops()(*args)
+  assert ids.numel() == 4 and positions.numel() == 6 and written.count_nonzero() == 16
+  assert result.numel() == 24 and counter.get_total_flops() == 240
+  graph = trace_nn_module(
+    Ops(), tuple(t.to("meta") for t in args), model_id="opaque", granularity="aten"
+  )
+  nodes = [n for n in graph.nodes if n.kind == "op"]
+  for node in nodes:
+    node.repeat_count = 3
+  graph.summary.full_flops = 720
+
+  def measure():
+    report = audit([("tiny", graph)])
+    assert report["recorded_flops"] == 720 and report["scalar_flops"] == 0
+    return {row["op"]: row["expanded_work"] for row in report["operators"]}
+
+  expected = {
+    "aten.topk.default": {"selected_pairs": 12, "flops": None},
+    "aten.searchsorted.Tensor": {"queries": 18, "flops": None},
+    "aten.index_put_.default": {"indexed_elements": 48, "flops": None},
+    "aten.baddbmm.default": {
+      "recorded_matrix_flops": 720,
+      "output_additions": 72,
+      "output_scales": 72,
+      "flops": None,
+    },
+  }
+  assert measure() == expected
+  for node in nodes:
+    node.flops += 1
+    graph.summary.traced_flops += 1
+    graph.summary.full_flops += 3
+    with pytest.raises(ValueError, match=node.id):
+      measure()
+    node.flops -= 1
+    graph.summary.traced_flops -= 1
+    graph.summary.full_flops -= 3
+    edge = next(e for e in graph.edges if e.dst_node == node.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match=node.id):
+      measure()
+    graph.edges.append(edge)
+    original = node.outputs[0].shape[-1]
+    node.outputs[0].shape[-1] += 1
+    with pytest.raises(ValueError, match=node.id):
+      measure()
+    node.outputs[0].shape[-1] = original
+  assert measure() == expected
+  product = next(n for n in nodes if n.op == "aten.baddbmm.default")
+  for attrs, scales in (({"alpha": "0.5", "beta": "2"}, 144), ({}, 0)):
+    product.attrs = attrs
+    assert measure()[product.op] == {**expected[product.op], "output_scales": scales}
+  for bad in ("true", "1e999", "0"):
+    product.attrs = {"alpha": bad}
+    with pytest.raises(ValueError, match=product.id):
+      measure()
+
+
 @pytest.mark.parametrize("counter", ["traced_flops", "full_flops"])
 def test_audit_reconciles_each_path(attention, counter):
   graph = attention.model_copy(deep=True)

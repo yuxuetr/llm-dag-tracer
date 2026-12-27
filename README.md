@@ -505,6 +505,13 @@ min(T × k, n) experts. A repeated selection still incurs the same
 matrix work. Softplus bounds and mask-dependent scatters remain
 separate in `conditional`.
 
+For the [reviewed opaque operators](calibration/verification.md#t582-results),
+`operators[].expanded_work` reports the number of top-k pairs, search
+queries or indexed elements written. Comparison counts and kernel
+FLOPs remain unknown. For BLOOM's explicit `baddbmm`, the matrix
+FLOPs are already in `recorded_flops`. The scale and addition counts
+describe the formula at the output shape and stay outside the totals.
+
 ### Audit fused attention
 
 Add `--with-sdpa-work` to the Python extraction command to save

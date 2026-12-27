@@ -116,3 +116,29 @@ def test_grouped_head_ownership(monkeypatch, family, role, field):
   monkeypatch.setattr(impl, "mamba2_scan_forward", exchange)
   with pytest.raises(ValueError, match=f"{family}.9.prefill.{field}"):
     check_mixer(family, 9)
+
+
+@pytest.mark.parametrize("length", [1, 63, 64, 65, 129])
+def test_delta_chunk_against_token_rule(length):
+  from recurrent_numerics import check_mixer
+
+  errors = check_mixer("qwen3_next", length)
+  assert len(errors) == 9 and max(errors.values()) < 1e-5
+
+
+def test_delta_decode_needs_prediction_correction(monkeypatch):
+  from recurrent_numerics import check_mixer
+  from transformers.models.qwen3_next import modeling_qwen3_next as impl
+
+  step = impl.torch_recurrent_gated_delta_rule
+
+  def uncorrected(q, k, v, **kwargs):
+    # Adding back the previous prediction cancels its subtraction in the update.
+    key = impl.l2norm(k[:, 0]).repeat_interleave(2, 1)
+    memory = kwargs["initial_state"] * kwargs["g"][:, 0].exp()[..., None, None]
+    prediction = torch.einsum("bhk,bhkv->bhv", key, memory)
+    return step(q, k, v + prediction[:, None], **kwargs)
+
+  monkeypatch.setattr(impl, "torch_recurrent_gated_delta_rule", uncorrected)
+  with pytest.raises(ValueError, match="qwen3_next.65.decode.1.state"):
+    check_mixer("qwen3_next", 65)

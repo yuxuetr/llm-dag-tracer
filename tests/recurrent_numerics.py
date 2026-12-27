@@ -40,6 +40,20 @@ def tiny_model(family: str):
       ssm_state_size=8,
       chunk_size=8,
     )
+  elif family == "qwen3_next":
+    options.update(
+      head_dim=16,
+      num_key_value_heads=2,
+      linear_num_key_heads=2,
+      linear_num_value_heads=4,
+      linear_key_head_dim=16,
+      linear_value_head_dim=8,
+      num_experts=4,
+      num_experts_per_tok=2,
+      moe_intermediate_size=32,
+      shared_expert_intermediate_size=32,
+      layer_types=["linear_attention", "full_attention"] * 2,
+    )
   elif family in ("mamba", "falcon_mamba"):
     options = {"hidden_size": 32, "num_hidden_layers": 2, "state_size": 8, "conv_kernel": 4}
   else:
@@ -133,6 +147,35 @@ def grouped(m, hidden: Tensor):
   return project(m.out_proj, normalized), window, state
 
 
+def delta(m, hidden: Tensor):
+  groups = m.num_k_heads
+  k_width, v_width = m.head_k_dim, m.head_v_dim
+  packed = project(m.in_proj_qkvz, hidden).unflatten(-1, (groups, -1))
+  q, k, v, gate = packed.split([k_width, k_width, m.value_dim // groups, m.value_dim // groups], -1)
+  raw = torch.cat([part.flatten(2) for part in (q, k, v)], dim=-1)
+  convolved, window = causal_windows(m.conv1d, raw)
+  q, k, v = convolved.split([m.key_dim, m.key_dim, m.value_dim], dim=-1)
+  qk = torch.stack([q, k]).unflatten(-1, (groups, k_width))
+  qk = qk / (qk.square().sum(-1, keepdim=True) + 1e-6).sqrt()
+  q, k = qk.repeat_interleave(m.num_v_heads // groups, dim=-2).unbind()
+  v = v.unflatten(-1, (m.num_v_heads, v_width))
+  b, a = project(m.in_proj_ba, hidden).unflatten(-1, (groups, -1)).chunk(2, dim=-1)
+  decay = (-m.A_log.exp() * F.softplus(a.flatten(2) + m.dt_bias)).exp()
+  beta = b.flatten(2).sigmoid()
+  # Express the prediction correction as a rank-one change to the identity.
+  identity = torch.eye(k_width, dtype=hidden.dtype)
+  state = hidden.new_zeros(hidden.size(0), m.num_v_heads, k_width, v_width)
+  reads = []
+  for i in range(hidden.size(1)):
+    key = k[:, i, :, :, None]
+    write = key * beta[:, i, :, None, None]
+    transition = (identity - write @ key.mT) * decay[:, i, :, None, None]
+    state = transition @ state + write @ v[:, i, :, None, :]
+    reads.append((q[:, i, :, None, :] @ state).squeeze(-2) / k_width**0.5)
+  normalized = rms(torch.stack(reads, dim=1), m.norm.variance_epsilon) * m.norm.weight
+  return project(m.out_proj, normalized.flatten(2) * F.silu(gate.flatten(2))), window, state
+
+
 @torch.no_grad()
 def check_mixer(family: str, length: int) -> dict[str, float]:
   """Compare one prefill and two cache updates to fresh full-history FP64 references."""
@@ -147,6 +190,11 @@ def check_mixer(family: str, length: int) -> dict[str, float]:
       mixer.x_proj_weight.uniform_(-0.2, 0.2)
       mixer.dt_proj_weight.uniform_(-0.3, 0.3)
       mixer.dt_proj_bias.uniform_(-2, 0)
+    elif family == "qwen3_next":
+      mixer, reference = model.model.layers[0].linear_attn, delta
+      # Retain measurable contributions from earlier tokens in every head.
+      mixer.A_log.uniform_(-1, 0)
+      mixer.dt_bias.uniform_(-2, -1)
     elif family in ("bamba", "granitemoehybrid", "nemotron_h"):
       layer = model.model.layers[0]
       mixer = layer.mixer if family == "nemotron_h" else layer.mamba

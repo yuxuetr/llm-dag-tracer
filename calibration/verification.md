@@ -16895,3 +16895,14 @@ single-token updates added 108 tensor comparisons below 1e-5
 absolute error. Swapping the two B groups failed the retained
 state check in all three families. Swapping only the C groups
 preserved that state but failed the projected output in all three.
+
+### T606 results
+
+Both builds passed 41 cumulative tests. Qwen3-Next used two
+16-wide key heads and four 8-wide value heads. The reference
+applies the transition exp(g) (I − β k kᵀ) and adds β k vᵀ.
+It uses neither the triangular chunk solver nor the framework
+decode routine. Prefills of 1, 63, 64, 65 and 129 tokens and
+the two subsequent steps added 45 comparisons below 1e-5
+absolute error. Adding the previous prediction to the value
+to cancel the correction failed the first decode state check.

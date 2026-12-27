@@ -38,6 +38,11 @@ _KERNELS = {
   "sequence_kernel": "native_sequence__triton",
   "step_kernel": "triton",
 }
+_NATIVE_KERNELS = {
+  "chunkwise_kernel": "chunkwise--native_autograd",
+  "sequence_kernel": "native_sequence__native",
+  "step_kernel": "native",
+}
 _DECLARED = {
   "model_type": "xlstm",
   "architectures": ["xLSTMForCausalLM"],
@@ -609,20 +614,23 @@ class NativeControl:
     depth = _DECLARED["num_blocks"]
     if len(blocks) != depth or cfg.num_blocks != depth or cfg.num_hidden_layers != depth:
       raise ValueError(f"native xLSTM requires {depth} blocks")
-    settings = (
-      "mode",
-      "chunk_size",
-      "return_last_states",
-      "eps",
-      "inference_state_dtype",
-      "autocast_kernel_dtype",
-    )
+    settings = {
+      field: _DECLARED[field]
+      for field in (
+        "mode",
+        "chunk_size",
+        "return_last_states",
+        "eps",
+        "inference_state_dtype",
+        "autocast_kernel_dtype",
+      )
+    }
+    settings.update(_NATIVE_KERNELS)
     # Inference captures its callables in partials. Later attribute changes need not affect them.
     for i, block in enumerate(blocks):
       backend = block.mlstm_layer.mlstm_backend
       # The backend reads its own mode before deciding whether to use the partial.
-      for field in settings:
-        expected = _DECLARED[field]
+      for field, expected in settings.items():
         for config in (cfg, backend.config):
           observed = getattr(config, field, None)
           if type(observed) is not type(expected) or observed != expected:
@@ -714,10 +722,8 @@ class NativeControl:
     elif cache is not None:
       raise ValueError("unexpected prefill cache summary")
 
-  def compare_steps(self) -> dict[int, dict[str, float]]:
-    """Compare the native CPU backend on synthetic FP32 projections at the true head widths."""
+  def _cpu_inputs(self):
     self._check_dispatch()
-    backend = self.model.backbone.blocks[0].mlstm_layer.mlstm_backend
     rng = torch.Generator(device="cpu").manual_seed(731)
     chunk = self.model.config.chunk_size
     length = 2 * chunk + 1
@@ -728,6 +734,14 @@ class NativeControl:
 
     inputs = (draw(length, q), draw(length, q), draw(length, v), draw(length), draw(length) + 2)
     initial = (draw(q, v), draw(q), draw(1))
+    return inputs, initial
+
+  def compare_steps(self) -> dict[int, dict[str, float]]:
+    """Compare the first native CPU backend with its own token-by-token execution."""
+    inputs, initial = self._cpu_inputs()
+    backend = self.model.backbone.blocks[0].mlstm_layer.mlstm_backend
+    chunk = self.model.config.chunk_size
+    length = inputs[0].size(2)
     state = initial
     outputs = []
     errors = {}
@@ -743,6 +757,51 @@ class NativeControl:
       ):
         torch.testing.assert_close(a, b, rtol=0, atol=1e-6, msg=f"native {name} at {end} tokens")
         errors[end][name] = (a - b).abs().max().item()
+    return errors
+
+  def compare_continuation(self) -> dict[int, dict[str, float]]:
+    """Compare each native backend with the same FP64 recurrence, including resumed states."""
+    inputs, initial = self._cpu_inputs()
+    q, k, v, incoming, forget = (x.double() for x in inputs)
+    c, n, m = (x.double() for x in initial)
+    chunk = self.model.config.chunk_size
+    reference = {}
+    start = 0
+    for end in (chunk - 1, chunk, q.size(2)):
+      rows = []
+      for t in range(start, end):
+        # Log-domain gates keep the recurrent update stable without a kernel call.
+        keep_log = m - torch.log1p(torch.exp(-forget[:, :, t, None]))
+        put_log = incoming[:, :, t, None]
+        m = torch.maximum(keep_log, put_log)
+        keep = (keep_log - m).exp()
+        key = (put_log - m).exp() * k[:, :, t]
+        c = keep[..., None] * c + key[..., None] * v[:, :, t, None, :]
+        n = keep * n + key
+        query = q[:, :, t] / math.sqrt(q.size(-1))
+        scale = torch.maximum((query * n).sum(-1, keepdim=True).abs(), (-m).exp())
+        rows.append((query[..., None] * c).sum(-2) / (scale + _DECLARED["eps"]))
+      reference[end] = (torch.stack(rows, dim=2), c, n, m)
+      start = end
+
+    errors = {end: {} for end in reference}
+    for i, block in enumerate(self.model.backbone.blocks):
+      backend = block.mlstm_layer.mlstm_backend
+      carry = initial
+      start = 0
+      for end, expected in reference.items():
+        output, carry = backend(*(x[:, :, start:end] for x in inputs), *carry)
+        for name, actual, target in zip(
+          ("output", "C", "n", "m"), (output, *carry), expected, strict=True
+        ):
+          site = f"xLSTM block {i} {name} at {end} tokens"
+          if actual.shape != target.shape or actual.dtype != torch.float32:
+            raise ValueError(f"{site} requires FP32 {list(target.shape)}")
+          delta = (actual.double() - target).abs().max().item()
+          if not math.isfinite(delta) or delta > 1e-6:
+            raise ValueError(f"{site} differs from FP64 recurrence by {delta}")
+          errors[end][name] = max(errors[end].get(name, 0.0), delta)
+        start = end
     return errors
 
 

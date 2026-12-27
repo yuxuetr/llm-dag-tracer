@@ -718,8 +718,13 @@ HF_HUB_OFFLINE=1 python examples/verify_xlstm.py out/xlstm --tracer "$tracer"
 
 `summary.json` records the requested Triton kernels, the native
 alternatives, the six-shard inventory and a synthetic CPU comparison
-at 63–65 and 127–129 tokens. The comparison checks all 32 backend
-configurations and bound inference functions. A separate
+at 63–65 and 127–129 tokens. The first backend is compared with
+its own individual steps. The [all-block check](calibration/verification.md#t577-results)
+also checks each native kernel selector and bound inference function.
+It feeds each of the 32 backends the same 63 + 1 + 65 synthetic tokens
+and nonzero initial states. `all_blocks_fp64_max_abs_error` reports
+the largest deviation from an independent FP64 recurrence for each
+output and carried state at each boundary. A separate
 [continuation test](calibration/verification.md#t501-results) compares
 63 + 1 + 65 tokens with a single call at the release head widths,
 including an emulation of NX-AI's padding rules.

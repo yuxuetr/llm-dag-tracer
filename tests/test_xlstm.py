@@ -374,6 +374,51 @@ def test_native_states_across_boundary(native):
     assert max(case.values()) < 1e-6
 
 
+def test_every_native_backend_resumes_against_the_fp64_recurrence(native):
+  errors = native.compare_continuation()
+  assert set(errors) == {63, 64, 129}
+  for case in errors.values():
+    assert set(case) == {"output", "C", "n", "m"}
+    assert max(case.values()) < 1e-6
+  assert native.report["requested_backend_verified"] is False
+
+
+@pytest.mark.parametrize(
+  "block,port,length", [(1, "output", 63), (2, "C", 1), (3, "n", 65), (31, "m", 65)]
+)
+def test_native_continuation_checks_late_state_damage(native, block, port, length):
+  backend = native.model.backbone.blocks[block].mlstm_layer.mlstm_backend
+
+  def damage(module, args, result):
+    output, state = result
+    if output.size(2) == length:
+      fields = dict(zip(("output", "C", "n", "m"), (output, *state), strict=True))
+      if port == "output":
+        fields[port][0, 0, 0, 0] = torch.nan
+      else:
+        fields[port] += 0.01
+    return output, state
+
+  with (
+    backend.register_forward_hook(damage),
+    pytest.raises(ValueError, match=f"block {block} {port}"),
+  ):
+    native.compare_continuation()
+
+
+def test_native_kernel_selector_cannot_contradict_the_bound_chunk_function(native):
+  backend = native.model.backbone.blocks[-1].mlstm_layer.mlstm_backend
+  backend.config = copy(backend.config)
+  backend.config.chunkwise_kernel = "parallel--native_autograd"
+  with pytest.raises(ValueError, match="block 31.*chunkwise_kernel"):
+    native.compare_steps()
+  backend.config.chunkwise_kernel = NATIVE["chunkwise_kernel"]
+  native.model.config.chunkwise_kernel = "parallel--native_autograd"
+  native.report["native_kernels"]["chunkwise_kernel"] = native.model.config.chunkwise_kernel
+  with pytest.raises(ValueError, match="block 0.*chunkwise_kernel"):
+    native.compare_continuation()
+
+
 def test_native_steps_require_the_actual_chunk_schedule(native):
   bound = native.model.backbone.blocks[0].mlstm_layer.mlstm_backend._inference_fn.keywords
   bound["chunk_size"] = 32

@@ -55,6 +55,7 @@ def main():
     "fixed_state_bytes": cache.fixed_state_bytes,
     "kv_bytes_per_token": cache.total_bytes_per_token,
     "synthetic_cpu_max_abs_error": control.compare_steps(),
+    "all_blocks_fp64_max_abs_error": control.compare_continuation(),
   }
   (out / "model.evidence.json").write_bytes(data)
   (out / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

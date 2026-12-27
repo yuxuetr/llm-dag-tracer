@@ -15744,3 +15744,59 @@ installation 69 of 70 files matched byte for byte. Removing the one
 new array gave equal Phi diagnostic JSON. The final inventory and
 generation replay matched that updated file. The strict cohort and
 public schemas are unchanged.
+
+### T577 acceptance plan
+
+At T576, changing only block 31's config to the accepted
+`parallel--native_autograd` name, or adding 0.01 to its outgoing
+stabilizer, left the reported 129-token error unchanged at 2.98e−7.
+The native control runs a step comparison on block zero. The bound
+chunk function and a late block's own selector can disagree.
+Three 63 + 1 + 65 CPU continuations at the released head widths took
+0.23 seconds on each installation.
+
+Check the actual native selectors in the model and every block against
+the three functions already verified by the control. Compare all 32
+native backends on the same nonzero synthetic inputs and carried
+states. Use an independent FP64 recurrence at eight heads, 256 key
+and 512 value channels. Verify outputs and C, n, m at every handoff
+including the 63-token sequence, one step, and mixed 64 + 1 call.
+Reject independent corruption, non-finite values and stale settings.
+Keep the six original step-versus-prefix errors separate from the
+new per-handoff maxima. Recheck the pinned sources, the three
+original selectors, both examples and graph exports. No claim of
+Triton execution follows from this CPU comparison.
+
+### T577 results
+
+Both builds passed all 63 tests in `tests/test_xlstm.py` after
+six new failures. The late selector contradicted the actual chunk
+function even though its value passed the framework's config
+validator. Changing the root selector together with the report also
+failed. A non-finite output in block 1 and separate 0.01 changes to
+C, n and m in blocks 2, 3 and 31 were detected at the affected call.
+
+The [example](../examples/verify_xlstm.py) retains the T530 native
+step comparison and adds `all_blocks_fp64_max_abs_error`. It replays
+each of 32 native FP32 backends independently on the same synthetic
+projections and nonzero C, n, m. Seed 731, batch one, eight heads,
+Q/K width 256 and V width 512. The reference uses the [T364 recurrence](#t364-results)
+with FP64 accumulation and no backend calls. Output maxima cover
+every row of that call. State maxima cover the outgoing tensors
+before the next call consumes them. All errors were below 1e-6.
+
+| End position | Tokens | Output | C | n | m |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 63 | 63 | 2.033e−8 | 2.108e−8 | 1.170e−7 | 8.862e−9 |
+| 64 | 1 | 5.074e−9 | 2.016e−8 | 9.061e−8 | 0 |
+| 129 | 65 | 5.507e−9 | 7.064e−8 | 2.930e−7 | 3.884e−9 |
+
+Both native examples still matched 483 tensors. Model Evidence and
+prefill were byte-identical to T576, decode changed only five source
+line numbers and the previous summary fields were identical. Ruff
+format and lint passed for src, tests and examples. Full Pyright
+passed. All ten [port digests](../tests/fixtures/upstream/xlstm-7b/ports.sha256)
+matched. Both installations rejected each of the original three
+selectors. CUDA was unavailable and neither Triton nor mlstm_kernels
+was installed. The reference checks native CPU state evolution only.
+The requested backend remains unverified.

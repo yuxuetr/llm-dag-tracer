@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P337–P343](#p337--replay-residual-mutations) — **5/7 tasks complete** (T588–T594).
+[P337–P343](#p337--replay-residual-mutations) — **6/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
@@ -3131,9 +3131,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P342 — Verify token lookup sources
 
-**Progress** — **0/1 engine tasks complete** (T593). **P0**
+**Progress** — **1/1 engine tasks complete** (T593). **P0**
 
-- [ ] **T593** *(TODO)* T592. Require the live embedding to consume the declared token IDs across all 69 decoder pairs.
+- [x] **T593** *(DONE)* T592. Require the live embedding to consume the declared token IDs across all 69 decoder pairs. — Both builds rejected 137 substitutions. All 69 original pairs passed. [T593](calibration/verification.md#t593-results).
 
 ## P343 — Qualify residual verification
 

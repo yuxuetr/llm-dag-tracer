@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P337–P343](#p337--replay-residual-mutations) — **4/7 tasks complete** (T588–T594).
+[P337–P343](#p337--replay-residual-mutations) — **5/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
 [P309–P336](#p309--replay-normalization-mutations) — **28/28 tasks complete** (T560–T587).
@@ -3125,9 +3125,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P341 — Verify RWKV residuals
 
-**Progress** — **0/1 engine tasks complete** (T592). **P0**
+**Progress** — **1/1 engine tasks complete** (T592). **P0**
 
-- [ ] **T592** *(TODO)* T591. Follow both residuals per block and the periodic rescaling in prefill and decode.
+- [x] **T592** *(DONE)* T591. Follow both residuals per block and the periodic rescaling in prefill and decode. — Both builds rejected 48 edits and passed 11 focused tests. [T592](calibration/verification.md#t592-results).
 
 ## P342 — Verify token lookup sources
 

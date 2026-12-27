@@ -3595,9 +3595,19 @@ def _check_rotary_reference(
 
 def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
   """Check full decoder norms and the calls retained after layer_structure validation."""
+  import torch
+
   cfg, mode = model.config, graph.trace.mode
   family = cfg.model_type
-  if family not in ("qwen2_moe", "qwen3_moe", "mixtral", "granitemoe", "dots1", "olmoe"):
+  mla = family in ("deepseek_v2", "deepseek_v3", "deepseek_v32")
+  if not mla and family not in (
+    "qwen2_moe",
+    "qwen3_moe",
+    "mixtral",
+    "granitemoe",
+    "dots1",
+    "olmoe",
+  ):
     return None
   eps, hidden = cfg.rms_norm_eps, cfg.hidden_size
   layers = model.model.layers
@@ -3614,6 +3624,12 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
   ):
     raise ValueError(f"{mode} wrong normalization configuration")
   widths = {"input_layernorm": hidden, "post_attention_layernorm": hidden}
+  if mla:
+    widths["self_attn.kv_a_layernorm"] = cfg.kv_lora_rank
+    if cfg.q_lora_rank is not None:
+      widths["self_attn.q_a_layernorm"] = cfg.q_lora_rank
+    if family == "deepseek_v32":
+      widths["self_attn.indexer.k_norm"] = cfg.index_head_dim
   if family in ("qwen3_moe", "dots1", "olmoe"):
     width = getattr(cfg, "head_dim", None) or hidden // cfg.num_attention_heads
     for role, heads in (("q", cfg.num_attention_heads), ("k", cfg.num_key_value_heads)):
@@ -3626,9 +3642,23 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
       sites[f"model.layers.{i}.{role}"] = width
   for site, width in sites.items():
     norm = modules.get(site)
+    # DeepSeek constructs the low-rank and indexer norms independently of rms_norm_eps.
+    expected = 1e-6 if mla and ".self_attn." in site else eps
+    if site.endswith(".indexer.k_norm"):
+      if (
+        type(norm) is not torch.nn.LayerNorm
+        or norm.normalized_shape != (width,)
+        or norm.eps != expected
+        or norm.weight is None
+        or norm.weight.shape != (width,)
+        or norm.bias is None
+        or norm.bias.shape != (width,)
+      ):
+        raise ValueError(f"{mode} wrong normalization module at {site}")
+      continue
     if (
       not type(norm).__name__.endswith("RMSNorm")
-      or getattr(norm, "variance_epsilon", None) != eps
+      or getattr(norm, "variance_epsilon", None) != expected
       or (weight := getattr(norm, "weight", None)) is None
       or weight.shape != (width,)
     ):
@@ -3639,7 +3669,11 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
       calls[f"model.layers.{i}.{role}"] = width
   for site, width in calls.items():
     try:
-      paths.rms_norm(site, width, eps)
+      if mla and ".self_attn." in site:
+        check = paths.layer_norm if site.endswith(".indexer.k_norm") else paths.rms_norm
+        paths.mla_norm(site, check(site, width, 1e-6), cfg)
+      else:
+        paths.rms_norm(site, width, eps)
     except (ValueError, KeyError) as exc:
       raise ValueError(f"{mode} invalid normalization at {site}") from exc
   return {"modules": len(sites), "calls": len(calls)}

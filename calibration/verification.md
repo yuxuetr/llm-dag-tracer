@@ -15072,3 +15072,27 @@ equal-sized latent and rotary branches, a distinct decoder epsilon,
 and a query without low-rank projection. Bind the first split output
 to the KV norm and the normalized query to both consumers where
 applicable. Check the incoming cache and current slice independently.
+
+### T562 results
+
+On both T559 builds five additional DeepSeek pairs passed. The
+full models contained 1,119 relevant normalization sites, with
+45 calls per mode after folding. Each build rejected all ten new
+final and 80 internal epsilon changes. Combined with T561 this is
+30 final and 152 internal changes across 15 public releases.
+
+Run `python -m pytest -q tests/test_semantics.py -k 'mla or routed_normalization'`.
+All 18 cases passed on each build. Six new cases originally had no
+normalization result. They cover unequal decoder and low-rank
+epsilon, equal-width KV split swaps, bypassed query normalization
+including the indexer, missing history and direct V2 queries.
+Ruff and Pyright passed.
+
+### T563 acceptance plan
+
+Derive the remaining sites from the actual layer schedule. Check
+original and folded modules separately, including Zamba aliases,
+RWKV's fixed final epsilon, Falcon-Mamba's weightless mixer norms,
+Qwen3-Next and grouped gated branches. Run isolated scalar changes
+on all 31 non-dense releases and retain per-mode coverage. The next
+step checks the full arithmetic of the exceptional gate layouts.

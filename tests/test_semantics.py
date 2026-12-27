@@ -102,6 +102,81 @@ def test_routed_normalization(family, mode):
     verify.normalization_paths(model, graph)
 
 
+@pytest.mark.parametrize(
+  "family,rank", [("deepseek_v2", None), ("deepseek_v3", 8), ("deepseek_v32", 8)]
+)
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_mla_normalization(family, rank, mode):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import verify
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    num_hidden_layers=1,
+    first_k_dense_replace=1,
+    intermediate_size=64,
+    vocab_size=64,
+    kv_lora_rank=8,
+    q_lora_rank=rank,
+    qk_rope_head_dim=8,
+    qk_nope_head_dim=8,
+    v_head_dim=8,
+    index_head_dim=16,
+    index_n_heads=2,
+    index_topk=3,
+    rms_norm_eps=3e-5,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = extract_graph(cfg, seq_len=5, mode=mode, cache_len=7, fold_layers=False, enrich=False)
+  count = 4 + int(rank is not None) + int(family == "deepseek_v32")
+  expected = {"modules": count, "calls": count}
+  assert verify.normalization_paths(model, graph) == expected
+  kv = next(n for n in graph.nodes if n.namespace.endswith("/kv_a_layernorm"))
+  split = parent(graph, kv)
+  rewire(graph, kv, 0, split, 1)
+  with pytest.raises(ValueError, match="kv_a_layernorm"):
+    verify.normalization_paths(model, graph)
+  rewire(graph, kv, 0, split)
+  if rank:
+    query = find(graph, "q_a_proj.weight")
+    for suffix in (
+      ("q_b_proj.weight", "indexer.wq_b.weight")
+      if family == "deepseek_v32"
+      else ("q_b_proj.weight",)
+    ):
+      expand = find(graph, suffix)
+      old = parent(graph, expand)
+      rewire(graph, expand, 0, query)
+      with pytest.raises(ValueError, match="q_a_layernorm"):
+        verify.normalization_paths(model, graph)
+      rewire(graph, expand, 0, old)
+  for n in graph.nodes:
+    if "/self_attn/" not in n.namespace or not n.namespace.endswith("norm"):
+      continue
+    if n.op not in ("aten.add.Tensor", "aten.layer_norm.default"):
+      continue
+    key = "arg_1" if n.op == "aten.add.Tensor" else "arg_4"
+    assert n.attrs[key] == "1e-06"
+    n.attrs[key] = str(cfg.rms_norm_eps)
+    with pytest.raises(ValueError, match=n.namespace.split("/")[-1]):
+      verify.normalization_paths(model, graph)
+    n.attrs[key] = "1e-06"
+  if mode == "decode":
+    join = parent(graph, find(graph, "kv_b_proj.weight"))
+    edge = next(e for e in graph.edges if e.dst_node == join.id and e.dst_port == 0)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="kv_a_layernorm"):
+      verify.normalization_paths(model, graph)
+    graph.edges.append(edge)
+  assert verify.normalization_paths(model, graph) == expected
+
+
 def rewire(ir, node, port, source, output=0):
   edge = next(e for e in ir.edges if (e.dst_node, e.dst_port) == (node.id, port))
   assert node.inputs[port].shape == source.outputs[output].shape

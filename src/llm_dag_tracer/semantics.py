@@ -2269,6 +2269,78 @@ class _Paths:
         raise ValueError(site)
     return source
 
+  def layer_norm(self, site: str, width: int, eps: float) -> OpNode:
+    norm = self.by_weight[site + ".weight"]
+    if (
+      norm.id not in self.logits_path
+      or norm.namespace.replace("/", ".") != site
+      or norm.op != "aten.layer_norm.default"
+      or norm.attrs != {"arg_1": str([width]), "arg_4": str(eps), "arg_5": "False"}
+      or len(norm.inputs) != 3
+      or norm.inputs[0].shape[-1:] != [width]
+      or len(norm.outputs) != 1
+      or norm.outputs[0].shape != norm.inputs[0].shape
+      or norm.outputs[0].dtype != norm.inputs[0].dtype
+    ):
+      raise ValueError(site)
+    for port, suffix in enumerate((".weight", ".bias"), 1):
+      t = norm.inputs[port]
+      if (
+        t.weight_id is None
+        or self.weights[t.weight_id].fqn != site + suffix
+        or self.by_weight[site + suffix] is not norm
+        or t.shape != [width]
+      ):
+        raise ValueError(site)
+    return self.source(norm)
+
+  def mla_norm(self, site: str, source: OpNode, cfg) -> None:
+    """Bind low-rank normalization to its projection and the exact current KV slice."""
+    prefix, role = site.split(".self_attn.")
+    incoming = self.by_weight[prefix + ".input_layernorm.weight"]
+    norm = self.by_weight[site + ".weight"]
+
+    def projection(name):
+      node = self.by_weight[prefix + ".self_attn." + name + ".weight"]
+      if node.op not in ("nn.Linear", "aten.linear.default") or node.id not in self.logits_path:
+        raise ValueError(name)
+      return node
+
+    if role == "indexer.k_norm":
+      if source is not projection("indexer.wk") or self.source(source) is not incoming:
+        raise ValueError(site)
+    elif role == "q_a_layernorm":
+      if (
+        source is not projection("q_a_proj")
+        or self.source(source) is not incoming
+        or self.source(projection("q_b_proj")) is not norm
+        or (self.family == "deepseek_v32" and self.source(projection("indexer.wq_b")) is not norm)
+      ):
+        raise ValueError(site)
+    else:
+      sizes = [cfg.kv_lora_rank, cfg.qk_rope_head_dim]
+      packed = projection("kv_a_proj_with_mqa")
+      if (
+        self.unary(source, "split_with_sizes.default", sizes, -1) is not packed
+        or self.source(packed) is not incoming
+        or self.ports(norm, source) != {0}
+      ):
+        raise ValueError(site)
+      current = self.source(projection("kv_b_proj"))
+      if self.trace.mode == "decode":
+        index = prefix.rsplit(".", 1)[1]
+        if (
+          current.op != "aten.cat.default"
+          or current.attrs != {"arg_1": "-2"}
+          or len(current.inputs) != 2
+          or self.source(current) is not self.slot("input", "past_kv_latent_" + index)
+        ):
+          raise ValueError(site)
+        current = self.source(current, 1)
+      shape = [self.trace.batch_size, 1, self.trace.seq_len, cfg.kv_lora_rank]
+      if self.unary(current, "view.default", shape) is not norm:
+        raise ValueError(site)
+
   def dense_rms_norm(self) -> bool | None:
     """Check each live RMSNorm, including Qwen3's per-head query and key norms."""
     eps = self.model.norm_eps

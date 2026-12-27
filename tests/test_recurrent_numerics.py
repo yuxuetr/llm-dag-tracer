@@ -183,3 +183,102 @@ def test_rwkv_dropped_state(monkeypatch, plane):
   monkeypatch.setattr(RwkvBlock, "forward", erase)
   with pytest.raises(ValueError, match=f"rwkv.5.decode.1.{RWKV_PLANES[plane]}"):
     check_rwkv(5)
+
+
+@pytest.mark.parametrize(
+  "family",
+  [
+    "mamba",
+    "falcon_mamba",
+    "zamba",
+    "bamba",
+    "granitemoehybrid",
+    "nemotron_h",
+    "qwen3_next",
+    "rwkv",
+  ],
+)
+def test_export_replays_two_steps(family):
+  from recurrent_numerics import check_export
+
+  errors = check_export(family, torch.float32)
+  assert "prefill.logits" in errors
+  for step in (1, 2):
+    assert f"decode.{step}.logits" in errors
+    assert f"decode.{step}.rows" in errors
+    assert any(key.startswith(f"decode.{step}.present_recurrent_0") for key in errors)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_export_precision(dtype):
+  from recurrent_numerics import check_export
+
+  errors = check_export("mamba", dtype)
+  assert len(errors) == 11
+
+
+@pytest.mark.parametrize("change", ["cross_layer", "dtype", "missing"])
+def test_export_rejects_bad_handoff(monkeypatch, change):
+  from recurrent_numerics import check_export
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper
+
+  forward = DecodeWrapper.forward
+
+  def changed(self, *args):
+    logits, first, a, second, b = forward(self, *args)
+    if change == "cross_layer":
+      return logits, first, b, second, a
+    if change == "dtype":
+      return logits, first, a.half(), second, b
+    return logits, first, a, second
+
+  monkeypatch.setattr(DecodeWrapper, "forward", changed)
+  field = "outputs" if change == "missing" else "present_recurrent_0"
+  with pytest.raises(ValueError, match=f"decode.1.{field}"):
+    check_export("mamba", torch.float32)
+
+
+def test_numerical_matrix_keeps_release_counts_separate():
+  from recurrent_numerics import profiles
+
+  cases = list(profiles())
+  assert len(cases) == len(set(cases)) == 57
+  assert ("rwkv", 5, 2, None) in cases and ("rwkv", 5, 3, None) in cases
+  assert len([1 for *_, dtype in cases if dtype is not None]) == 24
+
+
+def test_export_does_not_specialize_to_example_cache(monkeypatch):
+  from recurrent_numerics import check_export
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper
+
+  forward = DecodeWrapper.forward
+
+  def zero_history(self, ids, mask, positions, *history):
+    return forward(self, ids, mask, positions, *(torch.zeros_like(t) for t in history))
+
+  monkeypatch.setattr(DecodeWrapper, "forward", zero_history)
+  with pytest.raises(ValueError, match=r"decode.1.(logits|present_)"):
+    check_export("mamba", torch.float32)
+
+
+def test_reference_rejects_silent_precision_change():
+  from recurrent_numerics import compare
+
+  with pytest.raises(ValueError, match="output.*dtype"):
+    compare("output", torch.ones(2).half(), torch.ones(2).double())
+
+
+def test_unavailable_cpu_operator_is_unknown(monkeypatch):
+  import recurrent_numerics as numerics
+
+  def missing(*args):
+    raise ValueError("CPU implementation unavailable")
+
+  monkeypatch.setattr(numerics, "profiles", lambda: [("mamba", 1, 2, None)])
+  monkeypatch.setattr(numerics, "check_mixer", missing)
+  report = numerics.audit()
+  assert report["counts"] == {"unknown": 1}
+  assert report["scope"] == "synthetic_cpu"
+  assert "CPU implementation unavailable" in report["profiles"][0]["reason"]

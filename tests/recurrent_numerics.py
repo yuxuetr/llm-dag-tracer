@@ -1,14 +1,21 @@
 """Offline CPU calibration of recurrent computations using synthetic inputs only."""
 
+import hashlib
+import json
+from collections import Counter
 from copy import deepcopy
 
 import torch
+import transformers
 from torch import Tensor
 from torch.nn import functional as F
 from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
 
+from llm_dag_tracer.meta_loader import prepare_meta_model
+from llm_dag_tracer.tracer import _export_program
 
-def tiny_model(family: str):
+
+def tiny_config(family: str):
   options: dict = {
     "hidden_size": 64,
     "num_hidden_layers": 4,
@@ -65,19 +72,33 @@ def tiny_model(family: str):
     options = {"hidden_size": 32, "num_hidden_layers": 2, "state_size": 8, "conv_kernel": 4}
   else:
     raise ValueError(f"Unsupported numerical fixture {family}")
-  cfg = AutoConfig.for_model(family, vocab_size=128, **options)
-  return AutoModelForCausalLM.from_config(cfg).eval().float()
+  return AutoConfig.for_model(family, vocab_size=128, **options)
 
 
-def compare(name: str, actual: Tensor | None, expected: Tensor) -> float:
-  if actual is None or actual.shape != expected.shape:
-    shape = None if actual is None else tuple(actual.shape)
-    raise ValueError(f"{name}: expected {tuple(expected.shape)}, got {shape}")
+def tiny_model(family: str):
+  return AutoModelForCausalLM.from_config(tiny_config(family)).eval().float()
+
+
+class NumericalConflict(ValueError):
+  """An observed mismatch, distinct from an unavailable measurement."""
+
+
+def compare(
+  name: str, actual: Tensor | None, expected: Tensor, dtype: torch.dtype = torch.float32
+) -> float:
+  if actual is None:
+    raise ValueError(f"{name}: missing measurement")
+  if not isinstance(actual, Tensor):
+    raise NumericalConflict(f"{name}: expected tensor")
+  if actual.shape != expected.shape:
+    raise NumericalConflict(f"{name}: expected {tuple(expected.shape)}, got {tuple(actual.shape)}")
+  if actual.dtype != dtype:
+    raise NumericalConflict(f"{name}: expected dtype {dtype}, got {actual.dtype}")
   error = (actual.double() - expected.double()).abs()
   if not error.numel() or not torch.isfinite(error).all():
     raise ValueError(f"{name}: empty or non-finite measurement")
-  if (error > 2e-6 + 2e-5 * expected.abs()).any():
-    raise ValueError(f"{name}: maximum absolute error {error.max().item():.6g}")
+  if (error > 2e-6 + 2e-5 * expected.double().abs()).any():
+    raise NumericalConflict(f"{name}: maximum absolute error {error.max().item():.6g}")
   return error.max().item()
 
 
@@ -301,3 +322,194 @@ def check_rwkv(length: int, batch: int = 1) -> dict[str, float]:
       errors[key + name] = compare(key + name, observed[:, :, 1], reference)
     start = end
   return errors
+
+
+def native_states(result) -> dict[str, Tensor]:
+  """Name the official model's live states independently of the tracer slot plan."""
+  if getattr(result, "state", None) is not None:
+    return {
+      f"recurrent_{i}_{j}": plane[:, :, i]
+      for j, plane in enumerate(result.state)
+      for i in range(plane.size(-1))
+    }
+  states = {}
+  for i, layer in enumerate(result.cache.layers):
+    if getattr(layer, "keys", None) is not None:
+      states[f"key_{i}"] = layer.keys
+      states[f"value_{i}"] = layer.values
+    for role in ("conv", "recurrent"):
+      for index, value in getattr(layer, f"{role}_states", {}).items():
+        if value is not None:
+          if index != 0:
+            raise ValueError(f"Unexpected {role} index {index} at layer {i}")
+          states[f"{role}_{i}"] = value
+  return states
+
+
+def replay_program(prepared, inputs: dict[str, Tensor], stage: str, vocab: int):
+  if set(prepared.input_names) != set(inputs) or len(prepared.input_names) != len(inputs):
+    raise NumericalConflict(f"{stage}.inputs: cache slot mismatch")
+  for name, spec in zip(prepared.input_names, prepared.example_inputs, strict=True):
+    if inputs[name].shape != spec.shape or inputs[name].dtype != spec.dtype:
+      raise NumericalConflict(f"{stage}.{name}: input shape or dtype mismatch")
+  args = tuple(inputs[name] for name in prepared.input_names)
+  # Use distinct example values so a constant captured at export cannot pass replay.
+  prepared.example_inputs = tuple(
+    torch.zeros_like(t)
+    if name.startswith("past_")
+    else (t + 1) % vocab
+    if name == "input_ids"
+    else t.clone()
+    for name, t in zip(prepared.input_names, args, strict=True)
+  )
+  before = [t.clone() for t in args]
+  program, strategy, _ = _export_program(prepared)
+  if strategy != "export_non_strict":
+    raise ValueError(f"{stage}: unexpected {strategy}")
+  output = program.module()(*args)
+  for name, current, original in zip(prepared.input_names, args, before, strict=True):
+    if not torch.equal(current, original):
+      raise NumericalConflict(f"{stage}.{name}: modified input")
+  return output
+
+
+@torch.no_grad()
+def check_export(family: str, dtype: torch.dtype) -> dict[str, float]:
+  """Run static CPU programs from the tracer's wrappers with actual cache handoffs."""
+  rwkv = family == "rwkv"
+  batch = 1 if rwkv else 2
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(608)
+    model = tiny_model(family).to(dtype)
+    ids = torch.randint(1, 128, (batch, 7))
+  native = model(input_ids=ids[:, :5], use_cache=True)
+  replay = deepcopy(model)
+  history = {k: v.clone() for k, v in native_states(native).items()}
+  errors = {}
+  for i in range(3):
+    past = 4 + i
+    mode = "decode" if i else "prefill"
+    stage = f"decode.{i}" if i else "prefill"
+    prepared = prepare_meta_model(
+      deepcopy(model.config),
+      mode=mode,
+      batch_size=batch,
+      seq_len=5,
+      cache_len=past,
+      fold_layers=False,
+      dtype_override=str(dtype).split(".")[-1],
+    )
+    prepared.wrapper.m = replay
+    prefix = ids[:, : past + 1]
+    token = prefix[:, -1:]
+    mask = torch.ones_like(prefix)
+    positions = torch.full_like(token, past)
+    if i:
+      inputs = (
+        {"input_ids": token}
+        if rwkv
+        else {"input_ids": token, "attention_mask": mask, "position_ids": positions}
+      )
+      inputs.update({f"past_{k}": v for k, v in history.items()})
+    else:
+      inputs = {"input_ids": prefix, "attention_mask": mask}
+    output = replay_program(prepared, inputs, stage, model.config.vocab_size)
+    if i:
+      if rwkv:
+        native = model(input_ids=token, state=native.state, use_cache=True)
+      else:
+        native = model(input_ids=token, cache=native.cache, use_cache=True, position_ids=positions)
+      expected = {
+        "logits": native.logits,
+        **{f"present_{k}": v for k, v in native_states(native).items()},
+      }
+      values = output
+    else:
+      expected = {"logits": model(input_ids=prefix, attention_mask=mask, use_cache=False).logits}
+      values = (output,)
+    if (
+      len(values) != len(expected)
+      or len(prepared.output_names) != len(expected)
+      or set(prepared.output_names) != set(expected)
+    ):
+      raise NumericalConflict(f"{stage}.outputs: unexpected names or count")
+    results = dict(zip(prepared.output_names, values, strict=True))
+    for name, target in expected.items():
+      key = f"{stage}.{name}"
+      errors[key] = compare(key, results[name], target, target.dtype)
+    if i:
+      history = {
+        name.removeprefix("present_"): v for name, v in results.items() if name != "logits"
+      }
+      if dtype == torch.float32:
+        rows = torch.cat(
+          [model(input_ids=row[None], use_cache=False).logits[:, -1:] for row in prefix]
+        )
+        errors[f"{stage}.rows"] = compare(f"{stage}.rows", results["logits"], rows)
+  return errors
+
+
+def profiles():
+  for family, lengths in (
+    ("mamba", (1, 3, 4, 5)),
+    ("falcon_mamba", (1, 3, 4, 5)),
+    ("zamba", (1, 4, 9)),
+    ("bamba", (7, 8, 9, 17)),
+    ("granitemoehybrid", (7, 8, 9, 17)),
+    ("nemotron_h", (7, 8, 9, 17)),
+    ("qwen3_next", (1, 63, 64, 65, 129)),
+    ("rwkv", (1, 5, 17)),
+  ):
+    batch = 1 if family == "rwkv" else 2
+    for length in lengths:
+      yield family, length, batch, None
+    for dtype in (torch.float32, torch.bfloat16, torch.float16):
+      yield family, 5, batch, dtype
+  for batch in (2, 3):
+    yield "rwkv", 5, batch, None
+
+
+def audit() -> dict:
+  results = []
+  digests = {}
+  for family, length, batch, dtype in profiles():
+    if family not in digests:
+      config = tiny_config(family).to_json_string(use_diff=False)
+      digests[family] = hashlib.sha256(config.encode()).hexdigest()
+    row = {
+      "family": family,
+      "prefix": length,
+      "batch": batch,
+      "requested_decode_steps": 2,
+      "dtype": str(dtype or torch.float32),
+      "comparison": "export_vs_native" if dtype else "fp32_vs_fp64",
+      "seed": 608 if dtype else 607 if family == "rwkv" else 603,
+    }
+    try:
+      if dtype is not None:
+        errors = check_export(family, dtype)
+      elif family == "rwkv":
+        errors = check_rwkv(length, batch)
+      else:
+        errors = check_mixer(family, length)
+    except NumericalConflict as exc:
+      row.update(status="conflict", reason=str(exc))
+    except (RuntimeError, ValueError) as exc:
+      row.update(status="unknown", reason=f"{type(exc).__name__}: {exc}")
+    else:
+      row.update(status="verified", max_absolute_errors=errors)
+    results.append(row)
+  return {
+    "scope": "synthetic_cpu",
+    "torch": torch.__version__,
+    "transformers": transformers.__version__,
+    "fixture_config_sha256": digests,
+    "profiles": results,
+    "counts": dict(Counter(row["status"] for row in results)),
+  }
+
+
+if __name__ == "__main__":
+  report = audit()
+  print(json.dumps(report, sort_keys=True, allow_nan=False, indent=2))
+  raise SystemExit(int(report["counts"].get("verified", 0) != len(report["profiles"])))

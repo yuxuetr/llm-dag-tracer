@@ -1053,6 +1053,24 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 
 ## Calibration, Sweep & Examples
 
+### Offline recurrent numerical checks
+
+Run the [synthetic CPU checks](calibration/verification.md#t608-results)
+from the repository root using an installed development environment.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/recurrent_numerics.py > recurrent.json
+```
+
+The JSON separates FP32 mixers checked against independent FP64
+calculations from exported programs checked against the same seeded
+model in eager mode. The latter covers FP32, BF16 and FP16 prefill
+and two consecutive decode steps, including the named cache tensors.
+The command exits 1 on any conflict or unknown. On the two tested
+builds, 55 of 57 profiles passed. RWKV returned one position per batch
+row instead of a single position when decoding two or three rows. These small fixtures
+load no checkpoints and do not contribute to public release counts.
+
 ### Offline configuration and counting gate
 
 The [offline qualification report](calibration/verification.md) lists results

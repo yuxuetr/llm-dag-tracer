@@ -16919,3 +16919,64 @@ planes failed at that plane on the first step. With two and three
 rows, prefill agreed but the first decode returned [B,B,32] for
 [B,1,32] on both builds. These two detected conflicts are excluded
 from the successful numerical profiles.
+
+### T608 results
+
+Both runs used CPython 3.12.9 and PyTorch 2.15.0 on CPU. The locked
+Transformers was 5.26.0. The 5.28.0.dev0 source tree was
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8` at
+`/Users/hal/build/google-ai/transformers`. Run from the repository
+root with each environment activated. Use a separate output path for
+each run.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+python tests/check_warnings.py -q -rs tests/test_recurrent_numerics.py
+python tests/check_warnings.py -q -rs tests/test_semantics.py \
+  tests/test_generative_cohort.py tests/test_checkpoint_cohort.py tests/test_upstream.py
+python tests/recurrent_numerics.py > recurrent.json
+```
+
+The last command intentionally exits 1 when any comparison is in
+conflict or unavailable. Inspect the JSON before interpreting the
+exit code. Both builds returned identical records for all 57
+synthetic profiles, including the same two [RWKV conflicts](#t607-results).
+An unavailable operator is unknown. Counts below include only completed
+comparisons in successful profiles. Each group uses distinct inputs
+and methods.
+
+| Check per installation | Profiles passed | Compared tensors | Largest absolute error |
+| --- | ---: | ---: | ---: |
+| Official FP32 block or mixer vs independent FP64 history | 31/33 | 306 | 3.121e-6 or less |
+| FP32 exported programs vs eager execution | 8/8 | 158 | 1.491e-7 or less |
+| BF16 exported programs vs eager execution | 8/8 | 158 | 0 |
+| FP16 exported programs vs eager execution | 8/8 | 158 | 0 |
+| Additional isolated-row logits on those FP32 export profiles | same 8 | 16 | 4.769e-7 or less |
+
+The first group covers the individual modules in T603–T607.
+The export group uses all eight tiny models with all layers, one
+row for RWKV and two for the others. Seed 608 supplies the same
+initial model parameters to native execution and a separate copy
+bound to the tracer's prepared wrappers. Check each input shape,
+name and dtype against the meta plan. Export with different token
+IDs and zero cache examples, then execute the static programs with
+the real fixture inputs. Prefill compares five positions without
+cache output. Native prefill supplies the initial history separately.
+The first exported decode returns the history for the second.
+The check compares every named output with the official model and
+rejects input mutation. FP32 decode additionally compares each row
+with its own full prefix. No draft export was accepted.
+
+These programs test wrapper and PyTorch export behavior. They do
+not execute serialized GraphIR, measure reduced-precision accuracy
+against FP64, or establish checkpoint inference quality. The
+fixtures use no release weights or remote code. The original
+69/75 strict public result remains a separate T602 measurement.
+
+All 68 numerical tests and 646 related regression tests passed
+without warnings per installation. Failure controls include swapped
+layer states, a wrong dtype, a missing output and erased history.
+Ruff lint and format passed across 84 files. Pyright passed on
+`src tests` in both environments. The full optional generation
+sweep, public release batches and Rust suites were not rerun.
+No protocol or production code changed.

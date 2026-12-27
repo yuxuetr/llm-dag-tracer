@@ -14113,3 +14113,42 @@ positions. The seven [context limits](#t510-results) remain unknown.
 The paired storage breakdown and operator census exactly reproduced
 T534 and T535. No model weights, remote code or downstream adapters
 were used.
+
+## P287–P308 Generative attention and execution verification
+
+At `c7b8b1f` the [T537](#t537-results) captures include 69 passing
+releases. On input [1, 8, 8, d], replacing transpose(1, 2) with
+transpose(1, 1) preserves every dimension but changes which tokens
+share a head. Replacing negation of a sliced half with absolute
+value also preserves its shape and both trigonometric ancestors.
+Existing ancestry checks can accept both changes.
+
+1. **T538**. Rebuild the official causal LM on meta from the pinned
+   local config, check the identity and native export of each capture,
+   then change one operator at a time. Recompute operator counts,
+   round-trip GraphIR and compare live checks and native evidence.
+   Require 232 sign and 56 axis edits. Count the union of the two sets
+   of releases once. Clean and restored graphs must pass.
+2. **T539–T541**. Follow existing validated edges from individual SDPA
+   ports through head views, transposes, expansion and output flattening.
+   Confirm the actual axes and operand order even when sizes coincide.
+   Include separate, packed, grouped and gated projections, MHA bypass,
+   decode history and missing edges. Keep other tasks independent.
+3. **T542–T546**. Reuse split-half checks where the official expression
+   agrees. Bind rotated and unrotated coordinates to the same source
+   and layer policy. Follow the MLA and indexer branches independently.
+   Require all 288 edits to fail on both installations and replay strict
+   exports. Keep original failures and the access exclusion visible.
+4. **T547–T552**. Measure angle values, residuals, normalization, expert
+   arithmetic and mixed state handoffs separately. Compare asymmetric
+   padded and incremental cases with official execution across windows.
+5. **T553–T556**. For visual, audio, diffusion and speculative execution,
+   verify the executed producer and consumer at each handoff. Record the
+   actual inputs, modes, time steps, unsupported stages and counterexamples.
+6. **T557–T559**. Separate levels of verification and recheck unresolved
+   releases and storage evidence. Repeat the [offline suites](#reproduce-the-two-test-environments),
+   public cohorts, legacy and native compatibility checks against T537.
+
+Use one clean, one altered and one missing-evidence control for each
+new check. Keep real and synthetic results separate. No weight downloads,
+remote model code, catalog dependencies or protocol changes are needed.

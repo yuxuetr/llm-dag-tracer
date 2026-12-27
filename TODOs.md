@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P287–P308](#p287--replay-attention-mutations) — **0/22 tasks complete** (T538–T559).
+See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
+
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
@@ -2789,6 +2792,138 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T537). **P0**
 
 - [x] **T537** *(DONE)* T536. Compare both offline suites, reports, mutations and Python and Rust compatibility against T513. — Both builds passed 2,165 tests. Reproduced 101 reports and 69/75 strict passes. All 19 reviewed warnings matched T513. [T537](calibration/verification.md#t537-results).
+
+## P287 — Replay attention mutations
+
+**Progress** — **0/1 engine tasks complete** (T538). **P0**
+
+- [ ] **T538** *(TODO)* T537. Bind both T537 capture sets to raw configs and native reports. Measure same-shape axis and rotation edits by distinct release and by operation.
+
+## P288 — Verify projection layouts
+
+**Progress** — **0/1 engine tasks complete** (T539). **P0**
+
+- [ ] **T539** *(TODO)* T538. Check Q, K and V head views and token/head transposes from separate, packed and grouped projections on the live SDPA branches.
+
+## P289 — Verify KV expansion
+
+**Progress** — **0/1 engine tasks complete** (T540). **P0**
+
+- [ ] **T540** *(TODO)* T539. Require GQA and MQA to preserve head order, group count and the unexpanded cache source. Include the MHA bypass.
+
+## P290 — Verify attention output layout
+
+**Progress** — **0/1 engine tasks complete** (T541). **P0**
+
+- [ ] **T541** *(TODO)* T540. Bind SDPA output axes and head flattening to the output projection, including gated context.
+
+## P291 — Verify full-width rotation
+
+**Progress** — **0/1 engine tasks complete** (T542). **P0**
+
+- [ ] **T542** *(TODO)* T541. Check complementary slices, sign, products and sum on standard full-width Q and K paths beyond the original four dense families.
+
+## P292 — Verify partial rotation
+
+**Progress** — **0/1 engine tasks complete** (T543). **P0**
+
+- [ ] **T543** *(TODO)* T542. Check Phi and Phi3 rotated prefixes, unchanged suffixes and width boundaries against official settings.
+
+## P293 — Verify mixed rotation
+
+**Progress** — **0/1 engine tasks complete** (T544). **P0**
+
+- [ ] **T544** *(TODO)* T543. Check MoE and hybrid rotation per active layer, including partial and bypass paths.
+
+## P294 — Verify MLA and indexer rotation
+
+**Progress** — **0/1 engine tasks complete** (T545). **P0**
+
+- [ ] **T545** *(TODO)* T544. Check DeepSeek MLA and the V3.2 indexer independently, including which coordinates rotate and which stay unchanged.
+
+## P295 — Qualify attention mutations
+
+**Progress** — **0/1 engine tasks complete** (T546). **P0**
+
+- [ ] **T546** *(TODO)* T545. Rerun both strict cohorts and reject all 288 T538 controls per build while retaining clean reports and original exclusions.
+
+## P296 — Verify rotary frequency policies
+
+**Progress** — **0/1 engine tasks complete** (T547). **P1**
+
+- [ ] **T547** *(TODO)* T546. Compare frequency formulas and long-context transitions with independent values for the added rotary paths.
+
+## P297 — Verify dense block arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T548). **P1**
+
+- [ ] **T548** *(TODO)* T547. Check residual coefficients, normalization order, FFN activations and projection roles on the remaining dense paths.
+
+## P298 — Verify expert arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T549). **P1**
+
+- [ ] **T549** *(TODO)* T548. Trace selected experts through activation, down projection, combination and residual addition.
+
+## P299 — Verify hybrid execution order
+
+**Progress** — **0/1 engine tasks complete** (T550). **P1**
+
+- [ ] **T550** *(TODO)* T549. Check attention, state-space and convolution handoffs across mixed blocks and cache updates.
+
+## P300 — Exercise asymmetric decode inputs
+
+**Progress** — **0/1 engine tasks complete** (T551). **P1**
+
+- [ ] **T551** *(TODO)* T550. Compare unequal head, sequence and batch sizes, padding on both sides and batched decode against official execution.
+
+## P301 — Verify long state continuity
+
+**Progress** — **0/1 engine tasks complete** (T552). **P1**
+
+- [ ] **T552** *(TODO)* T551. Compare chunked and incremental updates across sliding, mixed and persistent state boundaries.
+
+## P302 — Verify visual token placement
+
+**Progress** — **0/1 engine tasks complete** (T553). **P1**
+
+- [ ] **T553** *(TODO)* T552. Follow images and video across resolution, merge, frame order and positional boundaries into the language model.
+
+## P303 — Verify Omni generation continuity
+
+**Progress** — **0/1 engine tasks complete** (T554). **P1**
+
+- [ ] **T554** *(TODO)* T553. Check modality transitions, audio chunk state and generation handoffs on runnable official paths.
+
+## P304 — Verify diffusion guidance
+
+**Progress** — **0/1 engine tasks complete** (T555). **P1**
+
+- [ ] **T555** *(TODO)* T554. Check conditional and unconditional branches and guidance through multiple scheduler updates and the decoder handoff.
+
+## P305 — Verify multi-token prediction
+
+**Progress** — **0/1 engine tasks complete** (T556). **P1**
+
+- [ ] **T556** *(TODO)* T555. Separate stored heads, executed proposals and accepted tokens across multiple generation steps.
+
+## P306 — Report verification depth
+
+**Progress** — **0/1 engine tasks complete** (T557). **P2**
+
+- [ ] **T557** *(TODO)* T556. Count independent configuration, structure, arithmetic and executed path evidence with explicit denominators and unknowns.
+
+## P307 — Reassess unresolved releases
+
+**Progress** — **0/1 engine tasks complete** (T558). **P2**
+
+- [ ] **T558** *(TODO)* T557. Recheck the six original blockers and archive discrepancies against new primary evidence, preserving unsupported states where necessary.
+
+## P308 — Qualify generative verification
+
+**Progress** — **0/1 engine tasks complete** (T559). **P0**
+
+- [ ] **T559** *(TODO)* T558. Compare both offline suites, strict exports, new controls, warning attribution and Python, Rust and legacy readers against T537.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

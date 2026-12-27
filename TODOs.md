@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **18/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **19/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3038,9 +3038,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P327 — Compare Apple OpenELM execution
 
-**Progress** — **0/1 engine tasks complete** (T578). **P1**
+**Progress** — **1/1 engine tasks complete** (T578). **P1**
 
-- [ ] **T578** *(TODO)* T577. Independently check the OpenELM-270M local implementation against the Apple release.
+- [x] **T578** *(DONE)* T577. Independently check the OpenELM-270M local implementation against the Apple release. — Both builds passed 105 tests and rejected 386/386 rank edits. All 16 cached blocks matched the synthetic FP64 control. [T578](calibration/verification.md#t578-results).
 
 ## P328 — Verify DeepSeek OCR parent
 

@@ -1131,7 +1131,10 @@ class _Paths:
       return src(node)
 
     def pair(node, name):
-      if node.op != "aten." + name or node.attrs or len(node.inputs) != 2:
+      if name == "add.Tensor":
+        if not self.unit_add(node):
+          raise ValueError(node.id)
+      elif node.op != "aten." + name or node.attrs or len(node.inputs) != 2:
         raise ValueError(node.id)
       if any(t.source_output_index != 0 for t in node.inputs):
         raise ValueError(node.id)
@@ -1388,10 +1391,10 @@ class _Paths:
         return False
       previous, value = source(write), source(write, 1)
       update = source(value)
-      if update.op != "aten.add.Tensor" or len(update.inputs) != 2:
+      if not self.unit_add(update) or not self.unit_add(source(dt)):
         return False
       retained, added = source(update), source(update, 1)
-      if retained.op != "aten.mul.Tensor" or added.op != "aten.mul.Tensor":
+      if retained is added or retained.op != "aten.mul.Tensor" or added.op != "aten.mul.Tensor":
         return False
       decay = source(retained, 1)
       exponent = self.unary(source(decay), "exp.default")
@@ -1400,12 +1403,23 @@ class _Paths:
       rate = self.unary(source(exponent, 1), "to.dtype", "float32")
       drive = source(added)
       gate = unique(n for n in local if n.op == "aten.select.int" and source(n) == chunk)
+      times, bias = self.parents(source(dt))
+      dtype = project.outputs[0].dtype
+      branch = self.unary(self.unary(source(out), "to.dtype", dtype), "transpose.int", 1, 2)
+      gated = self.unary(self.unary(branch, "unsqueeze.default", -1), "to.dtype", dtype)
+      if gated.op != "aten.mul.Tensor" or gated.attrs or not self.unit_add(source(gated)):
+        return False
+      result, skip = self.parents(source(gated))
+      # FP32 exports reuse the cast used to discretize the input.
+      signal = self.unary(source(added, 1), "unsqueeze.default", 2)
+      hidden = self.unary(signal, "to.dtype", "float32")
       return (
         source(previous) == state
         and source(retained) == previous
         and self.selective_rate(rate, prefix)
         and dt.id in self.ancestors(source(exponent), {split.id})
-        and self.by_weight[prefix + "dt_proj.weight"].id in self.ancestors(dt, {split.id})
+        and self.unary(times, "select.int", 2, 0) is self.by_weight[prefix + "dt_proj.weight"]
+        and self.unary(bias, "to.dtype", dtype) is self.by_weight[prefix + "dt_proj.bias"]
         and self.ports(dt, split) == {0}
         and drive.op == "aten.mul.Tensor"
         and dt.id in self.ancestors(source(drive), {split.id})
@@ -1414,7 +1428,13 @@ class _Paths:
         and source(source(read)) == value
         and self.ports(source(read, 1), split) == {2}
         and gate.inputs[0].source_output_index == 1
-        and {read.id, gate.id} <= self.ancestors(out, {read.id, chunk.id})
+        and self.unary(source(gated, 1), "silu.default") is gate
+        and self.unary(result, "squeeze.dim", -1) is read
+        and skip is self.by_weight[prefix + "D"]
+        and skip.op == "aten.mul.Tensor"
+        and not skip.attrs
+        and len(skip.inputs) == 2
+        and source(skip) is (signal if dtype == "float32" else hidden)
       )
     except (KeyError, IndexError, ValueError):
       return None

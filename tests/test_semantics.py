@@ -527,6 +527,33 @@ def assert_renumbering_preserves_paths(graph, **kwargs):
 
 
 @pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+@pytest.mark.parametrize("mode", ["decode", "prefill"])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_selective_coefficients(family, mode, dtype):
+  from transformers import AutoConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = AutoConfig.for_model(
+    family, hidden_size=32, num_hidden_layers=2, state_size=8, vocab_size=128, dtype=dtype
+  )
+  graph = trace_model(cfg, mode=mode, seq_len=3, cache_len=5, enrich=False)
+  path = "selective_state"
+  adds = [n for n in graph.nodes if n.namespace.endswith("/mixer") and n.op == "aten.add.Tensor"]
+  assert len(adds) == (3 if mode == "decode" else 5)
+  for node in adds:
+    for alpha in ("0", "-1", "1", "1.0"):
+      node.attrs["alpha"] = alpha
+      assert check_paths(graph)[path] == ("match" if alpha in ("1", "1.0") else "mismatch")
+    node.attrs.clear()
+  if mode == "decode":
+    skip = parent(graph, adds[-1], 1)
+    reject_rewire(graph, path, skip, 0, parent(graph, adds[0]))
+    reject_rewire(graph, path, adds[-1], 1, parent(graph, adds[-1]))
+  assert check_paths(graph)[path] == "match"
+
+
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
 @pytest.mark.parametrize("granularity,fold", [("module", True), ("aten", False)])
 def test_selective_state_paths(family, granularity, fold):
   from transformers import AutoConfig

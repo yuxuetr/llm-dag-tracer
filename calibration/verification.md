@@ -16673,3 +16673,14 @@ denominator in the numerator of the second RWKV read also passed.
 All 251 native reports and activation port counts stayed unchanged.
 The isolated mutation test passed in both builds after adding
 the missing replay. Ruff and Pyright passed.
+
+### T596 results
+
+Both builds accepted zero on the first decode addition before
+the fix. Follow the softplus input, cache write and gated D
+feedthrough in the official selective update. The FP32 graph
+reuses a cast while BF16 reads the uncast signal. Repeating the
+retained term as the drive now gives a mismatch. Both builds
+passed 25 selective tests, the five original pairs and both
+explicit units. Each rejected all 55 sampled edits including the
+15 decode misses. Ruff and Pyright passed.

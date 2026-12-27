@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **25/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **26/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3080,9 +3080,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P334 — Report verification by architecture
 
-**Progress** — **0/1 engine tasks complete** (T585). **P2**
+**Progress** — **1/1 engine tasks complete** (T585). **P2**
 
-- [ ] **T585** *(TODO)* T584. Break down formula, edge, parameter, cache and execution observations by family and denominator.
+- [x] **T585** *(DONE)* T584. Break down formula, edge, parameter, cache and execution observations by family and denominator. — Both builds reconciled 38 families, 69 inventories and 2,770 layers. All 69 public reports matched T559. [T585](calibration/verification.md#t585-results).
 
 ## P335 — Preserve additional regression controls
 

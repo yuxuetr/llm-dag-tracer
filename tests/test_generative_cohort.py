@@ -1208,6 +1208,36 @@ def test_mutations_require_proof_for_inactive_routing(raw):
     }
 
 
+@pytest.mark.parametrize("family", ["bloom", "mamba", "falcon_mamba"])
+def test_unknown_context_needs_explicit_evidence(family):
+  from evidence_mutations import measure
+
+  field = "max_position_embeddings"
+  path = f"/components/0/architecture/{field}"
+  raw = {"model_type": family, "seq_length": 7}
+  unknown = {"state": "unknown", "reason": "unavailable_metadata"}
+  claimed = {"state": "known", "sources": [{"kind": "framework_default"}]}
+
+  def check(arch, evidence, config=raw):
+    doc = {
+      "components": [{"id": "text", "model_type": family, "architecture": arch}],
+      "evidence": evidence,
+    }
+    return measure(config, doc, 0)[field]["unchanged"]
+
+  assert check({field: None}, {path: unknown}) == "undeclared"
+  for arch, evidence in (
+    ({}, {path: unknown}),
+    ({field: None}, {}),
+    ({field: None}, {path: claimed}),
+    ({field: 2048}, {path: claimed}),
+    ({field: 2048}, {path: unknown}),
+  ):
+    assert check(arch, evidence) == "unverified_observation"
+  declared = {"state": "known", "sources": [{"kind": "config"}]}
+  assert check({field: 19}, {path: declared}, {**raw, field: 19}) == "match"
+
+
 def test_gap_sources_include_each_schedule_position():
   from evidence_mutations import gap_reason
 

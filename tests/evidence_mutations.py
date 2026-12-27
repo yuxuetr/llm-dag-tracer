@@ -47,6 +47,7 @@ SEMANTIC_FIELDS = (
   "num_shared_experts",
   "shared_intermediate_size",
 )
+_UNKNOWN_CONTEXT = {"bloom", "mamba", "falcon_mamba"}
 
 # Literal candidates only. A matching name cannot establish the consuming class or semantics.
 _EXTRA_KEYS = {
@@ -68,6 +69,22 @@ def measure(config: dict, doc: dict, index: int) -> dict[str, dict[str, str]]:
   for key in FIELDS + SEMANTIC_FIELDS:
     row = rows.get(key)
     status = row["status"] if row and row["expected"] is not None else "undeclared"
+    if (
+      key == "max_position_embeddings"
+      and config.get("model_type") in _UNKNOWN_CONTEXT
+      and status == "undeclared"
+    ):
+      # An unknown maximum is an explicit observation in these seven reports.
+      # Dropping its pointer or supplying a tokenizer limit must fail the audit.
+      arch = doc["components"][index].get("architecture", {})
+      if (
+        not row
+        or key not in arch
+        or arch[key] is not None
+        or doc["evidence"].get(row["pointer"])
+        != {"state": "unknown", "reason": "unavailable_metadata"}
+      ):
+        status = "unverified_observation"
     results[key] = {"unchanged": status}
     if row and status == "match":
       values[key] = row["expected"]
@@ -290,6 +307,13 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     return {r["field"]: r for r in compare_framework_fields(model, data, component)}
 
   rows = compare(doc)
+  limit = "max_position_embeddings"
+  if (
+    scope["model_type"] in _UNKNOWN_CONTEXT
+    and scope.get(limit) is None
+    and (getattr(model.config, limit, None) is not None or limit in rows)
+  ):
+    raise ValueError("recheck framework context evidence for " + scope["model_type"])
   without_inventory = {}
   for field in fields:
     row = rows.get(field)

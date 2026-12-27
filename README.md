@@ -336,10 +336,11 @@ cover 17 fields across 98 components. Of 1,666 positions, 1,219 match,
 440 are independently inactive and seven context limits remain
 unscored. The 99.58% coverage includes both matches and verified
 inapplicable fields.
-The [seven unknown context limits](calibration/verification.md#t510-results)
+The [seven unknown context limits](calibration/verification.md#t584-results)
 are on BLOOM, Mamba and Falcon-Mamba. These families retain explicit
 `max_position_embeddings` as a declaration. Generic sequence lengths
-do not establish a runtime limit.
+do not establish a runtime limit. The offline audit requires an explicit
+null and its evidence pointer for each unknown limit.
 [Recurrent decode checks](calibration/verification.md#t394-results)
 cover 584 positions on 103 traced representatives. Thirteen Zamba
 positions also use SDPA. The [checkpoint comparisons](calibration/verification.md#t511-results)

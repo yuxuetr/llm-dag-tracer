@@ -16138,3 +16138,51 @@ cases in `tests/test_checkpoint_cohort.py` and
 Offsetting dtype edits, missing or changed index evidence, a
 conflicting declaration or trace and a spurious unique total failed.
 Ruff and Pyright passed on the edited files.
+
+### T584 acceptance plan
+
+At `82fa8e2`, all seven [T510 context fields](#t510-results)
+produce the same `unchanged.undeclared` mutation result after deleting
+the architecture key, dropping its evidence pointer or inserting
+2,048 as a supposed framework default. The first two edits also
+leave the gap reason unchanged. These seven pins have explicit nulls
+and an unavailable-metadata reason.
+
+In the offline field audit, keep the undeclared classification for
+a documented unknown on the three families. Flag invented limits,
+missing values and missing or conflicting evidence. Exercise explicit
+raw declarations separately. Recheck each configured official
+backbone on both builds, including its effective configuration and
+supplemental fields, two prompt lengths and a cached token. Preserve
+the unknowns unless there is independent evidence of a maximum.
+Compare the complete field scorecards against T559.
+
+### T584 results
+
+The three family controls failed first. Both [T559 installations](#t559-results)
+then passed 19 context, alias and gap tests across
+`tests/test_generative_cohort.py` and `tests/test_config.py`, plus
+Ruff and Pyright. Repeated both [field audits](../tests/evidence_mutations.py).
+Both original and expansion scorecards matched T559 byte for byte.
+All 21 independent edits per installation to the seven reports now
+yield `unverified_observation`. An explicit declaration still scores
+against its source. A new effective framework limit will require
+rechecking the seven unknowns.
+
+Used the BLOOM-560m and Mamba-130M HF reference configs plus the
+four additional state-spaces Mamba and Falcon-Mamba-7B expansion
+configs. The latter five snapshot config files matched the pinned
+header archive copies byte for byte. Built each complete
+`AutoModel` with its original config on meta. Neither installed
+configuration class mapping nor the live backbone supplied a
+maximum through `compare_framework_fields`.
+
+On each build, ran 17- and 33-token prefills with `use_cache=True`
+followed by one additional token with the returned cache. All 14
+pairs returned the expected hidden shapes. BLOOM's 24 ALiBi layers
+grew their key history by one. The six recurrent models retained the
+convolution and recurrent state shapes in all 296 layers. The Mamba
+operations used PyTorch reference implementations. The two finite
+lengths establish only those paths. There is no justified numerical
+maximum or unlimited-context claim. Coverage stays at 1,659/1,666
+with seven unknown limits.

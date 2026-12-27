@@ -352,6 +352,121 @@ def test_qwen3_omni_forced_generation():
 
 
 @pytest.mark.parametrize(
+  "frames,rows,cuts",
+  [
+    (1, 1, [0, 1]),
+    (8, 1, [0, 1]),
+    (9, 2, [0, 2]),
+    (99, 13, [0, 13]),
+    (100, 13, [0, 13]),
+    (101, 14, [0, 14]),
+    (200, 26, [0, 26]),
+    (201, 27, [0, 27]),
+    (799, 104, [0, 104]),
+    (800, 104, [0, 104]),
+    (801, 105, [0, 104, 105]),
+    (1601, 209, [0, 104, 208, 209]),
+  ],
+)
+def test_qwen3_omni_speech_windows(frames, rows, cuts):
+  from test_upstream import public_config
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  result = qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"), frames=frames)
+  assert result["native_position_error"] == "talker_config.audio_config"
+  assert result["automatic_generation"] is False
+  assert result["audio_chunks"] == [min(frames - i, 100) for i in range(0, frames, 100)]
+  assert result["audio_boundaries"] == cuts
+  assert result["thinker_logits"][0] == [1, 20 + rows, 152064]
+  assert result["thinker_positions"] == list(range(17 + rows, 19 + rows))
+  assert result["talker_logits"][0] == [1, 26 + rows, 3072]
+  assert result["talker_positions"] == list(range(23 + rows, 26 + rows))
+  assert result["predictor_lengths"] == [list(range(2, 17))] * 3
+  assert result["chunk_samples"] == [3285, 1365]
+
+
+@pytest.mark.parametrize("frames", [0, -1, True, 1.25, 50001])
+def test_qwen3_omni_speech_frame_scope(frames):
+  from test_upstream import public_config
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  with pytest.raises(ValueError, match="frames"):
+    qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"), frames=frames)
+
+
+@pytest.mark.parametrize("stage", ["Thinker", "Talker"])
+@pytest.mark.parametrize("change", ["prompt", "decode", "tables", "text"])
+def test_qwen3_omni_consumed_positions(monkeypatch, stage, change):
+  from test_upstream import public_config
+  from transformers import Qwen3OmniMoeForConditionalGeneration as Parent
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  init = Parent.__init__
+
+  def altered(self, *args, **kwargs):
+    init(self, *args, **kwargs)
+    decoder = self.talker.model if stage == "Talker" else self.thinker.model.language_model
+
+    def shifted(_, a):
+      if (a[1].size(-1) == 1) == (change == "decode"):
+        return a[0], a[1] + 1
+
+    def replace(_, a, kw):
+      if change == "tables":
+        kw["position_embeddings"] = kw["position_embeddings"][::-1]
+      elif kw["position_ids"] is not None:
+        kw["position_ids"] = kw["position_ids"] + 1
+
+    if change in ("prompt", "decode"):
+      decoder.rotary_emb.register_forward_pre_hook(shifted)
+    else:
+      decoder.layers[-1].self_attn.register_forward_pre_hook(replace, with_kwargs=True)
+
+  monkeypatch.setattr(Parent, "__init__", altered)
+  with pytest.raises(ValueError, match=f"{stage}.*position"):
+    qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"))
+
+
+@pytest.mark.parametrize("change", ["window", "late", "tail", "attention"])
+def test_qwen3_omni_speech_late_chunk(monkeypatch, change):
+  from test_upstream import public_config
+  from transformers.models.qwen3_omni_moe import modeling_qwen3_omni_moe as om
+
+  from llm_dag_tracer.qwen_omni import qwen3_speech_forward
+
+  name = "get_audio_cu_seqlens" if change == "window" else "chunk_and_pad_features"
+  original = getattr(om, name)
+
+  def altered(*a, **kw):
+    result = original(*a, **kw)
+    if change == "window":
+      result[1] -= 1
+    elif change == "late":
+      result[0][7, :, 98:] = result[0][7, :, 98:].flip(-1)
+    else:
+      result[0][-1, :, 1] = 1
+    return result
+
+  if change == "attention":
+    attention = om.Qwen3OmniMoeAudioAttention
+    forward = attention.forward
+
+    def shifted(self, *a, **kw):
+      kw["cu_seqlens"] = kw["cu_seqlens"].clone()
+      kw["cu_seqlens"][1] -= 1
+      return forward(self, *a, **kw)
+
+    monkeypatch.setattr(attention, "forward", shifted)
+  else:
+    monkeypatch.setattr(om, name, altered)
+  with pytest.raises(ValueError, match="audio"):
+    qwen3_speech_forward(public_config("qwen3-omni-30b-a3b-instruct"), frames=801)
+
+
+@pytest.mark.parametrize(
   "change", ["frames", "indices", "boundary", "context", "crop", "order", "missing"]
 )
 def test_qwen3_omni_audio_continuity(monkeypatch, change):
@@ -406,6 +521,7 @@ def test_qwen3_omni_audio_continuity(monkeypatch, change):
     "talker_config.code_predictor_config",
     "thinker_config.audio_config",
     "thinker_config.audio_config.n_window_infer",
+    "thinker_config.audio_config.conv_chunksize",
     "talker_config.accept_hidden_layer",
     "talker_config.num_code_groups",
     "thinker_config.vision_config.out_hidden_size",

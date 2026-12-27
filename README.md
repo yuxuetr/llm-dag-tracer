@@ -960,6 +960,12 @@ The [chunk control](calibration/verification.md#t554-results) verifies
 frames in one pass and in two overlapping chunks. Compare
 `report["waveform"]`, `report["chunked_waveform"]` and
 `report["chunk_samples"]` for the effect of context cropping.
+Set `frames=801` to [cross the encoder attention window](calibration/verification.md#t573-results).
+Eight 100-frame chunks and one tail frame give `audio_boundaries` of
+`[0, 104, 105]` after convolution. The probe follows the position views
+and rotary tables into every Thinker and Talker text attention layer.
+The input must fit one convolution batch. It represents one complete
+mel sequence, with forced continuation after prefill.
 
 Use `qwen3_media_batch(config)` from the same module to check the
 [two-row Thinker batch](calibration/verification.md#t525-results).

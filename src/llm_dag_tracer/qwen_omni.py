@@ -569,7 +569,7 @@ def _qwen3_speech_config(raw):
     ("thinker_config.vision_config", "out_hidden_size spatial_merge_size depth"),
     (
       "thinker_config.audio_config",
-      "output_dim n_window n_window_infer num_mel_bins encoder_layers",
+      "output_dim n_window n_window_infer num_mel_bins encoder_layers conv_chunksize",
     ),
     ("talker_config", "accept_hidden_layer num_code_groups thinker_hidden_size speaker_id"),
     ("talker_config.text_config", "num_hidden_layers hidden_size vocab_size"),
@@ -623,6 +623,7 @@ class _SpeechCache(TorchDispatchMode):
     self.sources = {}
     self.appended = {}
     self.hooks = ExitStack()
+    self.position_calls = None
 
     def capture(slot):
       def record(_, args, out):
@@ -634,6 +635,49 @@ class _SpeechCache(TorchDispatchMode):
       attn = block.self_attn
       self.hooks.enter_context(attn.k_norm.register_forward_hook(capture(2 * i)))
       self.hooks.enter_context(attn.v_proj.register_forward_hook(capture(2 * i + 1)))
+
+  def bind_positions(self, decoder, positions):
+    """Follow the checked CPU lanes after transfer to the meta decoder."""
+    axes = positions[1:] if positions.size(0) == 4 else positions
+    text = positions[0] if positions.size(0) == 4 else None
+    self.position_calls = 0
+    tables = None
+
+    def same_lane(actual, wanted):
+      if wanted is None or wanted is positions:
+        return actual is wanted
+      return (
+        actual is not None
+        and actual._base is positions
+        and actual.shape == wanted.shape
+        and actual.stride() == wanted.stride()
+        and actual.storage_offset() == wanted.storage_offset()
+      )
+
+    def rotary(_, args, out):
+      nonlocal tables
+      if tables is not None or not same_lane(args[1], axes):
+        raise ValueError(f"wrong {self.name} rotary positions")
+      tables = out
+
+    def attention(module, args, kwargs):
+      i = self.position_calls
+      if (
+        tables is None
+        or i is None
+        or i >= len(decoder.layers)
+        or module is not decoder.layers[i].self_attn
+        or kwargs.get("position_embeddings") is not tables
+        or not same_lane(kwargs.get("position_ids"), text)
+      ):
+        raise ValueError(f"wrong {self.name} attention positions at layer {i}")
+      self.position_calls = i + 1
+
+    self.hooks.enter_context(decoder.rotary_emb.register_forward_hook(rotary))
+    for layer in decoder.layers:
+      self.hooks.enter_context(
+        layer.self_attn.register_forward_pre_hook(attention, with_kwargs=True)
+      )
 
   def __exit__(self, *args):
     self.hooks.close()
@@ -656,6 +700,8 @@ class _SpeechCache(TorchDispatchMode):
     return out
 
   def check(self, out, config, length, *, batch=1):
+    if self.position_calls is not None and self.position_calls != config.num_hidden_layers:
+      raise ValueError(f"missing {self.name} attention positions")
     if out.cache is None or (self.cache is not None and out.cache is not self.cache):
       raise ValueError(f"wrong {self.name} cache owner")
     states = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
@@ -669,11 +715,11 @@ class _SpeechCache(TorchDispatchMode):
         raise ValueError(f"wrong {self.name} cache at layer {i // 2}")
 
 
-def _omni3_positions(model, ids, grid, cache, report, name, thinker=None):
+def _omni3_positions(model, ids, grid, cache, report, name, frames, thinker=None):
   count = ids.shape[1] if cache is None else cache.get_seq_length() + 1
   inputs = {"attention_mask": torch.ones(1, count, dtype=torch.long), "cache": cache}
   if cache is None:
-    inputs.update(image_grid_thw=grid, audio_feature_lengths=torch.tensor([101]))
+    inputs.update(image_grid_thw=grid, audio_feature_lengths=torch.tensor([frames]))
   expected = torch.arange(count).expand(4, 1, -1).clone()
   patch = torch.arange(6)
   expected[1:, 0, 4:10] = 4 + torch.stack((torch.zeros_like(patch), patch // 3, patch % 3))
@@ -705,7 +751,7 @@ def _omni3_positions(model, ids, grid, cache, report, name, thinker=None):
   return positions.to("meta")
 
 
-def _omni3_thinker(parent, ids, grid, report):
+def _omni3_thinker(parent, ids, grid, report, chunks, rows):
   from transformers.vision_utils import get_vision_interpolation_indices_and_weights
 
   model = parent.thinker
@@ -729,34 +775,47 @@ def _omni3_thinker(parent, ids, grid, report):
 
     return capture
 
-  # One full 100-frame chunk and one real frame in the padded tail.
   audio = model.model.audio_tower
-  mel = torch.arange(1, 104, dtype=torch.bfloat16).expand(1, cfg.audio_config.num_mel_bins, -1)
+  frames = sum(chunks)
+  # BF16 cannot represent consecutive integers beyond 256. Use two exact digits
+  # and a separate integer mask, including two extra sentinel frames.
+  index = torch.arange(frames + 2)
+  mel = (index % 256 + 1).bfloat16().expand(1, cfg.audio_config.num_mel_bins, -1).clone()
+  mel[:, 1] = index // 256 + 1
+  width = max(chunks)
+  padded_rows = (width + 7) // 8
+  window = padded_rows * (cfg.audio_config.n_window_infer // (2 * cfg.audio_config.n_window))
+  boundaries = [*range(0, rows, window), rows]
+  splits = [min(window, rows - i) for i in boundaries[:-1]]
+  split_count = 0
   audio_layers = 0
 
   def convolution(_, args):
     x = args[0]
-    if (
-      x.shape != (2, 1, mel.size(1), 100)
-      or not torch.equal(x[0], mel[:, :, :100])
-      or not torch.equal(x[1, :, :, :1], mel[:, :, 100:101])
-      or x[1, :, :, 1:].any()
-    ):
-      raise ValueError("wrong audio frame order or padding")
-    report["audio_chunks"] = [100, 1]
+    if "audio_chunks" in report or x.shape != (len(chunks), 1, mel.size(1), width):
+      raise ValueError("wrong audio chunk count or shape")
+    for i, n in enumerate(chunks):
+      start = i * width
+      if not torch.equal(x[i, :, :, :n], mel[:, :, start : start + n]) or x[i, :, :, n:].any():
+        raise ValueError(f"wrong audio frame order or padding in chunk {i}")
+    report["audio_chunks"] = chunks
     return (x.to("meta"),)
 
   def encoder(module, args, out):
-    nonlocal audio_layers
+    nonlocal audio_layers, split_count
     if (
       audio_layers >= len(audio.layers)
       or module is not audio.layers[audio_layers]
       or args[0] is not features.get("encoded")
-      or args[1].tolist() != [0, 14]
+      or args[1].tolist() != boundaries
+      or split_count != 3
     ):
       raise ValueError(f"wrong audio window or input at layer {audio_layers}")
     features["encoded"] = out[0]
+    split_count = 0
     audio_layers += 1
+    if audio_layers == len(audio.layers):
+      report["audio_boundaries"] = args[1].tolist()
 
   model.get_input_embeddings().register_forward_hook(save("words"))
   audio.conv2d1.register_forward_pre_hook(convolution)
@@ -766,19 +825,29 @@ def _omni3_thinker(parent, ids, grid, report):
   tower.merger.register_forward_hook(save("image"))
   layer = parent.config.talker_config.accept_hidden_layer
   text.layers[layer].register_forward_pre_hook(lambda _, a: features.update(hidden=a[0]))
-  spans = [(13, 27, "audio"), (4, 10, "image")]
+  spans = [(13, 13 + rows, "audio"), (4, 10, "image")]
 
   class Fusion(TorchFunctionMode):
     def __torch_function__(self, fn, types, args=(), kwargs=None):
+      nonlocal split_count
       # DeepStack needs concrete indices for boolean indexing, including after the scatter.
       if fn is torch.Tensor.to and args[0].dtype == torch.bool and args[0].shape[:2] == ids.shape:
         return args[0]
       out = fn(*args, **(kwargs or {}))
       if fn is torch.index_select and "audio_chunks" in report and not audio_layers:
-        # Three stride-two convolutions give 13 positions per padded chunk.
-        if args[0].size(0) != 26 or args[1] != 0 or not torch.equal(args[2], torch.arange(14)):
+        # Only the last chunk can have padding in a single audio stream.
+        if (
+          args[0].size(0) != len(chunks) * padded_rows
+          or args[1] != 0
+          or not torch.equal(args[2], torch.arange(rows))
+        ):
           raise ValueError("wrong audio gather order")
         features["encoded"] = out
+      if fn is torch.split and "encoded" in features and audio_layers < len(audio.layers):
+        # Observe the actual Q/K/V partitions, including changes inside attention.
+        if (kwargs or {}).get("dim") != 2 or args[1] != splits or args[0].size(2) != rows:
+          raise ValueError(f"wrong audio attention split at layer {audio_layers}")
+        split_count += 1
       if (
         fn is torch.cat
         and len(args[0]) == 1
@@ -814,15 +883,16 @@ def _omni3_thinker(parent, ids, grid, report):
     "image_grid_thw": grid,
     "interp_indices": indices.to("meta"),
     "interp_weights": weights.to("meta"),
-    "input_features": mel,
-    "feature_attention_mask": (mel[:, 0] <= 101).long(),
+    "input_features": mel.clone(),
+    "feature_attention_mask": (index < frames).long()[None],
   }
   history = []
   cache = None
   for i, token in enumerate((ids, torch.tensor([[11]]), torch.tensor([[12]]))):
-    positions = _omni3_positions(model, token, grid, cache, report, "thinker")
+    positions = _omni3_positions(model, token, grid, cache, report, "thinker", frames)
     features.clear()
     with Fusion(), _SpeechCache("Thinker", cache, text.layers) as state:
+      state.bind_positions(text, positions)
       out = model(
         input_ids=token,
         position_ids=positions,
@@ -1143,12 +1213,25 @@ def _omni3_wave(model, codes, report):
 
 
 @torch.no_grad()
-def qwen3_speech_forward(config: dict) -> dict:
+def qwen3_speech_forward(config: dict, *, frames: int = 101) -> dict:
   """Check forced Qwen3-Omni Instruct speech stages, recording any native position gap."""
   from transformers import Qwen3OmniMoeForConditionalGeneration
 
   cfg = _qwen3_speech_config(config)
   t = cfg.thinker_config
+  audio = t.audio_config
+  size = 2 * audio.n_window
+  if (
+    type(frames) is not int
+    or type(audio.conv_chunksize) is not int
+    or not 0 < frames <= min(256**2 - 2, size * audio.conv_chunksize)
+    or audio.num_mel_bins < 2
+  ):
+    raise ValueError(
+      "expected positive audio frames fitting one convolution batch and two BF16 lanes"
+    )
+  chunks = [min(size, frames - i) for i in range(0, frames, size)]
+  rows = sum((n + 7) // 8 for n in chunks)
   ids = torch.tensor(
     [
       [
@@ -1160,7 +1243,7 @@ def qwen3_speech_forward(config: dict) -> dict:
         t.vision_end_token_id,
         8,
         t.audio_start_token_id,
-        *[t.audio_token_id] * 14,
+        *[t.audio_token_id] * rows,
         t.audio_end_token_id,
         9,
         cfg.im_end_token_id,
@@ -1176,12 +1259,12 @@ def qwen3_speech_forward(config: dict) -> dict:
     parent: Any = Qwen3OmniMoeForConditionalGeneration(cfg).eval().bfloat16()
     parent.tie_weights()
   report: dict[str, Any] = {"native_position_error": None, "automatic_generation": False}
-  embed, hidden = _omni3_thinker(parent, ids, grid, report)
+  embed, hidden = _omni3_thinker(parent, ids, grid, report, chunks, rows)
   prompt, tail, pad = _omni3_bridge(parent, ids, embed, hidden)
   talker = parent.talker
   talker_ids = torch.cat((ids[:, :-3], torch.full((1, 9), cfg.tts_pad_token_id)), dim=1)
   inputs = {"inputs_embeds": prompt}
-  frames = []
+  code_frames = []
   final = []
   talker.model.norm.register_forward_hook(lambda _, args, out: final.append(out))
   text = cfg.talker_config.text_config
@@ -1189,8 +1272,11 @@ def qwen3_speech_forward(config: dict) -> dict:
   expected = None
   for i in range(4):
     token = talker_ids if i == 0 else talker_ids[:, -1:]
-    positions = _omni3_positions(talker, token, grid, cache, report, "talker", parent.thinker)
+    positions = _omni3_positions(
+      talker, token, grid, cache, report, "talker", frames, parent.thinker
+    )
     with _SpeechCache("Talker", cache, talker.model.layers) as state:
+      state.bind_positions(talker.model, positions)
       out = talker(**inputs, position_ids=positions, output_hidden_states=True)
     if (
       out.generation_step != i
@@ -1208,10 +1294,10 @@ def qwen3_speech_forward(config: dict) -> dict:
     ):
       raise ValueError("wrong returned code groups")
     if i:
-      frames.append(frame)
+      code_frames.append(frame)
     if i < 3:
       inputs, expected = _omni3_codes(talker, out, tail, pad, i, report)
-  _omni3_wave(parent.code2wav, torch.stack(frames, dim=2), report)
+  _omni3_wave(parent.code2wav, torch.stack(code_frames, dim=2), report)
   return report
 
 

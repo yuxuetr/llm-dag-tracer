@@ -15493,3 +15493,66 @@ row exchanges, reversed frames and incorrect padding all failed.
 Two additional misses were fixed. Using the parent's own marker IDs
 as reference hid a swap. Mutating a video in place before processing
 also changed the reference until the processor received a copy.
+
+### T573 acceptance plan
+
+At T572 adding one to the positions at the Talker rotary input
+on every continuation still returns 37, 38 and 39 on both builds.
+The earlier control checks the helper result before the forward.
+Also, extending its BF16 counter directly to 803 frames gives
+457 distinct values. The mask for 799 frames admits 802 entries.
+
+Extend the existing 101-frame control within one convolution batch.
+Keep lengths on the CPU as integers and encode indices in two
+exact BF16 channels. Check each padded chunk at the convolution,
+three stride-two reductions per chunk, gather order, and the
+104-row attention boundaries at every encoder layer. Derive the
+audio scatter, physical lengths and logical continuation positions
+from the resulting rows. Test adjacent lengths at the 100-frame
+and 800-frame boundaries and beyond two attention windows.
+
+Check the actual position views entering Thinker and Talker rotary
+and the tables and text positions used by their attention layers
+on every step. Reject single substituted inputs and a shifted
+boundary. Retain the native Talker configuration failure, forced
+codes and the two Code2Wav controls. No numerical speech claim.
+
+### T573 results
+
+At T572 both builds missed all eight position substitutions at
+rotary and attention. An initial check at the audio block also
+missed an internal boundary change from 104 + 1 to 103 + 2.
+The probe checks all three actual splits in each of the 32 audio
+blocks. The 48 Thinker layers run three times and the 20 Talker
+layers four times. Each call must receive the checked text lane
+when present and the shared rotary result in layer order.
+
+| Real mel frames | Valid rows after convolution | Cumulative attention boundaries |
+| --- | ---: | --- |
+| 1, 8 | 1 | 0, 1 |
+| 9 | 2 | 0, 2 |
+| 99, 100 | 13 | 0, 13 |
+| 101 | 14 | 0, 14 |
+| 200 | 26 | 0, 26 |
+| 201 | 27 | 0, 27 |
+| 799, 800 | 104 | 0, 104 |
+| 801 | 105 | 0, 104, 105 |
+| 1,601 | 209 | 0, 104, 208, 209 |
+| 3,000 (additional replay) | 390 | 0, 104, 208, 312, 390 |
+
+For a chunk of length n the three stride-two reductions yield
+ceil(n / 8) rows. A full window contains eight chunks of 13 rows.
+Each input uses two exact base-256 digits with a one-unit offset
+and two masked tail frames. Reversing frames 799 and 800, changing
+the last padded chunk, and shifting either internal or external
+boundaries all failed. The additional 3,000-frame replay gave
+Thinker continuation positions 407 and 408 and Talker positions
+413, 414 and 415 on both builds. The missing native Talker audio
+config from [T524](#t524-results) is still visible in every run.
+The explicit positions and forced codes check one utterance within
+a convolution batch. This does not establish automatic generation
+or numerical streaming equivalence.
+
+Run `python -m pytest -q tests/test_audio.py`. Each build passed
+132 tests with the nine existing codec export warnings. Ruff and
+Pyright passed. No original task coverage or model protocol changes.

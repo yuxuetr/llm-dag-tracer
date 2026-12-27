@@ -14521,3 +14521,48 @@ Both builds passed all 323 tests in `test_semantics.py` and
 both also passed the 28 targeted hybrid cases and repeated the
 86-edit gate. Ruff and both Pyright runs passed. These are traced
 handoffs, not a measurement of long-context state continuity.
+
+### T551 design
+
+At `b5c7abe`, serialize and reload two-layer Qwen3 prefill and
+decode graphs with three rows, seven prompt tokens, six query heads,
+eight coordinates per head and six, two or one KV heads. Changing
+just the declared batch axis to one on each token, mask or position
+port survives all 15 attention checks per environment. The evidence
+reader has separate input checks. The live SDPA verifier should
+reject disagreement between the boundary, placeholder and operator
+inputs without relying on that reader.
+
+Require ordered int64 token, mask and decode position inputs and
+the actual token embedding edge. Compare a seeded tiny CPU model
+and explicit wrapper with native full-prefix and cache execution.
+Use left, right and no padding in the same batch. Separate physical
+cache length from the next positional index, verify the live mask
+and retained tensors, compare visible logits to unpadded examples,
+and change only the mask row or position as a negative control.
+This exercise uses standard full-context RoPE, not a moving window.
+
+### T551 results
+
+At the original baseline only the DeepSeek V3.2 indexer rejected
+its two changed mask rows. After the change each installation
+rejected 315/315 batch-axis edits to T546 graphs (126 token, 126
+mask and 63 position ports). All 126 original SDPA paths across
+63 pins passed before and after the mutations. The six recurrent-only
+pins have no SDPA call and are outside this count.
+
+In `test_asymmetric_padded_batch_and_decode` use independent config
+copies so constructing SDPA cannot silently reconfigure the eager
+reference. Seed 551 supplies the same small random CPU parameters
+to both. At width seven the visible lengths are five, four and seven
+and the next positions are seven, four and seven. The two attention
+layers matched the explicit visibility matrices. Prefill and
+single-step logits on visible tokens matched unpadded full reruns,
+and all four KV tensors matched the native batched cache. Rotating
+mask rows and substituting physical length seven for position four
+each changed logits. This is a caller-provided position policy.
+
+Both installations first failed all three graph cases. Each passed
+47 selected tests across semantics, cohort, checkpoint and upstream
+suites after the fix, including dtype, ordering, omission and missing
+edge controls. Ruff and both Pyright runs passed.

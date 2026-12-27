@@ -2387,6 +2387,115 @@ def test_chunked_prefill_and_retained_decode(kind):
       torch.testing.assert_close(accumulated, reference.logits)
 
 
+@pytest.mark.parametrize("kv,geometry", [(6, "mha"), (2, "gqa"), (1, "mqa")])
+@torch.no_grad()
+def test_asymmetric_padded_batch_and_decode(kv, geometry):
+  from copy import deepcopy
+
+  from llm_dag_tracer import GraphIR, trace_model, verify
+  from llm_dag_tracer.meta_loader import DecodeWrapper, PrefillWrapper, _build_decode_cache_plan
+
+  cfg = tf.Qwen3Config(
+    vocab_size=80,
+    hidden_size=48,
+    intermediate_size=96,
+    head_dim=8,
+    num_hidden_layers=2,
+    num_attention_heads=6,
+    num_key_value_heads=kv,
+    dtype="float32",
+  )
+  with torch.random.fork_rng(devices=[]):
+    torch.manual_seed(551)
+    native = tf.AutoModelForCausalLM.from_config(deepcopy(cfg), attn_implementation="eager").eval()
+    replay = tf.AutoModelForCausalLM.from_config(deepcopy(cfg), attn_implementation="sdpa").eval()
+    replay.load_state_dict(native.state_dict())
+  assert native.config._attn_implementation == "eager"
+  assert replay.config._attn_implementation == "sdpa"
+
+  # Distinct nonzero pad contents expose accidental reads from another row.
+  ids = torch.arange(1, 22).view(3, 7)
+  mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1], [1, 1, 1, 1, 0, 0, 0], [1, 1, 1, 1, 1, 1, 1]])
+  token = torch.tensor([[34], [35], [36]])
+  extended = torch.cat((mask, torch.ones_like(token)), 1)
+  # Prefill uses physical positions. Continue immediately after the last valid key.
+  position = torch.tensor([[7], [4], [7]])
+  observed = []
+
+  def record(module, args, kwargs):
+    observed.append(kwargs["attention_mask"][:, 0] == 0)
+
+  hooks = [
+    block.self_attn.register_forward_pre_hook(record, with_kwargs=True)
+    for block in native.model.layers
+  ]
+  prefix = native(input_ids=ids, attention_mask=mask, use_cache=True)
+  actual = PrefillWrapper(replay)(ids, mask)
+  torch.testing.assert_close(actual[mask.bool()], prefix.logits[mask.bool()])
+  history = [t.clone() for layer in prefix.cache.layers for t in (layer.keys, layer.values)]
+  step = native(
+    input_ids=token,
+    attention_mask=extended,
+    position_ids=position,
+    cache=prefix.cache,
+    use_cache=True,
+  )
+  for hook in hooks:
+    hook.remove()
+  allowed = torch.ones(7, 7, dtype=torch.bool).tril() & mask[:, None].bool()
+  expected_masks = [allowed] * 2 + [extended[:, None].bool()] * 2
+  for measured, expected in zip(observed, expected_masks, strict=True):
+    assert torch.equal(measured, expected)
+  slots, _, _, _ = _build_decode_cache_plan(replay, cfg, 2, 3, 7, torch.float32)
+  wrapper = DecodeWrapper(replay, cfg, slots, 7)
+  logits, *updated = wrapper(token, extended, position, *history)
+  torch.testing.assert_close(logits, step.logits)
+  reference = [t for layer in step.cache.layers for t in (layer.keys, layer.values)]
+  torch.testing.assert_close(updated, reference)
+  for before, after in zip(history, updated, strict=True):
+    assert after.shape == (3, kv, 8, 8)
+    assert torch.equal(after[:, :, :-1], before)
+  for row in range(3):
+    compact = torch.cat((ids[row, mask[row].bool()], token[row]))[None]
+    full = native(input_ids=compact, use_cache=False).logits[0]
+    torch.testing.assert_close(actual[row, mask[row].bool()], full[:-1])
+    torch.testing.assert_close(logits[row, 0], full[-1])
+  wrong_mask = wrapper(token, extended.roll(1, 0), position, *history)[0]
+  wrong_pos = wrapper(token, extended, torch.full_like(position, 7), *history)[0]
+  assert not torch.allclose(wrong_mask[0], logits[0])
+  assert not torch.allclose(wrong_pos[1], logits[1])
+  torch.testing.assert_close(wrong_pos[[0, 2]], logits[[0, 2]])
+
+  for mode in ("prefill", "decode"):
+    graph = trace_model(cfg, mode=mode, seq_len=7, batch_size=3, cache_len=7, enrich=False)
+    graph = GraphIR.model_validate_json(graph.model_dump_json())
+    assert verify.attention_geometry(native, graph) == geometry
+    for port in graph.inputs[: 3 if mode == "decode" else 2]:
+      port.shape[0] = 1
+      with pytest.raises(ValueError, match="attention input"):
+        verify.attention_geometry(native, graph)
+      port.shape[0] = 3
+      port.dtype = "float32"
+      with pytest.raises(ValueError, match="attention input"):
+        verify.attention_geometry(native, graph)
+      port.dtype = "int64"
+    port = graph.inputs.pop(1)
+    with pytest.raises(ValueError, match="attention input"):
+      verify.attention_geometry(native, graph)
+    graph.inputs.insert(1, port)
+    graph.inputs[0], graph.inputs[1] = graph.inputs[1], graph.inputs[0]
+    with pytest.raises(ValueError, match="attention input"):
+      verify.attention_geometry(native, graph)
+    graph.inputs[0], graph.inputs[1] = graph.inputs[1], graph.inputs[0]
+    lookup = next(n for n in graph.nodes if n.op == "nn.Embedding")
+    edge = next(e for e in graph.edges if e.dst_node == lookup.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="attention input"):
+      verify.attention_geometry(native, graph)
+    graph.edges.append(edge)
+    assert verify.attention_geometry(native, graph) == geometry
+
+
 def test_decode_sliding_boundary_matches_official_retained_state():
   from llm_dag_tracer import trace_model
 

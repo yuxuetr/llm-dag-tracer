@@ -4224,6 +4224,39 @@ def _check_sdpa_sources(
     if found != 1:
       raise ValueError(f"representative {idx}: expected one SDPA")
 
+  # After a GraphIR round trip the boundary and placeholder are independent objects.
+  # A broadcastable mask or position row can silently change the other examples.
+  batch = graph.trace.batch_size
+  decode = graph.trace.mode == "decode"
+  length = 1 if decode else graph.trace.seq_len
+  span = graph.trace.cache_len + 1 if decode else length
+  ports = [
+    TensorSpec(name="input_ids", shape=[batch, length], dtype="int64"),
+    TensorSpec(name="attention_mask", shape=[batch, span], dtype="int64"),
+  ]
+  if decode:
+    ports.append(TensorSpec(name="position_ids", shape=[batch, 1], dtype="int64"))
+  if graph.inputs[: len(ports)] != ports or any(
+    not t.name.startswith("past_") for t in graph.inputs[len(ports) :]
+  ):
+    raise ValueError("wrong attention input order, shape or dtype")
+  try:
+    for spec in ports:
+      if paths.slot("input", spec.name).outputs != [spec]:
+        raise ValueError(f"wrong attention input placeholder: {spec.name}")
+    table = {
+      "falcon": "transformer.word_embeddings.weight",
+      "nemotron_h": "model.embeddings.weight",
+    }.get(cfg.model_type, "model.embed_tokens.weight")
+    lookup = paths.tables[table]
+    if (
+      paths.source(lookup, 1) is not paths.slot("input", "input_ids")
+      or lookup.id not in paths.logits_path
+    ):
+      raise ValueError("wrong attention input embedding source")
+  except KeyError as exc:
+    raise ValueError(f"missing attention input: {exc}") from exc
+
 
 def _qwen4_ngram(paths: _Paths, cfg, prefix, mix, size):
   """Undo one hash chain, checking the shift and multiplier at each position."""

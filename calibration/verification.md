@@ -16394,3 +16394,20 @@ configuration. No new evidence fields or framework dependencies
 are needed. Missing required links cannot establish a match. Keep
 the six original release failures and numerical inference outside
 the claims of these structural tests.
+
+### T588 results
+
+Run against the corresponding [T587](#t587-results) captures
+with the same offline Python and native CLI installations.
+
+```sh
+HF_HUB_OFFLINE=1 python tests/residual_mutations.py "$BIN" "$ROOT" "$EXPANSION_CACHE"
+```
+
+Before the fixes both runs returned 1 with 113 accepted edits on
+21 pins. The four Qwen2.5-7B-Instruct controls failed as expected.
+All 69 original pairs passed the targeted checks. For each of 117
+edits the activation port count and exported native evidence were
+unchanged. Replaying each original target after its edits passed.
+The new test first failed without the replay helper, then passed
+in both installations. Ruff and Pyright passed.

@@ -21,6 +21,24 @@ def dense():
   return extract_graph(cfg, seq_len=8, fold_layers=False, enrich=False)
 
 
+def test_residual_controls_change_only_the_target(dense):
+  from generative_cohort import activation_ports
+  from residual_mutations import mutations
+
+  original = dense.model_dump_json()
+  cases = list(mutations(dense, control=True))
+  assert [kind for kind, _ in cases] == ["dense_skip", "dense_gate"]
+  for kind, graph in cases:
+    assert activation_ports(graph) == activation_ports(dense)
+    assert graph.summary == dense.summary
+    positions = {n.id: i for i, n in enumerate(graph.nodes)}
+    assert all(positions[e.src_node] < positions[e.dst_node] for e in graph.edges)
+    paths = check_paths(graph)
+    assert paths["pre_norm_residual"] == ("mismatch" if kind == "dense_skip" else "match")
+    assert paths["swiglu"] == ("mismatch" if kind == "dense_gate" else "match")
+  assert dense.model_dump_json() == original
+
+
 def test_final_epsilon_mutation_requires_one_site(dense):
   from normalization_mutations import final_mutation, internal_sites
 

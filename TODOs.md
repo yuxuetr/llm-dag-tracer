@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **21/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2921,9 +2921,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P308 — Qualify generative verification
 
-**Progress** — **0/1 engine tasks complete** (T559). **P0**
+**Progress** — **1/1 engine tasks complete** (T559). **P0**
 
-- [ ] **T559** *(TODO)* T558. Compare both offline suites, strict exports, new controls, warning attribution and Python, Rust and legacy readers against T537.
+- [x] **T559** *(DONE)* T558. Compare both offline suites, strict exports, new controls, warning attribution and Python, Rust and legacy readers against T537. — Each build passed 2,253 tests, matched 101 native documents and retained 19 reviewed warnings. [T559](calibration/verification.md#t559-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

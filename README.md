@@ -702,6 +702,11 @@ patch order, projector parameters and crop rows into the prompt.
 Eager prefill with concrete IDs requires
 placeholder 128815 at every image position and nowhere else. Meta
 traces check the span and its producers without observing ID values.
+The [decoder check](calibration/verification.md#t579-results) follows
+the inserted states through 25 RMSNorm operations, both residuals of
+each block and the BF16 head with its final FP32 cast. The processor
+check also verifies padding and dilation at all three SAM downsampling
+operations.
 The 2,048-pixel SVG example disables cropping. Tiled SVG inputs only
 exercise the separate default inference path.
 

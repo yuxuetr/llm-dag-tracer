@@ -15848,3 +15848,55 @@ Both native examples still matched all 130 stored tensor descriptors.
 All four graph files, the native evidence and the summary matched the
 pre-change run byte for byte. AutoConfig still requires custom code.
 This local replay does not establish execution of the Apple task.
+
+### T579 acceptance plan
+
+At T578 the paired processor check accepts a changed second SAM
+convolution padding. The decoder admits each of 25 separate epsilon
+changes in both modes and both parents, even though the image
+insertion remains an ancestor of the head. The two [T316 parent
+files](#t316-results) and DeepEncoder sources matched their digests.
+The OCR task uses the masked image embeddings as the decoder input
+and explicitly converts projected logits to FP32.
+
+Require the actual SAM kernel sizes, padding, dilation and strides
+for the reviewed canvas. Reuse the existing live RMSNorm arithmetic
+check on all 12 blocks and the final norm. Follow both residuals,
+Q/K/V inputs, dense and shared projections and the exact head and
+cast. Check the release prompt, clean decode, independent same-shape
+substitutions and the previous 100 epsilon edits. Keep the original
+processor declaration distinct from the local Pillow execution.
+Recheck both pinned tokenizers and parent config outcomes.
+
+### T579 results
+
+Both builds first failed eight new cases, then passed 95 OCR/SVG
+tests, Ruff and Pyright. Replaying the [T532 graphs](#t532-results)
+rejected 100/100 epsilon changes per build, previously zero. Each
+parent has 12 pre-attention, 12 pre-FFN and one final RMSNorm per
+mode. Same-shaped substitutions at dense, shared and attention
+inputs, the last residual, the pre-head state and the final cast
+failed independently. The processor check rejected changed kernels,
+padding, dilation and strides on the patch projection and the two
+compression layers.
+
+The two [decoder sources](#t315-results), [parent and DeepEncoder
+files](#t316-results) and two [tokenizers](#t532-results) matched
+their archived digests. The paired example with both real tokenizers
+retained the 278- and 1,060-position prompts and both 2,710-tensor
+inventory matches. Compared to isolated T578 exports, summaries,
+Model Evidence and decode graphs were byte-identical. Prefill
+differed only in source line numbers.
+
+A separate OCR replay used a 1,280 × 640 RGB array from NumPy
+default_rng(579) with uint8 values in [0, 200). Torchvision and an
+independently padded canvas matched all 5,603,328 BF16 channel values
+including both 640-pixel crops. The release text plus 483 visual
+positions gave length 488. The projected inputs and all 24 meta
+cache ports reached 489 after one forced text ID. The control
+checks the local processor and meta graph, without materializing
+learned features or logits.
+
+On the unchanged roots, 5.26.0 still requires custom code and
+5.28.0.dev0 rejects the vision subconfig. Neither author task was
+executed. Both summaries retain `parent_verified=false`.

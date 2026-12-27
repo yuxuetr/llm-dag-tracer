@@ -452,6 +452,61 @@ def _check_attention(paths: _Paths, layer: int, length: int, offset: int) -> Non
       raise ValueError(f"{error}, wrong {role} source")
 
 
+def _check_decoder(paths: _Paths, entry, cfg) -> None:
+  """Follow both residuals back to the inserted image span or the new text token."""
+  weights, source = paths.by_weight, paths.source
+  width = cfg.hidden_size
+
+  def norm(site):
+    return paths.rms_norm(site, width, cfg.rms_norm_eps)
+
+  try:
+    result = source(paths.slot("output", "logits"))
+    head = paths.unary(result, "to.dtype", "float32")
+    if (
+      head is not weights["lm_head.weight"]
+      or head.op != "aten.linear.default"
+      or len(head.inputs) != 2
+      or source(head) is not weights["model.norm.weight"]
+      or head.outputs[0].dtype != "bfloat16"
+    ):
+      raise ValueError("lm_head")
+    end = norm("model.norm")
+    for i in reversed(range(cfg.num_hidden_layers)):
+      prefix = f"model.layers.{i}."
+      start = norm(prefix + "input_layernorm")
+      middle = norm(prefix + "post_attention_layernorm")
+      pre = weights[prefix + "input_layernorm.weight"]
+      post = weights[prefix + "post_attention_layernorm.weight"]
+      if (
+        not paths.unit_add(middle)
+        or source(middle) is not start
+        or source(middle, 1) is not weights[prefix + "self_attn.o_proj.weight"]
+        or any(source(weights[prefix + f"self_attn.{p}_proj.weight"]) is not pre for p in "qkv")
+        or not paths.unit_add(end)
+        or source(end) is not middle
+      ):
+        raise ValueError(prefix + "residual")
+      branch = source(end, 1)
+      mlp = prefix + "mlp."
+      if i >= _DECLARED["first_k_dense_replace"]:
+        if not paths.unit_add(branch):
+          raise ValueError(mlp + "routed and shared sum")
+        branch = source(branch, 1)
+        mlp += "shared_experts."
+      if (
+        branch is not weights[mlp + "down_proj.weight"]
+        or not paths.swiglu(mlp)
+        or any(source(weights[mlp + role + "_proj.weight"]) is not post for role in ("gate", "up"))
+      ):
+        raise ValueError(mlp + "SwiGLU")
+      end = start
+    if end is not entry:
+      raise ValueError("input after image insertion")
+  except (KeyError, IndexError, ValueError) as exc:
+    raise ValueError(f"invalid parent decoder path at {exc}") from exc
+
+
 class ParentReplay(DecoderReplay):
   """Batch-one image prefill and continuation, bound to the primary release task."""
 
@@ -536,13 +591,18 @@ class ParentReplay(DecoderReplay):
       raise ValueError("processor_config.json digest mismatch")
     sam = self.vision.sam_model
     patch = cfg["patch_size"]
-    if (
-      sam.patch_embed.kernel_size != (patch, patch)
-      or sam.patch_embed.stride != (patch, patch)
-      or sam.net_2.stride != (2, 2)
-      or sam.net_3.stride != (2, 2)
+    for layer, kernel, stride, padding in (
+      (sam.patch_embed, patch, patch, 0),
+      (sam.net_2, 3, 2, 1),
+      (sam.net_3, 3, 2, 1),
     ):
-      raise ValueError("SAM patch or compression stride disagrees with processor")
+      if (
+        layer.kernel_size != (kernel, kernel)
+        or layer.stride != (stride, stride)
+        or layer.padding != (padding, padding)
+        or layer.dilation != (1, 1)
+      ):
+        raise ValueError("SAM kernel, stride, padding or dilation disagrees with processor")
     declared = cfg["candidate_resolutions"][0][0]
     cols, rows = self.vision.grid
     # The published SVG recipe overrides the canvas only on the uncropped path.
@@ -825,6 +885,7 @@ class ParentReplay(DecoderReplay):
             ):
               raise ValueError(f"incorrect cache input {label}")
         _check_attention(paths, i, length, offset)
+      _check_decoder(paths, entry, self.config)
     except (KeyError, IndexError) as exc:
       raise ValueError("missing parent attention projection or cache path") from exc
 

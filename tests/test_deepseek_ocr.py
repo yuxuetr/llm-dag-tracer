@@ -490,6 +490,12 @@ def test_release_processor_is_bound_to_the_live_parent(pair, grid):
     with pytest.raises(ValueError, match="stride"):
       model.check_processor(raw, revision=revision)
     layer.stride = saved
+    for field, bad in (("padding", (2, 1)), ("dilation", (1, 2)), ("kernel_size", (1, 1))):
+      saved = getattr(layer, field)
+      setattr(layer, field, bad)
+      with pytest.raises(ValueError, match="SAM"):
+        model.check_processor(raw, revision=revision)
+      setattr(layer, field, saved)
   model.slots += 1
   with pytest.raises(ValueError, match="image positions"):
     model.check_processor(raw, revision=revision)
@@ -853,6 +859,52 @@ def test_published_prompt_and_first_two_decode_positions(pair):
     graph = next_graph
   with pytest.raises(ValueError, match="continuation"):
     model.check_boundary(graph, previous=graph)
+
+
+def test_parent_requires_normalized_image_and_text_states_through_the_head(pair):
+  from test_semantics import parent as source
+  from test_semantics import rewire
+
+  from llm_dag_tracer.semantics import _Paths
+
+  model = parent(pair)
+  for graph in (model.trace(), model.trace(cache_len=13)):
+    paths = _Paths(graph)
+    norms = [
+      n
+      for n in graph.nodes
+      if n.namespace.startswith("model/") and "norm" in n.namespace and n.op == "aten.add.Tensor"
+    ]
+    assert len(norms) == 25
+    for norm in norms:
+      norm.attrs["arg_1"] = "0.1"
+      with pytest.raises(ValueError, match="decoder"):
+        model.check_boundary(graph)
+      norm.attrs["arg_1"] = "1e-06"
+    weights = paths.by_weight
+    pre = weights["model.layers.0.input_layernorm.weight"]
+    final = weights["model.norm.weight"]
+    tail = weights["model.layers.11.post_attention_layernorm.weight"]
+    head = weights["lm_head.weight"]
+    for node, port, other in (
+      (weights["model.layers.11.self_attn.q_proj.weight"], 0, pre),
+      (weights["model.layers.0.mlp.gate_proj.weight"], 0, pre),
+      (weights["model.layers.11.mlp.shared_experts.up_proj.weight"], 0, pre),
+      (paths.rms_norm("model.norm", 1280, 1e-6), 0, tail),
+      (head, 0, paths.rms_norm("model.norm", 1280, 1e-6)),
+    ):
+      old = source(graph, node, port)
+      rewire(graph, node, port, other)
+      with pytest.raises(ValueError, match="decoder"):
+        model.check_boundary(graph)
+      rewire(graph, node, port, old)
+    assert source(graph, head) is final
+    cast = paths.source(paths.slot("output", "logits"))
+    cast.attrs["arg_1"] = "bfloat16"
+    with pytest.raises(ValueError, match="decoder"):
+      model.check_boundary(graph)
+    cast.attrs["arg_1"] = "float32"
+    model.check_boundary(graph)
 
 
 def test_parent_generation_handoff(pair):

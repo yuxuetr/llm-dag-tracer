@@ -653,6 +653,71 @@ def test_long_context_rotary_paths(kind, total, mode, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("family,factor", [("phi", 0.5), ("phi3", 0.75), ("phi3", 1.0)])
+def test_partial_rotation_bounds_and_tail(family, factor, mode):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    vocab_size=64,
+    pad_token_id=0,
+    eos_token_id=2,
+    rope_parameters={"rope_type": "default", "partial_rotary_factor": factor},
+    **({"qk_layernorm": True} if family == "phi" else {}),
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, batch_size=2, seq_len=5, cache_len=3, mode=mode, enrich=False)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  cats = [
+    n
+    for n in graph.nodes
+    if n.namespace.endswith("/self_attn")
+    and n.op == "aten.cat.default"
+    and parent(graph, n).op == "aten.add.Tensor"
+  ]
+  assert len(cats) == 2
+  for cat in cats:
+    tail = parent(graph, cat, 1)
+    join = parent(graph, cat)
+    neg = parent(graph, parent(graph, parent(graph, join, 1)))
+    assert neg.op == "aten.neg.default"
+    for node, key, wrong in (
+      (neg, "op", "aten.abs.default"),
+      (tail, "attrs", {**tail.attrs, "arg_2": "0"}),
+      (cat, "attrs", {"arg_1": "1"}),
+    ):
+      original = getattr(node, key)
+      setattr(node, key, wrong)
+      assert check_paths(graph)["qkv_rope"] == "mismatch"
+      setattr(node, key, original)
+    edge = next(e for e in graph.edges if e.dst_node == tail.id)
+    graph.edges.remove(edge)
+    assert check_paths(graph)["qkv_rope"] != "match"
+    graph.edges.append(edge)
+  params = graph.model.rope_scaling
+  assert params is not None
+  for wrong in (None, True, 0, 0.375, 1.5, factor - 0.01):
+    params["partial_rotary_factor"] = wrong
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+  params["partial_rotary_factor"] = factor
+  assert verify.attention_geometry(model, graph) == "gqa"
+  if family == "phi":
+    model.model.layers[-1].self_attn.rotary_ndims += 2
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("kv", [1, 2, 4])
 def test_kv_head_repetition_order(mode, kv):
   from transformers import GraniteConfig

@@ -33,6 +33,7 @@ from llm_dag_tracer.semantics import (
   DENSE_DECODER_FAMILIES,
   DENSE_ROTARY_FAMILIES,
   HYBRID_ATTENTION_TYPES,
+  PARTIAL_ROTARY_FAMILIES,
   ROTARY_GRIDS,
   SEPARATE_QKV_FAMILIES,
   _Paths,
@@ -3780,6 +3781,20 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   layers = model.transformer.h if falcon else model.model.layers
   if graph.model.head_dim != width or len(layers) != cfg.num_hidden_layers:
     raise ValueError("wrong head_dim or incomplete attention stack")
+  rotary_width = None
+  if family in PARTIAL_ROTARY_FAMILIES:
+    factor = (cfg.rope_parameters or {}).get("partial_rotary_factor")
+    if (
+      factor is None
+      or type(factor) not in (int, float)
+      or not 0 < factor <= 1
+      or (graph.model.rope_scaling or {}).get("partial_rotary_factor") != factor
+    ):
+      raise ValueError("wrong partial rotary factor")
+    rotary_width = int(width * factor)
+    freq = getattr(getattr(model.model, "rotary_emb", None), "inv_freq", None)
+    if not rotary_width or rotary_width % 2 or freq is None or freq.shape != (rotary_width // 2,):
+      raise ValueError("wrong partial rotary width or frequency buffer")
   for i, layer in enumerate(layers):
     if active and cfg.layer_types[i] != active:
       continue
@@ -3797,6 +3812,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       raise ValueError(f"layer {i}: wrong cache owner or head grouping")
     if family == "phi3" and attn.num_key_value_heads != kv:
       raise ValueError(f"layer {i}: wrong packed KV head count")
+    if family == "phi" and attn.rotary_ndims != rotary_width:
+      raise ValueError(f"layer {i}: wrong partial rotary width")
     if indexed:
       indexer = getattr(attn, "indexer", None)
       selector = getattr(indexer, "selector", indexer)

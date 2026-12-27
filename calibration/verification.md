@@ -14241,3 +14241,18 @@ on the live branches now failed on 136 of the 232 T538 sign edits
 per installation, up from 88. This extends arithmetic coverage on
 Granite, Falcon, SmolLM3, StarCoder2, OLMo, OLMo2 and OLMo3.
 Independent frequency values for the new paths remain separate.
+
+### T543 results
+
+All six new Phi and Phi3 controls first passed a changed sign.
+Compare the partial factor with the full config, the derived even
+width with the official buffer and Phi's per-layer width, and the
+two slices with the same projected or normalized head. Phi3 can
+export the full prefix directly and still concatenate an empty suffix.
+Both the 50% and 75% cases require a nonempty unchanged suffix.
+
+Each installation passed 48 selected tests, including missing tail
+edges, invalid factors, wrong signs and changed join axes. All 138
+public classifications held. All four Phi and twelve Phi3 sign
+edits failed, bringing the running total to 152/232. The Phi3
+LongRoPE capture exercises the original short range only.

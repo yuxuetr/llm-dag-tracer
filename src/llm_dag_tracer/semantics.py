@@ -28,6 +28,7 @@ DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
   "starcoder2",
 }
 FULL_ROTARY_FAMILIES = (DENSE_DECODER_FAMILIES - {"phi"}) | {"falcon", "smollm3"}
+PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3"})
 
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
@@ -617,9 +618,57 @@ class _Paths:
       source = before_norm(source, "_norm")
     return source is projection and matches(projection, tokens + [heads * width])
 
+  def partial_rotation(
+    self, current: OpNode, head: OpNode, port: int, prefix: str
+  ) -> tuple[OpNode, OpNode]:
+    """Return the sum and its input only after proving the untouched suffix."""
+    factor = (self.model.rope_scaling or {}).get("partial_rotary_factor")
+    width = self.model.head_dim
+    if not width or factor is None or type(factor) not in (int, float) or not 0 < factor <= 1:
+      raise ValueError("invalid partial rotary factor")
+    size = int(width * factor)
+    if (
+      not size
+      or size % 2
+      or current.op != "aten.cat.default"
+      or len(current.inputs) != 2
+      or current.attrs != {"arg_1": "-1"}
+      or len(current.outputs) != 1
+      or current.outputs[0].shape != head.outputs[0].shape
+      or current.outputs[0].dtype != head.outputs[0].dtype
+      or current.inputs[0].shape != [*head.outputs[0].shape[:-1], size]
+    ):
+      raise ValueError("wrong partial rotary join")
+    if self.family == "phi":
+      norm = self.by_weight.get(prefix + "qk"[port] + "_layernorm.weight")
+      if norm is not None:
+        if self.norm_input(norm) != head.id:
+          raise ValueError("wrong Phi rotary input")
+        head = norm
+    join, tail = self.parents(current)
+    if (
+      self.unary(tail, "slice.Tensor", 3, size, 2**63 - 1) is not head
+      or current.inputs[1].shape != [*current.outputs[0].shape[:-1], width - size]
+      or current.inputs[1].dtype != current.outputs[0].dtype
+    ):
+      raise ValueError("wrong partial rotary suffix")
+    # At full width export elides the prefix slice but keeps an empty suffix.
+    if size < width:
+      first = self.source(self.source(join))
+      if self.unary(first, "slice.Tensor", 3, 0, size) is not head:
+        raise ValueError("wrong partial rotary prefix")
+      head = first
+    return join, head
+
   def split_half_rotation(self, attn: OpNode, port: int, join: OpNode, head: OpNode) -> bool:
     """Follow the current Q or K from SDPA back through both terms of rotate_half."""
-    n, kv, d = self.model.num_attention_heads, self.model.num_key_value_heads, self.model.head_dim
+    if len(head.outputs) != 1 or len(head.outputs[0].shape) != 4:
+      return False
+    n, kv, d = (
+      self.model.num_attention_heads,
+      self.model.num_key_value_heads,
+      head.outputs[0].shape[-1],
+    )
     if not n or not kv or not d or min(n, kv, d) <= 0 or d % 2 or n % kv:
       return False
     batch, length = self.trace.batch_size, self.trace.seq_len
@@ -774,6 +823,8 @@ class _Paths:
           prefix, port, self.nodes[expected], head, attn.inputs[port].dtype
         ):
           return False
+        if use_rope and port != 2 and self.family in PARTIAL_ROTARY_FAMILIES:
+          current, head = self.partial_rotation(current, head, port, prefix)
       except (KeyError, ValueError):
         return False
       rotary = {self.nodes[i].op for i in branch if self.nodes[i].namespace.endswith("rotary_emb")}
@@ -784,7 +835,7 @@ class _Paths:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
       elif not {"aten.cos.default", "aten.sin.default"} <= rotary or (
-        self.family in FULL_ROTARY_FAMILIES
+        self.family in FULL_ROTARY_FAMILIES | PARTIAL_ROTARY_FAMILIES
         and not self.split_half_rotation(attn, port, current, head)
       ):
         return False

@@ -2043,38 +2043,97 @@ class _Paths:
     except (KeyError, IndexError, ValueError):
       return None
 
+  def rwkv_history(
+    self,
+    prefix: str,
+    index: int,
+    numerator: OpNode,
+    denominator: OpNode,
+    saved_peak: OpNode | None = None,
+  ) -> tuple[OpNode, OpNode, OpNode]:
+    """Recover the previous three planes from a stable read or state update."""
+    pair, one = self.binary, self.unary
+    old, new = pair(numerator, "add.Tensor")
+    history, increment = pair(denominator, "add.Tensor")
+    weight, num = pair(old, "mul.Tensor")
+    same_weight, den = pair(history, "mul.Tensor")
+    scale, value = pair(new, "mul.Tensor")
+    if (
+      same_weight is not weight
+      or scale is not increment
+      or one(value, "select.int", 1, index) is not self.by_weight[prefix + "value.weight"]
+    ):
+      raise ValueError(prefix + "weighted terms")
+    left, peak = pair(one(weight, "exp.default"), "sub.Tensor")
+    right, other = pair(one(increment, "exp.default"), "sub.Tensor")
+    prior, key = pair(peak, "maximum.default")
+    if other is not peak:
+      raise ValueError(prefix + "peak")
+    if saved_peak is None:
+      # The exporter emits the addition twice. Only the current read uses time_first.
+      first = self.by_weight[prefix + "time_first"]
+      if (
+        prior is not left
+        or not self.unit_add(key)
+        or not self.unit_add(right)
+        or key.inputs[1] != first.inputs[1]
+        or right.inputs[1] != first.inputs[1]
+        or self.source(right) is not self.source(key)
+      ):
+        raise ValueError(prefix + "time_first")
+      key = self.source(key)
+    else:
+      earlier, decay = pair(prior, "add.Tensor")
+      same, other_decay = pair(left, "add.Tensor")
+      rate = one(decay, "neg.default")
+      if (
+        peak is not saved_peak
+        or key is not right
+        or same is not earlier
+        or decay is not other_decay
+        or rate is not self.by_weight[prefix + "time_decay"]
+        or rate.op != "aten.exp.default"
+        or rate.attrs
+        or len(rate.inputs) != 1
+      ):
+        raise ValueError(prefix + "time_decay")
+      prior = earlier
+    if (
+      one(one(key, "to.dtype", "float32"), "select.int", 1, index)
+      is not self.by_weight[prefix + "key.weight"]
+    ):
+      raise ValueError(prefix + "key position")
+    return num, den, prior
+
   def rwkv_prefill_writes(self, prefix: str, buffer: OpNode) -> None:
-    """The readout reaches the residual through writes into a zeros_like buffer."""
-    positions = set()
+    """Link each read to the preceding update, independent of node order."""
+    reads = {}
     for write in self.nodes.values():
       if write.op != "aten.copy_.default" or write.namespace != buffer.namespace:
         continue
-      slot, cast = self.parents(write)
+      slot, cast = self.binary(write, "copy_.default")
       index = int(slot.attrs["arg_2"])
-      if self.unary(slot, "select.int", 1, index) is not buffer or index in positions:
+      if self.unary(slot, "select.int", 1, index) is not buffer or index in reads:
         raise ValueError(prefix + "write position")
-      positions.add(index)
       ratio = self.unary(cast, "to.dtype", self.model.dtype)
-      numerator, denominator = self.parents(ratio)
-      if (
-        ratio.op != "aten.div.Tensor"
-        or ratio.attrs
-        or not self.unit_add(numerator)
-        or not self.unit_add(denominator)
-      ):
-        raise ValueError(prefix + "readout")
-      addend = self.source(numerator, 1)
-      scale, current = self.parents(addend)
-      if (
-        addend.op != "aten.mul.Tensor"
-        or addend.attrs
-        or self.source(denominator, 1) is not scale
-        or self.unary(current, "select.int", 1, index)
-        is not self.by_weight[prefix + "value.weight"]
-      ):
-        raise ValueError(prefix + "current value")
-    if positions != set(range(self.trace.seq_len)):
+      reads[index] = self.rwkv_history(prefix, index, *self.binary(ratio, "div.Tensor"))
+    if not reads or len(reads) != self.trace.seq_len or set(reads) != set(range(len(reads))):
       raise ValueError(prefix + "incomplete readout")
+    num, den, peak = reads[0]
+    zero = self.unary(peak, "sub.Tensor", 1e38)
+    for plane in (num, den, zero):
+      if (
+        plane.op != "aten.zeros_like.default"
+        or plane.attrs.get("dtype") != "float32"
+        or len(plane.inputs) != 1
+        or self.unary(self.source(plane), "select.int", 1, 0)
+        is not self.by_weight[prefix + "key.weight"]
+      ):
+        raise ValueError(prefix + "initial state")
+    # Logits-only prefill need not materialize a final unused update.
+    for index in range(1, len(reads)):
+      if self.rwkv_history(prefix, index - 1, *reads[index]) != reads[index - 1]:
+        raise ValueError(prefix + "history")
 
   def rwkv_residuals(self, cfg) -> None:
     """Follow the time and channel branches, including RWKV's inference rescaling."""

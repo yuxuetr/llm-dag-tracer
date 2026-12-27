@@ -5403,6 +5403,18 @@ tests, including one-element transfers, all nine omissions and a changed
 tie flag on dense, MoE and alternating convolution/attention controls.
 Ruff and Pyright passed.
 
+### T600 results
+
+The original second-token substitution escaped both installations.
+For each written output, recover the incoming numerator, denominator
+and peak from the two stable exponentials. Check the transition
+that feeds the next read and the FP32 initial values. An unused
+terminal update is outside this logits-only claim. Each build
+passed 13 focused tests including a single-token BF16 control.
+All 60 coefficient edits and the independent history substitution
+failed on the original prefill, and both unit spellings passed.
+Ruff and Pyright passed.
+
 ### T599 results
 
 The first prefill bias edit passed on T598. Both builds now

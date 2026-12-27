@@ -3365,7 +3365,7 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
       if family == "rwkv":
         try:
           _Paths(graph).rwkv_residuals(cfg)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, IndexError, ValueError) as exc:
           raise ValueError(f"{graph.trace.mode} RWKV residual: {exc}") from exc
         if graph.trace.mode != "decode":
           return None

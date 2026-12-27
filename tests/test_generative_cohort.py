@@ -2454,6 +2454,42 @@ def test_zamba_state_paths():
   assert check_paths(graph)[key] == "unsupported"
 
 
+@pytest.mark.parametrize("dtype,length", [("float32", 3), ("bfloat16", 1)])
+def test_rwkv_prefill_history(dtype, length):
+  import torch
+  from recurrent_mutations import history_substitution
+  from transformers import AutoModelForCausalLM, RwkvConfig
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import _Paths
+
+  cfg = RwkvConfig(
+    hidden_size=32, num_hidden_layers=2, intermediate_size=64, vocab_size=64, dtype=dtype
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, seq_len=length, enrich=False)
+  error = "prefill RWKV residual"
+  if length > 1:
+    with pytest.raises(ValueError, match=error):
+      verify.recurrent_geometry(model, history_substitution(graph))
+  paths = _Paths(graph)
+  local = [n for n in graph.nodes if n.namespace == "rwkv/blocks.0/attention"]
+  writes = [n for n in local if n.op == "aten.copy_.default"]
+  live = paths.logits_path.union(*(paths.ancestors(n, set()) for n in writes))
+  nodes = [
+    n
+    for n in local
+    if n.id in live and n.op in ("aten.add.Tensor", "aten.sub.Tensor") and len(n.inputs) == 2
+  ]
+  assert len(nodes) == 3 + 6 * (2 * length - 1)
+  check_recurrent_arithmetic(model, graph, nodes, error)
+  initial = next(n for n in local if n.op == "aten.sub.Tensor" and len(n.inputs) == 1)
+  initial.attrs["arg_1"] = "0.0"
+  with pytest.raises(ValueError, match=error):
+    verify.recurrent_geometry(model, graph)
+
+
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("rescale", [0, 2, 6])
 def test_rwkv_residuals(mode, rescale):

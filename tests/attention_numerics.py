@@ -1,5 +1,6 @@
 """Offline FP64 full-prefix references for tiny synthetic causal decoders."""
 
+from contextlib import ExitStack
 from copy import deepcopy
 
 import torch
@@ -16,18 +17,31 @@ def config(case: str):
     options.update(
       use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
     )
-  elif case in ("mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs"):
+  elif case in ("mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs", "moe", "moe_raw"):
+    routed = case in ("moe", "moe_raw")
     options = {
       "num_key_value_heads": 4,
-      "q_lora_rank": 20 if "rank" in case else None,
+      "q_lora_rank": 20 if routed or "rank" in case else None,
       "kv_lora_rank": 12,
       "qk_nope_head_dim": 6,
       "qk_rope_head_dim": 8,
       "v_head_dim": 10,
-      "rope_interleave": case.endswith("_pairs"),
+      "rope_interleave": routed or case.endswith("_pairs"),
       "first_k_dense_replace": 2,
       "num_mtp_layers": 0,
     }
+    if routed:
+      options.update(
+        first_k_dense_replace=1,
+        n_routed_experts=12,
+        n_shared_experts=2,
+        n_group=4,
+        topk_group=2,
+        num_experts_per_tok=3,
+        moe_intermediate_size=24,
+        routed_scaling_factor=1.75,
+        norm_topk_prob=case == "moe",
+      )
     case = "deepseek_v3"
   elif case not in ("llama", "qwen3"):
     raise ValueError(f"Unsupported decoder fixture {case}")
@@ -49,6 +63,9 @@ def fixture(case: str, prefix: int):
     model = (
       AutoModelForCausalLM.from_config(config(case), attn_implementation="eager").eval().float()
     )
+    if case in ("moe", "moe_raw"):
+      gate = model.model.layers[1].mlp.gate
+      gate.e_score_correction_bias.uniform_(-0.04, 0.04)
     ids = torch.randint(2, 127, (2, prefix + 2))
   return model, ids
 
@@ -125,6 +142,45 @@ def dense(mlp, x: Tensor) -> Tensor:
   return project(mlp.down_proj, F.silu(project(mlp.gate_proj, x)) * project(mlp.up_proj, x))
 
 
+def ranked(scores: Tensor, count: int, name: str) -> Tensor:
+  values, indices = scores.sort(dim=-1, descending=True)
+  if (values[..., count - 1] - values[..., count] <= 1e-6).any():
+    raise ValueError(f"ambiguous {name} cutoff")
+  return indices[..., :count]
+
+
+def mixture(mlp, cfg, x: Tensor) -> dict[str, Tensor]:
+  logits = x @ mlp.gate.weight.T
+  scores = logits.sigmoid()
+  choice = scores + mlp.gate.e_score_correction_bias
+  width = cfg.n_routed_experts // cfg.n_group
+  groups = choice.unflatten(-1, (cfg.n_group, width))
+  strength = groups.sort(dim=-1).values[..., -2:].sum(-1)
+  winners = ranked(strength, cfg.topk_group, "group")
+  candidates = (winners.unsqueeze(-1) * width + torch.arange(width)).flatten(-2)
+  picks = ranked(choice.gather(-1, candidates), cfg.num_experts_per_tok, "expert")
+  ids = candidates.gather(-1, picks).sort(dim=-1).values
+  weights = scores.gather(-1, ids)
+  if cfg.norm_topk_prob:
+    weights = weights / weights.sum(-1, keepdim=True)
+  weights = weights * cfg.routed_scaling_factor
+
+  # Evaluate every tiny expert before selecting contributions. No dispatch or scatter.
+  gate, up = torch.einsum("btd,eid->btei", x, mlp.experts.gate_up_proj).chunk(2, -1)
+  outputs = torch.einsum("btei,edi->bted", F.silu(gate) * up, mlp.experts.down_proj)
+  selected = outputs.gather(2, ids.unsqueeze(-1).expand(-1, -1, -1, x.size(-1)))
+  routed = (selected * weights.unsqueeze(-1)).sum(2)
+  shared = dense(mlp.shared_experts, x)
+  return {
+    "router_logits": logits,
+    "expert_ids": ids,
+    "expert_weights": weights,
+    "routed": routed,
+    "shared": shared,
+    "moe": routed + shared,
+  }
+
+
 def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -> dict[str, Tensor]:
   """Recompute the full prefix, retaining the observations visible at this step."""
   cfg = model.config
@@ -154,7 +210,12 @@ def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -
     expected[f"probabilities_{i}"] = probs[:, :, start:, max(0, start + keep) if sliding else 0 :]
     hidden = hidden + project(attn.o_proj, output)
     x = rms(hidden, cfg.rms_norm_eps) * layer.post_attention_layernorm.weight
-    hidden = hidden + dense(layer.mlp, x)
+    if cfg.model_type == "deepseek_v3" and i >= cfg.first_k_dense_replace:
+      terms = mixture(layer.mlp, cfg, x)
+      expected.update({f"{name}_{i}": value[:, start:] for name, value in terms.items()})
+      hidden = hidden + terms["moe"]
+    else:
+      hidden = hidden + dense(layer.mlp, x)
   final = rms(hidden[:, start:], cfg.rms_norm_eps) * model.model.norm.weight
   expected["logits"] = project(model.lm_head, final)
   return expected
@@ -165,7 +226,29 @@ def compare_tokens(field: str, actual: Tensor | None, target: Tensor, mask: Tens
     valid = mask[:, -target.size(-2) :].bool()
     actual = actual.movedim(-2, 1)[valid]
     target = target.movedim(-2, 1)[valid]
-  return compare(field, actual, target)
+  dtype = torch.long if target.dtype == torch.long else torch.float32
+  return compare(field, actual, target, dtype)
+
+
+def observe_mixture(stack: ExitStack, block, tokens: Tensor, observed: dict[str, Tensor]):
+  """Observe the one routed layer in the two-layer fixture."""
+
+  def gate(module, args, result):
+    logits, weights, indices = result
+    ids, order = indices.sort(dim=-1)
+    observed["router_logits_1"] = logits.unflatten(0, tokens.shape)
+    observed["expert_ids_1"] = ids.unflatten(0, tokens.shape)
+    observed["expert_weights_1"] = weights.gather(1, order).unflatten(0, tokens.shape)
+
+  def branch(module, args, y):
+    if module is block.experts:
+      observed["routed_1"] = y.unflatten(0, tokens.shape)
+    else:
+      observed["shared_1" if module is block.shared_experts else "moe_1"] = y
+
+  stack.enter_context(block.gate.register_forward_hook(gate))
+  for module in (block.experts, block.shared_experts, block):
+    stack.enter_context(module.register_forward_hook(branch))
 
 
 @torch.no_grad()
@@ -180,20 +263,25 @@ def check_decoder(case: str, prefix: int) -> dict[str, float]:
     end = prefix + step
     start = end - 1 if step else 0
     expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
-    result = model(
-      input_ids=ids[:, start:end],
-      position_ids=positions[:, start:end],
-      attention_mask=mask[:, :end],
-      use_cache=True,
-      cache=cache,
-      output_attentions=True,
-    )
+    observed = {}
+    tokens = ids[:, start:end]
+    with ExitStack() as stack:
+      if case in ("moe", "moe_raw"):
+        observe_mixture(stack, model.model.layers[1].mlp, tokens, observed)
+      result = model(
+        input_ids=tokens,
+        position_ids=positions[:, start:end],
+        attention_mask=mask[:, :end],
+        use_cache=True,
+        cache=cache,
+        output_attentions=True,
+      )
     cache = result.cache
     if cache is None:
       raise ValueError(f"{stage}: missing cache")
     if len(cache.layers) != model.config.num_hidden_layers:
       raise NumericalConflict(f"{stage}: wrong cache layer count")
-    observed = {"logits": result.logits}
+    observed["logits"] = result.logits
     for i, layer in enumerate(cache.layers):
       if model.config.model_type == "deepseek_v3":
         observed[f"kv_latent_{i}"] = layer.keys

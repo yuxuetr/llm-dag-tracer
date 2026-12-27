@@ -160,3 +160,87 @@ def test_mla_single_change(monkeypatch, fault, field):
   monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
   with pytest.raises(NumericalConflict, match=f"prefill.{field}_0"):
     a.check_decoder("mla_rank_pairs", 7)
+
+
+@pytest.mark.parametrize("case", ["moe", "moe_raw"])
+@pytest.mark.parametrize("prefix", [1, 7, 17])
+def test_grouped_moe_paths(case, prefix):
+  from attention_numerics import check_decoder
+
+  errors = check_decoder(case, prefix)
+  assert len(errors) == 51
+  for stage in ("prefill", "decode.1", "decode.2"):
+    assert errors[f"{stage}.expert_ids_1"] == 0
+    for name in ("router_logits", "expert_weights", "routed", "shared", "moe"):
+      assert errors[f"{stage}.{name}_1"] < 1e-5
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("group", "expert_ids"),
+    ("bias", "expert_ids"),
+    ("corrected_weights", "expert_weights"),
+    ("scale", "expert_weights"),
+    ("routed", "routed"),
+    ("shared", "shared"),
+    ("sum", "moe"),
+    ("reorder", None),
+  ],
+)
+def test_grouped_moe_single_change(monkeypatch, fault, field):
+  import attention_numerics as a
+
+  model, ids = a.fixture("moe", 17)
+  block = model.model.layers[1].mlp
+  if fault == "group":
+    block.gate.topk_group = block.gate.num_group
+  elif fault == "bias":
+    # Drop the choice bias only in the native forward, after capturing weights.
+    def zero_bias(module, args):
+      module.e_score_correction_bias.zero_()
+
+    block.gate.register_forward_pre_hook(zero_bias)
+  elif fault in ("corrected_weights", "scale", "reorder"):
+
+    def update(module, args, out):
+      logits, weights, indices = out
+      if fault == "reorder":
+        return logits, weights.flip(1), indices.flip(1)
+      if fault == "scale":
+        return logits, weights / module.routed_scaling_factor, indices
+      corrected = (logits.sigmoid() + module.e_score_correction_bias).gather(1, indices)
+      return (
+        logits,
+        corrected / corrected.sum(-1, keepdim=True) * module.routed_scaling_factor,
+        indices,
+      )
+
+    block.gate.register_forward_hook(update)
+  else:
+    target = {"routed": block.experts, "shared": block.shared_experts, "sum": block}[fault]
+    target.register_forward_hook(lambda module, args, out: torch.zeros_like(out))
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  if field is None:
+    assert len(a.check_decoder("moe", 17)) == 51
+  else:
+    with pytest.raises(NumericalConflict, match=f"prefill.{field}_1"):
+      a.check_decoder("moe", 17)
+
+
+@pytest.mark.parametrize("cutoff", ["group", "expert"])
+def test_ambiguous_cutoff_is_unavailable(monkeypatch, cutoff):
+  import attention_numerics as a
+
+  model, ids = a.fixture("moe", 7)
+  gate = model.model.layers[1].mlp.gate
+  with torch.no_grad():
+    gate.weight.zero_()
+    gate.e_score_correction_bias.zero_()
+    if cutoff == "expert":
+      # Groups 0 and 1 win clearly, then experts 2 and 3 tie for the last slot.
+      gate.e_score_correction_bias[:4] = torch.tensor([0.4, 0.3, 0.2, 0.2])
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  with pytest.raises(ValueError, match=f"ambiguous {cutoff}") as info:
+    a.check_decoder("moe", 7)
+  assert not isinstance(info.value, NumericalConflict)

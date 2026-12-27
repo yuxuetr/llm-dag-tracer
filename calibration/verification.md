@@ -17061,3 +17061,19 @@ probabilities and logits on the live calls. Changing the rotary
 layout, shifting the query projection, reversing latent channels
 or swapping expanded value heads each failed at the intended field.
 These are eager CPU paths. No GPU latent kernel was evaluated.
+
+### T612 results
+
+All 50 tests passed in each environment. Six profiles cover
+normalized and unnormalized routing on 1, 7 and 17 token prefixes.
+The second layer has 12 experts in four groups, selecting two
+groups and three experts. Two shared experts use one wider MLP.
+Evaluate all tiny expert outputs in FP64 before gathering. Match
+expert IDs exactly after sorting the ID and weight pairs. The
+306 comparisons include raw router logits, IDs, uncorrected score
+weights scaled by 1.75, routed and shared contributions and their
+sum. Both builds rejected bypassing group selection, dropping
+choice bias, using corrected weights, dropping scale, and zeroing
+each branch or the sum. Joint reversal of weights and IDs passed.
+Group or expert gaps of 1e-6 or less at the selection boundary
+are inconclusive. Ties at both cutoffs were tested.

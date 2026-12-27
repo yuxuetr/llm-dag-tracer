@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **22/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **23/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2780,9 +2780,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P285 — Qualify optional generation warnings
 
-**Progress** — **0/1 engine tasks complete** (T536). **P2**
+**Progress** — **1/1 engine tasks complete** (T536). **P2**
 
-- [ ] **T536** *(TODO)* T535. Automate optional checks and classify warnings by test and upstream cause.
+- [x] **T536** *(DONE)* T535. Automate optional checks and classify warnings by test and upstream cause. — Collected 2,088 default and 77 opt-in cases per installation. Pinned generation now emits zero warnings. The 19 default warnings retain per-test caps. [T536](calibration/verification.md#t536-results).
 
 ## P286 — Qualify rotary and generative verification
 

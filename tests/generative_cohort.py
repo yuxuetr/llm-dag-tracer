@@ -17,7 +17,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
-from llm_dag_tracer.semantics import DENSE_DECODER_FAMILIES, check_paths
+from llm_dag_tracer.semantics import DENSE_DECODER_FAMILIES, _Paths, check_paths
 from llm_dag_tracer.verify import (
   attention_geometry,
   bind_layer_rows,
@@ -689,17 +689,49 @@ def _direct_modes(directory: Path) -> dict:
   return results
 
 
+def activation_ports(graph: GraphIR) -> int:
+  """Require one matching edge per activation input, including returned tensors."""
+  paths = _Paths(graph)
+  count = sum(t.role == "activation" for n in graph.nodes for t in n.inputs)
+  if (
+    len(paths.nodes) != len(graph.nodes)
+    or paths.broken
+    or not count
+    or not count == len(paths.links) == len(graph.edges)
+    or any(source.id == dest for (dest, _), source in paths.links.items())
+  ):
+    raise ValueError(f"inconsistent activation ports in {graph.trace.mode}")
+  return count
+
+
 def verification_depth(rows: list[dict]) -> dict:
   """Measure actual checks, keeping failed pins and unmeasured work in their denominators."""
   if len({row["repo"] for row in rows}) != len(rows):
     raise ValueError("duplicate repository in verification results")
+  families: dict[str, list[dict]] = {}
+  for row in rows:
+    family = row.get("family")
+    if not isinstance(family, str) or not family.strip():
+      raise ValueError(f"missing family for {row['repo']}")
+    families.setdefault(family, []).append(row)
+  return {
+    **_depth_counts(rows),
+    "by_family": {family: _depth_counts(group) for family, group in families.items()},
+  }
+
+
+def _depth_counts(rows: list[dict]) -> dict:
   excluded = []
   labels = Counter(total=0, verified=0, unknown=0)
   operators = {mode: Counter(total=0) for mode in ("prefill", "decode")}
+  ports = Counter(prefill=0, decode=0)
+  elements = cache_layers = 0
   stages = {
     "official_config": ("official_config", "config_loaded"),
+    "full_inventory": ("full_inventory", "parameter_count"),
     "paired_structure": ("layer_structure", "layer_structure"),
     "operator_census": ("operator_census", "operator_nodes"),
+    "activation_ports": ("activation_ports", "activation_ports"),
     "meta_cache_step": ("cache_step", "cache_step"),
   }
   observed = Counter(dict.fromkeys(stages, 0))
@@ -718,8 +750,16 @@ def verification_depth(rows: list[dict]) -> dict:
       rejected[key] += int(failed)
     if "config_loaded" in row and row["config_loaded"] is not True:
       raise ValueError(f"invalid config observation for {repo}")
+    if "parameter_count" in row:
+      value = row["parameter_count"]
+      if type(value) is not int or value < 1:
+        raise ValueError(f"invalid parameter inventory for {repo}")
+      elements += value
     if "layer_structure" in row:
       layers = row["layer_structure"]
+      unique = layers.get("parameters", {}).get("unique")
+      if type(unique) is not int or unique != row.get("parameter_count"):
+        raise ValueError(f"inconsistent parameter inventory for {repo}")
       if (
         any(
           type(layers.get(k)) is not int or layers[k] < 0 for k in ("layers", "verified", "unknown")
@@ -742,10 +782,20 @@ def verification_depth(rows: list[dict]) -> dict:
           raise ValueError(f"invalid {mode} arithmetic counts for {repo}")
         operators[mode].update(counts)
         operators[mode]["total"] += sum(counts.values())
+    if "activation_ports" in row:
+      edges = row["activation_ports"]
+      if (
+        "operator_nodes" not in row
+        or edges.keys() != operators.keys()
+        or any(type(n) is not int or n < 1 for n in edges.values())
+      ):
+        raise ValueError(f"inconsistent activation ports for {repo}")
+      ports.update(edges)
     if "cache_step" in row:
       count = row["cache_step"].get("layers")
       if type(count) is not int or count != row.get("layer_structure", {}).get("layers"):
         raise ValueError(f"inconsistent cache execution for {repo}")
+      cache_layers += count
   eligible = len(rows) - len(excluded)
   # This batch never loads learned values or compares numerical logits.
   observed["numerical_inference"] = 0
@@ -758,6 +808,13 @@ def verification_depth(rows: list[dict]) -> dict:
       for key, n in observed.items()
     },
     "layer_labels": labels,
+    "parameter_elements": elements,
+    "cache_layers": cache_layers,
+    "activation_ports": ports,
+    "formula_nodes": {
+      mode: {"checked": counts["counted"] + counts["sdpa"], "total": counts["total"]}
+      for mode, counts in operators.items()
+    },
     "traced_operators": operators,
   }
 
@@ -805,6 +862,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       doc = json.loads(data)
       (item,) = doc["components"]
       check_inventory(model, item, traces)
+      row["parameter_count"] = item["parameters"]["unique"]
       row["stage"] = "layer_structure"
       bind_layer_rows(doc, traces)
       first, second = (layer_structure(model, graph) for graph in traces)
@@ -815,6 +873,8 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       row["stage"] = "operator_census"
       census = {graph.trace.mode: audit([(name, graph)]) for graph in traces}
       row["operator_nodes"] = {mode: counts["nodes"] for mode, counts in census.items()}
+      row["stage"] = "activation_ports"
+      row["activation_ports"] = {graph.trace.mode: activation_ports(graph) for graph in traces}
       row["stage"] = "attention_geometry"
       prefill, decode = (attention_geometry(model, graph) for graph in traces)
       if prefill != decode:
@@ -872,7 +932,7 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
       row["cache_step"] = check_cache_step(model, traces[1])
       row["stage"] = "cache_replay"
       row["cache_rejections"] = check_cache_ports(binary, raw, doc)
-      row["stage"] = "full_inventory"
+      row["stage"] = "report"
       (reports / f"{name}.json").write_bytes(data)
       row["status"] = "passed"
     except Exception as error:  # noqa: BLE001

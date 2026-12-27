@@ -16186,3 +16186,46 @@ operations used PyTorch reference implementations. The two finite
 lengths establish only those paths. There is no justified numerical
 maximum or unlimited-context claim. Coverage stays at 1,659/1,666
 with seven unknown limits.
+
+### T585 acceptance plan
+
+At `f2d99e8`, the [T557 summary](#t557-results) groups all 76 pins
+together. The family table contains only terminal status. A recount
+of T559 activation inputs including graph outputs found 45,601 prefill
+and 26,856 decode ports in the lock, versus 45,583 and 26,836 in
+source. The 69 pairs in each build have one matching edge per port.
+
+Keep the terminal status table. In the batch summary report the same
+stage denominators for the whole cohort and each declared family.
+Record the actual full inventory before layer checks, distinguish
+the number of nodes with explicit formulas or matched SDPA from all
+traced operators, and count validated activation inputs separately
+by mode. Count original layers checked at cache execution. A valid
+port establishes agreement between the two descriptors and the edge.
+It cannot establish that the chosen producer has the intended meaning.
+Preserve failures, unknowns, the gated exclusion and the unobserved
+numerical stage. Test displaced and incomplete measurements plus
+missing and duplicated links. Compare both full batches with T559.
+
+### T585 results
+
+Rebuilt both batches offline on each installation. All 69 native
+reports are byte-identical to T559. Added the measurements across
+38 declared families and independently counted the destinations
+of all edges in both graphs for every passing pin.
+
+| Measurement | Lock | Source |
+| --- | ---: | ---: |
+| Original configs observed / rejected / unknown | 70 / 1 / 4 | 70 / 3 / 2 |
+| Prefill activation ports | 45,601 | 45,583 |
+| Decode activation ports | 26,856 | 26,836 |
+| Prefill formula nodes / operators | 11,497 / 35,644 | 11,497 / 35,636 |
+| Decode formula nodes / operators | 6,775 / 22,215 | 6,775 / 22,205 |
+
+Each build counted 3,935,868,187,072 parameter elements summed
+across the 69 independent inventories, 2,770 original cache layers
+and 2,770 verified layer labels. All 468 cache edits failed. The
+six unresolved pins and one gated exclusion are unchanged. None
+of the 75 eligible pins has measured release-weight inference.
+The focused tests failed first and all 203 cohort tests passed
+afterwards in both environments. Ruff and Pyright passed.

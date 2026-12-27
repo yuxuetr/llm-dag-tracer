@@ -67,29 +67,52 @@ def test_verification_depth_independent_denominators():
   from generative_cohort import verification_depth
 
   config = {"config_loaded": True}
-  structure = {"layer_structure": {"layers": 4, "verified": 3, "unknown": 1}}
+  structure = {
+    "parameter_count": 12,
+    "layer_structure": {"layers": 4, "verified": 3, "unknown": 1, "parameters": {"unique": 12}},
+  }
   arithmetic = {"operator_nodes": {"prefill": {"matrix": 3, "counted": 5}, "decode": {"opaque": 1}}}
-  full = dict(config, **structure, **arithmetic, cache_step={"layers": 4})
+  full = dict(
+    config,
+    **structure,
+    **arithmetic,
+    activation_ports={"prefill": 10, "decode": 3},
+    cache_step={"layers": 4},
+  )
   rows = [
-    dict(repo="one", status="passed", **full),
-    dict(repo="two", status="failed", **config, **structure),
-    dict(repo="three", status="failed", **config),
-    {"repo": "four", "status": "failed", "stage": "official_config"},
-    {"repo": "five", "status": "skipped", "skip": "gated"},
-    {"repo": "six", "status": "missing"},
+    dict(repo="one", family="a", status="passed", **full),
+    dict(repo="two", family="b", status="failed", **config, **structure),
+    dict(repo="three", family="a", status="failed", stage="full_inventory", **config),
+    {"repo": "four", "family": "b", "status": "failed", "stage": "official_config"},
+    {"repo": "five", "family": "c", "status": "skipped", "skip": "gated"},
+    {"repo": "six", "family": "b", "status": "missing"},
   ]
   result = verification_depth(rows)
   assert result["planned"] == 6 and result["eligible"] == 5 and result["excluded"] == ["five"]
   assert result["pins"] == {
     "official_config": {"observed": 3, "rejected": 1, "unknown": 1},
+    "full_inventory": {"observed": 2, "rejected": 1, "unknown": 2},
     "paired_structure": {"observed": 2, "rejected": 0, "unknown": 3},
     "operator_census": {"observed": 1, "rejected": 0, "unknown": 4},
+    "activation_ports": {"observed": 1, "rejected": 0, "unknown": 4},
     "meta_cache_step": {"observed": 1, "rejected": 0, "unknown": 4},
     "numerical_inference": {"observed": 0, "rejected": 0, "unknown": 5},
   }
   assert result["layer_labels"] == {"total": 8, "verified": 6, "unknown": 2}
   assert result["traced_operators"]["prefill"] == {"total": 8, "matrix": 3, "counted": 5}
   assert result["traced_operators"]["decode"] == {"total": 1, "opaque": 1}
+  a, b, c = (result["by_family"][key] for key in "abc")
+  assert a["eligible"] == 2 and b["eligible"] == 3 and c["eligible"] == 0
+  assert a["pins"]["full_inventory"] == {"observed": 1, "rejected": 1, "unknown": 0}
+  assert b["pins"]["activation_ports"] == {"observed": 0, "rejected": 0, "unknown": 3}
+  assert a["parameter_elements"] == b["parameter_elements"] == 12
+  assert result["parameter_elements"] == 24 and a["cache_layers"] == 4 and b["cache_layers"] == 0
+  assert a["activation_ports"] == {"prefill": 10, "decode": 3}
+  assert a["formula_nodes"] == {
+    "prefill": {"checked": 5, "total": 8},
+    "decode": {"checked": 0, "total": 1},
+  }
+  assert c["excluded"] == ["five"]
   excluded = verification_depth([rows[4]])
   assert excluded["eligible"] == 0
   assert excluded["pins"].keys() == result["pins"].keys()
@@ -103,10 +126,38 @@ def test_verification_depth_independent_denominators():
     {"operator_nodes": {"prefill": {"matrix": 3}}},
     {"operator_nodes": {"prefill": {"matrix": True}, "decode": {"opaque": 1}}},
     {"config_loaded": False},
+    {"family": ""},
+    {"parameter_count": 13},
+    {"activation_ports": {"decode": 4}},
+    {"activation_ports": {"prefill": True, "decode": 3}},
     {"status": "failed", "stage": "official_config"},
   ):
     with pytest.raises(ValueError, match="one"):
       verification_depth([{**rows[0], **altered}])
+
+
+def test_activation_ports_require_a_unique_edge():
+  import torch
+  from generative_cohort import activation_ports
+
+  from llm_dag_tracer import trace_nn_module
+
+  class Residual(torch.nn.Module):
+    def forward(self, x):
+      return x + x.relu()
+
+  graph = trace_nn_module(Residual(), (torch.empty(2, 3, device="meta"),), model_id="residual")
+  assert activation_ports(graph) == 4
+  edge = graph.edges.pop()
+  with pytest.raises(ValueError, match="activation"):
+    activation_ports(graph)
+  graph.edges.extend([edge, edge])
+  with pytest.raises(ValueError, match="activation"):
+    activation_ports(graph)
+  graph.edges.pop()
+  edge.dtype = "int64"
+  with pytest.raises(ValueError, match="activation"):
+    activation_ports(graph)
 
 
 def test_batch_isolates_official_rejection_from_trace_failure(tmp_path, monkeypatch):

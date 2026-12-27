@@ -1081,6 +1081,17 @@ config load establishes that the official parser accepted the snapshot.
 before expansion, split by mode and arithmetic category. Opaque and
 conditional operations can still have unknown cost. The cache check
 executes a full model on meta and leaves numerical inference unknown.
+The [family breakdown](calibration/verification.md#t585-results) under
+`verification_depth.by_family` uses the same denominators for each
+declared model type. `parameter_elements` sums unique elements once
+per verified full inventory. `cache_layers` counts original layers in
+successful cache checks. `formula_nodes` counts explicit operator
+formulas and matched SDPA over all traced operation nodes in each
+mode. `activation_ports` counts activation inputs with a matching
+producer, edge and consumer, including returned tensors. These checks
+establish connectivity. Semantic checks separately verify which
+producer belongs at an input.
+
 The separate [CPU MTP control](calibration/verification.md#t556-results)
 tracks calculated, submitted and accepted tokens on a synthetic checkpoint.
 

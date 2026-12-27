@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **6/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **7/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2966,9 +2966,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P315 — Qualify normalization checks
 
-**Progress** — **0/1 engine tasks complete** (T566). **P0**
+**Progress** — **1/1 engine tasks complete** (T566). **P0**
 
-- [ ] **T566** *(TODO)* T565. Reject 138/138 final edits and replay internal controls and clean public pairs on both installations.
+- [x] **T566** *(DONE)* T565. Reject 138/138 final edits and replay internal controls and clean public pairs on both installations. — Both builds rejected 858/858 edits on both capture sets and matched all 101 native reports. [T566](calibration/verification.md#t566-results).
 
 ## P316 — Verify expert handoffs
 

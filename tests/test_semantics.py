@@ -72,6 +72,67 @@ def test_final_epsilon_mutation_requires_one_site(dense):
   assert len(internal_sites(changed)) == 8
 
 
+@pytest.mark.parametrize("family", ["qwen3_moe", "granitemoe"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_routed_attention_residual(family, mode):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import verify
+
+  options = (
+    {"num_local_experts": 4, "residual_multiplier": 0.22, "embedding_multiplier": 3.0}
+    if family == "granitemoe"
+    else {"num_experts": 4, "moe_intermediate_size": 16}
+  )
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_hidden_layers=2,
+    vocab_size=64,
+    intermediate_size=48,
+    num_experts_per_tok=2,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = extract_graph(cfg, seq_len=4, mode=mode, cache_len=3, fold_layers=False, enrich=False)
+  expected = verify.normalization_paths(model, graph)
+  add = next(
+    n for n in graph.nodes if n.namespace == "model/layers.1" and n.op == "aten.add.Tensor"
+  )
+  error = f"{mode} attention residual.*layers.1"
+  add.attrs["alpha"] = "0"
+  with pytest.raises(ValueError, match=error):
+    verify.normalization_paths(model, graph)
+  add.attrs.clear()
+  query = find(graph, "1.self_attn.q_proj.weight")
+  for node, port in ((add, 0), (add, 1), (query, 0)):
+    original = parent(graph, node, port)
+    rewire(graph, node, port, find(graph, "0.input_layernorm.weight"))
+    # Replacing the projection also disconnects the entire input norm from logits.
+    with pytest.raises(
+      ValueError, match=f"{mode} invalid normalization.*layers.1" if port else error
+    ):
+      verify.normalization_paths(model, graph)
+    rewire(graph, node, port, original)
+  edge = next(e for e in graph.edges if e.dst_node == add.id and e.dst_port == 0)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match=mode):
+    verify.normalization_paths(model, graph)
+  graph.edges.append(edge)
+  if family == "granitemoe":
+    scale = parent(graph, add, 1)
+    scale.attrs["arg_1"] = "0.12"
+    with pytest.raises(ValueError, match=error):
+      verify.normalization_paths(model, graph)
+    scale.attrs["arg_1"] = "0.22"
+  graph.nodes.reverse()
+  assert verify.normalization_paths(model, graph) == expected
+
+
 @pytest.mark.parametrize("family", ["qwen3_moe", "olmoe", "mixtral"])
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 def test_routed_normalization(family, mode):

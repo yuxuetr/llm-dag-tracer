@@ -3772,6 +3772,7 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
       raise ValueError(f"{mode} wrong normalization module at {site}")
 
   paths = _Paths(graph)
+  sources = {}
   for site, width in calls.items():
     try:
       if family == "rwkv" or site.endswith(".indexer.k_norm"):
@@ -3785,10 +3786,17 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
         continue
       else:
         source = paths.rms_norm(site, width, epsilon(site))
+      sources[site] = source
       if mla and ".self_attn." in site:
         paths.mla_norm(site, source, cfg)
     except (ValueError, KeyError) as exc:
       raise ValueError(f"{mode} invalid normalization at {site}") from exc
+  if stack == "model.layers" and family not in HYBRID_ATTENTION_TYPES:
+    for i in range(folding.traced_num_layers):
+      try:
+        paths.routed_handoffs(i, cfg, sources)
+      except (KeyError, ValueError) as exc:
+        raise ValueError(f"{mode} attention residual at model.layers.{i}: {exc}") from exc
   return {"modules": len(sites), "calls": len(calls)}
 
 

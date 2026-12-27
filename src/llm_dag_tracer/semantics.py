@@ -2522,6 +2522,46 @@ class _Paths:
       and node.attrs in ({}, {"alpha": "1"}, {"alpha": "1.0"})
     )
 
+  def routed_handoffs(self, i: int, cfg, sources: dict[str, OpNode]) -> None:
+    """Bind both additions to the verified norm inputs, including the next block."""
+    layer = f"model.layers.{i}"
+    pre, post = layer + ".input_layernorm", layer + ".post_attention_layernorm"
+    following = f"model.layers.{i + 1}.input_layernorm" if i + 1 < self.depth else "model.norm"
+    granite = self.family == "granitemoe"
+
+    def branch(add, site):
+      if not self.unit_add(add) or add.namespace.replace("/", ".") != layer:
+        raise ValueError(add.id)
+      skip, result = self.parents(add)
+      # FP32 exports can share the norm's identity cast with the residual.
+      if (
+        skip.namespace.replace("/", ".") == site
+        and skip.inputs
+        and skip.inputs[0].dtype == "float32"
+      ):
+        skip = self.unary(skip, "to.dtype", "float32")
+      if skip is not sources[site]:
+        raise ValueError(site)
+      return self.unary(result, "mul.Tensor", cfg.residual_multiplier) if granite else result
+
+    if i == 0:
+      start = sources[pre]
+      if granite:
+        start = self.unary(start, "mul.Tensor", cfg.embedding_multiplier)
+      if start is not self.tables["model.embed_tokens.weight"]:
+        raise ValueError("embedding")
+    attn = layer + ".self_attn."
+    if self.family in ("deepseek_v2", "deepseek_v3", "deepseek_v32"):
+      roles = ("q_proj" if cfg.q_lora_rank is None else "q_a_proj", "kv_a_proj_with_mqa")
+    else:
+      roles = ("q_proj", "k_proj", "v_proj")
+    norm = self.by_weight[pre + ".weight"]
+    if any(self.source(self.by_weight[attn + role + ".weight"]) is not norm for role in roles):
+      raise ValueError(pre)
+    if branch(sources[post], pre) is not self.by_weight[attn + "o_proj.weight"]:
+      raise ValueError(post)
+    branch(sources[following], post)
+
   def residual(self, prefix: str) -> bool | None:
     roles = (
       "input_layernorm",

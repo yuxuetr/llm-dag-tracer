@@ -16411,3 +16411,18 @@ edits the activation port count and exported native evidence were
 unchanged. Replaying each original target after its edits passed.
 The new test first failed without the replay helper, then passed
 in both installations. Ruff and Pyright passed.
+
+### T589 results
+
+Both installations first accepted a zero attention coefficient
+on an unfolded Qwen3-MoE graph. The new checks follow the two
+weighted normalization inputs to the corresponding additions.
+They also require the local attention inputs, output and Granite
+multipliers. An FP32 identity cast can feed both paths.
+
+All 16 focused tests passed per build, including missing edges,
+wrong projections, reordered nodes and the MLA variants. The
+[T588 replay](#t588-results) rejected 42/42 attention edits across
+15 pins in nine families and all four controls. The other 71
+edits remained detectable as misses. All originals, Ruff and
+Pyright passed.

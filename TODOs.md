@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P344–P351](#p344--replay-recurrent-mutations) — **1/8 tasks complete** (T595–T602).
+[P344–P351](#p344--replay-recurrent-mutations) — **2/8 tasks complete** (T595–T602).
 See the [design and acceptance checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification).
 
 [P337–P343](#p337--replay-residual-mutations) — **7/7 tasks complete** (T588–T594).
@@ -3152,9 +3152,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P345 — Verify selective update arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T596). **P0**
+**Progress** — **1/1 engine tasks complete** (T596). **P0**
 
-- [ ] **T596** *(TODO)* T595. Bind selective decode bias, state sum and D readout. Accept equivalent unit coefficients in both modes.
+- [x] **T596** *(DONE)* T595. Bind selective decode bias, state sum and D readout. Accept equivalent unit coefficients in both modes. — Both builds rejected 55 edits and passed 25 selective tests. [T596](calibration/verification.md#t596-results).
 
 ## P346 — Verify grouped update arithmetic
 

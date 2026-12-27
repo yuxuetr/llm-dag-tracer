@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **7/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **8/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2972,9 +2972,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P316 — Verify expert handoffs
 
-**Progress** — **0/1 engine tasks complete** (T567). **P1**
+**Progress** — **1/1 engine tasks complete** (T567). **P1**
 
-- [ ] **T567** *(TODO)* T566. Bind expert inputs, activated projections, weighted combination, shared branches and residuals across complete routed paths.
+- [x] **T567** *(DONE)* T566. Bind expert inputs, activated projections, weighted combination, shared branches and residuals across complete routed paths. — Both builds rejected all 98 port swaps and retained the T549 arithmetic and edge controls. [T567](calibration/verification.md#t567-results).
 
 ## P317 — Reconcile activated parameters
 

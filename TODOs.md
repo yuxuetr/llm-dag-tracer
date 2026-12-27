@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P344–P351](#p344--replay-recurrent-mutations) — **0/8 tasks complete** (T595–T602).
+[P344–P351](#p344--replay-recurrent-mutations) — **1/8 tasks complete** (T595–T602).
 See the [design and acceptance checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification).
 
 [P337–P343](#p337--replay-residual-mutations) — **7/7 tasks complete** (T588–T594).
@@ -3146,9 +3146,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P344 — Replay recurrent mutations
 
-**Progress** — **0/1 engine tasks complete** (T595). **P0**
+**Progress** — **1/1 engine tasks complete** (T595). **P0**
 
-- [ ] **T595** *(TODO)* T594. Freeze the T594 coefficient sample and the separate RWKV operand substitution with clean controls.
+- [x] **T595** *(DONE)* T594. Freeze the T594 coefficient sample and the separate RWKV operand substitution with clean controls. — Both builds reproduced 193 missed coefficients and one RWKV edge substitution. [T595](calibration/verification.md#t595-results).
 
 ## P345 — Verify selective update arithmetic
 

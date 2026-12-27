@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **19/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **20/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2909,9 +2909,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P306 — Report verification depth
 
-**Progress** — **0/1 engine tasks complete** (T557). **P2**
+**Progress** — **1/1 engine tasks complete** (T557). **P2**
 
-- [ ] **T557** *(TODO)* T556. Count independent configuration, structure, arithmetic and executed path evidence with explicit denominators and unknowns.
+- [x] **T557** *(DONE)* T556. Count independent configuration, structure, arithmetic and executed path evidence with explicit denominators and unknowns. — Both builds loaded 70/75 configs and verified 2,770 labels across 69 pairs. Numerical inference remains unknown. [T557](calibration/verification.md#t557-results).
 
 ## P307 — Reassess unresolved releases
 

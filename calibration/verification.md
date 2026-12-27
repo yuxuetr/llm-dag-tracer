@@ -15606,3 +15606,77 @@ separately called the pinned scheduler's `set_timesteps(n)` on CPU.
 All FP32 sigma arrays and integer time IDs matched the T526 formula
 with u = 1 − i × (0.999 / n). This sweep checks schedules only.
 The numerical solver reference remains the three-step T526 case.
+
+### T575 acceptance plan
+
+The [T304 publisher snapshot](#t304-results) and T309
+local traces both describe a post-projection Gate. In the T574 tree
+changing the returned routing multiplier from 1.5 to 2.0 passed
+`_check_boundaries` in prefill and decode. Checking bias selection
+alone leaves the weight path unverified.
+
+* Compare the pinned Gate, Expert, MoE and DSparkBlock forward methods
+  as text, with no imports from the release. Follow top-k indices back
+  from both the returned six experts and each draft's two indexed
+  projections. Require the same pre-bias scores for gather, the live
+  sum plus 1e-20 and the release scale. Check the weighted and shared
+  SwiGLU branches meet at each draft's output.
+* Check the released widths and epsilon of live draft RMSNorm calls,
+  including both KV uses of each decode stage. Exercise same-shape
+  substitutions, missing edges, changed constants and clean restoration.
+* Compare the five graphs, native exports and summary with fresh T574
+  captures under both installations. Retest the unmodified AutoConfig
+  separately and keep the parent task and kernel limitations explicit.
+
+### T575 results
+
+Both T574 installations passed 134 tests in
+`tests/test_deepseek_v41.py`. Ruff and Pyright passed on the two
+changed Python files. The two new controls failed first on both
+builds. Repeating the [native example](../README.md#export-v41-component-evidence-offline)
+before and after the change gave byte-identical sets of five GraphIR
+files, three validated Model Evidence files and one summary per build.
+
+The local copy of [inference/model.py](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py)
+matched the [T304 SHA-256](#t304-results). Static comparison of the
+source with the exported operator paths found the following.
+
+* Gate (lines 794–829) divides the FP32 projection by the default
+  temperature of one. The supplied backbone projection and each of
+  three local draft gates use sqrt(Softplus(x)). Only selection uses
+  the additive bias. The backbone chooses 6 of 384, the text-only
+  drafts 3 of 128. Each gather reads the original scores at the
+  returned indices. The divisor is their sum plus a literal 1e-20
+  and the final scale is 1.5. Missing edges, bias in the gather,
+  changed indices, denominator and scale all failed.
+* Expert and MoE (830–907) clamp the gate above at 10 and the up
+  branch on both sides at ±10. Each draft checks both SwiGLU paths,
+  routed weighting before the BF16 down projection, FP32 reduction
+  and addition of the shared branch. Swapping same-shaped selections
+  or weights across stages failed. This checks the packed local
+  equivalent of the per-expert loop, without quantized kernels or
+  distributed dispatch.
+* DSparkAttention and DSparkBlock (1034–1159) use the same KV
+  projection and scale on two distinct inputs during decode. The
+  214-token main window preparation checks four RMSNorm calls.
+  One-token continuation with five draft positions checks 17.
+  All 42 independent width and epsilon edits failed. Feeding stage
+  zero's KV projection into stage one's norm also failed in each mode.
+
+A separate CPU check used NumPy default_rng(575), 512 rows per gate
+in the order 384 then 128, uniform FP32 logits in [−30, 30] and two
+uniform bias vectors in [−1, 1] per gate. Odd backbone rows used the
+visual bias. Rows zero and one had constant logits −100 and −300.
+All 4,608 indices agreed with an FP64 logaddexp and argsort reference.
+The other 510 rows per gate had maximum absolute weight error below
+9e-8. At −100, FP32 weight sums were 0.15934 and 0.08414 versus
+0.15558 and 0.08205 in FP64. At −300 FP32 underflow produced zero
+weights. The literal denominator offset matters in this regime.
+
+Both offline AutoConfig calls on the unmodified root still rejected
+`deepseek_v41` before reaching `DeepseekV41ForCausalLM`. The local
+graphs start with supplied states or logits. They do not establish
+end-to-end parent execution, publisher FP8/FP4 numerics, sparse
+attention, fused Sinkhorn, or acceptance of any draft. No publisher
+code was imported and no weights were fetched. The original strict
+cohort receives no additional pass.

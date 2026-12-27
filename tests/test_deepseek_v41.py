@@ -1368,6 +1368,108 @@ def test_release_binds_history_draft_and_cache_to_the_same_positions():
   release._check_boundaries(text, report, groups)
 
 
+def test_release_binds_unbiased_scores_to_returned_and_applied_expert_weights():
+  from test_semantics import find, parent, rewire
+
+  report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+  text = json.loads(ROOT)["text_config"]
+  for name, mode in (
+    ("routing_history", "prefill"),
+    ("routing_history", "decode"),
+    ("dspark", "decode"),
+  ):
+    graph = groups[name][int(mode == "decode")]
+
+    def reject(reason=f"{name}/{mode}"):
+      with pytest.raises(ValueError, match=reason):
+        release._check_boundaries(text, report, groups)
+
+    def swap(node, port, other, index=0, graph=graph):
+      old, position = parent(graph, node, port), node.inputs[port].source_output_index
+      rewire(graph, node, port, other, index)
+      reject()
+      rewire(graph, node, port, old, position)
+
+    gathers = [n for n in graph.nodes if n.op == "aten.gather.default"]
+    assert len(gathers) == (3 if name == "dspark" else 1)
+    for i, gather in enumerate(gathers):
+      choice = parent(graph, gather, 1)
+      corrected = parent(graph, choice)
+      swap(gather, 0, corrected)
+      swap(corrected, 0, parent(graph, parent(graph, gather)))
+      swap(gather, 1, choice, 0)
+      edge = next(e for e in graph.edges if e.dst_node == gather.id and e.dst_port == 0)
+      graph.edges.remove(edge)
+      reject()
+      graph.edges.append(edge)
+      if name == "dspark":
+        other = parent(graph, gathers[(i + 1) % 3], 1)
+        for matrix in ("up_gate", "down"):
+          swap(find(graph, f"mtp.{i}.{matrix}"), 1, other, 1)
+        swap(gather, 1, other, 1)
+    for node in graph.nodes:
+      if node.op == "aten.mul.Tensor" and node.attrs.get("arg_1") == "1.5":
+        node.attrs["arg_1"] = "2.0"
+        reject()
+        node.attrs["arg_1"] = "1.5"
+      if (
+        node.op == "aten.add.Tensor"
+        and node.attrs.get("arg_1") == "1e-20"
+        and parent(graph, node).op == "aten.sum.dim_IntList"
+      ):
+        node.attrs["arg_1"] = "1e-6"
+        reject()
+        node.attrs["arg_1"] = "1e-20"
+      if node.op == "aten.clamp_max.default":
+        node.attrs["arg_1"] = "8"
+        reject()
+        node.attrs["arg_1"] = "10"
+    if name == "routing_history":
+      weights = next(n for n in graph.nodes if n.kind == "output" and n.label == "weights")
+      swap(weights, 0, gathers[0])
+    else:
+      scales = [
+        n for n in graph.nodes if n.op == "aten.mul.Tensor" and n.attrs.get("arg_1") == "1.5"
+      ]
+      assert len(scales) == 3
+      for i, scale in enumerate(scales):
+        expand = next(
+          n
+          for n in graph.nodes
+          if n.op == "aten.unsqueeze.default" and n.inputs[0].source_node_id == scale.id
+        )
+        swap(expand, 0, scales[(i + 1) % 3])
+    release._check_boundaries(text, report, groups)
+
+
+def test_dspark_checks_each_live_rms_norm_including_reused_kv_projections():
+  from test_semantics import parent, rewire
+
+  report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+  text = json.loads(ROOT)["text_config"]
+  for graph, count in zip(groups["dspark"], (4, 17), strict=True):
+    norms = [n for n in graph.nodes if n.op == "aten.rms_norm.default"]
+    assert len(norms) == count
+    for node in norms:
+      for key, bad in (("arg_3", "1e-6"), ("arg_1", "[1]")):
+        old, node.attrs[key] = node.attrs[key], bad
+        with pytest.raises(ValueError, match=f"dspark/{graph.trace.mode}"):
+          release._check_boundaries(text, report, groups)
+        node.attrs[key] = old
+    kv = [
+      n
+      for n in norms
+      if n.namespace.endswith("/kv_norm") and n.inputs[0].shape[1] == graph.trace.seq_len
+    ]
+    assert len(kv) == 3
+    old = parent(graph, kv[1])
+    rewire(graph, kv[1], 0, parent(graph, kv[0]))
+    with pytest.raises(ValueError, match=f"dspark/{graph.trace.mode}"):
+      release._check_boundaries(text, report, groups)
+    rewire(graph, kv[1], 0, old)
+    release._check_boundaries(text, report, groups)
+
+
 def test_dspark_decode_requires_ordered_markov_steps_and_confidence():
   from test_semantics import parent, rewire
 

@@ -1310,7 +1310,12 @@ compare both modes with the root text configuration. They follow the
 draft projection to pre-block states 37, 38 and 39 in order, check the
 image barrier against the router and bind Engram tables to layers 1 and
 14. The cache replay checks owners, row counts, unfinished pairs and
-window slots for all 40 backbone layers. The history trace ends before
+window slots for all 40 backbone layers. The [gate checks](calibration/verification.md#t575-results)
+follow the corrected expert choices back to unbiased routing weights,
+through normalization and scaling. Decode also checks the three draft
+stages' routed and shared expert paths. Both modes check the widths,
+epsilon and live inputs of the draft RMSNorm projections.
+The history trace ends before
 hashing and uses a synthetic pad. It does not observe tokenizer mapping.
 
 Read [the limits and results](calibration/verification.md#t310-offline-v41-component-evidence)

@@ -272,6 +272,23 @@ def trace_release(
   return report, groups
 
 
+def _draft_operand(path: _Paths, node, name, op="linear.default", port=1):
+  if node.op != "aten." + op or len(node.inputs) != 2:
+    raise ValueError(name)
+  arg = node.inputs[port]
+  weight = path.weights[arg.weight_id]
+  if (
+    "draft." + name + ".weight" not in (weight.fqn, *weight.tied_aliases)
+    or arg.role != "weight"
+    or arg.source_node_id is not None
+    or arg.source_output_index is not None
+    or arg.shape != weight.shape
+    or arg.dtype != weight.dtype
+  ):
+    raise ValueError(name)
+  return path.source(node, 1 - port)
+
+
 def _markov_reads(path: _Paths, steps: int) -> bool:
   """Each decision supplies the next bias and the corresponding confidence feature."""
 
@@ -283,23 +300,8 @@ def _markov_reads(path: _Paths, steps: int) -> bool:
       raise ValueError("wrong draft sequence")
     return [path.source(node, i) for i in range(size)]
 
-  def operand(node, name, op="linear.default", port=1):
-    if node.op != "aten." + op or len(node.inputs) != 2:
-      raise ValueError(name)
-    arg = node.inputs[port]
-    weight = path.weights[arg.weight_id]
-    if (
-      "draft." + name + ".weight" not in (weight.fqn, *weight.tied_aliases)
-      or arg.role != "weight"
-      or arg.source_node_id is not None
-      or arg.shape != weight.shape
-      or arg.dtype != weight.dtype
-    ):
-      raise ValueError(name)
-    return path.source(node, 1 - port)
-
   def projected(node, name):
-    return path.unary(operand(node, name), "to.dtype", "float32")
+    return path.unary(_draft_operand(path, node, name), "to.dtype", "float32")
 
   ids = stack(output("draft_ids"), steps + 1)
   scores = stack(output("logits"), steps)
@@ -314,7 +316,7 @@ def _markov_reads(path: _Paths, steps: int) -> bool:
   if (
     ids[0] is not path.slot("input", "seed")
     or len(slices.outputs) != steps
-    or operand(norm, "norm", "rms_norm.default") is not path.source(joined)
+    or _draft_operand(path, norm, "norm", "rms_norm.default") is not path.source(joined)
   ):
     return False
   for i, score in enumerate(scores):
@@ -323,11 +325,144 @@ def _markov_reads(path: _Paths, steps: int) -> bool:
       or path.source(score) is not slices
       or score.inputs[0].source_output_index != i
       or projected(path.source(score, 1), "markov_head") is not features[i]
-      or operand(features[i], "markov_embed", "embedding.default", 0) is not ids[i]
+      or _draft_operand(path, features[i], "markov_embed", "embedding.default", 0) is not ids[i]
       or path.unary(ids[i + 1], "argmax.default", -1) is not score
     ):
       return False
   return True
+
+
+def _gate_inputs(path: _Paths, text: dict, weights, chosen, k: int):
+  """Correction changes the ranking only. The gather and denominator share raw scores."""
+  corrected = path.unary(chosen, "topk.default", k)
+  scores = path.source(corrected)
+  logits = path.unary(path.unary(scores, "sqrt.default"), "softplus.default")
+  division = path.unary(weights, "mul.Tensor", text["routed_scaling_factor"])
+  gathered, denominator = path.parents(division)
+  # Gate.forward uses this constant independently of the model RMS epsilon.
+  total = path.unary(denominator, "add.Tensor", 1e-20)
+  if (
+    text["scoring_func"] != "sqrtsoftplus"
+    or text["norm_topk_prob"] is not True
+    or not path.unit_add(corrected)
+    or division.op != "aten.div.Tensor"
+    or division.attrs
+    or gathered.op != "aten.gather.default"
+    or gathered.attrs != {"arg_1": "-1"}
+    or path.source(gathered) is not scores
+    or path.source(gathered, 1) is not chosen
+    or gathered.inputs[1].source_output_index != 1
+    or path.unary(total, "sum.dim_IntList", [-1], True) is not gathered
+  ):
+    raise ValueError(f"invalid expert weights at {weights.id}")
+  return path.unary(logits, "to.dtype", "float32"), corrected
+
+
+def _draft_experts(path: _Paths, text: dict, stage: int) -> bool:
+  """Follow the live sum through the shared and selected experts of one stage."""
+  prefix = f"draft.mtp.{stage}."
+  limit = int(text["swiglu_limit"])
+
+  def swiglu(node):
+    gate, up = path.parents(node)
+    gate = path.unary(path.unary(gate, "silu.default"), "clamp_max.default", limit)
+    up = path.unary(up, "clamp.default", -limit, limit)
+    split = path.unary(gate, "to.dtype", "float32")
+    if (
+      node.op != "aten.mul.Tensor"
+      or node.attrs
+      or path.unary(up, "to.dtype", "float32") is not split
+      or [n.inputs[0].source_output_index for n in (gate, up)] != [0, 1]
+    ):
+      raise ValueError(f"{prefix}invalid SwiGLU")
+    return path.unary(split, "chunk.default", 2, -1)
+
+  shared_out = path.by_weight[prefix + "shared_out.weight"]
+  add = path.unique(
+    n
+    for n in path.nodes.values()
+    if n.id in path.logits_path and path.unit_add(n) and path.links.get((n.id, 1)) is shared_out
+  )
+  shared = swiglu(path.unary(path.source(shared_out), "to.dtype", "bfloat16"))
+  flat = path.source(shared)
+  down = path.unary(path.unary(path.source(add), "sum.dim_IntList", [1]), "to.dtype", "float32")
+  product = path.unary(path.source(down), "to.dtype", "bfloat16")
+  pair = swiglu(path.source(product))
+  weights = path.unary(path.source(product, 1), "unsqueeze.default", 2)
+  up_index, down_index = path.source(pair, 1), path.source(down, 1)
+  chosen = path.source(up_index, 1)
+  gate, corrected = _gate_inputs(path, text, weights, chosen, text["dspark_num_experts_per_tok"])
+  kernel = path.source(gate, 1)
+  return (
+    shared_out.op == shared.op == gate.op == "aten.linear.default"
+    and shared is path.by_weight[prefix + "shared_in.weight"]
+    and path.unary(flat, "flatten.using_ints", 0, 1) is path.by_weight[prefix + "ffn_norm.weight"]
+    and path.unary(path.source(gate), "to.dtype", "float32") is flat
+    and kernel is path.by_weight[prefix + "gate.weight"]
+    and kernel.op == "aten.to.dtype"
+    and kernel.attrs == {"arg_1": "float32"}
+    and corrected is path.by_weight[prefix + "bias"]
+    and pair.op == down.op == "aten.einsum.default"
+    and pair.attrs == {"arg_0": "'nd,nkhd->nkh'"}
+    and down.attrs == {"arg_0": "'nkh,nkdh->nkd'"}
+    and path.source(pair) is flat
+    and product.op == "aten.mul.Tensor"
+    and not product.attrs
+    and up_index.op == down_index.op == "aten.index.Tensor"
+    and up_index is path.by_weight[prefix + "up_gate"]
+    and down_index is path.by_weight[prefix + "down"]
+    and path.source(down_index, 1) is chosen
+    and up_index.inputs[1].source_output_index == down_index.inputs[1].source_output_index == 1
+  )
+
+
+def _draft_norms(path: _Paths, text: dict, windows: set[str]) -> bool:
+  """KV normalization is shared between the main window and draft tokens."""
+  decode = path.trace.mode == "decode"
+  width, block = text["hidden_size"], text["dspark_block_size"]
+  length = path.trace.seq_len
+  calls = {}
+  for node in path.nodes.values():
+    if node.op == "aten.rms_norm.default":
+      key = (node.namespace, node.inputs[0].shape[1])
+      if key in calls:
+        return False
+      calls[key] = node
+
+  def norm(name, tokens, size):
+    node = calls.pop(("draft/" + name, tokens))
+    source = _draft_operand(path, node, name.replace("/", "."), "rms_norm.default")
+    if (
+      node.id not in (windows if tokens == length else path.logits_path)
+      or node.attrs != {"arg_1": str([size]), "arg_3": str(text["rms_norm_eps"])}
+      or node.inputs[1].shape != [size]
+      or node.inputs[0].shape != [path.trace.batch_size, tokens, size]
+      or node.outputs[0].shape != node.inputs[0].shape
+    ):
+      raise ValueError(f"invalid {name} over {tokens} tokens")
+    return node, source
+
+  main, projection = norm("main_norm", length, width)
+  if projection is not path.by_weight["draft.main_proj.weight"]:
+    return False
+  for stage in range(text["num_nextn_predict_layers"]):
+    prefix = f"mtp.{stage}"
+    _, kv = norm(prefix + "/kv_norm", length, text["head_dim"])
+    if _draft_operand(path, kv, prefix + ".wkv") is not main:
+      return False
+    if decode:
+      attn, _ = norm(prefix + "/attn_norm", block, width)
+      norm(prefix + "/ffn_norm", block, width)
+      _, q = norm(prefix + "/q_norm", block, text["q_lora_rank"])
+      _, kv = norm(prefix + "/kv_norm", block, text["head_dim"])
+      if (
+        _draft_operand(path, q, prefix + ".wq_a") is not attn
+        or _draft_operand(path, kv, prefix + ".wkv") is not attn
+      ):
+        return False
+  if decode:
+    norm("norm", block, width)
+  return not calls
 
 
 def _draft_reads(text: dict, graph: GraphIR) -> bool:
@@ -350,9 +485,13 @@ def _draft_reads(text: dict, graph: GraphIR) -> bool:
     if path.unary(selected, "select.int", 0, tap) is not states:
       return False
   window = path.slot("output", "updated_windows")
-  return projection.id in path.ancestors(window, set()) and (
-    graph.trace.mode == "prefill"
-    or (projection.id in path.logits_path and _markov_reads(path, text["dspark_block_size"]))
+  windows = path.ancestors(window, set())
+  if projection.id not in windows or not _draft_norms(path, text, windows):
+    return False
+  return graph.trace.mode == "prefill" or (
+    projection.id in path.logits_path
+    and _markov_reads(path, text["dspark_block_size"])
+    and all(_draft_experts(path, text, i) for i in range(text["num_nextn_predict_layers"]))
   )
 
 
@@ -380,14 +519,16 @@ def _history_reads(text: dict, graph: GraphIR, length: int) -> bool:
   mask = path.unary(padded(images), "pad.default", left)
   output = path.slot("output", "experts")
   chosen = path.source(output)
-  corrected = path.unary(chosen, "topk.default", text["num_experts_per_tok"])
+  logits, corrected = _gate_inputs(
+    path, text, path.source(path.slot("output", "weights")), chosen, text["num_experts_per_tok"]
+  )
   where = path.source(corrected, 1)
   current = path.unary(path.source(where), "unsqueeze.default", -1)
   weights = {w.fqn: w.id for w in graph.weights}
   return (
     path.unary(mask, "ge.Scalar", 0) is path.slot("input", "token_types")
     and output.inputs[0].source_output_index == 1
-    and path.unit_add(corrected)
+    and logits is path.slot("input", "scores")
     and where.op == "aten.where.self"
     and [t.weight_id for t in where.inputs[1:]] == [weights["visual"], weights["text"]]
     and path.by_weight["visual"] is path.by_weight["text"] is where

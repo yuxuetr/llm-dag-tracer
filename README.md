@@ -673,7 +673,15 @@ HF_HUB_OFFLINE=1 python examples/verify_deepseek_ocr.py out/ocr-svg --tracer "$t
 
 Each directory contains the prefill and cached decode graphs,
 `model.evidence.json` and a `summary.json` with checkpoint counts by
-component. The [processor check](calibration/verification.md#t531-results)
+component. The [parameter_activity](calibration/verification.md#t580-results)
+section counts each parameter referenced on the logits path once per
+call, including whole embedding and expert tables. Tiled views reuse
+the visual parameters. Cached text decoding skips them. The separate
+range for distinct routed expert elements accounts for repeated choices
+across positions. A zero-weight graph cannot identify which experts
+were selected.
+
+The [processor check](calibration/verification.md#t531-results)
 records the pinned processor digest, declared resolution, replay canvas
 and image position count separately. The local replay uses installed Transformers layers and
 reviewed PyTorch code. It keeps the declared task separate from the

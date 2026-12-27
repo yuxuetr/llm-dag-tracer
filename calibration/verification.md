@@ -15900,3 +15900,71 @@ learned features or logits.
 On the unchanged roots, 5.26.0 still requires custom code and
 5.28.0.dev0 rejects the vision subconfig. Neither author task was
 executed. Both summaries retain `parent_verified=false`.
+
+### T580 acceptance plan
+
+On the T579 SVG replay, editing the first `topk` from six to five
+passed the parent check in both modes. The parent total was identical
+in both graphs despite 619 parameter references at prefill and 144
+at decode. The two-crop control referenced 619 parameters 1,093 times.
+The [archived SVG parent](#t316-results) uses the same visual modules
+for crops and the global image and skips them for a cached text ID.
+
+Keep the inventory and public graph fields intact. In the parent
+check bind the two indexed expert products and their weighted sum
+to the same six choices out of 64 for each position and routed layer.
+Cross-check the parameters reachable from logits against the local
+model, their storage identities and the matched checkpoint groups.
+Count a repeated visual reference once. Exclude the unused CLIP patch
+convolution even on prefill. Report per-call references and theoretical
+bounds on distinct selected expert elements in the example summary.
+Keep expert IDs and actual activation totals unknown.
+
+Exercise both parents, both modes, the shared tiled path, missing
+weights, same-storage aliases and altered routing. Repeat the
+[T579](#t579-results) offline paired export with real tokenizers on
+both builds and compare evidence and graph contents.
+
+### T580 results
+
+Repeated the [paired example](#t532-results) on both [T559
+installations](#t559-results) with the pinned tokenizer bytes. The
+[SVG parent](#t316-results) at `b639846504cd82058351bd2db65da17c4a848b6c`
+uses a separate output head. Lines 403–494 of the archived
+`modeling_unlimitedsvg.py` reuse the same SAM, CLIP and projector
+for local and global views. The eval branch skips vision on a single
+cached text ID. The [decoder](#t315-results) uses greedy top-six
+selection without renormalization. This was a static comparison of
+publisher sources with the local replay.
+
+Both releases matched all 2,710 header entries. In the local model,
+the 620 packed parameters have distinct storage. A tiled prefill has
+1,093 uses of 619 parameters on the logits path. The global-only
+prefill uses the same 619 once. SAM supplies the patches, leaving
+the 602,112-element CLIP patch convolution unused. Decode references
+144 decoder and output parameters. The following counts include
+whole indexed tables. Each row reconciles with the 3,336,106,240
+elements in its own checkpoint.
+
+| Call | Referenced elements | Unreferenced elements | Expert selections | Distinct routed elements |
+| --- | ---: | ---: | ---: | ---: |
+| SVG, 1,060 positions | 3,335,504,128 | 602,112 | 69,960 | 227,082,240–2,422,210,560 |
+| OCR, 278 positions | 3,335,504,128 | 602,112 | 18,348 | 227,082,240–2,422,210,560 |
+| Either, one cached ID | 2,934,734,080 | 401,372,160 | 66 | 227,082,240 |
+
+Each of 11 layers addresses six of 64 experts per position. Each
+expert has three 896 × 1,280 projections. Only the [bounds](#t568-results)
+on the union follow from these shapes. Actual IDs and whole-model
+activation counts remain unknown. Both examples retained identical
+Model Evidence and decode graphs relative to T579. Prefill differed
+only in source lines. Only `parameter_activity` was added to each
+summary. Neither replay establishes original parent execution.
+
+In each environment all six selected cases failed before the change,
+then passed. `python -m pytest -q tests/test_deepseek_ocr.py` passed
+97 tests and the neighboring routing, shared expert and router
+policy selection in `tests/test_semantics.py` passed 28. All 44
+single-layer top-k edits failed as intended. Changed scale, cross-layer
+expert IDs, missing banks, altered sizes, fictitious aliases and
+separate parameters sharing storage also failed. Ruff and Pyright
+passed.

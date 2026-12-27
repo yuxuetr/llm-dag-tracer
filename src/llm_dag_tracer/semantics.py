@@ -3150,7 +3150,7 @@ class _Paths:
       tokens = unary(repeated, "repeat_interleave.self_int", cfg.num_experts_per_tok, 0)
       if self.family in ("granitemoe", "granitemoehybrid", "lfm2_moe"):
         return self.source(router) is tokens
-      if self.family in FP32_EXPERT_ROUTERS:
+      if self.family in FP32_EXPERT_ROUTERS or self.family == "deepseek_vl_v2":
         shape = [-1, cfg.hidden_size]
         gate_input = unary(self.source(router), "to.dtype", "float32")
         return unary(gate_input, "view.default", shape) is unary(tokens, "view.default", shape)

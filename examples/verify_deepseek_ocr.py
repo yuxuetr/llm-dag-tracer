@@ -30,7 +30,10 @@ def replay(pin: dict, root: Path, out: Path, tracer: str, tokenizer: Path | None
     raise ValueError(f"{repo} inventory mismatch: {report['issues']}")
   prefill = model.trace()
   decode = model.trace(cache_len=prefill.trace.seq_len)
-  model.check_boundary(decode, previous=prefill)
+  report["parameter_activity"] = {
+    "prefill": model.check_boundary(prefill),
+    "decode": model.check_boundary(decode, previous=prefill),
+  }
   cache = decode.summary.kv_cache
   if (
     cache is None

@@ -633,7 +633,24 @@ def test_parent_graphs(pair, grid):
   assert all(t.shape == [1, 10, n + 1, 128] for t in decode.outputs[1:])
   assert not any("vision." in w.fqn for w in decode.weights)
   assert not any("masked_scatter" in node.op for node in decode.nodes)
+  groups = model.inventory(pair[1])["groups"]
   for graph in [prefill, decode]:
+    is_prompt = graph is prefill
+    expected = {key: groups[key] for key in ("decoder", "lm_head")}
+    if is_prompt:
+      expected = {**groups, "clip": groups["clip"] - 1024 * 3 * 14**2}
+    one_per_layer = 11 * 3 * 1280 * 896
+    assert model.check_boundary(graph) == {
+      "referenced_by_component": expected,
+      "unreferenced": 602_112 if is_prompt else 401_372_160,
+      "routed_bank_elements": 64 * one_per_layer,
+      "expert_selections": 66 * graph.trace.seq_len,
+      "distinct_routed_elements_range": [
+        6 * one_per_layer,
+        (64 if is_prompt else 6) * one_per_layer,
+      ],
+      "observed_expert_ids": None,
+    }
     assert graph.summary.param_breakdown is None
     assert graph.summary.full_param_count == 3_336_106_240
     assert graph.summary.active_param_count_incl_embedding is None
@@ -904,6 +921,55 @@ def test_parent_requires_normalized_image_and_text_states_through_the_head(pair)
     with pytest.raises(ValueError, match="decoder"):
       model.check_boundary(graph)
     cast.attrs["arg_1"] = "float32"
+    model.check_boundary(graph)
+
+
+def test_parent_parameter_activity(pair):
+  from test_semantics import rewire
+
+  from llm_dag_tracer.semantics import _Paths
+
+  model = parent(pair)
+  for graph in (model.trace(), model.trace(cache_len=13)):
+    paths = _Paths(graph)
+    tops = [n for n in graph.nodes if n.op == "aten.topk.default"]
+    for top in tops:
+      top.attrs["arg_1"] = "5"
+      with pytest.raises(ValueError, match="decoder"):
+        model.check_boundary(graph)
+      top.attrs["arg_1"] = "6"
+    scale = next(
+      n
+      for n in graph.nodes
+      if n.inputs and n.inputs[0].source_node_id == tops[0].id and n.op == "aten.mul.Tensor"
+    )
+    scale.attrs["arg_1"] = "0.5"
+    with pytest.raises(ValueError, match="decoder"):
+      model.check_boundary(graph)
+    scale.attrs["arg_1"] = "1.0"
+    bank = paths.by_weight["model.layers.11.mlp.experts.down_proj"]
+    ids = paths.source(bank, 1)
+    other = paths.source(paths.by_weight["model.layers.1.mlp.experts.down_proj"], 1)
+    rewire(graph, bank, 1, other)
+    with pytest.raises(ValueError, match="decoder"):
+      model.check_boundary(graph)
+    rewire(graph, bank, 1, ids)
+    weight_id = bank.inputs[0].weight_id
+    assert weight_id is not None
+    weight = paths.weights[weight_id]
+    for attr, value in (("numel", 1), ("tied_aliases", ["lm_head.weight"])):
+      saved = getattr(weight, attr)
+      setattr(weight, attr, value)
+      with pytest.raises(ValueError, match="parameter"):
+        model.check_boundary(graph)
+      setattr(weight, attr, saved)
+    graph.weights.remove(weight)
+    with pytest.raises(ValueError, match="decoder|parameter"):
+      model.check_boundary(graph)
+    graph.weights.append(weight)
+    model.check_boundary(graph)
+  model.lm_head.weight = torch.nn.Parameter(model.model.embed_tokens.weight)
+  with pytest.raises(ValueError, match="storage"):
     model.check_boundary(graph)
 
 

@@ -452,6 +452,44 @@ def _check_attention(paths: _Paths, layer: int, length: int, offset: int) -> Non
       raise ValueError(f"{error}, wrong {role} source")
 
 
+def _check_routed(paths: _Paths, prefix: str, post, routed) -> None:
+  """Bind both expert tables and their coefficients to this layer's greedy top-k."""
+  source, unary = paths.source, paths.unary
+  n, width = paths.trace.seq_len, _DECLARED["hidden_size"]
+  k, experts = _DECLARED["num_experts_per_tok"], _DECLARED["n_routed_experts"]
+  router = paths.expert_router(prefix)
+  flat = unary(source(router), "to.dtype", "float32")
+  total = paths.expert_sum(unary(routed, "view.default", [1, n, width]), post)
+  weighted = unary(total, "sum.dim_IntList", [1])
+  values, coefficients = paths.parents(weighted)
+  matrix = unary(coefficients, "unsqueeze.default", -1)
+  vector = unary(matrix, "view.default", [n, k])
+  scaled = unary(vector, "reshape.default", [-1])
+  top = unary(scaled, "mul.Tensor", _DEFAULTS["routed_scaling_factor"])
+  scores = unary(top, "topk.default", k, -1, True, False)
+  banks = [paths.by_weight[prefix + "experts." + name] for name in ("gate_up_proj", "down_proj")]
+  inner = _DECLARED["moe_intermediate_size"]
+  for bank, dims in zip(banks, ([2 * inner, width], [width, inner]), strict=True):
+    if (
+      bank.op != "aten.index.Tensor"
+      or bank.inputs[0].shape != [experts, *dims]
+      or bank.outputs[0].shape != [n * k, *dims]
+    ):
+      raise ValueError(prefix + "expert bank")
+  if (
+    unary(flat, "view.default", [-1, width]) is not post
+    or unary(scores, "softmax.int", -1, "float32") is not router
+    or [(t.shape, t.dtype) for t in router.outputs] != [([n, experts], "float32")]
+    or [(t.shape, t.dtype) for t in top.outputs] != [([n, k], "float32"), ([n, k], "int64")]
+    or scaled.inputs[0].source_output_index != 0
+    or weighted.op != "aten.mul.Tensor"
+    or weighted.attrs
+    or len(weighted.inputs) != 2
+    or not paths.packed_experts(router, top, banks, values, paths.model)
+  ):
+    raise ValueError(prefix + "expert selection")
+
+
 def _check_decoder(paths: _Paths, entry, cfg) -> None:
   """Follow both residuals back to the inserted image span or the new text token."""
   weights, source = paths.by_weight, paths.source
@@ -492,6 +530,7 @@ def _check_decoder(paths: _Paths, entry, cfg) -> None:
       if i >= _DECLARED["first_k_dense_replace"]:
         if not paths.unit_add(branch):
           raise ValueError(mlp + "routed and shared sum")
+        _check_routed(paths, mlp, post, source(branch))
         branch = source(branch, 1)
         mlp += "shared_experts."
       if (
@@ -770,8 +809,73 @@ class ParentReplay(DecoderReplay):
         raise ValueError(f"incorrect pixel source for {name}")
     self.check_boundary(graph)
 
-  def check_boundary(self, graph: GraphIR, *, previous: GraphIR | None = None) -> None:
-    """Validate one parent call and optionally its handoff from the preceding call."""
+  def _parameter_activity(self, graph: GraphIR, paths: _Paths) -> dict:
+    # Neither pin ties the head to the embedding. Reusing a module for two
+    # views is distinct from assigning two named parameters the same storage.
+    params = dict(self.named_parameters(remove_duplicate=False))
+    if len({p.untyped_storage() for p in params.values()}) != len(params):
+      raise ValueError("unexpected shared parent parameter storage")
+    expected = Counter()
+    for name in params:
+      visual = name.startswith("vision.")
+      if visual and (
+        graph.trace.cache_len or name == "vision.vision_model.embeddings.patch_embedding.weight"
+      ):
+        continue
+      reused = visual and self.vision.grid != (1, 1) and name != "vision.view_seperator"
+      expected[name] = 2 if reused else 1
+    names = [w.fqn for w in graph.weights if w.kind == "param"]
+    if (
+      len(paths.weights) != len(graph.weights)
+      or len(names) != len(expected)
+      or set(names) != expected.keys()
+    ):
+      raise ValueError("invalid parent parameter inventory")
+    used = Counter()
+    for node in graph.nodes:
+      for t in node.inputs:
+        if t.role != "weight":
+          continue
+        w = paths.weights.get(t.weight_id) if t.weight_id is not None else None
+        p = params.get(t.name)
+        if (
+          node.id not in paths.logits_path
+          or w is None
+          or w.kind != "param"
+          or w.fqn != t.name
+          or w.tied_aliases
+          or p is None
+          or w.numel != p.numel()
+          or w.bytes != p.nbytes
+          or not t.shape == w.shape == list(p.shape)
+          or not t.dtype == w.dtype == str(p.dtype).removeprefix("torch.")
+          or t.source_node_id is not None
+          or t.source_output_index is not None
+        ):
+          raise ValueError(f"invalid parent parameter reference {t.name}")
+        used[t.name] += 1
+    if used != expected:
+      raise ValueError("incorrect parent parameter reuse")
+    groups = Counter()
+    for name in used:
+      groups[_stored_name(name)[0]] += params[name].numel()
+    # The same k experts may serve every position, or every bank may be visited.
+    depth = _DECLARED["num_hidden_layers"] - _DECLARED["first_k_dense_replace"]
+    experts, k = _DECLARED["n_routed_experts"], _DECLARED["num_experts_per_tok"]
+    bank_elements = sum(params[name].numel() for name in used if ".mlp.experts." in name)
+    per_rank = bank_elements // experts
+    selections = graph.trace.seq_len * k
+    return {
+      "referenced_by_component": dict(groups),
+      "unreferenced": sum(p.numel() for name, p in params.items() if name not in used),
+      "routed_bank_elements": bank_elements,
+      "expert_selections": depth * selections,
+      "distinct_routed_elements_range": [k * per_rank, min(selections, experts) * per_rank],
+      "observed_expert_ids": None,
+    }
+
+  def check_boundary(self, graph: GraphIR, *, previous: GraphIR | None = None) -> dict:
+    """Validate a parent call and optional handoff, then report its parameter references."""
     offset, length = graph.trace.cache_len, graph.trace.seq_len
     if previous is not None:
       if not offset or previous.trace.cache_len + previous.trace.seq_len != offset:
@@ -888,6 +992,7 @@ class ParentReplay(DecoderReplay):
       _check_decoder(paths, entry, self.config)
     except (KeyError, IndexError) as exc:
       raise ValueError("missing parent attention projection or cache path") from exc
+    return self._parameter_activity(graph, paths)
 
   def trace(self, cache_len: int = 0) -> GraphIR:
     if type(cache_len) is not int or not 0 <= cache_len < self.config.max_position_embeddings:

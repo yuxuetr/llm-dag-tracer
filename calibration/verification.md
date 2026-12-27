@@ -16862,3 +16862,17 @@ Run each selection on the locked and source installations. Finish with
 the existing recurrent and generative regression tests, Ruff and
 Pyright. Revisit a public numerical evidence field only when there is
 a reproducible numerical observation on the identified release.
+
+### T603 results
+
+Both installations passed the 13 initial tests in
+`tests/test_recurrent_numerics.py`. Eight two-row profiles with
+prefixes 1, 3, 4 and 5 checked the first mixer, using seed 603.
+The independent calculation rebuilds the causal window and
+applies the decay and input outer product at every position. It
+includes the Falcon-specific unweighted RMS steps. The per-element
+budget is 2e-6 absolute plus 2e-5 times the absolute reference.
+All 72 tensor comparisons had maximum absolute error below 1e-5.
+The shared D omission still passes model prefix vs step, and fails
+the independent prefill output check. Missing, broadcastable,
+non-finite and sign-changed observations were rejected.

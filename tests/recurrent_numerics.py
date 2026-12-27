@@ -1,0 +1,104 @@
+"""Offline CPU calibration of recurrent computations using synthetic inputs only."""
+
+from copy import deepcopy
+
+import torch
+from torch import Tensor
+from torch.nn import functional as F
+from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
+
+
+def tiny_model(family: str):
+  if family in ("mamba", "falcon_mamba"):
+    options = {"hidden_size": 32, "num_hidden_layers": 2, "state_size": 8, "conv_kernel": 4}
+  else:
+    raise ValueError(f"Unsupported numerical fixture {family}")
+  cfg = AutoConfig.for_model(family, vocab_size=128, **options)
+  return AutoModelForCausalLM.from_config(cfg).eval().float()
+
+
+def compare(name: str, actual: Tensor | None, expected: Tensor) -> float:
+  if actual is None or actual.shape != expected.shape:
+    shape = None if actual is None else tuple(actual.shape)
+    raise ValueError(f"{name}: expected {tuple(expected.shape)}, got {shape}")
+  error = (actual.double() - expected.double()).abs()
+  if not error.numel() or not torch.isfinite(error).all():
+    raise ValueError(f"{name}: empty or non-finite measurement")
+  if (error > 2e-6 + 2e-5 * expected.abs()).any():
+    raise ValueError(f"{name}: maximum absolute error {error.max().item():.6g}")
+  return error.max().item()
+
+
+def project(layer, x: Tensor) -> Tensor:
+  return F.linear(x, layer.weight, layer.bias)
+
+
+def causal_windows(conv, x: Tensor) -> tuple[Tensor, Tensor]:
+  width = conv.weight.size(-1)
+  windows = F.pad(x, (0, 0, width - 1, 0)).unfold(1, width, 1)
+  y = (windows * conv.weight[:, 0]).sum(-1)
+  if conv.bias is not None:
+    y += conv.bias
+  return F.silu(y), windows[:, -1]
+
+
+def rms(x: Tensor, eps: float) -> Tensor:
+  return x / (x.square().mean(-1, keepdim=True) + eps).sqrt()
+
+
+def scan(x: Tensor, dt: Tensor, b: Tensor, c: Tensor, rate: Tensor, skip: Tensor):
+  """Token-wise diagonal state update. The penultimate state axis is the channel."""
+  state = x.new_zeros(*x[:, 0].shape, b.size(-1))
+  reads = []
+  for i in range(x.size(1)):
+    step = dt[:, i, ..., None]
+    write = (step * x[:, i, ..., None]) * b[:, i, ..., None, :]
+    state = (-rate * step).exp() * state + write
+    reads.append((state * c[:, i, ..., None, :]).sum(-1) + skip * x[:, i])
+  return torch.stack(reads, dim=1), state
+
+
+def selective(m, hidden: Tensor):
+  raw, gate = project(m.in_proj, hidden).chunk(2, -1)
+  x, window = causal_windows(m.conv1d, raw)
+  sizes = [m.time_step_rank, m.ssm_state_size, m.ssm_state_size]
+  dt, b, c = project(m.x_proj, x).split(sizes, -1)
+  if m.config.model_type == "falcon_mamba":
+    dt = rms(dt, m.dt_layernorm.variance_epsilon)
+    b = rms(b, m.b_layernorm.variance_epsilon)
+    c = rms(c, m.c_layernorm.variance_epsilon)
+  dt = F.softplus(project(m.dt_proj, dt))
+  reads, state = scan(x, dt, b, c, m.A_log.exp(), m.D)
+  return project(m.out_proj, reads * F.silu(gate)), window, state
+
+
+@torch.no_grad()
+def check_mixer(family: str, length: int) -> dict[str, float]:
+  """Compare one prefill and two cache updates to fresh full-history FP64 references."""
+  if length < 1:
+    raise ValueError("Expected a nonempty prefix")
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(603)
+    model = tiny_model(family)
+    mixer = model.backbone.layers[0].mixer
+    # Exercise non-negligible writes even on a very narrow model.
+    mixer.conv1d.weight.uniform_(-0.5, 0.5)
+    hidden = torch.randn(2, length + 2, model.config.hidden_size)
+  cache = DynamicCache(config=model.config)
+  frozen = deepcopy(mixer).double()
+  errors = {}
+  start = 0
+  for i in range(3):
+    end = length + i
+    stage = "prefill" if i == 0 else f"decode.{i}"
+    output, window, state = selective(frozen, hidden[:, :end].double())
+    observed = mixer(hidden[:, start:end], cache=cache)
+    for name, actual, expected in (
+      ("conv", cache.get_conv_state(0), window),
+      ("state", cache.get_recurrent_state(0), state),
+      ("output", observed, output[:, start:]),
+    ):
+      key = f"{family}.{length}.{stage}.{name}"
+      errors[key] = compare(key, actual, expected)
+    start = end
+  return errors

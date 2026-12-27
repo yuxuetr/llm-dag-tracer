@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **10/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **11/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2855,9 +2855,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P297 — Verify dense block arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T548). **P1**
+**Progress** — **1/1 engine tasks complete** (T548). **P1**
 
-- [ ] **T548** *(TODO)* T547. Check residual coefficients, normalization order, FFN activations and projection roles on the remaining dense paths.
+- [x] **T548** *(DONE)* T547. Check residual coefficients, normalization order, FFN activations and projection roles on the remaining dense paths. — Both builds passed all 38 dense pairs and rejected 90/90 edits across six newly checked pins. [T548](calibration/verification.md#t548-results).
 
 ## P298 — Verify expert arithmetic
 

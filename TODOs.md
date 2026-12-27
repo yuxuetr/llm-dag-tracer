@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **15/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **16/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2885,9 +2885,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P302 — Verify visual token placement
 
-**Progress** — **0/1 engine tasks complete** (T553). **P1**
+**Progress** — **1/1 engine tasks complete** (T553). **P1**
 
-- [ ] **T553** *(TODO)* T552. Follow images and video across resolution, merge, frame order and positional boundaries into the language model.
+- [x] **T553** *(DONE)* T552. Follow images and video across resolution, merge, frame order and positional boundaries into the language model. — Both builds rejected ten visual or decoder path changes and retained the time boundary discrepancy. [T553](calibration/verification.md#t553-results).
 
 ## P303 — Verify Omni generation continuity
 

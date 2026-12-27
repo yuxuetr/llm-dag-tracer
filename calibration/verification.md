@@ -15096,3 +15096,30 @@ RWKV's fixed final epsilon, Falcon-Mamba's weightless mixer norms,
 Qwen3-Next and grouped gated branches. Run isolated scalar changes
 on all 31 non-dense releases and retain per-mode coverage. The next
 step checks the full arithmetic of the exceptional gate layouts.
+
+### T563 results
+
+Both builds matched 31/31 non-dense pairs in T559. These include
+16 new pairs with recurrence or mixed blocks. The original models
+had 4,116 normalization sites counting shared calls by layer. Each
+mode retained 294 calls. All 62 final and 526 internal epsilon
+changes failed in isolation, with the original site in the error,
+and restored graphs passed. The cohort rejects a missing layout.
+These counts cover scalar and ownership checks. The extra arithmetic
+controls follow in T564.
+
+Run `python -m pytest -q tests/test_generative_cohort.py -k 'hybrid_attention_owners or recurrent_normalization_parameters or qwen3_next_gated_attention or zamba_shared_attention_calls or rwkv_state_paths'`.
+Both builds passed all 14 cases after the 14 initial failures on
+the locked build. The controls remove and alter scalars, use 7e-5
+on recurrent blocks and check RWKV's independent 1e-5 final default
+and affine ports. Ruff and Pyright passed.
+
+### T564 acceptance plan
+
+Follow the complete expression from the same FP32 source through
+square, last-axis mean, epsilon, reciprocal square root and product.
+Check the order of cast, affine scale, offset and SiLU in Qwen3-Next,
+Nemotron-H and grouped state-space norms. Falcon-Mamba must retain
+the weightless type reference. Mutate the operation or operand
+without changing shape, then remove the corresponding edge. Require
+clean controls and recheck every T563 scalar change.

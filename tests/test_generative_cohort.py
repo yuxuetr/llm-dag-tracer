@@ -1603,7 +1603,36 @@ def test_separate_projection_ownership(family, options):
     verify.attention_geometry(model, graph)
 
 
+def check_normalization_edits(model, graph):
+  from llm_dag_tracer import verify
+
+  result = verify.normalization_paths(model, graph)
+  assert result is not None
+  calls = 0
+  for node in graph.nodes:
+    if node.op == "aten.layer_norm.default":
+      key = "arg_4"
+    elif (
+      node.op == "aten.add.Tensor"
+      and "norm" in node.namespace
+      and node.attrs.get("arg_1") not in (None, "1.0")
+    ):
+      key = "arg_1"
+    else:
+      continue
+    calls += 1
+    saved = node.attrs.pop(key)
+    for attrs in ({}, {key: "0.25"}):
+      node.attrs.update(attrs)
+      with pytest.raises(ValueError, match=node.namespace.split("/")[-1]):
+        verify.normalization_paths(model, graph)
+    node.attrs[key] = saved
+  assert result["modules"] >= result["calls"] == calls > 0
+  assert verify.normalization_paths(model, graph) == result
+
+
 def check_hybrid_handoffs(model, graph):
+  check_normalization_edits(model, graph)
   from test_semantics import find, parent, rewire
 
   from llm_dag_tracer import verify
@@ -1915,6 +1944,7 @@ def test_qwen3_next_gated_attention(mode):
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  check_normalization_edits(model, graph)
   assert verify.attention_geometry(model, graph) == "gqa"
   check_rotary_signs(model, graph, 1)
   nodes = [n for n in graph.nodes if n.namespace.endswith("/self_attn")]
@@ -2133,6 +2163,7 @@ def test_rwkv_state_paths(rescale):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   key = "rwkv_state"
+  check_normalization_edits(model, graph)
   assert verify.recurrent_geometry(model, graph) == key
   assert check_cache_step(model, graph)["layers"] == 4
   assert_renumbering_preserves_paths(graph)
@@ -3689,6 +3720,32 @@ def test_indexed_nonbinary_mask_can_overflow_compaction():
   assert torch.equal(prepare_indexer_keys(states, torch.tensor([[0, 1, 2]])), states)
   with pytest.raises(RuntimeError, match="out of bounds"):
     prepare_indexer_keys(states, torch.tensor([[0, 1, 3]]))
+
+
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "rwkv"])
+def test_recurrent_normalization_parameters(family):
+  import torch
+  from transformers import AutoModelForCausalLM, RwkvConfig
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = (
+    RwkvConfig(hidden_size=32, num_hidden_layers=2, vocab_size=64, intermediate_size=64)
+    if family == "rwkv"
+    else mamba_config(family)
+  )
+  cfg.layer_norm_epsilon = 7e-5
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  for mode in ("prefill", "decode"):
+    graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+    check_normalization_edits(model, graph)
+    if family == "rwkv":
+      assert model.rwkv.ln_out.eps == 1e-5
+      norm = next(n for n in graph.nodes if n.namespace == "rwkv/ln_out")
+      norm.inputs[1], norm.inputs[2] = norm.inputs[2], norm.inputs[1]
+      with pytest.raises(ValueError, match="ln_out"):
+        verify.normalization_paths(model, graph)
 
 
 def mamba_config(family):

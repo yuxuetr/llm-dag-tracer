@@ -3593,27 +3593,94 @@ def _check_rotary_reference(
         raise ValueError(f"{error} angles")
 
 
+def _block_norm_widths(cfg, i: int) -> dict[str, int]:
+  family, h = cfg.model_type, cfg.hidden_size
+  kind = cfg.layer_types[i] if family in HYBRID_ATTENTION_TYPES else None
+  if family == "rwkv":
+    return {"ln1": h, "ln2": h, **({"pre_ln": h} if i == 0 else {})}
+  if family in ("mamba", "falcon_mamba", "nemotron_h"):
+    widths = {"norm": h}
+    if family == "falcon_mamba":
+      # These buffers imitate kernel weights but the executed reductions are weightless.
+      widths.update(
+        {
+          "mixer.dt_layernorm": cfg.intermediate_size,
+          "mixer.b_layernorm": cfg.state_size,
+          "mixer.c_layernorm": cfg.state_size,
+        }
+      )
+    if family == "nemotron_h" and kind == "linear_attention":
+      widths["mixer.norm"] = cfg.mamba_num_heads * cfg.mamba_head_dim
+    return widths
+  if family == "zamba":
+    if kind != "hybrid":
+      return {"input_layernorm": h}
+    return {
+      "mamba_decoder.input_layernorm": h,
+      "shared_transf.input_layernorm": 2 * h,
+      "shared_transf.pre_ff_layernorm": h,
+    }
+  if family in ("lfm2", "lfm2_moe"):
+    widths = {"operator_norm": h, "ffn_norm": h}
+    if kind == "full_attention":
+      widths["self_attn.q_layernorm"] = widths["self_attn.k_layernorm"] = (
+        h // cfg.num_attention_heads
+      )
+    return widths
+  second = "pre_ff_layernorm" if family == "bamba" else "post_attention_layernorm"
+  widths = {"input_layernorm": h, second: h}
+  if family in ("granitemoehybrid", "bamba") and kind == "linear_attention":
+    widths["mamba.norm"] = cfg.mamba_n_heads * cfg.mamba_d_head
+  if family == "qwen3_next" and kind == "linear_attention":
+    widths["linear_attn.norm"] = cfg.linear_value_head_dim
+  elif family in ("qwen3_next", "qwen3_moe", "dots1", "olmoe"):
+    width = getattr(cfg, "head_dim", None) or h // cfg.num_attention_heads
+    for role, heads in (("q", cfg.num_attention_heads), ("k", cfg.num_key_value_heads)):
+      widths[f"self_attn.{role}_norm"] = width * heads if family == "olmoe" else width
+  if family in ("deepseek_v2", "deepseek_v3", "deepseek_v32"):
+    widths["self_attn.kv_a_layernorm"] = cfg.kv_lora_rank
+    if cfg.q_lora_rank is not None:
+      widths["self_attn.q_a_layernorm"] = cfg.q_lora_rank
+    if family == "deepseek_v32":
+      widths["self_attn.indexer.k_norm"] = cfg.index_head_dim
+  return widths
+
+
 def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
   """Check full decoder norms and the calls retained after layer_structure validation."""
   import torch
 
   cfg, mode = model.config, graph.trace.mode
-  family = cfg.model_type
+  family, hidden = cfg.model_type, cfg.hidden_size
   mla = family in ("deepseek_v2", "deepseek_v3", "deepseek_v32")
-  if not mla and family not in (
+  stack, final = "model.layers", "model.norm"
+  if family in ("mamba", "falcon_mamba"):
+    stack, final, eps = "backbone.layers", "backbone.norm_f", cfg.layer_norm_epsilon
+  elif family == "rwkv":
+    stack, final, eps = "rwkv.blocks", "rwkv.ln_out", cfg.layer_norm_epsilon
+  elif family == "nemotron_h":
+    final, eps = "model.norm_f", cfg.layer_norm_epsilon
+  elif family in ("lfm2", "lfm2_moe"):
+    final, eps = "model.embedding_norm", cfg.norm_eps
+  elif family in ("bamba", "zamba"):
+    final, eps = "model.final_layernorm", cfg.rms_norm_eps
+  elif mla or family in (
     "qwen2_moe",
     "qwen3_moe",
+    "qwen3_next",
     "mixtral",
     "granitemoe",
+    "granitemoehybrid",
     "dots1",
     "olmoe",
   ):
+    eps = cfg.rms_norm_eps
+  else:
     return None
-  eps, hidden = cfg.rms_norm_eps, cfg.hidden_size
-  layers = model.model.layers
-  depth = graph.layer_folding.traced_num_layers
+  layers = model.get_submodule(stack)
+  folding = graph.layer_folding
   if (
-    not depth
+    not folding.traced_num_layers
     or len(layers) != cfg.num_hidden_layers
     or graph.model.model_type != family
     or graph.model.num_hidden_layers != len(layers)
@@ -3623,28 +3690,43 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
     or not 0 < eps < math.inf
   ):
     raise ValueError(f"{mode} wrong normalization configuration")
-  widths = {"input_layernorm": hidden, "post_attention_layernorm": hidden}
-  if mla:
-    widths["self_attn.kv_a_layernorm"] = cfg.kv_lora_rank
-    if cfg.q_lora_rank is not None:
-      widths["self_attn.q_a_layernorm"] = cfg.q_lora_rank
-    if family == "deepseek_v32":
-      widths["self_attn.indexer.k_norm"] = cfg.index_head_dim
-  if family in ("qwen3_moe", "dots1", "olmoe"):
-    width = getattr(cfg, "head_dim", None) or hidden // cfg.num_attention_heads
-    for role, heads in (("q", cfg.num_attention_heads), ("k", cfg.num_key_value_heads)):
-      widths[f"self_attn.{role}_norm"] = width * heads if family == "olmoe" else width
-  modules = dict(model.named_modules(remove_duplicate=False))
-  paths = _Paths(graph)
-  sites = {"model.norm": hidden}
-  for i in range(len(layers)):
+  if family in HYBRID_ATTENTION_TYPES:
+    _hybrid_attention_owners(model, graph)
+  sites = {final: hidden}
+  calls = {final: hidden}
+  blocks = [_block_norm_widths(cfg, i) for i in range(len(layers))]
+  for i, widths in enumerate(blocks):
     for role, width in widths.items():
-      sites[f"model.layers.{i}.{role}"] = width
+      sites[f"{stack}.{i}.{role}"] = width
+  owners = set()
+  for group in folding.mappings:
+    indices = group.original_layer_indices
+    if not indices or any(i in owners or not 0 <= i < len(layers) for i in indices):
+      raise ValueError(f"{mode} invalid normalization owners")
+    owners.update(indices)
+    widths = blocks[indices[0]]
+    if any(blocks[i] != widths for i in indices):
+      raise ValueError(f"{mode} mixed normalization layout")
+    for role, width in widths.items():
+      calls[f"{stack}.{group.traced_layer_idx}.{role}"] = width
+  if len(owners) != len(layers):
+    raise ValueError(f"{mode} incomplete normalization owners")
+
+  def epsilon(site):
+    # These sites use separate defaults even when the block epsilon changes.
+    if mla and ".self_attn." in site:
+      return 1e-6
+    if site == "rwkv.ln_out":
+      return 1e-5
+    if family == "falcon_mamba" and ".mixer." in site:
+      return cfg.mixer_rms_eps
+    return eps
+
+  modules = dict(model.named_modules(remove_duplicate=False))
   for site, width in sites.items():
     norm = modules.get(site)
-    # DeepSeek constructs the low-rank and indexer norms independently of rms_norm_eps.
-    expected = 1e-6 if mla and ".self_attn." in site else eps
-    if site.endswith(".indexer.k_norm"):
+    expected = epsilon(site)
+    if family == "rwkv" or site.endswith(".indexer.k_norm"):
       if (
         type(norm) is not torch.nn.LayerNorm
         or norm.normalized_shape != (width,)
@@ -3656,24 +3738,32 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
       ):
         raise ValueError(f"{mode} wrong normalization module at {site}")
       continue
+    gated = site.endswith((".linear_attn.norm", ".mamba.norm", ".mixer.norm"))
+    field = "eps" if family == "qwen3_next" and not gated else "variance_epsilon"
     if (
-      not type(norm).__name__.endswith("RMSNorm")
-      or getattr(norm, "variance_epsilon", None) != expected
+      not type(norm).__name__.endswith("RMSNormGated" if gated else "RMSNorm")
+      or getattr(norm, field, None) != expected
       or (weight := getattr(norm, "weight", None)) is None
       or weight.shape != (width,)
     ):
       raise ValueError(f"{mode} wrong normalization module at {site}")
-  calls = {"model.norm": hidden}
-  for i in range(depth):
-    for role, width in widths.items():
-      calls[f"model.layers.{i}.{role}"] = width
+
+  paths = _Paths(graph)
   for site, width in calls.items():
     try:
-      if mla and ".self_attn." in site:
-        check = paths.layer_norm if site.endswith(".indexer.k_norm") else paths.rms_norm
-        paths.mla_norm(site, check(site, width, 1e-6), cfg)
+      if family == "rwkv" or site.endswith(".indexer.k_norm"):
+        source = paths.layer_norm(site, width, epsilon(site))
+      elif (
+        family in ("qwen3_next", "nemotron_h")
+        or site.endswith(".mamba.norm")
+        or (family == "falcon_mamba" and ".mixer." in site)
+      ):
+        paths.recurrent_norm(site, width, epsilon(site))
+        continue
       else:
-        paths.rms_norm(site, width, eps)
+        source = paths.rms_norm(site, width, epsilon(site))
+      if mla and ".self_attn." in site:
+        paths.mla_norm(site, source, cfg)
     except (ValueError, KeyError) as exc:
       raise ValueError(f"{mode} invalid normalization at {site}") from exc
   return {"modules": len(sites), "calls": len(calls)}

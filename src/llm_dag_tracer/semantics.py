@@ -117,7 +117,7 @@ def attention_output_name(family: str) -> str:
 
 def weight_at_call(weight: WeightSpec, namespace: str) -> str:
   # Export can lift the last shared projection for every Zamba call.
-  if weight.tied_aliases and namespace.endswith("/shared_transf/self_attn"):
+  if weight.tied_aliases and "/shared_transf/" in namespace:
     prefix = namespace.replace("/", ".") + "."
     for alias in weight.tied_aliases:
       if alias.startswith(prefix):
@@ -2268,6 +2268,30 @@ class _Paths:
       ):
         raise ValueError(site)
     return source
+
+  def recurrent_norm(self, site: str, width: int, eps: float) -> None:
+    """Locate the live variance reduction in a gated, shifted or weightless norm."""
+    inverse = self.unique(
+      n
+      for n in self.nodes.values()
+      if n.namespace.replace("/", ".") == site
+      and n.op == "aten.rsqrt.default"
+      and n.id in self.logits_path
+    )
+    shifted = self.unary(inverse, "rsqrt.default")
+    mean = self.unary(shifted, "add.Tensor", eps)
+    square = self.unary(mean, "mean.dim", [-1], True)
+    self.unary(square, "pow.Tensor_Scalar", 2)
+    if any(n.namespace != inverse.namespace for n in (shifted, mean, square)):
+      raise ValueError(site)
+    if self.family != "falcon_mamba":
+      scale = self.by_weight[site + ".weight"]
+      if (
+        scale.id not in self.logits_path
+        or scale.namespace != inverse.namespace
+        or scale.inputs[0].shape != [width]
+      ):
+        raise ValueError(site)
 
   def layer_norm(self, site: str, width: int, eps: float) -> OpNode:
     norm = self.by_weight[site + ".weight"]

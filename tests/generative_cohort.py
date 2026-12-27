@@ -797,8 +797,9 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         first, second = (normalization_paths(model, graph) for graph in traces)
         if first != second:
           raise ValueError("inconsistent prefill and decode normalization")
-        if first is not None:
-          row["normalization"] = first
+        if first is None:
+          raise ValueError("unsupported normalization layout")
+        row["normalization"] = first
       # The full inventory already bound these counts to the official objects.
       breakdown = item["parameters"]["breakdown"]
       if breakdown["moe_routed"]:

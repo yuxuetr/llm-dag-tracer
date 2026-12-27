@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **19/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **20/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3044,9 +3044,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P328 — Verify DeepSeek OCR parent
 
-**Progress** — **0/1 engine tasks complete** (T579). **P1**
+**Progress** — **1/1 engine tasks complete** (T579). **P1**
 
-- [ ] **T579** *(TODO)* T578. Check the original processor, visual encoder and decoder handoff against the parent task.
+- [x] **T579** *(DONE)* T578. Check the original processor, visual encoder and decoder handoff against the parent task. — Both builds passed 95 tests, rejected 100/100 normalization edits and checked a 488-position tiled OCR prompt. [T579](calibration/verification.md#t579-results).
 
 ## P329 — Verify Unlimited SVG activity
 

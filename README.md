@@ -633,7 +633,9 @@ HF_HUB_OFFLINE=1 python examples/verify_deepseek_ocr.py out/ocr-svg --tracer "$t
 
 Each directory contains the prefill and cached decode graphs,
 `model.evidence.json` and a `summary.json` with checkpoint counts by
-component. The local replay uses installed Transformers layers and
+component. The [processor check](calibration/verification.md#t531-results)
+records the pinned processor digest, declared resolution, replay canvas
+and image position count separately. The local replay uses installed Transformers layers and
 reviewed PyTorch code. It keeps the declared task separate from the
 executed `ParentReplay` class. A complete storage match leaves
 `parent_verified` false. The [attention checks](calibration/verification.md#t410-results)

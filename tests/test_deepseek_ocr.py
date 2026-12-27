@@ -453,6 +453,59 @@ def test_processor_inputs(pair, grid):
   assert len(cache) == 24 and all(t.shape[2] == slots + 4 for t in cache)
 
 
+@pytest.mark.parametrize("grid", [(1, 1), (2, 1), (1, 2)])
+def test_release_processor_is_bound_to_the_live_parent(pair, grid):
+  model = parent(pair, grid)
+  raw = (Path(__file__).parent / "fixtures/upstream/deepseek-ocr-processor.json").read_bytes()
+  revision = pair[2]["revision"]
+  report = model.check_processor(raw, revision=revision)
+  assert report["declared_side"] == 1024
+  assert report["canvas"] == (2048 if pair[2]["model_id"] == SVG and grid == (1, 1) else 1024)
+  assert report["image_positions"] == model.slots
+  with pytest.raises(ValueError, match="revision"):
+    model.check_processor(raw, revision="0" * 40)
+  for bad in (None, raw + b" "):
+    with pytest.raises(ValueError, match="processor_config"):
+      model.check_processor(bad, revision=revision)
+  for field, value in (
+    ("candidate_resolutions", [[2048, 2048]]),
+    ("patch_size", 14),
+    ("downsample_ratio", 2),
+    ("normalize", 1),
+    ("image_mean", [0.5, 0.5, 0.0]),
+    ("image_std", None),
+    ("processor_class", "DeepseekOCRForCausalLM"),
+    ("image_token", "<img>"),
+  ):
+    cfg = json.loads(raw)
+    cfg[field] = value
+    with pytest.raises(ValueError, match=field):
+      model.check_processor(json.dumps(cfg).encode(), revision=revision)
+    del cfg[field]
+    with pytest.raises(ValueError, match=field):
+      model.check_processor(json.dumps(cfg).encode(), revision=revision)
+  sam = model.vision.sam_model
+  for layer in (sam.patch_embed, sam.net_2, sam.net_3):
+    saved, layer.stride = layer.stride, (1, 2)
+    with pytest.raises(ValueError, match="stride"):
+      model.check_processor(raw, revision=revision)
+    layer.stride = saved
+  model.slots += 1
+  with pytest.raises(ValueError, match="image positions"):
+    model.check_processor(raw, revision=revision)
+
+
+def test_parent_rejects_out_of_range_concrete_ids(pair):
+  model = parent(pair)
+  pixels = torch.empty(1, 3, model.side, model.side, dtype=torch.bfloat16, device="meta")
+  for bad in (-1, 129280):
+    ids = torch.tensor([[0, 1, *([128815] * model.slots), 2, bad]])
+    with pytest.raises(ValueError, match="vocab"):
+      model(ids, pixels)
+    with pytest.raises(ValueError, match="vocab"):
+      model(ids[:, -1:])
+
+
 def test_processor_rejects_empty_sum(pair):
   Image = pytest.importorskip("PIL.Image")
   image = Image.new("RGB", (640, 640), "white")

@@ -1,4 +1,4 @@
-"""Replay both pinned OCR and SVG releases offline. Requires only the header fixtures."""
+"""Replay both pinned OCR and SVG releases offline with the header and processor fixtures."""
 
 import argparse
 import json
@@ -16,6 +16,10 @@ def replay(pin: dict, root: Path, out: Path, tracer: str) -> dict:
   raw = (root / "config.json").read_bytes()
   repo = pin["repo"]
   model = ParentReplay(repo, pin["revision"], raw, task_class=pin["architecture"])
+  processor = (
+    Path(__file__).resolve().parents[1] / "tests/fixtures/upstream/deepseek-ocr-processor.json"
+  )
+  settings = model.check_processor(processor.read_bytes(), revision=pin["revision"])
   report = model.inventory(root / "model.safetensors.index.json")
   if report["status"] != "matched_inventory":
     raise ValueError(f"{repo} inventory mismatch: {report['issues']}")
@@ -73,6 +77,7 @@ def replay(pin: dict, root: Path, out: Path, tracer: str) -> dict:
   (out / "model.evidence.json").write_bytes(data)
   report.update(
     scope="local_replay",
+    processor=settings,
     resolved_class=prefill.model.resolved_class,
     image_size=model.side,
     image_positions=model.slots,

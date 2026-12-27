@@ -466,6 +466,58 @@ class ParentReplay(DecoderReplay):
     cols, rows = grid
     self.slots = n * (n + 1) + 1 + (10 * rows * (10 * cols + 1) if grid != (1, 1) else 0)
 
+  def check_processor(self, raw: bytes | None, *, revision: str) -> dict:
+    """Check the shared processor declaration against this pinned parent and its live SAM."""
+    if (
+      revision != self.metadata.source_revision or revision != _RELEASES[self.metadata.model_id][0]
+    ):
+      raise ValueError("processor revision differs from the parent")
+    cfg = read_json_unique(raw) if raw is not None else None
+    if not isinstance(cfg, dict) or raw is None:
+      raise ValueError("missing or invalid processor_config.json")
+    for field, expected in {
+      "processor_class": "DeepseekVLV2Processor",
+      "candidate_resolutions": [[1024, 1024]],
+      "patch_size": 16,
+      "downsample_ratio": 4,
+      "normalize": True,
+      "image_mean": [0.5] * 3,
+      "image_std": [0.5] * 3,
+      "image_token": "<image>",
+    }.items():
+      if json.dumps(cfg.get(field)) != json.dumps(expected):
+        raise ValueError(f"processor_config.json#/{field} expected {expected}")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != "0fe7ba9aa6b967a90e4af40d43c8030cbdd3dbcfbb387b8907625d5e54f0dbbe":
+      raise ValueError("processor_config.json digest mismatch")
+    sam = self.vision.sam_model
+    patch = cfg["patch_size"]
+    if (
+      sam.patch_embed.kernel_size != (patch, patch)
+      or sam.patch_embed.stride != (patch, patch)
+      or sam.net_2.stride != (2, 2)
+      or sam.net_3.stride != (2, 2)
+    ):
+      raise ValueError("SAM patch or compression stride disagrees with processor")
+    declared = cfg["candidate_resolutions"][0][0]
+    cols, rows = self.vision.grid
+    # The published SVG recipe overrides the canvas only on the uncropped path.
+    side = 2048 if self.metadata.model_id == _SVG and cols * rows == 1 else declared
+    stride = patch * cfg["downsample_ratio"]
+    base, tile = side // stride, 640 // stride
+    count = base * (base + 1) + 1
+    if cols * rows > 1:
+      count += rows * tile * (cols * tile + 1)
+    if side != self.side or count != self.slots:
+      raise ValueError("processor canvas or image positions disagree with parent")
+    return {
+      "sha256": digest,
+      "processor_class": cfg["processor_class"],
+      "declared_side": declared,
+      "canvas": side,
+      "image_positions": count,
+    }
+
   def prepare_prompt(self, image) -> tuple[torch.Tensor, ...]:
     """Replay the reviewed Pillow recipes on CPU with four synthetic surrounding text IDs."""
     from PIL import Image, ImageOps
@@ -511,15 +563,18 @@ class ParentReplay(DecoderReplay):
     return (ids, *views)
 
   def forward(self, ids: torch.Tensor, *inputs: torch.Tensor):
+    if ids.dtype != torch.long or ids.ndim != 2 or ids.size(0) != 1:
+      raise ValueError("expected one sequence of int64 IDs for the image slots or decode")
+    concrete = not ids.is_meta and not torch.compiler.is_compiling()
+    if concrete and ((ids < 0) | (ids >= self.config.vocab_size)).any():
+      raise ValueError("token ID outside the parent vocabulary")
     if ids.size(1) == 1:
       if not inputs:
         raise ValueError("expected cache for a one-token decode")
       return super().forward(ids, *inputs)
     if ids.shape != (1, self.slots + 4):
       raise ValueError("expected one image with four surrounding text tokens")
-    if ids.dtype != torch.long:
-      raise ValueError("expected int64 IDs for the image slots")
-    if not ids.is_meta and not torch.compiler.is_compiling():
+    if concrete:
       placeholders = ids == 128815
       if not placeholders[:, 2:-2].all() or placeholders.sum() != self.slots:
         raise ValueError("image slots must occupy the entire span between the two text pairs")

@@ -13756,3 +13756,46 @@ remain the separate [native and padded CPU controls](#t501-results).
 Both builds passed 57 xLSTM tests, Ruff and full Pyright. Native
 examples reproduced the T501 summary, Model Evidence and prefill
 graph. The decode graphs differed only in source line numbers.
+
+### T531 design
+
+Both T530 parents check `config.json` and run a local Pillow recipe,
+but the paired example never reads the release processor. At
+`2578ef2` a concrete ID of 129,280 outside the embedding table still
+produces meta logits on each build. The [OCR processor](https://huggingface.co/deepseek-ai/DeepSeek-OCR/blob/9f30c71f441d010e5429c532364a86705536c53a/processor_config.json)
+and the [SVG processor](https://huggingface.co/baidu/Unlimited-SVG/blob/b639846504cd82058351bd2db65da17c4a848b6c/processor_config.json)
+are byte-identical. Store one shared fixture. Bind its digest, class,
+normalization, image token and candidate resolution to the selected
+parent and revision. Compare patch and compression strides with live
+SAM modules and derive the number of image slots for this recipe.
+Separate the 1,024 declaration from the SVG canvas. Reject invalid
+concrete IDs before embedding. Preserve the existing local graphs
+and keep processor declarations separate from the author task class.
+
+### T531 results
+
+The two pinned processor files have identical SHA-256
+`0fe7ba9aa6b967a90e4af40d43c8030cbdd3dbcfbb387b8907625d5e54f0dbbe`.
+The [paired example](../examples/verify_deepseek_ocr.py) checks a
+[single shared copy](../tests/fixtures/upstream/deepseek-ocr-processor.json)
+against each parent. Both declare DeepseekVLV2Processor, 1,024 square,
+patch 16 and compression 4. The live projection and two downsamplers
+match these strides. Normalization is enabled with mean and standard
+deviation 0.5 in all three channels. The OCR canvas uses 273 slots.
+The separate 2,048 SVG recipe uses 1,057. Horizontal and vertical
+two-tile controls use 483 and 493 respectively.
+
+All eight new cases first failed. Both builds then passed 91 OCR/SVG
+tests, Ruff and Pyright. Changes and omissions of eight fields,
+a changed revision, a changed byte, a missing file, all three stride
+changes and a wrong slot count failed. Concrete IDs outside the
+129,280-row table now fail on entry. The two native evidence documents
+and decode graphs matched T503 byte for byte. Only source locations
+changed in prefill and only the processor field was added to the summaries.
+
+The pinned [OCR and SVG configs](#t482-results) still require custom
+code on 5.26.0 and stop at the unrecognized `vision` subconfig on
+5.28.0.dev0. Neither repository returned a separate
+`preprocessor_config.json` or `generation_config.json` at these pins
+(HTTP 404). These checks use the declared settings and a local
+processor, with no original parent or remote code execution.

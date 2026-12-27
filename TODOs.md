@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **8/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **9/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2843,9 +2843,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P295 — Qualify attention mutations
 
-**Progress** — **0/1 engine tasks complete** (T546). **P0**
+**Progress** — **1/1 engine tasks complete** (T546). **P0**
 
-- [ ] **T546** *(TODO)* T545. Rerun both strict cohorts and reject all 288 T538 controls per build while retaining clean reports and original exclusions.
+- [x] **T546** *(DONE)* T545. Rerun both strict cohorts and reject all 288 T538 controls per build while retaining clean reports and original exclusions. — Both environments rejected 288/288 baseline edits and reproduced 101 reports, 69/75 strict passes and the original exclusions. [T546](calibration/verification.md#t546-results).
 
 ## P296 — Verify rotary frequency policies
 

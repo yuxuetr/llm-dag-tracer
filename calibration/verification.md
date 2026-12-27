@@ -5403,6 +5403,17 @@ tests, including one-element transfers, all nine omissions and a changed
 tie flag on dense, MoE and alternating convolution/attention controls.
 Ruff and Pyright passed.
 
+### T598 results
+
+Both builds accepted zero on the decode bias before the fix.
+The prefill check follows all solved rows by destination and
+matches the state used to read and correct each chunk. A synthetic
+65-token trace rejects returning to the initial state at the second
+chunk. Both builds passed 34 focused tests and the Qwen3-Next
+originals with implicit and explicit unit coefficients. All 12
+sampled prefill edits and three decode edits failed in each
+installation. Ruff and Pyright passed.
+
 ### T350 results
 
 Both builds initially failed 20 controls. On a six-token eager CPU

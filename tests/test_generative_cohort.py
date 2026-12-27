@@ -2101,6 +2101,41 @@ def qwen3_next_config(value_dim=16):
   )
 
 
+@pytest.mark.parametrize("mode", ["decode", "prefill"])
+def test_delta_arithmetic(mode):
+  import torch
+  from test_semantics import parent, rewire
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = qwen3_next_config(8)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, seq_len=65, mode=mode, cache_len=5, enrich=False)
+  local = [n for n in graph.nodes if n.namespace == "model/layers.0/linear_attn"]
+  nodes = [
+    n for n in local if n.op in ("aten.add.Tensor", "aten.sub.Tensor") and len(n.inputs) == 2
+  ]
+  if mode == "decode":
+    assert len(nodes) == 3
+    check_recurrent_arithmetic(model, graph, nodes, "delta_state")
+    return
+  # Exercise both ends of the row solve, the identity, and both chunks.
+  rows = [
+    n for n in nodes if parent(graph, n).op == "aten.slice.Tensor" and n.op == "aten.add.Tensor"
+  ]
+  assert len(rows) == 63
+  check_recurrent_arithmetic(
+    model, graph, [n for n in nodes if n not in rows[1:-1]], "recurrent arithmetic"
+  )
+  updates = [n for n in nodes if parent(graph, n).op == "aten.mul.Tensor"]
+  assert len(updates) == 2
+  rewire(graph, parent(graph, updates[1]), 0, parent(graph, parent(graph, updates[0])))
+  with pytest.raises(ValueError, match="recurrent arithmetic"):
+    verify.recurrent_geometry(model, graph)
+
+
 @pytest.mark.parametrize("fold", [True, False])
 def test_delta_state_paths(fold):
   import torch

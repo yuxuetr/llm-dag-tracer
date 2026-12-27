@@ -1131,14 +1131,9 @@ class _Paths:
       return src(node)
 
     def pair(node, name):
-      if name == "add.Tensor":
-        if not self.unit_add(node):
-          raise ValueError(node.id)
-      elif node.op != "aten." + name or node.attrs or len(node.inputs) != 2:
-        raise ValueError(node.id)
       if any(t.source_output_index != 0 for t in node.inputs):
         raise ValueError(node.id)
-      return src(node), src(node, 1)
+      return self.binary(node, name)
 
     def transpose(node):
       return one(node, "transpose.int", 1, 2)
@@ -1602,6 +1597,118 @@ class _Paths:
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
       return None
 
+  def binary(self, node: OpNode, op: str) -> tuple[OpNode, OpNode]:
+    if (
+      node.op != "aten." + op
+      or len(node.inputs) != 2
+      or (node.attrs and not (self.unit_add(node) or self.unit_sub(node)))
+    ):
+      raise ValueError(node.id)
+    return self.source(node), self.source(node, 1)
+
+  def delta_prefill(self, prefix: str, path: set[str]) -> None:
+    """Check the exported triangular solve and sequential correction across chunks."""
+    local = [n for n in self.nodes.values() if n.namespace.replace("/", ".") + "." == prefix]
+    src, one, pair = self.source, self.unary, self.binary
+    cumulative = self.unique(n for n in local if n.op == "aten.cumsum.default")
+    bias = self.by_weight[prefix + "dt_bias"]
+    rate = self.unique(n for n in local if n.op == "aten.softplus.default")
+    if (
+      not self.unit_add(bias)
+      or one(rate, "softplus.default") is not bias
+      or rate.id not in self.ancestors(cumulative, {rate.id})
+    ):
+      raise ValueError(prefix + "dt_bias")
+    buffer = self.unique(n for n in local if n.op == "aten.zeros_like.default" and n.id in path)
+    values = src(buffer)
+    inverse, _ = pair(values, "matmul.default")
+    triangle, eye = pair(inverse, "add.Tensor")
+    width = int(eye.attrs["arg_0"])
+    if eye.op != "aten.eye.default" or width < 1 or cumulative.outputs[0].shape[-1] != width:
+      raise ValueError(prefix + "identity")
+    system = one(one(triangle, "neg.default"), "tril.default", -1)
+    masked = one(src(system, 1), "exp.default")
+    left, right = pair(src(masked), "sub.Tensor")
+    if (
+      one(left, "unsqueeze.default", 4) is not cumulative
+      or one(right, "unsqueeze.default", 3) is not cumulative
+    ):
+      raise ValueError(prefix + "pairwise decay")
+
+    rows, chunks = set(), {}
+    for write in local:
+      if write.op != "aten.copy_.default":
+        continue
+      slot, value = pair(write, "copy_.default")
+      if slot.op == "aten.select.int":
+        index = int(slot.attrs["arg_2"])
+        if one(slot, "select.int", 2, index) is not buffer or index in chunks:
+          raise ValueError(prefix + "chunk slot")
+        chunks[index] = value
+        continue
+      index = int(slot.attrs["arg_3"])
+      row, correction = pair(value, "add.Tensor")
+      for view in (slot, row):
+        selected = one(view, "slice.Tensor", 3, 0, index)
+        if one(selected, "select.int", 3, index) is not triangle:
+          raise ValueError(prefix + "row")
+      scale, sub = pair(one(correction, "sum.dim_IntList", [-2]), "mul.Tensor")
+      square = one(sub, "slice.Tensor", 4, 0, index)
+      if (
+        one(scale, "unsqueeze.default", -1) is not row
+        or index in rows
+        or one(square, "slice.Tensor", 3, 0, index) is not triangle
+      ):
+        raise ValueError(prefix + "triangular correction")
+      rows.add(index)
+    count = (self.trace.seq_len + width - 1) // width
+    if (
+      len(rows) != width - 1
+      or len(chunks) != count
+      or rows != set(range(1, width))
+      or set(chunks) != set(range(count))
+    ):
+      raise ValueError(prefix + "incomplete solve")
+
+    state = self.unique(n for n in local if n.op == "aten.zeros.default")
+    updates = {}
+    for node in local:
+      if self.unit_add(node) and src(node).op == "aten.mul.Tensor":
+        previous, scale = pair(src(node), "mul.Tensor")
+        if previous.id in updates:
+          raise ValueError(prefix + "duplicate update")
+        updates[previous.id] = node, scale
+    for index in range(count):
+      inter, intra = pair(chunks[index], "add.Tensor")
+      _, prior = pair(inter, "matmul.default")
+      _, delta = pair(intra, "matmul.default")
+      current, memory = pair(delta, "sub.Tensor")
+      keys, history = pair(memory, "matmul.default")
+      if (
+        prior is not state
+        or history is not state
+        or one(current, "select.int", 2, index) is not values
+        or src(one(keys, "select.int", 2, index)) is not inverse
+      ):
+        raise ValueError(prefix + "memory")
+      update, scale = updates[state.id]
+      factor = one(
+        one(one(scale, "select.int", 2, index), "unsqueeze.default", 4), "unsqueeze.default", 3
+      )
+      if one(one(factor, "exp.default"), "select.int", 3, -1) is not cumulative:
+        raise ValueError(prefix + "chunk decay")
+      key, correction = pair(src(update, 1), "matmul.default")
+      key = one(one(key, "transpose.int", -1, -2), "select.int", 2, index)
+      decay = one(one(src(key, 1), "unsqueeze.default", -1), "exp.default")
+      tail, base = pair(decay, "sub.Tensor")
+      if (
+        correction is not delta
+        or base is not cumulative
+        or one(tail, "slice.Tensor", 3, -1, 2**63 - 1) is not cumulative
+      ):
+        raise ValueError(prefix + "chunk update")
+      state = update
+
   def delta_state(self, i: int) -> bool | None:
     """Follow the explicit one-token Gated DeltaNet recurrence and readout buffer."""
     prefix = f"model.layers.{i}.linear_attn."
@@ -1650,11 +1757,7 @@ class _Paths:
           return False
 
       previous, update = source(save), source(save, 1)
-      if (
-        previous.op != "aten.to.device"
-        or source(previous) != state
-        or update.op != "aten.add.Tensor"
-      ):
+      if previous.op != "aten.to.device" or source(previous) != state or not self.unit_add(update):
         return False
       retained, outer = source(update), source(update, 1)
       if (
@@ -1667,7 +1770,7 @@ class _Paths:
       rate = unique(n for n in local if n.op == "aten.softplus.default")
       beta = unique(n for n in local if n.op == "aten.sigmoid.default")
       key, delta = source(source(outer)), source(source(outer, 1))
-      if delta.op != "aten.mul.Tensor" or source(delta).op != "aten.sub.Tensor":
+      if delta.op != "aten.mul.Tensor" or not self.unit_sub(source(delta)):
         return False
       value, memory = source(source(delta)), source(source(delta), 1)
       # The returned attention buffer aliases the selected destination of copy_.
@@ -1714,7 +1817,7 @@ class _Paths:
         and negative.op == "aten.neg.default"
         and source(negative).op == "aten.exp.default"
         and source(source(negative)) == self.by_weight[prefix + "A_log"]
-        and source(rate).op == "aten.add.Tensor"
+        and self.unit_add(source(rate))
         and source(rate) == self.by_weight[prefix + "dt_bias"]
         and self.ports(rate, ba) == {1}
         and self.ports(beta, ba) == {0}
@@ -1860,10 +1963,13 @@ class _Paths:
       if (
         self.trace.mode == "prefill"
         and kind not in ("full_attention", "mlp")
-        and (granite or nemotron or self.family == "bamba")
+        and not (lfm or zamba)
       ):
         try:
-          self.grouped_prefill(op, path)
+          if self.family == "qwen3_next":
+            self.delta_prefill(op, path)
+          else:
+            self.grouped_prefill(op, path)
         except (KeyError, IndexError, ValueError) as exc:
           raise ValueError(op + "recurrent arithmetic") from exc
       # The official masking helper bypasses every single-token call, including prefill.

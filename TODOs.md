@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P358–P362](#p358--verify-grouped-attention-numerics) — **0/5 tasks complete** (T609–T613).
+See the [design and acceptance checks](calibration/verification.md#p358p362-attention-numerical-verification).
+
 [P352–P357](#p352--verify-selective-scan-numerics) — **6/6 tasks complete** (T603–T608).
 See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
 
@@ -3231,6 +3234,36 @@ Do not add serving frameworks to the core or execute remote model code.
 
 - [x] **T608** *(DONE)* T607. Exercise actual exported decode programs, check precision and cache handoffs and publish reproducible offline results. — Both builds passed 55/57 profiles and 714 tests. Two RWKV batch conflicts remain visible. [T608](calibration/verification.md#t608-results).
 
+
+## P358 — Verify grouped attention numerics
+
+**Progress** — **0/1 engine tasks complete** (T609). **P1**
+
+- [ ] **T609** *(TODO)* T608. Reconstruct Llama and Qwen3 probabilities, KV and logits in FP64 and detect a shared scaling error.
+
+## P359 — Verify masked attention numerics
+
+**Progress** — **0/1 engine tasks complete** (T610). **P1**
+
+- [ ] **T610** *(TODO)* T609. Check row-specific positions, padding, window eviction and mixed full and sliding layers across the window boundary.
+
+## P360 — Verify latent attention numerics
+
+**Progress** — **0/1 engine tasks complete** (T611). **P1**
+
+- [ ] **T611** *(TODO)* T610. Rebuild DeepSeek-V3 compressed history and expanded attention for both query paths and rotary layouts.
+
+## P361 — Verify grouped routing numerics
+
+**Progress** — **0/1 engine tasks complete** (T612). **P1**
+
+- [ ] **T612** *(TODO)* T611. Check DeepSeek-V3 group selection, corrected scores, expert IDs, weights and routed plus shared output.
+
+## P362 — Qualify attention replay
+
+**Progress** — **0/1 engine tasks complete** (T613). **P1**
+
+- [ ] **T613** *(TODO)* T612. Run exported programs against independent history and publish reproducible offline profiles and failure controls.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

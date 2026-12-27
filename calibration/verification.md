@@ -16980,3 +16980,45 @@ Ruff lint and format passed across 84 files. Pyright passed on
 `src tests` in both environments. The full optional generation
 sweep, public release batches and Rust suites were not rerun.
 No protocol or production code changed.
+
+## P358–P362 attention numerical verification
+
+### T609–T613 acceptance plan
+
+At T608 the recurrent references cover individual mixers. The long-cache
+checks compare decoder calls that share the same attention implementation.
+On both builds, a two-layer Qwen3 with seed 609, width 48, four 16-wide
+heads, two KV heads, theta 4096 and two seven-token rows illustrates the
+gap. Doubling layer 0's score scale in both calls left the last-token
+logits within 1.193e-7 of each other. Compared with the original, the
+largest probability and logit changes were 0.273704 and 0.090092.
+
+Keep the controls offline in tests. Use fresh full prefixes and raw
+seeded parameters to derive FP64 expectations without calling framework
+attention, rotary, router or cache code. Check official FP32 execution
+on two distinct rows at prefill and two single-token steps. Use T603's
+tensor and error checks. Locate disagreements by stage, layer and field,
+distinguish unavailable evidence and keep the synthetic denominator
+separate from release counts.
+
+1. T609 uses complex phase multiplication, grouped score products and
+   both residual branches through the vocabulary head. Check every
+   layer and challenge scale, head order and missing probabilities.
+2. T610 derives legal keys from physical indices and padding separately
+   from rotary positions. Exercise mixed Qwen3 layers before, at and
+   after eviction. For width four, the fifth query can read positions
+   1–4 and the next step retains 2–4. Exclude fully padded queries.
+3. T611 reconstructs DeepSeek-V3 latent and shared rotary cache slots
+   separately from expanded keys and values. Cross direct and low-rank
+   Q with split-half and interleaved rotary inputs.
+4. T612 adds one routed layer. Rank groups by their two best corrected
+   scores and weight selected experts from uncorrected scores. Compare
+   selections independent of top-k ordering and expose a wrong group,
+   wrong weight or missing shared output.
+5. T613 executes the tracer's static CPU programs with live inputs,
+   checks named handoffs against the independent calculation and reports
+   scope, versions, config digests, errors and failures as JSON.
+
+Run positive and single-change cases on both local installations.
+Finish with the recurrent and generative regressions, Ruff and Pyright.
+No checkpoint weights, remote code or public evidence schema changes.

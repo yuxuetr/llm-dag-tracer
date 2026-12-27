@@ -132,7 +132,7 @@ def capture():
 def test_dtype_conflict_still_requires_storage_and_active_counts(tmp_path):
   import json
 
-  from checkpoint_cohort import reconcile_layout
+  from checkpoint_cohort import reconcile_layout, storage_delta
   from test_sharded_headers import SMOL, full_inventory, paired_header, unpack_pair
 
   from llm_dag_tracer import trace_model, verify
@@ -150,6 +150,26 @@ def test_dtype_conflict_still_requires_storage_and_active_counts(tmp_path):
   coverage = graph.enrichment.safetensors.coverage.model_dump()
   assert reconcile_layout(graph, cfg, archive, coverage, inventory) == {}
   assert inventory["unique_params"] is None and inventory["status"] == "mismatch"
+  inventory.update(
+    declared_dtypes={"/torch_dtype": cfg["torch_dtype"]},
+    trace_dtypes={"prefill": "bfloat16", "decode": "bfloat16"},
+  )
+  assert storage_delta(cfg, archive, inventory) == {
+    "reference": "hypothetical_bfloat16",
+    "reference_bytes": 269_030_016,
+    "stored_minus_reference_bytes": 269_030_016,
+    "by_dtype": {"float32": 269_030_016},
+  }
+  for edit in (
+    {"declared_dtypes": {}},
+    {"trace_dtypes": {"prefill": "bfloat16", "decode": "float32"}},
+    {"unique_params": inventory["framework_unique"]},
+    {"index_total_size": 269_030_016},
+  ):
+    with pytest.raises(ValueError, match="storage"):
+      storage_delta(cfg, archive, dict(inventory, **edit))
+  with pytest.raises(ValueError, match="storage"):
+    storage_delta(dict(cfg, dtype="float32"), archive, inventory)
   for field in ("active_param_count_incl_embedding", "active_param_count_excl_embedding"):
     total = getattr(graph.summary, field)
     setattr(graph.summary, field, total + 1)

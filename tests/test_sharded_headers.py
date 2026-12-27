@@ -1020,7 +1020,7 @@ def test_mixtral_original_experts(tmp_path, repo):
 
 @pytest.mark.parametrize("repo", DEEPSEEK_FP8)
 def test_deepseek_fp8_release(tmp_path, repo):
-  from checkpoint_cohort import reconcile_layout
+  from checkpoint_cohort import reconcile_layout, storage_delta
 
   from llm_dag_tracer import trace_model
   from llm_dag_tracer.repo_probe import audit_safetensors_against_ir
@@ -1051,6 +1051,26 @@ def test_deepseek_fp8_release(tmp_path, repo):
   assert physical["unique_params"] == unique + mtp["elements"]
   inventory: dict = dict(physical, unique_params=unique, mtp=mtp, status="conflict")
   archive = read_indexed_safetensors(index)
+  assert storage_delta(cfg, archive, inventory) == {
+    "reference": "index_total_size",
+    "reference_bytes": physical["index_total_size"],
+    "stored_minus_reference_bytes": -681_322_735_552 if indexed else -680_487_932_640,
+    "by_dtype": {
+      "bfloat16": 0,
+      "float32": 85_334_080 if indexed else 83_111_200,
+      "float8_e4m3fn": -681_408_069_632 if indexed else -680_571_043_840,
+    },
+  }
+  rows = [dict(r) for r in inventory["dtype_breakdown"]]
+  rows[0]["bytes"] += 4
+  rows[1]["bytes"] -= 4
+  for edit in (
+    {"index_total_size": None},
+    {"index_bytes_per_element": 1},
+    {"dtype_breakdown": rows},
+  ):
+    with pytest.raises(ValueError, match="storage"):
+      storage_delta(cfg, archive, dict(inventory, **edit))
   graph = trace_model(index.parent, seq_len=8)
   assert graph.enrichment and graph.enrichment.safetensors and graph.enrichment.safetensors.coverage
   coverage = graph.enrichment.safetensors.coverage.model_dump()

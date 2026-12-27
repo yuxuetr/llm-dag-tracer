@@ -208,6 +208,64 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
     raise ValueError("storage disagrees with active_param_count_excl_embedding")
 
 
+def storage_delta(config: dict, archive, inventory: dict) -> dict:
+  """Explain the four pinned storage discrepancies without changing their verdicts."""
+  elements, spans, counts = Counter(), Counter(), Counter()
+  for tensor in archive.tensors.values():
+    counts[tensor.dtype] += 1
+    elements[tensor.dtype] += math.prod(tensor.shape)
+    spans[tensor.dtype] += tensor.nbytes
+  rows = [
+    {
+      "dtype": dtype,
+      "tensor_count": counts[dtype],
+      "param_count": elements[dtype],
+      "bytes": spans[dtype],
+    }
+    for dtype in sorted(counts)
+  ]
+  if (
+    not archive.all_shards_parsed
+    or inventory.get("dtype_breakdown") != rows
+    or inventory.get("storage_bytes") != spans.total()
+  ):
+    raise ValueError("inconsistent storage totals by dtype")
+
+  # The three indexes use two bytes per stored element, including the
+  # scale and predictor tensors. This is not an observed checkpoint dtype.
+  reference_bytes = 2 * elements.total()
+  if archive.sharded:
+    if (
+      inventory.get("status") != "conflict"
+      or inventory.get("index_bytes_per_element") != 2
+      or inventory.get("index_total_size") != archive.index_total_size
+      or archive.index_total_size != reference_bytes
+      or set(counts) != {"float8_e4m3fn", "bfloat16", "float32"}
+    ):
+      raise ValueError("inconsistent FP8 storage reference")
+    reference = "index_total_size"
+  else:
+    if (
+      inventory.get("status") != "mismatch"
+      or inventory.get("unique_params") is not None
+      or "index_total_size" in inventory
+      or set(counts) != {"float32"}
+      or config.get("torch_dtype") != "bfloat16"
+      or "dtype" in config
+      or inventory.get("declared_dtypes") != {"/torch_dtype": "bfloat16"}
+      or inventory.get("trace_dtypes") != {"prefill": "bfloat16", "decode": "bfloat16"}
+      or inventory.get("framework_unique") != elements.total()
+    ):
+      raise ValueError("inconsistent SmolLM storage reference")
+    reference = "hypothetical_bfloat16"
+  return {
+    "reference": reference,
+    "reference_bytes": reference_bytes,
+    "stored_minus_reference_bytes": spans.total() - reference_bytes,
+    "by_dtype": {dtype: spans[dtype] - 2 * elements[dtype] for dtype in sorted(counts)},
+  }
+
+
 def reconcile_layout(
   graph: GraphIR, config: dict, archive, coverage: dict, inventory: dict
 ) -> dict:
@@ -488,6 +546,8 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
         if archive is None or archive.sharded:
           raise ValueError(f"{repo}: missing single-file archive")
       cfg = read_json_unique(raw)
+      if repo in (SMOL, *DEEPSEEK_FP8):
+        report["storage_delta"] = storage_delta(cfg, archive, inventory)
       # Some releases omit the standard key. Use the verified object identity.
       cfg.setdefault(
         "tie_word_embeddings", doc["components"][0]["parameters"]["tie_word_embeddings"]

@@ -16085,3 +16085,56 @@ the independent scale control. After correction, each installation
 passed all 260 operator and generative cohort tests and the
 `test_einsum_and_baddbmm_flops_parity_with_flop_counter_mode`
 calibration. Ruff lint, formatting and full Pyright passed on both.
+
+### T583 acceptance plan
+
+At `e47f64e` the [archive check](#t558-results) preserves conflicting
+totals. The V3 FP8 tensors alone would reduce a uniform two-byte
+count by 680,571,043,840 bytes. The actual difference is only
+680,487,932,640. Reconcile the offsetting FP32 contribution using
+each original header span, including scales, buffers and predictor
+storage. Require the raw index and the report to agree on the reference
+and match all per-dtype rows even when changed rows cancel in aggregate.
+
+For SmolLM-135M there is no conflicting index. Check the raw BF16
+declaration and the FP32 spans separately. Report only the hypothetical
+difference at the declared width using stored elements once per physical
+entry. Require both trace profiles to agree with the declared dtype
+in this control. Keep all four failures and the unknown unique inventory
+for SmolLM. Extend the offline paired report only. Replay the four
+header archives against both T559 graph pairs on each installation.
+
+### T583 results
+
+Repeated the [paired header check](../README.md#checkpoint-shape-and-sharing-evidence)
+for SmolLM-135M and the three [T558 DeepSeek pins](#t558-results)
+on both T559 installations. Re-exported the local paired documents,
+validated the original captures, re-exported their saved graph pairs
+and ran `pair_checkpoint`. Removing only the new delta and the
+[T571 predictor](#t571-results) diagnostic reproduced the T559
+records for all four. The signed difference below is the sum of
+stored tensor spans minus the reference in bytes.
+
+| Release | Reference bytes | FP8 difference | FP32 difference | Total difference |
+| --- | ---: | ---: | ---: | ---: |
+| V3 and R1, each | 1,369,062,772,000 | −680,571,043,840 | +83,111,200 | −680,487,932,640 |
+| V3.2 | 1,370,793,842,752 | −681,408,069,632 | +85,334,080 | −681,322,735,552 |
+| SmolLM-135M | 269,030,016 | No FP8 | +269,030,016 | +269,030,016 |
+
+Each DeepSeek index equals two bytes per element over all 163
+shards. BF16 contributes no difference. FP8 uses one byte less
+per element and FP32 two more, including auxiliary tensors. This
+explains the arithmetic without establishing how the publisher
+generated the index. All three retain `conflict`. The SmolLM
+reference is hypothetical. Its config and two traces use BF16,
+while all 272 stored tensors use FP32. Its omitted tied head
+contributes no additional span. The result remains `mismatch` with
+a null verified unique count.
+
+Four tests initially failed. Both builds passed the six selected
+cases in `tests/test_checkpoint_cohort.py` and
+`tests/test_sharded_headers.py` with
+`-k 'dtype_conflict_still or deepseek_fp8_release or smollm_declared'`.
+Offsetting dtype edits, missing or changed index evidence, a
+conflicting declaration or trace and a spurious unique total failed.
+Ruff and Pyright passed on the edited files.

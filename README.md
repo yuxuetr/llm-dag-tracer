@@ -607,6 +607,13 @@ have `archive_conflict`. Their full decoder shapes and counts agree with
 the headers. Their declared index byte totals exceed the sum of all
 tensor spans. The replay retains both numbers, checks the 116 stacked
 expert banks per model and reports predictor storage separately.
+When `--graphs` accompanies `--paired`, these three conflicts and
+SmolLM-135M include a [storage_delta](calibration/verification.md#t583-results)
+section. Its signed byte differences are stored bytes minus the reference,
+broken down by physical dtype. For DeepSeek the reference is the original
+index total. For SmolLM it is the hypothetical size of the stored tensors
+at the declared BF16 width. Neither comparison changes the verdict.
+
 With a complete tensor match, the Python verifier exposes
 [`checkpoint.storage_bytes_by_role`](calibration/verification.md#t534-results).
 Sum `parameters`, `stored_aliases`, `mtp_parameters`, `buffers` and

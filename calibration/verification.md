@@ -17022,3 +17022,16 @@ separate from release counts.
 Run positive and single-change cases on both local installations.
 Finish with the recurrent and generative regressions, Ruff and Pyright.
 No checkpoint weights, remote code or public evidence schema changes.
+
+### T609 results
+
+Both installations passed nine tests. Prefixes 1, 6 and 17 on
+Llama and Qwen3 supplied 126 tensor comparisons below 1e-5 absolute
+error. The fixture deliberately decouples the 48-wide residual from
+four 16-wide query heads. The reference uses FP64 complex rotation,
+a separate group axis per KV head, two residual additions per layer,
+RMS normalization and the untied vocabulary projection. It caught
+the common scale change at prefill probabilities even though cached
+and full calls still agreed. Repeating the whole KV head list instead
+of repeating each head also failed there. Missing probabilities
+were unavailable.

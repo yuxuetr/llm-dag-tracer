@@ -1068,8 +1068,10 @@ def test_swiglu(dense):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
-@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3"])
-def test_mla_uses_normalized_latent_and_rotated_key(family, mode):
+@pytest.mark.parametrize(
+  "family,interleave", [("deepseek_v2", None), ("deepseek_v3", True), ("deepseek_v3", False)]
+)
+def test_mla_uses_normalized_latent_and_rotated_key(family, interleave, mode):
   from transformers import AutoConfig
 
   cfg = AutoConfig.for_model(
@@ -1086,6 +1088,7 @@ def test_mla_uses_normalized_latent_and_rotated_key(family, mode):
     qk_nope_head_dim=16,
     v_head_dim=16,
     vocab_size=256,
+    **({} if interleave is None else {"rope_interleave": interleave}),
   )
   ir = extract_graph(cfg, seq_len=8, mode=mode, cache_len=5, fold_layers=False, enrich=False)
 
@@ -1095,6 +1098,29 @@ def test_mla_uses_normalized_latent_and_rotated_key(family, mode):
   assert status() == "match"
   assert_renumbering_preserves_paths(ir)
   attn = next(n for n in ir.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  target, wrong = {
+    None: ("aten.view_as_real.default", "aten.abs.default"),
+    True: ("aten.sub.Tensor", "aten.add.Tensor"),
+    False: ("aten.neg.default", "aten.abs.default"),
+  }[interleave]
+  terms = [n for n in ir.nodes if n.namespace == attn.namespace and n.op == target]
+  assert len(terms) == 2
+  for term in terms:
+    term.op = wrong
+    assert status() == "mismatch"
+    term.op = target
+    edge = next(e for e in ir.edges if e.dst_node == term.id)
+    ir.edges.remove(edge)
+    assert status() != "match"
+    ir.edges.append(edge)
+  if interleave:
+    pairs = [n for n in ir.nodes if n.op == "aten.slice.Tensor" and n.attrs.get("arg_4") == "2"]
+    assert len(pairs) == 4
+    for pair in pairs:
+      pair.attrs["arg_4"] = "1"
+      assert status() == "mismatch"
+      pair.attrs["arg_4"] = "2"
+  assert status() == "match"
   values = parent(ir, attn, 2)
   rewire(ir, attn, 2, values, 0)
   assert status() == "mismatch"

@@ -14270,3 +14270,21 @@ Both T537 installations passed 37 selected tests. All 138 original
 graphs kept their classifications. The two runs rejected another
 72 sign edits across eleven families. The remaining eight of 232
 were on DeepSeek V3.2's indexer.
+
+### T545 results
+
+Eight cases first accepted an altered V2 complex conversion, a
+V3 real component or half rotation, or a V3.2 indexer sign. Another
+case accepted an inverted V3 `rope_interleave` flag. Follow the
+actual Q and unexpanded K branches. Check complex multiply and
+conversion in V2, the even and odd products in interleaved MLA,
+and the two split outputs independently in the V3.2 selector.
+The selector rotates the leading part and broadcasts on axis 2.
+Its query reaches the score product and its key reaches compaction.
+
+Two official V2 exports needed special care. A float32 head can
+reuse the cast as its type reference and later blocks can reuse
+a preceding complex device cast. Both still require the original
+data operand. Each installation passed 62 selected tests and all
+138 clean captures. Both builds rejected the last eight selector
+edits, reaching 232/232 sign rejections in the direct path replay.

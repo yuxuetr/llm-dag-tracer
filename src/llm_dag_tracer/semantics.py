@@ -659,22 +659,19 @@ class _Paths:
       head = first
     return join, head
 
-  def split_half_rotation(self, attn: OpNode, port: int, join: OpNode, head: OpNode) -> bool:
-    """Follow the current Q or K from SDPA back through both terms of rotate_half."""
-    if len(head.outputs) != 1 or len(head.outputs[0].shape) != 4:
+  def split_half_rotation(
+    self, join: OpNode, head: OpNode, slot: int = 0, *, axis: int = 1
+  ) -> bool:
+    """Bind both products and both half slices to the same head output port."""
+    if slot >= len(head.outputs) or len(head.outputs[slot].shape) != 4:
       return False
-    n, kv, d = (
-      self.model.num_attention_heads,
-      self.model.num_key_value_heads,
-      head.outputs[0].shape[-1],
-    )
-    if not n or not kv or not d or min(n, kv, d) <= 0 or d % 2 or n % kv:
-      return False
+    full = head.outputs[slot].shape
+    d = full[-1]
     batch, length = self.trace.batch_size, self.trace.seq_len
-    heads = kv if port else n
-    full = [batch, heads, length, d]
+    if d <= 0 or d % 2 or full[0] != batch or full[3 - axis] != length:
+      return False
     half = [*full[:-1], d // 2]
-    dtype = attn.inputs[port].dtype
+    dtype = head.outputs[slot].dtype
     # OLMo keeps both factors and the sum in float32 and casts the resulting heads back.
     olmo = self.family in ("olmo", "olmo2", "olmo3")
     compute = "float32" if olmo else dtype
@@ -707,7 +704,8 @@ class _Paths:
         self.unary(left, "slice.Tensor", 3, 0, d // 2) is not x
         or self.unary(right, "slice.Tensor", 3, d // 2, 2**63 - 1) is not x
         or not all(matches(node, half) for node in (neg, left, right))
-        or not all(matches(node, full) for node in (x, cat))
+        or any(node.inputs[0].source_output_index != slot for node in (left, right, plain))
+        or not matches(cat, full)
         or not all(matches(node, full, compute) for node in (plain, rotated, join))
       ):
         return False
@@ -715,15 +713,17 @@ class _Paths:
         return False
 
       rows = batch if self.trace.mode == "decode" else 1
+      broadcast = [rows, length, d]
+      broadcast.insert(axis, 1)
       angles = []
       owner = "transformer/rotary_emb" if self.family == "falcon" else "model/rotary_emb"
       params = self.model.rope_scaling or {}
       known = params.get("rope_type", "default") in ROTARY_GRIDS
       for factor, op in ((cos, "cos.default"), (sin, "sin.default")):
-        cast = self.unary(factor, "unsqueeze.default", 1)
+        cast = self.unary(factor, "unsqueeze.default", axis)
         scaled = cast if olmo else self.unary(cast, "to.dtype", dtype)
         if (
-          not matches(factor, [rows, 1, length, d], compute)
+          not matches(factor, broadcast, compute)
           or not matches(cast, [rows, length, d], compute)
           or scaled.op != "aten.mul.Tensor"
           or len(scaled.inputs) != 1
@@ -833,7 +833,7 @@ class _Paths:
       elif self.family == "falcon" and not rotary:
         # The standalone graph may use ALiBi in place of RoPE.
         return None
-      elif not self.split_half_rotation(attn, port, current, head):
+      elif not self.split_half_rotation(current, head):
         return False
     if cross:
       return True
@@ -1855,6 +1855,122 @@ class _Paths:
     except (KeyError, IndexError):
       return None
 
+  def mla_rotation(self, attn: OpNode, split: OpNode, key: OpNode, plain: int) -> bool:
+    """Follow the trailing Q and K coordinates on the unexpanded, current token."""
+    query = self.source(attn)
+    qsplit, q = self.parents(query)
+    batch, length = self.trace.batch_size, self.trace.seq_len
+    width = (self.model.head_dim or 0) - plain
+    if (
+      width <= 0
+      or width % 2
+      or query.op != "aten.cat.default"
+      or query.attrs != {"arg_1": "-1"}
+      or query.inputs[0].source_output_index != 0
+      or qsplit.op != "aten.split_with_sizes.default"
+      or qsplit.attrs != {"arg_1": str([plain, width]), "arg_2": "-1"}
+      or len(qsplit.outputs) != 2
+      or len(split.outputs) != 2
+      or qsplit.outputs[1].shape != [batch, self.model.num_attention_heads, length, width]
+      or split.outputs[1].shape != [batch, length, width]
+    ):
+      return False
+
+    def pair(node, op):
+      if node.op != "aten." + op or node.attrs or len(node.inputs) != 2:
+        raise ValueError(node.id)
+      a, b = self.parents(node)
+      return a, b
+
+    def complex_phase(result, x, slot):
+      flat, like = pair(result, "type_as.default")
+      real = self.unary(flat, "flatten.using_ints", 3)
+      product = self.unary(real, "view_as_real.default")
+      coords, phase = pair(product, "mul.Tensor")
+      view = self.unary(coords, "view_as_complex.default")
+      cast = self.unary(view, "reshape.default", [*x.outputs[slot].shape[:-1], -1, 2])
+      # For a float32 input export can reuse the cast as the type_as reference.
+      same_type = like is cast and x.outputs[slot].dtype == "float32"
+      if (
+        self.unary(cast, "to.dtype", "float32") is not x
+        or cast.inputs[0].source_output_index != slot
+        or not (same_type or (like is x and result.inputs[1].source_output_index == slot))
+      ):
+        raise ValueError("wrong complex coordinates")
+      return phase
+
+    def interleaved(result, x, slot):
+      if result.op != "aten.cat.default" or result.attrs != {"arg_1": "-1"}:
+        raise ValueError(result.id)
+      real, imag = self.parents(result)
+      even_cos, odd_sin = pair(real, "sub.Tensor")
+      odd_cos, even_sin = pair(imag, "add.Tensor")
+      even, cos = pair(even_cos, "mul.Tensor")
+      odd, sin = pair(odd_sin, "mul.Tensor")
+      if pair(odd_cos, "mul.Tensor") != (odd, cos) or pair(even_sin, "mul.Tensor") != (even, sin):
+        raise ValueError("wrong imaginary component")
+      for start, part in enumerate((even, odd)):
+        if (
+          self.unary(part, "slice.Tensor", 3, start, 2**63 - 1, 2) is not x
+          or part.inputs[0].source_output_index != slot
+        ):
+          raise ValueError("wrong interleaved coordinates")
+      return cos, sin
+
+    # The compressed key carries one rotary head regardless of the number of queries.
+    raw = self.unique(
+      n
+      for n in self.nodes.values()
+      if n.op == "aten.view.default"
+      and self.parents(n) == [split]
+      and n.inputs[0].source_output_index == 1
+    )
+    if self.unary(raw, "view.default", [batch, 1, length, width]) is not split:
+      return False
+    if self.family == "deepseek_v2":
+      phase = complex_phase(q, qsplit, 1)
+      if complex_phase(key, raw, 0) is not phase:
+        return False
+
+      # Later blocks may consume the device cast already made by a preceding block.
+      def before_cast(node):
+        if (
+          node.op != "aten.to.dtype_layout"
+          or len(node.inputs) != 1
+          or node.attrs != {"dtype": "complex64", "layout": "torch.strided", "device": "meta"}
+        ):
+          raise ValueError(node.id)
+        return self.source(node)
+
+      cast = self.unary(before_cast(phase), "unsqueeze.default", 1)
+      scaled = before_cast(cast)
+      seen = {cast.id}
+      while scaled.op == "aten.to.dtype_layout":
+        if scaled.id in seen:
+          return False
+        seen.add(scaled.id)
+        scaled = before_cast(scaled)
+      return (
+        scaled.op == "aten.mul.Tensor"
+        and len(scaled.inputs) == 1
+        and self.source(scaled).op == "aten.polar.default"
+        and scaled.namespace == "model/rotary_emb"
+      )
+    if self.family == "deepseek_v3" and q.op == "aten.add.Tensor":
+      return self.split_half_rotation(q, qsplit, 1) and self.split_half_rotation(key, raw)
+    factors = interleaved(q, qsplit, 1)
+    if interleaved(key, raw, 0) != factors:
+      return False
+    angles = []
+    for factor, op in zip(factors, ("cos.default", "sin.default"), strict=True):
+      half = self.unary(factor, "unsqueeze.default", 1)
+      cast = self.unary(half, "slice.Tensor", 2, 0, width // 2)
+      scaled = self.unary(cast, "to.dtype", attn.inputs[0].dtype)
+      if scaled.op != "aten.mul.Tensor" or scaled.namespace != "model/rotary_emb":
+        return False
+      angles.append(self.unary(self.source(scaled), op))
+    return angles[0] is angles[1]
+
   def mla(self, prefix: str, decode: bool) -> bool | None:
     try:
       projection, norm, expansion = [
@@ -1925,23 +2041,12 @@ class _Paths:
       latent, rotated = self.parents(latent)[1], self.parents(rotated)[1]
     if norm.id not in self.ancestors(latent, {split.id}) or self.ports(latent, split) != {0}:
       return False
-    # V2 uses complex multiplication. The second type_as input gives only
-    # a dtype and cannot stand in for a missing key data path.
-    if rotated.op == "aten.type_as.default" and self.parents(rotated):
-      rotated = self.parents(rotated)[0]
-    if self.ports(rotated, split) != {1}:
+    try:
+      if not self.mla_rotation(attn, split, rotated, int(width)):
+        return False
+    except (KeyError, ValueError):
       return False
-    branch = [self.nodes[i] for i in self.ancestors(rotated, {split.id})]
-    frequencies = {n.op for n in branch if n.namespace.endswith("rotary_emb")}
-    if self.family == "deepseek_v2":
-      rotated_key = "aten.polar.default" in frequencies and {
-        "aten.view_as_complex.default",
-        "aten.view_as_real.default",
-        "aten.mul.Tensor",
-      } <= {n.op for n in branch if n.namespace.replace("/", ".") == prefix[:-1]}
-    else:
-      rotated_key = {"aten.sin.default", "aten.cos.default"} <= frequencies
-    return rotated_key and self.attention_output(prefix, attn)
+    return self.attention_output(prefix, attn)
 
   def dense_rms_norm(self) -> bool | None:
     """Check each live RMSNorm, including Qwen3's per-head query and key norms."""

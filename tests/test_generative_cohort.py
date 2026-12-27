@@ -2465,6 +2465,11 @@ def test_projection_geometry_follows_sdpa_inputs(family):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == ("mla" if mla else "gqa")
+  if family == "deepseek_v3":
+    cfg.rope_interleave = False
+    with pytest.raises(ValueError, match="rotary"):
+      verify.attention_geometry(model, graph)
+    cfg.rope_interleave = True
   sdpa = next(n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default")
   scale = sdpa.attrs["scale"]
   for wrong in (-1.0, 0.0, float("inf"), float("nan")):
@@ -2909,6 +2914,35 @@ def test_indexed_projection_and_selection(mode, budget):
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode=mode, seq_len=6, cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "mla"
+  signs = [
+    n for n in graph.nodes if n.namespace.endswith("/indexer") and n.op == "aten.neg.default"
+  ]
+  assert len(signs) == 2
+  for sign in signs:
+    sign.op = "aten.abs.default"
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    sign.op = "aten.neg.default"
+    edge = next(e for e in graph.edges if e.dst_node == sign.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    graph.edges.append(edge)
+  splits = [
+    n
+    for n in graph.nodes
+    if n.namespace.endswith("/indexer") and n.op == "aten.split_with_sizes.default"
+  ]
+  assert len(splits) == 2
+  for split in splits:
+    for edge in [e for e in graph.edges if e.src_node == split.id]:
+      source = next(n for n in graph.nodes if n.id == edge.dst_node).inputs[edge.dst_port]
+      old = edge.src_port
+      source.source_output_index = edge.src_port = 1 - old
+      with pytest.raises(ValueError, match="indexer"):
+        verify.attention_geometry(model, graph)
+      source.source_output_index = edge.src_port = old
   assert verify.attention_geometry(model, graph) == "mla"
   last = model.model.layers[-1].self_attn.indexer
   last.layer_idx = 0

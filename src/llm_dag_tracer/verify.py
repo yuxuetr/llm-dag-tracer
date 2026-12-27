@@ -3873,8 +3873,9 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   return "mqa" if kv == 1 else "gqa"
 
 
-def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -> None:
+def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, paths: _Paths) -> None:
   """Check the scoring operands and follow selected indices into this block's mask."""
+  nodes = paths.nodes
   error = f"representative {idx}: wrong indexer"
   batch, length = graph.trace.batch_size, graph.trace.seq_len
   keys = length
@@ -3958,6 +3959,30 @@ def _check_indexer(graph, cfg, idx, root, local, shapes, origins, sdpa, nodes) -
     indexed_attention.check_key_history(graph, nodes, idx, scored_keys, compact, prefix)
   except ValueError as exc:
     raise ValueError(f"{error} cache path: {exc}") from exc
+
+  # The selector rotates the leading coordinates with contiguous halves.
+  # MLA instead rotates trailing coordinates in interleaved pairs.
+  try:
+    query = paths.unary(paths.source(score), "to.dtype", "float32")
+    masked = paths.source(compact, 2)
+    key = paths.unary(paths.source(masked), "squeeze.dim", 2)
+    width = cfg.qk_rope_head_dim
+    sizes = [width, cfg.index_head_dim - width]
+    for join, heads in ((query, cfg.index_n_heads), (key, 1)):
+      rotated, split = paths.parents(join)
+      if (
+        join.op != "aten.cat.default"
+        or join.attrs != {"arg_1": "-1"}
+        or len(join.inputs) != 2
+        or join.inputs[1].source_output_index != 1
+        or split.op != "aten.split_with_sizes.default"
+        or split.attrs != {"arg_1": str(sizes), "arg_2": "-1"}
+        or [o.shape for o in split.outputs] != [[batch, length, heads, size] for size in sizes]
+        or not paths.split_half_rotation(rotated, split, axis=2)
+      ):
+        raise ValueError("wrong rotated prefix")
+  except (KeyError, ValueError) as exc:
+    raise ValueError(f"{error} rotary path") from exc
 
 
 def _check_sdpa_sources(
@@ -4069,6 +4094,12 @@ def _check_sdpa_sources(
       found += 1
       if len(op.inputs) < 3:
         raise ValueError(f"representative {idx}: missing attention inputs")
+      if cfg.model_type == "deepseek_v3":
+        query = paths.links.get((op.id, 0))
+        rotated = paths.links.get((query.id, 1)) if query else None
+        expected_op = "aten.cat.default" if cfg.rope_interleave else "aten.add.Tensor"
+        if rotated is None or rotated.op != expected_op:
+          raise ValueError(f"representative {idx}: wrong MLA rotary layout")
       # Granite multipliers and YaRN can differ from the default inverse root width.
       if not group.original_layer_indices or any(
         not 0 <= i < len(layers)
@@ -4094,7 +4125,7 @@ def _check_sdpa_sources(
         raise ValueError(f"representative {idx}: wrong SDPA arguments")
       window = None
       if cfg.model_type == "deepseek_v32":
-        _check_indexer(graph, cfg, idx, root, local, shapes, origins, op, paths.nodes)
+        _check_indexer(graph, cfg, idx, root, local, shapes, origins, op, paths)
         if (op.id, 3) not in paths.links:
           raise ValueError(f"representative {idx}: missing indexer mask edge")
       else:

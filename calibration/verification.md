@@ -17047,3 +17047,17 @@ Numerical checks exclude padded queries and stored padded slots,
 but check all key probabilities for each real query. Dropping the
 mask, enabling one expired key, crossing row positions and rotating
 the evicted value history each failed at its expected field.
+
+### T611 results
+
+All 34 cumulative tests passed on each build. Four DeepSeek-V3
+fixtures crossed direct and rank-20 query projections with both
+rotary layouts. Prefixes 1, 7 and 17 added 396 comparisons below
+1e-5. Check the 12-wide latent and eight-wide shared rotary key
+independently. Contract separate slices of the KV projection with
+the latents to derive 14-wide keys and 10-wide values. Compare these
+with expansion of the actual returned cache and check attention
+probabilities and logits on the live calls. Changing the rotary
+layout, shifting the query projection, reversing latent channels
+or swapping expanded value heads each failed at the intended field.
+These are eager CPU paths. No GPU latent kernel was evaluated.

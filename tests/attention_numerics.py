@@ -10,12 +10,25 @@ from transformers import AutoConfig, AutoModelForCausalLM
 
 
 def config(case: str):
-  options = {}
+  options: dict = {"num_key_value_heads": 2, "head_dim": 16}
   if case == "qwen3_window":
     case = "qwen3"
     options.update(
       use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
     )
+  elif case in ("mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs"):
+    options = {
+      "num_key_value_heads": 4,
+      "q_lora_rank": 20 if "rank" in case else None,
+      "kv_lora_rank": 12,
+      "qk_nope_head_dim": 6,
+      "qk_rope_head_dim": 8,
+      "v_head_dim": 10,
+      "rope_interleave": case.endswith("_pairs"),
+      "first_k_dense_replace": 2,
+      "num_mtp_layers": 0,
+    }
+    case = "deepseek_v3"
   elif case not in ("llama", "qwen3"):
     raise ValueError(f"Unsupported decoder fixture {case}")
   return AutoConfig.for_model(
@@ -25,8 +38,6 @@ def config(case: str):
     intermediate_size=96,
     num_hidden_layers=2,
     num_attention_heads=4,
-    num_key_value_heads=2,
-    head_dim=16,
     rope_parameters={"rope_type": "default", "rope_theta": 4096.0},
     **options,
   )
@@ -53,8 +64,8 @@ def layout(case: str, ids: Tensor):
   return mask, positions
 
 
-def rotate(x: Tensor, positions: Tensor, theta: float) -> Tensor:
-  real, imag = x.chunk(2, dim=-1)
+def rotate(x: Tensor, positions: Tensor, theta: float, pairs: bool = False) -> Tensor:
+  real, imag = (x[..., ::2], x[..., 1::2]) if pairs else x.chunk(2, dim=-1)
   powers = torch.arange(real.size(-1), dtype=torch.float64) / real.size(-1)
   angle = positions[:, None, :, None] / theta**powers
   z = torch.complex(real, imag) * torch.polar(torch.ones_like(angle), angle)
@@ -74,6 +85,30 @@ def grouped_qkv(attn, cfg, x: Tensor, positions: Tensor):
     rotate(k.transpose(1, 2), positions, theta),
     v.transpose(1, 2),
   )
+
+
+def latent_qkv(attn, cfg, x: Tensor, positions: Tensor):
+  heads = cfg.num_attention_heads
+  split = cfg.qk_nope_head_dim
+  theta = cfg.rope_parameters["rope_theta"]
+  if cfg.q_lora_rank is None:
+    query = project(attn.q_proj, x)
+  else:
+    compressed = rms(project(attn.q_a_proj, x), cfg.rms_norm_eps) * attn.q_a_layernorm.weight
+    query = project(attn.q_b_proj, compressed)
+  query = query.unflatten(-1, (heads, -1)).transpose(1, 2)
+  q_rot = rotate(query[..., split:], positions, theta, cfg.rope_interleave)
+  q = torch.cat((query[..., :split], q_rot), -1)
+
+  packed = project(attn.kv_a_proj_with_mqa, x)
+  latent = rms(packed[..., : cfg.kv_lora_rank], cfg.rms_norm_eps) * attn.kv_a_layernorm.weight
+  shared = rotate(packed[:, None, :, cfg.kv_lora_rank :], positions, theta, cfg.rope_interleave)
+  # Project the two blocks of each head independently of the framework's expand_kv.
+  weights = attn.kv_b_proj.weight.unflatten(0, (heads, split + cfg.v_head_dim))
+  k_static = torch.einsum("btr,hdr->bhtd", latent, weights[:, :split])
+  v = torch.einsum("btr,hdr->bhtd", latent, weights[:, split:])
+  k = torch.cat((k_static, shared.expand(-1, heads, -1, -1)), -1)
+  return q, k, v, latent[:, None], shared
 
 
 def attend(q: Tensor, k: Tensor, v: Tensor, allowed: Tensor):
@@ -101,14 +136,21 @@ def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -
   for i, layer in enumerate(model.model.layers):
     attn = layer.self_attn
     x = rms(hidden, cfg.rms_norm_eps) * layer.input_layernorm.weight
-    q, k, v = grouped_qkv(attn, cfg, x, positions)
     sliding = getattr(cfg, "layer_types", None) and cfg.layer_types[i] == "sliding_attention"
     allowed = causal & (age < cfg.sliding_window) if sliding else causal
-    output, probs = attend(q, k, v, allowed)
     # During decode the current token joins the retained window before eviction.
     keep = 1 - cfg.sliding_window if sliding else 0
-    expected[f"key_{i}"] = k[:, :, keep:]
-    expected[f"value_{i}"] = v[:, :, keep:]
+    if cfg.model_type == "deepseek_v3":
+      q, k, v, latent, shared = latent_qkv(attn, cfg, x, positions)
+      expected[f"kv_latent_{i}"] = latent
+      expected[f"k_rope_{i}"] = shared
+      expected[f"expanded_key_{i}"] = k
+      expected[f"expanded_value_{i}"] = v
+    else:
+      q, k, v = grouped_qkv(attn, cfg, x, positions)
+      expected[f"key_{i}"] = k[:, :, keep:]
+      expected[f"value_{i}"] = v[:, :, keep:]
+    output, probs = attend(q, k, v, allowed)
     expected[f"probabilities_{i}"] = probs[:, :, start:, max(0, start + keep) if sliding else 0 :]
     hidden = hidden + project(attn.o_proj, output)
     x = rms(hidden, cfg.rms_norm_eps) * layer.post_attention_layernorm.weight
@@ -153,8 +195,17 @@ def check_decoder(case: str, prefix: int) -> dict[str, float]:
       raise NumericalConflict(f"{stage}: wrong cache layer count")
     observed = {"logits": result.logits}
     for i, layer in enumerate(cache.layers):
-      observed[f"key_{i}"] = layer.keys
-      observed[f"value_{i}"] = layer.values
+      if model.config.model_type == "deepseek_v3":
+        observed[f"kv_latent_{i}"] = layer.keys
+        observed[f"k_rope_{i}"] = layer.values
+        if layer.keys is not None and layer.values is not None:
+          attn = model.model.layers[i].self_attn
+          k, v = attn.expand_kv(layer.keys, layer.values)
+          observed[f"expanded_key_{i}"] = k
+          observed[f"expanded_value_{i}"] = v
+      else:
+        observed[f"key_{i}"] = layer.keys
+        observed[f"value_{i}"] = layer.values
       if result.attentions is not None and i < len(result.attentions):
         observed[f"probabilities_{i}"] = result.attentions[i]
     for name, target in expected.items():

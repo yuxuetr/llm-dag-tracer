@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P263–P286](#p263--verify-split-half-rotation) — **23/24 tasks complete** (T514–T537).
+[P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
 See the [design and acceptance checks](calibration/verification.md#p263p286-rotary-and-generative-verification).
 
 [P236–P262](#p236--verify-sdpa-scales) — **27/27 tasks complete** (T487–T513).
@@ -2786,9 +2786,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P286 — Qualify rotary and generative verification
 
-**Progress** — **0/1 engine tasks complete** (T537). **P0**
+**Progress** — **1/1 engine tasks complete** (T537). **P0**
 
-- [ ] **T537** *(TODO)* T536. Compare both offline suites, reports, mutations and Python and Rust compatibility against T513.
+- [x] **T537** *(DONE)* T536. Compare both offline suites, reports, mutations and Python and Rust compatibility against T513. — Both builds passed 2,165 tests. Reproduced 101 reports and 69/75 strict passes. All 19 reviewed warnings matched T513. [T537](calibration/verification.md#t537-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2274,13 +2274,26 @@ class _Paths:
       raise ValueError(site)
     return source
 
-  def recurrent_norm(self, site: str, width: int, eps: float, cfg) -> None:
-    """Check the order of gating, scale and casts on non-standard RMSNorm paths."""
+  def norm_result(self, site: str) -> OpNode:
     local = [
       n
       for n in self.nodes.values()
       if n.namespace.replace("/", ".") == site and n.id in self.logits_path
     ]
+
+    # Locked and source exports use type_as and explicit dtype casts respectively.
+    return self.unique(
+      n
+      for n in local
+      if n.op in ("aten.type_as.default", "aten.to.dtype")
+      and (src := self.links.get((n.id, 0))) is not None
+      and src.op == "aten.mul.Tensor"
+      and src.namespace == n.namespace
+      and all(n not in self.parents(other) for other in local)
+    )
+
+  def recurrent_norm(self, site: str, width: int, eps: float, cfg) -> None:
+    """Check the order of gating, scale and casts on non-standard RMSNorm paths."""
 
     def product(node):
       if node.op != "aten.mul.Tensor" or node.attrs or len(node.inputs) != 2:
@@ -2324,16 +2337,7 @@ class _Paths:
         raise ValueError(site)
       return
 
-    # Locked and source exports use type_as and explicit dtype casts respectively.
-    result = self.unique(
-      n
-      for n in local
-      if n.op in ("aten.type_as.default", "aten.to.dtype")
-      and (src := self.links.get((n.id, 0))) is not None
-      and src.op == "aten.mul.Tensor"
-      and src.namespace == n.namespace
-      and all(n not in self.parents(other) for other in local)
-    )
+    result = self.norm_result(site)
     scaled = self.source(result)
     full = result.inputs[0].shape
     if not full or len(result.outputs) != 1 or result.outputs[0].shape != full:

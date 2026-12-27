@@ -177,6 +177,84 @@ def test_mla_normalization(family, rank, mode):
   assert verify.normalization_paths(model, graph) == expected
 
 
+@pytest.mark.parametrize(
+  "family,tied", [("granite", True), ("qwen3_moe", False), ("mamba", True), ("phi", False)]
+)
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_output_projection(family, tied, mode):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import verify
+
+  options = {"logits_scaling": 4.0} if family == "granite" else {}
+  if family == "qwen3_moe":
+    options.update(num_experts=4, num_experts_per_tok=2, moe_intermediate_size=16)
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    num_hidden_layers=2,
+    vocab_size=64,
+    tie_word_embeddings=tied,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  graph = extract_graph(cfg, seq_len=5, mode=mode, cache_len=7, enrich=False)
+  assert verify.output_projection(model, graph) is tied
+  output = next(n for n in graph.nodes if n.kind == "output" and n.label == "logits")
+  head = parent(graph, output)
+  if family in ("granite", "mamba"):
+    saved = head.attrs["arg_1"]
+    head.attrs["arg_1"] = "2.0" if family == "granite" else "float16"
+    with pytest.raises(ValueError, match=mode):
+      verify.output_projection(model, graph)
+    head.attrs["arg_1"] = saved
+    head = parent(graph, head)
+  embedding = next(n for n in graph.nodes if n.op == "nn.Embedding")
+  norm = parent(graph, head)
+  rewire(graph, head, 0, embedding)
+  with pytest.raises(ValueError, match="output projection"):
+    verify.output_projection(model, graph)
+  rewire(graph, head, 0, norm)
+  edge = next(e for e in graph.edges if e.dst_node == head.id)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match=mode):
+    verify.output_projection(model, graph)
+  graph.edges.append(edge)
+  weight = next(w for w in graph.weights if w.id == head.inputs[1].weight_id)
+  if tied:
+    saved_names = weight.tied_aliases
+    weight.tied_aliases = []
+    with pytest.raises(ValueError, match="output projection"):
+      verify.output_projection(model, graph)
+    weight.tied_aliases = saved_names
+  else:
+    head.inputs[1].weight_id = embedding.inputs[0].weight_id
+    with pytest.raises(ValueError, match="output projection"):
+      verify.output_projection(model, graph)
+    head.inputs[1].weight_id = weight.id
+  if family == "phi":
+    bias = head.inputs.pop()
+    with pytest.raises(ValueError, match="output projection"):
+      verify.output_projection(model, graph)
+    head.inputs.append(bias)
+  assert verify.output_projection(model, graph) is tied
+  model.get_output_embeddings().weight = (
+    torch.nn.Parameter(model.lm_head.weight.clone())
+    if tied
+    else model.get_input_embeddings().weight
+  )
+  with pytest.raises(ValueError, match="output projection"):
+    verify.output_projection(model, graph)
+
+
 def rewire(ir, node, port, source, output=0):
   edge = next(e for e in ir.edges if (e.dst_node, e.dst_port) == (node.id, port))
   assert node.inputs[port].shape == source.outputs[output].shape

@@ -26,6 +26,7 @@ from llm_dag_tracer.verify import (
   framework_layer_type,
   layer_structure,
   normalization_paths,
+  output_projection,
   recurrent_geometry,
   verify_sources,
 )
@@ -800,6 +801,11 @@ def batch(pins: list[dict], cache: Path, binary: Path, reports: Path) -> list[di
         if first is None:
           raise ValueError("unsupported normalization layout")
         row["normalization"] = first
+      row["stage"] = "output_projection"
+      tied, second_tied = (output_projection(model, graph) for graph in traces)
+      if tied != second_tied:
+        raise ValueError("inconsistent output projection sharing")
+      row["output_tied"] = tied
       # The full inventory already bound these counts to the official objects.
       breakdown = item["parameters"]["breakdown"]
       if breakdown["moe_routed"]:

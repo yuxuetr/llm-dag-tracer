@@ -15147,3 +15147,29 @@ the input to the checked final norm result, including post-scale
 casts. Test an equal-width bypass, missing edge, changed head,
 alias and scale. Recheck all 69 pairs independently of normalization
 mutations.
+
+### T565 results
+
+Both T559 builds passed all 138 original output projections. The 69
+releases comprise 28 sharing their input and output weights and 41
+using independent parameters. Replacing each live linear operation
+with absolute value rejected 138/138 changes per build. The strict
+batch records the observed sharing only after both modes match the
+official objects and the configured tying policy.
+
+Run `python -m pytest -q tests/test_semantics.py -k output_projection`.
+Each build passed eight new cases and all 43 cases combined with
+T564. Controls bypass the final norm, remove the head edge, change
+identity or alias evidence, remove Phi bias and alter scaling or
+dtype. Ruff and Pyright passed.
+
+### T566 acceptance plan
+
+Repeat the [T546 commands](#t546-acceptance-plan) with fresh roots
+on both T559 installations and compare all 101 native reports, the
+original failures, layer counts and cache controls against T559.
+Run T560 on original and fresh graphs. Require all 138 isolated
+final changes to fail, including the 62 prior misses. Count every
+internal epsilon change separately by group. Run the two affected
+Python test files in full and compare the retained T538 controls.
+A strict batch exit of 1 is expected only for the T559 blockers.

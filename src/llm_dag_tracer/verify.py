@@ -3646,6 +3646,21 @@ def _block_norm_widths(cfg, i: int) -> dict[str, int]:
   return widths
 
 
+def _final_norm_site(family: str) -> str:
+  return {
+    "rwkv": "rwkv.ln_out",
+    "falcon": "transformer.ln_f",
+    "nemotron_h": "model.norm_f",
+    "mamba": "backbone.norm_f",
+    "falcon_mamba": "backbone.norm_f",
+    "lfm2": "model.embedding_norm",
+    "lfm2_moe": "model.embedding_norm",
+    "phi": "model.final_layernorm",
+    "bamba": "model.final_layernorm",
+    "zamba": "model.final_layernorm",
+  }.get(family, "model.norm")
+
+
 def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
   """Check full decoder norms and the calls retained after layer_structure validation."""
   import torch
@@ -3653,18 +3668,18 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
   cfg, mode = model.config, graph.trace.mode
   family, hidden = cfg.model_type, cfg.hidden_size
   mla = family in ("deepseek_v2", "deepseek_v3", "deepseek_v32")
-  stack, final = "model.layers", "model.norm"
+  stack, final = "model.layers", _final_norm_site(family)
   if family in ("mamba", "falcon_mamba"):
-    stack, final, eps = "backbone.layers", "backbone.norm_f", cfg.layer_norm_epsilon
+    stack, eps = "backbone.layers", cfg.layer_norm_epsilon
   elif family == "rwkv":
-    stack, final, eps = "rwkv.blocks", "rwkv.ln_out", cfg.layer_norm_epsilon
+    stack, eps = "rwkv.blocks", cfg.layer_norm_epsilon
   elif family == "nemotron_h":
-    final, eps = "model.norm_f", cfg.layer_norm_epsilon
+    eps = cfg.layer_norm_epsilon
   elif family in ("lfm2", "lfm2_moe"):
-    final, eps = "model.embedding_norm", cfg.norm_eps
-  elif family in ("bamba", "zamba"):
-    final, eps = "model.final_layernorm", cfg.rms_norm_eps
+    eps = cfg.norm_eps
   elif mla or family in (
+    "bamba",
+    "zamba",
     "qwen2_moe",
     "qwen3_moe",
     "qwen3_next",
@@ -3767,6 +3782,116 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
     except (ValueError, KeyError) as exc:
       raise ValueError(f"{mode} invalid normalization at {site}") from exc
   return {"modules": len(sites), "calls": len(calls)}
+
+
+def output_projection(model, graph: GraphIR) -> bool:
+  """Verify the live norm-to-logits path and return whether the embedding is shared."""
+  import torch
+
+  cfg, mode = model.config, graph.trace.mode
+  family, dtype = cfg.model_type, graph.model.dtype
+  shape = [graph.trace.batch_size, graph.trace.seq_len]
+  size = [cfg.vocab_size, cfg.hidden_size]
+  table, linear = model.get_input_embeddings(), model.get_output_embeddings()
+  name = "head" if family == "rwkv" else "lm_head"
+  error = f"{mode} wrong output projection"
+  if (
+    family != graph.model.model_type
+    or not isinstance(linear, torch.nn.Linear)
+    or linear is not getattr(model, name, None)
+    or not isinstance(table, torch.nn.Embedding)
+    or list(table.weight.shape) != size
+    or list(linear.weight.shape) != size
+    or (linear.bias is not None and list(linear.bias.shape) != size[:1])
+  ):
+    raise ValueError(error)
+  tied = table.weight is linear.weight
+  if tied != cfg.tie_word_embeddings:
+    raise ValueError(error + " sharing")
+  names = {
+    k: p
+    for k, p in model.named_parameters(remove_duplicate=False)
+    if p is table.weight or p is linear.weight or p is linear.bias
+  }
+  paths = _Paths(graph)
+
+  def parameter(node, port, expected):
+    tensor = node.inputs[port]
+    weight = paths.weights[tensor.weight_id or ""]
+    if (
+      tensor.role != "weight"
+      or tensor.dtype != dtype
+      or tensor.shape != list(expected.shape)
+      or tensor.source_node_id is not None
+      or tensor.source_output_index is not None
+      or weight.kind != "param"
+      or weight.dtype != dtype
+      or weight.shape != tensor.shape
+      or weight.fqn not in names
+      or names[weight.fqn] is not expected
+      or weight.tied_aliases
+      != sorted(k for k, p in names.items() if p is expected and k != weight.fqn)
+    ):
+      raise ValueError(error + " weight")
+
+  try:
+    output = paths.slot("output", "logits")
+    head = paths.source(output)
+    mamba = family in ("mamba", "falcon_mamba")
+    fp32 = mamba or family == "nemotron_h"
+    if fp32:
+      head = paths.unary(head, "to.dtype", "float32")
+    elif family in ("granite", "granitemoe", "granitemoehybrid"):
+      head = paths.unary(head, "div.Tensor", cfg.logits_scaling)
+    (logits,) = (t for t in graph.outputs if t.name == "logits")
+    if (
+      len(output.inputs) != 1
+      or len(output.outputs) != 1
+      or any(
+        t.shape != shape + size[:1] or t.dtype != ("float32" if fp32 else dtype)
+        for t in (logits, output.inputs[0], output.outputs[0])
+      )
+      or (head.op, head.attrs)
+      not in (("nn.Linear", {"aten_op": "aten.linear.default"}), ("aten.linear.default", {}))
+      or len(head.inputs) != 2 + int(linear.bias is not None)
+      or len(head.outputs) != 1
+      or head.outputs[0].shape != logits.shape
+      or head.outputs[0].dtype != dtype
+      or head.inputs[0].shape != shape + size[1:]
+      or head.inputs[0].dtype != dtype
+    ):
+      raise ValueError(error + " shape or dtype")
+    parameter(head, 1, linear.weight)
+    if linear.bias is not None:
+      parameter(head, 2, linear.bias)
+    embedding = paths.unique(
+      n
+      for n in graph.nodes
+      if n.id in paths.logits_path and n.op in ("nn.Embedding", "aten.embedding.default")
+    )
+    if not embedding.inputs:
+      raise ValueError(error + " embedding")
+    parameter(embedding, 0, table.weight)
+
+    norm = paths.source(head)
+    if mamba:
+      norm = paths.unary(norm, "to.dtype", dtype)
+    site = _final_norm_site(family)
+    if norm.namespace.replace("/", ".") != site:
+      raise ValueError(error + " normalization")
+    if family in ("olmo", "olmo2", "olmo3"):
+      norm = paths.unary(norm, "to.dtype", dtype)
+    if family == "olmo":
+      if norm.op != "aten.layer_norm.default":
+        raise ValueError(error)
+    elif family in ("qwen3_next", "nemotron_h"):
+      if norm is not paths.norm_result(site):
+        raise ValueError(error)
+    elif norm is not paths.by_weight[site + (".bias" if family == "nemotron" else ".weight")]:
+      raise ValueError(error)
+  except (KeyError, ValueError) as exc:
+    raise ValueError(f"{error} for {family} ({exc})") from exc
+  return tied
 
 
 def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:

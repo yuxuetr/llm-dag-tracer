@@ -14288,3 +14288,64 @@ a preceding complex device cast. Both still require the original
 data operand. Each installation passed 62 selected tests and all
 138 clean captures. Both builds rejected the last eight selector
 edits, reaching 232/232 sign rejections in the direct path replay.
+
+### T546 acceptance plan
+
+Qualify `791d607` on both [T537 installations](#t537-results).
+Replay T538 against the originals, then generate new captures under
+an empty root. In each environment run the following offline.
+The two cohort commands must each exit 1 with the expected original
+failures. Check exact revisions, stages, denominators and exclusions
+before accepting either batch.
+
+```sh
+export HF_HUB_OFFLINE=1 TRACER_AUDIT_GRAPHS="$ROOT/graphs"
+mkdir -p "$ROOT/e" "$ROOT/p73"
+HF_HUB_CACHE="$EXPANSION_CACHE" python tests/generative_cohort.py \
+  "$BIN" "$ROOT/p73/reports" --expansion > "$ROOT/p73/result.json"
+python tests/generative_cohort.py "$BIN" "$ROOT/e/reports" > "$ROOT/e/result.json"
+python tests/evidence_conformance.py "$BIN" "$ROOT/reports" > "$ROOT/conformance.json"
+python tests/attention_mutations.py "$BIN" "$ROOT" "$EXPANSION_CACHE"
+python -m pytest -q tests/test_semantics.py tests/test_generative_cohort.py
+python -m pytest -q tests/test_checkpoint_cohort.py \
+  tests/test_upstream.py::test_window_and_rotary_positions_at_adjacent_lengths
+```
+
+Compare all public and reference reports byte for byte with T537.
+Require both mutation commands on original and new captures to
+exit zero and report all 232 sign and 56 axis edits rejected. Check
+that an empty report directory aborts without a scorecard. Keep
+the group-axis and additional MLA controls outside the 288 total.
+
+### T546 results
+
+Qualified `791d607` with CPython 3.12.9, PyTorch 2.15.0,
+Transformers 5.26.0 and 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The following counts are per installation.
+
+| Check | Result |
+| --- | --- |
+| T538 layout and sign controls | 56/56 axes and 232/232 signs rejected on both original and fresh captures |
+| Unique releases edited | 56, with misses falling from 47 releases to zero |
+| Additional KV singleton-axis edits | 98 prefill and 98 decode rejected |
+| Additional public MLA controls | 48 stride, 24 subtraction and 16 complex conversion edits rejected |
+| Cache controls | 468 rejected |
+| Targeted pytest runs | 313 semantics and cohort cases plus 41 checkpoint and adjacent-length tests passed |
+| Native reports | 69 public and 32 reference reports identical byte for byte to T537 |
+
+The two strict commands returned 1 as expected. Both batch summaries
+were byte-identical to their own baselines. The [T537 blockers](#t537-results)
+and stages are unchanged, with 15/19 and 54/56 passes plus the
+separate gated exclusion. Both conformance summaries matched. Missing
+reports stopped the mutation replay without a scorecard. Ruff lint,
+format and both Pyright checks passed.
+
+The additional MLA controls change one live operator per copy on
+the original DeepSeek V2, V3 and V3.2 captures. Replace
+`view_as_real` with `abs`, change the real component subtraction
+to addition or set a stride-two coordinate slice to stride one.
+Require `mla_latent_rope` to reject the edit and accept the restored
+graph. The T538 and T546 results measure sensitivity to these specific
+controls. Full frequency coverage and the combined Python and Rust
+release checks remain separate tasks.

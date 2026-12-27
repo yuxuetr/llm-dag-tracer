@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P352–P357](#p352--verify-selective-scan-numerics) — **1/6 tasks complete** (T603–T608).
+[P352–P357](#p352--verify-selective-scan-numerics) — **2/6 tasks complete** (T603–T608).
 See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
 
 [P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
@@ -3203,9 +3203,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P353 — Verify Zamba head numerics
 
-**Progress** — **0/1 engine tasks complete** (T604). **P1**
+**Progress** — **1/1 engine tasks complete** (T604). **P1**
 
-- [ ] **T604** *(TODO)* T603. Reconstruct interleaved gates and per-head scans and test head isolation.
+- [x] **T604** *(DONE)* T603. Reconstruct interleaved gates and per-head scans and test head isolation. — Both builds rejected the decode head swap and passed 17 tests. [T604](calibration/verification.md#t604-results).
 
 ## P354 — Verify grouped scan numerics
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **17/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **18/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2897,9 +2897,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P304 — Verify diffusion guidance
 
-**Progress** — **0/1 engine tasks complete** (T555). **P1**
+**Progress** — **1/1 engine tasks complete** (T555). **P1**
 
-- [ ] **T555** *(TODO)* T554. Check conditional and unconditional branches and guidance through multiple scheduler updates and the decoder handoff.
+- [x] **T555** *(DONE)* T554. Check conditional and unconditional branches and guidance through multiple scheduler updates and the decoder handoff. — Both Wan pins passed three guided updates with six transformer calls, rejecting nine path edits. [T555](calibration/verification.md#t555-results).
 
 ## P305 — Verify multi-token prediction
 

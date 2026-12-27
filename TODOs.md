@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P358–P362](#p358--verify-grouped-attention-numerics) — **1/5 tasks complete** (T609–T613).
+[P358–P362](#p358--verify-grouped-attention-numerics) — **2/5 tasks complete** (T609–T613).
 See the [design and acceptance checks](calibration/verification.md#p358p362-attention-numerical-verification).
 
 [P352–P357](#p352--verify-selective-scan-numerics) — **6/6 tasks complete** (T603–T608).
@@ -3243,9 +3243,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P359 — Verify masked attention numerics
 
-**Progress** — **0/1 engine tasks complete** (T610). **P1**
+**Progress** — **1/1 engine tasks complete** (T610). **P1**
 
-- [ ] **T610** *(TODO)* T609. Check row-specific positions, padding, window eviction and mixed full and sliding layers across the window boundary.
+- [x] **T610** *(DONE)* T609. Check row-specific positions, padding, window eviction and mixed full and sliding layers across the window boundary. — Both builds passed 18 tests including four masked or sliding failure controls. [T610](calibration/verification.md#t610-results).
 
 ## P360 — Verify latent attention numerics
 

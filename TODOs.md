@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **12/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **13/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -3002,9 +3002,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P321 — Verify visual preprocessing
 
-**Progress** — **0/1 engine tasks complete** (T572). **P1**
+**Progress** — **1/1 engine tasks complete** (T572). **P1**
 
-- [ ] **T572** *(TODO)* T571. Follow raw image and video controls through processors and visual tokens into the language model.
+- [x] **T572** *(DONE)* T571. Follow raw image and video controls through processors and visual tokens into the language model. — Both builds matched all 296 CPU patch rows, 74 merged tokens and both parent calls. [T572](calibration/verification.md#t572-results).
 
 ## P322 — Verify streamed Omni generation
 

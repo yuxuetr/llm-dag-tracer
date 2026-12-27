@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P309–P336](#p309--replay-normalization-mutations) — **0/28 tasks complete** (T560–T587).
+[P309–P336](#p309--replay-normalization-mutations) — **1/28 tasks complete** (T560–T587).
 See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
 
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
@@ -2930,9 +2930,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P309 — Replay normalization mutations
 
-**Progress** — **0/1 engine tasks complete** (T560). **P0**
+**Progress** — **1/1 engine tasks complete** (T560). **P0**
 
-- [ ] **T560** *(TODO)* T559. Replay one final epsilon edit in each of 138 T559 graphs and identify missed changes by release and mode.
+- [x] **T560** *(DONE)* T559. Replay one final epsilon edit in each of 138 T559 graphs and identify missed changes by release and mode. — Both builds reproduced 62 misses across 31 pins and 76 dense rejections. [T560](calibration/verification.md#t560-results).
 
 ## P310 — Verify routed normalization
 

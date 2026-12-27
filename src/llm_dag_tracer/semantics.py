@@ -1110,6 +1110,61 @@ class _Paths:
       and log.inputs == self.by_weight[prefix + "A_log"].inputs
     )
 
+  def scan_unary(self, node, name, *args, index=0):
+    parent = self.unary(node, name, *args)
+    if node.inputs[0].source_output_index != index:
+      raise ValueError(node.id)
+    return parent
+
+  def scan_pair(self, node, name):
+    if any(t.source_output_index != 0 for t in node.inputs):
+      raise ValueError(node.id)
+    return self.binary(node, name)
+
+  def scan_inputs(
+    self, stack: OpNode, width: int, size: int, dtype: str
+  ) -> tuple[OpNode, OpNode, OpNode]:
+    src, one, pair = self.source, self.scan_unary, self.scan_pair
+    batch, length = self.trace.batch_size, self.trace.seq_len
+    if (
+      stack.op != "aten.stack.default"
+      or stack.attrs != {"arg_1": "-1"}
+      or len(stack.inputs) != length
+      or stack.outputs[0].shape != [batch, width, length]
+    ):
+      raise ValueError(stack.id)
+    # The recurrence carries FP32 state. A lower-precision cast belongs only to the read.
+    previous = scan_inputs = None
+    for j in range(length):
+      read = one(src(stack, j), "select.int", 2, 0)
+      cast, column = pair(read, "matmul.default")
+      update = one(cast, "to.dtype", dtype)
+      retained, added = pair(update, "add.Tensor")
+      decay, prior = pair(retained, "mul.Tensor")
+      factors = (
+        one(decay, "select.int", 2, j),
+        one(added, "select.int", 2, j),
+        one(one(column, "unsqueeze.default", -1), "select.int", 1, j),
+      )
+      if previous is None:
+        scan_inputs = factors
+        if (
+          prior.op != "aten.zeros.default"
+          or prior.inputs
+          or prior.attrs.get("arg_0") != str([batch, width, size])
+          or prior.attrs.get("dtype") != dtype
+        ):
+          raise ValueError(stack.id)
+      elif prior is not previous or factors != scan_inputs:
+        raise ValueError(stack.id)
+      if update.outputs[0].shape != [batch, width, size] or update.outputs[0].dtype != "float32":
+        raise ValueError(stack.id)
+      previous = cast if dtype == "float32" else update
+
+    if scan_inputs is None:
+      raise ValueError(stack.id)
+    return scan_inputs
+
   def selective_prefill(self, i: int, batch: int, length: int) -> bool | None:
     """Follow the explicit zero-state scan from its ordered reads to the mixer inputs."""
     prefix = f"backbone.layers.{i}.mixer."
@@ -1120,20 +1175,7 @@ class _Paths:
     stack = stacks[0]
     src = self.source
 
-    def one(node, name, *args, index=0):
-      if (
-        node.op != "aten." + name
-        or len(node.inputs) != 1
-        or node.inputs[0].source_output_index != index
-        or node.attrs != {f"arg_{j}": str(v) for j, v in enumerate(args, 1)}
-      ):
-        raise ValueError(node.id)
-      return src(node)
-
-    def pair(node, name):
-      if any(t.source_output_index != 0 for t in node.inputs):
-        raise ValueError(node.id)
-      return self.binary(node, name)
+    one, pair = self.scan_unary, self.scan_pair
 
     def transpose(node):
       return one(node, "transpose.int", 1, 2)
@@ -1147,14 +1189,7 @@ class _Paths:
         return None
       width, size = weight("A_log").inputs[0].shape
       dtype = project.outputs[0].dtype
-      if (
-        length < 1
-        or any(n.id in self.broken for n in local)
-        or stack.attrs != {"arg_1": "-1"}
-        or len(stack.inputs) != length
-        or stack.outputs[0].shape != [batch, width, length]
-        or out.id not in self.logits_path
-      ):
+      if length < 1 or any(n.id in self.broken for n in local) or out.id not in self.logits_path:
         return False
       start = (
         self.by_weight[f"backbone.layers.{i - 1}.mixer.out_proj.weight"]
@@ -1168,37 +1203,7 @@ class _Paths:
       if one(padding, "unsqueeze.default", 2) is not mask_input:
         return False
 
-      # The recurrence carries FP32 state. A lower-precision cast belongs only to the read.
-      previous = scan_inputs = None
-      for j in range(length):
-        read = one(src(stack, j), "select.int", 2, 0)
-        cast, column = pair(read, "matmul.default")
-        update = one(cast, "to.dtype", dtype)
-        retained, added = pair(update, "add.Tensor")
-        decay, prior = pair(retained, "mul.Tensor")
-        factors = (
-          one(decay, "select.int", 2, j),
-          one(added, "select.int", 2, j),
-          one(one(column, "unsqueeze.default", -1), "select.int", 1, j),
-        )
-        if previous is None:
-          scan_inputs = factors
-          if (
-            prior.op != "aten.zeros.default"
-            or prior.inputs
-            or prior.attrs.get("arg_0") != str([batch, width, size])
-            or prior.attrs.get("dtype") != dtype
-          ):
-            return False
-        elif prior is not previous or factors != scan_inputs:
-          return False
-        if update.outputs[0].shape != [batch, width, size] or update.outputs[0].dtype != "float32":
-          return False
-        previous = cast if dtype == "float32" else update
-
-      if scan_inputs is None:
-        return False
-      a, drive, c = scan_inputs
+      a, drive, c = self.scan_inputs(stack, width, size, dtype)
       coefficient, step = pair(one(a, "exp.default"), "mul.Tensor")
       rate = one(one(coefficient, "unsqueeze.default", 2), "unsqueeze.default", 0)
       dt = one(step, "unsqueeze.default", 3)
@@ -1960,13 +1965,11 @@ class _Paths:
       path = self.ancestors(branch, {norm.id})
       if any(self.source(p) is not norm for p in projections) or projections[0].id not in path:
         raise ValueError(op + "input")
-      if (
-        self.trace.mode == "prefill"
-        and kind not in ("full_attention", "mlp")
-        and not (lfm or zamba)
-      ):
+      if self.trace.mode == "prefill" and kind not in ("full_attention", "mlp") and not lfm:
         try:
-          if self.family == "qwen3_next":
+          if zamba:
+            self.zamba_prefill(op, branch, cfg.n_mamba_heads)
+          elif self.family == "qwen3_next":
             self.delta_prefill(op, path)
           else:
             self.grouped_prefill(op, path)
@@ -2252,6 +2255,53 @@ class _Paths:
     except (KeyError, IndexError):
       return None
 
+  def zamba_prefill(self, prefix: str, out: OpNode, heads: int) -> None:
+    """Validate each ordered scan before concatenating head outputs."""
+    src, one, pair = self.source, self.unary, self.binary
+    dtype = self.model.dtype
+    merged = one(one(src(out), "to.dtype", dtype), "transpose.int", 1, 2)
+    count, width, size = self.by_weight[prefix + "A_log"].inputs[0].shape
+    if (
+      merged.op != "aten.cat.default"
+      or merged.attrs != {"arg_1": "1"}
+      or len(merged.inputs) != heads
+      or count != heads
+    ):
+      raise ValueError(prefix + "heads")
+    for head in range(heads):
+      gated, gate = pair(src(merged, head), "mul.Tensor")
+      stack, skip = pair(gated, "add.Tensor")
+      signal, scale = pair(skip, "mul.Tensor")
+      d = one(
+        one(one(scale, "unsqueeze.default", 2), "unsqueeze.default", 0), "to.dtype", "float32"
+      )
+      a, drive, column = self.scan_inputs(stack, width, size, dtype)
+      coefficient, step = pair(one(a, "exp.default"), "mul.Tensor")
+      dt = one(step, "unsqueeze.default", 3)
+      times, bias = pair(one(dt, "softplus.default"), "add.Tensor")
+      selected = one(one(bias, "unsqueeze.default", 1), "to.dtype", dtype)
+      scaled, hidden = pair(drive, "mul.Tensor")
+      if (
+        one(selected, "select.int", 0, head) is not self.by_weight[prefix + "dt_proj_bias"]
+        or src(one(times, "select.int", 0, head)) is not self.by_weight[prefix + "dt_proj_weight"]
+        or one(src(scaled), "unsqueeze.default", 3) is not dt
+        or one(one(hidden, "to.dtype", "float32"), "unsqueeze.default", 3) is not signal
+        or d.inputs != self.by_weight[prefix + "D"].inputs
+      ):
+        raise ValueError(prefix + "step")
+      rate = one(one(coefficient, "unsqueeze.default", 2), "unsqueeze.default", 0)
+      b = one(one(src(scaled, 1), "to.dtype", "float32"), "unsqueeze.default", 1)
+      for view in (signal, d, rate, one(gate, "silu.default")):
+        if view.op != "aten.select.int" or view.attrs != {"arg_1": "0", "arg_2": str(head)}:
+          raise ValueError(prefix + "head")
+      for port, data in ((1, b), (2, column)):
+        view = one(one(data, "transpose.int", 1, 2), "transpose.int", 1, 2)
+        if (
+          one(view, "select.int", 0, head).op != "aten.split_with_sizes.default"
+          or view.inputs[0].source_output_index != port
+        ):
+          raise ValueError(prefix + "B/C")
+
   def zamba_state(self, i: int, hybrid: bool) -> bool | None:
     """Each Zamba head updates a slice of its own state, including at shared attention calls."""
     layer = f"model.layers.{i}." + ("mamba_decoder." if hybrid else "")
@@ -2306,7 +2356,7 @@ class _Paths:
         read = unique(reads)
         value = source(source(read))
         write = next((w for w in writes if source(w, 1) == value), None)
-        if write is None or value.op != "aten.to.dtype" or source(value).op != "aten.add.Tensor":
+        if write is None or value.op != "aten.to.dtype" or not self.unit_add(source(value)):
           return False
         previous = source(write)
         if (
@@ -2333,7 +2383,25 @@ class _Paths:
           self.nodes[j] for j in branch if self.nodes[j].op == "aten.softplus.default"
         )
         gated = source(source(readout))
-        if gated.op != "aten.mul.Tensor" or source(gated).op != "aten.add.Tensor":
+        if (
+          gated.op != "aten.mul.Tensor"
+          or not self.unit_add(source(gated))
+          or not self.unit_add(source(step_size))
+        ):
+          return False
+        result, skip = self.parents(source(gated))
+        signal = source(source(added, 1))
+        bias = self.unary(source(source(step_size), 1), "to.dtype", self.model.dtype)
+        scale = source(skip, 1)
+        if (
+          self.unary(result, "squeeze.dim", -1) is not read
+          or skip.op != "aten.mul.Tensor"
+          or source(skip) is not (signal if self.model.dtype == "float32" else source(signal))
+          or scale.op != "aten.select.int"
+          or scale.attrs != {"arg_1": "0", "arg_2": str(head)}
+          or scale.inputs != self.by_weight[prefix + "D"].inputs
+          or self.unary(bias, "select.int", 0, head) is not self.by_weight[prefix + "dt_proj_bias"]
+        ):
           return False
         gate = source(gated, 1)
         drive = source(added)
@@ -2360,7 +2428,7 @@ class _Paths:
         ):
           return False
       return True
-    except (KeyError, IndexError):
+    except (KeyError, IndexError, ValueError):
       return None
 
   def mla_rotation(self, attn: OpNode, split: OpNode, key: OpNode, plain: int) -> bool:

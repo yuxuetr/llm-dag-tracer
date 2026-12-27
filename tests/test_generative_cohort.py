@@ -2370,6 +2370,33 @@ def test_zamba_shared_attention_calls(mode):
   assert verify.attention_geometry(model, graph) == "mha"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_zamba_head_arithmetic(mode):
+  import torch
+  from test_semantics import parent, rewire
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = zamba_config()
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  graph = trace_model(cfg, seq_len=3, mode=mode, cache_len=5, enrich=False)
+  error = "recurrent arithmetic" if mode == "prefill" else "zamba_state"
+  for scope in ("model/layers.0/mamba", "model/layers.5/mamba_decoder/mamba"):
+    nodes = [n for n in graph.nodes if n.namespace == scope and n.op == "aten.add.Tensor"]
+    assert len(nodes) == (10 if mode == "prefill" else 6)
+    check_recurrent_arithmetic(model, graph, nodes, error)
+    first = nodes[len(nodes) // 2 - 1]
+    last = nodes[-1]
+    saved = parent(graph, last, 1)
+    rewire(graph, last, 1, parent(graph, first, 1))
+    with pytest.raises(ValueError, match=error):
+      verify.recurrent_geometry(model, graph)
+    rewire(graph, last, 1, saved)
+
+
 def test_zamba_state_paths():
   import torch
   from test_semantics import assert_renumbering_preserves_paths, parent, reject_rewire

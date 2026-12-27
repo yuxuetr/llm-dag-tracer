@@ -5403,6 +5403,15 @@ tests, including one-element transfers, all nine omissions and a changed
 tie flag on dense, MoE and alternating convolution/attention controls.
 Ruff and Pyright passed.
 
+### T599 results
+
+The first prefill bias edit passed on T598. Both builds now
+check the common scan on every head and reject all 16 prefill
+and 16 decode edits on Zamba-7B-v1. Both unit spellings pass.
+Unfolded six-layer controls replace the second head's D branch
+with the first in ordinary and hybrid layers. Each installation
+passed 33 Zamba and selective tests. Ruff and Pyright passed.
+
 ### T598 results
 
 Both builds accepted zero on the decode bias before the fix.

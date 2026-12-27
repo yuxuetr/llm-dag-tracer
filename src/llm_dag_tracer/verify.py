@@ -2825,6 +2825,7 @@ def _compare_inventory(
     "header_sha256": header_inventory_sha256(tensors),
     "issues": issues,
     "storage_bytes": sum(t.nbytes for t in tensors.values()),
+    "storage_bytes_by_role": None,
     "dtype_breakdown": [storage[k] for k in sorted(storage)],
     "unique_params": sum(tensor_numel(tensors[k].shape) for k in parameters - aliases.keys())
     if complete
@@ -2832,6 +2833,14 @@ def _compare_inventory(
     "buffer_bytes": sum(tensors[k].nbytes for k in buffers) if complete else None,
     "quant_aux_bytes": sum(tensors[k].nbytes for k in aux) if complete else None,
   }
+  if complete:
+    result["storage_bytes_by_role"] = {
+      "parameters": sum(tensors[k].nbytes for k in parameters - aliases.keys()),
+      "stored_aliases": sum(tensors[k].nbytes for k in aliases),
+      "buffers": result["buffer_bytes"],
+      "quant_aux": result["quant_aux_bytes"],
+      "mtp_parameters": 0,
+    }
   if dtype_mismatches:
     result["dtype_mismatches"] = [
       {"expected": requested, "stored": stored, **counts}
@@ -7232,7 +7241,6 @@ def verify_sources(
         ):
           raise ValueError("incompatible DeepSeek FP8 ownership")
         checkpoint["mtp"] = storage["mtp"]
-        checkpoint["unique_params"] -= storage["mtp"]["elements"]
     if cfg.get("model_type") == "qwen3_next" and lock and not checkpoint["issues"]:
       spec = lock["header"]
       mtp = _qwen3_next_mtp(cfg, {k: v for k, v in spec["tensors"].items() if k.startswith("mtp.")})
@@ -7246,7 +7254,15 @@ def verify_sources(
         ):
           raise ValueError("incompatible Qwen3 Next MTP ownership")
         checkpoint["mtp"] = mtp
-        checkpoint["unique_params"] -= mtp["elements"]
+    if mtp := checkpoint.get("mtp"):
+      # The predictor span includes its own scales and buffers, already counted archive-wide.
+      size = mtp["storage_bytes"] - mtp.get("quant_aux_bytes", 0) - mtp.get("buffer_bytes", 0)
+      roles = checkpoint["storage_bytes_by_role"]
+      if not 0 < size <= roles["parameters"]:
+        raise ValueError("inconsistent MTP parameter storage")
+      roles["parameters"] -= size
+      roles["mtp_parameters"] = size
+      checkpoint["unique_params"] -= mtp["elements"]
     if "dtype_mismatches" in checkpoint:
       # A config default or a trace override cannot establish the on-disk dtype.
       scope, prefix = _config_scope(cfg, component)

@@ -13908,3 +13908,51 @@ All 13 heterogeneous explicit schedules rejected reordering. The
 remaining explicit schedule is homogeneous. Cache and rotary settings
 are separate controls outside the 1,659/1,666 score. The seven context
 limits remain unknown. No protocol changes were needed.
+
+### T534 design
+
+At `c714cd5`, the T513 paired reports include predictor buffers
+and scales in both `mtp.storage_bytes` and the corresponding whole
+archive totals. Summing these values double counts 2,810,080 bytes
+on DeepSeek V3 and R1 each and 2,813,376 on V3.2. Four releases also
+store a second copy of a tied parameter. An alias count alone cannot
+measure physical duplication.
+
+For complete tensor matches, expose an additive breakdown in the
+Python comparison. Count unique parameter bytes and stored alias
+bytes from individual spans. Separate verified predictor parameters,
+leaving all scales and buffers in their whole-archive buckets. Preserve
+the historical inclusive measurements and every inventory status.
+Report no partition for incomplete comparisons. Test stored and omitted
+aliases, FP8, a BF16 predictor and missing or conflicting tensor data.
+Reconcile both sets of 66 paired headers against T513 without changing
+the portable documents.
+
+### T534 results
+
+Both builds initially failed five cases. Each then passed 620
+verification, archive and shard tests, Ruff and Pyright. Replaying
+all [T513 pairs](#t513-results) with graphs gave identical results
+after removing only `storage_bytes_by_role`. All 65 complete tensor
+matches sum exactly to the observed storage and to the dtype totals.
+The three FP8 index conflicts are among these 65. SmolLM-135M remains
+a dtype mismatch with an unknown partition. Three unavailable archives
+stay outside the 66 paired comparisons.
+
+Of the 65, 27 have logical aliases and only four store extra copies.
+Qwen3 0.6B, Qwen3 1.7B, Granite 3.0 1B A400M and Falcon 40B store
+311,164,928, 622,329,856, 201,326,592 and 1,065,353,216 additional
+bytes respectively. Zamba's reused transformer contributes no extra
+stored copies.
+
+| Release | Decoder parameter bytes | Predictor parameter bytes | All buffer bytes | All scale bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3 Next | 159,348,782,592 | 3,300,942,848 | 0 | 0 |
+| DeepSeek V3 and R1, each | 672,987,199,488 | 15,421,417,472 | 60,416 | 166,161,984 |
+| DeepSeek V3.2 | 673,868,768,256 | 15,435,912,192 | 60,416 | 166,366,336 |
+
+`compare_header` classifies supplied aliases, buffers and scales.
+`verify_sources` further separates predictor parameter bytes when
+its architecture and storage checks establish the predictor. Both
+preserve physical storage totals. No additional execution or generated
+tokens are inferred from the headers.

@@ -2673,6 +2673,7 @@ def test_dtype_mismatches_group_only_comparable_names():
   assert result["issues"]["c"] == ["shape", "dtype"]
   assert result["matched"] == 1 and result["storage_bytes"] == 24
   assert result["unique_params"] is None
+  assert result["storage_bytes_by_role"] is None
 
 
 def test_storage_accounting():
@@ -2698,11 +2699,23 @@ def test_storage_accounting():
   assert result["storage_bytes"] == 36 and result["unique_params"] == 6
   assert "dtype_mismatches" not in result
   assert result["buffer_bytes"] == 8 and result["quant_aux_bytes"] == 4
+  assert result["storage_bytes_by_role"] == {
+    "parameters": 12,
+    "stored_aliases": 12,
+    "buffers": 8,
+    "quant_aux": 4,
+    "mtp_parameters": 0,
+  }
+  untied = verify.compare_header(json.dumps(raw).encode(), specs, buffers={"bias"})
+  assert untied["storage_bytes_by_role"] == dict(
+    result["storage_bytes_by_role"], parameters=24, stored_aliases=0
+  )
   raw["a.weight_scale_inv"]["data_offsets"][1] = 35
   assert check()["issues"] == {"a.weight_scale_inv": ["bytes"]}
   del raw["a.weight_scale_inv"]
   assert check()["unique_params"] is None
   assert check()["quant_aux_bytes"] is None
+  assert check()["storage_bytes_by_role"] is None
   with pytest.raises(ValueError, match="alias"):
     verify.compare_header(json.dumps(raw).encode(), specs, aliases={"lm_head": "bias"})
 
@@ -2789,6 +2802,16 @@ def test_deepseek_fp8_scope(pair, family):
   result = check(tensors)
   assert result["status"] == "matched_inventory" and result["unique_params"] == unique
   assert result["buffer_bytes"] == 32 and result["mtp"]["buffer_bytes"] == 16
+  sizes = result["storage_bytes_by_role"]
+  assert sum(sizes.values()) == result["storage_bytes"]
+  assert sizes["buffers"] == 32 and sizes["quant_aux"] == result["quant_aux_bytes"]
+  for predictor, role in ((True, "mtp_parameters"), (False, "parameters")):
+    assert sizes[role] == sum(
+      math.prod(shape) * {"F8_E4M3": 1, "BF16": 2, "F32": 4}[dtype]
+      for name, (shape, dtype) in tensors.items()
+      if name.startswith("model.layers.2.") == predictor
+      and not name.endswith(("correction_bias", "_inv"))
+    )
   native = {
     "all_shards_parsed": True,
     "quant_aux_tensor_count": sum(k.endswith("_scale_inv") for k in tensors),
@@ -2909,11 +2932,19 @@ def test_qwen3_next_mtp_scope(pair):
 
   base = {k: v for k, v in tensors.items() if k not in mtp}
   assert check(base)["status"] == "matched_inventory"
+  assert check(base)["storage_bytes_by_role"]["mtp_parameters"] == 0
   result = check(tensors)
   assert result["status"] == "matched_inventory"
   assert result["matched"] == len(tensors) and result["unique_params"] == unique
   assert result["mtp"] == {"tensors": len(mtp), "elements": extra, "storage_bytes": 2 * extra}
   assert result["storage_bytes"] == 2 * (unique + extra)
+  assert result["storage_bytes_by_role"] == {
+    "parameters": 2 * unique,
+    "stored_aliases": 0,
+    "buffers": 0,
+    "quant_aux": 0,
+    "mtp_parameters": 2 * extra,
+  }
   assert result["buffer_bytes"] == result["quant_aux_bytes"] == 0
   item["parameters"]["unique"] += extra
   assert check(tensors)["status"] == "conflict"

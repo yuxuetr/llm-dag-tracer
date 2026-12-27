@@ -577,6 +577,16 @@ have `archive_conflict`. Their full decoder shapes and counts agree with
 the headers. Their declared index byte totals exceed the sum of all
 tensor spans. The replay retains both numbers, checks the 116 stacked
 expert banks per model and reports predictor storage separately.
+With a complete tensor match, the Python verifier exposes
+[`checkpoint.storage_bytes_by_role`](calibration/verification.md#t534-results).
+Sum `parameters`, `stored_aliases`, `mtp_parameters`, `buffers` and
+`quant_aux` to recover the physical tensor bytes. Only an alias with
+its own stored span contributes bytes. Predictor buffers and scales
+belong to the last two groups. The existing `mtp.storage_bytes`
+already includes them. A missing or mismatched tensor leaves the
+partition unknown. An index size conflict stays visible even when all
+individual spans match.
+
 The [partial-block control](calibration/verification.md#partial-fp8-blocks)
 explains why the 576-row projection requires five rows of scales.
 The additional `dots-studio--dots.llm1.base.json` replay checks 23,424

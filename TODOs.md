@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **20/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **21/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2915,9 +2915,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P307 — Reassess unresolved releases
 
-**Progress** — **0/1 engine tasks complete** (T558). **P2**
+**Progress** — **1/1 engine tasks complete** (T558). **P2**
 
-- [ ] **T558** *(TODO)* T557. Recheck the six original blockers and archive discrepancies against new primary evidence, preserving unsupported states where necessary.
+- [x] **T558** *(DONE)* T557. Recheck the six original blockers and archive discrepancies against new primary evidence, preserving unsupported states where necessary. — All six configs and three index digests matched. The changed SVG shard has an identical header. [T558](calibration/verification.md#t558-results).
 
 ## P308 — Qualify generative verification
 

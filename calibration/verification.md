@@ -14977,3 +14977,46 @@ all 2,581 additional edits across KV axes (196), MLA (88), dense
 blocks (90), MoE arithmetic (672), missing MoE edges (1,134),
 hybrid residuals (86) and batch axes (315). These counts describe
 the tested edits only.
+
+## P309–P336 Generative normalization and verification depth
+
+At `6ead8e2`, changing only the epsilon in the last normalization
+of a T559 graph to 0.25 preserves every shape and the native report.
+Both installations reject 76 dense edits but miss 36 routed and 26
+other edits. An internal sample also escapes detection in Qwen3 MoE,
+DeepSeek V3 and Mamba. One graph with a correct epsilon elsewhere
+cannot establish the value on the live normalized path.
+
+1. **T560**. Reuse the pinned report and GraphIR replay checks from
+   T538. Rebuild official full meta models offline, verify clean pairs,
+   edit one scalar per mode, round-trip the graph and compare the Rust
+   export. Abort on missing or ambiguous candidates or changed cohorts.
+   Report the original 38 dense, 18 routed and 13 other pairs separately.
+2. **T561–T563**. Use the official stack, effective configuration and
+   folding map to locate normalization calls. Bind each representative
+   to all original layers it covers. Check routed decoders first, then
+   MLA low-rank and indexer paths and recurrent or hybrid layouts.
+   Preserve local epsilon differences and shared modules. Reject
+   missing sites, wrong width, wrong owner and disconnected operations.
+3. **T564–T566**. Follow validated graph edges through RMSNorm or
+   LayerNorm and the projection producing logits. Check reduction axis,
+   casts, offset and gated scales, shared head and output coefficients.
+   Require clean and restored pairs to pass, all 138 final mutations to
+   fail and separate counts for internal and missing-evidence controls.
+   Run both [offline builds](#t559-results) on new strict captures.
+4. **T567–T574**. Extend executed-path comparisons to expert activity,
+   long-context and recurrent state, prediction, raw visual input,
+   streaming audio and video diffusion. Compare the same inputs across
+   official and traced paths. Report measured and inferred work separately.
+5. **T575–T580**. Check each [unresolved release](#t558-results) against
+   pinned publisher code, configuration and papers. Use independent
+   inference engines as corroboration where applicable. Only a successful
+   original task qualifies for strict coverage.
+6. **T581–T587**. Reconcile conditional and opaque arithmetic, storage
+   discrepancies and context fields. Report verification depth by family,
+   preserve the additional T559 controls and repeat the [full
+   qualification](#t559-results) including compatibility and warnings.
+
+For each new gate, test a clean case, an isolated alteration and missing
+evidence. Keep graph checks separate from numerical claims. Retain the
+existing public protocols, offline policy and downstream boundary.

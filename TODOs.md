@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P309–P336](#p309--replay-normalization-mutations) — **0/28 tasks complete** (T560–T587).
+See the [design and acceptance checks](calibration/verification.md#p309p336-generative-normalization-and-verification-depth).
+
 [P287–P308](#p287--replay-attention-mutations) — **22/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
@@ -2924,6 +2927,174 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T559). **P0**
 
 - [x] **T559** *(DONE)* T558. Compare both offline suites, strict exports, new controls, warning attribution and Python, Rust and legacy readers against T537. — Each build passed 2,253 tests, matched 101 native documents and retained 19 reviewed warnings. [T559](calibration/verification.md#t559-results).
+
+## P309 — Replay normalization mutations
+
+**Progress** — **0/1 engine tasks complete** (T560). **P0**
+
+- [ ] **T560** *(TODO)* T559. Replay one final epsilon edit in each of 138 T559 graphs and identify missed changes by release and mode.
+
+## P310 — Verify routed normalization
+
+**Progress** — **0/1 engine tasks complete** (T561). **P0**
+
+- [ ] **T561** *(TODO)* T560. Bind Qwen MoE, Mixtral, Dots, Granite and OLMoE block, attention and final norms to official modules.
+
+## P311 — Verify MLA normalization
+
+**Progress** — **0/1 engine tasks complete** (T562). **P0**
+
+- [ ] **T562** *(TODO)* T561. Check DeepSeek query and compressed KV normalization against their actual low-rank inputs and projections.
+
+## P312 — Verify recurrent normalization
+
+**Progress** — **0/1 engine tasks complete** (T563). **P0**
+
+- [ ] **T563** *(TODO)* T562. Cover Mamba, RWKV, Zamba, LFM2, Bamba and mixed stacks, including repeated and gated sites.
+
+## P313 — Verify normalization arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T564). **P0**
+
+- [ ] **T564** *(TODO)* T563. Check the live reduction, epsilon, inverse root, dtype conversions, learned scale and gate order.
+
+## P314 — Verify output projections
+
+**Progress** — **0/1 engine tasks complete** (T565). **P0**
+
+- [ ] **T565** *(TODO)* T564. Connect the final norm to logits through the expected head, tied weights, casts and scaling.
+
+## P315 — Qualify normalization checks
+
+**Progress** — **0/1 engine tasks complete** (T566). **P0**
+
+- [ ] **T566** *(TODO)* T565. Reject 138/138 final edits and replay internal controls and clean public pairs on both installations.
+
+## P316 — Verify expert handoffs
+
+**Progress** — **0/1 engine tasks complete** (T567). **P1**
+
+- [ ] **T567** *(TODO)* T566. Bind expert inputs, activated projections, weighted combination, shared branches and residuals across complete routed paths.
+
+## P317 — Reconcile activated parameters
+
+**Progress** — **0/1 engine tasks complete** (T568). **P1**
+
+- [ ] **T568** *(TODO)* T567. Separate theoretical bounds from actual expert visits for single tokens and batches with repeated selections.
+
+## P318 — Verify LongRoPE transitions
+
+**Progress** — **0/1 engine tasks complete** (T569). **P1**
+
+- [ ] **T569** *(TODO)* T568. Compare threshold crossings, prefix reuse and cache rebuilds against the official long-context path.
+
+## P319 — Verify long generation state
+
+**Progress** — **0/1 engine tasks complete** (T570). **P1**
+
+- [ ] **T570** *(TODO)* T569. Compare chunk boundaries, sliding windows and recurrent state continuation on longer sequences.
+
+## P320 — Verify released predictor heads
+
+**Progress** — **0/1 engine tasks complete** (T571). **P1**
+
+- [ ] **T571** *(TODO)* T570. Distinguish stored, executable and accepted DeepSeek and Qwen multi-token prediction paths.
+
+## P321 — Verify visual preprocessing
+
+**Progress** — **0/1 engine tasks complete** (T572). **P1**
+
+- [ ] **T572** *(TODO)* T571. Follow raw image and video controls through processors and visual tokens into the language model.
+
+## P322 — Verify streamed Omni generation
+
+**Progress** — **0/1 engine tasks complete** (T573). **P1**
+
+- [ ] **T573** *(TODO)* T572. Check audio chunk boundaries, multimodal positions and Talker continuation against official execution.
+
+## P323 — Verify video diffusion continuity
+
+**Progress** — **0/1 engine tasks complete** (T574). **P1**
+
+- [ ] **T574** *(TODO)* T573. Bind multiple guided scheduler updates to the conditioning and decoded video sequence.
+
+## P324 — Compare DeepSeek V4.1 Flash execution
+
+**Progress** — **0/1 engine tasks complete** (T575). **P1**
+
+- [ ] **T575** *(TODO)* T574. Compare publisher inference operators with local graphs and record unresolved original task differences.
+
+## P325 — Resolve Phi MoE task evidence
+
+**Progress** — **0/1 engine tasks complete** (T576). **P1**
+
+- [ ] **T576** *(TODO)* T575. Reconcile the original Phi-3.5-MoE task class and test LongRoPE above 4,096 tokens.
+
+## P326 — Compare xLSTM state updates
+
+**Progress** — **0/1 engine tasks complete** (T577). **P1**
+
+- [ ] **T577** *(TODO)* T576. Check xLSTM-7b native kernel declarations and state transitions against reference execution.
+
+## P327 — Compare Apple OpenELM execution
+
+**Progress** — **0/1 engine tasks complete** (T578). **P1**
+
+- [ ] **T578** *(TODO)* T577. Independently check the OpenELM-270M local implementation against the Apple release.
+
+## P328 — Verify DeepSeek OCR parent
+
+**Progress** — **0/1 engine tasks complete** (T579). **P1**
+
+- [ ] **T579** *(TODO)* T578. Check the original processor, visual encoder and decoder handoff against the parent task.
+
+## P329 — Verify Unlimited SVG activity
+
+**Progress** — **0/1 engine tasks complete** (T580). **P1**
+
+- [ ] **T580** *(TODO)* T579. Separate visual branch and SVG decoding activity and account for parent parameter sharing.
+
+## P330 — Bound conditional arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T581). **P2**
+
+- [ ] **T581** *(TODO)* T580. Reconcile 327 Softplus and five conditional scatter sites across 179 paths.
+
+## P331 — Classify opaque operators
+
+**Progress** — **0/1 engine tasks complete** (T582). **P2**
+
+- [ ] **T582** *(TODO)* T581. Recheck topk, searchsorted, index_put_ and build-specific baddbmm without assigning unknown work to zero.
+
+## P332 — Reconcile checkpoint conflicts
+
+**Progress** — **0/1 engine tasks complete** (T583). **P2**
+
+- [ ] **T583** *(TODO)* T582. Audit the three DeepSeek FP8 size conflicts and SmolLM dtype declaration against storage evidence.
+
+## P333 — Resolve context evidence
+
+**Progress** — **0/1 engine tasks complete** (T584). **P2**
+
+- [ ] **T584** *(TODO)* T583. Check seven unknown context fields against independent BLOOM, Mamba and Falcon-Mamba evidence.
+
+## P334 — Report verification by architecture
+
+**Progress** — **0/1 engine tasks complete** (T585). **P2**
+
+- [ ] **T585** *(TODO)* T584. Break down formula, edge, parameter, cache and execution observations by family and denominator.
+
+## P335 — Preserve additional regression controls
+
+**Progress** — **0/1 engine tasks complete** (T586). **P2**
+
+- [ ] **T586** *(TODO)* T585. Turn the 2,581 extra T559 mutation probes into reproducible offline controls.
+
+## P336 — Qualify generative verification depth
+
+**Progress** — **0/1 engine tasks complete** (T587). **P0**
+
+- [ ] **T587** *(TODO)* T586. Compare Python, Rust, WASM, protocol readers and both Transformers installations against T559.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

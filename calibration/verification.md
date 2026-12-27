@@ -15288,8 +15288,38 @@ Phi3's generation helper can instead drop the cache and submit the
 full prefix when switching from short to long factors. In both
 builds a small Phi3 with limit eight submitted nine tokens at that
 boundary. Changing only the live model's generation limit to ten
-submitted one token with history while the attention check still
-passed. Require agreement with the rotary selector, verify the
+submitted one token with history. The first experiment reused a
+configuration that the framework standardized in place. Test the
+attention check independently with a fresh configuration.
+Require agreement with the rotary selector, verify the
 official rebuild and the following one-token continuation, and
 keep direct decode distinct from generation. Use a seeded CPU model
 and compare every returned layer state against full-prefix replay.
+
+### T569 results
+
+With independent models, a live generation limit of ten, a rotary
+limit of eight and an explicit attention factor of 1.25, the old
+gate accepted prefill and decode at lengths seven and eight. At
+nine it instead reported inverse frequency drift. The CPU rotary
+constructor can rewrite the nested limit from the top-level value.
+The check now rejects a missing, noninteger or mismatched generation
+limit before constructing that reference, preserving the selector.
+
+On both builds, a seeded FP32 two-layer Phi3 CPU control used two
+rows and a short limit of eight. Starting with seven tokens, the
+official generation helper submitted one, nine and one tokens at
+lengths eight, nine and ten. At nine it discarded the old cache
+and the earlier keys changed. The retained and rebuilt states and
+logits matched independent full forwards at each length. The
+explicit wrapper matched the corresponding decode or prefill.
+Changing the generation limit to ten independently suppressed
+the rebuild at nine. Direct cached forward retains the limitation
+in [T519](#t519-results).
+
+Run `python -m pytest -q tests/test_semantics.py tests/test_upstream.py tests/test_phimoe.py -k 'longrope or chunked_prefill_and_retained_decode or window_and_rotary_positions_at_adjacent_lengths or phi3 or rotary_grid'`.
+Each build passed 65 tests, including inferred and explicit scaling.
+The six original Phi3-family modes from T566 passed. Both altered
+Phi-4-mini limits failed and restored graphs passed. The public
+captures remain below the transition. Ruff and Pyright passed.
+This check does not resolve the original Phi-3.5-MoE task class.

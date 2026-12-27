@@ -2387,6 +2387,88 @@ def test_chunked_prefill_and_retained_decode(kind):
       torch.testing.assert_close(accumulated, reference.logits)
 
 
+@torch.no_grad()
+def test_phi3_longrope_generation_rebuild():
+  from copy import deepcopy
+
+  from llm_dag_tracer.meta_loader import DecodeWrapper, PrefillWrapper, _build_decode_cache_plan
+
+  cfg = tf.Phi3Config(
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    vocab_size=64,
+    pad_token_id=0,
+    eos_token_id=2,
+    max_position_embeddings=16,
+    original_max_position_embeddings=8,
+    rope_parameters={
+      "rope_type": "longrope",
+      "partial_rotary_factor": 0.5,
+      "original_max_position_embeddings": 8,
+      "factor": 2.0,
+      "short_factor": [1.0, 1.25],
+      "long_factor": [2.0, 3.0],
+    },
+  )
+  with torch.random.fork_rng(devices=[]):
+    torch.manual_seed(569)
+    model = tf.AutoModelForCausalLM.from_config(cfg, attn_implementation="sdpa").eval()
+    ids = torch.randint(1, 64, (2, 10))
+  replay, full = deepcopy(model), deepcopy(model)
+
+  def states(cache):
+    return [x.clone() for layer in cache.layers for x in (layer.keys, layer.values)]
+
+  cache = model(ids[:, :7], use_cache=True).cache
+  previous = states(cache)
+  for end in (8, 9, 10):
+    prefix = ids[:, :end]
+    mask = torch.ones_like(prefix)
+    if end == 9:
+      # A different generation limit suppresses the rebuild without changing the input IDs.
+      model.config.original_max_position_embeddings = 10
+      stale = model.prepare_inputs_for_generation(
+        prefix,
+        cache=cache,
+        attention_mask=mask,
+        next_sequence_length=1,
+      )
+      assert stale["cache"] is cache
+      torch.testing.assert_close(stale["input_ids"], prefix[:, -1:])
+      model.config.original_max_position_embeddings = 8
+    prepared = model.prepare_inputs_for_generation(
+      prefix,
+      cache=cache,
+      attention_mask=mask,
+      next_sequence_length=1,
+    )
+    rebuild = end == 9
+    submitted = prefix if rebuild else prefix[:, -1:]
+    assert prepared.get("cache") is (None if rebuild else cache)
+    torch.testing.assert_close(prepared["input_ids"], submitted)
+    reference = full(prefix, use_cache=True)
+    native = model(**prepared)
+    cache = native.cache
+    expected = reference.logits[:, -submitted.shape[1] :]
+    torch.testing.assert_close(native.logits, expected)
+    current = states(cache)
+    torch.testing.assert_close(current, states(reference.cache))
+    if rebuild:
+      # Re-rotating the prefix changes keys even though token IDs have not changed.
+      assert not torch.allclose(current[0][:, :, :-1], previous[0])
+      torch.testing.assert_close(PrefillWrapper(replay)(prefix, mask), expected)
+    else:
+      slots, _, _, _ = _build_decode_cache_plan(replay, cfg, 2, 2, end - 1, torch.float32)
+      step = DecodeWrapper(replay, cfg, slots, end - 1)
+      logits, *updated = step(submitted, mask, torch.full_like(submitted, end - 1), *previous)
+      torch.testing.assert_close(logits, expected)
+      torch.testing.assert_close(updated, current)
+    previous = current
+
+
 @pytest.mark.parametrize("kv,geometry", [(6, "mha"), (2, "gqa"), (1, "mqa")])
 @torch.no_grad()
 def test_asymmetric_padded_batch_and_decode(kv, geometry):

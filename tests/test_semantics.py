@@ -902,7 +902,8 @@ def test_long_context_rotary_paths(kind, total, mode, monkeypatch):
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("total", [7, 8, 9])
 @pytest.mark.filterwarnings("error:The tensor attribute .*long_inv_freq was assigned during export")
-def test_partial_longrope_frequency_switch(total, mode, monkeypatch):
+@pytest.mark.parametrize("scale", [None, 1.25])
+def test_partial_longrope_frequency_switch(total, mode, monkeypatch, scale):
   import torch
   from transformers import AutoModelForCausalLM, Phi3Config
 
@@ -924,6 +925,7 @@ def test_partial_longrope_frequency_switch(total, mode, monkeypatch):
       "partial_rotary_factor": 0.5,
       "original_max_position_embeddings": 8,
       "factor": 2.0,
+      **({} if scale is None else {"attention_factor": scale}),
       "short_factor": [1.0, 1.25],
       "long_factor": [2.0, 3.0],
     },
@@ -933,6 +935,13 @@ def test_partial_longrope_frequency_switch(total, mode, monkeypatch):
   graph = trace_model(cfg, mode=mode, seq_len=total, cache_len=total - 1, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
   assert any("cached keys" in w for w in graph.trace.warnings) == (mode == "decode" and total > 8)
+  for bad in (10, None, 8.0):
+    # Inject inconsistent live state without triggering the configuration setter.
+    vars(model.config)["original_max_position_embeddings"] = bad
+    with pytest.raises(ValueError, match="LongRoPE generation limit"):
+      verify.attention_geometry(model, graph)
+    assert model.config.rope_parameters["original_max_position_embeddings"] == 8
+  model.config.original_max_position_embeddings = 8
   selector = next(
     n for n in graph.nodes if n.namespace == "model/rotary_emb" and n.op == "aten.gt.Scalar"
   )

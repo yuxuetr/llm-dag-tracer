@@ -3477,6 +3477,14 @@ def _check_rotary_reference(
 
   theta = number("rope_theta")
   limit = cfg.max_position_embeddings
+  if kind == "longrope" and cfg.model_type == "phi3":
+    # Generation reads the top-level limit. Constructing the CPU reference can
+    # overwrite the nested selector, so compare them before that construction.
+    generation_limit = getattr(cfg, "original_max_position_embeddings", None)
+    if type(generation_limit) is not int or generation_limit != params.get(
+      "original_max_position_embeddings"
+    ):
+      raise ValueError(f"{error} LongRoPE generation limit")
   ratio, scale = rotary_factors(params, limit)
   scaling = {k: v for k, v in params.items() if v is not None}
   if not layer_type and kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P352–P357](#p352--verify-selective-scan-numerics) — **3/6 tasks complete** (T603–T608).
+[P352–P357](#p352--verify-selective-scan-numerics) — **4/6 tasks complete** (T603–T608).
 See the [design and acceptance checks](calibration/verification.md#p352p357-recurrent-numerical-verification).
 
 [P344–P351](#p344--replay-recurrent-mutations) — **8/8 tasks complete** (T595–T602).
@@ -3215,9 +3215,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P355 — Verify DeltaNet numerics
 
-**Progress** — **0/1 engine tasks complete** (T606). **P1**
+**Progress** — **1/1 engine tasks complete** (T606). **P1**
 
-- [ ] **T606** *(TODO)* T605. Recompute Qwen3-Next grouped value updates across the 64-token boundary and challenge a missing correction.
+- [x] **T606** *(DONE)* T605. Recompute Qwen3-Next grouped value updates across the 64-token boundary and challenge a missing correction. — Both builds passed 41 tests and detected a cancelled correction. [T606](calibration/verification.md#t606-results).
 
 ## P356 — Verify RWKV numerics
 

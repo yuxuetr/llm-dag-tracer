@@ -14049,3 +14049,67 @@ were nine in audio, six in calibration, two in Diffusers and one
 in the meta loader. The normalization warning came from the same
 Diffusers test. A wrong reporting file, changed path, additional
 copy or new generator warning failed. No warning was suppressed.
+
+### T537 acceptance plan
+
+Qualify `88bff2d` on the two T513 installations. Run the combined
+offline suites, check test counts and compare warning causes with
+T536. Rebuild the native CLIs. Run the locked Rust CLI, standalone
+evidence and reader tests, format, Clippy, wasm32, Ruff and Pyright.
+Re-export all reference and public reports to new directories.
+Compare identities, stage counts, bytes and readers with T513.
+Replay the field and cache controls, paired layouts, conditional work
+and expert bounds with the new captures. Preserve original failures
+and investigate changes without changing the evidence thresholds.
+
+### T537 results
+
+Replayed `88bff2d` on CPython 3.12.9, PyTorch 2.15.0, locked
+Transformers 5.26.0 and the local 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Results below are per
+installation except for the standalone Rust checks.
+
+| Offline comparison | Result against [T513](#t513-results) |
+| --- | --- |
+| Combined Python suite | 2,165 passed, including 77 optional cases |
+| Warning review | 19 default warnings on eight tests, zero optional warnings |
+| Native exports | All 32 reference and 69 public documents identical byte for byte |
+| Dense decoder checks | 32 public releases, up from 19 |
+| Cache controls | All 468 changes rejected |
+| [Field checks](#t533-results) | Identical scorecards and all 100 additional controls rejected |
+| [Archive pairs](#t534-results) | 62 matches, three index conflicts and one dtype mismatch |
+| [Operator census](#t535-results) | 108 prefill and 71 decode paths, 862 existing and 270 new edits rejected |
+| Rust CLI including PyO3 | 93 tests passed |
+| Standalone Rust evidence and reader | 27 and two tests passed |
+
+Ran `python tests/check_warnings.py --with-generation -q -rs` on
+both installations. The locked run took 666.65 seconds and the source
+run 649.13 seconds. The [reviewed warnings](#t536-results) matched the
+T513 default suite by test, category and message after sorting tensor
+names. The 12 optional UniPC warnings did not recur. Ruff lint and
+format, Pyright, Rust format, wasm32 and Clippy passed. Clippy denied
+warnings on all targets for default, CLI and no default features.
+
+The two batch summaries changed only by adding `dense_paths` to
+13 entries across Mistral, Granite, OLMo, OLMo2, OLMo3, Phi and
+StarCoder2. All revisions, identities, exclusions and failure stages
+were unchanged. The two strict commands each exited 1, with 15/19
+and 54/56 public releases passing. Llama-3.1-8B-Instruct is a
+separate gated exclusion. The original six remain unresolved.
+
+| Release | Last observed blocker |
+| --- | --- |
+| [DeepSeek-V4.1-Flash](#t527-results) | No built-in mapping for the declared parent |
+| [Phi-3.5-MoE-instruct](#t528-results) | Original class rejected in replay. Built-in control diverges after 4,096 |
+| [OpenELM-270M](#t529-results) | Original mapping needs custom code |
+| [xLSTM-7b](#t530-results) | Official config rejects the requested kernels. Triton unavailable |
+| [DeepSeek-OCR](#t531-results) and [Unlimited-SVG](#t532-results) | Mapping on 5.26.0, vision configuration on 5.28.0.dev0 |
+
+Each native reader validated the 32 references. Python and Rust agreed
+on the legacy sample, selected reference profiles, negative controls
+and all 69 public decode profiles. The two [mutation scorecards](#t466-results)
+retain 1,219 matches and 440 verified inactive fields across 1,666
+positions. The seven [context limits](#t510-results) remain unknown.
+The paired storage breakdown and operator census exactly reproduced
+T534 and T535. No model weights, remote code or downstream adapters
+were used.

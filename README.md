@@ -989,8 +989,11 @@ prefill and decode checks and match the full official meta model's unique
 and active parameter counts, embedding sharing and expert projections.
 The [hybrid architecture checks](calibration/verification.md#p89-to-p92-hybrid-architecture-checks)
 also verify LFM2 projection widths, Nemotron-H block selection and layer
-order from compact declarations. The [last full qualification](calibration/verification.md#t513-results)
-keeps unsupported, failed and gated inputs visible.
+order from compact declarations. The [latest offline comparison](calibration/verification.md#t537-results)
+reproduced 69 of 75 public releases in both modes. For 32 of those 69
+models, it also checked the traced dense decoder paths against the
+full model on meta. The six unresolved releases and one separate
+access exclusion remain visible.
 
 With the [pinned generator configurations](tests/generation_components.py)
 in the local Hub cache, run

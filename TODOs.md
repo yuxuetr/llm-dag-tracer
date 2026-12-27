@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P287–P308](#p287--replay-attention-mutations) — **9/22 tasks complete** (T538–T559).
+[P287–P308](#p287--replay-attention-mutations) — **10/22 tasks complete** (T538–T559).
 See the [design and acceptance checks](calibration/verification.md#p287p308-generative-attention-and-execution-verification).
 
 [P263–P286](#p263--verify-split-half-rotation) — **24/24 tasks complete** (T514–T537).
@@ -2849,9 +2849,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P296 — Verify rotary frequency policies
 
-**Progress** — **0/1 engine tasks complete** (T547). **P1**
+**Progress** — **1/1 engine tasks complete** (T547). **P1**
 
-- [ ] **T547** *(TODO)* T546. Compare frequency formulas and long-context transitions with independent values for the added rotary paths.
+- [x] **T547** *(DONE)* T546. Compare frequency formulas and long-context transitions with independent values for the added rotary paths. — Both builds rejected 120/120 buffer edits. Phi-4-mini passed all six boundary traces and rejected all six wrong thresholds. [T547](calibration/verification.md#t547-results).
 
 ## P297 — Verify dense block arithmetic
 

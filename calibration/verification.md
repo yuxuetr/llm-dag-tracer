@@ -16620,3 +16620,35 @@ passed all 164 tests including that case on each installation. Final
 collection lists 2,421 distinct tests with all 2,387 T587 cases
 retained. No public weights were loaded. Structural verification
 does not establish numerical equivalence on trained weights.
+
+## P344–P351 Recurrent arithmetic and state verification
+
+At [T594](#t594-results), setting the coefficient of the second
+operand of one floating tensor addition or subtraction to zero
+escaped detection in 193 of 618 sampled locations per installation.
+These synthetic edits on 12 public pins preserved native evidence.
+An independent RWKV edit also replaced a previous numerator with
+the denominator of the same shape. Native summaries and shape
+checks alone cannot distinguish these changes.
+
+1. Repeat the bounded sample on the same authenticated offline
+   graph pairs. Keep the 193 recurrent examples, already detected
+   controls and the extra edge substitution separate. Require
+   original pairs to pass and changed native evidence to fail the
+   experiment. Do not expand the public denominator.
+2. Check the actual bias, update and readout branches of Mamba
+   and Falcon-Mamba, Mamba2 grouped blocks, Gated DeltaNet and
+   Zamba. Include prefill chunk operations and unfolded heads.
+   Require the expected sign and default or explicit unit alpha.
+   Exercise missing inputs and same-shape substitutions separately.
+3. On RWKV follow each output write back through the ratio, stable
+   exponentials and previous state. Distinguish the current-token
+   bonus from the decay used in the next state. Check decode cache
+   planes and the ordered zero-state scan independently. Do not
+   require a terminal write that logits-only prefill omits.
+4. Compare fresh public captures, reference reports and regression
+   tests on locked and source Transformers. Require all edits to
+   fail in the intended checks, unchanged strict outcomes and
+   clean unit-coefficient controls. No protocol, dependency or
+   downstream edits. This verifies the sampled graph structure.
+   Numerical equivalence on trained weights remains unknown.

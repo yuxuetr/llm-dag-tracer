@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P344–P351](#p344--replay-recurrent-mutations) — **0/8 tasks complete** (T595–T602).
+See the [design and acceptance checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification).
+
 [P337–P343](#p337--replay-residual-mutations) — **7/7 tasks complete** (T588–T594).
 See the [design and acceptance checks](calibration/verification.md#p337p343-generative-residual-and-embedding-verification).
 
@@ -3140,6 +3143,54 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T594). **P0**
 
 - [x] **T594** *(DONE)* T593. Compare both installations with T587 and require every T588 edit to fail for the intended reason. — Both builds rejected all 113 edits and retained 69/75 strict passes. RWKV decode failed at batch sizes two and three. [T594](calibration/verification.md#t594-results).
+
+## P344 — Replay recurrent mutations
+
+**Progress** — **0/1 engine tasks complete** (T595). **P0**
+
+- [ ] **T595** *(TODO)* T594. Freeze the T594 coefficient sample and the separate RWKV operand substitution with clean controls.
+
+## P345 — Verify selective update arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T596). **P0**
+
+- [ ] **T596** *(TODO)* T595. Bind selective decode bias, state sum and D readout. Accept equivalent unit coefficients in both modes.
+
+## P346 — Verify grouped update arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T597). **P0**
+
+- [ ] **T597** *(TODO)* T596. Check grouped Mamba2 bias, chunk differences, state and readout arithmetic in both modes.
+
+## P347 — Verify DeltaNet corrections
+
+**Progress** — **0/1 engine tasks complete** (T598). **P0**
+
+- [ ] **T598** *(TODO)* T597. Check the live Gated DeltaNet bias, triangular corrections, memory subtraction and state additions.
+
+## P348 — Verify per-head scan arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T599). **P0**
+
+- [ ] **T599** *(TODO)* T598. Check Zamba updates for every head in both standalone and hybrid layers.
+
+## P349 — Verify RWKV prefill recurrence
+
+**Progress** — **0/1 engine tasks complete** (T600). **P0**
+
+- [ ] **T600** *(TODO)* T599. Follow the stable read and retained numerator, denominator and peak across the ordered tokens.
+
+## P350 — Verify RWKV decode recurrence
+
+**Progress** — **0/1 engine tasks complete** (T601). **P0**
+
+- [ ] **T601** *(TODO)* T600. Bind the one-token ratio and each updated state plane to the correct incoming plane and operand roles.
+
+## P351 — Qualify recurrent verification
+
+**Progress** — **0/1 engine tasks complete** (T602). **P0**
+
+- [ ] **T602** *(TODO)* T601. Recheck the offline edits and fresh public outcomes on both installations against T594.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

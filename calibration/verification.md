@@ -16885,3 +16885,13 @@ projection would hide a cross-head substitution. Prefix lengths
 1, 4 and 9 added 27 tensor comparisons below 1e-5 absolute error.
 Reversing only the two input projection heads during decode
 failed on the first recurrent state, with dimensions intact.
+
+### T605 results
+
+Both builds passed 35 cumulative tests. Bamba, Granite MoE
+Hybrid and Nemotron-H used eight heads, two groups and an
+eight-token chunk. Prefills of 7, 8, 9 and 17 tokens and two
+single-token updates added 108 tensor comparisons below 1e-5
+absolute error. Swapping the two B groups failed the retained
+state check in all three families. Swapping only the C groups
+preserved that state but failed the projected output in all three.

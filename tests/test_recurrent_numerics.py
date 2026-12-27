@@ -85,3 +85,34 @@ def test_zamba_decode_cannot_swap_head_projections(monkeypatch):
   monkeypatch.setattr(ZambaMambaMixer, "forward", other_head)
   with pytest.raises(ValueError, match=r"zamba.5.decode.1.state"):
     check_mixer("zamba", 5)
+
+
+@pytest.mark.parametrize("family", ["bamba", "granitemoehybrid", "nemotron_h"])
+@pytest.mark.parametrize("length", [7, 8, 9, 17])
+def test_grouped_scan(family, length):
+  from recurrent_numerics import check_mixer
+
+  errors = check_mixer(family, length)
+  assert len(errors) == 9 and max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize("family", ["bamba", "granitemoehybrid", "nemotron_h"])
+@pytest.mark.parametrize("role,field", [("write", "state"), ("read", "output")])
+def test_grouped_head_ownership(monkeypatch, family, role, field):
+  from importlib import import_module
+
+  from recurrent_numerics import check_mixer
+
+  impl = import_module(f"transformers.models.{family}.modeling_{family}")
+  scan = impl.mamba2_scan_forward
+
+  def exchange(m, x, b, c, *args, **kwargs):
+    if role == "write":
+      b = b.roll(m.ssm_state_size, -1)
+    else:
+      c = c.roll(m.ssm_state_size, -1)
+    return scan(m, x, b, c, *args, **kwargs)
+
+  monkeypatch.setattr(impl, "mamba2_scan_forward", exchange)
+  with pytest.raises(ValueError, match=f"{family}.9.prefill.{field}"):
+    check_mixer(family, 9)

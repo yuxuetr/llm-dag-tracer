@@ -9,7 +9,7 @@ from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
 
 
 def tiny_model(family: str):
-  options = {
+  options: dict = {
     "hidden_size": 64,
     "num_hidden_layers": 4,
     "intermediate_size": 128,
@@ -18,6 +18,28 @@ def tiny_model(family: str):
   }
   if family == "zamba":
     options.update(num_hidden_layers=6, attn_layer_period=3, attn_layer_offset=2, mamba_d_state=8)
+  elif family in ("bamba", "granitemoehybrid"):
+    options.update(mamba_n_heads=8, mamba_d_state=8, mamba_n_groups=2, mamba_chunk_size=8)
+    if family == "bamba":
+      options.update(attn_layer_indices=[1, 3])
+    else:
+      options.update(
+        layer_types=["linear_attention", "full_attention"] * 2,
+        shared_intermediate_size=64,
+        num_local_experts=0,
+        num_experts_per_tok=0,
+        position_embedding_type="nope",
+      )
+  elif family == "nemotron_h":
+    options.update(
+      hybrid_override_pattern="M-*-",
+      head_dim=16,
+      mamba_num_heads=8,
+      mamba_head_dim=16,
+      n_groups=2,
+      ssm_state_size=8,
+      chunk_size=8,
+    )
   elif family in ("mamba", "falcon_mamba"):
     options = {"hidden_size": 32, "num_hidden_layers": 2, "state_size": 8, "conv_kernel": 4}
   else:
@@ -93,6 +115,24 @@ def zamba(m, hidden: Tensor):
   return project(m.out_proj, gated), window, state
 
 
+def grouped(m, hidden: Tensor):
+  sizes = [m.intermediate_size, m.conv1d.in_channels, m.num_heads]
+  gate, raw, delta = project(m.in_proj, hidden).split(sizes, -1)
+  packed, window = causal_windows(m.conv1d, raw)
+  width = m.n_groups * m.ssm_state_size
+  x, b, c = packed.split([m.intermediate_size, width, width], -1)
+  x = x.unflatten(-1, (m.num_heads, m.head_dim))
+  # Each contiguous set of heads reads and writes with one pair of vectors.
+  owners = torch.arange(m.num_heads) // (m.num_heads // m.n_groups)
+  b = b.unflatten(-1, (m.n_groups, -1))[:, :, owners]
+  c = c.unflatten(-1, (m.n_groups, -1))[:, :, owners]
+  dt = F.softplus(delta + m.dt_bias).clamp(*m.time_step_limit).unsqueeze(-1)
+  reads, state = scan(x, dt, b, c, m.A_log.exp()[:, None, None], m.D[:, None])
+  gated = (reads.flatten(2) * F.silu(gate)).unflatten(-1, (m.n_groups, -1))
+  normalized = rms(gated, m.norm.variance_epsilon).flatten(2) * m.norm.weight
+  return project(m.out_proj, normalized), window, state
+
+
 @torch.no_grad()
 def check_mixer(family: str, length: int) -> dict[str, float]:
   """Compare one prefill and two cache updates to fresh full-history FP64 references."""
@@ -107,6 +147,11 @@ def check_mixer(family: str, length: int) -> dict[str, float]:
       mixer.x_proj_weight.uniform_(-0.2, 0.2)
       mixer.dt_proj_weight.uniform_(-0.3, 0.3)
       mixer.dt_proj_bias.uniform_(-2, 0)
+    elif family in ("bamba", "granitemoehybrid", "nemotron_h"):
+      layer = model.model.layers[0]
+      mixer = layer.mixer if family == "nemotron_h" else layer.mamba
+      reference = grouped
+      mixer.dt_bias.uniform_(-2, 0)
     else:
       mixer, reference = model.backbone.layers[0].mixer, selective
     # Exercise non-negligible writes even on a very narrow model.

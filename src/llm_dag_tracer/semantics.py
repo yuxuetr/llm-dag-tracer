@@ -1430,11 +1430,16 @@ class _Paths:
       read = unique(n for n in local if n.op == "aten.bmm.default")
       # B drives the update and C reads it back. Both repeat within each group.
       for branch, port in ((source(drive, 1), 1), (source(source(read, 1)), 2)):
-        expand = source(source(branch))
-        view = source(source(expand))
+        shape = [batch, heads, 1, size] if port == 1 else [batch, heads, size]
+        expand = self.unary(branch, "reshape.default", shape)
+        # B and C are strided slices across batches, even with one head per group.
+        if batch > 1 or heads != groups:
+          expand = self.unary(expand, "contiguous.default")
+        axes = [batch, groups, heads // groups, size]
+        grouped = self.unary(expand, "expand.default", axes)
+        view = self.unary(grouped, "reshape.default", [batch, groups, 1, size])
         if (
-          expand.op != "aten.expand.default"
-          or expand.outputs[0].shape != [batch, groups, heads // groups, size]
+          expand.outputs[0].shape != axes
           or view.outputs[0].shape != [batch, groups, size]
           or source(view) != split
           or view.inputs[0].source_output_index != port
@@ -1598,6 +1603,160 @@ class _Paths:
       )
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
       return None
+
+  def hybrid_ffn_input(self, layer: str, ff: OpNode) -> OpNode:
+    """Return the normalized input consumed by this live feed-forward branch."""
+    if self.family == "granitemoehybrid":
+      if ff.op == "aten.add.Tensor":
+        if not self.unit_add(ff):
+          raise ValueError(layer + "shared addition")
+        ff = self.source(ff, 1)
+      prefix = layer + "shared_mlp."
+      first, last = ("input_linear",), "output_linear"
+    else:
+      delta = self.family == "qwen3_next"
+      prefix = layer + ("mlp." if delta else "feed_forward.")
+      if ff.op == "aten.reshape.default":
+        gate = self.by_weight[prefix + "gate.weight"]
+        flat = self.source(gate)
+        if delta:
+          flat = self.unary(flat, "reshape.default", [-1, self.model.hidden_size])
+        norm = self.unary(flat, "view.default", [-1, self.model.hidden_size])
+        self.unary(ff, "reshape.default", norm.outputs[0].shape)
+        if ff.namespace.replace("/", ".") != prefix.rstrip(".") or gate.id not in self.ancestors(
+          ff, {norm.id}
+        ):
+          raise ValueError(layer + "expert output")
+        return norm
+      if self.family in ("lfm2", "lfm2_moe"):
+        first, last = ("w1", "w3"), "w2"
+      else:
+        first, last = ("gate_proj", "up_proj"), "down_proj"
+    projections = [self.by_weight[prefix + name + ".weight"] for name in first]
+    norm = self.source(projections[0])
+    branch = self.ancestors(ff, {norm.id})
+    if ff is not self.by_weight[prefix + last + ".weight"] or any(
+      self.source(p) is not norm or p.id not in branch for p in projections
+    ):
+      raise ValueError(prefix + "projections")
+    return norm
+
+  def hybrid_handoffs(self, cfg, mappings) -> None:
+    """Walk each traced residual backwards, independent of the order of the graph nodes."""
+    lfm = self.family in ("lfm2", "lfm2_moe")
+    granite = self.family == "granitemoehybrid"
+    nemotron = self.family == "nemotron_h"
+    zamba = self.family == "zamba"
+    table = self.tables["model.embeddings.weight" if nemotron else "model.embed_tokens.weight"]
+
+    def before_norm(node, site):
+      source = self.nodes[self.norm_input(node) or ""]
+      weight = self.by_weight[site + ".weight"]
+      if node.namespace.replace("/", ".") != site or weight.id not in self.ancestors(
+        node, {source.id}
+      ):
+        raise ValueError(site)
+      return source
+
+    def join(node, prefix, reverse=False):
+      if not self.unit_add(node) or node.namespace.replace("/", ".") != prefix.rstrip("."):
+        raise ValueError(prefix + "residual")
+      skip, branch = self.parents(node)
+      if reverse:
+        skip, branch = branch, skip
+      if granite:
+        branch = self.unary(branch, "mul.Tensor", cfg.residual_multiplier)
+      # An FP32 no-op cast can be reused by both the norm and the bypass.
+      if (
+        skip.op == "aten.to.dtype"
+        and skip.namespace.endswith("norm")
+        and skip.inputs[0].dtype == "float32"
+      ):
+        skip = self.unary(skip, "to.dtype", "float32")
+      return skip, branch
+
+    head = self.source(self.slot("output", "logits"))
+    if granite:
+      head = self.unary(head, "div.Tensor", cfg.logits_scaling)
+    if nemotron:
+      head = self.unary(head, "to.dtype", "float32")
+    if head is not self.by_weight["lm_head.weight"]:
+      raise ValueError("output projection")
+    if lfm:
+      final, ff_norm = "embedding_norm", "ffn_norm"
+    elif zamba or self.family == "bamba":
+      final, ff_norm = "final_layernorm", "pre_ff_layernorm"
+    else:
+      final, ff_norm = "norm_f" if nemotron else "norm", "post_attention_layernorm"
+    state = before_norm(self.source(head), "model." + final)
+    mask_input = self.slot("input", "attention_mask") if self.trace.seq_len > 1 else None
+    kinds = {m.traced_layer_idx: m.archetype.partition("|")[0] for m in mappings}
+    if not self.depth or len(kinds) != self.depth:
+      raise ValueError("representative count")
+    for i in reversed(range(self.depth)):
+      layer = f"model.layers.{i}."
+      kind = kinds[i]
+      if not zamba and not nemotron:
+        state, ff = join(state, layer)
+        norm = self.hybrid_ffn_input(layer, ff)
+        if before_norm(norm, layer + ff_norm) is not state:
+          raise ValueError(layer + "feed-forward input")
+
+      root = layer + "mamba_decoder." if kind == "hybrid" else layer
+      state, branch = join(state, root, reverse=lfm)
+      if kind == "full_attention":
+        op = root + attention_module(self.family) + "."
+        inputs, output = ("q_proj", "k_proj", "v_proj"), attention_output_name(self.family)
+      elif kind == "mlp" and nemotron:
+        op = root + "mixer."
+        inputs, output = ("up_proj",), "down_proj"
+      elif self.family == "qwen3_next":
+        op = root + "linear_attn."
+        inputs, output = ("in_proj_qkvz", "in_proj_ba"), "out_proj"
+      else:
+        op = root + ("conv." if lfm else "mixer." if nemotron else "mamba.")
+        inputs, output = ("in_proj",), "out_proj"
+      if branch is not self.by_weight[op + output + ".weight"]:
+        raise ValueError(op + "output")
+      projections = [self.by_weight[op + name + ".weight"] for name in inputs]
+      norm = self.source(projections[0])
+      # DeltaNet's second projection reaches the readout via an in-place state write.
+      path = self.ancestors(branch, {norm.id})
+      if any(self.source(p) is not norm for p in projections) or projections[0].id not in path:
+        raise ValueError(op + "input")
+      # The official masking helper bypasses every single-token call, including prefill.
+      if mask_input is not None and kind not in ("full_attention", "mlp"):
+        product = self.unary(norm, "to.dtype", self.model.dtype)
+        if product.op != "aten.mul.Tensor" or product.attrs:
+          raise ValueError(op + "padding")
+        norm, mask = self.parents(product)
+        tail = self.unary(mask, "unsqueeze.default", 2)
+        if self.unary(tail, "slice.Tensor", 1, -self.trace.seq_len, 2**63 - 1) is not mask_input:
+          raise ValueError(op + "mask")
+      incoming = before_norm(
+        norm, root + ("operator_norm" if lfm else "norm" if nemotron else "input_layernorm")
+      )
+      if kind == "hybrid":
+        # Zamba injects the shared branch before Mamba but skips it in the outer residual.
+        incoming, bridge = join(incoming, root)
+        attn = layer + "shared_transf.self_attn."
+        concat = self.nodes[
+          self.norm_input(self.source(self.by_weight[attn + "q_proj.weight"])) or ""
+        ]
+        if (
+          bridge is not self.by_weight[layer + "linear.weight"]
+          or self.parents(concat) != [state, table]
+          or self.by_weight[attn + "o_proj.weight"].id not in self.ancestors(bridge, {concat.id})
+        ):
+          raise ValueError(layer + "shared bridge")
+      if incoming is not state:
+        raise ValueError(root + "bypass")
+      if nemotron:
+        state = self.unary(state, "to.dtype", self.model.dtype)
+    if granite:
+      state = self.unary(state, "mul.Tensor", cfg.embedding_multiplier)
+    if state is not table:
+      raise ValueError("embedding")
 
   def short_conv(self, i: int) -> bool | None:
     """LFM2 convolves B * x, then gates only the current position with C."""

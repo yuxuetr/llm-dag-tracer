@@ -1556,6 +1556,87 @@ def test_separate_projection_ownership(family, options):
     verify.attention_geometry(model, graph)
 
 
+def check_hybrid_handoffs(model, graph):
+  from test_semantics import find, parent, rewire
+
+  from llm_dag_tracer import verify
+
+  def check():
+    return verify.recurrent_geometry(model, graph)
+
+  status = check()
+  assert (status is None) == (graph.trace.mode == "prefill")
+  if model.config.model_type in ("bamba", "lfm2"):
+    first = find(
+      graph,
+      "0.feed_forward."
+      + ("w1.weight" if model.config.model_type == "lfm2" else "gate_proj.weight"),
+    )
+    norm = parent(graph, first)
+    start = next(
+      n for n in graph.nodes if n.namespace == "model/layers.0" and n.op == "aten.add.Tensor"
+    )
+    rewire(graph, first, 0, start)
+    with pytest.raises(ValueError, match="hybrid handoff"):
+      check()
+    rewire(graph, first, 0, norm)
+  if graph.trace.mode == "decode" and model.config.model_type == "nemotron_h":
+    expansion = next(
+      n
+      for n in graph.nodes
+      if n.op == "aten.expand.default"
+      and len(n.outputs[0].shape) == 4
+      and n.namespace == "model/layers.0/mixer"
+    )
+    saved = expansion.attrs
+    expansion.attrs = {"arg_1": "[1, 1, 8, 128]"}
+    with pytest.raises(ValueError, match="grouped_state"):
+      check()
+    expansion.attrs = saved
+  joins = [
+    n
+    for n in graph.nodes
+    if n.op == "aten.add.Tensor"
+    and n.namespace.startswith("model/layers.")
+    and (n.namespace.count("/") == 1 or n.namespace.endswith("/mamba_decoder"))
+    and len(n.inputs) == 2
+  ]
+  assert len(joins) >= 2
+  for node in joins:
+    node.attrs["alpha"] = "0"
+    with pytest.raises(ValueError, match="hybrid handoff"):
+      check()
+    node.attrs.clear()
+  # Reuse a correctly shaped input to bypass an earlier block.
+  node = joins[-1]
+  embedding = next(n for n in graph.nodes if n.op == "nn.Embedding")
+  old = parent(graph, node)
+  assert old is not embedding
+  rewire(graph, node, 0, embedding)
+  with pytest.raises(ValueError, match="hybrid handoff"):
+    check()
+  rewire(graph, node, 0, old)
+  edge = next(e for e in graph.edges if e.dst_node == node.id and e.dst_port == 1)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match="hybrid handoff"):
+    check()
+  graph.edges.append(edge)
+  if graph.trace.mode == "prefill":
+    mask = next(
+      n
+      for n in graph.nodes
+      if n.op == "aten.unsqueeze.default"
+      and n.attrs == {"arg_1": "2"}
+      and n.namespace.endswith(("/mamba", "/mixer", "/conv", "/linear_attn"))
+      and parent(graph, n).op == "aten.slice.Tensor"
+    )
+    mask.attrs["arg_1"] = "1"
+    with pytest.raises(ValueError, match="hybrid handoff"):
+      check()
+    mask.attrs["arg_1"] = "2"
+  assert check() == status
+
+
 @pytest.mark.parametrize(
   "family,options,fold",
   [
@@ -1614,6 +1695,15 @@ def test_hybrid_attention_owners(family, options, fold):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, fold_layers=fold, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
+  check_hybrid_handoffs(model, graph)
+  check_hybrid_handoffs(model, trace_model(cfg, seq_len=5, fold_layers=fold, enrich=False))
+  if family == "nemotron_h":
+    for mode in ("prefill", "decode"):
+      single = trace_model(
+        cfg, mode=mode, seq_len=1, cache_len=2, batch_size=2, fold_layers=False, enrich=False
+      )
+      expected = "grouped_state" if mode == "decode" else None
+      assert verify.recurrent_geometry(model, single) == expected
   calls = sum(n.op == "aten.scaled_dot_product_attention.default" for n in graph.nodes)
   check_rotary_signs(model, graph, 0 if family == "nemotron_h" else calls)
   block = model.model.layers[3]
@@ -1704,6 +1794,10 @@ def test_delta_state_paths(fold):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", batch_size=2, fold_layers=fold, cache_len=5, enrich=False)
   key = "delta_state"
+  check_hybrid_handoffs(model, graph)
+  check_hybrid_handoffs(
+    model, trace_model(cfg, seq_len=5, batch_size=2, fold_layers=fold, enrich=False)
+  )
   assert verify.recurrent_geometry(model, graph) == key
   assert check_cache_step(model, graph)["layers"] == 4
   assert_renumbering_preserves_paths(graph)
@@ -1852,6 +1946,7 @@ def test_zamba_shared_attention_calls(mode):
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
   assert not graph.layer_folding.folded
   assert verify.attention_geometry(model, graph) == "mha"
+  check_hybrid_handoffs(model, graph)
   first, last = [model.model.layers[i].shared_transf.self_attn for i in (2, 5)]
   assert first.k_proj.weight is last.k_proj.weight
   last.k_proj.weight = torch.nn.Parameter(first.k_proj.weight.clone())

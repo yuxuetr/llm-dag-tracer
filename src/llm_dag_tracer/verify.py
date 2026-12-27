@@ -3343,6 +3343,12 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
   cfg = model.config
   family = cfg.model_type
   selective = family in ("mamba", "falcon_mamba")
+  if family in HYBRID_ATTENTION_TYPES:
+    _hybrid_attention_owners(model, graph)
+    try:
+      _Paths(graph).hybrid_handoffs(cfg, graph.layer_folding.mappings)
+    except (KeyError, IndexError, ValueError) as exc:
+      raise ValueError(f"{graph.trace.mode} hybrid handoff: {exc}") from exc
   if not selective and graph.trace.mode != "decode":
     return None
   if selective or family in ("zamba", "rwkv"):
@@ -3367,7 +3373,6 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
     )
   else:
     return None
-  _hybrid_attention_owners(model, graph)
   active_type, kernel = ("conv", "conv") if path == "short_conv" else ("linear_attention", "conv1d")
   slots = {n.label: n for n in graph.nodes if n.kind == "input"}
   batch = graph.trace.batch_size

@@ -14472,3 +14472,52 @@ each from `test_semantics.py` and `test_generative_cohort.py` with
 including tiny CPU expert calculations. Ruff and both Pyright
 runs passed. Public routing is a graph check with the pinned
 configuration, not an observation of real-weight expert IDs.
+
+### T550 design
+
+At `e95ac47` the attention, recurrent and configured routing checks
+on ten T546 hybrid pins reject only 16 of 86 zero-alpha edits per
+installation. Change each two-input add at a layer root in both modes.
+For unfolded Zamba sample the first and last layer and both adds in
+the first shared call. Attention ownership, state writes and a path
+to logits can all survive a broken skip.
+
+Walk the actual residual stream in reverse from final normalization
+to the embedding. Bind each traced mixer's input norm, input mask if
+present, output projection and feed-forward handoff to the same
+representative. Check the shared Zamba injection separately from its
+unmodified bypass. Keep the existing full schedule, projection, cache
+and configured expert checks. Test both modes, folded and unfolded
+stacks, same-width substitutions, missing edges and all 86 controls.
+A prefill without state outputs still cannot prove cache continuity.
+
+The same tests exposed a clean Nemotron-H rejection with eight
+groups and eight heads at batch one. Both grouped branches omit
+the contiguous copy when the repetition factor and batch are one.
+At batch two the split views remain strided across examples and the
+copy returns. Check both cases and the actual reshape and expansion
+axes. Keep the two-group and eight-group controls.
+
+### T550 results
+
+Both installations first failed nine cases. The backward walk now
+checks the actual residual coefficients, source projections, padding
+mask, normalization inputs, feed-forward branches and final head in
+both modes. The Qwen3-Next output of normalization uses type_as in
+5.26.0 and to.dtype in 5.28.0.dev0. Following its consumer handles
+both. Two further negative tests bypassed just the first feed-forward
+input in Bamba and LFM2 while leaving the second connected.
+
+Each build retained 20/20 T546 paths across ten pins and rejected all
+86 residual edits. With tiny unfolded stacks, batch two, one input
+token and decode history two, the first pass rejected seven clean
+prefills and the equal-group Nemotron-H decode. The Transformers
+mask helper skips single-token calls even during prefill. With the
+correct mask and grouped layouts, all 14 paths passed in each build.
+The existing decode checks still validate state writes independently.
+
+Both builds passed all 323 tests in `test_semantics.py` and
+`test_generative_cohort.py`. After consolidating the mask lookup,
+both also passed the 28 targeted hybrid cases and repeated the
+86-edit gate. Ruff and both Pyright runs passed. These are traced
+handoffs, not a measurement of long-context state continuity.

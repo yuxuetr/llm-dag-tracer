@@ -188,11 +188,13 @@ class _Paths:
           or t.dtype != weight.dtype
         ):
           continue
-        self.by_weight[weight_at_call(weight, node.namespace)] = node
         # A tied LM head may supply the lifted weight for the embedding lookup.
         if node.op in {"nn.Embedding", "aten.embedding.default"} and t.role == "weight":
           for name in (weight.fqn, *weight.tied_aliases):
             self.tables[name] = node
+          if weight.fqn == "lm_head.weight" and weight.tied_aliases:
+            continue
+        self.by_weight[weight_at_call(weight, node.namespace)] = node
 
   def parents(self, node: OpNode) -> list[OpNode]:
     if node.id in self.broken:
@@ -1100,8 +1102,8 @@ class _Paths:
   def selective_rate(self, rate: OpNode, prefix: str) -> bool:
     """Check the live -exp(A_log.float()) when two calls can read the same parameter."""
     log = self.unary(self.unary(rate, "neg.default"), "exp.default")
-    # FP32 Mamba reuses the earlier cast. With BF16 both calls read A_log directly.
-    if self.family == "mamba" and self.model.dtype == "float32":
+    # FP32 selective and grouped scans reuse an earlier cast, except Falcon-Mamba.
+    if self.family != "falcon_mamba" and self.model.dtype == "float32":
       log = self.unary(log, "to.dtype", "float32")
     return (
       log.op == "aten.to.dtype"
@@ -1544,6 +1546,10 @@ class _Paths:
       ):
         return False
       decay, drive = source(source(retained, 1)), source(added)
+      exponent = self.unary(decay, "exp.default")
+      expanded = self.unary(source(exponent, 1), "to.dtype", "float32")
+      axes = self.unary(expanded, "expand.default", [-1, dim, size])
+      rate = self.unary(self.unary(axes, "unsqueeze.default", 2), "unsqueeze.default", 1)
       dt = unique(n for n in local if n.op == "aten.softplus.default")
       read = unique(n for n in local if n.op == "aten.bmm.default")
       # B drives the update and C reads it back. Both repeat within each group.
@@ -1584,9 +1590,9 @@ class _Paths:
         if n.namespace.replace("/", ".") == prefix + "norm" and n.op == "aten.silu.default"
       )
       return (
-        decay.op == "aten.exp.default"
-        and source(decay).op == "aten.mul.Tensor"
-        and {dt.id, self.by_weight[prefix + "A_log"].id} <= self.ancestors(decay, {packed.id})
+        exponent.op == "aten.mul.Tensor"
+        and self.selective_rate(rate, prefix)
+        and dt.id in self.ancestors(source(exponent), {packed.id})
         and self.ports(dt, packed) == {2}
         and self.by_weight[prefix + "dt_bias"].id
         in self.ancestors(source(source(dt), 1), {packed.id})
@@ -2135,6 +2141,23 @@ class _Paths:
       if self.rwkv_history(prefix, index - 1, *reads[index]) != reads[index - 1]:
         raise ValueError(prefix + "history")
 
+  def rwkv_shift(self, prefix: str, name: str, hidden: OpNode) -> OpNode:
+    mix = self.source(self.by_weight[prefix + name + ".weight"])
+    current, previous = self.binary(mix, "add.Tensor")
+    shifted, complement = self.binary(previous, "mul.Tensor")
+    if (
+      current.op != "aten.mul.Tensor"
+      or current.attrs
+      or len(current.inputs) != 2
+      or self.source(current) is not hidden
+      or complement.op != "aten.rsub.Scalar"
+      or complement.attrs != {"arg_1": "1"}
+      or complement.inputs != current.inputs[1:]
+      or self.by_weight[prefix + "time_mix_" + name] not in (current, complement)
+    ):
+      raise ValueError(prefix + name)
+    return shifted
+
   def rwkv_residuals(self, cfg) -> None:
     """Follow the time and channel branches, including RWKV's inference rescaling."""
     every = cfg.rescale_every
@@ -2188,10 +2211,11 @@ class _Paths:
             raise ValueError(prefix + "weight scale")
         elif projection is not weight:
           raise ValueError(prefix + "weight")
-        for name in ("key", "receptance", "value") if attention else ("key", "receptance"):
-          mix = self.source(self.by_weight[prefix + name + ".weight"])
-          if not self.unit_add(mix) or self.source(self.source(mix)) is not norm:
-            raise ValueError(prefix + name)
+        if self.trace.mode == "prefill":
+          for name in ("key", "receptance", "value") if attention else ("key", "receptance"):
+            shifted = self.rwkv_shift(prefix, name, norm)
+            if self.unary(shifted, "pad.default", [0, 0, 1, -1], "'constant'", 0.0) is not norm:
+              raise ValueError(prefix + name)
     if (
       state is not self.by_weight["rwkv.blocks.0.pre_ln.weight"]
       or self.source(state) is not self.tables["rwkv.embeddings.weight"]
@@ -2237,21 +2261,7 @@ class _Paths:
         ):
           return False
         for name in ("key", "receptance") if plane == 0 else ("key", "receptance", "value"):
-          mix = source(self.by_weight[base + role + "." + name + ".weight"])
-          current, previous = self.binary(mix, "add.Tensor")
-          shifted, complement = self.binary(previous, "mul.Tensor")
-          weight = base + role + ".time_mix_" + name
-          if (
-            current.op != "aten.mul.Tensor"
-            or current.attrs
-            or len(current.inputs) != 2
-            or source(current) is not hidden
-            or shifted is not reads[plane]
-            or complement.op != "aten.rsub.Scalar"
-            or complement.attrs != {"arg_1": "1"}
-            or complement.inputs != current.inputs[1:]
-            or self.by_weight[weight] not in (current, complement)
-          ):
+          if self.rwkv_shift(base + role + ".", name, hidden) is not reads[plane]:
             return False
 
       prefix = base + "attention."

@@ -5403,48 +5403,6 @@ tests, including one-element transfers, all nine omissions and a changed
 tie flag on dense, MoE and alternating convolution/attention controls.
 Ruff and Pyright passed.
 
-### T601 results
-
-The original decode accepted a zero time bonus coefficient.
-The stable read and the stored update now independently recover
-the same incoming cache planes. Check each shifted term against
-its own complement and check the destination of the ratio write.
-Both builds passed 15 focused tests with FP32 and BF16 controls,
-rejected all 60 decode edits and retained the 61 prefill rejections.
-Both explicit unit spellings passed. Ruff and Pyright passed.
-
-### T600 results
-
-The original second-token substitution escaped both installations.
-For each written output, recover the incoming numerator, denominator
-and peak from the two stable exponentials. Check the transition
-that feeds the next read and the FP32 initial values. An unused
-terminal update is outside this logits-only claim. Each build
-passed 13 focused tests including a single-token BF16 control.
-All 60 coefficient edits and the independent history substitution
-failed on the original prefill, and both unit spellings passed.
-Ruff and Pyright passed.
-
-### T599 results
-
-The first prefill bias edit passed on T598. Both builds now
-check the common scan on every head and reject all 16 prefill
-and 16 decode edits on Zamba-7B-v1. Both unit spellings pass.
-Unfolded six-layer controls replace the second head's D branch
-with the first in ordinary and hybrid layers. Each installation
-passed 33 Zamba and selective tests. Ruff and Pyright passed.
-
-### T598 results
-
-Both builds accepted zero on the decode bias before the fix.
-The prefill check follows all solved rows by destination and
-matches the state used to read and correct each chunk. A synthetic
-65-token trace rejects returning to the initial state at the second
-chunk. Both builds passed 34 focused tests and the Qwen3-Next
-originals with implicit and explicit unit coefficients. All 12
-sampled prefill edits and three decode edits failed in each
-installation. Ruff and Pyright passed.
-
 ### T350 results
 
 Both builds initially failed 20 controls. On a six-token eager CPU
@@ -16736,3 +16694,126 @@ with the drive. Each installation passed 12 grouped and hybrid
 tests and rejected all 28 coefficient edits on Bamba, two Granite
 hybrids and Nemotron-H. Both explicit unit spellings passed.
 Ruff and Pyright passed.
+
+### T598 results
+
+Both builds accepted zero on the decode bias before the fix.
+The prefill check follows all solved rows by destination and
+matches the state used to read and correct each chunk. A synthetic
+65-token trace rejects returning to the initial state at the second
+chunk. Both builds passed 34 focused tests and the Qwen3-Next
+originals with implicit and explicit unit coefficients. All 12
+sampled prefill edits and three decode edits failed in each
+installation. Ruff and Pyright passed.
+
+### T599 results
+
+The first prefill bias edit passed on T598. Both builds now
+check the common scan on every head and reject all 16 prefill
+and 16 decode edits on Zamba-7B-v1. Both unit spellings pass.
+Unfolded six-layer controls replace the second head's D branch
+with the first in ordinary and hybrid layers. Each installation
+passed 33 Zamba and selective tests. Ruff and Pyright passed.
+
+### T600 results
+
+The original second-token substitution escaped both installations.
+For each written output, recover the incoming numerator, denominator
+and peak from the two stable exponentials. Check the transition
+that feeds the next read and the FP32 initial values. An unused
+terminal update is outside this logits-only claim. Each build
+passed 13 focused tests including a single-token BF16 control.
+All 60 coefficient edits and the independent history substitution
+failed on the original prefill, and both unit spellings passed.
+Ruff and Pyright passed.
+
+### T601 results
+
+The original decode accepted a zero time bonus coefficient.
+The stable read and the stored update now independently recover
+the same incoming cache planes. Check each shifted term against
+its own complement and check the destination of the ratio write.
+Both builds passed 15 focused tests with FP32 and BF16 controls,
+rejected all 60 decode edits and retained the 61 prefill rejections.
+Both explicit unit spellings passed. Ruff and Pyright passed.
+
+### T602 additional controls
+
+On the T594 pairs, change each sampled sign and remove each
+operand separately. Reverse the node list without changing any
+links. At T601, both builds detected all 250 sign changes but
+missed three of 500 operand removals in RWKV prefill when calling
+`recurrent_geometry` directly. The whole cohort checks activation
+ports separately. Seven of 24 original graphs failed after reversal.
+Zamba and the two Granite hybrids reused the output parameter
+at the embedding. The grouped BF16 decay can read its parameter
+twice. Resolve both by their actual use, check both terms of the
+shifted mix and require all of these controls to pass before T602
+closes.
+
+### T602 results
+
+Both installations used CPython 3.12.9 and PyTorch 2.15.0. The
+lock used Transformers 5.26.0 and the source build used 5.28.0.dev0
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Follow the
+[T546 commands](#t546-acceptance-plan) for the two public batches
+and conformance, using fresh directories, then the
+[T595](#t595-results) and [T588](#t588-results) replays.
+
+The extra controls first failed five synthetic cases per build.
+The embedding consumer no longer overwrites the tied LM projection.
+The grouped decay follows the live exponential back to its parameter.
+Both shifted RWKV terms now require the correct complementary weight.
+The repaired checks passed the 24 reversed node lists and both
+explicit units on each sampled coefficient. For the same 250 sites
+in the original captures, swapping addition and subtraction failed
+250 times. Removing one activation edge or clearing one weight ID
+failed 458 and 42 times respectively. These are direct calls to
+`recurrent_geometry`, separate from native report validation.
+
+| T595 replay on fresh captures per build | Rejected | Previously missed |
+| --- | ---: | ---: |
+| Mamba and Falcon-Mamba | 55 | 15 |
+| Bamba, Granite MoE Hybrid and Nemotron-H | 28 | 28 |
+| Qwen3-Next | 15 | 15 |
+| Zamba | 32 | 32 |
+| RWKV coefficients | 120 | 103 |
+| RWKV history substitution | 1 | 1 |
+| Total | 251 | 194 |
+
+All 251 edits preserved the native report bytes and activation
+port counts. Separate prefill checks set one coefficient at a time
+to zero on the T594 captures. The DeltaNet check rejected all 70
+binary additions and subtractions, including 63 row corrections.
+Zamba rejected all 1,520 additions on 152 heads in 76 layers.
+RWKV rejected 1,080 additions and subtractions on the live
+two-dimensional accumulator paths in 12 layers. The samples
+overlap and do not add releases to the public cohort.
+
+The public batches returned 1 with the expected outcomes. Running
+both batches again after the additional fixes preserved the T594
+summaries and all 69 public native reports byte for byte. The
+strict results are 15/19 and 54/56 with the [same six unresolved
+releases](#t558-results) and one separate gated exclusion. The 32
+reference reports, conformance summary and operator census over
+179 paths matched T594. Of 179 raw graphs, 176 matched byte for
+byte. The Qwen3 fixture changed temporary paths and OLMo 3 emitted
+the two frequency tables in the opposite order in both modes,
+retaining the correct scales. The 117 residual and embedding controls
+also retained their expected rejections.
+
+Both runs of each command passed without warnings. The two
+selections covered 646 and 805 tests per installation.
+
+```sh
+python tests/check_warnings.py -q -rs tests/test_semantics.py \
+  tests/test_generative_cohort.py tests/test_checkpoint_cohort.py tests/test_upstream.py
+python tests/check_warnings.py -q -rs tests/test_deepseek_ocr.py \
+  tests/test_lerobot_vla.py tests/test_verify.py tests/test_xlstm.py tests/test_deepseek_v41.py
+```
+
+Ruff lint and formatting and both Pyright checks passed. The
+full optional generation sweep and Rust unit suites were not
+rerun. The native CLI was used for evidence replay. These
+offline checks used no trained model weights and do not
+establish numerical equivalence.

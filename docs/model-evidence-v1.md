@@ -1537,10 +1537,23 @@ checks the explicit eight-token prefill independently from the
 test](../calibration/verification.md#t475-results) compares actual
 states on small randomly initialized CPU models.
 
+The [recurrent arithmetic checks](../calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification)
+require the expected addition or subtraction and a unit coefficient
+on the second operand. The traced reference implementations can
+omit this coefficient or record `1` or `1.0`. The offline cohort uses
+`verify.recurrent_geometry` to check grouped prefill chunk decay
+and readout, the Qwen3-Next triangular solve and correction across
+chunks, and each Zamba prefill head. These prefill checks do not
+establish a returned cache. The corresponding decode-only path
+keys remain unsupported on prefill.
+
 For RWKV the same function checks both residuals, the initial
-normalization and periodic inference scaling. Prefill checks the
-readout writes for every traced position and returns `None` because
-it has no returned state. Decode separately requires `rwkv_state`.
+normalization and periodic inference scaling. Prefill links each
+readout to the preceding numerator, denominator and peak, starting
+from the FP32 zero accumulators and a peak of −10³⁸. It returns
+`None` because it has no returned state. Decode separately requires
+`rwkv_state`. The output uses `time_first` and the next state uses
+`-exp(time_decay)`. Both must read the same incoming state.
 The [RWKV-4 batch probe](../calibration/verification.md#t594-rwkv-batch-probe)
 passed strict replay at batch size one. At batch sizes two and three
 the framework broadcast a single step across extra positions and

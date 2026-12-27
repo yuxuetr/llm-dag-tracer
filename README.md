@@ -337,7 +337,11 @@ models also require the [dense SwiGLU gate](calibration/verification.md#t590-res
 The six verified models without SDPA use recurrent stacks. The
 [Mamba](calibration/verification.md#t591-results) and
 [RWKV](calibration/verification.md#t592-results) checks follow the
-live residuals through the final normalization. RWKV's strict pass
+live residuals through the final normalization. The
+[recurrent checks](calibration/verification.md#p344p351-recurrent-arithmetic-and-state-verification)
+also follow selective and grouped updates, Zamba's per-head scans,
+Qwen3-Next's chunk corrections and RWKV's running numerator,
+denominator and peak. RWKV's strict pass
 is limited to the tested single-row profile. The
 [two- and three-row controls](calibration/verification.md#t594-rwkv-batch-probe)
 failed the single-token output check. The

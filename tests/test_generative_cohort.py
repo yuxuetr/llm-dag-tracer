@@ -1822,17 +1822,20 @@ def check_recurrent_arithmetic(model, graph, nodes, error):
     with pytest.raises(ValueError, match=error):
       verify.recurrent_geometry(model, graph)
     node.attrs.clear()
-    edge = next(e for e in graph.edges if e.dst_node == node.id)
-    graph.edges.remove(edge)
-    with pytest.raises(ValueError):
-      verify.recurrent_geometry(model, graph)
-    graph.edges.append(edge)
+    for edge in [e for e in graph.edges if e.dst_node == node.id]:
+      graph.edges.remove(edge)
+      with pytest.raises(ValueError):
+        verify.recurrent_geometry(model, graph)
+      graph.edges.append(edge)
   for unit in ("1", "1.0"):
     for node in nodes:
       node.attrs["alpha"] = unit
     assert verify.recurrent_geometry(model, graph) == expected
   for node in nodes:
     node.attrs.clear()
+  graph.nodes.reverse()
+  assert verify.recurrent_geometry(model, graph) == expected
+  graph.nodes.reverse()
   assert verify.recurrent_geometry(model, graph) == expected
 
 
@@ -1856,6 +1859,7 @@ def test_grouped_arithmetic(mode):
     mamba_d_head=16,
     mamba_d_state=8,
     mamba_n_groups=2,
+    dtype="bfloat16",
   )
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg)

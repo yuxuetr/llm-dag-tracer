@@ -1197,3 +1197,188 @@ def test_svg_vllm_recipe(tmp_path):
   graph.model.resolved_class = fallback
   with pytest.raises(ValueError, match="primary task"):
     model.check_prompt(graph)
+
+
+@pytest.fixture(scope="module")
+def tiled_ocr(tmp_path_factory):
+  raw, _, lock = unpack_pair(tmp_path_factory.mktemp("ocr"), OCR)
+  model = ParentReplay(
+    OCR,
+    lock["revision"],
+    raw,
+    task_class="DeepseekOCRForCausalLM",
+    grid=(2, 1),
+    release_prompt=True,
+  )
+  # Two local crops contribute 10 rows of 20 patches and one marker each.
+  n = 1 + 10 * 21 + 16 * 17 + 1 + 4
+  prompt = model.trace()
+  assert prompt.trace.seq_len == n == 488
+  return raw, lock, model, prompt, model.trace(cache_len=n)
+
+
+def test_ocr_evidence_retains_returned_prompt_state(tiled_ocr):
+  from llm_dag_tracer.verify import evaluate, verify_sources
+
+  raw, lock, model, prompt, decode = tiled_ocr
+  meta = model.metadata
+  traces = [
+    {
+      "mode": g.trace.mode,
+      "seq_len": g.trace.seq_len,
+      "batch_size": 1,
+      "cache_len": g.trace.cache_len,
+      "folded": False,
+      "dtype": "bfloat16",
+      **{
+        side: [t.model_dump(include={"name", "shape", "dtype"}) for t in getattr(g, side)]
+        for side in ("inputs", "outputs")
+      },
+    }
+    for g in (decode, prompt)
+  ]
+  step, start = traces
+  step["cache"] = decode.summary.kv_cache.model_dump()
+  item = {
+    "id": "model",
+    "model_type": meta.model_type,
+    "architectures": meta.architectures,
+    "resolved_class": meta.resolved_class,
+    "architecture": {"hidden_size": 1280, "num_hidden_layers": 12},
+    "traces": traces,
+  }
+  doc = {
+    "identity": {
+      "model_id": OCR,
+      "source_revision": lock["revision"],
+      "config_origin": "declared",
+      "config_sha256": meta.config_sha256,
+      "raw_config_sha256": lock["raw_sha256"],
+    },
+    "components": [item],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+
+  def check():
+    return evaluate(
+      verify_sources(raw, doc, "model", lock), strict=True, modes=("prefill", "decode")
+    )
+
+  clean = check()
+  assert clean["passed"], clean["failures"]
+  for obj, key, bad, field in (
+    (item, "resolved_class", "DeepseekOCRForCausalLM", "resolved_class"),
+    (start, "cache_len", 1, "cache_len"),
+    (start, "folded", True, "folded"),
+    (start, "inputs", [*start["inputs"], step["inputs"][1]], "prefill_input"),
+    (start["inputs"][2], "shape", [2, 3, 512, 512], "prefill_input"),
+    (start["inputs"][1], "shape", [1, 3, 2048, 2048], "prefill_input"),
+    (start["outputs"][0], "dtype", "bfloat16", "prefill_output"),
+    (start["outputs"][1], "shape", [1, 10, 487, 128], "prefill_output"),
+    (start["outputs"][2], "name", "present_key_0", "prefill_output"),
+    (start, "outputs", start["outputs"][:1], "prefill_output"),
+    (step, "cache_len", 489, "decode_history"),
+    (step["inputs"][1], "name", "past_value_0", "decode_input"),
+    (step, "inputs", [*step["inputs"], start["inputs"][1]], "decode_input"),
+    (step["outputs"][-1], "dtype", "float32", "decode_output"),
+    (step["cache"], "total_bytes_per_token", 61439, "cache_storage"),
+  ):
+    original = obj[key]
+    obj[key] = bad
+    assert "field:" + field in check()["failures"], (key, field)
+    obj[key] = original
+    assert check() == clean
+  for suffix, field in (
+    ("1/outputs/24/shape", "prefill_output"),
+    ("0/mode", "decode_input"),
+    ("1/mode", "prefill_input"),
+    ("1/seq_len", "prefill_input"),
+    ("1/batch_size", "prefill_input"),
+    ("0/dtype", "decode_input"),
+    ("0/cache/total_bytes_per_token", "cache_storage"),
+    ("0/cache/per_layer_elems_per_token/11", "cache_storage"),
+  ):
+    path = "/components/0/traces/" + suffix
+    doc["evidence"][path] = {"state": "unknown"}
+    assert "field:" + field in check()["failures"], suffix
+    del doc["evidence"][path]
+  assert check() == clean
+  # A report cannot opt into the two reviewed recipes by changing its own revision.
+  lock = dict(lock, revision="a" * 40)
+  doc["identity"]["source_revision"] = lock["revision"]
+  assert "field:prefill_state" in check()["failures"]
+  doc["identity"]["source_revision"] = lock["revision"] = meta.source_revision
+  for i in range(1, 25):
+    missing = start["outputs"].pop(i)
+    assert check()["failures"] == ["field:prefill_output"]
+    start["outputs"].insert(i, missing)
+  assert check() == clean
+
+
+def test_ocr_boundary_checks_image_before_returning_counts(tiled_ocr, monkeypatch):
+  from llm_dag_tracer.semantics import _Paths
+
+  _, _, model, graph, decode = tiled_ocr
+  paths = _Paths(graph)
+  mask = next(n for n in graph.nodes if n.op == "aten.ge.Scalar")
+  sam = next(n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  positions = [
+    n for n in graph.nodes if n.namespace == "vision/sam_model" and n.op == "aten.add.Tensor"
+  ]
+  assert len(positions) == 2
+  resized = paths.source(paths.source(paths.source(positions[0], 1)))
+  scatter = next(n for n in graph.nodes if n.op == "aten.masked_scatter.default")
+  for obj, key, bad, reason in (
+    (paths.by_weight["vision.sam_model.patch_embed.weight"], "attrs", {}, "SAM"),
+    (positions[1], "attrs", {"alpha": "0"}, "SAM"),
+    (resized, "attrs", {"arg_1": "[40, 40]", "arg_2": "True"}, "SAM"),
+    (paths.source(positions[0]), "attrs", {"arg_1": "[0, 3, 2, 1]"}, "SAM"),
+    (sam, "attrs", {"is_causal": "True"}, "SAM"),
+    (paths.by_weight["vision.projector.weight"], "op", "aten.add.Tensor", "fusion|view"),
+    (paths.by_weight["vision.projector.weight"], "attrs", {"arg_2": "None"}, "projector"),
+    (paths.by_weight["vision.image_newline"], "attrs", {}, "row"),
+    (scatter, "attrs", {"arg_1": "None"}, "insertion"),
+    (mask, "attrs", {"arg_1": "2"}, "insertion"),
+  ):
+    with monkeypatch.context() as patch:
+      patch.setattr(obj, key, bad)
+      with pytest.raises(ValueError, match=reason):
+        model.check_boundary(graph)
+      with pytest.raises(ValueError, match=reason):
+        model.check_boundary(decode, previous=graph)
+  model.check_boundary(decode, previous=graph)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_ocr_boundary_checks_live_head_and_append(tiled_ocr, monkeypatch, mode):
+  from llm_dag_tracer.semantics import _Paths
+
+  _, _, model, prompt, step = tiled_ocr
+  graph = prompt if mode == "prefill" else step
+  paths = _Paths(graph)
+  cache = paths.source(paths.slot("output", "present_value_11"))
+  seed = paths.source(cache)
+  if mode == "decode":
+    seed = paths.source(seed)
+  rotation = next(
+    n
+    for n in graph.nodes
+    if n.namespace == "model/layers.11/self_attn" and n.op == "aten.neg.default"
+  )
+  result = paths.slot("output", "logits")
+  for obj, key, bad, reason in (
+    (result, "outputs", [], "logits"),
+    (result, "outputs", [result.outputs[0].model_copy(update={"shape": [1, 1, 8192]})], "logits"),
+    (paths.by_weight["model.embed_tokens.weight"], "op", "aten.add.Tensor", "embedding|insertion"),
+    (paths.by_weight["lm_head.weight"], "attrs", {"arg_2": "bias"}, "lm_head"),
+    (graph.layer_folding, "folded", True, "trace"),
+    (rotation, "op", "aten.abs.default", "attention"),
+    (paths.source(cache, 1), "attrs", {"arg_1": "0", "arg_2": "2"}, "attention"),
+    (seed.inputs[0], "shape", [1, 10, 9, 128], "cache"),
+    (seed, "op", "aten.zeros.default", "cache"),
+  ):
+    with monkeypatch.context() as patch:
+      patch.setattr(obj, key, bad)
+      with pytest.raises(ValueError, match=reason):
+        model.check_boundary(graph)
+  model.check_boundary(graph)

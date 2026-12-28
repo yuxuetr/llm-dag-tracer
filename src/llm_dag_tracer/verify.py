@@ -8633,6 +8633,20 @@ def _bind_archive_graphs(doc: dict, lock: dict, graphs: dict[str, bytes] | None)
   return pair
 
 
+def _known_field(doc: dict, path: str, value: Any) -> bool:
+  proof = _field_evidence(doc, path, value)
+  return value is not None and proof.get("state") == "known" and bool(proof.get("sources"))
+
+
+def _check_port_sources(doc: dict, row: dict) -> None:
+  if row["status"] == "match":
+    for j, port in enumerate(row["observed"]):
+      for key in ("name", "shape", "dtype"):
+        if not _known_field(doc, f"{row['pointer']}/{j}/{key}", port[key]):
+          row.update(status="unknown", reason="missing_port_evidence")
+          return
+
+
 def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
   mode = graph.trace.mode
   i = next(i for i, t in enumerate(item["traces"]) if t["mode"] == mode)
@@ -8691,13 +8705,109 @@ def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
     )
     if row["status"] == "mismatch":
       row["indices"] = [j for j, (a, b) in enumerate(zip_longest(observed, expected)) if a != b]
-    elif row["status"] == "match":
-      for j, port in enumerate(observed):
-        for k in keys:
-          proof = _field_evidence(doc, f"{pointer}/{j}/{k}", port[k])
-          if proof.get("state") != "known" or not proof.get("sources"):
-            row.update(status="unknown", reason="missing_port_evidence")
+    _check_port_sources(doc, row)
     rows.append(row)
+  return rows
+
+
+def _ocr_replay_rows(doc: dict, cfg: dict, index: int) -> list[dict]:
+  """Both pinned local parents return the prompt KV without consuming history."""
+  item = doc["components"][index]
+  base = f"/components/{index}"
+  source = "derived:ParentReplay"
+  name = "resolved_class"
+  rows = [_row(doc, name, f"{base}/{name}", item.get(name), "ParentReplay", source, "class")]
+  depth, heads = cfg["num_hidden_layers"], cfg["num_key_value_heads"]
+  width = cfg["hidden_size"] // cfg["num_attention_heads"]
+  dtype = cfg["torch_dtype"]
+  rate = 2 * heads * width
+  svg = cfg["architectures"][0] == "UnlimitedSVGForCausalLM"
+  # Enumerate legal lengths for both the four-token control and the release prompt.
+  layouts: dict[int, tuple[int, int]] = {}
+  canvas = 2048 if svg else 1024
+  patches = canvas // 64
+  for text in (4, 3 if svg else 5):
+    layouts[text + patches * (patches + 1) + 1] = (canvas, 0)
+    for tiles in range(2, 10):
+      for height in range(1, tiles + 1):
+        if tiles % height == 0:
+          layouts[text + 273 + 100 * tiles + 10 * height] = (1024, tiles)
+  prompt = next((t for t in item["traces"] if t["mode"] == "prefill"), None)
+  for i, trace in enumerate(item["traces"]):
+    path = f"{base}/traces/{i}"
+    mode = trace["mode"]
+    decode = mode == "decode"
+    n = 1 if decode else trace.get("seq_len")
+    past = trace.get("cache_len") if decode else 0
+    inputs = [("input_ids", "int64", [1, n])]
+    outputs = [("logits", "float32", [1, n, cfg["vocab_size"]])]
+    if decode:
+      valid = (
+        None
+        if past is None
+        else (
+          type(past) is int
+          and 0 < past < cfg["max_position_embeddings"]
+          and (prompt is None or past == prompt.get("seq_len"))
+        )
+      )
+      rows.append(_row(doc, "decode_history", path + "/cache_len", valid, True, source, "boolean"))
+      storage = {
+        "cache_kind": "standard_kv",
+        "fixed_state_bytes": 0,
+        "per_layer_elems_per_token": [rate] * depth,
+        "total_elems_per_token": rate * depth,
+        "total_bytes_per_token": rate * depth * _CACHE_BYTES[dtype],
+      }
+      cache = trace.get("cache") or {}
+      cache_row = _row(
+        doc, "cache_storage", path + "/cache", cache or None, storage, source, "cache"
+      )
+      missing = any(
+        not _known_field(doc, f"{path}/cache/{key}", cache.get(key)) for key in storage
+      ) or any(
+        not _known_field(doc, f"{path}/cache/per_layer_elems_per_token/{j}", value)
+        for j, value in enumerate(cache.get("per_layer_elems_per_token") or [])
+      )
+      rows.append(_cache_measurements(cache_row, missing))
+    else:
+      pixels, tiles = layouts.get(n, (None, 0))
+      inputs.append(("global_image", dtype, [1, 3, pixels, pixels]))
+      if tiles:
+        inputs.append(("tiles", dtype, [tiles, 3, 640, 640]))
+    total = past + n if past is not None and n is not None else None
+    for layer in range(depth):
+      for role in ("key", "value"):
+        if decode:
+          inputs.append((f"past_{role}_{layer}", dtype, [1, heads, past, width]))
+        outputs.append((f"present_{role}_{layer}", dtype, [1, heads, total, width]))
+    rows.append(
+      _row(doc, "folded", path + "/folded", trace.get("folded"), False, source, "boolean")
+    )
+    for side, ports in (("inputs", inputs), ("outputs", outputs)):
+      row = _ordered_ports(
+        doc, mode + "_" + side[:-1], path + "/" + side, trace.get(side) or [], ports, source
+      )
+      if side == "inputs":
+        fields = {
+          "mode": "decode" if decode else "prefill",
+          "batch_size": 1,
+          "dtype": dtype,
+          "seq_len": n,
+        }
+        if any(
+          trace.get(key) is not None and not _cache_value_matches(trace[key], expected)
+          for key, expected in fields.items()
+        ) or (
+          not decode and ((n is not None and n not in layouts) or trace.get("cache") is not None)
+        ):
+          row.update(status="mismatch", reason="invalid_parent_trace")
+        elif row["status"] == "match" and any(
+          not _known_field(doc, f"{path}/{key}", trace.get(key)) for key in fields
+        ):
+          row.update(status="unknown", reason="missing_trace_evidence")
+      _check_port_sources(doc, row)
+      rows.append(row)
   return rows
 
 
@@ -8763,12 +8873,27 @@ def verify_sources(
       rows.append(dict(row, resolution="framework_default"))
   for graph in pair:
     rows.extend(_graph_rows(doc, item, graph))
+  replay = False
+  if (
+    component == "model"
+    and cfg.get("model_type") == "deepseek_vl_v2"
+    and lock
+    and identity == "captured"
+  ):
+    from llm_dag_tracer.deepseek_ocr import _RELEASES
+
+    release = _RELEASES.get(lock["model_id"])
+    replay = release is not None and release[:2] == (lock["revision"], lock["raw_sha256"])
+    if replay:
+      rows.extend(_ocr_replay_rows(doc, cfg, index))
   for i, trace in enumerate(item["traces"]):
     location = f"/components/{index}/traces/{i}"
     path = location + "/cache_len"
     length = trace.get("cache_len")
     if trace["mode"] == "prefill":
       rows.append(_row(doc, "cache_len", path, length, 0, "derived:prefill", "tokens"))
+      if replay:
+        continue
       # Even a report without a declared head must not relabel a cached step as a prompt.
       for side in ("inputs", "outputs"):
         states = [
@@ -8778,7 +8903,7 @@ def verify_sources(
           rows.append(
             _row(doc, "prefill_state", f"{location}/{side}", states, [], "derived:prefill", "names")
           )
-    else:
+    elif not replay:
       # A fixed state (e.g. RWKV) cannot establish how many tokens preceded this step.
       valid = None if length is None else type(length) is int and length >= 0
       rows.append(_row(doc, "decode_history", path, valid, True, "derived:nonnegative", "boolean"))

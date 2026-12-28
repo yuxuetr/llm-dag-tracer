@@ -197,6 +197,34 @@ def check_fusion(
       or not parameter(stem.inputs[2], prefix + "patch_embed.bias", [768])
     ):
       raise ValueError("invalid SAM pixel projection")
+    # A square patch grid hides swapped spatial axes. Follow the pixel and
+    # position branches into the first block for this view only.
+    first = paths.unique(
+      n for n in live if n.namespace.replace("/", ".") == prefix + "blocks.0.layer_norm1"
+    )
+    added = paths.source(first)
+    if (
+      not paths.unit_add(added)
+      or paths.unary(paths.source(added), "permute.default", [0, 2, 3, 1]) is not stem
+      or added.inputs[1].shape != [1, patches, patches, 768]
+      or added.inputs[1].dtype != "bfloat16"
+    ):
+      raise ValueError("invalid SAM patch positions")
+    position = added.inputs[1]
+    if patches != 64:
+      order = paths.unary(paths.source(added, 1), "to.dtype", "bfloat16")
+      resized = paths.unary(order, "permute.default", [0, 2, 3, 1])
+      cast = paths.unary(resized, "_upsample_bicubic2d_aa.vec", [patches, patches], False)
+      grid = paths.unary(cast, "to.dtype", "float32")
+      if (
+        grid.op != "aten.permute.default"
+        or grid.attrs != {"arg_1": "[0, 3, 1, 2]"}
+        or len(grid.inputs) != 1
+      ):
+        raise ValueError("invalid SAM position interpolation")
+      position = grid.inputs[0]
+    if not parameter(position, prefix + "pos_embed", [1, 64, 64, 768]):
+      raise ValueError("invalid SAM position table")
     current = paths.source(flat)
     for name, channels, extent in (("net_3", 1024, side), ("net_2", 512, side * 2)):
       if (
@@ -215,7 +243,7 @@ def check_fusion(
     attention = [n for n in live if n.op == "aten.scaled_dot_product_attention.default"]
     if len(attention) != 12:
       raise ValueError("expected 12 SAM attention blocks")
-    previous = stem
+    previous = first
     for i in range(12):
       owner = prefix + f"blocks.{i}.attn"
       attn = paths.unique(n for n in attention if n.namespace.replace("/", ".") == owner)
@@ -368,7 +396,9 @@ def check_fusion(
       continue
     prefix = "vision.projector" if insertion is not None else projection.namespace.replace("/", ".")
     if (
-      len(projection.inputs) != 3
+      projection.attrs
+      or len(projection.inputs) != 3
+      or projection.inputs[0].dtype != "bfloat16"
       or not parameter(projection.inputs[1], prefix + ".weight", [1280, 2048])
       or not parameter(projection.inputs[2], prefix + ".bias", [1280])
     ):
@@ -395,7 +425,7 @@ def check_fusion(
       or len(flat.inputs) != 1
       or side * side != tokens
       or flat.inputs[0].shape != [batch, 1024, side, side]
-      or [t.shape for t in projection.outputs] != [[batch, tokens, 1280]]
+      or [(t.shape, t.dtype) for t in projection.outputs] != [([batch, tokens, 1280], "bfloat16")]
     ):
       raise ValueError("invalid CLIP and SAM patch layout")
     try:
@@ -420,7 +450,8 @@ def check_fusion(
     positions = source(lower, 0, "arange.default", "image insertion")
     n = graph.trace.seq_len
     if (
-      mask.attrs != {"arg_1": "1"}
+      insertion.attrs
+      or mask.attrs != {"arg_1": "1"}
       or lower.attrs != {"arg_1": str(text_lengths[0])}
       or upper.attrs != {"arg_1": str(n - text_lengths[1])}
       or source(upper, 0, "arange.default", "image insertion") is not positions

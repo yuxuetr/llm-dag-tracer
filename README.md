@@ -755,6 +755,14 @@ the BF16 storage rate, causal mask bounds and rotary positions. The
 previous graph may also be a decode. This compares graph structure
 and tensor descriptors. No cache values or generated tokens are read.
 
+For [the two pinned local replays](calibration/verification.md#t720-results),
+`check_boundary(prefill)` also checks both visual towers, patch positions,
+crop markers and image insertion. When verifying exported evidence,
+provide the source lock and captured revision. The prompt takes no
+history and returns 12 ordered K/V pairs. A paired decode must consume
+that prompt length and append one token. The report checks port geometry.
+Use the graphs to check the operations and the actual injection path.
+
 To replay [xLSTM-7b](calibration/verification.md#t319-results), use the
 native Transformers implementation with the development dependencies
 and a new output directory.

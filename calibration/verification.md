@@ -21056,3 +21056,90 @@ unmodified AutoConfig calls still fail at deepseek_v41. The parent
 remains unverified. Activation quantization, FP4 and FP8 kernels,
 sparse attention and fused Sinkhorn were not executed. The 69/75
 strict release count receives no additional pass.
+
+### T720 design
+
+At `ea8e9dd` the paired offline example fails on OCR with
+`field:prefill_state` in both T703 installations. The generic text
+prompt guard rejects all 24 returned states even though there is no
+history input. Direct `check_boundary` calls also accept changed SAM
+stride and attention, a replaced projector, a displaced newline or
+image mask, a changed logits slot, invalid embedding and head, a
+transposed V, nonempty or fabricated initial cache and false folding.
+
+Use the [T316](#t316-results) and [T362](#t362-results) source pins.
+For a captured, pinned local parent, derive ordered prompt ports
+including returned K/V, then verify the single-token continuation
+and storage. Retain the generic guard for other traces. Share the
+visual check between prompt and boundary callers. Follow the actual
+embedding, projection, normalized head and cast to the public logits.
+Require an empty initial cache and check the appended Q/K rotation
+and V layout. Test altered and absent observations and restorations,
+including tiled OCR, the separate SVG control and OCR2 substitutions.
+Keep native class eligibility, local graph checks and synthetic values
+separate. No schema change or remote execution.
+
+### T720 results
+
+Both T703 installations used PyTorch 2.15.0 with Transformers 5.26.0
+or 5.28.0.dev0 at `810061e9e7`. Repeat the [T317 example](#t317-results)
+and run the following offline.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python -m pytest -q \
+  tests/test_deepseek_ocr.py tests/test_verify.py \
+  tests/test_archive_replay.py tests/test_archive_graphs.py
+```
+
+Retained the [T316 parent source review](#t316-results) for the
+`9f30c71f44` OCR release. Rechecked the local [publisher implementation][p119-docr]
+against the T362 digest. The [OCR2 implementation](https://github.com/deepseek-ai/DeepSeek-OCR-2/blob/2f3699ebbb96fa8af32212e8c170f2cc28730fad/DeepSeek-OCR2-master/DeepSeek-OCR2-vllm/deepseek_ocr2.py)
+had SHA-256 `c3bc379acbe1483bcff90bf596e8a946aca3da7984df108bd75f8283cebcf98a`.
+OCR2 uses SAM followed by a Qwen2 encoder, an 896-wide projector
+input and no per-row newline. The OCR1 controls reject either the
+DeepEncoderV2 selector or a change to width 896. Both publisher
+implementations were read as text.
+
+In the OCR1 graph each view adds the SAM position table before the
+first block. The 640-pixel crops interpolate the 64 × 64 table to
+40 × 40. Require the spatial permutation even on square inputs.
+Check the CLIP features after removing CLS followed by SAM features,
+the 2,048 to 1,280 projection and the prefill mask. Two horizontal
+crops contribute 210 positions before 272 global positions and the
+separator. The release prompt adds BOS and four suffix IDs, giving
+488 positions. The global-only case has 278. Check the embedding,
+final norm, untied BF16 head and FP32 logits of width 129,280.
+Each of 12 layers appends K and V with ten heads of width 128.
+The one-token continuation grows by 61,440 bytes and skips vision.
+
+The four new cases failed first on both installations. Subsequent
+controls exposed missing field sources, shifted SAM positions and
+unverified mode evidence. In each native-exported report, delete
+each input or output in turn (77 cases). Independently mark each
+port name, shape and dtype unknown (231 cases), then each mode,
+length, batch, cache length, precision and folding field (12), each
+cache statistic (5) and each per-layer rate (12). Strict replay
+rejected all 77 removals and 260 missing observations per release
+and accepted every restoration. A different revision retained the
+generic prompt guard. Only captured source locks matching the two
+reviewed pins select the local replay checks.
+
+Additional OCR controls per build used 23 legal grids with both text
+lengths. All 46 synthetic port layouts passed and changing the image
+or tile batch rejected all 46. In the original OCR graphs, change
+the shape of each empty cache seed or the corresponding constant's
+byte count in each mode. All 96 edits failed and all restores passed.
+The native OCR evidence and decode graph were unchanged. Only nine
+source line numbers moved in the prompt graph. Both example
+inventories still matched 2,710 header entries each.
+
+Both builds passed 752 tests, full Pyright and Ruff. The strict
+verification CLI accepted the native OCR report, returned exit 1
+with only `field:prefill_output` after shortening the last prompt
+V by one, and accepted the original again. The unmodified
+AutoConfig still requires custom code on the lock and rejects the
+vision subconfig on source. No checkpoint payload, external kernel
+or original task was executed. The head check verifies the graph
+and interface only. Pretrained logits and OCR quality remain unknown.
+Both reports retain `parent_verified=false`. The 69/75 strict cohort
+gains no native pass.

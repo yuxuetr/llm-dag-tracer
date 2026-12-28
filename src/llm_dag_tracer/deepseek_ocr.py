@@ -406,6 +406,21 @@ def _check_attention(paths: _Paths, layer: int, length: int, offset: int) -> Non
   if not all(paths.unit_add(n) for n in (masked, query, key)):
     raise ValueError(f"{error}, disabled mask or rotation")
 
+  # A projection can remain an ancestor even if a transpose or half rotation is wrong.
+  try:
+    value = source(source(context, 1), 1)
+    for port, current in enumerate((query, key, value)):
+      projection = paths.by_weight[prefix + "qkv"[port] + "_proj.weight"]
+      head = current if port == 2 else source(source(current))
+      if (
+        projection.op != "aten.linear.default"
+        or not paths.projected_head(prefix, port, projection, head, "bfloat16")
+        or (port != 2 and not paths.split_half_rotation(current, head))
+      ):
+        raise ValueError(current.id)
+  except (KeyError, IndexError, ValueError) as exc:
+    raise ValueError(f"{error}, invalid projected heads or rotation") from exc
+
   def positions(node, axes, start, count):
     for axis in reversed(axes):
       node = paths.unary(node, "unsqueeze.default", axis)
@@ -448,8 +463,28 @@ def _check_attention(paths: _Paths, layer: int, length: int, offset: int) -> Non
     raise ValueError(f"{error}, wrong mask or query")
   for role, consumer, port in (("key", keys, 0), ("value", context, 1)):
     cache = operand(consumer, "aten.cat.default", port, arg_1="-2")
-    if cache is not source(paths.slot("output", f"present_{role}_{layer}")):
+    if len(cache.inputs) != 2 or cache is not source(
+      paths.slot("output", f"present_{role}_{layer}")
+    ):
       raise ValueError(f"{error}, wrong {role} source")
+    # DynamicCache starts each layer empty, even when loading a supplied prefix.
+    initial = source(cache) if offset else cache
+    seed = source(initial)
+    if len(initial.inputs) != 2 or seed.op != "aten.detach_.default" or len(seed.inputs) != 1:
+      raise ValueError(f"{error}, wrong {role} cache initialization")
+    empty = seed.inputs[0]
+    constant = paths.weights.get(empty.weight_id or "")
+    if (
+      constant is None
+      or not empty.role == constant.kind == "constant"
+      or empty.source_node_id is not None
+      or empty.source_output_index is not None
+      or not empty.shape == constant.shape == initial.inputs[0].shape == [0]
+      or not empty.dtype == constant.dtype == initial.inputs[0].dtype == "bfloat16"
+      or constant.numel != 0
+      or constant.bytes != 0
+    ):
+      raise ValueError(f"{error}, nonempty {role} cache seed")
 
 
 def _check_routed(paths: _Paths, prefix: str, post, routed) -> None:
@@ -501,12 +536,17 @@ def _check_decoder(paths: _Paths, entry, cfg) -> None:
   try:
     result = source(paths.slot("output", "logits"))
     head = paths.unary(result, "to.dtype", "float32")
+    shape = [1, paths.trace.seq_len, cfg.vocab_size]
     if (
       head is not weights["lm_head.weight"]
       or head.op != "aten.linear.default"
+      or head.attrs
       or len(head.inputs) != 2
       or source(head) is not weights["model.norm.weight"]
-      or head.outputs[0].dtype != "bfloat16"
+      or head.inputs[0].shape != [1, paths.trace.seq_len, width]
+      or head.inputs[0].dtype != "bfloat16"
+      or [(t.shape, t.dtype) for t in head.outputs] != [(shape, "bfloat16")]
+      or [(t.shape, t.dtype) for t in result.outputs] != [(shape, "float32")]
     ):
       raise ValueError("lm_head")
     end = norm("model.norm")
@@ -762,6 +802,11 @@ class ParentReplay(DecoderReplay):
     return result
 
   def check_prompt(self, graph: GraphIR) -> None:
+    if graph.trace.mode != "prefill":
+      raise ValueError("expected a parent image prompt")
+    self.check_boundary(graph)
+
+  def _check_image(self, graph: GraphIR) -> None:
     """Bind the local image insertion to the release task and the reserved token span."""
     if (
       graph.model.architectures[:1] != [self.task_class]
@@ -807,7 +852,6 @@ class ParentReplay(DecoderReplay):
         or (stem.inputs[0].shape, stem.inputs[0].dtype) != (shape, dtype)
       ):
         raise ValueError(f"incorrect pixel source for {name}")
-    self.check_boundary(graph)
 
   def _parameter_activity(self, graph: GraphIR, paths: _Paths) -> dict:
     # Neither pin ties the head to the embedding. Reusing a module for two
@@ -880,15 +924,18 @@ class ParentReplay(DecoderReplay):
     if previous is not None:
       if not offset or previous.trace.cache_len + previous.trace.seq_len != offset:
         raise ValueError("nonconsecutive parent cache continuation")
-      if previous.trace.mode == "prefill":
-        self.check_prompt(previous)
-      else:
-        self.check_boundary(previous)
+      self.check_boundary(previous)
+    if not offset:
+      self._check_image(graph)
+    depth = self.config.num_hidden_layers
     if (
       graph.model != self.metadata
       or graph.model.component != "model"
       or graph.trace.mode != ("decode" if offset else "prefill")
       or graph.trace.batch_size != 1
+      or graph.trace.fold_layers
+      or graph.layer_folding
+      != LayerFoldingInfo(folded=False, original_num_layers=depth, traced_num_layers=depth)
       or offset < 0
       or offset + length > self.config.max_position_embeddings
       or length != (1 if offset else len(self.prompt_ids))
@@ -908,7 +955,6 @@ class ParentReplay(DecoderReplay):
       or stats.active_param_count_excl_embedding is not None
     ):
       raise ValueError("invalid parent parameter scope")
-    depth = self.config.num_hidden_layers
     cache = stats.kv_cache
     # Each original layer appends ten BF16 heads of width 128 for both K and V.
     rate = 2 * 10 * 128
@@ -935,21 +981,35 @@ class ParentReplay(DecoderReplay):
       head = paths.by_weight["lm_head.weight"]
       text = paths.by_weight["model.embed_tokens.weight"]
       result = paths.slot("output", "logits")
+      tokens = paths.slot("input", "input_ids")
       if (
         ids.name != "input_ids"
         or ids.shape != [1, length]
         or ids.dtype != "int64"
+        or tokens.outputs != [ids]
         or logits.name != "logits"
         or logits.shape != [1, length, self.config.vocab_size]
         or logits.dtype != "float32"
+        or result.outputs != [logits]
+        or len(result.inputs) != 1
         or head.id not in paths.ancestors(result, {head.id})
-        or paths.source(text, 1) is not paths.slot("input", "input_ids")
       ):
         raise ValueError("invalid parent input or logits")
+      if (
+        text.op != "aten.embedding.default"
+        or text.attrs
+        or len(text.inputs) != 2
+        or paths.source(text, 1) is not tokens
+        or [(t.shape, t.dtype) for t in text.outputs]
+        != [([1, length, self.config.hidden_size], "bfloat16")]
+      ):
+        raise ValueError("invalid parent token embedding")
       inserts = [n for n in graph.nodes if n.op == "aten.masked_scatter.default"]
       if len(inserts) != int(not offset):
         raise ValueError("unexpected image insertion count")
       entry = text if offset else inserts[0]
+      if not offset and paths.source(entry) is not text:
+        raise ValueError("incorrect token embedding at image insertion")
       stop = {entry.id, text.id}
       if paths.ancestors(head, stop) & stop != {entry.id}:
         raise ValueError("image insertion bypassed by decoder")

@@ -3133,6 +3133,95 @@ def test_pixart_condition_path(pixart_graph, edit):
   assert check_paths(graph)[key] == ("unsupported" if edit == "missing" else "mismatch")
 
 
+@pytest.mark.parametrize("model", ["pixart_graph", "wan_paired"])
+@pytest.mark.parametrize("edit", ["bypass", "approximation", "activation", "missing"])
+def test_caption_operands(request, model, edit):
+  graph = request.getfixturevalue(model).model_copy(deep=True)
+  prefix = "caption_projection" if model == "pixart_graph" else "text_embedder"
+  last = find(graph, prefix + ".linear_2.weight")
+  act = parent(graph, last)
+  if edit == "bypass":
+    rewire(graph, last, 0, parent(graph, act))
+  elif edit == "activation":
+    act.op = "aten.relu.default"
+  elif edit == "approximation":
+    act.attrs["approximate"] = "'none'"
+  else:
+    last.inputs[1].weight_id = None
+  assert check_paths(graph)["diffusion_conditioning"] == (
+    "unsupported" if edit == "missing" else "mismatch"
+  )
+
+
+@pytest.fixture(scope="module", params=[True, False])
+def flux_graph(request):
+  pytest.importorskip("diffusers")
+  from diffusion_numerics import FLUX_CONFIG
+  from test_diffusers import _run_prepared
+
+  from llm_dag_tracer.diffusers_loader import prepare_diffusers_config_dict
+
+  # Eight image patches and eight text tokens have interchangeable shapes.
+  args: dict = {"batch_size": 2 if request.param else 1, "seq_len": 8, "fold_layers": request.param}
+  prepared = prepare_diffusers_config_dict(
+    dict(FLUX_CONFIG, guidance_embeds=request.param),
+    cls_name="FluxTransformer2DModel",
+    height=32,
+    width=64,
+    **args,
+  )
+  return _run_prepared(prepared, **args)
+
+
+def test_flux_paths(flux_graph):
+  assert check_paths(flux_graph)["diffusion_conditioning"] == "match"
+  assert_renumbering_preserves_paths(flux_graph)
+
+
+@pytest.mark.parametrize("edit", ["q", "k", "v", "axis", "ids", "out", "pooled", "time", "missing"])
+def test_flux_operands(flux_graph, edit):
+  graph = flux_graph.model_copy(deep=True)
+  layer = graph.layer_folding.traced_num_layers // 2 - 1
+  prefix = f"transformer_blocks.{layer}.attn"
+  if edit in {"q", "k", "v", "axis", "ids"}:
+    joins = [
+      n
+      for n in graph.nodes
+      if n.op == "aten.cat.default" and n.namespace.replace("/", ".") == prefix
+    ]
+    if edit == "ids":
+      join = next(n for n in graph.nodes if n.op == "aten.cat.default" and not n.namespace)
+    else:
+      join = joins[0 if edit == "axis" else "qkv".index(edit)]
+    if edit == "axis":
+      join.attrs["arg_1"] = "2"
+    else:
+      a, b = parent(graph, join), parent(graph, join, 1)
+      rewire(graph, join, 0, b)
+      rewire(graph, join, 1, a)
+  elif edit == "out":
+    out = find(graph, prefix + ".to_out.0.weight")
+    if parent(graph, out).op == "aten.contiguous.default":
+      out = parent(graph, out)
+    rewire(graph, out, 0, parent(graph, out), 0)
+  elif edit == "pooled":
+    last = find(graph, "time_text_embed.text_embedder.linear_2.weight")
+    rewire(graph, last, 0, parent(graph, parent(graph, last)))
+  elif edit == "time":
+    scale = next(
+      n for n in graph.nodes if n.op == "aten.mul.Tensor" and n.attrs.get("arg_1") == "1000"
+    )
+    if any(n.label == "guidance" for n in graph.nodes):
+      rewire(graph, parent(graph, scale), 0, next(n for n in graph.nodes if n.label == "guidance"))
+    else:
+      scale.attrs["arg_1"] = "1"
+  else:
+    next(n for n in graph.nodes if n.label == "timestep").label = "missing"
+  assert check_paths(graph)["diffusion_conditioning"] == (
+    "unsupported" if edit == "missing" else "mismatch"
+  )
+
+
 def test_missing_block_is_not_a_pass(dense):
   ir = dense.model_copy(deep=True)
   find(ir, "1.self_attn.q_proj.weight").inputs[1].weight_id = None

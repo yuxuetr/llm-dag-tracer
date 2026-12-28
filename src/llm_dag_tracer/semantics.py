@@ -4497,6 +4497,118 @@ class _Paths:
       is self._condition_linear("proj_out", bias=False)
     )
 
+  def _flux_conditioning(self, active: set[str], depth: int) -> OpNode:
+    source = self.source
+    slots = {n.id for n in self.nodes.values() if n.kind == "input"}
+
+    def embedding(site: str, label: str) -> OpNode:
+      first = self._condition_linear(f"time_text_embed.{site}_embedder.linear_1")
+      last = self._condition_linear(f"time_text_embed.{site}_embedder.linear_2")
+      origin = self.slot("input", label)
+      if self.unary(source(last), "silu.default") is not first:
+        raise ValueError(site)
+      if site == "text":
+        if source(first) is not origin:
+          raise ValueError(label)
+      else:
+        path = self.ancestors(first, slots)
+        if path & slots != {origin.id}:
+          raise ValueError(label)
+        scale = self.unique(
+          self.nodes[i]
+          for i in path
+          if self.nodes[i].op == "aten.mul.Tensor" and not self.nodes[i].namespace
+        )
+        cast = self.unary(scale, "mul.Tensor", 1000)
+        if self.unary(cast, "to.dtype", self.model.dtype) is not origin:
+          raise ValueError(label)
+      return last
+
+    time = embedding("timestep", "timestep")
+    text = embedding("text", "pooled_projections")
+    cast = source(self.by_weight["norm_out.linear.weight"])
+    combined = self.unary(self.unary(cast, "to.dtype", self.model.dtype), "silu.default")
+    if not self.unit_add(combined) or source(combined, 1) is not text or combined.id not in active:
+      raise ValueError("pooled projections")
+    step = source(combined)
+    if (
+      any(self.nodes[i].label == "guidance" for i in slots)
+      or "time_text_embed.guidance_embedder.linear_1.weight" in self.by_weight
+    ):
+      guidance = embedding("guidance", "guidance")
+      if not self.unit_add(step) or source(step) is not time or source(step, 1) is not guidance:
+        raise ValueError("guidance")
+    elif step is not time:
+      raise ValueError("timestep")
+    for i in range(depth):
+      for norm in ("norm1", "norm1_context"):
+        layer = self.by_weight[f"transformer_blocks.{i}.{norm}.linear.weight"]
+        if layer.id not in active or self.unary(source(layer), "silu.default") is not combined:
+          raise ValueError(norm)
+
+    ids = self.unique(
+      n
+      for n in self.nodes.values()
+      if n.op == "aten.cat.default" and not n.namespace and n.id in active
+    )
+    if (
+      len(ids.inputs) != 2
+      or ids.attrs
+      or source(ids) is not self.slot("input", "txt_ids")
+      or source(ids, 1) is not self.slot("input", "img_ids")
+    ):
+      raise ValueError("position order")
+    return ids
+
+  def _flux_ports(self, sdpa: OpNode, prefix: str, ids: OpNode) -> bool:
+    # A set of ancestors cannot distinguish [text, image] from [image, text].
+    joins = [
+      n
+      for n in self.nodes.values()
+      if n.namespace.replace("/", ".") == prefix[:-1] and n.op == "aten.cat.default"
+    ]
+    stops = {n.id for n in joins}
+    for i, role in enumerate("qkv"):
+      path = self.ancestors(self.source(sdpa, i), stops)
+      if len(path & stops) != 1 or (i < 2 and ids.id not in path):
+        return False
+      join = self.nodes[next(iter(path & stops))]
+      if len(join.inputs) != 2 or join.attrs != {"arg_1": "1"}:
+        return False
+      for j, site in enumerate((f"add_{role}_proj", f"to_{role}")):
+        value = self.source(join, j)
+        if role != "v":
+          norm = "norm_added_" if j == 0 else "norm_"
+          if (
+            value is not self.by_weight[prefix + norm + role + ".weight"]
+            or value.op != "aten.rms_norm.default"
+          ):
+            return False
+          value = self.source(value)
+        if (
+          value.op != "aten.unflatten.int"
+          or self.source(value) is not self.by_weight[prefix + site + ".weight"]
+        ):
+          return False
+
+    sizes = [t.shape[0] for t in ids.inputs]
+    split = None
+    for index, name in enumerate(("to_add_out", "to_out.0")):
+      projection = self.by_weight[prefix + name + ".weight"]
+      current = self.source(projection)
+      if current.op == "aten.contiguous.default":
+        projection = current
+        current = self.source(current)
+      if (
+        projection.inputs[0].source_output_index != index
+        or current.op != "aten.split_with_sizes.default"
+        or current.attrs != {"arg_1": str(sizes), "arg_2": "1"}
+        or (split is not None and current is not split)
+      ):
+        return False
+      split = current
+    return True
+
   def diffusion_conditioning(self, graph: GraphIR) -> bool | None:
     if self.family == "UNet2DConditionModel":
       try:
@@ -4542,13 +4654,28 @@ class _Paths:
           return False
       except KeyError:
         return None
-      if first.id not in self.ancestors(context, {first.id}):
+      activation = self.links.get((context.id, 0))
+      if activation is None:
+        return None
+      if (
+        activation.op != "aten.gelu.default"
+        or activation.attrs != {"approximate": "'tanh'"}
+        or self.parents(activation) != [first]
+      ):
         return False
     if inputs["encoder_hidden_states"] not in self.ancestors(context, set()):
       return False
     if end.id not in self.ancestors(outputs[0], {end.id}):
       return False
     active = self.ancestors(end, set())
+    positions = None
+    if joint:
+      try:
+        positions = self._flux_conditioning(active, depth)
+      except KeyError:
+        return None
+      except (ValueError, IndexError):
+        return False
     if self.family == "WanTransformer3DModel" and (
       "encoder_hidden_states_image" in inputs
       or any(name.startswith("condition_embedder.image_embedder.") for name in self.by_weight)
@@ -4585,6 +4712,14 @@ class _Paths:
       (sdpa,) = attention
       if out.id not in active or sdpa.id not in self.ancestors(out, {sdpa.id}):
         return False
+      if positions is not None:
+        try:
+          if not self._flux_ports(sdpa, prefix, positions):
+            return False
+        except KeyError:
+          return None
+        except IndexError:
+          return False
       # FLUX concatenates encoder and latent streams for each of Q, K and V.
       # Cross-attention takes Q from the latent and K/V only from the encoder.
       ports = []

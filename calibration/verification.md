@@ -18133,3 +18133,21 @@ were 3.937e-7 at width 24 and 2.657e-7 at width 32. The export uses
 two separate programs with different example and live inputs.
 Timing and text are synthetic, with no text encoder, classifier-free
 guidance, scheduler or waveform decoding in these four rows.
+
+### T634 results
+
+At T633, swapping equal-length text and image streams on each joint
+Q/K/V join or on the position IDs gave a false match. So did changing
+the split output, axis, scalar input or pooled activation. In Wan and
+PixArt the first caption linear could bypass GELU or change its
+approximation. Of 28 new cases, 24 initially failed. Positive tests
+also caught a missing dtype conversion in the first draft of the
+FLUX output norm check. The revised check follows the cast, allowing
+both a direct split and a contiguous copy with the same output port.
+
+Both T626 builds passed 191 checks using
+`python tests/check_warnings.py --with-generation -q tests/test_semantics.py tests/generation_components.py -k 'flux or caption_operands or pixart or wan or audio_prefix or diffusion_conditioning or pinned_generation_component'`.
+Separate folded BF16 ATen traces of guided FLUX, text Wan and sized
+PixArt at batch two also matched on each build. Ruff and targeted
+Pyright passed. This tests ordered conditioning in the observed joint
+blocks. It does not certify arbitrary attention kernels.

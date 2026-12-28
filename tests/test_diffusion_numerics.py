@@ -171,3 +171,89 @@ def test_token_replay_requires_vocabulary():
   prepared = SimpleNamespace(input_names=["input_ids"], example_inputs=(ids,))
   with pytest.raises(ValueError, match="vocabulary"):
     replay_program(prepared, {"input_ids": ids}, "prefill")
+
+
+@pytest.mark.parametrize("exported", [False, True])
+def test_pixart_size_profile(exported):
+  from diffusion_numerics import measure
+
+  row = measure(12, sized=True, exported=exported)
+  assert row["status"] == "verified", row
+  assert row["resolution"] == [[64, 96], [80, 48]]
+  assert row["aspect_ratio"] == [[pytest.approx(2 / 3)], [pytest.approx(5 / 3)]]
+  assert row["sample_shape"] == [2, 8, 8, 12]
+  errors = row["max_absolute_errors"]
+  assert len(errors) == (1 if exported else 17)
+  if not exported:
+    assert {"resolution", "aspect_ratio", "timestep", "time", "modulation"} <= errors.keys()
+  assert errors["sample"] < 1e-5
+
+
+@pytest.mark.parametrize("key,axis", [("resolution", 0), ("resolution", 1), ("aspect_ratio", 0)])
+def test_exported_size_is_live(monkeypatch, key, axis):
+  import diffusion_numerics as d
+
+  replay = d.replay_program
+
+  def changed(prepared, inputs, *args, **kwargs):
+    swapped = inputs[key].flip(axis)
+    assert not torch.equal(swapped, inputs[key])
+    return replay(prepared, {**inputs, key: swapped}, *args, **kwargs)
+
+  monkeypatch.setattr(d, "replay_program", changed)
+  row = d.measure(12, sized=True, exported=True)
+  assert row["status"] == "conflict"
+  assert row["reason"].startswith("sample:")
+
+
+@pytest.mark.parametrize("fault", ["resolution", "aspect_ratio", "timestep", "time", "missing"])
+def test_size_embedding_controls(monkeypatch, fault):
+  import diffusion_numerics as d
+
+  model, inputs = d.fixture(12, sized=True, masked=False)
+  emb = model.adaln_single.emb
+  if fault == "missing":
+    layer = emb.aspect_ratio_embedder
+    monkeypatch.setattr(layer, "_call_impl", layer.forward)
+  elif fault == "time":
+    # Keep the three projections intact and reorder the combined features.
+    emb.register_forward_hook(lambda module, args, y: y.roll(16, -1))
+  else:
+    layer = getattr(emb, fault + "_embedder")
+    layer.register_forward_hook(lambda module, args, y: y.flip(0))
+
+  monkeypatch.setattr(d, "fixture", lambda *args, **kwargs: (model, inputs))
+  row = d.measure(12, sized=True)
+  if fault == "missing":
+    assert row["status"] == "unknown"
+    assert "aspect_ratio: missing" in row["reason"]
+  else:
+    assert row["status"] == "conflict"
+    assert row["reason"].startswith(fault + ":")
+
+
+@pytest.mark.parametrize("key", ["resolution", "aspect_ratio"])
+def test_missing_size_input(monkeypatch, key):
+  import diffusion_numerics as d
+
+  model, inputs = d.fixture(12, sized=True, masked=False)
+  del inputs[key]
+  monkeypatch.setattr(d, "fixture", lambda *args, **kwargs: (model, inputs))
+  row = d.measure(12, sized=True)
+  assert row["status"] == "unknown"
+  assert key in row["reason"]
+
+
+@pytest.mark.parametrize("fault", ["disabled", "batch", "dtype"])
+def test_size_fixture_scope(monkeypatch, fault):
+  import diffusion_numerics as d
+
+  model, inputs = d.fixture(12, sized=fault != "disabled", masked=False)
+  if fault == "batch":
+    inputs["resolution"] = inputs["resolution"].reshape(1, 4)
+  elif fault == "dtype":
+    inputs["aspect_ratio"] = inputs["aspect_ratio"].long()
+  monkeypatch.setattr(d, "fixture", lambda *args, **kwargs: (model, inputs))
+  row = d.measure(12, sized=True)
+  assert row["size_conditioning"] is True
+  assert row["status"] == "conflict"

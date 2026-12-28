@@ -17474,3 +17474,28 @@ meta model and returned [2, 8, 8, 12]. Full FLOPs agreed between exports.
 The effective default at sample size 128 and explicit true at size
 eight exposed both new inputs. The latter was tested in BF16. Explicit
 false at 128 kept three inputs, including the pinned Sigma case.
+
+### T621 results
+
+Run the [T619 report](#t619-results) and
+`python tests/check_warnings.py -q tests/test_diffusion_numerics.py`
+with the same offline settings. Both installations passed 38 tests,
+Ruff and targeted type checks. The report verified 7/7 profiles and
+62 tensors in each installation. It repeated byte for byte within
+each installation. All original measurements stayed identical.
+
+The added eager profile checks 17 tensors. Resolution rows [64, 96]
+and [80, 48] give height-to-width ratios 2/3 and 5/3. The first
+negative control used mirrored rows, which did not change the flattened
+sequence when reversed. Four distinct scalars make the fault observable.
+The resolution and ratio projection errors were below 3.374e-7 and
+7.942e-8. Maximum sample error was below 8.574e-7 in eager and
+unrolled export. The same pointwise tolerances apply.
+
+Swapping resolution rows, height and width, or the two aspect ratios
+each failed export replay. Changed projections and a shifted sum
+failed at their first affected measurement. An integer aspect ratio
+initially passed through both paths. The fixture now rejects wrong
+input precision, layout and conditioning mode before inference.
+Absent size inputs or measurements remain unknown. Simulating missing
+Diffusers on the lock produced seven unknowns and exit 1.

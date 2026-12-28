@@ -1094,15 +1094,19 @@ and trained checkpoints.
 ### Offline diffusion numerical checks
 
 With the optional `diffusers` dependency installed, run the
-[PixArt denoiser checks](calibration/verification.md#t619-results).
+[PixArt denoiser checks](calibration/verification.md#t621-results).
 
 ```sh
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/diffusion_numerics.py > diffusion.json
 ```
 
-Three eager profiles compare intermediate features and the final
-eight-channel output to an FP64 calculation. Two more profiles run
+Four eager profiles compare intermediate features and the final
+eight-channel output to an FP64 calculation. Three profiles run
 the project's unrolled exports on square and rectangular latents.
+When PixArt enables size conditioning, the tracer exposes two more
+inputs, `resolution` (pixel height and width per row) and `aspect_ratio`
+(height divided by width). Both eager and export checks exercise these
+inputs with different values per row.
 The caption mask is tested only in eager mode. The command exits 1
 on conflict or unknown. The synthetic inputs cover a single denoising
 step and exclude guidance, scheduling and VAE decoding.

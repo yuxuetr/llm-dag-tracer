@@ -127,11 +127,14 @@ def expected_fields(family: str, component: str) -> set[str]:
   return dense
 
 
-def causal_shape(item: dict, field: str) -> list[int]:
+def port_shape(item: dict, field: str) -> list[int]:
   mode, role = field.split("_")
   if mode == "cache":
     trace = next(t for t in item["traces"] if t["mode"] == "decode")
     return trace[role + "s"][-1]["shape"]
+  if mode in ("encoder", "decoder"):
+    # The paired seq2seq reference reports contain one prefill per component.
+    mode = "prefill"
   trace = next(t for t in item["traces"] if t["mode"] == mode)
   key = "outputs" if role == "output" else "inputs"
   index = {"mask": 1, "position": 2}.get(role, 0)
@@ -145,6 +148,11 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
     expected = expected_fields(config["model_type"], component["id"])
     # The Qwen3 embedding fixture uses a pooled backbone from a causal checkpoint.
     modes = {t["mode"] for t in component["traces"]}
+    if config["model_type"] in ("t5", "mt5", "longt5", "umt5", "bart"):
+      if component["id"] == "decoder":
+        expected.update(("decoder_input", "decoder_output"))
+      elif component["id"] == "text_encoder" and config["model_type"] != "bart":
+        expected.update(("encoder_input", "encoder_output"))
     if (
       config["model_type"]
       in {
@@ -184,9 +192,12 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       candidate = deepcopy(doc)
       item = candidate["components"][i]
       field = row["field"]
-      port = field.startswith(("prefill_", "decode_")) or field in ("cache_input", "cache_output")
+      port = field.startswith(("prefill_", "decode_", "encoder_", "decoder_")) or field in (
+        "cache_input",
+        "cache_output",
+      )
       if port:
-        causal_shape(item, field)[1] += 1
+        port_shape(item, field)[1] += 1
       elif field == "cache_storage":
         trace = next(t for t in item["traces"] if t["mode"] == "decode")
         widths = trace["cache"]["per_layer_elems_per_token"]
@@ -216,7 +227,7 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
       item = missing["components"][i]
       path = row["pointer"]
       if port:
-        causal_shape(item, field)[1] = -1
+        port_shape(item, field)[1] = -1
       elif field == "cache_storage":
         trace = next(t for t in item["traces"] if t["mode"] == "decode")
         trace["cache"]["per_layer_elems_per_token"] = None
@@ -1681,7 +1692,7 @@ def check_t5_variants(binary: Path, output: Path) -> Counter[str]:
     result = verify_sources(raw, doc, "text_encoder", lock, task="encoder")
     assert evaluate(result, strict=True)["failures"] == ["task:encoder"]
     counts["wrong_encoder"] += 1
-  assert counts["match"] == counts["mutations"] == 42 and counts["loss_mutations"] == 34
+  assert counts["match"] == counts["mutations"] == 50 and counts["loss_mutations"] == 42
   assert counts["effective"] == 1 and counts["wrong_encoder"] == 2
   return Counter({f"t5_variant_{key}": n for key, n in counts.items()})
 

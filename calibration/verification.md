@@ -19452,3 +19452,53 @@ remove the public port, change [2,1] to [1,1] or change int64 to float32
 without editing the internal placeholder. Both diagnostics rejected
 these 15 edits and the earlier 51 projection, slice and scale edits
 on each build. All ten restored graphs passed.
+
+### T674 results
+
+Repeat the [T666 commands](#t666-results) with Python 3.12.9, PyTorch
+2.15.0, Diffusers 0.43.0, Transformers 5.26.0 and the
+5.28.0.dev0 checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+All runs were offline without pretrained weights or remote model code.
+
+**Public reports.** On both builds the strict cohorts returned 1 with
+15/19 and 54/56 passing, excluding gated Llama. Both summaries and
+all 69 successful reports matched T666 byte for byte. Rechecking the
+original [six configurations](#t653-results) reproduced all 24
+prefill and decode diagnostics. No substitutions were used.
+The T673 DeepSeek controls rejected 66 edits per build. Whisper Large
+v3 rejected 60 cross and 92 self edits. The eight BART reports passed
+strict verification per build, and eight individual storage or return
+edits failed with the expected fields.
+
+**Numerics.** All sixteen native and isolated profile files matched
+T666 byte for byte. Native results remain 139/145 on the lock and
+141/145 on source. Four RWKV cases on each build and two Qwen2.5-VL
+cases on the lock still conflict. Both isolated copies passed 145/145.
+The T671 and T672 synthetic CPU tests are separate from this matrix.
+
+**Conformance.** Replaying the old BART and three T5 paired reports
+first failed the independent field list on the new decoder ports.
+Extend the expected set, change each port's sequence length and repeat
+with the length missing (-1). The main replay now checks 389 matched
+fields, 389 contradictions and 332 losses. The two archived T5 variants
+cover 50 matches, 50 contradictions and 42 losses. Four focused
+declaration tests passed again after updating the replay.
+
+On each installation 31 of 32 reports remained byte-identical to T666.
+The only changes in t5-small.json were the traced and expanded decoder
+activation bytes. Both grew by 16,384 for the one FP32 multiplication
+over 1 × 8 × 512 elements before the LM head. Verify both count deltas
+of 4096 in the elementwise and operator work summaries and require every
+other field to agree after accounting for the new mutation counts.
+Python and Rust readers agreed on the 15 and 54 captured decode reports
+and legacy and invalid controls.
+
+**Regression.** Each build passed 698 architecture, 614 inventory,
+843 path, numerical and evidence, 591 verification and CLI and
+330 generation tests. Independent collection matched 3,076 unique
+passing IDs, including all 103 optional generation cases, 34 more
+than T666. No skips, duplicates or new warnings. The 19 warnings
+matched T594 by test, category and count. Each build passed full
+Pyright, 93 Rust tests and Clippy with warnings denied. Standalone
+Rust passed 22 unit, 27 evidence and two reader tests, wasm32 checks,
+Rustfmt and Clippy. Ruff checked lint and formatting on 90 files.

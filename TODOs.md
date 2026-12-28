@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P364–P366](#p364--check-packed-visual-patches) — **2/3 tasks complete** (T615–T617).
+[P364–P366](#p364--check-packed-visual-patches) — **3/3 tasks complete** (T615–T617).
 See the [design and acceptance checks](calibration/verification.md#p364p366-visual-encoder-numerical-verification).
 
 [P363](#p363--verify-multimodal-numerics) — **1/1 tasks complete** (T614).
@@ -3291,9 +3291,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P366 — Check temporal and global vision paths
 
-**Progress** — **0/1 engine tasks complete** (T617). **P1**
+**Progress** — **1/1 engine tasks complete** (T617). **P1**
 
-- [ ] **T617** *(TODO)* T616. Exercise two-frame patches, local and per-frame global attention together. Publish the offline profiles and rerun the timing controls.
+- [x] **T617** *(DONE)* T616. Exercise two-frame patches, local and per-frame global attention together. Publish the offline profiles and rerun the timing controls. — Both builds passed 238 tests. Two of three profiles verified on the lock and three on source. [T617](calibration/verification.md#t617-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

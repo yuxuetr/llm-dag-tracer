@@ -1053,6 +1053,11 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 
 ## Calibration, Sweep & Examples
 
+The [offline audit](calibration/verification.md#t637-results) covers 134
+synthetic numerical profiles. The [strict public cohort](calibration/verification.md#t636-results)
+separately measures 75 pinned releases. Synthetic runs do not establish
+the values of pretrained weights.
+
 ### Offline attention and routing checks
 
 Run the [synthetic decoder checks](calibration/verification.md#t613-results)
@@ -1070,8 +1075,8 @@ a five-token prefix with two, three and one token, recomputing the
 full prefix in FP64 at each step. Eager checks include attention probabilities,
 window eviction, latent KV expansion and grouped expert selection.
 The exported checks cover vocabulary logits and named cache outputs.
-The command exits 1
-on a conflict or unknown. No trained checkpoint is loaded or scored.
+The command exits 1 on a conflict or unknown. No trained checkpoint
+is loaded or scored.
 
 ### Offline multimodal numerical checks
 

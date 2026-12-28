@@ -18237,3 +18237,61 @@ build with the warning guard. These controls cannot replace the
 original task. In particular [the Phi variant](#t576-results)
 differs in rotary behavior and logits dtype. No weights or remote
 code were loaded and no current Hub state was inferred.
+
+### T637 results
+
+Audited T636 with CPython 3.12.9, Torch 2.15.0 and Diffusers 0.43.0.
+Transformers was 5.26.0 in the lock and 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8` on source.
+All measurements used local inputs and `HF_HUB_OFFLINE=1`.
+
+Run `python tests/check_warnings.py --with-generation -q -rs`
+for the complete set. We ran five disjoint file groups per build
+with isolated temporary directories and module caches. We compared
+every passed test ID with the separate `--with-generation --collect-only -q`
+list. There were no gaps, duplicates or skips. The 2,932 passed
+tests include all 2,421 in the T594 collection and 511 additional
+cases since that baseline, including intermediate milestones.
+
+| File group per build | Passed | Reviewed warnings |
+| --- | ---: | ---: |
+| Generation, audio, Diffusers, calibration and VLA | 330 | 18 |
+| Upstream, loader, generative cohort, schema and configuration | 694 | 1 |
+| Header inventory, checkpoints and six-release controls | 614 | 0 |
+| Semantic paths, numerics, operators, evidence and warning guard | 720 | 0 |
+| Verification, CLI, tracer and repository probe | 574 | 0 |
+
+The 103 cases in `generation_components.py` are included. All
+19 warnings agreed with T594 by test, category and count. The guard
+checked their origins and allowed attribute names. Eighteen cover
+tensor assignment during export and one covers legacy weight norm.
+Ruff lint and format and both full Pyright checks passed.
+
+Rust passed 93 tests with CLI and PyO3 per build. The shared
+standalone run passed 22 unit tests, 27 evidence tests and two
+reader tests. Rustfmt, host Clippy with warnings denied and the
+standalone wasm32 check passed. On macOS the sandboxed Xcode shim
+warned about file events and the cache directory. Building the
+reader with the SDK and toolchain clang paths explicitly selected
+completed without these messages. No local machine path was added to
+the build. Following the [T546 conformance command](#t546-acceptance-plan)
+gave the same 32 reference reports and summary as T602 in each
+environment. Both readers agreed on the 15 and 54 captured reports
+from T636 and the legacy and invalid examples.
+
+| Synthetic numerical profiles | Lock | Source |
+| --- | ---: | ---: |
+| Attention and routing | 42/42 | 42/42 |
+| Multimodal | 2/3 | 3/3 |
+| Recurrent and hybrid | 55/57 | 55/57 |
+| Diffusion | 32/32 | 32/32 |
+| Total | 131/134 | 132/134 |
+
+The four README numerical commands reproduced the T635 attention
+and diffusion JSON and the unchanged T629 multimodal and recurrent
+JSON byte for byte per build. The recurrent command still exits 1 on
+both builds for two RWKV batch sizes. The multimodal command exits 1
+only on the lock for Qwen2.5-VL video timing. See the [T628
+controls](#t628-results). The independent [T636 strict cohort](#t636-results)
+remains 69/75, with one gated release outside that denominator.
+No synthetic result counts as a strict public release.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P387–P391](#p387--verify-rwkv-row-isolation) — **3/5 tasks complete** (T638–T642).
+[P387–P391](#p387--verify-rwkv-row-isolation) — **4/5 tasks complete** (T638–T642).
 See the [design and acceptance checks](calibration/verification.md#p387p391-batched-generation-verification).
 
 [P380–P386](#p380--verify-stable-audio-conditioning-paths) — **7/7 tasks complete** (T631–T637).
@@ -3456,9 +3456,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P390 — Verify masked video continuation
 
-**Progress** — **0/1 engine tasks complete** (T641). **P1**
+**Progress** — **1/1 engine tasks complete** (T641). **P1**
 
-- [ ] **T641** *(TODO)* T640. Exercise full prefix masks through two cached steps. Localize wrong position lengths before attention and test the source fixes on a private lock copy.
+- [x] **T641** *(DONE)* T640. Exercise full prefix masks through two cached steps. Localize wrong position lengths before attention and test the source fixes on a private lock copy. — The lock passed 2/4, either edit 3/4 and both edits or native source 4/4. All 114 targeted tests passed in each environment. [T641](calibration/verification.md#t641-results).
 
 ## P391 — Reconcile generation results
 

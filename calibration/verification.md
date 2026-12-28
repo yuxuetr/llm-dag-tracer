@@ -18461,3 +18461,71 @@ private copy. The untouched lock file SHA-256 was
 On source and on the lock with both edits this was
 `9a2b8121ff75f36946a63c8f77e47c348d70ee50b26411820db2ec50701d79bf`.
 Ruff and Pyright passed on the changed files.
+
+### T642 results
+
+Replayed all four README numerical commands with the [T637
+environments](#t637-results) and on two isolated copies. The copies
+used the [RWKV candidate](#t638-results) on both builds and the
+[two video edits](#t641-results) only on 5.26.0. No dependency
+was upgraded. The implementation file digests in the results were
+checked against the corresponding copies on disk.
+
+| Synthetic CPU profiles | Lock | Source | Lock copy | Source copy |
+| --- | ---: | ---: | ---: | ---: |
+| Attention and routing | 42/42 | 42/42 | 42/42 | 42/42 |
+| Recurrent and hybrid | 55/59 | 55/59 | 59/59 | 59/59 |
+| Multimodal | 2/4 | 4/4 | 4/4 | 4/4 |
+| Diffusion | 32/32 | 32/32 | 32/32 | 32/32 |
+| Total | 131/137 | 133/137 | 137/137 | 137/137 |
+
+The original 134 profiles preserved every previous observation
+including the errors, controls and verdicts. Two RWKV export cases
+and one masked video case account for the three new profiles.
+The four RWKV conflicts describe one broadcast fault. The two
+video conflicts occur on the lock only. The native recurrent
+commands and the native locked multimodal command returned 1.
+The other commands returned 0. All controls passed separately.
+Each private copy recorded 2,688 absolute error measurements across
+the 137 primary profiles. None of the controls enter this count. Repeats
+of recurrent and multimodal JSON matched T639 and T641 byte for
+byte per implementation. Attention and diffusion matched T637.
+
+For the affected public release, repeat the T636 native batch
+with the `rwkv` entry in `tests/fixtures/generative-pins.json`.
+Both native reports for `RWKV/rwkv-4-169m-pile` were identical to
+their corresponding T636 reports for one row. They retained
+169,342,464 unique parameters and 184,320 fixed state bytes per
+sequence. Using `trace_model` on that same pin with
+`mode="decode", cache_len=13, batch_size=B, enrich=False` gave
+`[B,B,50277]` outputs for B=2 and B=3 on both native builds.
+Both `output_projection` and `generative_cohort.check_cache_step`
+rejected the graphs. The two copies produced `[B,1,50277]` for
+B=1,2,3 and passed both checks across all 12 layers with unchanged
+state bytes. This is meta execution without pretrained weights.
+
+All six [T636 blockers](#t636-results) were also replayed from
+the same pinned configurations. Each retained its original failure
+stage per build. The other 68 passing releases and the separate
+gated exclusion were outside this rerun. Keep the last full native
+cohort result of 69/75 separate from these tests.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+python tests/check_warnings.py -q tests/test_semantics.py tests/test_generative_cohort.py \
+  tests/test_verify.py tests/test_*numerics.py tests/test_warning_guard.py
+ruff check .
+ruff format --check .
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" src tests
+export PYO3_PYTHON="$VIRTUAL_ENV/bin/python"
+cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli
+cargo clippy --offline --locked --manifest-path rust/Cargo.toml --features cli --all-targets -- -D warnings
+```
+
+Three native Python groups per build passed 540 graph, 509
+verification and 350 numerical and warning tests. The 1,399 test
+IDs matched the independent collection exactly. No skips or warnings
+were reported in those groups. This targeted run excludes the
+optional generation suite. Both native builds passed 93 Rust tests
+including the CLI and PyO3. Both Pyright runs, both Clippy runs and
+Ruff lint and format checks passed.

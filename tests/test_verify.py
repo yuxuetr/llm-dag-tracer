@@ -3646,6 +3646,10 @@ def test_indexed_cache_report_requires_the_original_history(folded):
   assert check()["failures"] == ["field:indexed_cache"]
   assert check(False)["passed"]
   trace["mode"] = "prefill"
+  assert check()["failures"] == ["field:cache_len", "field:prefill_state"]
+  trace["cache_len"] = 0
+  assert check()["failures"] == ["field:prefill_state"]
+  trace.update(inputs=[], outputs=[])
   assert check()["passed"]
 
 
@@ -4431,7 +4435,8 @@ def test_distinct_coverage(pair):
   planned = {result["model_id"], "not/run"}
   counts = verify.coverage([result], planned)
   assert counts["models"] == {"compared": 1, "planned": 2}
-  assert counts["fields"]["applicable"] == 25
+  assert counts["fields"]["applicable"] == 26
+  assert any(row["field"] == "decode_history" for row in result["rows"])
   assert counts["fields"]["compared"] < counts["fields"]["applicable"]
   assert counts["sources"] == {"config": 1, "pinned": 0, "captured": 0, "checkpoint": 0}
   result["rows"] *= 100
@@ -4735,6 +4740,7 @@ def test_whisper_parent_and_head_inventory(tied):
 def text_prefill(role, shape, seq_len=8):
   return {
     "mode": "prefill",
+    "cache_len": 0,
     "batch_size": shape[0],
     "seq_len": seq_len,
     "inputs": [

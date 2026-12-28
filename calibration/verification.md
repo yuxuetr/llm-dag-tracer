@@ -19857,3 +19857,24 @@ failed strict replay. All 61 selected tests and the 17 compatibility
 examples passed per build. Ruff and Pyright passed. Expert geometry
 is checked before totals in the capture cohort so adding an unknown
 bank parameter still identifies the unsupported layout.
+
+### T691 results
+
+Replayed both T686 cohorts as specified in P436. For each passing row
+read the original config at its revision, verify the raw SHA-256 and
+build a lock from the row. For each edit in the P436 table run
+`evidence validate -` and `evaluate(verify_sources(raw, doc, "text", lock),
+strict=True, identity="captured", modes=("prefill", "decode"))`.
+Each build accepted 69 originals and restorations, rejected all
+294 edits on the expected fields and rejected the existing 138 width
+controls. The 69 nonzero prompts failed again after adding the state-port
+check. The batch CLI also passed two clean controls and failed all five
+edits on LFM2-8B-A1B, requiring resolved_class, unique and
+active_incl_embedding and both modes.
+
+Each build passed 565 tests in test_archive_replay and test_verify.
+The indexed-cache fixture previously changed only its mode to prefill.
+It now rejects nonzero history and leftover decode ports independently.
+The Qwen3 decode coverage denominator rises from 25 to 26 with the
+new history-presence check. The RWKV fixed-state control passes at
+histories 0, 1 and 127 and fails on omission. Ruff and Pyright passed.

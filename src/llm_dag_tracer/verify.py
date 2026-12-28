@@ -8299,6 +8299,26 @@ def verify_sources(
       task = pin["name"]
   rows = compare_config(cfg, doc, component)
   item = next(c for c in doc["components"] if c["id"] == component)
+  index = doc["components"].index(item)
+  for i, trace in enumerate(item["traces"]):
+    location = f"/components/{index}/traces/{i}"
+    path = location + "/cache_len"
+    length = trace.get("cache_len")
+    if trace["mode"] == "prefill":
+      rows.append(_row(doc, "cache_len", path, length, 0, "derived:prefill", "tokens"))
+      # Even a report without a declared head must not relabel a cached step as a prompt.
+      for side in ("inputs", "outputs"):
+        states = [
+          t["name"] for t in trace.get(side) or [] if t["name"].startswith(("past_", "present_"))
+        ]
+        if states:
+          rows.append(
+            _row(doc, "prefill_state", f"{location}/{side}", states, [], "derived:prefill", "names")
+          )
+    else:
+      # A fixed state (e.g. RWKV) cannot establish how many tokens preceded this step.
+      valid = None if length is None else type(length) is int and length >= 0
+      rows.append(_row(doc, "decode_history", path, valid, True, "derived:nonnegative", "boolean"))
   if component in ("text", "decoder"):
     scope, prefix = _config_scope(cfg, component)
     if component == "text" and lock is not None:
@@ -8483,6 +8503,9 @@ def evaluate(
       in (
         "indexed_cache",
         "resolved_class",
+        "cache_len",
+        "prefill_state",
+        "decode_history",
         "cache_input",
         "cache_output",
         "cache_storage",

@@ -1163,6 +1163,13 @@ for complete native coverage on every selected trace or `inventory` for the
 separately pinned `--header` check. The example has no checkpoint or revision.
 It must fail either checkpoint requirement.
 
+Strict replay requires `cache_len` to be zero for prefill, including
+one-token prompts. Past and present state ports are forbidden in prefill.
+For decode, `decode_history` checks that a nonnegative
+integer length was recorded. The mask and cache ports independently
+constrain this length when they grow with history. Fixed recurrent state
+alone cannot prove the number of preceding tokens.
+
 For causal text prefill, strict replay checks `prefill_input`,
 `prefill_mask` and `prefill_output`. The wrapper takes int64 `input_ids`
 and `attention_mask` in that order, both [batch, seq_len]. Its only

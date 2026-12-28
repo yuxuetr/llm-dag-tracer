@@ -263,3 +263,86 @@ def test_archived_active_counts_follow_per_token_bank_geometry(top):
     assert replay(cfg, doc)["failures"] == ["field:" + key]
     counts[key] = value
   assert replay(cfg, doc) == clean
+
+
+@pytest.mark.parametrize("length", [1, 8])
+def test_prompt_has_no_history_or_state_ports(archive, length):
+  cfg, doc = archive
+  item = doc["components"][0]
+  prompt = text_prefill("logits", [1, length, cfg["vocab_size"]], seq_len=length)
+  prompt["cache_len"] = 0
+  item["traces"].append(prompt)
+  doc["evidence"]["/components/0/traces/1"] = doc["evidence"]["/components/0/traces/0"]
+  raw = json.dumps(cfg).encode()
+
+  def check():
+    return evaluate(verify_sources(raw, doc, "text"), strict=True, modes=("prefill", "decode"))
+
+  assert check()["passed"]
+  for value in (1, 127, False, None):
+    prompt["cache_len"] = value
+    result = check()
+    assert result["failures"] == ["field:cache_len"]
+    assert field(result, "cache_len")["status"] == ("unknown" if value is None else "mismatch")
+  del prompt["cache_len"]
+  assert check()["failures"] == ["field:cache_len"]
+  prompt["cache_len"] = 0
+  prompt["inputs"].append(item["traces"][0]["inputs"][3])
+  assert "field:prefill_input" in check()["failures"]
+  prompt["inputs"].pop()
+  assert check()["passed"]
+
+
+def test_rwkv_fixed_state_does_not_determine_history_length():
+  cfg = {
+    "model_type": "rwkv",
+    "architectures": ["RwkvForCausalLM"],
+    "vocab_size": 16,
+    "hidden_size": 32,
+    "num_hidden_layers": 1,
+    "context_length": 1024,
+  }
+  raw = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
+  step = {
+    "mode": "decode",
+    "batch_size": 1,
+    "seq_len": 1,
+    "dtype": "float32",
+    "folded": False,
+    "inputs": [{"name": "input_ids", "dtype": "int64", "shape": [1, 1]}],
+    "outputs": [{"name": "logits", "dtype": "float32", "shape": [1, 1, 16]}],
+    "cache": {
+      "cache_kind": "linear_state",
+      "fixed_state_bytes": 5 * 32 * 4,
+      "per_layer_elems_per_token": [0],
+      "total_bytes_per_token": 0,
+      "total_elems_per_token": 0,
+    },
+  }
+  for side, prefix in (("inputs", "past"), ("outputs", "present")):
+    for index in range(5):
+      step[side].append(
+        {"name": f"{prefix}_recurrent_0_{index}", "shape": [1, 32], "dtype": "float32"}
+      )
+  doc = {
+    "identity": {"config_origin": "declared", "config_sha256": hashlib.sha256(raw).hexdigest()},
+    "components": [
+      {
+        "id": "text",
+        "architecture": cfg,
+        "resolved_class": "RwkvForCausalLM",
+        "layers": [{"index": 0, "stack": "layers", "type": "linear_attention_layer0"}],
+        "traces": [step],
+      }
+    ],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+
+  def check():
+    return evaluate(verify_sources(raw, doc, "text"), strict=True)
+
+  for length in (0, 1, 127):
+    step["cache_len"] = length
+    assert check()["passed"], check()["failures"]
+  del step["cache_len"]
+  assert check()["failures"] == ["field:decode_history"]

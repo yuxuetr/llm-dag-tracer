@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **5/8 tasks complete** (T659–T666).
+[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **6/8 tasks complete** (T659–T666).
 See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
 
 
@@ -3607,9 +3607,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P413 — Verify Whisper self cache handoffs
 
-**Progress** — **0/1 engine tasks complete** (T664). **P1**
+**Progress** — **1/1 engine tasks complete** (T664). **P1**
 
-- [ ] **T664** *(TODO)* T663. Check each decoder layer's self K/V history, append, attention read and returned cache. Test two live decode steps.
+- [x] **T664** *(DONE)* T663. Check each decoder layer's self K/V history, append, attention read and returned cache. Test two live decode steps. — Both builds passed 16 tests, six live cache edits and 92/92 Large v3 controls. [T664](calibration/verification.md#t664-results).
 
 ## P414 — Verify BART decoder cross attention
 

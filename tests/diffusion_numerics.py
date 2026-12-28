@@ -924,6 +924,112 @@ def measure_audio(kv: int, length: int, *, rotary: bool = False, exported: bool 
   return row
 
 
+def duration_projection(model, raw, config, exported):
+  if not exported:
+    return model(**raw)
+  prepared = prepare_diffusers_config_dict(
+    config,
+    cls_name="StableAudioProjectionModel",
+    component="projection_model",
+    batch_size=2,
+    seq_len=5,
+    dtype_override="float32",
+  )
+  prepared.wrapper.load_state_dict(deepcopy(model.state_dict()), assign=True)
+  actual = replay_program(prepared, raw, "projection")
+  if list(actual) != prepared.output_names:
+    raise NumericalConflict("projection: exported output order")
+  return actual
+
+
+def duration_reference(model, raw, config):
+  def seconds(branch, times):
+    low, high = config["min_value"], config["max_value"]
+    t = (times.double().clamp(low, high) - low) / (high - low)
+    basis, linear = branch.time_positional_embedding
+    angle = math.tau * torch.outer(t, basis.weights)
+    # This embedding includes the normalized scalar, then sine before cosine.
+    features = torch.cat([t[:, None], angle.sin(), angle.cos()], -1)
+    return project(linear, features)[:, None]
+
+  text = raw["text_hidden_states"].double()
+  if config["text_encoder_dim"] != config["conditioning_dim"]:
+    text = project(model.text_projection, text)
+  return {
+    "text_hidden_states": text,
+    "seconds_start_hidden_states": seconds(model.start_number_conditioner, raw["start_seconds"]),
+    "seconds_end_hidden_states": seconds(model.end_number_conditioner, raw["end_seconds"]),
+  }
+
+
+@torch.no_grad()
+def measure_duration(width: int, *, exported: bool = False):
+  errors = {}
+  row = {
+    "family": "stable_audio_duration",
+    "seed": 633,
+    "denoiser_seed": 629,
+    "mode": "export" if exported else "eager",
+    "text_width": width,
+    "max_absolute_errors": errors,
+  }
+  try:
+    import diffusers
+    from diffusers.models.condition_embedders.condition_embedder_stable_audio import (
+      StableAudioProjectionModel,
+    )
+
+    row["diffusers"] = diffusers.__version__
+    cfg = {"text_encoder_dim": width, "conditioning_dim": 24, "min_value": 2, "max_value": 34}
+    with torch.random.fork_rng(devices=[]):
+      torch.default_generator.manual_seed(633)
+      model = StableAudioProjectionModel(**cfg).eval()
+      raw = {
+        "text_hidden_states": torch.randn(2, 5, width),
+        "start_seconds": torch.tensor([2.0, 8.5]),
+        "end_seconds": torch.tensor([17.25, 34.0]),
+      }
+    denoiser, inputs = audio_fixture(2, 11)
+    row.update(
+      start_seconds=raw["start_seconds"].tolist(),
+      end_seconds=raw["end_seconds"].tolist(),
+      config_sha256=hashlib.sha256(model.to_json_string().encode()).hexdigest(),
+      denoiser_config_sha256=hashlib.sha256(denoiser.to_json_string().encode()).hexdigest(),
+    )
+    expected = duration_reference(deepcopy(model).double(), raw, cfg)
+    actual = duration_projection(model, raw, cfg, exported)
+    for name, target in expected.items():
+      errors[name] = compare(name, actual.get(name), target)
+    if list(actual) != list(expected):
+      raise NumericalConflict("projection: wrong output order")
+
+    text, start, end = expected.values()
+    times = torch.stack([start[:, 0], end[:, 0]], 1)
+    reference_inputs = {
+      **inputs,
+      "encoder_hidden_states": torch.cat([text, times], 1),
+      "global_hidden_states": times.reshape(2, 1, 48),
+    }
+    sample = audio_reference(deepcopy(denoiser).double(), reference_inputs, False)["sample"]
+    text, start, end = actual.values()
+    inputs["encoder_hidden_states"] = torch.cat([text, start, end], 1)
+    inputs["global_hidden_states"] = torch.cat([start, end], 2)
+    for name in ("encoder_hidden_states", "global_hidden_states"):
+      errors[name] = compare(name, inputs[name], reference_inputs[name])
+    if exported:
+      config = dict(AUDIO_CONFIG, num_key_value_attention_heads=2)
+      result = replay_denoiser(denoiser, inputs, config, num_frames=11)
+    else:
+      (result,) = denoiser(**inputs, return_dict=False)
+    errors["sample"] = compare("sample", result, sample)
+    row.update(status="verified", sample_shape=list(result.shape))
+  except NumericalConflict as exc:
+    row.update(status="conflict", reason=str(exc))
+  except (RuntimeError, ValueError, ImportError, KeyError) as exc:
+    row.update(status="unknown", reason=str(exc))
+  return row
+
+
 if __name__ == "__main__":
   profiles = [
     measure(8),
@@ -948,6 +1054,7 @@ if __name__ == "__main__":
       for kv, length in ((4, 8), (2, 11), (1, 17))
       for rotary, exported in ((False, False), (True, False), (False, True))
     ),
+    *(measure_duration(width, exported=run) for width in (24, 32) for run in (False, True)),
   ]
   counts = Counter(row["status"] for row in profiles)
   report = {

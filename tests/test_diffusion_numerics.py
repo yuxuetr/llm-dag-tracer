@@ -637,3 +637,72 @@ def test_audio_no_rotary_export():
   row = measure_audio(2, 11, rotary=True, exported=True)
   assert row["status"] == "unknown"
   assert "rotary" in row["reason"]
+
+
+@pytest.mark.parametrize("width", [24, 32])
+@pytest.mark.parametrize("exported", [False, True])
+def test_audio_seconds(width, exported):
+  import diffusion_numerics as d
+
+  row = d.measure_duration(width, exported=exported)
+  assert row["status"] == "verified", row
+  assert row["text_width"] == width
+  errors = row["max_absolute_errors"]
+  assert set(errors) == {
+    "text_hidden_states",
+    "seconds_start_hidden_states",
+    "seconds_end_hidden_states",
+    "encoder_hidden_states",
+    "global_hidden_states",
+    "sample",
+  }
+  assert max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "field", ["text_hidden_states", "start_seconds", "end_seconds", "hidden_states", "timestep"]
+)
+def test_audio_seconds_live_export(monkeypatch, field):
+  import diffusion_numerics as d
+
+  replay = d.replay_program
+
+  def swap(prepared, inputs, *args):
+    if field in inputs:
+      inputs = {**inputs, field: inputs[field].flip(0)}
+    return replay(prepared, inputs, *args)
+
+  monkeypatch.setattr(d, "replay_program", swap)
+  row = d.measure_duration(32, exported=True)
+  assert row["status"] == "conflict", row
+  expected = {
+    "start_seconds": "seconds_start_hidden_states",
+    "end_seconds": "seconds_end_hidden_states",
+    "text_hidden_states": field,
+  }
+  assert row["reason"].startswith(expected.get(field, "sample") + ":")
+
+
+@pytest.mark.parametrize("fault", ["missing", "nan", "swap", "order"])
+def test_audio_seconds_evidence(monkeypatch, fault):
+  import diffusion_numerics as d
+
+  project = d.duration_projection
+
+  def changed(*args):
+    values = dict(project(*args))
+    key = "seconds_start_hidden_states"
+    if fault == "missing":
+      del values[key]
+    elif fault == "nan":
+      values[key].fill_(torch.nan)
+    elif fault == "order":
+      return dict(reversed(list(values.items())))
+    else:
+      values[key] = values["seconds_end_hidden_states"]
+    return values
+
+  monkeypatch.setattr(d, "duration_projection", changed)
+  row = d.measure_duration(24)
+  assert row["status"] == ("unknown" if fault in {"missing", "nan"} else "conflict"), row
+  assert "seconds_start_hidden_states" in row["reason"] or "order" in row["reason"]

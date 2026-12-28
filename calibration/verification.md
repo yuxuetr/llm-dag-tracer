@@ -18112,3 +18112,24 @@ counted FLOPs respectively. Each graph gained two output edges.
 In both installations the existing Rust CLI accepted the old and new
 JSONs with `validate --strict-static --strict-export --strict-weights --strict-warnings`.
 Reading a legacy graph does not recover its omitted outputs.
+
+### T633 results
+
+The 13 new controls first failed without the measurement.
+Both installations passed all 146 tests in
+`python tests/check_warnings.py -q tests/test_diffusion_numerics.py`.
+Running the T629 diffusion script gave 30/30 verified rows, including
+the unchanged 26 original profiles. Ruff and targeted Pyright passed.
+
+Seed 633 supplies two rows of five tokens at width 24 or 32. The
+fixture interval [2,34] includes both endpoints. Start times are
+[2,8.5] and end times [17.25,34]. The independent double-precision
+calculation uses the normalized scalar, 128 sine and 128 cosine
+features, then separate projection weights. It checks the ordered
+text, start and end outputs, both joins and the final sample from
+the T629 two-K/V-head denoiser at length 11. Both direct and exported
+execution passed. Across the 24 new comparisons the maximum errors
+were 3.937e-7 at width 24 and 2.657e-7 at width 32. The export uses
+two separate programs with different example and live inputs.
+Timing and text are synthetic, with no text encoder, classifier-free
+guidance, scheduler or waveform decoding in these four rows.

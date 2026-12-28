@@ -1144,6 +1144,12 @@ exports `text_hidden_states`, `seconds_start_hidden_states` and
 the first output lack duration evidence. Re-extract them to check both
 time branches.
 
+Four [duration checks](calibration/verification.md#t633-results) start
+from raw seconds and five text embeddings per row. They compare the
+three projection outputs, the two ordered joins and one denoising
+step against FP64. Both identity and learned text projections run
+eagerly and through two live component exports.
+
 For Stable Audio DiT extraction, the default latent length follows
 the [effective sample size](calibration/verification.md#t630-results).
 Stable Audio Open 1.0 stores this as `1024.0`, which resolves to 1024.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **8/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **9/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3832,9 +3832,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P444 — Verify LongT5 local attention
 
-**Progress** — **0/1 engine tasks complete** (T695). **P1**
+**Progress** — **1/1 engine tasks complete** (T695). **P1**
 
-- [ ] **T695** *(TODO)* T694. Check LongT5 encoder block partitioning, neighboring windows, padding, masks and relative bias against the official local implementation. Test lengths just below, at and above a block boundary. Mutate one neighbor, mask or bucket at a time and preserve decoder coverage.
+- [x] **T695** *(DONE)* T694. Check LongT5 encoder block partitioning, neighboring windows, padding, masks and relative bias against the official local implementation. Test lengths just below, at and above a block boundary. Mutate one neighbor, mask or bucket at a time and preserve decoder coverage. — Both builds passed 166 tests and 12/12 pinned LongT5 traces including lengths 127–129. [T695](calibration/verification.md#t695-results).
 
 ## P445 — Verify LongT5 transient global attention
 

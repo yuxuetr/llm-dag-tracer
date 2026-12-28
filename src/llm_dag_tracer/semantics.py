@@ -4,7 +4,7 @@ import math
 from collections.abc import Iterable
 from functools import cached_property
 
-from .schema import GraphIR, OpNode, WeightSpec
+from .schema import GraphIR, OpNode, TensorSpec, WeightSpec
 
 # Only these effective layer types run SDPA in their respective mixed stacks.
 HYBRID_ATTENTION_TYPES = {
@@ -516,55 +516,59 @@ class _Paths:
       raise ValueError("wrong KV update")
     return self.source(update, 1)
 
-  def retained_kv(
-    self, graph: GraphIR, attn: OpNode, idx: int, kv: int, window: int | None
-  ) -> bool:
-    """Require attention and the next decode to share the exact same ordered KV update."""
+  def state_slot(
+    self, graph: GraphIR, kind: str, name: str, shape: list[int], dtype: str
+  ) -> OpNode:
+    slot = self.slot(kind, name)
+    boundary = graph.inputs if kind == "input" else graph.outputs
+    expected = TensorSpec(name=name, shape=shape, dtype=dtype)
+    if (
+      slot.outputs != [expected]
+      or [t for t in boundary if t.name == name] != [expected]
+      or len(slot.inputs) != (0 if kind == "input" else 1)
+      or (slot.inputs and (slot.inputs[0].shape != shape or slot.inputs[0].dtype != dtype))
+    ):
+      raise ValueError(name)
+    return slot
+
+  def retained_update(
+    self, graph: GraphIR, update: OpNode, label: str, kv: int, width: int, window: int | None = None
+  ) -> OpNode:
+    """The next decode must receive the same update used by this attention call."""
     batch, past = self.trace.batch_size, self.trace.cache_len
     before = past if window is None else min(past, window - 1)
     after = past + 1 if window is None else min(past + 1, window - 1)
-    if self.trace.seq_len != 1:
-      return False
+    dtype = self.model.dtype
+    previous = self.state_slot(graph, "input", "past_" + label, [batch, kv, before, width], dtype)
+    present = self.state_slot(graph, "output", "present_" + label, [batch, kv, after, width], dtype)
+    saved = self.source(present)
+    if window is not None:
+      saved = self.unary(saved, "slice.Tensor", 2, 1 - window, 2**63 - 1)
+    if (
+      self.trace.seq_len != 1
+      or saved is not update
+      or update.op != "aten.cat.default"
+      or update.attrs != {"arg_1": "-2"}
+      or len(update.inputs) != 2
+      or len(update.outputs) != 1
+      or update.outputs[0].shape != [batch, kv, before + 1, width]
+      or update.outputs[0].dtype != dtype
+      or self.source(update) is not previous
+      or update.inputs[1].shape != [batch, kv, 1, width]
+      or update.inputs[1].dtype != dtype
+    ):
+      raise ValueError(label)
+    return self.source(update, 1)
+
+  def retained_kv(
+    self, graph: GraphIR, attn: OpNode, idx: int, kv: int, window: int | None
+  ) -> bool:
     try:
       for port, role in ((1, "key"), (2, "value")):
         width = attn.inputs[port].shape[-1]
         update = self.kv_before_repeat(attn, port, kv)
-        previous = self.slot("input", f"past_{role}_{idx}")
-        present = self.slot("output", f"present_{role}_{idx}")
-        for slot, boundary, length in (
-          (previous, graph.inputs, before),
-          (present, graph.outputs, after),
-        ):
-          if (
-            len(slot.outputs) != 1
-            or slot.outputs[0].shape != [batch, kv, length, width]
-            or slot.outputs[0].dtype != self.model.dtype
-            or slot.outputs[0].name != slot.label
-            or [t for t in boundary if t.name == slot.label] != slot.outputs
-          ):
-            return False
-        if (
-          update.op != "aten.cat.default"
-          or update.attrs != {"arg_1": "-2"}
-          or len(update.inputs) != 2
-          or len(update.outputs) != 1
-          or update.outputs[0].shape != [batch, kv, before + 1, width]
-          or update.outputs[0].dtype != self.model.dtype
-          or self.source(update) is not previous
-          or update.inputs[1].shape != [batch, kv, 1, width]
-          or update.inputs[1].dtype != self.model.dtype
-          or len(self.parents(update)) != 2
-          or len(present.inputs) != 1
-          or present.inputs[0].shape != present.outputs[0].shape
-          or present.inputs[0].dtype != present.outputs[0].dtype
-        ):
-          return False
-        saved = self.source(present)
-        if window is not None:
-          saved = self.unary(saved, "slice.Tensor", 2, 1 - window, 2**63 - 1)
-        if saved is not update:
-          return False
-    except (KeyError, ValueError):
+        self.retained_update(graph, update, f"{role}_{idx}", kv, width, window)
+    except (KeyError, ValueError, IndexError):
       return False
     return True
 
@@ -2601,7 +2605,7 @@ class _Paths:
       angles.append(self.unary(self.source(scaled), op))
     return angles[0] is angles[1]
 
-  def mla(self, prefix: str, decode: bool) -> bool | None:
+  def mla(self, prefix: str, graph: GraphIR) -> bool | None:
     try:
       projection, norm, expansion = [
         self.by_weight[prefix + role + ".weight"]
@@ -2657,18 +2661,16 @@ class _Paths:
       return False
     latent = self.parents(expansion)[0]
     rotated = self.parents(rotary)[0]
-    if decode:
+    if graph.trace.mode == "decode":
       index = prefix.split(".")[-3]
-      for node, role in ((latent, "kv_latent"), (rotated, "k_rope")):
-        pair = self.parents(node)
-        if (
-          node.op != "aten.cat.default"
-          or len(pair) != 2
-          or pair[0].kind != "input"
-          or pair[0].label != f"past_{role}_{index}"
-        ):
-          return False
-      latent, rotated = self.parents(latent)[1], self.parents(rotated)[1]
+      try:
+        compressed, rope = split.outputs
+        latent = self.retained_update(graph, latent, f"kv_latent_{index}", 1, compressed.shape[-1])
+        rotated = self.retained_update(graph, rotated, f"k_rope_{index}", 1, rope.shape[-1])
+      except KeyError:
+        return None
+      except (IndexError, ValueError):
+        return False
     if norm.id not in self.ancestors(latent, {split.id}) or self.ports(latent, split) != {0}:
       return False
     try:
@@ -4922,7 +4924,7 @@ def check_paths(
       if family == "zamba" and graph.trace.mode == "decode"
     ),
     "mla_latent_rope": _status(
-      paths.mla(p + "self_attn.", graph.trace.mode == "decode")
+      paths.mla(p + "self_attn.", graph)
       for p in blocks(
         "self_attn.kv_a_proj_with_mqa.weight",
         family in {"deepseek_v2", "deepseek_v3", "deepseek_v32"},

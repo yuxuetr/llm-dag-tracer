@@ -18564,3 +18564,21 @@ for two inputs, even with the affected edges updated consistently.
    rows with T642. Keep upstream conflicts and private-copy results
    separate. Check pinned affected configurations and regression
    tests against both builds. No new protocol or weight downloads.
+
+### T643 results
+
+The three new tests failed on the first same-width role swap
+before the fix. They now reject swapped roles, wrong layers,
+incorrect concatenation axes and changed batch, length or dtype
+on each boundary after serialization. A missing output edge gives
+`unsupported`. The untouched graphs still return `mla`. The checks
+share the retained update logic with dense and sliding attention.
+
+```sh
+OMP_NUM_THREADS=1 python tests/check_warnings.py -q -rs --tb=short \
+  tests/test_semantics.py tests/test_generative_cohort.py \
+  -k 'mla or retained or indexed or attention_geometry or indexer'
+```
+
+Both native builds passed 39 tests each. Ruff and Pyright passed
+on the changed Python files.

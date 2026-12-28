@@ -1820,6 +1820,69 @@ def test_mla_uses_normalized_latent_and_rotated_key(family, interleave, mode):
   assert status() == "mismatch"
 
 
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
+def test_mla_retains_live_compressed_updates(family):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import verify
+
+  # Equal widths let both role and layer swaps survive shape-only validation.
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    num_hidden_layers=2,
+    first_k_dense_replace=2,
+    intermediate_size=64,
+    vocab_size=64,
+    kv_lora_rank=8,
+    q_lora_rank=8,
+    qk_rope_head_dim=8,
+    qk_nope_head_dim=8,
+    v_head_dim=8,
+    index_head_dim=16,
+    index_n_heads=2,
+    index_topk=3,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = extract_graph(
+    cfg, mode="decode", batch_size=2, cache_len=5, fold_layers=False, enrich=False
+  )
+  ir = type(graph).model_validate_json(graph.model_dump_json())
+  assert verify.attention_geometry(model, ir) == "mla"
+  key = "mla_latent_rope"
+  io = {n.label: n for n in ir.nodes if n.kind in ("input", "output")}
+  for role, other in (("kv_latent", "k_rope"), ("k_rope", "kv_latent")):
+    output = io[f"present_{role}_0"]
+    update = parent(ir, output)
+    for wrong in (f"present_{other}_0", f"present_{role}_1"):
+      rewire(ir, output, 0, parent(ir, io[wrong]))
+      assert check_paths(ir)[key] == "mismatch"
+      with pytest.raises(ValueError, match=key):
+        verify.attention_geometry(model, ir)
+      rewire(ir, output, 0, update)
+    update.attrs["arg_1"] = "1"
+    assert check_paths(ir)[key] == "mismatch"
+    update.attrs["arg_1"] = "-2"
+    for name in (f"past_{role}_0", output.label):
+      spec = next(t for t in ir.inputs + ir.outputs if t.name == name)
+      for axis in (0, 2):
+        spec.shape[axis] += 1
+        assert check_paths(ir)[key] == "mismatch"
+        spec.shape[axis] -= 1
+      spec.dtype = "float16"
+      assert check_paths(ir)[key] == "mismatch"
+      spec.dtype = "float32"
+    edge = next(e for e in ir.edges if e.dst_node == output.id)
+    ir.edges.remove(edge)
+    assert check_paths(ir)[key] == "unsupported"
+    ir.edges.append(edge)
+  assert verify.attention_geometry(model, ir) == "mla"
+
+
 @pytest.mark.parametrize("normalize", [False, True])
 def test_expert_ports_and_aggregation(normalize):
   from transformers import Qwen3MoeConfig

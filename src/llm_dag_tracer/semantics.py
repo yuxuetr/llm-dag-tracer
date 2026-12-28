@@ -836,14 +836,41 @@ class _Paths:
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     heads, width = self.model.num_attention_heads, self.model.head_dim
     hidden, dtype = self.model.hidden_size, self.model.dtype
-    if self.trace.mode != "prefill" or not heads or not width or not hidden:
+    if not heads or not width or not hidden:
       return None
+    decode = self.trace.mode == "decode"
+    if decode and tokens != 1:
+      return False
     if heads * width != hidden or self.model.num_key_value_heads != heads:
       return False
 
     def require(node, shape):
       if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
         raise ValueError(node.id)
+
+    def fixed_bank(head, bank, layout):
+      # DynamicCache initializes each fixed bank by appending to an empty tensor.
+      slot = self.state_slot(graph, "input", f"past_cross_{bank}_{i}", layout, dtype)
+      if (
+        head.op != "aten.cat.default"
+        or head.attrs != {"arg_1": "-2"}
+        or len(head.inputs) != 2
+        or self.source(head, 1) is not slot
+      ):
+        raise ValueError(bank)
+      empty = self.source(head)
+      require(empty, [0])
+      if empty.op != "aten.detach_.default" or empty.attrs or len(empty.inputs) != 1:
+        raise ValueError(bank)
+      seed = empty.inputs[0]
+      constant = self.weights[seed.weight_id or ""]
+      if (
+        seed.role != "constant"
+        or seed.shape != [0]
+        or seed.dtype != dtype
+        or self.by_weight[constant.fqn] is not empty
+      ):
+        raise ValueError(bank)
 
     try:
       ids = self.state_slot(graph, "input", "decoder_input_ids", [batch, tokens], "int64")
@@ -871,6 +898,9 @@ class _Paths:
         head = self.source(attn, port)
         layout = [batch, heads, length, width]
         require(head, layout)
+        if decode and port:
+          fixed_bank(head, "key" if port == 1 else "value", layout)
+          continue
         if head.op == "aten.contiguous.default":
           head = self.unary(head, "contiguous.default")
           require(head, layout)

@@ -18968,3 +18968,17 @@ local normalization input, encoder projection source, K/V selection
 and residual connection where applicable. Opaque SDPA or missing
 memory evidence yields unsupported. Renumbering and JSON restoration
 preserve the original checks. Ruff and focused Pyright passed.
+
+### T656 results
+
+The new folded and full decoder tests first returned unsupported.
+Repeat the [T655 command](#t655-results) with
+`-k 'whisper or cross_attention'`. Each native build passed 19 tests.
+The FP16 ATen trace uses five encoder positions and four cached tokens.
+The full FP32 module trace uses four of each. All six traced K/V
+reads across these two graphs reject wrong roles, concatenation
+dimensions, modified empty constants, boundary dtype changes and
+inconsistent physical shapes. Equal-length self caches and first-layer
+caches cannot stand in for the requested input. Removing any one of
+the six input edges leaves the result unsupported. Both original
+graphs were restored byte for byte. Ruff and focused Pyright passed.

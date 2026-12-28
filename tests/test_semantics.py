@@ -2576,6 +2576,7 @@ def whisper_decoder(
   tokens=4,
   memory=4,
   folded=False,
+  dtype="float32",
   granularity: Granularity = "module",
 ):
   from transformers import WhisperConfig
@@ -2603,6 +2604,7 @@ def whisper_decoder(
     seq_len=tokens,
     cache_len=4,
     mode=mode,
+    dtype=dtype,
     fold_layers=folded,
     granularity=granularity,
     enrich=False,
@@ -2655,6 +2657,60 @@ def test_whisper_cross_attention_layout(tokens, memory, folded, granularity):
   memory_port = graph.inputs.pop(1)
   assert check_paths(graph)[path] == "unsupported"
   graph.inputs.insert(1, memory_port)
+  assert graph.model_dump_json() == original
+  assert check_paths(graph)[path] == "match"
+
+
+@pytest.mark.parametrize(
+  "folded,memory,granularity,dtype", [(True, 5, "aten", "float16"), (False, 4, "module", "float32")]
+)
+def test_whisper_cross_attention_decode(folded, memory, granularity, dtype):
+  graph = whisper_decoder(
+    "decode", memory=memory, folded=folded, granularity=granularity, dtype=dtype
+  )
+  path = "cross_attention"
+  original = graph.model_dump_json()
+  assert check_paths(graph)[path] == "match"
+  assert_renumbering_preserves_paths(graph)
+  inputs = {n.label: n for n in graph.nodes if n.kind == "input"}
+  calls = [
+    n
+    for n in graph.nodes
+    if n.namespace.endswith("/encoder_attn") and n.op == "aten.scaled_dot_product_attention.default"
+  ]
+  assert len(calls) == (1 if folded else 2)
+  for i, call in enumerate(calls):
+    call.attrs["scale"] = "0.5"
+    assert check_paths(graph)[path] == "mismatch"
+    call.attrs["scale"] = "1.0"
+    for port, role in ((1, "key"), (2, "value")):
+      name = f"past_cross_{role}_{i}"
+      cache = parent(graph, call, port)
+      assert parent(graph, cache, 1) is inputs[name]
+      reject_rewire(graph, path, call, port, parent(graph, call, 3 - port))
+      reject_rewire(graph, path, cache, 1, parent(graph, parent(graph, call, 3 - port), 1))
+      if memory == graph.trace.cache_len:
+        reject_rewire(graph, path, cache, 1, inputs[f"past_{role}_{i}"])
+      if i:
+        reject_rewire(graph, path, call, port, parent(graph, calls[0], port))
+      cache.attrs["arg_1"] = "-1"
+      assert check_paths(graph)[path] == "mismatch"
+      cache.attrs["arg_1"] = "-2"
+      empty = parent(graph, cache)
+      empty.inputs[0].shape = [1]
+      assert check_paths(graph)[path] == "mismatch"
+      empty.inputs[0].shape = [0]
+      boundary = next(t for t in graph.inputs if t.name == name)
+      boundary.dtype = "bfloat16"
+      assert check_paths(graph)[path] == "mismatch"
+      boundary.dtype = dtype
+      inputs[name].outputs[0].shape[2] += 1
+      assert check_paths(graph)[path] == "mismatch"
+      inputs[name].outputs[0].shape[2] -= 1
+      idx = next(j for j, e in enumerate(graph.edges) if e.dst_node == cache.id and e.dst_port == 1)
+      edge = graph.edges.pop(idx)
+      assert check_paths(graph)[path] == "unsupported"
+      graph.edges.insert(idx, edge)
   assert graph.model_dump_json() == original
   assert check_paths(graph)[path] == "match"
 

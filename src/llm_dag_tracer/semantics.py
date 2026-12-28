@@ -1018,7 +1018,59 @@ class _Paths:
       and positions(ids, (0,), tokens, past)
     )
 
-  def t5_mask(self, mask: OpNode, stack: str) -> None:
+  def seq2seq_kv(self, head: OpNode, bank: str, layout: list[int], cross: bool) -> OpNode | None:
+    """Cross K/V are fixed. Self attention must read and return the same append."""
+    dtype = self.model.dtype
+    current = None
+    if cross:
+      bank = "cross_" + bank
+    else:
+      batch, heads, _, width = layout
+      past = self.trace.cache_len
+      total = [batch, heads, past + 1, width]
+      present = self.state_slot(self.graph, "output", "present_" + bank, total, dtype)
+      if (
+        self.source(present) is not head
+        or head.op != "aten.cat.default"
+        or head.attrs != {"arg_1": "-2"}
+        or len(head.inputs) != 2
+      ):
+        raise ValueError(bank)
+      head, current = self.source(head), self.source(head, 1)
+      layout = [batch, heads, past, width]
+    slot = self.state_slot(self.graph, "input", "past_" + bank, layout, dtype)
+    if (
+      head.op != "aten.cat.default"
+      or head.attrs != {"arg_1": "-2"}
+      or len(head.inputs) != 2
+      or self.source(head, 1) is not slot
+      or len(head.outputs) != 1
+      or head.outputs[0].shape != layout
+      or head.outputs[0].dtype != dtype
+    ):
+      raise ValueError(bank)
+    empty = self.source(head)
+    if (
+      empty.op != "aten.detach_.default"
+      or empty.attrs
+      or len(empty.inputs) != 1
+      or len(empty.outputs) != 1
+      or empty.outputs[0].shape != [0]
+      or empty.outputs[0].dtype != dtype
+    ):
+      raise ValueError(bank)
+    seed = empty.inputs[0]
+    constant = self.weights[seed.weight_id or ""]
+    if (
+      seed.role != "constant"
+      or seed.shape != [0]
+      or seed.dtype != dtype
+      or self.by_weight[constant.fqn] is not empty
+    ):
+      raise ValueError(bank)
+    return current
+
+  def t5_mask(self, mask: OpNode, stack: str, frames: int, cross: bool) -> None:
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     dtype = self.model.dtype
     lower = {
@@ -1063,7 +1115,10 @@ class _Paths:
         raise ValueError(node.id)
       return self.source(node)
 
-    active = self.unary(self.source(mask), "expand.default", [batch, -1, tokens, tokens])
+    active = self.unary(self.source(mask), "expand.default", [batch, -1, tokens, frames])
+    if cross:
+      positions(self.unary(active, "ge.Scalar", 0), (0, 1, 3), tokens, 0)
+      return
     if stack == "decoder":
       key, query = self.binary(active, "le.Tensor")
     else:
@@ -1086,17 +1141,18 @@ class _Paths:
         raise ValueError(index.id)
       positions(self.source(index, 1), (1, 2, 3), batch, None)
       key = self.source(index, 2)
-    positions(key, (0, 1, 2), tokens, 0)
-    positions(query, (0, 1, 3), tokens, 0)
+    positions(key, (0, 1, 2), frames, 0)
+    positions(query, (0, 1, 3), tokens, frames - tokens)
 
-  def t5_attention(self, i: int) -> bool | None:
+  def t5_attention(self, i: int, *, cross: bool = False) -> bool | None:
     """Trace from the live output projection through eager attention back to each head."""
     decoder = self.model.component == "decoder"
-    if self.trace.mode != "prefill" or (not decoder and self.family == "longt5"):
+    decode = self.trace.mode == "decode"
+    if not decoder and (decode or self.family == "longt5"):
       return None
     stack = "decoder" if decoder else "encoder"
-    layer = f"{stack}.block.{i}.layer.0."
-    site = layer + "SelfAttention."
+    layer = f"{stack}.block.{i}.layer.{int(cross)}."
+    site = layer + ("EncDecAttention." if cross else "SelfAttention.")
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     heads, width, hidden = (
       self.model.num_attention_heads,
@@ -1106,23 +1162,36 @@ class _Paths:
     dtype = self.model.dtype
     if not heads or not width or not hidden:
       return None
+    if decode and tokens != 1:
+      return False
+    frames = tokens + (self.trace.cache_len if decode else 0)
     inner = heads * width
 
     def require(node, shape):
       if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
         raise ValueError(node.id)
 
-    def linear(role, channels, size):
+    def linear(role, channels, size, length):
       proj = self._condition_linear(site + role, bias=False)
       if proj.inputs[1].shape != [size, channels] or proj.inputs[1].dtype != dtype:
         raise ValueError(proj.id)
-      require(proj, [batch, tokens, size])
+      require(proj, [batch, length, size])
       return proj
 
     try:
       norm = self.by_weight[layer + "layer_norm.weight"]
       require(norm, [batch, tokens, hidden])
-      out = linear("o", inner, hidden)
+      memory = norm
+      if cross:
+        if len(self.graph.inputs) < 2 or len(self.graph.inputs[1].shape) != 3:
+          return None
+        frames = self.graph.inputs[1].shape[1]
+        if frames <= 0 or (not decode and frames != tokens):
+          return False
+        memory = self.state_slot(
+          self.graph, "input", "encoder_hidden_states", [batch, frames, hidden], dtype
+        )
+      out = linear("o", inner, hidden, tokens)
       if out.id not in self.logits_path:
         return False
       flat = self.source(out)
@@ -1136,33 +1205,64 @@ class _Paths:
       dropout, value = self.binary(context, "matmul.default")
       probabilities = self.unary(dropout, "dropout.default", 0.0, False)
       masked = self.unary(probabilities, "softmax.int", -1)
-      biased, mask = self.binary(masked, "add.Tensor")
+      if cross and self.family == "longt5":
+        biased = masked
+      else:
+        biased, mask = self.binary(masked, "add.Tensor")
+        require(mask, [batch, 1, tokens, frames])
+        self.t5_mask(mask, stack, frames, cross)
       scaled, bias = self.binary(biased, "add.Tensor")
       scores = self.unary(scaled, "mul.Tensor", 1.0)
       query, transposed_key = self.binary(scores, "matmul.default")
       key = self.unary(transposed_key, "transpose.int", 2, 3)
-      require(transposed_key, [batch, heads, width, tokens])
+      require(transposed_key, [batch, heads, width, frames])
       for node in (scores, scaled, biased, masked, probabilities, dropout):
-        require(node, [batch, heads, tokens, tokens])
-      require(mask, [batch, 1, tokens, tokens])
-      self.t5_mask(mask, stack)
-      require(bias, [1, heads, tokens, tokens])
-      table = self.unary(self.unary(bias, "unsqueeze.default", 0), "permute.default", [2, 0, 1])
-      owner = i if self.family == "umt5" else 0
-      if (
-        table
-        is not self.tables[
-          f"{stack}.block.{owner}.layer.0.SelfAttention.relative_attention_bias.weight"
-        ]
-      ):
-        return False
+        require(node, [batch, heads, tokens, frames])
+      require(bias, [1, heads, tokens, frames])
+      if cross:
+        device = bias.attrs.get("device")
+        if (
+          bias.op != "aten.zeros.default"
+          or bias.inputs
+          or device not in ("meta", "cpu")
+          or bias.attrs
+          != {
+            "arg_0": str([1, heads, tokens, frames]),
+            "dtype": dtype,
+            "device": device,
+            "pin_memory": "False",
+          }
+        ):
+          return False
+      else:
+        table = self.unary(self.unary(bias, "unsqueeze.default", 0), "permute.default", [2, 0, 1])
+        owner = i if self.family == "umt5" else 0
+        if (
+          table
+          is not self.tables[
+            f"{stack}.block.{owner}.layer.0.SelfAttention.relative_attention_bias.weight"
+          ]
+        ):
+          return False
       for role, head in (("q", query), ("k", key), ("v", value)):
-        require(head, [batch, heads, tokens, width])
+        length = frames if cross and role != "q" else tokens
+        shape = [batch, heads, length, width]
+        if decode and role != "q":
+          bank = f"{'key' if role == 'k' else 'value'}_{i}"
+          current = self.seq2seq_kv(head, bank, shape, cross)
+          if current is None:
+            continue
+          head = current
+        require(head, shape)
         view = self.unary(head, "transpose.int", 1, 2)
-        require(view, [batch, tokens, heads, width])
-        layout = [batch, -1, heads, width] if self.family == "umt5" else [batch, tokens, -1, width]
+        require(view, [batch, length, heads, width])
+        layout = [batch, -1, heads, width] if self.family == "umt5" else [batch, length, -1, width]
         projection = self.unary(view, "view.default", layout)
-        if projection is not linear(role, hidden, inner) or self.source(projection) is not norm:
+        source = norm if role == "q" else memory
+        if (
+          projection is not linear(role, hidden, inner, length)
+          or self.source(projection) is not source
+        ):
           return False
       return True
     except KeyError:
@@ -1190,31 +1290,6 @@ class _Paths:
     def require(node, shape):
       if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
         raise ValueError(node.id)
-
-    def seed_bank(head, bank, layout):
-      # Both self and cross caches append their initial history to an empty tensor.
-      slot = self.state_slot(graph, "input", "past_" + bank, layout, dtype)
-      require(head, layout)
-      if (
-        head.op != "aten.cat.default"
-        or head.attrs != {"arg_1": "-2"}
-        or len(head.inputs) != 2
-        or self.source(head, 1) is not slot
-      ):
-        raise ValueError(bank)
-      empty = self.source(head)
-      require(empty, [0])
-      if empty.op != "aten.detach_.default" or empty.attrs or len(empty.inputs) != 1:
-        raise ValueError(bank)
-      seed = empty.inputs[0]
-      constant = self.weights[seed.weight_id or ""]
-      if (
-        seed.role != "constant"
-        or seed.shape != [0]
-        or seed.dtype != dtype
-        or self.by_weight[constant.fqn] is not empty
-      ):
-        raise ValueError(bank)
 
     try:
       ids = self.state_slot(graph, "input", "decoder_input_ids", [batch, tokens], "int64")
@@ -1290,22 +1365,10 @@ class _Paths:
         layout = [batch, heads, length, width]
         if decode and port:
           bank = f"{'key' if port == 1 else 'value'}_{i}"
-          if cross:
-            seed_bank(head, "cross_" + bank, layout)
+          current = self.seq2seq_kv(head, bank, layout, cross)
+          if current is None:
             continue
-          past = self.trace.cache_len
-          total = [batch, heads, past + 1, width]
-          present = self.state_slot(graph, "output", "present_" + bank, total, dtype)
-          if (
-            self.source(present) is not head
-            or head.op != "aten.cat.default"
-            or head.attrs != {"arg_1": "-2"}
-            or len(head.inputs) != 2
-          ):
-            return False
-          require(head, total)
-          seed_bank(self.source(head), bank, [batch, heads, past, width])
-          head = self.source(head, 1)
+          head = current
         require(head, layout)
         if head.op == "aten.contiguous.default":
           head = self.unary(head, "contiguous.default")
@@ -5525,9 +5588,9 @@ def check_paths(
     "expert_routing": _status(routing),
     "shared_expert_aggregation": _status(aggregation),
     "cross_attention": _status(
-      paths.decoder_attention(graph, i, cross=True)
+      paths.t5_attention(i, cross=True) if t5 else paths.decoder_attention(graph, i, cross=True)
       for i in range(paths.depth)
-      if family in ("whisper", "bart") and graph.model.component == "decoder"
+      if (t5 or family in ("whisper", "bart")) and graph.model.component == "decoder"
     ),
     "encoder_self_attention": _status(
       paths.t5_attention(i)

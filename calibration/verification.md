@@ -19625,3 +19625,16 @@ ten dense prefill paths matched. The two LongT5 encoder graphs remain
 unsupported because local windows do not use the dense score path.
 This step checks the bias table feeding scores. Bucket arithmetic is
 tracked separately in T682.
+
+### T681 results
+
+All 16 handoff cases initially failed. Both builds passed 60
+test_semantics cases with `-k 't5 or bart or whisper'`. In decode
+the four memory positions coincide with three past tokens plus one
+new token. Substitute the cross cache for the returned self update
+and the self update for a cross read. Also swap K with V, change the
+mask offset and use the decoder's normalized states instead of memory
+for a prefill key. All mutations failed and restoration passed.
+LongT5 cross attention omits the additive mask, so check its zero bias
+directly. Repeat T680 with decoder prefill and decode, history nine.
+All twelve archived graphs matched both paths per build.

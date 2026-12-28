@@ -2893,6 +2893,60 @@ def test_t5_self_attention(family, component, folded):
   assert check_paths(ir)[path] == "match"
 
 
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("folded", [True, False])
+def test_t5_decoder_handoffs(family, mode, folded):
+  ir = t5_graph(
+    family, "decoder", mode, folded=folded, dtype="bfloat16" if folded else "float32", length=4
+  )
+  self_path, cross_path = "decoder_self_attention", "cross_attention"
+  status = check_paths(ir)
+  assert status[self_path] == status[cross_path] == "match"
+  cross = next(
+    n for n in ir.nodes if n.op == "aten.softmax.int" and n.namespace.endswith("/EncDecAttention")
+  )
+  biased = parent(ir, cross)
+  if family != "longt5":
+    mask = parent(ir, biased, 1)
+    mask.attrs["arg_2"] = "0.0"
+    assert check_paths(ir)[cross_path] == "mismatch"
+    mask.attrs["arg_2"] = "-3.3895313892515355e+38" if folded else "-3.4028234663852886e+38"
+    biased = parent(ir, biased)
+  scale = parent(ir, biased)
+  scale.attrs["arg_1"] = "0.5"
+  assert check_paths(ir)[cross_path] == "mismatch"
+  scale.attrs["arg_1"] = "1.0"
+  if mode == "prefill":
+    key = find(ir, "block.0.layer.1.EncDecAttention.k.weight")
+    query = find(ir, "block.0.layer.1.EncDecAttention.q.weight")
+    reject_rewire(ir, cross_path, key, 0, parent(ir, query))
+  else:
+
+    def slot(name):
+      return next(n for n in ir.nodes if n.kind in ("input", "output") and n.label == name)
+
+    present = slot("present_key_0")
+    update = parent(ir, present)
+    seed = parent(ir, update)
+    reject_rewire(ir, self_path, seed, 1, slot("past_value_0"))
+    reject_rewire(ir, self_path, present, 0, parent(ir, slot("present_value_0")))
+    cross_k = parent(ir, parent(ir, parent(ir, scale), 1))
+    reject_rewire(ir, cross_path, cross_k, 1, slot("past_cross_value_0"))
+    # The four memory keys have the same axes as the updated history.
+    reject_rewire(ir, cross_path, parent(ir, parent(ir, scale), 1), 0, update)
+    reject_rewire(ir, self_path, present, 0, cross_k)
+    offset = next(
+      n
+      for n in ir.nodes
+      if n.namespace == "decoder" and n.attrs == {"arg_1": "3"} and n.op == "aten.add.Tensor"
+    )
+    offset.attrs["arg_1"] = "2"
+    assert check_paths(ir)[self_path] == "mismatch"
+    offset.attrs["arg_1"] = "3"
+  assert check_paths(ir) == status
+
+
 def whisper_decoder(
   mode: TraceMode = "prefill",
   *,

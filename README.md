@@ -1143,10 +1143,13 @@ official output scaling when enabled. Base models return hidden states.
 Strict source checks cover ordered ports, cache ownership and storage.
 The [CPU replay](calibration/verification.md#t672-results) compares
 exports with official full-prefix runs. The `encoder_self_attention`
-and `decoder_self_attention` diagnostics check dense T5 prefill from
+and `decoder_self_attention` diagnostics check dense T5 attention from
 the live output projection through unscaled scores, masks and Q/K/V
 heads. LongT5 local and transient-global encoder attention remains
 unsupported.
+The decoder checks require the same self K/V update to feed both the
+attention product and the returned state. `cross_attention` checks
+encoder memory projections during prefill and fixed K/V reads in decode.
 
 ### Whisper decoder attention
 

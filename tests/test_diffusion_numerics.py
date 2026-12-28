@@ -257,3 +257,113 @@ def test_size_fixture_scope(monkeypatch, fault):
   row = d.measure(12, sized=True)
   assert row["size_conditioning"] is True
   assert row["status"] == "conflict"
+
+
+@pytest.mark.parametrize("guided", [False, True])
+@pytest.mark.parametrize("exported", [False, True])
+def test_flux_streams(guided, exported):
+  from diffusion_numerics import measure_flux
+
+  row = measure_flux(guided, exported=exported)
+  assert row["status"] == "verified", row
+  assert row["sample_shape"] == [2, 6, 16]
+  errors = row["max_absolute_errors"]
+  assert errors["sample"] < 1e-5
+  if exported:
+    assert set(errors) == {"sample"}
+  else:
+    assert {"cos", "sin", "time", "pool", "condition", "image", "text"} <= errors.keys()
+    for i in (0, 1):
+      assert {
+        f"joint.{i}.{k}" for k in ("text", "image", "text_attn", "image_attn")
+      } <= errors.keys()
+      assert {f"single.{i}.{k}" for k in ("text", "image", "attn", "mlp")} <= errors.keys()
+    assert ("guidance" in errors) == guided
+    if guided:
+      assert row["fp64_phase_sensitivity"]["guidance"]["above_tolerance"] > 0
+  assert row["phase_dtype"] == ("float32" if guided else "float64")
+
+
+@pytest.mark.parametrize(
+  "field,site",
+  [
+    ("image", "x_embedder"),
+    ("text", "context_embedder"),
+    ("time", "time_text_embed.timestep_embedder"),
+    ("pool", "time_text_embed.text_embedder"),
+    ("guidance", "time_text_embed.guidance_embedder"),
+    ("joint.0.image_attn", "transformer_blocks.0.attn.norm_added_k"),
+    ("joint.1.text", "transformer_blocks.1.ff_context"),
+    ("single.0.attn", "single_transformer_blocks.0.attn.norm_q"),
+    ("single.1.mlp", "single_transformer_blocks.1.act_mlp"),
+    ("sample", "norm_out"),
+  ],
+)
+def test_flux_localizes_stream_change(monkeypatch, field, site):
+  import diffusion_numerics as d
+
+  model, inputs = d.flux_fixture(True)
+  model.get_submodule(site).register_forward_hook(lambda module, args, y: y.flip(0))
+  monkeypatch.setattr(d, "flux_fixture", lambda guided: (model, inputs))
+  row = d.measure_flux(True)
+  assert row["status"] == "conflict", row
+  assert row["reason"].startswith(field + ":")
+
+
+@pytest.mark.parametrize("fault", ["axis", "missing", "depth", "guidance"])
+def test_flux_scope(monkeypatch, fault):
+  import diffusion_numerics as d
+
+  model, inputs = d.flux_fixture(True)
+  if fault == "axis":
+    model.pos_embed.register_forward_pre_hook(lambda m, args: (args[0][:, [0, 2, 1]],))
+  elif fault == "missing":
+    layer = model.single_transformer_blocks[1].attn
+    monkeypatch.setattr(layer, "_call_impl", layer.forward)
+  elif fault == "depth":
+    model.single_transformer_blocks = model.single_transformer_blocks[:1]
+  else:
+    del inputs["guidance"]
+  monkeypatch.setattr(d, "flux_fixture", lambda guided: (model, inputs))
+  row = d.measure_flux(True)
+  assert row["status"] == ("unknown" if fault in ("missing", "guidance") else "conflict")
+  assert {"axis": "cos", "missing": "single.1.attn", "depth": "depth", "guidance": "guidance"}[
+    fault
+  ] in row["reason"]
+
+
+@pytest.mark.parametrize(
+  "key", ["guidance", "pooled_projections", "timestep", "img_ids", "txt_ids"]
+)
+def test_flux_export_reads_conditions(monkeypatch, key):
+  import diffusion_numerics as d
+
+  replay = d.replay_program
+
+  def swapped(prepared, inputs, *args):
+    return replay(prepared, {**inputs, key: inputs[key].flip(0)}, *args)
+
+  monkeypatch.setattr(d, "replay_program", swapped)
+  row = d.measure_flux(True, exported=True)
+  assert row["status"] == "conflict", row
+  assert row["reason"].startswith("sample:")
+
+
+@pytest.mark.parametrize("fault", ["nonfinite", "shape", "dtype"])
+def test_flux_input_contract(monkeypatch, fault):
+  import json
+
+  import diffusion_numerics as d
+
+  model, inputs = d.flux_fixture(True)
+  if fault == "nonfinite":
+    inputs["guidance"][0] = torch.inf
+  elif fault == "shape":
+    inputs["guidance"] = inputs["guidance"][:1]
+  else:
+    inputs["guidance"] = inputs["guidance"].half()
+  monkeypatch.setattr(d, "flux_fixture", lambda guided: (model, inputs))
+  row = d.measure_flux(True)
+  assert row["status"] == ("unknown" if fault == "nonfinite" else "conflict")
+  assert "guidance" in row["reason"]
+  json.dumps(row, allow_nan=False)

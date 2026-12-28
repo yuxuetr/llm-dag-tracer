@@ -1093,23 +1093,31 @@ and trained checkpoints.
 
 ### Offline diffusion numerical checks
 
-With the optional `diffusers` dependency installed, run the
-[PixArt denoiser checks](calibration/verification.md#t621-results).
+With the optional `diffusers` dependency installed, run the synthetic
+denoiser checks. Each profile records its family, seed and config digest.
 
 ```sh
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/diffusion_numerics.py > diffusion.json
 ```
 
-Four eager profiles compare intermediate features and the final
+For [PixArt](calibration/verification.md#t621-results), four eager
+profiles compare intermediate features and the final
 eight-channel output to an FP64 calculation. Three profiles run
 the project's unrolled exports on square and rectangular latents.
 When PixArt enables size conditioning, the tracer exposes two more
 inputs, `resolution` (pixel height and width per row) and `aspect_ratio`
 (height divided by width). Both eager and export checks exercise these
 inputs with different values per row.
-The caption mask is tested only in eager mode. The command exits 1
-on conflict or unknown. The synthetic inputs cover a single denoising
-step and exclude guidance, scheduling and VAE decoding.
+The caption mask is tested only in eager mode.
+
+[FLUX](calibration/verification.md#t624-results) checks separate text and
+image streams, joint attention, single-stream blocks and the image output.
+Both eager and exported runs cover guided and unguided inputs. Guided runs
+recompute the scalar phases in FP32 before independent FP64 evaluation.
+The JSON also reports sensitivity to pure FP64 phases.
+
+The command exits 1 on conflict or unknown. These inputs cover a single
+denoising step and exclude scheduling and VAE decoding.
 
 ### Offline recurrent numerical checks
 

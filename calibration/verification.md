@@ -17656,3 +17656,41 @@ The independent reference uses the full prefix, including the
 previous token along the sequence axis. No second decode was
 attempted on these corrupted states. The strict graph checks from
 T594 already reject this execution.
+
+### T624 results
+
+Use the T623 environments with Diffusers 0.43.0. Run
+`python tests/check_warnings.py -q tests/test_diffusion_numerics.py`
+and `python tests/diffusion_numerics.py > diffusion.json` under
+`HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1`. Both builds passed 64 tests
+and 11 profiles, including the original seven PixArt profiles.
+The test report now records the seed per family. Public protocols
+are unchanged.
+
+The FLUX fixture uses two rows with six image tokens and five text
+tokens. A complex phasor rotates adjacent pairs with widths 4, 6
+and 6. Both joint blocks preserve separate text and image paths.
+The two single blocks concatenate attention and GELU features before
+projection. Unguided inputs use zero text IDs and timesteps 1/128
+and 1/32. Guided inputs exercise distinct first-axis text positions,
+timesteps 0.125 and 0.875 and guidance 1.5 and 3.5. Each unrolled
+program sees zeros at export and real fixture inputs at replay.
+
+| FLUX comparison | Tensors | Largest absolute error |
+| --- | ---: | ---: |
+| Unguided eager vs FP64 | 24 | 4.639e-7 |
+| Unguided export vs FP64 | 1 | 2.518e-7 |
+| Guided eager vs FP64 with FP32 scalar angles | 25 | 6.045e-7 |
+| Guided export vs FP64 with FP32 scalar angles | 1 | 2.458e-7 |
+
+The guided reference computes frequencies and scaled angles in FP32,
+then applies trigonometry and all subsequent operations in FP64.
+Against a separate all-FP64 calculation, 7/64 guidance features and
+4/64 combined conditioning features exceeded tolerance. Both final
+samples stayed within tolerance at all 192 elements, with maximum
+absolute error 2.192e-6. These sensitivity measurements remain
+separate from the 51 comparisons above. The same-shape swaps of
+pooling, guidance, timestep and both ID inputs all failed replay.
+A one-element guidance tensor previously broadcast to both rows.
+The input check now rejects that case and wrong dtypes and records
+missing or non-finite inputs as unknown before JSON serialization.

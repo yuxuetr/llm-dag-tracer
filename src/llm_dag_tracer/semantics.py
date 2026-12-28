@@ -4253,6 +4253,162 @@ class _Paths:
       final = self.source(final)
     return self.unary(final, "unsqueeze.default", 1) is combined
 
+  def _wan_linear(self, site: str) -> OpNode:
+    node = self.by_weight[site + ".weight"]
+    owner = node.namespace.replace("/", ".")
+    if node.op == "nn.Linear":
+      owner += "." + node.label
+    if (
+      node.op not in ("nn.Linear", "aten.linear.default")
+      or owner != site
+      or self.by_weight[site + ".bias"] is not node
+    ):
+      raise ValueError(site)
+    return node
+
+  def _wan_image_context(self, graph: GraphIR, text: OpNode) -> tuple[OpNode, int]:
+    prefix = "condition_embedder.image_embedder."
+    label = "encoder_hidden_states_image"
+    image = self.slot("input", label)
+    ports = [t for t in graph.inputs if t.name == label]
+    if not ports or not image.outputs:
+      raise KeyError(label)
+    batch, dtype = self.trace.batch_size, self.model.dtype
+    port = ports[0]
+    if (
+      len(ports) != 1
+      or len(image.outputs) != 1
+      or len(port.shape) != 3
+      or port.shape != image.outputs[0].shape
+      or min(port.shape) < 1
+      or port.dtype != dtype
+      or image.outputs[0].dtype != dtype
+    ):
+      raise ValueError(label)
+    rows, tokens, width = port.shape
+    if rows == 2 * batch:
+      # Consecutive endpoint rows become one image prefix for each video.
+      tokens *= 2
+      positions = self.by_weight[prefix + "pos_embed"]
+      if (
+        not self.unit_add(positions)
+        or positions.inputs[1].shape != [1, tokens, width]
+        or self.unary(self.source(positions), "view.default", [-1, tokens, width]) is not image
+      ):
+        raise ValueError("paired positions")
+      image = positions
+    elif rows != batch or prefix + "pos_embed" in self.by_weight:
+      raise ValueError("image batch")
+
+    def before_norm(result: OpNode, site: str) -> OpNode:
+      norm = self.unary(result, "to.dtype", dtype)
+      if norm.op != "aten.layer_norm.default" or len(norm.inputs) != 3:
+        raise ValueError(site)
+      for port, suffix in enumerate((".weight", ".bias"), 1):
+        if self.source(norm, port) is not self.by_weight[prefix + site + suffix]:
+          raise ValueError(site)
+      return self.unary(self.source(norm), "to.dtype", "float32")
+
+    first = self._wan_linear(prefix + "ff.net.0.proj")
+    last = self._wan_linear(prefix + "ff.net.2")
+    join = self.unique(
+      n for n in self.nodes.values() if n.op == "aten.concat.default" and n.namespace == ""
+    )
+    hidden = self.model.hidden_size
+    if (
+      self.source(join, 1) is not text
+      or join.attrs != {"arg_1": "1"}
+      or len(join.inputs) != 2
+      or join.inputs[0].shape != [batch, tokens, hidden]
+      or join.inputs[1].shape != [batch, self.trace.seq_len, hidden]
+      or before_norm(self.source(join), "norm2") is not last
+      or self.unary(self.unary(self.source(last), "dropout.default", 0.0, False), "gelu.default")
+      is not first
+      or before_norm(self.source(first), "norm1") is not image
+    ):
+      raise ValueError("image embedding")
+    return join, tokens
+
+  def _wan_image_attention(self, graph: GraphIR, text: OpNode, active: set[str]) -> bool:
+    join, tokens = self._wan_image_context(graph, text)
+    heads = self.model.num_attention_heads
+    split = any(name.endswith(".attn2.add_k_proj.weight") for name in self.by_weight)
+    if split and self.trace.seq_len != 512:
+      return False
+    latent = self.slot("input", "hidden_states")
+    axes = [0, 2, 1, 3]
+
+    def heads_input(node: OpNode) -> OpNode:
+      return self.unary(node, "unflatten.int", 2, [heads, -1])
+
+    for i in range(self.depth):
+      prefix = f"blocks.{i}.attn2."
+      calls = {
+        n.id
+        for n in self.nodes.values()
+        if n.namespace == f"blocks.{i}/attn2"
+        and n.op == "aten.scaled_dot_product_attention.default"
+      }
+      if len(calls) != (2 if split else 1):
+        raise KeyError(prefix)
+      out = self._wan_linear(prefix + "to_out.0")
+      if out.id not in active:
+        return False
+      merged = self.source(out)
+      if split and not self.unit_add(merged):
+        return False
+      q = self._wan_linear(prefix + "to_q")
+      norm_q = self.by_weight[prefix + "norm_q.weight"]
+      origin = self.source(q)
+      if (
+        norm_q.op != "aten.rms_norm.default"
+        or self.source(norm_q) is not q
+        or origin.namespace != f"blocks.{i}"
+        or origin.op != "aten.type_as.default"
+        or latent.id not in self.ancestors(self.source(origin), set())
+      ):
+        return False
+      query = None
+      for image in range(len(calls)):
+        result = self.source(merged, image) if split else merged
+        # type_as has a second, non-data operand. It must be the same query
+        # used by both SDPA calls, never a substitute for either result.
+        if result.op != "aten.type_as.default" or len(result.inputs) != 2:
+          return False
+        current = self.source(result, 1)
+        if query is None:
+          query = current
+          if heads_input(query) is not norm_q:
+            return False
+        elif current is not query:
+          return False
+        permuted = self.unary(self.source(result), "flatten.using_ints", 2, 3)
+        sdpa = self.unary(permuted, "permute.default", axes)
+        if sdpa.id not in calls or sdpa.attrs or len(sdpa.inputs) != 3:
+          return False
+        calls.remove(sdpa.id)
+        qh, kh, vh = (self.unary(self.source(sdpa, p), "permute.default", axes) for p in range(3))
+        key, value = (
+          self._wan_linear(prefix + (f"add_{r}_proj" if image else f"to_{r}")) for r in "kv"
+        )
+        norm = self.by_weight[prefix + ("norm_added_k.weight" if image else "norm_k.weight")]
+        stream = self.source(key)
+        if (
+          qh is not query
+          or norm.op != "aten.rms_norm.default"
+          or heads_input(kh) is not norm
+          or self.source(norm) is not key
+          or heads_input(vh) is not value
+          or self.source(value) is not stream
+        ):
+          return False
+        if split:
+          start, end = (0, tokens) if image else (tokens, 2**63 - 1)
+          stream = self.unary(stream, "slice.Tensor", 1, start, end)
+        if stream is not join:
+          return False
+    return True
+
   def diffusion_conditioning(self, graph: GraphIR) -> bool | None:
     if self.family == "UNet2DConditionModel":
       try:
@@ -4305,6 +4461,16 @@ class _Paths:
     if end.id not in self.ancestors(outputs[0], {end.id}):
       return False
     active = self.ancestors(end, set())
+    if self.family == "WanTransformer3DModel" and (
+      "encoder_hidden_states_image" in inputs
+      or any(name.startswith("condition_embedder.image_embedder.") for name in self.by_weight)
+    ):
+      try:
+        return self._wan_image_attention(graph, context, active)
+      except KeyError:
+        return None
+      except ValueError:
+        return False
     if self.family == "PixArtTransformer2DModel":
       try:
         result = self._pixart_modulation(graph, active)

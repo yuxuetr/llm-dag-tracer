@@ -17826,3 +17826,27 @@ Use both T626 installations for targeted tests and the final warning
 gate. Repeat the numerical reports and check both Rust CLI outputs
 for Wan. Do not change the public protocols or public qualification
 counts. No learned weights or media downloads are needed.
+
+### T627 results
+
+Both [T626](#t626-results) builds passed 81 checks with
+`python tests/check_warnings.py -q tests/test_semantics.py tests/test_diffusers.py -k 'wan or diffusion_conditioning or pixart'`.
+Before the change, 23 of 24 new cases failed. Three additional
+mutations exposed a previous block's query input and identity
+substitutions for a projection and a norm. All are now rejected.
+
+The 27 Wan cases include folded and unrolled module graphs with
+one image, paired endpoints and shared K/V. At equal text and image
+lengths of 16, replacing either operand of the shared join now gives
+mismatch. A missing image port or opaque second attention gives
+unsupported. For separate calls the check walks back from the output
+projection through an unscaled sum to the two distinct attention
+results. It checks the actual data operand of each cast separately
+from its dtype reference.
+
+Both existing Rust CLI builds repeated the T625 probes with
+`--granularity aten --dtype bfloat16`. Python readback returned
+match for both 42,972 and 43,252 parameter cases. The synthetic
+length warning and refusal at 508 text tokens were unchanged.
+The graph result concerns connectivity in the traced blocks.
+It does not certify image preprocessing or real checkpoint values.

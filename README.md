@@ -1121,8 +1121,11 @@ latent video with an independent FP64 calculation. The six runs cover
 text alone, one image and a pair of endpoint images in eager and exported
 programs. Eager checks include per-layer image and text projections,
 time and spatial rotations and frame reconstruction. These measurements
-start from synthetic embeddings and latents. The GraphIR conditioning
-check still reports separate image and text attention as unsupported.
+start from synthetic embeddings and latents. The [GraphIR conditioning
+check](calibration/verification.md#t627-results) follows the ordered
+image and text inputs through shared K/V or two separate attention
+calls. For separate calls it checks both slices, the common query and
+the sum before the output projection.
 
 The command exits 1 on conflict or unknown. These inputs cover a single
 denoising step and exclude scheduling and VAE decoding.

@@ -2799,6 +2799,145 @@ def test_diffusion_conditioning(family, large):
     assert check_paths(folded)["diffusion_conditioning"] == "unsupported"
 
 
+def wan_graph(profile, fold=False):
+  pytest.importorskip("diffusers")
+  from diffusion_numerics import wan_config
+  from test_diffusers import _run_prepared
+
+  from llm_dag_tracer.diffusers_loader import prepare_diffusers_config_dict
+
+  # Equal token lengths make a silent text-for-image substitution possible.
+  cfg = wan_config("image" if profile == "shared" else profile)
+  if profile == "shared":
+    cfg["added_kv_proj_dim"] = None
+  args: dict = {"batch_size": 2, "seq_len": 16 if profile == "shared" else 512, "fold_layers": fold}
+  prepared = prepare_diffusers_config_dict(
+    cfg, cls_name="WanTransformer3DModel", height=32, width=48, num_frames=9, **args
+  )
+  return _run_prepared(prepared, **args)
+
+
+@pytest.mark.parametrize("profile", ["shared", "image", "paired"])
+@pytest.mark.parametrize("fold", [True, False])
+def test_wan_image_conditioning(profile, fold):
+  graph = wan_graph(profile, fold)
+  key = "diffusion_conditioning"
+  assert check_paths(graph)[key] == "match"
+  assert_renumbering_preserves_paths(graph)
+  if profile == "shared":
+    join = parent(graph, find(graph, "blocks.0.attn2.to_k.weight"))
+    reject_rewire(graph, key, join, 0, parent(graph, join, 1))
+    reject_rewire(graph, key, join, 1, parent(graph, join))
+  graph.inputs.pop()
+  assert check_paths(graph)[key] == "unsupported"
+
+
+@pytest.fixture(scope="module")
+def wan_paired():
+  return wan_graph("paired")
+
+
+@pytest.mark.parametrize(
+  "edit",
+  [
+    "image_port",
+    "pairing",
+    "positions",
+    "position_bypass",
+    "norm",
+    "join_axis",
+    "image_end",
+    "text_start",
+    "image_kv",
+    "text_kv",
+    "query",
+    "key_axes",
+    "repeated",
+    "scaling",
+    "wrong_layer",
+    "q_origin",
+    "wrong_projection",
+    "wrong_norm",
+    "value_origin",
+    "causal",
+    "missing",
+  ],
+)
+def test_wan_image_operands(wan_paired, edit):
+  graph = wan_paired.model_copy(deep=True)
+  prefix = "blocks.1.attn2."
+  positions = find(graph, "image_embedder.pos_embed")
+  image = parent(graph, find(graph, prefix + "add_k_proj.weight"))
+  text = parent(graph, find(graph, prefix + "to_k.weight"))
+  total = parent(graph, find(graph, prefix + "to_out.0.weight"))
+
+  def attention(port):
+    node = parent(graph, total, port)
+    for _ in range(3):
+      node = parent(graph, node)
+    return node
+
+  if edit == "image_port":
+    graph.inputs[-1].shape = [2, 14, 20]
+  elif edit == "pairing":
+    parent(graph, positions).attrs["arg_1"] = "[2, 20, 14]"
+  elif edit == "positions":
+    positions.attrs["alpha"] = "0"
+  elif edit == "position_bypass":
+    cast = next(n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == positions.id)
+    rewire(graph, cast, 0, parent(graph, positions))
+  elif edit == "norm":
+    join = parent(graph, image)
+    rewire(graph, join, 0, find(graph, "image_embedder.ff.net.2.weight"))
+  elif edit == "join_axis":
+    parent(graph, text).attrs["arg_1"] = "0"
+  elif edit == "image_end":
+    image.attrs["arg_3"] = "13"
+  elif edit == "text_start":
+    text.attrs["arg_2"] = "15"
+  elif edit in ("image_kv", "text_kv"):
+    sdpa = attention(int(edit == "image_kv"))
+    rewire(graph, sdpa, 2, parent(graph, sdpa, 1))
+  elif edit == "query":
+    q = parent(graph, attention(1))
+    previous = parent(graph, find(graph, "blocks.0.attn2.to_out.0.weight"))
+    rewire(graph, q, 0, parent(graph, parent(graph, previous), 1))
+  elif edit == "key_axes":
+    parent(graph, attention(1), 1).attrs["arg_1"] = "[0, 1, 2, 3]"
+  elif edit == "repeated":
+    rewire(graph, total, 1, parent(graph, total))
+  elif edit == "scaling":
+    total.attrs["alpha"] = "0"
+  elif edit == "wrong_layer":
+    rewire(
+      graph,
+      total,
+      1,
+      parent(graph, parent(graph, find(graph, "blocks.0.attn2.to_out.0.weight")), 1),
+    )
+  elif edit == "q_origin":
+    rewire(
+      graph,
+      find(graph, prefix + "to_q.weight"),
+      0,
+      parent(graph, find(graph, "blocks.0.attn2.to_q.weight")),
+    )
+  elif edit == "wrong_projection":
+    find(graph, prefix + "add_v_proj.weight").op = "identity"
+  elif edit == "wrong_norm":
+    find(graph, prefix + "norm_added_k.weight").op = "identity"
+  elif edit == "value_origin":
+    rewire(
+      graph, find(graph, prefix + "add_v_proj.weight"), 0, find(graph, prefix + "add_k_proj.weight")
+    )
+  elif edit == "causal":
+    attention(0).attrs["is_causal"] = "True"
+  else:
+    attention(1).op = "opaque"
+  expected = "unsupported" if edit == "missing" else "mismatch"
+  assert check_paths(graph)["diffusion_conditioning"] == expected
+
+
 @pytest.fixture(scope="module")
 def pixart_graph():
   pytest.importorskip("diffusers")

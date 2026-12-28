@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P396–P403](#p396--verify-mla-query-layout) — **3/8 tasks complete** (T647–T654).
+[P396–P403](#p396--verify-mla-query-layout) — **4/8 tasks complete** (T647–T654).
 See the [design and acceptance checks](calibration/verification.md#p396p403-attention-axes-and-generation-evidence).
 
 [P392–P395](#p392--verify-retained-mla-cache) — **4/4 tasks complete** (T643–T646).
@@ -3516,9 +3516,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P399 — Connect graph and numerical controls
 
-**Progress** — **0/1 engine tasks complete** (T650). **P1**
+**Progress** — **1/1 engine tasks complete** (T650). **P1**
 
-- [ ] **T650** *(TODO)* T649. Compare the same Q and KV edits in serialized graphs and live exports with independent full-prefix outputs. Restore both controls.
+- [x] **T650** *(DONE)* T649. Compare the same Q and KV edits in serialized graphs and live exports with independent full-prefix outputs. Restore both controls. — Both axis changes fail graph and numerical checks on each build. Restoration is exact. [T650](calibration/verification.md#t650-results).
 
 ## P400 — Check multimodal position and cache continuity
 

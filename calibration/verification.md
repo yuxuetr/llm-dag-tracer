@@ -18774,3 +18774,16 @@ graph for each mutation made all four tests fail as expected.
 No production change was needed. Run `tests/test_semantics.py`
 with `-k 'equal_axes or equal_token or kv_head_repetition'`.
 Both builds passed 15 checks. Ruff and Pyright passed.
+
+### T650 results
+
+Run `tests/test_attention_numerics.py -k 'transpose_changes or export_vs_reference'`.
+Each native build passed seven tests. Leaving the operand unchanged
+made both negative controls fail. In the seed 609 four-token
+`mla_rank_pairs` CPU program, edit only the first query or KV
+transpose. Extract and round-trip the IR from that very program.
+Both changes gave `mismatch` and a prefill logits conflict against
+the independent FP64 reference. Restoring the axis recovered
+`match` and bitwise identical logits on the export examples.
+These are corruption controls outside the numerical denominator.
+Ruff and Pyright passed.

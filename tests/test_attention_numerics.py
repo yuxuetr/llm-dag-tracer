@@ -476,3 +476,68 @@ def test_chunked_export_report(monkeypatch):
   assert "decode.4.present_key_1" in row["max_absolute_errors"]
   with pytest.raises(ValueError, match="single-token"):
     a.check_export("llama", 3, (2, 3, 1))
+
+
+@pytest.mark.parametrize("width", [14, 16], ids=["query", "kv"])
+def test_mla_transpose_changes_graph_and_logits(monkeypatch, width):
+  import recurrent_numerics as shared
+  from attention_numerics import check_export
+
+  from llm_dag_tracer.semantics import check_paths
+  from llm_dag_tracer.tracer import _extract_graph_ir
+
+  export = shared._export_program
+  observed = []
+
+  def edit(prepared):
+    ep, strategy, warnings = export(prepared)
+
+    def status():
+      graph = _extract_graph_ir(
+        ep,
+        prepared,
+        mode="prefill",
+        granularity="module",
+        batch_size=2,
+        seq_len=4,
+        cache_len=0,
+        fold_layers=False,
+        export_strategy=strategy,
+        warnings=warnings,
+      )
+      ir = type(graph).model_validate_json(graph.model_dump_json())
+      return check_paths(ir)["mla_latent_rope"]
+
+    # Select the first block's projection by its split, excluding the context transpose.
+    swaps = [
+      n
+      for n in ep.graph.nodes
+      if n.target == torch.ops.aten.transpose.int
+      and n.args[1:] == (1, 2)
+      and list(n.meta["val"].shape) == [2, 4, 4, width]
+      and any(u.target == torch.ops.aten.split_with_sizes.default for u in n.users)
+    ]
+    assert len(swaps) == 2
+    swap = swaps[0]
+    args = prepared.example_inputs
+    original = ep.module()(*args)
+    assert status() == "match"
+    swap.update_arg(2, 1)
+    ep.graph_module.recompile()
+    assert status() == "mismatch"
+    changed = ep.module()(*args)
+    assert changed.shape == original.shape
+    assert not torch.allclose(changed, original, atol=2e-6, rtol=2e-5)
+    swap.update_arg(2, 2)
+    ep.graph_module.recompile()
+    assert status() == "match"
+    assert torch.equal(ep.module()(*args), original)
+    observed.append(width)
+    swap.update_arg(2, 1)
+    ep.graph_module.recompile()
+    return ep, strategy, warnings
+
+  monkeypatch.setattr(shared, "_export_program", edit)
+  with pytest.raises(NumericalConflict, match="prefill.logits: maximum absolute error"):
+    check_export("mla_rank_pairs", 4)
+  assert observed == [width]

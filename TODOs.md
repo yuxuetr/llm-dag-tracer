@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P364–P366](#p364--check-packed-visual-patches) — **0/3 tasks complete** (T615–T617).
+See the [design and acceptance checks](calibration/verification.md#p364p366-visual-encoder-numerical-verification).
+
 [P363](#p363--verify-multimodal-numerics) — **1/1 tasks complete** (T614).
 See the [design and acceptance checks](calibration/verification.md#p363-multimodal-numerical-verification).
 
@@ -3273,6 +3276,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T614). **P1**
 
 - [x] **T614** *(DONE)* T613. Check Qwen2.5-VL projected image and video rows, three-axis positions, cache values and logits against FP64 calculations. — Both builds passed 87 tests. One long-video timing conflict remains on 5.26.0. [T614](calibration/verification.md#t614-results).
+
+## P364 — Check packed visual patches
+
+**Progress** — **0/1 engine tasks complete** (T615). **P1**
+
+- [ ] **T615** *(TODO)* T614. Recompute Qwen2.5-VL patch projections, window packing, boundaries and axial rotary factors from the packed inputs.
+
+## P365 — Verify visual block arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T616). **P1**
+
+- [ ] **T616** *(TODO)* T615. Reconstruct visual attention and gated residuals in FP64 and carry the independent values through the merger, cache and vocabulary head.
+
+## P366 — Check temporal and global vision paths
+
+**Progress** — **0/1 engine tasks complete** (T617). **P1**
+
+- [ ] **T617** *(TODO)* T616. Exercise two-frame patches, local and per-frame global attention together. Publish the offline profiles and rerun the timing controls.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

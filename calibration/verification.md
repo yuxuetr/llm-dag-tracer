@@ -17210,3 +17210,36 @@ They cover bypassed GELU, video row shifts, crossed language inputs,
 reversed sine, shifted decode positions, and missing features or
 positions. Ruff passed across 88 files and Pyright passed for
 `src tests` on both builds. No release counts or public fields changed.
+
+## P364–P366 visual encoder numerical verification
+
+At T614 the reference starts at the observed final vision block. On both
+builds, rolling the output of `patch_embed` by one row in the short timing
+profile changed prefill logits by up to 0.829100. Rolling the first
+attention output instead changed them by 0.0255325. Both mutations
+passed all 15 comparisons. This leaves the visual encoder unchecked.
+
+Use the same two mixed-media rows and synthetic seed. Compare the live
+FP32 parent against calculations from the original packed pixels, grid
+and a separate FP64 parameter copy before the first forward.
+
+1. **T615** Compute one dot product per patch and output channel. Reuse
+   the independent window enumeration in `verify._vision_windows`.
+   Check projected rows, reordered block inputs, actual attention cuts
+   and axial cosine and sine. A 2 × 3 merged image visits cells
+   [0, 1, 3, 4, 2, 5], with 16 and 8 patches in its two windows.
+2. **T616** Use complex rotation and a dense equivalence mask for
+   noncausal attention. Check the fused projection, attention output,
+   gated MLP and residuals. Restore raster order and drive T614 from
+   these independent states. Preserve the two original timing cases.
+3. **T617** Add a short-interval control with temporal kernel two and
+   a second layer attending to each entire frame. Reverse the temporal
+   axis, remove a window boundary, conflate frames and compare a clean
+   neighbor. Report the actual scope, dimensions, errors and counts.
+
+For each step run correct, single-change and missing-evidence controls
+on the locked and source installations in [T613](#t613-results). Run the
+combined regressions and CLI reports at T617. Keep the existing tolerance
+and nonzero exits on unknowns or conflicts. These checks begin at packed
+pixels. Raw media preprocessing, trained weights and public model
+verification retain their separate evidence and denominators.

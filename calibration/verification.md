@@ -17628,3 +17628,31 @@ source installations offline with the existing elementwise bound
 `2e-6 + 2e-5 * abs(reference)`. Record versions, profile counts and
 remaining gaps. Changes to synthetic diagnostics never upgrade public
 checkpoint verdicts.
+
+### T623 results
+
+Repeat the commands from [T608](#t608-results) in the same two builds
+(Python 3.12.9, PyTorch 2.15.0, Transformers 5.26.0 and 5.28.0.dev0
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`). The targeted gate
+`tests/test_recurrent_numerics.py tests/test_upstream.py -k 'rwkv or
+test_recurrent_numerics'` passed 74 tests per installation. The
+15-test RWKV and unknown selection also passed after cleanup.
+Both reports exited 1 with 55/57 verified. The 31 successful independent
+profiles now compare 315 tensors. Dropping a hook or a plane produced
+unknown. Swapping rows at the key projection failed at prefill.
+
+At the first decode in block 1 the official single-token branch
+selects the previous attention shift as [B,32]. Multiplication by
+[1,1,32] aligns B with the sequence axis. Combining with [B,1,32]
+expands the key input and the block output to [B,B,32]. The attention
+shift itself matched. The remaining absolute errors were as follows.
+
+| Batch | Feed-forward shift | Numerator | Denominator | Peak |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 0.520356 | 1.168911 | 0.938676 | 1.770708 |
+| 3 | 0.468072 | 2.660540 | 1.832362 | 1.500047 |
+
+The independent reference uses the full prefix, including the
+previous token along the sequence axis. No second decode was
+attempted on these corrupted states. The strict graph checks from
+T594 already reject this execution.

@@ -269,7 +269,8 @@ def rwkv_history(block, hidden: Tensor):
   x = F.layer_norm(
     hidden, block.ln1.normalized_shape, block.ln1.weight, block.ln1.bias, block.ln1.eps
   )
-  key = project(attn.key, mix(x, attn.time_mix_key))
+  key_input = mix(x, attn.time_mix_key)
+  key = project(attn.key, key_input)
   value = project(attn.value, mix(x, attn.time_mix_value))
   gate = project(attn.receptance, mix(x, attn.time_mix_receptance)).sigmoid()
   positions = torch.arange(x.size(1))
@@ -293,11 +294,11 @@ def rwkv_history(block, hidden: Tensor):
   ff_key = project(ff.key, mix(y, ff.time_mix_key)).relu().square()
   ff_gate = project(ff.receptance, mix(y, ff.time_mix_receptance)).sigmoid()
   output = residual + ff_gate * project(ff.value, ff_key)
-  return output, (y[:, -1], x[:, -1], numerator, denominator, peak)
+  return key_input, output, (y[:, -1], x[:, -1], numerator, denominator, peak)
 
 
 @torch.no_grad()
-def check_rwkv(length: int, batch: int = 1) -> dict[str, float]:
+def check_rwkv(length: int, batch: int = 1) -> dict:
   if length < 1 or batch < 1:
     raise ValueError("Expected a nonempty RWKV batch and prefix")
   with torch.random.fork_rng(devices=[]):
@@ -309,19 +310,48 @@ def check_rwkv(length: int, batch: int = 1) -> dict[str, float]:
   state = [torch.zeros(batch, width, model.config.num_hidden_layers) for _ in RWKV_PLANES]
   state[-1].fill_(-1e30)
   frozen = deepcopy(block).double()
-  errors = {}
+  errors, conflicts, missing = {}, {}, {}
+
+  def check(name, value, target):
+    try:
+      errors[name] = compare(name, value, target)
+    except NumericalConflict as exc:
+      conflicts[name] = str(exc)
+    except ValueError as exc:
+      missing[name] = str(exc)
+
   start = 0
   for i in range(3):
     end = length + i
     stage = "prefill" if i == 0 else f"decode.{i}"
     key = f"rwkv.{length}.{stage}."
-    expected, planes = rwkv_history(frozen, hidden[:, :end].double())
-    actual, state, *_ = block(hidden[:, start:end], state=state, use_cache=True)
-    errors[key + "output"] = compare(key + "output", actual, expected[:, start:])
-    for name, observed, reference in zip(RWKV_PLANES, state, planes, strict=True):
-      errors[key + name] = compare(key + name, observed[:, :, 1], reference)
+    mixed, expected, planes = rwkv_history(frozen, hidden[:, :end].double())
+    observed = []
+    with block.attention.key.register_forward_pre_hook(
+      lambda module, args, seen=observed: seen.append(args[0].clone())
+    ):
+      actual, state, *_ = block(hidden[:, start:end], state=state, use_cache=True)
+    check(key + "key_input", observed[0] if len(observed) == 1 else None, mixed[:, start:])
+    check(key + "output", actual, expected[:, start:])
+    # The broadcast can corrupt state without changing the stored tensor shapes.
+    for j, name in enumerate(RWKV_PLANES):
+      plane = state[j] if state is not None and j < len(state) else None
+      if plane is not None and plane.shape != (batch, width, model.config.num_hidden_layers):
+        conflicts[key + name] = f"{key}{name}: unexpected plane shape {tuple(plane.shape)}"
+      else:
+        check(key + name, plane[:, :, 1] if plane is not None else None, planes[j])
+    if state is not None and len(state) > len(planes):
+      conflicts[key + "state"] = f"{key}state: unexpected extra planes"
+    if conflicts or missing:
+      return {
+        "status": "conflict" if conflicts else "unknown",
+        "reason": next(iter((conflicts or missing).values())),
+        "conflicts": conflicts,
+        "missing": missing,
+        "max_absolute_errors": errors,
+      }
     start = end
-  return errors
+  return {"status": "verified", "max_absolute_errors": errors}
 
 
 def native_states(result) -> dict[str, Tensor]:
@@ -490,18 +520,15 @@ def audit() -> dict:
       "seed": 608 if dtype else 607 if family == "rwkv" else 603,
     }
     try:
-      if dtype is not None:
-        errors = check_export(family, dtype)
-      elif family == "rwkv":
-        errors = check_rwkv(length, batch)
+      if family == "rwkv" and dtype is None:
+        row.update(check_rwkv(length, batch))
       else:
-        errors = check_mixer(family, length)
+        errors = check_export(family, dtype) if dtype is not None else check_mixer(family, length)
+        row.update(status="verified", max_absolute_errors=errors)
     except NumericalConflict as exc:
       row.update(status="conflict", reason=str(exc))
     except (RuntimeError, ValueError) as exc:
       row.update(status="unknown", reason=f"{type(exc).__name__}: {exc}")
-    else:
-      row.update(status="verified", max_absolute_errors=errors)
     results.append(row)
   return {
     "scope": "synthetic_cpu",

@@ -1125,9 +1125,12 @@ calculations from exported programs checked against the same seeded
 model in eager mode. The latter covers FP32, BF16 and FP16 prefill
 and two consecutive decode steps, including the named cache tensors.
 The command exits 1 on any conflict or unknown. On the two tested
-builds, 55 of 57 profiles passed. RWKV returned one position per batch
-row instead of a single position when decoding two or three rows. These small fixtures
-load no checkpoints and do not contribute to public release counts.
+builds, 55 of 57 profiles passed. [RWKV](calibration/verification.md#t623-results)
+expanded the first decode key input from one position to the batch
+size for batches of two and three. Four of five cache planes diverged
+even though their shapes stayed the same. The report preserves each
+measurement at that step and stops before reusing the state. These small
+fixtures load no checkpoints and do not contribute to public release counts.
 
 ### Offline configuration and counting gate
 

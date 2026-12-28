@@ -148,23 +148,55 @@ def test_delta_decode_needs_prediction_correction(monkeypatch):
 def test_rwkv_explicit_history(length):
   from recurrent_numerics import check_rwkv
 
-  errors = check_rwkv(length)
-  assert len(errors) == 18 and max(errors.values()) < 1e-5
+  row = check_rwkv(length)
+  assert row["status"] == "verified"
+  errors = row["max_absolute_errors"]
+  assert len(errors) == 21 and max(errors.values()) < 1e-5
+  assert f"rwkv.{length}.decode.2.key_input" in errors
 
 
 @pytest.mark.parametrize("batch", [2, 3])
 def test_rwkv_batch_mismatch_is_localized(batch):
   from recurrent_numerics import check_rwkv
 
-  # Upstream versions with the [B, B, H] broadcast must fail at decode.
-  try:
-    errors = check_rwkv(5, batch)
-  except ValueError as exc:
-    assert str(exc) == (
-      f"rwkv.5.decode.1.output: expected ({batch}, 1, 32), got ({batch}, {batch}, 32)"
-    )
+  row = check_rwkv(5, batch)
+  errors = row["max_absolute_errors"]
+  if row["status"] == "verified":
+    assert len(errors) == 21
+    return
+  prefix = "rwkv.5.decode.1."
+  assert row["status"] == "conflict"
+  assert row["reason"] == (
+    f"{prefix}key_input: expected ({batch}, 1, 32), got ({batch}, {batch}, 32)"
+  )
+  assert set(row["conflicts"]) == {
+    prefix + name
+    for name in ("key_input", "output", "ff_shift", "numerator", "denominator", "peak")
+  }
+  assert prefix + "attention_shift" in errors and len(errors) == 8
+
+
+@pytest.mark.parametrize("fault", ["missing", "cross_row", "short_state"])
+def test_rwkv_evidence(monkeypatch, fault):
+  import recurrent_numerics as n
+
+  model = n.tiny_model("rwkv")
+  block = model.rwkv.blocks[1]
+  key = block.attention.key
+  if fault == "missing":
+    monkeypatch.setattr(key, "_call_impl", key.forward)
+  elif fault == "cross_row":
+    key.register_forward_pre_hook(lambda mod, args: (args[0].flip(0),))
   else:
-    assert len(errors) == 18
+    block.register_forward_hook(lambda mod, args, out: (out[0], out[1][:-1], *out[2:]))
+  monkeypatch.setattr(n, "tiny_model", lambda family: model)
+  monkeypatch.setattr(n, "profiles", lambda: [("rwkv", 5, 2, None)])
+  row = n.audit()["profiles"][0]
+  assert row["status"] == ("conflict" if fault == "cross_row" else "unknown")
+  assert row["reason"].startswith(
+    "rwkv.5.prefill." + ("peak" if fault == "short_state" else "key_input")
+  )
+  assert not any("decode" in key for key in row["max_absolute_errors"])
 
 
 @pytest.mark.parametrize("plane", range(5))
@@ -181,8 +213,9 @@ def test_rwkv_dropped_state(monkeypatch, plane):
     return output, state, *rest
 
   monkeypatch.setattr(RwkvBlock, "forward", erase)
-  with pytest.raises(ValueError, match=f"rwkv.5.decode.1.{RWKV_PLANES[plane]}"):
-    check_rwkv(5)
+  row = check_rwkv(5)
+  assert row["status"] == "conflict"
+  assert list(row["conflicts"]) == [f"rwkv.5.decode.1.{RWKV_PLANES[plane]}"]
 
 
 @pytest.mark.parametrize(

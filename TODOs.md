@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P372–P375](#p372--locate-rwkv-decode-divergence) — **2/4 tasks complete** (T623–T626).
+[P372–P375](#p372--locate-rwkv-decode-divergence) — **3/4 tasks complete** (T623–T626).
 See the [design and acceptance checks](calibration/verification.md#p372p375-recurrent-and-diffusion-numerical-coverage).
 
 [P369–P371](#p369--restore-pixart-size-inputs) — **3/3 tasks complete** (T620–T622).
@@ -3348,9 +3348,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P374 — Protect Wan image conditioning
 
-**Progress** — **0/1 engine tasks complete** (T625). **P1**
+**Progress** — **1/1 engine tasks complete** (T625). **P1**
 
-- [ ] **T625** *(TODO)* T624. Keep image and text tokens in their respective projections. Test the split, paired image positions and neighboring text-only profiles.
+- [x] **T625** *(DONE)* T624. Keep image and text tokens in their respective projections. Test the split, paired image positions and neighboring text-only profiles. — Both builds passed 87 tests. Rust rejected the wrong split and flagged synthetic length. [T625](calibration/verification.md#t625-results).
 
 ## P375 — Verify Wan video numerics
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P367–P368](#p367--verify-pixart-conditioning) — **1/2 tasks complete** (T618–T619).
+[P367–P368](#p367--verify-pixart-conditioning) — **2/2 tasks complete** (T618–T619).
 See the [design and acceptance checks](calibration/verification.md#p367p368-pixart-numerical-verification).
 
 [P364–P366](#p364--check-packed-visual-patches) — **3/3 tasks complete** (T615–T617).
@@ -3306,9 +3306,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P368 — Replay PixArt exports
 
-**Progress** — **0/1 engine tasks complete** (T619). **P1**
+**Progress** — **1/1 engine tasks complete** (T619). **P1**
 
-- [ ] **T619** *(TODO)* T618. Check unrolled square and rectangular Diffusers exports against the independent sample. Publish the offline report and run adjacent regressions.
+- [x] **T619** *(DONE)* T618. Check unrolled square and rectangular Diffusers exports against the independent sample. Publish the offline report and run adjacent regressions. — Both builds passed 302 selected tests and all five PixArt profiles. [T619](calibration/verification.md#t619-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

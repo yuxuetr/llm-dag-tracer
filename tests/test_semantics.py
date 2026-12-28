@@ -2949,6 +2949,45 @@ def test_whisper_self_attention(tokens, folded, granularity):
 @pytest.mark.parametrize("folded,dtype", [(False, "float32"), (True, "float16")])
 def test_whisper_self_attention_cache(folded, dtype):
   ir = whisper_decoder("decode", folded=folded, dtype=dtype)
+  check_self_cache(ir, folded)
+
+
+@pytest.mark.parametrize("folded,dtype", [(False, "float32"), (True, "float16")])
+def test_bart_self_attention_cache(folded, dtype):
+  from transformers import BartConfig
+
+  cfg = BartConfig(
+    d_model=32,
+    decoder_layers=2,
+    encoder_layers=1,
+    decoder_attention_heads=4,
+    encoder_attention_heads=2,
+    decoder_ffn_dim=64,
+    encoder_ffn_dim=48,
+    vocab_size=128,
+  )
+  ir = extract_graph(
+    cfg,
+    component="decoder",
+    batch_size=2,
+    mode="decode",
+    seq_len=4,
+    cache_len=4,
+    fold_layers=folded,
+    dtype=dtype,
+    enrich=False,
+  )
+  check_self_cache(ir, folded)
+  table = find(ir, "decoder.embed_positions.weight")
+  offset = parent(ir, parent(ir, parent(ir, table, 1)))
+  assert offset.attrs["arg_1"] == "4"
+  offset.attrs["arg_1"] = "0"
+  assert check_paths(ir)["decoder_self_attention"] == "mismatch"
+  offset.attrs["arg_1"] = "4"
+  assert check_paths(ir)["decoder_self_attention"] == "match"
+
+
+def check_self_cache(ir, folded):
   original = ir.model_dump_json()
   path = "decoder_self_attention"
   assert check_paths(ir)[path] == "match"
@@ -3022,9 +3061,7 @@ def test_bart_cross_attention(cls, folded, mode):
     assert cache is not None and cache.fixed_state_bytes == 2 * 6 * 12 * 768 * 4
     assert len(ir.inputs) == 2 + 4 * ir.layer_folding.traced_num_layers
   assert check_paths(ir)[path] == "match"
-  assert check_paths(ir)["decoder_self_attention"] == (
-    "match" if mode == "prefill" else "unsupported"
-  )
+  assert check_paths(ir)["decoder_self_attention"] == "match"
   assert_renumbering_preserves_paths(ir)
   calls = [
     n

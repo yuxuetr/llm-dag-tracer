@@ -19386,3 +19386,12 @@ generation control now match. Single-token and twelve-token controls
 reject reversed causal order, wrong head axes, scale, K/V substitution,
 encoder-fed queries and residual replacement. A removed mask edge
 returns unsupported. Restored GraphIR is byte-identical.
+
+### T670 results
+
+Repeat T669. Both builds passed 30 tests. Four BART decode checks
+failed before activation. The folded FP16 and two-layer FP32 controls
+give memory and history the same length. Changing the query or lookup
+offset, swapping K/V, swapping self and cross history, changing layer,
+concatenation axis or returned state fails. Removing the return edge
+yields unsupported. Both T665 classes also matched in decode.

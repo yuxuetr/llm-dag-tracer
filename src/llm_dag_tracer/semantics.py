@@ -954,6 +954,8 @@ class _Paths:
 
   def bart_mask(self, attn: OpNode, frames: int, cross: bool, base: str) -> bool:
     batch, tokens = self.trace.batch_size, self.trace.seq_len
+    past = self.trace.cache_len if self.trace.mode == "decode" and not cross else 0
+    frames += past
     mask = attn.inputs[3]
     if mask.dtype != "bool" or mask.shape != [batch, 1, tokens, frames]:
       return False
@@ -986,9 +988,10 @@ class _Paths:
     table = self.by_weight[base + ".embed_positions.weight"]
     ids = self.unary(self.source(table, 1), "add.Tensor", 2)
     return (
-      positions(self.source(valid), (0, 1, 2), frames, 0)
-      and positions(self.source(valid, 1), (0, 1, 3), tokens, 0)
-      and positions(ids, (0,), tokens, 0)
+      table.id in self.logits_path
+      and positions(self.source(valid), (0, 1, 2), frames, 0)
+      and positions(self.source(valid, 1), (0, 1, 3), tokens, past)
+      and positions(ids, (0,), tokens, past)
     )
 
   def decoder_attention(self, graph: GraphIR, i: int, *, cross: bool) -> bool | None:
@@ -5346,8 +5349,7 @@ def check_paths(
     "decoder_self_attention": _status(
       paths.decoder_attention(graph, i, cross=False)
       for i in range(paths.depth)
-      if (family == "whisper" or family == "bart" and graph.trace.mode == "prefill")
-      and graph.model.component == "decoder"
+      if family in ("whisper", "bart") and graph.model.component == "decoder"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

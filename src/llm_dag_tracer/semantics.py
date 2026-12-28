@@ -4253,15 +4253,16 @@ class _Paths:
       final = self.source(final)
     return self.unary(final, "unsqueeze.default", 1) is combined
 
-  def _wan_linear(self, site: str) -> OpNode:
+  def _condition_linear(self, site: str, *, bias: bool = True) -> OpNode:
     node = self.by_weight[site + ".weight"]
     owner = node.namespace.replace("/", ".")
     if node.op == "nn.Linear":
-      owner += "." + node.label
+      owner = f"{owner}.{node.label}" if owner else node.label
     if (
       node.op not in ("nn.Linear", "aten.linear.default")
       or owner != site
-      or self.by_weight[site + ".bias"] is not node
+      or len(node.inputs) != 2 + int(bias)
+      or (bias and self.by_weight[site + ".bias"] is not node)
     ):
       raise ValueError(site)
     return node
@@ -4309,8 +4310,8 @@ class _Paths:
           raise ValueError(site)
       return self.unary(self.source(norm), "to.dtype", "float32")
 
-    first = self._wan_linear(prefix + "ff.net.0.proj")
-    last = self._wan_linear(prefix + "ff.net.2")
+    first = self._condition_linear(prefix + "ff.net.0.proj")
+    last = self._condition_linear(prefix + "ff.net.2")
     join = self.unique(
       n for n in self.nodes.values() if n.op == "aten.concat.default" and n.namespace == ""
     )
@@ -4351,13 +4352,13 @@ class _Paths:
       }
       if len(calls) != (2 if split else 1):
         raise KeyError(prefix)
-      out = self._wan_linear(prefix + "to_out.0")
+      out = self._condition_linear(prefix + "to_out.0")
       if out.id not in active:
         return False
       merged = self.source(out)
       if split and not self.unit_add(merged):
         return False
-      q = self._wan_linear(prefix + "to_q")
+      q = self._condition_linear(prefix + "to_q")
       norm_q = self.by_weight[prefix + "norm_q.weight"]
       origin = self.source(q)
       if (
@@ -4389,7 +4390,7 @@ class _Paths:
         calls.remove(sdpa.id)
         qh, kh, vh = (self.unary(self.source(sdpa, p), "permute.default", axes) for p in range(3))
         key, value = (
-          self._wan_linear(prefix + (f"add_{r}_proj" if image else f"to_{r}")) for r in "kv"
+          self._condition_linear(prefix + (f"add_{r}_proj" if image else f"to_{r}")) for r in "kv"
         )
         norm = self.by_weight[prefix + ("norm_added_k.weight" if image else "norm_k.weight")]
         stream = self.source(key)
@@ -4408,6 +4409,93 @@ class _Paths:
         if stream is not join:
           return False
     return True
+
+  def _audio_conditioning(self, graph: GraphIR, active: set[str]) -> bool:
+    source = self.source
+    batch = self.trace.batch_size
+    time = self.slot("input", "timestep")
+    audio = self.slot("input", "hidden_states")
+    for slot in (audio, time):
+      ports = [t for t in graph.inputs if t.name == slot.label]
+      if len(ports) != 1:
+        raise KeyError(slot.label)
+      port = ports[0]
+      if (
+        len(slot.outputs) != 1
+        or port.shape != slot.outputs[0].shape
+        or port.dtype != slot.outputs[0].dtype
+        or port.dtype != self.model.dtype
+      ):
+        return False
+    if time.outputs[0].shape != [batch] or len(audio.outputs[0].shape) != 3:
+      return False
+
+    def projection(name: str, label: str | None) -> tuple[OpNode, OpNode]:
+      first = self._condition_linear(name + ".0", bias=label is None)
+      last = self._condition_linear(name + ".2", bias=label is None)
+      if self.unary(source(last), "silu.default") is not first:
+        raise ValueError(name)
+      if label and not self._condition_input(graph, label, first):
+        raise ValueError(label)
+      return first, last
+
+    projection("cross_attention_proj", "encoder_hidden_states")
+    global_in, duration = projection("global_proj", "global_hidden_states")
+    step_in, step = projection("timestep_proj", None)
+    fourier = source(step_in)
+    phase = self.unary(source(fourier), "cos.default")
+    frequencies = self.by_weight["time_proj.weight"]
+    if (
+      fourier.op != "aten.cat.default"
+      or fourier.attrs != {"arg_1": "-1"}
+      or len(fourier.inputs) != 2
+      or self.unary(source(fourier, 1), "sin.default") is not phase
+      or phase.op != "aten.matmul.default"
+      or len(phase.inputs) != 2
+      or source(phase, 1) is not frequencies
+      or frequencies.op != "aten.unsqueeze.default"
+      or frequencies.attrs != {"arg_1": "0"}
+    ):
+      return False
+    scaled = self.unary(source(phase), "mul.Tensor", math.tau)
+    cast = self.unary(scaled, "unsqueeze.default", 1)
+    if self.unary(cast, "to.dtype", self.model.dtype) is not time:
+      return False
+
+    # One global token enters the first block and must be removed before the audio residual.
+    norm = self.by_weight["transformer_blocks.0.norm1.weight"]
+    join = source(norm)
+    prefix = source(join)
+    latent = self._condition_linear("proj_in", bias=False)
+    residual = self.unary(source(latent), "transpose.int", 1, 2)
+    pre = self.by_weight["preprocess_conv.weight"]
+    if (
+      norm.id not in active
+      or global_in.inputs[0].shape[:2] != [batch, 1]
+      or join.op != "aten.cat.default"
+      or join.attrs != {"arg_1": "-2"}
+      or len(join.inputs) != 2
+      or source(join, 1) is not latent
+      or not self.unit_add(prefix)
+      or source(prefix) is not duration
+      or self.unary(source(prefix, 1), "unsqueeze.default", 1) is not step
+      or not self.unit_add(residual)
+      or source(residual) is not pre
+      or source(residual, 1) is not audio
+      or source(pre) is not audio
+    ):
+      return False
+    out = source(self.slot("output", "sample"))
+    post = self.by_weight["postprocess_conv.weight"]
+    crop = source(post)
+    projected = self.unary(crop, "slice.Tensor", 2, 1, 2**63 - 1)
+    return (
+      self.unit_add(out)
+      and source(out) is post
+      and source(out, 1) is crop
+      and self.unary(projected, "transpose.int", 1, 2)
+      is self._condition_linear("proj_out", bias=False)
+    )
 
   def diffusion_conditioning(self, graph: GraphIR) -> bool | None:
     if self.family == "UNet2DConditionModel":
@@ -4471,12 +4559,15 @@ class _Paths:
         return None
       except ValueError:
         return False
-    if self.family == "PixArtTransformer2DModel":
+    if self.family in {"PixArtTransformer2DModel", "StableAudioDiTModel"}:
       try:
-        result = self._pixart_modulation(graph, active)
+        if self.family == "StableAudioDiTModel":
+          result = self._audio_conditioning(graph, active)
+        else:
+          result = self._pixart_modulation(graph, active)
       except KeyError:
         return None
-      except ValueError:
+      except (ValueError, IndexError):
         return False
       if result is not True:
         return result

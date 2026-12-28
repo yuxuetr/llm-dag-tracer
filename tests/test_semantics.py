@@ -2799,6 +2799,93 @@ def test_diffusion_conditioning(family, large):
     assert check_paths(folded)["diffusion_conditioning"] == "unsupported"
 
 
+@pytest.fixture(scope="module", params=[True, False])
+def audio_graph(request):
+  pytest.importorskip("diffusers")
+  from diffusion_numerics import AUDIO_CONFIG
+  from test_diffusers import _run_prepared
+
+  from llm_dag_tracer.diffusers_loader import prepare_diffusers_config_dict
+
+  fold = request.param
+  args = {"batch_size": 2, "seq_len": 7, "fold_layers": fold}
+  prepared = prepare_diffusers_config_dict(
+    dict(AUDIO_CONFIG, num_key_value_attention_heads=2),
+    cls_name="StableAudioDiTModel",
+    dtype_override="bfloat16" if fold else "float32",
+    **args,
+  )
+  return _run_prepared(prepared, **args)
+
+
+def test_audio_prefix_path(audio_graph):
+  assert check_paths(audio_graph)["diffusion_conditioning"] == "match"
+  assert_renumbering_preserves_paths(audio_graph)
+
+
+@pytest.mark.parametrize(
+  "edit",
+  [
+    "time",
+    "global",
+    "alpha",
+    "fourier",
+    "frequency",
+    "phase",
+    "prefix_axis",
+    "cross_attention_proj",
+    "global_proj",
+    "timestep_proj",
+    "crop",
+    "skip",
+    "global_shape",
+    "missing_edge",
+    "missing_time",
+  ],
+)
+def test_audio_prefix_corruption(audio_graph, edit):
+  graph = audio_graph.model_copy(deep=True)
+  prefix = parent(graph, find(graph, "transformer_blocks.0.norm1.weight"))
+  add = parent(graph, prefix)
+  fourier = parent(graph, find(graph, "timestep_proj.0.weight"))
+  crop = parent(graph, find(graph, "postprocess_conv.weight"))
+  if edit in ("time", "global"):
+    port = int(edit == "time")
+    rewire(graph, add, port, parent(graph, add, 1 - port))
+  elif edit == "alpha":
+    add.attrs["alpha"] = "0"
+  elif edit == "fourier":
+    cos, sin = parent(graph, fourier), parent(graph, fourier, 1)
+    rewire(graph, fourier, 0, sin)
+    rewire(graph, fourier, 1, cos)
+  elif edit == "frequency":
+    parent(graph, parent(graph, parent(graph, fourier))).attrs["arg_1"] = "1"
+  elif edit == "phase":
+    parent(graph, parent(graph, fourier)).op = "aten.mul.Tensor"
+  elif edit == "prefix_axis":
+    prefix.attrs["arg_1"] = "-1"
+  elif edit.endswith("_proj"):
+    rewire(graph, find(graph, edit + ".2.weight"), 0, find(graph, edit + ".0.weight"))
+  elif edit == "crop":
+    crop.attrs.update(arg_2="0", arg_3=str(crop.outputs[0].shape[-1]))
+  elif edit == "skip":
+    output = next(n for n in graph.nodes if n.kind == "output")
+    rewire(
+      graph, parent(graph, output), 1, next(n for n in graph.nodes if n.label == "hidden_states")
+    )
+  elif edit == "global_shape":
+    next(t for t in graph.inputs if t.name == "global_hidden_states").shape[1] = 2
+  elif edit == "missing_edge":
+    graph.edges = [e for e in graph.edges if (e.dst_node, e.dst_port) != (add.id, 1)]
+  else:
+    next(n for n in graph.nodes if n.label == "timestep").label = "unknown"
+  verdict = check_paths(graph)["diffusion_conditioning"]
+  if edit.startswith("missing"):
+    assert verdict != "match"
+  else:
+    assert verdict == "mismatch"
+
+
 def wan_graph(profile, fold=False):
   pytest.importorskip("diffusers")
   from diffusion_numerics import wan_config

@@ -18073,3 +18073,21 @@ numerics, local configs for real architectures and no remote code.
    Reconcile public releases, synthetic profiles, known conflicts and
    warning categories separately. Do not infer waveform quality,
    pretrained values or live publisher status from these tests.
+
+### T631 results
+
+Both T626 builds passed 128 tests with
+`python tests/check_warnings.py --with-generation -q tests/test_semantics.py tests/generation_components.py -k 'audio or diffusion_conditioning or wan or pinned_generation_component'`.
+The new tests initially accepted all 15 edits in each of the two
+synthetic graphs. Folded BF16 and full FP32 now distinguish a missing
+time port or edge from a valid path and reject altered projections,
+Fourier phase/order, global merge, prefix axis, crop and residual.
+The correct graphs still pass after renumbering. Ruff and targeted
+Pyright passed.
+
+In each installation the saved module and ATen graphs for the pinned
+Stable Audio transformer passed. Duplicating either input of the
+global addition, feeding the first text linear directly into the
+second, or moving the final length-L slice to [0,L) gave four
+mismatches per graph after JSON round-trip. This path checks the
+single-prefix component interface, not a waveform.

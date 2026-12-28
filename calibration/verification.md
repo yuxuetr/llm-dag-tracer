@@ -19018,3 +19018,69 @@ and a graph match.
 
 These measurements concern random small decoder weights only.
 They do not measure audio encoding or transcription quality.
+
+### T658 results
+
+Both offline environments used CPython 3.12.9, PyTorch 2.15.0,
+Diffusers 0.43.0 and Transformers 5.26.0 or 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+
+**Official configuration.** Read only `config.json` from the cached
+`openai/whisper-large-v3` snapshot
+`06f233fe06e710322aca913c1bc4249a0d71fce1`. Its raw SHA-256 is
+`ad0e8d1e46f4d01f7861a21509e5d0f977d6cc1f367a370603c92541d819807b`.
+The normalized GraphIR config SHA-256 on both builds is
+`dbed062c62e6ed12f1482aaaedde6b4abe4b13cfd71014c71e8a7be794319bf9`.
+No checkpoint or remote implementation was loaded.
+
+Construct a separate full FP16 `WhisperForConditionalGeneration` on
+meta. Two rows of 128 mel bins and 3,000 frames produce memory
+[2, 1500, 1280]. Use 20 decoder tokens to obtain the official
+32 pairs of cross keys and values [2, 20, 1500, 64]. The parent
+contains 1,543,490,560 unique parameters. Fixed cross storage per
+sequence equals 2 × 32 × 1,500 × 1,280 × 2 = 245,760,000 bytes.
+Both folded and full traces agreed with these independent counts.
+
+Call `extract_graph` on that local snapshot directory with
+`component="decoder"`, batch two, FP16, `seq_len=20`, `cache_len=20`
+and enrichment off. Round-trip through JSON. Prefill returns logits
+[2, 20, 51866] and decode [2, 1, 51866]. In layer 0 for folded
+graphs and layers 0, 15 and 31 otherwise, independently change
+each transpose from (1, 2) to (1, 1), zero either scale or replace
+either SDPA K/V input with the other. For decode also substitute
+layer 0's K or V at layers 15 and 31. Each build gave these results.
+
+| Decoder graph | Activation ports | Single edits rejected | Restored |
+| --- | ---: | ---: | --- |
+| Folded prefill | 116 | 8/8 | match |
+| Folded decode | 88 | 6/6 | match |
+| Full prefill | 1,945 | 24/24 | match |
+| Full decode | 1,917 | 22/22 | match |
+
+Activation port counts stayed constant for all 60 edits. Every
+restoration reproduced the original JSON bytes. These tests check
+exported operators and storage. Numerical controls use only the
+small [T657 fixture](#t657-results).
+
+**Adjacent checks.** The new README command passed six tests per
+build. The Whisper encoder, BART decoder and T5 decoder retained
+unsupported for this particular path. Both native attention reports
+from `python tests/attention_numerics.py` matched [T654](#t654-results)
+byte for byte across 46 profiles.
+
+**Regression.** Repeat the Python and CLI gates from [T654](#t654-results).
+Per build, 698 architecture, 614 inventory, 789 paths and numerics,
+581 verification and CLI, and 330 generation-related tests passed.
+All 3,012 independently collected Python test IDs ran exactly once
+in the regression groups. Six were new. The 103 optional generation
+tests ran and there were no skips. The same 19 warnings matched
+T594 by test, category and count. Ruff checked and verified formatting
+for 90 files. Full Pyright passed on both builds.
+
+Each build passed 93 Rust tests with CLI enabled and Clippy with
+warnings denied. Both reproduced the 32 reference reports and the
+conformance summary byte for byte. Python and Rust agreed on the
+15 and 54 successful decode reports captured in T654 and on the
+legacy and invalid controls. These reader checks reuse archived
+inputs. The public 75-release verification and the complete
+141-profile numerical matrix were last run at T654.

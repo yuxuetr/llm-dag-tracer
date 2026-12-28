@@ -2830,6 +2830,53 @@ def test_whisper_cross_attention_norms(mode):
   assert check_paths(ir)[path] == "match"
 
 
+@pytest.mark.parametrize(
+  "tokens,folded,granularity", [(1, True, "module"), (3, True, "aten"), (4, False, "module")]
+)
+def test_whisper_self_attention(tokens, folded, granularity):
+  ir = whisper_decoder(tokens=tokens, folded=folded, granularity=granularity)
+  path = "decoder_self_attention"
+  original = ir.model_dump_json()
+  assert check_paths(ir)[path] == "match"
+  assert_renumbering_preserves_paths(ir)
+  for i in range(1 if folded else 2):
+    local = [n for n in ir.nodes if n.namespace.endswith(f"layers.{i}/self_attn")]
+    (call,) = [n for n in local if n.op == "aten.scaled_dot_product_attention.default"]
+    (gain,) = [n for n in local if n.op == "aten.mul.Tensor"]
+    edits = [(n, "arg_2", "1") for n in local if n.op == "aten.transpose.int"]
+    assert len(edits) == 4
+    for node, key, wrong in [*edits, (gain, "arg_1", "0.0"), (call, "scale", "0.0")]:
+      saved = node.attrs[key]
+      node.attrs[key] = wrong
+      assert check_paths(ir)[path] == "mismatch"
+      node.attrs[key] = saved
+    reject_rewire(ir, path, call, 1, parent(ir, call, 2))
+    q = find(ir, f"layers.{i}.self_attn.q_proj.weight")
+    reject_rewire(ir, path, q, 0, parent(ir, parent(ir, q)))
+  for op, wrong_op in [
+    ("le.Tensor", "ge.Tensor"),
+    ("eq.Tensor", "ne.Tensor"),
+    ("ne.Scalar", "eq.Scalar"),
+    ("new_ones.default", "new_zeros.default"),
+  ]:
+    (node,) = [n for n in ir.nodes if n.op == "aten." + op]
+    node.op = "aten." + wrong_op
+    assert check_paths(ir)[path] == "mismatch"
+    assert check_paths(ir)["cross_attention"] == "match"
+    node.op = "aten." + op
+  (diff,) = [n for n in ir.nodes if n.op == "aten.diff.default"]
+  diff.attrs["arg_2"] = "0"
+  assert check_paths(ir)[path] == "mismatch"
+  diff.attrs["arg_2"] = "-1"
+  call = next(n for n in ir.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == call.id and e.dst_port == 3)
+  edge = ir.edges.pop(idx)
+  assert check_paths(ir)[path] == "unsupported"
+  ir.edges.insert(idx, edge)
+  assert ir.model_dump_json() == original
+  assert check_paths(ir)[path] == "match"
+
+
 def test_official_visual_merger_reaches_text_positions():
   import torch
   from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel

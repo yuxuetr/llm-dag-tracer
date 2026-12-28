@@ -730,15 +730,16 @@ def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target,
       export_strategy=strategy,
       warnings=warnings,
     )
-    return check_paths(type(graph).model_validate_json(graph.model_dump_json()))["cross_attention"]
+    return check_paths(type(graph).model_validate_json(graph.model_dump_json()))[path]
 
   def replay():
     ep.graph_module.recompile()
     result = ep.module()(*args)
     return result[0] if start else result
 
+  path = "cross_attention"
   assert status() == "match"
-  _, first, _, second = [
+  self_attn, first, _, second = [
     n for n in ep.graph.nodes if n.target == torch.ops.aten.scaled_dot_product_attention.default
   ]
   edits: list[tuple[torch.fx.Node, int | str | None, Argument]]
@@ -757,7 +758,13 @@ def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target,
   norm = [n for n in ep.graph.nodes if n.target == torch.ops.aten.layer_norm.default][1]
   swaps = (*norm.args[:2], norm.args[3], norm.args[2], *norm.args[4:])
   edits.extend([(norm, 4, 0.01), (norm, None, swaps)])
-  for node, port, wrong in edits:
+  cross_count = len(edits)
+  if not start:
+    edits.extend([(self_attn, 1, self_attn.args[2]), (self_attn, None, self_attn.args[:3])])
+  for index, (node, port, wrong) in enumerate(edits):
+    if index == cross_count:
+      path = "decoder_self_attention"
+      assert status() == "match"
     saved = node.args, node.kwargs
     if port is None:
       assert isinstance(wrong, tuple)

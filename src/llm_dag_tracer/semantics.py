@@ -882,10 +882,73 @@ class _Paths:
     ):
       raise ValueError(layer)
 
-  def whisper_cross_attention(self, graph: GraphIR, i: int) -> bool | None:
+  def whisper_mask(self, attn: OpNode) -> bool:
+    """Check causal order and the segment boundaries derived from decoder positions."""
+    batch, length = self.trace.batch_size, self.trace.seq_len
+    mask = attn.inputs[3]
+    if mask.dtype != "bool" or mask.shape != [batch, 1, length, length]:
+      return False
+    embedding = self.by_weight["model.decoder.embed_positions.weight"]
+    ids = self.source(embedding, 1)
+    offset = self.unary(self.unary(ids, "repeat.default", [batch, 1]), "unsqueeze.default", 0)
+    device = self.source(offset).attrs.get("device")
+    if device not in ("cpu", "meta"):
+      return False
+
+    def read(node, op, count, **attrs):
+      if node.op != "aten." + op or len(node.inputs) != count or node.attrs != attrs:
+        raise ValueError(node.id)
+      return [self.source(node, j) for j in range(count)]
+
+    def boolean(node):
+      (value,) = read(
+        node, "to.dtype_layout", 1, dtype="bool", layout="torch.strided", device=device
+      )
+      return value
+
+    def positions(node, axes, size, start=None):
+      for axis in reversed(axes):
+        node = self.unary(node, "unsqueeze.default", axis)
+      if start is not None:
+        node = self.unary(node, "add.Tensor", start)
+      read(node, "arange.default", 0, arg_0=str(size), device=device, pin_memory="False")
+
+    positions(offset, (), length, 0)
+    joined = self.unary(self.source(attn, 3), "expand.default", [batch, -1, length, length])
+    limits, segments = read(joined, "__and__.Tensor", 2)
+    seed, order = read(limits, "__and__.Tensor", 2)
+    key, query = read(boolean(order), "le.Tensor", 2)
+    table, rows, col = read(key, "index.Tensor", 3)
+    if self.unary(table, "expand.default", [batch, -1]) is not ids:
+      return False
+    row = self.source(query, 2)
+    if read(query, "index.Tensor", 3) != [table, rows, row]:
+      return False
+    positions(rows, (1, 2, 3), batch)
+    positions(row, (0, 1, 3), length, 0)
+    positions(col, (0, 1, 2), length, 0)
+    if read(seed, "new_ones.default", 1, arg_1="[]", dtype="bool", pin_memory="False") != [row]:
+      return False
+    left, right = read(boolean(segments), "eq.Tensor", 2)
+    groups = self.source(left)
+    if read(left, "index.Tensor", 3) != [groups, rows, row] or read(right, "index.Tensor", 3) != [
+      groups,
+      rows,
+      col,
+    ]:
+      return False
+    change = self.unary(groups, "cumsum.default", -1)
+    diff = self.unary(change, "ne.Scalar", 1)
+    values, previous = read(diff, "diff.default", 2, arg_1="1", arg_2="-1")
+    first = self.unary(previous, "sub.Tensor", 1)
+    if length > 1:
+      first = self.unary(first, "slice.Tensor", 1, 0, 1)
+    return values is ids and first is ids
+
+  def decoder_attention(self, graph: GraphIR, i: int, *, cross: bool) -> bool | None:
     """Whisper scales Q before splitting heads and uses unit scale inside SDPA."""
     layer = f"model.decoder.layers.{i}."
-    prefix = layer + "encoder_attn."
+    prefix = layer + ("encoder_attn." if cross else "self_attn.")
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     heads, width = self.model.num_attention_heads, self.model.head_dim
     hidden, dtype = self.model.hidden_size, self.model.dtype
@@ -927,23 +990,27 @@ class _Paths:
 
     try:
       ids = self.state_slot(graph, "input", "decoder_input_ids", [batch, tokens], "int64")
-      memory = next((t for t in graph.inputs if t.name == "encoder_hidden_states"), None)
-      if memory is None:
-        return None
-      if len(memory.shape) != 3 or memory.shape[1] <= 0:
-        return False
-      frames = memory.shape[1]
-      encoder = self.state_slot(graph, "input", memory.name, [batch, frames, hidden], dtype)
+      norm = self.by_weight[prefix[:-1] + "_layer_norm.weight"]
+      frames, kv_source = tokens, norm
+      if cross:
+        memory = next((t for t in graph.inputs if t.name == "encoder_hidden_states"), None)
+        if memory is None:
+          return None
+        if len(memory.shape) != 3 or memory.shape[1] <= 0:
+          return False
+        frames = memory.shape[1]
+        kv_source = self.state_slot(graph, "input", memory.name, [batch, frames, hidden], dtype)
       attn = self.unique(
         n
         for n in graph.nodes
         if n.namespace.replace("/", ".") == prefix[:-1]
         and n.op == "aten.scaled_dot_product_attention.default"
       )
-      if len(attn.inputs) != 3 or attn.attrs != {"scale": "1.0"}:
+      if len(attn.inputs) != (3 if cross else 4) or attn.attrs != {"scale": "1.0"}:
+        return False
+      if not cross and not self.whisper_mask(attn):
         return False
       self.whisper_residuals(i, hidden)
-      norm = self.by_weight[layer + "encoder_attn_layer_norm.weight"]
       if ids.id not in self.ancestors(norm, set()):
         return False
       require(norm, [batch, tokens, hidden])
@@ -967,7 +1034,9 @@ class _Paths:
           projection = self.unary(projection, "mul.Tensor", width**-0.5)
         require(projection, [batch, length, hidden])
         expected = self._condition_linear(prefix + role + "_proj", bias=role != "k")
-        if projection is not expected or self.source(projection) is not (encoder if port else norm):
+        if projection is not expected or self.source(projection) is not (
+          kv_source if port else norm
+        ):
           return False
 
       require(self.by_weight[prefix + "out_proj.weight"], [batch, tokens, hidden])
@@ -5162,9 +5231,16 @@ def check_paths(
     "expert_routing": _status(routing),
     "shared_expert_aggregation": _status(aggregation),
     "cross_attention": _status(
-      paths.whisper_cross_attention(graph, i)
+      paths.decoder_attention(graph, i, cross=True)
       for i in range(paths.depth)
       if family == "whisper" and graph.model.component == "decoder"
+    ),
+    "decoder_self_attention": _status(
+      paths.decoder_attention(graph, i, cross=False)
+      for i in range(paths.depth)
+      if family == "whisper"
+      and graph.model.component == "decoder"
+      and graph.trace.mode == "prefill"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

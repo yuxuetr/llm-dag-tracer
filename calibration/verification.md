@@ -19177,3 +19177,17 @@ On the T657 export, swapping the first cross norm's weight and bias
 or replacing epsilon 1e-5 with 0.01 changed logits at prefill and
 both decode steps. All six new edits failed graph and FP64 checks
 on each build and restored exactly.
+
+### T663 results
+
+The T662 selection now passes 14 tests per build. The additional
+`decoder_self_attention` diagnostic checks Whisper decoder prefill.
+Its mask must use decoder positions for both causal order and segment
+boundaries. The one-token export elides the first-position slice.
+The test covers folded and full graphs, both granularities and
+equal head/token dimensions. A missing mask edge is unsupported.
+
+Substituting V for K or removing the mask in the T657 CPU prefill
+caused maximum absolute logits errors of 0.001381 and 0.129276
+or less. Both edits failed the new path and numerical comparison
+on both builds. Restored logits were identical.

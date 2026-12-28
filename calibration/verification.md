@@ -17256,3 +17256,19 @@ was 1.833e-8 or less over 48 image and 32 video rows. The largest
 factor error was below 5.090e-8. Both timing profiles ran 25 comparisons
 each and retained the T614 verdicts. Ruff and both Pyright checks passed
 on the changed files.
+
+### T616 results
+
+Both builds passed 24 tests and the targeted Ruff and Pyright checks.
+All five block mutations had previously passed. Each now conflicts first
+at the affected fused projection, attention output, MLP or residual and
+also changes both KV tensors and all three sets of logits. Doubling
+the visual scale on the lock produced an image attention error of
+0.000227697 and prefill logit error of 0.00112834. A separate mutation
+to only the returned final hidden state now flags only that field.
+Bypassing the MLP hook leaves an unknown.
+
+Each timing case now compares 35 tensors. Across both builds the largest
+fused QKV error was below 1.196e-7, attention error below 3.366e-9 and
+final vision error below 2.322e-8. The long-interval lock discrepancy
+still starts at the decoder positions.

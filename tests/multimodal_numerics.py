@@ -1,4 +1,4 @@
-"""Qwen2.5-VL numerical checks from the last vision block through causal decoding."""
+"""Qwen2.5-VL numerical checks from packed pixels through causal decoding."""
 
 import hashlib
 import json
@@ -95,13 +95,37 @@ def visual_reference(tower, pixels: Tensor, grid: Tensor):
   indices = (torch.tensor(order)[:, None] * 4 + torch.arange(4)).flatten()
   # Each 8-wide head uses two frequencies per axis and split-half rotation.
   angles = (coords[indices, :, None] / torch.tensor([1, 100])).flatten(1)
-  return {
+  hidden = patches[indices]
+  block = tower.blocks[0]
+  qkv = project(block.attn.qkv, rms(hidden, 1e-6) * block.norm1.weight)
+  q, k, v = qkv.reshape(-1, 3, 4, 8).permute(1, 2, 0, 3).unbind(0)
+  phase = torch.polar(torch.ones_like(angles), angles)
+
+  def axial(heads: Tensor) -> Tensor:
+    z = torch.complex(*heads.chunk(2, dim=-1)) * phase
+    return torch.cat((z.real, z.imag), -1).unsqueeze(0)
+
+  # Compute one dense masked product independently of SDPA's per-window splits.
+  boundaries = torch.tensor(cuts, dtype=torch.int32)
+  segment = torch.bucketize(torch.arange(len(hidden)), boundaries[1:], right=True)
+  out, _ = attend(axial(q), axial(k), v.unsqueeze(0), segment[:, None] == segment)
+  attention = project(block.attn.proj, out[0])
+  residual = hidden + attention
+  mlp = dense(block.mlp, rms(residual, 1e-6) * block.norm2.weight)
+  final = residual + mlp
+  expected = {
     "patches": patches,
-    "block.0.input": patches[indices],
-    "block.0.cuts": torch.tensor(cuts, dtype=torch.int32),
+    "block.0.input": hidden,
+    "block.0.cuts": boundaries,
     "block.0.cos": angles.cos().repeat(1, 2),
     "block.0.sin": angles.sin().repeat(1, 2),
+    "block.0.qkv": qkv,
+    "block.0.attention": attention,
+    "block.0.mlp": mlp,
+    "block.0.output": final,
   }
+  rows = projected(tower.merger, final)
+  return expected, final, rows[torch.tensor(order).argsort()]
 
 
 def watch_visual(stack: ExitStack, tower):
@@ -110,8 +134,11 @@ def watch_visual(stack: ExitStack, tower):
   def begin(module, args):
     captures.append({})
 
-  def patch(module, args, output):
-    captures[-1]["patches"] = output.clone()
+  def watch_output(layer, field):
+    def save(module, args, output):
+      captures[-1][field] = output.clone()
+
+    stack.enter_context(layer.register_forward_hook(save))
 
   def block_input(module, args):
     captures[-1]["block.0.input"] = args[0].clone()
@@ -125,23 +152,21 @@ def watch_visual(stack: ExitStack, tower):
     captures[-1]["block.0.sin"] = factors[1].clone()
 
   stack.enter_context(tower.register_forward_pre_hook(begin))
-  stack.enter_context(tower.patch_embed.register_forward_hook(patch))
-  stack.enter_context(tower.blocks[0].register_forward_pre_hook(block_input))
-  stack.enter_context(tower.blocks[0].attn.register_forward_pre_hook(attention, with_kwargs=True))
+  watch_output(tower.patch_embed, "patches")
+  block = tower.blocks[0]
+  stack.enter_context(block.register_forward_pre_hook(block_input))
+  stack.enter_context(block.attn.register_forward_pre_hook(attention, with_kwargs=True))
+  watch_output(block.attn.qkv, "block.0.qkv")
+  watch_output(block.attn, "block.0.attention")
+  watch_output(block.mlp, "block.0.mlp")
+  watch_output(block, "block.0.output")
   return captures
 
 
-def projected(merger, features, name: str):
-  if features is None or features.last_hidden_state is None or features.pooler_output is None:
-    raise ValueError(f"{name}: missing visual features")
-  hidden = rms(features.last_hidden_state.double(), 1e-6) * merger.ln_q.weight
+def projected(merger, hidden: Tensor):
+  hidden = rms(hidden, 1e-6) * merger.ln_q.weight
   x = project(merger.mlp[0], hidden.reshape(-1, 128))
-  rows = project(merger.mlp[2], 0.5 * x * (1 + torch.erf(x / 2**0.5)))
-  # In the 2x3 image only the first two columns fit in window one.
-  # The 3x2 image and both video grids already follow raster order.
-  if name == "image":
-    rows = rows[[0, 1, 4, 2, 3, 5, 6, 7, 8, 9, 10, 11]]
-  return rows
+  return project(merger.mlp[2], 0.5 * x * (1 + torch.erf(x / 2**0.5)))
 
 
 def coordinates(seconds: tuple[float, float]):
@@ -239,14 +264,14 @@ def measure(seconds: tuple[float, float]):
             out = model(**inputs, second_per_grid_ts=torch.tensor(seconds))
           if len(captures) != len(visual):
             raise ValueError("expected image and video encoder calls")
-          for name, actual in zip(visual, captures, strict=True):
-            for field, target in visual[name].items():
+          media = (("image", 120, out.image_outputs), ("video", 121, out.video_outputs))
+          for (name, token, features), actual in zip(media, captures, strict=True):
+            expected, final, rows = visual[name]
+            for field, target in expected.items():
               check(f"{name}.{field}", actual.get(field), target)
-          for name, token, features in (
-            ("image", 120, out.image_outputs),
-            ("video", 121, out.video_outputs),
-          ):
-            rows = projected(weights.model.visual.merger, features, name)
+            if features is None or features.pooler_output is None:
+              raise ValueError(f"{name}: missing visual features")
+            check(f"{name}.hidden", features.last_hidden_state, final)
             check(name, torch.stack(features.pooler_output), rows.reshape(2, -1, 64))
             hidden[ids == token] = rows
           check("prefill.embeddings", seen.get("inputs_embeds"), hidden[:, :17])
@@ -275,7 +300,7 @@ if __name__ == "__main__":
   profiles = [measure((0.25, 0.25)), measure((0.5, 1.25))]
   counts = Counter(p["status"] for p in profiles)
   report = {
-    "scope": "synthetic_cpu_from_vision_block",
+    "scope": "synthetic_cpu_from_packed_pixels",
     "seed": 614,
     "torch": torch.__version__,
     "transformers": transformers.__version__,

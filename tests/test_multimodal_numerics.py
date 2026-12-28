@@ -10,7 +10,7 @@ def test_mixed_media_numerics():
   result = measure((0.25, 0.25))
   assert result["status"] == "verified"
   assert result["next_positions"] == [12, 12]
-  assert len(result["max_absolute_errors"]) == 25
+  assert len(result["max_absolute_errors"]) == 35
   assert max(result["max_absolute_errors"].values()) < 1e-5
 
 
@@ -185,3 +185,69 @@ def test_missing_patch_capture(monkeypatch):
   result = m.measure((0.25, 0.25))
   assert result["status"] == "unknown"
   assert "image.patches" in result["reason"]
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("qkv", "qkv"),
+    ("scale", "attention"),
+    ("shift", "attention"),
+    ("gate", "mlp"),
+    ("residual", "output"),
+  ],
+)
+def test_visual_block_propagation(monkeypatch, fault, field):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLVisionBlock
+
+  block = model.model.visual.blocks[0]
+  assert isinstance(block, Qwen2_5_VLVisionBlock)
+  if fault == "scale":
+    block.attn.scaling *= 2
+  elif fault == "qkv":
+    block.attn.qkv.register_forward_hook(lambda module, args, y: y.roll(32, -1))
+  elif fault == "shift":
+    block.attn.register_forward_hook(lambda module, args, y: y.roll(1, 0))
+  elif fault == "gate":
+    block.mlp.act_fn.register_forward_hook(lambda module, args, y: args[0])
+  else:
+    block.register_forward_hook(lambda module, args, y: y - args[0])
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["status"] == "conflict"
+  failures = result["conflicts"]
+  assert failures[0] == f"image.block.0.{field}"
+  assert f"video.block.0.{field}" in failures
+  assert {"image", "video", "prefill.embeddings", "prefill.key", "prefill.value"} <= set(failures)
+  assert all(f"{stage}.logits" in failures for stage in ("prefill", "decode.1", "decode.2"))
+  assert not any(name.endswith(".positions") for name in failures)
+
+
+def test_reported_hidden_state_is_not_the_reference(monkeypatch):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+
+  def change(module, args, out):
+    if out.image_outputs is not None:
+      out.image_outputs.last_hidden_state = out.image_outputs.last_hidden_state.roll(1, 0)
+
+  model.register_forward_hook(change)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["conflicts"] == ["image.hidden"]
+
+
+def test_missing_mlp_measurement(monkeypatch):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  mlp = type(model.get_submodule("model.visual.blocks.0.mlp"))
+  monkeypatch.setattr(mlp, "__call__", mlp.forward)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["status"] == "unknown"
+  assert "image.block.0.mlp" in result["reason"]

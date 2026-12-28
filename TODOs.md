@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **5/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **6/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3948,9 +3948,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P457 — Recompute operator coverage
 
-**Progress** — **0/1 engine tasks complete** (T708). **P0**
+**Progress** — **1/1 engine tasks complete** (T708). **P0**
 
-- [ ] **T708** *(TODO)* T707. Independently check the graph operations, repeats, static shapes and counter availability. Reject all 69 promotions from partial to complete. Require a positive complete control. Missing or opaque work stays unresolved.
+- [x] **T708** *(DONE)* T707. Independently check the graph operations, repeats, static shapes and counter availability. Reject all 69 promotions from partial to complete. Require a positive complete control. Missing or opaque work stays unresolved. — Both builds rejected all 69 false promotions and matched two complete CPU controls. [T708](calibration/verification.md#t708-results).
 
 ## P458 — Reconcile trace and expanded counters
 

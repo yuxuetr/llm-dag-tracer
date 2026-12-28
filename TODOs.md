@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P396–P403](#p396--verify-mla-query-layout) — **5/8 tasks complete** (T647–T654).
+[P396–P403](#p396--verify-mla-query-layout) — **6/8 tasks complete** (T647–T654).
 See the [design and acceptance checks](calibration/verification.md#p396p403-attention-axes-and-generation-evidence).
 
 [P392–P395](#p392--verify-retained-mla-cache) — **4/4 tasks complete** (T643–T646).
@@ -3528,9 +3528,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P401 — Check generation conditioning
 
-**Progress** — **0/1 engine tasks complete** (T652). **P1**
+**Progress** — **1/1 engine tasks complete** (T652). **P1**
 
-- [ ] **T652** *(TODO)* T651. Audit image, video and audio generation conditioning with operand edits. Close demonstrated gaps using existing graph evidence.
+- [x] **T652** *(DONE)* T651. Audit image, video and audio generation conditioning with operand edits. Close demonstrated gaps using existing graph evidence. — Both builds passed 183 tests including paired BF16 Wan and three known warnings. [T652](calibration/verification.md#t652-results).
 
 ## P402 — Recheck six blocked releases
 

@@ -19130,3 +19130,18 @@ folded GraphIR through JSON. Zero only the polar multiplier. On each
 build all four graphs changed from match to mismatch and
 `attention_geometry` rejected all four at unchanged activation port
 counts. Restoration recovered identical JSON and MLA geometry.
+
+### T660 results
+
+Eight new cases exposed false matches before the change. Run the
+T659 selection with `tests/test_attention_numerics.py` included.
+Both builds passed 86 tests each. The three synthetic families also
+accepted an explicit YaRN amplitude of 1.125 and rejected 1.0.
+CPU MLA replays require the decoder ranges to be on CPU as well.
+
+Repeat the T659 probe on all five pinned releases, independently
+zeroing the cosine and sine gains on DeepSeek-V3, R1 and V3.2.
+All 16 edits per build now fail both the path and geometry checks
+at unchanged activation port counts. All ten clean graphs per build
+passed, including after restoration. The previous counts were 0/16
+rejected by the path and 4/16 rejected by geometry.

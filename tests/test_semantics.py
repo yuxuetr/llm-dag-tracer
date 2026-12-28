@@ -1898,9 +1898,54 @@ def test_mla_complex_phase(mode):
   assert ir.model_dump_json() == original
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "family,rank", [("deepseek_v3", None), ("deepseek_v3", 8), ("deepseek_v32", 8)]
+)
+def test_mla_interleaved_grid(family, rank, mode):
+  model = mla_model(family, rank)
+  ir, _ = mla_graph(model, mode)
+  original = ir.model_dump_json()
+  local = [n for n in ir.nodes if n.namespace == "model/rotary_emb"]
+  (angles,) = [n for n in local if n.op == "aten.cat.default"]
+  cos, sin = [n for n in local if n.op == "aten.mul.Tensor" and len(n.inputs) == 1]
+  for scaled in (cos, sin):
+    reject_mla_attr(model, ir, scaled, "arg_1", "0.0")
+  reject_mla_attr(model, ir, angles, "arg_1", "1")
+  check_mla_grid(model, ir, parent(ir, angles))
+  assert ir.model_dump_json() == original
+
+
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
+def test_mla_yarn_amplitude(family):
+  model = mla_model(
+    family,
+    8,
+    max_position_embeddings=2048,
+    rope_parameters={
+      "rope_type": "yarn",
+      "rope_theta": 10000.0,
+      "factor": 4.0,
+      "original_max_position_embeddings": 512,
+      "attention_factor": 1.125,
+    },
+  )
+  ir, _ = mla_graph(model, "prefill")
+  scales = [
+    n
+    for n in ir.nodes
+    if n.namespace == "model/rotary_emb" and n.op == "aten.mul.Tensor" and n.attrs
+  ]
+  assert len(scales) == (1 if family == "deepseek_v2" else 2)
+  for scaled in scales:
+    assert scaled.attrs["arg_1"] == "1.125"
+    reject_mla_attr(model, ir, scaled, "arg_1", "1.0")
+
+
 def check_mla_grid(model, ir, product):
   path = "mla_latent_rope"
   cast, freq = parent(ir, product), parent(ir, product, 1)
+  reject_mla_attr(model, ir, freq, "arg_1", "cpu")
   reject_mla_attr(model, ir, freq, "arg_2", "float16")
   reject_mla_attr(model, ir, parent(ir, cast), "arg_1", "1")
   pos = parent(ir, parent(ir, cast))

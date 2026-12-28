@@ -416,6 +416,19 @@ class _Paths:
       return False
     return self.rotary_product(self.source(angles), rows, width)
 
+  @cached_property
+  def rotary_device(self) -> str:
+    # Live CPU MLA exports also create the decoder's position and mask ranges on CPU.
+    if self.family in {"deepseek_v2", "deepseek_v3", "deepseek_v32"}:
+      devices = {
+        n.attrs.get("device")
+        for n in self.nodes.values()
+        if n.namespace == "model" and n.op == "aten.arange.default"
+      }
+      if devices == {"cpu"}:
+        return "cpu"
+    return "meta"
+
   def rotary_product(self, product: OpNode, rows: int, width: int) -> bool:
     length = self.trace.seq_len
     if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
@@ -432,7 +445,7 @@ class _Paths:
     if (
       self.by_weight.get(name) is not owner
       or freq.op != "aten.to.device"
-      or freq.attrs != {"arg_1": "meta", "arg_2": "float32"}
+      or freq.attrs != {"arg_1": self.rotary_device, "arg_2": "float32"}
       or len(freq.inputs) != 1
       or owner.inputs[0].name != name
       or owner.inputs[0].role != "buffer"
@@ -461,7 +474,7 @@ class _Paths:
     return (
       start.op == "aten.arange.default"
       and not start.inputs
-      and start.attrs == {"arg_0": str(length), "device": "meta", "pin_memory": "False"}
+      and start.attrs == {"arg_0": str(length), "device": self.rotary_device, "pin_memory": "False"}
       and offset.inputs[0].shape == [length]
       and offset.inputs[0].dtype == "int64"
     )
@@ -759,7 +772,7 @@ class _Paths:
           return False
       if angles[0] is not angles[1]:
         return False
-      if known and self.family in DENSE_ROTARY_FAMILIES | {"phi3"}:
+      if known and self.family in DENSE_ROTARY_FAMILIES | {"phi3", "deepseek_v3"}:
         return self.rotary_angles(angles[0], rows, d)
     except (KeyError, ValueError):
       return False
@@ -2704,7 +2717,8 @@ class _Paths:
         if (
           node.op != "aten.to.dtype_layout"
           or len(node.inputs) != 1
-          or node.attrs != {"dtype": "complex64", "layout": "torch.strided", "device": "meta"}
+          or node.attrs
+          != {"dtype": "complex64", "layout": "torch.strided", "device": self.rotary_device}
         ):
           raise ValueError(node.id)
         return self.source(node)
@@ -2744,10 +2758,17 @@ class _Paths:
       half = self.unary(factor, "unsqueeze.default", 1)
       cast = self.unary(half, "slice.Tensor", 2, 0, width // 2)
       scaled = self.unary(cast, "to.dtype", attn.inputs[0].dtype)
-      if scaled.op != "aten.mul.Tensor" or scaled.namespace != "model/rotary_emb":
-        return False
-      angles.append(self.unary(self.source(scaled), op))
-    return angles[0] is angles[1]
+      trig = self.unary(scaled, "mul.Tensor", scale)
+      for node in (scaled, trig):
+        if (
+          node.namespace != "model/rotary_emb"
+          or len(node.outputs) != 1
+          or node.outputs[0].shape != [rows, length, width]
+          or node.outputs[0].dtype != "float32"
+        ):
+          return False
+      angles.append(self.unary(trig, op))
+    return angles[0] is angles[1] and self.rotary_angles(angles[0], rows, width)
 
   def mla_expansion(
     self, local: list[OpNode], attn: OpNode, expansion: OpNode, key: OpNode, values: OpNode

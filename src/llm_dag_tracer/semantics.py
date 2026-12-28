@@ -952,21 +952,24 @@ class _Paths:
       first = self.unary(first, "slice.Tensor", 1, 0, 1)
     return values is ids and first is ids
 
-  def bart_mask(self, attn: OpNode, frames: int, cross: bool, base: str) -> bool:
-    batch, tokens = self.trace.batch_size, self.trace.seq_len
-    past = self.trace.cache_len if self.trace.mode == "decode" and not cross else 0
-    frames += past
-    mask = attn.inputs[3]
-    if mask.dtype != "bool" or mask.shape != [batch, 1, tokens, frames]:
-      return False
-    valid = self.unary(self.source(attn, 3), "expand.default", [batch, -1, tokens, frames])
+  @cached_property
+  def bart_device(self) -> str | None:
+    base = "decoder" if self.model.resolved_class == "BartModel" else "model.decoder"
     devices = {
       n.attrs.get("device")
       for n in self.nodes.values()
       if n.namespace.replace("/", ".") == base and n.op == "aten.arange.default"
     }
-    if devices not in ({"cpu"}, {"meta"}):
+    return next(iter(devices)) if devices in ({"cpu"}, {"meta"}) else None
+
+  def bart_mask(self, attn: OpNode, frames: int, cross: bool, base: str) -> bool:
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    past = self.trace.cache_len if self.trace.mode == "decode" and not cross else 0
+    frames += past
+    mask = attn.inputs[3]
+    if not self.bart_device or mask.dtype != "bool" or mask.shape != [batch, 1, tokens, frames]:
       return False
+    valid = self.unary(self.source(attn, 3), "expand.default", [batch, -1, tokens, frames])
 
     def positions(node, axes, length, offset):
       for axis in reversed(axes):
@@ -976,8 +979,7 @@ class _Paths:
         start.op == "aten.arange.default"
         and not start.inputs
         and start.namespace.replace("/", ".") == base
-        and start.attrs
-        == {"arg_0": str(length), "device": next(iter(devices)), "pin_memory": "False"}
+        and start.attrs == {"arg_0": str(length), "device": self.bart_device, "pin_memory": "False"}
       )
 
     if cross:
@@ -1223,10 +1225,11 @@ class _Paths:
         # An opaque consumer can retain the correct provenance while hiding its layout.
         return None if attn.id in self.ancestors(flat, {attn.id}) else False
       contiguous = self.unary(flat, "reshape.default", [batch, length, -1])
-      # With a singleton token or head axis, transpose already gives contiguous storage.
+      # CPU BART SDPA can also leave the transposed result contiguous.
+      direct = length == 1 or heads == 1 or (self.family == "bart" and self.bart_device == "cpu")
       swap = (
         contiguous
-        if (length == 1 or heads == 1) and contiguous.op == "aten.transpose.int"
+        if direct and contiguous.op == "aten.transpose.int"
         else self.unary(contiguous, "contiguous.default")
       )
       context = self.unary(swap, "transpose.int", 1, 2)

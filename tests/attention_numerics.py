@@ -420,8 +420,8 @@ def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> di
   return errors
 
 
-def whisper_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
-  """Recompute the small Whisper decoder in FP64 without caches or SDPA."""
+def seq2seq_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
+  """Recompute the small Whisper and BART decoders in FP64 without caches or SDPA."""
   decoder = model.get_decoder()
   heads, hidden = model.config.decoder_attention_heads, model.config.d_model
   width = hidden // heads
@@ -443,6 +443,21 @@ def whisper_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[
       scores = scores.masked_fill(future, -torch.inf)
     mixed = scores.softmax(-1) @ v
     return project(layer.out_proj, mixed.movedim(1, 2).flatten(2))
+
+  if model.config.model_type == "bart":
+    tokens = decoder.embed_tokens.weight[ids]
+    if model.config.scale_embedding:
+      tokens = tokens * hidden**0.5
+    x = norm(
+      decoder.layernorm_embedding, tokens + decoder.embed_positions.weight[2 : 2 + ids.size(1)]
+    )
+    for i, layer in enumerate(decoder.layers):
+      x = norm(layer.self_attn_layer_norm, x + attention(layer.self_attn, x, x, "", i))
+      x = norm(
+        layer.encoder_attn_layer_norm, x + attention(layer.encoder_attn, x, memory, "cross_", i)
+      )
+      x = norm(layer.final_layer_norm, x + project(layer.fc2, F.gelu(project(layer.fc1, x))))
+    return project(model.lm_head, x) + model.final_logits_bias, states
 
   x = decoder.embed_tokens.weight[ids] + decoder.embed_positions.weight[: ids.size(1)]
   for i, layer in enumerate(decoder.layers):

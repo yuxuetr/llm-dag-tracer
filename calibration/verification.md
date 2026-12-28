@@ -19395,3 +19395,18 @@ give memory and history the same length. Changing the query or lookup
 offset, swapping K/V, swapping self and cross history, changing layer,
 concatenation axis or returned state fails. Removing the return edge
 yields unsupported. Both T665 classes also matched in decode.
+
+### T671 results
+
+The T670 commands passed 30 cases per installation. The seed 665
+BART decoder uses two rows, four prompt tokens and two continuations.
+Repeat `test_bart_cross_attention_cache_replay` and record the absolute
+errors passed to `recurrent_numerics.compare`. Each build produced 31
+clean comparisons with maximum error 1.65e-7 or less. This includes
+the separate five-frame prefix used to initialize decode and the
+four-frame prefill export. Replacing K with V at the first self or
+cross SDPA in each export produced six path failures and six numerical
+failures (maxima 3.42e-5 to 1.13e-4). All restored tensors matched
+exactly. CPU prefill elided the explicit contiguous copy after transpose.
+The CPU BART check still requires the exact transpose, reshape and
+producer. The meta layout is unchanged.

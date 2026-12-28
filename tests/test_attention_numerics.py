@@ -626,7 +626,7 @@ def test_mla_transpose_changes_graph_and_logits(monkeypatch, width):
 def test_whisper_cross_attention_export_handoffs():
   from copy import deepcopy
 
-  from attention_numerics import whisper_reference
+  from attention_numerics import seq2seq_reference
   from recurrent_numerics import compare
   from transformers import WhisperConfig, WhisperForConditionalGeneration
 
@@ -668,7 +668,7 @@ def test_whisper_cross_attention_export_handoffs():
   for step in range(3):
     end = 4 + step
     start = end - 1 if step else 0
-    logits, expected = whisper_reference(weights, ids[:, :end], memory.double())
+    logits, expected = seq2seq_reference(weights, ids[:, :end], memory.double())
     if not step:
       compare("prefill.direct", model.proj_out(prefix.last_hidden_state), logits)
     prepared = prepare_meta_model(
@@ -795,6 +795,8 @@ def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target,
 def test_bart_cross_attention_cache_replay():
   from copy import deepcopy
 
+  from attention_numerics import seq2seq_reference
+  from recurrent_numerics import compare
   from transformers import BartConfig, BartForConditionalGeneration
 
   from llm_dag_tracer.meta_loader import prepare_meta_model
@@ -806,16 +808,16 @@ def test_bart_cross_attention_cache_replay():
     graph = _extract_graph_ir(
       ep,
       prepared,
-      mode="decode",
+      mode="decode" if start else "prefill",
       granularity="module",
       batch_size=2,
-      seq_len=1,
+      seq_len=1 if start else 4,
       cache_len=start,
       fold_layers=False,
       export_strategy=strategy,
       warnings=warnings,
     )
-    return check_paths(graph)["cross_attention"]
+    return check_paths(type(graph).model_validate_json(graph.model_dump_json()))
 
   cfg = BartConfig(
     d_model=32,
@@ -834,6 +836,7 @@ def test_bart_cross_attention_cache_replay():
     model.final_logits_bias.uniform_(-0.1, 0.1)
     ids = torch.randint(4, 128, (2, 6))
     memory = torch.randn(2, 5, 32)
+  weights = deepcopy(model).double()
   history = {}
   for step in range(3):
     end = 4 + step
@@ -847,55 +850,66 @@ def test_bart_cross_attention_cache_replay():
       for i, layer in enumerate(bank.layers):
         states[f"{label}key_{i}"] = layer.keys
         states[f"{label}value_{i}"] = layer.values
+    reference, expected = seq2seq_reference(weights, ids[:, :end], memory.double())
+    compare("direct.logits", output.logits, reference)
+    assert states.keys() == expected.keys()
     if not step:
       history = states
-      prefill = prepare_meta_model(
-        cfg, component="decoder", mode="prefill", batch_size=2, seq_len=end, fold_layers=False
-      )
-      prefill.wrapper.get_submodule("m").load_state_dict(deepcopy(model.state_dict()), assign=True)
-      prompt = model(
-        encoder_outputs=(memory[:, :end],), decoder_input_ids=ids[:, :end], use_cache=False
-      )
-      torch.testing.assert_close(
-        prefill.wrapper(ids[:, :end], memory[:, :end]), prompt.logits, atol=2e-6, rtol=2e-5
-      )
-      continue
+    # The prefill wrapper takes equal prompt and memory lengths. For decode
+    # seed the official cache from a separate prefix with five source frames.
+    context = memory if step else memory[:, :end]
+    if not step:
+      reference, _ = seq2seq_reference(weights, ids[:, :end], context.double())
+      prompt = model(encoder_outputs=(context,), decoder_input_ids=ids[:, :end], use_cache=False)
+      compare("prompt.logits", prompt.logits, reference)
     prepared = prepare_meta_model(
       cfg,
       component="decoder",
-      mode="decode",
+      mode="decode" if step else "prefill",
       batch_size=2,
-      seq_len=5,
+      seq_len=context.size(1),
       cache_len=start,
       fold_layers=False,
     )
     prepared.wrapper.get_submodule("m").load_state_dict(deepcopy(model.state_dict()), assign=True)
-    inputs = {"decoder_input_ids": ids[:, start:end], "encoder_hidden_states": memory}
-    inputs.update({f"past_{k}": v for k, v in history.items()})
+    inputs = {"decoder_input_ids": ids[:, start:end], "encoder_hidden_states": context}
+    if step:
+      inputs.update({f"past_{k}": v for k, v in history.items()})
     assert set(inputs) == set(prepared.input_names)
     args = tuple(inputs[n] for n in prepared.input_names)
+    for t, spec in zip(args, prepared.example_inputs, strict=True):
+      assert t.shape == spec.shape and t.dtype == spec.dtype
     prepared.example_inputs = tuple(torch.zeros_like(t) for t in args)
     export = _export_program(prepared)
     ep, strategy, _ = export
     assert strategy == "export_non_strict"
-    result = dict(zip(prepared.output_names, ep.module()(*args), strict=True))
 
-    assert status(export, prepared, start) == "match"
-    _, cross, _, _ = [
+    def replay(ep=ep, args=args, prepared=prepared, step=step):
+      ep.graph_module.recompile()
+      values = ep.module()(*args)
+      return dict(zip(prepared.output_names, values if step else (values,), strict=True))
+
+    result = replay()
+    target = reference[:, start:]
+    compare("export.logits", result["logits"], target)
+    for name, value in states.items():
+      if step and not name.startswith("cross_"):
+        history[name] = result["present_" + name]
+      torch.testing.assert_close(history[name], value, atol=2e-6, rtol=2e-5)
+      compare(name, history[name], expected[name])
+
+    self_attn, cross, _, _ = [
       n for n in ep.graph.nodes if n.target == torch.ops.aten.scaled_dot_product_attention.default
     ]
-    key = cross.args[1]
-    cross.update_arg(1, cross.args[2])
-    ep.graph_module.recompile()
-    assert status(export, prepared, start) == "mismatch"
-    assert not torch.allclose(ep.module()(*args)[0], output.logits[:, start:], atol=2e-6, rtol=2e-5)
-    cross.update_arg(1, key)
-    ep.graph_module.recompile()
-    assert status(export, prepared, start) == "match" and torch.equal(
-      ep.module()(*args)[0], result["logits"]
-    )
-    torch.testing.assert_close(result["logits"], output.logits[:, start:], atol=2e-6, rtol=2e-5)
-    for name, expected in states.items():
-      if not name.startswith("cross_"):
-        history[name] = result["present_" + name]
-      torch.testing.assert_close(history[name], expected, atol=2e-6, rtol=2e-5)
+    for node, path in ((self_attn, "decoder_self_attention"), (cross, "cross_attention")):
+      assert status(export, prepared, start)[path] == "match"
+      key = node.args[1]
+      node.update_arg(1, node.args[2])
+      changed = replay()
+      assert status(export, prepared, start)[path] == "mismatch"
+      with pytest.raises(NumericalConflict, match="maximum absolute error"):
+        compare("changed.logits", changed["logits"], target)
+      node.update_arg(1, key)
+      restored = replay()
+      assert all(torch.equal(value, restored[k]) for k, value in result.items())
+      assert status(export, prepared, start)[path] == "match"

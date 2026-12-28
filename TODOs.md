@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **4/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **5/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3808,9 +3808,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P440 — Verify prefill and decode state
 
-**Progress** — **0/1 engine tasks complete** (T691). **P0**
+**Progress** — **1/1 engine tasks complete** (T691). **P0**
 
-- [ ] **T691** *(TODO)* T690. Check the tracer's zero-history prefill contract against the archived length and ports. Reject 69/69 nonzero prefill histories. Test missing lengths, one-token prompts, valid cached steps and fixed recurrent state without conflating state size with history length.
+- [x] **T691** *(DONE)* T690. Check the tracer's zero-history prefill contract against the archived length and ports. Reject 69/69 nonzero prefill histories. Test missing lengths, one-token prompts, valid cached steps and fixed recurrent state without conflating state size with history length. — Per build 69/69 prompts and all 294/294 combined edits failed. Both CLI controls and 138 width checks held. [T691](calibration/verification.md#t691-results).
 
 ## P441 — Bind encoder and decoder evidence to the task
 

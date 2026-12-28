@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **3/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **4/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3696,9 +3696,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P427 — Verify public rotary inputs
 
-**Progress** — **0/1 engine tasks complete** (T678). **P0**
+**Progress** — **1/1 engine tasks complete** (T678). **P0**
 
-- [ ] **T678** *(TODO)* T677. Bind Llama, Qwen and Mistral rotary paths to ordered public position descriptors. Retest MLA.
+- [x] **T678** *(DONE)* T677. Bind Llama, Qwen and Mistral rotary paths to ordered public position descriptors. Retest MLA. — Each build passed 127 tests, including six public position edits per dense and MLA case. [T678](calibration/verification.md#t678-results).
 
 ## P428 — Extend cached translation decoders
 

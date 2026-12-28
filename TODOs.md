@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **14/24 tasks complete** (T703–T726).
-Continue with [precision coverage](#p466--extend-numerical-precision-coverage).
+[P452–P475](#p452p475-design-and-acceptance) — **15/24 tasks complete** (T703–T726).
+Continue with [cached generation boundaries](#p467--stress-cached-generation-boundaries).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4002,9 +4002,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P466 — Extend numerical precision coverage
 
-**Progress** — **0/1 engine tasks complete** (T717). **P1**
+**Progress** — **1/1 engine tasks complete** (T717). **P1**
 
-- [ ] **T717** *(TODO)* T716. Extend T700 beyond T5 to representative causal dense, routed and hybrid paths. Record actual precision and promotions. Freeze per-scope error bounds before independent holdouts and live fault controls.
+- [x] **T717** *(DONE)* T716. Extend T700 beyond T5 to representative causal dense, routed and hybrid paths. Record actual precision and promotions. Freeze per-scope error bounds before independent holdouts and live fault controls. — Each build passed 513 held-out tensors with explicit positions. Bamba implicit decode positions remain conflicting. [T717](calibration/verification.md#t717-results).
 
 ## P467 — Stress cached generation boundaries
 

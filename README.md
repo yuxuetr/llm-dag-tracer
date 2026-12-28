@@ -1136,6 +1136,12 @@ the context tokens. Six eager runs cover the component alone and
 the partial rotary inputs used by the pipeline. Three exports
 replay the component's four live inputs without rotary embeddings.
 
+For Stable Audio DiT extraction, the default latent length follows
+the [effective sample size](calibration/verification.md#t630-results).
+Stable Audio Open 1.0 stores this as `1024.0`, which resolves to 1024.
+Set `--num-frames 64` to reproduce the previous 64-position measurement
+for this component. The flag counts latent positions here.
+
 The command exits 1 on conflict or unknown. These inputs cover a single
 denoising step and exclude scheduling and VAE decoding.
 

@@ -1466,17 +1466,27 @@ def _build_video_and_audio_dit_wrapper(
     )
 
   if cls_name == "StableAudioDiTModel":
-    in_ch = _int_val(cfg_dict.get("in_channels"), 64)
-    cross_in = _int_val(
-      cfg_dict.get("cross_attention_input_dim", cfg_dict.get("cross_attention_dim")),
-      768,
-    )
-    global_in = _int_val(cfg_dict.get("global_states_input_dim"), 1536)
-    audio_len = (
-      num_frames
-      if isinstance(num_frames, int) and num_frames > 0
-      else _int_val(cfg_dict.get("sample_size"), 64)
-    )
+    audio_cfg: Any = model.config
+
+    def input_size(name: str) -> int:
+      size = audio_cfg.get(name)
+      if name in cfg_dict and cfg_dict[name] != size:
+        raise ValueError(f"Stable Audio effective {name} differs from the requested configuration.")
+      # Stable Audio Open serializes its latent length as 1024.0.
+      if name == "sample_size" and isinstance(size, float) and size.is_integer():
+        size = int(size)
+      if type(size) is not int or size <= 0:
+        raise ValueError(f"Stable Audio {name} must be a positive integer.")
+      return size
+
+    audio_len = input_size("sample_size")
+    if num_frames is not None:
+      if type(num_frames) is not int or num_frames <= 0:
+        raise ValueError("Stable Audio num_frames must be a positive integer.")
+      audio_len = num_frames
+    in_ch = input_size("in_channels")
+    cross_in = input_size("cross_attention_input_dim")
+    global_in = input_size("global_states_input_dim")
     arg_names = [
       "hidden_states",
       "timestep",

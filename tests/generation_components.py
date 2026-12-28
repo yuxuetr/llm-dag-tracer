@@ -317,6 +317,44 @@ def test_flux_text_producers(height, width):
         _check_flux_inputs(transformer, first, second, {**data, field: None})
 
 
+def test_stable_audio_default_length(tmp_path):
+  files = _generation_files(AUDIO)
+  cfg = files["transformer/config.json"]
+  assert type(cfg["sample_size"]) is float and cfg["sample_size"] == 1024
+  for name, data in files.items():
+    path = tmp_path / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data))
+
+  # The global token participates in the transformer and output projection,
+  # but not in the two residual convolutions or latent input projection.
+  length, text, d, c = 1024, 16, 1536, 768
+  n = length + 1
+  conditions = 2 * text * c**2 + 3 * d**2 + 256 * d + 128
+  latent = 2 * length * 64**2 + (length + n) * 64 * d
+  # Per block, self QKVO, cross Q/O and SwiGLU cost (4 + 2 + 12) n d².
+  block = 18 * n * d**2 + 2 * text * c**2 + 2 * n * (n + text) * d
+  expected = 2 * (conditions + latent + 24 * block)
+  for fold, frames in ((True, None), (False, None), (True, length)):
+    graph = trace_model(
+      tmp_path,
+      component="transformer",
+      fold_layers=fold,
+      num_frames=frames,
+      seq_len=text,
+      enrich=False,
+    )
+    assert graph.inputs[0].shape == graph.outputs[0].shape == [1, 64, length]
+    assert graph.layer_folding.folded is fold
+    assert graph.summary.full_param_count == 1_056_939_136
+    assert graph.summary.full_flops == expected
+    assert check_paths(graph)["diffusion_conditioning"] == "match"
+  matrix = json.loads(LOCK.with_name("hf_matrix.json").read_bytes())
+  for name in ("gated_stable_audio_open", "ms_stable_audio_open"):
+    case = next(c for c in matrix["cases"] if c["id"] == name)
+    assert case["baseline"]["transformer:prefill"]["full_flops"] == expected
+
+
 def _generation_files(repo):
   assert HF_HUB_OFFLINE
   pin = PINS[WAN if repo == WAN14 else repo]

@@ -17967,3 +17967,64 @@ unrolled graph and an independent MAC calculation. Update the two
 matching transformer FLOP expectations at the calibration CLI
 default of 16 context tokens. Distinguish local expectations from
 live mirror measurements.
+
+### T630 results
+
+The default-length check uses the local index and transformer
+config from `stabilityai/stable-audio-open-1.0` revision
+`f21265c1e2710b3bd2386596943f0007f55f802e`. It verifies both file
+digests from `tests/generation_components.py`. On T629, 21 of the 23
+new tests failed. After fixing the loader only the old calibration
+value still failed. The new tests include an independent meta
+constructor for omitted dimensions. A 32-wide projected context can
+have 768 input features. The loader now uses each effective input
+dimension and rejects an ignored declaration. Invalid sample sizes
+are rejected even with an override. A positive integer
+`--num-frames` selects a different latent length for this component.
+
+Run the following offline with both T626 environments.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/check_warnings.py --with-generation -q \
+  tests/test_diffusers.py tests/generation_components.py \
+  tests/test_diffusion_numerics.py tests/test_semantics.py \
+  -k 'audio or diffusion_conditioning or pinned_generation_component or test_diffusers or test_diffusion_numerics'
+```
+
+At batch one, let L be latent length, N = L + 1 include the global
+prefix, T be context length, D = 1536 and C = 768. The pinned fixture
+has 24 blocks and 12 cross K/V heads of width 64. Independent MACs
+for the counted operations are
+
+- Conditioning projections and the Fourier product use
+  `2 T C² + 3 D² + 256 D + 128`.
+- Pointwise audio convolutions and latent projections use
+  `2 L × 64² + (L + N) × 64 D`.
+- Each block uses `18 N D² + 2 T C² + 2 N (N + T) D`.
+  The first term combines four self-attention projections, two
+  cross-attention projections and three width-4D MLP projections.
+
+The test doubles the sum of these MACs. The result excludes other
+arithmetic such as normalization and softmax. At T = 16, the full
+24-layer graph, folded default and explicit 1024 trace all matched.
+The count of 1,056,939,136 parameters was unchanged.
+
+| CLI latent length at T = 16 | Output | Counted FLOPs |
+| --- | --- | ---: |
+| Default after correction | [1,64,1024] | 2,248,110,063,872 |
+| Explicit 1024 | [1,64,1024] | 2,248,110,063,872 |
+| Explicit 64, previous default | [1,64,64] | 134,259,491,072 |
+
+Both existing Rust CLI builds reproduced this table from the two
+local files with `--component transformer --seq-len 16 --no-enrich
+--format ir --compact --stdout`. All six graphs passed strict static,
+export, weights and warnings validation and conditioning readback.
+The Hugging Face and ModelScope transformer FLOP expectations in
+`hf_matrix.json` were corrected offline using the pinned Hugging Face
+config. No live mirror or gated refresh was run. The historical live
+timestamp and all other expected measurements remain unchanged.
+
+Both installations passed the 208 selected tests with the three
+reviewed Oobleck warnings. All 23 new cases passed separately.
+The 26 diffusion profiles were byte-identical to T629 in each build.
+Ruff and both full Pyright checks passed.

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "updated_at": "2026-12-10T03:30:16+00:00",
   "binary_version": "llm-dag-tracer 0.18.0",
-  "notes": "Zero-weight live Hugging Face & ModelScope golden calibration matrix executed via the compiled Rust llm-dag-tracer CLI binary. Run scripts/calibrate.py --suite smoke|full|gated|modelscope.",
+  "notes": "Zero-weight live Hugging Face & ModelScope golden calibration matrix executed via the compiled Rust llm-dag-tracer CLI binary. Run scripts/calibrate.py --suite smoke|full|gated|modelscope. T630 corrected both Stable Audio transformer FLOP expectations offline using the pinned Hugging Face config. See calibration/verification.md.",
   "cases": [
     {
       "id": "qwen2_5_7b",
@@ -2481,7 +2481,7 @@
           "full_param_count": 1056939136,
           "active_param_count_excl_embedding": 1056939136,
           "active_param_count_incl_embedding": 1056939136,
-          "full_flops": 134259491072,
+          "full_flops": 2248110063872,
           "max_position_embeddings": null,
           "rope_theta": null,
           "kv_cache_kind": null,
@@ -3133,7 +3133,7 @@
           "full_param_count": 1056939136,
           "active_param_count_excl_embedding": 1056939136,
           "active_param_count_incl_embedding": 1056939136,
-          "full_flops": 134259491072,
+          "full_flops": 2248110063872,
           "max_position_embeddings": null,
           "rope_theta": null,
           "kv_cache_kind": null,

@@ -8,7 +8,7 @@ import struct
 from pathlib import Path
 
 import pytest
-from diffusion_numerics import WAN_IMAGE
+from diffusion_numerics import AUDIO_CONFIG, WAN_IMAGE
 
 from llm_dag_tracer import (
   diffusers_loader,
@@ -790,6 +790,74 @@ def test_video_diffusion_transformers_and_3d_vaes_with_folding_parity() -> None:
   assert ltx_ir.inputs[0].shape == [1, 32, 16]
   assert ltx_ir.layer_folding.original_num_layers == 2
   _assert_all_static_shapes(ltx_ir)
+
+
+@pytest.mark.parametrize(
+  "size,frames,length",
+  [
+    (17.0, None, 17),
+    (1024.0, None, 1024),
+    (17, None, 17),
+    (17.0, 11, 11),
+  ],
+)
+def test_stable_audio_latent_size(size, frames, length):
+  cfg = dict(AUDIO_CONFIG, sample_size=size, num_key_value_attention_heads=2)
+  prepared = prepare_diffusers_config_dict(cfg, cls_name="StableAudioDiTModel", num_frames=frames)
+  assert prepared.example_inputs[0].shape == (1, 8, length)
+  assert prepared.wrapper(*prepared.example_inputs).shape == (1, 8, length)
+
+
+def test_stable_audio_effective_defaults():
+  import torch
+
+  diffusers = pytest.importorskip("diffusers")
+  cfg = dict(AUDIO_CONFIG, num_key_value_attention_heads=2)
+  del cfg["sample_size"], cfg["cross_attention_input_dim"]
+  with torch.device("meta"):
+    reference = diffusers.StableAudioDiTModel(**cfg)
+  prepared = prepare_diffusers_config_dict(cfg, cls_name="StableAudioDiTModel")
+  assert reference.cross_attention_proj[0].out_features == 32
+  assert reference.cross_attention_proj[0].in_features == 768
+  assert reference.sample_size == 1024
+  assert prepared.example_inputs[0].shape == (1, 8, reference.sample_size)
+  assert prepared.example_inputs[2].shape == (1, 16, reference.cross_attention_proj[0].in_features)
+  assert prepared.wrapper(*prepared.example_inputs).shape == prepared.example_inputs[0].shape
+
+
+@pytest.mark.parametrize("size", [None, 0, -1, True, 12.5, float("nan"), float("inf"), "17", [17]])
+def test_stable_audio_invalid_size(size):
+  with pytest.raises(ValueError, match="sample_size"):
+    prepare_diffusers_config_dict(
+      dict(AUDIO_CONFIG, sample_size=size, num_key_value_attention_heads=2),
+      cls_name="StableAudioDiTModel",
+    )
+
+
+@pytest.mark.parametrize("frames", [0, -1, True, 12.5])
+def test_stable_audio_invalid_frames(frames):
+  with pytest.raises(ValueError, match="num_frames"):
+    prepare_diffusers_config_dict(
+      dict(AUDIO_CONFIG, num_key_value_attention_heads=2),
+      cls_name="StableAudioDiTModel",
+      num_frames=frames,
+    )
+
+
+@pytest.mark.parametrize(
+  "name", ["sample_size", "cross_attention_input_dim", "in_channels", "global_states_input_dim"]
+)
+def test_stable_audio_ignored_declaration(monkeypatch, name):
+  instantiate = diffusers_loader.instantiate_diffusers_model
+
+  def omit(cls, cfg, **kwargs):
+    return instantiate(cls, {k: v for k, v in cfg.items() if k != name}, **kwargs)
+
+  monkeypatch.setattr(diffusers_loader, "instantiate_diffusers_model", omit)
+  with pytest.raises(ValueError, match=name):
+    prepare_diffusers_config_dict(
+      dict(AUDIO_CONFIG, num_key_value_attention_heads=2), cls_name="StableAudioDiTModel"
+    )
 
 
 def test_audio_diffusion_stable_audio_oobleck_and_audioldm_unet() -> None:

@@ -326,3 +326,46 @@ def test_temporal_declaration_must_match_kernel(monkeypatch):
   row = m.measure((0.25, 0.25), mixed=True)
   assert row["status"] == "conflict"
   assert "temporal" in row["reason"]
+
+
+def test_explicit_video_positions():
+  from multimodal_numerics import measure
+
+  row = measure((0.5, 1.25))
+  control = row["explicit_position_control"]
+  assert control["status"] == "verified"
+  assert control["config_sha256"] == row["config_sha256"]
+  assert control["next_positions"] == [13, 16]
+  assert len(control["max_absolute_errors"]) == 35
+  assert control["max_absolute_errors"]["decode.2.logits"] < 1e-5
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_position_control_failure_stays_separate(monkeypatch, missing):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  runs = []
+
+  def corrupt(module, args, kwargs):
+    runs.append(kwargs["input_ids"].clone())
+    if kwargs.get("position_ids") is not None:
+      if missing:
+        raise RuntimeError("positions unavailable")
+      kwargs["position_ids"].add_(1)
+
+  model.register_forward_pre_hook(corrupt, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
+  row = m.measure((0.5, 1.25))
+  assert row["status"] in ("verified", "conflict")
+  assert row["expected_next_positions"] == [13, 16]
+  assert runs[0].equal(runs[3])
+  control = row["explicit_position_control"]
+  if missing:
+    assert control["status"] == "unknown"
+    assert "positions unavailable" in control["reason"]
+  else:
+    assert control["status"] == "conflict"
+    assert "prefill.positions" in control["conflicts"]
+    assert "decode.2.key" in control["conflicts"]
+    assert all(a.equal(b) for a, b in zip(runs[:3], runs[3:], strict=True))

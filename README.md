@@ -1088,8 +1088,10 @@ The command exits 1 for a conflict or unknown. All three profiles
 passed on the tested source checkout. Transformers 5.26.0 passed both
 short-interval profiles, including the two-frame patch case. It resumed
 text too early in the longer timing profile. The report retains the
-observed positions. These synthetic checks exclude raw media processing
-and trained checkpoints.
+observed positions. The [explicit position control](calibration/verification.md#t628-results)
+repeats that profile with the same pixels and tokens, passing independently
+computed positions into each call. Both builds then agree with the reference.
+These synthetic checks exclude raw media processing and trained checkpoints.
 
 ### Offline diffusion numerical checks
 
@@ -1148,8 +1150,12 @@ builds, 55 of 57 profiles passed. [RWKV](calibration/verification.md#t623-result
 expanded the first decode key input from one position to the batch
 size for batches of two and three. Four of five cache planes diverged
 even though their shapes stayed the same. The report preserves each
-measurement at that step and stops before reusing the state. These small
-fixtures load no checkpoints and do not contribute to public release counts.
+measurement at that step and stops before reusing the state. The
+[row controls](calibration/verification.md#t628-results) start with
+fresh caches and replay each original input row separately. All five
+rows passed. Diagnostic controls appear under their original profile
+and leave its verdict unchanged. These small fixtures load no checkpoints
+and do not contribute to public release counts.
 
 ### Offline configuration and counting gate
 

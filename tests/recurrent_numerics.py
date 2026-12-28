@@ -307,7 +307,25 @@ def check_rwkv(length: int, batch: int = 1) -> dict:
     block = model.rwkv.blocks[1]
     width = model.config.hidden_size
     hidden = torch.randn(batch, length + 2, width)
-  state = [torch.zeros(batch, width, model.config.num_hidden_layers) for _ in RWKV_PLANES]
+  layers = model.config.num_hidden_layers
+  result = _rwkv_run(block, hidden, layers)
+  if batch > 1:
+    controls = []
+    for row in hidden.split(1):
+      try:
+        controls.append(_rwkv_run(block, row, layers))
+      except NumericalConflict as exc:
+        controls.append({"status": "conflict", "reason": str(exc)})
+      except (ValueError, RuntimeError) as exc:
+        controls.append({"status": "unknown", "reason": str(exc)})
+    result["row_controls"] = controls
+  return result
+
+
+def _rwkv_run(block, hidden: Tensor, layers: int) -> dict:
+  batch, steps, width = hidden.shape
+  length = steps - 2
+  state = [torch.zeros(batch, width, layers) for _ in RWKV_PLANES]
   state[-1].fill_(-1e30)
   frozen = deepcopy(block).double()
   errors, conflicts, missing = {}, {}, {}
@@ -336,7 +354,7 @@ def check_rwkv(length: int, batch: int = 1) -> dict:
     # The broadcast can corrupt state without changing the stored tensor shapes.
     for j, name in enumerate(RWKV_PLANES):
       plane = state[j] if state is not None and j < len(state) else None
-      if plane is not None and plane.shape != (batch, width, model.config.num_hidden_layers):
+      if plane is not None and plane.shape != (batch, width, layers):
         conflicts[key + name] = f"{key}{name}: unexpected plane shape {tuple(plane.shape)}"
       else:
         check(key + name, plane[:, :, 1] if plane is not None else None, planes[j])
@@ -543,4 +561,9 @@ def audit() -> dict:
 if __name__ == "__main__":
   report = audit()
   print(json.dumps(report, sort_keys=True, allow_nan=False, indent=2))
-  raise SystemExit(int(report["counts"].get("verified", 0) != len(report["profiles"])))
+  failed = any(
+    control["status"] != "verified"
+    for row in report["profiles"]
+    for control in row.get("row_controls", [])
+  )
+  raise SystemExit(int(failed or report["counts"].get("verified", 0) != len(report["profiles"])))

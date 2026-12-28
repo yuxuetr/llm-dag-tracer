@@ -315,3 +315,47 @@ def test_unavailable_cpu_operator_is_unknown(monkeypatch):
   assert report["counts"] == {"unknown": 1}
   assert report["scope"] == "synthetic_cpu"
   assert "CPU implementation unavailable" in report["profiles"][0]["reason"]
+
+
+@pytest.mark.parametrize("batch", [2, 3])
+def test_rwkv_controls_use_the_same_rows(monkeypatch, batch):
+  import recurrent_numerics as n
+
+  model = n.tiny_model("rwkv")
+  seen = []
+  model.rwkv.blocks[1].register_forward_pre_hook(lambda mod, args: seen.append(args[0].clone()))
+  monkeypatch.setattr(n, "tiny_model", lambda family: model)
+  row = n.check_rwkv(5, batch)
+  controls = row["row_controls"]
+  assert len(controls) == batch
+  batched = [x for x in seen if x.size(0) == batch]
+  singles = [x for x in seen if x.size(0) == 1]
+  assert len(singles) == 3 * batch
+  for i, control in enumerate(controls):
+    for j, actual in enumerate(batched):
+      assert singles[3 * i + j].equal(actual[i : i + 1])
+    assert control["status"] == "verified"
+    assert len(control["max_absolute_errors"]) == 21
+    assert "rwkv.5.decode.2.peak" in control["max_absolute_errors"]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_rwkv_control_failure_stays_separate(monkeypatch, missing):
+  import recurrent_numerics as n
+
+  model = n.tiny_model("rwkv")
+
+  def corrupt(mod, args):
+    if args[0].size(0) == 1:
+      if missing:
+        raise RuntimeError("row unavailable")
+      return (args[0] + 1,)
+
+  model.rwkv.blocks[1].attention.key.register_forward_pre_hook(corrupt)
+  monkeypatch.setattr(n, "tiny_model", lambda family: model)
+  result = n.check_rwkv(5, 2)
+  assert result["status"] in ("conflict", "verified")
+  assert "rwkv.5.prefill.key_input" in result["max_absolute_errors"]
+  for control in result["row_controls"]:
+    assert control["status"] == ("unknown" if missing else "conflict")
+    assert ("row unavailable" if missing else "key_input") in control["reason"]

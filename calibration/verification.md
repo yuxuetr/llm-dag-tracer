@@ -17850,3 +17850,38 @@ match for both 42,972 and 43,252 parameter cases. The synthetic
 length warning and refusal at 508 text tokens were unchanged.
 The graph result concerns connectivity in the traced blocks.
 It does not certify image preprocessing or real checkpoint values.
+
+### T628 results
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py tests/test_multimodal_numerics.py`
+and the recurrent and multimodal scripts from the README. The two
+T626 environments each passed 109 tests. All seven new tests failed
+before implementation. They check identical input rows and token IDs,
+in-place modification of explicit positions, missing evidence and
+control-only failures. A failed control also causes a nonzero script
+exit. The primary status and denominator remain independent.
+
+| Control per installation | Comparisons | Maximum absolute error |
+| --- | ---: | ---: |
+| RWKV two rows, replayed separately | 42 | 9.511e-7 |
+| RWKV three rows, replayed separately | 63 | 9.511e-7 |
+| Qwen2.5-VL with explicit positions | 35 | 2.682e-7 |
+
+Each RWKV `row_controls` entry runs the original row with a fresh
+state through prefill and both decode steps. Overlapping rows in
+the two seeded batches are repeated observations. Batched native
+decode still fails on both builds, consistent with the broadcast
+identified in T623. Both recurrent commands exited 1.
+
+For the unequal video intervals of 0.5 and 1.25 seconds per grid,
+`explicit_position_control` passes the full three-axis coordinates
+to the original model interface starting with an empty cache. The
+first decode uses [13, 16] on both builds. Native positions remain
+[12, 12] on the lock and [13, 16] on source. The respective command
+exit codes were 1 and 0. Supplying positions resolves all observed
+differences in this fixture. The comparison does not change upstream
+code or establish accuracy on other grids.
+
+Removing the new nested entries reproduced both T626 JSON objects
+exactly in each installation. Native counts remain 55/57 recurrent
+and 2/3 or 3/3 multimodal.

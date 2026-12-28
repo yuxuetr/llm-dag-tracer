@@ -222,6 +222,19 @@ def language(weights, hidden: Tensor, pos: Tensor):
 
 @torch.no_grad()
 def measure(seconds: tuple[float, float], *, mixed: bool = False):
+  try:
+    model, inputs = fixture(mixed=mixed)
+  except (ValueError, RuntimeError) as exc:
+    return {"seconds_per_grid": seconds, "status": "unknown", "reason": str(exc)}
+  # Keep the same pixels, token rows and weights. Do not inherit native rope_deltas.
+  control = deepcopy(model) if seconds[0] != seconds[1] else None
+  row = _measure(model, inputs, seconds, mixed, explicit=False)
+  if control is not None:
+    row["explicit_position_control"] = _measure(control, inputs, seconds, mixed, explicit=True)
+  return row
+
+
+def _measure(model, inputs, seconds, mixed, *, explicit: bool) -> dict:
   errors = {}
   conflicts = []
   row = {"seconds_per_grid": seconds, "max_absolute_errors": errors, "conflicts": conflicts}
@@ -241,7 +254,6 @@ def measure(seconds: tuple[float, float], *, mixed: bool = False):
       errors[name] = (actual.double() - target).abs().max().item()
 
   try:
-    model, inputs = fixture(mixed=mixed)
     raw = model.config.to_json_string(use_diff=False)
     row["config_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
     cfg = json.loads(raw)["vision_config"]
@@ -284,12 +296,15 @@ def measure(seconds: tuple[float, float], *, mixed: bool = False):
         end = 17 + step
         stage = f"decode.{step}" if step else "prefill"
         seen.clear()
+        start = end - 1 if step else 0
+        # Never let a model-side in-place change modify the independent reference.
+        positions = {"position_ids": pos[:, :, start:end].clone()} if explicit else {}
         if step:
-          out = model(input_ids=ids[:, end - 1 : end], cache=cache, use_cache=True)
+          out = model(input_ids=ids[:, start:end], cache=cache, use_cache=True, **positions)
         else:
           with ExitStack() as stack:
             captures = watch_visual(stack, model.model.visual)
-            out = model(**inputs, second_per_grid_ts=torch.tensor(seconds))
+            out = model(**inputs, second_per_grid_ts=torch.tensor(seconds), **positions)
           if len(captures) != len(visual):
             raise ValueError("expected image and video encoder calls")
           media = (("image", 120, out.image_outputs), ("video", 121, out.video_outputs))
@@ -303,7 +318,6 @@ def measure(seconds: tuple[float, float], *, mixed: bool = False):
             check(name, torch.stack(features.pooler_output), rows.reshape(2, -1, 64))
             hidden[ids == token] = rows
           check("prefill.embeddings", seen.get("inputs_embeds"), hidden[:, :17])
-        start = end - 1 if step else 0
         cache = out.cache
         if cache is None or not cache.layers:
           raise ValueError(f"{stage}: missing cache")
@@ -336,4 +350,9 @@ if __name__ == "__main__":
     "counts": counts,
   }
   print(json.dumps(report, sort_keys=True, allow_nan=False, indent=2))
-  raise SystemExit(int(counts["verified"] != len(profiles)))
+  failed = any(
+    p["explicit_position_control"]["status"] != "verified"
+    for p in profiles
+    if "explicit_position_control" in p
+  )
+  raise SystemExit(int(failed or counts["verified"] != len(profiles)))

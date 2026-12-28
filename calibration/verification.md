@@ -20067,3 +20067,58 @@ Qwen2.5-VL and Omni text-only reports retain unknown parent coverage.
 The effective UMT5 digest still fails original-source binding. Both
 conformance runs reproduced all 32 T692 reports and all counters.
 Ruff passed on src and tests. Pyright passed on the changed files.
+
+## P447 operator accounting
+
+At 3696414 the [T582](#t582-results) replay reproduced both saved
+P351 censuses byte for byte. Rank gaps by expanded logical items,
+keeping the units separate. Both builds have 70,778,880 setup
+divisions on RWKV weights, 17,901,696 Softplus threshold tests with
+data-dependent exp and log1p, 1,288,432 search queries, 93,194 top-k
+pairs, 90,752 conditional scatter additions and 7,808 indexed writes.
+The largest integer gap is a 51,200-element minimum. None of those
+volumes establishes unconditional extra floating arithmetic per
+inference. Only locked BLOOM exposes the scaled batched product
+(24,576 scores) in this set. Source uses SDPA.
+
+Test the broadcast ALiBi case against CPU baddbmm and its explicit
+decomposition. Verify three live operands, scales, shape, dtype and
+the separate matrix-only counter before charging per-output arithmetic
+in operator_work. Reject missing edges and inconsistent metadata.
+Retain the independent census formula, unknown kernel costs and
+partial totals. Compare folded and full BLOOM prefill and decode,
+then replay all 101 reports and the two conformance suites.
+
+### T698 results
+
+Both T692 environments first failed the new CPU controls with an
+empty scalar subtotal. The lock also lacked both BLOOM rows. For
+[2, 4, 5] by [2, 5, 3], FlopCounterMode measured 240 matrix FLOPs
+(120 MACs). CPU dispatch over the explicit decomposition counted
+24 output multiplications and 24 additions. The result matched the
+fused call. After a repeat of three, 720 matrix FLOPs stay separate
+from 144 scalar FLOPs. Missing or duplicated edges, zero scales,
+wrong arity, shapes, dtypes and inflated matrix counts leave the
+row unknown.
+
+On the pinned BLOOM-560m configuration, batch one, folded expansion
+matched all 24 layers in each build. Eight-token prefill and one
+decode token after 16 keys contribute 49,152 and 13,056 extra
+scalar FLOPs on the lock. Source uses the existing SDPA accounting.
+Neither path changes GraphIR or Model Evidence.
+
+Run tests/operator_gaps.py with the native binary, P351 graph root
+and three report directories as in [T581](#t581-results).
+Both builds replayed 101 native reports covering 108 prefill and
+71 decode paths, with 10,364,844,334,208 MACs each. The locked census
+moves one site from opaque to counted, increasing the explicit
+scalar subtotal by 49,152 to 14,451,773,066. Source stays at
+14,451,592,970. Every other census field matched including the
+conditional work, the 75 remaining opaque sites per build and all
+kernel work estimates. Totals remain partial.
+
+Each build passed 65 operator and offline calibration tests.
+All 32 conformance reports per build matched T697 byte for byte.
+Source counters matched. The lock gained one counted site with 2,048
+traced and 49,152 expanded output FLOPs. Ruff passed across src and
+tests, and Pyright passed on the changed files.

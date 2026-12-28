@@ -667,6 +667,7 @@ For pointwise operations, `N` is the output element count.
 | Floating add or subtract with unit alpha, multiply or true divide | N | |
 | In-place floating addition to a verified contraction result | N | |
 | Linear, Conv1d or addmm bias with verified matrix work | N | |
+| Floating baddbmm with verified matrix work and broadcast bias | N additions plus N per nonunit scale | |
 | Complex product or real scaling of a complex tensor | 6N or 2N | |
 | Polar coordinates to complex values | 2N | N sin, N cos |
 | Unpadded average pooling over complete windows of width K | K per output | |
@@ -688,6 +689,14 @@ For pointwise operations, `N` is the output element count.
 | GELU with erf or tanh approximation | 4N or 8N | N erf or N tanh |
 | ReLU | 0 | N comparisons |
 | Explicit sin, cos, log, sqrt, exp, tanh or rsqrt | 0 | N corresponding calls |
+
+For `baddbmm`, require matching inputs shaped [B, 1, K], [B, Q, D]
+and [B, D, K], a [B, Q, K] result, and a recorded cost of 2ND for
+N = BQK. Only the output arithmetic enters the scalar subtotal.
+Use the ATen defaults of one for omitted alpha or beta in a present
+attribute map. Zero scales, missing operand evidence and conflicting
+matrix counters leave this work unknown. Counts follow the output
+formula even if a kernel folds a scale into another operation.
 
 Softplus needs one matching activation edge or a matching entry for
 a lifted parameter, buffer or constant. Missing or conflicting source

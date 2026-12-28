@@ -11,7 +11,7 @@ from llm_dag_tracer.schema import OpNode, normalize_dtype, read_json_unique
 ELEMENTWISE = {"aten.add.Tensor", "aten.mul.Tensor"}
 LINEAR = {"nn.Linear", "aten.linear.default"}
 CONV1D = {"nn.Conv1d", "aten.conv1d.default"}
-BIASED = LINEAR | CONV1D | {"aten.addmm.default"}
+BIASED = LINEAR | CONV1D | {"aten.addmm.default", "aten.baddbmm.default"}
 BINARY = {
   "aten.add.Tensor": torch.add,
   "aten.add_.Tensor": torch.Tensor.add_,
@@ -414,7 +414,7 @@ def count(
       return "unsupported_attributes"
     if node.op == "nn.Conv1d" and attrs.pop("aten_op", None) != "aten.conv1d.default":
       return "unsupported_attributes"
-    if node.op not in CONV1D and attrs:
+    if node.op not in CONV1D and node.op != "aten.baddbmm.default" and attrs:
       return "unsupported_attributes"
   elif node.op == "aten.layer_norm.default":
     if len(node.inputs) == 2:
@@ -512,6 +512,25 @@ def count(
       value, other = 0, {node.op.split(".")[1]: result.numel()}
     elif not operands[0].is_floating_point():
       return "unsupported_dtype"
+    elif node.op == "aten.baddbmm.default":
+      bias, left, right = operands
+      alpha, beta = (read_json_unique(attrs.pop(key, "1")) for key in ("alpha", "beta"))
+      if any(type(s) not in (int, float) or not s or not math.isfinite(s) for s in (alpha, beta)):
+        return "unsupported_attributes"
+      if (
+        left.ndim != 3
+        or right.ndim != 3
+        or left.dtype != right.dtype
+        or bias.dtype != left.dtype
+        or right.shape[:2] != (left.size(0), left.size(2))
+        or bias.shape != (left.size(0), 1, right.size(2))
+      ):
+        return "invalid_operands"
+      result = torch.baddbmm(bias, left, right, alpha=alpha, beta=beta)
+      if not node.flops or node.flops != 2 * left.size(2) * result.numel():
+        return "matrix_flops"
+      # Count one addition and nonidentity scalings per output, excluding the recorded BMM.
+      value = result.numel() * (1 + (alpha != 1) + (beta != 1))
     elif node.op == "aten.addmm.default":
       bias, left, right = operands
       if (

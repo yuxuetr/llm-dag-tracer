@@ -861,6 +861,13 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       assert node.outputs[0].shape == [tokens, *bias.shape]
       value = tokens * bias.shape[0]
       assert node.flops == 2 * inner * value
+    elif op == "aten.baddbmm.default":
+      # Locked BLOOM scales each 64-wide dot product, then adds ALiBi.
+      assert node.attrs == {"beta": "1.0", "alpha": "0.125"}
+      assert [t.shape for t in node.inputs] == [[16, 1, 8], [16, 8, 64], [16, 64, 8]]
+      assert node.outputs[0].shape == [16, 8, 8]
+      value = 2 * 16 * 8 * 8
+      assert node.flops == 64 * value
     elif op == "aten.avg_pool1d.default":
       assert node.attrs == {"arg_1": "[2]", "arg_2": "[2]"} and shape[-1] % 2 == 0
       assert node.outputs[0].shape == [*shape[:-1], shape[-1] // 2]
@@ -971,6 +978,8 @@ def check_operator_work(graph: GraphIR) -> Counter[str]:
       counts["work_linear_bias"] += value * repeat
     elif op == "aten.addmm.default":
       counts["work_addmm_bias"] += value * repeat
+    elif op == "aten.baddbmm.default":
+      counts["work_baddbmm_output"] += value * repeat
     elif op in ("nn.Conv1d", "aten.conv1d.default"):
       counts["work_conv1d_bias"] += value * repeat
     else:

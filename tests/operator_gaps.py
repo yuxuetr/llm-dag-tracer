@@ -274,9 +274,9 @@ def _expert_bmm(graph: GraphIR, nodes: list[OpNode], path: str) -> dict | None:
   }
 
 
-def _opaque_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
+def _kernel_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
   """Recount the visible items for the reviewed overloads, leaving kernel work unknown."""
-  error = f"unverified opaque operator {node.op} at {path}/{node.id}"
+  error = f"unverified operator {node.op} at {path}/{node.id}"
   args, outputs, attrs = node.inputs, node.outputs, node.attrs
   if (
     "attrs" not in node.model_fields_set
@@ -447,7 +447,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
       row["expanded_outputs"] += size
       row["paths"][path] += size
       row["namespaces"].add(node.namespace)
-      if kind == "opaque" and node.op in (
+      if node.op in (
         "aten.topk.default",
         "aten.searchsorted.Tensor",
         "aten.index_put_.default",
@@ -456,7 +456,12 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
         if links is None:
           links = _Paths(graph)
         measured = row.setdefault("expanded_work", {"flops": None})
-        for unit, amount in _opaque_work(node, links, path).items():
+        units = _kernel_work(node, links, path)
+        if node.op == "aten.baddbmm.default":
+          expected = units["output_additions"] + units["output_scales"]
+          if kind != "counted" or detail["expanded_flops"] != repeat * expected:
+            raise ValueError(f"unverified output arithmetic at {path}/{node.id}")
+        for unit, amount in units.items():
           measured[unit] = measured.get(unit, 0) + repeat * amount
     for key, total in (("traced_flops", traced), ("full_flops", expanded)):
       if key not in graph.summary.model_fields_set or total != getattr(graph.summary, key):

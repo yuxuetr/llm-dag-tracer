@@ -646,8 +646,53 @@ def test_audit_partitions_paths_repeats_and_fused_work(attention):
     audit([("tiny", graph), ("tiny", graph)])
 
 
+@pytest.mark.parametrize("mode,queries,keys", [("prefill", 8, 8), ("decode", 1, 17)])
+def test_bloom_attention_output_work(mode, queries, keys):
+  from test_upstream import public_config
+
+  from llm_dag_tracer import trace_model
+
+  folded, full = (
+    trace_model(
+      public_config("bloom-560m"),
+      mode=mode,
+      seq_len=8,
+      cache_len=16,
+      fold_layers=fold,
+      enrich=False,
+    )
+    for fold in (True, False)
+  )
+  assert folded.summary.full_flops == full.summary.traced_flops
+  work, reference = verify.operator_work(folded), verify.operator_work(full)
+  assert work["expanded_subtotal"] == reference["traced_subtotal"]
+  assert work["expanded_other"] == reference["traced_other"]
+  fused = verify.sdpa_work(folded)["expanded"]
+  assert fused == verify.sdpa_work(full)["traced"]
+  scores = 24 * 16 * queries * keys
+  if any(n.op == "aten.baddbmm.default" for n in folded.nodes):
+    for report, layers in ((work, 1), (reference, 24)):
+      rows = [r for r in report["rows"] if r["op"] == "aten.baddbmm.default"]
+      assert len(rows) == layers
+      assert sum(r["expanded_flops"] for r in rows) == 2 * scores
+    assert not fused.get("matrix_flops")
+  else:
+    assert fused["matrix_flops"] == 4 * scores * 64
+    assert not any(r["op"] == "aten.baddbmm.default" for r in work["rows"])
+
+
 def test_opaque_work_distinguishes_items_from_output_volume():
+  from torch.utils._python_dispatch import TorchDispatchMode
   from torch.utils.flop_counter import FlopCounterMode
+
+  class CountOutput(TorchDispatchMode):
+    elements = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      result = func(*args, **(kwargs or {}))
+      if func in (torch.ops.aten.mul.Tensor, torch.ops.aten.add.Tensor):
+        self.elements += result.numel()
+      return result
 
   class Ops(torch.nn.Module):
     def forward(self, scores, boundaries, items, dest, batch, slots, values, bias, q, k):
@@ -682,9 +727,14 @@ def test_opaque_work_distinguishes_items_from_output_volume():
     node.repeat_count = 3
   graph.summary.full_flops = 720
 
-  def measure():
+  with CountOutput() as scalar_counter:
+    decomposed = args[-2].bmm(args[-1]) * 0.125 + args[-3]
+  torch.testing.assert_close(result, decomposed)
+  assert scalar_counter.elements == 48
+
+  def measure(scalar=3 * scalar_counter.elements):
     report = audit([("tiny", graph)])
-    assert report["recorded_flops"] == 720 and report["scalar_flops"] == 0
+    assert report["recorded_flops"] == 720 and report["scalar_flops"] == scalar
     return {row["op"]: row["expanded_work"] for row in report["operators"]}
 
   expected = {
@@ -722,11 +772,42 @@ def test_opaque_work_distinguishes_items_from_output_volume():
   product = next(n for n in nodes if n.op == "aten.baddbmm.default")
   for attrs, scales in (({"alpha": "0.5", "beta": "2"}, 144), ({}, 0)):
     product.attrs = attrs
-    assert measure()[product.op] == {**expected[product.op], "output_scales": scales}
+    assert measure(72 + scales)[product.op] == {**expected[product.op], "output_scales": scales}
   for bad in ("true", "1e999", "0"):
     product.attrs = {"alpha": bad}
     with pytest.raises(ValueError, match=product.id):
       measure()
+
+
+def test_baddbmm_rejects_incomplete_or_conflicting_evidence():
+  class Product(torch.nn.Module):
+    def forward(self, bias, q, k):
+      return torch.baddbmm(bias, q, k, alpha=0.5)
+
+  args = tuple(torch.empty(2, *shape, device="meta") for shape in [(1, 3), (4, 5), (5, 3)])
+  clean = trace_nn_module(Product(), args, model_id="scores", granularity="aten")
+  assert verify.operator_work(clean)["traced_subtotal"] == 48
+  assert not verify.elementwise_flops(clean)["rows"]
+  for change in (
+    lambda g, n: n.inputs.pop(),
+    lambda g, n: n.model_fields_set.discard("attrs"),
+    lambda g, n: n.attrs.update(beta="0"),
+    lambda g, n: n.attrs.update(alpha="true"),
+    lambda g, n: n.attrs.update(beta="1e999"),
+    lambda g, n: n.attrs.update(scale="1"),
+    lambda g, n: setattr(n, "flops", 288),
+    lambda g, n: setattr(n.inputs[1], "dtype", "float16"),
+    lambda g, n: setattr(n.outputs[0], "shape", [2, 3, 4]),
+    lambda g, n: g.edges.append(g.edges[0]),
+    *(lambda g, n, i=i: g.edges.pop(i) for i in range(3)),
+  ):
+    graph = clean.model_copy(deep=True)
+    node = next(n for n in graph.nodes if n.op == "aten.baddbmm.default")
+    change(graph, node)
+    report = verify.operator_work(graph)
+    assert report["expanded_subtotal"] == 0
+    (row,) = report["rows"]
+    assert row["status"] == "unknown" and row["traced_flops"] is row["expanded_flops"] is None
 
 
 @pytest.mark.parametrize("counter", ["traced_flops", "full_flops"])

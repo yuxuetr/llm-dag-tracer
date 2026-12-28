@@ -1238,3 +1238,95 @@ def test_longt5_transient_global_cpu():
       full[:, slots] = weights.T
       torch.testing.assert_close(probs[b, i // 4, :, i % 4].double(), full, atol=2e-6, rtol=2e-5)
       torch.testing.assert_close(output[b, i].double(), expected, atol=2e-6, rtol=2e-5)
+
+
+@pytest.mark.parametrize("fault", ["ids", "weights", "reorder", "missing"])
+def test_dispatch_with_equal_outputs(monkeypatch, fault):
+  import attention_numerics as a
+
+  model, ids = a.fixture("moe", 7)
+  experts = model.model.layers[1].mlp.experts
+  with torch.no_grad():
+    experts.down_proj.zero_()
+
+  def change(module, args):
+    x, indices, weights = args
+    if fault == "ids":
+      return x, indices.roll(1, 0), weights
+    if fault == "weights":
+      return x, indices, weights.flip(1)
+    return x, indices.flip(1), weights.flip(1)
+
+  if fault == "missing":
+    # Preserve the numerical output while bypassing the expert boundary.
+    monkeypatch.setattr(type(experts), "__call__", type(experts).forward)
+  else:
+    experts.register_forward_pre_hook(change)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  if fault == "reorder":
+    assert len(a.check_decoder("moe", 7)) == 51
+  elif fault == "missing":
+    with pytest.raises(ValueError, match="missing.*dispatch") as err:
+      a.check_decoder("moe", 7)
+    assert not isinstance(err.value, NumericalConflict)
+  else:
+    with pytest.raises(NumericalConflict, match=f"dispatch.{fault}"):
+      a.check_decoder("moe", 7)
+
+
+@pytest.mark.parametrize("case", ["moe", "moe_raw"])
+@pytest.mark.parametrize("repeat", [False, True])
+@torch.no_grad()
+def test_measured_expert_work(case, repeat):
+  from copy import deepcopy
+
+  import attention_numerics as a
+  from torch.utils.flop_counter import FlopCounterMode
+
+  model, ids = a.fixture(case, 7)
+  model.set_experts_implementation("eager")
+  if repeat:
+    # All tokens and their causal histories are identical up to repeated copies.
+    ids.fill_(ids[0, 0].item())
+  mask, pos = a.layout(case, ids)
+  routing = {}
+  with FlopCounterMode(display=False) as counter:
+    a.eager_prefix(model, deepcopy(model).double(), ids, mask, pos, (7, 1, 1), routing=routing)
+  counts = counter.get_flop_counts()
+  name = type(model).__name__ + ".model.layers.1.mlp."
+  assert list(routing) == ["prefill", "decode.1", "decode.2"]
+  per_expert = 3 * 48 * 24
+  for stage, row in routing.items():
+    tokens = 14 if stage == "prefill" else 2
+    hits = row["expert_hits"]
+    assert len(hits) == 12 and sum(hits) == 3 * tokens
+    unique = sum(n > 0 for n in hits)
+    if repeat:
+      assert sorted(hits) == [0] * 9 + [tokens] * 3
+    elif stage == "prefill":
+      assert unique == 9
+    assert row["routed_slots_per_token"] == 3 * per_expert
+    assert row["routed_unique_params"] == unique * per_expert
+    assert row["shared_params"] == 2 * per_expert
+    assert row["routed_macs"] == 3 * tokens * per_expert
+    assert row["shared_macs"] == 2 * tokens * per_expert
+  for branch, field in (("experts", "routed_macs"), ("shared_experts", "shared_macs")):
+    assert sum(counts[name + branch].values()) == 2 * sum(r[field] for r in routing.values())
+
+
+@pytest.mark.parametrize("branch", ["gate", "experts", "shared_experts"])
+def test_duplicate_expert_work(monkeypatch, branch):
+  import attention_numerics as a
+
+  model, ids = a.fixture("moe", 7)
+  block = model.model.layers[1].mlp
+  target = getattr(block, branch)
+
+  def duplicate(module, args, output):
+    handle.remove()
+    module(*args)
+
+  handle = target.register_forward_hook(duplicate)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  with pytest.raises(NumericalConflict, match="duplicate"):
+    a.check_decoder("moe", 7)

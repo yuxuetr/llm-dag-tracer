@@ -263,19 +263,38 @@ def observe_mixture(stack: ExitStack, block, tokens: Tensor, observed: dict[str,
   """Observe the one routed layer in the two-layer fixture."""
 
   def gate(module, args, result):
+    if "expert_ids_1" in observed:
+      raise NumericalConflict("duplicate router call")
     logits, weights, indices = result
     ids, order = indices.sort(dim=-1)
     observed["router_logits_1"] = logits.unflatten(0, tokens.shape)
     observed["expert_ids_1"] = ids.unflatten(0, tokens.shape)
     observed["expert_weights_1"] = weights.gather(1, order).unflatten(0, tokens.shape)
 
+  def dispatch(module, args):
+    if "dispatch" in observed:
+      raise NumericalConflict("duplicate expert dispatch")
+    if len(args) != 3 or "expert_ids_1" not in observed:
+      raise ValueError("missing router or dispatch inputs")
+    _, indices, weights = args
+    ids, order = indices.sort(dim=-1)
+    for field, actual in (("ids", ids), ("weights", weights.gather(1, order))):
+      chosen = observed[f"expert_{field}_1"].flatten(0, 1)
+      if actual.dtype != chosen.dtype or not torch.equal(actual, chosen):
+        raise NumericalConflict(f"dispatch.{field}: inputs differ from router")
+    observed["dispatch"] = ids
+
   def branch(module, args, y):
     if module is block.experts:
       observed["routed_1"] = y.unflatten(0, tokens.shape)
     else:
-      observed["shared_1" if module is block.shared_experts else "moe_1"] = y
+      field = "shared_1" if module is block.shared_experts else "moe_1"
+      if field in observed:
+        raise NumericalConflict(f"duplicate {field} call")
+      observed[field] = y
 
   stack.enter_context(block.gate.register_forward_hook(gate))
+  stack.enter_context(block.experts.register_forward_pre_hook(dispatch))
   for module in (block.experts, block.shared_experts, block):
     stack.enter_context(module.register_forward_hook(branch))
 
@@ -297,8 +316,31 @@ def cache_states(terms: dict[str, Tensor]) -> dict[str, Tensor]:
   }
 
 
+def expert_work(block, dispatch: Tensor) -> dict:
+  """Matrix work at the observed expert input, excluding the gate and scalar operations."""
+  experts = block.experts
+  per_expert = experts.gate_up_proj[0].numel() + experts.down_proj[0].numel()
+  shared = sum(p.numel() for p in block.shared_experts.parameters())
+  hits = dispatch.flatten().bincount(minlength=experts.gate_up_proj.size(0))
+  return {
+    "expert_hits": hits.tolist(),
+    "routed_slots_per_token": dispatch.size(1) * per_expert,
+    "routed_unique_params": int(hits.count_nonzero()) * per_expert,
+    "shared_params": shared,
+    "routed_macs": dispatch.numel() * per_expert,
+    "shared_macs": dispatch.size(0) * shared,
+  }
+
+
 def eager_prefix(
-  model, weights, ids: Tensor, mask: Tensor, positions: Tensor, lengths: tuple[int, ...]
+  model,
+  weights,
+  ids: Tensor,
+  mask: Tensor,
+  positions: Tensor,
+  lengths: tuple[int, ...],
+  *,
+  routing: dict | None = None,
 ):
   """Measure native chunks and preserve the last cache tensors for a possible handoff."""
   errors = {}
@@ -342,9 +384,15 @@ def eager_prefix(
         observed[f"value_{i}"] = layer.values
       if result.attentions is not None and i < len(result.attentions):
         observed[f"probabilities_{i}"] = result.attentions[i]
+    if "expert_ids_1" in expected and "dispatch" not in observed:
+      raise ValueError(f"{stage}: missing expert dispatch")
     for name, target in expected.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end])
+    if routing is not None and "dispatch" in observed:
+      if not mask[:, start:end].all():
+        raise ValueError(f"{stage}: padded assignments not checked")
+      routing[stage] = expert_work(model.model.layers[1].mlp, observed["dispatch"])
   return errors, cache_states(observed)
 
 

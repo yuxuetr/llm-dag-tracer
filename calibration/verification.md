@@ -20838,3 +20838,45 @@ Five tests initially failed on each build. Both passed the 70 cases
 in test_operator_work.py and the binary_mask_compaction selection
 of test_generative_cohort.py, including unknown dtypes, self-edges,
 broadcast and per-sample writes. Ruff and targeted Pyright passed.
+
+## P465 check expert dispatch and conditional matrix work
+
+At a0ed231, zero the tiny DeepSeek V3 expert down projection, then
+rotate only the dispatched IDs by one token. Both T703 builds passed
+all 51 observations for a seven-token prompt and two cached steps.
+Gate choices and final values alone cannot establish which experts
+received the inputs. Check canonical ID and weight pairs at the
+experts' own input, before execution. Preserve paired reorderings.
+Require single observed calls and count the histogram only after
+comparison with the independent all-expert FP64 prefix.
+
+Use one routed layer, 12 experts, top three and two shared widths.
+Separate per-token matrix parameter slots, batch-unique weights and
+per-assignment MACs. The router is separate. Compare the routed and
+shared matrices with FlopCounterMode on explicit eager experts. The
+default grouped call did not expose routed FLOPs to the counter on
+either pin. Do not treat that omission as zero.
+
+### T716 results
+
+Run tests/test_attention_numerics.py, especially the dispatch and
+measured_expert cases. Pass routing={} to eager_prefix for the two
+unpadded rows. The normal and unnormalized fixtures gave identical
+hits. Both builds observed 42 prefill assignments to nine experts,
+then six assignments to five experts on each step. For identical
+tokens only three experts were used throughout. The same 10,368
+routed parameter slots per token therefore reached 31,104 or 10,368
+unique matrix parameters during prefill. The shared branch adds
+6,912 unique parameters in either case.
+
+The 14-token prefill contributes 145,152 routed and 96,768 shared
+MACs. Each two-token decode adds 20,736 and 13,824. Eager module
+counters matched twice the summed MACs for each branch. These
+observations exclude activation functions, routing, memory traffic
+and comparisons. No batch-unique count is inferred from graph slots.
+
+Seven controls failed before the fix. Both builds now reject changed
+IDs or weights even with zero outputs, reject duplicate calls and
+report missing dispatch separately. Moving a whole ID/weight pair
+remains valid. All 192 attention tests, Ruff and targeted Pyright
+passed on both builds.

@@ -957,7 +957,9 @@ the resized and normalized patch rows, repeated frames, expanded marker
 IDs, modality labels, padding and timing before the BF16 meta forward.
 The six-token control vocabulary only exercises marker placement.
 The two values in `seconds_per_grid=(0.5, 1.0)` specify seconds per temporal
-group for each video. With `(1.25, 0.5)` on the pinned 72B config, Transformers
+group for each video. The [timing check](calibration/verification.md#t640-results)
+uses the actual FP32 intervals before scaling and rejects positive
+inputs that round to zero. With `(1.25, 0.5)` on the pinned 72B config, Transformers
 5.26.0 puts text inside the video's time range. The probe reports the first
 conflict at column 53. The tested 5.28.0.dev0 checkout advances past that range.
 

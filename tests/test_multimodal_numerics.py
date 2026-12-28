@@ -14,6 +14,29 @@ def test_mixed_media_numerics():
   assert max(result["max_absolute_errors"].values()) < 1e-5
 
 
+@pytest.mark.parametrize("seconds", [0.24999999, 0.2499999999, 0.25000003])
+def test_video_timing_uses_supplied_precision(seconds):
+  import torch
+  from multimodal_numerics import measure
+
+  result = measure((seconds, 0.25))
+  assert result["status"] == "verified"
+  assert result["effective_seconds_per_grid"] == [
+    torch.tensor(seconds, dtype=torch.float32).item(),
+    0.25,
+  ]
+  assert result["max_absolute_errors"]["prefill.positions"] == 0
+
+
+@pytest.mark.parametrize("seconds", [1e-50, 1e20, 1e39, True, float("nan")])
+def test_invalid_video_timing_is_unknown(seconds):
+  from multimodal_numerics import measure
+
+  result = measure((seconds, 0.25))
+  assert result["status"] == "unknown"
+  assert "time" in result["reason"]
+
+
 def test_video_timing_effect():
   from multimodal_numerics import measure
 

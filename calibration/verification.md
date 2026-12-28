@@ -18402,3 +18402,20 @@ Both isolated runs passed 59/59. The largest absolute errors
 over the 65 checks were 2.981e-6 for two rows and 5.723e-6 for
 three rows, rounded up. The two FP64 mixer comparisons also
 passed. The native command still exits 1.
+
+### T640 results
+
+The 72B control with 0.499999999 seconds now yields [15,16,17]
+on both builds, including the raw processor run. The neighboring
+0.49999997 still yields [15,15,16]. Positive seconds rounding to
+zero and unrepresentable values fail before model construction.
+The small fixture records both requested and effective inputs.
+Its 0.2499999999 control no longer reports spurious rotary, key
+and vocabulary differences. Neither change resolves the real
+5.26.0 long-video conflict. Ten cases failed before the repair.
+
+Run `python tests/check_warnings.py -q tests/test_verify.py
+tests/test_multimodal_numerics.py -k 'qwen_vl or multimodal_numerics'`.
+Both builds passed all 109 selected tests, then all 42 multimodal
+cases including a further over-context control. Ruff and Pyright
+passed for the changed files.

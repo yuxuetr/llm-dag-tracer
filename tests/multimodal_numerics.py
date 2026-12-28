@@ -221,23 +221,33 @@ def language(weights, hidden: Tensor, pos: Tensor):
 
 
 @torch.no_grad()
-def measure(seconds: tuple[float, float], *, mixed: bool = False):
+def measure(seconds: tuple[float, float], *, mixed: bool = False) -> dict:
+  if len(seconds) != 2 or any(
+    type(s) not in (int, float) or not 0 < s <= torch.finfo(torch.float32).max for s in seconds
+  ):
+    return {"status": "unknown", "reason": "invalid video time intervals"}
+  timing = torch.tensor(seconds, dtype=torch.float32)
+  if timing.eq(0).any():
+    return {"status": "unknown", "reason": "video time interval underflow in FP32"}
   try:
     model, inputs = fixture(mixed=mixed)
   except (ValueError, RuntimeError) as exc:
     return {"seconds_per_grid": seconds, "status": "unknown", "reason": str(exc)}
   # Keep the same pixels, token rows and weights. Do not inherit native rope_deltas.
   control = deepcopy(model) if seconds[0] != seconds[1] else None
-  row = _measure(model, inputs, seconds, mixed, explicit=False)
+  row = _measure(model, inputs, seconds, timing, mixed, explicit=False)
   if control is not None:
-    row["explicit_position_control"] = _measure(control, inputs, seconds, mixed, explicit=True)
+    row["explicit_position_control"] = _measure(
+      control, inputs, seconds, timing, mixed, explicit=True
+    )
   return row
 
 
-def _measure(model, inputs, seconds, mixed, *, explicit: bool) -> dict:
+def _measure(model, inputs, seconds, timing, mixed, *, explicit: bool) -> dict:
   errors = {}
   conflicts = []
   row = {"seconds_per_grid": seconds, "max_absolute_errors": errors, "conflicts": conflicts}
+  row["effective_seconds_per_grid"] = timing.tolist()
 
   def check(name, actual, target):
     dtype = torch.float32 if target.is_floating_point() else target.dtype
@@ -256,7 +266,8 @@ def _measure(model, inputs, seconds, mixed, *, explicit: bool) -> dict:
   try:
     raw = model.config.to_json_string(use_diff=False)
     row["config_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
-    cfg = json.loads(raw)["vision_config"]
+    config = json.loads(raw)
+    cfg = config["vision_config"]
     row.update(
       temporal_patch_size=cfg["temporal_patch_size"],
       fullatt_block_indexes=cfg["fullatt_block_indexes"],
@@ -273,7 +284,12 @@ def _measure(model, inputs, seconds, mixed, *, explicit: bool) -> dict:
     weights = deepcopy(model).double()
     ids = torch.cat([inputs["input_ids"], torch.tensor([[22, 45], [33, 47]])], dim=1)
     hidden = weights.model.language_model.embed_tokens.weight[ids]
-    pos = coordinates(seconds)
+    limit = config["text_config"]["max_position_embeddings"]
+    if 4 * timing.max().item() >= limit:
+      raise ValueError("video time exceeds the fixture context")
+    pos = coordinates(tuple(timing.tolist()))
+    if pos.max().item() >= limit:
+      raise ValueError("continuation time exceeds the fixture context")
     visual = {
       "image": visual_reference(
         weights.model.visual, inputs["pixel_values"], inputs["image_grid_thw"]
@@ -304,7 +320,7 @@ def _measure(model, inputs, seconds, mixed, *, explicit: bool) -> dict:
         else:
           with ExitStack() as stack:
             captures = watch_visual(stack, model.model.visual)
-            out = model(**inputs, second_per_grid_ts=torch.tensor(seconds), **positions)
+            out = model(**inputs, second_per_grid_ts=timing.clone(), **positions)
           if len(captures) != len(visual):
             raise ValueError("expected image and video encoder calls")
           media = (("image", 120, out.image_outputs), ("video", 121, out.video_outputs))

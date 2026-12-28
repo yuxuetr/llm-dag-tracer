@@ -7140,10 +7140,16 @@ def qwen_vl_batch(
   ):
     raise ValueError("invalid Qwen2.5-VL batch markers")
   if len(seconds_per_grid) != 2 or any(
-    type(v) not in (int, float) or not 0 < v < math.inf
+    type(v) not in (int, float) or not 0 < v <= torch.finfo(torch.float32).max
     for v in (*seconds_per_grid, vision.tokens_per_second)
   ):
     raise ValueError("invalid Qwen2.5-VL video time intervals")
+  # The processor hands FP32 seconds to the model. Round before scaling or
+  # flooring near an integer tick can move an entire group by one position.
+  seconds = torch.tensor(seconds_per_grid, dtype=torch.float32)
+  intervals = (seconds * float(vision.tokens_per_second)).tolist()
+  if seconds.eq(0).any() or any(not 0 < dt < math.inf for dt in intervals):
+    raise ValueError("invalid Qwen2.5-VL FP32 video time intervals")
   patch, temporal, merge = vision.patch_size, vision.temporal_patch_size, vision.spatial_merge_size
   if type(patch) is not int or type(temporal) is not int or min(patch, temporal, merge) <= 0:
     raise ValueError("invalid Qwen2.5-VL patch or merge size")
@@ -7172,7 +7178,7 @@ def qwen_vl_batch(
       index += 1
       logical += 1
       spans[kind].append([row, index, index + sizes[kind][item]])
-      interval = vision.tokens_per_second * seconds_per_grid[row] if kind else 1
+      interval = intervals[row] if kind else 1
       if interval * (frames - 1) + logical >= text.max_position_embeddings:
         raise ValueError("video time exceeds the text context")
       time = [logical + math.floor(t * interval) for t in range(frames)]
@@ -7200,7 +7206,7 @@ def qwen_vl_batch(
   media = {
     "image_grid_thw": grids[0].clone(),
     "video_grid_thw": grids[1].clone(),
-    "second_per_grid_ts": torch.tensor(seconds_per_grid, dtype=torch.float32),
+    "second_per_grid_ts": seconds,
     "mm_token_type_ids": (ids == markers[0]).long() + 2 * (ids == markers[1]).long(),
   }
   if preprocessor is None:

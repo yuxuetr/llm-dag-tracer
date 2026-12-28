@@ -5567,7 +5567,34 @@ def test_qwen_vl_batched_video_time_dominates_space():
     assert result["next_positions"] == [23, 12]
 
 
-@pytest.mark.parametrize("seconds", [(0.0, 1), (True, 1), (1, float("nan")), (1, 1e8)])
+@pytest.mark.parametrize(
+  "seconds,expected",
+  [(0.49999997, [15, 15, 16]), (0.499999999, [15, 16, 17]), (0.50000006, [15, 16, 17])],
+)
+def test_qwen_vl_batch_fp32_video_boundary(seconds, expected):
+  from test_upstream import public_config
+
+  result = verify.qwen_vl_batch(public_config("qwen2-5-vl-72b"), seconds_per_grid=(seconds, 1.0))
+  assert result["video_positions"] == [expected, [7, 9]]
+  assert result["next_positions"] == [20, 12]
+
+
+def test_qwen_vl_batch_raw_fp32_boundary(qwen_vl_preprocessor):
+  from test_upstream import public_config
+
+  raw = public_config("qwen2-5-vl-72b")
+  times = (0.499999999, 0.999999999)
+  packed = verify.qwen_vl_batch(raw, seconds_per_grid=times)
+  assert packed["video_positions"] == [[15, 16, 17], [7, 9]]
+  assert (
+    verify.qwen_vl_batch(raw, seconds_per_grid=times, preprocessor=qwen_vl_preprocessor) == packed
+  )
+
+
+@pytest.mark.parametrize(
+  "seconds",
+  [(0.0, 1), (True, 1), (1, float("nan")), (1, 1e8), (1e-50, 1), (1, 1e39), (10**400, 1)],
+)
 def test_qwen_vl_batch_rejects_invalid_time(seconds):
   from test_upstream import public_config
 

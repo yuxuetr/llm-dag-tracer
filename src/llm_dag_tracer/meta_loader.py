@@ -4178,6 +4178,20 @@ def _decoder_module(model: nn.Module) -> nn.Module:
   return decoder
 
 
+def _decoder_output(model: nn.Module, hidden: torch.Tensor) -> torch.Tensor:
+  proj = (
+    getattr(model, "proj_out", None)
+    or getattr(model, "lm_head", None)
+    or getattr(model, "logits_dense", None)
+  )
+  output = proj(hidden) if callable(proj) else hidden
+  if not isinstance(output, torch.Tensor):
+    raise TypeError("Expected a tensor from the decoder projection.")
+  if type(model).__name__ == "BartForConditionalGeneration":
+    output = output + model.get_buffer("final_logits_bias").to(output.device)
+  return output
+
+
 class Seq2SeqDecoderWrapper(nn.Module):
   """Explicit wrapper for encoder-decoder decoders (Whisper, T5, BART, composite seq2seq)."""
 
@@ -4213,26 +4227,24 @@ class Seq2SeqDecoderWrapper(nn.Module):
       if hasattr(dec_out, "last_hidden_state")
       else (dec_out if isinstance(dec_out, torch.Tensor) else dec_out[0])
     )
-    proj = (
-      getattr(self.m, "proj_out", None)
-      or getattr(self.m, "lm_head", None)
-      or getattr(self.m, "logits_dense", None)
-    )
-    output = proj(hidden) if callable(proj) else hidden
-    if not isinstance(output, torch.Tensor):
-      raise TypeError("Expected a tensor from the decoder projection.")
-    return output
+    return _decoder_output(self.m, hidden)
 
 
-class WhisperDecodeWrapper(nn.Module):
-  """One decoder step with reusable cross-attention K/V from a fixed audio input."""
+class Seq2SeqDecodeWrapper(nn.Module):
+  """One Whisper or BART decoder step with fixed cross-attention K/V."""
 
   def __init__(self, model: nn.Module) -> None:
-    from transformers import WhisperForConditionalGeneration
+    from transformers import (
+      BartForConditionalGeneration,
+      BartModel,
+      WhisperForConditionalGeneration,
+    )
 
     super().__init__()
-    if not isinstance(model, WhisperForConditionalGeneration):
-      raise TypeError("Whisper decode requires a conditional generation head.")
+    if not isinstance(
+      model, (WhisperForConditionalGeneration, BartModel, BartForConditionalGeneration)
+    ):
+      raise TypeError("Unsupported cached seq2seq decoder.")
     self.m = model
     # Whisper's generic num_hidden_layers alias points to the encoder by default.
     self.cache_config = copy.deepcopy(model.config)
@@ -4244,7 +4256,9 @@ class WhisperDecodeWrapper(nn.Module):
     self_kv = DynamicCache(config=self.cache_config)
     cross_kv = DynamicCache(config=self.cache_config)
     if len(past) != 4 * len(self_kv.layers):
-      raise ValueError("Whisper requires self and cross attention cache pairs for every layer.")
+      raise ValueError(
+        f"{type(self.m).__name__} requires self and cross attention cache pairs for every layer."
+      )
     for i in range(len(past) // 4):
       k, v, cross_k, cross_v = past[4 * i : 4 * i + 4]
       self_kv.update(k, v, i)
@@ -4256,8 +4270,8 @@ class WhisperDecodeWrapper(nn.Module):
       cache=cache,
       use_cache=True,
     )
-    logits = self.m.proj_out(out.last_hidden_state)
-    return (logits, *(t for i, layer in enumerate(self_kv.layers) for t in _present_kv(layer, i)))
+    output = _decoder_output(self.m, out.last_hidden_state)
+    return (output, *(t for i, layer in enumerate(self_kv.layers) for t in _present_kv(layer, i)))
 
 
 class AudioCodecDecoderWrapper(nn.Module):
@@ -5252,15 +5266,15 @@ def prepare_meta_model(
       d_model = enc_sub_dim or _scalar_int(
         getattr(traced_cfg, "d_model", getattr(traced_cfg, "hidden_size", 512)), 512
       )
-    whisper_step = mode == "decode" and traced_cfg.model_type == "whisper"
+    cached_step = mode == "decode" and traced_cfg.model_type in ("whisper", "bart")
     dec_ids = torch.empty(
-      (batch_size, 1 if whisper_step else seq_len), dtype=torch.long, device="meta"
+      (batch_size, 1 if cached_step else seq_len), dtype=torch.long, device="meta"
     )
     enc_states = torch.empty((batch_size, enc_len, d_model), dtype=target_dtype, device="meta")
     inputs = [dec_ids, enc_states]
     names = ["decoder_input_ids", "encoder_hidden_states"]
     outputs = [decoder_output]
-    if whisper_step:
+    if cached_step:
       heads = traced_cfg.decoder_attention_heads
       for i in range(folding.traced_num_layers):
         for state_name in ("key", "value", "cross_key", "cross_value"):
@@ -5273,7 +5287,7 @@ def prepare_meta_model(
           names.append(f"past_{state_name}_{i}")
         outputs.extend([f"present_key_{i}", f"present_value_{i}"])
     return PreparedModel(
-      wrapper=WhisperDecodeWrapper(model) if whisper_step else Seq2SeqDecoderWrapper(model),
+      wrapper=Seq2SeqDecodeWrapper(model) if cached_step else Seq2SeqDecoderWrapper(model),
       example_inputs=tuple(inputs),
       input_names=names,
       output_names=outputs,

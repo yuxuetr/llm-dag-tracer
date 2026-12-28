@@ -110,7 +110,7 @@ def attention_module(family: str) -> str:
 def attention_output_name(family: str) -> str:
   if family in ("phi", "falcon"):
     return "dense"
-  if family in ("lfm2", "lfm2_moe", "whisper"):
+  if family in ("lfm2", "lfm2_moe", "whisper", "bart"):
     return "out_proj"
   return "o_proj"
 
@@ -952,9 +952,36 @@ class _Paths:
       first = self.unary(first, "slice.Tensor", 1, 0, 1)
     return values is ids and first is ids
 
+  def bart_cross_mask(self, attn: OpNode, frames: int) -> bool:
+    # No padded encoder positions are supplied by this wrapper. Every row sees all keys.
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    mask = attn.inputs[3]
+    if mask.dtype != "bool" or mask.shape != [batch, 1, tokens, frames]:
+      return False
+    valid = self.unary(self.source(attn, 3), "expand.default", [batch, -1, tokens, frames])
+    row = self.unary(valid, "ge.Scalar", 0)
+    for axis in (3, 1, 0):
+      row = self.unary(row, "unsqueeze.default", axis)
+    start = self.unary(row, "add.Tensor", 0)
+    device = start.attrs.get("device")
+    return (
+      start.op == "aten.arange.default"
+      and not start.inputs
+      and start.namespace in ("decoder", "model/decoder")
+      and device in ("cpu", "meta")
+      and start.attrs == {"arg_0": str(tokens), "device": device, "pin_memory": "False"}
+      and all(
+        n.attrs.get("device") == device
+        for n in self.nodes.values()
+        if n.namespace == start.namespace and n.op == "aten.arange.default"
+      )
+    )
+
   def decoder_attention(self, graph: GraphIR, i: int, *, cross: bool) -> bool | None:
-    """Whisper scales Q before splitting heads and uses unit scale inside SDPA."""
-    layer = f"model.decoder.layers.{i}."
+    """Whisper scales Q before splitting heads. BART scales inside SDPA."""
+    bart = self.family == "bart"
+    base = "decoder" if self.model.resolved_class == "BartModel" else "model.decoder"
+    layer = f"{base}.layers.{i}."
     prefix = layer + ("encoder_attn." if cross else "self_attn.")
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     heads, width = self.model.num_attention_heads, self.model.head_dim
@@ -998,7 +1025,10 @@ class _Paths:
 
     try:
       ids = self.state_slot(graph, "input", "decoder_input_ids", [batch, tokens], "int64")
-      norm = self.by_weight[prefix[:-1] + "_layer_norm.weight"]
+      norm_site = layer + (
+        "self_attn_layer_norm" if bart or not cross else "encoder_attn_layer_norm"
+      )
+      norm = self.by_weight[norm_site + ".weight"]
       frames, kv_source = tokens, norm
       if cross:
         memory = next((t for t in graph.inputs if t.name == "encoder_hidden_states"), None)
@@ -1014,11 +1044,26 @@ class _Paths:
         if n.namespace.replace("/", ".") == prefix[:-1]
         and n.op == "aten.scaled_dot_product_attention.default"
       )
-      if len(attn.inputs) != (3 if cross else 4) or attn.attrs != {"scale": "1.0"}:
+      scale = width**-0.5 if bart else 1.0
+      if len(attn.inputs) != (3 if cross and not bart else 4) or attn.attrs != {
+        "scale": str(scale)
+      }:
         return False
-      if not cross and not self.whisper_mask(attn):
-        return False
-      self.whisper_residuals(i, hidden)
+      if bart:
+        if not self.bart_cross_mask(attn, frames):
+          return False
+        self.layer_norm(norm_site, hidden, 1e-5)
+        post = layer + "encoder_attn_layer_norm"
+        join = self.layer_norm(post, hidden, 1e-5)
+        self.decoder_residual(join, norm, self._condition_linear(prefix + "out_proj"))
+        if (
+          self.source(self._condition_linear(layer + "fc1")) is not self.by_weight[post + ".weight"]
+        ):
+          return False
+      else:
+        if not cross and not self.whisper_mask(attn):
+          return False
+        self.whisper_residuals(i, hidden)
       if ids.id not in self.ancestors(norm, set()):
         return False
       require(norm, [batch, tokens, hidden])
@@ -1050,13 +1095,13 @@ class _Paths:
           require(head, layout)
         view = self.unary(head, "transpose.int", 1, 2)
         require(view, [batch, length, heads, width])
-        shape = [batch, -1, heads, width] if port else [batch, tokens, -1, width]
+        shape = [batch, -1, heads, width] if port and not bart else [batch, length, -1, width]
         projection = self.unary(view, "view.default", shape)
-        if not port:
+        if not port and not bart:
           require(projection, [batch, tokens, hidden])
           projection = self.unary(projection, "mul.Tensor", width**-0.5)
         require(projection, [batch, length, hidden])
-        expected = self._condition_linear(prefix + role + "_proj", bias=role != "k")
+        expected = self._condition_linear(prefix + role + "_proj", bias=bart or role != "k")
         if projection is not expected or self.source(projection) is not (
           kv_source if port else norm
         ):
@@ -1288,6 +1333,8 @@ class _Paths:
 
   @cached_property
   def logits_path(self) -> set[str]:
+    if self.family == "bart" and self.model.resolved_class == "BartModel":
+      return self.ancestors(self.slot("output", "last_hidden_state"), set())
     return self.ancestors(self.slot("output", "logits"), set())
 
   def conv_step(self, i: int, local: list[OpNode], weight: str) -> tuple[OpNode, OpNode] | None:
@@ -5256,7 +5303,7 @@ def check_paths(
     "cross_attention": _status(
       paths.decoder_attention(graph, i, cross=True)
       for i in range(paths.depth)
-      if family == "whisper" and graph.model.component == "decoder"
+      if family in ("whisper", "bart") and graph.model.component == "decoder"
     ),
     "decoder_self_attention": _status(
       paths.decoder_attention(graph, i, cross=False)

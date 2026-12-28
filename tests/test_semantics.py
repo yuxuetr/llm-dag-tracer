@@ -2920,6 +2920,75 @@ def test_whisper_self_attention_cache(folded, dtype):
   assert check_paths(ir)[path] == "match"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "cls,folded", [("BartModel", False), ("BartForConditionalGeneration", True)]
+)
+def test_bart_cross_attention(cls, folded, mode):
+  from test_upstream import public_config
+
+  cfg = public_config("bart-base")
+  cfg["architectures"] = [cls]
+  graph = extract_graph(
+    cfg,
+    component="decoder",
+    mode=mode,
+    batch_size=2,
+    seq_len=12,
+    cache_len=12,
+    fold_layers=folded,
+    granularity="aten" if folded else "module",
+    enrich=False,
+  )
+  ir = type(graph).model_validate_json(graph.model_dump_json())
+  original = ir.model_dump_json()
+  path = "cross_attention"
+  assert ir.outputs[0].shape == [
+    2,
+    1 if mode == "decode" else 12,
+    768 if cls == "BartModel" else 50265,
+  ]
+  if mode == "decode":
+    cache = ir.summary.kv_cache
+    assert cache is not None and cache.fixed_state_bytes == 2 * 6 * 12 * 768 * 4
+    assert len(ir.inputs) == 2 + 4 * ir.layer_folding.traced_num_layers
+  assert check_paths(ir)[path] == "match"
+  assert check_paths(ir)["decoder_self_attention"] == "unsupported"
+  assert_renumbering_preserves_paths(ir)
+  calls = [
+    n
+    for n in ir.nodes
+    if n.namespace.endswith("/encoder_attn") and n.op == "aten.scaled_dot_product_attention.default"
+  ]
+  assert len(calls) == (1 if folded else 6)
+  for i in [0] if folded else [0, 5]:
+    call = calls[i]
+    assert call.attrs == {"scale": "0.125"}
+    call.attrs["scale"] = "1.0"
+    assert check_paths(ir)[path] == "mismatch"
+    call.attrs["scale"] = "0.125"
+    norm = find(ir, f"layers.{i}.encoder_attn_layer_norm.weight")
+    reject_rewire(ir, path, parent(ir, norm), 0, parent(ir, parent(ir, norm), 1))
+    reject_rewire(ir, path, call, 1, parent(ir, call, 2))
+    q = find(ir, f"layers.{i}.encoder_attn.q_proj.weight")
+    reject_rewire(ir, path, q, 0, parent(ir, parent(ir, q)))
+    if mode == "decode":
+      self_k = next(n for n in ir.nodes if n.label == f"past_key_{i}")
+      reject_rewire(ir, path, parent(ir, call, 1), 1, self_k)
+    else:
+      k = find(ir, f"layers.{i}.encoder_attn.k_proj.weight")
+      reject_rewire(ir, path, k, 0, parent(ir, q))
+    mask = parent(ir, parent(ir, call, 3))
+    mask.attrs["arg_1"] = "1"
+    assert check_paths(ir)[path] == "mismatch"
+    mask.attrs["arg_1"] = "0"
+  idx = next(i for i, e in enumerate(ir.edges) if e.dst_node == calls[0].id and e.dst_port == 3)
+  edge = ir.edges.pop(idx)
+  assert check_paths(ir)[path] == "unsupported"
+  ir.edges.insert(idx, edge)
+  assert ir.model_dump_json() == original and check_paths(ir)[path] == "match"
+
+
 def test_official_visual_merger_reaches_text_positions():
   import torch
   from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel

@@ -19206,3 +19206,30 @@ where available. Per build, folded prefill and decode rejected 8/8
 and 14/14 edits. Full graphs rejected 24/24 and 46/46. All 92 kept
 the original port counts and restoration reproduced identical JSON.
 The public run measures graph and cache geometry only.
+
+### T665 results
+
+Before this change a BART decode with five encoder positions
+reported one token but returned five, without any cache input.
+The conditional generation wrapper also omitted final_logits_bias.
+Both builds passed the 21 attention tests selected by
+`-k 'cross_attention or whisper'` and 47 adjacent tests selected by
+`-k 'bart or seq2seq or whisper'` in test_upstream, test_config,
+test_meta_loader, test_verify and test_audio.
+
+The pinned facebook/bart-base config at
+`aadd2ab0ae0c8268c7c9693540e9904811f36177` declares BartModel.
+Use batch two, twelve prompt or cached tokens and twelve encoder
+positions. Check all six layers for the base model and a folded
+control changing the declaration to BartForConditionalGeneration.
+Each decode returns one position. The fixed cross cache takes
+2 × 6 × 12 × 768 × 4 = 442,368 bytes per sequence. Check
+scale, Q origin, K/V identity, mask, post-norm residual, missing
+edge and restoration. The diagnostic covers cross attention only.
+
+The separate seed 665 CPU control uses two decoder layers and
+nonzero final bias. Compare prefill to the official model and replay
+two one-token programs against full-prefix FP32 logits and caches
+with five memory positions. Both steps reject a live V-for-K edit
+in GraphIR and numerically, then reproduce the original logits
+exactly. This is a framework comparison, without an FP64 BART oracle.

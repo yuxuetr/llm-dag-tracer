@@ -1096,6 +1096,20 @@ They verify that both graph validation and the FP64 comparison detect it.
 The command exits 1 on a conflict or unknown. No trained checkpoint
 is loaded or scored.
 
+### BART decoder cross-attention
+
+For `component="decoder"`, BART prefill uses `seq_len` tokens for both
+the prompt and encoder memory. Decode takes one new token, `cache_len`
+previous self-attention positions and `seq_len` fixed encoder positions.
+Each layer receives both cache pairs and returns the updated self K/V.
+`BartModel` returns hidden states. `BartForConditionalGeneration` returns
+logits including the final bias.
+
+`check_paths(graph)["cross_attention"]` checks the projected query,
+memory or fixed cache reads, unrestricted encoder mask, SDPA scale
+and post-residual normalization. The [BART controls](calibration/verification.md#t665-results)
+cover both task classes. BART self-attention verification remains unsupported.
+
 ### Whisper decoder attention
 
 For an SDPA decoder graph, `check_paths(graph)["cross_attention"]`

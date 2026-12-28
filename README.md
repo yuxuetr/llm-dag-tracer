@@ -1157,6 +1157,12 @@ This verifies the bucket arithmetic, the absolute decode offset and
 the sharing of bias tables across folded blocks. UMT5 owns a table per
 block. Without a reference configuration the result is `unsupported`.
 
+The same configuration enables `t5_block` for FP32 and BF16. This
+follows the residual stream, RMS normalization, ReLU, gated GELU or
+SiLU and the projection to vocabulary logits when present. Use the
+effective `scale_decoder_outputs` flag from the original configuration.
+The mT5 generation head does not apply this scaling.
+
 ### Whisper decoder attention
 
 For an SDPA decoder graph, `check_paths(graph)["cross_attention"]`

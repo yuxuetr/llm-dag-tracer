@@ -3014,6 +3014,97 @@ def test_t5_relative_position_bias(family, component, mode, folded):
   assert status() == "match"
 
 
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@pytest.mark.parametrize(
+  "component,mode", [("text_encoder", "prefill"), ("decoder", "prefill"), ("decoder", "decode")]
+)
+@pytest.mark.parametrize("folded", [False, True])
+def test_t5_block_path(family, component, mode, folded):
+  from transformers import AutoConfig
+
+  ir = t5_graph(family, component, mode, folded=folded, dtype="bfloat16" if folded else "float32")
+  cfg = AutoConfig.for_model(
+    family,
+    d_model=32,
+    d_kv=8,
+    num_heads=2,
+    num_layers=3,
+    num_decoder_layers=3,
+    d_ff=64,
+    vocab_size=128,
+  )
+
+  def status():
+    return check_paths(ir, t5_config=cfg)["t5_block"]
+
+  assert check_paths(ir)["t5_block"] == "unsupported"
+  if family == "longt5" and component == "text_encoder":
+    assert status() == "unsupported"
+    return
+  assert status() == "match"
+  shift = next(
+    n for n in ir.nodes if n.namespace.endswith("final_layer_norm") and n.op == "aten.add.Tensor"
+  )
+  shift.attrs["arg_1"] = "0.001"
+  assert status() == "mismatch"
+  shift.attrs["arg_1"] = "1e-06"
+  residual = next(
+    n for n in ir.nodes if n.namespace.endswith("block.0/layer.0") and n.op == "aten.add.Tensor"
+  )
+  skip = parent(ir, residual)
+  rewire(ir, residual, 0, parent(ir, residual, 1))
+  assert status() == "mismatch"
+  rewire(ir, residual, 0, skip)
+  if cfg.is_gated_act:
+    gate = next(n for n in ir.nodes if n.attrs == {"arg_1": "0.044715"})
+    gate.attrs["arg_1"] = "0.04"
+    assert status() == "mismatch"
+    gate.attrs["arg_1"] = "0.044715"
+  else:
+    relu = next(n for n in ir.nodes if n.op == "aten.relu.default")
+    relu.op = "aten.silu.default"
+    assert status() == "mismatch"
+    relu.op = "aten.relu.default"
+  if component == "decoder" and family != "mt5":
+    scale = next(n for n in ir.nodes if n.namespace == "" and n.op == "aten.mul.Tensor")
+    scale.attrs["arg_1"] = "1.0"
+    assert status() == "mismatch"
+    scale.attrs["arg_1"] = str(32**-0.5)
+    cfg.scale_decoder_outputs = False
+    assert status() == "mismatch"
+    cfg.scale_decoder_outputs = True
+  if family == "longt5":
+    view = next(n for n in ir.nodes if n.namespace == "decoder" and n.op == "aten.view.default")
+    saved = view.attrs
+    view.attrs = {"arg_1": "[2, -1]"}
+    assert status() == "mismatch"
+    view.attrs = saved
+  assert status() == "match"
+
+
+@pytest.mark.parametrize("cls", ["T5Model", "T5ForConditionalGeneration"])
+def test_t5_block_base_and_unscaled_head(cls):
+  from transformers import AutoConfig
+
+  cfg = AutoConfig.for_model(
+    "t5",
+    d_model=32,
+    d_kv=8,
+    num_heads=2,
+    num_layers=2,
+    d_ff=48,
+    vocab_size=96,
+    tie_word_embeddings=False,
+    architectures=[cls],
+    feed_forward_proj="gated-silu",
+  )
+  assert not cfg.scale_decoder_outputs
+  ir = extract_graph(cfg, component="decoder", mode="decode", granularity="aten", enrich=False)
+  assert check_paths(ir, t5_config=cfg)["t5_block"] == "match"
+  cfg.scale_decoder_outputs = True
+  assert check_paths(ir, t5_config=cfg)["t5_block"] == ("match" if cls == "T5Model" else "mismatch")
+
+
 def whisper_decoder(
   mode: TraceMode = "prefill",
   *,

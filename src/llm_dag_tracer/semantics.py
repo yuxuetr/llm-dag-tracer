@@ -1270,6 +1270,131 @@ class _Paths:
     except (IndexError, ValueError, OverflowError):
       return False
 
+  def t5_block(self, cfg) -> bool | None:
+    """Follow the output through every residual, FFN and pre-normalized branch."""
+    decoder = self.model.component == "decoder"
+    stack = "decoder" if decoder else "encoder"
+    dtype, width = self.model.dtype, self.model.hidden_size
+    if (
+      cfg is None
+      or (not decoder and self.family == "longt5")
+      or dtype not in ("float32", "bfloat16")
+    ):
+      return None
+    if not width or getattr(cfg, "dense_act_fn", None) not in ("gelu_new", "relu", "silu"):
+      return None
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    full = [batch, tokens, width]
+    mixed = dtype != "float32"
+    unary = self.unary
+
+    def norm_input(site):
+      norm = self.by_weight[site + ".weight"]
+      if (
+        norm.op != "aten.mul.Tensor"
+        or norm.attrs
+        or len(norm.inputs) != 2
+        or norm.inputs[0].shape != [width]
+        or norm.inputs[0].role != "weight"
+        or norm.inputs[0].dtype != dtype
+        or norm.inputs[1].shape != full
+        or norm.namespace.replace("/", ".") != site
+        or norm.id not in self.logits_path
+      ):
+        raise ValueError(site)
+      product = self.source(norm, 1)
+      if mixed:
+        product = unary(product, "to.dtype", dtype)
+      cast = self.rms_product(product, full, cfg.layer_norm_epsilon, norm.namespace, mixed=mixed)
+      previous = unary(cast, "to.dtype", "float32")
+      if cast.inputs[0].shape != full or cast.inputs[0].dtype != dtype:
+        raise ValueError(site)
+      return previous, previous if mixed else cast
+
+    def drop(node):
+      return unary(node, "dropout.default", cfg.dropout_rate, False)
+
+    def ffn(layer, branch, norm):
+      site = layer + "DenseReluDense."
+      if branch is not self._condition_linear(site + "wo", bias=False) or branch.inputs[
+        1
+      ].shape != [width, cfg.d_ff]:
+        raise ValueError(site)
+      act = drop(self.source(branch))
+
+      def incoming(name):
+        proj = self._condition_linear(site + name, bias=False)
+        if self.source(proj) is not norm or proj.inputs[1].shape != [cfg.d_ff, width]:
+          raise ValueError(name)
+        return proj
+
+      if cfg.is_gated_act:
+        act, gate = self.binary(act, "mul.Tensor")
+        if gate is not incoming("wi_1"):
+          raise ValueError(site)
+      value = incoming("wi_0" if cfg.is_gated_act else "wi")
+      if cfg.dense_act_fn == "gelu_new":
+        if not self.tanh_gelu(act, value):
+          raise ValueError(site)
+      elif unary(act, cfg.dense_act_fn + ".default") is not value:
+        raise ValueError(site)
+
+    try:
+      if (
+        cfg.model_type != self.family
+        or cfg.d_model != width
+        or cfg.d_ff != self.model.intermediate_size
+        or cfg.d_kv != self.model.head_dim
+        or cfg.num_heads != self.model.num_attention_heads
+        or cfg.dense_act_fn != self.model.activation
+        or cfg.layer_norm_epsilon != self.model.norm_eps
+      ):
+        return False
+      generation = decoder and (self.model.resolved_class or "").endswith(
+        "ForConditionalGeneration"
+      )
+      role = "logits" if generation else "last_hidden_state"
+      shape = [batch, tokens, cfg.vocab_size] if generation else full
+      tail = self.source(self.state_slot(self.graph, "output", role, shape, dtype))
+      if generation:
+        if tail is not self._condition_linear("lm_head", bias=False) or tail.inputs[1].shape != [
+          cfg.vocab_size,
+          width,
+        ]:
+          return False
+        tail = self.source(tail)
+        if self.family != "mt5" and cfg.scale_decoder_outputs:
+          tail = unary(tail, "mul.Tensor", width**-0.5)
+      if drop(tail) is not self.by_weight[stack + ".final_layer_norm.weight"]:
+        return False
+      cursor, _ = norm_input(stack + ".final_layer_norm")
+      sites = ["SelfAttention", "EncDecAttention", "ffn"] if decoder else ["SelfAttention", "ffn"]
+      for i in reversed(range(self.depth)):
+        for j in reversed(range(len(sites))):
+          layer = f"{stack}.block.{i}.layer.{j}."
+          previous, skip = norm_input(layer + "layer_norm")
+          left, right = self.binary(cursor, "add.Tensor")
+          if left is not skip or cursor.namespace.replace("/", ".") != layer[:-1]:
+            return False
+          branch = drop(right)
+          if sites[j] == "ffn":
+            ffn(layer, branch, self.by_weight[layer + "layer_norm.weight"])
+          elif branch is not self._condition_linear(layer + sites[j] + ".o", bias=False):
+            return False
+          cursor = previous
+      embedding = drop(cursor)
+      ids = "decoder_input_ids" if decoder else "input_ids"
+      indices = self.source(embedding, 1)
+      if self.family == "longt5":
+        indices = unary(indices, "view.default", [-1, tokens])
+      return embedding is self.tables[
+        stack + ".embed_tokens.weight"
+      ] and indices is self.state_slot(self.graph, "input", ids, [batch, tokens], "int64")
+    except (KeyError, AttributeError):
+      return None
+    except (IndexError, ValueError):
+      return False
+
   def t5_attention(self, i: int, *, cross: bool = False) -> bool | None:
     """Trace from the live output projection through eager attention back to each head."""
     decoder = self.model.component == "decoder"
@@ -3440,7 +3565,9 @@ class _Paths:
       return False
     return self.attention_output(prefix, attn)
 
-  def rms_product(self, product: OpNode, full: list[int], eps: float, namespace: str) -> OpNode:
+  def rms_product(
+    self, product: OpNode, full: list[int], eps: float, namespace: str, *, mixed: bool = False
+  ) -> OpNode:
     unary = self.unary
     if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
       raise ValueError(namespace)
@@ -3448,9 +3575,11 @@ class _Paths:
     shifted = unary(inverse, "rsqrt.default")
     mean = unary(shifted, "add.Tensor", eps)
     square = unary(mean, "mean.dim", [-1], True)
-    if unary(square, "pow.Tensor_Scalar", 2) is not value:
+    cast = unary(square, "pow.Tensor_Scalar", 2)
+    # T5 uses the original BF16 residual in the product and FP32 for the variance.
+    if (unary(cast, "to.dtype", "float32") if mixed else cast) is not value:
       raise ValueError(namespace)
-    for node in (value, square, mean, shifted, inverse, product):
+    for node in (cast, square, mean, shifted, inverse, product):
       shape = full[:-1] + [1] if node in (mean, shifted, inverse) else full
       if (
         node.namespace != namespace
@@ -3459,7 +3588,7 @@ class _Paths:
         or node.outputs[0].dtype != "float32"
       ):
         raise ValueError(namespace)
-    return value
+    return cast
 
   def rms_norm(self, site: str, width: int, eps: float, post: bool = False) -> OpNode:
     """Check one live weighted RMSNorm and return the input before the FP32 cast."""
@@ -3898,6 +4027,9 @@ class _Paths:
         and act.attrs == {"approximate": "'tanh'"}
         and self.parents(act) == [x]
       )
+    return self.tanh_gelu(act, x)
+
+  def tanh_gelu(self, act: OpNode, x: OpNode) -> bool:
     if act.op != "aten.mul.Tensor" or act.attrs or len(act.inputs) != 2:
       return False
     half, shifted = self.parents(act)
@@ -5708,6 +5840,7 @@ def check_paths(
   if t5 and graph.model.component in ("text_encoder", "decoder"):
     t5_self = [paths.t5_attention(i) for i in range(paths.depth)]
   return {
+    "t5_block": _status([paths.t5_block(t5_config)]) if t5_self else "unsupported",
     "relative_position_bias": _status([*t5_self, paths.t5_bias(t5_config)])
     if t5_self and t5_config is not None
     else "unsupported",

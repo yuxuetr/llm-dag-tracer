@@ -19651,3 +19651,17 @@ one at a time. Absence of a reference is unsupported. For the archived
 T680 and T681 inputs, reconstruct AutoConfig from each public dictionary.
 Each build matched 16 dense paths, with the two LongT5 encoder paths
 still unsupported.
+
+### T683 results
+
+With independent t5_config, trace each residual and weighted RMSNorm
+from the live output to the embedding. The diagnostic was initially
+absent. The first implementation also rejected four LongT5 cases.
+The official stack uses view(-1, sequence) before embedding. Check the
+exact view and mutate its axes. The combined test_semantics selection
+`-k 't5 or phi or rms_norm or dense_decoder'` passed 83 tests per build,
+followed by two more ATen cases for a base model and an unscaled
+gated-SiLU generation class. Change epsilon, residual, activation and
+output scaling independently. T682's archived inputs matched on all
+16 supported paths. LongT5 local encoders and other precisions remain
+unsupported by this block diagnostic.

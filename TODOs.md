@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P369–P371](#p369--restore-pixart-size-inputs) — **0/3 tasks complete** (T620–T622).
+[P369–P371](#p369--restore-pixart-size-inputs) — **1/3 tasks complete** (T620–T622).
 See the [design and acceptance checks](calibration/verification.md#p369p371-pixart-size-conditioning).
 
 [P367–P368](#p367--verify-pixart-conditioning) — **2/2 tasks complete** (T618–T619).
@@ -3315,9 +3315,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P369 — Restore PixArt size inputs
 
-**Progress** — **0/1 engine tasks complete** (T620). **P1**
+**Progress** — **1/1 engine tasks complete** (T620). **P1**
 
-- [ ] **T620** *(TODO)* T619. Bind resolution and aspect ratio when enabled by the instantiated PixArt model. Check the default, overrides, parameter count and folded export.
+- [x] **T620** *(DONE)* T619. Bind resolution and aspect ratio when enabled by the instantiated PixArt model. Check the default, overrides, parameter count and folded export. — Both builds passed 31 tests. Enabled fixtures gained 8,768 parameters. [T620](calibration/verification.md#t620-results).
 
 ## P370 — Verify PixArt size numerics
 

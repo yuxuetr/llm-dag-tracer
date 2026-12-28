@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **3/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **4/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3802,9 +3802,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P439 — Recompute active MoE parameters
 
-**Progress** — **0/1 engine tasks complete** (T690). **P0**
+**Progress** — **1/1 engine tasks complete** (T690). **P0**
 
-- [ ] **T690** *(TODO)* T689. Derive per-token active parameters with and without embeddings from actual expert banks, top-k, shared branches and always-active layers. Keep batch expert usage separate. Reject 18/18 paired count edits and retain dense and hybrid controls.
+- [x] **T690** *(DONE)* T689. Derive per-token active parameters with and without embeddings from actual expert banks, top-k, shared branches and always-active layers. Keep batch expert usage separate. Reject 18/18 paired count edits and retain dense and hybrid controls. — 18/18 paired active edits failed on both fields per build. All 69 originals passed. [T690](calibration/verification.md#t690-results).
 
 ## P440 — Verify prefill and decode state
 

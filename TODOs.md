@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **17/24 tasks complete** (T703–T726).
-Continue with [DeepSeek OCR](#p469--verify-deepseek-ocr-generation-paths).
+[P452–P475](#p452p475-design-and-acceptance) — **18/24 tasks complete** (T703–T726).
+Continue with [Unlimited SVG](#p470--verify-unlimited-svg-generation-paths).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4020,9 +4020,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P469 — Verify DeepSeek OCR generation paths
 
-**Progress** — **0/1 engine tasks complete** (T720). **P1**
+**Progress** — **1/1 engine tasks complete** (T720). **P1**
 
-- [ ] **T720** *(TODO)* T719. Check visual encoding, crop markers, projection, token injection and the generation head against the pinned OCR declaration. Distinguish OCR2 and cached continuation.
+- [x] **T720** *(DONE)* T719. Check visual encoding, crop markers, projection, token injection and the generation head against the pinned OCR declaration. Distinguish OCR2 and cached continuation. — Both builds passed the pinned OCR replay and rejected 77 port removals and 260 missing observations each. Native execution remains unknown. [T720](calibration/verification.md#t720-results).
 
 ## P470 — Verify Unlimited SVG generation paths
 

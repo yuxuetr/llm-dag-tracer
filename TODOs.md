@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P387–P391](#p387--verify-rwkv-row-isolation) — **4/5 tasks complete** (T638–T642).
+[P387–P391](#p387--verify-rwkv-row-isolation) — **5/5 tasks complete** (T638–T642).
 See the [design and acceptance checks](calibration/verification.md#p387p391-batched-generation-verification).
 
 [P380–P386](#p380--verify-stable-audio-conditioning-paths) — **7/7 tasks complete** (T631–T637).
@@ -3462,9 +3462,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P391 — Reconcile generation results
 
-**Progress** — **0/1 engine tasks complete** (T642). **P1**
+**Progress** — **1/1 engine tasks complete** (T642). **P1**
 
-- [ ] **T642** *(TODO)* T641. Run both native numerical matrices and isolated candidate controls, verify report origins and review the affected regression gates.
+- [x] **T642** *(DONE)* T641. Run both native numerical matrices and isolated candidate controls, verify report origins and review the affected regression gates. — Native builds passed 131/137 and 133/137. Both copies passed 137/137. Each native build passed 1,399 targeted Python and 93 Rust tests. [T642](calibration/verification.md#t642-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

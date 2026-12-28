@@ -1,4 +1,4 @@
-"""Qwen2.5-VL numerical checks from packed pixels through causal decoding."""
+"""Qwen2.5-VL and Qwen2-Audio checks from pixels or mel frames through cached decoding."""
 
 import hashlib
 import json
@@ -211,6 +211,8 @@ def language(weights, hidden: Tensor, pos: Tensor, mask: Tensor | None = None):
 
   def qk(linear):
     heads = project(linear, x).unflatten(-1, (-1, 16)).transpose(1, 2)
+    if pos.ndim == 2:
+      return rotate(heads, pos, 10000.0)
     # Frequencies 0–1 use time, 2–4 height and 5–7 width in both halves.
     parts = [rotate(heads, axis, 10000.0).split([2, 3, 3] * 2, -1) for axis in pos]
     return torch.cat([parts[i % 3][i] for i in range(6)], -1)
@@ -254,6 +256,160 @@ def measure(seconds: tuple[float, float], *, mixed: bool = False, padded: bool =
   return row
 
 
+def _check(row, name, actual, target):
+  errors, conflicts = row["max_absolute_errors"], row["conflicts"]
+  dtype = torch.float32 if target.is_floating_point() else target.dtype
+  try:
+    errors[name] = compare(name, actual, target, dtype)
+  except NumericalConflict as exc:
+    conflicts.append(name)
+    if name.endswith(".cuts"):
+      # A missing boundary changes the vector length. Still measure the numerical effect.
+      row.setdefault("boundary_conflicts", {})[name] = str(exc)
+      return
+    if not isinstance(actual, Tensor) or actual.shape != target.shape or actual.dtype != dtype:
+      raise
+    errors[name] = (actual.double() - target).abs().max().item()
+
+
+def audio_fixture():
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(714)
+    cfg = transformers.Qwen2AudioConfig(
+      audio_token_index=120,
+      audio_config={
+        "num_mel_bins": 8,
+        "d_model": 32,
+        "encoder_attention_heads": 4,
+        "encoder_layers": 1,
+        "encoder_ffn_dim": 48,
+        "max_source_positions": 8,
+      },
+      text_config={
+        "vocab_size": 128,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "rope_parameters": {"rope_type": "default", "rope_theta": 10000.0},
+      },
+    )
+    model = transformers.Qwen2AudioForConditionalGeneration(cfg).eval().float()
+    mask = torch.arange(16)[None, :] < torch.tensor([[16], [9]])
+    mel = torch.randn(2, 8, 16) * mask[:, None]
+    ids = torch.tensor([[1, 120, 120, 120, 120, 22, 31, 33], [0, 0, 1, 120, 120, 23, 34, 36]])
+  return model, ids, mel, mask.long()
+
+
+def audio_reference(parent, mel: Tensor):
+  """Enumerate the two convolutions, valid keys and pairs before text projection."""
+  tower = parent.audio_tower
+  x = mel.double()
+  for conv, stride in ((tower.conv1, 1), (tower.conv2, 2)):
+    windows = torch.nn.functional.pad(x, (1, 1)).unfold(2, 3, stride)
+    x = torch.einsum("bctk,ock->bot", windows, conv.weight) + conv.bias[:, None]
+    x = x * (1 + torch.erf(x / 2**0.5)) / 2
+  x = x.transpose(1, 2) + tower.embed_positions.weight
+  block = tower.layers[0]
+
+  def norm(layer, values):
+    centered = values - values.mean(-1, keepdim=True)
+    return rms(centered, 1e-5) * layer.weight + layer.bias
+
+  def heads(layer):
+    return project(layer, normalized).unflatten(-1, (4, 8)).transpose(1, 2)
+
+  normalized = norm(block.self_attn_layer_norm, x)
+  attn = block.self_attn
+  valid = torch.arange(8) < torch.tensor([[8], [5]])
+  y, _ = attend(
+    heads(attn.q_proj), heads(attn.k_proj), heads(attn.v_proj), valid[:, None, None, None, :]
+  )
+  x = x + project(attn.out_proj, y)
+  y = project(block.fc1, norm(block.final_layer_norm, x))
+  x = x + project(block.fc2, y * (1 + torch.erf(y / 2**0.5)) / 2)
+  encoded = norm(tower.layer_norm, (x[:, ::2] + x[:, 1::2]) / 2)
+  return encoded, project(parent.multi_modal_projector.linear, encoded)
+
+
+@torch.no_grad()
+def measure_audio() -> dict:
+  """Check the expanded audio prompt and forced continuation with explicit positions."""
+  row = {"max_absolute_errors": {}, "conflicts": [], "audio_tokens": [4, 2], "left_padding": [0, 2]}
+  check = partial(_check, row)
+  try:
+    model, ids, mel, feature_mask = audio_fixture()
+    row["config_sha256"] = hashlib.sha256(
+      model.config.to_json_string(use_diff=False).encode()
+    ).hexdigest()
+    weights = deepcopy(model).double()
+    encoder, projected_audio = audio_reference(weights.model, mel)
+    hidden = weights.model.language_model.embed_tokens.weight[ids]
+    # Use the individual spans directly. A flattened scatter can preserve
+    # the total while assigning one sample's feature to another sample.
+    hidden[0, 1:5] = projected_audio[0]
+    hidden[1, 3:5] = projected_audio[1, :2]
+    mask = ids.ne(0).long()
+    positions = (mask.cumsum(1) - 1).clamp_min(0)
+    seen = {}
+
+    def capture(module, args, kwargs):
+      value = kwargs.get("inputs_embeds")
+      if value is not None:
+        seen["embeddings"] = value.clone()
+
+    def observe(module, args, out):
+      name = "encoder" if module is model.model.audio_tower else "projection"
+      value = out.last_hidden_state if name == "encoder" else out
+      if value is not None:
+        seen[name] = value.clone()
+
+    cache = None
+    with model.model.language_model.register_forward_pre_hook(capture, with_kwargs=True):
+      for step in range(3):
+        stage = f"decode.{step}" if step else "prefill"
+        end = 6 + step
+        start = end - 1 if step else 0
+        seen.clear()
+        with ExitStack() as hooks:
+          inputs = {}
+          if not step:
+            for module in (model.model.audio_tower, model.model.multi_modal_projector):
+              hooks.enter_context(module.register_forward_hook(observe))
+            inputs.update(input_features=mel, feature_attention_mask=feature_mask)
+          out = model(
+            input_ids=ids[:, start:end].clone(),
+            attention_mask=mask[:, :end].clone(),
+            position_ids=positions[:, start:end].clone(),
+            cache=cache,
+            use_cache=True,
+            **inputs,
+          )
+        if not step:
+          check("encoder", seen.get("encoder"), encoder)
+          check("projection", seen.get("projection"), projected_audio)
+        check(f"{stage}.embeddings", seen.get("embeddings"), hidden[:, start:end])
+        cache = out.cache
+        if cache is None or len(cache.layers) != 1:
+          raise ValueError(f"{stage}: missing single-layer cache")
+        key, value, logits = language(weights, hidden[:, :end], positions[:, :end], mask[:, :end])
+        check(f"{stage}.key", getattr(cache.layers[0], "keys", None), key)
+        check(f"{stage}.value", getattr(cache.layers[0], "values", None), value)
+        actual, target = out.logits, logits[:, start:end]
+        if not step and isinstance(actual, Tensor) and actual.shape == target.shape:
+          active = mask[:, :end].bool()
+          actual, target = actual[active], target[active]
+        check(f"{stage}.logits", actual, target)
+  except (ValueError, RuntimeError) as exc:
+    row.update(status="conflict" if row["conflicts"] else "unknown", reason=str(exc))
+  else:
+    row["status"] = "conflict" if row["conflicts"] else "verified"
+  return row
+
+
 def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -> dict:
   errors = {}
   conflicts = []
@@ -263,20 +419,7 @@ def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -
   row["position_shapes"] = {}
   row["cache_handoffs"] = {}
 
-  def check(name, actual, target):
-    dtype = torch.float32 if target.is_floating_point() else target.dtype
-    try:
-      errors[name] = compare(name, actual, target, dtype)
-    except NumericalConflict as exc:
-      conflicts.append(name)
-      if name.endswith(".cuts"):
-        # A missing boundary changes the vector length. Still measure the numerical effect.
-        row.setdefault("boundary_conflicts", {})[name] = str(exc)
-        return
-      if not isinstance(actual, Tensor) or actual.shape != target.shape or actual.dtype != dtype:
-        raise
-      errors[name] = (actual.double() - target).abs().max().item()
-
+  check = partial(_check, row)
   try:
     raw = model.config.to_json_string(use_diff=False)
     row["config_sha256"] = hashlib.sha256(raw.encode()).hexdigest()

@@ -20754,3 +20754,43 @@ breakdowns. Use temporary directories for the extra T712 and T713
 controls so the original operator audit retains its fixed denominator.
 Both full conformance runs reproduced the 32 T702 reports byte for
 byte. Native validation and the Python and Rust reader checks passed.
+
+## P463 visual and audio token ownership
+
+At 0f0a59a the padded visual control follows pixels to logits. Its
+scatter mutation exchanges entire text rows. Run the same control
+with only two image slots exchanged and one image slot erased. Keep
+the known locked native video position conflict separate from the
+explicit position control. For Qwen2-Audio the existing checks cover
+the encoder and parent inventory. In the seed 714 CPU control a swap
+of [0,1] and [1,3] before the language decoder changed the last valid
+prompt logits by up to 0.0294 on both T703 builds with identical
+counts and shapes.
+
+Check a separate synthetic FP32 Qwen2-Audio parent with an independent
+FP64 prefix calculation. From 16 and 9 real mel frames expect 8 and
+5 encoder keys, then 4 and 2 audio slots in a six-token prompt with
+zero and two left pads. Observe the actual encoder and projection
+on both pins (only source returns audio_outputs), then check per-row
+placement, K/V and valid logits for prefill and two cached tokens.
+Supply logical text positions explicitly. Reuse the existing CPU
+error bounds. Missing evidence must remain unknown. Keep this separate
+from the 145 native profiles and from real release verification.
+
+### T714 results
+
+Run tests/test_multimodal_numerics.py and print measure_audio() from
+tests/multimodal_numerics.py. Both visual slot controls already detected
+the change. The seven audio cases initially failed. Both T703 builds
+now agree on all 14 measurements. Maximum absolute errors were
+4.09e-7 or less for the encoder, 5.28e-8 for the projection, and
+1.60e-7 for the three valid-token logit comparisons. The encoder
+mask, reversed projection and lost cache value failed at the expected
+boundaries. Bypassing the projection hook with identical arithmetic
+returned unknown. All four visual and audio single-slot erasures or
+cross-row swaps first failed at prefill embeddings and still affected
+the second cached logit. The native locked video conflict remains.
+
+Each build passed 261 cases across multimodal and attention numerics,
+Qwen2-Audio and joint Omni controls. Ruff passed and Pyright reported
+no errors in the changed modules.

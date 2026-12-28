@@ -504,3 +504,85 @@ def test_video_handoff_evidence(monkeypatch, fault):
   else:
     assert row["status"] == "conflict"
     assert ("tokens_per_second" if fault == "rate" else "decode.1.positions") in row["reason"]
+
+
+@pytest.mark.parametrize("media", ["visual", "audio"])
+@pytest.mark.parametrize("fault", ["swap", "drop"])
+def test_padded_media_token_ownership(monkeypatch, media, fault):
+  import multimodal_numerics as m
+
+  if media == "audio":
+    fixture = m.audio_fixture()
+    first, second = (0, 1), (1, 3)
+    monkeypatch.setattr(m, "audio_fixture", lambda: fixture)
+  else:
+    fixture = m.fixture()
+    first, second = (0, 2), (1, 9)
+    monkeypatch.setattr(m, "fixture", lambda **kw: fixture)
+
+  def corrupt(module, args, kwargs):
+    tokens = kwargs["inputs_embeds"]
+    if tokens.size(1) == 1:
+      return
+    changed = tokens.clone()
+    if fault == "swap":
+      changed[first], changed[second] = tokens[second], tokens[first]
+    else:
+      changed[second] = 0
+    kwargs["inputs_embeds"] = changed
+
+  fixture[0].model.language_model.register_forward_pre_hook(corrupt, with_kwargs=True)
+  if media == "audio":
+    result = m.measure_audio()
+  else:
+    result = m.measure((0.25, 0.25), padded=True)["explicit_position_control"]
+  assert result["status"] == "conflict"
+  assert result["conflicts"][0] == "prefill.embeddings"
+  assert "decode.2.logits" in result["conflicts"]
+
+
+def test_audio_to_cached_logits():
+  from multimodal_numerics import measure_audio
+
+  result = measure_audio()
+  assert result["status"] == "verified", result
+  assert result["audio_tokens"] == [4, 2]
+  assert result["left_padding"] == [0, 2]
+  assert set(result["max_absolute_errors"]) == {"encoder", "projection"} | {
+    f"{stage}.{field}"
+    for stage in ("prefill", "decode.1", "decode.2")
+    for field in ("embeddings", "key", "value", "logits")
+  }
+
+
+@pytest.mark.parametrize("fault", ["mask", "project", "missing", "cache"])
+def test_audio_boundaries(monkeypatch, fault):
+  import multimodal_numerics as m
+
+  fixture = m.audio_fixture()
+  parent = fixture[0].model
+  monkeypatch.setattr(m, "audio_fixture", lambda: fixture)
+
+  def change(module, args, kwargs):
+    if fault == "mask":
+      kwargs["attention_mask"] = None
+    elif kwargs["inputs_embeds"].size(1) == 1:
+      kwargs["cache"].layers[0].values[1, :, 3] = 0
+
+  if fault == "project":
+    parent.multi_modal_projector.register_forward_hook(lambda mod, args, out: out.flip(1))
+  elif fault == "missing":
+    # Bypass the projector call with identical arithmetic.
+    projector = type(parent.multi_modal_projector)
+    monkeypatch.setattr(projector, "__call__", projector.forward)
+  else:
+    target = parent.audio_tower if fault == "mask" else parent.language_model
+    target.register_forward_pre_hook(change, with_kwargs=True)
+  row = m.measure_audio()
+  if fault == "missing":
+    assert row["status"] == "unknown"
+    assert "projection" in row["reason"]
+  else:
+    assert row["status"] == "conflict"
+    first = {"mask": "encoder", "project": "projection", "cache": "decode.1.value"}
+    assert row["conflicts"][0] == first[fault]

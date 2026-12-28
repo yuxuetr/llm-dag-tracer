@@ -110,7 +110,7 @@ def attention_module(family: str) -> str:
 def attention_output_name(family: str) -> str:
   if family in ("phi", "falcon"):
     return "dense"
-  if family in ("lfm2", "lfm2_moe"):
+  if family in ("lfm2", "lfm2_moe", "whisper"):
     return "out_proj"
   return "o_proj"
 
@@ -793,23 +793,6 @@ class _Paths:
       projections = [self.by_weight[w].id for w in weights]
     if self.family == "zamba" and not self.zamba_input(prefix, projections):
       return False
-    cross = prefix.endswith("encoder_attn.")
-    if cross:
-      enc = {
-        n.id
-        for n in self.nodes.values()
-        if n.kind == "input" and n.label == "encoder_hidden_states"
-      }
-      if len(enc) != 1:
-        return None
-      q, k, v = (self.nodes[i] for i in projections)
-      if any({p.id for p in self.parents(n)} != enc for n in (k, v)):
-        return False
-      if not any(
-        n.kind == "input" and n.label == "decoder_input_ids" and n.id in self.ancestors(q, set())
-        for n in self.nodes.values()
-      ):
-        return False
     stops = set(projections)
     if len(attn.inputs) < 3:
       return False
@@ -820,8 +803,6 @@ class _Paths:
       branch = self.ancestors(source, stops)
       if branch & stops != {expected}:
         return False
-      if cross:
-        continue
       try:
         current = self.current_kv(attn, port, prefix) if port else source
         head = self.unique(
@@ -846,9 +827,84 @@ class _Paths:
         return None
       elif not self.split_half_rotation(current, head):
         return False
-    if cross:
-      return True
     return self.attention_output(prefix, attn)
+
+  def whisper_cross_attention(self, graph: GraphIR, i: int) -> bool | None:
+    """Whisper scales Q before splitting heads and uses unit scale inside SDPA."""
+    layer = f"model.decoder.layers.{i}."
+    prefix = layer + "encoder_attn."
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    heads, width = self.model.num_attention_heads, self.model.head_dim
+    hidden, dtype = self.model.hidden_size, self.model.dtype
+    if self.trace.mode != "prefill" or not heads or not width or not hidden:
+      return None
+    if heads * width != hidden or self.model.num_key_value_heads != heads:
+      return False
+
+    def require(node, shape):
+      if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
+        raise ValueError(node.id)
+
+    try:
+      ids = self.state_slot(graph, "input", "decoder_input_ids", [batch, tokens], "int64")
+      memory = next((t for t in graph.inputs if t.name == "encoder_hidden_states"), None)
+      if memory is None:
+        return None
+      if len(memory.shape) != 3 or memory.shape[1] <= 0:
+        return False
+      frames = memory.shape[1]
+      encoder = self.state_slot(graph, "input", memory.name, [batch, frames, hidden], dtype)
+      attn = self.unique(
+        n
+        for n in graph.nodes
+        if n.namespace.replace("/", ".") == prefix[:-1]
+        and n.op == "aten.scaled_dot_product_attention.default"
+      )
+      if len(attn.inputs) != 3 or attn.attrs != {"scale": "1.0"}:
+        return False
+      norm = self.by_weight[layer + "encoder_attn_layer_norm.weight"]
+      if norm.op != "aten.layer_norm.default" or ids.id not in self.ancestors(norm, set()):
+        return False
+      require(norm, [batch, tokens, hidden])
+      for port, role in enumerate("qkv"):
+        length = frames if port else tokens
+        head = self.source(attn, port)
+        layout = [batch, heads, length, width]
+        require(head, layout)
+        if head.op == "aten.contiguous.default":
+          head = self.unary(head, "contiguous.default")
+          require(head, layout)
+        view = self.unary(head, "transpose.int", 1, 2)
+        require(view, [batch, length, heads, width])
+        shape = [batch, -1, heads, width] if port else [batch, tokens, -1, width]
+        projection = self.unary(view, "view.default", shape)
+        if not port:
+          require(projection, [batch, tokens, hidden])
+          projection = self.unary(projection, "mul.Tensor", width**-0.5)
+        require(projection, [batch, length, hidden])
+        expected = self._condition_linear(prefix + role + "_proj", bias=role != "k")
+        if projection is not expected or self.source(projection) is not (encoder if port else norm):
+          return False
+
+      out = self._condition_linear(prefix + "out_proj")
+      require(out, [batch, tokens, hidden])
+      join = self.source(self.by_weight[layer + "final_layer_norm.weight"])
+      if not self.unit_add(join) or self.source(join) is not self.source(norm):
+        return False
+      drop = self.source(join, 1)
+      if (
+        drop.op != "aten.dropout.default"
+        or len(drop.inputs) != 1
+        or drop.attrs.get("arg_2") != "False"
+        or self.source(drop) is not out
+        or join.id not in self.logits_path
+      ):
+        return False
+      return self.attention_output(prefix, attn)
+    except KeyError:
+      return None
+    except ValueError:
+      return False
 
   def gated_context(self, prefix: str, attn: OpNode, out: OpNode) -> OpNode | None:
     # Each head is split independently. Both ports have identical shapes.
@@ -5011,8 +5067,9 @@ def check_paths(
     "expert_routing": _status(routing),
     "shared_expert_aggregation": _status(aggregation),
     "cross_attention": _status(
-      paths.attention(p + "encoder_attn.")
-      for p in blocks("encoder_attn.q_proj.weight", family == "whisper")
+      paths.whisper_cross_attention(graph, i)
+      for i in range(paths.depth)
+      if family == "whisper" and graph.model.component == "decoder"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

@@ -18949,3 +18949,22 @@ status unchanged until that path has its own controls.
    checking restored and altered graphs. Run both native Python suites
    with optional generation, compare warnings and verify Ruff and
    Pyright. No protocol or consumer changes are planned.
+
+### T655 results
+
+In both T654 environments run the following offline.
+
+```sh
+OMP_NUM_THREADS=1 python tests/check_warnings.py -q tests/test_semantics.py \
+  tests/test_verify.py tests/test_audio.py \
+  -k 'whisper or cross_attention or attention_output or mla or qkv or speech'
+```
+
+Three new controls first failed at the query transpose on the
+lock. Each build then passed 95 tests. The equal-axis two-layer
+decoder, folded 3-token/5-frame ATen graph and folded singleton
+graph reject changes to the views, transposes, both scale factors,
+local normalization input, encoder projection source, K/V selection
+and residual connection where applicable. Opaque SDPA or missing
+memory evidence yields unsupported. Renumbering and JSON restoration
+preserve the original checks. Ruff and focused Pyright passed.

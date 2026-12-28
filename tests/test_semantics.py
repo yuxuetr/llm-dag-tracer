@@ -4,6 +4,7 @@ import pytest
 from transformers import Qwen3Config
 
 from llm_dag_tracer import extract_graph
+from llm_dag_tracer.schema import Granularity, TraceMode
 from llm_dag_tracer.semantics import check_paths
 
 
@@ -2567,6 +2568,95 @@ def test_cross_attention():
   q, k = [find(ir, "encoder_attn." + r + "_proj.weight") for r in "qk"]
   rewire(ir, k, 0, parent(ir, q))
   assert check_paths(ir)["cross_attention"] == "mismatch"
+
+
+def whisper_decoder(
+  mode: TraceMode = "prefill",
+  *,
+  tokens=4,
+  memory=4,
+  folded=False,
+  granularity: Granularity = "module",
+):
+  from transformers import WhisperConfig
+
+  cfg = WhisperConfig(
+    encoder_layers=2,
+    decoder_layers=2,
+    d_model=32,
+    encoder_attention_heads=2,
+    decoder_attention_heads=4,
+    encoder_ffn_dim=64,
+    decoder_ffn_dim=64,
+    max_source_positions=memory,
+    vocab_size=128,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    decoder_start_token_id=1,
+    dropout=0.1,
+  )
+  graph = extract_graph(
+    cfg,
+    component="decoder",
+    batch_size=2,
+    seq_len=tokens,
+    cache_len=4,
+    mode=mode,
+    fold_layers=folded,
+    granularity=granularity,
+    enrich=False,
+  )
+  return type(graph).model_validate_json(graph.model_dump_json())
+
+
+@pytest.mark.parametrize(
+  "tokens,memory,folded,granularity",
+  [(4, 4, False, "module"), (3, 5, True, "aten"), (1, 1, True, "module")],
+)
+def test_whisper_cross_attention_layout(tokens, memory, folded, granularity):
+  graph = whisper_decoder(tokens=tokens, memory=memory, folded=folded, granularity=granularity)
+  original = graph.model_dump_json()
+  path = "cross_attention"
+  assert check_paths(graph)[path] == "match"
+  assert_renumbering_preserves_paths(graph)
+  for i in range(1 if folded else 2):
+    prefix = f"layers.{i}.encoder_attn"
+    local = [n for n in graph.nodes if n.namespace.endswith(f"layers.{i}/encoder_attn")]
+    swaps = [n for n in local if n.op == "aten.transpose.int"]
+    assert len(swaps) == 4
+    (scale,) = [n for n in local if n.op == "aten.mul.Tensor"]
+    (call,) = [n for n in local if n.op == "aten.scaled_dot_product_attention.default"]
+    views = [n for n in local if n.op == "aten.view.default"]
+    assert len(views) == 3
+    residual = parent(graph, find(graph, f"layers.{i}.final_layer_norm.weight"))
+    for node, key, value in [
+      *((n, "arg_2", "1") for n in swaps),
+      *((n, "arg_1", "[2, -1, 8, 4]") for n in views),
+      (scale, "arg_1", "0.0"),
+      (call, "scale", "0.0"),
+      (residual, "alpha", "0"),
+      (parent(graph, residual, 1), "arg_2", "True"),
+    ]:
+      old = node.attrs.copy()
+      node.attrs[key] = value
+      assert check_paths(graph)[path] == "mismatch", node.id
+      node.attrs = old
+    q = find(graph, prefix + ".q_proj.weight")
+    reject_rewire(graph, path, q, 0, parent(graph, parent(graph, q)))
+    reject_rewire(graph, path, call, 1, parent(graph, call, 2))
+    reject_rewire(graph, path, residual, 1, parent(graph, residual))
+    if tokens == memory:
+      reject_rewire(graph, path, find(graph, prefix + ".v_proj.weight"), 0, parent(graph, q))
+    op = call.op
+    call.op = "opaque"
+    assert check_paths(graph)[path] == "unsupported"
+    call.op = op
+  memory_port = graph.inputs.pop(1)
+  assert check_paths(graph)[path] == "unsupported"
+  graph.inputs.insert(1, memory_port)
+  assert graph.model_dump_json() == original
+  assert check_paths(graph)[path] == "match"
 
 
 def test_official_visual_merger_reaches_text_positions():

@@ -151,7 +151,7 @@ def check_declarations(config: dict, doc: dict, binary: Path | None = None) -> C
     if config["model_type"] in ("t5", "mt5", "longt5", "umt5", "bart"):
       if component["id"] == "decoder":
         expected.update(("decoder_input", "decoder_output"))
-      elif component["id"] == "text_encoder" and config["model_type"] != "bart":
+      elif component["id"] == "text_encoder":
         expected.update(("encoder_input", "encoder_output"))
     if (
       config["model_type"]
@@ -1690,7 +1690,7 @@ def check_t5_variants(binary: Path, output: Path) -> Counter[str]:
       check=True,
     )
     result = verify_sources(raw, doc, "text_encoder", lock, task="encoder")
-    assert evaluate(result, strict=True)["failures"] == ["task:encoder"]
+    assert evaluate(result, strict=True)["failures"] == ["field:resolved_class", "task:encoder"]
     counts["wrong_encoder"] += 1
   assert counts["match"] == counts["mutations"] == 50 and counts["loss_mutations"] == 42
   assert counts["effective"] == 1 and counts["wrong_encoder"] == 2

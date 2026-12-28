@@ -346,3 +346,101 @@ def test_rwkv_fixed_state_does_not_determine_history_length():
     assert check()["passed"], check()["failures"]
   del step["cache_len"]
   assert check()["failures"] == ["field:decode_history"]
+
+
+@pytest.mark.parametrize(
+  "name,encoder",
+  [
+    ("whisper-large-v3", "WhisperEncoder"),
+    ("bart-base", "BartEncoder"),
+    ("t5-small", "T5EncoderModel"),
+  ],
+)
+@pytest.mark.parametrize("decoder", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_sequence_component_binding(name, encoder, decoder, explicit):
+  raw = (FIXTURES / f"{name}.json").read_bytes()
+  cfg = json.loads(raw)
+  speech = name == "whisper-large-v3"
+  component = "decoder" if decoder else "encoder" if speech else "text_encoder"
+  cls = cfg["architectures"][0] if decoder else encoder
+  task = "decoder" if decoder else "encoder"
+  length = cfg["max_source_positions"] if speech else 8
+  width = cfg["d_model"]
+  output_length = 8 if decoder else length
+  logits = decoder and cls.endswith("ForConditionalGeneration")
+  channels = cfg["vocab_size"] if logits else width
+  trace = text_prefill("logits" if logits else "last_hidden_state", [2, output_length, channels])
+  trace["dtype"] = "float32"
+  if decoder:
+    trace["inputs"] = [
+      {"name": "decoder_input_ids", "shape": [2, 8], "dtype": "int64"},
+      {"name": "encoder_hidden_states", "shape": [2, length, width], "dtype": "float32"},
+    ]
+  elif speech:
+    trace["inputs"] = [
+      {"name": "input_features", "shape": [2, cfg["num_mel_bins"], 2 * length], "dtype": "float32"}
+    ]
+  item = {
+    "id": component,
+    "resolved_class": cls,
+    "traces": [trace],
+    "architecture": {"hidden_size": width},
+  }
+  canonical = {k: v for k, v in cfg.items() if k not in ("_name_or_path", "_commit_hash")}
+  data = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()
+  doc = {
+    "identity": {"config_origin": "declared", "config_sha256": hashlib.sha256(data).hexdigest()},
+    "components": [item],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "framework_model"}]}},
+  }
+
+  def check():
+    result = verify_sources(raw, doc, component, task=task if explicit else None)
+    return evaluate(result, strict=True, fields=("hidden_size",))
+
+  clean = check()
+  assert clean["passed"], clean["failures"]
+  if explicit:
+    doc["identity"]["model_id"] = "test/fixture"
+    pin = {"name": task, "resolved_class": cls}
+    lock = {
+      "model_id": "test/fixture",
+      "revision": "a" * 40,
+      "raw_sha256": hashlib.sha256(raw).hexdigest(),
+      "task": pin,
+    }
+    assert verify_sources(raw, doc, component, lock)["task"]["status"] == "match"
+    pin["resolved_class"] = "OtherModel"
+    assert verify_sources(raw, doc, component, lock)["task"]["status"] == "mismatch"
+    del doc["identity"]["model_id"]
+  for wrong in ("BertForSequenceClassification", None):
+    item["resolved_class"] = wrong
+    changed = check()
+    assert "field:resolved_class" in changed["failures"]
+    assert field(changed, "resolved_class")["status"] == (
+      "unknown" if wrong is None else "mismatch"
+    )
+    if speech:
+      assert changed["multimodal"] == clean["multimodal"] and changed["multimodal"] is not None
+  item["resolved_class"] = cls
+  output = trace["outputs"][0]
+  prefix = "speech" if speech else task
+  for change in (
+    {"name": "wrong"},
+    {"shape": [2, channels]},
+    {"shape": [2, output_length + 1, channels]},
+    {"shape": [2, output_length, channels + 1]},
+    {"shape": [2, -1, channels]},
+    {"dtype": "int64"},
+  ):
+    trace["outputs"] = [dict(output, **change)]
+    assert f"field:{prefix}_output" in check()["failures"]
+  trace["outputs"] = []
+  assert f"field:{prefix}_output" in check()["failures"]
+  trace["outputs"] = [output]
+  trace["inputs"].reverse()
+  if len(trace["inputs"]) > 1:
+    assert f"field:{prefix}_input" in check()["failures"]
+  trace["inputs"].reverse()
+  assert check() == clean

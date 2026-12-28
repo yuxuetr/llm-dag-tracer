@@ -1913,6 +1913,7 @@ def test_whisper_decoder_requires_memory_tokens_and_logits(whisper_decoder_repor
 def test_archived_decode_requires_autoregressive_component(component):
   cfg = {"model_type": "bart", "d_model": 32}
   trace = text_prefill("last_hidden_state", [2, 8, 32])
+  trace["dtype"] = "float32"
   doc = speech_report(component, trace)
   doc["components"][0]["architecture"] = {"hidden_size": 32}
 

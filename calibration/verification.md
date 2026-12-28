@@ -19878,3 +19878,28 @@ It now rejects nonzero history and leftover decode ports independently.
 The Qwen3 decode coverage denominator rises from 25 to 26 with the
 new history-presence check. The RWKV fixed-state control passes at
 histories 0, 1 and 127 and fails on omission. Ruff and Pyright passed.
+
+### T692 results
+
+Use the T686 whisper-large-v3, bart-base and t5-small pairs. For each
+component check strict prefill with no task flag and with encoder or
+decoder requested. Substitute the class or the first output's role,
+length, width or rank, or make its length dynamic. All 72 comparisons
+failed per build after native validation. All 24 original and restored
+checks passed. With an incorrect Whisper decoder class, the same
+parent inventory still ran. Incrementing its reported unique count
+also produced `component_inventory`. In CLI batch mode all six components
+passed with no task and the correct task, and failed with the opposite
+task. The 12 new tests failed before implementation and passed with
+explicit, implicit and pinned task controls.
+
+Both T686 environments passed 577 tests in test_archive_replay and
+test_verify plus 233 in test_generative_cohort. Confirmed Python 3.12.9,
+PyTorch 2.15.0, Transformers 5.26.0 and source 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. The conformance run
+reproduced all 32 evidence files byte for byte on each build. BART
+encoder ports raised the main counts to 391 matches, 391 contradictions
+and 334 losses. All other summary counters stayed unchanged. Checked
+the final local decoder mappings against the paired reports and
+translation tests. Pyright passed for the changed Python files in
+both environments. Ruff lint and format checks passed on src and tests.

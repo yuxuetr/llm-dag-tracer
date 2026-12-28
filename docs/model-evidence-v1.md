@@ -999,7 +999,16 @@ and `LongT5EncoderModel` respectively. Even when two classes produce the
 same width and parameter count, their attention paths can differ. A vision or
 audio component cannot satisfy a text task by matching its output shape.
 
-Both a locked task and an explicit `--task` check the text prefill wrapper.
+The BART and T5-family text encoders, Whisper encoder and their decoders
+check the resolved class and ordered ports even without a task flag.
+Use `--task encoder` with `text_encoder` or Whisper's `encoder`, and
+`--task decoder` with `decoder`. A task lock can also pin the exact class.
+The declared base or generation head determines whether the decoder
+returns hidden states or logits. A changed Whisper class cannot disable
+the parent inventory check. A component-only report can still leave
+the parent inventory incomplete.
+
+For text tasks a lock or explicit `--task` checks the text prefill wrapper.
 It emits `input_ids` and `attention_mask` once each as int64 tensors of shape
 `[batch_size, seq_len]`. Match both axes to the trace, including for a pooled
 vector or sequence score. The single floating-point output must have the

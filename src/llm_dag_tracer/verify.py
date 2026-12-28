@@ -45,6 +45,7 @@ from llm_dag_tracer.semantics import (
 )
 
 _T5_FAMILIES = {"t5": "T5", "mt5": "MT5", "umt5": "UMT5", "longt5": "LongT5"}
+_TEXT_ENCODERS = {"bart": "BartEncoder", **{k: v + "EncoderModel" for k, v in _T5_FAMILIES.items()}}
 _TRANSLATION_FAMILIES = {
   "bart": "Bart",
   "m2m_100": "M2M100",
@@ -608,7 +609,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
             "mode",
           )
         )
-  if component == "text_encoder" and family in _T5_FAMILIES:
+  if component == "text_encoder" and family in _TEXT_ENCODERS:
     for i, trace in enumerate(item.get("traces", [])):
       axes = [trace.get("batch_size"), trace.get("seq_len")]
       for side, ports in (
@@ -627,16 +628,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
           row.update(status="mismatch", reason="invalid_encoder_mode")
         rows.append(row)
   if component == "decoder" and (
-    family in _T5_FAMILIES
-    or family in _TRANSLATION_FAMILIES
-    or (
-      family == "whisper"
-      and (
-        scope.get("architectures", []) == ["WhisperForConditionalGeneration"]
-        or item.get("resolved_class") == "WhisperForConditionalGeneration"
-        or any(t.get("mode") == "decode" for t in item.get("traces", []))
-      )
-    )
+    family in _T5_FAMILIES or family in _TRANSLATION_FAMILIES or family == "whisper"
   ):
     rows.extend(_seq2seq_decoder_rows(doc, scope, item, path))
   elif component == "decoder":
@@ -2593,6 +2585,25 @@ def _cache_measurements(row: dict, missing: bool = False) -> dict:
   return dict(row, status="match", reason="exact")
 
 
+def _decoder_selection(cfg: dict) -> tuple[str | None, bool]:
+  """Return the official decoder class and whether its output is a hidden state."""
+  from transformers.models.auto import modeling_auto as mappings
+
+  family = cfg["model_type"]
+  generation = (
+    mappings.MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES.get("whisper")
+    if family == "whisper"
+    else mappings.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES.get(family)
+  )
+  declared = cfg.get("architectures")
+  if not declared or declared == [generation]:
+    return generation, False
+  base = mappings.MODEL_MAPPING_NAMES.get(family)
+  if family != "whisper" and base and declared == [base]:
+    return base, True
+  return None, False
+
+
 def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[dict]:
   """Check the decoder step, growing self cache and fixed encoder memory separately."""
   family = cfg["model_type"]
@@ -2606,10 +2617,7 @@ def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
   if positions is not None and (type(positions) is not int or positions <= 0):
     raise ValueError("invalid dimension max_source_positions")
   cls = item.get("resolved_class")
-  declared = (cfg.get("architectures") or [None])[0]
-  name = _T5_FAMILIES.get(family) or _TRANSLATION_FAMILIES.get(family, "Whisper")
-  generation = "MarianMTModel" if family == "marian" else name + "ForConditionalGeneration"
-  base = not speech and (cls or declared) == name + "Model"
+  expected_class, base = _decoder_selection(cfg)
   vocab_key = _decoder_vocab_key(cfg)
   role, channels = ("last_hidden_state", width) if base else ("logits", cfg.get(vocab_key))
   rows = []
@@ -2672,14 +2680,9 @@ def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
         row.update(status="mismatch", reason="not_single_token")
       elif limit and past is not None and tokens is not None and past + tokens > limit:
         row.update(status="mismatch", reason="position_limit_exceeded")
-      elif (
-        not speech
-        and side == "outputs"
-        and cls
-        and (cls not in (name + "Model", generation) or declared and cls != declared)
-      ):
+      elif side == "outputs" and cls and cls != expected_class:
         row.update(status="mismatch", reason="wrong_decoder_class")
-      elif not speech and side == "outputs" and not cls and row["status"] == "match":
+      elif side == "outputs" and not cls and row["status"] == "match":
         row.update(status="unknown", reason="missing_decoder_class")
       elif step is None and row["status"] == "match":
         row.update(status="unknown", reason="missing_step_length")
@@ -7979,12 +7982,8 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   suffix, role, rank, width = contracts[task]
   # BART exposes get_encoder() while T5 uses its standalone encoder wrapper.
   # The parent can share the output width and the generic Model suffix.
-  encoders = {
-    "bart": "BartEncoder",
-    **{k: v + "EncoderModel" for k, v in _T5_FAMILIES.items()},
-  }
-  if component == "text_encoder" and scope.get("model_type") in encoders:
-    expected = encoders[scope["model_type"]]
+  if component == "text_encoder" and scope.get("model_type") in _TEXT_ENCODERS:
+    expected = _TEXT_ENCODERS[scope["model_type"]]
     if cls != expected:
       return "mismatch"
   elif not cls.endswith(suffix):
@@ -8273,6 +8272,33 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
   return rows
 
 
+_TRACE_REQUIREMENTS = {
+  "indexed_cache",
+  "resolved_class",
+  "cache_len",
+  "prefill_state",
+  "decode_history",
+  "cache_input",
+  "cache_output",
+  "cache_storage",
+  "trace_mode",
+  "prefill_input",
+  "prefill_mask",
+  "prefill_output",
+  "decode_input",
+  "decode_mask",
+  "decode_position",
+  "decode_output",
+  "speech_input",
+  "speech_output",
+  "decoder_input",
+  "decoder_output",
+  "encoder_input",
+  "encoder_output",
+  "whisper_cache",
+}
+
+
 def verify_sources(
   raw: bytes,
   doc: dict,
@@ -8319,8 +8345,33 @@ def verify_sources(
       # A fixed state (e.g. RWKV) cannot establish how many tokens preceded this step.
       valid = None if length is None else type(length) is int and length >= 0
       rows.append(_row(doc, "decode_history", path, valid, True, "derived:nonnegative", "boolean"))
+  scope, prefix = _config_scope(cfg, component)
+  family = scope.get("model_type")
+  expected_class = sequence_task = None
+  if component == "text_encoder" and family in _TEXT_ENCODERS:
+    expected_class, sequence_task = _TEXT_ENCODERS[family], "encoder"
+  elif component == "encoder" and family == "whisper":
+    expected_class, sequence_task = "WhisperEncoder", "encoder"
+  elif component == "decoder" and (
+    family in _T5_FAMILIES or family in _TRANSLATION_FAMILIES or family == "whisper"
+  ):
+    expected_class, _ = _decoder_selection(scope)
+    sequence_task = "decoder"
+  if sequence_task:
+    path = f"/components/{index}/resolved_class"
+    row = _row(
+      doc,
+      "resolved_class",
+      path,
+      item.get("resolved_class"),
+      expected_class,
+      f"derived:{family}/{component}",
+      "class",
+    )
+    if not expected_class:
+      row.update(status="unsupported", reason="unresolved_task_class")
+    rows.append(row)
   if component in ("text", "decoder"):
-    scope, prefix = _config_scope(cfg, component)
     if component == "text" and lock is not None:
       selected = _locked_text_class(cfg, scope, prefix, doc, item, task)
       if selected:
@@ -8445,13 +8496,31 @@ def verify_sources(
     "Qwen2AudioForConditionalGeneration"
   ]:
     inventory = qwen_audio_inventory(cfg, doc)
-  elif cfg.get("model_type") == "whisper" and any(
-    c.get("resolved_class") == "WhisperForConditionalGeneration" for c in doc["components"]
+  elif cfg.get("model_type") == "whisper" and (
+    cfg.get("architectures") == ["WhisperForConditionalGeneration"]
+    or any(c["id"] == "decoder" for c in doc["components"])
   ):
     inventory = whisper_inventory(cfg, doc)
+  selected_task = None
+  if task:
+    if sequence_task:
+      states = {r["status"] for r in rows if r["field"] in _TRACE_REQUIREMENTS}
+      if (
+        task != sequence_task
+        or states & {"mismatch", "conflict"}
+        or (pin and (task != pin["name"] or pin["resolved_class"] != expected_class))
+      ):
+        status = "mismatch"
+      else:
+        status = "match" if item["traces"] and states == {"match"} else "unknown"
+    elif task == "decoder":
+      status = "mismatch"
+    else:
+      status = task_status(cfg, item, task, pin=pin)
+    selected_task = {"requested": task, "status": status}
   return {
     "component": component,
-    "task": {"requested": task, "status": task_status(cfg, item, task, pin=pin)} if task else None,
+    "task": selected_task,
     "multimodal": inventory,
     "identity": identity,
     "pinned": lock is not None,
@@ -8494,36 +8563,9 @@ def evaluate(
     if row["status"] in {"mismatch", "conflict"}:
       failures.add("field:" + row["field"])
     if (
-      strict and row.get("source") == "framework:AutoModelForCausalLM" and row["status"] != "match"
-    ):
-      failures.add("field:" + row["field"])
-    if (
       strict
-      and row["field"]
-      in (
-        "indexed_cache",
-        "resolved_class",
-        "cache_len",
-        "prefill_state",
-        "decode_history",
-        "cache_input",
-        "cache_output",
-        "cache_storage",
-        "trace_mode",
-        "prefill_input",
-        "prefill_mask",
-        "prefill_output",
-        "decode_input",
-        "decode_mask",
-        "decode_position",
-        "decode_output",
-        "speech_input",
-        "speech_output",
-        "decoder_input",
-        "decoder_output",
-        "encoder_input",
-        "encoder_output",
-        "whisper_cache",
+      and (
+        row["field"] in _TRACE_REQUIREMENTS or row.get("source") == "framework:AutoModelForCausalLM"
       )
       and row["status"] != "match"
     ):
@@ -8600,7 +8642,7 @@ def coverage(reports: list[dict], planned: set[str]) -> dict:
   }
 
 
-_TASKS = ("encoder", "masked_lm", "embedding", "classifier", "reranker")
+_TASKS = ("encoder", "decoder", "masked_lm", "embedding", "classifier", "reranker")
 
 
 def _verify_files(args: argparse.Namespace) -> dict:

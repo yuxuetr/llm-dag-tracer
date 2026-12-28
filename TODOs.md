@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **2/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **3/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3690,9 +3690,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P426 — Reject invalid archived decode evidence
 
-**Progress** — **0/1 engine tasks complete** (T677). **P0**
+**Progress** — **1/1 engine tasks complete** (T677). **P0**
 
-- [ ] **T677** *(TODO)* T676. Replay old encoder and decoder reports, including single-token prompts. Require mode and cache evidence in strict verification.
+- [x] **T677** *(DONE)* T676. Replay old encoder and decoder reports, including single-token prompts. Require mode and cache evidence in strict verification. — Each build passed 47 tests and correctly classified 20 old reports, closing 12 false passes. [T677](calibration/verification.md#t677-results).
 
 ## P427 — Verify public rotary inputs
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **1/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **2/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3684,9 +3684,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P425 — Require cached decoder execution
 
-**Progress** — **0/1 engine tasks complete** (T676). **P0**
+**Progress** — **1/1 engine tasks complete** (T676). **P0**
 
-- [ ] **T676** *(TODO)* T675. Stop unsupported seq2seq and music decoders before a prompt can be reported as a cached step.
+- [x] **T676** *(DONE)* T675. Stop unsupported seq2seq and music decoders before a prompt can be reported as a cached step. — Both builds passed 15 tests. Eight seq2seq families, MusicGen and EnCodec rejected false decode. [T676](calibration/verification.md#t676-results).
 
 ## P426 — Reject invalid archived decode evidence
 

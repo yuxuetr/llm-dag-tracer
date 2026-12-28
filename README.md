@@ -1071,6 +1071,22 @@ The exported checks cover vocabulary logits and named cache outputs.
 All 38 profiles passed on the two tested builds. The command exits 1
 on a conflict or unknown. No trained checkpoint is loaded or scored.
 
+### Offline multimodal numerical checks
+
+The [Qwen2.5-VL checks](calibration/verification.md#t614-results) start
+at the last vision block of a small seeded model. They verify image and
+video projection, placement in two text rows, three-axis positions,
+cache contents and logits through two decode steps.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/multimodal_numerics.py > multimodal.json
+```
+
+The command exits 1 for a conflict or unknown. Both video timing
+profiles passed on the tested source checkout. Transformers 5.26.0
+failed the longer timing profile when text resumed before the end
+of the video time span. The report retains the observed positions.
+
 ### Offline recurrent numerical checks
 
 Run the [synthetic CPU checks](calibration/verification.md#t608-results)

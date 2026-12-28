@@ -1,0 +1,211 @@
+"""Qwen2.5-VL numerical checks from the last vision block through causal decoding."""
+
+import hashlib
+import json
+from collections import Counter
+from copy import deepcopy
+
+import torch
+import transformers
+from attention_numerics import attend, dense, rotate
+from recurrent_numerics import NumericalConflict, compare, project, rms
+from torch import Tensor
+from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
+
+
+def fixture():
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(614)
+    cfg = Qwen2_5_VLConfig(
+      text_config={
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "vocab_size": 128,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "rope_parameters": {
+          "rope_type": "default",
+          "rope_theta": 10000.0,
+          "mrope_section": [2, 3, 3],
+        },
+      },
+      vision_config={
+        "tokens_per_second": 4,
+        "depth": 1,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_heads": 4,
+        "out_hidden_size": 64,
+        "patch_size": 2,
+        "temporal_patch_size": 1,
+        "spatial_merge_size": 2,
+        "window_size": 8,
+        "fullatt_block_indexes": [],
+      },
+      image_token_id=120,
+      video_token_id=121,
+      vision_start_token_id=122,
+      vision_end_token_id=123,
+    )
+    model = Qwen2_5_VLForConditionalGeneration(cfg).eval().float()
+    image = [120] * 6
+    video = [121] * 4
+    ids = torch.tensor(
+      [
+        [1, 122, *image, 123, 27, 122, *video, 123, 2],
+        [1, 122, *video, 123, 29, 122, *image, 123, 2],
+      ]
+    )
+    inputs = {
+      "input_ids": ids,
+      "pixel_values": torch.randn(48, 12),
+      "image_grid_thw": torch.tensor([[1, 4, 6], [1, 6, 4]]),
+      "pixel_values_videos": torch.randn(32, 12),
+      "video_grid_thw": torch.tensor([[2, 2, 4], [2, 4, 2]]),
+      "mm_token_type_ids": (ids == 120).int() + 2 * (ids == 121).int(),
+      "use_cache": True,
+    }
+  return model, inputs
+
+
+def projected(merger, features, name: str):
+  if features is None or features.last_hidden_state is None or features.pooler_output is None:
+    raise ValueError(f"{name}: missing visual features")
+  hidden = rms(features.last_hidden_state.double(), 1e-6) * merger.ln_q.weight
+  x = project(merger.mlp[0], hidden.reshape(-1, 128))
+  rows = project(merger.mlp[2], 0.5 * x * (1 + torch.erf(x / 2**0.5)))
+  # In the 2x3 image only the first two columns fit in window one.
+  # The 3x2 image and both video grids already follow raster order.
+  if name == "image":
+    rows = rows[[0, 1, 4, 2, 3, 5, 6, 7, 8, 9, 10, 11]]
+  return rows
+
+
+def coordinates(seconds: tuple[float, float]):
+  """Enumerate merged cells and advance text beyond the largest T/H/W coordinate."""
+  image_a = [(0, y, x) for y in range(2) for x in range(3)]
+  image_b = [(0, y, x) for y in range(3) for x in range(2)]
+  video_a = [(int(4 * seconds[0] * t), 0, x) for t in range(2) for x in range(2)]
+  video_b = [(int(4 * seconds[1] * t), y, 0) for t in range(2) for y in range(2)]
+  positions = []
+  for first, second in ((image_a, video_a), (video_b, image_b)):
+    row = [(0, 0, 0), (1, 1, 1)]
+    for grid, text_length in ((first, 3), (second, 4)):
+      start = row[-1][0] + 1
+      row.extend((start + t, start + y, start + x) for t, y, x in grid)
+      after = start + max(max(cell) for cell in grid) + 1
+      row.extend((i, i, i) for i in range(after, after + text_length))
+    positions.append(row)
+  return torch.tensor(positions).permute(2, 0, 1)
+
+
+def language(weights, hidden: Tensor, pos: Tensor):
+  model = weights.model.language_model
+  layer = model.layers[0]
+  attn = layer.self_attn
+  eps = model.config.rms_norm_eps
+  x = rms(hidden, eps) * layer.input_layernorm.weight
+
+  def qk(linear):
+    heads = project(linear, x).unflatten(-1, (-1, 16)).transpose(1, 2)
+    # Frequencies 0–1 use time, 2–4 height and 5–7 width in both halves.
+    parts = [rotate(heads, axis, 10000.0).split([2, 3, 3] * 2, -1) for axis in pos]
+    return torch.cat([parts[i % 3][i] for i in range(6)], -1)
+
+  q, k = qk(attn.q_proj), qk(attn.k_proj)
+  v = project(attn.v_proj, x).reshape_as(k.transpose(1, 2)).transpose(1, 2)
+  index = torch.arange(hidden.size(1))
+  y, _ = attend(q, k, v, index[:, None] >= index)
+  hidden = hidden + project(attn.o_proj, y)
+  hidden = hidden + dense(layer.mlp, rms(hidden, eps) * layer.post_attention_layernorm.weight)
+  logits = project(weights.lm_head, rms(hidden, eps) * model.norm.weight)
+  return k, v, logits
+
+
+@torch.no_grad()
+def measure(seconds: tuple[float, float]):
+  errors = {}
+  conflicts = []
+  row = {"seconds_per_grid": seconds, "max_absolute_errors": errors, "conflicts": conflicts}
+
+  def check(name, actual, target):
+    dtype = torch.long if target.dtype == torch.long else torch.float32
+    try:
+      errors[name] = compare(name, actual, target, dtype)
+    except NumericalConflict:
+      if not isinstance(actual, Tensor) or actual.shape != target.shape or actual.dtype != dtype:
+        raise
+      conflicts.append(name)
+      errors[name] = (actual.double() - target).abs().max().item()
+
+  try:
+    model, inputs = fixture()
+    raw = model.config.to_json_string(use_diff=False)
+    row["config_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
+    weights = deepcopy(model).double()
+    ids = torch.cat([inputs["input_ids"], torch.tensor([[22, 45], [33, 47]])], dim=1)
+    hidden = weights.model.language_model.embed_tokens.weight[ids]
+    pos = coordinates(seconds)
+    seen = {}
+
+    def capture(module, args, kwargs):
+      for field in ("inputs_embeds", "position_ids"):
+        if kwargs.get(field) is None:
+          raise ValueError(f"missing decoder {field}")
+        seen[field] = kwargs[field].clone()
+
+    cache = None
+    with model.model.language_model.register_forward_pre_hook(capture, with_kwargs=True):
+      for step in range(3):
+        end = 17 + step
+        stage = f"decode.{step}" if step else "prefill"
+        seen.clear()
+        if step:
+          out = model(input_ids=ids[:, end - 1 : end], cache=cache, use_cache=True)
+        else:
+          out = model(**inputs, second_per_grid_ts=torch.tensor(seconds))
+          for name, token, features in (
+            ("image", 120, out.image_outputs),
+            ("video", 121, out.video_outputs),
+          ):
+            rows = projected(weights.model.visual.merger, features, name)
+            check(name, torch.stack(features.pooler_output), rows.reshape(2, -1, 64))
+            hidden[ids == token] = rows
+          check("prefill.embeddings", seen.get("inputs_embeds"), hidden[:, :17])
+        start = end - 1 if step else 0
+        cache = out.cache
+        if cache is None or not cache.layers:
+          raise ValueError(f"{stage}: missing cache")
+        check(f"{stage}.positions", seen.get("position_ids"), pos[:, :, start:end])
+        if step == 1:
+          row["next_positions"] = seen["position_ids"][0, :, 0].tolist()
+          row["expected_next_positions"] = pos[0, :, 17].tolist()
+        key, value, logits = language(weights, hidden[:, :end], pos[:, :, :end])
+        check(f"{stage}.key", cache.layers[0].keys, key)
+        check(f"{stage}.value", cache.layers[0].values, value)
+        check(f"{stage}.logits", out.logits, logits[:, start:])
+  except NumericalConflict as exc:
+    row.update(status="conflict", reason=str(exc))
+  except (ValueError, RuntimeError) as exc:
+    row.update(status="conflict" if conflicts else "unknown", reason=str(exc))
+  else:
+    row["status"] = "conflict" if conflicts else "verified"
+  return row
+
+
+if __name__ == "__main__":
+  profiles = [measure((0.25, 0.25)), measure((0.5, 1.25))]
+  counts = Counter(p["status"] for p in profiles)
+  report = {
+    "scope": "synthetic_cpu_from_vision_block",
+    "seed": 614,
+    "torch": torch.__version__,
+    "transformers": transformers.__version__,
+    "profiles": profiles,
+    "counts": counts,
+  }
+  print(json.dumps(report, sort_keys=True, allow_nan=False, indent=2))
+  raise SystemExit(int(counts["verified"] != len(profiles)))

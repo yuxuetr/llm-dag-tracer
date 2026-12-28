@@ -1,0 +1,130 @@
+"""Synthetic controls at the Qwen2.5-VL vision to language boundary."""
+
+import pytest
+import transformers
+
+
+def test_mixed_media_numerics():
+  from multimodal_numerics import measure
+
+  result = measure((0.25, 0.25))
+  assert result["status"] == "verified"
+  assert result["next_positions"] == [12, 12]
+  assert len(result["max_absolute_errors"]) == 15
+  assert max(result["max_absolute_errors"].values()) < 1e-5
+
+
+def test_video_timing_effect():
+  from multimodal_numerics import measure
+
+  result = measure((0.5, 1.25))
+  assert result["expected_next_positions"] == [13, 16]
+  if transformers.__version__ == "5.26.0":
+    assert result["status"] == "conflict"
+    assert result["next_positions"] == [12, 12]
+    for stage in ("prefill", "decode.1", "decode.2"):
+      for name in ("positions", "key", "logits"):
+        assert f"{stage}.{name}" in result["conflicts"]
+      assert f"{stage}.value" not in result["conflicts"]
+    assert result["max_absolute_errors"]["decode.1.logits"] > 1e-5
+  else:
+    assert result["status"] == "verified"
+    assert result["next_positions"] == [13, 16]
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("project", "image"),
+    ("frames", "video"),
+    ("scatter", "prefill.embeddings"),
+    ("rotary", "prefill.key"),
+    ("decode", "decode.1.positions"),
+  ],
+)
+def test_media_single_change(monkeypatch, fault, field):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  parent = model.model
+  if fault == "project":
+    parent.visual.merger.mlp[1].register_forward_hook(lambda module, args, y: args[0])
+  elif fault == "frames":
+
+    def swap(module, args, result):
+      if result.size(0) == 8:
+        return result.roll(2, 0)
+
+    parent.visual.merger.register_forward_hook(swap)
+  elif fault == "scatter":
+
+    def change(module, args, kwargs):
+      if kwargs["inputs_embeds"].size(1) > 1:
+        kwargs["inputs_embeds"] = kwargs["inputs_embeds"].flip(0)
+
+    parent.language_model.register_forward_pre_hook(change, with_kwargs=True)
+  elif fault == "rotary":
+    parent.language_model.rotary_emb.register_forward_hook(lambda module, args, y: (y[0], -y[1]))
+  else:
+
+    def shift(module, args, kwargs):
+      if kwargs["inputs_embeds"].size(1) == 1:
+        kwargs["position_ids"] = kwargs["position_ids"] + 1
+
+    parent.language_model.register_forward_pre_hook(shift, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["status"] == "conflict"
+  assert field in result["conflicts"]
+
+
+def test_missing_video_is_unknown(monkeypatch):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+
+  def omit(module, args, result):
+    result.video_outputs = None
+
+  model.register_forward_hook(omit)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["status"] == "unknown"
+  assert "video" in result["reason"]
+
+
+def test_missing_positions_are_unknown(monkeypatch):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+
+  def clear(module, args, kwargs):
+    kwargs["position_ids"] = None
+
+  model.model.language_model.register_forward_pre_hook(clear, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["status"] == "unknown"
+  assert "position" in result["reason"]
+
+
+def test_only_correcting_video_positions_restores_numerics(monkeypatch):
+  """Diagnostic replay only. The report always measures unmodified Transformers."""
+  import multimodal_numerics as m
+
+  seconds = (0.5, 1.25)
+  model, inputs = m.fixture()
+  expected = m.coordinates(seconds)
+
+  def supply_positions(module, args, kwargs):
+    cache = kwargs.get("cache")
+    start = 0 if cache is None else cache.get_seq_length()
+    length = kwargs["inputs_embeds"].size(1)
+    kwargs["position_ids"] = expected[:, :, start : start + length]
+
+  model.model.language_model.register_forward_pre_hook(supply_positions, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure(seconds)
+  assert result["status"] == "verified"
+  assert result["next_positions"] == [13, 16]
+  assert max(result["max_absolute_errors"].values()) < 1e-5

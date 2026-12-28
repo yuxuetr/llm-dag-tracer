@@ -17159,3 +17159,54 @@ unchanged and record position conflicts separately from their numerical
 effects. Include equal-shape mutations and unavailable evidence on both
 builds. This covers a tiny projector and language decoder, excluding
 the vision encoder before the merger and any trained checkpoint.
+
+### T614 results
+
+Use the [T613 environments](#t613-results). Run each command from
+the repository root and write separate reports for the two installations.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+python tests/check_warnings.py -q -rs tests/test_multimodal_numerics.py \
+  tests/test_verify.py tests/test_upstream.py tests/test_semantics.py \
+  -k 'multimodal_numerics or qwen_vl or qwen2_5_vl or qwen2_5_omni or qwen2-5-vl or qwen2-5-omni'
+python tests/multimodal_numerics.py > multimodal.json
+```
+
+Each FP32 profile has 15 comparisons. Both rows have six image
+and four video tokens. Row one starts with an image, row two with
+video. The first image spans two windows in a 2 × 3 merged grid.
+The independent calculation starts with the official vision block's
+output. It computes the normalized merger, both affine maps and GELU
+in FP64 and restores patch order. It checks the two modalities and
+the language input, then reconstructs one decoder layer through the
+vocabulary head. The rotary frequency pairs use two temporal, three
+height and three width channels in each half. All logits, positions
+and KV entries are checked during prefill and both single-token steps.
+
+At four positions per second and 0.25 seconds per grid for both
+videos, both builds continued at [12, 12]. The largest error was
+below 2.475e-7. At 0.5 and 1.25 seconds, the source checkout continued
+at [13, 16] and passed with the same error bound. Transformers 5.26.0
+advanced by the largest spatial extent. It continued at [12, 12].
+The JSON reports one conflict out of two profiles on the lock
+(exit 1) and two passes on the checkout (exit 0).
+
+| Lock, longer intervals | Position error | Largest key error | Largest logit error |
+| --- | ---: | ---: | ---: |
+| Prefill | 4 | 0.675602 | 0.00307913 |
+| First decode | 4 | 0.675602 | 0.00112357 |
+| Second decode | 4 | 0.675602 | 0.00090349 |
+
+The projected features, language inputs and value cache agreed in
+the conflicting profile. A separate diagnostic supplied only the
+independently enumerated positions at the language model boundary.
+All comparisons then passed on both builds. The report never applies
+that intervention. This quantifies the [T504](#t504-results) issue
+on a seeded fixture. It provides no trained model quality estimate.
+
+Both environments passed 87 selected tests including ten new controls.
+They cover bypassed GELU, video row shifts, crossed language inputs,
+reversed sine, shifted decode positions, and missing features or
+positions. Ruff passed across 88 files and Pyright passed for
+`src tests` on both builds. No release counts or public fields changed.

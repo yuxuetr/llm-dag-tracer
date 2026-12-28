@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **4/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **5/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3702,9 +3702,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P428 — Extend cached translation decoders
 
-**Progress** — **0/1 engine tasks complete** (T679). **P1**
+**Progress** — **1/1 engine tasks complete** (T679). **P1**
 
-- [ ] **T679** *(TODO)* T678. Check M2M100, Marian and Pegasus-X against full CPU prefixes, folded meta graphs and strict cache evidence. Enable only verified paths.
+- [x] **T679** *(DONE)* T678. Check M2M100, Marian and Pegasus-X against full CPU prefixes, folded meta graphs and strict cache evidence. Enable only verified paths. — Each build passed 95 tests, 18 translation CPU exports, 12 built-in reports and all 20 archive controls. [T679](calibration/verification.md#t679-results).
 
 ## P429 — Verify T5 self attention
 

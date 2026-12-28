@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **11/24 tasks complete** (T703–T726).
-Continue with [visual and audio injection](#p463--trace-visual-and-audio-injection).
+[P452–P475](#p452p475-design-and-acceptance) — **12/24 tasks complete** (T703–T726).
+Continue with [remaining opaque operators](#p464--investigate-remaining-opaque-operators).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -3984,9 +3984,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P463 — Trace visual and audio injection
 
-**Progress** — **0/1 engine tasks complete** (T714). **P1**
+**Progress** — **1/1 engine tasks complete** (T714). **P1**
 
-- [ ] **T714** *(TODO)* T713. Follow a visual and an audio path from encoder through projection and token placement to language outputs and cached continuation. Check padded examples and live swaps or dropped tokens against small independent CPU controls.
+- [x] **T714** *(DONE)* T713. Follow a visual and an audio path from encoder through projection and token placement to language outputs and cached continuation. Check padded examples and live swaps or dropped tokens against small independent CPU controls. — Both builds verified 14 audio measurements and localized four visual and audio token faults. [T714](calibration/verification.md#t714-results).
 
 ## P464 — Investigate remaining opaque operators
 

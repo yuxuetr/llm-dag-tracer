@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P392–P395](#p392--verify-retained-mla-cache) — **3/4 tasks complete** (T643–T646).
+[P392–P395](#p392--verify-retained-mla-cache) — **4/4 tasks complete** (T643–T646).
 See the [design and acceptance checks](calibration/verification.md#p392p395-decoder-cache-handoffs).
 
 [P387–P391](#p387--verify-rwkv-row-isolation) — **5/5 tasks complete** (T638–T642).
@@ -3489,9 +3489,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P395 — Reconcile cache verification
 
-**Progress** — **0/1 engine tasks complete** (T646). **P1**
+**Progress** — **1/1 engine tasks complete** (T646). **P1**
 
-- [ ] **T646** *(TODO)* T645. Recheck numerical baselines and candidate copies separately, replay affected pinned releases and run the regression gates in both framework environments.
+- [x] **T646** *(DONE)* T645. Recheck numerical baselines and candidate copies separately, replay affected pinned releases and run the regression gates in both framework environments. — Native 135/141 and 137/141, isolated copies 141/141. Each build retained 69/75 public passes and passed 1,851 targeted Python and 93 Rust tests. [T646](calibration/verification.md#t646-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

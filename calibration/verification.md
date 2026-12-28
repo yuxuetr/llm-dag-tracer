@@ -19363,3 +19363,16 @@ two-layer models accepted eight and rejected nine, both as full prompts
 and as one new token after seven or eight. Both folding modes now agree
 before export. The decoder check uses neither the audio frame count nor
 the BART memory length as the decode offset.
+
+### T668 results
+
+Both builds passed 54 tests with `tests/test_verify.py -k 'bart or
+t5 or whisper or speech'`. The six new cases failed before the change.
+Repeat T666 for both BART classes, modes and folding choices. All eight
+reports per build passed Rust validation and Python strict checks.
+For each of the four decode reports, independently add one byte to
+fixed_state_bytes and one position to present_key_0. The eight edited
+documents per build still passed structural validation and failed strict
+source comparison on cache_storage or decoder_output, respectively.
+Memory length seven and self history nine are independent here.
+The per-sequence fixed reference is 2 × 768 × 6 × 7 × 4 bytes.

@@ -1907,6 +1907,107 @@ def test_whisper_decoder_requires_memory_tokens_and_logits(whisper_decoder_repor
     assert check()["speech_input"]["status"] == "mismatch"
 
 
+@pytest.mark.parametrize("cls", ["BartModel", "BartForConditionalGeneration"])
+@pytest.mark.parametrize("mode,folded", [("prefill", False), ("decode", True), ("decode", False)])
+def test_bart_decoder_evidence(cls, mode, folded):
+  cfg = {
+    "model_type": "bart",
+    "architectures": [cls],
+    "d_model": 64,
+    "decoder_attention_heads": 4,
+    "decoder_layers": 3,
+    "vocab_size": 128,
+    "max_position_embeddings": 8,
+  }
+  decode = mode == "decode"
+  n = 1 if decode else 5
+  base = cls == "BartModel"
+  trace = {
+    "mode": mode,
+    "batch_size": 2,
+    "seq_len": n,
+    "folded": folded,
+    "dtype": "float16",
+    "inputs": [
+      {"name": "decoder_input_ids", "shape": [2, n], "dtype": "int64"},
+      {"name": "encoder_hidden_states", "shape": [2, 5, 64], "dtype": "float16"},
+    ],
+    "outputs": [
+      {
+        "name": "last_hidden_state" if base else "logits",
+        "shape": [2, n, 64 if base else 128],
+        "dtype": "float16",
+      }
+    ],
+  }
+  doc = speech_report("decoder", trace)
+  item = doc["components"][0]
+  layers = [
+    {
+      "index": i,
+      "stack": "layers",
+      "type": "full_attention",
+      "representative": 0 if folded else None,
+    }
+    for i in range(3)
+  ]
+  item.update(architecture={"hidden_size": 64}, resolved_class=cls, layers=layers)
+  if decode:
+    cache = {
+      "cache_kind": "standard_kv",
+      "per_layer_elems_per_token": [128] * 3,
+      "total_elems_per_token": 384,
+      "total_bytes_per_token": 768,
+      "fixed_state_bytes": 3840,
+    }
+    trace.update(cache=cache, cache_len=7)
+    for i in range(1 if folded else 3):
+      for kind in ("key", "value", "cross_key", "cross_value"):
+        trace["inputs"].append(
+          {
+            "name": f"past_{kind}_{i}",
+            "shape": [2, 4, 5 if "cross" in kind else 7, 16],
+            "dtype": "float16",
+          }
+        )
+        if "cross" not in kind:
+          trace["outputs"].append(
+            {"name": f"present_{kind}_{i}", "shape": [2, 4, 8, 16], "dtype": "float16"}
+          )
+
+  def check():
+    return fields((cfg, doc), "decoder")
+
+  def fault(obj, key, value, field, status="mismatch"):
+    saved = obj[key]
+    obj[key] = value
+    rows = check()
+    assert rows[field]["status"] == status
+    assert "field:" + field in strict_speech(rows)
+    obj[key] = saved
+
+  assert strict_speech(check()) == []
+  fault(trace["inputs"][0], "dtype", "float16", "decoder_input")
+  fault(trace["inputs"][1], "shape", [2, 6, 64], "decoder_input")
+  fault(trace["outputs"][0], "shape", [2, n, 65], "decoder_output")
+  fault(trace["outputs"][0], "name", "logits" if base else "last_hidden_state", "decoder_output")
+  fault(item, "resolved_class", None, "decoder_output", "unknown")
+  fault(cfg, "max_position_embeddings", 4, "decoder_input")
+  if decode:
+    cache = trace["cache"]
+    fault(cache, "fixed_state_bytes", 3841, "cache_storage")
+    fault(cache, "total_bytes_per_token", 767, "cache_storage")
+    fault(cache, "per_layer_elems_per_token", [127, 129, 128], "cache_storage")
+    fault(layers[-1], "index", 0, "cache_storage")
+    fault(trace, "cache", None, "cache_storage", "unknown")
+    fault(trace["inputs"][1], "shape", [2, -1, 64], "cache_storage", "unknown")
+    fault(trace["inputs"][-1], "shape", [2, 4, 7, 16], "decoder_input")
+    fault(trace["outputs"][1], "shape", [2, 4, 9, 16], "decoder_output")
+    fault(trace, "outputs", trace["outputs"][:-1], "decoder_output", "unknown")
+    fault(trace, "seq_len", 2, "decoder_input")
+  assert strict_speech(check()) == []
+
+
 def test_whisper_decoder_memory_requires_its_own_source_extent(whisper_decoder_report):
   cfg, doc, _ = whisper_decoder_report
   del cfg["max_source_positions"]

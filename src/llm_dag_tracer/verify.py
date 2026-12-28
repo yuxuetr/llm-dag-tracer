@@ -578,15 +578,19 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   ):
     rows.extend(_mel_rows(doc, scope, prefix, item, path))
   if (
-    component == "decoder"
-    and family == "whisper"
-    and (
-      scope.get("architectures", []) == ["WhisperForConditionalGeneration"]
-      or item.get("resolved_class") == "WhisperForConditionalGeneration"
-      or any(t.get("mode") == "decode" for t in item.get("traces", []))
+    (
+      component == "decoder"
+      and family == "whisper"
+      and (
+        scope.get("architectures", []) == ["WhisperForConditionalGeneration"]
+        or item.get("resolved_class") == "WhisperForConditionalGeneration"
+        or any(t.get("mode") == "decode" for t in item.get("traces", []))
+      )
     )
+    or component == "decoder"
+    and family == "bart"
   ):
-    rows.extend(_whisper_decoder_rows(doc, scope, item, path))
+    rows.extend(_seq2seq_decoder_rows(doc, scope, item, path))
   return rows
 
 
@@ -2425,10 +2429,11 @@ def _ordered_ports(
   return dict(row, status="match", reason="exact")
 
 
-def _whisper_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str) -> dict:
+def _seq2seq_cache_row(
+  doc: dict, cfg: dict, item: dict, trace: dict, path: str, positions: int | None
+) -> dict:
   """Count self K/V per new token and cross K/V once per sequence over the full depth."""
   depth, width = cfg.get("decoder_layers"), cfg.get("d_model")
-  positions = cfg.get("max_source_positions")
   size = _CACHE_BYTES.get(trace.get("dtype", ""))
   growth = 2 * width * depth if width and depth else None
   layers = item.get("layers") or []
@@ -2441,8 +2446,11 @@ def _whisper_cache_row(doc: dict, cfg: dict, item: dict, trace: dict, path: str)
     "fixed_state_bytes": growth * positions * size if growth and positions and size else None,
   }
   cache = trace.get("cache")
-  source = "derived:2*d_model*decoder_layers, max_source_positions, dtype"
-  row = _row(doc, "whisper_cache", path + "/cache", cache, expected, source, "cache")
+  speech = cfg["model_type"] == "whisper"
+  extent = "max_source_positions" if speech else "encoder_hidden_states.shape[1]"
+  source = f"derived:2*d_model*decoder_layers, {extent}, dtype"
+  field = "whisper_cache" if speech else "cache_storage"
+  row = _row(doc, field, path + "/cache", cache, expected, source, "cache")
   if cache is None or row["status"] not in ("match", "mismatch"):
     return row
   missing = not layers or folded is None or depth is None
@@ -2489,11 +2497,18 @@ def _cache_measurements(row: dict, missing: bool = False) -> dict:
   return dict(row, status="match", reason="exact")
 
 
-def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[dict]:
-  """The decoder prompt and the fixed encoder memory have different time axes."""
-  positions, width = cfg.get("max_source_positions"), cfg.get("d_model")
+def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[dict]:
+  """Check the decoder step, growing self cache and fixed encoder memory separately."""
+  speech = cfg["model_type"] == "whisper"
+  width = cfg.get("d_model")
+  positions = cfg.get("max_source_positions") if speech else None
+  limit = cfg.get("max_target_positions" if speech else "max_position_embeddings")
   if positions is not None and (type(positions) is not int or positions <= 0):
     raise ValueError("invalid dimension max_source_positions")
+  cls = item.get("resolved_class")
+  declared = (cfg.get("architectures") or [None])[0]
+  base = (cls or declared) == "BartModel"
+  role, channels = ("last_hidden_state", width) if base else ("logits", cfg.get("vocab_size"))
   rows = []
   for i, trace in enumerate(item.get("traces", [])):
     location = f"{path}/traces/{i}"
@@ -2501,20 +2516,30 @@ def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
     decode = trace.get("mode") == "decode"
     step = trace.get("seq_len")
     tokens = 1 if decode else step
+    past = trace.get("cache_len") if decode else 0
+    if not speech:
+      # The prompt wrapper uses equal lengths. In decode the memory has
+      # its own observed length, shared with all cross K/V and fixed bytes.
+      positions = step
+      if decode:
+        memory = next(
+          (t for t in trace.get("inputs") or [] if t.get("name") == "encoder_hidden_states"), {}
+        )
+        shape = memory.get("shape") or []
+        positions = shape[1] if len(shape) == 3 and type(shape[1]) is int and shape[1] > 0 else None
     inputs = [
       ("decoder_input_ids", "int64", [batch, tokens]),
       ("encoder_hidden_states", dtype, [batch, positions, width]),
     ]
-    outputs = [("logits", dtype, [batch, tokens, cfg.get("vocab_size")])]
+    outputs = [(role, dtype, [batch, tokens, channels])]
     if decode:
-      rows.append(_whisper_cache_row(doc, cfg, item, trace, location))
+      rows.append(_seq2seq_cache_row(doc, cfg, item, trace, location, positions))
       heads = cfg.get("decoder_attention_heads")
       if width and heads and width % heads:
         raise ValueError("decoder_attention_heads must divide d_model")
       head = width // heads if width and heads else None
-      past = trace.get("cache_len")
       present = past + 1 if past is not None else None
-      # A folded Whisper decoder traces one homogeneous layer. Only self K/V grow.
+      # A folded homogeneous decoder traces one layer. Only self K/V grow.
       count = 1 if trace.get("folded") else len(item.get("layers") or [])
       for j in range(count):
         for kind in ("key", "value", "cross_key", "cross_value"):
@@ -2523,14 +2548,36 @@ def _whisper_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
         for kind in ("key", "value"):
           outputs.append((f"present_{kind}_{j}", dtype, [batch, heads, present, head]))
     for side, ports, source in (
-      ("inputs", inputs, "derived:/max_source_positions,/d_model"),
-      ("outputs", outputs, "/vocab_size"),
+      (
+        "inputs",
+        inputs,
+        "derived:/max_source_positions,/d_model" if speech else "derived:memory,/d_model",
+      ),
+      ("outputs", outputs, "/d_model" if base else "/vocab_size"),
     ):
       row = _ordered_ports(
-        doc, "speech_" + side[:-1], f"{location}/{side}", trace.get(side) or [], ports, source
+        doc,
+        ("speech_" if speech else "decoder_") + side[:-1],
+        f"{location}/{side}",
+        trace.get(side) or [],
+        ports,
+        source,
       )
       if decode and step not in (1, None):
         row.update(status="mismatch", reason="not_single_token")
+      elif limit and past is not None and tokens is not None and past + tokens > limit:
+        row.update(status="mismatch", reason="position_limit_exceeded")
+      elif (
+        not speech
+        and side == "outputs"
+        and cls
+        and (
+          cls not in ("BartModel", "BartForConditionalGeneration") or declared and cls != declared
+        )
+      ):
+        row.update(status="mismatch", reason="wrong_decoder_class")
+      elif not speech and side == "outputs" and not cls and row["status"] == "match":
+        row.update(status="unknown", reason="missing_decoder_class")
       elif step is None and row["status"] == "match":
         row.update(status="unknown", reason="missing_step_length")
       rows.append(row)
@@ -8233,6 +8280,8 @@ def evaluate(
         "decode_output",
         "speech_input",
         "speech_output",
+        "decoder_input",
+        "decoder_output",
         "whisper_cache",
       )
       and row["status"] != "match"

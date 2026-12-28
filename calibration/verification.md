@@ -18635,3 +18635,72 @@ window failed at `decode.3.present_kv_latent_0` or
 an unavailable result at `decode.4.present_key_1`. Only the eager
 stages inspect attention probabilities and expert choices. Ruff
 and Pyright passed on changed files.
+
+### T646 results
+
+The [T637 environments](#t637-results) still used Python 3.12.9,
+PyTorch 2.15.0, Diffusers 0.43.0 and Transformers 5.26.0 or
+5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+All replays were offline. No checkpoint tensors were loaded.
+
+**Public configurations.** Repeated both [T636 batches](#t636-results)
+in each native environment. All four batch commands exited 1 with
+the same failures. Aggregate JSON and all 69 passing reports per
+build matched T636 byte for byte. The first group passed 15/19
+with the gated Llama release excluded separately. The expansion
+passed 54/56, giving 69/75 overall. DeepSeek-V4.1-Flash, OpenELM,
+xLSTM, DeepSeek-OCR, Unlimited-SVG and Phi-3.5-MoE retained the
+same failure stages for each build.
+
+For a separate negative control, take the `deepseek_v2`,
+`deepseek_v3`, `deepseek_v32` and `rwkv` pins from the two batches.
+Trace decode with history 13 and `enrich=False`. Use two rows
+for V2, V2-Lite, V3, V3.2 and R1, and one for RWKV-4-169M.
+Round-trip each graph through `GraphIR.model_validate_json`.
+For MLA use `test_semantics.rewire` to give
+`present_kv_latent_0` the producer of `present_kv_latent_1`.
+For RWKV add an extra `arg_2` to the first shift stack. Restore
+the graph, then increment only `outputs[1].shape[0]`. Both edits
+preserved the linked activation count on each graph. Each build
+rejected all 12 edits in both `check_paths` and the corresponding
+geometry check. All six restored graphs passed. The private
+[T638 copies](#t638-results) also passed serialized RWKV decode
+at batches 1, 2 and 3 with 184,320 fixed bytes per sequence.
+
+**Synthetic CPU numerics.** Repeat the [T642 commands and isolated
+copy setup](#t642-results). Each implementation preserved all 137
+earlier observations. Only the four T645 rows were added. All 46
+attention observations agreed across the four runs. The recurrent
+and multimodal implementation digests matched the files in use.
+
+| Primary profiles | Lock | Source | Lock copy | Source copy |
+| --- | ---: | ---: | ---: | ---: |
+| Attention and routing | 46/46 | 46/46 | 46/46 | 46/46 |
+| Recurrent and hybrid | 55/59 | 55/59 | 59/59 | 59/59 |
+| Multimodal | 2/4 | 4/4 | 4/4 | 4/4 |
+| Diffusion | 32/32 | 32/32 | 32/32 | 32/32 |
+| Total | 135/141 | 137/141 | 141/141 | 141/141 |
+
+The native recurrent commands and locked multimodal command
+exited 1. The four batched RWKV cases share a broadcast fault.
+The lock also has two Qwen2.5-VL position conflicts. The other
+commands exited 0. The two private copies each recorded 2,854
+primary error measurements. All separate position and row controls
+passed. The copies are diagnostic and leave both installations
+unchanged.
+
+**Regression checks.** Run the T642 lint, type and Rust commands
+and the following Python selection in each native environment.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/check_warnings.py -q -rs \
+  tests/test_semantics.py tests/test_generative_cohort.py tests/test_verify.py \
+  tests/test_*numerics.py tests/test_warning_guard.py tests/test_upstream.py tests/test_config.py
+```
+
+Four groups passed 545 graph, 509 verification, 358 numerical
+and warning, and 439 upstream and configuration tests per build.
+All 1,851 IDs matched independent collection with no warnings
+or skips. This selection excludes the optional generation suite.
+Each build passed 93 Rust tests including CLI and PyO3, plus
+Clippy and full Pyright. Ruff lint and format checks passed.

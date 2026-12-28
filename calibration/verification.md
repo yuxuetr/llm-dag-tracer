@@ -18761,3 +18761,16 @@ checks, a missing edge returned `unsupported`, and the original
 passed. Add `tests/test_upstream.py` to the T647 command and use
 `-k 'mla or deepseek or indexed'`. Both native builds passed 74
 tests. Ruff and Pyright passed.
+
+### T649 results
+
+Four one-layer Llama controls use four queries per token, with
+4, 2, 2 and 1 KV heads and lengths 4, 2, 4 and 4. The existing
+checks rejected 4 + 2 + 2 + 2 equal-axis edits on both builds.
+A single KV head has no nontrivial equal token axis here, so the
+MQA edits cover the query and output only. Restoring each operand
+recovered the original classification. Substituting the untouched
+graph for each mutation made all four tests fail as expected.
+No production change was needed. Run `tests/test_semantics.py`
+with `-k 'equal_axes or equal_token or kv_head_repetition'`.
+Both builds passed 15 checks. Ruff and Pyright passed.

@@ -3393,3 +3393,37 @@ def test_missing_block_is_not_a_pass(dense):
   ir = dense.model_copy(deep=True)
   find(ir, "1.self_attn.q_proj.weight").inputs[1].weight_id = None
   assert check_paths(ir)["qkv_rope"] == "unsupported"
+
+
+@pytest.mark.parametrize(
+  "kv,length,kind,count", [(4, 4, "mha", 4), (2, 2, "gqa", 2), (2, 4, "gqa", 2), (1, 4, "mqa", 2)]
+)
+def test_equal_axes_across_head_groups(kv, length, kind, count):
+  import torch
+  from attention_mutations import mutations
+  from transformers import AutoModelForCausalLM, LlamaConfig
+
+  from llm_dag_tracer import verify
+
+  cfg = LlamaConfig(
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=kv,
+    intermediate_size=64,
+    num_hidden_layers=1,
+    vocab_size=64,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = extract_graph(cfg, batch_size=2, seq_len=length, enrich=False)
+  assert verify.attention_geometry(model, graph) == kind
+  axes = [(i, g) for fault, i, g in mutations(graph) if fault == "axis"]
+  assert len(axes) == count
+  for site, changed in axes:
+    assert changed.summary == graph.summary
+    assert check_paths(changed)["qkv_rope"] == "mismatch", site
+    with pytest.raises(ValueError, match="qkv_rope"):
+      verify.attention_geometry(model, changed)
+    swap = next(n for n in changed.nodes if n.id == site)
+    swap.attrs["arg_2"] = "2"
+    assert verify.attention_geometry(model, changed) == kind

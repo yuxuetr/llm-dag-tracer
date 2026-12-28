@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P376–P378](#p376--verify-wan-image-conditioning-paths) — **0/3 tasks complete** (T627–T629).
+[P376–P378](#p376--verify-wan-image-conditioning-paths) — **1/3 tasks complete** (T627–T629).
 See the [design and acceptance checks](calibration/verification.md#p376p378-conditioning-paths-and-numerical-controls).
 
 [P372–P375](#p372--locate-rwkv-decode-divergence) — **4/4 tasks complete** (T623–T626).
@@ -3363,9 +3363,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P376 — Verify Wan image conditioning paths
 
-**Progress** — **0/1 engine tasks complete** (T627). **P1**
+**Progress** — **1/1 engine tasks complete** (T627). **P1**
 
-- [ ] **T627** *(TODO)* T626. Check Wan image and text joins, paired positions, separate and shared attention operands and their output in folded and full graphs.
+- [x] **T627** *(DONE)* T626. Check Wan image and text joins, paired positions, separate and shared attention operands and their output in folded and full graphs. — Both builds passed 81 tests and matched both CLI image graphs. [T627](calibration/verification.md#t627-results).
 
 ## P377 — Isolate numerical conflicts
 

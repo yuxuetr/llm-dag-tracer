@@ -2,8 +2,11 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P452–P475](#p452p475-design-and-acceptance) — **0/24 tasks complete** (T703–T726).
+Start with [folding across traces](#p452--verify-folding-across-traces).
+
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
-Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
+See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
@@ -3884,6 +3887,178 @@ vision and parent connections, OpenELM-270M full-model equivalence,
 xLSTM-7b kernels and Phi-3.5-MoE task selection, LongRoPE and logits dtype.
 Report native execution, publisher sources, independent implementations,
 weight headers and numerical controls separately for each release.
+
+## P452–P475 design and acceptance
+
+At `87e28c5`, use the two [T702](calibration/verification.md#t702-results)
+installations and their 15 + 54 successful captures. Run native validation
+before strict source replay with captured identity and both modes. Make
+each edit on a fresh copy, require the targeted diagnostic, restore the
+original and test missing evidence separately. Both builds agreed.
+
+| Edit | Accepted per build | Target |
+| --- | ---: | --- |
+| Toggle prompt folding | 69/69 | T703 |
+| Move the last member to another same-label representative | 8/8 | T704 |
+| Exchange two such members preserving both counts | 4/5 | T705 |
+| Replace prompt logits dtype with float64 | 69/69 | T707 |
+| Raise prompt coverage from partial to complete | 69/69 | T708 |
+| Increment expanded FLOPs or activation bytes, separately | 2/2 each sampled | T709 |
+| Invent 100 sparse PLE parameters | 2/2 sampled | T710 |
+
+The two spot checks used Qwen2.5-7B-Instruct and DeepSeek-V2-Lite.
+Adding a future optional subtotal to those reports also caused two
+false rejections in strict replay. Preserve the 294 T702 edits and 138
+width controls. Use the official full-depth local model for structure.
+Runtime claims require matching original GraphIR or an independent
+execution. Report unavailable evidence explicitly and keep both public
+formats independent. Do not download weights or execute remote code.
+For T719–T724 separate native task support, publisher and third-party
+sources, headers and observed numerics. Credit only the scope tested.
+
+## P452 — Verify folding across traces
+
+**Progress** — **0/1 engine tasks complete** (T703). **P0**
+
+- [ ] **T703** *(TODO)* T702. Check locked causal prefill and decode folding against each other and the shared layer map. Reject all 69 flipped prompt flags per build. Cover missing observations, single modes and full depth.
+
+## P453 — Rebuild representative assignments
+
+**Progress** — **0/1 engine tasks complete** (T704). **P0**
+
+- [ ] **T704** *(TODO)* T703. Reuse the full official meta stack to compare each original layer with its archived representative, independently of cache ports. Reject all eight same-label reassignments and identify the layer.
+
+## P454 — Distinguish layers with identical attention labels
+
+**Progress** — **0/1 engine tasks complete** (T705). **P0**
+
+- [ ] **T705** *(TODO)* T704. Exercise equal-count swaps and repeated non-contiguous schedules. Separate dense and routed FFNs, RoPE and window choices. Reject all five swaps including the four missed at baseline. Keep full-depth and homogeneous controls.
+
+## P455 — Bind archived evidence to original GraphIR
+
+**Progress** — **0/1 engine tasks complete** (T706). **P0**
+
+- [ ] **T706** *(TODO)* T705. Pair a validated prefill and decode graph with the selected causal report by immutable source, model, versions, layer map and execution conditions. Reject duplicate modes, mixed sources and replaced graphs. Expose replay to callers without changing the portable schemas.
+
+## P456 — Check actual input and output precision
+
+**Progress** — **0/1 engine tasks complete** (T707). **P0**
+
+- [ ] **T707** *(TODO)* T706. Use paired graphs to verify ordered port names, shapes and dtypes and trace precision. Preserve legitimate head promotion. Reject all 69 float64 prompt-logit substitutions per build and test decode and state ports.
+
+## P457 — Recompute operator coverage
+
+**Progress** — **0/1 engine tasks complete** (T708). **P0**
+
+- [ ] **T708** *(TODO)* T707. Independently check the graph operations, repeats, static shapes and counter availability. Reject all 69 promotions from partial to complete. Require a positive complete control. Missing or opaque work stays unresolved.
+
+## P458 — Reconcile trace and expanded counters
+
+**Progress** — **0/1 engine tasks complete** (T709). **P0**
+
+- [ ] **T709** *(TODO)* T708. Recompute traced and expanded FLOPs and activation bytes from graph operators and ports. Test single-counter and coordinated changes, folded and full depth, causal prefill and decode. Keep partial MAC-based measurements separate from other arithmetic.
+
+## P459 — Verify sparse tables and optional subtotals
+
+**Progress** — **0/1 engine tasks complete** (T710). **P0**
+
+- [ ] **T710** *(TODO)* T709. Compare sparse PLE counts with actual table ownership. Reject fabricated or inconsistent counts. Preserve v1 optional extensions without using them to offset deficits in the nine required buckets. Check Python and Rust readers.
+
+## P460 — Separate declared and effective configuration
+
+**Progress** — **0/1 engine tasks complete** (T711). **P1**
+
+- [ ] **T711** *(TODO)* T710. Compare raw declarations, official defaults and effective attributes independently on the pinned cohort. Localize mismatched aliases, missing declarations and unsupported fields. Preserve raw-source identity.
+
+## P461 — Bind audio and UMT5 defaults
+
+**Progress** — **0/1 engine tasks complete** (T712). **P1**
+
+- [ ] **T712** *(TODO)* T711. Revisit Qwen2-Audio text width and depth and UMT5 raw versus effective digests. Pair original bytes with the same revision and official normalization. Test wrong bytes and absent raw data without crediting inferred declarations.
+
+## P462 — Expand multimodal parent accounting
+
+**Progress** — **0/1 engine tasks complete** (T713). **P1**
+
+- [ ] **T713** *(TODO)* T712. Reconcile Qwen2.5-VL and Omni parent, towers, projections and shared parameters with full meta objects. Test missing towers, duplicate ownership and omitted heads. Keep partial reports explicit.
+
+## P463 — Trace visual and audio injection
+
+**Progress** — **0/1 engine tasks complete** (T714). **P1**
+
+- [ ] **T714** *(TODO)* T713. Follow a visual and an audio path from encoder through projection and token placement to language outputs and cached continuation. Check padded examples and live swaps or dropped tokens against small independent CPU controls.
+
+## P464 — Investigate remaining opaque operators
+
+**Progress** — **0/1 engine tasks complete** (T715). **P1**
+
+- [ ] **T715** *(TODO)* T714. Recount the 75 T698 opaque sites per build. Rank by measurable contribution and add independently tested counts only where operator semantics and operands are known. Preserve exclusions and version differences.
+
+## P465 — Measure actual expert routing
+
+**Progress** — **0/1 engine tasks complete** (T716). **P1**
+
+- [ ] **T716** *(TODO)* T715. Compare top-k decisions, repeated expert selection, shared branches and per-batch unique work against a small independent reference. Distinguish per-token parameter slots from observed routing and conditional computation.
+
+## P466 — Extend numerical precision coverage
+
+**Progress** — **0/1 engine tasks complete** (T717). **P1**
+
+- [ ] **T717** *(TODO)* T716. Extend T700 beyond T5 to representative causal dense, routed and hybrid paths. Record actual precision and promotions. Freeze per-scope error bounds before independent holdouts and live fault controls.
+
+## P467 — Stress cached generation boundaries
+
+**Progress** — **0/1 engine tasks complete** (T718). **P1**
+
+- [ ] **T718** *(TODO)* T717. Compare multiple decode steps with full prefixes at context and window boundaries, unequal padded batches and row permutations. Verify cache growth, fixed state and position continuity separately.
+
+## P468 — Advance DeepSeek V4.1 Flash verification
+
+**Progress** — **0/1 engine tasks complete** (T719). **P1**
+
+- [ ] **T719** *(TODO)* T718. Use pinned publisher inference equations and independent controls for Engram, compressed history, DSpark and vision handoffs. Record parent and kernel gaps separately.
+
+## P469 — Verify DeepSeek OCR generation paths
+
+**Progress** — **0/1 engine tasks complete** (T720). **P1**
+
+- [ ] **T720** *(TODO)* T719. Check visual encoding, crop markers, projection, token injection and the generation head against the pinned OCR declaration. Distinguish OCR2 and cached continuation.
+
+## P470 — Verify Unlimited SVG generation paths
+
+**Progress** — **0/1 engine tasks complete** (T721). **P1**
+
+- [ ] **T721** *(TODO)* T720. Check the selected SVG class and high-resolution recipe independently of OCR. Verify visual slots, projection, head and continuation with a wrong-task control.
+
+## P471 — Test OpenELM full-model equivalence
+
+**Progress** — **0/1 engine tasks complete** (T722). **P1**
+
+- [ ] **T722** *(TODO)* T721. Extend the nonuniform Apple schedule and unrotated stored-key checks through the full stack, final norm and head. Compare cached suffixes and rotated storage alternatives.
+
+## P472 — Check xLSTM kernel equivalence
+
+**Progress** — **0/1 engine tasks complete** (T723). **P1**
+
+- [ ] **T723** *(TODO)* T722. Compare the publisher-selected kernel with a CPU recurrence on padded multi-step batches when available. Record actual backend and state precision. Keep fallback and unavailable kernel results separate.
+
+## P473 — Check Phi MoE task and long positions
+
+**Progress** — **0/1 engine tasks complete** (T724). **P1**
+
+- [ ] **T724** *(TODO)* T723. Verify the exact declared class, LongRoPE boundaries, SparseMixer and logits cast. Test the built-in class separately and do not silently substitute it for the published task.
+
+## P474 — Recheck native execution conflicts
+
+**Progress** — **0/1 engine tasks complete** (T725). **P1**
+
+- [ ] **T725** *(TODO)* T724. Repeat T701 for RWKV batches two and three and Qwen2.5-VL video positions on unmodified pins and available upstream fixes. Keep isolated patch controls separate.
+
+## P475 — Audit generative verification in both environments
+
+**Progress** — **0/1 engine tasks complete** (T726). **P1**
+
+- [ ] **T726** *(TODO)* T725. Repeat T702, all new corruptions and restorations, numerical matrices and six exact-task probes. Audit 69/75 public coverage, 32 conformance reports, old and future readers, Python and Rust regression and the 19 reviewed warnings. Explain every delta.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

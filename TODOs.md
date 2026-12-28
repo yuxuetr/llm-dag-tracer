@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **7/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **8/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3960,9 +3960,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P459 — Verify sparse tables and optional subtotals
 
-**Progress** — **0/1 engine tasks complete** (T710). **P0**
+**Progress** — **1/1 engine tasks complete** (T710). **P0**
 
-- [ ] **T710** *(TODO)* T709. Compare sparse PLE counts with actual table ownership. Reject fabricated or inconsistent counts. Preserve v1 optional extensions without using them to offset deficits in the nine required buckets. Check Python and Rust readers.
+- [x] **T710** *(DONE)* T709. Compare sparse PLE counts with actual table ownership. Reject fabricated or inconsistent counts. Preserve v1 optional extensions without using them to offset deficits in the nine required buckets. Check Python and Rust readers. — Both builds rejected all 69 invented tables, accepted 69 optional subtotals and matched Qwen4. [T710](calibration/verification.md#t710-results).
 
 ## P460 — Separate declared and effective configuration
 

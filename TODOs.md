@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **4/8 tasks complete** (T659–T666).
+[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **5/8 tasks complete** (T659–T666).
 See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
 
 
@@ -3601,9 +3601,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P412 — Verify Whisper self attention
 
-**Progress** — **0/1 engine tasks complete** (T663). **P1**
+**Progress** — **1/1 engine tasks complete** (T663). **P1**
 
-- [ ] **T663** *(TODO)* T662. Check Q/K/V ownership, head axes, causal mask and the projected residual before cross attention.
+- [x] **T663** *(DONE)* T662. Check Q/K/V ownership, head axes, causal mask and the projected residual before cross attention. — Both builds passed 14 tests, including two live self-attention edits. [T663](calibration/verification.md#t663-results).
 
 ## P413 — Verify Whisper self cache handoffs
 

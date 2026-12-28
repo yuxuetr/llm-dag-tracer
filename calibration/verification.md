@@ -17316,3 +17316,33 @@ tolerance. A missing second attention produced an unknown. Changing
 just the configured temporal size left arithmetic intact but failed
 the new kernel check. Ruff passed across 88 files and Pyright passed
 on `src tests` in both environments.
+
+## P367–P368 PixArt numerical verification
+
+At T617 the pinned [T413](#t413-results) PixArt-Sigma test verifies
+meta shapes and conditioning paths. It cannot observe batch ownership
+numerically. In a seeded two-layer Diffusers 0.43.0 probe on both
+installations, swapping the two captions changed the output by up
+to 0.197503. Swapping the timesteps changed it by 0.389460. Both
+outputs retained shape [2, 8, 8, 12]. CPU replay of the existing
+unrolled wrapper agreed exactly with unmodified eager execution.
+Both could share a fault.
+
+1. **T618** Start with two four-channel latents, five caption tokens
+   per row and timesteps 7 and 31. Reconstruct patch and sinusoidal
+   embeddings, adaptive normalization, self and cross attention, gated
+   feed-forward residuals and the eight output channels in FP64. Check
+   intermediate FP32 outputs from the official model. Include distinct
+   caption masks, an invisible masked change and a missing measurement.
+2. **T619** Exercise the project's static export with inputs different
+   from its examples on 8 × 8 and 8 × 12 latents. Assert explicit input
+   and output contracts and compare to the same independent formula.
+   Include a corrupted replay, fail on conflict or unavailable evidence,
+   and run the Diffusers, numerical and pinned generator regressions.
+
+Use the T617 installations, the existing per-element tolerance and
+synthetic seed 618. Diffusers is an optional dependency shared by both
+environments. Keep masked tests on eager execution because the current
+PixArt export exposes three inputs without a mask. This covers one
+denoiser call per profile, excluding trained weights, schedulers,
+guidance, text encoders and VAE decoding.

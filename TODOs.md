@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P367–P368](#p367--verify-pixart-conditioning) — **0/2 tasks complete** (T618–T619).
+See the [design and acceptance checks](calibration/verification.md#p367p368-pixart-numerical-verification).
+
 [P364–P366](#p364--check-packed-visual-patches) — **3/3 tasks complete** (T615–T617).
 See the [design and acceptance checks](calibration/verification.md#p364p366-visual-encoder-numerical-verification).
 
@@ -3294,6 +3297,18 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T617). **P1**
 
 - [x] **T617** *(DONE)* T616. Exercise two-frame patches, local and per-frame global attention together. Publish the offline profiles and rerun the timing controls. — Both builds passed 238 tests. Two of three profiles verified on the lock and three on source. [T617](calibration/verification.md#t617-results).
+
+## P367 — Verify PixArt conditioning
+
+**Progress** — **0/1 engine tasks complete** (T618). **P1**
+
+- [ ] **T618** *(TODO)* T617. Recompute PixArt patch, time, caption, attention, gated residual and denoising outputs on a two-layer CPU fixture.
+
+## P368 — Replay PixArt exports
+
+**Progress** — **0/1 engine tasks complete** (T619). **P1**
+
+- [ ] **T619** *(TODO)* T618. Check unrolled square and rectangular Diffusers exports against the independent sample. Publish the offline report and run adjacent regressions.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

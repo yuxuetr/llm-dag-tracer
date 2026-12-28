@@ -403,18 +403,24 @@ class _Paths:
 
   def rotary_angles(self, angles: OpNode, rows: int, width: int) -> bool:
     """Require the shared phase to repeat one position-by-frequency product."""
-    length = self.trace.seq_len
     if (
       angles.op != "aten.cat.default"
       or angles.attrs != {"arg_1": "-1"}
       or len(angles.inputs) != 2
       or self.source(angles) is not self.source(angles, 1)
+      or angles.namespace != "model/rotary_emb"
+      or len(angles.outputs) != 1
+      or angles.outputs[0].shape != [rows, self.trace.seq_len, width]
+      or angles.outputs[0].dtype != "float32"
     ):
       return False
-    product = self.source(angles)
+    return self.rotary_product(self.source(angles), rows, width)
+
+  def rotary_product(self, product: OpNode, rows: int, width: int) -> bool:
+    length = self.trace.seq_len
     if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
       return False
-    cast, freq = self.parents(product)
+    cast, freq = self.source(product), self.source(product, 1)
     position = self.unary(cast, "to.dtype", "float32")
     source = self.unary(position, "unsqueeze.default", 2)
     owner = freq
@@ -438,7 +444,6 @@ class _Paths:
       (freq, [width // 2]),
       (cast, [rows, length, 1]),
       (product, [rows, length, width // 2]),
-      (angles, [rows, length, width]),
     ):
       if (
         node.namespace != "model/rotary_emb"
@@ -2684,6 +2689,11 @@ class _Paths:
     )
     if self.unary(raw, "view.default", [batch, 1, length, width]) is not split:
       return False
+    rows = batch if self.trace.mode == "decode" else 1
+    params = self.model.rope_scaling or {}
+    if params.get("rope_type", "default") not in ROTARY_GRIDS:
+      raise KeyError("unsupported MLA rotary grid")
+    _, scale = rotary_factors(params, self.model.max_position_embeddings)
     if self.family == "deepseek_v2":
       phase = complex_phase(q, qsplit, 1)
       if complex_phase(key, raw, 0) is not phase:
@@ -2707,11 +2717,22 @@ class _Paths:
           return False
         seen.add(scaled.id)
         scaled = before_cast(scaled)
+      polar = self.unary(scaled, "mul.Tensor", scale)
+      radius, angle = pair(polar, "polar.default")
+      for node, dtype in ((scaled, "complex64"), (polar, "complex64"), (radius, "float32")):
+        if (
+          node.namespace != "model/rotary_emb"
+          or len(node.outputs) != 1
+          or node.outputs[0].shape != [rows, length, width // 2]
+          or node.outputs[0].dtype != dtype
+        ):
+          return False
       return (
-        scaled.op == "aten.mul.Tensor"
-        and len(scaled.inputs) == 1
-        and self.source(scaled).op == "aten.polar.default"
-        and scaled.namespace == "model/rotary_emb"
+        radius.op == "aten.ones_like.default"
+        and radius.attrs == {"pin_memory": "False"}
+        and len(radius.inputs) == 1
+        and self.source(radius) is angle
+        and self.rotary_product(angle, rows, width)
       )
     if self.family == "deepseek_v3" and q.op == "aten.add.Tensor":
       return self.split_half_rotation(q, qsplit, 1) and self.split_half_rotation(key, raw)

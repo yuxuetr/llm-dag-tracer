@@ -1825,10 +1825,13 @@ def test_mla_uses_normalized_latent_and_rotated_key(family, interleave, mode):
   params=[("deepseek_v2", 8), ("deepseek_v3", None), ("deepseek_v3", 8), ("deepseek_v32", 8)]
 )
 def mla_axes(request):
+  return mla_model(*request.param)
+
+
+def mla_model(family, rank, **options):
   import torch
   from transformers import AutoConfig, AutoModelForCausalLM
 
-  family, rank = request.param
   cfg = AutoConfig.for_model(
     family,
     hidden_size=32,
@@ -1846,6 +1849,7 @@ def mla_axes(request):
     index_head_dim=16,
     index_n_heads=2,
     index_topk=3,
+    **options,
   )
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg)
@@ -1873,6 +1877,44 @@ def reject_mla_attr(model, ir, node, key, value):
   with pytest.raises(ValueError):
     verify.attention_geometry(model, ir)
   node.attrs = saved
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_mla_complex_phase(mode):
+  model = mla_model("deepseek_v2", None)
+  ir, _ = mla_graph(model, mode)
+  path = "mla_latent_rope"
+  original = ir.model_dump_json()
+  (polar,) = [n for n in ir.nodes if n.op == "aten.polar.default"]
+  (scaled,) = [n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == polar.id]
+  reject_mla_attr(model, ir, scaled, "arg_1", "0.0")
+  radius, angle = parent(ir, polar), parent(ir, polar, 1)
+  reject_rewire(ir, path, polar, 0, angle)
+  reject_rewire(ir, path, polar, 1, radius)
+  radius.op = "aten.zeros_like.default"
+  assert check_paths(ir)[path] == "mismatch"
+  radius.op = "aten.ones_like.default"
+  check_mla_grid(model, ir, angle)
+  assert ir.model_dump_json() == original
+
+
+def check_mla_grid(model, ir, product):
+  path = "mla_latent_rope"
+  cast, freq = parent(ir, product), parent(ir, product, 1)
+  reject_mla_attr(model, ir, freq, "arg_2", "float16")
+  reject_mla_attr(model, ir, parent(ir, cast), "arg_1", "1")
+  pos = parent(ir, parent(ir, cast))
+  if ir.trace.mode == "decode":
+    reject_rewire(
+      ir, path, parent(ir, cast), 0, next(n for n in ir.nodes if n.label == "input_ids")
+    )
+  else:
+    reject_mla_attr(model, ir, parent(ir, pos), "arg_1", "1")
+  idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == product.id and e.dst_port == 1)
+  edge = ir.edges.pop(idx)
+  assert check_paths(ir)[path] == "unsupported"
+  ir.edges.insert(idx, edge)
+  assert check_paths(ir)[path] == "match"
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])

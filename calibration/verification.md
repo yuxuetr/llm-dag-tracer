@@ -19113,3 +19113,20 @@ attention had no supported path.
 Keep the GraphIR schema and downstream consumer unchanged. Public
 configuration checks use local snapshots only. Numerical results
 measure synthetic weights and inputs only.
+
+### T659 results
+
+Both new complex-phase tests reproduced a false match before the
+fix. Run `python tests/check_warnings.py -q tests/test_semantics.py
+-k 'mla or rotary'` on each native build. All 55 tests passed per build.
+The polar arguments must be a unit radius built from the angle and
+that same FP32 position-frequency product. A missing frequency edge
+stays unsupported. A zero amplitude or wrong position fails.
+
+For the two T654 V2 pins use the original config hashes, a separate
+full meta model, batch two, H prompt tokens or H−1 cached tokens and
+one decode token, where H is the query head count. Round-trip each
+folded GraphIR through JSON. Zero only the polar multiplier. On each
+build all four graphs changed from match to mismatch and
+`attention_geometry` rejected all four at unchanged activation port
+counts. Restoration recovered identical JSON and MLA geometry.

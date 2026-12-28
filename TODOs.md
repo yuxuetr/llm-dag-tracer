@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **16/24 tasks complete** (T703–T726).
-Continue with [DeepSeek V4.1 Flash](#p468--advance-deepseek-v4.1-flash-verification).
+[P452–P475](#p452p475-design-and-acceptance) — **17/24 tasks complete** (T703–T726).
+Continue with [DeepSeek OCR](#p469--verify-deepseek-ocr-generation-paths).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4014,9 +4014,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P468 — Advance DeepSeek V4.1 Flash verification
 
-**Progress** — **0/1 engine tasks complete** (T719). **P1**
+**Progress** — **1/1 engine tasks complete** (T719). **P1**
 
-- [ ] **T719** *(TODO)* T718. Use pinned publisher inference equations and independent controls for Engram, compressed history, DSpark and vision handoffs. Record parent and kernel gaps separately.
+- [x] **T719** *(DONE)* T718. Use pinned publisher inference equations and independent controls for Engram, compressed history, DSpark and vision handoffs. Record parent and kernel gaps separately. — Both builds rejected 320 missing cache fields and isolated wrong visual or draft handoffs. Parent and kernels remain unverified. [T719](calibration/verification.md#t719-results).
 
 ## P469 — Verify DeepSeek OCR generation paths
 

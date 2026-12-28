@@ -338,6 +338,70 @@ def test_representatives_are_compared_by_original_layer(archive):
   assert "field:representative" in replay(cfg, doc)["failures"]
 
 
+@pytest.mark.parametrize(
+  "family,options",
+  [
+    ("qwen3_moe", {"mlp_only_layers": [0, 2], "num_experts": 4, "num_experts_per_tok": 2}),
+    ("smollm3", {"no_rope_layers": [1, 0, 1, 0]}),
+    ("qwen2", {"sliding_window": 3, "use_sliding_window": True}),
+  ],
+)
+@pytest.mark.parametrize("folded", [True, False])
+def test_alternating_blocks_preserve_order_and_labels(family, options, folded):
+  from transformers import AutoConfig
+
+  from llm_dag_tracer.causal_inventory import full_model
+  from llm_dag_tracer.verify import _representative_row
+
+  labels = ["full_attention"] * 4
+  if family == "qwen2":
+    labels[1::2] = ["sliding_attention"] * 2
+    options = dict(options, layer_types=labels)
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    vocab_size=128,
+    pad_token_id=0,
+    **options,
+  ).to_dict()
+  names = {
+    "qwen3_moe": "Qwen3MoeForCausalLM",
+    "smollm3": "SmolLM3ForCausalLM",
+    "qwen2": "Qwen2ForCausalLM",
+  }
+  cfg["architectures"] = [names[family]]
+  model = full_model(cfg)
+  layers = [{"index": i, "stack": "layers", "type": label} for i, label in enumerate(labels)]
+  if folded:
+    for i, layer in enumerate(layers):
+      layer["representative"] = i % 2
+  doc = {"evidence": {"/layers": {"state": "known", "sources": [{"kind": "graph"}]}}}
+
+  def compare():
+    return _representative_row(
+      model, doc, layers, "/layers", folded, "framework:AutoModelForCausalLM"
+    )
+
+  clean = compare()
+  assert clean["status"] == "match"
+  if folded:
+    layers[2]["representative"], layers[3]["representative"] = 1, 0
+    assert compare()["indices"] == [2, 3]
+    layers[2]["representative"], layers[3]["representative"] = 0, 1
+  layers[-1]["type"] = "conv"
+  mismatch = compare()
+  assert mismatch["status"] == "mismatch" and mismatch["indices"] == [3]
+  assert mismatch["wrong_types"] == {3: labels[-1]}
+  del layers[-1]["type"]
+  assert compare()["status"] == "unknown"
+  layers[-1]["type"] = labels[-1]
+  assert compare() == clean
+
+
 @pytest.mark.parametrize("length", [1, 8])
 def test_prompt_has_no_history_or_state_ports(archive, length):
   cfg, doc = archive

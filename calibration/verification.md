@@ -20449,3 +20449,28 @@ originals and restorations passed. The 69 flag edits, previous 294
 edits and 138 width controls still failed. Each build passed 69 tests
 covering archived reports, storage overrides, original graph bindings
 and late-layer mutations. Ruff and Pyright on changed files passed.
+
+### P454 acceptance
+
+Keep both group sizes constant by exchanging the final members when
+both groups have at least two members. Five T702 reports qualify.
+Require both original indices even on LFM2 where cache order already
+detects an error. Test a four-layer alternating dense/routed stack,
+rotary choices, window selectors and full-depth controls. On a
+prefill-only report also change only the last attention label. A
+matching rank cannot certify the label itself. Use the official block
+selector used in the capture audit.
+
+### T705 results
+
+The six new folded and full-depth controls initially accepted a
+wrong last label with the right owner on both builds. The official
+Qwen3 MoE, SmolLM3 and Qwen2 blocks now distinguish dense versus
+routed FFNs, rotary selection and sliding windows respectively.
+Swaps change both original indices. Changing a label alone identifies
+its index and expected type. Removing it leaves the result unknown.
+Both T703 installations passed 610 archive and verifier tests. The
+T702 command localized all five swaps (R1, V3, V3.2, SmolLM3 and
+LFM2 MoE) and all eight single transfers. All 69 originals and
+restorations passed, along with previous rejection controls and
+Ruff and Pyright checks on changed files.

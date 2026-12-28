@@ -95,6 +95,9 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
     if len(owners) > 1:
       first, second = owners
       check("representative", "representative", changes={owners[second][-1]: first})
+      if min(map(len, owners.values())) > 1:
+        swap = {owners[first][-1]: second, owners[second][-1]: first}
+        check("swap", "representative", changes=swap)
   check("hidden", "hidden_size")
   check("logits", "prefill_output")
   check("restored")
@@ -113,6 +116,8 @@ def replay(binary: Path, first: Path, second: Path, expansion_cache: Path) -> Co
     raise ValueError(f"expected 18 routed reports, got {counts['active']}")
   if counts["representative"] != 8:
     raise ValueError(f"expected eight representative edits, got {counts['representative']}")
+  if counts["swap"] != 5:
+    raise ValueError(f"expected five representative swaps, got {counts['swap']}")
   return counts
 
 

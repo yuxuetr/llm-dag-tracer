@@ -966,6 +966,10 @@ local full model. Blocks with identical named module classes, window
 and rotary settings and parameter layouts share the rank of their first
 occurrence when folded. For full depth the original index is the owner.
 The diagnostic lists the zero-based original indices in disagreement.
+It also checks every attention or recurrent label against the official
+block, including prefill-only reports. On label changes `wrong_types`
+maps each affected index to the expected label. Missing module selectors
+leave the comparison unsupported.
 A header match still describes only the
 stored inventory. Without a lock this full causal check is skipped.
 

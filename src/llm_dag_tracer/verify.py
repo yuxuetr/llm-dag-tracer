@@ -8274,7 +8274,8 @@ def _locked_text_class(
 
 def _representative_row(model, doc, layers, path, folded, source):
   try:
-    _, _, ranks = _decoder_layout(model, model.config.num_hidden_layers)
+    stack, _, ranks = _decoder_layout(model, model.config.num_hidden_layers)
+    labels = [framework_layer_type(block, i) for i, block in enumerate(model.get_submodule(stack))]
   except (AttributeError, TypeError, ValueError) as error:
     row = _row(doc, "representative", path, None, None, source, "indices")
     return dict(row, status="unsupported", reason="unresolved_decoder_stack", detail=str(error))
@@ -8285,10 +8286,14 @@ def _representative_row(model, doc, layers, path, folded, source):
   if not layers or folded is None:
     return dict(row, status="unknown", reason="missing_layer_map")
   indices = []
+  wrong_types = {}
   missing = False
   for i, layer in enumerate(layers):
+    if i < len(labels) and labels[i] is not None and layer.get("type") not in (None, labels[i]):
+      wrong_types[i] = labels[i]
     if (
       i >= len(expected)
+      or i in wrong_types
       or layer.get("stack") != "layers"
       or type(layer.get("index")) is not int
       or layer["index"] != i
@@ -8296,12 +8301,20 @@ def _representative_row(model, doc, layers, path, folded, source):
       or observed[i] != expected[i]
     ):
       indices.append(i)
-    for name in {"stack", "index", key}:
+    for name in {"stack", "index", "type", key}:
       entry = _field_evidence(doc, f"{path}/{i}/{name}", layer.get(name))
-      missing |= entry.get("state") != "known" or not entry.get("sources")
+      missing |= (
+        layer.get(name) is None or entry.get("state") != "known" or not entry.get("sources")
+      )
   indices.extend(range(len(layers), len(expected)))
+  if wrong_types:
+    return dict(
+      row, status="mismatch", reason="wrong_layer_type", indices=indices, wrong_types=wrong_types
+    )
   if indices:
     return dict(row, status="mismatch", reason="wrong_representative", indices=indices)
+  if None in labels:
+    return dict(row, status="unsupported", reason="unresolved_layer_type")
   if missing:
     return dict(row, status="unknown", reason="missing_layer_evidence")
   return row

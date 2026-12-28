@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P396–P403](#p396--verify-mla-query-layout) — **7/8 tasks complete** (T647–T654).
+[P396–P403](#p396--verify-mla-query-layout) — **8/8 tasks complete** (T647–T654).
 See the [design and acceptance checks](calibration/verification.md#p396p403-attention-axes-and-generation-evidence).
 
 [P392–P395](#p392--verify-retained-mla-cache) — **4/4 tasks complete** (T643–T646).
@@ -3540,9 +3540,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P403 — Reconcile generative verification
 
-**Progress** — **0/1 engine tasks complete** (T654). **P1**
+**Progress** — **1/1 engine tasks complete** (T654). **P1**
 
-- [ ] **T654** *(TODO)* T653. Run both environments, full regression gates, pinned public batches and synthetic matrices. Keep native and candidate results separate.
+- [x] **T654** *(DONE)* T653. Run both environments, full regression gates, pinned public batches and synthetic matrices. Keep native and candidate results separate. — Each build passed 3,006 Python and 93 Rust tests. Strict 69/75. Native 135/141 and 137/141, copies 141/141. [T654](calibration/verification.md#t654-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

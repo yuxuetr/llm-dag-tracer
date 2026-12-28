@@ -4246,6 +4246,82 @@ class _Paths:
         return False
     return True
 
+  def _timestep_argument(self, first: OpNode) -> OpNode:
+    """Trace Diffusers' flipped sinusoidal embedding back to its scalar input."""
+    unary = self.unary
+    features = self.source(first)
+    width = first.inputs[1].shape[1]
+    half = width // 2
+    if not half or first.inputs[0].shape[-1] != width:
+      raise ValueError(first.id)
+    if features.op == "aten.to.dtype":
+      features = unary(features, "to.dtype", first.inputs[1].dtype)
+    if width % 2:
+      features = unary(features, "pad.default", [0, 1, 0, 0])
+
+    def halves(node):
+      if node.op != "aten.cat.default" or node.attrs != {"arg_1": "-1"} or len(node.inputs) != 2:
+        raise ValueError(node.id)
+      return self.source(node), self.source(node, 1)
+
+    right, left = halves(features)
+    pair = unary(left, "slice.Tensor", 1, 0, half)
+    if unary(right, "slice.Tensor", 1, half, 2**63 - 1) is not pair:
+      raise ValueError(right.id)
+    sin, cos = halves(pair)
+    phase = unary(sin, "sin.default")
+    if unary(cos, "cos.default") is not phase:
+      raise ValueError(cos.id)
+    time, freq = self.binary(unary(phase, "mul.Tensor", 1), "mul.Tensor")
+    exponent = unary(unary(freq, "unsqueeze.default", 0), "exp.default")
+    bins = unary(unary(exponent, "div.Tensor", half), "mul.Tensor", -math.log(10000))
+    if (
+      bins.op != "aten.arange.start"
+      or bins.inputs
+      or bins.attrs
+      != {
+        "arg_0": "0",
+        "arg_1": str(half),
+        "dtype": "float32",
+        "device": "meta",
+        "pin_memory": "False",
+      }
+    ):
+      raise ValueError(bins.id)
+    return unary(unary(time, "to.dtype", "float32"), "unsqueeze.default", 1)
+
+  def _wan_time(self, graph: GraphIR, active: set[str]) -> bool:
+    time = self.state_slot(graph, "input", "timestep", [self.trace.batch_size], "int64")
+    first = self._condition_linear("condition_embedder.time_embedder.linear_1")
+    last = self._condition_linear("condition_embedder.time_embedder.linear_2")
+    proj = self._condition_linear("condition_embedder.time_proj")
+    embedding = self.unary(self.source(proj), "silu.default")
+    value, like = self.binary(embedding, "type_as.default")
+    if (
+      self._timestep_argument(first) is not time
+      or self.unary(self.source(last), "silu.default") is not first
+      or value is not last
+      or like is not self.slot("input", "encoder_hidden_states")
+    ):
+      return False
+    casts = set()
+    for i in range(self.depth):
+      add = self.by_weight[f"blocks.{i}.scale_shift_table"]
+      if add.id not in active or not self.unit_add(add):
+        return False
+      # FP32 export can reuse a preceding block's cast of the very same vectors.
+      cast = self.source(add, 1)
+      vectors = self.unary(cast, "to.dtype", "float32")
+      if vectors.id not in casts and self.unary(vectors, "unflatten.int", 1, [6, -1]) is not proj:
+        return False
+      casts.add(cast.id)
+    # The final shift and scale use the embedding before the six-way projection.
+    table = self.by_weight["scale_shift_table"]
+    join = self.unique(self.nodes[i] for i in active if self.links.get((i, 0)) is table)
+    return (
+      self.unit_add(join) and self.unary(self.source(join, 1), "unsqueeze.default", 1) is embedding
+    )
+
   def _pixart_modulation(self, graph: GraphIR, active: set[str]) -> bool | None:
     batch = self.trace.batch_size
     inputs = {n.id for n in self.nodes.values() if n.kind == "input"}
@@ -4280,10 +4356,13 @@ class _Paths:
       prefix = f"adaln_single.emb.{name}_embedder."
       first = self.by_weight[prefix + "linear_1.weight"]
       second = self.by_weight[prefix + "linear_2.weight"]
+      origin = self._timestep_argument(first)
+      if name != "timestep":
+        origin = self.unary(origin, "flatten.using_ints")
       if (
         first.op not in linear
         or second.op not in linear
-        or self.ancestors(first, inputs) & inputs != {slot.id}
+        or origin is not slot
         or self.unary(self.source(second), "silu.default") is not first
       ):
         return False
@@ -4533,6 +4612,7 @@ class _Paths:
       or len(fourier.inputs) != 2
       or self.unary(source(fourier, 1), "sin.default") is not phase
       or phase.op != "aten.matmul.default"
+      or phase.attrs
       or len(phase.inputs) != 2
       or source(phase, 1) is not frequencies
       or frequencies.op != "aten.unsqueeze.default"
@@ -4593,14 +4673,7 @@ class _Paths:
         if source(first) is not origin:
           raise ValueError(label)
       else:
-        path = self.ancestors(first, slots)
-        if path & slots != {origin.id}:
-          raise ValueError(label)
-        scale = self.unique(
-          self.nodes[i]
-          for i in path
-          if self.nodes[i].op == "aten.mul.Tensor" and not self.nodes[i].namespace
-        )
+        scale = self._timestep_argument(first)
         cast = self.unary(scale, "mul.Tensor", 1000)
         if self.unary(cast, "to.dtype", self.model.dtype) is not origin:
           raise ValueError(label)
@@ -4758,15 +4831,17 @@ class _Paths:
         return None
       except (ValueError, IndexError):
         return False
-    if self.family == "WanTransformer3DModel" and (
-      "encoder_hidden_states_image" in inputs
-      or any(name.startswith("condition_embedder.image_embedder.") for name in self.by_weight)
-    ):
+    if self.family == "WanTransformer3DModel":
       try:
-        return self._wan_image_attention(graph, context, active)
+        if not self._wan_time(graph, active):
+          return False
+        if "encoder_hidden_states_image" in inputs or any(
+          name.startswith("condition_embedder.image_embedder.") for name in self.by_weight
+        ):
+          return self._wan_image_attention(graph, context, active)
       except KeyError:
         return None
-      except ValueError:
+      except (ValueError, IndexError):
         return False
     if self.family in {"PixArtTransformer2DModel", "StableAudioDiTModel"}:
       try:

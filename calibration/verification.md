@@ -18800,3 +18800,21 @@ the affected input. Absent input cache stays unknown. The four
 per-row position tables use an independently fixed four ticks per
 second. A changed rate or non-integer position tensor fails.
 Both builds passed 53 tests. Ruff and Pyright passed.
+
+### T652 results
+
+Seven cases initially failed. The original paths accepted changed
+time features or skipped Wan activations. Check the flipped pair,
+frequency denominator, phase and scalar origin against the installed
+Diffusers 0.43.0 `get_timestep_embedding`. PixArt includes both size
+inputs and guided FLUX includes a second time path. Stable Audio
+uses learned frequencies and now rejects extra matrix arguments.
+Wan uses six modulation vectors per block and the time embedding
+before projection at the final table. Full FP32 exports can reuse
+an earlier block's verified cast. The additional BF16 paired Wan
+case uses 33 features and detects padding on the wrong side.
+
+Run `tests/test_semantics.py tests/test_diffusers.py` with
+`-k 'conditioning or wan or pixart or flux or audio or caption'`.
+Both builds passed 183 tests with the three previously classified
+audio warnings. Ruff and Pyright passed.

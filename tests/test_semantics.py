@@ -3427,3 +3427,95 @@ def test_equal_axes_across_head_groups(kv, length, kind, count):
     swap = next(n for n in changed.nodes if n.id == site)
     swap.attrs["arg_2"] = "2"
     assert verify.attention_geometry(model, changed) == kind
+
+
+@pytest.mark.parametrize("fixture", ["pixart_graph", "wan_paired"])
+def test_conditioning_phase_operands(request, fixture):
+  check_phase_edits(request.getfixturevalue(fixture))
+
+
+def test_flux_conditioning_phase(flux_graph):
+  check_phase_edits(flux_graph)
+
+
+def test_audio_conditioning_phase(audio_graph):
+  check_phase_edits(audio_graph)
+
+
+def check_phase_edits(original):
+  graph = original.model_copy(deep=True)
+  key = "diffusion_conditioning"
+  assert check_paths(graph)[key] == "match"
+  terms = [
+    n
+    for n in graph.nodes
+    if n.op == "aten.sin.default"
+    and n.namespace.endswith(("time_proj", "timesteps_proj", "additional_condition_proj"))
+  ]
+  assert terms
+  for term in terms:
+    term.op = "aten.cos.default"
+    assert check_paths(graph)[key] == "mismatch"
+    term.op = "aten.sin.default"
+    phase = parent(graph, term)
+    saved = phase.attrs.copy()
+    phase.attrs["arg_1"] = "0"
+    assert check_paths(graph)[key] == "mismatch"
+    phase.attrs = saved
+    if graph.model.model_type != "StableAudioDiTModel":
+      pair = next(n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == term.id)
+      reject_rewire(graph, key, pair, 0, parent(graph, pair, 1))
+      frequency = parent(graph, parent(graph, phase), 1)
+      exponent = parent(graph, parent(graph, frequency))
+      args = exponent.attrs.copy()
+      exponent.attrs["arg_1"] = "1"
+      assert check_paths(graph)[key] == "mismatch"
+      exponent.attrs = args
+    assert check_paths(graph)[key] == "match"
+
+
+def test_wan_time_modulation(wan_paired):
+  graph = wan_paired.model_copy(deep=True)
+  key = "diffusion_conditioning"
+  last = find(graph, "time_embedder.linear_2.weight")
+  proj = find(graph, "condition_embedder.time_proj.weight")
+  for node in (last, proj):
+    reject_rewire(graph, key, node, 0, parent(graph, parent(graph, node)))
+  table = find(graph, "blocks.1.scale_shift_table")
+  vectors = parent(graph, parent(graph, find(graph, "blocks.0.scale_shift_table"), 1))
+  for node, field, wrong in ((vectors, "arg_2", "[-1, 6]"), (table, "alpha", "0")):
+    saved = node.attrs.copy()
+    node.attrs[field] = wrong
+    assert check_paths(graph)[key] == "mismatch"
+    node.attrs = saved
+  graph.inputs[1].dtype = "float32"
+  assert check_paths(graph)[key] == "mismatch"
+  graph.inputs[1].dtype = "int64"
+  assert check_paths(graph)[key] == "match"
+  graph.edges.remove(next(e for e in graph.edges if e.dst_node == last.id))
+  assert check_paths(graph)[key] == "unsupported"
+
+
+def test_wan_odd_time_features():
+  pytest.importorskip("diffusers")
+  from diffusion_numerics import wan_config
+  from test_diffusers import _run_prepared
+
+  from llm_dag_tracer.diffusers_loader import prepare_diffusers_config_dict
+
+  prepared = prepare_diffusers_config_dict(
+    dict(wan_config("paired"), freq_dim=33),
+    cls_name="WanTransformer3DModel",
+    height=32,
+    width=48,
+    num_frames=9,
+    seq_len=512,
+    dtype_override="bfloat16",
+    fold_layers=False,
+  )
+  graph = _run_prepared(prepared, seq_len=512, fold_layers=False)
+  assert check_paths(graph)["diffusion_conditioning"] == "match"
+  pad = parent(graph, parent(graph, find(graph, "time_embedder.linear_1.weight")))
+  assert pad.op == "aten.pad.default"
+  pad.attrs["arg_1"] = "[1, 0, 0, 0]"
+  assert check_paths(graph)["diffusion_conditioning"] == "mismatch"

@@ -420,7 +420,9 @@ def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> di
   return errors
 
 
-def t5_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
+def t5_reference(
+  model, ids: Tensor, memory: Tensor, *, stages: dict[str, Tensor] | None = None
+) -> tuple[Tensor, dict[str, Tensor]]:
   """Full-prefix FP64 T5 decoder. Use only input tensors, configuration and parameter values."""
   import math
 
@@ -429,6 +431,11 @@ def t5_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, 
   bins, limit = cfg.relative_attention_num_buckets, cfg.relative_attention_max_distance
   exact = bins // 2
   length = ids.size(1)
+
+  def observe(name, x):
+    if stages is not None:
+      stages[name] = x
+    return x
 
   # Enumerate distances independently of the exported vectorized kernel.
   def bucket(distance):
@@ -459,13 +466,21 @@ def t5_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, 
     output = scores.softmax(-1) @ v
     return project(layer.o, output.transpose(1, 2).flatten(2))
 
-  x = decoder.embed_tokens.weight[ids]
+  x = observe("decoder.embed_tokens", decoder.embed_tokens.weight[ids])
   for i, block in enumerate(decoder.block):
     self_layer, cross_layer, ffn = block.layer
-    y = norm(self_layer, x)
-    x = x + attention(self_layer.SelfAttention, y, y, i, False)
-    x = x + attention(cross_layer.EncDecAttention, norm(cross_layer, x), memory, i, True)
-    z = norm(ffn, x)
+    prefix = f"decoder.block.{i}.layer"
+    y = observe(f"{prefix}.0.layer_norm", norm(self_layer, x))
+    branch = observe(
+      f"{prefix}.0.SelfAttention.o", attention(self_layer.SelfAttention, y, y, i, False)
+    )
+    x = observe(f"{prefix}.0", x + branch)
+    y = observe(f"{prefix}.1.layer_norm", norm(cross_layer, x))
+    branch = observe(
+      f"{prefix}.1.EncDecAttention.o", attention(cross_layer.EncDecAttention, y, memory, i, True)
+    )
+    x = observe(f"{prefix}.1", x + branch)
+    z = observe(f"{prefix}.2.layer_norm", norm(ffn, x))
     dense = ffn.DenseReluDense
     if cfg.is_gated_act and cfg.dense_act_fn == "gelu_new":
       act = F.gelu(project(dense.wi_0, z), approximate="tanh") * project(dense.wi_1, z)
@@ -473,11 +488,66 @@ def t5_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, 
       act = F.relu(project(dense.wi, z))
     else:
       raise ValueError("Unsupported T5 reference activation")
-    x = x + project(dense.wo, act)
-  x = rms(x, cfg.layer_norm_epsilon) * decoder.final_layer_norm.weight
+    branch = observe(f"{prefix}.2.DenseReluDense.wo", project(dense.wo, act))
+    x = observe(f"{prefix}.2", x + branch)
+  x = observe(
+    "decoder.final_layer_norm", rms(x, cfg.layer_norm_epsilon) * decoder.final_layer_norm.weight
+  )
   if cfg.model_type != "mt5" and cfg.scale_decoder_outputs:
     x = x / math.sqrt(cfg.d_model)
-  return project(model.lm_head, x), states
+  return observe("lm_head", project(model.lm_head, x)), states
+
+
+def mt5_stages(weights, ids, memory, logits, *, model=None, cache=False, program=None, args=()):
+  """Locate raw deviations without using rounded normalized logits to recover raw values."""
+  reference: dict[str, Tensor] = {}
+  t5_reference(weights, ids, memory.double(), stages=reference)
+  actual: dict[str, Tensor] = {}
+  if model is not None:
+    with ExitStack() as hooks:
+      for name in reference:
+
+        def capture(module, inputs, output, key=name):
+          actual[key] = output[0] if isinstance(output, tuple) else output
+
+        hooks.enter_context(model.get_submodule(name).register_forward_hook(capture))
+      model(encoder_outputs=(memory,), decoder_input_ids=ids, use_cache=cache)
+  else:
+    assert program is not None
+
+    class Capture(torch.fx.Interpreter):
+      def run_node(self, n):
+        result = super().run_node(n)
+        stack = n.meta.get("nn_module_stack")
+        if stack and n.op == "call_function":
+          # The last operation owned directly by each selected module is its output.
+          key = next(reversed(stack.values()))[0].removeprefix("m.")
+          if key in reference:
+            actual[key] = result
+        return result
+
+    Capture(program).run(*args)
+  assert actual.keys() == reference.keys() and torch.equal(actual["lm_head"], logits)
+  rows = {}
+  for key, target in reference.items():
+    value = actual[key]
+    target = target[:, -logits.size(1) :]
+    assert value.shape == target.shape and value.dtype == torch.float32
+    delta = (value.double() - target).abs()
+    assert torch.isfinite(delta).all()
+    failures = delta > 2e-6 + 2e-5 * target.abs()
+    rows[key] = {"max": delta.max().item(), "failures": failures.nonzero().tolist()}
+    if key == "lm_head":
+      # Hold the computed hidden state fixed to isolate FP32 head rounding.
+      projected = project(weights.lm_head, actual["decoder.final_layer_norm"].double())
+      unit = weights.config.d_model**0.5
+      normalized = compare(key, logits / unit, target / unit)
+      rows[key].update(
+        normalized_max=normalized,
+        propagated=(projected - target)[failures].tolist(),
+        head_roundoff=(logits.double() - projected)[failures].tolist(),
+      )
+  return rows
 
 
 def seq2seq_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:

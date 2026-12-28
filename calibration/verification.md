@@ -20122,3 +20122,55 @@ All 32 conformance reports per build matched T697 byte for byte.
 Source counters matched. The lock gained one counted site with 2,048
 traced and 49,152 expanded output FLOPs. Ruff passed across src and
 tests, and Pyright passed on the changed files.
+
+## P448 mT5 layer replay
+
+At e966bda, the T684 run still has raw differences on the four-frame
+prompt, its export and the six-token direct decoder. The exported
+prompt and direct prompt differ at distinct vocabulary indices.
+Observe them separately. Record original FP32 tensors before any
+normalization. Compare the embedding, each pre-norm, each projected
+attention or FFN branch, each residual, final norm and head against
+the same full-prefix FP64 calculation. Use module hooks for native
+execution and the actual exported program for cached execution.
+Require observed logits to reproduce the untouched run bit for bit.
+
+Report first roundoff separately from first tolerance failure, and
+recompute the head with FP64 arithmetic on the observed final hidden
+states. Keep both raw and normalized errors, all original gates and
+live K/V swaps. Repeat on two more seeds without tuning tolerances.
+
+### T699 results
+
+Run test_attention_numerics with `-s -k 't5_fp64 or bart_cross'`.
+Both builds agreed. For each seed there are three full native prefixes
+with five memory frames, a native four-frame prompt, its export and
+two cached exports with five frames. All 21 instrumented calls per
+build reproduced the original logits exactly. In each call the first
+nonzero error was at block 0's first RMS normalization. All 420
+pre-head comparisons met the original raw tolerance. The first
+exceedance on each affected run was the unscaled output projection.
+
+| Seed | Raw failures / calls | Max raw error | Max error after division by sqrt(32) |
+| --- | ---: | ---: | ---: |
+| 665 | 3 / 7 | 5.450e-6 | 1.114e-6 |
+| 666 | 2 / 7 | 8.046e-6 | 1.443e-6 |
+| 667 | 1 / 7 | 5.407e-6 | 1.024e-6 |
+
+Each failing call had one affected logit. The signed difference
+splits into the FP64 projection of the observed hidden state minus
+the reference, and the remaining FP32 head rounding. Seed 665 gave
+
+| Run | Sample, token, vocabulary index | Propagated | Head rounding |
+| --- | --- | ---: | ---: |
+| Native prompt | 1, 2, 30 | +2.232e-6 | +1.173e-6 |
+| Export prompt | 0, 1, 42 | +2.203e-6 | −1.550e-7 |
+| Native length 6 | 1, 4, 11 | −4.930e-6 | +1.181e-8 |
+
+The upstream contribution dominates at all three indices. Keep
+[T684](#t684-results)'s raw FP32 and normalized gates, state
+checks and original compare tolerance. All 18 mT5 K/V edits per
+build failed live path and numerical checks and restored exactly.
+These synthetic CPU tests leave the 145-profile matrix separate.
+Both builds passed all 109 tests in test_attention_numerics, Ruff
+across src and tests, and Pyright for the changed files.

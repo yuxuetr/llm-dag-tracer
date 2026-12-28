@@ -809,9 +809,12 @@ def test_bart_cross_attention_cache_replay():
   replay_seq2seq(cfg)
 
 
-@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@pytest.mark.parametrize(
+  "family,seed",
+  [("t5", 665), ("mt5", 665), ("mt5", 666), ("mt5", 667), ("umt5", 665), ("longt5", 665)],
+)
 @torch.no_grad()
-def test_t5_fp64_cache_replay(family):
+def test_t5_fp64_cache_replay(family, seed):
   from transformers import AutoConfig
 
   # A four-token prompt crosses the exact/log boundary and decode reaches the cap.
@@ -828,13 +831,22 @@ def test_t5_fp64_cache_replay(family):
     relative_attention_num_buckets=4,
     relative_attention_max_distance=4,
   )
-  replay_seq2seq(cfg)
+  records = replay_seq2seq(cfg, seed)
+  if family == "mt5":
+    assert len(records) == 7
+    for name, stages in records.items():
+      assert len(stages) == 21
+      assert stages["decoder.embed_tokens"]["max"] == 0
+      assert stages["decoder.block.0.layer.0.layer_norm"]["max"] > 0
+      first = next((s for s in stages if stages[s]["failures"]), None)
+      assert first in (None, "lm_head"), (name, first, stages.get(first))
+      print(seed, name, first, stages["lm_head"])
 
 
-def replay_seq2seq(cfg):
+def replay_seq2seq(cfg, seed=665):
   from copy import deepcopy
 
-  from attention_numerics import seq2seq_reference
+  from attention_numerics import mt5_stages, seq2seq_reference
   from recurrent_numerics import compare
   from transformers import AutoModelForSeq2SeqLM
 
@@ -872,13 +884,14 @@ def replay_seq2seq(cfg):
     return compare(name, actual, expected)
 
   with torch.random.fork_rng(devices=[]):
-    torch.default_generator.manual_seed(665)
+    torch.default_generator.manual_seed(seed)
     model = AutoModelForSeq2SeqLM.from_config(cfg).eval()
     if bart:
       model.final_logits_bias.uniform_(-0.1, 0.1)
     ids = torch.randint(4, 128, (2, 6))
     memory = torch.randn(2, 5, 32)
   weights = deepcopy(model).double()
+  records = {}
   history = {}
   for step in range(3):
     end = 4 + step
@@ -894,6 +907,10 @@ def replay_seq2seq(cfg):
         states[f"{label}value_{i}"] = layer.values
     reference, expected = seq2seq_reference(weights, ids[:, :end], memory.double())
     compare_logits("direct.logits", output.logits, reference)
+    if cfg.model_type == "mt5":
+      records[f"direct.{end}"] = mt5_stages(
+        weights, ids[:, :end], memory, output.logits, model=model, cache=True
+      )
     assert states.keys() == expected.keys()
     if not step:
       history = states
@@ -904,6 +921,8 @@ def replay_seq2seq(cfg):
       reference, _ = seq2seq_reference(weights, ids[:, :end], context.double())
       prompt = model(encoder_outputs=(context,), decoder_input_ids=ids[:, :end], use_cache=False)
       compare_logits("prompt.logits", prompt.logits, reference)
+      if cfg.model_type == "mt5":
+        records["prompt"] = mt5_stages(weights, ids[:, :end], context, prompt.logits, model=model)
     prepared = prepare_meta_model(
       cfg,
       component="decoder",
@@ -934,6 +953,10 @@ def replay_seq2seq(cfg):
     result = replay()
     target = reference[:, start:]
     compare_logits("export.logits", result["logits"], target)
+    if cfg.model_type == "mt5":
+      records[f"export.{end}"] = mt5_stages(
+        weights, ids[:, :end], context, result["logits"], program=ep.module(), args=args
+      )
     for name, value in states.items():
       if step and not name.startswith("cross_"):
         history[name] = result["present_" + name]
@@ -972,6 +995,7 @@ def replay_seq2seq(cfg):
       restored = replay()
       assert all(torch.equal(value, restored[k]) for k, value in result.items())
       assert status(export, prepared, start)[path] == "match"
+  return records
 
 
 @pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])

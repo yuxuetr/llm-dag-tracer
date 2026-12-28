@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **1/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **2/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3924,9 +3924,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P453 — Rebuild representative assignments
 
-**Progress** — **0/1 engine tasks complete** (T704). **P0**
+**Progress** — **1/1 engine tasks complete** (T704). **P0**
 
-- [ ] **T704** *(TODO)* T703. Reuse the full official meta stack to compare each original layer with its archived representative, independently of cache ports. Reject all eight same-label reassignments and identify the layer.
+- [x] **T704** *(DONE)* T703. Reuse the full official meta stack to compare each original layer with its archived representative, independently of cache ports. Reject all eight same-label reassignments and identify the layer. — Both builds localized all eight transfers to the edited original layer. [T704](calibration/verification.md#t704-results).
 
 ## P454 — Distinguish layers with identical attention labels
 

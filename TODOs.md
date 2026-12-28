@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **10/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **11/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3844,9 +3844,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P446 — Reconcile parent and component parameters
 
-**Progress** — **0/1 engine tasks complete** (T697). **P1**
+**Progress** — **1/1 engine tasks complete** (T697). **P1**
 
-- [ ] **T697** *(TODO)* T696. Compare full parent meta inventories with component reports for encoder-decoder and multimodal models. Account for projections, task heads, parent-only weights and sharing across components. Reject double counting and missing projections. Preserve partial status when a component is unavailable.
+- [x] **T697** *(DONE)* T696. Compare full parent meta inventories with component reports for encoder-decoder and multimodal models. Account for projections, task heads, parent-only weights and sharing across components. Reject double counting and missing projections. Preserve partial status when a component is unavailable. — Both builds rejected 24/24 formerly accepted parent edits and retained partial tower status. All 32 conformance files matched. [T697](calibration/verification.md#t697-results).
 
 ## P447 — Measure gaps in operator accounting
 

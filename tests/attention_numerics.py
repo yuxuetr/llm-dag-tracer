@@ -598,6 +598,139 @@ def mt5_stages(weights, ids, memory, logits, *, model=None, cache=False, program
   return rows
 
 
+def precision_error(value: Tensor, target: Tensor) -> dict:
+  assert value.shape == target.shape and target.dtype == torch.float64
+  error = value.double() - target
+  assert torch.isfinite(error).all() and target.norm() > 0
+  return {
+    "device": str(value.device),
+    "dtype": str(value.dtype),
+    "absolute": error.abs().max().item(),
+    "relative": (error.norm() / target.norm()).item(),
+  }
+
+
+def bamba_reference(weights, ids: Tensor, start: int) -> dict[str, Tensor]:
+  from recurrent_numerics import grouped
+
+  states = {}
+  x = weights.model.embed_tokens.weight[ids]
+  eps = weights.config.rms_norm_eps
+  positions = torch.arange(ids.size(1)).expand_as(ids)
+  allowed = torch.ones(ids.size(1), ids.size(1), dtype=torch.bool).tril()
+
+  def heads(linear):
+    return project(linear, normalized).unflatten(-1, (4, 16)).transpose(1, 2)
+
+  def rotary(linear):
+    first, rest = heads(linear).chunk(2, -1)
+    return torch.cat((rotate(first, positions, 10000.0), rest), -1)
+
+  for i, layer in enumerate(weights.model.layers):
+    normalized = rms(x, eps) * layer.input_layernorm.weight
+    if i in (0, 2):
+      y, states[f"conv_{i}"], states[f"recurrent_{i}"] = grouped(layer.mamba, normalized)
+    else:
+      attn = layer.self_attn
+      key = states[f"key_{i}"] = rotary(attn.k_proj)
+      value = states[f"value_{i}"] = heads(attn.v_proj)
+      output, _ = attend(rotary(attn.q_proj), key, value, allowed)
+      y = project(attn.o_proj, output)
+    x = x + y
+    x = x + dense(layer.feed_forward, rms(x, eps) * layer.pre_ff_layernorm.weight)
+  final = rms(x[:, start:], eps) * weights.model.final_layernorm.weight
+  states["logits"] = project(weights.lm_head, final)
+  return states
+
+
+@torch.no_grad()
+def causal_precision(
+  case: str, seed: int, dtype: torch.dtype, *, erase=False, implicit=False
+) -> dict:
+  from recurrent_numerics import native_states, tiny_config
+  from torch.utils._python_dispatch import TorchDispatchMode
+
+  class Observe(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      result = func(*args, **(kwargs or {}))
+      name = func.overloadpacket.__name__
+      if name in {"mm", "bmm", "_softmax", "mean", "rsqrt"}:
+        assert args[0].dtype == result.dtype and result.device.type == "cpu"
+        seen.setdefault(name, set()).add(str(result.dtype))
+      return result
+
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(seed)
+    cfg = tiny_config(case) if case == "bamba" else config(case)
+    if case == "moe":
+      cfg._experts_implementation = "eager"
+    model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval().float()
+    if case == "moe":
+      # Guarantee an unambiguous selection across precision changes.
+      bias = model.model.layers[1].mlp.gate.e_score_correction_bias
+      bias.zero_()
+      bias[[0, 1, 3]] = 2
+    if case == "bamba":
+      for i in (0, 2):
+        mixer = model.model.layers[i].mamba
+        mixer.dt_bias.uniform_(-2, 0)
+        mixer.conv1d.weight.uniform_(-0.5, 0.5)
+    ids = torch.randint(2, 127, (2, 6))
+  weights = deepcopy(model).double()
+  model.to(dtype)
+  mask, pos = layout(case, ids)
+  cache = None
+  rows, operators, positions = {}, {}, []
+
+  def rotary(module, args, kwargs):
+    ids = args[1] if len(args) > 1 else kwargs["position_ids"]
+    positions.append(ids.tolist())
+
+  with ExitStack() as stack:
+    stack.enter_context(model.model.rotary_emb.register_forward_pre_hook(rotary, with_kwargs=True))
+    if erase:
+      first = model.model.layers[0]
+      if case == "bamba":
+        target = first.mamba.in_proj
+      elif case == "moe":
+        target = first.self_attn.kv_a_proj_with_mqa
+      else:
+        target = first.self_attn.k_proj
+      stack.enter_context(
+        target.register_forward_hook(lambda mod, args, out: torch.zeros_like(out))
+      )
+    for end, stage in enumerate(("prefill", "decode.1", "decode.2"), 4):
+      start = end - 1 if cache is not None else 0
+      prefix, tokens = ids[:, :end], ids[:, start:end]
+      terms = {}
+      if case == "bamba":
+        expected = bamba_reference(weights, prefix, start)
+      else:
+        terms = reference(weights, prefix, mask[:, :end], pos[:, :end], start)
+        expected = {**cache_states(terms), "logits": terms["logits"]}
+      seen = {}
+      observed = {}
+      with ExitStack() as hooks, Observe():
+        if case == "moe":
+          observe_mixture(hooks, model.model.layers[1].mlp, tokens, observed)
+        supplied = {} if implicit else {"position_ids": pos[:, start:end].clone()}
+        out = model(input_ids=tokens, cache=cache, use_cache=True, **supplied)
+      if case == "moe":
+        assert torch.equal(observed["dispatch"], terms["expert_ids_1"].flatten(0, 1))
+      operators[stage] = {key: sorted(values) for key, values in seen.items()}
+      cache = out.cache
+      actual = native_states(out)
+      if case == "moe":
+        for i in range(2):
+          actual[f"kv_latent_{i}"] = actual.pop(f"key_{i}")
+          actual[f"k_rope_{i}"] = actual.pop(f"value_{i}")
+      actual["logits"] = out.logits
+      assert actual.keys() == expected.keys()
+      for key, value in actual.items():
+        rows[f"{stage}.{key}"] = precision_error(value, expected[key])
+  return {"errors": rows, "operators": operators, "positions": positions}
+
+
 @torch.no_grad()
 def t5_precision(cfg, seed, dtype, *, wrong_key=False):
   """Compare an eager cache chain to FP64 prefixes built from the original FP32 fixture."""
@@ -659,17 +792,8 @@ def t5_precision(cfg, seed, dtype, *, wrong_key=False):
       assert actual.keys() == expected.keys()
       for name, target in expected.items():
         value = actual[name]
-        assert (
-          value.shape == target.shape and value.dtype == dtype and target.dtype == torch.float64
-        )
-        error = value.double() - target
-        assert torch.isfinite(error).all() and target.norm() > 0
-        rows[f"{stage}.{name}"] = {
-          "device": str(value.device),
-          "dtype": str(value.dtype),
-          "absolute": error.abs().max().item(),
-          "relative": (error.norm() / target.norm()).item(),
-        }
+        assert value.dtype == dtype
+        rows[f"{stage}.{name}"] = precision_error(value, target)
   return rows
 
 

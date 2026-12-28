@@ -20880,3 +20880,76 @@ IDs or weights even with zero outputs, reject duplicate calls and
 report missing dispatch separately. Moving a whole ID/weight pair
 remains valid. All 192 attention tests, Ruff and targeted Pyright
 passed on both builds.
+
+## P466 precision for dense, routed and hybrid decoders
+
+At 7ba761e the T700 dtype envelopes apply to encoder-decoder models.
+On both T703 installations a Bamba CPU probe with BF16 and FP16
+parameters returned FP32 recurrent state alongside reduced-precision
+convolution and attention caches. Test each tensor separately.
+
+Use the T700 two-row 4 + 1 + 1 protocol, CPU eager attention and the
+original FP32 weights promoted to FP64 for independent full prefixes.
+Measure Llama GQA, DeepSeek V3 MLA plus routed and shared experts,
+and Bamba with two Mamba2 and two half-rotary attention layers.
+Use large explicit DeepSeek routing margins to isolate arithmetic
+from selection ties. Require exact dispatched IDs. T716 separately
+exercises variable routing. Follow ATen matrix, softmax and norm
+dtypes. Compare logits and every live cache. The Bamba reference uses
+the token scan and fresh convolution windows, with no framework cache.
+
+Calibrate on seeds 717–719 only. For each family and requested dtype
+freeze the next power of two above twice the largest absolute and
+relative L2 errors in units of requested epsilon. Use both limits.
+Then evaluate 720–722 with live first-layer projection erasure and
+clean restoration. No tuning on those seeds.
+
+On seeds 717–719, omitting position_ids exposed a separate Bamba
+conflict. Direct calls passed [0] then [0] into rotary embedding,
+where the two cached steps require [4] then [5]. The first divergent
+tensor was decode.1.key_1 with absolute error up to 0.920804 even
+in FP32. Do not use this to set tolerances. Retain the implicit
+case as a separate check and calibrate with explicit positions for
+all three models, matching the tracer's decode interface. Both
+builds gave these frozen (absolute, relative L2) multipliers before
+running seeds 720–722.
+
+| Case | FP32 | BF16 | FP16 |
+| --- | --- | --- | --- |
+| Llama | 4, 4 | 2, 2 | 1, 2 |
+| DeepSeek V3 | 16, 4 | 4, 2 | 8, 2 |
+| Bamba | 8, 16 | 4, 4 | 4, 4 |
+
+### T717 results
+
+Run test_attention_numerics with -k 'causal_precision or bamba_implicit'.
+Each build passed 27 calibration and 27 holdout chains with explicit
+positions. All 513 holdout tensor comparisons passed both frozen
+thresholds. All 27 restored reports exactly reproduced the original.
+Maximum raw absolute errors on holdouts, over logits and state tensors,
+were as follows.
+
+| Case | FP32 | BF16 | FP16 |
+| --- | ---: | ---: | ---: |
+| Llama | 1.44e-7 | 0.003409 | 0.000410 |
+| DeepSeek V3 | 4.50e-7 | 0.016177 | 0.001831 |
+| Bamba | 3.83e-7 | 0.008813 | 0.000961 |
+
+The initial expectation that final logits alone would catch all 27
+live erasures failed on all three BF16 Llama seeds. Preserve this
+result without changing either limit. Clearing the first K projection
+left final relative logit error between 0.0071 and 0.0105. Inspecting
+the affected state caught every erasure at every step (81/81 per
+build), including DeepSeek compressed KV and Bamba convolution.
+Bamba implicit positions still failed the separate numerical check
+on both pins. This is the direct cached forward interface only.
+
+Eager ATen softmax, RMS mean and reciprocal square root used FP32.
+DeepSeek also showed FP32 matrix products alongside reduced precision
+products. Logits and caches used requested precision except for
+FP32 Bamba recurrent states. CPU used PyTorch convolution and scan
+fallbacks. This does not test GPU kernels or internal accumulation.
+
+Both builds passed 265 attention and grouped recurrence tests, Ruff
+and targeted Pyright. The original 145-profile denominator stays
+separate.

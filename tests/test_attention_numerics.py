@@ -1330,3 +1330,60 @@ def test_duplicate_expert_work(monkeypatch, branch):
   monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
   with pytest.raises(NumericalConflict, match="duplicate"):
     a.check_decoder("moe", 7)
+
+
+@pytest.mark.parametrize("case", ["llama", "moe", "bamba"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("seed", [717, 718, 719, 720, 721, 722])
+def test_causal_precision(case, dtype, seed):
+  from attention_numerics import causal_precision
+
+  report = causal_precision(case, seed, dtype)
+  assert report["positions"] == [[[0, 1, 2, 3]] * 2, [[4]] * 2, [[5]] * 2]
+  # Frozen from the 717–719 maxima before measuring 720–722.
+  limits = {
+    "llama": {torch.float32: (4, 4), torch.bfloat16: (2, 2), torch.float16: (1, 2)},
+    "moe": {torch.float32: (16, 4), torch.bfloat16: (4, 2), torch.float16: (8, 2)},
+    "bamba": {torch.float32: (8, 16), torch.bfloat16: (4, 4), torch.float16: (4, 4)},
+  }
+  absolute, relative = limits[case][dtype]
+  eps = torch.finfo(dtype).eps
+
+  def within(row):
+    return row["absolute"] <= absolute * eps and row["relative"] <= relative * eps
+
+  rows = report["errors"]
+  assert len(rows) == 3 * (9 if case == "bamba" else 5)
+  for name, row in rows.items():
+    assert row["device"] == "cpu"
+    assert row["dtype"] == str(torch.float32 if "recurrent" in name else dtype)
+    assert within(row), (name, row)
+  for observed in report["operators"].values():
+    for op in ("_softmax", "rsqrt", "mean"):
+      assert observed[op] == ["torch.float32"]
+    assert set(observed["mm"]) == ({str(dtype), "torch.float32"} if case == "moe" else {str(dtype)})
+    assert str(dtype) in observed["bmm"]
+  if seed >= 720:
+    changed = causal_precision(case, seed, dtype, erase=True)["errors"]
+    cache = {"llama": "key_0", "moe": "kv_latent_0", "bamba": "conv_0"}[case]
+    for step in ("prefill", "decode.1", "decode.2"):
+      assert not within(changed[f"{step}.{cache}"])
+    # Keep the logits-only false negatives visible. The key check above
+    # still rejects all three BF16 Llama faults at every stage.
+    assert within(changed["decode.2.logits"]) == (case == "llama" and dtype == torch.bfloat16)
+    assert report == causal_precision(case, seed, dtype)
+
+
+def test_bamba_implicit_decode_positions():
+  from attention_numerics import causal_precision
+
+  report = causal_precision("bamba", 717, torch.float32, implicit=True)
+  rows = report["errors"]
+  assert rows["prefill.logits"]["absolute"] < 1e-6
+  assert rows["decode.1.value_1"]["absolute"] < 1e-6
+  if report["positions"][1:] == [[[0]], [[0]]]:
+    assert rows["decode.1.key_1"]["absolute"] > 0.5
+    assert rows["decode.2.logits"]["absolute"] > 1e-5
+  else:
+    assert report["positions"][1:] == [[[4]], [[5]]]
+    assert max(row["absolute"] for row in rows.values()) < 1e-5

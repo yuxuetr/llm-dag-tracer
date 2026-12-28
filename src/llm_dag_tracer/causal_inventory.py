@@ -16,6 +16,26 @@ def full_model(config: dict):
   return model
 
 
+def sparse_ple_params(model) -> int:
+  """Count distinct lookup weights at the configured one-based PLE layer IDs."""
+  tables = {}
+  for module in model.modules():
+    table = getattr(module, "ngram_embedding", None)
+    if table is None:
+      continue
+    if not isinstance(table, torch.nn.Embedding) or not table.weight.is_meta:
+      raise ValueError("unresolved n-gram table")
+    index = module.layer_idx + 1
+    if index in tables or any(table.weight is weight for weight in tables.values()):
+      raise ValueError("ambiguous PLE table ownership")
+    tables[index] = table.weight
+  if model.config.model_type == "qwen4_moe_text" and sorted(tables) != sorted(
+    model.config.ple_layer_ids or []
+  ):
+    raise ValueError("inconsistent PLE layer IDs")
+  return sum(weight.numel() for weight in tables.values())
+
+
 def parameter_inventory(model) -> dict:
   names = {}
   for name, parameter in model.named_parameters(remove_duplicate=False):

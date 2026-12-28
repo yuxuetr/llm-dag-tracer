@@ -237,6 +237,14 @@ the schema. They partition `parameters.unique`. A future optional subtotal
 may overlap them. Adding it into the sum could count parameters twice or
 hide a deficit in a required bucket.
 
+In locked causal replay, `sparse_ple_params` counts only the distinct
+ngram embedding tables at the declared one-based PLE layer IDs.
+The Qwen4 conditional parent's text component is checked against a
+local full-depth causal text model. The subset excludes the regular
+token table, projections and convolutions. A missing count for a
+present table fails strict replay. A positive count on a model with
+no such tables is a mismatch.
+
 For a single trace, compare each pair of recorded counters independently.
 Every measured operation contributes at least once to expanded work, so
 `full_flops` must be at least `traced_flops`. The same rule applies to

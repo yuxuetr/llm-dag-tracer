@@ -20592,3 +20592,40 @@ The three FP32 outputs total 320 bytes. Each operator edit failed.
 Both builds passed 96 paired and arithmetic tests, then the additional
 CPU control. Ruff and Pyright passed on changed files. These remain
 partial measurements of the exported path.
+
+## P459 sparse embedding ownership and optional subtotals
+
+At 40fb241 a locked Qwen2.5-7B-Instruct or DeepSeek-V2-Lite report
+accepts a fabricated sparse PLE count but fails when a future optional
+subtotal is added. Verify a claimed subset against the official model's
+tables. For Qwen4-35B-A3B, check the original one-based layer schedule,
+distinct table identities and the published text component. The T84
+fixture has one [160003584,128] table. Do not count projections, dense
+embeddings, other components or split checkpoint shards as additional
+tables. Limit breakdown comparisons to the nine partition buckets and
+keep their checks mandatory. Run the standalone readers on future,
+legacy and malformed controls.
+
+### T710 results
+
+Both T703 installations initially missed the fabricated table and
+rejected the future subtotal. After native validation, all 69 original
+and future-subtotal cases passed and all 69 fabricated counts failed
+on `sparse_ple_params` per build. Replacing a required bucket with the
+subtotal failed native validation 69/69. Run tests/evidence_readers.py
+with the native CLI, standalone Rust reader, T702 conformance reports and
+each captured directory. The Python and Rust readers agreed for all
+69 captures plus legacy, future and malformed cases on both builds.
+
+The conformance fixture has no captured model ID. Supplying one while
+its observation remains unknown correctly failed native validation.
+Instead trace the offline Qwen/Qwen4-35B-A3B snapshot at c93e56b887
+with the published text component, eight tokens and enrichment off.
+Both builds matched 20,480,458,752 PLE parameters and rejected a one-unit
+change against the original raw config and revision. This is separate
+from the 69/75 public cohort. The two-table synthetic control exposed
+an accidental tensor comparison. Using parameter identity now accepts
+two distinct shapes and rejects a shared weight. All 713 selected tests
+passed in each environment. After adding an explicit nested-class
+control, all 70 archive tests and both pinned Qwen4 checks passed again.
+Ruff and full Pyright on src and tests passed.

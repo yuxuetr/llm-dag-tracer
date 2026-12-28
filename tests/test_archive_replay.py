@@ -749,3 +749,88 @@ def test_m2m100_position_buffers_follow_the_component_trace_dtype(encoder_dtype)
   assert seq2seq_inventory(raw, doc)["differences"] == {
     "decoder.buffers.non_persistent_bytes": 1152
   }
+
+
+def test_optional_subtotal_cannot_hide_a_required_bucket(archive):
+  cfg, doc = archive
+  doc["schema_version"] = "1.12.5"
+  groups = doc["components"][0]["parameters"]["breakdown"]
+  before = replay(cfg, doc)
+  groups["future_subtotal"] = 100
+  assert replay(cfg, doc) == before
+  groups["dense_ffn"] -= 100
+  assert replay(cfg, doc)["failures"] == ["field:dense_ffn"]
+  del groups["dense_ffn"]
+  assert replay(cfg, doc)["failures"] == ["field:dense_ffn"]
+
+
+def test_no_sparse_tables_in_dense_decoder(archive):
+  cfg, doc = archive
+  params = doc["components"][0]["parameters"]
+  params["sparse_ple_params"] = 100
+  result = replay(cfg, doc)
+  assert result["failures"] == ["field:sparse_ple_params"]
+  assert field(result, "sparse_ple_params")["expected"] == 0
+  del params["sparse_ple_params"]
+  assert replay(cfg, doc)["passed"]
+
+
+def test_qwen4_text_scope_counts_only_the_sparse_table():
+  cfg = json.loads((FIXTURES / "qwen4-35b-a3b.json").read_bytes())
+  text = cfg["text_config"]
+  total = 160_003_584 * 128
+  item = {
+    "id": "text",
+    "model_type": text["model_type"],
+    "architectures": cfg["architectures"],
+    "resolved_class": "Qwen4MoeForCausalLM",
+    "architecture": {
+      "hidden_size": text["hidden_size"],
+      "num_hidden_layers": text["num_hidden_layers"],
+    },
+    "traces": [text_prefill("logits", [1, 8, text["vocab_size"]])],
+    "parameters": {"sparse_ple_params": total},
+  }
+  doc = {
+    "identity": {"config_origin": "declared"},
+    "components": [item],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "framework_model"}]}},
+  }
+  clean = replay(cfg, doc)
+  assert clean["passed"], clean["failures"]
+  assert field(clean, "sparse_ple_params")["expected"] == total
+  for value in (total + 1, total * 2, total + text["vocab_size"] * text["hidden_size"]):
+    item["parameters"]["sparse_ple_params"] = value
+    assert replay(cfg, doc)["failures"] == ["field:sparse_ple_params"]
+  del item["parameters"]["sparse_ple_params"]
+  lost = replay(cfg, doc)
+  assert lost["failures"] == ["field:sparse_ple_params"]
+  assert field(lost, "sparse_ple_params")["status"] == "unknown"
+  item["parameters"]["sparse_ple_params"] = total
+  assert replay(cfg, doc) == clean
+  item["resolved_class"] = "Qwen2ForCausalLM"
+  assert "field:resolved_class" in replay(cfg, doc)["failures"]
+  item["resolved_class"] = "Qwen4MoeForCausalLM"
+  text["architectures"] = item["architectures"] = ["Qwen4MoeForCausalLM"]
+  item["parameters"]["sparse_ple_params"] += 1
+  assert replay(cfg, doc)["failures"] == ["field:sparse_ple_params"]
+
+
+def test_ple_tables_are_unique_across_non_contiguous_layers():
+  import torch
+  from transformers import Qwen4MoeForCausalLM, Qwen4MoeTextConfig
+
+  from llm_dag_tracer.causal_inventory import sparse_ple_params
+
+  text = json.loads((FIXTURES / "qwen4-35b-a3b.json").read_bytes())["text_config"]
+  text.update(ple_layer_ids=[2, 6], ngram_vocab_size_base=1024)
+  with torch.device("meta"):
+    model = Qwen4MoeForCausalLM(Qwen4MoeTextConfig.from_dict(text))
+  first, second = [
+    model.get_submodule(f"model.layers.{i}.ple.ple_embedding.ngram_embedding") for i in (1, 5)
+  ]
+  assert isinstance(first, torch.nn.Embedding) and isinstance(second, torch.nn.Embedding)
+  assert sparse_ple_params(model) == first.weight.numel() + second.weight.numel()
+  second.weight = first.weight
+  with pytest.raises(ValueError, match="ownership"):
+    sparse_ple_params(model)

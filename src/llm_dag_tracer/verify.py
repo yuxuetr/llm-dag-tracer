@@ -8321,12 +8321,46 @@ def _representative_row(model, doc, layers, path, folded, source):
   return row
 
 
+def _qwen4_ple_rows(doc: dict, item: dict, scope: dict, index: int) -> list[dict]:
+  """The published conditional parent selects a causal text submodel."""
+  import torch
+
+  from llm_dag_tracer.causal_inventory import sparse_ple_params
+
+  base = f"/components/{index}"
+  source = "framework:AutoModelForCausalLM"
+  key = "sparse_ple_params"
+  path = f"{base}/parameters/{key}"
+  observed = (item.get("parameters") or {}).get(key)
+  try:
+    from transformers import AutoModelForCausalLM
+
+    with torch.device("meta"):
+      config = CONFIG_MAPPING[scope["model_type"]].from_dict(scope)
+      model = AutoModelForCausalLM.from_config(config, trust_remote_code=False)
+    total = sparse_ple_params(model)
+  except (AttributeError, ImportError, KeyError, RuntimeError, TypeError, ValueError) as error:
+    row = _row(doc, key, path, observed, None, source, "parameters")
+    return [dict(row, status="unsupported", reason="unresolved_ple_tables", detail=str(error))]
+  cls = type(model).__name__
+  rows = []
+  if scope.get("architectures") != [cls]:
+    key_class = "resolved_class"
+    rows.append(
+      _row(doc, key_class, f"{base}/{key_class}", item.get(key_class), cls, source, "class")
+    )
+  if total or observed is not None:
+    rows.append(_row(doc, key, path, observed, total, source, "parameters"))
+  return rows
+
+
 def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
   from llm_dag_tracer.causal_inventory import (
     active_inventory,
     full_model,
     parameter_inventory,
     parameter_ownership,
+    sparse_ple_params,
   )
 
   base = f"/components/{doc['components'].index(item)}"
@@ -8355,6 +8389,13 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
     row.update(status="unsupported", reason="meta_inventory_unavailable", detail=str(error))
     return [*rows, row]
   rows.append(_representative_row(model, doc, layers, base + "/layers", folded, source))
+  key = "sparse_ple_params"
+  if key in counts or getattr(model.config, "ple_layer_ids", None):
+    rows.append(
+      _row(
+        doc, key, f"{path}/{key}", counts.get(key), sparse_ple_params(model), source, "parameters"
+      )
+    )
   for key, unit in (
     ("unique", "parameters"),
     ("tie_word_embeddings", "boolean"),
@@ -8381,10 +8422,6 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
     return [*rows, row]
   for key, total in owners.items():
     rows.append(_row(doc, key, f"{base}/{key}", groups.get(key), total, source, "parameters"))
-  for key in sorted(groups.keys() - owners.keys()):
-    row = _row(doc, key, f"{base}/{key}", groups[key], None, source, "parameters")
-    row.update(status="mismatch", reason="unknown_parameter_category")
-    rows.append(row)
   try:
     active, geometry = active_inventory(model, owners)
   except (AttributeError, KeyError, TypeError, ValueError) as error:
@@ -8629,6 +8666,13 @@ def verify_sources(
         rows.append(selected)
         if not prefix and selected.get("mapping") == "AutoModelForCausalLM":
           rows.extend(_causal_inventory_rows(cfg, doc, item))
+      if (
+        family == "qwen4_moe_text"
+        and prefix == "/text_config"
+        and cfg.get("model_type") == "qwen4_moe"
+        and cfg.get("architectures") == ["Qwen4MoeForConditionalGeneration"]
+      ):
+        rows.extend(_qwen4_ple_rows(doc, item, scope, index))
     key = "tie_word_embeddings"
     expected = scope.get(key)
     path = f"/components/{doc['components'].index(item)}/parameters/{key}"

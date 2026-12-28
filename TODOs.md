@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **10/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **11/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3738,9 +3738,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P434 — Recheck unresolved public and numerical cases
 
-**Progress** — **0/1 engine tasks complete** (T685). **P1**
+**Progress** — **1/1 engine tasks complete** (T685). **P1**
 
-- [ ] **T685** *(TODO)* T684. Reproduce the six blocked public releases and native numerical conflicts against pinned sources. Keep isolated patches separate.
+- [x] **T685** *(DONE)* T684. Reproduce the six blocked public releases and native numerical conflicts against pinned sources. Keep isolated patches separate. — Both builds reproduced all six release blockers and native conflicts. All 61 pinned source digests matched. [T685](calibration/verification.md#t685-results).
 
 ## P435 — Replay generative verification
 

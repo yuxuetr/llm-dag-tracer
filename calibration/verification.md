@@ -19502,3 +19502,37 @@ matched T594 by test, category and count. Each build passed full
 Pyright, 93 Rust tests and Clippy with warnings denied. Standalone
 Rust passed 22 unit, 27 evidence and two reader tests, wasm32 checks,
 Rustfmt and Clippy. Ruff checked lint and formatting on 90 files.
+
+## P424–P435 Decode integrity and T5 verification
+
+At 5312beb the trace header reports one token and a history for every
+decode request. In both T674 environments a BART encoder and eight
+decoder families instead exported a prompt with no cache. Batch two,
+length four, history three and folding gave four output tokens.
+Even with length one the BART encoder, M2M100, Marian, Pegasus-X,
+Moonshine and Cohere ASR passed strict verification. Save these old
+reports before changing export. Include a valid BART decoder control.
+
+1. Reject encoder decode after component resolution and decline decoder
+   families without an actual cached wrapper. Keep prefill available.
+   Verify archived modes independently, including missing or contradictory
+   storage and the single-token counterexample. Do not require a new
+   wire field.
+2. On Llama, Qwen2/3 and Mistral, mutate only public position_ids after
+   JSON round-trip. Geometry currently catches all six mutations while
+   qkv_rope accepts them. Require matching input order, role, shape and
+   dtype. Preserve unsupported for absent proof and retest DeepSeek.
+3. For each translation decoder compare prompt and two cached steps to
+   the complete official CPU prefix, including nonzero output bias where
+   applicable. Require distinct source and history lengths, self and
+   cross cache ports, full depth storage and folded/full parity. Leave
+   unproven families unsupported.
+4. Follow live T5 projections, score and value products, masks, cache
+   append and returns, relative buckets and sharing. Verify normalization,
+   residuals, FFN and LM head scale. Use controlled equal-size swaps and
+   missing edges. Separate LongT5 local/global and UMT5 bias variants
+   unless their actual paths are established. Compare synthetic exports
+   to independent FP64 calculations and require live faults to diverge.
+5. Repeat T674 offline, using T674 as the previous baseline. Retain raw
+   declarations, separate failures, and compare isolated fixes separately
+   from native execution. Keep public GraphIR and Model Evidence stable.

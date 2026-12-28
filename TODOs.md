@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P424–P435](#p424--reject-encoder-decode) — **0/12 tasks complete** (T675–T686).
+See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
+
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
 See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
 
@@ -3672,6 +3675,79 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T674). **P1**
 
 - [x] **T674** *(DONE)* T673. Replay public cohorts, numerical comparisons, mutation controls and offline regression on both builds. Separate native and patched results. — Both builds passed 3,076 Python tests, 93 Rust tests and 69/75 public releases. Native numerics passed 139/145 and 141/145. Each isolated copy passed 145/145. [T674](calibration/verification.md#t674-results).
+
+## P424 — Reject encoder decode
+
+**Progress** — **0/1 engine tasks complete** (T675). **P0**
+
+- [ ] **T675** *(TODO)* T674. Reject decode after resolving text and audio encoder aliases. Preserve encoder prefill and supported decoder selection.
+
+## P425 — Require cached decoder execution
+
+**Progress** — **0/1 engine tasks complete** (T676). **P0**
+
+- [ ] **T676** *(TODO)* T675. Stop unsupported seq2seq and music decoders before a prompt can be reported as a cached step.
+
+## P426 — Reject invalid archived decode evidence
+
+**Progress** — **0/1 engine tasks complete** (T677). **P0**
+
+- [ ] **T677** *(TODO)* T676. Replay old encoder and decoder reports, including single-token prompts. Require mode and cache evidence in strict verification.
+
+## P427 — Verify public rotary inputs
+
+**Progress** — **0/1 engine tasks complete** (T678). **P0**
+
+- [ ] **T678** *(TODO)* T677. Bind Llama, Qwen and Mistral rotary paths to ordered public position descriptors. Retest MLA.
+
+## P428 — Extend cached translation decoders
+
+**Progress** — **0/1 engine tasks complete** (T679). **P1**
+
+- [ ] **T679** *(TODO)* T678. Check M2M100, Marian and Pegasus-X against full CPU prefixes, folded meta graphs and strict cache evidence. Enable only verified paths.
+
+## P429 — Verify T5 self attention
+
+**Progress** — **0/1 engine tasks complete** (T680). **P1**
+
+- [ ] **T680** *(TODO)* T679. Verify encoder and decoder projections, head axes, unscaled scores, masks and attention outputs on supported T5 paths.
+
+## P430 — Verify T5 cross attention and state
+
+**Progress** — **0/1 engine tasks complete** (T681). **P1**
+
+- [ ] **T681** *(TODO)* T680. Check memory projection, fixed cross cache, growing self cache and returned decoder states.
+
+## P431 — Verify T5 relative position bias
+
+**Progress** — **0/1 engine tasks complete** (T682). **P1**
+
+- [ ] **T682** *(TODO)* T681. Check buckets, layer ownership, sharing and representative expansion, separating per-layer variants.
+
+## P432 — Verify T5 block and output paths
+
+**Progress** — **0/1 engine tasks complete** (T683). **P1**
+
+- [ ] **T683** *(TODO)* T682. Check RMSNorm, feed-forward activation and gating, residuals and task-specific output scaling.
+
+## P433 — Compare T5 exports with FP64
+
+**Progress** — **0/1 engine tasks complete** (T684). **P1**
+
+- [ ] **T684** *(TODO)* T683. Compare an independent double-precision reference to synthetic CPU prefill and two decode steps with live fault controls.
+
+## P434 — Recheck unresolved public and numerical cases
+
+**Progress** — **0/1 engine tasks complete** (T685). **P1**
+
+- [ ] **T685** *(TODO)* T684. Reproduce the six blocked public releases and native numerical conflicts against pinned sources. Keep isolated patches separate.
+
+## P435 — Replay generative verification
+
+**Progress** — **0/1 engine tasks complete** (T686). **P1**
+
+- [ ] **T686** *(TODO)* T685. Run both dependency environments, public cohorts, numerical matrices, corruption tests, reader compatibility and full regression.
+
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

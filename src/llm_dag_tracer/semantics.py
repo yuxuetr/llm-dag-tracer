@@ -33,6 +33,12 @@ DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
 }
 PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3", "bamba", "nemotron", "qwen3_next"})
 FP32_EXPERT_ROUTERS = frozenset({"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"})
+TRANSLATION_BASES = {
+  "bart": "BartModel",
+  "marian": "MarianModel",
+  "m2m_100": "M2M100Model",
+  "pegasus_x": "PegasusXModel",
+}
 
 # These decoders project Q, K and V separately and expand KV by integer repetition.
 SEPARATE_QKV_FAMILIES = frozenset(
@@ -110,7 +116,7 @@ def attention_module(family: str) -> str:
 def attention_output_name(family: str) -> str:
   if family in ("phi", "falcon"):
     return "dense"
-  if family in ("lfm2", "lfm2_moe", "whisper", "bart"):
+  if family in ("lfm2", "lfm2_moe", "whisper") or family in TRANSLATION_BASES:
     return "out_proj"
   return "o_proj"
 
@@ -881,22 +887,26 @@ class _Paths:
     ):
       raise ValueError(drop.id)
 
-  def whisper_residuals(self, i: int, hidden: int) -> None:
-    layer = f"model.decoder.layers.{i}."
+  def prenorm_decoder_residuals(self, base: str, i: int, hidden: int) -> None:
+    layer = f"{base}.layers.{i}."
     following = (
-      f"model.decoder.layers.{i + 1}.self_attn_layer_norm"
-      if i + 1 < self.depth
-      else "model.decoder.layer_norm"
+      f"{base}.layers.{i + 1}.self_attn_layer_norm" if i + 1 < self.depth else f"{base}.layer_norm"
     )
-    # Whisper constructs all decoder LayerNorms with the framework default epsilon.
+    # Whisper, M2M100 and Pegasus-X use the framework default epsilon.
     skip = self.layer_norm(layer + "self_attn_layer_norm", hidden, 1e-5)
     for site, branch in (
       (layer + "encoder_attn_layer_norm", "self_attn.out_proj"),
       (layer + "final_layer_norm", "encoder_attn.out_proj"),
       (following, "fc2"),
     ):
-      join = self.layer_norm(site, hidden, 1e-5)
-      self.decoder_residual(join, skip, self._condition_linear(layer + branch))
+      # The next call checks its own Q/K/V input norm. A missing Q edge there
+      # must not turn this block's valid residual into a contradiction.
+      if site == following and i + 1 < self.depth:
+        join = self.source(self.by_weight[site + ".weight"])
+      else:
+        join = self.layer_norm(site, hidden, 1e-5)
+      bias = branch == "fc2" or self.family != "pegasus_x"
+      self.decoder_residual(join, skip, self._condition_linear(layer + branch, bias=bias))
       skip = join
     if (
       self.source(self._condition_linear(layer + "fc1"))
@@ -975,21 +985,30 @@ class _Paths:
     return values is ids and first is ids
 
   @cached_property
-  def bart_device(self) -> str | None:
-    base = "decoder" if self.model.resolved_class == "BartModel" else "model.decoder"
+  def decoder_base(self) -> str:
+    if (
+      self.family in TRANSLATION_BASES
+      and self.model.resolved_class == TRANSLATION_BASES[self.family]
+    ):
+      return "decoder"
+    return "model.decoder"
+
+  @cached_property
+  def decoder_device(self) -> str | None:
     devices = {
       n.attrs.get("device")
       for n in self.nodes.values()
-      if n.namespace.replace("/", ".") == base and n.op == "aten.arange.default"
+      if n.namespace.replace("/", ".") == self.decoder_base and n.op == "aten.arange.default"
     }
     return next(iter(devices)) if devices in ({"cpu"}, {"meta"}) else None
 
-  def bart_mask(self, attn: OpNode, frames: int, cross: bool, base: str) -> bool:
+  def translation_mask(self, attn: OpNode, frames: int, cross: bool) -> bool:
+    base = self.decoder_base
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     past = self.trace.cache_len if self.trace.mode == "decode" and not cross else 0
     frames += past
     mask = attn.inputs[3]
-    if not self.bart_device or mask.dtype != "bool" or mask.shape != [batch, 1, tokens, frames]:
+    if not self.decoder_device or mask.dtype != "bool" or mask.shape != [batch, 1, tokens, frames]:
       return False
     valid = self.unary(self.source(attn, 3), "expand.default", [batch, -1, tokens, frames])
 
@@ -1001,7 +1020,8 @@ class _Paths:
         start.op == "aten.arange.default"
         and not start.inputs
         and start.namespace.replace("/", ".") == base
-        and start.attrs == {"arg_0": str(length), "device": self.bart_device, "pin_memory": "False"}
+        and start.attrs
+        == {"arg_0": str(length), "device": self.decoder_device, "pin_memory": "False"}
       )
 
     if cross:
@@ -1009,13 +1029,18 @@ class _Paths:
       return positions(self.unary(valid, "ge.Scalar", 0), (0, 1, 3), tokens, 0)
     if valid.op != "aten.le.Tensor" or valid.attrs or len(valid.inputs) != 2:
       return False
+    if not positions(self.source(valid), (0, 1, 2), frames, 0) or not positions(
+      self.source(valid, 1), (0, 1, 3), tokens, past
+    ):
+      return False
+    if self.family == "m2m_100":
+      return True
     table = self.by_weight[base + ".embed_positions.weight"]
-    ids = self.unary(self.source(table, 1), "add.Tensor", 2)
-    return (
-      table.id in self.logits_path
-      and positions(self.source(valid), (0, 1, 2), frames, 0)
-      and positions(self.source(valid, 1), (0, 1, 3), tokens, past)
-      and positions(ids, (0,), tokens, past)
+    ids = self.source(table, 1)
+    if self.family == "bart":
+      ids = self.unary(ids, "add.Tensor", 2)
+    return table.id in self.logits_path and positions(
+      ids, (0,) if self.family == "bart" else (), tokens, past
     )
 
   def seq2seq_kv(self, head: OpNode, bank: str, layout: list[int], cross: bool) -> OpNode | None:
@@ -1070,7 +1095,7 @@ class _Paths:
       raise ValueError(bank)
     return current
 
-  def t5_mask(self, mask: OpNode, stack: str, frames: int, cross: bool) -> None:
+  def additive_mask(self, mask: OpNode, stack: str, frames: int, cross: bool) -> None:
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     dtype = self.model.dtype
     lower = {
@@ -1101,7 +1126,7 @@ class _Paths:
       if (
         node.op != "aten.arange.default"
         or node.inputs
-        or node.namespace != stack
+        or node.namespace.replace("/", ".") != stack
         or node.attrs != {"arg_0": str(size), "device": device, "pin_memory": "False"}
       ):
         raise ValueError(node.id)
@@ -1119,7 +1144,7 @@ class _Paths:
     if cross:
       positions(self.unary(active, "ge.Scalar", 0), (0, 1, 3), tokens, 0)
       return
-    if stack == "decoder":
+    if stack in ("decoder", "model.decoder"):
       key, query = self.binary(active, "le.Tensor")
     else:
       # Bidirectional encoder queries see exactly the selected row's non-padding keys.
@@ -1395,6 +1420,58 @@ class _Paths:
     except (IndexError, ValueError):
       return False
 
+  def require_activation(self, node: OpNode, shape: list[int]) -> None:
+    if (
+      len(node.outputs) != 1
+      or node.outputs[0].shape != shape
+      or node.outputs[0].dtype != self.model.dtype
+    ):
+      raise ValueError(node.id)
+
+  def eager_seq2seq_heads(
+    self, out: OpNode, stack: str, frames: int, cross: bool
+  ) -> tuple[OpNode, OpNode, OpNode, OpNode | None]:
+    """Trace the two explicit matrix products, softmax and additive mask."""
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    heads, width = self.model.num_attention_heads, self.model.head_dim
+    if not heads or not width:
+      raise KeyError("missing head layout")
+    inner = heads * width
+
+    require = self.require_activation
+
+    flat = self.source(out)
+    require(flat, [batch, tokens, inner])
+    transpose = self.unary(flat, "reshape.default", [batch, tokens, -1])
+    if transpose.op == "aten.contiguous.default":
+      require(transpose, [batch, tokens, heads, width])
+      transpose = self.unary(transpose, "contiguous.default")
+    require(transpose, [batch, tokens, heads, width])
+    context = self.unary(transpose, "transpose.int", 1, 2)
+    require(context, [batch, heads, tokens, width])
+    dropout, value = self.binary(context, "matmul.default")
+    probabilities = self.unary(dropout, "dropout.default", 0.0, False)
+    masked = self.unary(probabilities, "softmax.int", -1)
+    if cross and self.family == "longt5":
+      biased = masked
+    else:
+      biased, mask = self.binary(masked, "add.Tensor")
+      require(mask, [batch, 1, tokens, frames])
+      self.additive_mask(mask, stack, frames, cross)
+    if self.family == "pegasus_x":
+      # Pegasus-X scales the product. T5 adds relative bias to unscaled scores.
+      scaled, bias, scale = biased, None, width**-0.5
+    else:
+      scaled, bias = self.binary(biased, "add.Tensor")
+      scale = 1.0
+    scores = self.unary(scaled, "mul.Tensor", scale)
+    query, transposed_key = self.binary(scores, "matmul.default")
+    key = self.unary(transposed_key, "transpose.int", 2, 3)
+    require(transposed_key, [batch, heads, width, frames])
+    for node in (scores, scaled, biased, masked, probabilities, dropout):
+      require(node, [batch, heads, tokens, frames])
+    return query, key, value, bias
+
   def t5_attention(self, i: int, *, cross: bool = False) -> bool | None:
     """Trace from the live output projection through eager attention back to each head."""
     decoder = self.model.component == "decoder"
@@ -1418,9 +1495,7 @@ class _Paths:
     frames = tokens + (self.trace.cache_len if decode else 0)
     inner = heads * width
 
-    def require(node, shape):
-      if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
-        raise ValueError(node.id)
+    require = self.require_activation
 
     def linear(role, channels, size, length):
       proj = self._condition_linear(site + role, bias=False)
@@ -1445,30 +1520,9 @@ class _Paths:
       out = linear("o", inner, hidden, tokens)
       if out.id not in self.logits_path:
         return False
-      flat = self.source(out)
-      require(flat, [batch, tokens, inner])
-      transpose = self.unary(flat, "reshape.default", [batch, tokens, -1])
-      if transpose.op == "aten.contiguous.default":
-        transpose = self.unary(transpose, "contiguous.default")
-      require(transpose, [batch, tokens, heads, width])
-      context = self.unary(transpose, "transpose.int", 1, 2)
-      require(context, [batch, heads, tokens, width])
-      dropout, value = self.binary(context, "matmul.default")
-      probabilities = self.unary(dropout, "dropout.default", 0.0, False)
-      masked = self.unary(probabilities, "softmax.int", -1)
-      if cross and self.family == "longt5":
-        biased = masked
-      else:
-        biased, mask = self.binary(masked, "add.Tensor")
-        require(mask, [batch, 1, tokens, frames])
-        self.t5_mask(mask, stack, frames, cross)
-      scaled, bias = self.binary(biased, "add.Tensor")
-      scores = self.unary(scaled, "mul.Tensor", 1.0)
-      query, transposed_key = self.binary(scores, "matmul.default")
-      key = self.unary(transposed_key, "transpose.int", 2, 3)
-      require(transposed_key, [batch, heads, width, frames])
-      for node in (scores, scaled, biased, masked, probabilities, dropout):
-        require(node, [batch, heads, tokens, frames])
+      query, key, value, bias = self.eager_seq2seq_heads(out, stack, frames, cross)
+      if bias is None:
+        return False
       require(bias, [1, heads, tokens, frames])
       if cross:
         device = bias.attrs.get("device")
@@ -1522,9 +1576,10 @@ class _Paths:
       return False
 
   def decoder_attention(self, graph: GraphIR, i: int, *, cross: bool) -> bool | None:
-    """Whisper scales Q before splitting heads. BART scales inside SDPA."""
-    bart = self.family == "bart"
-    base = "decoder" if self.model.resolved_class == "BartModel" else "model.decoder"
+    """Bind each attention operand to the live decoder branch and its cache slot."""
+    whisper = self.family == "whisper"
+    postnorm = self.family in ("bart", "marian")
+    base = self.decoder_base
     layer = f"{base}.layers.{i}."
     prefix = layer + ("encoder_attn." if cross else "self_attn.")
     batch, tokens = self.trace.batch_size, self.trace.seq_len
@@ -1538,14 +1593,12 @@ class _Paths:
     if heads * width != hidden or self.model.num_key_value_heads != heads:
       return False
 
-    def require(node, shape):
-      if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
-        raise ValueError(node.id)
+    require = self.require_activation
 
     try:
       ids = self.state_slot(graph, "input", "decoder_input_ids", [batch, tokens], "int64")
       norm_site = layer + (
-        "self_attn_layer_norm" if bart or not cross else "encoder_attn_layer_norm"
+        "self_attn_layer_norm" if postnorm or not cross else "encoder_attn_layer_norm"
       )
       norm = self.by_weight[norm_site + ".weight"]
       frames, kv_source = tokens, norm
@@ -1557,22 +1610,37 @@ class _Paths:
           return False
         frames = memory.shape[1]
         kv_source = self.state_slot(graph, "input", memory.name, [batch, frames, hidden], dtype)
-      attn = self.unique(
-        n
-        for n in graph.nodes
-        if n.namespace.replace("/", ".") == prefix[:-1]
-        and n.op == "aten.scaled_dot_product_attention.default"
-      )
-      scale = width**-0.5 if bart else 1.0
-      if len(attn.inputs) != (3 if cross and not bart else 4) or attn.attrs != {
-        "scale": str(scale)
-      }:
-        return False
-      if bart and not self.bart_mask(attn, frames, cross, base):
-        return False
-      if bart and not cross:
+      bias = self.family != "pegasus_x"
+      out = self._condition_linear(prefix + "out_proj", bias=bias)
+      require(out, [batch, tokens, hidden])
+      if self.family == "pegasus_x":
+        keys = frames + (self.trace.cache_len if decode and not cross else 0)
+        query, key, value, _ = self.eager_seq2seq_heads(out, base, keys, cross)
+        operands = (query, key, value)
+      else:
+        attn = self.unique(
+          n
+          for n in graph.nodes
+          if n.namespace.replace("/", ".") == prefix[:-1]
+          and n.op == "aten.scaled_dot_product_attention.default"
+        )
+        scale = 1.0 if whisper else width**-0.5
+        if len(attn.inputs) != (3 if cross and whisper else 4) or attn.attrs != {
+          "scale": str(scale)
+        }:
+          return False
+        if whisper:
+          if not cross and not self.whisper_mask(attn):
+            return False
+        elif not self.translation_mask(attn, frames, cross):
+          return False
+        operands = tuple(self.source(attn, j) for j in range(3))
+        result = self.attention_output(prefix, attn)
+        if result is not True:
+          return result
+      if postnorm and not cross:
         join = self.layer_norm(norm_site, hidden, 1e-5)
-        # BART projects the residual stream before post-normalization.
+        # BART and Marian project the residual stream before post-normalization.
         norm = kv_source = self.source(join)
         if i:
           previous = f"{base}.layers.{i - 1}.final_layer_norm"
@@ -1580,39 +1648,43 @@ class _Paths:
           if norm is not self.by_weight[previous + ".weight"]:
             return False
         else:
-          self.layer_norm(base + ".layernorm_embedding", hidden, 1e-5)
           if (
             norm.op != "aten.dropout.default"
             or len(norm.inputs) != 1
             or norm.attrs.get("arg_2") != "False"
-            or self.source(norm) is not self.by_weight[base + ".layernorm_embedding.weight"]
           ):
             return False
-        self.decoder_residual(join, norm, self._condition_linear(prefix + "out_proj"))
+          if self.family == "bart":
+            self.layer_norm(base + ".layernorm_embedding", hidden, 1e-5)
+            if self.source(norm) is not self.by_weight[base + ".layernorm_embedding.weight"]:
+              return False
+          else:
+            _, positions = self.binary(self.source(norm), "add.Tensor")
+            if positions is not self.by_weight[base + ".embed_positions.weight"]:
+              return False
+        self.decoder_residual(join, norm, out)
         if (
           self.source(self._condition_linear(layer + "encoder_attn.q_proj"))
           is not self.by_weight[norm_site + ".weight"]
         ):
           return False
-      elif bart:
+      elif postnorm:
         self.layer_norm(norm_site, hidden, 1e-5)
         post = layer + "encoder_attn_layer_norm"
         join = self.layer_norm(post, hidden, 1e-5)
-        self.decoder_residual(join, norm, self._condition_linear(prefix + "out_proj"))
+        self.decoder_residual(join, norm, out)
         if (
           self.source(self._condition_linear(layer + "fc1")) is not self.by_weight[post + ".weight"]
         ):
           return False
       else:
-        if not cross and not self.whisper_mask(attn):
-          return False
-        self.whisper_residuals(i, hidden)
+        self.prenorm_decoder_residuals(base, i, hidden)
       if ids.id not in self.ancestors(norm, set()):
         return False
       require(norm, [batch, tokens, hidden])
       for port, role in enumerate("qkv"):
         length = frames if port else tokens
-        head = self.source(attn, port)
+        head = operands[port]
         layout = [batch, heads, length, width]
         if decode and port:
           bank = f"{'key' if port == 1 else 'value'}_{i}"
@@ -1626,23 +1698,24 @@ class _Paths:
           require(head, layout)
         view = self.unary(head, "transpose.int", 1, 2)
         require(view, [batch, length, heads, width])
-        shape = [batch, -1, heads, width] if port and not bart else [batch, length, -1, width]
+        shape = [batch, -1, heads, width] if port and whisper else [batch, length, -1, width]
         projection = self.unary(view, "view.default", shape)
-        if not port and not bart:
+        if not port and whisper:
           require(projection, [batch, tokens, hidden])
           projection = self.unary(projection, "mul.Tensor", width**-0.5)
         require(projection, [batch, length, hidden])
-        expected = self._condition_linear(prefix + role + "_proj", bias=bart or role != "k")
+        expected = self._condition_linear(
+          prefix + role + "_proj", bias=bias and not (whisper and role == "k")
+        )
         if projection is not expected or self.source(projection) is not (
           kv_source if port else norm
         ):
           return False
 
-      require(self.by_weight[prefix + "out_proj.weight"], [batch, tokens, hidden])
-      return self.attention_output(prefix, attn)
+      return True
     except KeyError:
       return None
-    except ValueError:
+    except (IndexError, ValueError):
       return False
 
   def gated_context(self, prefix: str, attn: OpNode, out: OpNode) -> OpNode | None:
@@ -1714,7 +1787,11 @@ class _Paths:
         return None if attn.id in self.ancestors(flat, {attn.id}) else False
       contiguous = self.unary(flat, "reshape.default", [batch, length, -1])
       # CPU BART SDPA can also leave the transposed result contiguous.
-      direct = length == 1 or heads == 1 or (self.family == "bart" and self.bart_device == "cpu")
+      direct = (
+        length == 1
+        or heads == 1
+        or (self.family in TRANSLATION_BASES and self.decoder_device == "cpu")
+      )
       swap = (
         contiguous
         if direct and contiguous.op == "aten.transpose.int"
@@ -1865,7 +1942,7 @@ class _Paths:
 
   @cached_property
   def logits_path(self) -> set[str]:
-    if (self.family == "bart" and self.model.resolved_class == "BartModel") or (
+    if self.decoder_base == "decoder" or (
       self.family in ("t5", "mt5", "umt5", "longt5")
       and (self.model.resolved_class or "").endswith("Model")
     ):
@@ -5866,7 +5943,7 @@ def check_paths(
     else _status(
       paths.decoder_attention(graph, i, cross=False)
       for i in range(paths.depth)
-      if family in ("whisper", "bart") and graph.model.component == "decoder"
+      if (family == "whisper" or family in TRANSLATION_BASES) and graph.model.component == "decoder"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

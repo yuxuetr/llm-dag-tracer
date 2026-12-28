@@ -3521,6 +3521,119 @@ def test_bart_self_attention(tokens, folded):
   assert ir.model_dump_json() == original and check_paths(ir)[path] == "match"
 
 
+def translation_decoder(family, mode, folded, *, history=4):
+  from transformers import AutoConfig
+
+  cfg = AutoConfig.for_model(
+    family,
+    d_model=32,
+    encoder_layers=1,
+    decoder_layers=2,
+    encoder_attention_heads=2,
+    decoder_attention_heads=4,
+    encoder_ffn_dim=48,
+    decoder_ffn_dim=64,
+    vocab_size=128,
+    pad_token_id=0,
+    decoder_start_token_id=1,
+  )
+  if not folded:
+    cfg.architectures = [
+      {
+        "bart": "BartModel",
+        "marian": "MarianModel",
+        "m2m_100": "M2M100Model",
+        "pegasus_x": "PegasusXModel",
+      }[family]
+    ]
+  graph = extract_graph(
+    cfg,
+    component="decoder",
+    batch_size=2,
+    mode=mode,
+    seq_len=4,
+    cache_len=history,
+    fold_layers=folded,
+    granularity="module" if folded else "aten",
+    dtype="bfloat16" if folded else "float32",
+    enrich=False,
+  )
+  return type(graph).model_validate_json(graph.model_dump_json())
+
+
+def translation_scores(ir, layer, path):
+  local = [n for n in ir.nodes if n.namespace.endswith(f"/layers.{layer}/{path}")]
+  if ir.model.model_type == "pegasus_x":
+    (softmax,) = [n for n in local if n.op == "aten.softmax.int"]
+    return parent(ir, parent(ir, softmax)), "arg_1", softmax
+  (sdpa,) = [n for n in local if n.op == "aten.scaled_dot_product_attention.default"]
+  return sdpa, "scale", sdpa
+
+
+@pytest.mark.parametrize("family", ["marian", "m2m_100", "pegasus_x"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("folded", [False, True])
+def test_translation_self_attention(family, mode, folded):
+  ir = translation_decoder(family, mode, folded)
+  original = ir.model_dump_json()
+  path = "decoder_self_attention"
+  assert check_paths(ir)[path] == "match"
+  assert_renumbering_preserves_paths(ir)
+  slots = {n.label: n for n in ir.nodes if n.kind in ("input", "output")}
+  for i in range(1 if folded else 2):
+    scale, key, call = translation_scores(ir, i, "self_attn")
+    saved = scale.attrs[key]
+    assert saved == str(8**-0.5)
+    scale.attrs[key] = "1.0"
+    assert check_paths(ir)[path] == "mismatch"
+    scale.attrs[key] = saved
+    if family == "pegasus_x":
+      call.attrs["arg_1"] = "1"
+      assert check_paths(ir)[path] == "mismatch"
+      call.attrs["arg_1"] = "-1"
+      mask = parent(ir, parent(ir, call), 1)
+      floor = mask.attrs["arg_2"]
+      mask.attrs["arg_2"] = "0.0"
+      assert check_paths(ir)[path] == "mismatch"
+      mask.attrs["arg_2"] = floor
+    q, k, v = [find(ir, f"layers.{i}.self_attn.{role}_proj.weight") for role in "qkv"]
+    for projection, wrong in ((q, k), (k, v), (v, q)):
+      view = next(n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == projection.id)
+      reject_rewire(ir, path, view, 0, wrong)
+      swap = next(n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == view.id)
+      swap.attrs["arg_2"] = "1"
+      assert check_paths(ir)[path] == "mismatch"
+      swap.attrs["arg_2"] = "2"
+    reject_rewire(ir, path, q, 0, parent(ir, parent(ir, q)))
+    if mode == "decode":
+      for role, other in (("key", "value"), ("value", "key")):
+        present = slots[f"present_{role}_{i}"]
+        update = parent(ir, present)
+        wrong = parent(ir, slots[f"present_{other}_{i}"])
+        reject_rewire(ir, path, present, 0, wrong)
+        reject_rewire(ir, path, update, 0, parent(ir, wrong))
+        reject_rewire(ir, path, update, 1, parent(ir, wrong, 1))
+        reject_rewire(ir, path, parent(ir, update), 1, slots[f"past_cross_{role}_{i}"])
+        update.attrs["arg_1"] = "-1"
+        assert check_paths(ir)[path] == "mismatch"
+        update.attrs["arg_1"] = "-2"
+    idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == call.id and e.dst_port == 0)
+    edge = ir.edges.pop(idx)
+    assert check_paths(ir)[path] == "unsupported"
+    ir.edges.insert(idx, edge)
+  (order,) = [n for n in ir.nodes if n.op == "aten.le.Tensor"]
+  order.op = "aten.ge.Tensor"
+  assert check_paths(ir)[path] == "mismatch"
+  order.op = "aten.le.Tensor"
+  if family == "marian":
+    ids = parent(ir, find(ir, "decoder.embed_positions.weight"), 1)
+    saved = ids.attrs["arg_1"]
+    ids.attrs["arg_1"] = "2"
+    assert check_paths(ir)[path] == "mismatch"
+    ids.attrs["arg_1"] = saved
+  assert ir.model_dump_json() == original and check_paths(ir)[path] == "match"
+
+
 def test_official_visual_merger_reaches_text_positions():
   import torch
   from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel

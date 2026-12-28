@@ -1110,7 +1110,16 @@ cover both base and generation classes. Marian uses its separate target
 vocabulary when configured, applies the final logits bias for generation
 and checks the fixed decoder position table before export.
 
-### BART decoder attention
+### Translation decoder attention
+
+For BART, Marian, M2M100 and Pegasus-X, `decoder_self_attention` follows
+the projected heads, causal bounds and residual stream in prefill and
+decode. The cache append must feed both attention and the returned state.
+Marian uses fixed positions without BART's learned offset. M2M100 and
+Pegasus-X normalize before attention. The Pegasus-X check follows the
+explicit score product, scale, additive mask, softmax and value product.
+The other three use SDPA. The graph check does not establish the numerical
+values of sinusoidal embeddings.
 
 For `component="decoder"`, BART prefill uses `seq_len` tokens for both
 the prompt and encoder memory. Decode takes one new token, `cache_len`

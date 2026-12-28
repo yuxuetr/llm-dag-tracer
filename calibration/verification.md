@@ -19903,3 +19903,41 @@ and 334 losses. All other summary counters stayed unchanged. Checked
 the final local decoder mappings against the paired reports and
 translation tests. Pyright passed for the changed Python files in
 both environments. Ruff lint and format checks passed on src and tests.
+
+## P442–P443 translation decoder paths
+
+At 302769f both T692 builds matched only 8 of 32 graphs for each
+diagnostic. Use four T679-size families including BART, both task classes,
+both modes, full FP32 and folded BF16, batch two, memory five and history
+three. All 24 non-BART graphs were unsupported despite the T679 numerical
+controls. Inspect the local Transformers decoder layers and their exports.
+Marian projects before post-normalization and has a fixed position table
+without BART's offset. M2M100 and Pegasus-X normalize before projection.
+Pegasus-X exposes scaled matrix products and an additive mask. The others
+use SDPA and a boolean mask.
+
+T693 follows the output back through these paths and requires the named
+Q/K/V projections, causal bounds, residual and the exact self-cache update
+read by attention and returned to the caller. T694 applies the same checks
+to the encoder path, switching from memory projections to fixed cross slots.
+A fixed slot proves the read, not the origin of the cached values. Keep
+sinusoidal value comparisons in the independent T679 CPU tests.
+
+Require matches in both builds, correct recovery after each single edit
+and no positive result on missing evidence. Use equal head and sequence
+lengths and equal bank lengths to hide swaps from shape checks. Repeat
+with different history and memory lengths. Run test_semantics and
+test_attention_numerics with `-k 'translation or bart or whisper or t5'`.
+
+### T693 results
+
+All 12 new tests returned unsupported before the change. Both T692
+builds now match decoder_self_attention on 32/32 graphs in the matrix
+above. Each passed 134 selected tests, including the six T679 CPU
+comparisons. For history and memory both four, swap projection inputs,
+cache banks, old and current K/V, and returned updates. Change one axis,
+scale, mask comparison or Marian offset. For Pegasus-X also change the
+softmax axis and mask floor. Each contradiction failed and removing a
+live attention edge returned unsupported, including in the second block.
+Ruff and Pyright passed. The attention tests use synthetic configurations
+and leave the public release denominator unchanged.

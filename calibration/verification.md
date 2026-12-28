@@ -18604,3 +18604,34 @@ Both native environments passed 44 tests each. On the two isolated
 [T638 copies](#t638-results), the first two files with `-k rwkv`
 passed 20 tests each. Ruff and Pyright passed on changed files.
 The native batch broadcast conflict remains visible.
+
+### T645 results
+
+Run the [README attention command](../README.md#offline-attention-and-routing-checks)
+and `python tests/check_warnings.py -q tests/test_attention_numerics.py`
+with one CPU thread. Before implementation the eight new controls
+and the denominator test failed. Both builds now pass all 77 tests
+and 46 numerical profiles. The old 42 rows and their configuration
+digests were unchanged. All 1,366 comparisons use the T613 tolerance.
+
+Seed 609 supplies two rows of ten tokens. Native prefill consumes
+three tokens, then two chunks of two and three tokens give history
+length eight. Steps 3 and 4 are exported SDPA calls at history
+lengths eight and nine. Each uses the preceding step's four actual
+state tensors. Tests check object identity at both transfers.
+The mixed Qwen3 run uses the four-token window, a full layer,
+row-specific positions and padding skipped in the comparisons.
+
+| New synthetic profile | Error measurements | Maximum absolute error |
+| --- | ---: | ---: |
+| Llama | 31 | 1.279e-7 |
+| Qwen3 mixed window | 31 | 7.334e-7 |
+| DeepSeek-V3 low-rank interleaved MLA | 43 | 4.966e-7 |
+| DeepSeek-V3 grouped MoE | 61 | 3.765e-7 |
+
+Maxima are rounded up. Crossing latent layers or rolling the retained
+window failed at `decode.3.present_kv_latent_0` or
+`decode.3.present_value_0`. Losing the final key measurement gave
+an unavailable result at `decode.4.present_key_1`. Only the eager
+stages inspect attention probabilities and expert choices. Ruff
+and Pyright passed on changed files.

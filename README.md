@@ -1074,12 +1074,16 @@ from the repository root with the development dependencies installed.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/attention_numerics.py > attention.json
 ```
 
-The JSON reports 33 eager attention profiles and nine exported
-SDPA profiles for tiny Llama, Qwen3 and DeepSeek-V3 decoders.
-The original 38 profiles check prefill and two single-token steps.
-Four [chunked runs](calibration/verification.md#t635-results) continue
-a five-token prefix with two, three and one token, recomputing the
-full prefix in FP64 at each step. Eager checks include attention probabilities,
+The JSON reports 46 profiles for tiny Llama, Qwen3 and DeepSeek-V3
+decoders. The original 38 check prefill and two single-token steps
+in eager execution (29) or exported SDPA (9).
+Four [chunked eager runs](calibration/verification.md#t635-results) continue
+a five-token prefix with two, three and one token. Four more
+[cache handoff runs](calibration/verification.md#t645-results) start
+with three tokens, process chunks of two and three in eager mode
+and pass the resulting cache to two consecutive single-token exports.
+Each step uses full-prefix FP64 recomputation as its reference.
+Eager checks include attention probabilities,
 window eviction, latent KV expansion and grouped expert selection.
 The exported checks cover vocabulary logits and named cache outputs.
 The command exits 1 on a conflict or unknown. No trained checkpoint

@@ -264,17 +264,32 @@ def check_decoder(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> d
   model, ids = fixture(case, prefix, sum(chunks))
   weights = deepcopy(model).double()
   mask, positions = layout(case, ids)
+  errors, _ = eager_prefix(model, weights, ids, mask, positions, (prefix, *chunks))
+  return errors
+
+
+def cache_states(terms: dict[str, Tensor]) -> dict[str, Tensor]:
+  return {
+    k: v for k, v in terms.items() if k.startswith(("key_", "value_", "kv_latent_", "k_rope_"))
+  }
+
+
+def eager_prefix(
+  model, weights, ids: Tensor, mask: Tensor, positions: Tensor, lengths: tuple[int, ...]
+):
+  """Measure native chunks and preserve the last cache tensors for a possible handoff."""
   errors = {}
+  observed = {}
   cache = None
   end = 0
-  for step, count in enumerate((prefix, *chunks)):
+  for step, count in enumerate(lengths):
     stage = f"decode.{step}" if step else "prefill"
     start, end = end, end + count
     expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
     observed = {}
     tokens = ids[:, start:end]
     with ExitStack() as stack:
-      if case in ("moe", "moe_raw"):
+      if "router_logits_1" in expected:
         observe_mixture(stack, model.model.layers[1].mlp, tokens, observed)
       result = model(
         input_ids=tokens,
@@ -307,29 +322,32 @@ def check_decoder(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> d
     for name, target in expected.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end])
-  return errors
+  return errors, cache_states(observed)
 
 
 @torch.no_grad()
-def check_export(case: str, prefix: int) -> dict[str, float]:
-  """Run the prepared SDPA model with seed parameters and independent starting history."""
-  model, ids = fixture(case, prefix)
+def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> dict[str, float]:
+  """Replay two SDPA exports with either reference history or an observed eager cache."""
+  if chunks[-2:] != (1, 1) or min(prefix, *chunks) <= 0:
+    raise ValueError("expected positive lengths ending in two single-token exports")
+  model, ids = fixture(case, prefix, sum(chunks))
   weights = deepcopy(model).double()
-  mask, _ = layout(case, ids)
-  # Prefill has no position input. Decode must use the supplied positions even
-  # when they differ from the absolute cache length or the other batch row.
-  positions = torch.arange(ids.size(1)).repeat(ids.size(0), 1)
-  positions[:, prefix:] += torch.tensor([[1], [4]])
-  errors = {}
-  history = {}
-  for step in range(3):
-    end = prefix + step
+  mask, positions = layout(case, ids)
+  native = chunks[:-2]
+  if native:
+    errors, history = eager_prefix(model, weights, ids, mask, positions, (prefix, *native))
+  else:
+    # The exported prefill has no position input. Vary both decode rows.
+    positions = torch.arange(ids.size(1)).repeat(ids.size(0), 1)
+    positions[:, prefix:] += torch.tensor([[1], [4]])
+    errors, history = {}, {}
+  for offset in range(1 if native else 0, 3):
+    step = len(native) + offset
+    end = prefix + sum(native) + offset
     start = end - 1 if step else 0
     stage = f"decode.{step}" if step else "prefill"
     expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
-    states = {
-      k: v for k, v in expected.items() if k.startswith(("key_", "value_", "kv_latent_", "k_rope_"))
-    }
+    states = cache_states(expected)
     prepared = prepare_meta_model(
       config(case),
       mode="decode" if step else "prefill",
@@ -374,7 +392,7 @@ def check_export(case: str, prefix: int) -> dict[str, float]:
     for name, target in targets.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, results[name], target, mask[:, :end])
-    # The prefill wrapper only returns logits. Decode two consumes decode one's actual outputs.
+    # Only a logits-only exported prefill needs a reference-derived history.
     history = {k: results[f"present_{k}"] if step else v.float() for k, v in states.items()}
   return errors
 
@@ -400,8 +418,11 @@ def profiles():
     for prefix in lengths:
       yield case, prefix, False, (1, 1)
     yield case, 7, True, (1, 1)
-  for case in ("llama", "qwen3_window", "mla_rank_pairs", "moe"):
+  chunked = ("llama", "qwen3_window", "mla_rank_pairs", "moe")
+  for case in chunked:
     yield case, 5, False, (2, 3, 1)
+  for case in chunked:
+    yield case, 3, True, (2, 3, 1, 1)
 
 
 def audit() -> dict:
@@ -418,11 +439,14 @@ def audit() -> dict:
     }
     if chunks != (1, 1):
       row["decode_chunk_lengths"] = list(chunks)
+      if export:
+        row["comparison"] = "eager_to_export_sdpa_fp32_vs_fp64"
+        row["exported_decode_steps"] = [len(chunks) - 1, len(chunks)]
     try:
       if case not in digests:
         raw = config(case).to_json_string(use_diff=False)
         digests[case] = hashlib.sha256(raw.encode()).hexdigest()
-      errors = check_export(case, prefix) if export else check_decoder(case, prefix, chunks)
+      errors = (check_export if export else check_decoder)(case, prefix, chunks)
     except NumericalConflict as exc:
       row.update(status="conflict", reason=str(exc))
     except (ValueError, RuntimeError) as exc:

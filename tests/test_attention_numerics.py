@@ -314,9 +314,10 @@ def test_attention_profile_denominators():
   from attention_numerics import profiles
 
   cases = list(profiles())
-  assert len(cases) == len(set(cases)) == 42
-  assert sum(1 for _, _, export, _ in cases if export) == 9
+  assert len(cases) == len(set(cases)) == 46
+  assert sum(1 for _, _, export, _ in cases if export) == 13
   assert sum(1 for *_, chunks in cases if chunks == (2, 3, 1)) == 4
+  assert sum(1 for _, _, export, chunks in cases if export and chunks == (2, 3, 1, 1)) == 4
 
 
 def test_attention_report_preserves_unavailable_and_conflicting_cases(monkeypatch):
@@ -382,3 +383,96 @@ def test_chunked_history(monkeypatch, fault):
   monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
   with pytest.raises(ValueError if fault == "missing" else NumericalConflict, match="decode.2"):
     a.check_decoder("llama", 5, (2, 3, 1))
+
+
+@pytest.mark.parametrize(
+  "case,per_step", [("llama", 7), ("qwen3_window", 7), ("mla_rank_pairs", 11), ("moe", 17)]
+)
+def test_chunked_export_handoff(case, per_step, monkeypatch):
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 3, 7)
+  actual = {}
+  replay = a.replay_program
+  roles = ("kv_latent", "k_rope") if case in ("mla_rank_pairs", "moe") else ("key", "value")
+
+  def capture(module, args, output):
+    for i, layer in enumerate(output.cache.layers):
+      actual[f"{roles[0]}_{i}"] = layer.keys
+      actual[f"{roles[1]}_{i}"] = layer.values
+
+  def inspect(prepared, inputs, stage, vocab):
+    assert stage in ("decode.3", "decode.4") and len(actual) == 4
+    for name, tensor in actual.items():
+      assert inputs["past_" + name] is tensor
+    result = replay(prepared, inputs, stage, vocab)
+    actual.update(
+      {
+        k.removeprefix("present_"): v
+        for k, v in zip(prepared.output_names, result, strict=True)
+        if k.startswith("present_")
+      }
+    )
+    return result
+
+  model.register_forward_hook(capture)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  monkeypatch.setattr(a, "replay_program", inspect)
+  errors = a.check_export(case, 3, (2, 3, 1, 1))
+  assert len(errors) == 3 * per_step + 10
+  assert {k for k in errors if k.startswith(("decode.3.", "decode.4."))} == {
+    f"decode.{step}.{port}"
+    for step in (3, 4)
+    for port in ("logits", *(f"present_{name}" for name in actual))
+  }
+  assert max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("swap", "decode.3.present_kv_latent_0"),
+    ("eviction", "decode.3.present_value_0"),
+    ("missing", "decode.4.present_key_1"),
+  ],
+)
+def test_chunked_export_history_controls(monkeypatch, fault, field):
+  import attention_numerics as a
+
+  replay = a.replay_program
+
+  def corrupt(prepared, inputs, stage, vocab):
+    if stage == "decode.3":
+      if fault == "swap":
+        inputs["past_kv_latent_0"] = inputs["past_kv_latent_1"]
+      elif fault == "eviction":
+        inputs["past_value_0"] = inputs["past_value_0"].roll(1, 2)
+    result = replay(prepared, inputs, stage, vocab)
+    if stage == "decode.4" and fault == "missing":
+      return tuple(
+        None if k == "present_key_1" else v
+        for k, v in zip(prepared.output_names, result, strict=True)
+      )
+    return result
+
+  monkeypatch.setattr(a, "replay_program", corrupt)
+  case = "mla_rank_pairs" if fault == "swap" else "qwen3_window"
+  with pytest.raises(ValueError if fault == "missing" else NumericalConflict, match=field) as info:
+    a.check_export(case, 3, (2, 3, 1, 1))
+  if fault == "missing":
+    assert not isinstance(info.value, NumericalConflict)
+
+
+def test_chunked_export_report(monkeypatch):
+  import attention_numerics as a
+
+  monkeypatch.setattr(a, "profiles", lambda: [("llama", 3, True, (2, 3, 1, 1))])
+  (row,) = a.audit()["profiles"]
+  assert row["status"] == "verified"
+  assert row["comparison"] == "eager_to_export_sdpa_fp32_vs_fp64"
+  assert row["decode_chunk_lengths"] == [2, 3, 1, 1]
+  assert row["exported_decode_steps"] == [3, 4]
+  assert "decode.2.probabilities_1" in row["max_absolute_errors"]
+  assert "decode.4.present_key_1" in row["max_absolute_errors"]
+  with pytest.raises(ValueError, match="single-token"):
+    a.check_export("llama", 3, (2, 3, 1))

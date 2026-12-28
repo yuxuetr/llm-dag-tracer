@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P416–P423](#p416--bound-learned-decoder-positions) — **0/8 tasks complete** (T667–T674).
+See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
+
 [P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
 See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
 
@@ -3621,6 +3624,54 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T666). **P1**
 
 - [x] **T666** *(DONE)* T665. Run the pinned public cohorts, numerical matrices, mutation controls and offline regression on locked and source builds. Keep native results separate from patched copies. — Both builds passed 3,042 Python and 93 Rust tests and 69/75 public releases. Native numerics passed 139/145 and 141/145. Both isolated copies passed 145/145. [T666](calibration/verification.md#t666-results).
+
+## P416 — Bound learned decoder positions
+
+**Progress** — **0/1 engine tasks complete** (T667). **P0**
+
+- [ ] **T667** *(TODO)* T666. Reject out-of-table BART and Whisper prefill and cached decode positions. Check the exact boundary against CPU.
+
+## P417 — Verify BART decoder evidence
+
+**Progress** — **0/1 engine tasks complete** (T668). **P0**
+
+- [ ] **T668** *(TODO)* T667. Verify ordered BART ports, cache ownership, storage, lengths and output role in strict Model Evidence checks.
+
+## P418 — Verify BART self attention
+
+**Progress** — **0/1 engine tasks complete** (T669). **P0**
+
+- [ ] **T669** *(TODO)* T668. Bind BART prefill projections, head axes, causal mask, residual and post-normalization to the active path.
+
+## P419 — Verify BART self cache handoffs
+
+**Progress** — **0/1 engine tasks complete** (T670). **P0**
+
+- [ ] **T670** *(TODO)* T669. Verify history, position offset, K/V append, attention read and returned states in BART decode.
+
+## P420 — Compare BART exports with FP64
+
+**Progress** — **0/1 engine tasks complete** (T671). **P1**
+
+- [ ] **T671** *(TODO)* T670. Compare synthetic BART prefill and two exported decode steps against independent double-precision logits and caches. Replay live faults.
+
+## P421 — Verify T5 component boundaries
+
+**Progress** — **0/1 engine tasks complete** (T672). **P1**
+
+- [ ] **T672** *(TODO)* T671. Check T5 family encoder and decoder ports, output roles and actual decode behavior. Keep head width independent of model width.
+
+## P422 — Recheck MLA positions and scaling
+
+**Progress** — **0/1 engine tasks complete** (T673). **P1**
+
+- [ ] **T673** *(TODO)* T672. Audit DeepSeek position input and rotary scaling evidence with single mutations and missing observations.
+
+## P423 — Replay generative verification
+
+**Progress** — **0/1 engine tasks complete** (T674). **P1**
+
+- [ ] **T674** *(TODO)* T673. Replay public cohorts, numerical comparisons, mutation controls and offline regression on both builds. Separate native and patched results.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -19306,3 +19306,49 @@ reader cases, Rustfmt, Clippy with warnings denied and wasm32.
 Both builds reproduced the 32 reference reports and conformance
 summary byte for byte. Python and Rust readers agreed on the 15 and
 54 newly captured decode reports and the legacy and invalid controls.
+
+## P416–P423 Decoder evidence and position limits
+
+At `f335959` both T666 builds exported a ninth token for an eight-row
+learned position table in BART and Whisper. The official CPU decoders
+raised IndexError. On the T666 folded BART base decode, changing just
+fixed storage from 258048 to 258049 bytes or returned K length from 10
+to 11 passed Rust document validation and Python strict verification.
+A hidden width change failed. BART self attention returned unsupported.
+T5, mT5, UMT5 and LongT5 requested with four tokens and three cached
+positions returned four decoder tokens without cache despite reporting
+a single step on the lock.
+
+Use existing GraphIR, Model Evidence and official modules. No protocol
+change, weight downloads, external model code or downstream edits.
+
+- T667. Bound decoder positions by max_position_embeddings for BART
+  and max_target_positions for Whisper. Compare prefill length and
+  history plus one separately from encoder extent. Test limit and
+  limit plus one, folded and full. Keep relative positions unaffected.
+- T668. Reuse ordered port and storage comparisons. For BART check
+  memory time against prompt time or the observed decode memory,
+  cross K/V against that time and self K/V against history and
+  history plus one. Check each layer and count fixed bytes per
+  sequence across full depth. Distinguish base states from logits.
+  Missing evidence must not satisfy strict requirements. A dynamic
+  memory extent is an observed relationship, not a config constant.
+- T669–T670. Reuse the decoder projection and cache checks. BART
+  projects the input to the residual, then normalizes the sum.
+  Require causal key <= absolute query with the correct grid and
+  offset. Test equal axes, singleton prompts, both output classes,
+  last-layer swaps, wrong returns and missing edges.
+- T671. Compute BART projections, softmax, residuals, norms, MLP,
+  positions and output bias independently in FP64. Compare two CPU
+  rows, a prompt and two cached steps. Change live exported inputs to
+  attention, verify the numerical and path failures and restore exactly.
+- T672. Compare ordered T5 family encoder and decoder ports and the
+  class-dependent output to actual exports. Use num_heads times d_kv
+  for cache width. Exercise official cached calls against full-prefix
+  CPU runs. Reject unsupported cached modes if they cannot be proven.
+- T673. Remove and change the declared MLA position port independently
+  of the internal producer. Check scaled frequency paths and adjacent
+  dense rotary attention. Keep absent evidence distinguishable.
+- T674. Repeat T666 on both installations, including Rust and Python
+  interoperability, the strict cohorts and native versus isolated
+  numerical profiles. Record counts and exclusions separately.

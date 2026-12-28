@@ -2802,6 +2802,34 @@ def test_whisper_cross_attention_decode(folded, memory, granularity, dtype):
   assert check_paths(graph)[path] == "match"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_whisper_cross_attention_norms(mode):
+  ir = whisper_decoder(mode)
+  path = "cross_attention"
+  original = ir.model_dump_json()
+  norms = [n for n in ir.nodes if n.op == "aten.layer_norm.default"]
+  assert len(norms) == 7
+  for norm in norms:
+    norm.attrs["arg_4"] = "0.01"
+    assert check_paths(ir)[path] == "mismatch"
+    norm.attrs["arg_4"] = "1e-05"
+    norm.inputs[1], norm.inputs[2] = norm.inputs[2], norm.inputs[1]
+    assert check_paths(ir)[path] == "mismatch"
+    norm.inputs[1], norm.inputs[2] = norm.inputs[2], norm.inputs[1]
+  for norm in norms[1:]:
+    join = parent(ir, norm)
+    reject_rewire(ir, path, join, 0, parent(ir, join, 1))
+    join.attrs["alpha"] = "0"
+    assert check_paths(ir)[path] == "mismatch"
+    del join.attrs["alpha"]
+  edge_id = next(i for i, e in enumerate(ir.edges) if e.dst_node == norms[1].id)
+  edge = ir.edges.pop(edge_id)
+  assert check_paths(ir)[path] == "unsupported"
+  ir.edges.insert(edge_id, edge)
+  assert ir.model_dump_json() == original
+  assert check_paths(ir)[path] == "match"
+
+
 def test_official_visual_merger_reaches_text_positions():
   import torch
   from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel

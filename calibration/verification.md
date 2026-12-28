@@ -19164,3 +19164,16 @@ each affect direct and low-rank V3. The largest clean logits error
 was below 1.24e-7. For edited logits the maximum absolute errors
 ranged from 2.859e-4 to 2.511e-3. Restoration reproduced all logits
 bit for bit. These controls exercise synthetic weights only.
+
+### T662 results
+
+Run both attention test files with `-k 'cross_attention or whisper'`.
+Each build passed 11 tests. The new controls first reproduced three
+failures. They check all seven norm sites and six residual additions
+in the two-layer decoder, including the handoff to the following
+block and terminal norm. A missing incoming edge stays unsupported.
+
+On the T657 export, swapping the first cross norm's weight and bias
+or replacing epsilon 1e-5 with 0.01 changed logits at prefill and
+both decode steps. All six new edits failed graph and FP64 checks
+on each build and restored exactly.

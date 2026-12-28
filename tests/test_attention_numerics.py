@@ -712,6 +712,7 @@ def test_whisper_cross_attention_export_handoffs():
 
 def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target, start):
   from recurrent_numerics import compare
+  from torch.fx.node import Argument
 
   from llm_dag_tracer.semantics import check_paths
   from llm_dag_tracer.tracer import _extract_graph_ir
@@ -740,6 +741,7 @@ def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target,
   _, first, _, second = [
     n for n in ep.graph.nodes if n.target == torch.ops.aten.scaled_dot_product_attention.default
   ]
+  edits: list[tuple[torch.fx.Node, int | str | None, Argument]]
   if not start:
     # Four query tokens, four source frames and four heads have identical extents.
     swaps = [arg.args[0] for arg in first.args[:3]]
@@ -752,15 +754,22 @@ def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target,
     edits = [*((n, 2, 1) for n in swaps), (multiplier, 1, 0.0), (first, "scale", 0.0)]
   else:
     edits = [(first, 1, first.args[2]), (second, 2, first.args[2])]
+  norm = [n for n in ep.graph.nodes if n.target == torch.ops.aten.layer_norm.default][1]
+  swaps = (*norm.args[:2], norm.args[3], norm.args[2], *norm.args[4:])
+  edits.extend([(norm, 4, 0.01), (norm, None, swaps)])
   for node, port, wrong in edits:
-    keyword = isinstance(port, str)
-    saved = node.kwargs[port] if keyword else node.args[port]
-    update = node.update_kwarg if keyword else node.update_arg
-    update(port, wrong)
+    saved = node.args, node.kwargs
+    if port is None:
+      assert isinstance(wrong, tuple)
+      node.args = wrong
+    elif isinstance(port, str):
+      node.update_kwarg(port, wrong)
+    else:
+      node.update_arg(port, wrong)
     changed = replay()
     assert status() == "mismatch"
     with pytest.raises(NumericalConflict, match="maximum absolute error"):
       compare("changed.logits", changed, target)
-    update(port, saved)
+    node.args, node.kwargs = saved
     assert torch.equal(replay(), original)
     assert status() == "match"

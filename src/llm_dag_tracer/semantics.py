@@ -847,6 +847,41 @@ class _Paths:
         return False
     return self.attention_output(prefix, attn)
 
+  def decoder_residual(self, join: OpNode, skip: OpNode, branch: OpNode) -> None:
+    if not self.unit_add(join) or self.source(join) is not skip or join.id not in self.logits_path:
+      raise ValueError(join.id)
+    drop = self.source(join, 1)
+    if (
+      drop.op != "aten.dropout.default"
+      or len(drop.inputs) != 1
+      or drop.attrs.get("arg_2") != "False"
+      or self.source(drop) is not branch
+    ):
+      raise ValueError(drop.id)
+
+  def whisper_residuals(self, i: int, hidden: int) -> None:
+    layer = f"model.decoder.layers.{i}."
+    following = (
+      f"model.decoder.layers.{i + 1}.self_attn_layer_norm"
+      if i + 1 < self.depth
+      else "model.decoder.layer_norm"
+    )
+    # Whisper constructs all decoder LayerNorms with the framework default epsilon.
+    skip = self.layer_norm(layer + "self_attn_layer_norm", hidden, 1e-5)
+    for site, branch in (
+      (layer + "encoder_attn_layer_norm", "self_attn.out_proj"),
+      (layer + "final_layer_norm", "encoder_attn.out_proj"),
+      (following, "fc2"),
+    ):
+      join = self.layer_norm(site, hidden, 1e-5)
+      self.decoder_residual(join, skip, self._condition_linear(layer + branch))
+      skip = join
+    if (
+      self.source(self._condition_linear(layer + "fc1"))
+      is not self.by_weight[layer + "final_layer_norm.weight"]
+    ):
+      raise ValueError(layer)
+
   def whisper_cross_attention(self, graph: GraphIR, i: int) -> bool | None:
     """Whisper scales Q before splitting heads and uses unit scale inside SDPA."""
     layer = f"model.decoder.layers.{i}."
@@ -907,8 +942,9 @@ class _Paths:
       )
       if len(attn.inputs) != 3 or attn.attrs != {"scale": "1.0"}:
         return False
+      self.whisper_residuals(i, hidden)
       norm = self.by_weight[layer + "encoder_attn_layer_norm.weight"]
-      if norm.op != "aten.layer_norm.default" or ids.id not in self.ancestors(norm, set()):
+      if ids.id not in self.ancestors(norm, set()):
         return False
       require(norm, [batch, tokens, hidden])
       for port, role in enumerate("qkv"):
@@ -934,20 +970,7 @@ class _Paths:
         if projection is not expected or self.source(projection) is not (encoder if port else norm):
           return False
 
-      out = self._condition_linear(prefix + "out_proj")
-      require(out, [batch, tokens, hidden])
-      join = self.source(self.by_weight[layer + "final_layer_norm.weight"])
-      if not self.unit_add(join) or self.source(join) is not self.source(norm):
-        return False
-      drop = self.source(join, 1)
-      if (
-        drop.op != "aten.dropout.default"
-        or len(drop.inputs) != 1
-        or drop.attrs.get("arg_2") != "False"
-        or self.source(drop) is not out
-        or join.id not in self.logits_path
-      ):
-        return False
+      require(self.by_weight[prefix + "out_proj.weight"], [batch, tokens, hidden])
       return self.attention_output(prefix, attn)
     except KeyError:
       return None

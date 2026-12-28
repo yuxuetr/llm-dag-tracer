@@ -1213,6 +1213,17 @@ The `graph_prefill_coverage` and `graph_decode_coverage` rows replay
 the v1 static layout and matrix rules against the actual nodes. A
 matching `partial` classification confirms the limitation. It cannot
 establish a complete FLOP measurement.
+The same replay reconstructs `traced_flops`, `full_flops`,
+`traced_activation_bytes` and `full_activation_bytes` from explicit
+operators. Layer multiplicity comes from original layer membership.
+Each measured output contributes its static tensor size, including
+views. This measures output volume, not peak allocated memory.
+The MAC convention is two FLOPs per product and accumulation. Supported
+products include linear, batched and broadcast matrices, Conv1d, SDPA
+and simple two-input einsums with one shared reduction axis. Scalar work
+is tracked separately. Missing observations or unsupported positive
+counters leave their subtotals unknown. Partial graphs keep their
+coverage classification even when every measured counter agrees.
 With no pins and no graph files, only the usual source checks run.
 
 ### Strict and exploratory replay

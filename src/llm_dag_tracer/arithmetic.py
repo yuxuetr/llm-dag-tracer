@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import math
+import re
 
 import torch
 
-from llm_dag_tracer.schema import GraphIR, OpNode, normalize_dtype, read_json_unique
+from llm_dag_tracer.schema import (
+  GraphIR,
+  OpNode,
+  match_folded_layer_namespace,
+  normalize_dtype,
+  read_json_unique,
+  tensor_bytes,
+)
 
 ELEMENTWISE = {"aten.add.Tensor", "aten.mul.Tensor"}
 LINEAR = {"nn.Linear", "aten.linear.default"}
@@ -322,7 +330,7 @@ def sdpa(node: OpNode) -> dict:
 
 
 def _conv1d(
-  x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, attrs: dict[str, str]
+  x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None, attrs: dict[str, str]
 ) -> torch.Tensor:
   def axis(index: int, default: str) -> int:
     value = read_json_unique(attrs.pop(f"arg_{index}", default))
@@ -340,7 +348,7 @@ def _conv1d(
     or dilation < 1
     or x.ndim != 3
     or weight.ndim != 3
-    or bias.shape != weight.shape[:1]
+    or (bias is not None and bias.shape != weight.shape[:1])
     or min(*x.shape, *weight.shape) <= 0
     or x.size(1) != groups * weight.size(1)
     or weight.size(0) % groups
@@ -660,3 +668,112 @@ def graph_coverage(graph: GraphIR) -> str:
   ) or expanded >= 2**64:
     return "partial"
   return "complete"
+
+
+def _recorded_product(node: OpNode) -> int | None:
+  """Recount supported MACs even when non-matrix work leaves coverage partial."""
+  if node.op == "aten.scaled_dot_product_attention.default":
+    result = sdpa(node)
+    if result["status"] == "mismatch":
+      raise ValueError(f"inconsistent flops at {node.id}")
+    return result.get("traced", {}).get("matrix_flops")
+  if node.op in BIASED and len(node.inputs) == 3:
+    # count validates the product before returning separate bias work.
+    if not isinstance(count(node), tuple):
+      raise ValueError(f"inconsistent biased flops at {node.id}")
+    return node.flops
+  if node.op not in CONV1D | {"aten.matmul.default", "aten.einsum.default"}:
+    return _matrix_work(node)
+  if len(node.inputs) != 2 or len(node.outputs) != 1:
+    return None
+  a, b = node.inputs
+  (out,) = node.outputs
+  if node.op == "aten.einsum.default":
+    # Two operands, exactly one common contracted axis and no diagonal or broadcast.
+    match = re.fullmatch(r"'([a-z]+),([a-z]+)->([a-z]+)'", node.attrs.get("arg_0", ""))
+    if not match:
+      return None
+    left, right, target = match.groups()
+    axes = {}
+    for labels, t in ((left, a), (right, b)):
+      if len(labels) != len(t.shape) or len(set(labels)) != len(labels):
+        return None
+      for name, size in zip(labels, t.shape, strict=True):
+        if axes.setdefault(name, size) != size:
+          return None
+    reduced = axes.keys() - set(target)
+    if len(reduced) != 1 or not reduced <= set(left) & set(right):
+      return None
+    if len(set(target)) != len(target) or [axes.get(k) for k in target] != out.shape:
+      raise ValueError(f"inconsistent einsum flops at {node.id}")
+    return 2 * math.prod(axes.values())
+  if node.op in CONV1D:
+    result = _conv1d(
+      torch.empty(a.shape, device="meta"),
+      torch.empty(b.shape, device="meta"),
+      None,
+      node.attrs.copy(),
+    )
+    width = math.prod(b.shape[1:])
+    shape = result.shape
+  elif len(a.shape) >= 2 and len(b.shape) >= 2 and a.shape[-1] == b.shape[-2]:
+    batch = torch.broadcast_shapes(a.shape[:-2], b.shape[:-2])
+    shape = (*batch, a.shape[-2], b.shape[-1])
+    width = a.shape[-1]
+  else:
+    return None
+  if list(shape) != out.shape:
+    raise ValueError(f"inconsistent product flops at {node.id}")
+  return 2 * math.prod(shape) * width
+
+
+def graph_totals(graph: GraphIR) -> dict[str, int | None]:
+  """Reconcile measured operator subtotals. Unknown work stays outside the sum."""
+  repeats = {
+    g.traced_layer_idx: len(g.original_layer_indices) for g in graph.layer_folding.mappings
+  }
+  totals = {
+    f"{scope}_{metric}": 0
+    for metric in ("flops", "activation_bytes")
+    for scope in ("traced", "full")
+  }
+  missing = set()
+  for node in graph.nodes:
+    if node.kind != "op":
+      continue
+    layer = match_folded_layer_namespace(node.namespace)
+    repeat = repeats.get(layer[0]) if layer and graph.layer_folding.folded else 1
+    if not repeat or node.repeat_count is not None and node.repeat_count != repeat:
+      raise ValueError(f"inconsistent repeat_count at {node.id}")
+    static = all(d >= 0 for t in node.inputs + node.outputs for d in t.shape)
+    size = work = None
+    if static:
+      if all(t.dtype in _DTYPES or t.dtype == "complex64" for t in node.outputs):
+        size = sum(tensor_bytes(t.shape, t.dtype) for t in node.outputs)
+      if "flops" in node.model_fields_set:
+        try:
+          work = _recorded_product(node)
+        except (RuntimeError, IndexError, OverflowError) as error:
+          raise ValueError(f"invalid product flops at {node.id}") from error
+        # Explicit zeros are part of the archived subtotal, not a zero-cost claim.
+        if work is None and node.flops == 0:
+          work = 0
+    for metric, amount in (("flops", work), ("activation_bytes", size)):
+      if amount is None or metric not in node.model_fields_set:
+        missing.update(("traced_" + metric, "full_" + metric))
+        continue
+      if amount != getattr(node, metric):
+        raise ValueError(f"inconsistent {metric} at {node.id}")
+      totals["traced_" + metric] += amount
+      if node.repeat_count is None:
+        missing.add("full_" + metric)
+      totals["full_" + metric] += amount * repeat
+  result = {}
+  for key, value in totals.items():
+    if key in missing or key not in graph.summary.model_fields_set:
+      result[key] = None
+    elif value != getattr(graph.summary, key) or value >= 2**64:
+      raise ValueError(f"inconsistent graph summary {key}")
+    else:
+      result[key] = value
+  return result

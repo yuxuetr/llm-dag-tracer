@@ -229,3 +229,107 @@ def test_complete_coverage_requires_static_matrix_geometry(batch):
   assert arithmetic.graph_coverage(graph) == "partial"
   graph.summary.model_fields_set.discard("traced_flops")
   assert arithmetic.graph_coverage(graph) == "unknown"
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "counter",
+  [
+    "full_flops",
+    "traced_flops",
+    "full_activation_bytes",
+    "traced_activation_bytes",
+    "flops_per_mac",
+  ],
+)
+def test_each_scoped_counter_requires_independent_support(capture, mode, counter):
+  _, doc, _, _ = capture
+  compute = next(t for t in doc["components"][0]["traces"] if t["mode"] == mode)["compute"]
+  clean = replay(capture)
+  assert clean["passed"]
+  old = compute[counter]
+  compute[counter] += 2
+  failure = f"field:graph_{mode}_{counter}"
+  assert replay(capture)["failures"] == [failure]
+  del compute[counter]
+  assert replay(capture)["failures"] == [failure]
+  compute[counter] = old
+  assert replay(capture) == clean
+
+
+@pytest.mark.parametrize("key", ["flops", "activation_bytes", "repeat_count"])
+def test_coordinated_graph_and_summary_edits(capture, key):
+  _, doc, lock, graphs = capture
+  g = json.loads(graphs["prefill"])
+  n = next(n for n in g["nodes"] if n["flops"] and n["repeat_count"] == 2)
+  n[key] += 2
+  compute = doc["components"][0]["traces"][1]["compute"]
+  for metric in ("flops", "activation_bytes"):
+    for prefix in ("traced", "full"):
+      value = sum(
+        op[metric] * (op["repeat_count"] if prefix == "full" else 1)
+        for op in g["nodes"]
+        if op["kind"] == "op"
+      )
+      g["summary"][prefix + "_" + metric] = compute[prefix + "_" + metric] = value
+  graphs["prefill"] = json.dumps(g).encode()
+  lock["graph_sha256"]["prefill"] = digest(graphs["prefill"])
+  with pytest.raises(ValueError, match=key):
+    replay(capture)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_graph_totals_preserve_expansion(mode):
+  from llm_dag_tracer import arithmetic
+
+  cfg = {
+    "model_type": "qwen2",
+    "architectures": ["Qwen2ForCausalLM"],
+    "num_hidden_layers": 3,
+    "hidden_size": 32,
+    "intermediate_size": 64,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "vocab_size": 128,
+  }
+  folded, full = [
+    trace_model(cfg, mode=mode, fold_layers=f, seq_len=5, cache_len=3, enrich=False)
+    for f in (True, False)
+  ]
+  totals = arithmetic.graph_totals(folded)
+  actual = arithmetic.graph_totals(full)
+  for k in ("flops", "activation_bytes"):
+    expanded, measured = totals["full_" + k], totals["traced_" + k]
+    assert expanded is not None and measured is not None and expanded > measured > 0
+    assert expanded == actual["traced_" + k] == actual["full_" + k]
+  op = next(n for n in full.nodes if n.kind == "op")
+  op.model_fields_set.discard("flops")
+  assert arithmetic.graph_totals(full)["full_flops"] is None
+
+
+def test_recount_convolution_broadcast_and_contraction_on_cpu():
+  import torch
+  from torch.utils.flop_counter import FlopCounterMode
+
+  from llm_dag_tracer import arithmetic, trace_nn_module
+
+  class Products(torch.nn.Module):
+    def forward(self, x, y, w):
+      conv = torch.nn.functional.conv1d(x, w, groups=4)
+      return conv, x @ y, torch.einsum("bik,bjk->bij", x, x)
+
+  inputs = (torch.ones(2, 4, 5), torch.ones(1, 5, 3), torch.ones(4, 1, 3))
+  with FlopCounterMode(display=False) as counter:
+    outputs = Products()(*inputs)
+  graph = trace_nn_module(
+    Products(), tuple(t.to("meta") for t in inputs), model_id="products", granularity="aten"
+  )
+  totals = arithmetic.graph_totals(graph)
+  assert totals["full_flops"] == counter.get_total_flops() == 2 * (24 * 3 + 24 * 5 + 32 * 5)
+  assert totals["full_activation_bytes"] == sum(t.nbytes for t in outputs)
+  for op in ("aten.conv1d.default", "aten.matmul.default", "aten.einsum.default"):
+    node = next(n for n in graph.nodes if n.op == op)
+    node.flops += 2
+    with pytest.raises(ValueError, match="flops"):
+      arithmetic.graph_totals(graph)
+    node.flops -= 2

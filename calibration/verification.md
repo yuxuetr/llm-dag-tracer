@@ -20560,3 +20560,35 @@ retained 69 valid originals and restorations per build. All 69 prompt
 coverage changes and all 69 dtype edits failed on their target fields.
 All 138 actual traces per build retain partial coverage. Ruff and
 Pyright passed on changed files.
+
+### P458 acceptance
+
+At c191ef8 the coverage row alone accepts an increment to an expanded
+counter in a partial report. Inspect every positive counter in the
+T707 graph set. Both builds contain linear projections, batched and
+broadcast matrix products, Conv1d, SDPA and two-input einsums. Use
+the reported output axes and contracted dimensions, off-graph meta
+geometry where needed and explicit bytes per output element. Derive
+multiplicity from original layer membership. Compare the result with
+both summaries. Never add the separate scalar arithmetic census. Check
+a graph counter and both summaries changed together, missing counters,
+width-changing contractions, activation bytes, repetition, both
+modes and folded versus full control traces.
+
+### T709 results
+
+Before the change both builds accepted the single-field and coordinated
+edits. Both T703 builds now reproduce all four counters on 138/138
+pinned graphs. The T707 command accepted all 69 originals and
+restorations and rejected 69 changes each to expanded FLOPs, activation
+bytes, coverage and output dtype. Both modes of a three-layer Qwen2
+matched full depth after expanding the folded graph. Changing a node's
+FLOPs, output bytes or repeat together with both summaries failed.
+Missing counters left the corresponding subtotal unknown.
+
+The CPU FlopCounterMode control for grouped Conv1d, broadcast matmul
+and einsum measured 704 FLOPs, equal to 2 × (24 × 3 + 24 × 5 + 32 × 5).
+The three FP32 outputs total 320 bytes. Each operator edit failed.
+Both builds passed 96 paired and arithmetic tests, then the additional
+CPU control. Ruff and Pyright passed on changed files. These remain
+partial measurements of the exported path.

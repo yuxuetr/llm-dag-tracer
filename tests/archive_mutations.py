@@ -64,6 +64,8 @@ def check_report(
       prompt["outputs"][0]["dtype"] = "float64"
     elif case == "coverage":
       prompt["compute"]["coverage"] = "complete"
+    elif case in ("full_flops", "full_activation_bytes"):
+      prompt["compute"][case] += 2
     elif changes:
       for i, owner in changes.items():
         item["layers"][i]["representative"] = owner
@@ -99,6 +101,8 @@ def check_report(
   if graphs:
     check("dtype", "graph_prefill_outputs")
     check("coverage", "graph_prefill_coverage")
+    for metric in ("full_flops", "full_activation_bytes"):
+      check(metric, "graph_prefill_" + metric)
     check("restored")
     return counts
   check("class", "resolved_class")

@@ -8477,12 +8477,13 @@ def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
   trace = item["traces"][i]
   path = f"/components/0/traces/{i}"
   coverage = arithmetic.graph_coverage(graph)
+  compute = trace.get("compute") or {}
   rows = [
     _row(
       doc,
       f"graph_{mode}_coverage",
       path + "/compute/coverage",
-      (trace.get("compute") or {}).get("coverage"),
+      compute.get("coverage"),
       coverage,
       "GraphIR",
       "coverage",
@@ -8497,6 +8498,19 @@ def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
       "dtype",
     ),
   ]
+  for key, value in {**arithmetic.graph_totals(graph), "flops_per_mac": 2}.items():
+    unit = "bytes" if key.endswith("_bytes") else "FLOPs/MAC" if key == "flops_per_mac" else "FLOPs"
+    rows.append(
+      _row(
+        doc,
+        f"graph_{mode}_{key}",
+        f"{path}/compute/{key}",
+        compute.get(key),
+        value,
+        "GraphIR",
+        unit,
+      )
+    )
   for side, kind, edge in (("inputs", "input", "outputs"), ("outputs", "output", "inputs")):
     ports = getattr(graph, side)
     boundary = [p for node in graph.nodes if node.kind == kind for p in getattr(node, edge)]

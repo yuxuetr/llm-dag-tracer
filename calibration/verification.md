@@ -19410,3 +19410,29 @@ failures (maxima 3.42e-5 to 1.13e-4). All restored tensors matched
 exactly. CPU prefill elided the explicit contiguous copy after transpose.
 The CPU BART check still requires the exact transpose, reshape and
 producer. The meta layout is unchanged.
+
+### T672 results
+
+Run the verify, attention numerics, upstream and meta loader suites
+with `-k 't5 or seq2seq or bart or whisper'`. Each build passed 76
+tests. Before the change all eight CPU cases failed. T5, UMT5 and
+LongT5 generation omitted the configured pre-projection scale. The
+T5 prompt alone differed by up to 24.03. All four families previously
+supplied a full prompt without cache for a one-token decode.
+The seed 672 CPU replay compares base and generation classes, two rows,
+one encoder layer and two decoder layers, prompt four and two single
+steps. All 24 exports per build matched official full prefixes.
+The separate folded evidence test uses d_model 32, two heads of width
+eight, depth four and five source positions. The expected FP32 fixed
+storage is 2560 bytes per sequence and growth is 512 bytes per token.
+Four encoder mutation tests initially missed a short attention mask.
+
+Use `public_config` for t5-small, mt5-small and long-t5-local-base.
+Trace batch two, length seven, history nine for encoder prefill and
+decoder prefill and decode, folded and full. Run Rust GraphIR validation,
+evidence export and validation followed by strict Python verification
+with the requested mode. Each build passed 18/18 reports. The raw
+umt5-small archive lacks model_type and still fails direct loading.
+Six more controls passed using the explicit UMT5Config effective
+dictionary on each build. These do not establish raw archive support.
+Internal T5 attention path diagnostics remain unsupported.

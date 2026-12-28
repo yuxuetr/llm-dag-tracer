@@ -4179,6 +4179,18 @@ def _decoder_module(model: nn.Module) -> nn.Module:
 
 
 def _decoder_output(model: nn.Module, hidden: torch.Tensor) -> torch.Tensor:
+  if (
+    isinstance(model, PreTrainedModel)
+    and type(model).__name__
+    in (
+      "T5ForConditionalGeneration",
+      "UMT5ForConditionalGeneration",
+      "LongT5ForConditionalGeneration",
+    )
+    and model.config.scale_decoder_outputs
+  ):
+    # The parent applies this after the decoder stack and before the LM head.
+    hidden = hidden * (model.config.d_model**-0.5)
   proj = (
     getattr(model, "proj_out", None)
     or getattr(model, "lm_head", None)
@@ -4231,7 +4243,7 @@ class Seq2SeqDecoderWrapper(nn.Module):
 
 
 class Seq2SeqDecodeWrapper(nn.Module):
-  """One Whisper or BART decoder step with fixed cross-attention K/V."""
+  """One decoder step with fixed cross-attention K/V."""
 
   def __init__(self, model: nn.Module) -> None:
     from transformers import (
@@ -4241,14 +4253,17 @@ class Seq2SeqDecodeWrapper(nn.Module):
     )
 
     super().__init__()
-    if not isinstance(
+    if isinstance(model, PreTrainedModel) and _is_t5_family_config(model.config):
+      self.cache_config = model.get_decoder().config
+    elif isinstance(
       model, (WhisperForConditionalGeneration, BartModel, BartForConditionalGeneration)
     ):
+      # Whisper's generic num_hidden_layers alias points to the encoder by default.
+      self.cache_config = copy.deepcopy(model.config)
+      self.cache_config.num_hidden_layers = model.config.decoder_layers
+    else:
       raise TypeError("Unsupported cached seq2seq decoder.")
     self.m = model
-    # Whisper's generic num_hidden_layers alias points to the encoder by default.
-    self.cache_config = copy.deepcopy(model.config)
-    self.cache_config.num_hidden_layers = model.config.decoder_layers
 
   def forward(
     self, decoder_input_ids: torch.Tensor, encoder_hidden_states: torch.Tensor, *past: torch.Tensor
@@ -4790,7 +4805,10 @@ def prepare_meta_model(
       value = preprocessor_config.get(key, expected)
       if type(value) is not int or value != expected:
         raise ValueError(f"Invalid preprocessor {key}={value!r}. Expected {expected}.")
-  if mode == "decode" and resolved_component in ("vision", "audio", "audio_encoder"):
+  if mode == "decode" and (
+    resolved_component in ("vision", "audio", "audio_encoder")
+    or (resolved_component == "text_encoder" and _is_t5_family_config(comp_cfg))
+  ):
     # These wrappers run a complete encoder forward with no autoregressive state.
     raise ValueError(f"{resolved_component} does not support decode. Use prefill for the encoder.")
   target_dtype = resolve_config_dtype(comp_cfg, dtype_override=dtype_override)
@@ -5273,7 +5291,8 @@ def prepare_meta_model(
       d_model = enc_sub_dim or _scalar_int(
         getattr(traced_cfg, "d_model", getattr(traced_cfg, "hidden_size", 512)), 512
       )
-    cached_step = mode == "decode" and traced_cfg.model_type in ("whisper", "bart")
+    t5 = _is_t5_family_config(traced_cfg)
+    cached_step = mode == "decode" and (traced_cfg.model_type in ("whisper", "bart") or t5)
     dec_ids = torch.empty(
       (batch_size, 1 if cached_step else seq_len), dtype=torch.long, device="meta"
     )
@@ -5282,14 +5301,13 @@ def prepare_meta_model(
     names = ["decoder_input_ids", "encoder_hidden_states"]
     outputs = [decoder_output]
     if cached_step:
-      heads = traced_cfg.decoder_attention_heads
+      heads = traced_cfg.num_heads if t5 else traced_cfg.decoder_attention_heads
+      head_width = traced_cfg.d_kv if t5 else d_model // heads
       for i in range(folding.traced_num_layers):
         for state_name in ("key", "value", "cross_key", "cross_value"):
           length = enc_len if state_name.startswith("cross_") else cache_len
           inputs.append(
-            torch.empty(
-              (batch_size, heads, length, d_model // heads), dtype=target_dtype, device="meta"
-            )
+            torch.empty((batch_size, heads, length, head_width), dtype=target_dtype, device="meta")
           )
           names.append(f"past_{state_name}_{i}")
         outputs.extend([f"present_key_{i}", f"present_value_{i}"])

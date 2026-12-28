@@ -913,3 +913,79 @@ def test_bart_cross_attention_cache_replay():
       restored = replay()
       assert all(torch.equal(value, restored[k]) for k, value in result.items())
       assert status(export, prepared, start)[path] == "match"
+
+
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@pytest.mark.parametrize("base", [False, True])
+@torch.no_grad()
+def test_t5_cached_decoder_export(family, base):
+  from copy import deepcopy
+
+  from transformers import AutoConfig, AutoModel, AutoModelForSeq2SeqLM
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+  from llm_dag_tracer.tracer import _export_program
+
+  cfg = AutoConfig.for_model(
+    family,
+    d_model=32,
+    d_kv=8,
+    num_heads=2,
+    num_layers=1,
+    num_decoder_layers=2,
+    d_ff=64,
+    vocab_size=128,
+    decoder_start_token_id=0,
+  )
+  cfg._attn_implementation = "eager"
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(672)
+    model = (AutoModel if base else AutoModelForSeq2SeqLM).from_config(cfg).eval()
+    ids = torch.randint(3, 128, (2, 6))
+    memory = torch.randn(2, 4, 32)
+  cfg.architectures = [type(model).__name__]
+  history = {}
+  for end in (4, 5, 6):
+    start = end - 1 if end > 4 else 0
+    expected = model(encoder_outputs=(memory,), decoder_input_ids=ids[:, :end], use_cache=True)
+    prepared = prepare_meta_model(
+      cfg,
+      component="decoder",
+      mode="decode" if start else "prefill",
+      batch_size=2,
+      seq_len=4,
+      cache_len=start,
+      fold_layers=False,
+    )
+    prepared.wrapper.get_submodule("m").load_state_dict(deepcopy(model.state_dict()), assign=True)
+    inputs = {"decoder_input_ids": ids[:, start:end], "encoder_hidden_states": memory}
+    if start:
+      inputs.update({"past_" + k: v for k, v in history.items()})
+    assert set(inputs) == set(prepared.input_names)
+    args = tuple(inputs[name] for name in prepared.input_names)
+    for value, spec in zip(args, prepared.example_inputs, strict=True):
+      assert value.shape == spec.shape and value.dtype == spec.dtype
+    prepared.example_inputs = tuple(torch.zeros_like(t) for t in args)
+    ep, strategy, _ = _export_program(prepared)
+    assert strategy == "export_non_strict"
+    values = ep.module()(*args)
+    results = dict(zip(prepared.output_names, values if start else (values,), strict=True))
+    role = "last_hidden_state" if base else "logits"
+    torch.testing.assert_close(
+      results[role], getattr(expected, role)[:, start:], atol=2e-5, rtol=2e-5
+    )
+    for prefix, bank in (
+      ("", expected.cache.self_attention_cache),
+      ("cross_", expected.cache.cross_attention_cache),
+    ):
+      assert len(bank.layers) == 2
+      for i, layer in enumerate(bank.layers):
+        for name, value in (("key", layer.keys), ("value", layer.values)):
+          slot = f"{prefix}{name}_{i}"
+          if not start:
+            history[slot] = value
+          elif not prefix:
+            history[slot] = results["present_" + slot]
+          torch.testing.assert_close(history[slot], value, atol=2e-5, rtol=2e-5)
+  with pytest.raises(ValueError, match="decode"):
+    prepare_meta_model(cfg, component="text_encoder", mode="decode")

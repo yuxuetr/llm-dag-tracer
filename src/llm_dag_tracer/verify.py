@@ -44,7 +44,7 @@ from llm_dag_tracer.semantics import (
   weight_at_call,
 )
 
-_T5_FAMILIES = ("t5", "mt5", "umt5", "longt5")
+_T5_FAMILIES = {"t5": "T5", "mt5": "MT5", "umt5": "UMT5", "longt5": "LongT5"}
 _CACHE_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}
 
 # Read the source directly. A faulty export must not choose its own expected key.
@@ -577,18 +577,35 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
   ):
     rows.extend(_mel_rows(doc, scope, prefix, item, path))
-  if (
-    (
-      component == "decoder"
-      and family == "whisper"
+  if component == "text_encoder" and family in _T5_FAMILIES:
+    for i, trace in enumerate(item.get("traces", [])):
+      axes = [trace.get("batch_size"), trace.get("seq_len")]
+      for side, ports in (
+        ("inputs", [("input_ids", "int64", axes), ("attention_mask", "int64", axes)]),
+        ("outputs", [("last_hidden_state", trace.get("dtype"), [*axes, scope.get("d_model")])]),
+      ):
+        row = _ordered_ports(
+          doc,
+          "encoder_" + side[:-1],
+          f"{path}/traces/{i}/{side}",
+          trace.get(side) or [],
+          ports,
+          "derived:sequence,/d_model",
+        )
+        if trace.get("mode") != "prefill":
+          row.update(status="mismatch", reason="invalid_encoder_mode")
+        rows.append(row)
+  if component == "decoder" and (
+    family in _T5_FAMILIES
+    or family == "bart"
+    or (
+      family == "whisper"
       and (
         scope.get("architectures", []) == ["WhisperForConditionalGeneration"]
         or item.get("resolved_class") == "WhisperForConditionalGeneration"
         or any(t.get("mode") == "decode" for t in item.get("traces", []))
       )
     )
-    or component == "decoder"
-    and family == "bart"
   ):
     rows.extend(_seq2seq_decoder_rows(doc, scope, item, path))
   return rows
@@ -2409,7 +2426,7 @@ def _ordered_ports(
     actual = tensor.get("dtype")
     allowed = (
       ("int64",)
-      if name == "decoder_input_ids"
+      if name in ("input_ids", "attention_mask", "decoder_input_ids")
       or (dtype == "int64" and re.fullmatch(r"(past|present)_conv_\d+_2", name))
       else ("float16", "bfloat16", "float32", "float64")
     )
@@ -2433,7 +2450,16 @@ def _seq2seq_cache_row(
   doc: dict, cfg: dict, item: dict, trace: dict, path: str, positions: int | None
 ) -> dict:
   """Count self K/V per new token and cross K/V once per sequence over the full depth."""
-  depth, width = cfg.get("decoder_layers"), cfg.get("d_model")
+  family = cfg["model_type"]
+  separate_bias = family in ("t5", "mt5", "longt5")
+  if family in _T5_FAMILIES:
+    depth = cfg.get("num_decoder_layers") or cfg.get("num_layers")
+    heads, head = cfg.get("num_heads"), cfg.get("d_kv")
+    width = heads * head if heads and head else None
+    formula = "2*num_heads*d_kv*decoder_depth"
+  else:
+    depth, width = cfg.get("decoder_layers"), cfg.get("d_model")
+    formula = "2*d_model*decoder_layers"
   size = _CACHE_BYTES.get(trace.get("dtype", ""))
   growth = 2 * width * depth if width and depth else None
   layers = item.get("layers") or []
@@ -2448,7 +2474,7 @@ def _seq2seq_cache_row(
   cache = trace.get("cache")
   speech = cfg["model_type"] == "whisper"
   extent = "max_source_positions" if speech else "encoder_hidden_states.shape[1]"
-  source = f"derived:2*d_model*decoder_layers, {extent}, dtype"
+  source = f"derived:{formula}, {extent}, dtype"
   field = "whisper_cache" if speech else "cache_storage"
   row = _row(doc, field, path + "/cache", cache, expected, source, "cache")
   if cache is None or row["status"] not in ("match", "mismatch"):
@@ -2458,12 +2484,14 @@ def _seq2seq_cache_row(
     return dict(row, status="mismatch", reason="wrong_decoder_depth")
   for i, layer in enumerate(layers):
     owner = layer.get("representative")
+    kind = "relative_bias_attention" if separate_bias and i == 0 else "full_attention"
+    representative = int(separate_bias and i > 0)
     if (
       type(layer.get("index")) is not int
       or layer.get("index") != i
       or layer.get("stack") != "layers"
-      or layer.get("type") not in ("full_attention", None)
-      or (folded and owner is not None and (type(owner) is not int or owner != 0))
+      or layer.get("type") not in (kind, None)
+      or (folded and owner is not None and (type(owner) is not int or owner != representative))
       or (folded is False and owner is not None)
     ):
       return dict(row, status="mismatch", reason="invalid_cache_owner", layer=i)
@@ -2499,15 +2527,18 @@ def _cache_measurements(row: dict, missing: bool = False) -> dict:
 
 def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[dict]:
   """Check the decoder step, growing self cache and fixed encoder memory separately."""
-  speech = cfg["model_type"] == "whisper"
+  family = cfg["model_type"]
+  speech = family == "whisper"
+  t5 = family in _T5_FAMILIES
   width = cfg.get("d_model")
   positions = cfg.get("max_source_positions") if speech else None
-  limit = cfg.get("max_target_positions" if speech else "max_position_embeddings")
+  limit = None if t5 else cfg.get("max_target_positions" if speech else "max_position_embeddings")
   if positions is not None and (type(positions) is not int or positions <= 0):
     raise ValueError("invalid dimension max_source_positions")
   cls = item.get("resolved_class")
   declared = (cfg.get("architectures") or [None])[0]
-  base = (cls or declared) == "BartModel"
+  name = _T5_FAMILIES.get(family, "Bart")
+  base = not speech and (cls or declared) == name + "Model"
   role, channels = ("last_hidden_state", width) if base else ("logits", cfg.get("vocab_size"))
   rows = []
   for i, trace in enumerate(item.get("traces", [])):
@@ -2534,13 +2565,15 @@ def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
     outputs = [(role, dtype, [batch, tokens, channels])]
     if decode:
       rows.append(_seq2seq_cache_row(doc, cfg, item, trace, location, positions))
-      heads = cfg.get("decoder_attention_heads")
-      if width and heads and width % heads:
+      heads = cfg.get("num_heads" if t5 else "decoder_attention_heads")
+      if not t5 and width and heads and width % heads:
         raise ValueError("decoder_attention_heads must divide d_model")
-      head = width // heads if width and heads else None
+      head = cfg.get("d_kv") if t5 else (width // heads if width and heads else None)
       present = past + 1 if past is not None else None
-      # A folded homogeneous decoder traces one layer. Only self K/V grow.
-      count = 1 if trace.get("folded") else len(item.get("layers") or [])
+      # The first T5 block can own the relative bias for the entire stack.
+      count = len(item.get("layers") or [])
+      if trace.get("folded"):
+        count = 2 if family in ("t5", "mt5", "longt5") and count > 1 else 1
       for j in range(count):
         for kind in ("key", "value", "cross_key", "cross_value"):
           length = positions if kind.startswith("cross_") else past
@@ -2572,7 +2605,9 @@ def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
         and side == "outputs"
         and cls
         and (
-          cls not in ("BartModel", "BartForConditionalGeneration") or declared and cls != declared
+          cls not in (name + "Model", name + "ForConditionalGeneration")
+          or declared
+          and cls != declared
         )
       ):
         row.update(status="mismatch", reason="wrong_decoder_class")
@@ -7878,10 +7913,7 @@ def task_status(config: dict, item: dict, task: str, *, pin: dict | None = None)
   # The parent can share the output width and the generic Model suffix.
   encoders = {
     "bart": "BartEncoder",
-    "t5": "T5EncoderModel",
-    "mt5": "MT5EncoderModel",
-    "umt5": "UMT5EncoderModel",
-    "longt5": "LongT5EncoderModel",
+    **{k: v + "EncoderModel" for k, v in _T5_FAMILIES.items()},
   }
   if component == "text_encoder" and scope.get("model_type") in encoders:
     expected = encoders[scope["model_type"]]
@@ -8282,6 +8314,8 @@ def evaluate(
         "speech_output",
         "decoder_input",
         "decoder_output",
+        "encoder_input",
+        "encoder_output",
         "whisper_cache",
       )
       and row["status"] != "match"

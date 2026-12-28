@@ -2008,6 +2008,97 @@ def test_bart_decoder_evidence(cls, mode, folded):
   assert strict_speech(check()) == []
 
 
+@pytest.mark.parametrize("family", ["t5", "mt5", "longt5", "umt5"])
+def test_t5_component_evidence(family):
+  from llm_dag_tracer import trace_model
+
+  cfg = {
+    "model_type": family,
+    "d_model": 32,
+    "d_kv": 8,
+    "num_heads": 2,
+    "num_layers": 1,
+    "num_decoder_layers": 4,
+    "d_ff": 64,
+    "vocab_size": 128,
+    "decoder_start_token_id": 0,
+  }
+  trace = text_prefill("last_hidden_state", [2, 8, 32])
+  trace["dtype"] = "float32"
+  doc = speech_report("text_encoder", trace)
+  doc["components"][0]["architecture"] = {"hidden_size": 32}
+
+  def encoder():
+    return fields((cfg, doc), "text_encoder")
+
+  assert strict_speech(encoder()) == []
+  trace["inputs"][1]["shape"] = [2, 7]
+  assert "field:encoder_input" in strict_speech(encoder())
+  trace["inputs"][1]["shape"] = [2, 8]
+  trace["outputs"][0]["shape"] = [2, 8, 128]
+  assert "field:encoder_output" in strict_speech(encoder())
+
+  graph = trace_model(
+    cfg,
+    component="decoder",
+    mode="decode",
+    batch_size=2,
+    seq_len=5,
+    cache_len=3,
+    fold_layers=True,
+    enrich=False,
+  )
+  cache = graph.summary.kv_cache
+  assert cache and cache.fixed_state_bytes == 2560 and cache.total_bytes_per_token == 512
+
+  def ports(specs):
+    return [{"name": t.name, "shape": t.shape, "dtype": t.dtype} for t in specs]
+
+  step = {
+    "mode": "decode",
+    "batch_size": 2,
+    "seq_len": 1,
+    "cache_len": 3,
+    "folded": True,
+    "inputs": ports(graph.inputs),
+    "outputs": ports(graph.outputs),
+    "dtype": "float32",
+    "cache": cache.model_dump(),
+  }
+  evidence = speech_report("decoder", step)
+  first_bias = family != "umt5"
+  layers = [
+    {
+      "index": i,
+      "stack": "layers",
+      "representative": int(first_bias and i > 0),
+      "type": "relative_bias_attention" if i == 0 and first_bias else "full_attention",
+    }
+    for i in range(4)
+  ]
+  evidence["components"][0].update(
+    architecture={"hidden_size": 32}, layers=layers, resolved_class=graph.model.resolved_class
+  )
+
+  def decoder():
+    return fields((cfg, evidence), "decoder")
+
+  assert strict_speech(decoder()) == []
+  assert decoder()["cache_storage"]["status"] == "match"
+  layers[-1]["representative"] = int(not first_bias)
+  assert "field:cache_storage" in strict_speech(decoder())
+  layers[-1]["representative"] = int(first_bias)
+  step["inputs"][2]["shape"][-1] = 16
+  assert "field:decoder_input" in strict_speech(decoder())
+  step["inputs"][2]["shape"][-1] = 8
+  step["outputs"][1]["shape"][2] = 3
+  assert "field:decoder_output" in strict_speech(decoder())
+  step["outputs"][1]["shape"][2] = 4
+  del cfg["d_kv"]
+  assert decoder()["cache_storage"]["status"] == "unknown"
+  assert "field:cache_storage" in strict_speech(decoder())
+
+
 def test_whisper_decoder_memory_requires_its_own_source_extent(whisper_decoder_report):
   cfg, doc, _ = whisper_decoder_report
   del cfg["max_source_positions"]

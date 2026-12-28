@@ -1096,7 +1096,7 @@ They verify that both graph validation and the FP64 comparison detect it.
 The command exits 1 on a conflict or unknown. No trained checkpoint
 is loaded or scored.
 
-### BART decoder cross-attention
+### BART decoder attention
 
 For `component="decoder"`, BART prefill uses `seq_len` tokens for both
 the prompt and encoder memory. Decode takes one new token, `cache_len`
@@ -1108,7 +1108,28 @@ logits including the final bias.
 `check_paths(graph)["cross_attention"]` checks the projected query,
 memory or fixed cache reads, unrestricted encoder mask, SDPA scale
 and post-residual normalization. The [BART controls](calibration/verification.md#t665-results)
-cover both task classes. BART self-attention verification remains unsupported.
+cover both task classes. `check_paths(graph)["decoder_self_attention"]`
+checks causal order, the learned position offset, head layout, residual
+and the handoff from the self-cache append to SDPA and returned K/V.
+Strict source checks compare decoder ports and full-depth cache storage.
+The [FP64 comparison](calibration/verification.md#t671-results) uses
+synthetic weights and runs separately from the attention profile matrix.
+For BART and Whisper, prefill and cached decode reject positions outside
+the learned decoder table before export.
+
+### T5 family encoder and decoder
+
+T5, mT5, UMT5 and LongT5 support `text_encoder` prefill and `decoder`
+prefill or cached decode. Pass `component="decoder"` for decode.
+The decoder takes one new token, `seq_len` encoder positions and
+`cache_len` self-attention history positions. Each K or V has
+`num_heads` heads of width `d_kv`. The generation wrapper applies the
+official output scaling when enabled. Base models return hidden states.
+
+Strict source checks cover ordered ports, cache ownership and storage.
+The [CPU replay](calibration/verification.md#t672-results) compares
+exports with official full-prefix runs. Internal T5 attention paths
+remain outside the BART and Whisper graph diagnostics.
 
 ### Whisper decoder attention
 

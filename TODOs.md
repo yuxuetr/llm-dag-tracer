@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P364–P366](#p364--check-packed-visual-patches) — **1/3 tasks complete** (T615–T617).
+[P364–P366](#p364--check-packed-visual-patches) — **2/3 tasks complete** (T615–T617).
 See the [design and acceptance checks](calibration/verification.md#p364p366-visual-encoder-numerical-verification).
 
 [P363](#p363--verify-multimodal-numerics) — **1/1 tasks complete** (T614).
@@ -3285,9 +3285,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P365 — Verify visual block arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T616). **P1**
+**Progress** — **1/1 engine tasks complete** (T616). **P1**
 
-- [ ] **T616** *(TODO)* T615. Reconstruct visual attention and gated residuals in FP64 and carry the independent values through the merger, cache and vocabulary head.
+- [x] **T616** *(DONE)* T615. Reconstruct visual attention and gated residuals in FP64 and carry the independent values through the merger, cache and vocabulary head. — Both builds passed 24 tests. All five block mutations propagated to logits. [T616](calibration/verification.md#t616-results).
 
 ## P366 — Check temporal and global vision paths
 

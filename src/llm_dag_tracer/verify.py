@@ -26,6 +26,7 @@ from llm_dag_tracer.schema import (
   check_config_scalars,
   declared_label_count,
   granite_routing_disabled,
+  is_legacy_umt5,
   phimoe_longrope_limit,
   read_json_unique,
   tensor_bytes,
@@ -378,6 +379,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     if expected != source:
       row["declared"] = source
     rows.append(row)
+  # Use the built-in aliases and ports only after recording the absent raw family.
+  if not prefix and is_legacy_umt5(config) and component in ("text_encoder", "decoder"):
+    config = scope = config.copy()
+    config["model_type"] = "umt5"
   declarations = _declarations(config, prefix)
   family = scope.get("model_type")
   # The OCR and SVG releases select LlamaAttention at both declaration
@@ -5972,7 +5977,12 @@ def qwen_audio_inventory(config: dict, doc: dict) -> dict:
     state = _projection_width(doc, "audio", source, result["differences"])
   if state == "mismatch":
     result["status"] = state
-  return {**result, "projector": projector, "projection_widths": {"audio": state}}
+  return {
+    **result,
+    "projector": projector,
+    "projection_widths": {"audio": state},
+    "text_dimensions": {"hidden_size": target, "num_hidden_layers": len(towers["text"].layers)},
+  }
 
 
 def _qwen_vl_parent(config: dict):
@@ -8631,6 +8641,8 @@ def verify_sources(
   graphs: dict[str, bytes] | None = None,
 ) -> dict:
   """Reconcile validated evidence and optional validated graph bytes against original sources."""
+  import transformers
+
   cfg, identity = bind_source(raw, doc, lock)
   pair = []
   if graphs is not None or (lock and "graph_sha256" in lock):
@@ -8654,6 +8666,30 @@ def verify_sources(
   rows = compare_config(cfg, doc, component)
   item = next(c for c in doc["components"] if c["id"] == component)
   index = doc["components"].index(item)
+  same_version = doc.get("provenance", {}).get("transformers_version") == transformers.__version__
+  effective_digest = None
+  if is_legacy_umt5(cfg) and component in ("text_encoder", "decoder"):
+    normalized = CONFIG_MAPPING["umt5"].from_dict(cfg.copy())
+    cfg = dict(cfg, model_type=normalized.model_type)
+    if lock:
+      row = _row(
+        doc,
+        "effective.model_type",
+        f"/components/{index}/model_type",
+        item.get("model_type"),
+        normalized.model_type,
+        "framework:UMT5Config",
+        "class",
+      )
+      if same_version:
+        effective = normalized.to_dict()
+        for key in ("_name_or_path", "_commit_hash"):
+          effective.pop(key, None)
+        canonical = json.dumps(effective, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        effective_digest = hashlib.sha256(canonical.encode()).hexdigest()
+      else:
+        row.update(status="unsupported", reason="transformers_version_mismatch")
+      rows.append(dict(row, resolution="framework_default"))
   for graph in pair:
     rows.extend(_graph_rows(doc, item, graph))
   for i, trace in enumerate(item["traces"]):
@@ -8835,6 +8871,22 @@ def verify_sources(
     "Qwen2AudioForConditionalGeneration"
   ]:
     inventory = qwen_audio_inventory(cfg, doc)
+    if lock and component == "text" and prefix == "/text_config" and family == "qwen2":
+      dimensions = inventory["text_dimensions"]
+      for gap in [r for r in rows if r["field"] in dimensions and r["source"] is None]:
+        key = gap["field"]
+        row = _row(
+          doc,
+          "effective." + key,
+          gap["pointer"],
+          gap["observed"],
+          dimensions[key],
+          "framework:Qwen2AudioForConditionalGeneration",
+          gap["unit"],
+        )
+        if not same_version:
+          row.update(status="unsupported", reason="transformers_version_mismatch")
+        rows.append(dict(row, resolution="module"))
   elif cfg.get("model_type") == "whisper" and (
     cfg.get("architectures") == ["WhisperForConditionalGeneration"]
     or any(c["id"] == "decoder" for c in doc["components"])
@@ -8869,6 +8921,7 @@ def verify_sources(
     "identity": identity,
     "pinned": lock is not None,
     "config_sha256": doc["identity"]["config_sha256"],
+    **({"effective_config_sha256": effective_digest} if effective_digest else {}),
     "conflicts": sorted(
       path for path, entry in doc["evidence"].items() if entry["state"] == "conflict"
     ),

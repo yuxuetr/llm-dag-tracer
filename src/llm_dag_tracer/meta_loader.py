@@ -76,6 +76,7 @@ from llm_dag_tracer.schema import (
   declared_label_count,
   find_folded_layer_segment,
   granite_routing_disabled,
+  is_legacy_umt5,
   lookup_folded_repeat,
   normalize_dtype,
   phimoe_longrope_limit,
@@ -401,6 +402,8 @@ def load_config_json(
 def _model_type(data: Any) -> str:
   if not isinstance(data, dict):
     raise TypeError("Config JSON root must be a JSON object.")
+  if is_legacy_umt5(data):
+    return UMT5Config.model_type
   model_type = data.get("model_type")
   if not isinstance(model_type, str) or not model_type.strip():
     raise ValueError("Config JSON must include a non-empty 'model_type' string.")
@@ -782,7 +785,7 @@ def _load_config_with_source(
       raise error from None
     content = Path(local_cfg).read_bytes()
     data = read_json_unique(content)
-    if _model_type(data) in CONFIG_MAPPING:
+    if _model_type(data) in CONFIG_MAPPING and not is_legacy_umt5(data):
       raise
     return _store_cfg(*_config_from_dict(data, resolved_id), data, content, revision)
   if revision and not trust_remote_code:

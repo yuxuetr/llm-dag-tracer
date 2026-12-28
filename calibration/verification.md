@@ -20657,3 +20657,55 @@ and OLMo checks derive values from the modules. The other seven check
 framework defaults. Both builds passed 28 focused tests, including
 stale versions, alias conflicts and invalid declarations. Ruff and
 Pyright on changed files passed.
+
+## P461 original sources and framework normalization
+
+At 9b15a59 the T702 Qwen2-Audio text report lacked both effective
+dimension checks. In both installations the google/umt5-small raw
+fixture failed to load because it omits model_type. Keep the original
+declaration unchanged. Allow only the unambiguous built-in UMT5
+generation class with an explicit encoder-decoder declaration and no
+custom dispatch. Verify a second export from the original pinned bytes
+alongside the existing typed control. Require the raw hash, normalized
+declaration digest and version-specific UMT5Config digest to describe
+their own inputs. Never bind the effective-only export to raw bytes.
+
+For Qwen2-Audio use the existing full parent to read the input table
+width and language layer count. Check both dimensions separately from
+missing declarations. Exercise wrong or absent original bytes, stale
+framework versions, incorrect observations, absent observations and
+unchanged originals. Local archives may prove a pinned source but
+cannot establish a captured revision.
+
+### T712 results
+
+Both T703 installations initially failed two UMT5 tests and both new
+conformance paths. With the fix run check_t5_variants and check_speech
+from tests/evidence_conformance.py against each native binary in fresh
+directories. The additional declared UMT5 export binds to the archived
+source lock and retains 175,333,376 parent parameters. Both sides
+reproduce the typed UMT5Config digest independently. The old typed-only
+report still fails raw binding. Wrong bytes, an empty file, a different
+revision, a swapped digest, the wrong family and a stale library version
+fail. Ambiguous class lists, custom dispatch and explicit null families
+cannot select the exception.
+
+Restore the Qwen2-Audio trailing space as in check_speech. The parent
+module confirms 4096 channels and 32 layers. Both raw fields remain
+unknown. Both removals, a width edit and a coordinated last-layer
+truncation pass native validation and fail the effective field check.
+Stale versions cannot verify these defaults. The default strict raw
+request still identifies both absent declarations.
+
+Repeat check_identity's offline snapshot layout with the test_upstream
+revisions for google/umt5-small and Qwen/Qwen2-Audio-7B-Instruct.
+Use trace_components with seq_len=8, enrich=False, export and validate
+each pair and require captured identity for each component. All four
+selections passed in both installations. These reconstructed caches
+exercise revision handling only. UMT5 raw and normalized declaration
+digests begin c7baef5f and e18a0e4e. The version-specific effective
+digests begin 8f31ac35 (locked) and 763ba329 (source).
+
+Both installations passed 1,001 selected tests across config, schema,
+archive graphs, archive replay, verification, operator work, upstream
+seq2seq and Qwen4 controls. Ruff and Pyright over src and tests passed.

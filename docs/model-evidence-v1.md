@@ -989,6 +989,24 @@ activation or OLMo normalization epsilon. These rows require a matching
 Transformers version and a recorded observation in strict replay.
 They cannot satisfy a demand for a missing raw declaration.
 
+For Qwen2-Audio text, request `--require-field effective.hidden_size`
+and `--require-field effective.num_hidden_layers` when the nested Qwen2
+declaration omits both. The locked verifier reads width from the input
+embedding and depth from the full language stack. The default strict
+request still checks the two raw declarations.
+
+An older UMT5 configuration can omit `model_type` while explicitly
+declaring `is_encoder_decoder: true` and only
+`UMT5ForConditionalGeneration`. The loader uses the built-in UMT5 class
+for that case, excluding custom and versioned dispatch. Use the original
+config file or snapshot as input. The locked verifier compares
+`effective.model_type` while leaving `model_type` unknown. With the same
+Transformers version, the verification result includes
+`effective_config_sha256` recomputed from the official configuration.
+This value can differ across versions. The original raw file digest and
+normalized declaration digest retain their separate meanings. A report
+exported from a preconstructed config alone cannot establish either.
+
 A header match still describes only the
 stored inventory. Without a lock this full causal check is skipped.
 

@@ -1611,6 +1611,47 @@ def check_speech(binary: Path, output: Path) -> Counter[str]:
     assert inventory["status"] == inventory["role_status"] == inventory["buffer_status"] == "match"
     if encoder == "audio":
       assert inventory["parent"] == 8_397_094_912
+      text = verify_sources(raw, doc, "text", lock)
+      required = ("effective.hidden_size", "effective.num_hidden_layers")
+      assert evaluate(text, strict=True, fields=required, identity="pinned")["passed"]
+      assert evaluate(text, strict=True)["failures"] == [
+        "field:hidden_size",
+        "field:num_hidden_layers",
+      ]
+      for key, value in zip(required, (4096, 32), strict=True):
+        field = key.split(".")[1]
+        rows = {r["field"]: r for r in text["rows"]}
+        assert rows[key]["expected"] == value and rows[field]["status"] == "unknown"
+        for wrong in (value - 1, None):
+          changed = deepcopy(doc)
+          item = next(c for c in changed["components"] if c["id"] == "text")
+          item["architecture"][field] = wrong
+          if field == "num_hidden_layers" and wrong is not None:
+            # Preserve v1 stack length and evidence targets for a coordinated truncation.
+            item["layers"].pop()
+            base = rows[key]["pointer"].split("/architecture/")[0]
+            del changed["evidence"][f"{base}/layers/{wrong}/type"]
+          if wrong is None:
+            changed["evidence"][rows[key]["pointer"]] = {
+              "state": "unknown",
+              "reason": "unavailable_metadata",
+            }
+          subprocess.run(
+            [binary, "evidence", "validate", "-"],
+            input=json.dumps(changed).encode(),
+            stdout=subprocess.DEVNULL,
+            check=True,
+          )
+          check = verify_sources(raw, changed, "text", lock)
+          assert evaluate(check, strict=True, fields=required)["failures"] == ["field:" + key]
+      stale = deepcopy(doc)
+      stale["provenance"]["transformers_version"] = "unknown"
+      check = verify_sources(raw, stale, "text", lock)
+      assert evaluate(check, strict=True, fields=required)["failures"] == [
+        "field:" + k for k in required
+      ]
+      with pytest.raises(ValueError, match="raw config digest"):
+        verify_sources(raw.rstrip(), doc, "text", lock)
       assert inventory["parent_only"] == inventory["projector"] == 5_246_976
       assert inventory["projection_widths"] == {"audio": "match"}
       changed = deepcopy(doc)
@@ -1681,6 +1722,45 @@ def check_t5_variants(binary: Path, output: Path) -> Counter[str]:
       else:
         raise AssertionError("An effective digest cannot bind the raw UMT5 archive")
       counts["effective"] += 1
+      typed_digest = doc["identity"]["config_sha256"]
+      doc = export_pair(binary, output / f"{name}.json", repo, raw, repo)
+      lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
+      assert doc["identity"]["raw_config_sha256"] == digest
+      assert bind_source(raw, doc, lock) == (config, "archived")
+      assert doc["identity"]["config_sha256"] != typed_digest
+      assert doc["parent_parameters"]["unique"] == totals[name]
+      for side, task in (("text_encoder", "encoder"), ("decoder", "decoder")):
+        result = verify_sources(raw, doc, side, lock, task=task)
+        assert evaluate(result, strict=True, identity="pinned")["passed"]
+        assert result["effective_config_sha256"] == typed_digest
+        rows = {r["field"]: r for r in result["rows"]}
+        assert rows["model_type"]["status"] == "unknown"
+        assert rows["effective.model_type"]["status"] == "match"
+        assert rows["effective.model_type"]["expected"] == "umt5"
+        assert evaluate(result, strict=True, fields=("model_type",))["failures"] == [
+          "field:model_type"
+        ]
+      for invalid in (raw + b" ", b""):
+        with pytest.raises(ValueError):
+          verify_sources(invalid, doc, "decoder", lock)
+      changed = deepcopy(doc)
+      next(c for c in changed["components"] if c["id"] == "decoder")["model_type"] = "mt5"
+      bad = verify_sources(raw, changed, "decoder", lock)
+      assert evaluate(bad, strict=True)["failures"] == ["field:effective.model_type"]
+      changed = deepcopy(doc)
+      changed["identity"]["config_sha256"] = typed_digest
+      with pytest.raises(ValueError, match="normalized config digest"):
+        verify_sources(raw, changed, "decoder", lock)
+      with pytest.raises(ValueError, match="revision mismatch"):
+        changed = deepcopy(doc)
+        changed["identity"]["source_revision"] = "0" * 40
+        verify_sources(raw, changed, "decoder", lock)
+      changed = deepcopy(doc)
+      changed["provenance"]["transformers_version"] = "unknown"
+      stale = verify_sources(raw, changed, "decoder", lock)
+      assert "effective_config_sha256" not in stale
+      assert evaluate(stale, strict=True)["failures"] == ["field:effective.model_type"]
+      counts["raw_umt5"] += 1
       continue
     lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
     assert doc["identity"]["raw_config_sha256"] == digest

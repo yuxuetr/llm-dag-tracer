@@ -84,6 +84,17 @@ _DTYPE_BYTES: dict[str, float] = {
 }
 
 
+def is_legacy_umt5(config: dict) -> bool:
+  """Older UMT5 releases identify the built-in generation class but omit the family."""
+  return (
+    "model_type" not in config
+    and config.get("architectures") == ["UMT5ForConditionalGeneration"]
+    and config.get("is_encoder_decoder") is True
+    and "auto_map" not in config
+    and "configuration_files" not in config
+  )
+
+
 def read_json_unique(raw: bytes | str) -> Any:
   """Do not let a later member silently overwrite a config, tensor or revision."""
 

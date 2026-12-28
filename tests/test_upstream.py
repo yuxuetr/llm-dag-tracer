@@ -1496,18 +1496,14 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
     for n, p in model.named_parameters(remove_duplicate=False)
     if p is model.get_encoder().embed_tokens.weight
   )
-  source = raw
   if name == "umt5-small":
-    # This revision lacks a model_type. Only an explicit class resolves it.
+    # Exercise the original declaration, including its missing family.
     assert "model_type" not in raw
-    with pytest.raises(ValueError, match="model_type"):
-      trace_components(raw, seq_len=8, enrich=False)
-    source = tf.UMT5Config.from_dict(raw.copy())
   if name in T5_VARIANTS:
     assert raw["tie_word_embeddings"] is False
     assert model.lm_head.weight is model.get_encoder().embed_tokens.weight
   for fold in (True, False):
-    enc, dec = trace_components(source, seq_len=8, fold_layers=fold, enrich=False)
+    enc, dec = trace_components(raw, seq_len=8, fold_layers=fold, enrich=False)
     assert enc.model.resolved_class == (
       cls.__name__.replace("ForConditionalGeneration", "EncoderModel")
       if cls is not tf.BartModel
@@ -1532,6 +1528,32 @@ def test_shared_seq2seq_inventory(name, cls, unique, shared, output, width) -> N
     attributes = to_model_explorer_collection([enc, dec])["graphs"]
     assert "parent_unique_params" not in attributes[0]["groupNodeAttributes"][""]
     assert attributes[1]["groupNodeAttributes"][""]["parent_unique_params"] == str(unique)
+
+
+def test_legacy_umt5_requires_one_builtin_generation_class():
+  from llm_dag_tracer.meta_loader import load_config, load_config_json
+
+  raw = public_config("umt5-small")
+  expected = tf.UMT5Config.from_dict(raw.copy()).to_dict()
+  for cfg, _ in (
+    load_config(raw),
+    load_config_json(json.dumps(raw)),
+    load_config(FIXTURES / "umt5-small.json"),
+  ):
+    actual = cfg.to_dict()
+    actual["_name_or_path"] = expected["_name_or_path"]
+    assert actual == expected
+  assert "model_type" not in raw
+  for change in (
+    {"model_type": None},
+    {"architectures": ["UMT5ForConditionalGeneration", "MT5ForConditionalGeneration"]},
+    {"architectures": ["T5ForConditionalGeneration"]},
+    {"is_encoder_decoder": False},
+    {"auto_map": {"AutoConfig": "custom.Remote"}},
+    {"configuration_files": ["other.json"]},
+  ):
+    with pytest.raises(ValueError, match="model_type"):
+      load_config(dict(raw, **change))
 
 
 @pytest.mark.parametrize("cls", [tf.MT5Model, tf.LongT5Model, tf.UMT5Model])

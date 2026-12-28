@@ -1136,6 +1136,14 @@ the context tokens. Six eager runs cover the component alone and
 the partial rotary inputs used by the pipeline. Three exports
 replay the component's four live inputs without rotary embeddings.
 
+The [DiT path check](calibration/verification.md#t631-results) verifies
+the global and timestep projections, the Fourier features and removal
+of the single prefix. The [projection component](calibration/verification.md#t632-results)
+exports `text_hidden_states`, `seconds_start_hidden_states` and
+`seconds_end_hidden_states` in that order. Older graphs with only
+the first output lack duration evidence. Re-extract them to check both
+time branches.
+
 For Stable Audio DiT extraction, the default latent length follows
 the [effective sample size](calibration/verification.md#t630-results).
 Stable Audio Open 1.0 stores this as `1024.0`, which resolves to 1024.

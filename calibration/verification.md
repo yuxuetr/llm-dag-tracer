@@ -18091,3 +18091,24 @@ global addition, feeding the first text linear directly into the
 second, or moving the final length-L slice to [0,L) gave four
 mismatches per graph after JSON round-trip. This path checks the
 single-prefix component interface, not a waveform.
+
+### T632 results
+
+Four output tests initially found only the text tensor. Six
+invalid configuration cases also passed preparation, including a
+zero denominator. The model now exports its native structured output
+in the existing GraphIR v1 list. Widths must be positive integers
+and the normalization interval finite and increasing. Both T626
+builds passed `python tests/check_warnings.py -q tests/test_diffusers.py`
+(73 tests, three reviewed Oobleck warnings). The ten new tests also
+passed separately. Ruff and targeted Pyright passed.
+
+At batch two and five tokens the identity and learned projection
+cases agreed with independent meta construction in FP32 and BF16.
+The two time paths each project 257 values for each row. For batch
+one, eight tokens, input width 64 and output widths 64 and 32 the
+counts remained 33,280 and 18,848 parameters and 65,792 and 65,664
+counted FLOPs respectively. Each graph gained two output edges.
+In both installations the existing Rust CLI accepted the old and new
+JSONs with `validate --strict-static --strict-export --strict-weights --strict-warnings`.
+Reading a legacy graph does not recover its omitted outputs.

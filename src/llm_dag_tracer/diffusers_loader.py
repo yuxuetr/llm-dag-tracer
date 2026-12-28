@@ -1507,18 +1507,20 @@ def _build_video_and_audio_dit_wrapper(
     )
 
   if cls_name == "StableAudioProjectionModel":
-    text_dim = _int_val(cfg_dict.get("text_encoder_dim"), 768)
+    text_dim = cfg_dict["text_encoder_dim"]
     arg_names = ["text_hidden_states", "start_seconds", "end_seconds"]
     inputs_sp = (
       torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta"),
       torch.empty((batch_size,), dtype=target_dtype, device="meta"),
       torch.empty((batch_size,), dtype=target_dtype, device="meta"),
     )
+    # The native forward already takes these three positional tensors in order.
+    # Keep its structured result so both duration branches reach the graph boundary.
     return (
-      _KwargsForwardWrapper(model, arg_names),
+      model,
       inputs_sp,
       arg_names,
-      ["text_hidden_states"],
+      ["text_hidden_states", "seconds_start_hidden_states", "seconds_end_hidden_states"],
     )
 
   return None
@@ -1717,6 +1719,18 @@ def prepare_diffusers_config_dict(
     resolved_cls = cfg_cls
   target_dtype = _resolve_diffusers_dtype(cfg_dict, dtype_override)
   warnings = []
+  if resolved_cls == "StableAudioProjectionModel":
+    for field in ("text_encoder_dim", "conditioning_dim"):
+      width_value = cfg_dict.get(field)
+      if type(width_value) is not int or width_value <= 0:
+        raise ValueError(f"Stable Audio {field} must be a positive integer.")
+    # Meta execution cannot expose division by zero in the duration normalizer.
+    lower, upper = cfg_dict.get("min_value", math.nan), cfg_dict.get("max_value", math.nan)
+    if (
+      not all(type(v) in (int, float) and math.isfinite(v) for v in (lower, upper))
+      or lower >= upper
+    ):
+      raise ValueError("Stable Audio requires finite min_value < max_value.")
   if resolved_cls == "WanTransformer3DModel":
     image_dim = cfg_dict.get("image_dim")
     positions = cfg_dict.get("pos_embed_seq_len")

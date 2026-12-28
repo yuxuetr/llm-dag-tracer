@@ -860,6 +860,69 @@ def test_stable_audio_ignored_declaration(monkeypatch, name):
     )
 
 
+@pytest.mark.parametrize("width", [64, 32])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_stable_audio_projection_outputs(width, dtype):
+  import torch
+
+  diffusers = pytest.importorskip("diffusers")
+  cfg = {"text_encoder_dim": 64, "conditioning_dim": width, "min_value": 0, "max_value": 512}
+  prepared = prepare_diffusers_config_dict(
+    cfg,
+    cls_name="StableAudioProjectionModel",
+    component="projection_model",
+    dtype_override=dtype,
+    batch_size=2,
+    seq_len=5,
+  )
+  with torch.device("meta"):
+    model = diffusers.StableAudioProjectionModel(**cfg)
+    torch.nn.Module.to(model, getattr(torch, dtype))
+    expected = model(**dict(zip(prepared.input_names, prepared.example_inputs, strict=True)))
+  graph = _run_prepared(prepared, batch_size=2, seq_len=5)
+  assert (
+    [t.name for t in graph.outputs]
+    == list(expected.keys())
+    == ["text_hidden_states", "seconds_start_hidden_states", "seconds_end_hidden_states"]
+  )
+  assert [t.shape for t in graph.outputs] == [[2, 5, width], [2, 1, width], [2, 1, width]]
+  nodes = {n.id: n for n in graph.nodes}
+  for output, label in zip(graph.outputs, prepared.input_names, strict=True):
+    assert output.shape == list(expected[output.name].shape)
+    assert output.dtype == dtype
+    pending = [next(n for n in graph.nodes if n.kind == "output" and n.label == output.name)]
+    sources = set()
+    while pending:
+      node = pending.pop()
+      if node.kind == "input":
+        sources.add(node.label)
+      pending.extend(nodes[t.source_node_id] for t in node.inputs if t.source_node_id)
+    assert sources == {label}
+  assert graph.summary.full_param_count == sum(p.numel() for p in model.parameters())
+  # Two 257-wide time embeddings plus the optional text projection.
+  text_macs = 0 if width == 64 else 2 * 5 * 64 * width
+  assert graph.summary.full_flops == 2 * (2 * 2 * 257 * width + text_macs)
+  _assert_all_static_shapes(graph)
+
+
+@pytest.mark.parametrize(
+  "field,value",
+  [
+    ("min_value", 512),
+    ("max_value", -1),
+    ("max_value", float("inf")),
+    ("min_value", float("nan")),
+    ("text_encoder_dim", 0),
+    ("conditioning_dim", 0),
+  ],
+)
+def test_stable_audio_projection_invalid(field, value):
+  cfg = {"text_encoder_dim": 64, "conditioning_dim": 32, "min_value": 0, "max_value": 512}
+  cfg[field] = value
+  with pytest.raises(ValueError, match=field):
+    prepare_diffusers_config_dict(cfg, cls_name="StableAudioProjectionModel")
+
+
 def test_audio_diffusion_stable_audio_oobleck_and_audioldm_unet() -> None:
   sa_cfg = {
     "sample_size": 32,

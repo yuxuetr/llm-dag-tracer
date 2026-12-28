@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **9/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **10/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3732,9 +3732,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P433 — Compare T5 exports with FP64
 
-**Progress** — **0/1 engine tasks complete** (T684). **P1**
+**Progress** — **1/1 engine tasks complete** (T684). **P1**
 
-- [ ] **T684** *(TODO)* T683. Compare an independent double-precision reference to synthetic CPU prefill and two decode steps with live fault controls.
+- [x] **T684** *(DONE)* T683. Compare an independent double-precision reference to synthetic CPU prefill and two decode steps with live fault controls. — Each build checked 124 comparisons and rejected all 24 live faults. Three raw mT5 logits checks required separate FP32 and normalized comparisons. [T684](calibration/verification.md#t684-results).
 
 ## P434 — Recheck unresolved public and numerical cases
 

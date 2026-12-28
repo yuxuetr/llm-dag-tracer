@@ -18179,3 +18179,61 @@ latents per run gave maximum errors 3.019e-7 without guidance and
 2.783e-7 with guidance embeddings. Changing one time, terminal sigma,
 prediction or feedback state failed. NaN remained unknown. The new
 totals are 42/42 attention and 32/32 diffusion.
+
+### T636 results
+
+Replayed the two [T546 batches](#t546-acceptance-plan) at T635
+on both T626 environments. The previous temporary expansion cache
+had dangling symlinks for all 56 configs. The first attempt correctly
+reported missing snapshots. We discarded that run, restored only
+config bytes with the pinned SHA-256 and verified a fresh cache built
+solely from repository fixtures against the restored files. Use
+the following before the expansion command. The first batch still
+uses the local Hub cache. Temporary refs point at the pinned
+revisions and do not describe current publisher branches.
+
+```sh
+export EXPANSION_CACHE="$(mktemp -d)"
+python - <<'CONFIGS'
+import hashlib, json, os, tarfile
+from pathlib import Path
+
+fixtures = Path("tests/fixtures")
+configs = {}
+for archive in (fixtures / "headers").glob("*.tar.xz"):
+  with tarfile.open(archive) as bundle:
+    if "config.json" in bundle.getnames():
+      raw = bundle.extractfile("config.json").read()
+      configs[hashlib.sha256(raw).hexdigest()] = raw
+raw = (fixtures / "upstream/openelm-270m/config.json").read_bytes()
+configs[hashlib.sha256(raw).hexdigest()] = raw
+for pin in json.loads((fixtures / "generative-expansion.json").read_bytes()):
+  cache = Path(os.environ["EXPANSION_CACHE"]) / ("models--" + pin["repo"].replace("/", "--"))
+  snapshot = cache / "snapshots" / pin["revision"]
+  snapshot.mkdir(parents=True)
+  (snapshot / "config.json").write_bytes(configs[pin["sha256"]])
+  (cache / "refs").mkdir()
+  (cache / "refs/main").write_text(pin["revision"])
+CONFIGS
+```
+
+The two batches each returned 1 per installation. Both summaries
+and all 69 passing native reports matched T602 byte for byte.
+There were 15/19 and 54/56 strict passes and a separate gated
+Llama exclusion. The six original revisions from [T558](#t558-results)
+stopped at the following stages.
+
+| Release | 5.26.0 | 5.28.0.dev0 |
+| --- | --- | --- |
+| DeepSeek-V4.1-Flash | No root mapping | No root mapping |
+| DeepSeek-OCR | No root mapping | Vision subconfig rejected |
+| Unlimited-SVG | No root mapping | Vision subconfig rejected |
+| OpenELM-270M | No built-in mapping | No built-in mapping |
+| xLSTM-7b | Original kernel rejected | Original kernel rejected |
+| Phi-3.5-MoE-instruct | Exact task rejected at replay | Exact task rejected at replay |
+
+The [T558 component command](#t558-results) passed 457 tests per
+build with the warning guard. These controls cannot replace the
+original task. In particular [the Phi variant](#t576-results)
+differs in rotary behavior and logits dtype. No weights or remote
+code were loaded and no current Hub state was inferred.

@@ -1307,14 +1307,14 @@ def test_export_binds_actual_draft_reads_to_the_root(monkeypatch):
 
 def test_release_binds_history_draft_and_cache_to_the_same_positions():
   report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
-  text = json.loads(ROOT)["text_config"]
+  root = json.loads(ROOT)
 
   def reject(mapping, key, value, reason):
     original = mapping[key]
     assert original != value
     mapping[key] = value
     with pytest.raises(ValueError, match=reason):
-      release._check_boundaries(text, report, groups)
+      release._check_boundaries(root, report, groups)
     mapping[key] = original
 
   first, second = (report["backbone"]["layers"][i] for i in (1, 14))
@@ -1337,7 +1337,7 @@ def test_release_binds_history_draft_and_cache_to_the_same_positions():
     correction = next(n for n in history.nodes if n.op == "aten.where.self")
     correction.inputs[1], correction.inputs[2] = correction.inputs[2], correction.inputs[1]
     with pytest.raises(ValueError, match=f"history/{mode}"):
-      release._check_boundaries(text, report, groups)
+      release._check_boundaries(root, report, groups)
     correction.inputs[1], correction.inputs[2] = correction.inputs[2], correction.inputs[1]
     for node in history.nodes:
       if node.op in ("aten.flip.default", "aten.cumsum.default", "aten.ge.Scalar"):
@@ -1349,7 +1349,7 @@ def test_release_binds_history_draft_and_cache_to_the_same_positions():
       output = next(n for n in graph.nodes if n.kind == "output" and n.label == "logits")
       output.label = "missing"
       with pytest.raises(ValueError, match="dspark/decode"):
-        release._check_boundaries(text, report, groups)
+        release._check_boundaries(root, report, groups)
       output.label = "logits"
     picks = [n for n in graph.nodes if n.op == "aten.select.int" and n.inputs[0].shape[0] == 41]
     assert len(picks) == 3
@@ -1358,21 +1358,21 @@ def test_release_binds_history_draft_and_cache_to_the_same_positions():
     edge = next(e for e in graph.edges if e.src_node == picks[0].id)
     graph.edges.remove(edge)
     with pytest.raises(ValueError, match=f"dspark/{mode}"):
-      release._check_boundaries(text, report, groups)
+      release._check_boundaries(root, report, groups)
     graph.edges.append(edge)
     old = graph.trace.cache_len
     graph.trace.cache_len = 1
     with pytest.raises(ValueError, match=f"dspark/{mode}"):
-      release._check_boundaries(text, report, groups)
+      release._check_boundaries(root, report, groups)
     graph.trace.cache_len = old
-  release._check_boundaries(text, report, groups)
+  release._check_boundaries(root, report, groups)
 
 
 def test_release_binds_unbiased_scores_to_returned_and_applied_expert_weights():
   from test_semantics import find, parent, rewire
 
   report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
-  text = json.loads(ROOT)["text_config"]
+  root = json.loads(ROOT)
   for name, mode in (
     ("routing_history", "prefill"),
     ("routing_history", "decode"),
@@ -1382,7 +1382,7 @@ def test_release_binds_unbiased_scores_to_returned_and_applied_expert_weights():
 
     def reject(reason=f"{name}/{mode}"):
       with pytest.raises(ValueError, match=reason):
-        release._check_boundaries(text, report, groups)
+        release._check_boundaries(root, report, groups)
 
     def swap(node, port, other, index=0, graph=graph):
       old, position = parent(graph, node, port), node.inputs[port].source_output_index
@@ -1439,14 +1439,14 @@ def test_release_binds_unbiased_scores_to_returned_and_applied_expert_weights():
           if n.op == "aten.unsqueeze.default" and n.inputs[0].source_node_id == scale.id
         )
         swap(expand, 0, scales[(i + 1) % 3])
-    release._check_boundaries(text, report, groups)
+    release._check_boundaries(root, report, groups)
 
 
 def test_dspark_checks_each_live_rms_norm_including_reused_kv_projections():
   from test_semantics import parent, rewire
 
   report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
-  text = json.loads(ROOT)["text_config"]
+  root = json.loads(ROOT)
   for graph, count in zip(groups["dspark"], (4, 17), strict=True):
     norms = [n for n in graph.nodes if n.op == "aten.rms_norm.default"]
     assert len(norms) == count
@@ -1454,7 +1454,7 @@ def test_dspark_checks_each_live_rms_norm_including_reused_kv_projections():
       for key, bad in (("arg_3", "1e-6"), ("arg_1", "[1]")):
         old, node.attrs[key] = node.attrs[key], bad
         with pytest.raises(ValueError, match=f"dspark/{graph.trace.mode}"):
-          release._check_boundaries(text, report, groups)
+          release._check_boundaries(root, report, groups)
         node.attrs[key] = old
     kv = [
       n
@@ -1465,23 +1465,23 @@ def test_dspark_checks_each_live_rms_norm_including_reused_kv_projections():
     old = parent(graph, kv[1])
     rewire(graph, kv[1], 0, parent(graph, kv[0]))
     with pytest.raises(ValueError, match=f"dspark/{graph.trace.mode}"):
-      release._check_boundaries(text, report, groups)
+      release._check_boundaries(root, report, groups)
     rewire(graph, kv[1], 0, old)
-    release._check_boundaries(text, report, groups)
+    release._check_boundaries(root, report, groups)
 
 
 def test_dspark_decode_requires_ordered_markov_steps_and_confidence():
   from test_semantics import parent, rewire
 
   report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
-  text = json.loads(ROOT)["text_config"]
+  root = json.loads(ROOT)
   graph = groups["dspark"][1]
 
   def reject(node, port, replacement, index=0):
     old, position = parent(graph, node, port), node.inputs[port].source_output_index
     rewire(graph, node, port, replacement, index)
     with pytest.raises(ValueError, match="dspark/decode"):
-      release._check_boundaries(text, report, groups)
+      release._check_boundaries(root, report, groups)
     rewire(graph, node, port, old, position)
 
   ids, logits, features = [
@@ -1497,14 +1497,14 @@ def test_dspark_decode_requires_ordered_markov_steps_and_confidence():
     reject(features, i, parent(graph, features, other))
     score.attrs["alpha"] = "0"
     with pytest.raises(ValueError, match="dspark/decode"):
-      release._check_boundaries(text, report, groups)
+      release._check_boundaries(root, report, groups)
     del score.attrs["alpha"]
   edge = next(e for e in graph.edges if e.dst_node == features.id)
   graph.edges.remove(edge)
   with pytest.raises(ValueError, match="dspark/decode"):
-    release._check_boundaries(text, report, groups)
+    release._check_boundaries(root, report, groups)
   graph.edges.append(edge)
-  release._check_boundaries(text, report, groups)
+  release._check_boundaries(root, report, groups)
 
 
 def test_component_observations_reject_wrong_draft_and_missing_outputs():
@@ -1695,3 +1695,91 @@ def test_checkpoint_faults_independent_of_raw_byte_pins(tmp_path):
   path.write_bytes(len(raw).to_bytes(8, "little") + raw)
   with pytest.raises(ValueError, match="indexed shard.*00002"):
     read_indexed_safetensors(index)
+
+
+def test_flash_intercomponent_handoffs():
+  from test_semantics import parent, rewire
+
+  report, groups = trace_release(ROOT, INFERENCE, config_revision=REV, inference_revision=REV)
+  root = json.loads(ROOT)
+
+  def check():
+    release._check_boundaries(root, report, groups)
+
+  def edit(obj, key, new, reason):
+    old = obj[key]
+    assert old != new
+    obj[key] = new
+    with pytest.raises(ValueError, match=reason):
+      check()
+    obj[key] = old
+
+  edit(groups, "vision", [], "vision")
+  edit(report["attention"]["packed"], "main_row_bytes", 289, "attention.*main_row_bytes")
+  edit(report["attention"], "prefix_length", 213, "attention.*prefix_length")
+  prompt = report["prompt"]
+  for i in (1, 2, 16, 212):
+    edit(prompt["types"], i, -1, "vision")
+    edit(prompt["ids"], i, 8, "vision")
+  edit(prompt["spans"][0], "patches", (40, 41), "vision")
+  graph = groups["vision"][0]
+  merged = parent(graph, next(n for n in graph.nodes if n.kind == "output"))
+  pieces = parent(graph, merged)
+  visual = parent(graph, parent(graph, pieces, 1))
+  edit(parent(graph, pieces, 2).attrs, "arg_2", "212", "vision")
+  start = parent(graph, visual)
+  rewire(graph, visual, 0, parent(graph, visual, 2))
+  with pytest.raises(ValueError, match="vision"):
+    check()
+  rewire(graph, visual, 0, start)
+  activation = next(n for n in graph.nodes if n.op == "aten.gelu.default")
+  old = activation.op
+  activation.op = "aten.relu.default"
+  with pytest.raises(ValueError, match="vision"):
+    check()
+  activation.op = old
+
+  for i, mode in enumerate(("prefill", "decode")):
+    part = report["attention"][mode]
+    for field in ("partial_bytes", "packed_global_bytes"):
+      edit(part, field, part[field] + 1, f"attention/{mode}.*{field}")
+    for layer, field in (
+      (2, "packed_global_bytes"),
+      (20, "candidate_shape"),
+      (21, "kv_shape"),
+      (39, "indices_shape"),
+    ):
+      edit(part["layers"][layer], field, None, f"attention/{mode}.*{field}")
+    draft_graph = groups["dspark"][i]
+    result = next(n for n in draft_graph.nodes if n.label == "updated_windows")
+    stack = parent(draft_graph, result)
+    first = parent(draft_graph, stack)
+    edit(first.attrs, "arg_2", "-127", f"dspark/{mode}")
+    rewire(draft_graph, stack, 0, parent(draft_graph, stack, 1))
+    with pytest.raises(ValueError, match=f"dspark/{mode}"):
+      check()
+    rewire(draft_graph, stack, 0, first)
+    if i:
+      select = parent(draft_graph, parent(draft_graph, first))
+      edit(select.attrs, "arg_2", "1", "dspark/decode")
+      joined = next(
+        n
+        for n in draft_graph.nodes
+        if n.op == "aten.cat.default" and n.inputs[0].source_node_id == first.id
+      )
+      rewire(draft_graph, joined, 0, parent(draft_graph, stack, 1))
+      with pytest.raises(ValueError, match="dspark/decode"):
+        check()
+      rewire(draft_graph, joined, 0, first)
+  check()
+
+  # Distinct synthetic compressed IDs expose the exact first visible text
+  # after the final image delimiter and the tail crossing into decode.
+  types = torch.tensor([prompt["types"] + [-1]])
+  ids = torch.arange(100, 315).unsqueeze(0)
+  barrier = types >= 0
+  full = engram_history(ids, barrier, pad_id=2)
+  assert full[0, 1:213].eq(2).all()
+  assert full[0, -2:].tolist() == [[313, 2, 2, 2], [314, 313, 2, 2]]
+  tail = engram_history(ids[:, -4:], barrier[:, -4:], pad_id=2)
+  assert torch.equal(tail[:, -1], full[:, -1])

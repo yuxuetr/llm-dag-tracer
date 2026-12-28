@@ -1700,6 +1700,11 @@ follow the corrected expert choices back to unbiased routing weights,
 through normalization and scaling. Decode also checks the three draft
 stages' routed and shared expert paths. Both modes check the widths,
 epsilon and live inputs of the draft RMSNorm projections.
+The [component handoff checks](calibration/verification.md#t719-results)
+also follow the visual projector, delimiters and two text slices for
+the 214-token example. They verify each draft's returned window and
+the history used by its attention, then reconcile compressed KV and
+index shapes, packed byte estimates and pending FP32 pairs by owner.
 The history trace ends before
 hashing and uses a synthetic pad. It does not observe tokenizer mapping.
 

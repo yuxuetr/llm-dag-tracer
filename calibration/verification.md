@@ -21001,3 +21001,58 @@ covering attention, multimodal numerics, operator work, mask
 compaction, Qwen2-Audio, joint Omni and grouped recurrence. Both
 passed the ten focused tests again after narrowing the fault input
 type. Full Pyright on src and tests, Ruff lint and formatting passed.
+
+## P468 V4.1 visual, history and draft boundaries
+
+At 3aaba08 both T703 builds accepted six independent changes in
+_check_boundaries. Remove the vision graph, move the right text
+slice from 213 to 212, turn the first visual delimiter into text,
+zero the layer 2 decode packed bytes, remove the layer 20 prefill
+candidate shape or make draft stage zero read window one.
+
+Use the publisher equations recorded against the [T304 pin](#t304-results)
+in T306–T309 and T575, and the two byte-pinned local declarations.
+Keep this check limited to the fixed export scenario. Derive the
+image and delimiter rows independently from the root patch size
+and downsample ratio, then check the actual projector, delimiter
+parameters and text slices. Follow the four-ID Engram barrier and
+verify the tail after an image on CPU. Recompute packed bytes, pending
+FP32 pairs and visible index and KV shapes by owner. Require ordered
+draft windows, including the previous window selected on decode.
+Retain separate parent, pretrained value and kernel limitations.
+
+### T719 results
+
+Run tests/test_deepseek_v41.py and the [native export example](../README.md#export-v41-component-evidence-offline).
+Both T703 builds initially failed the missing-vision test. After checking
+returned draft windows, a separate substitution of the window consumed
+by attention still passed. Follow both edges. All six baseline edits,
+that substitution and the additional controls now fail locally. For
+each of 40 layer rows in each mode independently remove each of
+kv_shape, indices_shape, candidate_shape and packed_global_bytes.
+Both builds rejected all 320 deletions by field and passed all restores.
+
+For the 41 × 40 patch grid check the bottom and right padding, 3 × 3
+projection groups, both affine projections with GELU, 14 rows with
+14 features and a newline each, plus opening and closing markers.
+The 212 visual slots occupy [1,213). With synthetic compressed IDs
+starting at 100 the two text histories after the image are
+[313,2,2,2] and [314,313,2,2]. Replaying only four IDs for the last
+token gives the same tail. This checks pre-hash history only.
+
+Main and index storage estimates are 288 and 68 bytes per complete
+row. Three pair owners and one single-token owner give 890 bytes
+per token on average. At lengths 214 and 215 this gives 190,460
+and 190,816 packed bytes. Three pending FP32 value and gate pairs
+require 12,288 more bytes at 215. These are layout estimates.
+Only the local component graphs were exercised. All five graphs,
+three native-validated evidence files and the summary matched the
+pre-change exports byte for byte on each installation. Both passed
+135 V4.1 tests, full Pyright and Ruff.
+
+Used the repository's prior pinned source review and local configs
+offline. No fresh publisher source or weights were fetched. Both
+unmodified AutoConfig calls still fail at deepseek_v41. The parent
+remains unverified. Activation quantization, FP4 and FP8 kernels,
+sparse attention and fused Sinkhorn were not executed. The 69/75
+strict release count receives no additional pass.

@@ -267,7 +267,7 @@ def trace_release(
     groups["dspark"].append(
       capture(DraftReplay(draft, offset), "dspark", mode, inputs, names, outputs, folding=folding)
     )
-  _check_boundaries(root["text_config"], report, groups)
+  _check_boundaries(root, report, groups)
   report["scope"] = "local_components"
   return report, groups
 
@@ -445,19 +445,55 @@ def _draft_norms(path: _Paths, text: dict, windows: set[str]) -> bool:
   main, projection = norm("main_norm", length, width)
   if projection is not path.by_weight["draft.main_proj.weight"]:
     return False
-  for stage in range(text["num_nextn_predict_layers"]):
+  stack = path.source(path.slot("output", "updated_windows"))
+  stages = text["num_nextn_predict_layers"]
+  if stack.op != "aten.stack.default" or stack.attrs or len(stack.inputs) != stages:
+    return False
+  for stage in range(stages):
     prefix = f"mtp.{stage}"
-    _, kv = norm(prefix + "/kv_norm", length, text["head_dim"])
+    current, kv = norm(prefix + "/kv_norm", length, text["head_dim"])
     if _draft_operand(path, kv, prefix + ".wkv") is not main:
+      return False
+    window = path.source(stack, stage)
+    update = path.unary(
+      window,
+      "slice.Tensor",
+      1,
+      -text["sliding_window"],
+      torch.iinfo(torch.long).max,
+    )
+    if decode:
+      if (
+        update.op != "aten.cat.default" or update.attrs != {"arg_1": "1"} or len(update.inputs) != 2
+      ):
+        return False
+      past = path.unary(path.source(update), "select.int", 0, stage)
+      if past is not path.slot("input", "windows"):
+        return False
+      update = path.source(update, 1)
+    if current.id not in path.ancestors(update, {main.id}):
       return False
     if decode:
       attn, _ = norm(prefix + "/attn_norm", block, width)
       norm(prefix + "/ffn_norm", block, width)
       _, q = norm(prefix + "/q_norm", block, text["q_lora_rank"])
-      _, kv = norm(prefix + "/kv_norm", block, text["head_dim"])
+      draft, kv = norm(prefix + "/kv_norm", block, text["head_dim"])
+      # The returned history and the history consumed by draft attention
+      # must belong to this same stage.
+      joined = path.unique(
+        n
+        for n in path.nodes.values()
+        if n.namespace == "draft/" + prefix
+        and n.op == "aten.cat.default"
+        and n.attrs == {"arg_1": "1"}
+        and len(n.inputs) == 2
+        and n.id in path.logits_path
+        and path.links.get((n.id, 0)) is window
+      )
       if (
         _draft_operand(path, q, prefix + ".wq_a") is not attn
         or _draft_operand(path, kv, prefix + ".wkv") is not attn
+        or draft.id not in path.ancestors(path.source(joined, 1), {attn.id})
       ):
         return False
   if decode:
@@ -499,6 +535,13 @@ def _history_reads(text: dict, graph: GraphIR, length: int) -> bool:
   """The image barrier and the routing correction must use the same token types."""
   path = _Paths(graph)
   width, pad = text["engram_max_ngram_size"], text["engram_pad_token_id"]
+  for name in ("token_types", "compressed_ids"):
+    slot = path.slot("input", name).outputs[0]
+    if slot.dtype != "int64" or slot.shape != [
+      1,
+      width if graph.trace.mode == "decode" else length,
+    ]:
+      return False
   tail = (1, -length, torch.iinfo(torch.long).max)
   masked = path.unary(path.source(path.slot("output", "history")), "slice.Tensor", *tail)
   if masked.op != "aten.masked_fill.Scalar" or masked.attrs != {"arg_2": str(pad)}:
@@ -536,8 +579,88 @@ def _history_reads(text: dict, graph: GraphIR, length: int) -> bool:
   )
 
 
-def _check_boundaries(text: dict, report: dict, groups: dict[str, list[GraphIR]]) -> None:
+def _vision_reads(root: dict, prompt: dict, graph: GraphIR) -> bool:
+  """Check the fixed single-image release probe against the nested declaration."""
+  cfg = root["vision_config"]
+  patch, ratio = cfg["patch_size"], cfg["downsample_ratio"]
+  h, w = (size // patch for size in _IMAGE_HW)
+  rows, cols = ((n + ratio - 1) // ratio for n in (h, w))
+  types = [-1, 0] + ([1] * cols + [2]) * rows + [3, -1]
+  ids = [8, *([root["image_token_id"]] * (len(types) - 2)), 9]
+  t = graph.trace
+  if (
+    (graph.model.component, t.mode, t.batch_size, t.seq_len, t.cache_len)
+    != ("vision", "prefill", 1, len(ids), 0)
+    or prompt["spans"] != [{"start": 1, "patches": (h, w), "features": (rows, cols)}]
+    or prompt["ids"] != ids
+    or prompt["types"] != types
+    or any(type(v) is not int for v in prompt["types"])
+  ):
+    return False
+  path = _Paths(graph)
+
+  def pieces(node, count, axis=None):
+    attrs = {} if axis is None else {"arg_1": str(axis)}
+    if node.op != "aten.cat.default" or node.attrs != attrs or len(node.inputs) != count:
+      raise ValueError("wrong image concatenation")
+    return [path.source(node, i) for i in range(count)]
+
+  def marker(node, name, op, arg):
+    return (
+      node is path.by_weight[name]
+      and node.op == "aten." + op
+      and len(node.inputs) == 1
+      and node.attrs == {"arg_1": str(arg)}
+    )
+
+  merged = path.unary(path.source(path.slot("output", "merged")), "unsqueeze.default", 0)
+  left, visual, right = pieces(merged, 3)
+  for part, start, end in ((left, 0, 1), (right, len(ids) - 1, torch.iinfo(torch.long).max)):
+    row = path.unary(part, "slice.Tensor", 0, start, end)
+    if path.unary(row, "select.int", 0, 0) is not path.slot("input", "embeddings"):
+      return False
+
+  first, middle, last = pieces(path.unary(visual, "to.dtype", "bfloat16"), 3)
+  features, newline = pieces(path.unary(middle, "flatten.using_ints", 0, 1), 2, 1)
+  if not (
+    marker(first, "image_start", "unsqueeze.default", 0)
+    and marker(last, "image_end", "unsqueeze.default", 0)
+    and marker(newline, "image_newline", "expand.default", [rows, 1, -1])
+  ):
+    return False
+  layer = path.unary(features, "view.default", [rows, cols, -1])
+  for index in (2, 0):
+    if (
+      layer.op != "aten.linear.default"
+      or len(layer.inputs) != 3
+      or layer is not path.by_weight[f"aligner.{index}.weight"]
+      or layer is not path.by_weight[f"aligner.{index}.bias"]
+    ):
+      return False
+    layer = path.source(layer)
+    if index == 2:
+      layer = path.unary(layer, "gelu.default")
+  tiles = path.unary(path.unary(layer, "numpy_T.default"), "select.int", 0, 0)
+  kernel = [ratio, ratio]
+  padded = path.unary(tiles, "im2col.default", kernel, [1, 1], [0, 0], kernel)
+  plane = path.unary(padded, "pad.default", [0, -w % ratio, 0, -h % ratio])
+  pixels = path.slot("input", "pixels")
+  return (
+    plane.outputs[0].shape == [1, cfg["hidden_size"], h, w]
+    and pixels.outputs[0].shape == [3, *_IMAGE_HW]
+    and pixels.id in path.ancestors(plane, set())
+  )
+
+
+def _check_boundaries(root: dict, report: dict, groups: dict[str, list[GraphIR]]) -> None:
   """Cross-check local exports and flat-argument replay against the bound root."""
+  try:
+    (vision,) = groups["vision"]
+    if not _vision_reads(root, report["prompt"], vision):
+      raise ValueError("inconsistent image span or projection")
+  except (IndexError, KeyError, ValueError) as exc:
+    raise ValueError(f"vision/prefill boundary mismatch: {exc}") from exc
+  text = root["text_config"]
   depth = text["num_hidden_layers"]
   tables = dict(zip(text["engram_layer_ids"], text["engram_num_embeddings"], strict=True))
   d, streams = text["hidden_size"], text["hc_mult"]
@@ -553,10 +676,33 @@ def _check_boundaries(text: dict, report: dict, groups: dict[str, list[GraphIR]]
       raise ValueError(f"Engram inventory mismatch at layer {i}")
 
   prefix = len(report["prompt"]["ids"])
+  head, index_width = text["head_dim"], text["index_head_dim"]
+  # FP4 pairs and one scale for each group of 16 main or 32 index elements.
+  main_bytes = head // 2 + head // 16
+  index_bytes = index_width // 2 + index_width // 32
+  row_bytes = main_bytes + index_bytes
+  attention = report["attention"]
+  for field, count in (("prefix_length", prefix), ("batch_size", 1), ("capacity", prefix + 1)):
+    if type(attention.get(field)) is not int or attention[field] != count:
+      raise ValueError(f"attention inconsistent {field}")
+  rate = sum(row_bytes // text["compress_ratios"][i] for i in text["kv_source_layer_ids"])
+  for field, count in (
+    ("main_row_bytes", main_bytes),
+    ("index_row_bytes", index_bytes),
+    ("bytes_per_token", rate),
+    ("published_bytes_per_token", 890),
+    ("difference", rate - 890),
+  ):
+    value = attention.get("packed", {}).get(field)
+    if type(value) is not int or value != count:
+      raise ValueError(f"attention inconsistent packed {field}")
+  win = text["sliding_window"]
   for index, mode in enumerate(("prefill", "decode")):
     start, length = (0, prefix) if not index else (prefix, 1)
     end = start + length
-    layers = report["attention"][mode]["layers"]
+    part = attention[mode]
+    layers = part["layers"]
+    packed = partial = 0
     if len(layers) != depth:
       raise ValueError(f"attention/{mode} requires {depth} layers")
     kv = key = None
@@ -568,6 +714,10 @@ def _check_boundaries(text: dict, report: dict, groups: dict[str, list[GraphIR]]
       candidate = text["candidate_source_layer_id"]
       ratio = text["compress_ratios"][i]
       total = end // ratio if ratio else 0
+      pending = end % ratio if kv == i else 0
+      storage = total * row_bytes if kv == i else 0
+      packed += storage
+      partial += pending * 2 * head * 4  # uncompressed FP32 values and gates
       expected = {
         "layer": i,
         "kv_source": kv,
@@ -575,12 +725,20 @@ def _check_boundaries(text: dict, report: dict, groups: dict[str, list[GraphIR]]
         "candidate_source": candidate if key == i and i >= candidate else None,
         "global_rows": total,
         "written_rows": total - start // ratio if kv == i else 0,
-        "pending": end % ratio if kv == i else 0,
-        "window_slot": (end - 1) % text["sliding_window"],
+        "pending": pending,
+        "window_slot": (end - 1) % win,
+        "packed_global_bytes": storage,
+        "kv_shape": [1, (win if start else length) + total, head],
+        "indices_shape": [1, length, win + min(total, text["index_topk"])],
+        "candidate_shape": [1, length, total] if key == i and i >= candidate else None,
       }
       for field, value in expected.items():
         if field not in row or type(row[field]) is not type(value) or row[field] != value:
           raise ValueError(f"attention/{mode} layer {i} has inconsistent {field}")
+
+    for field, count in (("packed_global_bytes", packed), ("partial_bytes", partial)):
+      if type(part.get(field)) is not int or part[field] != count:
+        raise ValueError(f"attention/{mode} inconsistent {field}")
 
     for name in ("dspark", "routing_history"):
       try:

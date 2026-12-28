@@ -17346,3 +17346,20 @@ environments. Keep masked tests on eager execution because the current
 PixArt export exposes three inputs without a mask. This covers one
 denoiser call per profile, excluding trained weights, schedulers,
 guidance, text encoders and VAE decoding.
+
+### T618 results
+
+Both environments passed 16 tests in `tests/test_diffusion_numerics.py`
+and targeted Ruff and Pyright checks. The three eager cases ran 14
+comparisons each. Maximum sample errors were 5.530e-7 or less on
+8 × 8 latents, 4.061e-7 on 8 × 12 and 4.951e-7 on 8 × 12 with distinct
+caption masks. The reference evaluates the two spatial frequencies
+sets in width-first order, constructs the timestep basis separately,
+and uses four heads of width eight. Pixel shuffle restores the final
+eight-channel tensor independently of the framework's einsum.
+
+Swapping, shifting or dropping a visible operand failed at the affected
+stage. Changes limited to ignored caption tokens in the cross-attention
+input passed. Bypassing the first cross-attention measurement returned
+unknown. Truncating both paths to the same one-layer model originally
+passed, so the measurement now requires the intended two layers.

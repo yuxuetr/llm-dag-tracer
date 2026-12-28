@@ -4773,6 +4773,13 @@ def prepare_meta_model(
     else component
   )
   comp_cfg, resolved_component = select_component_config(root_cfg, effective_component)
+  if resolved_component == "decoder" and comp_cfg.model_type in ("bart", "whisper"):
+    # Meta embedding lookups do not check indices. Decode seq_len describes memory.
+    key = "max_target_positions" if comp_cfg.model_type == "whisper" else "max_position_embeddings"
+    limit = getattr(comp_cfg, key)
+    end = cache_len + 1 if mode == "decode" else seq_len
+    if type(limit) is not int or not 0 < end <= limit:
+      raise ValueError(f"Invalid {comp_cfg.model_type} decoder length {end} for {key}={limit!r}.")
   if preprocessor_config and comp_cfg.model_type in _FIXED_MEL_ENCODERS:
     # Both encoders use strides 1 and 2 and require the full padded input.
     # Whisper's decoder also derives its cross-attention length from this input.

@@ -2657,6 +2657,75 @@ def test_cross_attention():
   assert check_paths(ir)["cross_attention"] == "mismatch"
 
 
+@pytest.mark.parametrize("family", ["bart", "whisper"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("folded", [True, False])
+def test_learned_decoder_positions(family, mode, folded):
+  import torch
+  from transformers import (
+    AutoConfig,
+    AutoModelForSeq2SeqLM,
+    WhisperConfig,
+    WhisperForConditionalGeneration,
+  )
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  limit = "max_target_positions" if family == "whisper" else "max_position_embeddings"
+  cfg = AutoConfig.for_model(
+    family,
+    encoder_layers=1,
+    decoder_layers=2,
+    d_model=32,
+    encoder_attention_heads=2,
+    decoder_attention_heads=4,
+    encoder_ffn_dim=48,
+    decoder_ffn_dim=64,
+    vocab_size=128,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    decoder_start_token_id=1,
+    **{limit: 8},
+  )
+  model = (
+    WhisperForConditionalGeneration(cfg)
+    if isinstance(cfg, WhisperConfig)
+    else AutoModelForSeq2SeqLM.from_config(cfg)
+  ).eval()
+  memory = torch.zeros(2, 4, 32)
+  ids = torch.ones(2, 9, dtype=torch.long)
+
+  def cpu(end):
+    if mode == "decode":
+      past = model(encoder_outputs=(memory,), decoder_input_ids=ids[:, : end - 1], use_cache=True)
+      return model(
+        encoder_outputs=(memory,),
+        decoder_input_ids=ids[:, end - 1 : end],
+        cache=past.cache,
+        use_cache=True,
+      )
+    return model(encoder_outputs=(memory,), decoder_input_ids=ids[:, :end], use_cache=False)
+
+  def meta(end):
+    return prepare_meta_model(
+      cfg,
+      component="decoder",
+      mode=mode,
+      batch_size=2,
+      fold_layers=folded,
+      seq_len=end if mode == "prefill" else 4,
+      cache_len=end - 1 if mode == "decode" else 128,
+    )
+
+  assert cpu(8).logits.shape == (2, 1 if mode == "decode" else 8, 128)
+  assert meta(8).example_inputs[0].shape == (2, 1 if mode == "decode" else 8)
+  with pytest.raises(IndexError):
+    cpu(9)
+  with pytest.raises(ValueError, match=limit):
+    meta(9)
+
+
 def whisper_decoder(
   mode: TraceMode = "prefill",
   *,

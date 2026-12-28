@@ -19352,3 +19352,14 @@ change, weight downloads, external model code or downstream edits.
 - T674. Repeat T666 on both installations, including Rust and Python
   interoperability, the strict cohorts and native versus isolated
   numerical profiles. Record counts and exclusions separately.
+
+### T667 results
+
+Run `python tests/check_warnings.py -q tests/test_semantics.py
+tests/test_upstream.py tests/test_audio.py -k 'learned_decoder or bart or whisper'`.
+On both T666 installations 31 cases passed. All eight new controls
+previously accepted the ninth position on meta. On CPU the official
+two-layer models accepted eight and rejected nine, both as full prompts
+and as one new token after seven or eight. Both folding modes now agree
+before export. The decoder check uses neither the audio frame count nor
+the BART memory length as the decode offset.

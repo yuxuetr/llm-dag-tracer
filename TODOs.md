@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **4/7 tasks complete** (T631–T637).
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **5/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
@@ -3417,9 +3417,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P384 — Verify multi-step generation
 
-**Progress** — **0/1 engine tasks complete** (T635). **P1**
+**Progress** — **1/1 engine tasks complete** (T635). **P1**
 
-- [ ] **T635** *(TODO)* T634. Check a deterministic diffusion schedule and cache handoffs beyond single-token decoding against independent full-history calculations.
+- [x] **T635** *(DONE)* T634. Check a deterministic diffusion schedule and cache handoffs beyond single-token decoding against independent full-history calculations. — Both builds passed 222 tests, 42 attention and 32 diffusion profiles. [T635](calibration/verification.md#t635-results).
 
 ## P385 — Reassess strict public blockers
 

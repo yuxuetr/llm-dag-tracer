@@ -19536,3 +19536,11 @@ reports before changing export. Include a valid BART decoder control.
 5. Repeat T674 offline, using T674 as the previous baseline. Retain raw
    declarations, separate failures, and compare isolated fixes separately
    from native execution. Keep public GraphIR and Model Evidence stable.
+
+### T675 results
+
+Both T674 builds passed 15 tests across test_meta_loader, test_audio
+and test_attention_numerics with `-k 'encoder_decode or seq2seq or
+whisper or t5_cached'`. The BART one-token counterexample first failed
+to raise. All seven encoder routes now reject decode and accept prefill.
+Automatic Whisper decode still provides cross-attention keys.

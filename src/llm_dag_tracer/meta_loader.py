@@ -4805,9 +4805,12 @@ def prepare_meta_model(
       value = preprocessor_config.get(key, expected)
       if type(value) is not int or value != expected:
         raise ValueError(f"Invalid preprocessor {key}={value!r}. Expected {expected}.")
-  if mode == "decode" and (
-    resolved_component in ("vision", "audio", "audio_encoder")
-    or (resolved_component == "text_encoder" and _is_t5_family_config(comp_cfg))
+  if mode == "decode" and resolved_component in (
+    "vision",
+    "audio",
+    "audio_encoder",
+    "encoder",
+    "text_encoder",
   ):
     # These wrappers run a complete encoder forward with no autoregressive state.
     raise ValueError(f"{resolved_component} does not support decode. Use prefill for the encoder.")

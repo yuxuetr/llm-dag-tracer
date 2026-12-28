@@ -696,6 +696,33 @@ def test_init_params_on_meta_avoids_large_cpu_allocations() -> None:
   assert all(p.device.type == "meta" for p in prepared.wrapper.parameters())
 
 
+def test_encoder_decode_rejected_after_component_selection() -> None:
+  import pytest
+
+  from llm_dag_tracer import resolve_builtin_arch_config
+
+  cases: tuple[tuple[BuiltinArchFamily, str, ComponentKind], ...] = (
+    ("seq2seq", "bart", "encoder"),
+    ("seq2seq", "m2m_100", "encoder"),
+    ("seq2seq", "pegasus_x", "encoder"),
+    ("seq2seq", "t5gemma", "encoder"),
+    ("seq2seq", "encoder-decoder", "encoder"),
+    ("seq2seq", "t5", "auto"),
+    ("speech", "whisper", "encoder"),
+  )
+  for family, name, component in cases:
+    cfg, _ = resolve_builtin_arch_config(name, family=family)
+    prompt = prepare_meta_model(cfg, component=component, seq_len=4)
+    assert prompt.metadata.component in ("encoder", "text_encoder")
+    with pytest.raises(ValueError, match=f"{prompt.metadata.component} does not support decode"):
+      prepare_meta_model(cfg, component=component, mode="decode", seq_len=1, cache_len=3)
+
+  whisper, _ = resolve_builtin_arch_config("whisper", family="speech")
+  step = prepare_meta_model(whisper, component="auto", mode="decode", cache_len=3)
+  assert step.metadata.component == "decoder"
+  assert "past_cross_key_0" in step.input_names
+
+
 def test_generic_seq2seq_decoder_and_encoder_folding_parity() -> None:
   """Verifies generic is_encoder_decoder & composite (encoder, decoder) tracing and folding parity."""
   import pytest

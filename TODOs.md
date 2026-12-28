@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **0/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **1/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3754,9 +3754,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P436 — Verify resolved model classes
 
-**Progress** — **0/1 engine tasks complete** (T687). **P0**
+**Progress** — **1/1 engine tasks complete** (T687). **P0**
 
-- [ ] **T687** *(TODO)* T686. Resolve the causal task class from the pinned declaration and official local mapping. Compare it with `resolved_class` on archive replay. Reject 69/69 substitutions with `BertForSequenceClassification`. Test missing class evidence and legitimate base, pooled and nested model selections separately.
+- [x] **T687** *(DONE)* T686. Resolve the causal task class from the pinned declaration and official local mapping. Compare it with `resolved_class` on archive replay. Reject 69/69 substitutions with `BertForSequenceClassification`. Test missing class evidence and legitimate base, pooled and nested model selections separately. — Both builds kept 69/69 originals and rejected 69/69 class substitutions. [T687](calibration/verification.md#t687-results).
 
 ### Archive replay and acceptance checks
 

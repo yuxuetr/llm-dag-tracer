@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **12/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **13/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3856,9 +3856,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P448 — Locate mT5 numerical divergence
 
-**Progress** — **0/1 engine tasks complete** (T699). **P1**
+**Progress** — **1/1 engine tasks complete** (T699). **P1**
 
-- [ ] **T699** *(TODO)* T698. Reproduce the [three raw mT5 logit deviations](calibration/verification.md#t684-results) with seed 665. Compare FP32 and independent FP64 intermediates through attention, residuals, FFN, final norm and head. Locate the first divergence across multiple seeds. Retain raw and normalized errors, unchanged global tolerances and live fault controls.
+- [x] **T699** *(DONE)* T698. Reproduce the [three raw mT5 logit deviations](calibration/verification.md#t684-results) with seed 665. Compare FP32 and independent FP64 intermediates through attention, residuals, FFN, final norm and head. Locate the first divergence across multiple seeds. Retain raw and normalized errors, unchanged global tolerances and live fault controls. — Both builds reproduced all three seed-665 raw deviations at the head. All 420 pre-head comparisons passed across three seeds with unchanged tolerances. [T699](calibration/verification.md#t699-results).
 
 ## P449 — Establish precision-specific numerical checks
 

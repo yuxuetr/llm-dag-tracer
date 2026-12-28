@@ -503,3 +503,137 @@ def test_wan_model_contract(monkeypatch, fault):
   row = d.measure_wan("paired")
   assert row["status"] == "conflict"
   assert fault in row["reason"]
+
+
+@pytest.mark.parametrize("kv,length", [(4, 8), (2, 11), (1, 17)])
+@pytest.mark.parametrize("rotary,exported", [(False, False), (True, False), (False, True)])
+def test_stable_audio(kv, length, rotary, exported):
+  from diffusion_numerics import measure_audio
+
+  row = measure_audio(kv, length, rotary=rotary, exported=exported)
+  assert row["status"] == "verified", row
+  assert row["latent_shape"] == row["sample_shape"] == [2, 8, length]
+  assert row["context_shape"] == [2, 7, 24]
+  assert row["global_shape"] == [2, 1, 48]
+  assert row["cross_kv_heads"] == kv
+  assert row["rotary_width"] == (8 if rotary else 0)
+  errors = row["max_absolute_errors"]
+  assert errors["sample"] < 1e-5
+  if exported:
+    assert set(errors) == {"sample"}
+  else:
+    assert {"fourier", "time", "global", "context", "latent", "projection"} <= errors.keys()
+    assert ("cos" in errors and "sin" in errors) == rotary
+    for i in range(2):
+      assert {f"block.{i}.{k}" for k in ("self", "cross", "ff", "output")} <= errors.keys()
+
+
+@pytest.mark.parametrize(
+  "site,field",
+  [
+    ("time_proj", "fourier"),
+    ("timestep_proj", "time"),
+    ("global_proj", "global"),
+    ("cross_attention_proj", "context"),
+    ("preprocess_conv", "latent"),
+    ("transformer_blocks.0.attn1.to_q", "block.0.self"),
+    ("transformer_blocks.1.attn2.to_v", "block.1.cross"),
+    ("transformer_blocks.0.ff.net.0.proj", "block.0.ff"),
+    ("transformer_blocks.1", "block.1.output"),
+    ("proj_out", "projection"),
+    ("postprocess_conv", "sample"),
+  ],
+)
+def test_audio_intermediates(monkeypatch, site, field):
+  import diffusion_numerics as d
+
+  model, inputs = d.audio_fixture(2, 11)
+  model.get_submodule(site).register_forward_hook(lambda mod, args, y: y.flip(0))
+  monkeypatch.setattr(d, "audio_fixture", lambda *args: (model, inputs))
+  row = d.measure_audio(2, 11, rotary=True)
+  assert row["status"] == "conflict", row
+  assert row["reason"].startswith(field + ":")
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("rotary", "block.0.self"),
+    ("prefix", "block.0.self"),
+    ("groups", "block.1.cross"),
+    ("drop", "block.1.ff"),
+    ("depth", "depth"),
+    ("declared", "heads"),
+    ("timing", "duration"),
+    ("absent", "global_hidden_states"),
+    ("broadcast", "timestep"),
+    ("nonfinite", "encoder_hidden_states"),
+  ],
+)
+def test_audio_conditioning(monkeypatch, fault, field):
+  import json
+
+  import diffusion_numerics as d
+
+  model, inputs = d.audio_fixture(2, 11)
+  first, second = model.transformer_blocks
+  if fault == "rotary":
+
+    def drop_rope(mod, args, kwargs):
+      kwargs["rotary_emb"] = None
+
+    first.attn1.register_forward_pre_hook(drop_rope, with_kwargs=True)
+  elif fault == "prefix":
+
+    def move_prefix(mod, args, kwargs):
+      kwargs["hidden_states"] = kwargs["hidden_states"].roll(1, 1)
+
+    first.register_forward_pre_hook(move_prefix, with_kwargs=True)
+  elif fault == "groups":
+    second.attn2.to_k.register_forward_hook(lambda mod, args, out: out.roll(16, -1))
+  elif fault == "drop":
+    monkeypatch.setattr(second.ff, "_call_impl", second.ff.forward)
+  elif fault == "depth":
+    model.transformer_blocks = model.transformer_blocks[:1]
+  elif fault == "declared":
+    model.register_to_config(num_key_value_attention_heads=1)
+  elif fault == "timing":
+    inputs["global_hidden_states"] = inputs["global_hidden_states"].roll(24, -1)
+  elif fault == "absent":
+    del inputs["global_hidden_states"]
+  elif fault == "broadcast":
+    inputs["timestep"] = inputs["timestep"][:1]
+  else:
+    inputs["encoder_hidden_states"][0, 0, 0] = torch.nan
+  monkeypatch.setattr(d, "audio_fixture", lambda *args: (model, inputs))
+  row = d.measure_audio(2, 11, rotary=True)
+  assert row["status"] == ("unknown" if fault in ("drop", "absent", "nonfinite") else "conflict"), (
+    row
+  )
+  assert field in row["reason"]
+  json.dumps(row, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+  "key", ["hidden_states", "timestep", "encoder_hidden_states", "global_hidden_states"]
+)
+def test_audio_export_live(monkeypatch, key):
+  import diffusion_numerics as d
+
+  replay = d.replay_program
+
+  def swapped(prepared, inputs, *args):
+    return replay(prepared, {**inputs, key: inputs[key].flip(0)}, *args)
+
+  monkeypatch.setattr(d, "replay_program", swapped)
+  row = d.measure_audio(2, 11, exported=True)
+  assert row["status"] == "conflict", row
+  assert row["reason"].startswith("sample:")
+
+
+def test_audio_no_rotary_export():
+  from diffusion_numerics import measure_audio
+
+  row = measure_audio(2, 11, rotary=True, exported=True)
+  assert row["status"] == "unknown"
+  assert "rotary" in row["reason"]

@@ -1129,6 +1129,13 @@ image and text inputs through shared K/V or two separate attention
 calls. For separate calls it checks both slices, the common query and
 the sum before the output projection.
 
+[Stable Audio](calibration/verification.md#t629-results) checks one
+denoising step with four, two or one cross-attention K/V heads.
+It tracks duration embeddings through both the global prefix and
+the context tokens. Six eager runs cover the component alone and
+the partial rotary inputs used by the pipeline. Three exports
+replay the component's four live inputs without rotary embeddings.
+
 The command exits 1 on conflict or unknown. These inputs cover a single
 denoising step and exclude scheduling and VAE decoding.
 

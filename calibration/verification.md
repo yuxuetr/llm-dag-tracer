@@ -17885,3 +17885,60 @@ code or establish accuracy on other grids.
 Removing the new nested entries reproduced both T626 JSON objects
 exactly in each installation. Native counts remain 55/57 recurrent
 and 2/3 or 3/3 multimodal.
+
+### T629 results
+
+The T626 installations each passed all 35 new Stable Audio tests.
+Run `python tests/check_warnings.py -q tests/test_diffusion_numerics.py -k audio`
+and `OMP_NUM_THREADS=1 HF_HUB_OFFLINE=1 python tests/diffusion_numerics.py`.
+The first implementation exposed a test hook reading positional
+arguments instead of keyword inputs, and a Diffusers deprecation
+warning for the default result object. Using the same tuple return
+as the component export avoided that deprecated interface.
+
+Seed 629 supplies two eight-channel latents, timesteps 0.125 and
+0.875, five text tokens and two synthetic start/end embeddings.
+The latter are appended separately to the context and concatenated
+into one global feature. The FP64 reference computes Fourier
+features, pointwise channel projections, the prepended token, two
+blocks of self-attention, grouped cross-attention and SwiGLU, and
+the output after removing the prefix. Grouped contractions avoid
+repeating keys or values. Self-attention has four heads of width
+16. For eager pipeline-style inputs only, the first eight channels
+rotate in split-half pairs over the prefix and all audio positions.
+
+Maximum absolute errors across the measured tensors per run follow.
+
+| Cross K/V heads | Latent length | Eager | Eager with partial rotation | Export |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 8 | 4.211e-7 | 4.211e-7 | 2.222e-7 |
+| 2 | 11 | 6.394e-7 | 4.550e-7 | 2.840e-7 |
+| 1 | 17 | 5.017e-7 | 4.439e-7 | 1.855e-7 |
+
+These nine profiles contributed 99 comparisons, giving 285 in 26
+diffusion profiles per installation. The other 17 rows were unchanged.
+Swapping any one of the four live inputs failed export replay.
+Requesting rotary replay from the component gave unknown. Disabling
+Diffusers in a separate process returned 26 unknowns and exit 1.
+This check starts with embeddings and measures a single denoising
+step. It excludes raw time encoding, scheduling and waveform decoding.
+
+The four numerical scripts reproduced their respective JSON files
+byte for byte. Counts below use the primary synthetic profiles only.
+Recurrent exited 1 on both builds and multimodal exited 1 on the
+lock, for the native conflicts described in T628.
+
+| Group | Lock | Source |
+| --- | ---: | ---: |
+| Attention | 38/38 | 38/38 |
+| Multimodal | 2/3 | 3/3 |
+| Recurrent | 55/57 | 55/57 |
+| Diffusion | 26/26 | 26/26 |
+| Total | 121/124 | 122/124 |
+
+The T622 regression selection passed 696 tests per build with
+the same three reviewed Oobleck warnings. Ruff lint and formatting
+on 90 files and Pyright on `src tests` in both builds passed.
+The full repository and Rust unit suites were outside this selection.
+These numerical inputs explicitly specify audio lengths. The separate
+default-length probe is recorded under P379.

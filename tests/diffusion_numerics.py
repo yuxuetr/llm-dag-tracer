@@ -728,6 +728,202 @@ def measure_wan(profile: str, *, exported: bool = False):
   return row
 
 
+AUDIO_CONFIG: dict[str, Any] = {
+  "sample_size": 17,
+  "in_channels": 8,
+  "out_channels": 8,
+  "num_layers": 2,
+  "num_attention_heads": 4,
+  "attention_head_dim": 16,
+  "cross_attention_dim": 32,
+  "cross_attention_input_dim": 24,
+  "global_states_input_dim": 48,
+  "time_proj_dim": 16,
+}
+
+
+def audio_fixture(kv: int, length: int) -> tuple[Any, dict[str, Tensor]]:
+  from diffusers.models.transformers.stable_audio_transformer import StableAudioDiTModel
+
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(629)
+    model = StableAudioDiTModel(**AUDIO_CONFIG, num_key_value_attention_heads=kv).eval().float()
+    # The pipeline appends start and end embeddings as tokens for cross-attention
+    # and concatenates them along the feature axis for the global prefix.
+    text = torch.randn(2, 5, 24)
+    start, end = torch.randn(2, 2, 1, 24).unbind(0)
+    inputs = {
+      "hidden_states": torch.randn(2, 8, length),
+      "timestep": torch.tensor([0.125, 0.875]),
+      "encoder_hidden_states": torch.cat([text, start, end], 1),
+      "global_hidden_states": torch.cat([start, end], 2),
+    }
+  return model, inputs
+
+
+def audio_attention(layer, x, context, phase=None):
+  def heads(linear, data):
+    return project(linear, data).unflatten(-1, (-1, 16)).transpose(1, 2)
+
+  def rotate(t):
+    # Split-half pairs occupy only the first eight channels of each head.
+    if phase is None:
+      return t
+    pairs = torch.complex(t[..., :4], t[..., 4:8]) * phase
+    return torch.cat([pairs.real, pairs.imag, t[..., 8:]], -1)
+
+  q = rotate(heads(layer.to_q, x))
+  k = rotate(heads(layer.to_k, context))
+  v = heads(layer.to_v, context)
+  out, _ = attend(q, k, v, torch.tensor(True))
+  return project(layer.to_out[0], out)
+
+
+def audio_reference(weights, inputs: dict[str, Tensor], rotary: bool):
+  def condition(layers, x):
+    return project(layers[2], F.silu(project(layers[0], x)))
+
+  def norm(layer, x):
+    return rms(x - x.mean(-1, keepdim=True), 1e-5) * layer.weight + layer.bias
+
+  angles = 2 * math.pi * torch.outer(inputs["timestep"].double(), weights.time_proj.weight)
+  fourier = torch.cat([angles.cos(), angles.sin()], -1)
+  time = condition(weights.timestep_proj, fourier)
+  duration = condition(weights.global_proj, inputs["global_hidden_states"].double())
+  context = condition(weights.cross_attention_proj, inputs["encoder_hidden_states"].double())
+  # Both residual convolutions are pointwise channel maps.
+  frames = inputs["hidden_states"].double().transpose(1, 2)
+  latent = project(weights.proj_in, frames + frames @ weights.preprocess_conv.weight[:, :, 0].T)
+  x = torch.cat([duration + time[:, None], latent], 1)
+  expected = {
+    "fourier": fourier,
+    "time": time,
+    "global": duration,
+    "context": context,
+    "latent": latent,
+  }
+  phase = None
+  if rotary:
+    phase = axial_phase(torch.arange(x.size(1))[:, None], (8,))
+    expected.update(cos=phase.real.repeat(1, 2), sin=phase.imag.repeat(1, 2))
+
+  for i, block in enumerate(weights.transformer_blocks):
+    key = f"block.{i}."
+    query = norm(block.norm1, x)
+    local = audio_attention(block.attn1, query, query, phase)
+    x = x + local
+    cross = audio_attention(block.attn2, norm(block.norm2, x), context)
+    x = x + cross
+    net = block.ff.net
+    value, gate = project(net[0].proj, norm(block.norm3, x)).chunk(2, -1)
+    update = project(net[2], value * F.silu(gate))
+    x = x + update
+    expected[key + "self"] = local
+    expected[key + "cross"] = cross
+    expected[key + "ff"] = update
+    expected[key + "output"] = x
+
+  rows = project(weights.proj_out, x)
+  expected["projection"] = rows
+  frames = rows[:, 1:]
+  expected["sample"] = (frames + frames @ weights.postprocess_conv.weight[:, :, 0].T).transpose(
+    1, 2
+  )
+  return expected
+
+
+def audio_eager(model, inputs, rotary: bool):
+  from diffusers.models.embeddings import get_1d_rotary_pos_embed
+
+  with observations() as (seen, observe):
+    observe(model.time_proj, "fourier")
+    observe(model.timestep_proj, "time")
+    observe(model.global_proj, "global")
+    observe(model.cross_attention_proj, "context")
+    observe(model.proj_in, "latent")
+    for i, block in enumerate(model.transformer_blocks):
+      observe(block.attn1, f"block.{i}.self")
+      observe(block.attn2, f"block.{i}.cross")
+      observe(block.ff, f"block.{i}.ff")
+      observe(block, f"block.{i}.output")
+    observe(model.proj_out, "projection")
+    embedding = None
+    if rotary:
+      embedding = get_1d_rotary_pos_embed(
+        model.config.attention_head_dim // 2,
+        inputs["hidden_states"].size(2) + 1,
+        use_real=True,
+        repeat_interleave_real=False,
+      )
+      seen["cos"], seen["sin"] = embedding
+    (seen["sample"],) = model(**inputs, rotary_embedding=embedding, return_dict=False)
+  return seen
+
+
+@torch.no_grad()
+def measure_audio(kv: int, length: int, *, rotary: bool = False, exported: bool = False):
+  errors = {}
+  row = {
+    "family": "stable_audio",
+    "seed": 629,
+    "mode": "export" if exported else "eager",
+    "cross_kv_heads": kv,
+    "rotary_width": 8 if rotary else 0,
+    "max_absolute_errors": errors,
+  }
+  try:
+    import diffusers
+
+    row["diffusers"] = diffusers.__version__
+    if rotary and exported:
+      raise ValueError("Stable Audio component export has no rotary input")
+    model, inputs = audio_fixture(kv, length)
+    if len(model.transformer_blocks) != 2:
+      raise NumericalConflict("unexpected Stable Audio depth")
+    config = dict(AUDIO_CONFIG, num_key_value_attention_heads=kv)
+    for key, value in config.items():
+      if model.config.get(key) != value:
+        raise NumericalConflict(f"{key}: unexpected Stable Audio configuration")
+    for i, block in enumerate(model.transformer_blocks):
+      for layer, count in ((block.attn1, 4), (block.attn2, kv)):
+        if layer.heads != 4 or any(p.out_features != count * 16 for p in (layer.to_k, layer.to_v)):
+          raise NumericalConflict(f"block.{i}: inconsistent attention heads")
+    check_inputs(
+      inputs,
+      {
+        "hidden_states": (2, 8, length),
+        "timestep": (2,),
+        "encoder_hidden_states": (2, 7, 24),
+        "global_hidden_states": (2, 1, 48),
+      },
+    )
+    context = inputs["encoder_hidden_states"]
+    duration = inputs["global_hidden_states"]
+    if not torch.equal(context[:, -2:].flatten(1), duration[:, 0]):
+      raise NumericalConflict("duration: inconsistent global and cross-attention inputs")
+    row.update(
+      config_sha256=hashlib.sha256(model.to_json_string().encode()).hexdigest(),
+      latent_shape=list(inputs["hidden_states"].shape),
+      context_shape=list(context.shape),
+      global_shape=list(duration.shape),
+      timesteps=inputs["timestep"].tolist(),
+    )
+    expected = audio_reference(deepcopy(model).double(), inputs, rotary)
+    if exported:
+      actual = {"sample": replay_denoiser(model, inputs, config, num_frames=length)}
+      expected = {"sample": expected["sample"]}
+    else:
+      actual = audio_eager(model, inputs, rotary)
+    for name, target in expected.items():
+      errors[name] = compare(name, actual.get(name), target)
+    row.update(status="verified", sample_shape=list(actual["sample"].shape))
+  except NumericalConflict as exc:
+    row.update(status="conflict", reason=str(exc))
+  except (RuntimeError, ValueError, ImportError, KeyError) as exc:
+    row.update(status="unknown", reason=str(exc))
+  return row
+
+
 if __name__ == "__main__":
   profiles = [
     measure(8),
@@ -746,6 +942,11 @@ if __name__ == "__main__":
       measure_wan(profile, exported=exported)
       for profile in ("text", "image", "paired")
       for exported in (False, True)
+    ),
+    *(
+      measure_audio(kv, length, rotary=rotary, exported=exported)
+      for kv, length in ((4, 8), (2, 11), (1, 17))
+      for rotary, exported in ((False, False), (True, False), (False, True))
     ),
   ]
   counts = Counter(row["status"] for row in profiles)

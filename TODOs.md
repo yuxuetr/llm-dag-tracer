@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **3/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **4/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3936,9 +3936,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P455 — Bind archived evidence to original GraphIR
 
-**Progress** — **0/1 engine tasks complete** (T706). **P0**
+**Progress** — **1/1 engine tasks complete** (T706). **P0**
 
-- [ ] **T706** *(TODO)* T705. Pair a validated prefill and decode graph with the selected causal report by immutable source, model, versions, layer map and execution conditions. Reject duplicate modes, mixed sources and replaced graphs. Expose replay to callers without changing the portable schemas.
+- [x] **T706** *(DONE)* T705. Pair a validated prefill and decode graph with the selected causal report by immutable source, model, versions, layer map and execution conditions. Reject duplicate modes, mixed sources and replaced graphs. Expose replay to callers without changing the portable schemas. — Both builds accepted all 69 pairs and rejected missing or duplicate modes. [T706](calibration/verification.md#t706-results).
 
 ## P456 — Check actual input and output precision
 

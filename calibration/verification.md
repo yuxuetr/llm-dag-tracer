@@ -19554,3 +19554,16 @@ Reject these requests before constructing the model. The decoder prompt
 wrapper remains available in prefill. Both builds passed 15 cases with
 `-k 'no_prompt or encoder_decode or musicgen or whisper_decode or t5_cached or bart_cross'`
 in the T675 suites, with four baseline torch.export warnings.
+
+### T677 results
+
+Run test_verify with `-k 'archived_decode or speech or t5_component or bart or whisper or seq2seq'`.
+All seven new cases initially missed a required failure. Both builds passed
+47 tests. On 5312beb export Model Evidence from the public bart-base
+encoder and decoder and built-in M2M100, Marian, Pegasus-X, T5Gemma,
+encoder-decoder, Moonshine, Cohere ASR and Pop2Piano decoders. Use
+folded decode with batch two, history three and lengths one and four.
+Replay verify_sources and evaluate(strict=True, modes=("decode",)).
+Each build now rejects all 18 invalid reports, including 12 previously
+accepted cases, and accepts both valid BART decoder reports. No changes
+to the serialized schema.

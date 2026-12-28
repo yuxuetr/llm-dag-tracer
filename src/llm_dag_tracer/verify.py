@@ -577,6 +577,20 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     or (family is None and prefix == "/audio_config" and config.get("model_type") == "qwen2_audio")
   ):
     rows.extend(_mel_rows(doc, scope, prefix, item, path))
+  if component in ("vision", "audio", "audio_encoder", "encoder", "text_encoder", "audio_decoder"):
+    for i, trace in enumerate(item.get("traces", [])):
+      if trace.get("mode") == "decode":
+        rows.append(
+          _row(
+            doc,
+            "trace_mode",
+            f"{path}/traces/{i}/mode",
+            trace["mode"],
+            "prefill",
+            "derived:component",
+            "mode",
+          )
+        )
   if component == "text_encoder" and family in _T5_FAMILIES:
     for i, trace in enumerate(item.get("traces", [])):
       axes = [trace.get("batch_size"), trace.get("seq_len")]
@@ -608,6 +622,43 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     )
   ):
     rows.extend(_seq2seq_decoder_rows(doc, scope, item, path))
+  elif component == "decoder":
+    for i, trace in enumerate(item.get("traces", [])):
+      if trace.get("mode") != "decode":
+        continue
+      location = f"{path}/traces/{i}"
+      # A one-token prompt can look like a step. A cache declaration alone
+      # cannot establish the storage and state layout of an unknown decoder.
+      cache = trace.get("cache")
+      row = _row(doc, "cache_storage", location + "/cache", cache, None, None, "cache")
+      if row["status"] == "unknown":
+        if cache is None:
+          row.update(reason="missing_cache")
+        else:
+          row.update(status="unsupported", reason="unsupported_decoder_cache")
+      rows.append(row)
+      for side in ("inputs", "outputs"):
+        for j, tensor in enumerate(trace.get(side) or []):
+          if tensor.get("name") not in (
+            "input_ids",
+            "decoder_input_ids",
+            "logits",
+            "last_hidden_state",
+          ):
+            continue
+          shape = tensor.get("shape") or []
+          if len(shape) >= 2 and shape[1] not in (1, -1):
+            rows.append(
+              _row(
+                doc,
+                "decoder_" + side[:-1],
+                f"{location}/{side}/{j}/shape/1",
+                shape[1],
+                1,
+                "derived:decode",
+                "tokens",
+              )
+            )
   return rows
 
 
@@ -8303,6 +8354,7 @@ def evaluate(
         "cache_input",
         "cache_output",
         "cache_storage",
+        "trace_mode",
         "prefill_input",
         "prefill_mask",
         "prefill_output",

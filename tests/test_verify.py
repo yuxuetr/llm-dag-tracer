@@ -1907,6 +1907,54 @@ def test_whisper_decoder_requires_memory_tokens_and_logits(whisper_decoder_repor
     assert check()["speech_input"]["status"] == "mismatch"
 
 
+@pytest.mark.parametrize(
+  "component", ["text_encoder", "encoder", "audio_encoder", "vision", "audio_decoder"]
+)
+def test_archived_decode_requires_autoregressive_component(component):
+  cfg = {"model_type": "bart", "d_model": 32}
+  trace = text_prefill("last_hidden_state", [2, 8, 32])
+  doc = speech_report(component, trace)
+  doc["components"][0]["architecture"] = {"hidden_size": 32}
+
+  def check():
+    return fields((cfg, doc), component)
+
+  assert strict_speech(check()) == []
+  trace.update(mode="decode", seq_len=1, cache_len=3)
+  assert "field:trace_mode" in strict_speech(check())
+  assert check()["trace_mode"]["status"] == "mismatch"
+  doc["evidence"].clear()
+  assert "field:trace_mode" in strict_speech(check())
+
+
+@pytest.mark.parametrize("length", [1, 4])
+def test_archived_decode_requires_verifiable_cache(length):
+  cfg = {"model_type": "moonshine", "hidden_size": 32}
+  trace = {
+    "mode": "prefill",
+    "seq_len": length,
+    "batch_size": 2,
+    "inputs": [{"name": "decoder_input_ids", "shape": [2, length], "dtype": "int64"}],
+    "outputs": [{"name": "logits", "shape": [2, length, 128], "dtype": "float32"}],
+  }
+  doc = speech_report("decoder", trace)
+  doc["components"][0]["architecture"] = {"hidden_size": 32}
+
+  def check():
+    return fields((cfg, doc), "decoder")
+
+  assert strict_speech(check()) == []
+  trace.update(mode="decode", seq_len=1, cache_len=3)
+  assert "field:cache_storage" in strict_speech(check())
+  assert check()["cache_storage"]["status"] == "unknown"
+  if length > 1:
+    assert check()["decoder_input"]["status"] == "mismatch"
+    assert check()["decoder_output"]["status"] == "mismatch"
+  trace["cache"] = {"cache_kind": "standard_kv"}
+  assert check()["cache_storage"]["status"] == "unsupported"
+  assert "field:cache_storage" in strict_speech(check())
+
+
 @pytest.mark.parametrize("cls", ["BartModel", "BartForConditionalGeneration"])
 @pytest.mark.parametrize("mode,folded", [("prefill", False), ("decode", True), ("decode", False)])
 def test_bart_decoder_evidence(cls, mode, folded):

@@ -457,6 +457,18 @@ because it owns the bias table used throughout that stack.
 The comparison allows shared token embeddings and requires separate
 block weights in these audited configurations.
 
+When a declaration and parameter inventory are available, source replay
+rebuilds the full local base or generation model for BART, Marian, M2M100,
+Pegasus-X, T5, mT5, UMT5 and LongT5. The verifier's `multimodal` result
+compares the component totals, shared names, parent-only parameters and
+the unique parent count. It counts each parameter object once. A mismatch
+fails verification with `component_inventory`. A missing tower leaves the
+inventory `unknown` and appears in `missing_components`. The other tower
+and any reported parent fields are still checked. Role and buffer coverage
+are separate. M2M100's sinusoidal buffer bytes depend on each component's
+trace dtype. Conflicting or absent dtypes leave those bytes unknown.
+An effective-only digest cannot authenticate the original declaration.
+
 For [verified dense text stacks](../calibration/verification.md#t409-results),
 five expert fields can receive `not_applicable`. The check requires the
 full set of independent dense projections at every layer and framework

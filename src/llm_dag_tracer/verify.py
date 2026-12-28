@@ -5745,12 +5745,14 @@ def _parent_inventory(
   """Count one full parent, then compare each independently traced component."""
   sizes = {id(p): p.numel() for p in model.parameters()}
   head = model.get_output_embeddings()
-  inputs = model.get_input_embeddings()
+  # Marian can use a different target vocabulary. Base classes have no LM head.
+  inputs = towers["decoder"].embed_tokens if "decoder" in towers else model.get_input_embeddings()
   groups = {key: {id(p) for p in module.parameters()} for key, module in towers.items()}
-  extra_head = {id(p) for p in head.parameters()} - set.union(*groups.values())
+  head_ids = {id(p) for p in head.parameters()} if head is not None else set()
+  extra_head = head_ids - set.union(*groups.values())
   # A language trace can end at hidden states or include the output projection.
   if head_component:
-    groups[head_component].update(extra_head)
+    groups[head_component].update(head_ids)
   covered = set.union(*groups.values())
   membership = Counter(i for group in groups.values() for i in group)
   shared = {i for i, count in membership.items() if count > 1}
@@ -5758,13 +5760,27 @@ def _parent_inventory(
   def total(ids: set) -> int:
     return sum(sizes[i] for i in ids)
 
+  # M2M100 creates its non-persistent sinusoid in the trace's default dtype.
+  # The two components can come from separate exports. Other buffers, such as
+  # FP32 rotary frequencies, keep their official dtype.
+  position_bytes = {}
+  if getattr(getattr(model, "config", None), "model_type", None) == "m2m_100":
+    for item in doc["components"]:
+      if item["id"] not in towers:
+        continue
+      table = towers[item["id"]].embed_positions.weights
+      dtypes = {trace.get("dtype") for trace in item.get("traces", [])}
+      size = _CACHE_BYTES.get(dtypes.pop()) if len(dtypes) == 1 else None
+      position_bytes[id(table)] = table.numel() * size if size else None
+
   def buffers(module) -> dict:
     persistent = {id(v) for v in module.state_dict(keep_vars=True).values()}
     values = {}
     for kind in ("persistent", "non_persistent"):
       selected = [v for v in module.buffers() if (id(v) in persistent) == (kind == "persistent")]
       values[kind + "_elements"] = sum(v.numel() for v in selected)
-      values[kind + "_bytes"] = sum(v.nbytes for v in selected)
+      lengths = [position_bytes.get(id(v), v.nbytes) for v in selected]
+      values[kind + "_bytes"] = None if None in lengths else sum(lengths)
     return values
 
   counts = {key: total(ids) for key, ids in groups.items()}
@@ -5775,7 +5791,7 @@ def _parent_inventory(
   buffer_complete = True
 
   def check(path, actual, expected) -> bool:
-    if actual is None:
+    if actual is None or expected is None:
       return False
     if type(actual) is not int:
       differences[path] = "invalid_count"
@@ -5790,25 +5806,26 @@ def _parent_inventory(
       buffer_complete &= check(f"{key}.buffers.{name}", measured.get(name), expected)
   parent = sum(sizes.values())
   parent_only = total(sizes.keys() - covered)
-  # The token tables belong to the language tower. Whisper also
-  # registers learned positions there. Count only distinct projection weights.
+  # Position tables can be parameters, non-persistent buffers or computed values.
   language = "decoder" if "decoder" in groups else "text"
   embedding = inputs.weight.numel()
-  tied = inputs.weight is head.weight
+  tied = inputs.weight is head.weight if head is not None else None
   measured_roles = params.get(language, {})
   breakdown = measured_roles.get("breakdown") or {}
   expected_roles = {"embedding": embedding, "output_head": 0}
   observed_tie = measured_roles.get("tie_word_embeddings")
   role_complete = True
   if language == "decoder":
-    expected_roles["embedding"] += towers[language].embed_positions.weight.numel()
+    positions = getattr(towers[language], "embed_positions", None)
+    if positions is not None:
+      expected_roles["embedding"] += sum(p.numel() for p in positions.parameters())
   if head_component:
     expected_roles["output_head"] = total(extra_head)
     role_complete &= observed_tie is not None
     if observed_tie is not None and observed_tie is not tied:
       differences[f"{language}.tie_word_embeddings"] = "different_identity"
   elif observed_tie is not None:
-    differences["text.tie_word_embeddings"] = "head_not_traced"
+    differences[f"{language}.tie_word_embeddings"] = "head_not_traced"
   for role, count in expected_roles.items():
     role_complete &= check(f"{language}.{role}", breakdown.get(role), count)
   role_error = any(
@@ -5817,8 +5834,22 @@ def _parent_inventory(
   if "decoder" in groups:
     measured = doc.get("parent_parameters") or {}
     expected_parent = dict(counts, unique=parent, parent_only=parent_only, shared=total(shared))
+    if "text_encoder" in expected_parent:
+      expected_parent["encoder"] = expected_parent.pop("text_encoder")
     for key, expected in expected_parent.items():
       complete &= check("parent." + key, measured.get(key), expected)
+    names = measured.get("shared_names")
+    aliases = sorted(
+      name for name, p in model.named_parameters(remove_duplicate=False) if id(p) in shared
+    )
+    if names is None:
+      complete = False
+    elif (
+      not isinstance(names, list)
+      or not all(isinstance(n, str) for n in names)
+      or sorted(names) != aliases
+    ):
+      differences["parent.shared_names"] = "different_aliases"
     complete &= breakdown.get("output_head") is not None
   else:
     check("parent.unassigned", parent_only, projector if head_component else total(extra_head))
@@ -5833,11 +5864,37 @@ def _parent_inventory(
     "tie_word_embeddings": tied,
     "role_status": "mismatch" if role_error else "match" if role_complete else "unknown",
     "observed": observed,
+    "missing_components": sorted(key for key in towers if observed.get(key) is None),
     "buffers": buffers(model),
     "buffer_status": "mismatch" if buffer_error else "match" if buffer_complete else "unknown",
     "status": "mismatch" if differences else "match" if complete else "unknown",
     "differences": differences,
   }
+
+
+def seq2seq_inventory(config: dict, doc: dict) -> dict:
+  """Rebuild the declared full parent without using the archive's layer or class choices."""
+  import torch
+  from transformers import AutoModel, AutoModelForSeq2SeqLM
+
+  family = config["model_type"]
+  if family not in _T5_FAMILIES and family not in _TRANSLATION_FAMILIES:
+    raise ValueError("expected a supported text encoder-decoder")
+  expected, base = _decoder_selection(config)
+  if not expected:
+    return {"status": "unsupported", "reason": "unresolved_task_class"}
+  cfg = CONFIG_MAPPING[family].from_dict(config.copy())
+  with torch.device("meta"):
+    model = (AutoModel if base else AutoModelForSeq2SeqLM).from_config(cfg, trust_remote_code=False)
+    model.tie_weights()
+  if type(model).__name__ != expected or not all(p.is_meta for p in model.parameters()):
+    raise ValueError("expected the official seq2seq parent on meta")
+  return _parent_inventory(
+    model,
+    {"text_encoder": model.get_encoder(), "decoder": model.get_decoder()},
+    doc,
+    head_component=None if base else "decoder",
+  )
 
 
 def whisper_inventory(config: dict, doc: dict) -> dict:
@@ -8501,6 +8558,10 @@ def verify_sources(
     or any(c["id"] == "decoder" for c in doc["components"])
   ):
     inventory = whisper_inventory(cfg, doc)
+  elif cfg.get("model_type") in (*_T5_FAMILIES, *_TRANSLATION_FAMILIES) and (
+    "parent_parameters" in doc or any(c.get("parameters") for c in doc["components"])
+  ):
+    inventory = seq2seq_inventory(cfg, doc)
   selected_task = None
   if task:
     if sequence_task:

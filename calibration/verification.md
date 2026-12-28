@@ -20023,3 +20023,47 @@ owner and use. Its value is not serialized.
 Both builds passed all 626 tests in test_semantics and
 test_attention_numerics. Ruff passed across src and tests. Pyright
 passed for the changed Python files. No pretrained weights were used.
+
+## P446 parent inventory replay
+
+At 4ed27b4 take the four declared T686 paired reports bart-base, t5-small,
+mt5-small and long-t5-local-base. For each report and both component
+selections, independently add shared to unique and clear shared and
+shared_names, replace one shared name, or increment parent_only and
+unique by one. All 24 edits per build passed both native validation
+and strict source verification. UMT5's effective-only digest remains
+outside this declared-source replay.
+
+Rebuild the full local base or generation class selected by the original
+declaration. Use the existing parent inventory to count the union of
+encoder, decoder and traced head parameter identities. Compare all parent
+counts and shared names. A separate decoder vocabulary and parameterized
+positions affect its embedding role. Preserve unknown when components
+are absent and still reject contradictory available counts. Include
+Whisper and the existing Qwen2-Audio, Qwen2.5-VL and Omni Thinker
+controls for parent-only and tower projections, untraced heads, and
+omitted components. Do not infer missing observations by subtraction.
+
+### T697 results
+
+Both T692 builds accepted all eight clean and restored selections
+and rejected the 24 P446 edits after native validation. Whisper also
+rejected both parent-only edits. With an omitted encoder the result
+stayed unknown and identified the missing tower. Contradictions in the
+remaining fields still failed. Sixteen folded controls cover the base
+and generation classes of eight text families. Test an untied BART
+head and parent-only table, separate Marian target embeddings and
+shared T5 aliases. BF16 M2M100 first disagreed on buffer bytes. Both
+mixed and uniform dtype controls now pass, conflicting trace dtypes
+leave buffer bytes unknown and doubling the bytes fails.
+
+Both builds passed 599 tests in test_archive_replay and test_verify,
+including the existing missing and double-counted multimodal projector
+controls. In the T686 speech replay restore the original Qwen2-Audio
+trailing space per check_speech. The parent and its 5,246,976 projector
+parameters match. The text declaration omits hidden_size and
+num_hidden_layers so the default strict text request still fails both.
+Qwen2.5-VL and Omni text-only reports retain unknown parent coverage.
+The effective UMT5 digest still fails original-source binding. Both
+conformance runs reproduced all 32 T692 reports and all counters.
+Ruff passed on src and tests. Pyright passed on the changed files.

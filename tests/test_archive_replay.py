@@ -444,3 +444,171 @@ def test_sequence_component_binding(name, encoder, decoder, explicit):
     assert f"field:{prefix}_input" in check()["failures"]
   trace["inputs"].reverse()
   assert check() == clean
+
+
+@pytest.mark.parametrize(
+  "family", ["bart", "marian", "m2m_100", "pegasus_x", "t5", "mt5", "umt5", "longt5"]
+)
+@pytest.mark.parametrize("base", [True, False])
+def test_parent_replay_uses_full_depth_and_parameter_identity(family, base):
+  from transformers import AutoConfig
+  from transformers.models.auto import modeling_auto
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+  from llm_dag_tracer.verify import seq2seq_inventory
+
+  mapping = (
+    modeling_auto.MODEL_MAPPING_NAMES
+    if base
+    else modeling_auto.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
+  )
+  options = (
+    {"d_kv": 8, "num_heads": 2, "num_layers": 3, "num_decoder_layers": 3, "d_ff": 64}
+    if "t5" in family
+    else {
+      "encoder_layers": 3,
+      "decoder_layers": 3,
+      "encoder_attention_heads": 2,
+      "decoder_attention_heads": 4,
+      "encoder_ffn_dim": 48,
+      "decoder_ffn_dim": 64,
+    }
+  )
+  if family == "marian":
+    options.update(share_encoder_decoder_embeddings=False, decoder_vocab_size=96)
+  raw = AutoConfig.for_model(
+    family,
+    d_model=32,
+    vocab_size=128,
+    pad_token_id=0,
+    decoder_start_token_id=1,
+    architectures=[mapping[family]],
+    tie_word_embeddings=family != "bart",
+    **options,
+  ).to_dict()
+  components = []
+  for key in ("encoder", "decoder"):
+    tower = prepare_meta_model(raw, component=key, fold_layers=True)
+    assert tower.param_breakdown and tower.buffers and tower.folding.folded
+    params = {
+      "unique": tower.full_param_count,
+      "breakdown": tower.param_breakdown.model_dump(),
+      "buffers": tower.buffers.model_dump(),
+    }
+    if key == "decoder" and not base:
+      params["tie_word_embeddings"] = family != "bart"
+    components.append(
+      {
+        "id": "text_encoder" if key == "encoder" else key,
+        "parameters": params,
+        "traces": [{"dtype": "float32"}],
+      }
+    )
+  assert tower.seq2seq_params is not None
+  parent = tower.seq2seq_params.model_dump()
+  doc = {"components": components, "parent_parameters": parent}
+
+  def inventory():
+    return seq2seq_inventory(raw, doc)
+
+  clean = inventory()
+  assert clean["status"] == clean["role_status"] == clean["buffer_status"] == "match", clean
+  assert clean["parent"] == parent["unique"]
+  assert clean["shared"] == (0 if family in ("marian", "bart") else 4096)
+  assert clean["parent_only"] == (4096 if family == "bart" else 0)
+  assert clean["token_embedding"] == (3072 if family == "marian" else 4096)
+  assert clean["output_head"] == (4096 if family == "bart" and not base else 0)
+  parent["shared_names"].append("unrelated.weight")
+  assert "parent.shared_names" in inventory()["differences"]
+  parent["shared_names"].pop()
+  encoder = components.pop(0)
+  partial = inventory()
+  assert partial["status"] == "unknown" and partial["missing_components"] == ["text_encoder"]
+  parent["parent_only"] += 1
+  parent["unique"] += 1
+  assert inventory()["differences"] == {"parent.parent_only": 1, "parent.unique": 1}
+  parent["parent_only"] -= 1
+  parent["unique"] -= 1
+  components.insert(0, encoder)
+  assert inventory() == clean
+
+
+@pytest.mark.parametrize("name", ["bart-base", "t5-small", "mt5-small", "long-t5-local-base"])
+def test_parent_replay_rejects_double_counted_embedding(name):
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  raw = (FIXTURES / f"{name}.json").read_bytes()
+  cfg = json.loads(raw)
+  model = prepare_meta_model(cfg, component="decoder")
+  assert model.seq2seq_params
+  parent = model.seq2seq_params.model_dump()
+  normalized = {k: v for k, v in cfg.items() if k not in ("_name_or_path", "_commit_hash")}
+  data = json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()
+  doc = {
+    "identity": {"config_origin": "declared", "config_sha256": hashlib.sha256(data).hexdigest()},
+    "parent_parameters": parent,
+    "components": [
+      {
+        "id": "decoder",
+        "resolved_class": cfg["architectures"][0],
+        "architecture": {"hidden_size": cfg["d_model"]},
+        "traces": [],
+      }
+    ],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "framework_model"}]}},
+  }
+  result = verify_sources(raw, doc, "decoder")
+  assert result["multimodal"]["status"] == "unknown"
+  shared = parent["shared"]
+  parent.update(unique=parent["unique"] + shared, shared=0, shared_names=[])
+  altered = verify_sources(raw, doc, "decoder")
+  assert altered["multimodal"]["differences"]["parent.shared"] == -shared
+  assert "component_inventory" in evaluate(altered, strict=True)["failures"]
+
+
+@pytest.mark.parametrize("encoder_dtype", ["bfloat16", "float32"])
+def test_m2m100_position_buffers_follow_the_component_trace_dtype(encoder_dtype):
+  from transformers import M2M100Config
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+  from llm_dag_tracer.verify import seq2seq_inventory
+
+  raw = M2M100Config(
+    d_model=32,
+    encoder_layers=2,
+    decoder_layers=2,
+    encoder_attention_heads=2,
+    decoder_attention_heads=4,
+    encoder_ffn_dim=48,
+    decoder_ffn_dim=64,
+    vocab_size=128,
+    max_position_embeddings=16,
+  ).to_dict()
+  components = []
+  for component, dtype in [("encoder", encoder_dtype), ("decoder", "bfloat16")]:
+    tower = prepare_meta_model(raw, component=component, dtype_override=dtype)
+    assert tower.buffers and tower.param_breakdown
+    assert tower.buffers.non_persistent_bytes == 18 * 32 * (2 if dtype == "bfloat16" else 4)
+    components.append(
+      {
+        "id": "text_encoder" if component == "encoder" else component,
+        "traces": [{"dtype": dtype}],
+        "parameters": {
+          "unique": tower.full_param_count,
+          "buffers": tower.buffers.model_dump(),
+          "breakdown": tower.param_breakdown.model_dump(),
+        },
+      }
+    )
+  assert tower.seq2seq_params
+  doc = {"components": components, "parent_parameters": tower.seq2seq_params.model_dump()}
+  original = seq2seq_inventory(raw, doc)
+  assert original["status"] == original["buffer_status"] == "match", original
+  components[1]["traces"].append({"dtype": "float32"})
+  partial = seq2seq_inventory(raw, doc)
+  assert partial["status"] == "match" and partial["buffer_status"] == "unknown"
+  components[1]["traces"].pop()
+  components[1]["parameters"]["buffers"]["non_persistent_bytes"] *= 2
+  assert seq2seq_inventory(raw, doc)["differences"] == {
+    "decoder.buffers.non_persistent_bytes": 1152
+  }

@@ -2594,6 +2594,65 @@ def test_rwkv_decode_arithmetic(dtype):
   assert check_paths(graph)[key] == "match"
 
 
+@pytest.mark.parametrize("fold", [False, True])
+def test_rwkv_serialized_state_storage(fold):
+  import torch
+  from test_semantics import parent
+  from transformers import AutoModelForCausalLM, RwkvConfig
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = RwkvConfig(
+    hidden_size=32, num_hidden_layers=4, intermediate_size=64, vocab_size=64, dtype="bfloat16"
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", cache_len=5, fold_layers=fold, enrich=False)
+  ir = type(graph).model_validate_json(graph.model_dump_json())
+  key = "rwkv_state"
+  assert verify.recurrent_geometry(model, ir) == key
+  depth = ir.layer_folding.traced_num_layers
+  assert depth == (2 if fold else 4)
+  nodes = {n.id: n for n in ir.nodes}
+
+  def resize(node, shape):
+    # Keep edge annotations consistent so only the actual state geometry can reject this.
+    node.outputs[0].shape = shape
+    for edge in ir.edges:
+      if edge.src_node == node.id:
+        edge.shape = nodes[edge.dst_node].inputs[edge.dst_port].shape = shape
+
+  for plane in range(5):
+    suffix = f"recurrent_{depth - 1}_{plane}"
+    out = next(n for n in ir.nodes if n.label == "present_" + suffix)
+    stack = parent(ir, parent(ir, out))
+    for ports in (ir.inputs, ir.outputs):
+      t = next(t for t in ports if t.name.endswith(suffix))
+      t.shape[0] += 1
+      assert check_paths(ir)[key] == "mismatch"
+      t.shape[0] -= 1
+    resize(stack, [1, 32, depth + 1])
+    with pytest.raises(ValueError, match="rwkv_state: mismatch"):
+      verify.recurrent_geometry(model, ir)
+    resize(stack, [1, 32, depth])
+    stack.attrs["arg_2"] = "1"
+    assert check_paths(ir)[key] == "mismatch"
+    del stack.attrs["arg_2"]
+    write = next(
+      n for n in ir.nodes if n.op == "aten.copy_.default" and parent(ir, parent(ir, n)) is stack
+    )
+    for node in (parent(ir, write), write):
+      resize(node, [1, 1, 32])
+      assert check_paths(ir)[key] == "mismatch"
+      resize(node, [1, 32])
+    assert check_paths(ir)[key] == "match"
+    ir.nodes.remove(stack)
+    assert check_paths(ir)[key] == "unsupported"
+    ir.nodes.append(stack)
+  assert verify.recurrent_geometry(model, ir) == key
+
+
 @pytest.mark.parametrize("role", ["attention", "feed_forward"])
 def test_rwkv_decode_shift_axes(role):
   from test_semantics import find, parent

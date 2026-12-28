@@ -18582,3 +18582,25 @@ OMP_NUM_THREADS=1 python tests/check_warnings.py -q -rs --tb=short \
 
 Both native builds passed 39 tests each. Ruff and Pyright passed
 on the changed Python files.
+
+### T644 results
+
+Two new BF16 tests reproduced the false positive on the first
+boundary edit before implementation. With four original layers
+and either two or four traced layers, every plane now rejects a
+changed boundary batch, a wrong stack depth even with consistent
+edges, extra stack arguments, and wrong destination or write
+geometry. Removing the stack yields `unsupported`. Restoring it
+recovers `rwkv_state`. FP32 accumulators remain distinct from the
+two model-precision shifts.
+
+```sh
+OMP_NUM_THREADS=1 python tests/check_warnings.py -q -rs --tb=short \
+  tests/test_generative_cohort.py tests/test_upstream.py tests/test_semantics.py \
+  tests/test_recurrent_numerics.py -k 'rwkv or recurrent_sample'
+```
+
+Both native environments passed 44 tests each. On the two isolated
+[T638 copies](#t638-results), the first two files with `-k rwkv`
+passed 20 tests each. Ruff and Pyright passed on changed files.
+The native batch broadcast conflict remains visible.

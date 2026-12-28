@@ -2240,8 +2240,11 @@ class _Paths:
     ):
       raise ValueError("rwkv.blocks.0.pre_ln")
 
-  def rwkv_state(self, i: int) -> bool | None:
+  def rwkv_state(self, graph: GraphIR, i: int) -> bool | None:
     """RWKV writes two shifts and three accumulator planes through selected views."""
+    if self.model.hidden_size is None:
+      return None
+    shape = [self.trace.batch_size, self.model.hidden_size]
     base = f"rwkv.blocks.{i}."
     local = [n for n in self.nodes.values() if n.namespace.startswith(f"rwkv/blocks.{i}/")]
     source = self.source
@@ -2249,33 +2252,34 @@ class _Paths:
       reads, values = [], []
       for plane in range(5):
         label = f"recurrent_{i}_{plane}"
-        past = self.slot("input", "past_" + label)
-        present = self.slot("output", "present_" + label)
+        dtype = self.model.dtype if plane < 2 else "float32"
+        past = self.state_slot(graph, "input", "past_" + label, shape, dtype)
+        present = self.state_slot(graph, "output", "present_" + label, shape, dtype)
         result = source(present)
-        if result.op != "aten.select.int" or result.attrs != {"arg_1": "2", "arg_2": str(i)}:
-          return False
-        stack = source(result)
+        stack = self.unary(result, "select.int", 2, i)
         if (
           stack.op != "aten.stack.default"
-          or stack.attrs.get("arg_1") != "-1"
+          or stack.attrs != {"arg_1": "-1"}
           or len(stack.inputs) != self.depth
+          or len(stack.outputs) != 1
+          or stack.outputs[0].shape != [*shape, self.depth]
+          or stack.outputs[0].dtype != dtype
           or source(stack, i) is not past
         ):
           return False
         selects = [n for n in local if n.op == "aten.select.int" and source(n) == stack]
-        if any(n.attrs != result.attrs for n in selects):
+        if any(len(n.inputs) != 1 or n.attrs != result.attrs for n in selects):
           return False
         write = self.unique(
           n for n in local if n.op == "aten.copy_.default" and source(n) in selects
         )
         reads.append(self.unique(n for n in selects if n != source(write)))
         values.append(self.binary(write, "copy_.default")[1])
-        for node in (past, reads[-1], values[-1], result, present):
-          spec = node.outputs[0]
-          if spec.shape != [self.trace.batch_size, self.model.hidden_size] or spec.dtype != (
-            self.model.dtype if plane < 2 else "float32"
-          ):
-            return False
+        if any(
+          len(n.outputs) != 1 or n.outputs[0].shape != shape or n.outputs[0].dtype != dtype
+          for n in (*selects, values[-1], write, result)
+        ):
+          return False
 
       for plane, role, norm in ((0, "feed_forward", "ln2"), (1, "attention", "ln1")):
         hidden = self.by_weight[base + norm + ".weight"]
@@ -4914,7 +4918,7 @@ def check_paths(
       and m.archetype.startswith("conv|")
     ),
     "rwkv_state": _status(
-      paths.rwkv_state(i)
+      paths.rwkv_state(graph, i)
       for i in range(paths.depth)
       if family == "rwkv" and graph.trace.mode == "decode"
     ),

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P392–P395](#p392--verify-retained-mla-cache) — **1/4 tasks complete** (T643–T646).
+[P392–P395](#p392--verify-retained-mla-cache) — **2/4 tasks complete** (T643–T646).
 See the [design and acceptance checks](calibration/verification.md#p392p395-decoder-cache-handoffs).
 
 [P387–P391](#p387--verify-rwkv-row-isolation) — **5/5 tasks complete** (T638–T642).
@@ -3477,9 +3477,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P393 — Verify RWKV state storage
 
-**Progress** — **0/1 engine tasks complete** (T644). **P0**
+**Progress** — **1/1 engine tasks complete** (T644). **P0**
 
-- [ ] **T644** *(TODO)* T643. Check all five ordered state planes against the serialized ports, stack geometry and write views. Keep missing evidence distinct from contradictory data.
+- [x] **T644** *(DONE)* T643. Check all five ordered state planes against the serialized ports, stack geometry and write views. Keep missing evidence distinct from contradictory data. — Folded and full storage controls passed. Each native build passed 44 tests and each isolated copy passed 20. [T644](calibration/verification.md#t644-results).
 
 ## P394 — Replay chunked history through export
 

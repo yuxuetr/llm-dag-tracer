@@ -1076,9 +1076,11 @@ from the repository root with the development dependencies installed.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/attention_numerics.py > attention.json
 ```
 
-The JSON reports 46 profiles for tiny Llama, Qwen3 and DeepSeek-V3
-decoders. The original 38 check prefill and two single-token steps
-in eager execution (29) or exported SDPA (9).
+The JSON reports 50 profiles for tiny Llama, Qwen3, DeepSeek-V2 and
+DeepSeek-V3 decoders. Of these, 42 check prefill and two single-token
+steps in eager execution (32) or exported SDPA (10).
+The [V2 checks](calibration/verification.md#t661-results) use real
+FP64 arithmetic to verify the complex rotation and cached coordinates.
 Four [chunked eager runs](calibration/verification.md#t635-results) continue
 a five-token prefix with two, three and one token. Four more
 [cache handoff runs](calibration/verification.md#t645-results) start
@@ -1107,7 +1109,7 @@ also checks the full 32-layer decoder on meta.
 
 Run the [separate CPU regression](calibration/verification.md#t657-results)
 to compare synthetic logits and cache values against a full-prefix
-FP64 calculation. It runs outside the 46-profile attention report.
+FP64 calculation. It runs outside the 50-profile attention report.
 
 ```sh
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/check_warnings.py -q \

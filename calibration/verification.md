@@ -19145,3 +19145,22 @@ All 16 edits per build now fail both the path and geometry checks
 at unchanged activation port counts. All ten clean graphs per build
 passed, including after restoration. The previous counts were 0/16
 rejected by the path and 4/16 rejected by geometry.
+
+### T661 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py`
+and the README attention command. Each build passed 87 tests and
+50/50 profiles with 1,476 measurements. Four additional V2 profiles
+supply 110 comparisons. Eager checks use lengths 1, 7 and 17.
+The export uses length 7. The reference explicitly interleaves real
+products and sums to check V2's complex output and compressed cache.
+
+Separately, `test_mla_live_rotary_scale` uses seed 609 and prefix 4.
+It changes one multiplier to zero in the live CPU program and
+serializes that same program to GraphIR. The independent FP64
+reference and the path check both rejected all 15 edits per build
+across prefill and two decode steps. Three edits affect V2 and six
+each affect direct and low-rank V3. The largest clean logits error
+was below 1.24e-7. For edited logits the maximum absolute errors
+ranged from 2.859e-4 to 2.511e-3. Restoration reproduced all logits
+bit for bit. These controls exercise synthetic weights only.

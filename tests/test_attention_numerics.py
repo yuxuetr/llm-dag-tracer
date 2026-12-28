@@ -115,7 +115,9 @@ def test_mixed_window_detects_one_change(monkeypatch, fault, field):
     a.check_decoder("qwen3_window", 9)
 
 
-@pytest.mark.parametrize("case", ["mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs"])
+@pytest.mark.parametrize(
+  "case", ["mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs"]
+)
 @pytest.mark.parametrize("prefix", [1, 7, 17])
 def test_mla_cache_and_expansion(case, prefix):
   from attention_numerics import check_decoder
@@ -246,7 +248,9 @@ def test_ambiguous_cutoff_is_unavailable(monkeypatch, cutoff):
   assert not isinstance(info.value, NumericalConflict)
 
 
-@pytest.mark.parametrize("case", ["llama", "qwen3_window", "mla_direct", "mla_rank_pairs", "moe"])
+@pytest.mark.parametrize(
+  "case", ["llama", "qwen3_window", "mla_complex", "mla_direct", "mla_rank_pairs", "moe"]
+)
 def test_export_vs_reference(case):
   from attention_numerics import check_export
 
@@ -314,8 +318,8 @@ def test_attention_profile_denominators():
   from attention_numerics import profiles
 
   cases = list(profiles())
-  assert len(cases) == len(set(cases)) == 46
-  assert sum(1 for _, _, export, _ in cases if export) == 13
+  assert len(cases) == len(set(cases)) == 50
+  assert sum(1 for _, _, export, _ in cases if export) == 14
   assert sum(1 for *_, chunks in cases if chunks == (2, 3, 1)) == 4
   assert sum(1 for _, _, export, chunks in cases if export and chunks == (2, 3, 1, 1)) == 4
 
@@ -476,6 +480,81 @@ def test_chunked_export_report(monkeypatch):
   assert "decode.4.present_key_1" in row["max_absolute_errors"]
   with pytest.raises(ValueError, match="single-token"):
     a.check_export("llama", 3, (2, 3, 1))
+
+
+@pytest.mark.parametrize("case", ["mla_complex", "mla_direct_pairs", "mla_rank_pairs"])
+def test_mla_live_rotary_scale(monkeypatch, case):
+  import attention_numerics as a
+  from recurrent_numerics import compare
+
+  from llm_dag_tracer.semantics import check_paths
+  from llm_dag_tracer.tracer import _export_program, _extract_graph_ir
+
+  reference = a.reference
+  targets = []
+  rejected = []
+
+  def observe(*args):
+    expected = reference(*args)
+    targets.append(expected["logits"])
+    return expected
+
+  def replay(prepared, inputs, stage, vocab):
+    args = tuple(inputs[name] for name in prepared.input_names)
+    prepared.example_inputs = tuple(torch.zeros_like(t) for t in args)
+    ep, strategy, warnings = _export_program(prepared)
+    assert strategy == "export_non_strict"
+    decode = "position_ids" in inputs
+
+    def status():
+      graph = _extract_graph_ir(
+        ep,
+        prepared,
+        mode="decode" if decode else "prefill",
+        granularity="module",
+        batch_size=2,
+        seq_len=inputs["input_ids"].size(1),
+        cache_len=inputs["attention_mask"].size(1) - 1 if decode else 0,
+        fold_layers=False,
+        export_strategy=strategy,
+        warnings=warnings,
+      )
+      return check_paths(type(graph).model_validate_json(graph.model_dump_json()))[
+        "mla_latent_rope"
+      ]
+
+    def run():
+      ep.graph_module.recompile()
+      values = ep.module()(*args)
+      return values, values[0] if decode else values
+
+    original, logits = run()
+    target = targets.pop()
+    compare(stage, logits, target)
+    assert status() == "match"
+    ops = torch.ops.aten
+    producers = (
+      (ops.polar.default,) if case == "mla_complex" else (ops.cos.default, ops.sin.default)
+    )
+    for producer in producers:
+      (factor,) = [n for n in ep.graph.nodes if n.target == producer]
+      (gain,) = factor.users
+      assert gain.target == ops.mul.Tensor and gain.args[1] == 1.0
+      gain.update_arg(1, 0.0)
+      _, changed = run()
+      assert status() == "mismatch"
+      with pytest.raises(NumericalConflict, match="maximum absolute error"):
+        compare(stage, changed, target)
+      gain.update_arg(1, 1.0)
+      assert torch.equal(run()[1], logits)
+      assert status() == "match"
+      rejected.append(stage)
+    return original
+
+  monkeypatch.setattr(a, "reference", observe)
+  monkeypatch.setattr(a, "replay_program", replay)
+  assert len(a.check_export(case, 4)) == 11
+  assert len(rejected) == (3 if case == "mla_complex" else 6)
 
 
 @pytest.mark.parametrize("width", [14, 16], ids=["query", "kv"])

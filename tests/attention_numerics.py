@@ -23,7 +23,15 @@ def config(case: str):
     options.update(
       use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
     )
-  elif case in ("mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs", "moe", "moe_raw"):
+  elif case in (
+    "mla_complex",
+    "mla_direct",
+    "mla_direct_pairs",
+    "mla_rank",
+    "mla_rank_pairs",
+    "moe",
+    "moe_raw",
+  ):
     routed = case in ("moe", "moe_raw")
     options = {
       "num_key_value_heads": 4,
@@ -48,7 +56,11 @@ def config(case: str):
         routed_scaling_factor=1.75,
         norm_topk_prob=case == "moe",
       )
-    case = "deepseek_v3"
+    if case == "mla_complex":
+      case = "deepseek_v2"
+      del options["rope_interleave"], options["num_mtp_layers"]
+    else:
+      case = "deepseek_v3"
   elif case not in ("llama", "qwen3"):
     raise ValueError(f"Unsupported decoder fixture {case}")
   return AutoConfig.for_model(
@@ -114,18 +126,29 @@ def latent_qkv(attn, cfg, x: Tensor, positions: Tensor):
   heads = cfg.num_attention_heads
   split = cfg.qk_nope_head_dim
   theta = cfg.rope_parameters["rope_theta"]
+
+  def rotary(coords):
+    if cfg.model_type == "deepseek_v3":
+      return rotate(coords, positions, theta, cfg.rope_interleave)
+    # V2 preserves adjacent real/imaginary pairs. Use real arithmetic for the reference.
+    even, odd = coords[..., ::2], coords[..., 1::2]
+    powers = torch.arange(even.size(-1), dtype=torch.float64) / even.size(-1)
+    angle = positions[:, None, :, None] / theta**powers
+    cos, sin = angle.cos(), angle.sin()
+    return torch.stack((even * cos - odd * sin, even * sin + odd * cos), -1).flatten(-2)
+
   if cfg.q_lora_rank is None:
     query = project(attn.q_proj, x)
   else:
     compressed = rms(project(attn.q_a_proj, x), cfg.rms_norm_eps) * attn.q_a_layernorm.weight
     query = project(attn.q_b_proj, compressed)
   query = query.unflatten(-1, (heads, -1)).transpose(1, 2)
-  q_rot = rotate(query[..., split:], positions, theta, cfg.rope_interleave)
+  q_rot = rotary(query[..., split:])
   q = torch.cat((query[..., :split], q_rot), -1)
 
   packed = project(attn.kv_a_proj_with_mqa, x)
   latent = rms(packed[..., : cfg.kv_lora_rank], cfg.rms_norm_eps) * attn.kv_a_layernorm.weight
-  shared = rotate(packed[:, None, :, cfg.kv_lora_rank :], positions, theta, cfg.rope_interleave)
+  shared = rotary(packed[:, None, :, cfg.kv_lora_rank :])
   # Project the two blocks of each head independently of the framework's expand_kv.
   weights = attn.kv_b_proj.weight.unflatten(0, (heads, split + cfg.v_head_dim))
   k_static = torch.einsum("btr,hdr->bhtd", latent, weights[:, :split])
@@ -202,7 +225,7 @@ def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -
     allowed = causal & (age < cfg.sliding_window) if sliding else causal
     # During decode the current token joins the retained window before eviction.
     keep = 1 - cfg.sliding_window if sliding else 0
-    if cfg.model_type == "deepseek_v3":
+    if cfg.model_type in ("deepseek_v2", "deepseek_v3"):
       q, k, v, latent, shared = latent_qkv(attn, cfg, x, positions)
       expected[f"kv_latent_{i}"] = latent
       expected[f"k_rope_{i}"] = shared
@@ -306,7 +329,7 @@ def eager_prefix(
       raise NumericalConflict(f"{stage}: wrong cache layer count")
     observed["logits"] = result.logits
     for i, layer in enumerate(cache.layers):
-      if model.config.model_type == "deepseek_v3":
+      if model.config.model_type in ("deepseek_v2", "deepseek_v3"):
         observed[f"kv_latent_{i}"] = layer.keys
         observed[f"k_rope_{i}"] = layer.values
         if layer.keys is not None and layer.values is not None:
@@ -437,6 +460,7 @@ def profiles():
     "llama",
     "qwen3",
     "qwen3_window",
+    "mla_complex",
     "mla_direct",
     "mla_direct_pairs",
     "mla_rank",

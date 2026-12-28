@@ -3634,6 +3634,69 @@ def test_translation_self_attention(family, mode, folded):
   assert ir.model_dump_json() == original and check_paths(ir)[path] == "match"
 
 
+@pytest.mark.parametrize("family", ["bart", "marian", "m2m_100", "pegasus_x"])
+@pytest.mark.parametrize("mode,history", [("prefill", 0), ("decode", 4), ("decode", 3)])
+@pytest.mark.parametrize("folded", [False, True])
+def test_translation_cross_attention(family, mode, history, folded):
+  ir = translation_decoder(family, mode, folded, history=history)
+  original = ir.model_dump_json()
+  path = "cross_attention"
+  assert check_paths(ir)[path] == check_paths(ir)["decoder_self_attention"] == "match"
+  slots = {n.label: n for n in ir.nodes if n.kind == "input"}
+  for i in range(1 if folded else 2):
+    scale, key, _ = translation_scores(ir, i, "encoder_attn")
+    saved = scale.attrs[key]
+    scale.attrs[key] = "1.0"
+    assert check_paths(ir)[path] == "mismatch"
+    assert check_paths(ir)["decoder_self_attention"] == "match"
+    scale.attrs[key] = saved
+    q = find(ir, f"layers.{i}.encoder_attn.q_proj.weight")
+    reject_rewire(ir, path, q, 0, parent(ir, parent(ir, q)))
+    if mode == "prefill":
+      for role in "kv":
+        proj = find(ir, f"layers.{i}.encoder_attn.{role}_proj.weight")
+        assert parent(ir, proj) is slots["encoder_hidden_states"]
+        reject_rewire(ir, path, proj, 0, parent(ir, q))
+        wrong = find(ir, f"layers.{i}.self_attn.{role}_proj.weight")
+        view = next(n for n in ir.nodes if n.inputs and n.inputs[0].source_node_id == proj.id)
+        reject_rewire(ir, path, view, 0, wrong)
+    else:
+      for role, other in (("key", "value"), ("value", "key")):
+        bank = slots[f"past_cross_{role}_{i}"]
+        (cache,) = [n for n in ir.nodes if n.op == "aten.cat.default" and parent(ir, n, 1) is bank]
+        reject_rewire(ir, path, cache, 1, slots[f"past_cross_{other}_{i}"])
+        if history == 4:
+          reject_rewire(ir, path, cache, 1, slots[f"past_{role}_{i}"])
+        if i:
+          reject_rewire(ir, path, cache, 1, slots[f"past_cross_{role}_0"])
+        cache.attrs["arg_1"] = "-1"
+        assert check_paths(ir)[path] == "mismatch"
+        cache.attrs["arg_1"] = "-2"
+        idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == cache.id and e.dst_port == 1)
+        edge = ir.edges.pop(idx)
+        assert check_paths(ir)[path] == "unsupported"
+        ir.edges.insert(idx, edge)
+      j = 4 + 4 * i
+      ir.inputs[j], ir.inputs[j + 1] = ir.inputs[j + 1], ir.inputs[j]
+      assert check_paths(ir)[path] == "mismatch"
+      ir.inputs[j], ir.inputs[j + 1] = ir.inputs[j + 1], ir.inputs[j]
+      ir.inputs[j], ir.inputs[j - 2] = ir.inputs[j - 2], ir.inputs[j]
+      changed = check_paths(ir)
+      assert changed[path] == changed["decoder_self_attention"] == "mismatch"
+      ir.inputs[j], ir.inputs[j - 2] = ir.inputs[j - 2], ir.inputs[j]
+  (mask,) = [n for n in ir.nodes if n.op == "aten.ge.Scalar"]
+  mask.attrs["arg_1"] = "1"
+  assert check_paths(ir)[path] == "mismatch"
+  mask.attrs["arg_1"] = "0"
+  memory = ir.inputs.pop(1)
+  assert check_paths(ir)[path] == "unsupported"
+  ir.inputs.insert(1, memory)
+  memory.shape[1] += 1
+  assert check_paths(ir)[path] == "mismatch"
+  memory.shape[1] -= 1
+  assert ir.model_dump_json() == original and check_paths(ir)[path] == "match"
+
+
 def test_official_visual_merger_reaches_text_positions():
   import torch
   from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel

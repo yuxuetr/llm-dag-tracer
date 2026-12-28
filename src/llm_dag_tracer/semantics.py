@@ -1609,7 +1609,18 @@ class _Paths:
         if len(memory.shape) != 3 or memory.shape[1] <= 0:
           return False
         frames = memory.shape[1]
+        if not whisper and (graph.inputs[1] is not memory or (not decode and frames != tokens)):
+          return False
         kv_source = self.state_slot(graph, "input", memory.name, [batch, frames, hidden], dtype)
+      if decode and not whisper:
+        # Seq2SeqDecodeWrapper unpacks positional pairs, even at equal lengths.
+        start = 2 + 4 * i + (2 if cross else 0)
+        pair = graph.inputs[start : start + 2]
+        if len(pair) < 2:
+          return None
+        bank = "past_cross_" if cross else "past_"
+        if [t.name for t in pair] != [f"{bank}key_{i}", f"{bank}value_{i}"]:
+          return False
       bias = self.family != "pegasus_x"
       out = self._condition_linear(prefix + "out_proj", bias=bias)
       require(out, [batch, tokens, hidden])
@@ -5843,6 +5854,8 @@ def check_paths(
   family = graph.model.model_type
   dense = family in DENSE_ROTARY_FAMILIES
   t5 = family in ("t5", "mt5", "umt5", "longt5")
+  decoder = graph.model.component == "decoder"
+  translation_or_speech = family in TRANSLATION_BASES or family == "whisper"
 
   def blocks(suffix, supported):
     if not supported:
@@ -5933,17 +5946,17 @@ def check_paths(
     "cross_attention": _status(
       paths.t5_attention(i, cross=True) if t5 else paths.decoder_attention(graph, i, cross=True)
       for i in range(paths.depth)
-      if (t5 or family in ("whisper", "bart")) and graph.model.component == "decoder"
+      if decoder and (t5 or translation_or_speech)
     ),
     "encoder_self_attention": _status(t5_self)
     if graph.model.component == "text_encoder"
     else "unsupported",
     "decoder_self_attention": _status(t5_self)
-    if t5 and graph.model.component == "decoder"
+    if t5 and decoder
     else _status(
       paths.decoder_attention(graph, i, cross=False)
       for i in range(paths.depth)
-      if (family == "whisper" or family in TRANSLATION_BASES) and graph.model.component == "decoder"
+      if decoder and translation_or_speech
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

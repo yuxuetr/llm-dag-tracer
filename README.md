@@ -1128,9 +1128,12 @@ Each layer receives both cache pairs and returns the updated self K/V.
 `BartModel` returns hidden states. `BartForConditionalGeneration` returns
 logits including the final bias.
 
-`check_paths(graph)["cross_attention"]` checks the projected query,
-memory or fixed cache reads, unrestricted encoder mask, SDPA scale
-and post-residual normalization. The [BART controls](calibration/verification.md#t665-results)
+For all four families, `check_paths(graph)["cross_attention"]` checks
+the projected query, unrestricted encoder mask, score scale and residual.
+Prefill requires K/V projections from encoder memory. Decode reads each
+layer's fixed cross K/V pair in wrapper order, even when self and cross
+lengths agree. A cached read alone cannot prove how the pair was produced.
+The [BART controls](calibration/verification.md#t665-results)
 cover both task classes. `check_paths(graph)["decoder_self_attention"]`
 checks causal order, the learned position offset, head layout, residual
 and the handoff from the self-cache append to SDPA and returned K/V.

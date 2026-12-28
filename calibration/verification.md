@@ -19941,3 +19941,18 @@ softmax axis and mask floor. Each contradiction failed and removing a
 live attention edge returned unsupported, including in the second block.
 Ruff and Pyright passed. The attention tests use synthetic configurations
 and leave the public release denominator unchanged.
+
+### T694 results
+
+Before the change 22 of 24 new tests failed. In addition to the three
+unsupported families, BART accepted swapped public K/V descriptors.
+Swapping only the public self and cross keys also exposed a false match
+for self attention. Check both pairs in the actual wrapper order.
+
+Both T692 builds matched both diagnostics on 32/32 graphs. For memory
+four, use prefill, history four and history three with both folding
+settings. Substituting decoder sources for memory projections or mixing
+layers, banks, K/V, axes and ordered descriptors failed. Removing memory
+or a fixed slot edge returned unsupported. All originals recovered.
+Each build passed 158 selected tests including T679. Ruff and Pyright
+passed. No schema or numerical tolerance changed.

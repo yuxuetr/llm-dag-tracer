@@ -20240,3 +20240,49 @@ during the entire chain. Both the logits and first key exceeded the
 limits on all 108 held-out steps per build. Each clean rerun recovered
 the original error records. Ruff passed across src and tests and
 Pyright passed on the changed files.
+
+## P450 native conflict replay
+
+At 82fe33a the local Transformers checkout remains 810061e9e7.
+Check the eight T685 controls on each pinned build, locate the first
+conflicting tensors with two and three rows and rerun the four CPU
+matrices. Compare every artifact with T686. Rebuild isolated copies
+with only the candidate edits. Check the official upstream commit
+separately and credit fixes only from unmodified framework execution.
+
+### T701 results
+
+Repeated [T685](#t685-results) on Transformers 5.26.0, pinned
+5.28.0.dev0 at 810061e9e7 and an unmodified temporary checkout
+of [upstream 34e382a](https://github.com/huggingface/transformers/commit/34e382a53d222eea062a2612031de701bd61c366)
+from December 28, also 5.28.0.dev0. Used Python 3.12.9 and PyTorch
+2.15.0 on CPU, offline after fetching that framework revision.
+The eight focused controls passed on all three installations. They
+recognize known conflicts. Both implementation file hashes at the
+newer revision matched the pinned checkout. All four native numerical
+reports on that revision matched the pinned source reports byte for
+byte.
+
+| Build | Native profiles | First divergent observation |
+| --- | ---: | --- |
+| Lock | 139/145 | Four RWKV cases plus two Qwen2.5-VL position failures |
+| Pinned source | 141/145 | Four RWKV cases |
+| New upstream checkout | 141/145 | Four RWKV cases |
+| Isolated copies of lock and pinned source | 145/145 each | None after local candidate edits |
+
+In the first cached RWKV step for both B=2 and B=3, the key input
+has [B,B,32] and exported logits [B,B,128] in place of [B,1,32] and
+[B,1,128]. The lock video continuation reports [12,12] for [13,16]
+and a padded first step of shape [3,2,18] for [3,2,1]. Both native
+source revisions recovered the expected offsets and padded [12,11].
+No new upstream fix was observed. The pinned native and isolated
+profile files matched all 16 T686 files. Repeating attention was
+deterministic. The two RWKV substitutions per copy and the two video
+substitutions on the lock copy were checked against the original files.
+
+The earlier expansion cache lacked the pinned Phi config. Rebuild
+all 56 configs from local fixtures per T636. All six unresolved
+declarations retained their primary task, revision and config digest.
+The 24 pinned direct-mode failures matched T686. All 61 static source
+references across 12 commits matched the 60 files. An extra newline
+invalidated each digest in memory. No release was promoted.

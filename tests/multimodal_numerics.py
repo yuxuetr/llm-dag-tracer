@@ -261,6 +261,7 @@ def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -
   row["effective_seconds_per_grid"] = timing.tolist()
   row["left_padding"] = [0, int(padded)]
   row["position_shapes"] = {}
+  row["cache_handoffs"] = {}
 
   def check(name, actual, target):
     dtype = torch.float32 if target.is_floating_point() else target.dtype
@@ -281,6 +282,8 @@ def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -
     row["config_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
     config = json.loads(raw)
     cfg = config["vision_config"]
+    if cfg.get("tokens_per_second") != 4:
+      raise NumericalConflict("unexpected tokens_per_second for the video reference")
     row.update(
       temporal_patch_size=cfg["temporal_patch_size"],
       fullatt_block_indexes=cfg["fullatt_block_indexes"],
@@ -319,6 +322,7 @@ def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -
       ),
     }
     seen = {}
+    previous = {}
 
     def capture(module, args, kwargs):
       for field in ("inputs_embeds", "position_ids"):
@@ -328,8 +332,23 @@ def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -
       positions = seen["position_ids"]
       row["position_shapes"][stage] = list(positions.shape)
       # Catch a prefix-sized rotary table before it breaks the attention product.
-      if positions.shape != pos[:, :, start:end].shape:
+      if positions.shape != pos[:, :, start:end].shape or positions.dtype != pos.dtype:
         check(f"{stage}.positions", positions, pos[:, :, start:end])
+      if step:
+        incoming = kwargs.get("cache")
+        if incoming is None or len(incoming.layers) != 1:
+          raise ValueError(f"{stage}: missing input cache for the single decoder layer")
+        for role, expected in previous.items():
+          name = f"{stage}.past_{role}"
+          actual = getattr(incoming.layers[0], role + "s", None)
+          if actual is None:
+            raise ValueError(f"{name}: missing measurement")
+          # No arithmetic occurs between these boundaries. Even masked entries must survive.
+          same = actual.dtype == expected.dtype and torch.equal(actual, expected)
+          row["cache_handoffs"][name] = same
+          if not same:
+            conflicts.append(name)
+            raise NumericalConflict(f"{name}: cache changed between steps")
 
     cache = None
     with model.model.language_model.register_forward_pre_hook(capture, with_kwargs=True):
@@ -371,6 +390,8 @@ def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -
         key, value, logits = language(weights, hidden[:, :end], pos[:, :, :end], active)
         check(f"{stage}.key", cache.layers[0].keys, key)
         check(f"{stage}.value", cache.layers[0].values, value)
+        if step < 2:
+          previous = {"key": cache.layers[0].keys.clone(), "value": cache.layers[0].values.clone()}
         actual, target = out.logits, logits[:, start:]
         if (
           active is not None

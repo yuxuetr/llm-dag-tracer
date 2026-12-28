@@ -18787,3 +18787,16 @@ the independent FP64 reference. Restoring the axis recovered
 `match` and bitwise identical logits on the export examples.
 These are corruption controls outside the numerical denominator.
 Ruff and Pyright passed.
+
+### T651 results
+
+Run `tests/test_multimodal_numerics.py` through the warning guard.
+The padded explicit-position control accepted small changes to
+masked entries before this fix. At each decode boundary compare
+the incoming key and value to clones of the preceding outputs,
+separately from the independent FP64 comparisons. Flipping one
+mantissa bit in either masked plane at either step now fails at
+the affected input. Absent input cache stays unknown. The four
+per-row position tables use an independently fixed four ticks per
+second. A changed rate or non-integer position tensor fails.
+Both builds passed 53 tests. Ruff and Pyright passed.

@@ -13,6 +13,9 @@ def test_padded_video_continuation():
   control = row["explicit_position_control"]
   assert control["status"] == "verified"
   assert control["next_positions"] == [12, 11]
+  assert control["cache_handoffs"] == {
+    f"decode.{step}.past_{role}": True for step in (1, 2) for role in ("key", "value")
+  }
   assert len(control["max_absolute_errors"]) == 35
   if MODEL_SHA256 == LOCKED_SHA256:
     assert row["status"] == "conflict"
@@ -447,3 +450,57 @@ def test_position_control_failure_stays_separate(monkeypatch, missing):
     assert "prefill.positions" in control["conflicts"]
     assert "decode.2.key" in control["conflicts"]
     assert all(a.equal(b) for a, b in zip(runs[:3], runs[3:], strict=True))
+
+
+@pytest.mark.parametrize("step", [1, 2])
+@pytest.mark.parametrize("role", ["key", "value"])
+def test_video_cache_handoff_is_exact(monkeypatch, step, role):
+  import multimodal_numerics as m
+  import torch
+
+  model, inputs = m.fixture()
+
+  def change(module, args, kwargs):
+    cache = kwargs.get("cache")
+    if cache is not None and cache.get_seq_length() == 16 + step:
+      # The masked position cannot influence logits. A one-bit change is below FP32 tolerance.
+      plane = getattr(cache.layers[0], role + "s")
+      plane[1, 0, 0, 0].view(torch.int32).bitwise_xor_(1)
+
+  model.model.language_model.register_forward_pre_hook(change, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
+  row = m.measure((0.25, 0.25), padded=True)["explicit_position_control"]
+  name = f"decode.{step}.past_{role}"
+  assert row["status"] == "conflict"
+  assert row["conflicts"] == [name]
+  assert row["cache_handoffs"][name] is False
+
+
+@pytest.mark.parametrize("fault", ["missing", "position_dtype", "rate"])
+def test_video_handoff_evidence(monkeypatch, fault):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  if fault == "rate":
+    from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLVisionConfig
+
+    assert isinstance(model.config.vision_config, Qwen2_5_VLVisionConfig)
+    model.config.vision_config.tokens_per_second = 5
+
+  def change(module, args, kwargs):
+    if kwargs.get("cache") is None:
+      return
+    if fault == "missing":
+      kwargs["cache"] = None
+    if fault == "position_dtype":
+      kwargs["position_ids"] = kwargs["position_ids"].float()
+
+  model.model.language_model.register_forward_pre_hook(change, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
+  row = m.measure((0.25, 0.25))
+  if fault == "missing":
+    assert row["status"] == "unknown"
+    assert "decode.1: missing input cache" in row["reason"]
+  else:
+    assert row["status"] == "conflict"
+    assert ("tokens_per_second" if fault == "rate" else "decode.1.positions") in row["reason"]

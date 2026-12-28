@@ -1096,7 +1096,9 @@ with packed image and video pixels in a small seeded model. An FP64
 reference checks patch projection, axial rotary factors, local and
 per-frame attention, residuals, merging and placement in two text rows.
 It also checks three-axis positions, cache contents and vocabulary
-logits through two decode steps.
+logits through two decode steps. At each decoder entry, `cache_handoffs`
+records whether the keys and values still equal the previous outputs
+exactly, including masked positions.
 
 ```sh
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/multimodal_numerics.py > multimodal.json

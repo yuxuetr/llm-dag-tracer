@@ -1055,15 +1055,17 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 
 ## Calibration, Sweep & Examples
 
-The [offline audit](calibration/verification.md#t642-results) covers 137
-synthetic numerical profiles. The locked build passed 131 and the tested
-source checkout passed 133. Two isolated copies passed all 137 after
+The [offline audit](calibration/verification.md#t654-results) covers 141
+synthetic numerical profiles. The locked build passed 135 and the tested
+source checkout passed 137. Two isolated copies passed all 141 after
 applying the [RWKV fix](calibration/verification.md#t638-results) to both
 and the [video position fixes](calibration/verification.md#t641-results)
 to the lock copy. The tracer leaves installed packages unchanged.
-The [strict public cohort](calibration/verification.md#t636-results)
-separately measures 75 pinned releases. Synthetic runs do not establish
-the values of pretrained weights.
+The [strict public cohort](calibration/verification.md#t654-results)
+passed 69 of 75 pinned releases in both environments. The
+[six remaining releases](calibration/verification.md#t653-results)
+have partial evidence. Synthetic runs do not establish the values of
+pretrained weights.
 
 ### Offline attention and routing checks
 
@@ -1086,6 +1088,9 @@ Each step uses full-prefix FP64 recomputation as its reference.
 Eager checks include attention probabilities,
 window eviction, latent KV expansion and grouped expert selection.
 The exported checks cover vocabulary logits and named cache outputs.
+Separate [MLA regression tests](calibration/verification.md#t650-results)
+change a transpose in a live export when token and head counts coincide.
+They verify that both graph validation and the FP64 comparison detect it.
 The command exits 1 on a conflict or unknown. No trained checkpoint
 is loaded or scored.
 

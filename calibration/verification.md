@@ -18796,8 +18796,8 @@ masked entries before this fix. At each decode boundary compare
 the incoming key and value to clones of the preceding outputs,
 separately from the independent FP64 comparisons. Flipping one
 mantissa bit in either masked plane at either step now fails at
-the affected input. Absent input cache stays unknown. The four
-per-row position tables use an independently fixed four ticks per
+the affected input. Absent input cache stays unknown. All four
+profiles use an independent position reference with four ticks per
 second. A changed rate or non-integer position tensor fails.
 Both builds passed 53 tests. Ruff and Pyright passed.
 
@@ -18848,3 +18848,70 @@ and existing CPU or meta controls, with no serving runtime execution.
 Repeat the [T558 component command](#t558-results) with the warning
 guard. Each build passed 457 tests. No model was promoted on the
 strength of these checks.
+
+### T654 results
+
+The native builds used CPython 3.12.9, PyTorch 2.15.0, Diffusers
+0.43.0 and Transformers 5.26.0 or 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All runs were offline.
+No pretrained weights or remote model code were loaded.
+
+**Pinned public releases.** Repeat the [T636 batches](#t636-results)
+and compare against [T646](#t646-results). Both batches returned 1
+on both builds. The 15/19 and 54/56 passes, aggregate JSON and all
+69 successful reports per build remained byte-identical. The gated
+Llama release is a separate exclusion. The [six blockers](#t653-results)
+remain in the denominator of 75.
+
+To reproduce the equal-axis checks, take V2, V2-Lite, V3, V3.2
+and R1 from those pins. Use the verified config bytes and a separate
+full meta model. For head count H (16 for Lite, 128 otherwise)
+trace two rows with folding and no enrichment. Use H prefill tokens
+or H−1 cached tokens and one new token. Round-trip through GraphIR
+JSON. In the first block edit KV transpose (1, 2) to (1, 1) or
+shorten either key slice end to one less than the intended boundary.
+Also edit the query transpose in prefill. Restore after each edit.
+Each build rejected 35/35 individual changes through both
+`check_paths` and `attention_geometry`. Activation port counts
+stayed constant. All ten restored graphs matched their originals.
+
+**Synthetic CPU profiles.** Repeat the [T646 commands](#t646-results)
+and the [isolated copy controls](#t642-results). All earlier numerical
+observations are unchanged. The multimodal reports now include exact
+decoder input comparisons. They repeated byte for byte. All other
+reports matched T646 byte for byte.
+
+| Verification | Lock | Source | Lock copy | Source copy |
+| --- | ---: | ---: | ---: | ---: |
+| Attention and routing | 46/46 | 46/46 | 46/46 | 46/46 |
+| Recurrent and hybrid | 55/59 | 55/59 | 59/59 | 59/59 |
+| Multimodal | 2/4 | 4/4 | 4/4 | 4/4 |
+| Diffusion | 32/32 | 32/32 | 32/32 | 32/32 |
+| Total | 135/141 | 137/141 | 141/141 | 141/141 |
+| Recorded primary error measurements | 2,690 | 2,698 | 2,854 | 2,854 |
+| Exact K/V handoffs observed in primary video profiles | 12/12 | 16/16 | 16/16 | 16/16 |
+
+Both native recurrent commands exited 1 on four RWKV batch cases.
+The locked native video command exited 1 on the two position cases.
+The padded profile stopped at the wrong first decode position shape
+before its four handoff comparisons could run. All four handoffs
+in the unequal-interval case were exact despite incorrect positions.
+All explicit-position controls passed. The isolated fixes did not
+change installed packages or the native denominator.
+
+**Regression.** Repeat the [T637 checks](#t637-results) including
+`python tests/check_warnings.py --with-generation -q -rs` and the
+independent collection. Per build 698 architecture, 614 inventory,
+783 semantic, numerical and evidence, 581 verification and CLI and
+330 generation-related tests passed. All 3,006 collected IDs passed
+exactly once, including 103 optional generation tests. There were no
+skips. The 19 warnings matched T594 by test, category and count
+(18 tensor assignments and one legacy weight norm).
+
+Ruff checked 90 files and full Pyright passed on both builds.
+Each build passed 93 Rust tests including CLI and PyO3. Standalone
+tests passed 22 unit, 27 evidence and two reader cases. Rustfmt,
+Clippy with warnings denied and the standalone wasm32 check passed.
+Both builds reproduced the 32 reference reports and conformance
+summary. Python and Rust readers agreed on both captured groups of
+15 and 54 decode reports and passed the legacy and invalid controls.

@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **13/24 tasks complete** (T703–T726).
-Continue with [expert routing](#p465--measure-actual-expert-routing).
+[P452–P475](#p452p475-design-and-acceptance) — **14/24 tasks complete** (T703–T726).
+Continue with [precision coverage](#p466--extend-numerical-precision-coverage).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -3996,9 +3996,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P465 — Measure actual expert routing
 
-**Progress** — **0/1 engine tasks complete** (T716). **P1**
+**Progress** — **1/1 engine tasks complete** (T716). **P1**
 
-- [ ] **T716** *(TODO)* T715. Compare top-k decisions, repeated expert selection, shared branches and per-batch unique work against a small independent reference. Distinguish per-token parameter slots from observed routing and conditional computation.
+- [x] **T716** *(DONE)* T715. Compare top-k decisions, repeated expert selection, shared branches and per-batch unique work against a small independent reference. Distinguish per-token parameter slots from observed routing and conditional computation. — Both builds confirmed 42 assignments to nine experts versus three on repeated tokens. Matched eager matrix counters. [T716](calibration/verification.md#t716-results).
 
 ## P466 — Extend numerical precision coverage
 

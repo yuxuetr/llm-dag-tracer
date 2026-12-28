@@ -4164,6 +4164,95 @@ class _Paths:
         return False
     return True
 
+  def _pixart_modulation(self, graph: GraphIR, active: set[str]) -> bool | None:
+    batch = self.trace.batch_size
+    inputs = {n.id for n in self.nodes.values() if n.kind == "input"}
+    sizes = ("resolution", "aspect_ratio")
+    sized = (
+      any(t.name in sizes for t in graph.inputs)
+      or any(self.nodes[i].label in sizes for i in inputs)
+      or any(
+        name.startswith(("adaln_single.emb.resolution_", "adaln_single.emb.aspect_ratio_"))
+        for name in self.by_weight
+      )
+    )
+    projections = {}
+    linear = ("nn.Linear", "aten.linear.default")
+    shapes = {"timestep": [batch]}
+    if sized:
+      shapes.update(resolution=[batch, 2], aspect_ratio=[batch, 1])
+    for name, shape in shapes.items():
+      slot = self.slot("input", name)
+      ports = [t for t in graph.inputs if t.name == name]
+      if not ports or not slot.outputs:
+        return None
+      if (
+        len(ports) != 1
+        or len(slot.outputs) != 1
+        or ports[0].shape != shape
+        or slot.outputs[0].shape != shape
+        or ports[0].dtype != self.model.dtype
+        or slot.outputs[0].dtype != self.model.dtype
+      ):
+        return False
+      prefix = f"adaln_single.emb.{name}_embedder."
+      first = self.by_weight[prefix + "linear_1.weight"]
+      second = self.by_weight[prefix + "linear_2.weight"]
+      if (
+        first.op not in linear
+        or second.op not in linear
+        or self.ancestors(first, inputs) & inputs != {slot.id}
+        or self.unary(self.source(second), "silu.default") is not first
+      ):
+        return False
+      projections[name] = second
+
+    mod = self.by_weight["adaln_single.linear.weight"]
+    if mod.op not in linear:
+      return False
+    combined = self.unary(self.source(mod), "silu.default")
+    time = projections["timestep"]
+    if sized:
+      if not self.unit_add(combined) or self.source(combined) is not time:
+        return False
+      join = self.source(combined, 1)
+      if join.op != "aten.cat.default" or join.attrs != {"arg_1": "1"} or len(join.inputs) != 2:
+        return False
+      for index, name in enumerate(sizes):
+        if (
+          self.unary(self.source(join, index), "reshape.default", [batch, -1])
+          is not projections[name]
+        ):
+          return False
+    elif combined is not time:
+      return False
+
+    # Every block adds the six modulation vectors to its table. The output
+    # table uses the combined embedding directly, before SiLU and projection.
+    adds = [self.nodes[i] for i in active if self.nodes[i].op == "aten.add.Tensor"]
+
+    def update(name: str) -> OpNode:
+      table = self.by_weight[name]
+      join = self.unique(n for n in adds if self.links.get((n.id, 0)) is table)
+      if (
+        not self.unit_add(join)
+        or table.op != "aten.unsqueeze.default"
+        or table.attrs != {"arg_1": "0"}
+        or table.namespace.replace("/", ".") != name.rpartition(".")[0]
+        or table.namespace != join.namespace
+      ):
+        raise ValueError(name)
+      return self.source(join, 1)
+
+    for i in range(self.depth):
+      factors = update(f"transformer_blocks.{i}.scale_shift_table")
+      if self.unary(factors, "reshape.default", [batch, 6, -1]) is not mod:
+        return False
+    final = update("scale_shift_table")
+    if final.op == "aten.to.dtype_layout":
+      final = self.source(final)
+    return self.unary(final, "unsqueeze.default", 1) is combined
+
   def diffusion_conditioning(self, graph: GraphIR) -> bool | None:
     if self.family == "UNet2DConditionModel":
       try:
@@ -4216,6 +4305,15 @@ class _Paths:
     if end.id not in self.ancestors(outputs[0], {end.id}):
       return False
     active = self.ancestors(end, set())
+    if self.family == "PixArtTransformer2DModel":
+      try:
+        result = self._pixart_modulation(graph, active)
+      except KeyError:
+        return None
+      except ValueError:
+        return False
+      if result is not True:
+        return result
     for index in range(depth):
       prefix = block.format(index)
       attention = [

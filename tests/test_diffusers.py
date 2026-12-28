@@ -204,6 +204,8 @@ def test_pixart_size_conditions(size, flag, enabled, dtype):
   import torch
   from diffusion_numerics import CONFIG
 
+  from llm_dag_tracer.semantics import check_paths
+
   diffusers = pytest.importorskip("diffusers")
   cfg = dict(CONFIG, sample_size=size, num_attention_heads=6, cross_attention_dim=48)
   if flag is not None:
@@ -240,6 +242,7 @@ def test_pixart_size_conditions(size, flag, enabled, dtype):
     assert all(t.dtype == dtype for t in graph.inputs)
     assert graph.outputs[0].shape == list(output.shape) == [2, 8, 8, 12]
     assert graph.summary.full_param_count == count
+    assert check_paths(graph)["diffusion_conditioning"] == "match"
     graphs.append(graph)
   assert graphs[0].summary.full_flops == graphs[1].summary.traced_flops > 0
 

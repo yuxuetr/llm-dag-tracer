@@ -2799,6 +2799,114 @@ def test_diffusion_conditioning(family, large):
     assert check_paths(folded)["diffusion_conditioning"] == "unsupported"
 
 
+@pytest.fixture(scope="module")
+def pixart_graph():
+  pytest.importorskip("diffusers")
+  from diffusion_numerics import SIZE_CONFIG
+  from test_diffusers import _run_prepared
+
+  from llm_dag_tracer.diffusers_loader import prepare_diffusers_config_dict
+
+  prepared = prepare_diffusers_config_dict(
+    SIZE_CONFIG.copy(),
+    cls_name="PixArtTransformer2DModel",
+    batch_size=2,
+    seq_len=8,
+    fold_layers=False,
+  )
+  graph = _run_prepared(prepared, batch_size=2, fold_layers=False)
+  assert check_paths(graph)["diffusion_conditioning"] == "match"
+  assert_renumbering_preserves_paths(graph)
+  return graph
+
+
+@pytest.mark.parametrize("name", ["resolution", "aspect_ratio", "timestep"])
+def test_pixart_condition_ports(pixart_graph, name):
+  graph = pixart_graph.model_copy(deep=True)
+  key = "diffusion_conditioning"
+  port = next(t for t in graph.inputs if t.name == name)
+  shape, dtype = port.shape, port.dtype
+  port.shape = [2, 5]
+  assert check_paths(graph)[key] == "mismatch"
+  port.shape, port.dtype = shape, "int64"
+  assert check_paths(graph)[key] == "mismatch"
+  port.dtype = dtype
+  assert check_paths(graph)[key] == "match"
+  graph.inputs.remove(port)
+  assert check_paths(graph)[key] == "unsupported"
+
+
+@pytest.mark.parametrize(
+  "edit",
+  [
+    "origin",
+    "activation",
+    "order",
+    "axis",
+    "layout",
+    "alpha",
+    "bypass",
+    "block",
+    "swap_tables",
+    "swap_weights",
+    "output",
+    "projection",
+    "missing",
+  ],
+)
+def test_pixart_condition_path(pixart_graph, edit):
+  graph = pixart_graph.model_copy(deep=True)
+  key = "diffusion_conditioning"
+  time = find(graph, "timestep_embedder.linear_2.weight")
+  modulation = find(graph, "adaln_single.linear.weight")
+  total = parent(graph, parent(graph, modulation))
+  join = parent(graph, total, 1)
+  if edit == "origin":
+    # The ratio and timestep project the same [batch, 256] feature shape.
+    ratio = find(graph, "aspect_ratio_embedder.linear_1.weight")
+    rewire(graph, ratio, 0, parent(graph, find(graph, "timestep_embedder.linear_1.weight")))
+  elif edit == "activation":
+    second = find(graph, "resolution_embedder.linear_2.weight")
+    rewire(graph, second, 0, parent(graph, parent(graph, second)))
+  elif edit == "order":
+    # Reverse both edge ports and tensor descriptors to keep the graph consistent.
+    join.inputs.reverse()
+    for edge in graph.edges:
+      if edge.dst_node == join.id:
+        edge.dst_port = 1 - edge.dst_port
+  elif edit == "axis":
+    join.attrs["arg_1"] = "0"
+  elif edit == "layout":
+    parent(graph, join).attrs["arg_1"] = "[1, -1]"
+  elif edit == "alpha":
+    total.attrs["alpha"] = "0"
+  elif edit == "bypass":
+    rewire(graph, parent(graph, modulation), 0, time)
+  elif edit in ("block", "swap_tables", "swap_weights"):
+    first, second = (find(graph, f"transformer_blocks.{i}.scale_shift_table") for i in range(2))
+    if edit == "swap_weights":
+      a, b = first.inputs[0], second.inputs[0]
+      a.weight_id, b.weight_id = b.weight_id, a.weight_id
+    else:
+      adds = {parent(graph, n).id: n for n in graph.nodes if n.op == "aten.add.Tensor"}
+      if edit == "block":
+        adds[second.id].attrs["alpha"] = "0"
+      else:
+        rewire(graph, adds[second.id], 0, first)
+        rewire(graph, adds[first.id], 0, second)
+  elif edit == "output":
+    scale = find(graph, "scale_shift_table")
+    final = next(
+      n for n in graph.nodes if n.op == "aten.add.Tensor" and parent(graph, n).id == scale.id
+    )
+    rewire(graph, parent(graph, parent(graph, final, 1)), 0, time)
+  elif edit == "projection":
+    find(graph, "aspect_ratio_embedder.linear_2.weight").op = "aten.relu.default"
+  else:
+    next(n for n in graph.nodes if n.label == "resolution").label = "unknown"
+  assert check_paths(graph)[key] == ("unsupported" if edit == "missing" else "mismatch")
+
+
 def test_missing_block_is_not_a_pass(dense):
   ir = dense.model_copy(deep=True)
   find(ir, "1.self_attn.q_proj.weight").inputs[1].weight_id = None

@@ -17499,3 +17499,71 @@ initially passed through both paths. The fixture now rejects wrong
 input precision, layout and conditioning mode before inference.
 Absent size inputs or measurements remain unknown. Simulating missing
 Diffusers on the lock produced seven unknowns and exit 1.
+
+### T622 results
+
+The initial 13 cases passed through the old caption-only check
+despite corrupted inputs, missing evidence or substituted operations.
+The new check validates the declared and observed ports, each first
+projection's exclusive input source and its SiLU connection to the
+second projection. It follows the two ordered size embeddings into
+the timestep sum and the six modulation vectors into each traced
+block. The output uses the combined embedding before modulation.
+Missing ports, slots or named weights cannot establish a match.
+The numerical reference separately checks the sinusoidal calculation.
+No new GraphIR field or path status was introduced.
+
+On Python 3.12.9 with PyTorch 2.15.0 and Diffusers 0.43.0, both
+Transformers 5.26.0 and source 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8` passed the following
+offline selection. Use separate temporary directories when running
+the two installations concurrently. A shared pytest cleanup emitted
+a directory-not-empty warning during the first focused run.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+export TMPDIR="$(mktemp -d)"
+python tests/check_warnings.py --with-generation -q -rs --tb=short \
+  tests/test_semantics.py tests/test_diffusers.py tests/generation_components.py \
+  tests/test_attention_numerics.py tests/test_recurrent_numerics.py \
+  tests/test_multimodal_numerics.py tests/test_diffusion_numerics.py
+```
+
+Each run passed 542 tests, with only the three reviewed Oobleck
+warnings from T619. A subsequent control swapped equal-shaped weight
+IDs while keeping the two table operators in place. That edit initially
+passed. Binding each table to its owning namespace rejected it. Both
+builds passed the final 23 selected tests with `-k 'pixart or
+release_conditioning'` on the first three files above. These selections
+overlap. Ruff checked all 90 files and both Pyright runs passed on
+`src tests`.
+
+For the separate repository probe, copy only the pinned Sigma index
+and transformer config from [T413](#t413-results) into a temporary
+directory. The revision is `e102b3591cc82e97071b8b4cb90d834d0c487207`.
+For the synthetic control remove only `use_additional_conditions`
+and write the config with `json.dumps(cfg, sort_keys=True)`.
+Both module and ATen traces matched independent full meta counts at
+batch two with sequence length eight and a 64 × 128 pixel request.
+
+| Configuration | Inputs | Parameters | Folded module ops |
+| --- | ---: | ---: | ---: |
+| Published PixArt-Sigma-XL-2-1024-MS | 3 | 610,856,096 | 133 |
+| Synthetic default at sample size 128 | 5 | 611,349,152 | 177 |
+
+The synthetic config SHA-256 is
+`50102be8af916d978995c8b15eed0979ae77d773c341018583891f9227092b34`.
+Diffusers logged four unused legacy config keys in both cases.
+The existing Rust CLI exported both directories on each installation
+with `--component transformer --batch-size 2 --seq-len 8 --height 64
+--width 128 --no-enrich --format ir --stdout`. Rust validation with
+`--strict-export --strict-static --strict-weights --strict-warnings`
+passed, followed by Python JSON readback and a conditioning match.
+This tests graph compatibility without checkpoint coverage.
+
+All four numerical reports were regenerated. Attention stayed at
+38/38, recurrent at 55/57 and PixArt reached 7/7 in both builds.
+Multimodal remained 2/3 on the lock and 3/3 on source. Synthetic
+totals are 102/105 and 103/105. The two RWKV decode conflicts and
+the lock's long-video position conflict persisted, with the same exit
+codes as T619. No public model verdict changed.

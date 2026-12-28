@@ -1055,13 +1055,13 @@ Exit codes: `0` success, `1` runtime / trace / validation error (written to `std
 
 ## Calibration, Sweep & Examples
 
-The [offline audit](calibration/verification.md#t654-results) covers 141
-synthetic numerical profiles. The locked build passed 135 and the tested
-source checkout passed 137. Two isolated copies passed all 141 after
+The [offline audit](calibration/verification.md#t666-results) covers 145
+synthetic numerical profiles. The locked build passed 139 and the tested
+source checkout passed 141. Two isolated copies passed all 145 after
 applying the [RWKV fix](calibration/verification.md#t638-results) to both
 and the [video position fixes](calibration/verification.md#t641-results)
 to the lock copy. The tracer leaves installed packages unchanged.
-The [strict public cohort](calibration/verification.md#t654-results)
+The [strict public cohort](calibration/verification.md#t666-results)
 passed 69 of 75 pinned releases in both environments. The
 [six remaining releases](calibration/verification.md#t653-results)
 have partial evidence. Synthetic runs do not establish the values of

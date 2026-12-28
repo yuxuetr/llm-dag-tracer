@@ -19233,3 +19233,76 @@ two one-token programs against full-prefix FP32 logits and caches
 with five memory positions. Both steps reject a live V-for-K edit
 in GraphIR and numerically, then reproduce the original logits
 exactly. This is a framework comparison, without an FP64 BART oracle.
+
+### T666 results
+
+The two native environments used Python 3.12.9, PyTorch 2.15.0,
+Diffusers 0.43.0 and Transformers 5.26.0 or 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All checks ran
+offline. No pretrained weights or remote model code were loaded.
+
+**Public configurations.** Repeat the [T636 batches](#t636-results)
+using the [T654 comparison](#t654-results). The commands returned
+1 with 15/19 and 54/56 passing on each build. Both aggregate JSON
+files and all 69 successful reports matched T654 byte for byte.
+Gated Llama remains outside the denominator. Recheck each of the
+[six remaining releases](#t653-results) with its original config
+digest, class, revision and both direct modes. All 24 diagnostics
+were unchanged. No release was promoted.
+
+Repeat the T654 projection and slice controls together with the
+[T660 scale controls](#t660-results). Each build rejected 51/51
+edits across ten DeepSeek graphs with both the path and geometry
+checks. All ten restored graphs passed. The T658 Whisper Large v3
+cross path still rejected 60/60 edits alongside the [T664 self
+attention controls](#t664-results).
+
+For each T665 BART class use batch two, seven memory positions and
+nine cached tokens. Check prefill and decode with and without layer
+folding. On both builds all eight graphs passed Rust validation,
+Model Evidence export and validation, and Python strict checks of
+the requested mode, hidden size, head count and width. This only
+covers the specified fields. The cross-attention diagnostic runs on
+GraphIR. It does not certify the entire decoder via Model Evidence.
+
+**Synthetic CPU numerics.** Repeat the T654 commands using the
+[T642 isolated copies](#t642-results). Compare the original 46
+attention profile rows and fixture digests to T654. The four new
+V2 profiles added 110 measurements, with maximum absolute error
+below 7.64e-7 on both native builds. Every earlier profile was
+unchanged. All four attention reports repeated byte for byte.
+The other twelve reports matched T654 byte for byte.
+
+| Verification | Lock | Source | Lock copy | Source copy |
+| --- | ---: | ---: | ---: | ---: |
+| Attention and routing | 50/50 | 50/50 | 50/50 | 50/50 |
+| Recurrent and hybrid | 55/59 | 55/59 | 59/59 | 59/59 |
+| Multimodal | 2/4 | 4/4 | 4/4 | 4/4 |
+| Diffusion | 32/32 | 32/32 | 32/32 | 32/32 |
+| Total | 139/145 | 141/145 | 145/145 | 145/145 |
+| Primary error measurements | 2,800 | 2,808 | 2,964 | 2,964 |
+| Exact primary video handoffs | 12/12 | 16/16 | 16/16 | 16/16 |
+
+The native recurrent commands exited 1 on four RWKV batch cases.
+The native lock also exited 1 on two Qwen2.5-VL position cases.
+The isolated copies include the RWKV correction on both builds
+and the video position correction on the lock copy only. Installed
+frameworks were unchanged. Separate live edits in T661–T665 do
+not add profiles to these counts.
+
+**Regression.** Repeat the [T637 checks](#t637-results) and
+independently collect with `python tests/check_warnings.py
+--with-generation --collect-only -q`. Each native build passed 698
+architecture, 614 inventory, 819 path, numerical and evidence, 581
+verification and CLI and 330 generation-related tests. All 3,042
+collected IDs passed once each, including 103 optional generation
+tests. There were no skips and 30 more tests than T658. The 19
+warnings matched T594 by test, category and count.
+
+Ruff checked formatting and lint for 90 files. Full Pyright passed
+in both environments. Each build passed 93 Rust tests with CLI and
+PyO3. The standalone checks passed 22 unit, 27 evidence and two
+reader cases, Rustfmt, Clippy with warnings denied and wasm32.
+Both builds reproduced the 32 reference reports and conformance
+summary byte for byte. Python and Rust readers agreed on the 15 and
+54 newly captured decode reports and the legacy and invalid controls.

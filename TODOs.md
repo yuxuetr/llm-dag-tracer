@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **1/4 tasks complete** (T655–T658).
+[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **2/4 tasks complete** (T655–T658).
 See the [design and acceptance checks](calibration/verification.md#p404p407-whisper-cross-attention-verification).
 
 [P396–P403](#p396--verify-mla-query-layout) — **8/8 tasks complete** (T647–T654).
@@ -3555,9 +3555,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P405 — Check Whisper cross-attention cache reads
 
-**Progress** — **0/1 engine tasks complete** (T656). **P0**
+**Progress** — **1/1 engine tasks complete** (T656). **P0**
 
-- [ ] **T656** *(TODO)* T655. Follow each decode K/V input through the fixed cross cache. Reject interchanged roles, layers, self caches and inconsistent boundaries.
+- [x] **T656** *(DONE)* T655. Follow each decode K/V input through the fixed cross cache. Reject interchanged roles, layers, self caches and inconsistent boundaries. — Both builds passed 19 tests. Six reads and their missing-edge controls were checked. [T656](calibration/verification.md#t656-results).
 
 ## P406 — Compare Whisper exports with independent outputs
 

@@ -17133,3 +17133,29 @@ and 646 related tests passed without warnings per build. Ruff checked
 and verified formatting for 86 files. Pyright passed on `src tests`
 in both environments. No production or protocol changes were made.
 The full optional sweep, release batches and Rust tests were not rerun.
+
+## P363 multimodal numerical verification
+
+### T614 acceptance plan
+
+T572 verifies CPU pixels through the transfer to a meta model. T504
+detects the video position difference. Neither measures how a misplaced
+projected vector or a shifted position affects decoder values. At T613,
+rolling the tiny Qwen2.5-VL merger output by one row changed the language
+input by up to 0.133744 while the text slots stayed identical. The final
+hidden state changed by 4.40217, with all dimensions intact. A separate
+mixed video and image probe gave next positions [12, 12] on the lock and
+[13, 16] on the checkout.
+
+Use two 17-token rows with opposite media order. Recompute the first
+language inputs from the observed last vision block with FP64 RMS,
+four-patch packing, two projections, exact GELU, inverse window order and
+explicit token spans. Reuse T609's group products and MLP to reconstruct
+the language block, rotary keys, values and vocabulary logits through
+two decode calls. Use independent temporal, height and width positions,
+advancing after the maximum of the three axes as in T504. Test a short
+interval and one exceeding the spatial span. Keep the official execution
+unchanged and record position conflicts separately from their numerical
+effects. Include equal-shape mutations and unavailable evidence on both
+builds. This covers a tiny projector and language decoder, excluding
+the vision encoder before the merger and any trained checkpoint.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **6/7 tasks complete** (T631–T637).
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **7/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
@@ -3429,9 +3429,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P386 — Audit regression and coverage
 
-**Progress** — **0/1 engine tasks complete** (T637). **P2**
+**Progress** — **1/1 engine tasks complete** (T637). **P2**
 
-- [ ] **T637** *(TODO)* T636. Run offline Python and Rust regression gates, remeasure the numerical and public cohorts and reconcile warnings and exclusions.
+- [x] **T637** *(DONE)* T636. Run offline Python and Rust regression gates, remeasure the numerical and public cohorts and reconcile warnings and exclusions. — Each build passed all 2,932 Python and 93 Rust CLI/PyO3 tests. The 19 warnings matched T594. [T637](calibration/verification.md#t637-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -17,7 +17,11 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
-from llm_dag_tracer.causal_inventory import parameter_inventory, parameter_ownership
+from llm_dag_tracer.causal_inventory import (
+  active_inventory,
+  parameter_inventory,
+  parameter_ownership,
+)
 from llm_dag_tracer.semantics import DENSE_DECODER_FAMILIES, _Paths, check_paths
 from llm_dag_tracer.verify import (
   attention_geometry,
@@ -71,54 +75,16 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
   params = dict(model.named_parameters())
   inventory = parameter_inventory(model)
   embedding = model.get_input_embeddings().weight
-  routed = set()
-  inactive = 0
-  for name, bank in model.named_modules():
-    if not name.endswith(".experts"):
-      continue
-    block = model.get_submodule(name.removesuffix(".experts"))
-    router = getattr(block, "router", None) or getattr(block, "gate", None)
-    top = getattr(router, "top_k", None)
-    weights = dict(bank.named_parameters())
-    ungated = type(block).__name__ == "NemotronHMoE"
-    up = "up_proj" if ungated else "gate_up_proj"
-    if router is None or type(top) is not int or set(weights) != {up, "down_proj"}:
-      raise ValueError(f"unsupported expert layout at {name}")
-    n, h, width = weights["down_proj"].shape
-    if (
-      not 0 < top <= n
-      or router.weight.shape != (n, embedding.shape[1] if ungated else h)
-      or weights[up].shape != (n, width if ungated else 2 * width, h)
-    ):
-      raise ValueError(f"inconsistent expert layout at {name}")
-    arch = item["architecture"]
-    require(arch, "num_experts", n)
-    require(arch, "num_experts_per_tok", top)
-    require(arch, "moe_intermediate_size", width)
-    # Only concatenated banks carry a count. A single shared MLP can have any width.
-    if ungated:
-      count, size = 1, block.shared_experts.down_proj.in_features
-    elif hasattr(block, "shared_experts"):
-      count, size = model.config.n_shared_experts, block.shared_experts.down_proj.in_features
-    elif hasattr(block, "shared_expert"):
-      count, size = 1, block.shared_expert.down_proj.in_features
-    elif model.config.model_type == "granitemoehybrid":
-      layer = model.get_submodule(name.rsplit(".", 2)[0])
-      count, size = 1, layer.shared_mlp.output_linear.in_features
-    else:
-      count, size = 0, 0
-    require(arch, "num_shared_experts", count)
-    require(arch, "shared_intermediate_size", size)
-    routed.update(weights.values())
-    inactive += sum(p[top:].numel() for p in weights.values())
-
   full = inventory["unique"]
   counts = item["parameters"]
+  groups = parameter_ownership(model)
+  active, geometry = active_inventory(model, groups)
+  for key, value in geometry.items():
+    require(item["architecture"], key, value)
   require(counts, "unique", full)
   require(counts, "tie_word_embeddings", inventory["tie_word_embeddings"])
-  require(counts, "active_incl_embedding", full - inactive)
-  require(counts, "active_excl_embedding", full - inactive - embedding.numel())
-  groups = parameter_ownership(model)
+  for key, value in active.items():
+    require(counts, key, value)
   breakdown = counts.get("breakdown")
   if not isinstance(breakdown, dict) or not breakdown:
     raise ValueError("missing parameter breakdown")
@@ -140,8 +106,8 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
         raise ValueError(f"wrong {graph.trace.mode} {key}")
     for key, value in (
       ("full_param_count", full),
-      ("active_param_count_incl_embedding", full - inactive),
-      ("active_param_count_excl_embedding", full - inactive - embedding.numel()),
+      ("active_param_count_incl_embedding", active["active_incl_embedding"]),
+      ("active_param_count_excl_embedding", active["active_excl_embedding"]),
     ):
       if getattr(stats, key) != value:
         raise ValueError(f"wrong {graph.trace.mode} {key}")
@@ -150,7 +116,7 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
     raise ValueError("missing buffers")
   for key, value in inventory["buffers"].items():
     require(buffers, key, value)
-  if not routed:
+  if not geometry:
     for key in ("num_experts", "num_experts_per_tok", "moe_intermediate_size"):
       if item["architecture"].get(key) is not None:
         raise ValueError(f"{key} reported without an expert bank")

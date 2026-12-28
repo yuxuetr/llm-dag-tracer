@@ -8207,7 +8207,12 @@ def _locked_text_class(
 
 
 def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
-  from llm_dag_tracer.causal_inventory import full_model, parameter_inventory, parameter_ownership
+  from llm_dag_tracer.causal_inventory import (
+    active_inventory,
+    full_model,
+    parameter_inventory,
+    parameter_ownership,
+  )
 
   path = f"/components/{doc['components'].index(item)}/parameters"
   counts = item.get("parameters") or {}
@@ -8236,20 +8241,35 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
   for key, size in expected["buffers"].items():
     unit = "bytes" if key.endswith("_bytes") else "elements"
     rows.append(_row(doc, key, f"{path}/buffers/{key}", buffers.get(key), size, source, unit))
-  path += "/breakdown"
+  base = path + "/breakdown"
   groups = counts.get("breakdown") or {}
   try:
     owners = parameter_ownership(model)
   except ValueError as error:
-    row = _row(doc, "breakdown", path, groups, None, source, "parameters")
+    row = _row(doc, "breakdown", base, groups, None, source, "parameters")
     row.update(status="unsupported", reason="unresolved_parameter_ownership", detail=str(error))
     return [*rows, row]
   for key, total in owners.items():
-    rows.append(_row(doc, key, f"{path}/{key}", groups.get(key), total, source, "parameters"))
+    rows.append(_row(doc, key, f"{base}/{key}", groups.get(key), total, source, "parameters"))
   for key in sorted(groups.keys() - owners.keys()):
-    row = _row(doc, key, f"{path}/{key}", groups[key], None, source, "parameters")
+    row = _row(doc, key, f"{base}/{key}", groups[key], None, source, "parameters")
     row.update(status="mismatch", reason="unknown_parameter_category")
     rows.append(row)
+  try:
+    active, geometry = active_inventory(model, owners)
+  except (AttributeError, KeyError, TypeError, ValueError) as error:
+    for key in ("active_incl_embedding", "active_excl_embedding"):
+      row = _row(doc, key, f"{path}/{key}", counts.get(key), None, source, "parameters")
+      row.update(status="unsupported", reason="unresolved_expert_layout", detail=str(error))
+      rows.append(row)
+    return rows
+  for key, value in active.items():
+    rows.append(_row(doc, key, f"{path}/{key}", counts.get(key), value, source, "parameters"))
+  arch = item.get("architecture") or {}
+  for key, value in geometry.items():
+    unit = "experts" if key.startswith("num_") else "channels"
+    pointer = f"{path.rpartition('/')[0]}/architecture/{key}"
+    rows.append(_row(doc, key, pointer, arch.get(key), value, source, unit))
   return rows
 
 

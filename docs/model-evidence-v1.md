@@ -946,6 +946,13 @@ category. A transfer between two categories produces two field failures.
 Overlapping or unassigned parameters leave the breakdown unsupported,
 even when the reported sum equals the full parameter count.
 
+For each packed expert bank, compare the router, top-k and projection
+dimensions with the full model. Only unused routed slices are subtracted
+from the unique count. Shared branches, routers and dense layers remain
+active. Subtract the embedding category once for `active_excl_embedding`.
+These are per-token parameter counts. They do not measure distinct experts
+visited by a batch or the physical storage used by an inference backend.
+
 To require a particular text head, add a `task` object to the source lock.
 For example, the BGE-M3 dense embedding control uses
 `{"name":"embedding","resolved_class":"XLMRobertaModel","pooling":"cls_token"}`.

@@ -190,3 +190,76 @@ def test_position_tables_have_separate_ownership_from_head(name):
   )
   assert groups["output_head"] == 0
   assert groups["other"] == (0 if name == "gpt2-xl" else 2 * 512 * 1024)
+
+
+@pytest.mark.parametrize("top", [1, 2, 4])
+def test_archived_active_counts_follow_per_token_bank_geometry(top):
+  cfg = {
+    "model_type": "qwen3_moe",
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "hidden_size": 32,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "num_experts": 4,
+    "num_experts_per_tok": top,
+    "moe_intermediate_size": 16,
+    "intermediate_size": 64,
+    "tie_word_embeddings": True,
+    "vocab_size": 128,
+  }
+  expert = 3 * 32 * 16
+  groups = {
+    "embedding": 128 * 32,
+    "output_head": 0,
+    "norm": 32 + 2 * (2 * 8 + 2 * 32),
+    "attention_or_ssm": 2 * 32 * 96,
+    "dense_ffn": 0,
+    "router": 2 * 4 * 32,
+    "moe_shared": 0,
+    "moe_routed": 2 * 4 * expert,
+    "other": 0,
+  }
+  full = sum(groups.values())
+  active = full - 2 * (4 - top) * expert
+  counts = {
+    "unique": full,
+    "breakdown": groups,
+    "tie_word_embeddings": True,
+    "aliases": [["lm_head.weight", "model.embed_tokens.weight"]],
+    "buffers": {
+      "persistent_elements": 0,
+      "persistent_bytes": 0,
+      "non_persistent_elements": 8,
+      "non_persistent_bytes": 32,
+    },
+    "active_incl_embedding": active,
+    "active_excl_embedding": active - groups["embedding"],
+  }
+  item = {
+    "id": "text",
+    "model_type": cfg["model_type"],
+    "architectures": cfg["architectures"],
+    "resolved_class": cfg["architectures"][0],
+    "architecture": dict(cfg, num_shared_experts=0, shared_intermediate_size=0),
+    "parameters": counts,
+    "traces": [dict(text_prefill("logits", [3, 8, 128]), cache_len=0)],
+  }
+  doc = {
+    "identity": {"config_origin": "declared"},
+    "components": [item],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "framework_model"}]}},
+  }
+  clean = replay(cfg, doc)
+  assert clean["passed"], clean["failures"]
+  keys = ("active_excl_embedding", "active_incl_embedding")
+  for key in keys:
+    counts[key] += 1
+  assert replay(cfg, doc)["failures"] == ["field:" + k for k in keys]
+  for key in keys:
+    counts[key] -= 1
+  for key in keys:
+    value = counts.pop(key)
+    assert replay(cfg, doc)["failures"] == ["field:" + key]
+    counts[key] = value
+  assert replay(cfg, doc) == clean

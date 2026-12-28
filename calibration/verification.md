@@ -19845,3 +19845,15 @@ Pyright passed. As a separate compatibility check, 17 causal examples
 from the T686 conformance set passed strict replay with local fixture
 locks. This count includes nested text and does not imply standalone
 inventory coverage for every example.
+
+### T690 results
+
+Both builds retained all 69 originals and rejected all 18 paired
+active-count edits on both fields. Three new Qwen3 MoE controls failed
+before implementation and passed for top-k one, two and four with
+four experts, two layers and batch size three. The independent formula
+uses 3 × 32 × 16 parameters per expert. Removing either active count
+failed strict replay. All 61 selected tests and the 17 compatibility
+examples passed per build. Ruff and Pyright passed. Expert geometry
+is checked before totals in the capture cohort so adding an unknown
+bank parameter still identifies the unsupported layout.

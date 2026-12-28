@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **11/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **12/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3850,9 +3850,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P447 — Measure gaps in operator accounting
 
-**Progress** — **0/1 engine tasks complete** (T698). **P1**
+**Progress** — **1/1 engine tasks complete** (T698). **P1**
 
-- [ ] **T698** *(TODO)* T697. Rank uncounted operators by measured contribution on pinned generative traces. Add independent formulas and CPU counter checks for the highest-impact supported cases. Compare folded expansion with full-depth prefill and decode. Report MACs, other arithmetic and unresolved work separately. Keep incomplete totals partial.
+- [x] **T698** *(DONE)* T697. Rank uncounted operators by measured contribution on pinned generative traces. Add independent formulas and CPU counter checks for the highest-impact supported cases. Compare folded expansion with full-depth prefill and decode. Report MACs, other arithmetic and unresolved work separately. Keep incomplete totals partial. — Both 179-path censuses retained their MACs. The lock gained 49,152 verified output FLOPs. Source SDPA and all conditional work stayed unchanged. [T698](calibration/verification.md#t698-results).
 
 ## P448 — Locate mT5 numerical divergence
 

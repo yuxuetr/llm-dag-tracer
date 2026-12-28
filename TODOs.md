@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P363](#p363--verify-multimodal-numerics) — **0/1 tasks complete** (T614).
+[P363](#p363--verify-multimodal-numerics) — **1/1 tasks complete** (T614).
 See the [design and acceptance checks](calibration/verification.md#p363-multimodal-numerical-verification).
 
 [P358–P362](#p358--verify-grouped-attention-numerics) — **5/5 tasks complete** (T609–T613).
@@ -3270,9 +3270,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P363 — Verify multimodal numerics
 
-**Progress** — **0/1 engine tasks complete** (T614). **P1**
+**Progress** — **1/1 engine tasks complete** (T614). **P1**
 
-- [ ] **T614** *(TODO)* T613. Check Qwen2.5-VL projected image and video rows, three-axis positions, cache values and logits against FP64 calculations.
+- [x] **T614** *(DONE)* T613. Check Qwen2.5-VL projected image and video rows, three-axis positions, cache values and logits against FP64 calculations. — Both builds passed 87 tests. One long-video timing conflict remains on 5.26.0. [T614](calibration/verification.md#t614-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **0/4 tasks complete** (T655–T658).
+[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **1/4 tasks complete** (T655–T658).
 See the [design and acceptance checks](calibration/verification.md#p404p407-whisper-cross-attention-verification).
 
 [P396–P403](#p396--verify-mla-query-layout) — **8/8 tasks complete** (T647–T654).
@@ -3547,6 +3547,30 @@ Do not add serving frameworks to the core or execute remote model code.
 
 - [x] **T654** *(DONE)* T653. Run both environments, full regression gates, pinned public batches and synthetic matrices. Keep native and candidate results separate. — Each build passed 3,006 Python and 93 Rust tests. Strict 69/75. Native 135/141 and 137/141, copies 141/141. [T654](calibration/verification.md#t654-results).
 
+## P404 — Verify Whisper cross-attention prefill
+
+**Progress** — **1/1 engine tasks complete** (T655). **P0**
+
+- [x] **T655** *(DONE)* T654. Check Whisper decoder Q scaling, encoder K/V, head layouts, SDPA and the live output projection. Test equal and unequal axes, absent evidence and restoration. — Each build passed 95 tests, including equal-axis, unequal-axis and singleton controls. [T655](calibration/verification.md#t655-results).
+
+## P405 — Check Whisper cross-attention cache reads
+
+**Progress** — **0/1 engine tasks complete** (T656). **P0**
+
+- [ ] **T656** *(TODO)* T655. Follow each decode K/V input through the fixed cross cache. Reject interchanged roles, layers, self caches and inconsistent boundaries.
+
+## P406 — Compare Whisper exports with independent outputs
+
+**Progress** — **0/1 engine tasks complete** (T657). **P1**
+
+- [ ] **T657** *(TODO)* T656. Check small CPU prefill and two decode calls against independent full-prefix calculations. Compare live graph edits and exact restoration.
+
+## P407 — Replay speech and adjacent attention checks
+
+**Progress** — **0/1 engine tasks complete** (T658). **P1**
+
+- [ ] **T658** *(TODO)* T657. Replay the pinned Whisper configuration and mutation controls, then run offline regression, lint and type checks on both native builds.
+
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 
 > Plain reference notes for website enhancements backed by `llm-dag-tracer` output (no `[ ]` checkboxes so repository TODO counts track `llm-dag-tracer` deliverables only).
@@ -3567,27 +3591,3 @@ Do not add serving frameworks to the core or execute remote model code.
 - **Single-file `.safetensors` without `config.json` / `model_index.json`** (ComfyUI / Civitai checkpoints): inspectable only via raw header stats; no heuristic graph guessing.
 - **Standalone custom TTS/audio scripts lacking unified `config.json`** (e.g. CosyVoice, F5-TTS, Fish-Speech, IndexTTS): re-evaluate if upstream merges into `transformers` or `diffusers`.
 - **JAX/Flax-only embodied repos** (native OpenPI JAX, Octo): incompatible with PyTorch `torch.export`; re-evaluate when standard PyTorch `lerobot` or `transformers` ports ship.
-
-## P404 — Verify Whisper cross-attention prefill
-
-**Progress** — **0/1 engine tasks complete** (T655). **P0**
-
-- [ ] **T655** *(TODO)* T654. Check Whisper decoder Q scaling, encoder K/V, head layouts, SDPA and the live output projection. Test equal and unequal axes, absent evidence and restoration.
-
-## P405 — Check Whisper cross-attention cache reads
-
-**Progress** — **0/1 engine tasks complete** (T656). **P0**
-
-- [ ] **T656** *(TODO)* T655. Follow each decode K/V input through the fixed cross cache. Reject interchanged roles, layers, self caches and inconsistent boundaries.
-
-## P406 — Compare Whisper exports with independent outputs
-
-**Progress** — **0/1 engine tasks complete** (T657). **P1**
-
-- [ ] **T657** *(TODO)* T656. Check small CPU prefill and two decode calls against independent full-prefix calculations. Compare live graph edits and exact restoration.
-
-## P407 — Replay speech and adjacent attention checks
-
-**Progress** — **0/1 engine tasks complete** (T658). **P1**
-
-- [ ] **T658** *(TODO)* T657. Replay the pinned Whisper configuration and mutation controls, then run offline regression, lint and type checks on both native builds.

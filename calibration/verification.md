@@ -18915,3 +18915,37 @@ Clippy with warnings denied and the standalone wasm32 check passed.
 Both builds reproduced the 32 reference reports and conformance
 summary. Python and Rust readers agreed on both captured groups of
 15 and 54 decode reports and passed the legacy and invalid controls.
+
+## P404–P407 Whisper cross-attention verification
+
+At `ff62b29`, `check_paths` accepts projection ancestry alone for
+Whisper cross-attention. On the two T654 builds a two-layer decoder
+with width 32, four decoder heads, two rows and four positions on
+both sides still reports a match after changing any first-layer
+transpose from (1, 2) to (1, 1), zeroing the query multiplier or
+zeroing the SDPA scale. The six edits preserve all tensor shapes.
+Single-token decode has no projected K/V nodes and reports unsupported.
+
+Use the official Whisper implementation and the current graph edges.
+Keep the existing `cross_attention` result and serialization. Only
+the traced decoder layers and supplied input extents are in scope.
+BART has different scaling and a separate mask input. Leave its
+status unchanged until that path has its own controls.
+
+1. T655 checks the decoder query after the local norm, the separate
+   encoder projections, their token/head axes, the two scale factors
+   and the output projection on the live residual path. Test both
+   singleton and non-singleton axes, folded and unfolded graphs,
+   incomplete evidence and a clean round trip.
+2. T656 reuses the query and output checks at decode. Match fixed
+   keys and values by role, layer, shape and dtype at the physical
+   and declared inputs. Test collisions with the self cache at equal
+   lengths. The graph cannot establish who produced the cached values.
+3. T657 checks this handoff separately with a synthetic two-row CPU
+   model, FP64 full-prefix references, two incremental calls and
+   single edits of the live export. Restore and repeat. These tests
+   are separate from the 141-profile matrix and use no pretrained weights.
+4. T658 replays the locally pinned Large v3 config in both modes,
+   checking restored and altered graphs. Run both native Python suites
+   with optional generation, compare warnings and verify Ruff and
+   Pyright. No protocol or consumer changes are planned.

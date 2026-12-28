@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **13/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **14/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3862,9 +3862,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P449 — Establish precision-specific numerical checks
 
-**Progress** — **0/1 engine tasks complete** (T700). **P1**
+**Progress** — **1/1 engine tasks complete** (T700). **P1**
 
-- [ ] **T700** *(TODO)* T699. Compare supported FP32, BF16 and FP16 prefill and cached steps with the same FP64 full-prefix reference. Record actual compute dtype, device, absolute and relative errors for logits and state. Validate thresholds on separate seeds and injected faults. List unsupported combinations and implicit promotions.
+- [x] **T700** *(DONE)* T699. Compare supported FP32, BF16 and FP16 prefill and cached steps with the same FP64 full-prefix reference. Record actual compute dtype, device, absolute and relative errors for logits and state. Validate thresholds on separate seeds and injected faults. List unsupported combinations and implicit promotions. — All 36 held-out CPU chains passed per build. Both logits and cache checks detected all 108 affected steps. Global tolerances are unchanged. [T700](calibration/verification.md#t700-results).
 
 ## P450 — Recheck native framework conflicts
 

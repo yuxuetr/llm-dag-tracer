@@ -2,9 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **7/8 tasks complete** (T659–T666).
+[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
 See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
-
 
 [P404–P407](#p404--verify-whisper-cross-attention-prefill) — **4/4 tasks complete** (T655–T658).
 See the [design and acceptance checks](calibration/verification.md#p404p407-whisper-cross-attention-verification).
@@ -3619,10 +3618,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P415 — Replay generative model verification
 
-**Progress** — **0/1 engine tasks complete** (T666). **P1**
+**Progress** — **1/1 engine tasks complete** (T666). **P1**
 
-- [ ] **T666** *(TODO)* T665. Run the pinned public cohorts, numerical matrices, mutation controls and offline regression on locked and source builds. Keep native results separate from patched copies.
-
+- [x] **T666** *(DONE)* T665. Run the pinned public cohorts, numerical matrices, mutation controls and offline regression on locked and source builds. Keep native results separate from patched copies. — Both builds passed 3,042 Python and 93 Rust tests and 69/75 public releases. Native numerics passed 139/145 and 141/145. Both isolated copies passed 145/145. [T666](calibration/verification.md#t666-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

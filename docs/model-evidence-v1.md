@@ -1181,6 +1181,31 @@ observed `trace_dtypes` by mode. An empty declaration map means neither
 scope supplied a dtype key. These details belong to the verification
 result and leave GraphIR and Model Evidence unchanged.
 
+### Paired causal graph replay
+
+For one captured standalone causal text component, retain both original
+GraphIR files. At capture time, put their SHA-256 digests in the independent
+source lock under `graph_sha256.prefill` and `graph_sha256.decode`, alongside
+`model_id`, `revision` and `raw_sha256`. Hash the exact bytes before storage.
+Keep the lock separate from the inputs being checked. This optional replay
+does not change either public schema.
+
+```sh
+python -m llm_dag_tracer.verify evidence.json config.json --component text \
+  --tracer "$binary" --strict --lock source.lock.json \
+  --prefill-graph graph_ir_prefill.json --decode-graph graph_ir_decode.json
+```
+
+Batch entries take `prefill_graph` and `decode_graph` paths relative to
+the manifest. The CLI validates each graph through the native exporter
+on stdin. Python callers pass the same validated bytes to
+`verify_sources(..., graphs={"prefill": prompt_bytes, "decode": step_bytes})`.
+Providing either pins or graphs requires both complete pairs. Pairing
+checks the captured revision, configuration, task class, ordered layer map,
+execution settings and recorded framework versions. Invalid pairings
+are input errors. The result includes the checked `graph_sha256` pair.
+With no pins and no graph files, only the usual source checks run.
+
 ### Strict and exploratory replay
 
 Run in the Python environment with the native CLI built with the cli feature.

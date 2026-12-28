@@ -19,6 +19,7 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConf
 from llm_dag_tracer import arithmetic, deepseek_fp8, indexed_attention
 from llm_dag_tracer.schema import (
   NON_ROTARY_TEXT_FAMILIES,
+  SCHEMA_VERSION,
   GraphIR,
   TensorSpec,
   _mapping_token_prefix,
@@ -8430,6 +8431,44 @@ _TRACE_REQUIREMENTS = {
 }
 
 
+def _bind_archive_graphs(doc: dict, lock: dict, graphs: dict[str, bytes] | None) -> list[GraphIR]:
+  pins = lock.get("graph_sha256")
+  modes = {"prefill", "decode"}
+  if not isinstance(pins, dict) or pins.keys() != modes or not graphs or graphs.keys() != modes:
+    raise ValueError("expected pinned prefill and decode graphs")
+  profiles = {t["mode"]: t for t in doc["components"][0]["traces"]}
+  versions = doc.get("provenance", {})
+  pair = []
+  for mode, data in graphs.items():
+    if hashlib.sha256(data).hexdigest() != pins[mode]:
+      raise ValueError(f"wrong {mode} graph digest")
+    graph = GraphIR.model_validate(read_json_unique(data), strict=True)
+    trace = graph.trace
+    if trace.mode != mode or mode not in profiles:
+      raise ValueError(f"wrong {mode} graph mode")
+    sources = graph.model.config_sources
+    if (
+      sources.get("config_sha256") != "declared"
+      or sources.get("raw_config_sha256") != lock["raw_sha256"]
+    ):
+      raise ValueError(f"wrong {mode} graph source")
+    if (
+      "schema_version" not in graph.model_fields_set
+      or graph.schema_version != SCHEMA_VERSION
+      or versions.get("graph_ir_version") != graph.schema_version
+    ):
+      raise ValueError("wrong graph_ir_version")
+    for key in ("tracer_version", "torch_version", "transformers_version"):
+      if not versions.get(key) or versions[key] != getattr(trace, key):
+        raise ValueError(f"wrong {mode} graph {key}")
+    for key in ("mode", "granularity", "export_strategy", "batch_size", "seq_len", "cache_len"):
+      if key not in trace.model_fields_set or profiles[mode].get(key) != getattr(trace, key):
+        raise ValueError(f"wrong {mode} graph {key}")
+    pair.append(graph)
+  bind_layer_rows(doc, pair)
+  return pair
+
+
 def verify_sources(
   raw: bytes,
   doc: dict,
@@ -8437,9 +8476,16 @@ def verify_sources(
   lock: dict | None = None,
   header: bytes | Path | None = None,
   task: str | None = None,
+  *,
+  graphs: dict[str, bytes] | None = None,
 ) -> dict:
-  """Reconcile an already validated document with a config and optional header-only archive."""
+  """Reconcile validated evidence and optional validated graph bytes against original sources."""
   cfg, identity = bind_source(raw, doc, lock)
+  pair = []
+  if graphs is not None or (lock and "graph_sha256" in lock):
+    if component != "text" or len(doc["components"]) != 1 or identity != "captured" or not lock:
+      raise ValueError("graph replay requires one captured text component and a source lock")
+    pair = _bind_archive_graphs(doc, lock, graphs)
   pin = None
   if lock is not None and "task" in lock:
     pin = lock["task"]
@@ -8505,6 +8551,8 @@ def verify_sources(
   if component in ("text", "decoder"):
     if component == "text" and lock is not None:
       selected = _locked_text_class(cfg, scope, prefix, doc, item, task)
+      if pair and (prefix or not selected or selected.get("mapping") != "AutoModelForCausalLM"):
+        raise ValueError("graph replay requires a declared standalone causal task")
       if selected:
         rows.append(selected)
         if not prefix and selected.get("mapping") == "AutoModelForCausalLM":
@@ -8656,6 +8704,7 @@ def verify_sources(
   return {
     "component": component,
     "task": selected_task,
+    **({"graph_sha256": dict(lock["graph_sha256"])} if pair and lock else {}),
     "multimodal": inventory,
     "identity": identity,
     "pinned": lock is not None,
@@ -8795,6 +8844,18 @@ def _verify_files(args: argparse.Namespace) -> dict:
   lock = read_json_unique(args.lock.read_bytes()) if args.lock else None
   if args.lock and not isinstance(lock, dict):
     raise TypeError("invalid source lock")
+  graphs = {}
+  for mode, path in (("prefill", args.prefill_graph), ("decode", args.decode_graph)):
+    if path:
+      graphs[mode] = path.read_bytes()
+      # Use the pinned bytes throughout. Do not reopen a mutable path for validation.
+      subprocess.run(
+        [args.tracer, "evidence", "export", "-"],
+        input=graphs[mode],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        check=True,
+      )
   result = verify_sources(
     args.config.read_bytes(),
     doc,
@@ -8802,6 +8863,7 @@ def _verify_files(args: argparse.Namespace) -> dict:
     lock,
     args.header,
     args.task,
+    graphs=graphs or None,
   )
   report = evaluate(
     result,
@@ -8820,7 +8882,7 @@ def _batch(args: argparse.Namespace) -> dict:
   if not isinstance(entries, list) or not entries:
     raise ValueError("batch requires a nonempty array")
   items = []
-  paths = {"report", "config", "lock", "header"}
+  paths = {"report", "config", "lock", "header", "prefill_graph", "decode_graph"}
   for index, entry in enumerate(entries):
     item: dict[str, Any] = {"index": index}
     items.append(item)
@@ -8868,6 +8930,8 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("--component")
   parser.add_argument("--task", choices=_TASKS)
   parser.add_argument("--lock", type=Path)
+  parser.add_argument("--prefill-graph", type=Path)
+  parser.add_argument("--decode-graph", type=Path)
   parser.add_argument(
     "--header", type=Path, help="Archived JSON header or pinned Safetensors index"
   )
@@ -8885,7 +8949,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.batch:
       if any(
         x is not None
-        for x in (args.report, args.config, args.component, args.lock, args.header, args.task)
+        for x in (
+          args.report,
+          args.config,
+          args.component,
+          args.lock,
+          args.header,
+          args.task,
+          args.prefill_graph,
+          args.decode_graph,
+        )
       ):
         parser.error("put per-input options in the batch manifest")
       report = _batch(args)

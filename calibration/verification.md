@@ -20474,3 +20474,40 @@ T702 command localized all five swaps (R1, V3, V3.2, SmolLM3 and
 LFM2 MoE) and all eight single transfers. All 69 originals and
 restorations passed, along with previous rejection controls and
 Ruff and Pyright checks on changed files.
+
+## P455–P458 paired GraphIR replay
+
+At 8eef088 all 69 captures per T702 environment have two saved
+GraphIR files in the [T698](#t698-results) graph root under the
+SHA-256 of the report bytes. The document alone cannot establish the
+original dtype or arithmetic. Add an opt-in pair of graph digests to
+the external source lock. The verifier must read exactly those bytes,
+validate one prefill and one decode from the same pinned causal model,
+bind layer rows and execution conditions, then check tensor ports,
+coverage and measured totals in that order. No wire format changes.
+Use independent pins established at capture time in production. A test
+digest computed from an existing fixture only tests replay consistency.
+
+### P455 acceptance
+
+Use the native exporter on the exact graph bytes before CLI replay.
+Require captured model and immutable revision, normalized and raw
+config digests, graph schema, tracer and framework versions, task,
+execution conditions and layer mapping. Reject wrong, missing or
+duplicated modes, replacement bytes, stale sources and mismatched
+provenance. Without graph pins or input files retain T705 semantics.
+Test individual and batch CLI requests and all T702 graph pairs.
+
+### T706 results
+
+Both T703 installations initially rejected the new Python keyword.
+All eight paired tests now pass. For each T702 report use the T698
+graph directory named by its raw SHA-256. Use 0.json for prefill
+and 1.json for decode. Add the per-file digests as in [paired replay](../docs/model-evidence-v1.md#paired-causal-graph-replay).
+Run the strict batch CLI with captured identity and both modes
+required. All 69 entries passed per build after native validation
+of the 138 graphs. A duplicated prompt and an omitted decode file
+were invalid. The last single request returned the same result as
+its batch entry. Ruff and Pyright on changed files passed. These
+fixture locks establish replay consistency only. They were generated
+after capture.

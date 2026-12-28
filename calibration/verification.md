@@ -20794,3 +20794,47 @@ the second cached logit. The native locked video conflict remains.
 Each build passed 261 cases across multimodal and attention numerics,
 Qwen2-Audio and joint Omni controls. Ruff passed and Pyright reported
 no errors in the changed modules.
+
+## P464 rank opaque work by logical tensor bytes
+
+At 8515e5b the [T581 replay](#t581-results) still has 75 opaque
+sites per installation. All belong to three overloads. T582 already
+counts selected pairs, queries and indexed writes. No graph observes
+a selection or search algorithm. Rank by logical argument and result
+volume with the observed dtypes. Also count candidate scores and
+boundary entries once per operand occurrence. For in-place writes
+include indices and the supplied values once, then the indexed result
+volume, excluding the aliased destination and untouched cache capacity.
+Leave physical traffic, comparison counts and kernel FLOPs unknown.
+
+Cross-check raw shape products on the T698 report set against CPU
+element sizes, expanded repeats and the existing batched controls.
+Reject unsupported widths, self-dependencies, missing edges and
+fabricated costs. Check every previous census field for stability.
+
+### T715 results
+
+Use the original 32 T698 inputs paired with the T698 graphs plus the
+15 and 54 byte-matching public reports. A trial mixing the newer T702
+T5-small report with the original graph root failed native re-export
+as intended. Both installations reproduced 101 exports covering 108
+prefills and 71 decodes. Removing only the new fields reproduced each
+previous census exactly, including the locked BLOOM and source SDPA
+difference. All 75 sites retain null kernel FLOPs.
+
+| Operator | Sites | Expanded argument bytes | Expanded result bytes | Additional input count |
+| --- | ---: | ---: | ---: | --- |
+| searchsorted | 5 | 10,319,888 | 5,153,728 | 1,554 boundaries |
+| topk | 68 | 6,962,316 | 1,118,328 | 1,740,579 candidate scores |
+| index_put_ | 2 | 16,592 | 15,616 | 61 pairs of int64 indices |
+
+Independently enumerating raw graph ports gave the same sums. Each
+search consumes int64 arguments and returns int32 indices. Each topk
+pair includes an FP32 score and int64 index. Indexed BF16 writes
+cover 7,808 elements. These sizes cannot establish elapsed time,
+unique memory traffic or how many experts executed.
+
+Five tests initially failed on each build. Both passed the 70 cases
+in test_operator_work.py and the binary_mask_compaction selection
+of test_generative_cohort.py, including unknown dtypes, self-edges,
+broadcast and per-sample writes. Ruff and targeted Pyright passed.

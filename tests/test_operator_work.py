@@ -738,9 +738,26 @@ def test_opaque_work_distinguishes_items_from_output_volume():
     return {row["op"]: row["expanded_work"] for row in report["operators"]}
 
   expected = {
-    "aten.topk.default": {"selected_pairs": 12, "flops": None},
-    "aten.searchsorted.Tensor": {"queries": 18, "flops": None},
-    "aten.index_put_.default": {"indexed_elements": 48, "flops": None},
+    "aten.topk.default": {
+      "candidates": 30,
+      "selected_pairs": 12,
+      "flops": None,
+      "argument_bytes": 3 * args[0].nbytes,
+      "result_bytes": 3 * ids.numel() * (args[0].element_size() + ids.element_size()),
+    },
+    "aten.searchsorted.Tensor": {
+      "boundaries": 24,
+      "queries": 18,
+      "flops": None,
+      "argument_bytes": 3 * (args[1].nbytes + args[2].nbytes),
+      "result_bytes": 3 * positions.nbytes,
+    },
+    "aten.index_put_.default": {
+      "indexed_elements": 48,
+      "flops": None,
+      "argument_bytes": 3 * sum(t.nbytes for t in args[4:7]),
+      "result_bytes": 3 * int(written.count_nonzero()) * written.element_size(),
+    },
     "aten.baddbmm.default": {
       "recorded_matrix_flops": 720,
       "output_additions": 72,
@@ -777,6 +794,26 @@ def test_opaque_work_distinguishes_items_from_output_volume():
     product.attrs = {"alpha": bad}
     with pytest.raises(ValueError, match=product.id):
       measure()
+
+
+@pytest.mark.parametrize("change", ["dtype", "self"])
+def test_opaque_volume_needs_real_operands(change):
+  class Top(torch.nn.Module):
+    def forward(self, scores):
+      return scores.topk(3)
+
+  graph = trace_nn_module(
+    Top(), (torch.empty(2, 3, device="meta"),), model_id="top", granularity="aten"
+  )
+  node = next(n for n in graph.nodes if n.op == "aten.topk.default")
+  edge = next(e for e in graph.edges if e.dst_node == node.id)
+  source = next(n for n in graph.nodes if n.id == edge.src_node)
+  if change == "dtype":
+    source.outputs[0].dtype = edge.dtype = node.inputs[0].dtype = node.outputs[0].dtype = "future"
+  else:
+    edge.src_node = node.inputs[0].source_node_id = node.id
+  with pytest.raises(ValueError, match=node.id):
+    audit([("unknown", graph)])
 
 
 def test_baddbmm_rejects_incomplete_or_conflicting_evidence():

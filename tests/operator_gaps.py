@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from llm_dag_tracer import GraphIR, verify
-from llm_dag_tracer.schema import OpNode, read_json_unique
+from llm_dag_tracer.schema import OpNode, read_json_unique, tensor_bytes
 from llm_dag_tracer.semantics import _Paths
 
 
@@ -281,10 +281,18 @@ def _kernel_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
   if (
     "attrs" not in node.model_fields_set
     or any((node.id, i) not in links.links for i in range(len(args)))
+    or any(t.source_node_id == node.id for t in args)
     or any(d <= 0 for t in args + outputs for d in t.shape)
     or (node.op != "aten.baddbmm.default" and node.flops)
   ):
     raise ValueError(error)
+
+  def volume(tensor):
+    # GraphIR has a default width for unknown types. Do not use it as evidence.
+    if tensor.dtype not in {"int64", "int32", "float16", "bfloat16", "float32", "float64"}:
+      raise ValueError(error)
+    return tensor_bytes(tensor.shape, tensor.dtype)
+
   if node.op == "aten.topk.default" and len(args) == 1 and len(outputs) == 2:
     scores = args[0]
     values, ids = outputs
@@ -303,7 +311,12 @@ def _kernel_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
       and attrs.get("arg_4", "True") in ("True", "False")
       and attrs.keys() <= {"arg_1", "arg_2", "arg_3", "arg_4"}
     ):
-      return {"selected_pairs": math.prod(ids.shape)}
+      return {
+        "candidates": math.prod(scores.shape),
+        "selected_pairs": math.prod(ids.shape),
+        "argument_bytes": volume(scores),
+        "result_bytes": volume(values) + volume(ids),
+      }
   if len(outputs) != 1:
     raise ValueError(error)
   out = outputs[0]
@@ -317,7 +330,12 @@ def _kernel_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
       and out.shape == queries.shape
       and out.dtype == "int32"
     ):
-      return {"queries": math.prod(queries.shape)}
+      return {
+        "boundaries": math.prod(boundaries.shape),
+        "queries": math.prod(queries.shape),
+        "argument_bytes": volume(boundaries) + volume(queries),
+        "result_bytes": volume(out),
+      }
   if node.op == "aten.index_put_.default" and len(args) == 4:
     dest, batch, slots, values = args
     if (
@@ -330,7 +348,12 @@ def _kernel_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
       and values.shape in (dest.shape[2:], [*slots.shape, dest.shape[2]])
     ):
       # Each pair addresses a row. Repeated IDs need not touch distinct rows.
-      return {"indexed_elements": math.prod(slots.shape) * dest.shape[2]}
+      elements = math.prod(slots.shape) * dest.shape[2]
+      return {
+        "indexed_elements": elements,
+        "argument_bytes": volume(batch) + volume(slots) + volume(values),
+        "result_bytes": tensor_bytes([elements], dest.dtype),
+      }
   if node.op == "aten.baddbmm.default" and len(args) == 3:
     bias, q, k = args
     if len(q.shape) != 3 or len(k.shape) != 3:

@@ -3963,7 +3963,14 @@ def test_binary_mask_compaction_work(mode):
   if mode in ("decode", "grouped_decode"):
     write = next(r for r in census["operators"] if r["op"] == "aten.index_put_.default")
     width = 8 if mode == "decode" else 128
-    assert write["expanded_work"] == {"indexed_elements": 2 * width * repeat, "flops": None}
+    update = next(n for n in graph.nodes if n.op == write["op"])
+    values = torch.empty(update.inputs[3].shape, dtype=getattr(torch, update.inputs[3].dtype))
+    assert write["expanded_work"] == {
+      "indexed_elements": 2 * width * repeat,
+      "flops": None,
+      "argument_bytes": (2 * 2 * 8 + values.nbytes) * repeat,
+      "result_bytes": 2 * width * values.element_size() * repeat,
+    }
   assert census["conditional"]["if_binary_attention_mask"] == {
     "nodes": 1,
     "expanded_nodes": repeat,

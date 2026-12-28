@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P416–P423](#p416--bound-learned-decoder-positions) — **4/8 tasks complete** (T667–T674).
+[P416–P423](#p416--bound-learned-decoder-positions) — **5/8 tasks complete** (T667–T674).
 See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
 
 [P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
@@ -3651,9 +3651,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P420 — Compare BART exports with FP64
 
-**Progress** — **0/1 engine tasks complete** (T671). **P1**
+**Progress** — **1/1 engine tasks complete** (T671). **P1**
 
-- [ ] **T671** *(TODO)* T670. Compare synthetic BART prefill and two exported decode steps against independent double-precision logits and caches. Replay live faults.
+- [x] **T671** *(DONE)* T670. Compare synthetic BART prefill and two exported decode steps against independent double-precision logits and caches. Replay live faults. — Each build passed 31 FP64 comparisons and rejected all six live edits. [T671](calibration/verification.md#t671-results).
 
 ## P421 — Verify T5 component boundaries
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **6/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **7/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3714,9 +3714,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P430 — Verify T5 cross attention and state
 
-**Progress** — **0/1 engine tasks complete** (T681). **P1**
+**Progress** — **1/1 engine tasks complete** (T681). **P1**
 
-- [ ] **T681** *(TODO)* T680. Check memory projection, fixed cross cache, growing self cache and returned decoder states.
+- [x] **T681** *(DONE)* T680. Check memory projection, fixed cross cache, growing self cache and returned decoder states. — Both builds passed 60 tests and 24 path checks on twelve archived decoder graphs. [T681](calibration/verification.md#t681-results).
 
 ## P431 — Verify T5 relative position bias
 

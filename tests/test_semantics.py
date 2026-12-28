@@ -1942,6 +1942,44 @@ def test_mla_yarn_amplitude(family):
     reject_mla_attr(model, ir, scaled, "arg_1", "1.0")
 
 
+def test_mla_decode_position_boundary(mla_axes):
+  from llm_dag_tracer import verify
+
+  ir, _ = mla_graph(mla_axes, "decode")
+  path = "mla_latent_rope"
+  original = ir.model_dump_json()
+  i = next(i for i, t in enumerate(ir.inputs) if t.name == "position_ids")
+  pos = ir.inputs.pop(i)
+  assert check_paths(ir)[path] == "unsupported"
+  with pytest.raises(ValueError):
+    verify.attention_geometry(mla_axes, ir)
+  ir.inputs.insert(i, pos)
+  for change in ({"shape": [1, 1]}, {"dtype": "float32"}, {"role": "constant"}):
+    ir.inputs[i] = pos.model_copy(update=change)
+    assert check_paths(ir)[path] == "mismatch"
+    with pytest.raises(ValueError):
+      verify.attention_geometry(mla_axes, ir)
+  ir.inputs[i] = pos
+  ir.inputs.append(pos.model_copy())
+  assert check_paths(ir)[path] == "mismatch"
+  ir.inputs.pop()
+  params = ir.model.rope_scaling
+  for gain in (False, 0.0, -1.0, float("nan"), float("inf"), 1.125):
+    ir.model.rope_scaling = {
+      "rope_type": "yarn",
+      "original_max_position_embeddings": 512,
+      "factor": 4.0,
+      "attention_factor": gain,
+    }
+    assert check_paths(ir)[path] == "mismatch"
+  ir.model.rope_scaling = {"rope_type": "unknown"}
+  assert check_paths(ir)[path] == "unsupported"
+  ir.model.rope_scaling = params
+  assert ir.model_dump_json() == original
+  assert check_paths(ir)[path] == "match"
+  assert verify.attention_geometry(mla_axes, ir) == "mla"
+
+
 def check_mla_grid(model, ir, product):
   path = "mla_latent_rope"
   cast, freq = parent(ir, product), parent(ir, product, 1)

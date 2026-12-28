@@ -19436,3 +19436,19 @@ umt5-small archive lacks model_type and still fails direct loading.
 Six more controls passed using the explicit UMT5Config effective
 dictionary on each build. These do not establish raw archive support.
 Internal T5 attention path diagnostics remain unsupported.
+
+### T673 results
+
+Both T666 builds passed 117 cases in the semantics and attention
+numerics suites with `-k 'mla or rotary or rope or dense_decoder'`.
+All four new cases previously matched a missing position_ids input
+in check_paths even though attention_geometry rejected it. Missing
+input now yields unsupported. Duplicate ports, wrong role, row count
+or dtype yield mismatch. Invalid and changed YaRN gains already failed
+and an unknown grid remains unsupported.
+
+Repeat T666 on V2 Lite, V2, V3, R1 and V3.2. On each decode independently
+remove the public port, change [2,1] to [1,1] or change int64 to float32
+without editing the internal placeholder. Both diagnostics rejected
+these 15 edits and the earlier 51 projection, slice and scale edits
+on each build. All ten restored graphs passed.

@@ -3058,6 +3058,10 @@ class _Paths:
       rotated, plain = self.mla_expansion(local, attn, expansion, key, values)
       latent = self.source(expansion)
       if graph.trace.mode == "decode":
+        # A live internal placeholder alone cannot establish the caller's position input.
+        if not any(t.name == "position_ids" for t in graph.inputs):
+          return None
+        self.state_slot(graph, "input", "position_ids", [graph.trace.batch_size, 1], "int64")
         index = prefix.split(".")[-3]
         compressed, rope = split.outputs
         latent = self.retained_update(graph, latent, f"kv_latent_{index}", 1, compressed.shape[-1])

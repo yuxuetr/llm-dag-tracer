@@ -19999,3 +19999,27 @@ via public_config and LongT5Config.from_dict. Use batch two and both
 folding settings. All 12 traces per build matched with the independent
 config, including encoder lengths 7, 127, 128 and 129 and decoder
 prefill and decode with length 7 and history 3. Ruff and Pyright passed.
+
+### T696 results
+
+Both T692 builds failed the eight new nonempty global graph cases
+before implementation. With global size three and radius three, lengths
+5, 6, 8 and 9 now match in folded BF16 and full FP32. Length two keeps
+the attention and bias diagnostics unsupported because no complete
+global block contributes. Tests reject a dropped group, duplicate K/V,
+misrouted one-hot indices, wrong maximum port, mask, block end, reduction,
+normalization, repetition and bucket edits. Removing the live side bias
+edge returned unsupported. Both 12-case T695 pinned replays still passed.
+
+Run test_longt5_transient_global_cpu in test_attention_numerics with
+seed 696. The official FP32 layer and per-query FP64 calculation use
+two heads, width four, eight signed buckets and lengths eight and five
+in a right-padded batch. Across 13 valid queries the maximum absolute
+errors were 1.653e-7 or less for all 14 probability slots and 9.482e-8
+or less for outputs on both builds. Adding 100 to all padding vectors
+changed no valid output. GraphIR checks the lifted sentinel's type,
+owner and use. Its value is not serialized.
+
+Both builds passed all 626 tests in test_semantics and
+test_attention_numerics. Ruff passed across src and tests. Pyright
+passed for the changed Python files. No pretrained weights were used.

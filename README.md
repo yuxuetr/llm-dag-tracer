@@ -1162,6 +1162,16 @@ to `check_paths(graph, t5_config=cfg)`. This checks padding, block size
 (`local_radius + 1`), ordered K/V windows, query and key validity,
 the distance limit, the shared bias and the slice back to real tokens.
 Without the reference configuration the local check stays `unsupported`.
+
+For LongT5 transient-global attention the same call also follows fixed
+block assignments, padding, the final partial group, one-hot aggregation,
+RMS normalization, shared K/V projections and the joint local and global
+softmax. With no complete global block the attention and bias checks
+return `unsupported`. GraphIR records the lifted padding sentinel's type
+and origin. Its value is absent from the graph. A separate
+[CPU comparison](calibration/verification.md#t696-results) checks real
+padding behavior on a small synthetic layer.
+
 The decoder checks require the same self K/V update to feed both the
 attention product and the returned state. `cross_attention` checks
 encoder memory projections during prefill and fixed K/V reads in decode.

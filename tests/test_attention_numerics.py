@@ -1114,3 +1114,70 @@ def check_cached_export(cfg, base):
             history[slot] = results["present_" + slot]
           torch.testing.assert_close(history[slot], value, atol=2e-5, rtol=2e-5)
   return model
+
+
+@torch.no_grad()
+def test_longt5_transient_global_cpu():
+  """Independent FP64 per-query calculation with partial and padded groups."""
+  import math
+
+  from transformers import LongT5Config
+  from transformers.models.longt5.modeling_longt5 import LongT5TransientGlobalAttention
+
+  cfg = LongT5Config(
+    d_model=16,
+    d_kv=4,
+    num_heads=2,
+    local_radius=3,
+    global_block_size=3,
+    relative_attention_num_buckets=8,
+    relative_attention_max_distance=8,
+  )
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(696)
+    layer = LongT5TransientGlobalAttention(cfg, has_relative_attention_bias=True).eval()
+    x = torch.randn(2, 8, 16)
+    layer.global_input_layer_norm.weight.uniform_(0.5, 1.5)
+  mask = torch.arange(8)[None, :] < torch.tensor([[8], [5]])
+  output, _, probs = layer(x, mask=mask.long(), output_attentions=True)
+  assert probs.shape == (2, 2, 2, 4, 14)
+  changed = x.clone()
+  changed[~mask] += 100
+  replay = layer(changed, mask=mask.long())[0]
+  torch.testing.assert_close(replay[mask], output[mask], atol=0, rtol=0)
+
+  def project(tensor, proj):
+    return (tensor @ proj.weight.double().T).view(-1, 2, 4)
+
+  def bucket(offset):
+    # Eight bidirectional bins. Distances 0 and 1 are exact, then logarithmic.
+    d = abs(offset)
+    magnitude = d if d < 2 else min(3, 2 + int(2 * math.log(d / 2, 4)))
+    return magnitude + (4 if offset > 0 else 0)
+
+  for b, length in enumerate((8, 5)):
+    tokens = x[b, :length].double()
+    groups = length // 3
+    sums = torch.stack(
+      [tokens[3 * j : 3 * j + 3 if j + 1 < groups else length].sum(0) for j in range(groups)]
+    )
+    norm = sums * (sums.square().mean(-1, keepdim=True) + cfg.layer_norm_epsilon).rsqrt()
+    side = norm * layer.global_input_layer_norm.weight.double()
+    for i in range(length):
+      local = list(range(max(0, i - 3), min(length, i + 4)))
+      group = min(i // 3, groups - 1)
+      kv = torch.cat((tokens[local], side))
+      q = project(tokens[i], layer.q)
+      scores = (q * project(kv, layer.k)).sum(-1)
+      local_bias = layer.relative_attention_bias.weight[[bucket(j - i) for j in local]]
+      global_bias = layer.global_relative_attention_bias.weight[
+        [bucket(j - group) for j in range(groups)]
+      ]
+      weights = (scores + torch.cat((local_bias, global_bias)).double()).softmax(0)
+      context = (weights[..., None] * project(kv, layer.v)).sum(0)
+      expected = context.flatten() @ layer.o.weight.double().T
+      slots = [j - (i // 4 - 1) * 4 for j in local] + list(range(12, 12 + groups))
+      full = torch.zeros(2, 14, dtype=torch.float64)
+      full[:, slots] = weights.T
+      torch.testing.assert_close(probs[b, i // 4, :, i % 4].double(), full, atol=2e-6, rtol=2e-5)
+      torch.testing.assert_close(output[b, i].double(), expected, atol=2e-6, rtol=2e-5)

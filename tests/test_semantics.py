@@ -3767,6 +3767,101 @@ def test_translation_cross_attention(family, mode, history, folded):
   assert ir.model_dump_json() == original and check_paths(ir)[path] == "match"
 
 
+@pytest.mark.parametrize("length", [2, 5, 6, 8, 9])
+@pytest.mark.parametrize("folded", [True, False])
+def test_longt5_transient_global(length, folded):
+  ir, cfg = longt5_encoder(length, folded, "transient-global")
+  original = ir.model_dump_json()
+  path = "encoder_self_attention"
+
+  def status():
+    return check_paths(ir, t5_config=cfg)[path]
+
+  assert check_paths(ir)[path] == "unsupported"
+  if length < cfg.global_block_size:
+    # The side bias never reaches a live key in this case.
+    assert status() == "unsupported"
+    return
+  paths = check_paths(ir, t5_config=cfg)
+  assert paths[path] == paths["relative_position_bias"] == paths["t5_block"] == "match"
+  assert_renumbering_preserves_paths(ir, t5_config=cfg)
+  cfg.global_block_size = 4
+  assert status() == "mismatch"
+  cfg.global_block_size = 3
+  joint = [
+    n
+    for n in ir.nodes
+    if n.op == "aten.cat.default" and len(n.inputs) == 2 and n.attrs["arg_1"] == "2"
+  ]
+  assert len(joint) == ir.layer_folding.traced_num_layers * 2
+  for k, v in zip(joint[::2], joint[1::2], strict=True):
+    old = parent(ir, v, 1)
+    rewire(ir, v, 1, parent(ir, k, 1))
+    assert status() == "mismatch"
+    rewire(ir, v, 1, old)
+    k.attrs["arg_1"] = "1"
+    assert status() == "mismatch"
+    k.attrs["arg_1"] = "2"
+  (side_mask,) = [n for n in ir.nodes if n.op == "aten.eq.Tensor"]
+  valid = parent(ir, parent(ir, side_mask, 1))
+  rank_test = parent(ir, parent(ir, valid))
+  repeat = parent(ir, parent(ir, rank_test, 1))
+  maximum = parent(ir, repeat)
+  # torch.max returns values and indices with identical shapes and dtypes.
+  assert maximum.op == "aten.max.dim"
+  rewire(ir, repeat, 0, maximum, 1)
+  assert status() == "mismatch"
+  rewire(ir, repeat, 0, maximum)
+  for reduction in [
+    n for n in ir.nodes if n.op == "aten.einsum.default" and "ng" in n.attrs["arg_0"]
+  ]:
+    slots = parent(ir, parent(ir, reduction, 1))
+    slots.attrs["arg_3"] = "-2"
+    assert status() == "mismatch"
+    slots.attrs["arg_3"] = "-1"
+    encoded = parent(ir, slots)
+    old = parent(ir, encoded)
+    rewire(ir, encoded, 0, next(n for n in ir.nodes if n.label == "attention_mask"))
+    assert status() == "mismatch"
+    rewire(ir, encoded, 0, old)
+  side_mask.op = "aten.ne.Tensor"
+  assert status() == "mismatch"
+  side_mask.op = "aten.eq.Tensor"
+  joint_bias = next(n for n in ir.nodes if n.op == "aten.cat.default" and n.attrs["arg_1"] == "-1")
+  joint_bias.attrs["arg_1"] = "-2"
+  assert status() == "mismatch"
+  joint_bias.attrs["arg_1"] = "-1"
+  for node in ir.nodes:
+    if (
+      node.op
+      in {
+        "aten.one_hot.default",
+        "aten.remainder.Scalar",
+        "aten.repeat.default",
+        "aten.full_like.default",
+      }
+      or node.namespace.endswith("/global_input_layer_norm")
+      and node.op == "aten.add.Tensor"
+    ):
+      field = "arg_1"
+    elif node.op == "aten.einsum.default" and "ng" in node.attrs["arg_0"]:
+      field = "arg_0"
+    else:
+      continue
+    if node.op == "aten.repeat.default" and len(node.outputs[0].shape) == 2:
+      # The independent bucket branch also computes an unused segment mask.
+      continue
+    saved = node.attrs[field]
+    node.attrs[field] = "0"
+    assert status() == "mismatch", (node.op, node.namespace)
+    node.attrs[field] = saved
+  idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == joint_bias.id and e.dst_port == 1)
+  edge = ir.edges.pop(idx)
+  assert status() == "unsupported"
+  ir.edges.insert(idx, edge)
+  assert ir.model_dump_json() == original and status() == "match"
+
+
 def test_official_visual_merger_reaches_text_positions():
   import torch
   from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel

@@ -33,6 +33,10 @@ DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
 }
 PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3", "bamba", "nemotron", "qwen3_next"})
 FP32_EXPERT_ROUTERS = frozenset({"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"})
+LONGT5_ENCODER_ATTENTION = {
+  "local": "LocalSelfAttention",
+  "transient-global": "TransientGlobalSelfAttention",
+}
 TRANSLATION_BASES = {
   "bart": "BartModel",
   "marian": "MarianModel",
@@ -1184,25 +1188,22 @@ class _Paths:
       == {"arg_0": str(3 * block), "dtype": dtype, "device": device, "pin_memory": "False"}
     )
 
-  def t5_buckets(
-    self, table: OpNode, count: int, distance: int, decoder: bool, block: int = 0
-  ) -> bool:
-    """Recover key minus absolute query, then the exact and logarithmic regimes."""
+  def t5_bucket_delta(
+    self, table: OpNode, count: int, distance: int, decoder: bool, shape: list[int]
+  ) -> OpNode:
+    """Recover the distance shared by the direction, exact and logarithmic bins."""
     unary = self.unary
-    tokens = block or self.trace.seq_len
-    past = self.trace.cache_len if self.trace.mode == "decode" else 0
-    frames = 3 * block if block else past + tokens
     if (
       len(table.inputs) != 2
       or table.inputs[0].shape != [count, self.model.num_attention_heads]
-      or table.inputs[1].shape != [tokens, frames]
+      or table.inputs[1].shape != shape
       or table.inputs[1].dtype != "int64"
     ):
-      return False
+      raise ValueError(table.id)
     bins = count if decoder else count // 2
     exact = bins // 2
     if not exact or distance <= exact:
-      return False
+      raise ValueError(table.id)
     indices = self.source(table, 1)
     if decoder:
       select = unary(indices, "add.Tensor", 0)
@@ -1212,10 +1213,10 @@ class _Paths:
       high = unary(unary(direction, "add.Tensor", 0), "mul.Tensor", bins)
       sign = unary(unary(high, "to.dtype", "int64"), "gt.Scalar", 0)
     if select.op != "aten.where.self" or select.attrs or len(select.inputs) != 3:
-      return False
+      raise ValueError(table.id)
     small, size, large = (self.source(select, j) for j in range(3))
     if unary(small, "lt.Scalar", exact) is not size:
-      return False
+      raise ValueError(table.id)
     increment, cap = self.binary(large, "min.other")
     if (
       cap.op != "aten.full_like.default"
@@ -1223,14 +1224,14 @@ class _Paths:
       or self.source(cap) is not increment
       or cap.attrs != {"arg_1": str(bins - 1), "pin_memory": "False"}
     ):
-      return False
+      raise ValueError(table.id)
     fraction = unary(unary(increment, "add.Tensor", exact), "to.dtype", "int64")
     log = unary(
       unary(fraction, "mul.Tensor", bins - exact), "div.Tensor", math.log(distance / exact)
     )
     cast = unary(unary(log, "log.default"), "div.Tensor", exact)
     if unary(cast, "to.dtype", "float32") is not size:
-      return False
+      raise ValueError(table.id)
     if decoder:
       delta, zero = self.binary(unary(size, "neg.default"), "min.other")
       if (
@@ -1239,11 +1240,22 @@ class _Paths:
         or len(zero.inputs) != 1
         or self.source(zero) is not delta
       ):
-        return False
+        raise ValueError(table.id)
     else:
       delta = unary(size, "abs.default")
       if delta is not sign:
-        return False
+        raise ValueError(table.id)
+    return delta
+
+  def t5_buckets(
+    self, table: OpNode, count: int, distance: int, decoder: bool, block: int = 0
+  ) -> bool:
+    """Recover key minus absolute query, then the exact and logarithmic regimes."""
+    unary = self.unary
+    tokens = block or self.trace.seq_len
+    past = self.trace.cache_len if self.trace.mode == "decode" else 0
+    frames = 3 * block if block else past + tokens
+    delta = self.t5_bucket_delta(table, count, distance, decoder, [tokens, frames])
     if block:
       return self.longt5_grid(delta, block, "int64")
     key, query = self.binary(delta, "sub.Tensor")
@@ -1271,13 +1283,13 @@ class _Paths:
     block = 0
     attention = "SelfAttention"
     if not decoder and self.family == "longt5":
-      if getattr(cfg, "encoder_attention_type", None) != "local":
+      attention = LONGT5_ENCODER_ATTENTION.get(getattr(cfg, "encoder_attention_type", ""))
+      if not attention:
         return None
       radius = getattr(cfg, "local_radius", None)
       if type(radius) is not int or radius < 0:
         return False
       block = radius + 1
-      attention = "LocalSelfAttention"
     count = getattr(cfg, "relative_attention_num_buckets", None)
     distance = getattr(cfg, "relative_attention_max_distance", None)
     depth = getattr(cfg, "num_decoder_layers" if decoder else "num_layers", None)
@@ -1324,6 +1336,32 @@ class _Paths:
     except (IndexError, ValueError, OverflowError):
       return False
 
+  def t5_norm_input(self, site: str, full: list[int], eps: float) -> tuple[OpNode, OpNode]:
+    dtype, width = self.model.dtype, full[-1]
+    mixed = dtype != "float32"
+    unary = self.unary
+    norm = self.by_weight[site + ".weight"]
+    if (
+      norm.op != "aten.mul.Tensor"
+      or norm.attrs
+      or len(norm.inputs) != 2
+      or norm.inputs[0].shape != [width]
+      or norm.inputs[0].role != "weight"
+      or norm.inputs[0].dtype != dtype
+      or norm.inputs[1].shape != full
+      or norm.namespace.replace("/", ".") != site
+      or norm.id not in self.logits_path
+    ):
+      raise ValueError(site)
+    product = self.source(norm, 1)
+    if mixed:
+      product = unary(product, "to.dtype", dtype)
+    cast = self.rms_product(product, full, eps, norm.namespace, mixed=mixed)
+    previous = unary(cast, "to.dtype", "float32")
+    if cast.inputs[0].shape != full or cast.inputs[0].dtype != dtype:
+      raise ValueError(site)
+    return previous, previous if mixed else cast
+
   def t5_block(self, cfg) -> bool | None:
     """Follow the output through every residual, FFN and pre-normalized branch."""
     decoder = self.model.component == "decoder"
@@ -1335,31 +1373,7 @@ class _Paths:
       return None
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     full = [batch, tokens, width]
-    mixed = dtype != "float32"
     unary = self.unary
-
-    def norm_input(site):
-      norm = self.by_weight[site + ".weight"]
-      if (
-        norm.op != "aten.mul.Tensor"
-        or norm.attrs
-        or len(norm.inputs) != 2
-        or norm.inputs[0].shape != [width]
-        or norm.inputs[0].role != "weight"
-        or norm.inputs[0].dtype != dtype
-        or norm.inputs[1].shape != full
-        or norm.namespace.replace("/", ".") != site
-        or norm.id not in self.logits_path
-      ):
-        raise ValueError(site)
-      product = self.source(norm, 1)
-      if mixed:
-        product = unary(product, "to.dtype", dtype)
-      cast = self.rms_product(product, full, cfg.layer_norm_epsilon, norm.namespace, mixed=mixed)
-      previous = unary(cast, "to.dtype", "float32")
-      if cast.inputs[0].shape != full or cast.inputs[0].dtype != dtype:
-        raise ValueError(site)
-      return previous, previous if mixed else cast
 
     def drop(node):
       return unary(node, "dropout.default", cfg.dropout_rate, False)
@@ -1417,16 +1431,14 @@ class _Paths:
           tail = unary(tail, "mul.Tensor", width**-0.5)
       if drop(tail) is not self.by_weight[stack + ".final_layer_norm.weight"]:
         return False
-      cursor, _ = norm_input(stack + ".final_layer_norm")
+      cursor, _ = self.t5_norm_input(stack + ".final_layer_norm", full, cfg.layer_norm_epsilon)
       sites = ["SelfAttention", "EncDecAttention", "ffn"] if decoder else ["SelfAttention", "ffn"]
       if not decoder and self.family == "longt5":
-        if cfg.encoder_attention_type != "local":
-          return None
-        sites[0] = "LocalSelfAttention"
+        sites[0] = LONGT5_ENCODER_ATTENTION[cfg.encoder_attention_type]
       for i in reversed(range(self.depth)):
         for j in reversed(range(len(sites))):
           layer = f"{stack}.block.{i}.layer.{j}."
-          previous, skip = norm_input(layer + "layer_norm")
+          previous, skip = self.t5_norm_input(layer + "layer_norm", full, cfg.layer_norm_epsilon)
           left, right = self.binary(cursor, "add.Tensor")
           if left is not skip or cursor.namespace.replace("/", ".") != layer[:-1]:
             return False
@@ -1558,6 +1570,172 @@ class _Paths:
       if self.longt5_blocks(blocks, block, [], neighbors=axis == -2) is not mask_input:
         raise ValueError(side.id)
 
+  def longt5_global_ids(self, ids: OpNode, mask: OpNode, size: int) -> OpNode:
+    """Check the fixed block index, padding sentinel and orphan-token clamp."""
+    one, pair = self.unary, self.binary
+
+    def select(node, comparison):
+      if node.op != "aten.where.self" or node.attrs or len(node.inputs) != 3:
+        raise ValueError(node.id)
+      left, right = pair(self.source(node), comparison)
+      if self.source(node, 1) is not left or self.source(node, 2) is not right:
+        raise ValueError(node.id)
+      return left, right
+
+    assignment = one(ids, "to.dtype", "int32")
+    raw, last = select(assignment, "lt.Tensor")
+    total = one(one(last, "sub.Tensor", 1), "to.dtype", "int64")
+    ends = one(one(total, "unsqueeze.default", -1), "sum.dim_IntList", [-1])
+    grid, active = pair(ends, "logical_and.default")
+    if one(active, "ge.Scalar", 0) is not raw:
+      raise ValueError(ends.id)
+    device = grid.attrs.get("device")
+    if (
+      device not in ("cpu", "meta")
+      or grid.op != "aten.to.dtype_layout"
+      or len(grid.inputs) != 1
+      or grid.attrs != {"dtype": "bool", "layout": "torch.strided", "device": device}
+    ):
+      raise ValueError(grid.id)
+    pos = one(one(self.source(grid), "eq.Scalar", size - 1), "remainder.Scalar", size)
+    if (
+      pos.op != "aten.arange.default"
+      or pos.inputs
+      or pos.attrs != {"arg_0": str(self.trace.seq_len), "device": "cpu", "pin_memory": "False"}
+    ):
+      raise ValueError(pos.id)
+    product, offset = pair(raw, "add.Tensor")
+    bounded, valid = pair(product, "mul.Tensor")
+    if valid is not mask or one(offset, "sub.Tensor", 1) is not mask:
+      raise ValueError(raw.id)
+    index, lower = select(bounded, "gt.Tensor")
+    if (
+      lower.op != "aten.full.default"
+      or lower.inputs
+      or lower.attrs
+      != {"arg_0": "[]", "arg_1": "-1", "dtype": "int64", "device": device, "pin_memory": "False"}
+    ):
+      raise ValueError(lower.id)
+    floor = one(one(index, "to.dtype", "int64"), "floor.default")
+    flags, steps = pair(one(floor, "sub.Tensor", 1.0), "add.Tensor")
+    chosen = one(one(flags, "to.dtype", "int64"), "where.Scalar", 1.0, -1000.0)
+    cumulative, step = pair(steps, "sub.Tensor")
+    seed = one(step, "div.Tensor", size)
+    if (
+      one(chosen, "ne.Scalar", 0.0) is not mask
+      or one(cumulative, "cumsum.default", 1) is not step
+      or seed.op != "aten.ones_like.default"
+      or len(seed.inputs) != 1
+      or seed.attrs != {"device": device, "pin_memory": "False"}
+      or self.source(seed) is not mask
+    ):
+      raise ValueError(steps.id)
+    return assignment
+
+  def longt5_aggregate(self, site, norm, mask, groups, cfg):
+    """Trace the shared K/V input back through RMSNorm and one-hot reduction."""
+    shape = [self.trace.batch_size, groups, cfg.d_model]
+    name = site + "global_input_layer_norm"
+    aggregate, _ = self.t5_norm_input(name, shape, cfg.layer_norm_epsilon)
+    if (
+      aggregate.op != "aten.einsum.default"
+      or aggregate.attrs != {"arg_0": "'...nd,...ng->...gd'"}
+      or len(aggregate.inputs) != 2
+      or self.source(aggregate) is not norm
+    ):
+      raise ValueError(name)
+    one = self.unary
+    weights = one(self.source(aggregate, 1), "to.dtype", self.model.dtype)
+    encoded = one(weights, "slice.Tensor", 2, 0, -1)
+    selected = one(one(encoded, "one_hot.default", groups + 1), "to.dtype", "int64")
+    if selected.op != "aten.where.self" or selected.attrs or len(selected.inputs) != 3:
+      raise ValueError(selected.id)
+    ids = self.source(selected, 1)
+    sentinel = self.source(selected, 2)
+    # GraphIR exposes the lifted scalar's role and layout, not its numeric payload.
+    if (
+      one(self.source(selected), "ge.Scalar", 0) is not ids
+      or sentinel.op != "aten.detach_.default"
+      or sentinel.attrs
+      or len(sentinel.inputs) != 1
+      or sentinel.inputs[0].role != "constant"
+      or sentinel.inputs[0].shape != []
+      or sentinel.inputs[0].dtype != "int32"
+    ):
+      raise ValueError(selected.id)
+    constant = self.weights[sentinel.inputs[0].weight_id or ""]
+    if (
+      not constant.fqn.startswith(site + "lifted_tensor_")
+      or self.by_weight[constant.fqn] is not sentinel
+    ):
+      raise ValueError(sentinel.id)
+    assignment = self.longt5_global_ids(ids, mask, cfg.global_block_size)
+    return self.by_weight[name + ".weight"], assignment
+
+  def longt5_side_bias(self, node, site, mask, assignment, groups, cfg):
+    """Trace the live segment mask and the independent side bucket calculation."""
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    block, heads = cfg.local_radius + 1, cfg.num_heads
+    count = (tokens + block - 1) // block
+    one, pair = self.unary, self.binary
+    device, dtype = node.attrs.get("device"), self.model.dtype
+    if (
+      node.op != "aten.to.dtype_layout"
+      or len(node.inputs) != 1
+      or device not in ("cpu", "meta")
+      or node.attrs != {"dtype": dtype, "device": device, "layout": "torch.strided"}
+    ):
+      raise ValueError(node.id)
+    blocked = one(one(self.source(node), "to.dtype", dtype), "transpose.int", 1, 2)
+    side = one(blocked, "reshape.default", [batch, heads, count, block, groups])
+    if count * block != tokens:
+      side = one(
+        side, "pad.default", [0, 0, 0, count * block - tokens, 0, 0, 0, 0], "'constant'", 0.0
+      )
+    penalty, relative = pair(side, "add.Tensor")
+    table = one(relative, "permute.default", [0, 3, 1, 2])
+    if table is not self.tables[site + "global_relative_attention_bias.weight"]:
+      raise ValueError(table.id)
+    delta = self.t5_bucket_delta(
+      table,
+      cfg.relative_attention_num_buckets,
+      cfg.relative_attention_max_distance,
+      False,
+      [batch, tokens, groups],
+    )
+    positions, ids = pair(one(delta, "to.dtype", "int64"), "sub.Tensor")
+    if (
+      positions.op != "aten.arange.default"
+      or positions.inputs
+      or positions.attrs != {"arg_0": str(groups), "device": device, "pin_memory": "False"}
+    ):
+      raise ValueError(positions.id)
+    self.longt5_global_ids(one(ids, "unsqueeze.default", 2), mask, cfg.global_block_size)
+
+    active = one(one(penalty, "where.Scalar", 0.0, -1e10), "gt.Scalar", 0)
+    query, keys = pair(one(active, "unsqueeze.default", 1), "eq.Tensor")
+    if one(query, "unsqueeze.default", 2) is not mask:
+      raise ValueError(query.id)
+    segments = one(one(keys, "unsqueeze.default", 1), "to.dtype", "int32")
+    ranks, limits = pair(one(segments, "where.Scalar", 1, 0), "le.Tensor")
+    tiled = one(limits, "transpose.int", 0, 1)
+    maximum = one(tiled, "repeat.default", [groups, 1])
+    if tiled.inputs[0].source_output_index != 0 or one(maximum, "max.dim", -1) is not assignment:
+      raise ValueError(tiled.id)
+    if (
+      ranks.op != "aten.to.dtype_layout"
+      or len(ranks.inputs) != 1
+      or ranks.attrs != {"dtype": "float32", "device": device, "layout": "torch.strided"}
+    ):
+      raise ValueError(ranks.id)
+    seed = one(one(self.source(ranks), "sub.Tensor", 1), "cumsum.default", -1)
+    if (
+      seed.op != "aten.ones.default"
+      or seed.inputs
+      or seed.attrs != {"arg_0": str([batch, groups]), "device": "cpu", "pin_memory": "False"}
+    ):
+      raise ValueError(seed.id)
+
   def longt5_attention(self, cfg) -> bool | None:
     """Check actual LongT5 encoder windows against an independent configuration."""
     if self.trace.mode != "prefill" or self.model.dtype not in ("float32", "bfloat16"):
@@ -1588,13 +1766,54 @@ class _Paths:
         raise ValueError(node.id)
       return self.source(node), self.source(node, 1)
 
+    def split(node, axis):
+      if (
+        node.op != "aten.cat.default" or node.attrs != {"arg_1": str(axis)} or len(node.inputs) != 2
+      ):
+        raise ValueError(node.id)
+      return self.source(node), self.source(node, 1)
+
+    def projection(view, role, source, length):
+      require(view, [batch, length, heads, width])
+      linear = unary(view, "view.default", [batch, -1, heads, width])
+      require(linear, [batch, length, inner])
+      # K and V each run twice on different sources with the same weight.
+      owner = linear.namespace.replace("/", ".")
+      if linear.op == "nn.Linear":
+        owner += "." + linear.label
+      if (
+        linear.op not in ("aten.linear.default", "nn.Linear")
+        or len(linear.inputs) != 2
+        or owner != site + role
+        or self.source(linear) is not source
+      ):
+        raise ValueError(linear.id)
+      weight = linear.inputs[1]
+      if (
+        weight.role != "weight"
+        or weight.shape != [inner, hidden]
+        or weight.dtype != dtype
+        or self.weights[weight.weight_id or ""].fqn != site + role + ".weight"
+        or self._condition_linear(site + role, bias=False).inputs[1] != weight
+      ):
+        raise ValueError(linear.id)
+
     try:
       if cfg.d_model != hidden or cfg.d_kv != width or cfg.num_heads != heads:
         return False
+      attention = LONGT5_ENCODER_ATTENTION[cfg.encoder_attention_type]
+      groups = 0
+      if cfg.encoder_attention_type == "transient-global":
+        if type(cfg.global_block_size) is not int or cfg.global_block_size <= 0:
+          return False
+        groups = tokens // cfg.global_block_size
+        if not groups:
+          return None
+      mask = self.state_slot(self.graph, "input", "attention_mask", [batch, tokens], "int64")
       shared = None
       for i in range(self.depth):
         layer = f"encoder.block.{i}.layer.0."
-        site = layer + "LocalSelfAttention."
+        site = layer + attention + "."
         norm = self.by_weight[layer + "layer_norm.weight"]
         out = self._condition_linear(site + "o", bias=False)
         if out.id not in self.logits_path or out.inputs[1].shape != [hidden, inner]:
@@ -1620,25 +1839,30 @@ class _Paths:
         scores, bias = self.binary(total, "add_.Tensor")
         query, key = einsum(scores, "...qhd,...khd->...hqk")
         for node in (scores, total, typed, drop, weights):
-          require(node, [batch, count, heads, block, 3 * block])
+          require(node, [batch, count, heads, block, 3 * block + groups])
+        local = bias
+        if groups:
+          global_norm, assignment = self.longt5_aggregate(site, norm, mask, groups, cfg)
+          key, side_key = split(key, 2)
+          value, side_value = split(value, 2)
+          for role, branch in (("k", side_key), ("v", side_value)):
+            require(branch, [batch, count, groups, heads, width])
+            tiled = unary(branch, "repeat.default", [1, count, 1, 1, 1])
+            projection(unary(tiled, "unsqueeze.default", 1), role, global_norm, groups)
+          if i == 0:
+            cast, side = split(bias, -1)
+            local = unary(cast, "to.dtype", dtype)
+            self.longt5_side_bias(side, site, mask, assignment, groups, cfg)
         if i == 0:
           shared = bias
-          self.longt5_local_bias(bias, self.tables[site + "relative_attention_bias.weight"], block)
+          self.longt5_local_bias(local, self.tables[site + "relative_attention_bias.weight"], block)
         elif bias is not shared:
           return False
         for role, operand in (("q", query), ("k", key), ("v", value)):
           length = block if role == "q" else 3 * block
           require(operand, [batch, count, length, heads, width])
           view = self.longt5_blocks(operand, block, [heads, width], neighbors=role != "q")
-          require(view, [batch, tokens, heads, width])
-          projection = unary(view, "view.default", [batch, -1, heads, width])
-          require(projection, [batch, tokens, inner])
-          if (
-            projection is not self._condition_linear(site + role, bias=False)
-            or projection.inputs[1].shape != [inner, hidden]
-            or self.source(projection) is not norm
-          ):
-            return False
+          projection(view, role, norm, tokens)
       return True
     except (KeyError, AttributeError):
       return None

@@ -18739,3 +18739,14 @@ needed to distinguish these cases.
 Use the T646 environments. No new protocol, runtime adapter, model
 weights, remote execution or downstream changes. Revisit unsupported
 layouts when a native export with that layout can be reproduced.
+
+### T647 results
+
+The eight new query cases failed on the transpose edit before the fix.
+Both native builds then passed 44 tests with
+`python tests/check_warnings.py -q tests/test_semantics.py tests/test_generative_cohort.py -k 'mla or deepseek'`.
+The second of two layers exercises both projection forms. Four query
+tokens coincide with four heads in prefill. Decode has one token.
+An incorrect view, split dimension or previous-layer projection also
+failed. Removing the edge to the transpose gave `unsupported`.
+Ruff and Pyright passed on the changed files.

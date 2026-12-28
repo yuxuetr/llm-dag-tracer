@@ -2493,23 +2493,49 @@ class _Paths:
     except (KeyError, IndexError, ValueError):
       return None
 
-  def mla_rotation(self, attn: OpNode, split: OpNode, key: OpNode, plain: int) -> bool:
+  def mla_heads(
+    self, split: OpNode, projection: OpNode, length: int, sizes: list[int], dtype: str
+  ) -> OpNode:
+    """Recover the head-major tensor, even when token and head extents coincide."""
+    batch, heads = self.trace.batch_size, self.model.num_attention_heads
+    width = sum(sizes)
+    swap = self.unary(split, "split_with_sizes.default", sizes, -1)
+    view = self.unary(swap, "transpose.int", 1, 2)
+    if (
+      not heads
+      or min(sizes) <= 0
+      or self.unary(view, "view.default", [batch, length, -1, width]) is not projection
+      or projection.op not in ("nn.Linear", "aten.linear.default")
+      or [t.shape for t in view.outputs] != [[batch, length, heads, width]]
+      or [t.shape for t in swap.outputs] != [[batch, heads, length, width]]
+      or [t.shape for t in split.outputs] != [[batch, heads, length, d] for d in sizes]
+      or any(t.dtype != dtype for n in (projection, view, swap, split) for t in n.outputs)
+    ):
+      raise ValueError(split.id)
+    return swap
+
+  def mla_rotation(self, prefix: str, attn: OpNode, split: OpNode, key: OpNode, plain: int) -> bool:
     """Follow the trailing Q and K coordinates on the unexpanded, current token."""
     query = self.source(attn)
-    qsplit, q = self.parents(query)
+    qsplit, q = self.source(query), self.source(query, 1)
     batch, length = self.trace.batch_size, self.trace.seq_len
     width = (self.model.head_dim or 0) - plain
+    projection = self.unique(
+      self.by_weight[prefix + role]
+      for role in ("q_proj.weight", "q_b_proj.weight")
+      if prefix + role in self.by_weight
+    )
+    self.mla_heads(qsplit, projection, length, [plain, width], attn.inputs[0].dtype)
     if (
       width <= 0
       or width % 2
       or query.op != "aten.cat.default"
       or query.attrs != {"arg_1": "-1"}
+      or len(query.inputs) != 2
       or query.inputs[0].source_output_index != 0
-      or qsplit.op != "aten.split_with_sizes.default"
-      or qsplit.attrs != {"arg_1": str([plain, width]), "arg_2": "-1"}
-      or len(qsplit.outputs) != 2
+      or [t.shape for t in projection.outputs]
+      != [[batch, length, (self.model.num_attention_heads or 0) * (plain + width)]]
       or len(split.outputs) != 2
-      or qsplit.outputs[1].shape != [batch, self.model.num_attention_heads, length, width]
       or split.outputs[1].shape != [batch, length, width]
     ):
       return False
@@ -2678,9 +2704,11 @@ class _Paths:
     if norm.id not in self.ancestors(latent, {split.id}) or self.ports(latent, split) != {0}:
       return False
     try:
-      if not self.mla_rotation(attn, split, rotated, int(width)):
+      if not self.mla_rotation(prefix, attn, split, rotated, int(width)):
         return False
-    except (KeyError, ValueError):
+    except KeyError:
+      return None
+    except ValueError:
       return False
     return self.attention_output(prefix, attn)
 

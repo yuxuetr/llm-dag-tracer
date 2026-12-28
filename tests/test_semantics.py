@@ -1820,6 +1820,80 @@ def test_mla_uses_normalized_latent_and_rotated_key(family, interleave, mode):
   assert status() == "mismatch"
 
 
+@pytest.fixture(
+  params=[("deepseek_v2", 8), ("deepseek_v3", None), ("deepseek_v3", 8), ("deepseek_v32", 8)]
+)
+def mla_axes(request):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  family, rank = request.param
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    num_hidden_layers=2,
+    first_k_dense_replace=2,
+    intermediate_size=64,
+    vocab_size=64,
+    kv_lora_rank=8,
+    q_lora_rank=rank,
+    qk_rope_head_dim=8,
+    qk_nope_head_dim=6,
+    v_head_dim=10,
+    index_head_dim=16,
+    index_n_heads=2,
+    index_topk=3,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  return model
+
+
+def mla_graph(model, mode):
+  from llm_dag_tracer import verify
+
+  graph = extract_graph(
+    model.config, seq_len=4, mode=mode, batch_size=2, cache_len=3, fold_layers=False, enrich=False
+  )
+  ir = type(graph).model_validate_json(graph.model_dump_json())
+  assert verify.attention_geometry(model, ir) == "mla"
+  attn = [n for n in ir.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  return ir, attn
+
+
+def reject_mla_attr(model, ir, node, key, value):
+  from llm_dag_tracer import verify
+
+  saved = node.attrs.copy()
+  node.attrs[key] = value
+  assert check_paths(ir)["mla_latent_rope"] == "mismatch", node.id
+  with pytest.raises(ValueError):
+    verify.attention_geometry(model, ir)
+  node.attrs = saved
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_mla_query_axes(mla_axes, mode):
+  ir, (first, second) = mla_graph(mla_axes, mode)
+  split = parent(ir, parent(ir, second))
+  swap = parent(ir, split)
+  view = parent(ir, swap)
+  if mode == "prefill":
+    assert swap.inputs[0].shape == swap.outputs[0].shape
+  reject_mla_attr(mla_axes, ir, swap, "arg_2", "1")
+  reject_mla_attr(mla_axes, ir, view, "arg_1", "[2, -1, 4, 14]")
+  reject_mla_attr(mla_axes, ir, split, "arg_2", "1")
+  previous = parent(ir, parent(ir, parent(ir, parent(ir, first))))
+  reject_rewire(ir, "mla_latent_rope", view, 0, parent(ir, previous))
+  edge = next(e for e in ir.edges if e.dst_node == swap.id)
+  ir.edges.remove(edge)
+  assert check_paths(ir)["mla_latent_rope"] == "unsupported"
+  ir.edges.append(edge)
+  assert check_paths(ir)["mla_latent_rope"] == "match"
+
+
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 def test_mla_retains_live_compressed_updates(family):
   import torch

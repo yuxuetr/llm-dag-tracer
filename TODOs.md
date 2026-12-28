@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **3/7 tasks complete** (T631–T637).
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **4/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
@@ -3411,9 +3411,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P383 — Challenge diffusion operand order
 
-**Progress** — **0/1 engine tasks complete** (T634). **P1**
+**Progress** — **1/1 engine tasks complete** (T634). **P1**
 
-- [ ] **T634** *(TODO)* T633. Probe FLUX, Wan and PixArt with shape-preserving edits. Reject confirmed false matches and retain valid and missing-evidence controls.
+- [x] **T634** *(DONE)* T633. Probe FLUX, Wan and PixArt with shape-preserving edits. Reject confirmed false matches and retain valid and missing-evidence controls. — Both builds passed 191 checks and three BF16 ATen controls. [T634](calibration/verification.md#t634-results).
 
 ## P384 — Verify multi-step generation
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P369–P371](#p369--restore-pixart-size-inputs) — **2/3 tasks complete** (T620–T622).
+[P369–P371](#p369--restore-pixart-size-inputs) — **3/3 tasks complete** (T620–T622).
 See the [design and acceptance checks](calibration/verification.md#p369p371-pixart-size-conditioning).
 
 [P367–P368](#p367--verify-pixart-conditioning) — **2/2 tasks complete** (T618–T619).
@@ -3327,9 +3327,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P371 — Check PixArt conditioning paths
 
-**Progress** — **0/1 engine tasks complete** (T622). **P1**
+**Progress** — **1/1 engine tasks complete** (T622). **P1**
 
-- [ ] **T622** *(TODO)* T621. Verify size and timestep sources through the ordered join and modulation on GraphIR. Reject mutations, classify missing evidence and rerun adjacent checks.
+- [x] **T622** *(DONE)* T621. Verify size and timestep sources through the ordered join and modulation on GraphIR. Reject mutations, classify missing evidence and rerun adjacent checks. — Both builds passed 542 regression tests and 23 overlapping focused tests. Both CLI graph variants passed. [T622](calibration/verification.md#t622-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

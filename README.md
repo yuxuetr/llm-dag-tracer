@@ -1091,6 +1091,22 @@ text too early in the longer timing profile. The report retains the
 observed positions. These synthetic checks exclude raw media processing
 and trained checkpoints.
 
+### Offline diffusion numerical checks
+
+With the optional `diffusers` dependency installed, run the
+[PixArt denoiser checks](calibration/verification.md#t619-results).
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/diffusion_numerics.py > diffusion.json
+```
+
+Three eager profiles compare intermediate features and the final
+eight-channel output to an FP64 calculation. Two more profiles run
+the project's unrolled exports on square and rectangular latents.
+The caption mask is tested only in eager mode. The command exits 1
+on conflict or unknown. The synthetic inputs cover a single denoising
+step and exclude guidance, scheduling and VAE decoding.
+
 ### Offline recurrent numerical checks
 
 Run the [synthetic CPU checks](calibration/verification.md#t608-results)

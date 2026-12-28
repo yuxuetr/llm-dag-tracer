@@ -109,3 +109,65 @@ def test_missing_denoiser_layer(monkeypatch):
   row = d.measure(8)
   assert row["status"] == "conflict"
   assert "depth" in row["reason"]
+
+
+@pytest.mark.parametrize("width", [8, 12])
+def test_exported_pixart(width):
+  from diffusion_numerics import measure
+
+  row = measure(width, exported=True)
+  assert row["status"] == "verified", row
+  assert row["sample_shape"] == [2, 8, 8, width]
+  assert set(row["max_absolute_errors"]) == {"sample"}
+  assert row["max_absolute_errors"]["sample"] < 1e-5
+
+
+def test_export_uses_live_timestep(monkeypatch):
+  import diffusion_numerics as d
+
+  replay = d.replay_program
+
+  def crossed(prepared, inputs, *args, **kwargs):
+    return replay(prepared, dict(inputs, timestep=inputs["timestep"].flip(0)), *args, **kwargs)
+
+  monkeypatch.setattr(d, "replay_program", crossed)
+  row = d.measure(12, exported=True)
+  assert row["status"] == "conflict"
+  assert row["reason"].startswith("sample:")
+
+
+@pytest.mark.parametrize("fault", ["input", "output"])
+def test_diffusion_port_names(monkeypatch, fault):
+  import diffusion_numerics as d
+
+  prepare = d.prepare_diffusers_config_dict
+
+  def renamed(*args, **kwargs):
+    prepared = prepare(*args, **kwargs)
+    port = prepared.input_names if fault == "input" else prepared.output_names
+    port[0] = "other"
+    return prepared
+
+  monkeypatch.setattr(d, "prepare_diffusers_config_dict", renamed)
+  row = d.measure(8, exported=True)
+  assert row["status"] == "conflict"
+  assert fault in row["reason"]
+
+
+def test_masked_export_is_unavailable():
+  from diffusion_numerics import measure
+
+  row = measure(12, masked=True, exported=True)
+  assert row["status"] == "unknown"
+  assert "mask" in row["reason"]
+
+
+def test_token_replay_requires_vocabulary():
+  from types import SimpleNamespace
+
+  from recurrent_numerics import replay_program
+
+  ids = torch.tensor([[1, 2]])
+  prepared = SimpleNamespace(input_names=["input_ids"], example_inputs=(ids,))
+  with pytest.raises(ValueError, match="vocabulary"):
+    replay_program(prepared, {"input_ids": ids}, "prefill")

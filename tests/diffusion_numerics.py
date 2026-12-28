@@ -1,16 +1,21 @@
 """Independent CPU checks for a seeded PixArt denoiser, without a pipeline or checkpoint."""
 
 import hashlib
+import json
 import math
+from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
 from typing import Any
 
 import torch
+import transformers
 from attention_numerics import attend
-from recurrent_numerics import NumericalConflict, compare, project, rms
+from recurrent_numerics import NumericalConflict, compare, project, replay_program, rms
 from torch import Tensor
 from torch.nn import functional as F
+
+from llm_dag_tracer.diffusers_loader import prepare_diffusers_config_dict
 
 CONFIG: dict[str, Any] = {
   "num_attention_heads": 4,
@@ -138,17 +143,54 @@ def eager(model, inputs: dict[str, Tensor]):
   return seen
 
 
+def replay(model, inputs: dict[str, Tensor]) -> Tensor:
+  if "encoder_attention_mask" in inputs:
+    raise ValueError("PixArt export has no caption mask input")
+  batch, _, height, width = inputs["hidden_states"].shape
+  prepared = prepare_diffusers_config_dict(
+    CONFIG.copy(),
+    cls_name="PixArtTransformer2DModel",
+    batch_size=batch,
+    seq_len=inputs["encoder_hidden_states"].size(1),
+    fold_layers=False,
+    dtype_override="float32",
+    height=height * 8,
+    width=width * 8,
+  )
+  if prepared.output_names != ["sample"]:
+    raise NumericalConflict("pixart.outputs: expected sample")
+  live = prepared.wrapper.get_submodule("m")
+  live.load_state_dict(deepcopy(model.state_dict()), assign=True)
+  # Diffusers keeps the nominal square position grid out of the state dict.
+  live.get_submodule("pos_embed").pos_embed = model.pos_embed.pos_embed.clone()
+  return replay_program(prepared, inputs, "pixart")
+
+
 @torch.no_grad()
-def measure(width: int, *, masked: bool = False):
+def measure(width: int, *, masked: bool = False, exported: bool = False):
   errors = {}
-  row = {"width": width, "masked": masked, "max_absolute_errors": errors}
+  row = {
+    "mode": "export" if exported else "eager",
+    "latent_shape": [2, 4, 8, width],
+    "masked": masked,
+    "max_absolute_errors": errors,
+  }
   try:
+    import diffusers
+
+    row["diffusers"] = diffusers.__version__
     model, inputs = fixture(width, masked=masked)
+    row["timesteps"] = inputs["timestep"].tolist()
+    row["caption_shape"] = list(inputs["encoder_hidden_states"].shape)
     row["config_sha256"] = hashlib.sha256(model.to_json_string().encode()).hexdigest()
     if len(model.transformer_blocks) != CONFIG["num_layers"]:
       raise NumericalConflict("unexpected denoiser depth")
     expected = reference(deepcopy(model).double(), inputs)
-    actual = eager(model, inputs)
+    if exported:
+      expected = {"sample": expected["sample"]}
+      actual = {"sample": replay(model, inputs)}
+    else:
+      actual = eager(model, inputs)
     for name, target in expected.items():
       errors[name] = compare(name, actual.get(name), target)
     row.update(status="verified", sample_shape=list(actual["sample"].shape))
@@ -157,3 +199,24 @@ def measure(width: int, *, masked: bool = False):
   except (RuntimeError, ValueError, ImportError) as exc:
     row.update(status="unknown", reason=str(exc))
   return row
+
+
+if __name__ == "__main__":
+  profiles = [
+    measure(8),
+    measure(12),
+    measure(12, masked=True),
+    measure(8, exported=True),
+    measure(12, exported=True),
+  ]
+  counts = Counter(row["status"] for row in profiles)
+  report = {
+    "scope": "synthetic_cpu_pixart_denoiser",
+    "seed": 618,
+    "torch": torch.__version__,
+    "transformers": transformers.__version__,
+    "profiles": profiles,
+    "counts": counts,
+  }
+  print(json.dumps(report, sort_keys=True, allow_nan=False, indent=2))
+  raise SystemExit(int(counts["verified"] != len(profiles)))

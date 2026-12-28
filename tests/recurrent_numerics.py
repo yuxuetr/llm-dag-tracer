@@ -346,9 +346,9 @@ def native_states(result) -> dict[str, Tensor]:
   return states
 
 
-def replay_program(prepared, inputs: dict[str, Tensor], stage: str, vocab: int):
+def replay_program(prepared, inputs: dict[str, Tensor], stage: str, vocab: int | None = None):
   if set(prepared.input_names) != set(inputs) or len(prepared.input_names) != len(inputs):
-    raise NumericalConflict(f"{stage}.inputs: cache slot mismatch")
+    raise NumericalConflict(f"{stage}.inputs: input name mismatch")
   for name, spec in zip(prepared.input_names, prepared.example_inputs, strict=True):
     if inputs[name].shape != spec.shape or inputs[name].dtype != spec.dtype:
       raise NumericalConflict(f"{stage}.{name}: input shape or dtype mismatch")
@@ -358,6 +358,8 @@ def replay_program(prepared, inputs: dict[str, Tensor], stage: str, vocab: int):
   for name in prepared.input_names:
     t = inputs[name]
     if name == "input_ids":
+      if vocab is None or vocab < 2:
+        raise ValueError(f"{stage}: token replay requires a vocabulary with at least two entries")
       examples.append((t + 1) % vocab)
     elif name == "attention_mask":
       examples.append(torch.ones_like(t))

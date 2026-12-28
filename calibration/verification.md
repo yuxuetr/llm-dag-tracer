@@ -17289,7 +17289,7 @@ python tests/multimodal_numerics.py > multimodal.json
 ```
 
 The first two profiles use the T614 inputs and weights. The third has
-two time samples per 2 × 2 patch (24 channels of packed data per row).
+two time samples per 2 × 2 RGB patch (24 values per packed row).
 Its first block uses 16, 8, 16 and 8 image rows per window. The second
 uses two groups of 24. Both blocks keep four video groups of eight
 rows separate. The FP64 reference uses the intended segmentation even
@@ -17353,8 +17353,8 @@ Both environments passed 16 tests in `tests/test_diffusion_numerics.py`
 and targeted Ruff and Pyright checks. The three eager cases ran 14
 comparisons each. Maximum sample errors were 5.530e-7 or less on
 8 × 8 latents, 4.061e-7 on 8 × 12 and 4.951e-7 on 8 × 12 with distinct
-caption masks. The reference evaluates the two spatial frequencies
-sets in width-first order, constructs the timestep basis separately,
+caption masks. The reference encodes width before height,
+constructs the timestep basis separately,
 and uses four heads of width eight. Pixel shuffle restores the final
 eight-channel tensor independently of the framework's einsum.
 
@@ -17363,3 +17363,56 @@ stage. Changes limited to ignored caption tokens in the cross-attention
 input passed. Bypassing the first cross-attention measurement returned
 unknown. Truncating both paths to the same one-layer model originally
 passed, so the measurement now requires the intended two layers.
+
+### T619 results
+
+Run from the repository root with the optional Diffusers dependencies
+and the [pinned generation fixtures](../tests/generation_components.py)
+in the offline cache. The T617 installations share Diffusers 0.43.0.
+The two runs vary Transformers only.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+python tests/check_warnings.py --with-generation -q -rs --tb=short \
+  tests/test_diffusers.py tests/generation_components.py \
+  tests/test_attention_numerics.py tests/test_recurrent_numerics.py \
+  tests/test_multimodal_numerics.py tests/test_diffusion_numerics.py
+python tests/diffusion_numerics.py > diffusion.json
+```
+
+The export checks use the unrolled `prepare_diffusers_config_dict`
+wrapper, its declared names, shapes and dtypes, the seeded parameters
+and the nonpersistent position buffer. Both programs used non-strict
+export on zeros followed by independent nonzero inputs. Each final
+sample was checked against the FP64 calculation. Maximum absolute
+errors were 5.530e-7 or less for 8 × 8 and 4.061e-7 for 8 × 12.
+Both reports passed all 44 comparisons in five profiles (exit 0)
+and repeated byte for byte within each installation. Swapping the two
+live timesteps or renaming an input or output produced conflicts.
+The export lacks a caption mask port. Requesting it returned unknown.
+Simulating a missing Diffusers installation yielded five unknowns
+and exit 1.
+
+Both installations passed 302 selected tests including 23 diffusion
+numerical tests. Each emitted the same three reviewed Oobleck warnings
+(two export assignments and one deprecated weight normalization call).
+Ruff passed across 90 files. Pyright passed on `src tests` twice.
+
+Replayed all four CPU reports after the shared replay change. Each
+profile counts once regardless of its tensor count or comparison
+method. The recurrent export profiles compare to same-dtype eager
+execution. See [T608](#t608-results) for the method split.
+
+| Synthetic profiles verified | 5.26.0 | 5.28.0.dev0 |
+| --- | ---: | ---: |
+| Recurrent | 55/57 | 55/57 |
+| Attention and routing | 38/38 | 38/38 |
+| Multimodal | 2/3 | 3/3 |
+| PixArt | 5/5 | 5/5 |
+| Total | 100/103 | 101/103 |
+
+The recurrent command exited 1 on both builds. RWKV at batch two and
+three returned [B, B, 32] on the first decode instead of [B, 1, 32].
+The lock also retained the [T617 timing conflict](#t617-results).
+All other commands exited 0. No public model verdict, CLI contract or
+GraphIR field changed.

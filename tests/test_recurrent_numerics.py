@@ -272,13 +272,46 @@ def test_export_rejects_bad_handoff(monkeypatch, change):
     check_export("mamba", torch.float32)
 
 
+@pytest.mark.parametrize("batch", [2, 3])
+def test_rwkv_batched_export_checks_full_rows(batch):
+  from recurrent_numerics import NumericalConflict, check_export
+
+  try:
+    errors = check_export("rwkv", torch.float32, batch=batch)
+  except NumericalConflict as exc:
+    assert str(exc) == f"decode.1.rows: expected ({batch}, 1, 128), got ({batch}, {batch}, 128)"
+  else:
+    assert len(errors) == 65
+    assert max(errors.values()) < 1e-5
+    assert "decode.2.rows.recurrent_2_4" in errors
+
+
+def test_rwkv_export_rejects_shared_state_error(monkeypatch):
+  from recurrent_numerics import NumericalConflict, check_export
+  from transformers.models.rwkv.modeling_rwkv import RwkvBlock
+
+  forward = RwkvBlock.forward
+
+  def drop_peak(block, hidden, **kwargs):
+    out = forward(block, hidden, **kwargs)
+    if hidden.size(1) == 1 and block.layer_id == 1:
+      out[1][4][:, :, 1] = 0
+    return out
+
+  # Both the native step and the export carry this same corrupt update.
+  monkeypatch.setattr(RwkvBlock, "forward", drop_peak)
+  with pytest.raises(NumericalConflict, match=r"decode.1.rows.recurrent_1_4"):
+    check_export("rwkv", torch.float32)
+
+
 def test_numerical_matrix_keeps_release_counts_separate():
   from recurrent_numerics import profiles
 
   cases = list(profiles())
-  assert len(cases) == len(set(cases)) == 57
+  assert len(cases) == len(set(cases)) == 59
   assert ("rwkv", 5, 2, None) in cases and ("rwkv", 5, 3, None) in cases
-  assert len([1 for *_, dtype in cases if dtype is not None]) == 24
+  assert all(("rwkv", 5, b, torch.float32) in cases for b in (2, 3))
+  assert len([1 for *_, dtype in cases if dtype is not None]) == 26
 
 
 def test_export_does_not_specialize_to_example_cache(monkeypatch):

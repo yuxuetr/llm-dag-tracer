@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import Counter
 from copy import deepcopy
+from pathlib import Path
 
 import torch
 import transformers
@@ -426,10 +427,11 @@ def replay_program(prepared, inputs: dict[str, Tensor], stage: str, vocab: int |
 
 
 @torch.no_grad()
-def check_export(family: str, dtype: torch.dtype) -> dict[str, float]:
+def check_export(family: str, dtype: torch.dtype, *, batch: int | None = None) -> dict[str, float]:
   """Run static CPU programs from the tracer's wrappers with actual cache handoffs."""
   rwkv = family == "rwkv"
-  batch = 1 if rwkv else 2
+  if batch is None:
+    batch = 1 if rwkv else 2
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(608)
     model = tiny_model(family).to(dtype)
@@ -494,10 +496,15 @@ def check_export(family: str, dtype: torch.dtype) -> dict[str, float]:
         name.removeprefix("present_"): v for name, v in results.items() if name != "logits"
       }
       if dtype == torch.float32:
-        rows = torch.cat(
-          [model(input_ids=row[None], use_cache=False).logits[:, -1:] for row in prefix]
-        )
+        # A cached native step may have the same row broadcast as its export.
+        full = [model(input_ids=row[None], use_cache=rwkv) for row in prefix]
+        rows = torch.cat([out.logits[:, -1:] for out in full])
         errors[f"{stage}.rows"] = compare(f"{stage}.rows", results["logits"], rows)
+        if rwkv:
+          states = [native_states(out) for out in full]
+          for name, actual in history.items():
+            key = f"{stage}.rows.{name}"
+            errors[key] = compare(key, actual, torch.cat([s[name] for s in states]))
   return errors
 
 
@@ -519,9 +526,12 @@ def profiles():
       yield family, 5, batch, dtype
   for batch in (2, 3):
     yield "rwkv", 5, batch, None
+    yield "rwkv", 5, batch, torch.float32
 
 
 def audit() -> dict:
+  from transformers.models.rwkv import modeling_rwkv
+
   results = []
   digests = {}
   for family, length, batch, dtype in profiles():
@@ -541,7 +551,11 @@ def audit() -> dict:
       if family == "rwkv" and dtype is None:
         row.update(check_rwkv(length, batch))
       else:
-        errors = check_export(family, dtype) if dtype is not None else check_mixer(family, length)
+        errors = (
+          check_export(family, dtype, batch=batch)
+          if dtype is not None
+          else check_mixer(family, length)
+        )
         row.update(status="verified", max_absolute_errors=errors)
     except NumericalConflict as exc:
       row.update(status="conflict", reason=str(exc))
@@ -552,6 +566,7 @@ def audit() -> dict:
     "scope": "synthetic_cpu",
     "torch": torch.__version__,
     "transformers": transformers.__version__,
+    "modeling_rwkv_sha256": hashlib.sha256(Path(modeling_rwkv.__file__).read_bytes()).hexdigest(),
     "fixture_config_sha256": digests,
     "profiles": results,
     "counts": dict(Counter(row["status"] for row in results)),

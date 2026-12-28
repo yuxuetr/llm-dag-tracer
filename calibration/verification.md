@@ -18373,3 +18373,32 @@ python tests/check_warnings.py --tb=short -q tests/test_generative_cohort.py tes
 The [RWKV candidate](rwkv-batch.patch) changes only two reads
 of the previous token. It leaves storage, accumulator updates and
 the prefill path intact. It is never applied by the tracer.
+
+### T639 results
+
+The four new tests initially failed, including a deliberately
+erased layer-1 peak that both cached paths accepted. The FP32
+reference now recomputes the complete prefix separately for each
+row. Each of two steps contributes 16 export versus native checks
+and 16 export versus full-history checks. The one prefill logit
+check brings this to 65 per successful FP32 RWKV export.
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py`
+and the [T638 commands](#t638-results) under each interpreter.
+All 78 tests passed in each native and candidate installation.
+Ruff and Pyright passed. Both native runs reported 55/59, with
+the two original eager failures and two additional observations
+of the same fault. At step one, the export and cached model agreed
+on `[B,B,128]` logits. Independent rows required `[B,1,128]`.
+The JSON uses the SHA-256 of the loaded RWKV implementation file
+because the package version is unchanged by the candidate.
+
+| Implementation | SHA-256 of modeling_rwkv.py |
+| --- | --- |
+| Original on both builds | `44842b50db658db5f285d1b6c0ed0a11a0c11ce8d8ef1b8b555e72e2642f427f` |
+| Isolated candidate | `588d473864a87282f4aa78953ddf88450eb504a956618eaca1a434690b09c6b8` |
+
+Both isolated runs passed 59/59. The largest absolute errors
+over the 65 checks were 2.981e-6 for two rows and 5.723e-6 for
+three rows, rounded up. The two FP64 mixer comparisons also
+passed. The native command still exits 1.

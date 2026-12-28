@@ -1387,3 +1387,79 @@ def test_bamba_implicit_decode_positions():
   else:
     assert report["positions"][1:] == [[[4]], [[5]]]
     assert max(row["absolute"] for row in rows.values()) < 1e-5
+
+
+@pytest.mark.parametrize("case", ["qwen3_window", "bamba"])
+def test_greedy_context_boundary(case):
+  from attention_numerics import greedy_boundary
+
+  original = greedy_boundary(case)
+  reverse = greedy_boundary(case, reverse=True)
+  assert original["tokens"] == reverse["tokens"][::-1]
+  assert original["positions"] == [[i, i + 2] for i in range(6)]
+  assert original["full_lengths"] == [3, 4, 5, 6, 7, 8]
+  assert original["window_lengths"] == ([3] * 6 if case == "qwen3_window" else [])
+  assert len(original["errors"]) == 2 * 6 * (5 if case == "qwen3_window" else 9)
+
+
+@pytest.mark.parametrize(
+  "case,field",
+  [
+    ("qwen3_window", "key_0"),
+    ("qwen3_window", "value_1"),
+    ("bamba", "conv_0"),
+    ("bamba", "recurrent_2"),
+    ("bamba", "positions"),
+    ("qwen3_window", "length"),
+    ("bamba", "batch"),
+  ],
+)
+def test_greedy_boundary_fault(monkeypatch, case, field):
+  from attention_numerics import greedy_boundary
+  from recurrent_numerics import native_states
+  from transformers import BambaModel, Qwen3Model
+  from transformers.cache_utils import DynamicLayer
+
+  if field == "positions":
+    from transformers.models.bamba.modeling_bamba import BambaRotaryEmbedding
+
+    forward = BambaRotaryEmbedding.forward
+
+    def reset(module, x, position_ids):
+      if position_ids.shape == (2, 1) and position_ids.max() == 4:
+        position_ids[0] = 0
+      return forward(module, x, position_ids)
+
+    monkeypatch.setattr(BambaRotaryEmbedding, "forward", reset)
+  else:
+    cls = Qwen3Model if case == "qwen3_window" else BambaModel
+    forward = cls.forward
+
+    def swap(module, *args, **kwargs):
+      out = forward(module, *args, **kwargs)
+      assert out.cache is not None
+      if out.cache.get_seq_length(layer_idx=1) == 5:
+        layer = out.cache.layers[1]
+        assert isinstance(layer, DynamicLayer) and layer.keys is not None
+        if field == "length":
+          layer.keys = layer.keys[:, :, :-1]
+        elif field == "batch":
+          layer.keys = torch.cat([layer.keys, layer.keys[:1]])
+        else:
+          value = native_states(out)[field]
+          value.copy_(value.flip(0))
+      return out
+
+    monkeypatch.setattr(cls, "forward", swap)
+  with pytest.raises(NumericalConflict, match=f"decode.2.*{field}"):
+    greedy_boundary(case)
+
+
+def test_missing_rotary_boundary(monkeypatch):
+  from attention_numerics import greedy_boundary
+  from transformers.models.bamba.modeling_bamba import BambaRotaryEmbedding
+
+  monkeypatch.setattr(BambaRotaryEmbedding, "__call__", BambaRotaryEmbedding.forward)
+  with pytest.raises(ValueError, match="missing.*positions") as err:
+    greedy_boundary("bamba")
+  assert not isinstance(err.value, NumericalConflict)

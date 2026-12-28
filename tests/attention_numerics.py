@@ -644,6 +644,124 @@ def bamba_reference(weights, ids: Tensor, start: int) -> dict[str, Tensor]:
 
 
 @torch.no_grad()
+def greedy_boundary(case: str, *, reverse: bool = False) -> dict:
+  """Check the native greedy loop against unpadded histories, then consume its last token."""
+  from recurrent_numerics import native_states, tiny_config
+
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(718)
+    cfg = tiny_config(case) if case == "bamba" else config(case)
+    cfg.max_position_embeddings = 8
+    cfg.pad_token_id, cfg.eos_token_id = 0, None
+    model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval().float()
+    if case == "bamba":
+      for i in (0, 2):
+        mixer = model.model.layers[i].mamba
+        mixer.dt_bias.uniform_(-2, 0)
+        mixer.conv1d.weight.uniform_(-0.5, 0.5)
+  weights = deepcopy(model).double()
+  ids = torch.tensor([[0, 0, 11], [14, 25, 36]])
+  if reverse:
+    ids = ids.flip(0)
+  padding = [2, 0] if not reverse else [0, 2]
+  rotations = []
+  frames = []
+  stages = ["prefill", *(f"decode.{i}" for i in range(1, 5)), "boundary"]
+
+  def rotary(module, args, kwargs, out):
+    pos = args[1] if len(args) > 1 else kwargs.get("position_ids")
+    if pos is not None:
+      rotations.append(pos.clone())
+
+  def capture(module, args, out):
+    step = len(frames)
+    if step >= len(stages):
+      raise NumericalConflict("extra generation step")
+    if out.cache is None:
+      raise ValueError("missing generation cache")
+    if out.logits.shape[:2] != (2, 1):
+      raise NumericalConflict("unexpected greedy logits layout")
+    states = {name: value.clone() for name, value in native_states(out).items()}
+    # A malformed cache can break the next forward before the replay is available.
+    for key, value in states.items():
+      if value.size(0) != 2:
+        raise NumericalConflict(f"{stages[step]}.{key}: wrong cache batch")
+      if key.startswith(("key_", "value_")):
+        retained = 3 if case == "qwen3_window" and key.endswith("_0") else 3 + step
+        if value.size(-2) != retained:
+          raise NumericalConflict(f"{stages[step]}.{key}: wrong cache length")
+    frames.append((out.logits[:, -1:].clone(), states, out.cache))
+
+  with (
+    model.model.rotary_emb.register_forward_hook(rotary, with_kwargs=True),
+    model.register_forward_hook(capture),
+  ):
+    mask = ids.ne(0).long()
+    seq = model.generate(
+      input_ids=ids.clone(),
+      attention_mask=mask.clone(),
+      max_new_tokens=5,
+      do_sample=False,
+      use_cache=True,
+    )
+    if len(frames) != 5 or seq.shape != (2, 8) or not torch.equal(seq[:, :3], ids):
+      raise NumericalConflict("unexpected greedy prompt or step count")
+    # generate returns the last prediction before it enters the cache.
+    mask = F.pad(mask, (0, 5), value=1)
+    model(
+      input_ids=seq[:, -1:],
+      attention_mask=mask,
+      position_ids=mask.sum(1, keepdim=True) - 1,
+      cache=frames[-1][2],
+      use_cache=True,
+    )
+  if len(frames) != 6 or len(rotations) != 6:
+    raise ValueError("missing step or rotary positions")
+
+  errors, positions, full, window = {}, [], [], []
+  for step, ((logits, states, _), pos) in enumerate(zip(frames, rotations, strict=True)):
+    stage = stages[step]
+    length = 3 + step
+    if pos.shape != (2, 1 if step else 3) or pos.dtype != torch.long:
+      raise NumericalConflict(f"{stage}.positions: invalid layout")
+    positions.append(pos[:, -1].tolist())
+    for row, pad in enumerate(padding):
+      prefix = seq[row : row + 1, pad:length]
+      index = torch.arange(prefix.size(1))[None]
+      field = f"{stage}.row{row}"
+      if not torch.equal(pos[row, 0 if step else pad :], index[0, -1 if step else 0 :]):
+        raise NumericalConflict(f"{field}.positions: discontinuous rotary input")
+      if case == "bamba":
+        expected = bamba_reference(weights, prefix, prefix.size(1) - 1)
+      else:
+        terms = reference(weights, prefix, torch.ones_like(prefix), index, prefix.size(1) - 1)
+        expected = {**cache_states(terms), "logits": terms["logits"]}
+      if states.keys() != expected.keys() - {"logits"}:
+        raise ValueError(f"{field}: missing or extra cache state")
+      for key, value in states.items():
+        actual, target = value[row : row + 1], expected[key]
+        if key.startswith(("key_", "value_")):
+          # Only the physical left pads are absent from the isolated row.
+          actual = actual[:, :, -target.size(-2) :]
+        name = f"{field}.{key}"
+        errors[name] = compare(name, actual, target)
+      name = f"{field}.logits"
+      errors[name] = compare(name, logits[row : row + 1], expected["logits"])
+      if step < 5 and seq[row, length] != expected["logits"].argmax(-1).item():
+        raise NumericalConflict(f"{field}.token: unexpected greedy choice")
+    full.append(states["key_1"].size(-2))
+    if case == "qwen3_window":
+      window.append(states["key_0"].size(-2))
+  return {
+    "tokens": seq.tolist(),
+    "positions": positions,
+    "full_lengths": full,
+    "window_lengths": window,
+    "errors": errors,
+  }
+
+
+@torch.no_grad()
 def causal_precision(
   case: str, seed: int, dtype: torch.dtype, *, erase=False, implicit=False
 ) -> dict:

@@ -20953,3 +20953,51 @@ fallbacks. This does not test GPU kernels or internal accumulation.
 Both builds passed 265 attention and grouped recurrence tests, Ruff
 and targeted Pyright. The original 145-profile denominator stays
 separate.
+
+## P467 greedy generation through the last context slot
+
+At 42113d8 the T717 Bamba direct cache calls reset implicit positions.
+A CPU generate probe instead supplied offsets [1,3] through [4,6]
+for a left-padded one-token row beside a three-token row. No existing
+test compares this greedy path through the last context input with
+independent unpadded FP64 prefixes.
+
+Use a synthetic eight-token context, greedy generation of five tokens
+with no EOS and both row orders. Consume the final generated token
+once more using its explicit logical position at physical length
+eight. Do not credit this final teacher-forced call to generate.
+Check every consumed rotary position on valid tokens, full attention
+growth and Qwen3 window-four retention, plus both Bamba convolution
+and recurrent states. Compare greedy choices and logits against
+each row independently. Perturb a single position or swap two rows
+of one live state at window exit. A missing capture must fail
+separately. This does not test extrapolation beyond the declared
+context or change the direct Bamba observation.
+
+### T718 results
+
+Run test_attention_numerics with -k 'greedy or missing_rotary_boundary'.
+Both T703 environments matched every greedy token against independently
+recomputed FP64 rows. The original and reversed batches gave 120
+Qwen3 and 216 Bamba tensor comparisons per installation. Maximum
+absolute errors were below 5.24e-7 and 3.03e-7, respectively.
+Full caches grew from three through eight physical slots. The first
+Qwen3 layer kept three previous entries for its window of four.
+Bamba retained both fixed convolution windows and both recurrent
+states. The last positions of the two rows were [0,2] at prefill,
+[1,3] through [4,6] in generate and [5,7] on the final explicit
+forward. The T717 implicit direct-call discrepancy was absent in
+the tested greedy generation path.
+
+The new check initially lacked a numerical control. Two further
+tests exposed a late diagnostic when a malformed cache broke the
+next forward. Check batch and retained length immediately on return.
+Both now fail at decode.2 alongside independent K/V, convolution,
+recurrent and position faults. Missing rotary capture is unknown.
+All ten controls passed on both builds.
+
+Across T714–T718 each installation passed 425 selected regressions
+covering attention, multimodal numerics, operator work, mask
+compaction, Qwen2-Audio, joint Omni and grouped recurrence. Both
+passed the ten focused tests again after narrowing the fault input
+type. Full Pyright on src and tests, Ruff lint and formatting passed.

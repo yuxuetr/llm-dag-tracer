@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **5/7 tasks complete** (T631–T637).
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **6/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
@@ -3423,9 +3423,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P385 — Reassess strict public blockers
 
-**Progress** — **0/1 engine tasks complete** (T636). **P1**
+**Progress** — **1/1 engine tasks complete** (T636). **P1**
 
-- [ ] **T636** *(TODO)* T635. Replay the six original releases in both installations and compare failure stages with the pinned baseline. Preserve exclusions and partial evidence.
+- [x] **T636** *(DONE)* T635. Replay the six original releases in both installations and compare failure stages with the pinned baseline. Preserve exclusions and partial evidence. — Both builds reproduced 69/75 strict passes and the six earlier blockers. All 457 component controls passed. [T636](calibration/verification.md#t636-results).
 
 ## P386 — Audit regression and coverage
 

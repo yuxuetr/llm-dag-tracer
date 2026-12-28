@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **14/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **15/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3868,9 +3868,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P450 — Recheck native framework conflicts
 
-**Progress** — **0/1 engine tasks complete** (T701). **P1**
+**Progress** — **1/1 engine tasks complete** (T701). **P1**
 
-- [ ] **T701** *(TODO)* T700. Replay [T685](calibration/verification.md#t685-results) on pinned builds and any available upstream fix. Check RWKV batch isolation for batches two and three and Qwen2.5-VL padded video continuation positions. Record versions and first divergent tensors. Track native 139/145 and 141/145 separately from isolated 145/145 results. Require unmodified runs to credit upstream fixes.
+- [x] **T701** *(DONE)* T700. Replay [T685](calibration/verification.md#t685-results) on pinned builds and any available upstream fix. Check RWKV batch isolation for batches two and three and Qwen2.5-VL padded video continuation positions. Record versions and first divergent tensors. Track native 139/145 and 141/145 separately from isolated 145/145 results. Require unmodified runs to credit upstream fixes. — Native lock 139/145, pinned source and upstream 34e382a 141/145. Both isolated copies passed 145/145. Four native RWKV conflicts remain. [T701](calibration/verification.md#t701-results).
 
 ## P451 — Replay both environments and audit coverage
 

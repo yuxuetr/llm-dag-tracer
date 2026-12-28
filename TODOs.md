@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P392–P395](#p392--verify-retained-mla-cache) — **0/4 tasks complete** (T643–T646).
+[P392–P395](#p392--verify-retained-mla-cache) — **1/4 tasks complete** (T643–T646).
 See the [design and acceptance checks](calibration/verification.md#p392p395-decoder-cache-handoffs).
 
 [P387–P391](#p387--verify-rwkv-row-isolation) — **5/5 tasks complete** (T638–T642).
@@ -3471,9 +3471,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P392 — Verify retained MLA cache
 
-**Progress** — **0/1 engine tasks complete** (T643). **P0**
+**Progress** — **1/1 engine tasks complete** (T643). **P0**
 
-- [ ] **T643** *(TODO)* T642. Bind both compressed DeepSeek outputs to the exact updates used by attention. Check concatenation, one-token growth and round-tripped boundary evidence for V2, V3 and V3.2.
+- [x] **T643** *(DONE)* T642. Bind both compressed DeepSeek outputs to the exact updates used by attention. Check concatenation, one-token growth and round-tripped boundary evidence for V2, V3 and V3.2. — All three DeepSeek families reject swapped cache outputs. Both builds passed 39 focused tests. [T643](calibration/verification.md#t643-results).
 
 ## P393 — Verify RWKV state storage
 

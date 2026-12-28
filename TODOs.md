@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **15/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3874,9 +3874,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P451 — Replay both environments and audit coverage
 
-**Progress** — **0/1 engine tasks complete** (T702). **P1**
+**Progress** — **1/1 engine tasks complete** (T702). **P1**
 
-- [ ] **T702** *(TODO)* T701. Repeat T686 offline on locked and source Transformers. Require 69/69 clean archived reports, 294/294 rejected edits per build and all previous controls. Compare native public coverage against 69/75 with gated Llama excluded. Replay numerical matrices, 32 conformance reports, Python and Rust readers, legacy and invalid inputs, and full regression. Account for every changed result and require no new warnings against the 19-warning baseline.
+- [x] **T702** *(DONE)* T701. Repeat T686 offline on locked and source Transformers. Require 69/69 clean archived reports, 294/294 rejected edits per build and all previous controls. Compare native public coverage against 69/75 with gated Llama excluded. Replay numerical matrices, 32 conformance reports, Python and Rust readers, legacy and invalid inputs, and full regression. Account for every changed result and require no new warnings against the 19-warning baseline. — Both builds passed 3,383 Python and 93 Rust tests with 19 unchanged warnings, 69/69 originals, 294/294 edits and all 138 width controls. Public coverage remains 69/75. [T702](calibration/verification.md#t702-results).
 
 Recheck the six unresolved releases against their pinned declarations.
 Track DeepSeek-V4.1-Flash inference paths, DeepSeek-OCR and Unlimited-SVG

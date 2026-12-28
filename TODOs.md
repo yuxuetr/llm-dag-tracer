@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P379](#p379--check-stable-audio-input-dimensions) — **0/1 tasks complete** (T630).
+[P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
 See the [design and acceptance checks](calibration/verification.md#p379-stable-audio-effective-input-dimensions).
 
 [P376–P378](#p376--verify-wan-image-conditioning-paths) — **3/3 tasks complete** (T627–T629).
@@ -3384,9 +3384,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P379 — Check Stable Audio input dimensions
 
-**Progress** — **0/1 engine tasks complete** (T630). **P1**
+**Progress** — **1/1 engine tasks complete** (T630). **P1**
 
-- [ ] **T630** *(TODO)* T629. Use the effective Stable Audio latent length and conditioning dimensions. Verify the pinned default against full expansion and explicit sizing.
+- [x] **T630** *(DONE)* T629. Use the effective Stable Audio latent length and conditioning dimensions. Verify the pinned default against full expansion and explicit sizing. — Both builds passed 208 tests and reproduced default and explicit CLI counts. [T630](calibration/verification.md#t630-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

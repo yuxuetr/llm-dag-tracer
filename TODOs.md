@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **3/4 tasks complete** (T655–T658).
+[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **4/4 tasks complete** (T655–T658).
 See the [design and acceptance checks](calibration/verification.md#p404p407-whisper-cross-attention-verification).
 
 [P396–P403](#p396--verify-mla-query-layout) — **8/8 tasks complete** (T647–T654).
@@ -3567,9 +3567,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P407 — Replay speech and adjacent attention checks
 
-**Progress** — **0/1 engine tasks complete** (T658). **P1**
+**Progress** — **1/1 engine tasks complete** (T658). **P1**
 
-- [ ] **T658** *(TODO)* T657. Replay the pinned Whisper configuration and mutation controls, then run offline regression, lint and type checks on both native builds.
+- [x] **T658** *(DONE)* T657. Replay the pinned Whisper configuration and mutation controls, then run offline regression, lint and type checks on both native builds. — Each build rejected 60/60 edits on Large v3 and passed 3,012 Python and 93 Rust tests. The 19 warnings matched baseline. [T658](calibration/verification.md#t658-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

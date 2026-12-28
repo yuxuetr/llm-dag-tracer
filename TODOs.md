@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **8/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **9/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3726,9 +3726,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P432 — Verify T5 block and output paths
 
-**Progress** — **0/1 engine tasks complete** (T683). **P1**
+**Progress** — **1/1 engine tasks complete** (T683). **P1**
 
-- [ ] **T683** *(TODO)* T682. Check RMSNorm, feed-forward activation and gating, residuals and task-specific output scaling.
+- [x] **T683** *(DONE)* T682. Check RMSNorm, feed-forward activation and gating, residuals and task-specific output scaling. — Both builds passed 85 tests and 16 archived dense block checks. [T683](calibration/verification.md#t683-results).
 
 ## P433 — Compare T5 exports with FP64
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P392–P395](#p392--verify-retained-mla-cache) — **2/4 tasks complete** (T643–T646).
+[P392–P395](#p392--verify-retained-mla-cache) — **3/4 tasks complete** (T643–T646).
 See the [design and acceptance checks](calibration/verification.md#p392p395-decoder-cache-handoffs).
 
 [P387–P391](#p387--verify-rwkv-row-isolation) — **5/5 tasks complete** (T638–T642).
@@ -3483,9 +3483,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P394 — Replay chunked history through export
 
-**Progress** — **0/1 engine tasks complete** (T645). **P1**
+**Progress** — **1/1 engine tasks complete** (T645). **P1**
 
-- [ ] **T645** *(TODO)* T644. Hand off native chunked histories to two consecutive single-token SDPA exports. Check valid tokens and named states against independent FP64 prefixes, including mixed windows and compressed MoE.
+- [x] **T645** *(DONE)* T644. Hand off native chunked histories to two consecutive single-token SDPA exports. Check valid tokens and named states against independent FP64 prefixes, including mixed windows and compressed MoE. — Both builds passed 46/46 profiles. The 166 new measurements stayed below 7.34e-7 absolute error. [T645](calibration/verification.md#t645-results).
 
 ## P395 — Reconcile cache verification
 

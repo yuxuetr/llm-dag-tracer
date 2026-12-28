@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **0/7 tasks complete** (T631–T637).
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **1/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
@@ -3393,9 +3393,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P380 — Verify Stable Audio conditioning paths
 
-**Progress** — **0/1 engine tasks complete** (T631). **P0**
+**Progress** — **1/1 engine tasks complete** (T631). **P0**
 
-- [ ] **T631** *(TODO)* T630. Bind text, global and timestep projections to the active prefix and check the exact output crop in folded and full graphs.
+- [x] **T631** *(DONE)* T630. Bind text, global and timestep projections to the active prefix and check the exact output crop in folded and full graphs. — Both builds passed 128 checks and rejected all four edits on both saved graphs. [T631](calibration/verification.md#t631-results).
 
 ## P381 — Preserve Stable Audio projection outputs
 

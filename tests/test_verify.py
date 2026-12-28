@@ -3298,7 +3298,7 @@ def test_storage_mismatch_preserves_declarations_and_mode_overrides(pair, declar
   for tensor in item["traces"][0]["inputs"] + item["traces"][0]["outputs"]:
     if tensor["name"].startswith(("past_", "present_")):
       tensor["dtype"] = "float32"
-  add_causal_prompt(pair)["dtype"] = "bfloat16"
+  add_causal_prompt(pair).update(dtype="bfloat16", folded=item["traces"][0]["folded"])
   header = b'{"w":{"shape":[2],"dtype":"F32","data_offsets":[0,8]}}'
   lock = {
     "model_id": doc["identity"]["model_id"],

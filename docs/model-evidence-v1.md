@@ -957,7 +957,11 @@ from `framework:AutoModelForCausalLM` compare unique parameter objects,
 input/output sharing, alias groups and buffer counts and bytes by
 persistence. Strict replay requires these observations, including
 alias names when parameters are shared. A missing local implementation
-is reported as unsupported. A header match still describes only the
+is reported as unsupported. Each trace must also supply a `folded` flag
+consistent with the component's layer map. Folded layers all have a
+representative. Full-depth layers omit it. Mixed layouts fail and a
+missing map or missing flag cannot establish a strict match.
+A header match still describes only the
 stored inventory. Without a lock this full causal check is skipped.
 
 The same model provides a disjoint breakdown by module ownership.

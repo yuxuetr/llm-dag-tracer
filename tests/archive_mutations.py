@@ -46,6 +46,8 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
         params[key] += 1
     elif case == "history":
       prompt["cache_len"] = 127
+    elif case == "folded":
+      prompt["folded"] = not prompt["folded"]
     elif case == "hidden":
       item["architecture"]["hidden_size"] += 1
     elif case == "logits":
@@ -76,6 +78,7 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
   check("ownership", "attention_or_ssm", "dense_ffn")
   check("active", *active)
   check("history", "cache_len")
+  check("folded", "folded")
   check("hidden", "hidden_size")
   check("logits", "prefill_output")
   check("restored")

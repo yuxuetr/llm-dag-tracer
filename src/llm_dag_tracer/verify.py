@@ -8270,17 +8270,31 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
     parameter_ownership,
   )
 
-  path = f"/components/{doc['components'].index(item)}/parameters"
+  base = f"/components/{doc['components'].index(item)}"
+  path = base + "/parameters"
   counts = item.get("parameters") or {}
   source = "framework:AutoModelForCausalLM"
   rows = []
+  # Both modes share a single layer map. Neither trace can vouch for the other.
+  layers = item.get("layers") or []
+  flags = {layer.get("representative") is not None for layer in layers}
+  proof = _field_evidence(doc, base + "/layers", layers)
+  folded = next(iter(flags)) if len(flags) == 1 else None
+  for i, trace in enumerate(item["traces"]):
+    pointer = f"{base}/traces/{i}/folded"
+    row = _row(doc, "folded", pointer, trace.get("folded"), folded, base + "/layers", "boolean")
+    if len(flags) > 1:
+      row.update(status="mismatch", reason="mixed_layer_folding")
+    elif not layers or proof.get("state") != "known" or not proof.get("sources"):
+      row.update(status="unknown", reason="missing_layer_map")
+    rows.append(row)
   try:
     model = full_model(cfg)
     expected = parameter_inventory(model)
   except (AttributeError, ImportError, KeyError, RuntimeError, TypeError, ValueError) as error:
     row = _row(doc, "unique", path + "/unique", counts.get("unique"), None, source, "parameters")
     row.update(status="unsupported", reason="meta_inventory_unavailable", detail=str(error))
-    return [row]
+    return [*rows, row]
   for key, unit in (
     ("unique", "parameters"),
     ("tie_word_embeddings", "boolean"),
@@ -8330,6 +8344,7 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
 
 
 _TRACE_REQUIREMENTS = {
+  "folded",
   "indexed_cache",
   "resolved_class",
   "cache_len",

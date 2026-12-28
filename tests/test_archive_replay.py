@@ -93,7 +93,7 @@ def test_full_meta_counts_distinct_objects_and_buffers(archive, tied, folded):
   item["traces"] = [dict(prompt, cache_len=0, folded=folded)]
   if not folded:
     for layer in item["layers"]:
-      layer["representative"] = layer["index"]
+      del layer["representative"]
   counts = item["parameters"]
   if tied:
     counts["tie_word_embeddings"] = cfg["tie_word_embeddings"] = True
@@ -243,7 +243,8 @@ def test_archived_active_counts_follow_per_token_bank_geometry(top):
     "resolved_class": cfg["architectures"][0],
     "architecture": dict(cfg, num_shared_experts=0, shared_intermediate_size=0),
     "parameters": counts,
-    "traces": [dict(text_prefill("logits", [3, 8, 128]), cache_len=0)],
+    "layers": [{"index": i, "stack": "layers", "type": "full_attention"} for i in range(2)],
+    "traces": [dict(text_prefill("logits", [3, 8, 128]), cache_len=0, folded=False)],
   }
   doc = {
     "identity": {"config_origin": "declared"},
@@ -263,6 +264,50 @@ def test_archived_active_counts_follow_per_token_bank_geometry(top):
     assert replay(cfg, doc)["failures"] == ["field:" + key]
     counts[key] = value
   assert replay(cfg, doc) == clean
+
+
+@pytest.mark.parametrize("paired", [True, False])
+@pytest.mark.parametrize("folded", [True, False])
+def test_locked_folding_matches_shared_layer_map(archive, paired, folded):
+  cfg, doc = archive
+  item = doc["components"][0]
+  step = item["traces"][0]
+  prompt = dict(text_prefill("logits", [1, 8, cfg["vocab_size"]]), folded=folded)
+  if not folded:
+    for layer in item["layers"]:
+      del layer["representative"]
+    step["folded"] = False
+    for side in ("inputs", "outputs"):
+      ports = step[side]
+      pair = ports[-2:]
+      for i in range(1, len(item["layers"])):
+        ports.extend(dict(t, name=t["name"][:-1] + str(i)) for t in pair)
+  item["traces"] = [prompt, step] if paired else [prompt]
+  clean = replay(cfg, doc)
+  assert clean["passed"], clean["failures"]
+  prompt["folded"] = not folded
+  result = replay(cfg, doc)
+  assert result["failures"] == ["field:folded"]
+  (bad,) = [r for r in result["rows"] if r["status"] == "mismatch"]
+  assert bad["expected"] is folded and bad["pointer"] == "/components/0/traces/0/folded"
+  del prompt["folded"]
+  assert replay(cfg, doc)["failures"] == ["field:folded"]
+  prompt["folded"] = folded
+  assert replay(cfg, doc) == clean
+  doc["evidence"]["/components/0/traces/0/folded"] = {"state": "unknown"}
+  assert "field:folded" in replay(cfg, doc)["failures"]
+  del doc["evidence"]["/components/0/traces/0/folded"]
+  proof = doc["evidence"]["/components/0/layers"]
+  doc["evidence"]["/components/0/layers"] = {"state": "unknown"}
+  assert "field:folded" in replay(cfg, doc)["failures"]
+  doc["evidence"]["/components/0/layers"] = proof
+  if folded:
+    del item["layers"][-1]["representative"]
+  else:
+    item["layers"][-1]["representative"] = 0
+  assert "field:folded" in replay(cfg, doc)["failures"]
+  del item["layers"]
+  assert "field:folded" in replay(cfg, doc)["failures"]
 
 
 @pytest.mark.parametrize("length", [1, 8])

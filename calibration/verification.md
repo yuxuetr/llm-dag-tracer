@@ -20391,3 +20391,39 @@ Both environments passed full Pyright and 93 Rust tests with CLI and
 PyO3. The standalone checks passed 22 unit, 27 evidence and two reader
 tests. Ruff lint and formatting, Rustfmt, host Clippy with warnings
 denied and the standalone wasm32 check passed.
+
+## P452–P454 archived layer integrity
+
+At 87e28c5 use [T702](#t702-results) and the two build-specific
+captures. Each causal component has one ordered layer list for every
+mode. The exporter writes a representative for each folded layer and
+omits it for each full-depth layer. Require the same layout for every
+locked causal trace, including prefill alone. A missing flag or missing
+layer evidence cannot establish agreement. Then reuse the official
+meta stack's per-layer module and parameter signatures to distinguish
+different blocks even where the attention label is the same. Compare
+assignments at each original index, including exchanges with equal
+aggregate counts. Report missing source evidence separately.
+
+### P452 acceptance
+
+Flip only the prompt flag on each original. Both builds accepted 69/69
+edits (67 folded, two full depth) at baseline. Require 69 targeted
+mismatches, successful originals and restorations, mixed and missing
+observations, reversed trace order and single-mode controls. Keep
+unlocked inspection and non-causal tasks independent.
+
+### T703 results
+
+On both T702 environments (Transformers 5.26.0 and 5.28.0.dev0 at
+810061e9e7, PyTorch 2.15.0), all four prompt flag tests failed before
+the change. Repeat the T702 archive command. Each run accepted 69
+originals and restorations, rejected all 69 prompt changes on
+`folded`, and kept the 294 previous rejections and 138 width controls.
+The missing layer source control also failed before requiring evidence.
+After that check, the two 69-report runs reproduced only `field:folded`
+on the new mutations. Single-mode, mixed-map and missing-flag controls
+passed. A synthetic storage test lacked the new prompt observation.
+Supply its actual folding flag and preserve all its expected failures.
+Both builds passed 62 focused archive and storage tests after that fix,
+plus Ruff and Pyright on changed Python files.

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **2/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **3/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3930,9 +3930,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P454 — Distinguish layers with identical attention labels
 
-**Progress** — **0/1 engine tasks complete** (T705). **P0**
+**Progress** — **1/1 engine tasks complete** (T705). **P0**
 
-- [ ] **T705** *(TODO)* T704. Exercise equal-count swaps and repeated non-contiguous schedules. Separate dense and routed FFNs, RoPE and window choices. Reject all five swaps including the four missed at baseline. Keep full-depth and homogeneous controls.
+- [x] **T705** *(DONE)* T704. Exercise equal-count swaps and repeated non-contiguous schedules. Separate dense and routed FFNs, RoPE and window choices. Reject all five swaps including the four missed at baseline. Keep full-depth and homogeneous controls. — Both builds identified both indices in all five swaps and passed 610 tests. [T705](calibration/verification.md#t705-results).
 
 ## P455 — Bind archived evidence to original GraphIR
 

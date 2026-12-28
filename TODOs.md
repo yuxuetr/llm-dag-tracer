@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **1/7 tasks complete** (T631–T637).
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **2/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
@@ -3399,9 +3399,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P381 — Preserve Stable Audio projection outputs
 
-**Progress** — **0/1 engine tasks complete** (T632). **P0**
+**Progress** — **1/1 engine tasks complete** (T632). **P0**
 
-- [ ] **T632** *(TODO)* T631. Export text and both time embeddings with their official names and shapes. Check equal and unequal widths, counts and reader compatibility.
+- [x] **T632** *(DONE)* T631. Export text and both time embeddings with their official names and shapes. Check equal and unequal widths, counts and reader compatibility. — Both builds passed 73 tests. Rust accepted old and new GraphIR v1 files. [T632](calibration/verification.md#t632-results).
 
 ## P382 — Measure Stable Audio duration conditioning
 

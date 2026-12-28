@@ -18295,3 +18295,44 @@ only on the lock for Qwen2.5-VL video timing. See the [T628
 controls](#t628-results). The independent [T636 strict cohort](#t636-results)
 remains 69/75, with one gated release outside that denominator.
 No synthetic result counts as a strict public release.
+
+## P387–P391 Batched generation verification
+
+Baseline at `0135e4a` using the [T637 installations](#t637-results).
+Use CPU, synthetic inputs and local config files only. Preserve the
+unmodified libraries, CLI, public schemas and strict release counts.
+Run any candidate in a fresh interpreter on a private copy of the
+package. Never select a repair automatically or score one as native.
+
+* T638. On each build, changing only `trace.batch_size` from one
+  to two in the single-token RWKV trace still gave a state path
+  match. In an actual two- or three-row run the first mixed key
+  had shape `[B,B,32]`. Require the correct batch dimension and
+  explicit time axis on a batched shift, preserving the valid
+  single-row legacy form. Test both time and channel branches with
+  a candidate that adds only the missing unit dimension to the
+  two reads. Challenge the axis, layer ownership and missing links.
+* T639. The export check currently uses one RWKV row. A native
+  step and its export can agree on the same bug. Compare batched
+  FP32 outputs and every carried state with isolated full-history
+  calls at both steps. Reproduce the original failure, reject a
+  changed plane and require the candidate to pass. Distinguish
+  implementation files even if package versions match.
+* T640. With the archived 72B config, `(0.499999999, 1.0)` caused
+  an incorrect disagreement at column 41 on both builds. The
+  independently calculated row used a Python float but the model
+  received 0.5. Also `1e-50` was accepted as zero. Compute from
+  the actual input precision. Check both sides of a grid boundary,
+  invalid conversions, the processor path and the existing long
+  interval where text resumes too soon on the lock.
+* T641. On the small model, after a 17-token prefill a full 18-token
+  attention mask gave a decode position tensor of shape `[3,2,18]`
+  on 5.26.0, then a matrix multiplication error. The source build
+  produced `[3,2,1]`. Capture the decoder input before this failure,
+  retain missing evidence separately, and check keys, values and
+  logits against full history. Evaluate the two relevant source
+  edits on a private copy, independently of explicit positions.
+* T642. Reconcile the original 134 profiles with added cases by
+  family and build. Repeat affected suites on isolated copies and
+  run native regression, lint and type checks. Report actual
+  failures separately from the counterfactual results.

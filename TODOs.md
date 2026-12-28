@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P387–P391](#p387--verify-rwkv-row-isolation) — **0/5 tasks complete** (T638–T642).
+See the [design and acceptance checks](calibration/verification.md#p387p391-batched-generation-verification).
+
 [P380–P386](#p380--verify-stable-audio-conditioning-paths) — **7/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
@@ -3432,6 +3435,36 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T637). **P2**
 
 - [x] **T637** *(DONE)* T636. Run offline Python and Rust regression gates, remeasure the numerical and public cohorts and reconcile warnings and exclusions. — Each build passed all 2,932 Python and 93 Rust CLI/PyO3 tests. The 19 warnings matched T594. [T637](calibration/verification.md#t637-results).
+
+## P387 — Verify RWKV row isolation
+
+**Progress** — **0/1 engine tasks complete** (T638). **P0**
+
+- [ ] **T638** *(TODO)* T637. Bind RWKV shifts to the actual batch and time axes. Replay a two-line upstream candidate on private copies and check valid, corrupt and incomplete graphs.
+
+## P388 — Verify batched RWKV exports
+
+**Progress** — **0/1 engine tasks complete** (T639). **P0**
+
+- [ ] **T639** *(TODO)* T638. Check two cached steps against independent full-prefix logits and all five state planes per layer for two and three rows. Keep native and candidate evidence separate.
+
+## P389 — Use effective video timing
+
+**Progress** — **0/1 engine tasks complete** (T640). **P0**
+
+- [ ] **T640** *(TODO)* T639. Calculate Qwen2.5-VL temporal indices from the effective FP32 intervals. Reject unrepresentable intervals and preserve genuine continuation conflicts.
+
+## P390 — Verify masked video continuation
+
+**Progress** — **0/1 engine tasks complete** (T641). **P1**
+
+- [ ] **T641** *(TODO)* T640. Exercise full prefix masks through two cached steps. Localize wrong position lengths before attention and test the source fixes on a private lock copy.
+
+## P391 — Reconcile generation results
+
+**Progress** — **0/1 engine tasks complete** (T642). **P1**
+
+- [ ] **T642** *(TODO)* T641. Run both native numerical matrices and isolated candidate controls, verify report origins and review the affected regression gates.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

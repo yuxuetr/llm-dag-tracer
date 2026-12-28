@@ -19693,3 +19693,30 @@ products for each exported step. All 24 faults per build failed both
 the path and numerical checks, with maxima from 0.945 to 3.036,
 then restored bit for bit. The BART control passed. These are separate
 from the 145 published synthetic profiles.
+
+### T685 results
+
+Repeat [T653](#t653-results) offline with the pinned snapshots.
+Each of the six primary tasks, families, revisions and configuration
+digests matched. All 24 prefill and decode errors matched T674.
+DeepSeek-V4.1-Flash and OpenELM still lack native root mappings.
+DeepSeek-OCR and Unlimited-SVG lack the root mapping on the lock,
+while the source build rejects their vision subconfiguration. xLSTM
+still rejects the original kernel and Phi-3.5-MoE still fails exact
+task selection. No substitute class or rewritten configuration was
+used. The six ports.sha256 manifests cover 61 references to 60 files
+at 12 commits. Each digest matched and adding one newline to each
+in memory failed. These are static sources only.
+
+Both builds passed eight controls in test_recurrent_numerics and
+test_multimodal_numerics selected with
+`-k 'rwkv_batch or padded_video_continuation or only_correcting_video_positions or video_timing_effect or explicit_video_positions'`.
+Native numerical JSON matched T674 on all eight runs. RWKV batches
+two and three produce [B,B,32] at the first key input or [B,B,128]
+on export, replacing the required singleton time axis. The lock also
+produced video positions [12,12] instead of [13,16] and [3,2,18]
+instead of [3,2,1] on a padded step. Native totals remain 139/145 and
+141/145. Independently reconstruct the two patched files in memory
+from each native file and the calibration patches. Each isolated
+RWKV copy had exactly two substitutions. Only the lock copy had
+the two video substitutions. See T686 for the isolated matrices.

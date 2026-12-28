@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P387–P391](#p387--verify-rwkv-row-isolation) — **2/5 tasks complete** (T638–T642).
+[P387–P391](#p387--verify-rwkv-row-isolation) — **3/5 tasks complete** (T638–T642).
 See the [design and acceptance checks](calibration/verification.md#p387p391-batched-generation-verification).
 
 [P380–P386](#p380--verify-stable-audio-conditioning-paths) — **7/7 tasks complete** (T631–T637).
@@ -3450,9 +3450,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P389 — Use effective video timing
 
-**Progress** — **0/1 engine tasks complete** (T640). **P0**
+**Progress** — **1/1 engine tasks complete** (T640). **P0**
 
-- [ ] **T640** *(TODO)* T639. Calculate Qwen2.5-VL temporal indices from the effective FP32 intervals. Reject unrepresentable intervals and preserve genuine continuation conflicts.
+- [x] **T640** *(DONE)* T639. Calculate Qwen2.5-VL temporal indices from the effective FP32 intervals. Reject unrepresentable intervals and preserve genuine continuation conflicts. — Both builds passed the raw and packed boundary controls. The native long-video conflict remains visible. [T640](calibration/verification.md#t640-results).
 
 ## P390 — Verify masked video continuation
 

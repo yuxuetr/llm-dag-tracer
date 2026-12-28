@@ -1942,27 +1942,69 @@ def test_mla_yarn_amplitude(family):
     reject_mla_attr(model, ir, scaled, "arg_1", "1.0")
 
 
-def test_mla_decode_position_boundary(mla_axes):
+@pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3", "mistral"])
+def test_rotary_decode_position_boundary(family):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.schema import GraphIR
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=64,
+    head_dim=16,
+    intermediate_size=128,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode="decode", batch_size=2, cache_len=9, enrich=False)
+  # Mutate only the public descriptor, independently of the placeholder.
+  ir = GraphIR.model_validate_json(graph.model_dump_json())
+  check_decode_positions(model, ir, "qkv_rope")
+  assert verify.attention_geometry(model, ir) == "gqa"
+
+
+def check_decode_positions(model, ir, path):
   from llm_dag_tracer import verify
 
-  ir, _ = mla_graph(mla_axes, "decode")
-  path = "mla_latent_rope"
   original = ir.model_dump_json()
+  assert check_paths(ir)[path] == "match"
   i = next(i for i, t in enumerate(ir.inputs) if t.name == "position_ids")
   pos = ir.inputs.pop(i)
   assert check_paths(ir)[path] == "unsupported"
   with pytest.raises(ValueError):
-    verify.attention_geometry(mla_axes, ir)
+    verify.attention_geometry(model, ir)
   ir.inputs.insert(i, pos)
   for change in ({"shape": [1, 1]}, {"dtype": "float32"}, {"role": "constant"}):
     ir.inputs[i] = pos.model_copy(update=change)
     assert check_paths(ir)[path] == "mismatch"
     with pytest.raises(ValueError):
-      verify.attention_geometry(mla_axes, ir)
+      verify.attention_geometry(model, ir)
   ir.inputs[i] = pos
   ir.inputs.append(pos.model_copy())
   assert check_paths(ir)[path] == "mismatch"
   ir.inputs.pop()
+  ir.inputs[0], ir.inputs[i] = ir.inputs[i], ir.inputs[0]
+  assert check_paths(ir)[path] == "mismatch"
+  with pytest.raises(ValueError):
+    verify.attention_geometry(model, ir)
+  ir.inputs[0], ir.inputs[i] = ir.inputs[i], ir.inputs[0]
+  assert ir.model_dump_json() == original
+  assert check_paths(ir)[path] == "match"
+
+
+def test_mla_decode_position_boundary(mla_axes):
+  from llm_dag_tracer import verify
+
+  ir, _ = mla_graph(mla_axes, "decode")
+  path = "mla_latent_rope"
+  check_decode_positions(mla_axes, ir, path)
+  original = ir.model_dump_json()
   params = ir.model.rope_scaling
   for gain in (False, 0.0, -1.0, float("nan"), float("inf"), 1.125):
     ir.model.rope_scaling = {

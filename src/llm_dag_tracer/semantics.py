@@ -134,6 +134,7 @@ def _status(results: Iterable[bool | None]) -> str:
 
 class _Paths:
   def __init__(self, graph: GraphIR):
+    self.graph = graph
     self.model = graph.model
     self.trace = graph.trace
     self.family = graph.model.model_type
@@ -428,6 +429,20 @@ class _Paths:
       if devices == {"cpu"}:
         return "cpu"
     return "meta"
+
+  @cached_property
+  def decode_position(self) -> bool | None:
+    # The placeholder can survive a change to the public DecodeWrapper arguments.
+    names = [t.name for t in self.graph.inputs]
+    if "position_ids" not in names:
+      return None
+    try:
+      self.state_slot(self.graph, "input", "position_ids", [self.trace.batch_size, 1], "int64")
+    except KeyError:
+      return None
+    except ValueError:
+      return False
+    return names[:3] == ["input_ids", "attention_mask", "position_ids"]
 
   def rotary_product(self, product: OpNode, rows: int, width: int) -> bool:
     length = self.trace.seq_len
@@ -779,6 +794,13 @@ class _Paths:
     return True
 
   def attention(self, prefix: str, *, use_rope: bool = True) -> bool | None:
+    if (
+      self.trace.mode == "decode"
+      and use_rope
+      and self.family in DENSE_ROTARY_FAMILIES | {"phi3"}
+      and not self.decode_position
+    ):
+      return self.decode_position
     namespace = prefix.rstrip(".")
     # FQNs use dots for both module boundaries and layer indices.
     candidates = [
@@ -3058,10 +3080,8 @@ class _Paths:
       rotated, plain = self.mla_expansion(local, attn, expansion, key, values)
       latent = self.source(expansion)
       if graph.trace.mode == "decode":
-        # A live internal placeholder alone cannot establish the caller's position input.
-        if not any(t.name == "position_ids" for t in graph.inputs):
-          return None
-        self.state_slot(graph, "input", "position_ids", [graph.trace.batch_size, 1], "int64")
+        if not self.decode_position:
+          return self.decode_position
         index = prefix.split(".")[-3]
         compressed, rope = split.outputs
         latent = self.retained_update(graph, latent, f"kv_latent_{index}", 1, compressed.shape[-1])

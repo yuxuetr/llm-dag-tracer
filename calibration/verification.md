@@ -19567,3 +19567,14 @@ Replay verify_sources and evaluate(strict=True, modes=("decode",)).
 Each build now rejects all 18 invalid reports, including 12 previously
 accepted cases, and accepts both valid BART decoder reports. No changes
 to the serialized schema.
+
+### T678 results
+
+Run test_semantics and test_attention_numerics with
+`-k 'mla or rotary or rope or dense_decoder or phi3'`. Each build passed
+127 tests. Before the change the four dense cases accepted a missing
+position_ids descriptor and four MLA cases accepted a swap with
+input_ids. After JSON round-trip, remove, change the batch, dtype or
+role, duplicate or move the public descriptor alone. Absence returns
+unsupported. Contradictions return mismatch. All restored graphs match
+the independent geometry check.

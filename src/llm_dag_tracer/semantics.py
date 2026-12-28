@@ -1144,6 +1144,132 @@ class _Paths:
     positions(key, (0, 1, 2), frames, 0)
     positions(query, (0, 1, 3), tokens, frames - tokens)
 
+  def t5_buckets(self, table: OpNode, count: int, distance: int, decoder: bool) -> bool:
+    """Recover key minus absolute query, then the exact and logarithmic regimes."""
+    unary = self.unary
+    tokens = self.trace.seq_len
+    past = self.trace.cache_len if self.trace.mode == "decode" else 0
+    frames = past + tokens
+    if (
+      len(table.inputs) != 2
+      or table.inputs[0].shape != [count, self.model.num_attention_heads]
+      or table.inputs[1].shape != [tokens, frames]
+      or table.inputs[1].dtype != "int64"
+    ):
+      return False
+    bins = count if decoder else count // 2
+    exact = bins // 2
+    if not exact or distance <= exact:
+      return False
+    indices = self.source(table, 1)
+    if decoder:
+      select = unary(indices, "add.Tensor", 0)
+      sign = None
+    else:
+      direction, select = self.binary(indices, "add_.Tensor")
+      high = unary(unary(direction, "add.Tensor", 0), "mul.Tensor", bins)
+      sign = unary(unary(high, "to.dtype", "int64"), "gt.Scalar", 0)
+    if select.op != "aten.where.self" or select.attrs or len(select.inputs) != 3:
+      return False
+    small, size, large = (self.source(select, j) for j in range(3))
+    if unary(small, "lt.Scalar", exact) is not size:
+      return False
+    increment, cap = self.binary(large, "min.other")
+    if (
+      cap.op != "aten.full_like.default"
+      or len(cap.inputs) != 1
+      or self.source(cap) is not increment
+      or cap.attrs != {"arg_1": str(bins - 1), "pin_memory": "False"}
+    ):
+      return False
+    fraction = unary(unary(increment, "add.Tensor", exact), "to.dtype", "int64")
+    log = unary(
+      unary(fraction, "mul.Tensor", bins - exact), "div.Tensor", math.log(distance / exact)
+    )
+    cast = unary(unary(log, "log.default"), "div.Tensor", exact)
+    if unary(cast, "to.dtype", "float32") is not size:
+      return False
+    if decoder:
+      delta, zero = self.binary(unary(size, "neg.default"), "min.other")
+      if (
+        zero.op != "aten.zeros_like.default"
+        or zero.attrs != {"pin_memory": "False"}
+        or len(zero.inputs) != 1
+        or self.source(zero) is not delta
+      ):
+        return False
+    else:
+      delta = unary(size, "abs.default")
+      if delta is not sign:
+        return False
+    key, query = self.binary(delta, "sub.Tensor")
+    for node, length, axis in ((key, frames, 0), (unary(query, "add.Tensor", past), tokens, 1)):
+      start = unary(node, "unsqueeze.default", axis)
+      if (
+        start.op != "aten.arange.default"
+        or start.inputs
+        or start.attrs.get("device") not in ("cpu", "meta")
+        or start.attrs
+        != {
+          "arg_0": str(length),
+          "device": start.attrs["device"],
+          "dtype": "int64",
+          "pin_memory": "False",
+        }
+      ):
+        return False
+    return True
+
+  def t5_bias(self, cfg) -> bool | None:
+    decoder = self.model.component == "decoder"
+    if cfg is None or (not decoder and self.family == "longt5"):
+      return None
+    count = getattr(cfg, "relative_attention_num_buckets", None)
+    distance = getattr(cfg, "relative_attention_max_distance", None)
+    depth = getattr(cfg, "num_decoder_layers" if decoder else "num_layers", None)
+    if count is None or distance is None or depth is None:
+      return None
+    plan = self.graph.layer_folding
+    if (
+      getattr(cfg, "model_type", None) != self.family
+      or getattr(cfg, "num_heads", None) != self.model.num_attention_heads
+      or any(type(v) is not int or v <= 0 for v in (count, distance, depth))
+      or depth != plan.original_num_layers
+      or depth != self.model.num_hidden_layers
+      or self.depth != len(plan.mappings)
+      or not self.depth
+    ):
+      return False
+    shared = self.family != "umt5"
+    if plan.folded and self.depth != (2 if shared else 1):
+      return False
+    if not plan.folded and self.depth != depth:
+      return False
+    stack = "decoder" if decoder else "encoder"
+    try:
+      for i, group in enumerate(plan.mappings):
+        kind = "relative_bias_attention" if shared and i == 0 else "full_attention"
+        start = i if not plan.folded else int(shared and i > 0)
+        stop = depth if plan.folded and i == self.depth - 1 else i + 1
+        if (
+          group.traced_layer_idx != i
+          or group.archetype != kind + "|dense"
+          or group.repeat_count != stop - start
+          or group.original_layer_indices != list(range(start, stop))
+        ):
+          return False
+        name = f"{stack}.block.{i}.layer.0.SelfAttention.relative_attention_bias.weight"
+        if shared and i:
+          if name in self.tables:
+            return False
+        elif not self.t5_buckets(self.tables[name], count, distance, decoder):
+          return False
+      return True
+    except KeyError:
+      return None
+    except (IndexError, ValueError, OverflowError):
+      return False
+
   def t5_attention(self, i: int, *, cross: bool = False) -> bool | None:
     """Trace from the live output projection through eager attention back to each head."""
     decoder = self.model.component == "decoder"
@@ -5500,6 +5626,7 @@ def check_paths(
   image_token_id: int | None = None,
   audio_token_id: int | None = None,
   router_config=None,
+  t5_config=None,
   rotary_by_layer: dict[int, bool] | None = None,
 ) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
@@ -5577,7 +5704,13 @@ def check_paths(
       qkv(p)
       for p in blocks(suffix, family in ("phi3", "falcon") or family in SEPARATE_QKV_FAMILIES)
     )
+  t5_self = []
+  if t5 and graph.model.component in ("text_encoder", "decoder"):
+    t5_self = [paths.t5_attention(i) for i in range(paths.depth)]
   return {
+    "relative_position_bias": _status([*t5_self, paths.t5_bias(t5_config)])
+    if t5_self and t5_config is not None
+    else "unsupported",
     "pre_norm_residual": _status(
       paths.residual(p) for p in blocks("input_layernorm.weight", dense)
     ),
@@ -5592,15 +5725,15 @@ def check_paths(
       for i in range(paths.depth)
       if (t5 or family in ("whisper", "bart")) and graph.model.component == "decoder"
     ),
-    "encoder_self_attention": _status(
-      paths.t5_attention(i)
+    "encoder_self_attention": _status(t5_self)
+    if graph.model.component == "text_encoder"
+    else "unsupported",
+    "decoder_self_attention": _status(t5_self)
+    if t5 and graph.model.component == "decoder"
+    else _status(
+      paths.decoder_attention(graph, i, cross=False)
       for i in range(paths.depth)
-      if t5 and graph.model.component == "text_encoder"
-    ),
-    "decoder_self_attention": _status(
-      paths.t5_attention(i) if t5 else paths.decoder_attention(graph, i, cross=False)
-      for i in range(paths.depth)
-      if (t5 or family in ("whisper", "bart")) and graph.model.component == "decoder"
+      if family in ("whisper", "bart") and graph.model.component == "decoder"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

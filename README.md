@@ -1151,6 +1151,12 @@ The decoder checks require the same self K/V update to feed both the
 attention product and the returned state. `cross_attention` checks
 encoder memory projections during prefill and fixed K/V reads in decode.
 
+Pass an independently loaded Transformers configuration as
+`check_paths(graph, t5_config=cfg)` to check `relative_position_bias`.
+This verifies the bucket arithmetic, the absolute decode offset and
+the sharing of bias tables across folded blocks. UMT5 owns a table per
+block. Without a reference configuration the result is `unsupported`.
+
 ### Whisper decoder attention
 
 For an SDPA decoder graph, `check_paths(graph)["cross_attention"]`

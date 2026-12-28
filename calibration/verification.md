@@ -19638,3 +19638,16 @@ for a prefill key. All mutations failed and restoration passed.
 LongT5 cross attention omits the additive mask, so check its zero bias
 directly. Repeat T680 with decoder prefill and decode, history nine.
 All twelve archived graphs matched both paths per build.
+
+### T682 results
+
+Use check_paths(graph, t5_config=cfg) with an independent effective
+configuration. Before this step the bias diagnostic was absent.
+Both builds passed 48 cases in test_semantics with `-k t5`. The new
+controls use 24 buckets, distance 96, three layers and length 17.
+Change the reference distance, count, threshold, clipping limit, range,
+logarithmic divisor, representative expansion and UMT5 table ownership
+one at a time. Absence of a reference is unsupported. For the archived
+T680 and T681 inputs, reconstruct AutoConfig from each public dictionary.
+Each build matched 16 dense paths, with the two LongT5 encoder paths
+still unsupported.

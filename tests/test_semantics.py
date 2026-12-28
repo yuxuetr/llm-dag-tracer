@@ -2947,6 +2947,73 @@ def test_t5_decoder_handoffs(family, mode, folded):
   assert check_paths(ir) == status
 
 
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@pytest.mark.parametrize("component,mode", [("text_encoder", "prefill"), ("decoder", "decode")])
+@pytest.mark.parametrize("folded", [False, True])
+def test_t5_relative_position_bias(family, component, mode, folded):
+  from transformers import AutoConfig
+
+  ir = t5_graph(
+    family,
+    component,
+    mode,
+    folded=folded,
+    length=17,
+    relative_attention_num_buckets=24,
+    relative_attention_max_distance=96,
+  )
+  cfg = AutoConfig.for_model(
+    family,
+    num_layers=3,
+    num_decoder_layers=3,
+    num_heads=2,
+    relative_attention_num_buckets=24,
+    relative_attention_max_distance=96,
+  )
+
+  def status():
+    return check_paths(ir, t5_config=cfg)["relative_position_bias"]
+
+  assert check_paths(ir)["relative_position_bias"] == "unsupported"
+  if family == "longt5" and component == "text_encoder":
+    assert status() == "unsupported"
+    return
+  assert status() == "match"
+  for key, wrong in (
+    ("relative_attention_max_distance", 128),
+    ("relative_attention_num_buckets", 32),
+  ):
+    saved = getattr(cfg, key)
+    setattr(cfg, key, wrong)
+    assert status() == "mismatch"
+    setattr(cfg, key, saved)
+  local = [n for n in ir.nodes if n.namespace.endswith("/SelfAttention")]
+  for op, key, wrong in (
+    ("lt.Scalar", "arg_1", "4"),
+    ("full_like.default", "arg_1", "42"),
+    ("arange.default", "arg_0", "128"),
+    ("div.Tensor", "arg_1", "1.0"),
+  ):
+    node = [n for n in local if n.op == "aten." + op][-1]
+    saved = node.attrs[key]
+    node.attrs[key] = wrong
+    assert status() == "mismatch"
+    node.attrs[key] = saved
+  if folded:
+    group = ir.layer_folding.mappings[-1]
+    group.original_layer_indices[-1] = 0
+    assert status() == "mismatch"
+    group.original_layer_indices[-1] = 2
+  if family == "umt5" and not folded:
+    softmaxes = [n for n in local if n.op == "aten.softmax.int"]
+    first, last = (parent(ir, parent(ir, n)) for n in (softmaxes[0], softmaxes[-1]))
+    saved = parent(ir, last, 1)
+    rewire(ir, last, 1, parent(ir, first, 1))
+    assert status() == "mismatch"
+    rewire(ir, last, 1, saved)
+  assert status() == "match"
+
+
 def whisper_decoder(
   mode: TraceMode = "prefill",
   *,

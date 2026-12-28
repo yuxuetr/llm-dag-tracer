@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P416–P423](#p416--bound-learned-decoder-positions) — **7/8 tasks complete** (T667–T674).
+[P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
 See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
 
 [P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
@@ -3669,9 +3669,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P423 — Replay generative verification
 
-**Progress** — **0/1 engine tasks complete** (T674). **P1**
+**Progress** — **1/1 engine tasks complete** (T674). **P1**
 
-- [ ] **T674** *(TODO)* T673. Replay public cohorts, numerical comparisons, mutation controls and offline regression on both builds. Separate native and patched results.
+- [x] **T674** *(DONE)* T673. Replay public cohorts, numerical comparisons, mutation controls and offline regression on both builds. Separate native and patched results. — Both builds passed 3,076 Python tests, 93 Rust tests and 69/75 public releases. Native numerics passed 139/145 and 141/145. Each isolated copy passed 145/145. [T674](calibration/verification.md#t674-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

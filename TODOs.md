@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P416–P423](#p416--bound-learned-decoder-positions) — **0/8 tasks complete** (T667–T674).
+[P416–P423](#p416--bound-learned-decoder-positions) — **1/8 tasks complete** (T667–T674).
 See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
 
 [P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
@@ -3627,9 +3627,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P416 — Bound learned decoder positions
 
-**Progress** — **0/1 engine tasks complete** (T667). **P0**
+**Progress** — **1/1 engine tasks complete** (T667). **P0**
 
-- [ ] **T667** *(TODO)* T666. Reject out-of-table BART and Whisper prefill and cached decode positions. Check the exact boundary against CPU.
+- [x] **T667** *(DONE)* T666. Reject out-of-table BART and Whisper prefill and cached decode positions. Check the exact boundary against CPU. — Each build passed 31 tests, including eight CPU boundary controls. [T667](calibration/verification.md#t667-results).
 
 ## P417 — Verify BART decoder evidence
 

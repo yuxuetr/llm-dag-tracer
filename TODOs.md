@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **6/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **7/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3954,9 +3954,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P458 — Reconcile trace and expanded counters
 
-**Progress** — **0/1 engine tasks complete** (T709). **P0**
+**Progress** — **1/1 engine tasks complete** (T709). **P0**
 
-- [ ] **T709** *(TODO)* T708. Recompute traced and expanded FLOPs and activation bytes from graph operators and ports. Test single-counter and coordinated changes, folded and full depth, causal prefill and decode. Keep partial MAC-based measurements separate from other arithmetic.
+- [x] **T709** *(DONE)* T708. Recompute traced and expanded FLOPs and activation bytes from graph operators and ports. Test single-counter and coordinated changes, folded and full depth, causal prefill and decode. Keep partial MAC-based measurements separate from other arithmetic. — Both builds reconciled 138 graphs and rejected 69 edits per expanded counter. [T709](calibration/verification.md#t709-results).
 
 ## P459 — Verify sparse tables and optional subtotals
 

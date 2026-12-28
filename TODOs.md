@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P436–P451](#p436--verify-resolved-model-classes) — **0/16 tasks complete** (T687–T702).
+Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
+
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
@@ -3748,6 +3751,139 @@ Do not add serving frameworks to the core or execute remote model code.
 
 - [x] **T686** *(DONE)* T685. Run both dependency environments, public cohorts, numerical matrices, corruption tests, reader compatibility and full regression. — Both builds passed 3,196 Python and 93 Rust tests with unchanged warnings. All 32 conformance reports and 69 successful public reports per build matched T674. Native numerics remain 139/145 and 141/145, isolated copies 145/145. [T686](calibration/verification.md#t686-results).
 
+
+## P436 — Verify resolved model classes
+
+**Progress** — **0/1 engine tasks complete** (T687). **P0**
+
+- [ ] **T687** *(TODO)* T686. Resolve the causal task class from the pinned declaration and official local mapping. Compare it with `resolved_class` on archive replay. Reject 69/69 substitutions with `BertForSequenceClassification`. Test missing class evidence and legitimate base, pooled and nested model selections separately.
+
+### Archive replay and acceptance checks
+
+At `f814b5f`, [T686](calibration/verification.md#t686-results) captured
+69 successful public reports. The capture runner checked each full official
+model. Replaying only the archived reports against their original configs
+and locks accepted the following edits on **each** Transformers build.
+
+| Independent edit to a fresh copy | Accepted at baseline | Required rejections | Task |
+| --- | ---: | ---: | --- |
+| Substitute the resolved class | 69 | 69 | T687 |
+| Add 1,024 to unique, dense FFN and both active counts together | 69 | 69 | T688 |
+| Move one parameter from attention or SSM to dense FFN | 69 | 69 | T689 |
+| Add one to both active counts on routed models | 18 | 18 | T690 |
+| Change prefill `cache_len` from 0 to 127 | 69 | 69 | T691 |
+| **Total per build** | **294** | **294** | |
+
+Replay native `evidence validate`, then [verify_sources and evaluate](src/llm_dag_tracer/verify.py)
+with strict mode, captured identity and both prefill and decode required.
+Keep all 69 originals passing. Retain the 138 existing rejection controls
+for hidden size and prefill logits width. Check the failing field, remove
+the evidence separately and restore the original after each edit.
+
+Reuse the [full-depth inventory checks](tests/generative_cohort.py) in
+the Python API and CLI. The independent inventory already detected 225
+class and parameter edits per build. Use the official local config and
+meta model without weights or remote code. Report which checks ran.
+Missing required proof must fail strict verification with an explicit
+unknown or unsupported result. Keep GraphIR and Model Evidence compatible
+and leave model-card policy in the downstream consumer.
+
+## P437 — Recompute unique parameters from the full model
+
+**Progress** — **0/1 engine tasks complete** (T688). **P0**
+
+- [ ] **T688** *(TODO)* T687. Build the full official causal model on meta from the independently bound config. Count unique parameter objects after tying weights. Check folded and full reports, tied and untied heads, buffers and aliases. Reject all 69 coordinated count edits even when the breakdown still sums to the reported total.
+
+## P438 — Verify parameter ownership
+
+**Progress** — **0/1 engine tasks complete** (T689). **P0**
+
+- [ ] **T689** *(TODO)* T688. Derive embedding, head, attention or SSM, norm, dense FFN, router, routed and shared expert counts from module ownership. Detect overlaps and unassigned objects. Reject all 69 transfers with the affected categories identified, including cases where total and active counts agree.
+
+## P439 — Recompute active MoE parameters
+
+**Progress** — **0/1 engine tasks complete** (T690). **P0**
+
+- [ ] **T690** *(TODO)* T689. Derive per-token active parameters with and without embeddings from actual expert banks, top-k, shared branches and always-active layers. Keep batch expert usage separate. Reject 18/18 paired count edits and retain dense and hybrid controls.
+
+## P440 — Verify prefill and decode state
+
+**Progress** — **0/1 engine tasks complete** (T691). **P0**
+
+- [ ] **T691** *(TODO)* T690. Check the tracer's zero-history prefill contract against the archived length and ports. Reject 69/69 nonzero prefill histories. Test missing lengths, one-token prompts, valid cached steps and fixed recurrent state without conflating state size with history length.
+
+## P441 — Bind encoder and decoder evidence to the task
+
+**Progress** — **0/1 engine tasks complete** (T692). **P0**
+
+- [ ] **T692** *(TODO)* T691. Verify Whisper, BART and T5 component classes and ordered output roles, ranks, lengths and widths with and without an explicit task. A changed Whisper decoder class must not disable the parent inventory check. Reject BART encoder length changes and T5 encoder class substitutions. Test missing evidence and restore each valid pair.
+
+## P442 — Verify translation decoder self attention
+
+**Progress** — **0/1 engine tasks complete** (T693). **P1**
+
+- [ ] **T693** *(TODO)* T692. Extend the BART self-attention checks to Marian, M2M100 and Pegasus-X. Follow live Q/K/V projections, head axes, scaling, masks, cache append and returns in prefill and decode. Test folded and full graphs against the [T679 CPU controls](calibration/verification.md#t679-results) with same-shape swaps and missing edges.
+
+## P443 — Verify translation decoder cross attention
+
+**Progress** — **0/1 engine tasks complete** (T694). **P1**
+
+- [ ] **T694** *(TODO)* T693. Check projected encoder memory in prefill and fixed cross K/V reads during decode. Swap self and cross states at equal lengths, then use different lengths to expose axis errors. Require both attention diagnostics to match on all four families, up from BART alone.
+
+## P444 — Verify LongT5 local attention
+
+**Progress** — **0/1 engine tasks complete** (T695). **P1**
+
+- [ ] **T695** *(TODO)* T694. Check LongT5 encoder block partitioning, neighboring windows, padding, masks and relative bias against the official local implementation. Test lengths just below, at and above a block boundary. Mutate one neighbor, mask or bucket at a time and preserve decoder coverage.
+
+## P445 — Verify LongT5 transient global attention
+
+**Progress** — **0/1 engine tasks complete** (T696). **P1**
+
+- [ ] **T696** *(TODO)* T695. Verify global block assignment, aggregation, normalization, relative bias and the joint local and global attention path. Exercise partial and padded blocks. Check an independent small CPU example and reject dropped, duplicated or misrouted global tokens.
+
+## P446 — Reconcile parent and component parameters
+
+**Progress** — **0/1 engine tasks complete** (T697). **P1**
+
+- [ ] **T697** *(TODO)* T696. Compare full parent meta inventories with component reports for encoder-decoder and multimodal models. Account for projections, task heads, parent-only weights and sharing across components. Reject double counting and missing projections. Preserve partial status when a component is unavailable.
+
+## P447 — Measure gaps in operator accounting
+
+**Progress** — **0/1 engine tasks complete** (T698). **P1**
+
+- [ ] **T698** *(TODO)* T697. Rank uncounted operators by measured contribution on pinned generative traces. Add independent formulas and CPU counter checks for the highest-impact supported cases. Compare folded expansion with full-depth prefill and decode. Report MACs, other arithmetic and unresolved work separately. Keep incomplete totals partial.
+
+## P448 — Locate mT5 numerical divergence
+
+**Progress** — **0/1 engine tasks complete** (T699). **P1**
+
+- [ ] **T699** *(TODO)* T698. Reproduce the [three raw mT5 logit deviations](calibration/verification.md#t684-results) with seed 665. Compare FP32 and independent FP64 intermediates through attention, residuals, FFN, final norm and head. Locate the first divergence across multiple seeds. Retain raw and normalized errors, unchanged global tolerances and live fault controls.
+
+## P449 — Establish precision-specific numerical checks
+
+**Progress** — **0/1 engine tasks complete** (T700). **P1**
+
+- [ ] **T700** *(TODO)* T699. Compare supported FP32, BF16 and FP16 prefill and cached steps with the same FP64 full-prefix reference. Record actual compute dtype, device, absolute and relative errors for logits and state. Validate thresholds on separate seeds and injected faults. List unsupported combinations and implicit promotions.
+
+## P450 — Recheck native framework conflicts
+
+**Progress** — **0/1 engine tasks complete** (T701). **P1**
+
+- [ ] **T701** *(TODO)* T700. Replay [T685](calibration/verification.md#t685-results) on pinned builds and any available upstream fix. Check RWKV batch isolation for batches two and three and Qwen2.5-VL padded video continuation positions. Record versions and first divergent tensors. Track native 139/145 and 141/145 separately from isolated 145/145 results. Require unmodified runs to credit upstream fixes.
+
+## P451 — Replay both environments and audit coverage
+
+**Progress** — **0/1 engine tasks complete** (T702). **P1**
+
+- [ ] **T702** *(TODO)* T701. Repeat T686 offline on locked and source Transformers. Require 69/69 clean archived reports, 294/294 rejected edits per build and all previous controls. Compare native public coverage against 69/75 with gated Llama excluded. Replay numerical matrices, 32 conformance reports, Python and Rust readers, legacy and invalid inputs, and full regression. Account for every changed result and require no new warnings against the 19-warning baseline.
+
+Recheck the six unresolved releases against their pinned declarations.
+Track DeepSeek-V4.1-Flash inference paths, DeepSeek-OCR and Unlimited-SVG
+vision and parent connections, OpenELM-270M full-model equivalence,
+xLSTM-7b kernels and Phi-3.5-MoE task selection, LongRoPE and logits dtype.
+Report native execution, publisher sources, independent implementations,
+weight headers and numerical controls separately for each release.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

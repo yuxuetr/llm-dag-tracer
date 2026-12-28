@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **2/4 tasks complete** (T655–T658).
+[P404–P407](#p404--verify-whisper-cross-attention-prefill) — **3/4 tasks complete** (T655–T658).
 See the [design and acceptance checks](calibration/verification.md#p404p407-whisper-cross-attention-verification).
 
 [P396–P403](#p396--verify-mla-query-layout) — **8/8 tasks complete** (T647–T654).
@@ -3561,9 +3561,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P406 — Compare Whisper exports with independent outputs
 
-**Progress** — **0/1 engine tasks complete** (T657). **P1**
+**Progress** — **1/1 engine tasks complete** (T657). **P1**
 
-- [ ] **T657** *(TODO)* T656. Check small CPU prefill and two decode calls against independent full-prefix calculations. Compare live graph edits and exact restoration.
+- [x] **T657** *(DONE)* T656. Check small CPU prefill and two decode calls against independent full-prefix calculations. Compare live graph edits and exact restoration. — Both builds passed 28 FP64 comparisons and rejected all ten live edits. Restored logits were bit-identical. [T657](calibration/verification.md#t657-results).
 
 ## P407 — Replay speech and adjacent attention checks
 

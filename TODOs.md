@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **9/24 tasks complete** (T703–T726).
-Start with [folding across traces](#p452--verify-folding-across-traces).
+[P452–P475](#p452p475-design-and-acceptance) — **10/24 tasks complete** (T703–T726).
+Continue with [multimodal parent accounting](#p462--expand-multimodal-parent-accounting).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -3972,9 +3972,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P461 — Bind audio and UMT5 defaults
 
-**Progress** — **0/1 engine tasks complete** (T712). **P1**
+**Progress** — **1/1 engine tasks complete** (T712). **P1**
 
-- [ ] **T712** *(TODO)* T711. Revisit Qwen2-Audio text width and depth and UMT5 raw versus effective digests. Pair original bytes with the same revision and official normalization. Test wrong bytes and absent raw data without crediting inferred declarations.
+- [x] **T712** *(DONE)* T711. Revisit Qwen2-Audio text width and depth and UMT5 raw versus effective digests. Pair original bytes with the same revision and official normalization. Test wrong bytes and absent raw data without crediting inferred declarations. — Both builds verified UMT5 raw and effective digests separately and confirmed Qwen2-Audio text at 4096 channels and 32 layers. [T712](calibration/verification.md#t712-results).
 
 ## P462 — Expand multimodal parent accounting
 

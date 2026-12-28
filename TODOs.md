@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **0/8 tasks complete** (T659–T666).
+[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **1/8 tasks complete** (T659–T666).
 See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
 
 
@@ -3577,9 +3577,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P408 — Verify DeepSeek V2 complex RoPE
 
-**Progress** — **0/1 engine tasks complete** (T659). **P0**
+**Progress** — **1/1 engine tasks complete** (T659). **P0**
 
-- [ ] **T659** *(TODO)* T658. Bind the complex phase to unit magnitude, ordered position and frequency inputs and the configured multiplier in V2 and V2 Lite.
+- [x] **T659** *(DONE)* T658. Bind the complex phase to unit magnitude, ordered position and frequency inputs and the configured multiplier in V2 and V2 Lite. — Each build passed 55 tests and rejected all four edits on the V2 pins. [T659](calibration/verification.md#t659-results).
 
 ## P409 — Verify interleaved MLA rotation
 

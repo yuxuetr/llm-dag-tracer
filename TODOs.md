@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P387–P391](#p387--verify-rwkv-row-isolation) — **1/5 tasks complete** (T638–T642).
+[P387–P391](#p387--verify-rwkv-row-isolation) — **2/5 tasks complete** (T638–T642).
 See the [design and acceptance checks](calibration/verification.md#p387p391-batched-generation-verification).
 
 [P380–P386](#p380--verify-stable-audio-conditioning-paths) — **7/7 tasks complete** (T631–T637).
@@ -3444,9 +3444,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P388 — Verify batched RWKV exports
 
-**Progress** — **0/1 engine tasks complete** (T639). **P0**
+**Progress** — **1/1 engine tasks complete** (T639). **P0**
 
-- [ ] **T639** *(TODO)* T638. Check two cached steps against independent full-prefix logits and all five state planes per layer for two and three rows. Keep native and candidate evidence separate.
+- [x] **T639** *(DONE)* T638. Check two cached steps against independent full-prefix logits and all five state planes per layer for two and three rows. Keep native and candidate evidence separate. — Native 55/59 and candidate 59/59 on both builds. All 78 recurrent tests passed in each environment. [T639](calibration/verification.md#t639-results).
 
 ## P389 — Use effective video timing
 

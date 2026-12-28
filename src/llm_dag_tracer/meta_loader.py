@@ -4820,6 +4820,15 @@ def prepare_meta_model(
   is_seq2seq_decoder = resolved_component == "decoder" and (
     is_audio_seq2seq_decoder or _is_generic_seq2seq_config(comp_cfg)
   )
+  if (
+    mode == "decode"
+    and resolved_component in ("decoder", "audio_decoder")
+    and (
+      not is_seq2seq_decoder
+      or (comp_cfg.model_type not in ("whisper", "bart") and not _is_t5_family_config(comp_cfg))
+    )
+  ):
+    raise ValueError(f"{comp_cfg.model_type} does not support cached decode. Use prefill.")
   is_seq2seq_encoder = resolved_component in ("audio", "audio_encoder", "encoder") and (
     _is_audio_seq2seq_config(comp_cfg) or _is_generic_seq2seq_config(comp_cfg)
   )
@@ -5295,7 +5304,7 @@ def prepare_meta_model(
         getattr(traced_cfg, "d_model", getattr(traced_cfg, "hidden_size", 512)), 512
       )
     t5 = _is_t5_family_config(traced_cfg)
-    cached_step = mode == "decode" and (traced_cfg.model_type in ("whisper", "bart") or t5)
+    cached_step = mode == "decode"
     dec_ids = torch.empty(
       (batch_size, 1 if cached_step else seq_len), dtype=torch.long, device="meta"
     )

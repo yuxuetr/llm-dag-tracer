@@ -19544,3 +19544,13 @@ and test_attention_numerics with `-k 'encoder_decode or seq2seq or
 whisper or t5_cached'`. The BART one-token counterexample first failed
 to raise. All seven encoder routes now reject decode and accept prefill.
 Automatic Whisper decode still provides cross-attention keys.
+
+### T676 results
+
+M2M100 initially accepted a single-token prompt as cached decode.
+MusicGen automatic selection also emitted [8,4,2048] logits without a
+cache and EnCodec emitted [2,1,24000] audio for a nominal one-token step.
+Reject these requests before constructing the model. The decoder prompt
+wrapper remains available in prefill. Both builds passed 15 cases with
+`-k 'no_prompt or encoder_decode or musicgen or whisper_decode or t5_cached or bart_cross'`
+in the T675 suites, with four baseline torch.export warnings.

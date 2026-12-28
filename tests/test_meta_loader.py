@@ -723,6 +723,31 @@ def test_encoder_decode_rejected_after_component_selection() -> None:
   assert "past_cross_key_0" in step.input_names
 
 
+def test_no_prompt_fallback_for_cached_decode() -> None:
+  import pytest
+  from transformers import EncodecConfig, MusicgenConfig
+
+  from llm_dag_tracer import resolve_builtin_arch_config
+
+  cases: tuple[tuple[BuiltinArchFamily, tuple[str, ...]], ...] = (
+    ("seq2seq", ("m2m_100", "marian", "pegasus_x", "t5gemma", "encoder-decoder")),
+    ("speech", ("moonshine", "cohere_asr", "pop2piano")),
+  )
+  for family, names in cases:
+    for name in names:
+      cfg, _ = resolve_builtin_arch_config(name, family=family)
+      prompt = prepare_meta_model(cfg, component="decoder", seq_len=4)
+      assert prompt.example_inputs[0].shape == (1, 4)
+      with pytest.raises(ValueError, match=f"{name} does not support cached decode"):
+        prepare_meta_model(cfg, component="decoder", mode="decode", seq_len=1, cache_len=3)
+
+  for cfg in (MusicgenConfig(), EncodecConfig()):
+    with pytest.raises(ValueError, match="does not support cached decode"):
+      prepare_meta_model(cfg, component="decoder", mode="decode")
+  with pytest.raises(ValueError, match="does not support cached decode"):
+    prepare_meta_model(MusicgenConfig(), component="auto", mode="decode")
+
+
 def test_generic_seq2seq_decoder_and_encoder_folding_parity() -> None:
   """Verifies generic is_encoder_decoder & composite (encoder, decoder) tracing and folding parity."""
   import pytest

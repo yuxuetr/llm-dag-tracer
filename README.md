@@ -1096,6 +1096,14 @@ They verify that both graph validation and the FP64 comparison detect it.
 The command exits 1 on a conflict or unknown. No trained checkpoint
 is loaded or scored.
 
+### Choosing a sequence mode
+
+Use `mode="prefill"` for encoder passes, full decoder prompts and audio
+codec reconstruction. Select `component="decoder"` for a cached step.
+The supported seq2seq families are BART, Whisper, T5, mT5, UMT5 and
+LongT5. Encoder requests and decoders without a cached implementation
+reject `mode="decode"`, even when the prompt has length one.
+
 ### BART decoder attention
 
 For `component="decoder"`, BART prefill uses `seq_len` tokens for both

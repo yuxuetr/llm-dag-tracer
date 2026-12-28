@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **12/24 tasks complete** (T703–T726).
-Continue with [remaining opaque operators](#p464--investigate-remaining-opaque-operators).
+[P452–P475](#p452p475-design-and-acceptance) — **13/24 tasks complete** (T703–T726).
+Continue with [expert routing](#p465--measure-actual-expert-routing).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -3990,9 +3990,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P464 — Investigate remaining opaque operators
 
-**Progress** — **0/1 engine tasks complete** (T715). **P1**
+**Progress** — **1/1 engine tasks complete** (T715). **P1**
 
-- [ ] **T715** *(TODO)* T714. Recount the 75 T698 opaque sites per build. Rank by measurable contribution and add independently tested counts only where operator semantics and operands are known. Preserve exclusions and version differences.
+- [x] **T715** *(DONE)* T714. Recount the 75 T698 opaque sites per build. Rank by measurable contribution and add independently tested counts only where operator semantics and operands are known. Preserve exclusions and version differences. — Both builds recounted 75 opaque sites across 179 paths. All kernel FLOPs remain unknown. [T715](calibration/verification.md#t715-results).
 
 ## P465 — Measure actual expert routing
 

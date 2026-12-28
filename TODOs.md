@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **10/24 tasks complete** (T703–T726).
-Continue with [multimodal parent accounting](#p462--expand-multimodal-parent-accounting).
+[P452–P475](#p452p475-design-and-acceptance) — **11/24 tasks complete** (T703–T726).
+Continue with [visual and audio injection](#p463--trace-visual-and-audio-injection).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -3978,9 +3978,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P462 — Expand multimodal parent accounting
 
-**Progress** — **0/1 engine tasks complete** (T713). **P1**
+**Progress** — **1/1 engine tasks complete** (T713). **P1**
 
-- [ ] **T713** *(TODO)* T712. Reconcile Qwen2.5-VL and Omni parent, towers, projections and shared parameters with full meta objects. Test missing towers, duplicate ownership and omitted heads. Keep partial reports explicit.
+- [x] **T713** *(DONE)* T712. Reconcile Qwen2.5-VL and Omni parent, towers, projections and shared parameters with full meta objects. Test missing towers, duplicate ownership and omitted heads. Keep partial reports explicit. — Both builds rejected ten balanced transfers and five missing breakdowns. Partial tower reports retained unknown parent coverage. [T713](calibration/verification.md#t713-results).
 
 ## P463 — Trace visual and audio injection
 

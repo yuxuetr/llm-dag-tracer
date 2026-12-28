@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P367–P368](#p367--verify-pixart-conditioning) — **0/2 tasks complete** (T618–T619).
+[P367–P368](#p367--verify-pixart-conditioning) — **1/2 tasks complete** (T618–T619).
 See the [design and acceptance checks](calibration/verification.md#p367p368-pixart-numerical-verification).
 
 [P364–P366](#p364--check-packed-visual-patches) — **3/3 tasks complete** (T615–T617).
@@ -3300,9 +3300,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P367 — Verify PixArt conditioning
 
-**Progress** — **0/1 engine tasks complete** (T618). **P1**
+**Progress** — **1/1 engine tasks complete** (T618). **P1**
 
-- [ ] **T618** *(TODO)* T617. Recompute PixArt patch, time, caption, attention, gated residual and denoising outputs on a two-layer CPU fixture.
+- [x] **T618** *(DONE)* T617. Recompute PixArt patch, time, caption, attention, gated residual and denoising outputs on a two-layer CPU fixture. — Both builds passed 16 tests and 42 numerical comparisons. [T618](calibration/verification.md#t618-results).
 
 ## P368 — Replay PixArt exports
 

@@ -21,6 +21,7 @@ from llm_dag_tracer.schema import (
   NON_ROTARY_TEXT_FAMILIES,
   SCHEMA_VERSION,
   GraphIR,
+  ParamBreakdown,
   TensorSpec,
   _mapping_token_prefix,
   check_config_scalars,
@@ -6012,6 +6013,47 @@ def _qwen_vl_parent(config: dict):
   return model
 
 
+def _qwen_tower_roles(key: str, tower) -> dict[str, int]:
+  """Partition a full Qwen2.5 tower independently of the exporter's name classifier."""
+  groups = {role: set() for role in ParamBreakdown.model_fields}
+
+  def add(role, *modules):
+    for module in modules:
+      groups[role].update(module.parameters())
+
+  if key == "vision":
+    add("embedding", tower.patch_embed)
+    add("dense_ffn", tower.merger.mlp)
+    add("norm", tower.merger.ln_q)
+    for block in tower.blocks:
+      add("attention_or_ssm", block.attn)
+      add("dense_ffn", block.mlp)
+      add("norm", block.norm1, block.norm2)
+  elif key == "audio":
+    # v1 groups audio delimiters and the output projection with the convolutions.
+    add("other", tower.conv1, tower.conv2, tower.audio_bos_eos_token, tower.proj)
+    add("norm", tower.ln_post)
+    for block in tower.layers:
+      add("attention_or_ssm", block.self_attn)
+      add("dense_ffn", block.fc1, block.fc2)
+      add("norm", block.self_attn_layer_norm, block.final_layer_norm)
+  elif key == "text":
+    add("embedding", tower.embed_tokens)
+    add("norm", tower.norm)
+    for block in tower.layers:
+      add("attention_or_ssm", block.self_attn)
+      add("dense_ffn", block.mlp)
+      add("norm", block.input_layernorm, block.post_attention_layernorm)
+  owned = set()
+  for role, objects in groups.items():
+    if owned & objects:
+      raise ValueError(f"ambiguous {key} ownership in {role}")
+    owned.update(objects)
+  if owned != set(tower.parameters()):
+    raise ValueError(f"unassigned {key} parameters")
+  return {role: sum(p.numel() for p in objects) for role, objects in groups.items()}
+
+
 def qwen_vl_inventory(config: dict, doc: dict) -> dict:
   """Reconcile the full Qwen2.5-VL parent or the Omni Thinker, excluding speech synthesis."""
   import torch
@@ -6024,6 +6066,35 @@ def qwen_vl_inventory(config: dict, doc: dict) -> dict:
     towers["audio"] = model.model.get_submodule("audio_tower")
     projections["audio"] = towers["audio"].get_submodule("proj")
   result = _parent_inventory(model, towers, doc, head_component=None)
+  breakdown_status = {}
+  for i, component in enumerate(doc["components"]):
+    key = component["id"]
+    if key not in towers:
+      continue
+    if key in breakdown_status:
+      raise ValueError(f"duplicate Qwen2.5 tower: {key}")
+    observed = (component.get("parameters") or {}).get("breakdown") or {}
+    try:
+      expected = _qwen_tower_roles(key, towers[key])
+    except (AttributeError, ValueError) as error:
+      breakdown_status[key] = "unsupported"
+      result.setdefault("breakdown_errors", {})[key] = str(error)
+      continue
+    status = "match"
+    for role, count in expected.items():
+      value = observed.get(role)
+      if value is not None and (type(value) is not int or value != count):
+        result["differences"][f"{key}.{role}"] = (
+          value - count if type(value) is int else "invalid_count"
+        )
+        status = "mismatch"
+      elif status == "match":
+        path = f"/components/{i}/parameters/breakdown/{role}"
+        proof = _field_evidence(doc, path, value) if doc.get("evidence") else {}
+        if value is None or proof.get("state") != "known" or not proof.get("sources"):
+          status = "unknown"
+    breakdown_status[key] = status
+  result["breakdown_status"] = breakdown_status
   # A tower total already includes its projection. Compare the final port
   # with both the projector and the receiving table, even on partial reports.
   width = towers["text"].embed_tokens.weight.shape[1]
@@ -8973,6 +9044,10 @@ def evaluate(
     failures.add("task:" + result["task"]["requested"])
   if (result.get("multimodal") or {}).get("status") == "mismatch":
     failures.add("component_inventory")
+  if strict and result.get("pinned"):
+    for tower, status in (result.get("multimodal") or {}).get("breakdown_status", {}).items():
+      if status in ("unknown", "unsupported"):
+        failures.add("breakdown:" + tower)
   widths = (result.get("multimodal") or {}).get("projection_widths", {})
   component = result.get("component")
   if strict and component in widths and widths[component] != "match":

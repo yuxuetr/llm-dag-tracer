@@ -1407,6 +1407,19 @@ inside vision. The LM head remains outside both component counts. A missing
 component gives an unknown comparison. Matching counts alone cannot verify
 the visual injection path.
 
+For both Qwen2.5-VL and the Qwen2.5-Omni Thinker, `breakdown_status`
+records the nine parameter roles separately for each reported tower.
+The verifier partitions the official full modules by parameter identity.
+The visual merger contributes to normalization and dense FFN. Under v1
+the audio tower's final projection, delimiters and convolutions belong
+to `other`. An unsupported partition or missing evidence for a reported
+tower fails locked strict verification with `breakdown:<tower>`. Moving
+counts between roles fails even at a constant total. A text-only report
+can verify the text tower while `missing_components` lists unobserved
+towers and the parent status stays unknown. The Thinker count excludes
+Talker and Token2Wav. It includes its LM head, which the text tower
+does not execute.
+
 The independent inventory reports the parent's `token_embedding` count and
 checks the language component's `role_status` separately from its total.
 Whisper decoder embedding counts include learned positions. Its output head

@@ -1078,6 +1078,74 @@ def check_sdpa(graph: GraphIR) -> Counter[str]:
   return Counter({"sdpa_nodes": len(nodes), **{f"sdpa_{k}": v for k, v in expanded.items()}})
 
 
+def check_qwen_parents(binary: Path, output: Path) -> Counter[str]:
+  import torch
+  from transformers import Qwen2_5OmniConfig, Qwen2_5OmniForConditionalGeneration
+
+  counts = Counter()
+  for name in ("qwen2-5-vl-72b", "qwen2-5-omni-7b"):
+    repo, revision, digest = SOURCES[name]
+    raw = (FIXTURES / f"{name}.json").read_bytes()
+    lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
+    omni = name == "qwen2-5-omni-7b"
+    towers = ["text", "vision", "audio"] if omni else ["text", "vision"]
+    doc = export_pair(binary, output / f"{name}.json", repo, raw, repo, towers)
+
+    def check(candidate, raw=raw, lock=lock):
+      subprocess.run(
+        [binary, "evidence", "validate", "-"],
+        input=json.dumps(candidate).encode(),
+        check=True,
+        stdout=subprocess.DEVNULL,
+      )
+      return evaluate(verify_sources(raw, candidate, "text", lock), strict=True, identity="pinned")
+
+    clean = check(doc)
+    assert clean["passed"]
+    inv = clean["multimodal"]
+    assert inv["status"] == "match" and inv["shared"] == 0
+    assert inv["parent"] == sum(inv[k] for k in towers) + inv["untraced_lm_head"]
+    assert inv["breakdown_status"] == dict.fromkeys(towers, "match")
+    assert inv["untraced_lm_head"] == (544_997_376 if omni else 1_245_708_288)
+    if omni:
+      with torch.device("meta"):
+        parent = Qwen2_5OmniForConditionalGeneration(
+          Qwen2_5OmniConfig.from_dict(public_config(name))
+        )
+        parent.tie_weights()
+      thinker = set(parent.thinker.parameters())
+      rest = set(parent.parameters()) - thinker
+      assert sum(p.numel() for p in thinker) == inv["parent"] == 8_931_813_888
+      assert rest == set(parent.talker.parameters()) | set(parent.token2wav.parameters())
+      assert sum(p.numel() for p in rest) == 1_351_360_256 + 449_051_264
+    for i, c in enumerate(doc["components"]):
+      key = c["id"]
+      for role in ("attention_or_ssm", "other" if key == "audio" else "dense_ffn"):
+        changed = deepcopy(doc)
+        bucket = changed["components"][i]["parameters"]["breakdown"]
+        target = "other" if key == "text" else "output_head"
+        bucket[role] -= 1
+        bucket[target] += 1
+        bad = check(changed)
+        assert bad["failures"] == ["component_inventory"]
+        assert bad["multimodal"]["differences"] == {f"{key}.{role}": -1, f"{key}.{target}": 1}
+        counts["tower_transfers"] += 1
+      changed = deepcopy(doc)
+      del changed["components"][i]["parameters"]["breakdown"]
+      missing = check(changed)
+      assert missing["failures"] == [f"breakdown:{key}"]
+      assert missing["multimodal"]["breakdown_status"][key] == "unknown"
+      counts["tower_omissions"] += 1
+    partial = export_pair(binary, output / "partial" / f"{name}.json", repo, raw, repo, ["text"])
+    checked = check(partial)
+    assert checked["passed"] and checked["multimodal"]["status"] == "unknown"
+    assert checked["multimodal"]["missing_components"] == sorted(towers[1:])
+    assert checked["multimodal"]["breakdown_status"] == {"text": "match"}
+    assert check(doc) == clean
+  assert counts == {"tower_transfers": 10, "tower_omissions": 5}
+  return counts
+
+
 def check_omni_audio(binary: Path) -> Counter[str]:
   # This extra graph exercises the audio tower independently of the pinned text report.
   name = "qwen2-5-omni-7b"
@@ -1723,7 +1791,9 @@ def check_t5_variants(binary: Path, output: Path) -> Counter[str]:
         raise AssertionError("An effective digest cannot bind the raw UMT5 archive")
       counts["effective"] += 1
       typed_digest = doc["identity"]["config_sha256"]
-      doc = export_pair(binary, output / f"{name}.json", repo, raw, repo)
+      # Keep this extra control outside the 32 original operator audit reports.
+      with TemporaryDirectory() as temp:
+        doc = export_pair(binary, Path(temp) / f"{name}.json", repo, raw, repo)
       lock = {"model_id": repo, "revision": revision, "raw_sha256": digest}
       assert doc["identity"]["raw_config_sha256"] == digest
       assert bind_source(raw, doc, lock) == (config, "archived")
@@ -1881,6 +1951,8 @@ if __name__ == "__main__":
   check_batch(binary)
   check_nested_tasks(binary.resolve())
   counts = replay(binary, output)
+  with TemporaryDirectory() as temp:
+    counts.update(check_qwen_parents(binary, Path(temp)))
   counts.update(check_omni_audio(binary))
   counts.update(check_speech(binary, output / "speech"))
   counts.update(check_t5_variants(binary, output / "t5-variants"))

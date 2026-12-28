@@ -4642,6 +4642,7 @@ def test_qwen_vl_merger_is_in_vision_count():
   doc = {"components": components}
   result = verify.qwen_vl_inventory(cfg, doc)
   assert result["parent"] == 73_410_777_344
+  assert result["breakdown_status"] == {"text": "unknown", "vision": "unknown"}
   assert result["untraced_lm_head"] == 1_245_708_288
   assert result["projector"] > 0 and result["status"] == "match"
   assert result["tie_word_embeddings"] is False
@@ -4668,6 +4669,24 @@ def test_qwen_vl_merger_is_in_vision_count():
   assert verify.qwen_vl_inventory(cfg, doc)["status"] == "mismatch"
   components.pop()
   assert verify.qwen_vl_inventory(cfg, doc)["status"] == "unknown"
+
+
+def test_qwen_vision_roles_require_unique_and_complete_ownership():
+  import torch
+  from test_upstream import public_config
+
+  vision = verify._qwen_vl_parent(public_config("qwen2-5-vl-72b")).model.visual
+  roles = verify._qwen_tower_roles("vision", vision)
+  assert roles["dense_ffn"] == 32 * 13_279_232 + 68_170_752
+  assert roles["norm"] == (32 * 2 + 1) * 1280
+  assert sum(roles.values()) == 704_573_696
+  vision.merger.mlp.register_parameter("shared", vision.get_parameter("blocks.0.attn.qkv.weight"))
+  with pytest.raises(ValueError, match="ambiguous"):
+    verify._qwen_tower_roles("vision", vision)
+  del vision.merger.mlp.shared
+  vision.register_parameter("unknown_weight", torch.nn.Parameter(torch.empty(1, device="meta")))
+  with pytest.raises(ValueError, match="unassigned"):
+    verify._qwen_tower_roles("vision", vision)
 
 
 @pytest.mark.parametrize("tied", [True, False])

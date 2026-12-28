@@ -20709,3 +20709,48 @@ digests begin 8f31ac35 (locked) and 763ba329 (source).
 Both installations passed 1,001 selected tests across config, schema,
 archive graphs, archive replay, verification, operator work, upstream
 seq2seq and Qwen4 controls. Ruff and Pyright over src and tests passed.
+
+## P462 multimodal parameter ownership
+
+At e74112f export the two pinned Qwen2.5 fixtures via export_pair with
+text and vision, adding audio for Omni. Native validation and strict
+locked text replay in both T703 installations accepted ten transfers
+of one parameter between roles and five missing complete breakdowns.
+Removing only output_head from an otherwise intact v1 breakdown already
+fails native validation. Keep the existing component total, projection
+width and language role checks. Independently partition the official
+full tower objects into the nine v1 roles. Reject ambiguous ownership,
+balance-preserving transfers and missing breakdowns for observed towers
+in locked strict replay. Leave absent towers unknown. Count the merger
+inside vision and the final audio projection inside audio. Compare the
+Thinker scope to the full official Omni parent in conformance, separating
+the untraced language head and synthesis branches.
+
+### T713 results
+
+Run check_qwen_parents in tests/evidence_conformance.py on both T703
+installations. The new controls initially failed in both builds.
+Each full export and restoration now matches the official tower roles.
+All ten transfers fail with both affected role names. Each omitted
+breakdown fails with the correct tower. Both partial text controls
+pass for text and list missing towers with unknown parent status.
+A synthetic shared QKV weight registered on the visual merger and
+a separate unassigned weight both fail role reconstruction.
+
+Qwen2.5-VL accounts for 73,410,777,344 parameters, including 68,172,032
+in the visual merger and 1,245,708,288 in the untraced LM head.
+The Omni Thinker accounts for 8,931,813,888, including its 544,997,376
+head. Compare with the full parent using parameter objects. The
+remaining 1,800,411,520 belong to Talker and Token2Wav. Transformers
+warns about seven Talker special token IDs outside the 8,448-token
+vocabulary during full construction. The check covers parameter
+ownership only and does not exercise speech synthesis.
+
+Both builds passed 1,006 selected regressions (T712 plus ownership and
+upstream multimodal parent checks), Ruff and full Pyright. Strict CLI
+batch replay on both models accepted originals and optional additional
+subtotals, rejected visual transfers and identified missing visual
+breakdowns. Use temporary directories for the extra T712 and T713
+controls so the original operator audit retains its fixed denominator.
+Both full conformance runs reproduced the 32 T702 reports byte for
+byte. Native validation and the Python and Rust reader checks passed.

@@ -17,7 +17,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
-from llm_dag_tracer.causal_inventory import parameter_inventory
+from llm_dag_tracer.causal_inventory import parameter_inventory, parameter_ownership
 from llm_dag_tracer.semantics import DENSE_DECODER_FAMILIES, _Paths, check_paths
 from llm_dag_tracer.verify import (
   attention_geometry,
@@ -59,72 +59,6 @@ def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> lis
   return pins
 
 
-def _check_ownership(model, counts: dict, routed: set, routers: set) -> None:
-  """Use full module objects and their roles, independently of folded parameter names."""
-  embedding = set(model.get_input_embeddings().parameters())
-  groups = {
-    "embedding": embedding,
-    "output_head": set(model.get_output_embeddings().parameters()) - embedding,
-    "moe_routed": routed,
-    "router": routers,
-    "moe_shared": set(),
-    "norm": set(),
-    "attention_or_ssm": set(),
-    "dense_ffn": set(),
-    "other": set(),
-  }
-  for module in model.modules():
-    kind = type(module).__name__
-    if isinstance(module, torch.nn.LayerNorm) or kind.endswith(
-      ("RMSNorm", "RMSNormGated", "LayerNorm1P")
-    ):
-      groups["norm"].update(module.parameters())
-    elif kind.endswith(("Attention", "MambaMixer", "ShortConv")) or kind in (
-      "BambaMixer",
-      "GraniteMoeHybridMambaLayer",
-      "NemotronHMamba2Mixer",
-      "Qwen3NextGatedDeltaNet",
-    ):
-      groups["attention_or_ssm"].update(module.parameters())
-    elif kind.endswith("MLP") or kind == "RwkvFeedForward":
-      groups["dense_ffn"].update(module.parameters())
-    elif kind == "NemotronHMoE":
-      groups["dense_ffn"].update(module.fc1_latent_proj.parameters())
-      groups["dense_ffn"].update(module.fc2_latent_proj.parameters())
-    elif kind == "ZambaHybridLayer":
-      groups["other"].update(module.linear.parameters())
-    for role in ("shared_mlp", "shared_experts", "shared_expert", "shared_expert_gate"):
-      branch = getattr(module, role, None)
-      if isinstance(branch, torch.nn.Module):
-        groups["moe_shared"].update(branch.parameters())
-
-  # Q/K and gated norms belong to their own category even inside a mixer.
-  groups["attention_or_ssm"] -= groups["norm"]
-  groups["dense_ffn"] -= groups["moe_shared"]
-  owned = set()
-  for key, objects in groups.items():
-    if owned & objects:
-      raise ValueError(f"ambiguous parameter ownership in {key}")
-    owned.update(objects)
-  for name, param in model.named_parameters():
-    if param not in owned:
-      raise ValueError(f"unknown parameter ownership at {name}")
-
-  breakdown = counts.get("breakdown")
-  if not isinstance(breakdown, dict) or not breakdown:
-    raise ValueError("missing parameter breakdown")
-  if extra := breakdown.keys() - groups.keys():
-    raise ValueError(f"unknown parameter categories: {sorted(extra)}")
-  discrepancies = []
-  for key, objects in groups.items():
-    expected = sum(p.numel() for p in objects)
-    actual = breakdown.get(key)
-    if type(actual) is not int or actual != expected:
-      discrepancies.append(f"{key}: expected {expected}, observed {actual}")
-  if discrepancies:
-    raise ValueError(", ".join(discrepancies))
-
-
 def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> None:
   """Compare folded evidence with unique objects from the full official causal model."""
 
@@ -137,7 +71,7 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
   params = dict(model.named_parameters())
   inventory = parameter_inventory(model)
   embedding = model.get_input_embeddings().weight
-  routed, routers = set(), set()
+  routed = set()
   inactive = 0
   for name, bank in model.named_modules():
     if not name.endswith(".experts"):
@@ -175,7 +109,6 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
       count, size = 0, 0
     require(arch, "num_shared_experts", count)
     require(arch, "shared_intermediate_size", size)
-    routers.update(router.parameters())
     routed.update(weights.values())
     inactive += sum(p[top:].numel() for p in weights.values())
 
@@ -185,7 +118,19 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
   require(counts, "tie_word_embeddings", inventory["tie_word_embeddings"])
   require(counts, "active_incl_embedding", full - inactive)
   require(counts, "active_excl_embedding", full - inactive - embedding.numel())
-  _check_ownership(model, counts, routed, routers)
+  groups = parameter_ownership(model)
+  breakdown = counts.get("breakdown")
+  if not isinstance(breakdown, dict) or not breakdown:
+    raise ValueError("missing parameter breakdown")
+  if extra := breakdown.keys() - groups.keys():
+    raise ValueError(f"unknown parameter categories: {sorted(extra)}")
+  discrepancies = []
+  for key, expected in groups.items():
+    actual = breakdown.get(key)
+    if type(actual) is not int or actual != expected:
+      discrepancies.append(f"{key}: expected {expected}, observed {actual}")
+  if discrepancies:
+    raise ValueError(", ".join(discrepancies))
   for graph in graphs or ():
     stats = graph.summary
     if stats.param_breakdown is None or stats.param_breakdown.model_dump() != counts["breakdown"]:

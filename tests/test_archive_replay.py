@@ -141,3 +141,52 @@ def test_declared_model_that_cannot_be_built_has_no_inventory_match(archive):
   row = field(result, "unique")
   assert row["status"] == "unsupported" and row["expected"] is None
   assert row["reason"] == "meta_inventory_unavailable"
+
+
+def test_parameter_transfer_reports_both_owners(archive):
+  cfg, doc = archive
+  groups = doc["components"][0]["parameters"]["breakdown"]
+  clean = replay(cfg, doc)
+  assert clean["passed"]
+  groups["attention_or_ssm"] -= 1
+  groups["dense_ffn"] += 1
+  changed = replay(cfg, doc)
+  assert changed["failures"] == ["field:attention_or_ssm", "field:dense_ffn"]
+  assert field(changed, "unique")["status"] == "match"
+  groups["attention_or_ssm"] += 1
+  groups["dense_ffn"] -= 1
+  saved = groups.pop("moe_shared")
+  assert replay(cfg, doc)["failures"] == ["field:moe_shared"]
+  groups["moe_shared"] = saved
+  assert replay(cfg, doc) == clean
+
+
+def test_full_model_requires_disjoint_and_exhaustive_owners(archive):
+  import torch
+
+  from llm_dag_tracer.causal_inventory import full_model, parameter_ownership
+
+  cfg, _ = archive
+  model = full_model(cfg)
+  layer = model.model.layers[0]
+  layer.mlp.register_parameter("foreign", layer.self_attn.q_proj.weight)
+  with pytest.raises(ValueError, match="ambiguous.*dense_ffn"):
+    parameter_ownership(model)
+  del layer.mlp.foreign
+  model.register_parameter("unidentified", torch.nn.Parameter(torch.empty(1, device="meta")))
+  with pytest.raises(ValueError, match="unknown.*unidentified"):
+    parameter_ownership(model)
+
+
+@pytest.mark.parametrize("name", ["gpt2-xl", "opt-350m"])
+def test_position_tables_have_separate_ownership_from_head(name):
+  from llm_dag_tracer.causal_inventory import full_model, parameter_ownership
+
+  model = full_model(json.loads((FIXTURES / f"{name}.json").read_bytes()))
+  groups = parameter_ownership(model)
+  position = model.transformer.wpe if name == "gpt2-xl" else model.model.decoder.embed_positions
+  assert (
+    groups["embedding"] == model.get_input_embeddings().weight.numel() + position.weight.numel()
+  )
+  assert groups["output_head"] == 0
+  assert groups["other"] == (0 if name == "gpt2-xl" else 2 * 512 * 1024)

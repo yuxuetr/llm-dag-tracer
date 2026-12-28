@@ -19831,3 +19831,17 @@ and inventories. Each build passed 53 selected tests and the additional
 unavailable-activation control. Two older synthetic header tests now
 also detect their artificial two- or four-element model counts and
 absent tie observation. Ruff and Pyright passed.
+
+### T689 results
+
+Both builds accepted the original and restored reports and rejected
+69/69 one-parameter transfers with both `field:attention_or_ssm` and
+`field:dense_ffn`. Replay now shares module ownership calculations with
+the capture cohort. The four new tests failed before implementation.
+They cover missing zero-valued categories, overlap, an unassigned object,
+two position tables and the OPT-350M pair of width projections. Each
+build passed 58 selected inventory, header and replay tests. Ruff and
+Pyright passed. As a separate compatibility check, 17 causal examples
+from the T686 conformance set passed strict replay with local fixture
+locks. This count includes nested text and does not imply standalone
+inventory coverage for every example.

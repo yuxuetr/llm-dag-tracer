@@ -939,6 +939,13 @@ alias names when parameters are shared. A missing local implementation
 is reported as unsupported. A header match still describes only the
 stored inventory. Without a lock this full causal check is skipped.
 
+The same model provides a disjoint breakdown by module ownership.
+Tied output weights belong to the embedding table. Internal Q/K norms
+belong to normalization, while shared expert branches have their own
+category. A transfer between two categories produces two field failures.
+Overlapping or unassigned parameters leave the breakdown unsupported,
+even when the reported sum equals the full parameter count.
+
 To require a particular text head, add a `task` object to the source lock.
 For example, the BGE-M3 dense embedding control uses
 `{"name":"embedding","resolved_class":"XLMRobertaModel","pooling":"cls_token"}`.

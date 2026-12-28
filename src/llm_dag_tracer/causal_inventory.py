@@ -42,3 +42,73 @@ def parameter_inventory(model) -> dict:
     "aliases": sorted(sorted(group) for group in names.values() if len(group) > 1),
     "buffers": buffers,
   }
+
+
+def parameter_ownership(model) -> dict[str, int]:
+  """Use full module objects and their roles, independently of folded parameter names."""
+  embedding = set(model.get_input_embeddings().parameters())
+  groups = {
+    "embedding": embedding,
+    "output_head": set(model.get_output_embeddings().parameters()) - embedding,
+    "moe_routed": set(),
+    "router": set(),
+    "moe_shared": set(),
+    "norm": set(),
+    "attention_or_ssm": set(),
+    "dense_ffn": set(),
+    "other": set(),
+  }
+  for name, module in model.named_modules():
+    kind = type(module).__name__
+    if name.endswith(".experts"):
+      block = model.get_submodule(name.removesuffix(".experts"))
+      router = getattr(block, "router", None) or getattr(block, "gate", None)
+      if not isinstance(router, torch.nn.Module):
+        raise ValueError(f"unknown expert router at {name}")
+      groups["router"].update(router.parameters())
+      groups["moe_routed"].update(module.parameters())
+    elif name in ("transformer.wpe", "model.decoder.embed_positions"):
+      groups["embedding"].update(module.parameters())
+    elif kind == "OPTDecoderLayer":
+      groups["dense_ffn"].update(module.fc1.parameters())
+      groups["dense_ffn"].update(module.fc2.parameters())
+    elif kind == "OPTDecoder":
+      for projection in (module.project_in, module.project_out):
+        if projection is not None:
+          groups["other"].update(projection.parameters())
+    elif isinstance(module, torch.nn.LayerNorm) or kind.endswith(
+      ("RMSNorm", "RMSNormGated", "LayerNorm1P")
+    ):
+      groups["norm"].update(module.parameters())
+    elif kind.endswith(("Attention", "MambaMixer", "ShortConv")) or kind in (
+      "BambaMixer",
+      "GraniteMoeHybridMambaLayer",
+      "NemotronHMamba2Mixer",
+      "Qwen3NextGatedDeltaNet",
+    ):
+      groups["attention_or_ssm"].update(module.parameters())
+    elif kind.endswith("MLP") or kind == "RwkvFeedForward":
+      groups["dense_ffn"].update(module.parameters())
+    elif kind == "NemotronHMoE":
+      groups["dense_ffn"].update(module.fc1_latent_proj.parameters())
+      groups["dense_ffn"].update(module.fc2_latent_proj.parameters())
+    elif kind == "ZambaHybridLayer":
+      groups["other"].update(module.linear.parameters())
+    for role in ("shared_mlp", "shared_experts", "shared_expert", "shared_expert_gate"):
+      branch = getattr(module, role, None)
+      if isinstance(branch, torch.nn.Module):
+        groups["moe_shared"].update(branch.parameters())
+
+  # Q/K and gated norms belong to their own category even inside a mixer.
+  groups["attention_or_ssm"] -= groups["norm"]
+  groups["dense_ffn"] -= groups["moe_shared"]
+  owned = set()
+  for key, objects in groups.items():
+    if owned & objects:
+      raise ValueError(f"ambiguous parameter ownership in {key}")
+    owned.update(objects)
+  for name, param in model.named_parameters():
+    if param not in owned:
+      raise ValueError(f"unknown parameter ownership at {name}")
+
+  return {key: sum(p.numel() for p in objects) for key, objects in groups.items()}

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **7/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **8/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3826,9 +3826,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P443 — Verify translation decoder cross attention
 
-**Progress** — **0/1 engine tasks complete** (T694). **P1**
+**Progress** — **1/1 engine tasks complete** (T694). **P1**
 
-- [ ] **T694** *(TODO)* T693. Check projected encoder memory in prefill and fixed cross K/V reads during decode. Swap self and cross states at equal lengths, then use different lengths to expose axis errors. Require both attention diagnostics to match on all four families, up from BART alone.
+- [x] **T694** *(DONE)* T693. Check projected encoder memory in prefill and fixed cross K/V reads during decode. Swap self and cross states at equal lengths, then use different lengths to expose axis errors. Require both attention diagnostics to match on all four families, up from BART alone. — Both diagnostics matched 32/32 graphs per build. All 24 cross-attention controls passed. [T694](calibration/verification.md#t694-results).
 
 ## P444 — Verify LongT5 local attention
 

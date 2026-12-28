@@ -706,3 +706,64 @@ def test_audio_seconds_evidence(monkeypatch, fault):
   row = d.measure_duration(24)
   assert row["status"] == ("unknown" if fault in {"missing", "nan"} else "conflict"), row
   assert "seconds_start_hidden_states" in row["reason"] or "order" in row["reason"]
+
+
+@pytest.mark.parametrize("guided", [True, False])
+def test_flux_schedule(guided):
+  import diffusion_numerics as d
+
+  row = d.measure_flux_schedule(guided)
+  assert row["status"] == "verified", row
+  assert row["sigmas"] == [1.0, 0.75, 0.25, 0.0]
+  assert len(row["max_absolute_errors"]) == 8
+  assert max(row["max_absolute_errors"].values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("order", "timesteps"),
+    ("sigma", "sigmas"),
+    ("stale", "step.2.latent"),
+    ("model", "step.2.prediction"),
+    ("nan", "step.2.latent"),
+  ],
+)
+def test_flux_schedule_corruption(monkeypatch, fault, field):
+  import diffusion_numerics as d
+  from diffusers.schedulers.scheduling_flow_match_euler_discrete import (
+    FlowMatchEulerDiscreteScheduler,
+  )
+
+  schedule = FlowMatchEulerDiscreteScheduler.set_timesteps
+  advance = FlowMatchEulerDiscreteScheduler.step
+  model, inputs = d.flux_fixture(True)
+
+  def change_schedule(self, *args, **kwargs):
+    schedule(self, *args, **kwargs)
+    if fault == "order":
+      self.timesteps = self.timesteps.flip(0)
+    elif fault == "sigma":
+      self.sigmas[-1] = 0.1
+
+  def step(self, prediction, t, sample, **kwargs):
+    (latent,) = advance(self, prediction, t, sample, **kwargs)
+    if self.step_index == 2:
+      if fault == "stale":
+        return (sample,)
+      if fault == "nan":
+        latent[0, 0, 0] = torch.nan
+    return (latent,)
+
+  def change_prediction(module, args, kwargs, out):
+    if kwargs["timestep"][0] == 0.75:
+      return (out[0].flip(0),)
+
+  monkeypatch.setattr(FlowMatchEulerDiscreteScheduler, "set_timesteps", change_schedule)
+  monkeypatch.setattr(FlowMatchEulerDiscreteScheduler, "step", step)
+  if fault == "model":
+    model.register_forward_hook(change_prediction, with_kwargs=True)
+    monkeypatch.setattr(d, "flux_fixture", lambda _: (model, inputs))
+  row = d.measure_flux_schedule(True)
+  assert row["status"] == ("unknown" if fault == "nan" else "conflict"), row
+  assert row["reason"].startswith(field + ":")

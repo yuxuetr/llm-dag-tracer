@@ -18151,3 +18151,31 @@ Separate folded BF16 ATen traces of guided FLUX, text Wan and sized
 PixArt at batch two also matched on each build. Ruff and targeted
 Pyright passed. This tests ordered conditioning in the observed joint
 blocks. It does not certify arbitrary attention kernels.
+
+### T635 results
+
+Both T626 installations passed 222 tests in
+`python tests/check_warnings.py -q tests/test_attention_numerics.py tests/test_diffusion_numerics.py`.
+Sixteen new or updated controls initially failed. Rerun the two
+numerical commands from the README. All original 38 attention and 30
+diffusion profiles were unchanged. Ruff and targeted Pyright passed.
+
+With a five-token prefix and successive chunks of lengths 2, 3 and 1,
+fresh FP64 prefixes agreed with the live CPU cache on Llama, mixed
+window Qwen3, DeepSeek-V3 latent attention and its MoE variant. Their
+28, 28, 44 and 68 comparisons respectively gave a maximum error of
+6.281e-7. Tests changed one history at the second continuation,
+covering a batch exchange, a stale value layout and a missing cache.
+These are eager runs. Existing exported decode profiles remain
+single-token.
+
+A FlowMatchEulerDiscreteScheduler with shift 1 uses [1,0.75,0.25,0]
+and model times [1000,750,250] divided by 1000. The reference uses
+the T624 FP32 scalar phases, FP64 denoiser arithmetic and its own
+latent updated by the predicted velocity times the sigma difference.
+The scheduler and reference share only the initial sample and model
+inputs. Comparing both schedules, three predictions and three updated
+latents per run gave maximum errors 3.019e-7 without guidance and
+2.783e-7 with guidance embeddings. Changing one time, terminal sigma,
+prediction or feedback state failed. NaN remained unknown. The new
+totals are 42/42 attention and 32/32 diffusion.

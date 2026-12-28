@@ -63,7 +63,7 @@ def config(case: str):
   )
 
 
-def fixture(case: str, prefix: int):
+def fixture(case: str, prefix: int, continuation: int = 2):
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(609)
     model = (
@@ -72,7 +72,7 @@ def fixture(case: str, prefix: int):
     if case in ("moe", "moe_raw"):
       gate = model.model.layers[1].mlp.gate
       gate.e_score_correction_bias.uniform_(-0.04, 0.04)
-    ids = torch.randint(2, 127, (2, prefix + 2))
+    ids = torch.randint(2, 127, (2, prefix + continuation))
   return model, ids
 
 
@@ -258,16 +258,18 @@ def observe_mixture(stack: ExitStack, block, tokens: Tensor, observed: dict[str,
 
 
 @torch.no_grad()
-def check_decoder(case: str, prefix: int) -> dict[str, float]:
-  model, ids = fixture(case, prefix)
+def check_decoder(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> dict[str, float]:
+  if not chunks or min(prefix, *chunks) <= 0:
+    raise ValueError("expected a positive prefix and continuation lengths")
+  model, ids = fixture(case, prefix, sum(chunks))
   weights = deepcopy(model).double()
   mask, positions = layout(case, ids)
   errors = {}
   cache = None
-  for step in range(3):
+  end = 0
+  for step, count in enumerate((prefix, *chunks)):
     stage = f"decode.{step}" if step else "prefill"
-    end = prefix + step
-    start = end - 1 if step else 0
+    start, end = end, end + count
     expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
     observed = {}
     tokens = ids[:, start:end]
@@ -396,28 +398,31 @@ def profiles():
     else:
       lengths = (1, 7, 17)
     for prefix in lengths:
-      yield case, prefix, False
-    yield case, 7, True
+      yield case, prefix, False, (1, 1)
+    yield case, 7, True, (1, 1)
+  for case in ("llama", "qwen3_window", "mla_rank_pairs", "moe"):
+    yield case, 5, False, (2, 3, 1)
 
 
 def audit() -> dict:
   rows = []
   digests = {}
-  for case, prefix, export in profiles():
+  for case, prefix, export, chunks in profiles():
     row = {
       "case": case,
       "prefix": prefix,
       "batch": 2,
-      "requested_decode_steps": 2,
+      "requested_decode_steps": len(chunks),
       "seed": 609,
       "comparison": "export_sdpa_fp32_vs_fp64" if export else "eager_attention_fp32_vs_fp64",
     }
+    if chunks != (1, 1):
+      row["decode_chunk_lengths"] = list(chunks)
     try:
       if case not in digests:
         raw = config(case).to_json_string(use_diff=False)
         digests[case] = hashlib.sha256(raw.encode()).hexdigest()
-      check = check_export if export else check_decoder
-      errors = check(case, prefix)
+      errors = check_export(case, prefix) if export else check_decoder(case, prefix, chunks)
     except NumericalConflict as exc:
       row.update(status="conflict", reason=str(exc))
     except (ValueError, RuntimeError) as exc:

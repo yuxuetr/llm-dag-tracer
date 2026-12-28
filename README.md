@@ -1062,13 +1062,15 @@ from the repository root with the development dependencies installed.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/attention_numerics.py > attention.json
 ```
 
-The JSON reports 29 eager attention profiles and nine exported
+The JSON reports 33 eager attention profiles and nine exported
 SDPA profiles for tiny Llama, Qwen3 and DeepSeek-V3 decoders.
-Each FP32 run checks a prefill and two decode steps against fresh
-FP64 calculations. The eager checks include attention probabilities,
+The original 38 profiles check prefill and two single-token steps.
+Four [chunked runs](calibration/verification.md#t635-results) continue
+a five-token prefix with two, three and one token, recomputing the
+full prefix in FP64 at each step. Eager checks include attention probabilities,
 window eviction, latent KV expansion and grouped expert selection.
 The exported checks cover vocabulary logits and named cache outputs.
-All 38 profiles passed on the two tested builds. The command exits 1
+The command exits 1
 on a conflict or unknown. No trained checkpoint is loaded or scored.
 
 ### Offline multimodal numerical checks
@@ -1156,8 +1158,11 @@ Stable Audio Open 1.0 stores this as `1024.0`, which resolves to 1024.
 Set `--num-frames 64` to reproduce the previous 64-position measurement
 for this component. The flag counts latent positions here.
 
-The command exits 1 on conflict or unknown. These inputs cover a single
-denoising step and exclude scheduling and VAE decoding.
+Two [FLUX schedule checks](calibration/verification.md#t635-results)
+also compare three consecutive FlowMatch Euler steps to an independent
+trajectory, with and without guidance embeddings. The schedule is
+synthetic. Other profiles cover one denoising step. The command exits
+1 on conflict or unknown. These runs exclude VAE decoding.
 
 ### Offline recurrent numerical checks
 

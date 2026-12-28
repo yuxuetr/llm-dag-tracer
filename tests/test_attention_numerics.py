@@ -314,21 +314,20 @@ def test_attention_profile_denominators():
   from attention_numerics import profiles
 
   cases = list(profiles())
-  assert len(cases) == len(set(cases)) == 38
-  assert sum(1 for _, _, export in cases if export) == 9
+  assert len(cases) == len(set(cases)) == 42
+  assert sum(1 for _, _, export, _ in cases if export) == 9
+  assert sum(1 for *_, chunks in cases if chunks == (2, 3, 1)) == 4
 
 
 def test_attention_report_preserves_unavailable_and_conflicting_cases(monkeypatch):
   import attention_numerics as a
 
-  monkeypatch.setattr(
-    a, "profiles", lambda: [("llama", 1, False), ("llama", 6, False), ("llama", 7, True)]
-  )
+  monkeypatch.setattr(a, "profiles", lambda: [("llama", n, n == 7, (1, 1)) for n in (1, 6, 7)])
 
   def unavailable(*args):
     raise RuntimeError("operator unavailable")
 
-  def disagree(case, prefix):
+  def disagree(case, prefix, chunks):
     if prefix == 1:
       return {"prefill.logits": 0.0}
     raise NumericalConflict("decode.2.key_0: mismatch")
@@ -341,3 +340,45 @@ def test_attention_report_preserves_unavailable_and_conflicting_cases(monkeypatc
   assert report["counts"] == {"verified": 1, "conflict": 1, "unknown": 1}
   assert "decode.2.key_0" in report["profiles"][1]["reason"]
   assert "operator unavailable" in report["profiles"][2]["reason"]
+
+
+@pytest.mark.parametrize("case", ["llama", "qwen3_window", "mla_rank_pairs", "moe"])
+def test_chunked_decoder(case):
+  import attention_numerics as a
+
+  errors = a.check_decoder(case, 5, (2, 3, 1))
+  assert {name.split(".logits")[0] for name in errors if name.endswith(".logits")} == {
+    "prefill",
+    "decode.1",
+    "decode.2",
+    "decode.3",
+  }
+  assert max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize("fault", ["swap", "stale", "missing"])
+def test_chunked_history(monkeypatch, fault):
+  import attention_numerics as a
+
+  model, ids = a.fixture("llama", 5, 6)
+
+  def tamper(module, args, kwargs):
+    cache = kwargs["cache"]
+    if cache is not None and kwargs["input_ids"].shape[1] == 3:
+      layer = cache.layers[0]
+      if fault == "swap":
+        layer.keys = layer.keys.flip(0)
+      else:
+        layer.values = layer.values.roll(2, 2)
+
+  def omit(module, args, kwargs, output):
+    if kwargs["input_ids"].shape[1] == 3:
+      output.cache = None
+
+  if fault == "missing":
+    model.register_forward_hook(omit, with_kwargs=True)
+  else:
+    model.register_forward_pre_hook(tamper, with_kwargs=True)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  with pytest.raises(ValueError if fault == "missing" else NumericalConflict, match="decode.2"):
+    a.check_decoder("llama", 5, (2, 3, 1))

@@ -1030,6 +1030,58 @@ def measure_duration(width: int, *, exported: bool = False):
   return row
 
 
+@torch.no_grad()
+def measure_flux_schedule(guided: bool):
+  errors = {}
+  row = {
+    "family": "flux",
+    "mode": "flow_match_euler",
+    "guided": guided,
+    "seed": 624,
+    "phase_dtype": "float32",
+    "max_absolute_errors": errors,
+  }
+  try:
+    import diffusers
+    from diffusers.schedulers.scheduling_flow_match_euler_discrete import (
+      FlowMatchEulerDiscreteScheduler,
+    )
+
+    model, inputs = flux_fixture(guided)
+    weights = deepcopy(model).double()
+    scheduler: Any = FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=1.0)
+    # Unequal intervals expose a stale index or a constant step size.
+    levels = torch.tensor([1.0, 0.75, 0.25, 0.0], dtype=torch.float64)
+    scheduler.set_timesteps(sigmas=levels[:-1].tolist(), device="cpu")
+    row.update(
+      diffusers=diffusers.__version__,
+      config_sha256=hashlib.sha256(model.to_json_string().encode()).hexdigest(),
+      scheduler_sha256=hashlib.sha256(scheduler.to_json_string().encode()).hexdigest(),
+      sigmas=levels.tolist(),
+    )
+    errors["timesteps"] = compare("timesteps", scheduler.timesteps, levels[:-1] * 1000)
+    errors["sigmas"] = compare("sigmas", scheduler.sigmas, levels)
+    latent = inputs["hidden_states"]
+    expected = latent.double()
+    for i, t in enumerate(scheduler.timesteps):
+      stage = f"step.{i + 1}."
+      # Recompute the whole trajectory from the initial latent, never from the observed update.
+      ref = {**inputs, "hidden_states": expected, "timestep": levels[i].float().expand(2)}
+      velocity = flux_reference(weights, ref, fp32_phase=True)["sample"]
+      expected = expected + (levels[i + 1] - levels[i]) * velocity
+      inputs.update(hidden_states=latent, timestep=t.expand(2) / 1000)
+      (prediction,) = model(**inputs, return_dict=False)
+      errors[stage + "prediction"] = compare(stage + "prediction", prediction, velocity)
+      (latent,) = scheduler.step(prediction, t, latent, return_dict=False)
+      errors[stage + "latent"] = compare(stage + "latent", latent, expected)
+    row.update(status="verified", sample_shape=list(latent.shape))
+  except NumericalConflict as exc:
+    row.update(status="conflict", reason=str(exc))
+  except (RuntimeError, ValueError, ImportError, KeyError) as exc:
+    row.update(status="unknown", reason=str(exc))
+  return row
+
+
 if __name__ == "__main__":
   profiles = [
     measure(8),
@@ -1055,6 +1107,7 @@ if __name__ == "__main__":
       for rotary, exported in ((False, False), (True, False), (False, True))
     ),
     *(measure_duration(width, exported=run) for width in (24, 32) for run in (False, True)),
+    *(measure_flux_schedule(guided) for guided in (False, True)),
   ]
   counts = Counter(row["status"] for row in profiles)
   report = {

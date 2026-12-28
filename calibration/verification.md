@@ -18982,3 +18982,39 @@ inconsistent physical shapes. Equal-length self caches and first-layer
 caches cannot stand in for the requested input. Removing any one of
 the six input edges leaves the result unsupported. Both original
 graphs were restored byte for byte. Ruff and focused Pyright passed.
+
+### T657 results
+
+Run `OMP_NUM_THREADS=1 python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'whisper or transpose_changes_graph'`.
+The new test initially lacked the FP64 reference. All three controls
+then passed on both builds. Ruff and focused Pyright passed.
+
+Seed 657 uses a synthetic two-row, two-layer decoder, width 32,
+four heads, four encoder positions, four prompt tokens and two
+one-token steps. The FP64 calculation uses explicit projected
+products, a triangular self mask, unrestricted cross keys and
+softmax. It never calls decoder forward, cache helpers or SDPA.
+The CPU FP32 exports replay different inputs from their zero examples.
+The official decoder produced the initial caches because the prefill
+export returns logits only. Each decode reuses the fixed cross K/V
+and passes on its actual self K/V. No input changed during replay.
+
+Both builds produced the same 28 clean comparisons. These include
+24 cache comparisons, three exported logits and one direct prefill
+logits comparison. Maximum absolute error was 7.564e-8 or less,
+within the existing 2e-6 absolute and 2e-5 relative tolerances.
+For each edit, serialize the same changed program and run it again.
+All ten returned mismatch in GraphIR and failed the numerical
+comparison. Restoring each argument returned bit-identical logits
+and a graph match.
+
+| Single edit | Maximum absolute logits error |
+| --- | ---: |
+| Prefill Q / K / V transpose | 0.002781 / 0.001831 / 0.122569 |
+| Prefill output transpose | 0.187363 |
+| Zero Q multiplier / SDPA scale | 0.001533 / 0.001533 |
+| First layer reads V as K, steps 1 / 2 | 0.001713 / 0.001984 |
+| Second layer reads first-layer V, steps 1 / 2 | 0.091247 / 0.110646 |
+
+These measurements concern random small decoder weights only.
+They do not measure audio encoding or transcription quality.

@@ -397,6 +397,41 @@ def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> di
   return errors
 
 
+def whisper_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
+  """Recompute the small Whisper decoder in FP64 without caches or SDPA."""
+  decoder = model.get_decoder()
+  heads, hidden = model.config.decoder_attention_heads, model.config.d_model
+  width = hidden // heads
+  states = {}
+
+  def norm(layer, x):
+    return F.layer_norm(x, (hidden,), layer.weight, layer.bias, eps=1e-5)
+
+  def split(layer, x):
+    return project(layer, x).unflatten(-1, (heads, width)).movedim(2, 1)
+
+  def attention(layer, x, context, prefix, i):
+    q = split(layer.q_proj, x)
+    k = states[f"{prefix}key_{i}"] = split(layer.k_proj, context)
+    v = states[f"{prefix}value_{i}"] = split(layer.v_proj, context)
+    scores = (q @ k.transpose(-1, -2)) / width**0.5
+    if not prefix:
+      future = torch.ones(ids.size(1), ids.size(1), dtype=torch.bool).triu(1)
+      scores = scores.masked_fill(future, -torch.inf)
+    mixed = scores.softmax(-1) @ v
+    return project(layer.out_proj, mixed.movedim(1, 2).flatten(2))
+
+  x = decoder.embed_tokens.weight[ids] + decoder.embed_positions.weight[: ids.size(1)]
+  for i, layer in enumerate(decoder.layers):
+    y = norm(layer.self_attn_layer_norm, x)
+    x = x + attention(layer.self_attn, y, y, "", i)
+    y = norm(layer.encoder_attn_layer_norm, x)
+    x = x + attention(layer.encoder_attn, y, memory, "cross_", i)
+    y = norm(layer.final_layer_norm, x)
+    x = x + project(layer.fc2, F.gelu(project(layer.fc1, y)))
+  return project(model.proj_out, norm(decoder.layer_norm, x)), states
+
+
 def profiles():
   for case in (
     "llama",

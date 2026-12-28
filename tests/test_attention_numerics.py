@@ -541,3 +541,147 @@ def test_mla_transpose_changes_graph_and_logits(monkeypatch, width):
   with pytest.raises(NumericalConflict, match="prefill.logits: maximum absolute error"):
     check_export("mla_rank_pairs", 4)
   assert observed == [width]
+
+
+@torch.no_grad()
+def test_whisper_cross_attention_export_handoffs():
+  from copy import deepcopy
+
+  from attention_numerics import whisper_reference
+  from recurrent_numerics import compare
+  from transformers import WhisperConfig, WhisperForConditionalGeneration
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+  from llm_dag_tracer.tracer import _export_program
+
+  cfg = WhisperConfig(
+    d_model=32,
+    decoder_layers=2,
+    encoder_layers=1,
+    encoder_attention_heads=2,
+    decoder_attention_heads=4,
+    decoder_ffn_dim=64,
+    encoder_ffn_dim=64,
+    max_source_positions=4,
+    vocab_size=128,
+    bos_token_id=1,
+    eos_token_id=2,
+    pad_token_id=0,
+    decoder_start_token_id=1,
+  )
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(657)
+    model = WhisperForConditionalGeneration(cfg).eval().float()
+    ids = torch.randint(3, 128, (2, 6))
+    memory = torch.randn(2, 4, 32)
+  weights = deepcopy(model).double()
+  # The prefill export returns logits only. Obtain real K/V from the official decoder.
+  prefix = model.get_decoder()(input_ids=ids[:, :4], encoder_hidden_states=memory, use_cache=True)
+  history = {}
+  for name, states in (
+    ("", prefix.cache.self_attention_cache),
+    ("cross_", prefix.cache.cross_attention_cache),
+  ):
+    for i, layer in enumerate(states.layers):
+      history[f"{name}key_{i}"] = layer.keys
+      history[f"{name}value_{i}"] = layer.values
+  assert len(history) == 8
+  for step in range(3):
+    end = 4 + step
+    start = end - 1 if step else 0
+    logits, expected = whisper_reference(weights, ids[:, :end], memory.double())
+    if not step:
+      compare("prefill.direct", model.proj_out(prefix.last_hidden_state), logits)
+    prepared = prepare_meta_model(
+      cfg,
+      component="decoder",
+      mode="decode" if step else "prefill",
+      seq_len=end - start,
+      cache_len=start,
+      batch_size=2,
+      fold_layers=False,
+    )
+    live = prepared.wrapper.get_submodule("m")
+    live.load_state_dict(deepcopy(model.state_dict()), assign=True)
+    inputs = {"decoder_input_ids": ids[:, start:end], "encoder_hidden_states": memory}
+    if step:
+      inputs.update({f"past_{name}": t for name, t in history.items()})
+    assert set(inputs) == set(prepared.input_names)
+    args = tuple(inputs[name] for name in prepared.input_names)
+    for t, spec in zip(args, prepared.example_inputs, strict=True):
+      assert t.shape == spec.shape and t.dtype == spec.dtype
+    prepared.example_inputs = tuple(torch.zeros_like(t) for t in args)
+    ep, strategy, warnings = _export_program(prepared)
+    assert strategy == "export_non_strict"
+    before = [t.clone() for t in args]
+    output = ep.module()(*args)
+    values = output if step else (output,)
+    assert len(values) == (5 if step else 1)
+    results = dict(zip(prepared.output_names, values, strict=True))
+    target = logits[:, start:]
+    compare(f"{step}.logits", results["logits"], target)
+    if step:
+      for name in history:
+        if not name.startswith("cross_"):
+          history[name] = results[f"present_{name}"]
+    assert expected.keys() == history.keys()
+    for name, value in history.items():
+      compare(f"{step}.{name}", value, expected[name])
+    check_whisper_edit(ep, prepared, strategy, warnings, args, results["logits"], target, start)
+    assert all(torch.equal(t, v) for t, v in zip(args, before, strict=True))
+
+
+def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target, start):
+  from recurrent_numerics import compare
+
+  from llm_dag_tracer.semantics import check_paths
+  from llm_dag_tracer.tracer import _extract_graph_ir
+
+  def status():
+    graph = _extract_graph_ir(
+      ep,
+      prepared,
+      mode="decode" if start else "prefill",
+      granularity="module",
+      batch_size=2,
+      seq_len=args[0].size(1),
+      cache_len=start,
+      fold_layers=False,
+      export_strategy=strategy,
+      warnings=warnings,
+    )
+    return check_paths(type(graph).model_validate_json(graph.model_dump_json()))["cross_attention"]
+
+  def replay():
+    ep.graph_module.recompile()
+    result = ep.module()(*args)
+    return result[0] if start else result
+
+  assert status() == "match"
+  _, first, _, second = [
+    n for n in ep.graph.nodes if n.target == torch.ops.aten.scaled_dot_product_attention.default
+  ]
+  if not start:
+    # Four query tokens, four source frames and four heads have identical extents.
+    swaps = [arg.args[0] for arg in first.args[:3]]
+    (context,) = first.users
+    (out,) = context.users
+    swaps.append(out)
+    assert all(n.target == torch.ops.aten.transpose.int for n in swaps)
+    multiplier = swaps[0].args[0].args[0]
+    assert multiplier.target == torch.ops.aten.mul.Tensor
+    edits = [*((n, 2, 1) for n in swaps), (multiplier, 1, 0.0), (first, "scale", 0.0)]
+  else:
+    edits = [(first, 1, first.args[2]), (second, 2, first.args[2])]
+  for node, port, wrong in edits:
+    keyword = isinstance(port, str)
+    saved = node.kwargs[port] if keyword else node.args[port]
+    update = node.update_kwarg if keyword else node.update_arg
+    update(port, wrong)
+    changed = replay()
+    assert status() == "mismatch"
+    with pytest.raises(NumericalConflict, match="maximum absolute error"):
+      compare("changed.logits", changed, target)
+    update(port, saved)
+    assert torch.equal(replay(), original)
+    assert status() == "match"

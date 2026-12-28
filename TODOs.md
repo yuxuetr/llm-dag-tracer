@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P416–P423](#p416--bound-learned-decoder-positions) — **5/8 tasks complete** (T667–T674).
+[P416–P423](#p416--bound-learned-decoder-positions) — **6/8 tasks complete** (T667–T674).
 See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
 
 [P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
@@ -3657,9 +3657,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P421 — Verify T5 component boundaries
 
-**Progress** — **0/1 engine tasks complete** (T672). **P1**
+**Progress** — **1/1 engine tasks complete** (T672). **P1**
 
-- [ ] **T672** *(TODO)* T671. Check T5 family encoder and decoder ports, output roles and actual decode behavior. Keep head width independent of model width.
+- [x] **T672** *(DONE)* T671. Check T5 family encoder and decoder ports, output roles and actual decode behavior. Keep head width independent of model width. — Each build passed 76 tests, 24 CPU exports, 18 archived reports and six separate effective UMT5 controls. [T672](calibration/verification.md#t672-results).
 
 ## P422 — Recheck MLA positions and scaling
 

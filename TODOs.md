@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **7/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **8/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3720,9 +3720,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P431 — Verify T5 relative position bias
 
-**Progress** — **0/1 engine tasks complete** (T682). **P1**
+**Progress** — **1/1 engine tasks complete** (T682). **P1**
 
-- [ ] **T682** *(TODO)* T681. Check buckets, layer ownership, sharing and representative expansion, separating per-layer variants.
+- [x] **T682** *(DONE)* T681. Check buckets, layer ownership, sharing and representative expansion, separating per-layer variants. — Both builds passed 48 tests and matched 16 archived dense paths with independent configurations. [T682](calibration/verification.md#t682-results).
 
 ## P432 — Verify T5 block and output paths
 

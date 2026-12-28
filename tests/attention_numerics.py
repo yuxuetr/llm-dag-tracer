@@ -550,6 +550,81 @@ def mt5_stages(weights, ids, memory, logits, *, model=None, cache=False, program
   return rows
 
 
+@torch.no_grad()
+def t5_precision(cfg, seed, dtype, *, wrong_key=False):
+  """Compare an eager cache chain to FP64 prefixes built from the original FP32 fixture."""
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers import AutoModelForSeq2SeqLM
+
+  class Observe(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      result = func(*args, **(kwargs or {}))
+      if func in expected_ops:
+        seen.add(func)
+        assert args[0].dtype == result.dtype == expected_ops[func], func
+        assert result.device.type == "cpu"
+      return result
+
+  expected_ops = {
+    torch.ops.aten.mm.default: dtype,
+    torch.ops.aten.bmm.default: dtype,
+    torch.ops.aten._softmax.default: dtype,
+    torch.ops.aten.mean.dim: torch.float32,
+    torch.ops.aten.rsqrt.default: torch.float32,
+  }
+  cfg._attn_implementation = "eager"
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(seed)
+    model = AutoModelForSeq2SeqLM.from_config(cfg).eval()
+    ids = torch.randint(4, 128, (2, 6))
+    memory = torch.randn(2, 5, 32)
+  weights = deepcopy(model).double()
+  model.to(dtype)
+  cache = None
+  rows = {}
+  with ExitStack() as hooks:
+    if wrong_key:
+      attn = model.get_decoder().block[0].layer[0].SelfAttention
+      hooks.enter_context(attn.k.register_forward_hook(lambda module, args, out: attn.v(*args)))
+    for end, stage in enumerate(("prefill", "decode.1", "decode.2"), 4):
+      start = end - 1 if cache is not None else 0
+      logits, expected = t5_reference(weights, ids[:, :end], memory.double())
+      expected["logits"] = logits[:, start:]
+      seen = set()
+      with Observe():
+        out = model(
+          encoder_outputs=(memory.to(dtype),),
+          decoder_input_ids=ids[:, start:end],
+          cache=cache,
+          use_cache=True,
+        )
+      assert seen == expected_ops.keys()
+      cache = out.cache
+      actual = {"logits": out.logits}
+      for prefix, bank in (
+        ("", cache.self_attention_cache),
+        ("cross_", cache.cross_attention_cache),
+      ):
+        for i, layer in enumerate(bank.layers):
+          actual[f"{prefix}key_{i}"] = layer.keys
+          actual[f"{prefix}value_{i}"] = layer.values
+      assert actual.keys() == expected.keys()
+      for name, target in expected.items():
+        value = actual[name]
+        assert (
+          value.shape == target.shape and value.dtype == dtype and target.dtype == torch.float64
+        )
+        error = value.double() - target
+        assert torch.isfinite(error).all() and target.norm() > 0
+        rows[f"{stage}.{name}"] = {
+          "device": str(value.device),
+          "dtype": str(value.dtype),
+          "absolute": error.abs().max().item(),
+          "relative": (error.norm() / target.norm()).item(),
+        }
+  return rows
+
+
 def seq2seq_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
   """Recompute synthetic decoders in FP64 without caches or SDPA."""
   if model.config.model_type in ("t5", "mt5", "umt5", "longt5"):

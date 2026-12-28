@@ -809,16 +809,11 @@ def test_bart_cross_attention_cache_replay():
   replay_seq2seq(cfg)
 
 
-@pytest.mark.parametrize(
-  "family,seed",
-  [("t5", 665), ("mt5", 665), ("mt5", 666), ("mt5", 667), ("umt5", 665), ("longt5", 665)],
-)
-@torch.no_grad()
-def test_t5_fp64_cache_replay(family, seed):
+def t5_numerical_config(family):
   from transformers import AutoConfig
 
   # A four-token prompt crosses the exact/log boundary and decode reaches the cap.
-  cfg = AutoConfig.for_model(
+  return AutoConfig.for_model(
     family,
     d_model=32,
     num_heads=2,
@@ -831,7 +826,15 @@ def test_t5_fp64_cache_replay(family, seed):
     relative_attention_num_buckets=4,
     relative_attention_max_distance=4,
   )
-  records = replay_seq2seq(cfg, seed)
+
+
+@pytest.mark.parametrize(
+  "family,seed",
+  [("t5", 665), ("mt5", 665), ("mt5", 666), ("mt5", 667), ("umt5", 665), ("longt5", 665)],
+)
+@torch.no_grad()
+def test_t5_fp64_cache_replay(family, seed):
+  records = replay_seq2seq(t5_numerical_config(family), seed)
   if family == "mt5":
     assert len(records) == 7
     for name, stages in records.items():
@@ -841,6 +844,36 @@ def test_t5_fp64_cache_replay(family, seed):
       first = next((s for s in stages if stages[s]["failures"]), None)
       assert first in (None, "lm_head"), (name, first, stages.get(first))
       print(seed, name, first, stages["lm_head"])
+
+
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("seed", [665, 666, 667, 668, 669, 670])
+def test_t5_precision(family, dtype, seed):
+  from attention_numerics import t5_precision
+
+  cfg = t5_numerical_config(family)
+  report = t5_precision(cfg, seed, dtype)
+  assert len(report) == 27
+  assert {v["device"] for v in report.values()} == {"cpu"}
+  assert {v["dtype"] for v in report.values()} == {str(dtype)}
+  # Freeze the next powers of two above twice the 665–667 maxima in epsilon units.
+  eps = torch.finfo(dtype).eps
+  absolute, relative = (32, 8) if dtype == torch.float32 else (16, 4)
+
+  def within_budget(name, row):
+    unit = cfg.d_model**0.5 if family == "mt5" and name.endswith(".logits") else 1
+    return row["absolute"] <= absolute * eps * unit and row["relative"] <= relative * eps
+
+  for name, row in report.items():
+    assert within_budget(name, row), (name, row)
+  if seed >= 668:
+    changed = t5_precision(t5_numerical_config(family), seed, dtype, wrong_key=True)
+    for stage in ("prefill", "decode.1", "decode.2"):
+      for field in ("logits", "key_0"):
+        name = f"{stage}.{field}"
+        assert not within_budget(name, changed[name]), (name, changed[name])
+    assert report == t5_precision(t5_numerical_config(family), seed, dtype)
 
 
 def replay_seq2seq(cfg, seed=665):

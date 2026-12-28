@@ -20174,3 +20174,69 @@ build failed live path and numerical checks and restored exactly.
 These synthetic CPU tests leave the 145-profile matrix separate.
 Both builds passed all 109 tests in test_attention_numerics, Ruff
 across src and tests, and Pyright for the changed files.
+
+## P449 CPU precision study
+
+At b70e949 the [T608](#t608-results) low-precision controls compare
+two executions at the same dtype. [T699](#t699-results) compares FP32
+to FP64. A pilot on both builds runs the four T684 families with
+FP32, BF16 and FP16 caches. Use explicit eager attention so dispatch
+exposes matrix, softmax and normalization tensor dtypes. Record the
+device and actual output dtypes. Internal accumulator precision is
+unobserved.
+
+Use one CPU FP32 initialization per seed and family. Cast copies to
+the measured dtypes, keeping the FP64 reference built from the
+original values. Use two rows, four prompt tokens, five memory frames
+and two one-token continuations. At each step recompute the whole
+prefix with the same original memory and compare logits plus all
+self and cross K/V tensors. Measure maximum absolute error and the
+relative L2 error per tensor. Calibrate separate envelopes on
+665–667, freeze them and test on 668–670 including live K/V faults.
+Keep the original T684 and T699 checks and the 145-profile matrix
+independent.
+
+On both builds 665–667 gave peak absolute errors (in T699 units for
+mT5 logits only) of 1.272e-6, 0.04076 and 0.004877 for FP32, BF16
+and FP16, respectively. Peak relative L2 errors were 2.679e-7,
+0.009705 and 0.001138. Before testing 668–670, freeze the next
+power of two above twice each maximum in units of dtype epsilon.
+Require both absolute and relative limits. Those multipliers are
+32 and 8 for FP32, 16 and 4 for BF16 and FP16. Record raw errors
+even for mT5. These empirical limits apply only to this fixture.
+
+### T700 results
+
+Run test_attention_numerics with `-k 't5_precision or t5_fp64'`.
+Both builds passed all 78 tests, including 72 precision chains.
+The four T684 decoder families supported all three dtypes on eager
+CPU. No combination was skipped. Matrix multiplication, BMM,
+softmax, logits and cache tensors used the requested dtype. RMS
+mean and reciprocal square root used FP32 on every step, including
+BF16 and FP16 calls. These are ATen input/output dtypes. No claim
+is made about kernel accumulation, GPU execution, SDPA, encoders or
+trained model accuracy.
+
+Both builds produced identical error records. Here are maxima
+over the 36 held-out chains on 668–670. Relative error is the L2
+norm of the difference divided by the reference L2 norm, measured
+separately per tensor. The absolute column uses original units.
+
+| Dtype | Output | Max absolute | Max relative L2 |
+| --- | --- | ---: | ---: |
+| FP32 | T5, UMT5, LongT5 logits | 1.042e-6 | 2.539e-7 |
+| FP32 | mT5 logits | 7.000e-6 | 2.732e-7 |
+| FP32 | all cache tensors | 8.435e-7 | 2.511e-7 |
+| BF16 | T5, UMT5, LongT5 logits | 0.04607 | 0.01078 |
+| BF16 | mT5 logits | 0.25798 | 0.01045 |
+| BF16 | all cache tensors | 0.03118 | 0.007992 |
+| FP16 | T5, UMT5, LongT5 logits | 0.004771 | 0.001261 |
+| FP16 | mT5 logits | 0.02933 | 0.001124 |
+| FP16 | all cache tensors | 0.004049 | 0.000989 |
+
+All 972 held-out tensors per build passed the frozen limits. Replace
+the first self-attention key projection with the value projection
+during the entire chain. Both the logits and first key exceeded the
+limits on all 108 held-out steps per build. Each clean rerun recovered
+the original error records. Ruff passed across src and tests and
+Pyright passed on the changed files.

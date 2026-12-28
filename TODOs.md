@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P396–P403](#p396--verify-mla-query-layout) — **1/8 tasks complete** (T647–T654).
+[P396–P403](#p396--verify-mla-query-layout) — **2/8 tasks complete** (T647–T654).
 See the [design and acceptance checks](calibration/verification.md#p396p403-attention-axes-and-generation-evidence).
 
 [P392–P395](#p392--verify-retained-mla-cache) — **4/4 tasks complete** (T643–T646).
@@ -3504,9 +3504,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P397 — Verify MLA key and value layout
 
-**Progress** — **0/1 engine tasks complete** (T648). **P0**
+**Progress** — **1/1 engine tasks complete** (T648). **P0**
 
-- [ ] **T648** *(TODO)* T647. Verify KV expansion, head transpose, port split and both writes of the assembled key before SDPA in prefill and decode.
+- [x] **T648** *(DONE)* T647. Verify KV expansion, head transpose, port split and both writes of the assembled key before SDPA in prefill and decode. — Both builds rejected all 80 attribute edits and passed 74 tests. [T648](calibration/verification.md#t648-results).
 
 ## P398 — Check equal axes across attention types
 

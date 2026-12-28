@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P396–P403](#p396--verify-mla-query-layout) — **4/8 tasks complete** (T647–T654).
+[P396–P403](#p396--verify-mla-query-layout) — **5/8 tasks complete** (T647–T654).
 See the [design and acceptance checks](calibration/verification.md#p396p403-attention-axes-and-generation-evidence).
 
 [P392–P395](#p392--verify-retained-mla-cache) — **4/4 tasks complete** (T643–T646).
@@ -3522,9 +3522,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P400 — Check multimodal position and cache continuity
 
-**Progress** — **0/1 engine tasks complete** (T651). **P1**
+**Progress** — **1/1 engine tasks complete** (T651). **P1**
 
-- [ ] **T651** *(TODO)* T650. Check the per-row positions and actual retained values handed across two Qwen2.5-VL steps, including padding and a changed cache control.
+- [x] **T651** *(DONE)* T650. Check the per-row positions and actual retained values handed across two Qwen2.5-VL steps, including padding and a changed cache control. — Both builds passed 53 tests including four single-bit handoff edits. [T651](calibration/verification.md#t651-results).
 
 ## P401 — Check generation conditioning
 

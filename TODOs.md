@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **11/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3744,9 +3744,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P435 — Replay generative verification
 
-**Progress** — **0/1 engine tasks complete** (T686). **P1**
+**Progress** — **1/1 engine tasks complete** (T686). **P1**
 
-- [ ] **T686** *(TODO)* T685. Run both dependency environments, public cohorts, numerical matrices, corruption tests, reader compatibility and full regression.
+- [x] **T686** *(DONE)* T685. Run both dependency environments, public cohorts, numerical matrices, corruption tests, reader compatibility and full regression. — Both builds passed 3,196 Python and 93 Rust tests with unchanged warnings. All 32 conformance reports and 69 successful public reports per build matched T674. Native numerics remain 139/145 and 141/145, isolated copies 145/145. [T686](calibration/verification.md#t686-results).
 
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **6/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **7/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3820,9 +3820,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P442 — Verify translation decoder self attention
 
-**Progress** — **0/1 engine tasks complete** (T693). **P1**
+**Progress** — **1/1 engine tasks complete** (T693). **P1**
 
-- [ ] **T693** *(TODO)* T692. Extend the BART self-attention checks to Marian, M2M100 and Pegasus-X. Follow live Q/K/V projections, head axes, scaling, masks, cache append and returns in prefill and decode. Test folded and full graphs against the [T679 CPU controls](calibration/verification.md#t679-results) with same-shape swaps and missing edges.
+- [x] **T693** *(DONE)* T692. Extend the BART self-attention checks to Marian, M2M100 and Pegasus-X. Follow live Q/K/V projections, head axes, scaling, masks, cache append and returns in prefill and decode. Test folded and full graphs against the [T679 CPU controls](calibration/verification.md#t679-results) with same-shape swaps and missing edges. — Both builds matched 32/32 self-attention paths and passed the T679 CPU controls. [T693](calibration/verification.md#t693-results).
 
 ## P443 — Verify translation decoder cross attention
 

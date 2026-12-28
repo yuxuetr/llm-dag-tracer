@@ -19956,3 +19956,46 @@ layers, banks, K/V, axes and ordered descriptors failed. Removing memory
 or a fixed slot edge returned unsupported. All originals recovered.
 Each build passed 158 selected tests including T679. Ruff and Pyright
 passed. No schema or numerical tolerance changed.
+
+## P444–P445 LongT5 encoder windows
+
+At b23724f `encoder_self_attention`, `relative_position_bias` and
+`t5_block` all returned unsupported for the LongT5 encoder on both T692
+builds, even with the independent config. Reproduce with the test_semantics
+t5_graph fixture, radius three, global block size three and lengths two,
+five and eight in both encoder modes. The decoder uses a different path.
+
+Use `check_paths(graph, t5_config=cfg)` to supply the radius, bucket
+settings and attention type absent from the public graph fields. Walk
+from every live output projection to its two einsums and named Q/K/V.
+For radius three and length five, pad to eight, split at four and
+concatenate the preceding, current and following blocks in that order.
+The first query may see keys zero through three. The last may see keys
+one through four. Require both tokens to be valid and their distance
+strictly below four. Bind the first block's learned bias to the same
+centered coordinates and verify its reuse. Keep the existing folded
+ownership checks and the separate residual and FFN diagnostic.
+
+T695 covers the local path at lengths three, four and five plus longer
+inputs. T696 adds the global assignments, reductions, RMS norm and side
+bias before joining local and global keys. Compare a separate small CPU
+calculation with the official layer. Change a single neighbor, padding
+amount, mask, bucket or global assignment per control. Require recovery
+after restoration and avoid credit for missing paths or config. Run both
+T692 environments, including the dense decoder tests.
+
+### T695 results
+
+All 12 newly required local cases failed first on both builds. After
+the change each build passed 166 selected tests. With radius three,
+test lengths 3, 4, 5 and 9, full FP32 ATen and folded BF16 module
+graphs. Duplicating a neighbor in any K/V or mask window failed, as
+did changes to the radius, penalty, bucket, score equation, softmax
+axis or padding. A missing softmax edge returned unsupported. Both
+T5 diagnostics for bias and block structure now cover the local encoder.
+
+On both T692 builds, load the pinned google/long-t5-local-base fixture
+via public_config and LongT5Config.from_dict. Use batch two and both
+folding settings. All 12 traces per build matched with the independent
+config, including encoder lengths 7, 127, 128 and 129 and decoder
+prefill and decode with length 7 and history 3. Ruff and Pyright passed.

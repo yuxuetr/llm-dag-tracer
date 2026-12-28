@@ -1157,8 +1157,11 @@ The [CPU replay](calibration/verification.md#t672-results) compares
 exports with official full-prefix runs. The `encoder_self_attention`
 and `decoder_self_attention` diagnostics check dense T5 attention from
 the live output projection through unscaled scores, masks and Q/K/V
-heads. LongT5 local and transient-global encoder attention remains
-unsupported.
+heads. For the LongT5 local encoder, pass the original configuration
+to `check_paths(graph, t5_config=cfg)`. This checks padding, block size
+(`local_radius + 1`), ordered K/V windows, query and key validity,
+the distance limit, the shared bias and the slice back to real tokens.
+Without the reference configuration the local check stays `unsupported`.
 The decoder checks require the same self K/V update to feed both the
 attention product and the returned state. `cross_attention` checks
 encoder memory projections during prefill and fixed K/V reads in decode.

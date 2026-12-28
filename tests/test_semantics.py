@@ -2947,6 +2947,79 @@ def test_t5_decoder_handoffs(family, mode, folded):
   assert check_paths(ir) == status
 
 
+def longt5_encoder(length, folded, mode="local"):
+  from transformers import LongT5Config
+
+  options = {"local_radius": 3, "global_block_size": 3, "encoder_attention_type": mode}
+  cfg = LongT5Config(
+    d_model=32, d_kv=8, num_heads=2, num_layers=3, d_ff=64, vocab_size=128, **options
+  )
+  graph = t5_graph(
+    "longt5",
+    "text_encoder",
+    length=length,
+    folded=folded,
+    dtype="bfloat16" if folded else "float32",
+    granularity="module" if folded else "aten",
+    **options,
+  )
+  return type(graph).model_validate_json(graph.model_dump_json()), cfg
+
+
+@pytest.mark.parametrize("length", [3, 4, 5, 9])
+@pytest.mark.parametrize("folded", [True, False])
+def test_longt5_local_attention(length, folded):
+  ir, cfg = longt5_encoder(length, folded)
+  original = ir.model_dump_json()
+  path = "encoder_self_attention"
+
+  def status():
+    return check_paths(ir, t5_config=cfg)[path]
+
+  assert check_paths(ir)[path] == "unsupported"
+  assert status() == "match"
+  assert_renumbering_preserves_paths(ir, t5_config=cfg)
+  cfg.local_radius = 2
+  assert status() == "mismatch"
+  cfg.local_radius = 3
+  # Same-shape substitution in every mask, K and V window.
+  windows = [n for n in ir.nodes if n.op == "aten.cat.default"]
+  assert len(windows) == 1 + 2 * ir.layer_folding.traced_num_layers
+  for window in windows:
+    before = parent(ir, window)
+    rewire(ir, window, 0, parent(ir, window, 1))
+    assert status() == "mismatch"
+    rewire(ir, window, 0, before)
+  local = [n for n in ir.nodes if n.namespace.endswith("/LocalSelfAttention")]
+  (cutoff,) = [n for n in ir.nodes if n.namespace == "encoder" and n.op == "aten.lt.Scalar"]
+  (mask,) = [n for n in local if n.op == "aten.where.Scalar"]
+  (bucket,) = [n for n in local if n.op == "aten.lt.Scalar"]
+  last = [n for n in local if n.op == "aten.softmax.int"][-1]
+  score = [n for n in local if n.op == "aten.einsum.default"][-2]
+  for node, attr, wrong in (
+    (cutoff, "arg_1", "3"),
+    (mask, "arg_2", "0.0"),
+    (bucket, "arg_1", "7"),
+    (last, "arg_1", "-2"),
+    (score, "arg_0", "'...qhd,...khd->...hkq'"),
+  ):
+    saved = node.attrs[attr]
+    node.attrs[attr] = wrong
+    assert status() == "mismatch"
+    node.attrs[attr] = saved
+  if length % 4:
+    pad = parent(ir, parent(ir, score))
+    assert pad.op == "aten.pad.default"
+    pad.attrs["arg_3"] = "1.0"
+    assert status() == "mismatch"
+    pad.attrs["arg_3"] = "0.0"
+  idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == last.id)
+  edge = ir.edges.pop(idx)
+  assert status() == "unsupported"
+  ir.edges.insert(idx, edge)
+  assert ir.model_dump_json() == original and status() == "match"
+
+
 @pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
 @pytest.mark.parametrize("component,mode", [("text_encoder", "prefill"), ("decoder", "decode")])
 @pytest.mark.parametrize("folded", [False, True])
@@ -2967,6 +3040,8 @@ def test_t5_relative_position_bias(family, component, mode, folded):
     num_layers=3,
     num_decoder_layers=3,
     num_heads=2,
+    d_model=32,
+    d_kv=8,
     relative_attention_num_buckets=24,
     relative_attention_max_distance=96,
   )
@@ -2975,9 +3050,6 @@ def test_t5_relative_position_bias(family, component, mode, folded):
     return check_paths(ir, t5_config=cfg)["relative_position_bias"]
 
   assert check_paths(ir)["relative_position_bias"] == "unsupported"
-  if family == "longt5" and component == "text_encoder":
-    assert status() == "unsupported"
-    return
   assert status() == "match"
   for key, wrong in (
     ("relative_attention_max_distance", 128),
@@ -2987,7 +3059,7 @@ def test_t5_relative_position_bias(family, component, mode, folded):
     setattr(cfg, key, wrong)
     assert status() == "mismatch"
     setattr(cfg, key, saved)
-  local = [n for n in ir.nodes if n.namespace.endswith("/SelfAttention")]
+  local = [n for n in ir.nodes if n.namespace.endswith(("/SelfAttention", "/LocalSelfAttention"))]
   for op, key, wrong in (
     ("lt.Scalar", "arg_1", "4"),
     ("full_like.default", "arg_1", "42"),
@@ -3038,9 +3110,6 @@ def test_t5_block_path(family, component, mode, folded):
     return check_paths(ir, t5_config=cfg)["t5_block"]
 
   assert check_paths(ir)["t5_block"] == "unsupported"
-  if family == "longt5" and component == "text_encoder":
-    assert status() == "unsupported"
-    return
   assert status() == "match"
   shift = next(
     n for n in ir.nodes if n.namespace.endswith("final_layer_norm") and n.op == "aten.add.Tensor"
@@ -3074,7 +3143,8 @@ def test_t5_block_path(family, component, mode, folded):
     assert status() == "mismatch"
     cfg.scale_decoder_outputs = True
   if family == "longt5":
-    view = next(n for n in ir.nodes if n.namespace == "decoder" and n.op == "aten.view.default")
+    stack = "decoder" if component == "decoder" else "encoder"
+    view = next(n for n in ir.nodes if n.namespace == stack and n.op == "aten.view.default")
     saved = view.attrs
     view.attrs = {"arg_1": "[2, -1]"}
     assert status() == "mismatch"

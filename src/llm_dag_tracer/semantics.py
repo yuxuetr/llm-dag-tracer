@@ -1169,12 +1169,29 @@ class _Paths:
     positions(key, (0, 1, 2), frames, 0)
     positions(query, (0, 1, 3), tokens, frames - tokens)
 
-  def t5_buckets(self, table: OpNode, count: int, distance: int, decoder: bool) -> bool:
+  def longt5_grid(self, delta: OpNode, block: int, dtype: str) -> bool:
+    """Both the local mask and learned bias center queries on the middle block."""
+    key, query = self.binary(delta, "sub.Tensor")
+    grid = self.unary(key, "unsqueeze.default", 0)
+    center = self.unary(query, "unsqueeze.default", 1)
+    device = grid.attrs.get("device")
+    return (
+      self.unary(center, "slice.Tensor", 0, block, -block) is grid
+      and grid.op == "aten.arange.default"
+      and not grid.inputs
+      and device in ("cpu", "meta")
+      and grid.attrs
+      == {"arg_0": str(3 * block), "dtype": dtype, "device": device, "pin_memory": "False"}
+    )
+
+  def t5_buckets(
+    self, table: OpNode, count: int, distance: int, decoder: bool, block: int = 0
+  ) -> bool:
     """Recover key minus absolute query, then the exact and logarithmic regimes."""
     unary = self.unary
-    tokens = self.trace.seq_len
+    tokens = block or self.trace.seq_len
     past = self.trace.cache_len if self.trace.mode == "decode" else 0
-    frames = past + tokens
+    frames = 3 * block if block else past + tokens
     if (
       len(table.inputs) != 2
       or table.inputs[0].shape != [count, self.model.num_attention_heads]
@@ -1227,6 +1244,8 @@ class _Paths:
       delta = unary(size, "abs.default")
       if delta is not sign:
         return False
+    if block:
+      return self.longt5_grid(delta, block, "int64")
     key, query = self.binary(delta, "sub.Tensor")
     for node, length, axis in ((key, frames, 0), (unary(query, "add.Tensor", past), tokens, 1)):
       start = unary(node, "unsqueeze.default", axis)
@@ -1247,8 +1266,18 @@ class _Paths:
 
   def t5_bias(self, cfg) -> bool | None:
     decoder = self.model.component == "decoder"
-    if cfg is None or (not decoder and self.family == "longt5"):
+    if cfg is None:
       return None
+    block = 0
+    attention = "SelfAttention"
+    if not decoder and self.family == "longt5":
+      if getattr(cfg, "encoder_attention_type", None) != "local":
+        return None
+      radius = getattr(cfg, "local_radius", None)
+      if type(radius) is not int or radius < 0:
+        return False
+      block = radius + 1
+      attention = "LocalSelfAttention"
     count = getattr(cfg, "relative_attention_num_buckets", None)
     distance = getattr(cfg, "relative_attention_max_distance", None)
     depth = getattr(cfg, "num_decoder_layers" if decoder else "num_layers", None)
@@ -1283,11 +1312,11 @@ class _Paths:
           or group.original_layer_indices != list(range(start, stop))
         ):
           return False
-        name = f"{stack}.block.{i}.layer.0.SelfAttention.relative_attention_bias.weight"
+        name = f"{stack}.block.{i}.layer.0.{attention}.relative_attention_bias.weight"
         if shared and i:
           if name in self.tables:
             return False
-        elif not self.t5_buckets(self.tables[name], count, distance, decoder):
+        elif not self.t5_buckets(self.tables[name], count, distance, decoder, block):
           return False
       return True
     except KeyError:
@@ -1300,11 +1329,7 @@ class _Paths:
     decoder = self.model.component == "decoder"
     stack = "decoder" if decoder else "encoder"
     dtype, width = self.model.dtype, self.model.hidden_size
-    if (
-      cfg is None
-      or (not decoder and self.family == "longt5")
-      or dtype not in ("float32", "bfloat16")
-    ):
+    if cfg is None or dtype not in ("float32", "bfloat16"):
       return None
     if not width or getattr(cfg, "dense_act_fn", None) not in ("gelu_new", "relu", "silu"):
       return None
@@ -1394,6 +1419,10 @@ class _Paths:
         return False
       cursor, _ = norm_input(stack + ".final_layer_norm")
       sites = ["SelfAttention", "EncDecAttention", "ffn"] if decoder else ["SelfAttention", "ffn"]
+      if not decoder and self.family == "longt5":
+        if cfg.encoder_attention_type != "local":
+          return None
+        sites[0] = "LocalSelfAttention"
       for i in reversed(range(self.depth)):
         for j in reversed(range(len(sites))):
           layer = f"{stack}.block.{i}.layer.{j}."
@@ -1472,11 +1501,155 @@ class _Paths:
       require(node, [batch, heads, tokens, frames])
     return query, key, value, bias
 
+  def longt5_blocks(self, node: OpNode, block: int, tail: list[int], *, neighbors: bool) -> OpNode:
+    """Undo block concatenation and remove only padding outside the real sequence."""
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    pad = -tokens % block
+    count = (tokens + pad) // block
+    extra = [0, 0] * len(tail)
+    if neighbors:
+      if node.op != "aten.cat.default" or node.attrs != {"arg_1": "2"} or len(node.inputs) != 3:
+        raise ValueError(node.id)
+      # Identical shapes do not establish either order or common origin.
+      windows = [
+        self.unary(self.source(node, j), "slice.Tensor", 1, j, j + count) for j in range(3)
+      ]
+      if not windows[0] is windows[1] is windows[2]:
+        raise ValueError(node.id)
+      node = self.unary(windows[0], "pad.default", extra + [0, 0, 1, 1, 0, 0], "'constant'", 0.0)
+    raw = self.unary(node, "reshape.default", [batch, count, block, *tail])
+    if pad:
+      raw = self.unary(raw, "pad.default", extra + [0, pad, 0, 0], "'constant'", 0.0)
+    return raw
+
+  def longt5_local_bias(self, bias: OpNode, table: OpNode, block: int) -> None:
+    unary = self.unary
+    relative, mask = self.binary(bias, "add.Tensor")
+    values = unary(unary(relative, "unsqueeze.default", 0), "unsqueeze.default", 0)
+    if unary(values, "permute.default", [2, 0, 1]) is not table:
+      raise ValueError(relative.id)
+    penalty = unary(mask, "transpose.int", 1, 2)
+    valid = unary(unary(penalty, "where.Scalar", 0.0, -1e10), "gt.Scalar", 0)
+    device = valid.attrs.get("device")
+
+    def boolean(node):
+      if (
+        node.op != "aten.to.dtype_layout"
+        or device not in ("cpu", "meta")
+        or node.attrs != {"dtype": "bool", "layout": "torch.strided", "device": device}
+        or len(node.inputs) != 1
+      ):
+        raise ValueError(node.id)
+      return self.source(node)
+
+    padding, radius = self.binary(
+      unary(boolean(valid), "unsqueeze.default", 1), "logical_and.default"
+    )
+    radius = unary(unary(boolean(radius), "unsqueeze.default", 1), "unsqueeze.default", 0)
+    delta = unary(unary(radius, "lt.Scalar", block), "abs.default")
+    if not self.longt5_grid(delta, block, "int32"):
+      raise ValueError(delta.id)
+    query, key = self.binary(padding, "logical_and.default")
+    mask_input = self.state_slot(
+      self.graph, "input", "attention_mask", [self.trace.batch_size, self.trace.seq_len], "int64"
+    )
+    for side, axis in ((query, -1), (key, -2)):
+      blocks = unary(side, "unsqueeze.default", axis)
+      if self.longt5_blocks(blocks, block, [], neighbors=axis == -2) is not mask_input:
+        raise ValueError(side.id)
+
+  def longt5_attention(self, cfg) -> bool | None:
+    """Check actual LongT5 encoder windows against an independent configuration."""
+    if self.trace.mode != "prefill" or self.model.dtype not in ("float32", "bfloat16"):
+      return None
+    valid = self.t5_bias(cfg)
+    if valid is not True:
+      return valid
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    block = cfg.local_radius + 1
+    count = (tokens + block - 1) // block
+    heads, width, hidden = (
+      self.model.num_attention_heads,
+      self.model.head_dim,
+      self.model.hidden_size,
+    )
+    if not heads or not width or not hidden:
+      return None
+    inner = heads * width
+    dtype = self.model.dtype
+    unary, require = self.unary, self.require_activation
+
+    def einsum(node, equation):
+      if (
+        node.op != "aten.einsum.default"
+        or node.attrs != {"arg_0": repr(equation)}
+        or len(node.inputs) != 2
+      ):
+        raise ValueError(node.id)
+      return self.source(node), self.source(node, 1)
+
+    try:
+      if cfg.d_model != hidden or cfg.d_kv != width or cfg.num_heads != heads:
+        return False
+      shared = None
+      for i in range(self.depth):
+        layer = f"encoder.block.{i}.layer.0."
+        site = layer + "LocalSelfAttention."
+        norm = self.by_weight[layer + "layer_norm.weight"]
+        out = self._condition_linear(site + "o", bias=False)
+        if out.id not in self.logits_path or out.inputs[1].shape != [hidden, inner]:
+          return False
+        require(out, [batch, tokens, hidden])
+        flat = self.source(out)
+        require(flat, [batch, tokens, inner])
+        if count * block != tokens:
+          flat = unary(flat, "slice.Tensor", 1, 0, tokens)
+        require(flat, [batch, count * block, inner])
+        context = unary(flat, "view.default", [batch, -1, inner])
+        if context.op == "aten.contiguous.default":
+          context = unary(context, "contiguous.default")
+        require(context, [batch, count, block, heads, width])
+        weights, value = einsum(context, "...hqk,...khd->...qhd")
+        drop = unary(weights, "to.dtype", dtype)
+        typed = unary(drop, "dropout.default", cfg.dropout_rate, False)
+        prob, like = self.binary(typed, "type_as.default")
+        fp32 = unary(prob, "softmax.int", -1)
+        total = unary(fp32, "to.dtype", "float32")
+        if like is not (fp32 if dtype == "float32" else total):
+          return False
+        scores, bias = self.binary(total, "add_.Tensor")
+        query, key = einsum(scores, "...qhd,...khd->...hqk")
+        for node in (scores, total, typed, drop, weights):
+          require(node, [batch, count, heads, block, 3 * block])
+        if i == 0:
+          shared = bias
+          self.longt5_local_bias(bias, self.tables[site + "relative_attention_bias.weight"], block)
+        elif bias is not shared:
+          return False
+        for role, operand in (("q", query), ("k", key), ("v", value)):
+          length = block if role == "q" else 3 * block
+          require(operand, [batch, count, length, heads, width])
+          view = self.longt5_blocks(operand, block, [heads, width], neighbors=role != "q")
+          require(view, [batch, tokens, heads, width])
+          projection = unary(view, "view.default", [batch, -1, heads, width])
+          require(projection, [batch, tokens, inner])
+          if (
+            projection is not self._condition_linear(site + role, bias=False)
+            or projection.inputs[1].shape != [inner, hidden]
+            or self.source(projection) is not norm
+          ):
+            return False
+      return True
+    except (KeyError, AttributeError):
+      return None
+    except (ValueError, IndexError, TypeError):
+      return False
+
   def t5_attention(self, i: int, *, cross: bool = False) -> bool | None:
     """Trace from the live output projection through eager attention back to each head."""
     decoder = self.model.component == "decoder"
     decode = self.trace.mode == "decode"
-    if not decoder and (decode or self.family == "longt5"):
+    if not decoder and decode:
       return None
     stack = "decoder" if decoder else "encoder"
     layer = f"{stack}.block.{i}.layer.{int(cross)}."
@@ -5927,13 +6100,17 @@ def check_paths(
       for p in blocks(suffix, family in ("phi3", "falcon") or family in SEPARATE_QKV_FAMILIES)
     )
   t5_self = []
-  if t5 and graph.model.component in ("text_encoder", "decoder"):
+  long_encoder = family == "longt5" and graph.model.component == "text_encoder"
+  if long_encoder:
+    t5_self = [paths.longt5_attention(t5_config)]
+  elif t5 and graph.model.component in ("text_encoder", "decoder"):
     t5_self = [paths.t5_attention(i) for i in range(paths.depth)]
+  bias = list(t5_self)
+  if t5_self and not long_encoder and t5_config is not None:
+    bias.append(paths.t5_bias(t5_config))
   return {
     "t5_block": _status([paths.t5_block(t5_config)]) if t5_self else "unsupported",
-    "relative_position_bias": _status([*t5_self, paths.t5_bias(t5_config)])
-    if t5_self and t5_config is not None
-    else "unsupported",
+    "relative_position_bias": _status(bias) if t5_config is not None else "unsupported",
     "pre_norm_residual": _status(
       paths.residual(p) for p in blocks("input_layernorm.weight", dense)
     ),

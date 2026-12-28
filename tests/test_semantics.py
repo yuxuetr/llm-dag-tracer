@@ -1894,6 +1894,36 @@ def test_mla_query_axes(mla_axes, mode):
   assert check_paths(ir)["mla_latent_rope"] == "match"
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_mla_kv_axes_and_writes(mla_axes, mode):
+  ir, (_, attn) = mla_graph(mla_axes, mode)
+  key, split = parent(ir, attn, 1), parent(ir, attn, 2)
+  swap = parent(ir, split)
+  assert swap.inputs[0].shape == swap.outputs[0].shape
+  plain, rope = [
+    n for n in ir.nodes if n.op == "aten.copy_.default" and parent(ir, parent(ir, n)) is key
+  ]
+  expand = parent(ir, rope, 1)
+  for node, field, wrong in (
+    (swap, "arg_2", "1"),
+    (parent(ir, swap), "arg_1", "[2, -1, 4, 16]"),
+    (split, "arg_1", "[10, 6]"),
+    (split, "arg_2", "1"),
+    (key, "arg_1", "[2, 4, 4, 13]"),
+    (parent(ir, plain), "arg_3", "5"),
+    (parent(ir, rope), "arg_3", "13"),
+    (parent(ir, rope), "arg_4", "2"),
+    (expand, "arg_1", "[-1, 1, -1, -1]"),
+    (plain, "arg_2", "True"),
+  ):
+    reject_mla_attr(mla_axes, ir, node, field, wrong)
+  edge = next(e for e in ir.edges if e.dst_node == swap.id)
+  ir.edges.remove(edge)
+  assert check_paths(ir)["mla_latent_rope"] == "unsupported"
+  ir.edges.append(edge)
+  assert check_paths(ir)["mla_latent_rope"] == "match"
+
+
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 def test_mla_retains_live_compressed_updates(family):
   import torch

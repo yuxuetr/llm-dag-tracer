@@ -18750,3 +18750,14 @@ tokens coincide with four heads in prefill. Decode has one token.
 An incorrect view, split dimension or previous-layer projection also
 failed. Removing the edge to the transpose gave `unsupported`.
 Ruff and Pyright passed on the changed files.
+
+### T648 results
+
+All eight new cases failed first on the unverified KV transpose.
+With four keys (three cached in decode) and four heads, verify all
+ten edits separately per case, including unequal plain, rotary and
+value widths of 6, 8 and 10. Each changed attribute failed both
+checks, a missing edge returned `unsupported`, and the original
+passed. Add `tests/test_upstream.py` to the T647 command and use
+`-k 'mla or deepseek or indexed'`. Both native builds passed 74
+tests. Ruff and Pyright passed.

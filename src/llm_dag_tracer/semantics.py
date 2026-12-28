@@ -2494,11 +2494,19 @@ class _Paths:
       return None
 
   def mla_heads(
-    self, split: OpNode, projection: OpNode, length: int, sizes: list[int], dtype: str
+    self,
+    split: OpNode,
+    projection: OpNode,
+    length: int,
+    sizes: list[int],
+    dtype: str,
+    *,
+    compressed: bool = False,
   ) -> OpNode:
     """Recover the head-major tensor, even when token and head extents coincide."""
     batch, heads = self.trace.batch_size, self.model.num_attention_heads
     width = sum(sizes)
+    leading = [batch, 1, length] if compressed else [batch, length]
     swap = self.unary(split, "split_with_sizes.default", sizes, -1)
     view = self.unary(swap, "transpose.int", 1, 2)
     if (
@@ -2506,6 +2514,7 @@ class _Paths:
       or min(sizes) <= 0
       or self.unary(view, "view.default", [batch, length, -1, width]) is not projection
       or projection.op not in ("nn.Linear", "aten.linear.default")
+      or [t.shape for t in projection.outputs] != [leading + [heads * width]]
       or [t.shape for t in view.outputs] != [[batch, length, heads, width]]
       or [t.shape for t in swap.outputs] != [[batch, heads, length, width]]
       or [t.shape for t in split.outputs] != [[batch, heads, length, d] for d in sizes]
@@ -2533,8 +2542,6 @@ class _Paths:
       or query.attrs != {"arg_1": "-1"}
       or len(query.inputs) != 2
       or query.inputs[0].source_output_index != 0
-      or [t.shape for t in projection.outputs]
-      != [[batch, length, (self.model.num_attention_heads or 0) * (plain + width)]]
       or len(split.outputs) != 2
       or split.outputs[1].shape != [batch, length, width]
     ):
@@ -2635,6 +2642,56 @@ class _Paths:
       angles.append(self.unary(self.source(scaled), op))
     return angles[0] is angles[1]
 
+  def mla_expansion(
+    self, local: list[OpNode], attn: OpNode, expansion: OpNode, key: OpNode, values: OpNode
+  ) -> tuple[OpNode, int]:
+    """Check both writes into the allocated key and return the shared rotary head."""
+    batch, heads = self.trace.batch_size, self.model.num_attention_heads
+    length = self.trace.seq_len + (self.trace.cache_len if self.trace.mode == "decode" else 0)
+    width = self.model.head_dim or 0
+    plain = values.outputs[0].shape[-1]
+    value = attn.inputs[2].shape[-1]
+    dtype = attn.inputs[0].dtype
+    swap = self.mla_heads(values, expansion, length, [plain, value], dtype, compressed=True)
+    shape = [batch, heads, length]
+    if (
+      not heads
+      or width <= plain
+      or attn.inputs[2].source_output_index != 1
+      or len(key.inputs) != 1
+      or self.source(key) is not swap
+      or key.attrs != {"arg_1": str(shape + [width]), "pin_memory": "False"}
+      or [t.shape for t in key.outputs] != [shape + [width]]
+      or key.outputs[0].dtype != dtype
+    ):
+      raise ValueError(key.id)
+
+    writes = {}
+    for node in local:
+      if node is attn:
+        break
+      if node.op != "aten.copy_.default":
+        continue
+      dest, src = self.binary(node, "copy_.default")
+      if dest.op != "aten.slice.Tensor" or self.source(dest) is not key:
+        raise ValueError(dest.id)
+      start, stop, size = (0, plain, plain) if src is values else (plain, 2**63 - 1, width - plain)
+      self.unary(dest, "slice.Tensor", 3, start, stop)
+      if (
+        start in writes
+        or node.inputs[1].source_output_index != 0
+        or len(node.outputs) != 1
+        or any(t.shape != shape + [size] or t.dtype != dtype for t in node.inputs + node.outputs)
+      ):
+        raise ValueError(node.id)
+      writes[start] = src
+    if 0 not in writes:
+      raise KeyError("missing plain key write")
+    rotated = self.unary(writes[plain], "expand.default", [-1, heads, -1, -1])
+    if [t.shape for t in rotated.outputs] != [[batch, 1, length, width - plain]]:
+      raise ValueError(rotated.id)
+    return rotated, plain
+
   def mla(self, prefix: str, graph: GraphIR) -> bool | None:
     try:
       projection, norm, expansion = [
@@ -2663,52 +2720,21 @@ class _Paths:
       or values.op != "aten.split_with_sizes.default"
     ):
       return None
-    if attn.inputs[2].source_output_index != 1 or expansion.id not in self.ancestors(
-      values, {projection.id}
-    ):
-      return False
-    # expand_kv writes into two slices of one allocated key. The allocation
-    # alone only describes shape and cannot prove either data dependency.
-    writes = {}
-    for node in local:
-      if node.id == attn.id:
-        break
-      if node.op != "aten.copy_.default" or len(self.parents(node)) != 2:
-        continue
-      dest, src = self.parents(node)
-      if dest.op == "aten.slice.Tensor" and self.parents(dest) == [key]:
-        start = dest.attrs.get("arg_2")
-        if start in writes or dest.attrs.get("arg_1") != "3":
-          return False
-        writes[start] = (src, node.inputs[1].source_output_index)
-    if len(writes) != 2 or len(values.outputs) != 2 or len(values.outputs[0].shape) != 4:
-      return False
-    width = str(values.outputs[0].shape[-1])
-    if writes.get("0") != (values, 0) or width not in writes:
-      return False
-    rotary = writes[width][0]
-    if rotary.op != "aten.expand.default" or not self.parents(rotary):
-      return False
-    latent = self.parents(expansion)[0]
-    rotated = self.parents(rotary)[0]
-    if graph.trace.mode == "decode":
-      index = prefix.split(".")[-3]
-      try:
+    try:
+      rotated, plain = self.mla_expansion(local, attn, expansion, key, values)
+      latent = self.source(expansion)
+      if graph.trace.mode == "decode":
+        index = prefix.split(".")[-3]
         compressed, rope = split.outputs
         latent = self.retained_update(graph, latent, f"kv_latent_{index}", 1, compressed.shape[-1])
         rotated = self.retained_update(graph, rotated, f"k_rope_{index}", 1, rope.shape[-1])
-      except KeyError:
-        return None
-      except (IndexError, ValueError):
+      if norm.id not in self.ancestors(latent, {split.id}) or self.ports(latent, split) != {0}:
         return False
-    if norm.id not in self.ancestors(latent, {split.id}) or self.ports(latent, split) != {0}:
-      return False
-    try:
-      if not self.mla_rotation(prefix, attn, split, rotated, int(width)):
+      if not self.mla_rotation(prefix, attn, split, rotated, plain):
         return False
     except KeyError:
       return None
-    except ValueError:
+    except (IndexError, ValueError):
       return False
     return self.attention_output(prefix, attn)
 

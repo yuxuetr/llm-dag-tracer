@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P387–P391](#p387--verify-rwkv-row-isolation) — **0/5 tasks complete** (T638–T642).
+[P387–P391](#p387--verify-rwkv-row-isolation) — **1/5 tasks complete** (T638–T642).
 See the [design and acceptance checks](calibration/verification.md#p387p391-batched-generation-verification).
 
 [P380–P386](#p380--verify-stable-audio-conditioning-paths) — **7/7 tasks complete** (T631–T637).
@@ -3438,9 +3438,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P387 — Verify RWKV row isolation
 
-**Progress** — **0/1 engine tasks complete** (T638). **P0**
+**Progress** — **1/1 engine tasks complete** (T638). **P0**
 
-- [ ] **T638** *(TODO)* T637. Bind RWKV shifts to the actual batch and time axes. Replay a two-line upstream candidate on private copies and check valid, corrupt and incomplete graphs.
+- [x] **T638** *(DONE)* T637. Bind RWKV shifts to the actual batch and time axes. Replay a two-line upstream candidate on private copies and check valid, corrupt and incomplete graphs. — Both native and both candidate environments passed 65 checks. Only the candidate verified multiple rows. [T638](calibration/verification.md#t638-results).
 
 ## P388 — Verify batched RWKV exports
 

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **2/8 tasks complete** (T659–T666).
+[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **3/8 tasks complete** (T659–T666).
 See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
 
 
@@ -3589,9 +3589,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P410 — Compare live MLA rotation edits
 
-**Progress** — **0/1 engine tasks complete** (T661). **P0**
+**Progress** — **1/1 engine tasks complete** (T661). **P0**
 
-- [ ] **T661** *(TODO)* T660. Replay CPU exports against independent FP64 logits. Require the graph and numerical checks to reject single edits and accept restoration.
+- [x] **T661** *(DONE)* T660. Replay CPU exports against independent FP64 logits. Require the graph and numerical checks to reject single edits and accept restoration. — Both builds passed 50 profiles with 1,476 measurements and rejected 15/15 live edits. [T661](calibration/verification.md#t661-results).
 
 ## P411 — Verify Whisper decoder normalization
 

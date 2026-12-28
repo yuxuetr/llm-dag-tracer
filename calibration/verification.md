@@ -19720,3 +19720,60 @@ instead of [3,2,1] on a padded step. Native totals remain 139/145 and
 from each native file and the calibration patches. Each isolated
 RWKV copy had exactly two substitutions. Only the lock copy had
 the two video substitutions. See T686 for the isolated matrices.
+
+### T686 results
+
+Repeat [T674](#t674-results) offline in the same Python 3.12.9,
+PyTorch 2.15.0 and Diffusers 0.43.0 environments. Compare the
+Transformers 5.26.0 lock and the 5.28.0.dev0 source checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8` separately against
+their T674 outputs. No pretrained weights or remote code were used.
+
+**Public scope.** Both strict cohorts exited 1 on each installation.
+They passed 15/19 and 54/56, excluding gated Llama-3.1-8B-Instruct.
+Both summaries and all 69 successful reports remained byte-identical.
+See [T685](#t685-results) for the six unresolved releases. Per build,
+the five DeepSeek MLA models rejected 51 operator edits and 15 position
+input edits. Whisper Large v3 rejected 60 cross and 92 self edits.
+Eight BART reports passed and eight storage or return edits failed.
+
+**Independent controls.** For t5-small, mt5-small and long-t5-local-base
+repeat the T682 decode check with memory length seven and history six
+plus one token. In full and folded exports, set the relative bucket
+threshold, self softmax axis or cross softmax axis to zero, or set the
+final norm epsilon to 0.1. Each build rejected all 24 edits on the
+corresponding path and returned to the original result after restoration.
+
+For MarianModel and MarianMTModel use the T679 batch, memory and history
+with two encoder and three decoder layers, width 32, four heads, FFN
+width 64 and separate source and target vocabularies of 128 and 96.
+All eight full and folded prefill and decode graphs passed native
+validation, evidence export and strict verification per build. Changing
+the raw target size to 128 failed digest binding. With the original
+source, changing only the evidence vocabulary failed all eight checks.
+Changing just the logits width failed all four generation cases.
+The base model retained hidden width 32.
+
+**Numerics.** All 16 numerical files matched T674 byte for byte.
+Repeat attention twice per variant to check determinism. Native scores
+remain 139/145 on the lock and 141/145 on source. The isolated patches
+passed 145/145 on both. The new [T684](#t684-results) synthetic FP64
+comparisons are separate, including the mT5 raw-logit qualification.
+
+**Conformance.** Both builds reproduced all 32 report files and the
+summary byte for byte. The main cohort covered 389 matches, 389
+contradictions and 332 losses. The two T5 variants covered 50 matches,
+50 contradictions and 42 losses. Python and Rust readers agreed on
+both public groups and the legacy and invalid controls.
+
+**Regression.** Each build passed 701 architecture, 614 inventory,
+935 path, numerical and evidence, 616 verification and CLI and 330
+generation tests. The 3,196 unique passing IDs matched independent
+collection, including the 103 optional generation cases. Accounting
+for six BART parameter IDs that gained the family name, all 3,076
+T674 cases remain and 120 were added. No skips or duplicates.
+The 19 warnings matched T594 by test, category and count. Both builds
+passed Pyright, 93 Rust tests and Clippy with warnings denied.
+Standalone Rust passed 22 unit, 27 evidence and two reader tests,
+wasm32 checks and Clippy. Rustfmt and Ruff lint and format checks
+passed.

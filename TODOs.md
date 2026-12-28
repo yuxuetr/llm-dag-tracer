@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P416–P423](#p416--bound-learned-decoder-positions) — **6/8 tasks complete** (T667–T674).
+[P416–P423](#p416--bound-learned-decoder-positions) — **7/8 tasks complete** (T667–T674).
 See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
 
 [P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
@@ -3663,9 +3663,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P422 — Recheck MLA positions and scaling
 
-**Progress** — **0/1 engine tasks complete** (T673). **P1**
+**Progress** — **1/1 engine tasks complete** (T673). **P1**
 
-- [ ] **T673** *(TODO)* T672. Audit DeepSeek position input and rotary scaling evidence with single mutations and missing observations.
+- [x] **T673** *(DONE)* T672. Audit DeepSeek position input and rotary scaling evidence with single mutations and missing observations. — Both builds passed 117 tests and rejected all 66 edits on the five pinned releases. [T673](calibration/verification.md#t673-results).
 
 ## P423 — Replay generative verification
 

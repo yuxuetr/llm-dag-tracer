@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P396–P403](#p396--verify-mla-query-layout) — **0/8 tasks complete** (T647–T654).
+See the [design and acceptance checks](calibration/verification.md#p396p403-attention-axes-and-generation-evidence).
+
 [P392–P395](#p392--verify-retained-mla-cache) — **4/4 tasks complete** (T643–T646).
 See the [design and acceptance checks](calibration/verification.md#p392p395-decoder-cache-handoffs).
 
@@ -3492,6 +3495,54 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T646). **P1**
 
 - [x] **T646** *(DONE)* T645. Recheck numerical baselines and candidate copies separately, replay affected pinned releases and run the regression gates in both framework environments. — Native 135/141 and 137/141, isolated copies 141/141. Each build retained 69/75 public passes and passed 1,851 targeted Python and 93 Rust tests. [T646](calibration/verification.md#t646-results).
+
+## P396 — Verify MLA query layout
+
+**Progress** — **0/1 engine tasks complete** (T647). **P0**
+
+- [ ] **T647** *(TODO)* T646. Bind direct and low-rank Q projections to their head view, transpose and split. Exercise equal axes, wrong owners and missing evidence.
+
+## P397 — Verify MLA key and value layout
+
+**Progress** — **0/1 engine tasks complete** (T648). **P0**
+
+- [ ] **T648** *(TODO)* T647. Verify KV expansion, head transpose, port split and both writes of the assembled key before SDPA in prefill and decode.
+
+## P398 — Check equal axes across attention types
+
+**Progress** — **0/1 engine tasks complete** (T649). **P0**
+
+- [ ] **T649** *(TODO)* T648. Exercise MHA, GQA and MQA with head and sequence collisions. Correct any demonstrated axis false positives.
+
+## P399 — Connect graph and numerical controls
+
+**Progress** — **0/1 engine tasks complete** (T650). **P1**
+
+- [ ] **T650** *(TODO)* T649. Compare the same Q and KV edits in serialized graphs and live exports with independent full-prefix outputs. Restore both controls.
+
+## P400 — Check multimodal position and cache continuity
+
+**Progress** — **0/1 engine tasks complete** (T651). **P1**
+
+- [ ] **T651** *(TODO)* T650. Check the per-row positions and actual retained values handed across two Qwen2.5-VL steps, including padding and a changed cache control.
+
+## P401 — Check generation conditioning
+
+**Progress** — **0/1 engine tasks complete** (T652). **P1**
+
+- [ ] **T652** *(TODO)* T651. Audit image, video and audio generation conditioning with operand edits. Close demonstrated gaps using existing graph evidence.
+
+## P402 — Recheck six blocked releases
+
+**Progress** — **0/1 engine tasks complete** (T653). **P1**
+
+- [ ] **T653** *(TODO)* T652. Replay independent evidence for all six blockers. Compare available implementation sources and report unresolved requirements separately from native passes.
+
+## P403 — Reconcile generative verification
+
+**Progress** — **0/1 engine tasks complete** (T654). **P1**
+
+- [ ] **T654** *(TODO)* T653. Run both environments, full regression gates, pinned public batches and synthetic matrices. Keep native and candidate results separate.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

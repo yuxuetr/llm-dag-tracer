@@ -18704,3 +18704,38 @@ All 1,851 IDs matched independent collection with no warnings
 or skips. This selection excludes the optional generation suite.
 Each build passed 93 Rust tests including CLI and PyO3, plus
 Clippy and full Pyright. Ruff lint and format checks passed.
+
+## P396–P403. Attention axes and generation evidence
+
+At T646 an exported DeepSeek attention block can replace the head
+transpose (1, 2) with (1, 1) when length and head count are both
+four. Shapes, edges and counts survive. Both native builds accepted
+the edited Q path in prefill and KV path in prefill and decode for
+V2, V3 and V3.2. In a seeded V3 CPU prefill, the two separate edits
+changed logits by up to 0.00165 and 0.18336 respectively. A swapped
+value port already failed. The existing graph carries the operands
+needed to distinguish these cases.
+
+1. T647–648 follow the real SDPA ports back through split, transpose,
+   view and projection. Use traced batch, query length, full KV length,
+   head count and distinct rotary, plain and value widths. Verify both
+   destinations and sources of the in-place copies. Reject contradictory
+   operands and keep unavailable paths unverified. Test direct and
+   compressed projection, equal dimensions and non-square controls.
+2. T649–650 challenge the existing dense checks with the same collisions.
+   Change production behavior only for reproduced errors. Compare the
+   changed V3 exports with the CPU reference using the same fixture as
+   the serialized edits. Restoring the operand must restore the result.
+3. T651–652 check video timing and retained cache contents independently
+   of logits. Probe image, video and audio conditioning projections
+   and joins with shape-preserving edits. Keep checks within the paths
+   supported by actual exports. Preserve upstream numerical conflicts.
+4. T653–654 replay supplementary author and runtime evidence offline,
+   then compare all accessible pinned reports and both CPU matrices
+   with T646. Check full Python and Rust suites, warnings, typing and
+   formatting. Neither an isolated patch nor a partial implementation
+   counts toward the native public denominator.
+
+Use the T646 environments. No new protocol, runtime adapter, model
+weights, remote execution or downstream changes. Revisit unsupported
+layouts when a native export with that layout can be reproduced.

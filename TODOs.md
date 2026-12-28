@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P392–P395](#p392--verify-retained-mla-cache) — **0/4 tasks complete** (T643–T646).
+See the [design and acceptance checks](calibration/verification.md#p392p395-decoder-cache-handoffs).
+
 [P387–P391](#p387--verify-rwkv-row-isolation) — **5/5 tasks complete** (T638–T642).
 See the [design and acceptance checks](calibration/verification.md#p387p391-batched-generation-verification).
 
@@ -3465,6 +3468,30 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T642). **P1**
 
 - [x] **T642** *(DONE)* T641. Run both native numerical matrices and isolated candidate controls, verify report origins and review the affected regression gates. — Native builds passed 131/137 and 133/137. Both copies passed 137/137. Each native build passed 1,399 targeted Python and 93 Rust tests. [T642](calibration/verification.md#t642-results).
+
+## P392 — Verify retained MLA cache
+
+**Progress** — **0/1 engine tasks complete** (T643). **P0**
+
+- [ ] **T643** *(TODO)* T642. Bind both compressed DeepSeek outputs to the exact updates used by attention. Check concatenation, one-token growth and round-tripped boundary evidence for V2, V3 and V3.2.
+
+## P393 — Verify RWKV state storage
+
+**Progress** — **0/1 engine tasks complete** (T644). **P0**
+
+- [ ] **T644** *(TODO)* T643. Check all five ordered state planes against the serialized ports, stack geometry and write views. Keep missing evidence distinct from contradictory data.
+
+## P394 — Replay chunked history through export
+
+**Progress** — **0/1 engine tasks complete** (T645). **P1**
+
+- [ ] **T645** *(TODO)* T644. Hand off native chunked histories to two consecutive single-token SDPA exports. Check valid tokens and named states against independent FP64 prefixes, including mixed windows and compressed MoE.
+
+## P395 — Reconcile cache verification
+
+**Progress** — **0/1 engine tasks complete** (T646). **P1**
+
+- [ ] **T646** *(TODO)* T645. Recheck numerical baselines and candidate copies separately, replay affected pinned releases and run the regression gates in both framework environments.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

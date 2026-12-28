@@ -18529,3 +18529,38 @@ were reported in those groups. This targeted run excludes the
 optional generation suite. Both native builds passed 93 Rust tests
 including the CLI and PyO3. Both Pyright runs, both Clippy runs and
 Ruff lint and format checks passed.
+
+## P392–P395 decoder cache handoffs
+
+At `15fe6de` the two [T637 environments](#t637-results) accepted
+an invalid decode handoff in `verify.attention_geometry`. With two
+layers, batch 2, history 5 and equal widths of 8, redirecting
+`present_kv_latent_0` to the update of `k_rope_1` still returned
+`mla` on DeepSeek V2, V3 and V3.2. The current attention call was
+unchanged. The next call would receive a different layer and role.
+After a JSON round trip, changing only the declared output batch
+from 2 to 3 also passed. For RWKV, `verify.recurrent_geometry`
+accepted a changed boundary batch and a stack claiming three layers
+for two inputs, even with the affected edges updated consistently.
+
+1. T643. Reuse the existing retained KV checks for the live latent
+   and rotated branches before expansion. Require the corresponding
+   past and present slots, widths, dtype, sequence axis and one-token
+   growth. Preserve sliding GQA and the separate V3.2 indexer.
+   Test the unmodified graph, equal-width rewires, broken edges and
+   independent boundary edits after serialization.
+2. T644. Check RWKV's private stack against the traced depth,
+   batch, hidden width and plane precision. Match every selected
+   read and write to that plane and its public slots. Cover folded
+   and unfolded runs, absent nodes and self-consistent wrong shapes.
+3. T645. The [T635 chunked checks](#t635-results) end in eager
+   execution. The [T613 exports](#t613-results) start with reference
+   history. Exercise the gap with a native prefill and two chunks
+   followed by two exported tokens. Compare native observations and
+   every exported logit and state on valid positions to full FP64
+   recomputation. Change one history or output at a time. Keep the
+   export API single-token and record the actual execution split.
+4. T646. Repeat the four offline numerical commands and compare old
+   rows with T642. Keep upstream conflicts and private-copy results
+   separate. Check pinned affected configurations and regression
+   tests against both builds. No new protocol or weight downloads.

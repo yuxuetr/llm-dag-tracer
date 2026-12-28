@@ -2,6 +2,10 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **0/8 tasks complete** (T659–T666).
+See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
+
+
 [P404–P407](#p404--verify-whisper-cross-attention-prefill) — **4/4 tasks complete** (T655–T658).
 See the [design and acceptance checks](calibration/verification.md#p404p407-whisper-cross-attention-verification).
 
@@ -3570,6 +3574,55 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T658). **P1**
 
 - [x] **T658** *(DONE)* T657. Replay the pinned Whisper configuration and mutation controls, then run offline regression, lint and type checks on both native builds. — Each build rejected 60/60 edits on Large v3 and passed 3,012 Python and 93 Rust tests. The 19 warnings matched baseline. [T658](calibration/verification.md#t658-results).
+
+## P408 — Verify DeepSeek V2 complex RoPE
+
+**Progress** — **0/1 engine tasks complete** (T659). **P0**
+
+- [ ] **T659** *(TODO)* T658. Bind the complex phase to unit magnitude, ordered position and frequency inputs and the configured multiplier in V2 and V2 Lite.
+
+## P409 — Verify interleaved MLA rotation
+
+**Progress** — **0/1 engine tasks complete** (T660). **P0**
+
+- [ ] **T660** *(TODO)* T659. Check both trigonometric scales, their shared frequency grid and the position source for V3, R1 and V3.2.
+
+## P410 — Compare live MLA rotation edits
+
+**Progress** — **0/1 engine tasks complete** (T661). **P0**
+
+- [ ] **T661** *(TODO)* T660. Replay CPU exports against independent FP64 logits. Require the graph and numerical checks to reject single edits and accept restoration.
+
+## P411 — Verify Whisper decoder normalization
+
+**Progress** — **0/1 engine tasks complete** (T662). **P0**
+
+- [ ] **T662** *(TODO)* T661. Check LayerNorm parameter order, epsilon and residual connections in the live decoder path.
+
+## P412 — Verify Whisper self attention
+
+**Progress** — **0/1 engine tasks complete** (T663). **P1**
+
+- [ ] **T663** *(TODO)* T662. Check Q/K/V ownership, head axes, causal mask and the projected residual before cross attention.
+
+## P413 — Verify Whisper self cache handoffs
+
+**Progress** — **0/1 engine tasks complete** (T664). **P1**
+
+- [ ] **T664** *(TODO)* T663. Check each decoder layer's self K/V history, append, attention read and returned cache. Test two live decode steps.
+
+## P414 — Verify BART decoder cross attention
+
+**Progress** — **0/1 engine tasks complete** (T665). **P1**
+
+- [ ] **T665** *(TODO)* T664. Check the official BART decoder memory and cached cross paths with their own projection, scale and normalization rules.
+
+## P415 — Replay generative model verification
+
+**Progress** — **0/1 engine tasks complete** (T666). **P1**
+
+- [ ] **T666** *(TODO)* T665. Run the pinned public cohorts, numerical matrices, mutation controls and offline regression on locked and source builds. Keep native results separate from patched copies.
+
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

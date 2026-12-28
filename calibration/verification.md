@@ -19084,3 +19084,32 @@ conformance summary byte for byte. Python and Rust agreed on the
 legacy and invalid controls. These reader checks reuse archived
 inputs. The public 75-release verification and the complete
 141-profile numerical matrix were last run at T654.
+
+## P408–P415 MLA rotation and decoder attention
+
+On 9627a63, replacing a single rotary multiplier with zero left
+`mla_latent_rope` at match for all 16 edits on five pinned DeepSeek
+configurations per build. Geometry caught four through the V3.2
+indexer. A small CPU V3 export changed its logits for either edit.
+Whisper decoder LayerNorm, self K/V, causal mask and history edits
+also changed logits without changing path results. BART cross
+attention had no supported path.
+
+1. Reuse the position times inverse-frequency check for the polar
+   and trigonometric implementations. Check the configured amplitude
+   at the actual producer and the position source for each mode.
+   Replay the five pins on meta and small exported programs on CPU.
+2. Follow Whisper decoder normalization and both residuals at the
+   actual use sites. Check self attention separately from the fixed
+   cross bank, including the causal mask and returned per-layer cache.
+   Compare the live edits against the T657 full-prefix calculation.
+3. Examine BART's native decoder graph before sharing any checks.
+   Keep family-specific scaling, projection and residual rules explicit.
+   Retain unsupported results outside the measured components.
+4. Require clean, single-edit, missing-evidence and restored controls.
+   Replay both offline environments as in T654 and T658. Report the
+   denominator, upstream failures and isolated candidates separately.
+
+Keep the GraphIR schema and downstream consumer unchanged. Public
+configuration checks use local snapshots only. Numerical results
+measure synthetic weights and inputs only.

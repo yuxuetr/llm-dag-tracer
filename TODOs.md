@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **1/8 tasks complete** (T659–T666).
+[P408–P415](#p408--verify-deepseek-v2-complex-rope) — **2/8 tasks complete** (T659–T666).
 See the [design and acceptance checks](calibration/verification.md#p408p415-mla-rotation-and-decoder-attention).
 
 
@@ -3583,9 +3583,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P409 — Verify interleaved MLA rotation
 
-**Progress** — **0/1 engine tasks complete** (T660). **P0**
+**Progress** — **1/1 engine tasks complete** (T660). **P0**
 
-- [ ] **T660** *(TODO)* T659. Check both trigonometric scales, their shared frequency grid and the position source for V3, R1 and V3.2.
+- [x] **T660** *(DONE)* T659. Check both trigonometric scales, their shared frequency grid and the position source for V3, R1 and V3.2. — Each build passed 86 tests. Both checks rejected 16/16 edits across five pinned releases. [T660](calibration/verification.md#t660-results).
 
 ## P410 — Compare live MLA rotation edits
 

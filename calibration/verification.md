@@ -17243,3 +17243,16 @@ combined regressions and CLI reports at T617. Keep the existing tolerance
 and nonzero exits on unknowns or conflicts. These checks begin at packed
 pixels. Raw media preprocessing, trained weights and public model
 verification retain their separate evidence and denominators.
+
+### T615 results
+
+Both installations passed 17 tests in `tests/test_multimodal_numerics.py`.
+Before the change the six image mutations and a missing tap all passed
+the old numerical check. Now the first conflict identifies the projection,
+windowed input, cut vector or rotary factor. Bypassing the patch hook
+alone produces an unknown. The checks use the real int32 cut vectors
+and the factors consumed by attention. The largest absolute patch error
+was 1.833e-8 or less over 48 image and 32 video rows. The largest
+factor error was below 5.090e-8. Both timing profiles ran 25 comparisons
+each and retained the T614 verdicts. Ruff and both Pyright checks passed
+on the changed files.

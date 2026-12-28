@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import Counter
+from contextlib import ExitStack
 from copy import deepcopy
 
 import torch
@@ -11,6 +12,8 @@ from attention_numerics import attend, dense, rotate
 from recurrent_numerics import NumericalConflict, compare, project, rms
 from torch import Tensor
 from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
+
+from llm_dag_tracer.verify import _vision_windows
 
 
 def fixture():
@@ -69,6 +72,63 @@ def fixture():
       "use_cache": True,
     }
   return model, inputs
+
+
+def visual_reference(tower, pixels: Tensor, grid: Tensor):
+  """Enumerate 2x2 merge groups in raster order, then visit windows of 2x2 groups."""
+  layout = [(t, h // 2, w // 2) for t, h, w in grid.tolist()]
+  order, cuts, _ = _vision_windows(layout, window=2, merge=2)
+  coords = torch.tensor(
+    [
+      (2 * row + y, 2 * col + x)
+      for frames, height, width in layout
+      for _ in range(frames)
+      for row in range(height)
+      for col in range(width)
+      for y in range(2)
+      for x in range(2)
+    ],
+    dtype=torch.float64,
+  )
+  # Each input row is exactly one C,T,H,W kernel footprint with no overlap.
+  patches = pixels.double() @ tower.patch_embed.proj.weight.flatten(1).T
+  indices = (torch.tensor(order)[:, None] * 4 + torch.arange(4)).flatten()
+  # Each 8-wide head uses two frequencies per axis and split-half rotation.
+  angles = (coords[indices, :, None] / torch.tensor([1, 100])).flatten(1)
+  return {
+    "patches": patches,
+    "block.0.input": patches[indices],
+    "block.0.cuts": torch.tensor(cuts, dtype=torch.int32),
+    "block.0.cos": angles.cos().repeat(1, 2),
+    "block.0.sin": angles.sin().repeat(1, 2),
+  }
+
+
+def watch_visual(stack: ExitStack, tower):
+  captures: list[dict[str, Tensor]] = []
+
+  def begin(module, args):
+    captures.append({})
+
+  def patch(module, args, output):
+    captures[-1]["patches"] = output.clone()
+
+  def block_input(module, args):
+    captures[-1]["block.0.input"] = args[0].clone()
+
+  def attention(module, args, kwargs):
+    factors = kwargs.get("position_embeddings")
+    if factors is None or kwargs.get("cu_seqlens") is None:
+      raise ValueError("missing vision attention inputs")
+    captures[-1]["block.0.cuts"] = kwargs["cu_seqlens"].clone()
+    captures[-1]["block.0.cos"] = factors[0].clone()
+    captures[-1]["block.0.sin"] = factors[1].clone()
+
+  stack.enter_context(tower.register_forward_pre_hook(begin))
+  stack.enter_context(tower.patch_embed.register_forward_hook(patch))
+  stack.enter_context(tower.blocks[0].register_forward_pre_hook(block_input))
+  stack.enter_context(tower.blocks[0].attn.register_forward_pre_hook(attention, with_kwargs=True))
+  return captures
 
 
 def projected(merger, features, name: str):
@@ -132,13 +192,13 @@ def measure(seconds: tuple[float, float]):
   row = {"seconds_per_grid": seconds, "max_absolute_errors": errors, "conflicts": conflicts}
 
   def check(name, actual, target):
-    dtype = torch.long if target.dtype == torch.long else torch.float32
+    dtype = torch.float32 if target.is_floating_point() else target.dtype
     try:
       errors[name] = compare(name, actual, target, dtype)
     except NumericalConflict:
+      conflicts.append(name)
       if not isinstance(actual, Tensor) or actual.shape != target.shape or actual.dtype != dtype:
         raise
-      conflicts.append(name)
       errors[name] = (actual.double() - target).abs().max().item()
 
   try:
@@ -149,6 +209,14 @@ def measure(seconds: tuple[float, float]):
     ids = torch.cat([inputs["input_ids"], torch.tensor([[22, 45], [33, 47]])], dim=1)
     hidden = weights.model.language_model.embed_tokens.weight[ids]
     pos = coordinates(seconds)
+    visual = {
+      "image": visual_reference(
+        weights.model.visual, inputs["pixel_values"], inputs["image_grid_thw"]
+      ),
+      "video": visual_reference(
+        weights.model.visual, inputs["pixel_values_videos"], inputs["video_grid_thw"]
+      ),
+    }
     seen = {}
 
     def capture(module, args, kwargs):
@@ -166,7 +234,14 @@ def measure(seconds: tuple[float, float]):
         if step:
           out = model(input_ids=ids[:, end - 1 : end], cache=cache, use_cache=True)
         else:
-          out = model(**inputs, second_per_grid_ts=torch.tensor(seconds))
+          with ExitStack() as stack:
+            captures = watch_visual(stack, model.model.visual)
+            out = model(**inputs, second_per_grid_ts=torch.tensor(seconds))
+          if len(captures) != len(visual):
+            raise ValueError("expected image and video encoder calls")
+          for name, actual in zip(visual, captures, strict=True):
+            for field, target in visual[name].items():
+              check(f"{name}.{field}", actual.get(field), target)
           for name, token, features in (
             ("image", 120, out.image_outputs),
             ("video", 121, out.video_outputs),

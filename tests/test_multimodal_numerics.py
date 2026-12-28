@@ -10,7 +10,7 @@ def test_mixed_media_numerics():
   result = measure((0.25, 0.25))
   assert result["status"] == "verified"
   assert result["next_positions"] == [12, 12]
-  assert len(result["max_absolute_errors"]) == 15
+  assert len(result["max_absolute_errors"]) == 25
   assert max(result["max_absolute_errors"].values()) < 1e-5
 
 
@@ -128,3 +128,60 @@ def test_only_correcting_video_positions_restores_numerics(monkeypatch):
   assert result["status"] == "verified"
   assert result["next_positions"] == [13, 16]
   assert max(result["max_absolute_errors"].values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("channel", "patches"),
+    ("patch", "patches"),
+    ("packing", "block.0.input"),
+    ("window", "block.0.cuts"),
+    ("axes", "block.0.cos"),
+    ("direction", "block.0.sin"),
+  ],
+)
+def test_image_encoder_inputs(monkeypatch, fault, field):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  tower = model.model.visual
+
+  def change(module, args, kwargs):
+    if args[0].size(0) != 48:
+      return
+    if fault == "channel":
+      return (args[0].flip(1),), kwargs
+    if fault == "packing":
+      return (args[0].roll(4, 0),), kwargs
+    if fault == "window":
+      kwargs["cu_seqlens"] = kwargs["cu_seqlens"][[0, 2, 3, 4]]
+    elif fault in ("axes", "direction"):
+      cos, sin = kwargs["position_embeddings"]
+      kwargs["position_embeddings"] = (cos.roll(2, -1), sin) if fault == "axes" else (cos, -sin)
+
+  if fault == "patch":
+    tower.patch_embed.register_forward_hook(
+      lambda module, args, y: y.roll(1, 0) if len(y) == 48 else y
+    )
+  else:
+    target = {"channel": tower.patch_embed.proj, "packing": tower.blocks[0]}
+    target.get(fault, tower.blocks[0].attn).register_forward_pre_hook(change, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["status"] == "conflict"
+  assert result["conflicts"][0] == f"image.{field}"
+  assert not any(name.startswith("video") for name in result["conflicts"])
+
+
+def test_missing_patch_capture(monkeypatch):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  # Bypass the hook while keeping the actual projection and all downstream outputs.
+  patch = type(model.model.visual.patch_embed)
+  monkeypatch.setattr(patch, "__call__", patch.forward)
+  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  result = m.measure((0.25, 0.25))
+  assert result["status"] == "unknown"
+  assert "image.patches" in result["reason"]

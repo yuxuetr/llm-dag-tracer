@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P376–P378](#p376--verify-wan-image-conditioning-paths) — **0/3 tasks complete** (T627–T629).
+See the [design and acceptance checks](calibration/verification.md#p376p378-conditioning-paths-and-numerical-controls).
+
 [P372–P375](#p372--locate-rwkv-decode-divergence) — **4/4 tasks complete** (T623–T626).
 See the [design and acceptance checks](calibration/verification.md#p372p375-recurrent-and-diffusion-numerical-coverage).
 
@@ -3357,6 +3360,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T626). **P1**
 
 - [x] **T626** *(DONE)* T625. Recompute video patches, axial attention, conditioning and reconstruction. Check text and image paths in eager and exported programs. — Both builds passed 627 selected tests and all six Wan profiles. [T626](calibration/verification.md#t626-results).
+
+## P376 — Verify Wan image conditioning paths
+
+**Progress** — **0/1 engine tasks complete** (T627). **P1**
+
+- [ ] **T627** *(TODO)* T626. Check Wan image and text joins, paired positions, separate and shared attention operands and their output in folded and full graphs.
+
+## P377 — Isolate numerical conflicts
+
+**Progress** — **0/1 engine tasks complete** (T628). **P1**
+
+- [ ] **T628** *(TODO)* T627. Replay the same RWKV rows individually and the same Qwen2.5-VL tokens with independently computed positions. Preserve native results and separate diagnostic evidence.
+
+## P378 — Verify Stable Audio numerics
+
+**Progress** — **0/1 engine tasks complete** (T629). **P1**
+
+- [ ] **T629** *(TODO)* T628. Check a Stable Audio denoising step against FP64, including duration and time conditioning, grouped attention, partial rotary embeddings and live export replay.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

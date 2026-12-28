@@ -17791,3 +17791,38 @@ the three reviewed Oobleck warnings from T622. Both Pyright runs on
 `src tests` and Ruff lint and formatting on all 90 files passed.
 This selection excludes the full repository suite, the Rust unit
 suites and a new public-cohort qualification.
+
+## P376–P378 conditioning paths and numerical controls
+
+On T626 the Wan graph check requires one cross-attention call per
+block. It returns unsupported for two calls. With shared K/V and
+16 text and 16 image tokens, replacing the image operand with text
+still returned match. The two numerical conflict reports identify
+the first wrong values but do not test whether changing only the
+suspected cause explains them on the very same inputs. Stable Audio
+has shape and parameter checks without an independent sample check.
+
+1. **T627**. Check the image port and its embedding through the
+   ordered context join. Verify paired views and positions, slice
+   intervals, K/V projections, shared latent query and both attention
+   results up to the output projection. Cover shared K/V without
+   assuming 512 text tokens there. Reject same-shape substitutions
+   and changed attributes. Missing observations cannot pass. Keep
+   text-only and non-Wan paths working.
+2. **T628**. Keep the unmodified official runs as the verdict. Use
+   the same weights and inputs to run RWKV one row at a time and
+   Qwen2.5-VL with explicit independent coordinates. Start fresh
+   caches, compare through two decode steps and check that incomplete
+   or broken controls stay visible. Do not count controls as extra
+   profiles or patch upstream code.
+3. **T629**. Use seeded CPU StableAudioDiTModel fixtures. Compare
+   explicit FP64 projections, attention, residuals and audio output
+   with eager observations. Distinguish the component's four-input
+   export from the pipeline's rotary arguments. Exercise different
+   sequence lengths and head groups, missing evidence, mutations and
+   repeatability. Keep optional imports offline.
+
+Use both T626 installations for targeted tests and the final warning
+gate. Repeat the numerical reports and check both Rust CLI outputs
+for Wan. Do not change the public protocols or public qualification
+counts. No learned weights or media downloads are needed.

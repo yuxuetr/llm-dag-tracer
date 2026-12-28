@@ -20286,3 +20286,108 @@ declarations retained their primary task, revision and config digest.
 The 24 pinned direct-mode failures matched T686. All 61 static source
 references across 12 commits matched the 60 files. An extra newline
 invalidated each digest in memory. No release was promoted.
+
+## P451 final audit
+
+At c29f113 rerun the [T686](#t686-results) gates with the P436
+archive mutations. Compare full test collection and reviewed warnings
+against T686. Require both public batches to retain every passing
+report and account for changes in diagnostic counters. Keep the
+[T701](#t701-results) matrices from the same code and separate T699
+and T700 from the published profiles. Check the evidence readers,
+Rust and Python regressions and the six original blockers independently.
+
+The T691 mutation commands were one-off checks. Keep the full replay
+as a test-only command using the existing pin sets. Require both
+batches and validate the original before mutating a fresh copy. An
+empty cohort, missing source or an edit rejected for an unrelated
+reason must stop the replay. On LFM2-8B-A1B the clean case passed
+and all seven edits failed on their target fields before generalizing.
+
+### T702 results
+
+Both T686 pinned environments used CPython 3.12.9, PyTorch 2.15.0
+and Diffusers 0.43.0. The lock used Transformers 5.26.0. The source
+run used 5.28.0.dev0 at 810061e9e7a4f93ba6278e33b05e996a84d1a4e8.
+Use [T636](#t636-results) to rebuild the expansion configs. Repeat
+[T546](#t546-acceptance-plan)'s two cohort commands and conformance
+command. The two public batches each returned 1 with the expected
+failures. All 69 successful public reports and both batch summaries
+matched T686 byte for byte per build. Strict coverage remains 15/19
+plus 54/56, or 69/75. Gated Llama-3.1-8B-Instruct stays outside this
+denominator.
+
+**Archive gate.** With the native binary and original T686 captures,
+use the default local Hub cache for the first group. Supply the
+expansion cache separately.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/archive_mutations.py \
+  "$BIN" "$FIRST_REPORTS" "$SECOND_REPORTS" "$EXPANSION_CACHE"
+```
+
+Both builds passed 69 originals and 69 restorations. Native validation
+preceded Python verification for every case. Strict verification
+rejected 69 class changes, 69 coordinated parameter edits, 69 ownership
+transfers, 18 routed activity edits and 69 prompt history changes.
+All 294 failed with the required mismatch fields. The 69 hidden-width
+and 69 prompt logit-width controls failed too. A missing cohort,
+unavailable config and damaged original each stopped the runner.
+Separate evidence_mutations runs covered 44 and 54 components, with
+298 and 379 dimension changes and 165 and 219 semantic changes
+detected. Both issue lists were empty.
+
+**Graph and numerical controls.** Each build rejected the 51 MLA
+operator edits and all 15 original public position edits, plus the
+role, duplicate and order checks in check_decode_positions. Whisper
+Large v3 rejected 60 cross and 92 self edits, with unchanged activation
+port counts. The three pinned T5-family decoders rejected 24 edits.
+All eight BART and eight Marian base and generation reports passed.
+BART rejected eight cache storage or returned-shape edits. Marian
+rejected eight source changes, eight vocabulary edits and four logits
+width changes. Restoration passed in each case. The four numerical
+matrices per variant ran at T701 on this same implementation. See
+[T701](#t701-results) for the native 139/145 and 141/145 results and
+isolated 145/145 controls. [T699](#t699-results) and [T700](#t700-results)
+remain separate CPU measurements.
+
+**Unresolved releases.** Both builds retained all six original failures
+on prefill and decode. The source column uses the publisher declarations
+and pinned source comparisons linked below. T701 rechecked the 61
+references as files only. No third-party engine was executed. Recount
+the header-only fixtures and compare each sharded key with its index.
+Counts include physical scales where present and do not establish
+numerical equivalence.
+
+| Release | Native result, lock / source | Publisher evidence | Independent implementation | Header entries | Numerical or component control |
+| --- | --- | --- | --- | ---: | --- |
+| [DeepSeek-V4.1-Flash](#t527-results) | Missing root mapping on both | 64 inference arguments and vision, compressed history and DSpark paths | vLLM registers the parent, SGLang rewrites it, MLX-LM rejects Engram | 96,085 | Component and pre-quantization history checks only. Parent and requested kernels remain unverified |
+| [DeepSeek-OCR](#t531-results) | Missing mapping / rejected vision config | Processor stride, crops and row markers | Local projector and parent routing differ from OCR2 | 2,710 | 273 visual slots, prompt and two continuation positions. Native head numerics unknown |
+| [Unlimited-SVG](#t532-results) | Missing mapping / rejected vision config | SVG primary class and modified 2,048-square recipe | OCR fallback cannot establish the SVG parent | 2,710 | 1,057 visual slots and continuation controls. Native head numerics unknown |
+| [OpenELM-270M](#t529-results) | Missing mapping on both | Apple layer schedule and unrotated stored keys | MLX and GGML rotate before storage | 130 | Local block equations and cached suffix. Full original model equivalence unknown |
+| [xLSTM-7b](#t530-results) | Requested kernel rejected on both | NX-AI selectors and padding | Native fallback and Metal recurrence have distinct backend assumptions | 483 | CPU padded continuation and state controls. Requested Triton kernels untested |
+| [Phi-3.5-MoE-instruct](#t528-results) | Exact task rejected on both | PhiMoEForCausalLM, LongRoPE and logits cast | vLLM and SGLang register original spelling. Built-in Phimoe uses a different class | 1,957 | CPU rotary boundary and SparseMixer checks. Long positions and logits dtype remain unresolved for the declared task |
+
+**Conformance.** All 32 reports matched T686 byte for byte in each
+environment. Both summaries matched T698. The new BART ports account
+for 389 to 391 matches and contradictions and 332 to 334 losses.
+Only the lock gained one BLOOM arithmetic row, 2,048 traced and
+49,152 expanded scalar FLOPs, as in [T698](#t698-results).
+The Python and standalone Rust readers agreed on both captured
+groups, legacy reports, future fields and malformed inputs.
+
+**Regression.** Follow [T637](#t637-results), adding test_archive_replay
+to the verification group. Each build passed 701 architecture, 614
+inventory, 1,067 path and numerical, 671 verification and CLI and
+330 generation tests. The 3,383 distinct IDs exactly matched a
+separate collection including 103 optional generation cases. No skips
+or duplicates. Accounting for four T5 replay IDs that gained seed 665,
+all 3,196 T686 IDs remain. The 187 additions comprise 75 attention
+numerics, 55 archive, 54 semantic and three operator tests. The 18
+export assignment warnings and one legacy weight norm warning matched
+the baseline by test and category. No new warnings.
+
+Both environments passed full Pyright and 93 Rust tests with CLI and
+PyO3. The standalone checks passed 22 unit, 27 evidence and two reader
+tests. Ruff lint and formatting, Rustfmt, host Clippy with warnings
+denied and the standalone wasm32 check passed.

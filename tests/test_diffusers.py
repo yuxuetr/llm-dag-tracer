@@ -521,6 +521,118 @@ def test_wan_frame_rounding(requested, effective):
     assert prepared.warnings == expected
 
 
+WAN_IMAGE = {
+  "num_attention_heads": 2,
+  "attention_head_dim": 16,
+  "num_layers": 2,
+  "in_channels": 4,
+  "out_channels": 4,
+  "text_dim": 24,
+  "freq_dim": 32,
+  "ffn_dim": 64,
+  "rope_max_seq_len": 16,
+  "image_dim": 20,
+  "added_kv_proj_dim": 32,
+}
+
+
+@pytest.mark.parametrize("length", [5, 496, 508, 511, 513, 520])
+def test_wan_wrong_text_split(length):
+  with pytest.raises(ValueError, match="512"):
+    prepare_diffusers_config_dict(WAN_IMAGE, cls_name="WanTransformer3DModel", seq_len=length)
+
+
+@pytest.mark.parametrize(
+  "key,value",
+  [
+    ("image_dim", None),
+    ("image_dim", 0),
+    ("added_kv_proj_dim", 0),
+    ("added_kv_proj_dim", 16),
+    ("pos_embed_seq_len", 0),
+    ("pos_embed_seq_len", 15),
+  ],
+)
+def test_wan_incompatible_image_config(key, value):
+  with pytest.raises(ValueError, match=key):
+    prepare_diffusers_config_dict(
+      {**WAN_IMAGE, key: value},
+      cls_name="WanTransformer3DModel",
+      seq_len=512,
+    )
+
+
+@pytest.mark.parametrize("field", ["pos_embed_seq_len", "image_dim", "added_kv_proj_dim"])
+def test_wan_rejects_ignored_conditioning(monkeypatch, field):
+  instantiate = diffusers_loader.instantiate_diffusers_model
+
+  def ignored(cls, cfg, **kwargs):
+    return instantiate(cls, {k: v for k, v in cfg.items() if k != field}, **kwargs)
+
+  monkeypatch.setattr(diffusers_loader, "instantiate_diffusers_model", ignored)
+  with pytest.raises(ValueError, match=field):
+    prepare_diffusers_config_dict(
+      dict(WAN_IMAGE, pos_embed_seq_len=14),
+      cls_name="WanTransformer3DModel",
+      seq_len=512,
+    )
+
+
+@pytest.mark.parametrize("batch,positions", [(1, None), (2, None), (1, 14), (2, 14)])
+def test_wan_image_split(batch, positions):
+  import torch
+
+  diffusers = pytest.importorskip("diffusers")
+  cfg = dict(WAN_IMAGE, pos_embed_seq_len=positions)
+  image_shape = [2 * batch, 7, 20] if positions else [batch, 16, 20]
+  with torch.device("meta"):
+    reference = diffusers.WanTransformer3DModel(**cfg).eval()
+  count = sum(p.numel() for p in reference.parameters())
+  graphs = []
+  for fold in (True, False):
+    prepared = prepare_diffusers_config_dict(
+      cfg,
+      cls_name="WanTransformer3DModel",
+      batch_size=batch,
+      seq_len=512,
+      height=32,
+      width=48,
+      num_frames=9,
+      fold_layers=fold,
+      dtype_override="float32",
+    )
+    assert prepared.input_names[-1] == "encoder_hidden_states_image"
+    assert list(prepared.example_inputs[-1].shape) == image_shape
+    assert any("16 synthetic image tokens" in w for w in prepared.warnings) is (positions is None)
+    graph = _run_prepared(prepared, batch_size=batch, seq_len=512, fold_layers=fold)
+    assert graph.trace.export_strategy == "export_non_strict"
+    assert graph.summary.full_param_count == count
+    assert graph.outputs[0].shape == [batch, 4, 3, 4, 6]
+    assert graph.inputs[-1].shape == image_shape
+    assert graph.layer_folding.folded is fold
+    _assert_all_static_shapes(graph)
+    for i in range(1 if fold else 2):
+      for role in ("k", "v"):
+        for key, tokens in [(f"to_{role}", 512), (f"add_{role}_proj", positions or 16)]:
+          (node,) = [
+            n for n in graph.nodes if n.namespace == f"blocks.{i}/attn2" and n.label == key
+          ]
+          assert node.inputs[0].shape == [batch, tokens, 32]
+    graphs.append(graph)
+  assert graphs[0].summary.full_flops == graphs[1].summary.traced_flops > 0
+
+
+@pytest.mark.parametrize("image", [True, False])
+def test_wan_without_added_kv_keeps_short_text(image):
+  cfg = dict(WAN_IMAGE, image_dim=20 if image else None, added_kv_proj_dim=None)
+  prepared = prepare_diffusers_config_dict(
+    cfg, cls_name="WanTransformer3DModel", seq_len=5, height=32, width=48
+  )
+  assert len(prepared.example_inputs) == (4 if image else 3)
+  assert prepared.example_inputs[2].shape == (1, 5, 24)
+  assert prepared.wrapper(*prepared.example_inputs).shape == (1, 4, 2, 4, 6)
+
+
 def test_video_diffusion_transformers_and_3d_vaes_with_folding_parity() -> None:
   # Wan 2.1 5D spacetime latent + 3D RoPE + exact folding parity.
   wan_cfg = {

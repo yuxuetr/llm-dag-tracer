@@ -1229,8 +1229,17 @@ sigmas. The probe checks connections and shapes without learned values.
 For [Wan 2.1](calibration/verification.md#t507-results), the loader
 follows the pipeline's frame adjustment. With 4× temporal compression,
 requesting eight frames yields nine output frames and three latent
-frames. The trace warns whenever the request changes. The
-[offline pipeline probe](calibration/verification.md#t526-results)
+frames. The trace warns whenever the request changes.
+
+For [Wan with separate image K/V](calibration/verification.md#t625-results),
+pass `--seq-len 512`. The tested Diffusers processor reserves the last
+512 context positions for text. Other lengths would mix the two inputs.
+Text-only models retain their requested length. A paired positional
+table of length 2N requires image input shaped `[2B, N, image_dim]`.
+Without a table the trace warns that it used 16 synthetic image tokens
+per row. This count does not establish the image encoder's output length.
+
+The [offline pipeline probe](calibration/verification.md#t526-results)
 requires `scheduler/scheduler_config.json` in the input mapping.
 Both Wan pins use the [same UniPC config](tests/fixtures/upstream/wan2.1-unipc.json).
 The three-step replay checks the flow schedule, time, row and column

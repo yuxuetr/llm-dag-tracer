@@ -1300,12 +1300,31 @@ def _build_video_and_audio_dit_wrapper(
       torch.empty((batch_size,), dtype=torch.long, device="meta"),
       torch.empty((batch_size, seq_len, text_dim), dtype=target_dtype, device="meta"),
     ]
-    image_dim = cfg_dict.get("image_dim")
-    if isinstance(image_dim, int) and image_dim > 0:
+    config: Any = model.config
+    for key in ("image_dim", "added_kv_proj_dim", "pos_embed_seq_len"):
+      if cfg_dict.get(key) != config.get(key):
+        raise ValueError(f"Wan effective {key} differs from the requested configuration.")
+    image_dim = config.get("image_dim")
+    added_dim = config.get("added_kv_proj_dim")
+    positions = config.get("pos_embed_seq_len")
+    if added_dim is not None:
+      if image_dim is None:
+        raise ValueError("Wan added K/V projections require image_dim.")
+      if added_dim != config.num_attention_heads * config.attention_head_dim:
+        raise ValueError("Wan added_kv_proj_dim must equal the projected image width.")
+      # WanAttnProcessor reserves the final 512 positions for text. Any
+      # other length silently moves tokens across the two K/V branches.
+      if seq_len != 512:
+        raise ValueError(
+          "Wan with added image K/V requires exactly 512 text tokens (--seq-len 512)."
+        )
+    if image_dim is not None:
+      rows, tokens = batch_size, 16
+      if positions is not None:
+        # WanImageEmbedding joins each consecutive first/last frame pair.
+        rows, tokens = 2 * batch_size, positions // 2
       arg_names.append("encoder_hidden_states_image")
-      inputs_list.append(
-        torch.empty((batch_size, 16, image_dim), dtype=target_dtype, device="meta")
-      )
+      inputs_list.append(torch.empty((rows, tokens, image_dim), dtype=target_dtype, device="meta"))
     return (
       _KwargsForwardWrapper(model, arg_names, static_kwargs={"return_dict": False}),
       tuple(inputs_list),
@@ -1687,6 +1706,22 @@ def prepare_diffusers_config_dict(
   ):
     resolved_cls = cfg_cls
   target_dtype = _resolve_diffusers_dtype(cfg_dict, dtype_override)
+  warnings = []
+  if resolved_cls == "WanTransformer3DModel":
+    image_dim = cfg_dict.get("image_dim")
+    positions = cfg_dict.get("pos_embed_seq_len")
+    for key in ("image_dim", "added_kv_proj_dim"):
+      size = cfg_dict.get(key)
+      if size is not None and (type(size) is not int or size <= 0):
+        raise ValueError(f"Wan {key} must be a positive integer.")
+    if positions is not None and (
+      image_dim is None or type(positions) is not int or positions <= 0 or positions % 2
+    ):
+      raise ValueError("Wan pos_embed_seq_len requires image_dim and a positive even length.")
+    if image_dim is not None and positions is None:
+      warnings.append(
+        "Wan uses 16 synthetic image tokens per row without a fixed positional table."
+      )
   traced_cfg, folding = plan_diffusers_layer_folding(
     cfg_dict, resolved_cls, fold_layers=fold_layers
   )
@@ -1710,7 +1745,6 @@ def prepare_diffusers_config_dict(
     resolved_dtype=target_dtype,
     folding=folding,
   )
-  warnings = []
   if (
     resolved_cls in ("WanTransformer3DModel", "AutoencoderKLWan") and num_frames and num_frames > 0
   ):

@@ -17694,3 +17694,38 @@ pooling, guidance, timestep and both ID inputs all failed replay.
 A one-element guidance tensor previously broadcast to both rows.
 The input check now rejects that case and wrong dtypes and records
 missing or non-finite inputs as unknown before JSON serialization.
+
+### T625 results
+
+The T624 environments each passed 87 tests using
+`python tests/check_warnings.py -q tests/test_diffusers.py tests/generation_components.py -k 'wan or video_diffusion'`.
+The first controls produced 15 failures. Diffusers then silently
+ignored two removed configuration keys in a second set of controls.
+The loader now checks declared and effective image dimensions and
+positional length. For added image K/V it requires an image input,
+projection width equal to the hidden width and 512 text positions.
+Text-only and shared K/V paths also passed at length five.
+
+With the tiny `WAN_IMAGE` configuration in `tests/test_diffusers.py`,
+request 9 frames, 32 × 48 pixels and 512 text tokens. Inspect each
+block's four cross-attention K/V inputs. At batches one and two,
+folded and full graphs agreed on projected lengths and full FLOPs.
+Both matched the independent official meta parameters.
+
+| Image input | Image K/V length | Text K/V length | Full parameters |
+| --- | ---: | ---: | ---: |
+| [B,16,20], synthetic length | 16 | 512 | 42,972 |
+| [2B,7,20], positional length 14 | 14 | 512 | 43,252 |
+
+For the CLI check place the config and class under `transformer/`
+and reference it in a local `WanImageToVideoPipeline` index.
+Both existing Rust CLI builds extracted the two configurations
+with `--component transformer --batch-size 2 --height 32 --width 48
+--num-frames 9 --seq-len 512 --no-enrich --format ir --stdout`.
+Both passed `validate --strict-export --strict-static --strict-weights`
+and Python readback. Only the synthetic length failed
+`--strict-warnings`, as intended. At length 508 both CLIs refused
+the paired export. These checks do not cover an upstream image
+encoder or learned weights. The current GraphIR conditioning check
+expects one attention call per cross-attention module and reports
+`unsupported` for the two-call image path.

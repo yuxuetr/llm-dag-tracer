@@ -18818,3 +18818,33 @@ Run `tests/test_semantics.py tests/test_diffusers.py` with
 `-k 'conditioning or wan or pixart or flux or audio or caption'`.
 Both builds passed 183 tests with the three previously classified
 audio warnings. Ruff and Pyright passed.
+
+### T653 results
+
+The six [original releases](#t558-results) retained their raw
+config digests, primary tasks and snapshot revisions. Use the T636
+cache setup and the [T365](#t365-results) invocation check, or
+`generative_cohort._direct_modes(snapshot)` for prefill length 8
+and decode history 13. Both modes stopped before export on every
+release in both installations. All 24 diagnostics matched T646.
+No task substitution or configuration override was used.
+
+Rechecked each [T440 manifest](#t440-results) against the local
+commit-pinned sources with the [T359 check](#t359-results). All 61
+references matched across 12 commits and 60 distinct files. One
+vLLM registry is shared. Appending a newline in memory invalidated
+each digest. The observations below are static source comparisons
+and existing CPU or meta controls, with no serving runtime execution.
+
+| Release | References | Additional evidence and outstanding issue |
+| --- | ---: | --- |
+| [DeepSeek-V4.1-Flash](#t360-results) | 16 | vLLM registers the parent. SGLang rewrites it to V4. MLX-LM rejects Engram. The original root has no native mapping. |
+| [OpenELM-270M](#t359-results) | 8 | Both MLX paths rotate before KV storage. The Apple control stores unrotated keys. The original root is unmapped. |
+| [DeepSeek-OCR](#t362-results) | 9 | Author crop order, per-row markers and separator remain distinct from OCR2. The lock lacks a mapping and source rejects the vision subconfig. |
+| [Unlimited-SVG](#t363-results) | 4 | The modified 2048-square OCR recipe has 1024 image cells plus 33 markers. It has the same native config blockers as OCR and no original SVG parent in the pinned registry. |
+| [xLSTM-7b](#t364-results) | 10 | NX-AI padding and the Metal recurrence are related evidence. Both builds reject the requested chunkwise kernel. |
+| [Phi-3.5-MoE-instruct](#t576-results) | 14 | The exact class exists in vLLM and SGLang but is rejected by the tracer. The MLX-VLM call-wide maximum offset does not establish per-row LongRoPE equivalence. |
+
+Repeat the [T558 component command](#t558-results) with the warning
+guard. Each build passed 457 tests. No model was promoted on the
+strength of these checks.

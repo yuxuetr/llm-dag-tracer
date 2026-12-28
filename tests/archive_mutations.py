@@ -1,5 +1,6 @@
 """Replay the P436 causal archive and require independent rejection of each edit."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -13,15 +14,26 @@ from llm_dag_tracer.schema import read_json_unique
 from llm_dag_tracer.verify import evaluate, verify_sources
 
 
-def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
+def check_report(
+  binary: Path, path: Path, pin: dict, cache: Path, saved: Path | None = None
+) -> Counter:
   counts = Counter()
   active = ("active_incl_embedding", "active_excl_embedding")
   raw = (
     cache / f"models--{path.stem}" / "snapshots" / pin["revision"] / "config.json"
   ).read_bytes()
-  lock = {"model_id": pin["repo"], "revision": pin["revision"], "raw_sha256": pin["sha256"]}
+  lock: dict = {"model_id": pin["repo"], "revision": pin["revision"], "raw_sha256": pin["sha256"]}
   data = path.read_bytes()
   check_capture(pin, read_json_unique(data))
+  graphs = None
+  if saved:
+    files = sorted((saved / hashlib.sha256(data).hexdigest()).glob("*.json"))
+    if len(files) != 2 or subprocess.check_output([binary, "evidence", "export", *files]) != data:
+      raise ValueError(f"wrong graph pair for {path.stem}")
+    graphs = {
+      mode: file.read_bytes() for mode, file in zip(("prefill", "decode"), files, strict=True)
+    }
+    lock["graph_sha256"] = {mode: hashlib.sha256(b).hexdigest() for mode, b in graphs.items()}
 
   def check(case, *fields, changes=None):
     doc = read_json_unique(data)
@@ -48,6 +60,8 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
       prompt["cache_len"] = 127
     elif case == "folded":
       prompt["folded"] = not prompt["folded"]
+    elif case == "dtype":
+      prompt["outputs"][0]["dtype"] = "float64"
     elif changes:
       for i, owner in changes.items():
         item["layers"][i]["representative"] = owner
@@ -64,7 +78,7 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
       stdout=subprocess.DEVNULL,
     )
     result = evaluate(
-      verify_sources(raw, doc, "text", lock),
+      verify_sources(raw, doc, "text", lock, graphs=graphs),
       strict=True,
       identity="captured",
       modes=("prefill", "decode"),
@@ -80,6 +94,10 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
     counts[case] += 1
 
   check("original")
+  if graphs:
+    check("dtype", "graph_prefill_outputs")
+    check("restored")
+    return counts
   check("class", "resolved_class")
   check("unique", "unique")
   check("ownership", "attention_or_ssm", "dense_ffn")
@@ -104,14 +122,18 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
   return counts
 
 
-def replay(binary: Path, first: Path, second: Path, expansion_cache: Path) -> Counter:
+def replay(
+  binary: Path, first: Path, second: Path, expansion_cache: Path, saved: Path | None = None
+) -> Counter:
   counts = Counter()
   for directory, cache, expansion in (
     (first, Path(HF_HUB_CACHE), False),
     (second, expansion_cache, True),
   ):
     for path, pin in batch_reports(directory, expansion).items():
-      counts.update(check_report(binary, path, pin, cache))
+      counts.update(check_report(binary, path, pin, cache, saved))
+  if saved:
+    return counts
   if counts["active"] != 18:
     raise ValueError(f"expected 18 routed reports, got {counts['active']}")
   if counts["representative"] != 8:
@@ -122,8 +144,8 @@ def replay(binary: Path, first: Path, second: Path, expansion_cache: Path) -> Co
 
 
 if __name__ == "__main__":
-  if not HF_HUB_OFFLINE or len(sys.argv) != 5:
+  if not HF_HUB_OFFLINE or len(sys.argv) not in (5, 6):
     raise SystemExit(
-      "set HF_HUB_OFFLINE=1 and provide CLI, first reports, second reports and expansion cache"
+      "set HF_HUB_OFFLINE=1 and provide CLI, first reports, second reports, expansion cache [graph root]"
     )
   print(json.dumps(replay(*map(Path, sys.argv[1:])), sort_keys=True))

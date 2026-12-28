@@ -20511,3 +20511,29 @@ were invalid. The last single request returned the same result as
 its batch entry. Ruff and Pyright on changed files passed. These
 fixture locks establish replay consistency only. They were generated
 after capture.
+
+### P456 acceptance
+
+All 138 graph boundaries per T706 build agree in ordered shapes and
+dtypes with their input and output nodes. Four BF16 traces return FP32
+logits. A fixed rule equating logits with model precision would reject
+those traces. Compare each archived tensor with the same graph port,
+including fixed and growing state. Reject changed dtype, shape and order,
+unknown evidence, and a graph output inconsistent with the output node.
+Exercise both modes. Require 69/69 prompt dtype rejections per build.
+
+### T707 results
+
+Both T703 builds initially missed the graph port comparisons and
+accepted an inconsistent returned dtype. Explicitly unknown trace
+dtype evidence also initially passed. All 13 graph tests now pass
+per build including fixed port order, shape, dtype, missing evidence
+and restoration controls. All 138 trace dtype observations had
+sources. Observed trace and logits pairs were BF16/BF16 (108),
+BF16/FP32 (4), FP32/FP32 (24) and FP16/FP16 (2).
+
+Append the path of the T698 graph root as a final argument to the
+T702 archive command to run the paired checks. The native exporter
+reproduced the original bytes from each pair. Both builds accepted
+69 originals and restorations, and rejected all 69 float64 substitutions
+on `graph_prefill_outputs`. Ruff and Pyright passed on changed files.

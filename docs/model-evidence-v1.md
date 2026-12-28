@@ -1204,6 +1204,11 @@ Providing either pins or graphs requires both complete pairs. Pairing
 checks the captured revision, configuration, task class, ordered layer map,
 execution settings and recorded framework versions. Invalid pairings
 are input errors. The result includes the checked `graph_sha256` pair.
+Rows such as `graph_prefill_outputs` check the exact ordered names,
+shapes and dtypes of every port, including cache inputs and outputs.
+The model dtype and output dtype are separate observations. A promoted
+head is valid when the output node and graph boundary agree. These
+rows describe the exported path. They do not establish kernel precision.
 With no pins and no graph files, only the usual source checks run.
 
 ### Strict and exploratory replay

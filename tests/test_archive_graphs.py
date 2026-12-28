@@ -135,3 +135,44 @@ def test_even_repinned_graphs_must_describe_the_capture(capture, section, key, v
   lock["graph_sha256"]["prefill"] = digest(graphs["prefill"])
   with pytest.raises(ValueError, match="graph|mode|source|version|granularity|export_strategy"):
     replay(capture)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("side", ["inputs", "outputs"])
+def test_exact_port_replay(capture, mode, side):
+  _, doc, _, _ = capture
+  traces = doc["components"][0]["traces"]
+  i = next(i for i, t in enumerate(traces) if t["mode"] == mode)
+  ports = traces[i][side]
+  clean = replay(capture)
+  assert clean["passed"]
+  field = f"graph_{mode}_{side}"
+  trace_dtype = f"/components/0/traces/{i}/dtype"
+  doc["evidence"][trace_dtype] = {"state": "unknown"}
+  assert f"field:graph_{mode}_dtype" in replay(capture)["failures"]
+  del doc["evidence"][trace_dtype]
+  for index in {0, len(ports) - 1}:
+    for key, value in (("dtype", "float64"), ("name", "other"), ("shape", [1, 9, 7])):
+      saved = ports[index][key]
+      ports[index][key] = value
+      changed = replay(capture)
+      assert "field:" + field in changed["failures"]
+      row = next(r for r in changed["rows"] if r["field"] == field)
+      assert row["status"] == "mismatch" and row["indices"] == [index]
+      ports[index][key] = saved
+  pointer = f"/components/0/traces/{i}/{side}/0/dtype"
+  doc["evidence"][pointer] = {"state": "unknown"}
+  assert "field:" + field in replay(capture)["failures"]
+  del doc["evidence"][pointer]
+  assert replay(capture) == clean
+
+
+def test_graph_output_must_match_returned_tensor(capture):
+  _, doc, lock, graphs = capture
+  prompt = json.loads(graphs["prefill"])
+  prompt["outputs"][0]["dtype"] = "float64"
+  graphs["prefill"] = json.dumps(prompt).encode()
+  lock["graph_sha256"]["prefill"] = digest(graphs["prefill"])
+  doc["components"][0]["traces"][1]["outputs"][0]["dtype"] = "float64"
+  with pytest.raises(ValueError, match="prefill.*outputs"):
+    replay(capture)

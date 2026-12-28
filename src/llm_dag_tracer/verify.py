@@ -8443,6 +8443,8 @@ def _bind_archive_graphs(doc: dict, lock: dict, graphs: dict[str, bytes] | None)
     if hashlib.sha256(data).hexdigest() != pins[mode]:
       raise ValueError(f"wrong {mode} graph digest")
     graph = GraphIR.model_validate(read_json_unique(data), strict=True)
+    if "dtype" not in graph.model.model_fields_set:
+      raise ValueError(f"missing {mode} graph dtype")
     trace = graph.trace
     if trace.mode != mode or mode not in profiles:
       raise ValueError(f"wrong {mode} graph mode")
@@ -8467,6 +8469,50 @@ def _bind_archive_graphs(doc: dict, lock: dict, graphs: dict[str, bytes] | None)
     pair.append(graph)
   bind_layer_rows(doc, pair)
   return pair
+
+
+def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
+  mode = graph.trace.mode
+  i = next(i for i, t in enumerate(item["traces"]) if t["mode"] == mode)
+  trace = item["traces"][i]
+  path = f"/components/0/traces/{i}"
+  rows = [
+    _row(
+      doc,
+      f"graph_{mode}_dtype",
+      path + "/dtype",
+      trace["dtype"],
+      graph.model.dtype,
+      "GraphIR",
+      "dtype",
+    )
+  ]
+  for side, kind, edge in (("inputs", "input", "outputs"), ("outputs", "output", "inputs")):
+    ports = getattr(graph, side)
+    boundary = [p for node in graph.nodes if node.kind == kind for p in getattr(node, edge)]
+    if (
+      not ports
+      or len(ports) != len(boundary)
+      or any((p.shape, p.dtype) != (b.shape, b.dtype) for p, b in zip(ports, boundary, strict=True))
+    ):
+      raise ValueError(f"inconsistent {mode} graph {side}")
+    keys = ("name", "shape", "dtype")
+    expected = [p.model_dump(include=set(keys)) for p in ports]
+    observed = [{k: p.get(k) for k in keys} for p in trace.get(side) or []]
+    pointer = f"{path}/{side}"
+    row = _row(
+      doc, f"graph_{mode}_{side}", pointer, observed or None, expected, "GraphIR", "tensors"
+    )
+    if row["status"] == "mismatch":
+      row["indices"] = [j for j, (a, b) in enumerate(zip_longest(observed, expected)) if a != b]
+    elif row["status"] == "match":
+      for j, port in enumerate(observed):
+        for k in keys:
+          proof = _field_evidence(doc, f"{pointer}/{j}/{k}", port[k])
+          if proof.get("state") != "known" or not proof.get("sources"):
+            row.update(status="unknown", reason="missing_port_evidence")
+    rows.append(row)
+  return rows
 
 
 def verify_sources(
@@ -8503,6 +8549,8 @@ def verify_sources(
   rows = compare_config(cfg, doc, component)
   item = next(c for c in doc["components"] if c["id"] == component)
   index = doc["components"].index(item)
+  for graph in pair:
+    rows.extend(_graph_rows(doc, item, graph))
   for i, trace in enumerate(item["traces"]):
     location = f"/components/{index}/traces/{i}"
     path = location + "/cache_len"
@@ -8749,7 +8797,8 @@ def evaluate(
     if (
       strict
       and (
-        row["field"] in _TRACE_REQUIREMENTS or row.get("source") == "framework:AutoModelForCausalLM"
+        row["field"] in _TRACE_REQUIREMENTS
+        or row.get("source") in ("framework:AutoModelForCausalLM", "GraphIR")
       )
       and row["status"] != "match"
     ):

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **8/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **9/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3966,9 +3966,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P460 — Separate declared and effective configuration
 
-**Progress** — **0/1 engine tasks complete** (T711). **P1**
+**Progress** — **1/1 engine tasks complete** (T711). **P1**
 
-- [ ] **T711** *(TODO)* T710. Compare raw declarations, official defaults and effective attributes independently on the pinned cohort. Localize mismatched aliases, missing declarations and unsupported fields. Preserve raw-source identity.
+- [x] **T711** *(DONE)* T710. Compare raw declarations, official defaults and effective attributes independently on the pinned cohort. Localize mismatched aliases, missing declarations and unsupported fields. Preserve raw-source identity. — Both builds rejected 13 edits and 13 omissions while retaining all 69 originals. [T711](calibration/verification.md#t711-results).
 
 ## P461 — Bind audio and UMT5 defaults
 

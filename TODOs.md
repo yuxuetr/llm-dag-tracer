@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P364–P366](#p364--check-packed-visual-patches) — **0/3 tasks complete** (T615–T617).
+[P364–P366](#p364--check-packed-visual-patches) — **1/3 tasks complete** (T615–T617).
 See the [design and acceptance checks](calibration/verification.md#p364p366-visual-encoder-numerical-verification).
 
 [P363](#p363--verify-multimodal-numerics) — **1/1 tasks complete** (T614).
@@ -3279,9 +3279,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P364 — Check packed visual patches
 
-**Progress** — **0/1 engine tasks complete** (T615). **P1**
+**Progress** — **1/1 engine tasks complete** (T615). **P1**
 
-- [ ] **T615** *(TODO)* T614. Recompute Qwen2.5-VL patch projections, window packing, boundaries and axial rotary factors from the packed inputs.
+- [x] **T615** *(DONE)* T614. Recompute Qwen2.5-VL patch projections, window packing, boundaries and axial rotary factors from the packed inputs. — Both builds passed 17 tests. Patch errors stayed below 1.833e-8. [T615](calibration/verification.md#t615-results).
 
 ## P365 — Verify visual block arithmetic
 

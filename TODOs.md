@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **15/24 tasks complete** (T703–T726).
-Continue with [cached generation boundaries](#p467--stress-cached-generation-boundaries).
+[P452–P475](#p452p475-design-and-acceptance) — **16/24 tasks complete** (T703–T726).
+Continue with [DeepSeek V4.1 Flash](#p468--advance-deepseek-v4.1-flash-verification).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4008,9 +4008,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P467 — Stress cached generation boundaries
 
-**Progress** — **0/1 engine tasks complete** (T718). **P1**
+**Progress** — **1/1 engine tasks complete** (T718). **P1**
 
-- [ ] **T718** *(TODO)* T717. Compare multiple decode steps with full prefixes at context and window boundaries, unequal padded batches and row permutations. Verify cache growth, fixed state and position continuity separately.
+- [x] **T718** *(DONE)* T717. Compare multiple decode steps with full prefixes at context and window boundaries, unequal padded batches and row permutations. Verify cache growth, fixed state and position continuity separately. — Both builds matched 336 comparisons over unequal and reversed rows. Bamba greedy positions were continuous. [T718](calibration/verification.md#t718-results).
 
 ## P468 — Advance DeepSeek V4.1 Flash verification
 

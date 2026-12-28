@@ -793,11 +793,50 @@ def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target,
 
 @torch.no_grad()
 def test_bart_cross_attention_cache_replay():
+  from transformers import BartConfig
+
+  cfg = BartConfig(
+    d_model=32,
+    encoder_layers=1,
+    decoder_layers=2,
+    encoder_attention_heads=2,
+    decoder_attention_heads=4,
+    encoder_ffn_dim=48,
+    decoder_ffn_dim=64,
+    vocab_size=128,
+    architectures=["BartForConditionalGeneration"],
+  )
+  replay_seq2seq(cfg)
+
+
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@torch.no_grad()
+def test_t5_fp64_cache_replay(family):
+  from transformers import AutoConfig
+
+  # A four-token prompt crosses the exact/log boundary and decode reaches the cap.
+  cfg = AutoConfig.for_model(
+    family,
+    d_model=32,
+    num_heads=2,
+    d_kv=8,
+    num_layers=1,
+    num_decoder_layers=2,
+    d_ff=64,
+    vocab_size=128,
+    decoder_start_token_id=0,
+    relative_attention_num_buckets=4,
+    relative_attention_max_distance=4,
+  )
+  replay_seq2seq(cfg)
+
+
+def replay_seq2seq(cfg):
   from copy import deepcopy
 
   from attention_numerics import seq2seq_reference
   from recurrent_numerics import compare
-  from transformers import BartConfig, BartForConditionalGeneration
+  from transformers import AutoModelForSeq2SeqLM
 
   from llm_dag_tracer.meta_loader import prepare_meta_model
   from llm_dag_tracer.semantics import check_paths
@@ -817,23 +856,26 @@ def test_bart_cross_attention_cache_replay():
       export_strategy=strategy,
       warnings=warnings,
     )
-    return check_paths(type(graph).model_validate_json(graph.model_dump_json()))
+    return check_paths(type(graph).model_validate_json(graph.model_dump_json()), t5_config=cfg)
 
-  cfg = BartConfig(
-    d_model=32,
-    encoder_layers=1,
-    decoder_layers=2,
-    encoder_attention_heads=2,
-    decoder_attention_heads=4,
-    encoder_ffn_dim=48,
-    decoder_ffn_dim=64,
-    vocab_size=128,
-    architectures=["BartForConditionalGeneration"],
-  )
+  bart = cfg.model_type == "bart"
+
+  def compare_logits(name, actual, expected):
+    # mT5 omits the 1/sqrt(d_model) factor. Keep the same error budget
+    # in normalized units on both sides, including the live fault replay.
+    if cfg.model_type == "mt5":
+      unit = cfg.d_model**0.5
+      compare(name, actual / unit, expected / unit)
+      # Also retain the unscaled logits check at PyTorch's FP32 tolerance.
+      torch.testing.assert_close(actual, expected.float())
+      return
+    return compare(name, actual, expected)
+
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(665)
-    model = BartForConditionalGeneration(cfg).eval()
-    model.final_logits_bias.uniform_(-0.1, 0.1)
+    model = AutoModelForSeq2SeqLM.from_config(cfg).eval()
+    if bart:
+      model.final_logits_bias.uniform_(-0.1, 0.1)
     ids = torch.randint(4, 128, (2, 6))
     memory = torch.randn(2, 5, 32)
   weights = deepcopy(model).double()
@@ -851,7 +893,7 @@ def test_bart_cross_attention_cache_replay():
         states[f"{label}key_{i}"] = layer.keys
         states[f"{label}value_{i}"] = layer.values
     reference, expected = seq2seq_reference(weights, ids[:, :end], memory.double())
-    compare("direct.logits", output.logits, reference)
+    compare_logits("direct.logits", output.logits, reference)
     assert states.keys() == expected.keys()
     if not step:
       history = states
@@ -861,7 +903,7 @@ def test_bart_cross_attention_cache_replay():
     if not step:
       reference, _ = seq2seq_reference(weights, ids[:, :end], context.double())
       prompt = model(encoder_outputs=(context,), decoder_input_ids=ids[:, :end], use_cache=False)
-      compare("prompt.logits", prompt.logits, reference)
+      compare_logits("prompt.logits", prompt.logits, reference)
     prepared = prepare_meta_model(
       cfg,
       component="decoder",
@@ -891,25 +933,42 @@ def test_bart_cross_attention_cache_replay():
 
     result = replay()
     target = reference[:, start:]
-    compare("export.logits", result["logits"], target)
+    compare_logits("export.logits", result["logits"], target)
     for name, value in states.items():
       if step and not name.startswith("cross_"):
         history[name] = result["present_" + name]
       torch.testing.assert_close(history[name], value, atol=2e-6, rtol=2e-5)
       compare(name, history[name], expected[name])
 
-    self_attn, cross, _, _ = [
-      n for n in ep.graph.nodes if n.target == torch.ops.aten.scaled_dot_product_attention.default
-    ]
-    for node, path in ((self_attn, "decoder_self_attention"), (cross, "cross_attention")):
+    if bart:
+      sites = [
+        (n, 1, n.args[2])
+        for n in ep.graph.nodes
+        if n.target == torch.ops.aten.scaled_dot_product_attention.default
+      ]
+    else:
+      from torch.fx import Node
+
+      products = [n for n in ep.graph.nodes if n.target == torch.ops.aten.matmul.default]
+      assert len(products) == 8
+      sites = []
+      for scores, context_product in zip(products[::2], products[1::2], strict=True):
+        transpose = scores.args[1]
+        assert isinstance(transpose, Node) and transpose.target == torch.ops.aten.transpose.int
+        sites.append((transpose, 0, context_product.args[1]))
+      paths = status(export, prepared, start)
+      assert paths["relative_position_bias"] == paths["t5_block"] == "match"
+    for (node, port, replacement), path in zip(
+      sites[:2], ("decoder_self_attention", "cross_attention"), strict=True
+    ):
       assert status(export, prepared, start)[path] == "match"
-      key = node.args[1]
-      node.update_arg(1, node.args[2])
+      key = node.args[port]
+      node.update_arg(port, replacement)
       changed = replay()
       assert status(export, prepared, start)[path] == "mismatch"
       with pytest.raises(NumericalConflict, match="maximum absolute error"):
-        compare("changed.logits", changed["logits"], target)
-      node.update_arg(1, key)
+        compare_logits("changed.logits", changed["logits"], target)
+      node.update_arg(port, key)
       restored = replay()
       assert all(torch.equal(value, restored[k]) for k, value in result.items())
       assert status(export, prepared, start)[path] == "match"

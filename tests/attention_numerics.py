@@ -420,8 +420,70 @@ def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> di
   return errors
 
 
+def t5_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
+  """Full-prefix FP64 T5 decoder. Use only input tensors, configuration and parameter values."""
+  import math
+
+  cfg, decoder = model.config, model.get_decoder()
+  states = {}
+  bins, limit = cfg.relative_attention_num_buckets, cfg.relative_attention_max_distance
+  exact = bins // 2
+  length = ids.size(1)
+
+  # Enumerate distances independently of the exported vectorized kernel.
+  def bucket(distance):
+    if distance < exact:
+      return distance
+    part = math.log(distance / exact, limit / exact)
+    return min(bins - 1, exact + int(part * (bins - exact)))
+
+  index = torch.tensor([[bucket(max(i - j, 0)) for j in range(length)] for i in range(length)])
+  future = torch.ones(length, length, dtype=torch.bool).triu(1)
+
+  def norm(layer, x):
+    return rms(x, cfg.layer_norm_epsilon) * layer.layer_norm.weight
+
+  def heads(layer, x):
+    return project(layer, x).unflatten(-1, (cfg.num_heads, cfg.d_kv)).transpose(1, 2)
+
+  def attention(layer, x, source, i, cross):
+    prefix = "cross_" if cross else ""
+    q = heads(layer.q, x)
+    k = states[f"{prefix}key_{i}"] = heads(layer.k, source)
+    v = states[f"{prefix}value_{i}"] = heads(layer.v, source)
+    scores = q @ k.transpose(-1, -2)
+    if not cross:
+      owner = i if cfg.model_type == "umt5" else 0
+      bias = decoder.block[owner].layer[0].SelfAttention.relative_attention_bias.weight
+      scores = (scores + bias[index].movedim(-1, 0)).masked_fill(future, -torch.inf)
+    output = scores.softmax(-1) @ v
+    return project(layer.o, output.transpose(1, 2).flatten(2))
+
+  x = decoder.embed_tokens.weight[ids]
+  for i, block in enumerate(decoder.block):
+    self_layer, cross_layer, ffn = block.layer
+    y = norm(self_layer, x)
+    x = x + attention(self_layer.SelfAttention, y, y, i, False)
+    x = x + attention(cross_layer.EncDecAttention, norm(cross_layer, x), memory, i, True)
+    z = norm(ffn, x)
+    dense = ffn.DenseReluDense
+    if cfg.is_gated_act and cfg.dense_act_fn == "gelu_new":
+      act = F.gelu(project(dense.wi_0, z), approximate="tanh") * project(dense.wi_1, z)
+    elif not cfg.is_gated_act and cfg.dense_act_fn == "relu":
+      act = F.relu(project(dense.wi, z))
+    else:
+      raise ValueError("Unsupported T5 reference activation")
+    x = x + project(dense.wo, act)
+  x = rms(x, cfg.layer_norm_epsilon) * decoder.final_layer_norm.weight
+  if cfg.model_type != "mt5" and cfg.scale_decoder_outputs:
+    x = x / math.sqrt(cfg.d_model)
+  return project(model.lm_head, x), states
+
+
 def seq2seq_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
-  """Recompute the small Whisper and BART decoders in FP64 without caches or SDPA."""
+  """Recompute synthetic decoders in FP64 without caches or SDPA."""
+  if model.config.model_type in ("t5", "mt5", "umt5", "longt5"):
+    return t5_reference(model, ids, memory)
   decoder = model.get_decoder()
   heads, hidden = model.config.decoder_attention_heads, model.config.d_model
   width = hidden // heads

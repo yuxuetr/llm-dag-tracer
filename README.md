@@ -1163,6 +1163,13 @@ SiLU and the projection to vocabulary logits when present. Use the
 effective `scale_decoder_outputs` flag from the original configuration.
 The mT5 generation head does not apply this scaling.
 
+Run `python -m pytest tests/test_attention_numerics.py -k t5_fp64`
+for [independent full-prefix comparisons](calibration/verification.md#t684-results)
+with synthetic weights. The mT5 test checks raw logits at PyTorch's
+FP32 tolerance and compares both sides in units of `sqrt(d_model)`.
+Three raw mT5 comparisons exceed the generic absolute-plus-relative
+threshold. These tests are separate from the 145-profile matrix.
+
 ### Whisper decoder attention
 
 For an SDPA decoder graph, `check_paths(graph)["cross_attention"]`

@@ -19665,3 +19665,31 @@ gated-SiLU generation class. Change epsilon, residual, activation and
 output scaling independently. T682's archived inputs matched on all
 16 supported paths. LongT5 local encoders and other precisions remain
 unsupported by this block diagnostic.
+
+### T684 results
+
+Run test_attention_numerics with `-k 't5_fp64 or bart_cross'`.
+A T5 replay originally tried to read decoder_attention_heads from
+the BART reference. The new reference uses double-precision parameters,
+enumerated bucket distances (four buckets, maximum distance four),
+full-prefix recomputation and no framework attention, norm or cache
+updates. The FP32 exports use seed 665, batch two, a four-token prompt
+and two steps. Memory length is four for prefill and five for decode.
+
+On both builds, the first raw mT5 comparison failed on prompt logits.
+Three of seven raw logit comparisons had one element each outside
+2e-6 + 2e-5 times the absolute reference. The largest absolute error was
+5.45e-6 with logits up to 24.06. mT5 omits the 1/sqrt(32) head scale.
+Check unscaled logits against the FP64 result rounded to FP32 using
+torch.testing.assert_close defaults. Additionally compare both logits
+divided by sqrt(32) using the unchanged compare function, including
+faults. This changes the effective absolute floor for mT5 logits only.
+The three raw differences remain visible here. All caches use raw units.
+
+Each build passed 31 comparisons per family. The maxima in comparison
+units were 1.12e-6 for T5, 1.12e-6 for mT5, 1.10e-6 for UMT5 and
+7.97e-7 for LongT5. Swap K with V on the first self and cross score
+products for each exported step. All 24 faults per build failed both
+the path and numerical checks, with maxima from 0.945 to 3.036,
+then restored bit for bit. The BART control passed. These are separate
+from the 145 published synthetic profiles.

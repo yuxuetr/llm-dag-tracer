@@ -1018,6 +1018,158 @@ class _Paths:
       and positions(ids, (0,), tokens, past)
     )
 
+  def t5_mask(self, mask: OpNode, stack: str) -> None:
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    dtype = self.model.dtype
+    lower = {
+      "float16": "-65504.0",
+      "bfloat16": "-3.3895313892515355e+38",
+      "float32": "-3.4028234663852886e+38",
+      "float64": "-1.7976931348623157e+308",
+    }[dtype]
+    if (
+      mask.op != "aten.where.ScalarOther" or mask.attrs != {"arg_2": lower} or len(mask.inputs) != 2
+    ):
+      raise ValueError(mask.id)
+    zeros = self.source(mask, 1)
+    device = zeros.attrs.get("device")
+    if (
+      device not in ("cpu", "meta")
+      or zeros.op != "aten.zeros.default"
+      or zeros.inputs
+      or zeros.attrs != {"arg_0": "[]", "device": device, "dtype": dtype, "pin_memory": "False"}
+    ):
+      raise ValueError(zeros.id)
+
+    def positions(node, axes, size, offset):
+      for axis in reversed(axes):
+        node = self.unary(node, "unsqueeze.default", axis)
+      if offset is not None:
+        node = self.unary(node, "add.Tensor", offset)
+      if (
+        node.op != "aten.arange.default"
+        or node.inputs
+        or node.namespace != stack
+        or node.attrs != {"arg_0": str(size), "device": device, "pin_memory": "False"}
+      ):
+        raise ValueError(node.id)
+
+    def boolean(node):
+      if (
+        node.op != "aten.to.dtype_layout"
+        or len(node.inputs) != 1
+        or node.attrs != {"dtype": "bool", "layout": "torch.strided", "device": device}
+      ):
+        raise ValueError(node.id)
+      return self.source(node)
+
+    active = self.unary(self.source(mask), "expand.default", [batch, -1, tokens, tokens])
+    if stack == "decoder":
+      key, query = self.binary(active, "le.Tensor")
+    else:
+      # Bidirectional encoder queries see exactly the selected row's non-padding keys.
+      bounds, padding = self.binary(active, "__and__.Tensor")
+      seed, allowed = self.binary(bounds, "__and__.Tensor")
+      query = self.unary(boolean(allowed), "ge.Scalar", 0)
+      if (
+        seed.op != "aten.new_ones.default"
+        or len(seed.inputs) != 1
+        or self.source(seed) is not query
+        or seed.attrs != {"arg_1": "[]", "dtype": "bool", "pin_memory": "False"}
+      ):
+        raise ValueError(seed.id)
+      index = boolean(padding)
+      if index.op != "aten.index.Tensor" or index.attrs or len(index.inputs) != 3:
+        raise ValueError(index.id)
+      port = self.state_slot(self.graph, "input", "attention_mask", [batch, tokens], "int64")
+      if self.unary(self.source(index), "to.device", device, "bool") is not port:
+        raise ValueError(index.id)
+      positions(self.source(index, 1), (1, 2, 3), batch, None)
+      key = self.source(index, 2)
+    positions(key, (0, 1, 2), tokens, 0)
+    positions(query, (0, 1, 3), tokens, 0)
+
+  def t5_attention(self, i: int) -> bool | None:
+    """Trace from the live output projection through eager attention back to each head."""
+    decoder = self.model.component == "decoder"
+    if self.trace.mode != "prefill" or (not decoder and self.family == "longt5"):
+      return None
+    stack = "decoder" if decoder else "encoder"
+    layer = f"{stack}.block.{i}.layer.0."
+    site = layer + "SelfAttention."
+    batch, tokens = self.trace.batch_size, self.trace.seq_len
+    heads, width, hidden = (
+      self.model.num_attention_heads,
+      self.model.head_dim,
+      self.model.hidden_size,
+    )
+    dtype = self.model.dtype
+    if not heads or not width or not hidden:
+      return None
+    inner = heads * width
+
+    def require(node, shape):
+      if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
+        raise ValueError(node.id)
+
+    def linear(role, channels, size):
+      proj = self._condition_linear(site + role, bias=False)
+      if proj.inputs[1].shape != [size, channels] or proj.inputs[1].dtype != dtype:
+        raise ValueError(proj.id)
+      require(proj, [batch, tokens, size])
+      return proj
+
+    try:
+      norm = self.by_weight[layer + "layer_norm.weight"]
+      require(norm, [batch, tokens, hidden])
+      out = linear("o", inner, hidden)
+      if out.id not in self.logits_path:
+        return False
+      flat = self.source(out)
+      require(flat, [batch, tokens, inner])
+      transpose = self.unary(flat, "reshape.default", [batch, tokens, -1])
+      if transpose.op == "aten.contiguous.default":
+        transpose = self.unary(transpose, "contiguous.default")
+      require(transpose, [batch, tokens, heads, width])
+      context = self.unary(transpose, "transpose.int", 1, 2)
+      require(context, [batch, heads, tokens, width])
+      dropout, value = self.binary(context, "matmul.default")
+      probabilities = self.unary(dropout, "dropout.default", 0.0, False)
+      masked = self.unary(probabilities, "softmax.int", -1)
+      biased, mask = self.binary(masked, "add.Tensor")
+      scaled, bias = self.binary(biased, "add.Tensor")
+      scores = self.unary(scaled, "mul.Tensor", 1.0)
+      query, transposed_key = self.binary(scores, "matmul.default")
+      key = self.unary(transposed_key, "transpose.int", 2, 3)
+      require(transposed_key, [batch, heads, width, tokens])
+      for node in (scores, scaled, biased, masked, probabilities, dropout):
+        require(node, [batch, heads, tokens, tokens])
+      require(mask, [batch, 1, tokens, tokens])
+      self.t5_mask(mask, stack)
+      require(bias, [1, heads, tokens, tokens])
+      table = self.unary(self.unary(bias, "unsqueeze.default", 0), "permute.default", [2, 0, 1])
+      owner = i if self.family == "umt5" else 0
+      if (
+        table
+        is not self.tables[
+          f"{stack}.block.{owner}.layer.0.SelfAttention.relative_attention_bias.weight"
+        ]
+      ):
+        return False
+      for role, head in (("q", query), ("k", key), ("v", value)):
+        require(head, [batch, heads, tokens, width])
+        view = self.unary(head, "transpose.int", 1, 2)
+        require(view, [batch, tokens, heads, width])
+        layout = [batch, -1, heads, width] if self.family == "umt5" else [batch, tokens, -1, width]
+        projection = self.unary(view, "view.default", layout)
+        if projection is not linear(role, hidden, inner) or self.source(projection) is not norm:
+          return False
+      return True
+    except KeyError:
+      return None
+    except (IndexError, ValueError):
+      return False
+
   def decoder_attention(self, graph: GraphIR, i: int, *, cross: bool) -> bool | None:
     """Whisper scales Q before splitting heads. BART scales inside SDPA."""
     bart = self.family == "bart"
@@ -1399,7 +1551,10 @@ class _Paths:
 
   @cached_property
   def logits_path(self) -> set[str]:
-    if self.family == "bart" and self.model.resolved_class == "BartModel":
+    if (self.family == "bart" and self.model.resolved_class == "BartModel") or (
+      self.family in ("t5", "mt5", "umt5", "longt5")
+      and (self.model.resolved_class or "").endswith("Model")
+    ):
       return self.ancestors(self.slot("output", "last_hidden_state"), set())
     return self.ancestors(self.slot("output", "logits"), set())
 
@@ -5288,6 +5443,7 @@ def check_paths(
   paths = _Paths(graph)
   family = graph.model.model_type
   dense = family in DENSE_ROTARY_FAMILIES
+  t5 = family in ("t5", "mt5", "umt5", "longt5")
 
   def blocks(suffix, supported):
     if not supported:
@@ -5373,10 +5529,15 @@ def check_paths(
       for i in range(paths.depth)
       if family in ("whisper", "bart") and graph.model.component == "decoder"
     ),
-    "decoder_self_attention": _status(
-      paths.decoder_attention(graph, i, cross=False)
+    "encoder_self_attention": _status(
+      paths.t5_attention(i)
       for i in range(paths.depth)
-      if family in ("whisper", "bart") and graph.model.component == "decoder"
+      if t5 and graph.model.component == "text_encoder"
+    ),
+    "decoder_self_attention": _status(
+      paths.t5_attention(i) if t5 else paths.decoder_attention(graph, i, cross=False)
+      for i in range(paths.depth)
+      if (t5 or family in ("whisper", "bart")) and graph.model.component == "decoder"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

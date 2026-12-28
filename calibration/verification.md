@@ -19608,3 +19608,20 @@ An independent four-layer folding test reproduced this. After
 scoping the rule to the correct stack, each build passed 12/12
 and the T677 archived controls remained 20/20. These are built-in
 configuration checks, separate from the pinned public releases.
+
+### T680 results
+
+Both T674 builds passed 44 test_semantics cases with
+`-k 't5 or bart or whisper'`. All 16 new cases failed initially. Use
+FP32 ATen and folded BF16 module graphs with equal batch, head and
+sequence lengths of two, d_model 32 and d_kv eight. Swap Q with K,
+change the score scale, softmax axis, transpose, mask value and
+comparison, then remove the softmax edge independently. All supported
+paths failed closed and recovered.
+
+Trace t5-small, mt5-small and long-t5-local-base from public_config
+in both folding modes at batch two and length seven. On both builds
+ten dense prefill paths matched. The two LongT5 encoder graphs remain
+unsupported because local windows do not use the dense score path.
+This step checks the bias table feeding scores. Bucket arithmetic is
+tracked separately in T682.

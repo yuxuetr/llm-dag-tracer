@@ -1142,8 +1142,11 @@ official output scaling when enabled. Base models return hidden states.
 
 Strict source checks cover ordered ports, cache ownership and storage.
 The [CPU replay](calibration/verification.md#t672-results) compares
-exports with official full-prefix runs. Internal T5 attention paths
-remain outside the BART and Whisper graph diagnostics.
+exports with official full-prefix runs. The `encoder_self_attention`
+and `decoder_self_attention` diagnostics check dense T5 prefill from
+the live output projection through unscaled scores, masks and Q/K/V
+heads. LongT5 local and transient-global encoder attention remains
+unsupported.
 
 ### Whisper decoder attention
 

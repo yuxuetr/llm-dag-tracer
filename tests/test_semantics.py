@@ -2806,6 +2806,93 @@ def test_learned_decoder_positions(family, mode, folded):
     meta(9)
 
 
+def t5_graph(
+  family,
+  component,
+  mode: TraceMode = "prefill",
+  *,
+  folded=False,
+  dtype="float32",
+  length=2,
+  granularity: Granularity = "module",
+  **options,
+):
+  from transformers import AutoConfig
+
+  cfg = AutoConfig.for_model(
+    family,
+    d_model=32,
+    d_kv=8,
+    num_heads=2,
+    num_layers=3,
+    num_decoder_layers=3,
+    d_ff=64,
+    vocab_size=128,
+    decoder_start_token_id=0,
+    **options,
+  )
+  return extract_graph(
+    cfg,
+    component=component,
+    mode=mode,
+    batch_size=2,
+    seq_len=length,
+    cache_len=3,
+    fold_layers=folded,
+    dtype=dtype,
+    granularity=granularity,
+    enrich=False,
+  )
+
+
+@pytest.mark.parametrize("family", ["t5", "mt5", "umt5", "longt5"])
+@pytest.mark.parametrize("component", ["text_encoder", "decoder"])
+@pytest.mark.parametrize("folded", [True, False])
+def test_t5_self_attention(family, component, folded):
+  decoder = component == "decoder"
+  path = "decoder_self_attention" if decoder else "encoder_self_attention"
+  ir = t5_graph(
+    family,
+    component,
+    folded=folded,
+    dtype="bfloat16" if folded else "float32",
+    granularity="module" if folded else "aten",
+  )
+  if not decoder and family == "longt5":
+    assert check_paths(ir)[path] == "unsupported"
+    return
+  assert check_paths(ir)[path] == "match"
+  softmax = [
+    n for n in ir.nodes if n.op == "aten.softmax.int" and n.namespace.endswith("/SelfAttention")
+  ][-1]
+  masked = parent(ir, softmax)
+  scores = parent(ir, parent(ir, masked))
+  product = parent(ir, scores)
+  query = parent(ir, product)
+  key = parent(ir, parent(ir, product, 1))
+  reject_rewire(ir, path, product, 0, key)
+  mask = parent(ir, masked, 1)
+  comparison = next(
+    n for n in ir.nodes if n.op == ("aten.le.Tensor" if decoder else "aten.ge.Scalar")
+  )
+  for node, key_name, wrong in (
+    (scores, "attrs", {"arg_1": "0.3535533905932738"}),
+    (softmax, "attrs", {"arg_1": "2"}),
+    (query, "attrs", {"arg_1": "0", "arg_2": "1"}),
+    (mask, "attrs", {"arg_2": "0.0"}),
+    (comparison, "op", "aten.lt.Tensor" if decoder else "aten.gt.Scalar"),
+  ):
+    saved = getattr(node, key_name)
+    setattr(node, key_name, wrong)
+    assert check_paths(ir)[path] == "mismatch"
+    setattr(node, key_name, saved)
+  edge = next(e for e in ir.edges if e.dst_node == softmax.id)
+  ir.edges.remove(edge)
+  assert check_paths(ir)[path] != "match"
+  ir.edges.append(edge)
+  assert check_paths(ir)[path] == "match"
+
+
 def whisper_decoder(
   mode: TraceMode = "prefill",
   *,

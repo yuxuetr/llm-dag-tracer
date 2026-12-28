@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P436–P451](#p436--verify-resolved-model-classes) — **1/16 tasks complete** (T687–T702).
+[P436–P451](#p436--verify-resolved-model-classes) — **2/16 tasks complete** (T687–T702).
 Start with the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
 
 [P424–P435](#p424--reject-encoder-decode) — **12/12 tasks complete** (T675–T686).
@@ -3790,9 +3790,9 @@ and leave model-card policy in the downstream consumer.
 
 ## P437 — Recompute unique parameters from the full model
 
-**Progress** — **0/1 engine tasks complete** (T688). **P0**
+**Progress** — **1/1 engine tasks complete** (T688). **P0**
 
-- [ ] **T688** *(TODO)* T687. Build the full official causal model on meta from the independently bound config. Count unique parameter objects after tying weights. Check folded and full reports, tied and untied heads, buffers and aliases. Reject all 69 coordinated count edits even when the breakdown still sums to the reported total.
+- [x] **T688** *(DONE)* T687. Build the full official causal model on meta from the independently bound config. Count unique parameter objects after tying weights. Check folded and full reports, tied and untied heads, buffers and aliases. Reject all 69 coordinated count edits even when the breakdown still sums to the reported total. — 69/69 coherent count substitutions failed per build. Full model aliases and buffers agreed. [T688](calibration/verification.md#t688-results).
 
 ## P438 — Verify parameter ownership
 

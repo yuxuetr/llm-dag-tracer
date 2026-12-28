@@ -1007,6 +1007,9 @@ def _is_composite_audio_gen_config(cfg: PretrainedConfig) -> bool:
   )
 
 
+_TRANSLATION_DECODERS = frozenset({"bart", "m2m_100", "marian", "pegasus_x"})
+
+
 def _is_t5_family_config(cfg: PretrainedConfig) -> bool:
   return str(getattr(cfg, "model_type", "")) in ("t5", "mt5", "umt5", "longt5")
 
@@ -1417,7 +1420,7 @@ _FULL_ATTENTION_FAMILIES = (
 )
 
 
-def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
+def _layer_attn_kind(config: PretrainedConfig, idx: int, layer_attr: str | None = None) -> str:
   model_type = str(_safe_cfg_getattr(config, "model_type", ""))
   # Standard T5/mT5/LongT5/Pop2Piano instantiate relative_attention_bias exclusively on block 0.
   if model_type in ("t5", "mt5", "longt5", "pop2piano"):
@@ -1498,7 +1501,12 @@ def _layer_attn_kind(config: PretrainedConfig, idx: int) -> str:
     and len({int(x) for x in attn_win if isinstance(x, int)}) > 1
   ):
     base_kind = f"{base_kind}:win={attn_win[idx]}"
-  if bool(_safe_cfg_getattr(config, "stagger_local_blocks", False)) and idx % 2 == 1:
+  # Pegasus-X staggers the encoder's local windows only.
+  if (
+    layer_attr != "decoder_layers"
+    and _safe_cfg_getattr(config, "stagger_local_blocks", False)
+    and idx % 2 == 1
+  ):
     base_kind = f"{base_kind}:staggered"
   ple_ids = _safe_cfg_getattr(config, "ple_layer_ids", None)
   if isinstance(ple_ids, (list, tuple)) and (idx + 1) in ple_ids:
@@ -1722,7 +1730,7 @@ def plan_layer_folding(
     unfolded_mappings = [
       LayerGroupMapping(
         traced_layer_idx=i,
-        archetype=f"{_layer_attn_kind(config, i)}|{_layer_ffn_kind(config, i)}",
+        archetype=f"{_layer_attn_kind(config, i, layer_attr)}|{_layer_ffn_kind(config, i)}",
         original_layer_indices=[i],
         repeat_count=1,
       )
@@ -1749,7 +1757,7 @@ def plan_layer_folding(
   attn_by_key: dict[str, str] = {}
   ffn_by_key: dict[str, str] = {}
   for idx in range(num_layers):
-    attn_kind = _layer_attn_kind(config, idx)
+    attn_kind = _layer_attn_kind(config, idx, layer_attr)
     ffn_kind = _layer_ffn_kind(config, idx)
     key = f"{attn_kind}|{ffn_kind}"
     if key not in groups:
@@ -2573,6 +2581,8 @@ def _config_sources(
   elif granite_routing_disabled(cfg.model_type, vars(cfg)):
     scoped["intermediate_size"] = ("shared_intermediate_size",)
   if metadata.component == "decoder":
+    if cfg.model_type == "marian" and not cfg.share_encoder_decoder_embeddings:
+      scoped["vocab_size"] = ("decoder_vocab_size", "vocab_size")
     if _safe_cfg_int(cfg, "decoder_attention_heads") is not None:
       scoped["num_attention_heads"] = ("decoder_attention_heads",)
       scoped["num_key_value_heads"] = ("decoder_key_value_heads", "decoder_attention_heads")
@@ -2775,6 +2785,13 @@ def build_model_metadata(
   if family in ("bart", "distilbert", "olmo", "opt"):
     norm_eps = 1e-12 if family == "distilbert" else 1e-5
     derived.add("norm_eps")
+  vocab_key = "vocab_size"
+  if (
+    is_decoder_subcomponent
+    and family == "marian"
+    and not original_config.share_encoder_decoder_embeddings
+  ):
+    vocab_key = "decoder_vocab_size"
   metadata = ModelMetadata(
     model_id=model_id,
     activation=activation,
@@ -2783,7 +2800,7 @@ def build_model_metadata(
     architectures=archs,
     component=component,
     dtype=normalize_dtype(resolved_dtype),
-    vocab_size=_safe_cfg_int(original_config, "vocab_size"),
+    vocab_size=_safe_cfg_int(original_config, vocab_key),
     hidden_size=hidden_size,
     num_hidden_layers=num_layers,
     num_attention_heads=num_heads,
@@ -4199,7 +4216,7 @@ def _decoder_output(model: nn.Module, hidden: torch.Tensor) -> torch.Tensor:
   output = proj(hidden) if callable(proj) else hidden
   if not isinstance(output, torch.Tensor):
     raise TypeError("Expected a tensor from the decoder projection.")
-  if type(model).__name__ == "BartForConditionalGeneration":
+  if type(model).__name__ in ("BartForConditionalGeneration", "MarianMTModel"):
     output = output + model.get_buffer("final_logits_bias").to(output.device)
   return output
 
@@ -4246,19 +4263,16 @@ class Seq2SeqDecodeWrapper(nn.Module):
   """One decoder step with fixed cross-attention K/V."""
 
   def __init__(self, model: nn.Module) -> None:
-    from transformers import (
-      BartForConditionalGeneration,
-      BartModel,
-      WhisperForConditionalGeneration,
-    )
-
     super().__init__()
-    if isinstance(model, PreTrainedModel) and _is_t5_family_config(model.config):
+    if not isinstance(model, PreTrainedModel):
+      raise TypeError("Unsupported cached seq2seq decoder.")
+    if _is_t5_family_config(model.config):
       self.cache_config = model.get_decoder().config
-    elif isinstance(
-      model, (WhisperForConditionalGeneration, BartModel, BartForConditionalGeneration)
+    elif (
+      model.config.model_type in _TRANSLATION_DECODERS
+      or type(model).__name__ == "WhisperForConditionalGeneration"
     ):
-      # Whisper's generic num_hidden_layers alias points to the encoder by default.
+      # The generic num_hidden_layers alias points to the encoder.
       self.cache_config = copy.deepcopy(model.config)
       self.cache_config.num_hidden_layers = model.config.decoder_layers
     else:
@@ -4788,7 +4802,7 @@ def prepare_meta_model(
     else component
   )
   comp_cfg, resolved_component = select_component_config(root_cfg, effective_component)
-  if resolved_component == "decoder" and comp_cfg.model_type in ("bart", "whisper"):
+  if resolved_component == "decoder" and comp_cfg.model_type in ("bart", "whisper", "marian"):
     # Meta embedding lookups do not check indices. Decode seq_len describes memory.
     key = "max_target_positions" if comp_cfg.model_type == "whisper" else "max_position_embeddings"
     limit = getattr(comp_cfg, key)
@@ -4825,7 +4839,11 @@ def prepare_meta_model(
     and resolved_component in ("decoder", "audio_decoder")
     and (
       not is_seq2seq_decoder
-      or (comp_cfg.model_type not in ("whisper", "bart") and not _is_t5_family_config(comp_cfg))
+      or (
+        comp_cfg.model_type not in _TRANSLATION_DECODERS
+        and comp_cfg.model_type != "whisper"
+        and not _is_t5_family_config(comp_cfg)
+      )
     )
   ):
     raise ValueError(f"{comp_cfg.model_type} does not support cached decode. Use prefill.")
@@ -5000,16 +5018,15 @@ def prepare_meta_model(
         else (AutoModelForSeq2SeqLM, AutoModelForSpeechSeq2Seq, AutoModel)
       )
       if (
-        traced_cfg.model_type in ("bart", "t5", "mt5", "umt5", "longt5")
-        and traced_cfg.architectures
-      ):
+        traced_cfg.model_type in _TRANSLATION_DECODERS or _is_t5_family_config(traced_cfg)
+      ) and traced_cfg.architectures:
         from transformers.models.auto import modeling_auto as mappings
 
         mt = traced_cfg.model_type
         declared = set(_iter_mapping_class_names(traced_cfg.architectures))
         if declared == {mappings.MODEL_MAPPING_NAMES[mt]}:
           dec_auto_order = (AutoModel,)
-        elif declared == {mappings.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES[mt]}:
+        elif declared == {dict.get(mappings.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES, mt)}:
           dec_auto_order = (AutoModelForSeq2SeqLM,)
         else:
           raise ValueError(f"Unsupported {mt} decoder architectures: {traced_cfg.architectures}")
@@ -5262,18 +5279,10 @@ def prepare_meta_model(
   if dec_subs is not None:
     parent_counts = None
     decoder_output = "logits"
-    if isinstance(model, PreTrainedModel) and type(model).__name__ in (
-      "BartModel",
-      "BartForConditionalGeneration",
-      "T5Model",
-      "T5ForConditionalGeneration",
-      "MT5Model",
-      "MT5ForConditionalGeneration",
-      "LongT5Model",
-      "LongT5ForConditionalGeneration",
-      "UMT5Model",
-      "UMT5ForConditionalGeneration",
-      "WhisperForConditionalGeneration",
+    if isinstance(model, PreTrainedModel) and (
+      traced_cfg.model_type in _TRANSLATION_DECODERS
+      or _is_t5_family_config(traced_cfg)
+      or type(model).__name__ == "WhisperForConditionalGeneration"
     ):
       parent_counts = _seq2seq_params(model, dec_subs, traced_count, full_count)
       if len(dec_subs) == 1:

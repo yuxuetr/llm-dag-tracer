@@ -919,12 +919,9 @@ def test_bart_cross_attention_cache_replay():
 @pytest.mark.parametrize("base", [False, True])
 @torch.no_grad()
 def test_t5_cached_decoder_export(family, base):
-  from copy import deepcopy
-
-  from transformers import AutoConfig, AutoModel, AutoModelForSeq2SeqLM
+  from transformers import AutoConfig
 
   from llm_dag_tracer.meta_loader import prepare_meta_model
-  from llm_dag_tracer.tracer import _export_program
 
   cfg = AutoConfig.for_model(
     family,
@@ -938,10 +935,75 @@ def test_t5_cached_decoder_export(family, base):
     decoder_start_token_id=0,
   )
   cfg._attn_implementation = "eager"
+  check_cached_export(cfg, base)
+  with pytest.raises(ValueError, match="decode"):
+    prepare_meta_model(cfg, component="text_encoder", mode="decode")
+
+
+@pytest.mark.parametrize("family", ["m2m_100", "marian", "pegasus_x"])
+@pytest.mark.parametrize("base", [False, True])
+@torch.no_grad()
+def test_translation_cached_decoder_export(family, base):
+  from transformers import AutoConfig
+
+  from llm_dag_tracer import trace_model
+
+  cfg = AutoConfig.for_model(
+    family,
+    d_model=32,
+    encoder_layers=1,
+    decoder_layers=2,
+    encoder_attention_heads=2,
+    decoder_attention_heads=4,
+    encoder_ffn_dim=48,
+    decoder_ffn_dim=64,
+    vocab_size=128,
+    pad_token_id=0,
+    decoder_start_token_id=1,
+  )
+  if family == "marian":
+    cfg.share_encoder_decoder_embeddings = False
+    cfg.decoder_vocab_size = 96
+  model = check_cached_export(cfg, base)
+  reports = []
+  for folded in (True, False):
+    ir = trace_model(
+      cfg.to_dict(),
+      component="decoder",
+      mode="decode",
+      batch_size=2,
+      cache_len=3,
+      seq_len=5,
+      fold_layers=folded,
+      enrich=False,
+    )
+    assert ir.model.resolved_class == type(model).__name__
+    assert ir.model.vocab_size == (96 if family == "marian" else 128)
+    if family == "marian":
+      assert ir.model.config_sources["vocab_size"] == "declared:decoder_vocab_size"
+    assert ir.inputs[2].shape == [2, 4, 3, 8] and ir.inputs[4].shape == [2, 4, 5, 8]
+    assert ir.outputs[1].shape == [2, 4, 4, 8]
+    parent, cache = ir.summary.seq2seq_params, ir.summary.kv_cache
+    assert parent and parent.unique == sum(p.numel() for p in model.parameters())
+    assert cache and cache.total_bytes_per_token == 512 and cache.fixed_state_bytes == 2560
+    reports.append((parent, cache, ir.summary.full_flops))
+  assert reports[0] == reports[1]
+
+
+def check_cached_export(cfg, base):
+  from copy import deepcopy
+
+  from transformers import AutoModel, AutoModelForSeq2SeqLM
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+  from llm_dag_tracer.tracer import _export_program
+
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(672)
     model = (AutoModel if base else AutoModelForSeq2SeqLM).from_config(cfg).eval()
-    ids = torch.randint(3, 128, (2, 6))
+    if hasattr(model, "final_logits_bias"):
+      model.final_logits_bias.normal_()
+    ids = torch.randint(3, model.get_decoder().embed_tokens.num_embeddings, (2, 6))
     memory = torch.randn(2, 4, 32)
   cfg.architectures = [type(model).__name__]
   history = {}
@@ -958,6 +1020,11 @@ def test_t5_cached_decoder_export(family, base):
       fold_layers=False,
     )
     prepared.wrapper.get_submodule("m").load_state_dict(deepcopy(model.state_dict()), assign=True)
+    if cfg.model_type == "m2m_100":
+      # The sinusoidal table is a non-persistent buffer outside state_dict.
+      table = "decoder.embed_positions" if base else "model.decoder.embed_positions"
+      positions = prepared.wrapper.get_submodule("m." + table)
+      positions.weights = model.get_buffer(table + ".weights").clone()
     inputs = {"decoder_input_ids": ids[:, start:end], "encoder_hidden_states": memory}
     if start:
       inputs.update({"past_" + k: v for k, v in history.items()})
@@ -987,5 +1054,4 @@ def test_t5_cached_decoder_export(family, base):
           elif not prefix:
             history[slot] = results["present_" + slot]
           torch.testing.assert_close(history[slot], value, atol=2e-5, rtol=2e-5)
-  with pytest.raises(ValueError, match="decode"):
-    prepare_meta_model(cfg, component="text_encoder", mode="decode")
+  return model

@@ -2737,7 +2737,7 @@ def test_cross_attention():
   assert check_paths(ir)["cross_attention"] == "mismatch"
 
 
-@pytest.mark.parametrize("family", ["bart", "whisper"])
+@pytest.mark.parametrize("family", ["bart", "whisper", "marian"])
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("folded", [True, False])
 def test_learned_decoder_positions(family, mode, folded):

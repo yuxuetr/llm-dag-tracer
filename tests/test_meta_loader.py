@@ -723,6 +723,21 @@ def test_encoder_decode_rejected_after_component_selection() -> None:
   assert "past_cross_key_0" in step.input_names
 
 
+def test_pegasus_x_staggered_blocks_belong_only_to_encoder() -> None:
+  from transformers import PegasusXConfig
+
+  cfg = PegasusXConfig(encoder_layers=4, decoder_layers=4, stagger_local_blocks=True)
+  for folded in (True, False):
+    for side in ("decoder", "encoder"):
+      traced, plan = plan_layer_folding(cfg, layer_attr=side + "_layers", fold_layers=folded)
+      assert traced.stagger_local_blocks
+      expected = 2 if side == "encoder" else 1
+      assert plan.traced_num_layers == (expected if folded else 4)
+      assert [m.original_layer_indices for m in plan.mappings if ":staggered" in m.archetype] == (
+        ([[1, 3]] if folded else [[1], [3]]) if side == "encoder" else []
+      )
+
+
 def test_no_prompt_fallback_for_cached_decode() -> None:
   import pytest
   from transformers import EncodecConfig, MusicgenConfig
@@ -730,7 +745,7 @@ def test_no_prompt_fallback_for_cached_decode() -> None:
   from llm_dag_tracer import resolve_builtin_arch_config
 
   cases: tuple[tuple[BuiltinArchFamily, tuple[str, ...]], ...] = (
-    ("seq2seq", ("m2m_100", "marian", "pegasus_x", "t5gemma", "encoder-decoder")),
+    ("seq2seq", ("t5gemma", "encoder-decoder")),
     ("speech", ("moonshine", "cohere_asr", "pop2piano")),
   )
   for family, names in cases:

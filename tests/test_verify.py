@@ -1955,11 +1955,23 @@ def test_archived_decode_requires_verifiable_cache(length):
   assert "field:cache_storage" in strict_speech(check())
 
 
-@pytest.mark.parametrize("cls", ["BartModel", "BartForConditionalGeneration"])
+@pytest.mark.parametrize(
+  "family,cls",
+  [
+    ("bart", "BartModel"),
+    ("bart", "BartForConditionalGeneration"),
+    ("m2m_100", "M2M100Model"),
+    ("m2m_100", "M2M100ForConditionalGeneration"),
+    ("marian", "MarianModel"),
+    ("marian", "MarianMTModel"),
+    ("pegasus_x", "PegasusXModel"),
+    ("pegasus_x", "PegasusXForConditionalGeneration"),
+  ],
+)
 @pytest.mark.parametrize("mode,folded", [("prefill", False), ("decode", True), ("decode", False)])
-def test_bart_decoder_evidence(cls, mode, folded):
+def test_bart_decoder_evidence(family, cls, mode, folded):
   cfg = {
-    "model_type": "bart",
+    "model_type": family,
     "architectures": [cls],
     "d_model": 64,
     "decoder_attention_heads": 4,
@@ -1969,7 +1981,9 @@ def test_bart_decoder_evidence(cls, mode, folded):
   }
   decode = mode == "decode"
   n = 1 if decode else 5
-  base = cls == "BartModel"
+  base = cls in ("BartModel", "MarianModel", "M2M100Model", "PegasusXModel")
+  if family == "marian":
+    cfg.update(share_encoder_decoder_embeddings=False, decoder_vocab_size=128, vocab_size=160)
   trace = {
     "mode": mode,
     "batch_size": 2,
@@ -2040,7 +2054,13 @@ def test_bart_decoder_evidence(cls, mode, folded):
   fault(trace["outputs"][0], "shape", [2, n, 65], "decoder_output")
   fault(trace["outputs"][0], "name", "logits" if base else "last_hidden_state", "decoder_output")
   fault(item, "resolved_class", None, "decoder_output", "unknown")
-  fault(cfg, "max_position_embeddings", 4, "decoder_input")
+  if family in ("bart", "marian"):
+    fault(cfg, "max_position_embeddings", 4, "decoder_input")
+  else:
+    cfg["max_position_embeddings"] = 4
+    assert strict_speech(check()) == []
+  if family == "marian" and not base:
+    fault(cfg, "decoder_vocab_size", 160, "decoder_output")
   if decode:
     cache = trace["cache"]
     fault(cache, "fixed_state_bytes", 3841, "cache_storage")

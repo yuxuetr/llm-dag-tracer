@@ -45,6 +45,12 @@ from llm_dag_tracer.semantics import (
 )
 
 _T5_FAMILIES = {"t5": "T5", "mt5": "MT5", "umt5": "UMT5", "longt5": "LongT5"}
+_TRANSLATION_FAMILIES = {
+  "bart": "Bart",
+  "m2m_100": "M2M100",
+  "marian": "Marian",
+  "pegasus_x": "PegasusX",
+}
 _CACHE_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}
 
 # Read the source directly. A faulty export must not choose its own expected key.
@@ -155,6 +161,16 @@ def _config_scope(config: dict, component: str) -> tuple[dict, str]:
       if isinstance(parent, dict) and isinstance(parent.get(key), dict):
         return parent[key], f"/{wrapper}/{key}" if wrapper else f"/{key}"
   return config, ""
+
+
+def _decoder_vocab_key(cfg: dict) -> str:
+  if (
+    cfg.get("model_type") == "marian"
+    and cfg.get("share_encoder_decoder_embeddings") is False
+    and cfg.get("decoder_vocab_size") is not None
+  ):
+    return "decoder_vocab_size"
+  return "vocab_size"
 
 
 def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
@@ -408,6 +424,8 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
       declarations["shared_intermediate_size"] = ("channels", "shared_expert_intermediate_size")
   if component in ("audio", "audio_encoder", "encoder", "text_encoder", "decoder"):
     decoder = component == "decoder"
+    if decoder:
+      declarations["vocab_size"] = ("tokens", _decoder_vocab_key(scope))
     side = "decoder" if decoder else "encoder"
     scoped = {
       "num_attention_heads": (side + "_attention_heads",),
@@ -422,10 +440,9 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
     }
     for name, candidates in scoped.items():
       unit = declarations[name][0]
-      if decoder and family in ("bart", "whisper"):
-        # Generic layer and head counts are encoder aliases. BART alone
-        # uses a shared position table limit for both sides.
-        if family != "bart" or name != "max_position_embeddings":
+      if decoder and (family in _TRANSLATION_FAMILIES or family == "whisper"):
+        # Generic layer and head counts are encoder aliases.
+        if family == "whisper" or name != "max_position_embeddings":
           declarations[name] = (unit, candidates[0])
       elif any(scope.get(k) is not None for k in candidates):
         if not decoder and name in (
@@ -611,7 +628,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         rows.append(row)
   if component == "decoder" and (
     family in _T5_FAMILIES
-    or family == "bart"
+    or family in _TRANSLATION_FAMILIES
     or (
       family == "whisper"
       and (
@@ -2583,14 +2600,18 @@ def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
   t5 = family in _T5_FAMILIES
   width = cfg.get("d_model")
   positions = cfg.get("max_source_positions") if speech else None
-  limit = None if t5 else cfg.get("max_target_positions" if speech else "max_position_embeddings")
+  limit = cfg.get("max_target_positions") if speech else None
+  if family in ("bart", "marian"):
+    limit = cfg.get("max_position_embeddings")
   if positions is not None and (type(positions) is not int or positions <= 0):
     raise ValueError("invalid dimension max_source_positions")
   cls = item.get("resolved_class")
   declared = (cfg.get("architectures") or [None])[0]
-  name = _T5_FAMILIES.get(family, "Bart")
+  name = _T5_FAMILIES.get(family) or _TRANSLATION_FAMILIES.get(family, "Whisper")
+  generation = "MarianMTModel" if family == "marian" else name + "ForConditionalGeneration"
   base = not speech and (cls or declared) == name + "Model"
-  role, channels = ("last_hidden_state", width) if base else ("logits", cfg.get("vocab_size"))
+  vocab_key = _decoder_vocab_key(cfg)
+  role, channels = ("last_hidden_state", width) if base else ("logits", cfg.get(vocab_key))
   rows = []
   for i, trace in enumerate(item.get("traces", [])):
     location = f"{path}/traces/{i}"
@@ -2637,7 +2658,7 @@ def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
         inputs,
         "derived:/max_source_positions,/d_model" if speech else "derived:memory,/d_model",
       ),
-      ("outputs", outputs, "/d_model" if base else "/vocab_size"),
+      ("outputs", outputs, "/d_model" if base else "/" + vocab_key),
     ):
       row = _ordered_ports(
         doc,
@@ -2655,11 +2676,7 @@ def _seq2seq_decoder_rows(doc: dict, cfg: dict, item: dict, path: str) -> list[d
         not speech
         and side == "outputs"
         and cls
-        and (
-          cls not in (name + "Model", name + "ForConditionalGeneration")
-          or declared
-          and cls != declared
-        )
+        and (cls not in (name + "Model", generation) or declared and cls != declared)
       ):
         row.update(status="mismatch", reason="wrong_decoder_class")
       elif not speech and side == "outputs" and not cls and row["status"] == "match":

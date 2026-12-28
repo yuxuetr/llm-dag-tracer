@@ -19578,3 +19578,33 @@ input_ids. After JSON round-trip, remove, change the batch, dtype or
 role, duplicate or move the public descriptor alone. Absence returns
 unsupported. Contradictions return mismatch. All restored graphs match
 the independent geometry check.
+
+### T679 results
+
+The first translation replay failed 28 of 34 tests. The loader selected
+generation for all three base classes. Marian omitted final_logits_bias
+and reported the source vocabulary even with separate target embeddings.
+The fixed Marian position table failed at nine on CPU for a limit of
+eight. M2M100 and Pegasus-X generate sinusoidal positions dynamically.
+
+Run test_meta_loader, test_semantics, test_verify and test_attention_numerics
+with `-k 'translation_cached or whisper or seq2seq or t5_component or encoder_decode or pegasus_x_staggered or learned_decoder_positions or bart_decoder_evidence or t5_cached or archived_decode or no_prompt'`.
+Both builds passed 95 tests. Six synthetic models (three families, base and
+generation) passed 18 CPU exports per build, including two incremental
+steps against the full prefix. Seed 672 includes a nonzero Marian bias
+and a 96-token target vocabulary with 128 source tokens. The M2M100
+sinusoidal buffer is non-persistent and copied separately. Full and
+folded decoder counts match the official unique parameters and each
+other's FLOPs. FP32 with two layers, four heads of width eight and
+five memory positions gives 512 bytes of growth and 2560 fixed bytes
+per sequence.
+
+For each built-in seq2seq configuration use to_dict(), batch two,
+length seven, history nine, both modes and both folding settings.
+Run Rust GraphIR validation and evidence export/validation followed
+by strict verify_sources. The first run passed 10/12. Pegasus-X
+assigned the encoder's alternating local blocks to its decoder.
+An independent four-layer folding test reproduced this. After
+scoping the rule to the correct stack, each build passed 12/12
+and the T677 archived controls remained 20/20. These are built-in
+configuration checks, separate from the pinned public releases.

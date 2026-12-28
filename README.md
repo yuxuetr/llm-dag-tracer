@@ -1100,9 +1100,15 @@ is loaded or scored.
 
 Use `mode="prefill"` for encoder passes, full decoder prompts and audio
 codec reconstruction. Select `component="decoder"` for a cached step.
-The supported seq2seq families are BART, Whisper, T5, mT5, UMT5 and
-LongT5. Encoder requests and decoders without a cached implementation
+The supported seq2seq families are BART, Whisper, M2M100, Marian,
+Pegasus-X, T5, mT5, UMT5 and LongT5. Encoder requests and decoders without a cached implementation
 reject `mode="decode"`, even when the prompt has length one.
+
+M2M100, Marian and Pegasus-X use the same self and cross cache ports
+as BART. Their [CPU comparisons](calibration/verification.md#t679-results)
+cover both base and generation classes. Marian uses its separate target
+vocabulary when configured, applies the final logits bias for generation
+and checks the fixed decoder position table before export.
 
 ### BART decoder attention
 

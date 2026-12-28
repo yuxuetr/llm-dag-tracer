@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **0/24 tasks complete** (T703–T726).
+[P452–P475](#p452p475-design-and-acceptance) — **1/24 tasks complete** (T703–T726).
 Start with [folding across traces](#p452--verify-folding-across-traces).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
@@ -3918,9 +3918,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P452 — Verify folding across traces
 
-**Progress** — **0/1 engine tasks complete** (T703). **P0**
+**Progress** — **1/1 engine tasks complete** (T703). **P0**
 
-- [ ] **T703** *(TODO)* T702. Check locked causal prefill and decode folding against each other and the shared layer map. Reject all 69 flipped prompt flags per build. Cover missing observations, single modes and full depth.
+- [x] **T703** *(DONE)* T702. Check locked causal prefill and decode folding against each other and the shared layer map. Reject all 69 flipped prompt flags per build. Cover missing observations, single modes and full depth. — Both builds rejected 69/69 prompt folding edits and retained all clean reports. [T703](calibration/verification.md#t703-results).
 
 ## P453 — Rebuild representative assignments
 

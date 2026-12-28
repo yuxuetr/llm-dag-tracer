@@ -1209,6 +1209,10 @@ shapes and dtypes of every port, including cache inputs and outputs.
 The model dtype and output dtype are separate observations. A promoted
 head is valid when the output node and graph boundary agree. These
 rows describe the exported path. They do not establish kernel precision.
+The `graph_prefill_coverage` and `graph_decode_coverage` rows replay
+the v1 static layout and matrix rules against the actual nodes. A
+matching `partial` classification confirms the limitation. It cannot
+establish a complete FLOP measurement.
 With no pins and no graph files, only the usual source checks run.
 
 ### Strict and exploratory replay

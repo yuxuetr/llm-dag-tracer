@@ -20537,3 +20537,26 @@ T702 archive command to run the paired checks. The native exporter
 reproduced the original bytes from each pair. Both builds accepted
 69 originals and restorations, and rejected all 69 float64 substitutions
 on `graph_prefill_outputs`. Ruff and Pyright passed on changed files.
+
+### P457 acceptance
+
+At 82dfeeb the paired path does not score compute coverage. Test a
+complete two-input matrix contraction with a CPU counter. Hold the
+operator set to the public v1 layout and matrix list. A positive
+counter on an opaque kernel, unsupported geometry, dynamic dimensions,
+missing node counters or missing repeats cannot establish complete
+coverage. Repeat the T707 paired gate and require a targeted mismatch
+for every partial-to-complete prompt edit.
+
+### T708 results
+
+Both T703 environments accepted the two false coverage claims before
+this change. The reviewed matrix and transpose cases now score complete.
+PyTorch FlopCounterMode on CPU measured 120 FLOPs for [4,5] by [5,3]
+and 240 at batch two. Changing a contraction axis, dtype, output,
+repeat or explicit counter prevented a complete result. Each build
+passed 81 paired and operator tests. Repeating the T707 command
+retained 69 valid originals and restorations per build. All 69 prompt
+coverage changes and all 69 dtype edits failed on their target fields.
+All 138 actual traces per build retain partial coverage. Ruff and
+Pyright passed on changed files.

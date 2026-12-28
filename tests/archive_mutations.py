@@ -62,6 +62,8 @@ def check_report(
       prompt["folded"] = not prompt["folded"]
     elif case == "dtype":
       prompt["outputs"][0]["dtype"] = "float64"
+    elif case == "coverage":
+      prompt["compute"]["coverage"] = "complete"
     elif changes:
       for i, owner in changes.items():
         item["layers"][i]["representative"] = owner
@@ -96,6 +98,7 @@ def check_report(
   check("original")
   if graphs:
     check("dtype", "graph_prefill_outputs")
+    check("coverage", "graph_prefill_coverage")
     check("restored")
     return counts
   check("class", "resolved_class")

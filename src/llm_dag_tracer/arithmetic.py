@@ -6,10 +6,26 @@ import math
 
 import torch
 
-from llm_dag_tracer.schema import OpNode, normalize_dtype, read_json_unique
+from llm_dag_tracer.schema import GraphIR, OpNode, normalize_dtype, read_json_unique
 
 ELEMENTWISE = {"aten.add.Tensor", "aten.mul.Tensor"}
 LINEAR = {"nn.Linear", "aten.linear.default"}
+_LAYOUT = {
+  "aten.view.default",
+  "aten.reshape.default",
+  "aten.transpose.int",
+  "aten.permute.default",
+  "aten.unsqueeze.default",
+  "aten.squeeze.dim",
+  "aten.squeeze.default",
+  "aten.expand.default",
+  "aten.select.int",
+  "aten.slice.Tensor",
+  "aten.flatten.using_ints",
+  "aten.unflatten.int",
+  "aten.split_with_sizes.default",
+  "aten.contiguous.default",
+}
 CONV1D = {"nn.Conv1d", "aten.conv1d.default"}
 BIASED = LINEAR | CONV1D | {"aten.addmm.default", "aten.baddbmm.default"}
 BINARY = {
@@ -579,3 +595,68 @@ def count(
   if not result.is_floating_point() and not result.is_complex():
     return "non_floating"
   return value, other
+
+
+def _matrix_work(node: OpNode) -> int | None:
+  if len(node.inputs) != 2 or len(node.outputs) != 1:
+    return None
+  a, b = node.inputs
+  (out,) = node.outputs
+  if (
+    not a.shape
+    or not out.shape
+    or a.dtype not in ("float16", "bfloat16", "float32", "float64")
+    or a.dtype != b.dtype
+    or a.dtype != out.dtype
+    or a.shape[:-1] != out.shape[:-1]
+  ):
+    return None
+  k, n = a.shape[-1], out.shape[-1]
+  if node.op in LINEAR:
+    expected = [n, k]
+  else:
+    ranks = {"aten.mm.default": 2, "aten.bmm.default": 3, "aten.matmul.default": len(a.shape)}
+    if len(a.shape) < 2 or ranks.get(node.op) != len(a.shape):
+      return None
+    expected = [*a.shape[:-2], k, n]
+  if b.shape != expected:
+    return None
+  return 2 * k * math.prod(out.shape) or None
+
+
+def graph_coverage(graph: GraphIR) -> str:
+  """Independently apply the v1 complete-coverage contract to explicit node counters."""
+  summary = graph.summary
+  if not summary.num_ops or "traced_flops" not in summary.model_fields_set:
+    return "unknown"
+  if "full_flops" not in summary.model_fields_set:
+    return "partial"
+  if any(d < 0 for t in graph.inputs + graph.outputs for d in t.shape):
+    return "partial"
+  count = traced = expanded = 0
+  for node in graph.nodes:
+    if any(d < 0 for t in node.inputs + node.outputs for d in t.shape):
+      return "partial"
+    if node.kind != "op":
+      continue
+    expected = 0 if node.op in _LAYOUT else _matrix_work(node)
+    if (
+      not node.inputs
+      or not node.outputs
+      or "flops" not in node.model_fields_set
+      or expected is None
+      or expected != node.flops
+      or node.repeat_count is None
+      or node.repeat_count <= 0
+    ):
+      return "partial"
+    count += 1
+    traced += expected
+    expanded += expected * node.repeat_count
+  if (count, traced, expanded) != (
+    summary.num_ops,
+    summary.traced_flops,
+    summary.full_flops,
+  ) or expanded >= 2**64:
+    return "partial"
+  return "complete"

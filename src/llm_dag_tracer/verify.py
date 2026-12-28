@@ -8476,7 +8476,17 @@ def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
   i = next(i for i, t in enumerate(item["traces"]) if t["mode"] == mode)
   trace = item["traces"][i]
   path = f"/components/0/traces/{i}"
+  coverage = arithmetic.graph_coverage(graph)
   rows = [
+    _row(
+      doc,
+      f"graph_{mode}_coverage",
+      path + "/compute/coverage",
+      (trace.get("compute") or {}).get("coverage"),
+      coverage,
+      "GraphIR",
+      "coverage",
+    ),
     _row(
       doc,
       f"graph_{mode}_dtype",
@@ -8485,7 +8495,7 @@ def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
       graph.model.dtype,
       "GraphIR",
       "dtype",
-    )
+    ),
   ]
   for side, kind, edge in (("inputs", "input", "outputs"), ("outputs", "output", "inputs")):
     ports = getattr(graph, side)

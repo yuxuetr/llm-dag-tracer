@@ -176,3 +176,56 @@ def test_graph_output_must_match_returned_tensor(capture):
   doc["components"][0]["traces"][1]["outputs"][0]["dtype"] = "float64"
   with pytest.raises(ValueError, match="prefill.*outputs"):
     replay(capture)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_partial_graph_rejects_claim_of_complete_work(capture, mode):
+  _, doc, _, _ = capture
+  trace = next(t for t in doc["components"][0]["traces"] if t["mode"] == mode)
+  clean = replay(capture)
+  assert clean["passed"]
+  trace["compute"]["coverage"] = "complete"
+  assert replay(capture)["failures"] == [f"field:graph_{mode}_coverage"]
+  del trace["compute"]["coverage"]
+  assert replay(capture)["failures"] == [f"field:graph_{mode}_coverage"]
+  trace["compute"]["coverage"] = "partial"
+  assert replay(capture) == clean
+
+
+@pytest.mark.parametrize("batch", [(), (2,)])
+def test_complete_coverage_requires_static_matrix_geometry(batch):
+  import torch
+  from torch.utils.flop_counter import FlopCounterMode
+
+  from llm_dag_tracer import arithmetic, trace_nn_module
+
+  class Product(torch.nn.Module):
+    def forward(self, x, y):
+      return (x @ y).transpose(-1, -2)
+
+  inputs = (torch.ones(*batch, 4, 5), torch.ones(*batch, 5, 3))
+  with FlopCounterMode(display=False) as counter:
+    Product()(*inputs)
+  graph = trace_nn_module(
+    Product(), tuple(t.to("meta") for t in inputs), model_id="product", granularity="aten"
+  )
+  assert graph.summary.traced_flops == counter.get_total_flops() == (240 if batch else 120)
+  assert arithmetic.graph_coverage(graph) == "complete"
+  for change in (
+    lambda n: setattr(n, "op", "opaque.kernel"),
+    lambda n: setattr(n, "repeat_count", None),
+    lambda n: setattr(n, "repeat_count", 0),
+    lambda n: setattr(n, "flops", n.flops + 2),
+    lambda n: n.model_fields_set.discard("flops"),
+    lambda n: setattr(n.inputs[0], "dtype", "float16"),
+    lambda n: n.inputs[1].shape.__setitem__(-2, 6),
+    lambda n: n.outputs[0].shape.__setitem__(-1, -1),
+    lambda n: n.outputs[0].shape.__setitem__(-1, 4),
+  ):
+    bad = graph.model_copy(deep=True)
+    change(next(n for n in bad.nodes if n.flops))
+    assert arithmetic.graph_coverage(bad) == "partial"
+  next(n for n in graph.nodes if n.op == "aten.transpose.int").model_fields_set.discard("flops")
+  assert arithmetic.graph_coverage(graph) == "partial"
+  graph.summary.model_fields_set.discard("traced_flops")
+  assert arithmetic.graph_coverage(graph) == "unknown"

@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P416–P423](#p416--bound-learned-decoder-positions) — **3/8 tasks complete** (T667–T674).
+[P416–P423](#p416--bound-learned-decoder-positions) — **4/8 tasks complete** (T667–T674).
 See the [design and acceptance checks](calibration/verification.md#p416p423-decoder-evidence-and-position-limits).
 
 [P408–P415](#p408--verify-deepseek-v2-complex-rope) — **8/8 tasks complete** (T659–T666).
@@ -3645,9 +3645,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P419 — Verify BART self cache handoffs
 
-**Progress** — **0/1 engine tasks complete** (T670). **P0**
+**Progress** — **1/1 engine tasks complete** (T670). **P0**
 
-- [ ] **T670** *(TODO)* T669. Verify history, position offset, K/V append, attention read and returned states in BART decode.
+- [x] **T670** *(DONE)* T669. Verify history, position offset, K/V append, attention read and returned states in BART decode. — Both builds passed 30 tests with independent mask, lookup, cache and return edits. [T670](calibration/verification.md#t670-results).
 
 ## P420 — Compare BART exports with FP64
 

@@ -5,6 +5,7 @@ import json
 from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
+from functools import partial
 
 import torch
 import transformers
@@ -16,7 +17,8 @@ from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 from llm_dag_tracer.verify import _vision_windows
 
 
-def fixture():
+def fixture(*, mixed: bool = False):
+  temporal = 2 if mixed else 1
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(614)
     cfg = Qwen2_5_VLConfig(
@@ -37,16 +39,16 @@ def fixture():
       },
       vision_config={
         "tokens_per_second": 4,
-        "depth": 1,
+        "depth": 2 if mixed else 1,
         "hidden_size": 32,
         "intermediate_size": 64,
         "num_heads": 4,
         "out_hidden_size": 64,
         "patch_size": 2,
-        "temporal_patch_size": 1,
+        "temporal_patch_size": temporal,
         "spatial_merge_size": 2,
         "window_size": 8,
-        "fullatt_block_indexes": [],
+        "fullatt_block_indexes": [1] if mixed else [],
       },
       image_token_id=120,
       video_token_id=121,
@@ -64,9 +66,9 @@ def fixture():
     )
     inputs = {
       "input_ids": ids,
-      "pixel_values": torch.randn(48, 12),
+      "pixel_values": torch.randn(48, 12 * temporal),
       "image_grid_thw": torch.tensor([[1, 4, 6], [1, 6, 4]]),
-      "pixel_values_videos": torch.randn(32, 12),
+      "pixel_values_videos": torch.randn(32, 12 * temporal),
       "video_grid_thw": torch.tensor([[2, 2, 4], [2, 4, 2]]),
       "mm_token_type_ids": (ids == 120).int() + 2 * (ids == 121).int(),
       "use_cache": True,
@@ -77,7 +79,7 @@ def fixture():
 def visual_reference(tower, pixels: Tensor, grid: Tensor):
   """Enumerate 2x2 merge groups in raster order, then visit windows of 2x2 groups."""
   layout = [(t, h // 2, w // 2) for t, h, w in grid.tolist()]
-  order, cuts, _ = _vision_windows(layout, window=2, merge=2)
+  order, cuts, frame_cuts = _vision_windows(layout, window=2, merge=2)
   coords = torch.tensor(
     [
       (2 * row + y, 2 * col + x)
@@ -96,36 +98,36 @@ def visual_reference(tower, pixels: Tensor, grid: Tensor):
   # Each 8-wide head uses two frequencies per axis and split-half rotation.
   angles = (coords[indices, :, None] / torch.tensor([1, 100])).flatten(1)
   hidden = patches[indices]
-  block = tower.blocks[0]
-  qkv = project(block.attn.qkv, rms(hidden, 1e-6) * block.norm1.weight)
-  q, k, v = qkv.reshape(-1, 3, 4, 8).permute(1, 2, 0, 3).unbind(0)
   phase = torch.polar(torch.ones_like(angles), angles)
 
   def axial(heads: Tensor) -> Tensor:
     z = torch.complex(*heads.chunk(2, dim=-1)) * phase
     return torch.cat((z.real, z.imag), -1).unsqueeze(0)
 
-  # Compute one dense masked product independently of SDPA's per-window splits.
-  boundaries = torch.tensor(cuts, dtype=torch.int32)
-  segment = torch.bucketize(torch.arange(len(hidden)), boundaries[1:], right=True)
-  out, _ = attend(axial(q), axial(k), v.unsqueeze(0), segment[:, None] == segment)
-  attention = project(block.attn.proj, out[0])
-  residual = hidden + attention
-  mlp = dense(block.mlp, rms(residual, 1e-6) * block.norm2.weight)
-  final = residual + mlp
-  expected = {
-    "patches": patches,
-    "block.0.input": hidden,
-    "block.0.cuts": boundaries,
-    "block.0.cos": angles.cos().repeat(1, 2),
-    "block.0.sin": angles.sin().repeat(1, 2),
-    "block.0.qkv": qkv,
-    "block.0.attention": attention,
-    "block.0.mlp": mlp,
-    "block.0.output": final,
-  }
-  rows = projected(tower.merger, final)
-  return expected, final, rows[torch.tensor(order).argsort()]
+  expected = {"patches": patches}
+  for i, block in enumerate(tower.blocks):
+    key = f"block.{i}."
+    qkv = project(block.attn.qkv, rms(hidden, 1e-6) * block.norm1.weight)
+    q, k, v = qkv.reshape(-1, 3, 4, 8).permute(1, 2, 0, 3).unbind(0)
+    # The second layer can cross windows but never temporal groups or media.
+    # Use a dense mask independently of the live layer's configured splits.
+    boundaries = torch.tensor(cuts if i == 0 else frame_cuts, dtype=torch.int32)
+    segment = torch.bucketize(torch.arange(len(hidden)), boundaries[1:], right=True)
+    out, _ = attend(axial(q), axial(k), v.unsqueeze(0), segment[:, None] == segment)
+    attention = project(block.attn.proj, out[0])
+    residual = hidden + attention
+    mlp = dense(block.mlp, rms(residual, 1e-6) * block.norm2.weight)
+    expected[key + "input"] = hidden
+    expected[key + "cuts"] = boundaries
+    expected[key + "cos"] = angles.cos().repeat(1, 2)
+    expected[key + "sin"] = angles.sin().repeat(1, 2)
+    expected[key + "qkv"] = qkv
+    expected[key + "attention"] = attention
+    expected[key + "mlp"] = mlp
+    hidden = residual + mlp
+    expected[key + "output"] = hidden
+  rows = projected(tower.merger, hidden)
+  return expected, hidden, rows[torch.tensor(order).argsort()]
 
 
 def watch_visual(stack: ExitStack, tower):
@@ -140,26 +142,34 @@ def watch_visual(stack: ExitStack, tower):
 
     stack.enter_context(layer.register_forward_hook(save))
 
-  def block_input(module, args):
-    captures[-1]["block.0.input"] = args[0].clone()
+  def block_input(key, module, args):
+    captures[-1][key + "input"] = args[0].clone()
 
-  def attention(module, args, kwargs):
+  def attention(key, module, args, kwargs):
     factors = kwargs.get("position_embeddings")
-    if factors is None or kwargs.get("cu_seqlens") is None:
-      raise ValueError("missing vision attention inputs")
-    captures[-1]["block.0.cuts"] = kwargs["cu_seqlens"].clone()
-    captures[-1]["block.0.cos"] = factors[0].clone()
-    captures[-1]["block.0.sin"] = factors[1].clone()
+    if not isinstance(factors, tuple) or len(factors) != 2:
+      raise ValueError(f"missing vision {key}rotary factors")
+    for name, value in (
+      ("cuts", kwargs.get("cu_seqlens")),
+      ("cos", factors[0]),
+      ("sin", factors[1]),
+    ):
+      if value is None:
+        raise ValueError(f"missing vision {key}{name}")
+      captures[-1][key + name] = value.clone()
 
   stack.enter_context(tower.register_forward_pre_hook(begin))
   watch_output(tower.patch_embed, "patches")
-  block = tower.blocks[0]
-  stack.enter_context(block.register_forward_pre_hook(block_input))
-  stack.enter_context(block.attn.register_forward_pre_hook(attention, with_kwargs=True))
-  watch_output(block.attn.qkv, "block.0.qkv")
-  watch_output(block.attn, "block.0.attention")
-  watch_output(block.mlp, "block.0.mlp")
-  watch_output(block, "block.0.output")
+  for i, block in enumerate(tower.blocks):
+    key = f"block.{i}."
+    stack.enter_context(block.register_forward_pre_hook(partial(block_input, key)))
+    stack.enter_context(
+      block.attn.register_forward_pre_hook(partial(attention, key), with_kwargs=True)
+    )
+    watch_output(block.attn.qkv, key + "qkv")
+    watch_output(block.attn, key + "attention")
+    watch_output(block.mlp, key + "mlp")
+    watch_output(block, key + "output")
   return captures
 
 
@@ -211,7 +221,7 @@ def language(weights, hidden: Tensor, pos: Tensor):
 
 
 @torch.no_grad()
-def measure(seconds: tuple[float, float]):
+def measure(seconds: tuple[float, float], *, mixed: bool = False):
   errors = {}
   conflicts = []
   row = {"seconds_per_grid": seconds, "max_absolute_errors": errors, "conflicts": conflicts}
@@ -220,16 +230,34 @@ def measure(seconds: tuple[float, float]):
     dtype = torch.float32 if target.is_floating_point() else target.dtype
     try:
       errors[name] = compare(name, actual, target, dtype)
-    except NumericalConflict:
+    except NumericalConflict as exc:
       conflicts.append(name)
+      if name.endswith(".cuts"):
+        # A missing boundary changes the vector length. Still measure the numerical effect.
+        row.setdefault("boundary_conflicts", {})[name] = str(exc)
+        return
       if not isinstance(actual, Tensor) or actual.shape != target.shape or actual.dtype != dtype:
         raise
       errors[name] = (actual.double() - target).abs().max().item()
 
   try:
-    model, inputs = fixture()
+    model, inputs = fixture(mixed=mixed)
     raw = model.config.to_json_string(use_diff=False)
     row["config_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
+    cfg = json.loads(raw)["vision_config"]
+    row.update(
+      temporal_patch_size=cfg["temporal_patch_size"],
+      fullatt_block_indexes=cfg["fullatt_block_indexes"],
+      image_grid_thw=inputs["image_grid_thw"].tolist(),
+      video_grid_thw=inputs["video_grid_thw"].tolist(),
+    )
+    temporal = 2 if mixed else 1
+    kernel = model.model.visual.patch_embed.proj.weight
+    if cfg["temporal_patch_size"] != temporal or kernel.shape[1:] != (3, temporal, 2, 2):
+      raise NumericalConflict("unexpected temporal patch declaration or kernel")
+    depth = 2 if mixed else 1
+    if len(model.model.visual.blocks) != depth or cfg["depth"] != depth:
+      raise NumericalConflict("unexpected vision depth")
     weights = deepcopy(model).double()
     ids = torch.cat([inputs["input_ids"], torch.tensor([[22, 45], [33, 47]])], dim=1)
     hidden = weights.model.language_model.embed_tokens.weight[ids]
@@ -297,7 +325,7 @@ def measure(seconds: tuple[float, float]):
 
 
 if __name__ == "__main__":
-  profiles = [measure((0.25, 0.25)), measure((0.5, 1.25))]
+  profiles = [measure((0.25, 0.25)), measure((0.5, 1.25)), measure((0.25, 0.25), mixed=True)]
   counts = Counter(p["status"] for p in profiles)
   report = {
     "scope": "synthetic_cpu_from_packed_pixels",

@@ -72,7 +72,7 @@ def test_media_single_change(monkeypatch, fault, field):
         kwargs["position_ids"] = kwargs["position_ids"] + 1
 
     parent.language_model.register_forward_pre_hook(shift, with_kwargs=True)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["status"] == "conflict"
   assert field in result["conflicts"]
@@ -87,7 +87,7 @@ def test_missing_video_is_unknown(monkeypatch):
     result.video_outputs = None
 
   model.register_forward_hook(omit)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["status"] == "unknown"
   assert "video" in result["reason"]
@@ -102,7 +102,7 @@ def test_missing_positions_are_unknown(monkeypatch):
     kwargs["position_ids"] = None
 
   model.model.language_model.register_forward_pre_hook(clear, with_kwargs=True)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["status"] == "unknown"
   assert "position" in result["reason"]
@@ -123,7 +123,7 @@ def test_only_correcting_video_positions_restores_numerics(monkeypatch):
     kwargs["position_ids"] = expected[:, :, start : start + length]
 
   model.model.language_model.register_forward_pre_hook(supply_positions, with_kwargs=True)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure(seconds)
   assert result["status"] == "verified"
   assert result["next_positions"] == [13, 16]
@@ -167,7 +167,7 @@ def test_image_encoder_inputs(monkeypatch, fault, field):
   else:
     target = {"channel": tower.patch_embed.proj, "packing": tower.blocks[0]}
     target.get(fault, tower.blocks[0].attn).register_forward_pre_hook(change, with_kwargs=True)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["status"] == "conflict"
   assert result["conflicts"][0] == f"image.{field}"
@@ -181,7 +181,7 @@ def test_missing_patch_capture(monkeypatch):
   # Bypass the hook while keeping the actual projection and all downstream outputs.
   patch = type(model.model.visual.patch_embed)
   monkeypatch.setattr(patch, "__call__", patch.forward)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["status"] == "unknown"
   assert "image.patches" in result["reason"]
@@ -199,10 +199,9 @@ def test_missing_patch_capture(monkeypatch):
 )
 def test_visual_block_propagation(monkeypatch, fault, field):
   import multimodal_numerics as m
-
-  model, inputs = m.fixture()
   from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLVisionBlock
 
+  model, inputs = m.fixture()
   block = model.model.visual.blocks[0]
   assert isinstance(block, Qwen2_5_VLVisionBlock)
   if fault == "scale":
@@ -215,7 +214,7 @@ def test_visual_block_propagation(monkeypatch, fault, field):
     block.mlp.act_fn.register_forward_hook(lambda module, args, y: args[0])
   else:
     block.register_forward_hook(lambda module, args, y: y - args[0])
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["status"] == "conflict"
   failures = result["conflicts"]
@@ -236,7 +235,7 @@ def test_reported_hidden_state_is_not_the_reference(monkeypatch):
       out.image_outputs.last_hidden_state = out.image_outputs.last_hidden_state.roll(1, 0)
 
   model.register_forward_hook(change)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["conflicts"] == ["image.hidden"]
 
@@ -247,7 +246,83 @@ def test_missing_mlp_measurement(monkeypatch):
   model, inputs = m.fixture()
   mlp = type(model.get_submodule("model.visual.blocks.0.mlp"))
   monkeypatch.setattr(mlp, "__call__", mlp.forward)
-  monkeypatch.setattr(m, "fixture", lambda: (model, inputs))
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
   result = m.measure((0.25, 0.25))
   assert result["status"] == "unknown"
   assert "image.block.0.mlp" in result["reason"]
+
+
+def test_two_frame_patches_with_mixed_attention():
+  from multimodal_numerics import measure
+
+  row = measure((0.25, 0.25), mixed=True)
+  assert row["status"] == "verified"
+  assert row["temporal_patch_size"] == 2
+  assert row["fullatt_block_indexes"] == [1]
+  assert row["next_positions"] == [12, 12]
+  assert len(row["max_absolute_errors"]) == 51
+  assert max(row["max_absolute_errors"].values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "fault,first",
+  [
+    ("temporal", "video.patches"),
+    ("join", "video.block.1.cuts"),
+    ("local", "image.block.1.cuts"),
+    ("global", "image.block.0.cuts"),
+  ],
+)
+def test_mixed_attention_isolation(monkeypatch, fault, first):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture(mixed=True)
+  tower = model.model.visual
+  if fault == "temporal":
+    tower.patch_embed.proj.register_forward_pre_hook(
+      lambda module, args: (args[0].flip(2),) if len(args[0]) == 32 else None
+    )
+  elif fault == "join":
+
+    def join_frames(module, args, kwargs):
+      if len(args[0]) == 32:
+        kwargs["cu_seqlens"] = kwargs["cu_seqlens"][::2]
+
+    model.get_submodule("model.visual.blocks.1.attn").register_forward_pre_hook(
+      join_frames, with_kwargs=True
+    )
+  else:
+    tower.fullatt_block_indexes = [] if fault == "local" else [0, 1]
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
+  row = m.measure((0.25, 0.25), mixed=True)
+  assert row["status"] == "conflict"
+  assert row["conflicts"][0] == first
+  if first.endswith("cuts"):
+    assert first.replace("cuts", "attention") in row["conflicts"]
+  other = "image" if first.startswith("video") else "video"
+  assert f"{other}.block.1.output" in row["max_absolute_errors"]
+  assert not any(key.startswith(other) for key in row["conflicts"])
+  assert "decode.2.logits" in row["conflicts"]
+
+
+def test_missing_second_attention(monkeypatch):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture(mixed=True)
+  block = model.get_submodule("model.visual.blocks.1")
+  monkeypatch.setattr(block, "forward", lambda x, **kwargs: x)
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
+  row = m.measure((0.25, 0.25), mixed=True)
+  assert row["status"] == "unknown"
+  assert "image.block.1.cuts" in row["reason"]
+
+
+def test_temporal_declaration_must_match_kernel(monkeypatch):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture(mixed=True)
+  model.model.visual.config.temporal_patch_size = 1
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
+  row = m.measure((0.25, 0.25), mixed=True)
+  assert row["status"] == "conflict"
+  assert "temporal" in row["reason"]

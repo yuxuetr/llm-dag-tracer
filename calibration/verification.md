@@ -17272,3 +17272,47 @@ Each timing case now compares 35 tensors. Across both builds the largest
 fused QKV error was below 1.196e-7, attention error below 3.366e-9 and
 final vision error below 2.322e-8. The long-interval lock discrepancy
 still starts at the decoder positions.
+
+### T617 results
+
+Run in each [T613 environment](#t613-results) from the repository root.
+The checkout was at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`
+(5.28.0.dev0), the lock at 5.26.0. Both used Python 3.12.9 and Torch 2.15.0.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+python tests/check_warnings.py -q -rs tests/test_multimodal_numerics.py \
+  tests/test_attention_numerics.py tests/test_recurrent_numerics.py \
+  tests/test_verify.py tests/test_upstream.py tests/test_semantics.py \
+  -k 'numerics or qwen_vl or qwen2_5_vl or qwen2_5_omni or qwen2-5-vl or qwen2-5-omni'
+python tests/multimodal_numerics.py > multimodal.json
+```
+
+The first two profiles use the T614 inputs and weights. The third has
+two time samples per 2 × 2 patch (24 channels of packed data per row).
+Its first block uses 16, 8, 16 and 8 image rows per window. The second
+uses two groups of 24. Both blocks keep four video groups of eight
+rows separate. The FP64 reference uses the intended segmentation even
+when the live configuration is perturbed.
+
+| Seconds per grid | Temporal kernel | Comparisons | Lock | Source |
+| --- | ---: | ---: | --- | --- |
+| 0.25, 0.25 | 1 | 35 | verified | verified |
+| 0.5, 1.25 | 1 | 35 | conflict | verified |
+| 0.25, 0.25 | 2 | 51 | verified | verified |
+
+All 121 comparisons ran in each installation. Verified profiles
+had maximum absolute error below 2.726e-7. The nine timing-related
+conflicts on the lock retain the [T614](#t614-results) pattern,
+including prefill logit error 0.00307913. The scripts exited 1 and 0
+respectively. Results cover synthetic CPU FP32 computations with
+seed 614 and exclude checkpoint quality or public coverage.
+
+The 238 selected tests passed per build, including 31 multimodal
+numerical tests. Reversing only video temporal samples, joining video
+groups or changing the window policy caused localized failures and
+changed second-step logits. The neighboring modality remained within
+tolerance. A missing second attention produced an unknown. Changing
+just the configured temporal size left arithmetic intact but failed
+the new kernel check. Ruff passed across 88 files and Pyright passed
+on `src tests` in both environments.

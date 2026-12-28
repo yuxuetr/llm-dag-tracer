@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P369–P371](#p369--restore-pixart-size-inputs) — **0/3 tasks complete** (T620–T622).
+See the [design and acceptance checks](calibration/verification.md#p369p371-pixart-size-conditioning).
+
 [P367–P368](#p367--verify-pixart-conditioning) — **2/2 tasks complete** (T618–T619).
 See the [design and acceptance checks](calibration/verification.md#p367p368-pixart-numerical-verification).
 
@@ -3309,6 +3312,24 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T619). **P1**
 
 - [x] **T619** *(DONE)* T618. Check unrolled square and rectangular Diffusers exports against the independent sample. Publish the offline report and run adjacent regressions. — Both builds passed 302 selected tests and all five PixArt profiles. [T619](calibration/verification.md#t619-results).
+
+## P369 — Restore PixArt size inputs
+
+**Progress** — **0/1 engine tasks complete** (T620). **P1**
+
+- [ ] **T620** *(TODO)* T619. Bind resolution and aspect ratio when enabled by the instantiated PixArt model. Check the default, overrides, parameter count and folded export.
+
+## P370 — Verify PixArt size numerics
+
+**Progress** — **0/1 engine tasks complete** (T621). **P1**
+
+- [ ] **T621** *(TODO)* T620. Recompute both size embeddings and the conditioned denoising sample in FP64. Replay with live inputs and localize single-condition changes.
+
+## P371 — Check PixArt conditioning paths
+
+**Progress** — **0/1 engine tasks complete** (T622). **P1**
+
+- [ ] **T622** *(TODO)* T621. Verify size and timestep sources through the ordered join and modulation on GraphIR. Reject mutations, classify missing evidence and rerun adjacent checks.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

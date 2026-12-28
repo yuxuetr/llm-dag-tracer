@@ -17416,3 +17416,43 @@ three returned [B, B, 32] on the first decode instead of [B, 1, 32].
 The lock also retained the [T617 timing conflict](#t617-results).
 All other commands exited 0. No public model verdict, CLI contract or
 GraphIR field changed.
+
+## P369–P371 PixArt size conditioning
+
+At T619, Diffusers 0.43.0 on both T617 builds accepts the tiny two-layer
+denoiser directly on meta with two additional inputs. Our wrapper passes
+two nulls. Both `sample_size=128` with the flag omitted and
+`use_additional_conditions=True` at sample size eight fail on
+`None.flatten()`. The explicit false override at 128 and the original
+fixture work. Supplying the inputs in a probe restored export, but
+changing the public aspect ratio shape from [2, 1] to [2, 5] still
+returned a conditioning match. The existing checks cover caption attention.
+
+Use the installed `PixArtTransformer2DModel`, `AdaLayerNormSingle`,
+`PixArtAlphaCombinedTimestepSizeEmbeddings` and `PixArtAlphaPipeline`
+as the reference. Keep the wrapper generic and the new branch specific
+to this denoiser. No schema changes, pipeline invocation or downloads.
+
+1. T620. Use the effective switch on the model and the existing
+   `added_cond_keys` binding. Preserve the original three inputs when
+   off. When on, append floating [B, 2] height and width in pixels
+   and [B, 1] height divided by width. Compare folded and unrolled
+   outputs and parameter counts against a separately built full model.
+   Include the legacy class alias and a lower precision case.
+2. T621. Extend the existing seeded two-layer fixture to six heads
+   of width eight. The 48-wide timestep receives 16 features for
+   each of height, width and ratio. Compute the sinusoidal bases,
+   projections, concatenation and sum independently in FP64. Compare
+   intermediate embeddings and the output on CPU, then replay the real
+   export on nonzero tensors. Preserve T619 and its tolerances. Swap
+   each live condition separately and simulate absent measurements.
+3. T622. Require the public inputs and their graph nodes to agree,
+   identify the sources of all three projections, and follow the
+   ordered size join into timestep addition and active modulation.
+   Test swapped or bypassed paths and missing evidence on real graphs.
+   Keep three-input PixArt and neighboring families covered. Rerun
+   the offline report, pinned components, lints and both type checks.
+
+The numerical comparison addresses a single denoiser invocation.
+Per-row size variations are synthetic controls. These tests do not
+validate pipeline bin selection, a checkpoint or an image.

@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P372–P375](#p372--locate-rwkv-decode-divergence) — **0/4 tasks complete** (T623–T626).
+See the [design and acceptance checks](calibration/verification.md#p372p375-recurrent-and-diffusion-numerical-coverage).
+
 [P369–P371](#p369--restore-pixart-size-inputs) — **3/3 tasks complete** (T620–T622).
 See the [design and acceptance checks](calibration/verification.md#p369p371-pixart-size-conditioning).
 
@@ -3330,6 +3333,30 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T622). **P1**
 
 - [x] **T622** *(DONE)* T621. Verify size and timestep sources through the ordered join and modulation on GraphIR. Reject mutations, classify missing evidence and rerun adjacent checks. — Both builds passed 542 regression tests and 23 overlapping focused tests. Both CLI graph variants passed. [T622](calibration/verification.md#t622-results).
+
+## P372 — Locate RWKV decode divergence
+
+**Progress** — **0/1 engine tasks complete** (T623). **P1**
+
+- [ ] **T623** *(TODO)* T622. Check the first attention key mix and all five cache planes against explicit history, retaining partial evidence at the first failing step.
+
+## P373 — Verify FLUX stream numerics
+
+**Progress** — **0/1 engine tasks complete** (T624). **P1**
+
+- [ ] **T624** *(TODO)* T623. Recompute text and latent paths through joint and single blocks, including guidance, rotary positions and live export replay.
+
+## P374 — Protect Wan image conditioning
+
+**Progress** — **0/1 engine tasks complete** (T625). **P1**
+
+- [ ] **T625** *(TODO)* T624. Keep image and text tokens in their respective projections. Test the split, paired image positions and neighboring text-only profiles.
+
+## P375 — Verify Wan video numerics
+
+**Progress** — **0/1 engine tasks complete** (T626). **P1**
+
+- [ ] **T626** *(TODO)* T625. Recompute video patches, axial attention, conditioning and reconstruction. Check text and image paths in eager and exported programs.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

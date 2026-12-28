@@ -17567,3 +17567,64 @@ Multimodal remained 2/3 on the lock and 3/3 on source. Synthetic
 totals are 102/105 and 103/105. The two RWKV decode conflicts and
 the lock's long-video position conflict persisted, with the same exit
 codes as T619. No public model verdict changed.
+
+## P372–P375 Recurrent and diffusion numerical coverage
+
+### Design and acceptance checks
+
+At `551f369` the [T594 probe](#t594-rwkv-batch-probe) already catches
+expanded RWKV logits and state geometry. T607 stops at the first
+wrong output. Running block 1 with seed 607 and five prefix tokens
+on both builds showed a second problem. At batch two, the first
+decode key input has shape [2,2,32]. Four stored planes differ from
+the explicit history by 0.52 to 1.77 despite retaining shape [2,32].
+Compare that projection input first and record each available plane
+even when the output shape is wrong. Stop before reusing bad state.
+Keep one row and a single altered plane as controls. A missing hook
+cannot pass. No slicing, upstream patches or additional public fields.
+
+[The generation fixtures](../tests/generation_components.py) cover
+pipeline boundaries on meta. T621 computes PixArt cross-attention.
+Neither exercises the values of two streams merged into one in FLUX
+or time and spatial axes in Wan. Stay within the existing offline
+calibration suite and use tiny seeded models and independent tensor
+formulas. No new runtime dependency or model registry.
+
+1. T623 keeps 57 recurrent profiles. Require [B,1,32] for each
+   decode key input. Distinguish a known mismatch from a missing
+   measurement and retain the original batch conflict count.
+2. T624 uses two joint and two single blocks on a 2 × 3 packed
+   grid. Check separate text and image projections, per-head Q/K
+   normalization, three rotary axes, both residual branches and the
+   final image projection. Include guided and unguided inputs. In a
+   seed 624 probe with guidance 1.5 and 3.5, pure FP64 sinusoids
+   differed at the guidance MLP by up to 6.615e-6, outside tolerance
+   for 7 of 64 values. Report this sensitivity separately. Explicitly
+   reproduce the documented calculation boundary in Diffusers 0.43.0
+   (`embeddings.py`, FP32 frequency and angle arithmetic), then use
+   independent FP64 trigonometry and downstream math. Keep a pure
+   FP64 low-phase control. Do not increase the comparison tolerance.
+3. T625 addresses a silent error observed in the installed
+   `WanAttnProcessor`. It assigns the last 512 context positions to
+   text when added K/V projections are active. In a synthetic meta
+   forward with 16 image tokens, text lengths 5, 508, 512 and 520
+   sent 0, 12, 16 and 24 tokens to the image projection respectively.
+   All returned the expected video shape. Fail closed on incompatible
+   inputs, keep the requested text length explicit and cover paired
+   image embeddings with a configured positional table. Leave text-only
+   lengths independent. Verify the actual projected lengths, not only
+   the public output.
+4. T626 uses a rectangular latent video, multiple frames and rows,
+   and separate text-only and image-conditioned runs. Derive the
+   ordered 3D patch grid, axis phases, across-head Q/K normalization,
+   attention, timestep gates, residuals and output layout. Independently
+   attend to image and text for the added K/V case. Check live unrolled
+   exports with different example values and preserve missing or
+   conflicting results.
+
+For each step first demonstrate a failing test, then check valid,
+mutated and missing evidence where applicable. Run the locked and
+source installations offline with the existing elementwise bound
+`2e-6 + 2e-5 * abs(reference)`. Record versions, profile counts and
+remaining gaps. Changes to synthetic diagnostics never upgrade public
+checkpoint verdicts.

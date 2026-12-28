@@ -1,0 +1,13 @@
+diff --git a/src/transformers/models/rwkv/modeling_rwkv.py b/src/transformers/models/rwkv/modeling_rwkv.py
+--- a/src/transformers/models/rwkv/modeling_rwkv.py
++++ b/src/transformers/models/rwkv/modeling_rwkv.py
+@@ -250,3 +250,3 @@
+         if hidden.size(1) == 1 and state is not None:
+-            shifted = state[1][:, :, self.layer_id]
++            shifted = state[1][:, :, self.layer_id].unsqueeze(1)
+         else:
+@@ -306,3 +306,3 @@
+         if hidden.size(1) == 1 and state is not None:
+-            shifted = state[0][:, :, self.layer_id]
++            shifted = state[0][:, :, self.layer_id].unsqueeze(1)
+         else:

@@ -18336,3 +18336,40 @@ package. Never select a repair automatically or score one as native.
   family and build. Repeat affected suites on isolated copies and
   run native regression, lint and type checks. Report actual
   failures separately from the counterfactual results.
+
+### T638 results
+
+The original graph and both candidate graphs now pass for B=1.
+Only the candidate passes the independent row comparison and
+`recurrent_geometry` at B=2 and B=3. The original multi-row
+graphs retain their failure. Changing only the batch declaration
+or the output accumulator dtype fails, as does inserting the axis
+at zero even at B=1. A missing view yields unsupported. On each
+build the following 65 checks passed before and after the candidate.
+Ruff and Pyright passed for the changed files.
+
+Run the first command directly for the native result, then use
+a subshell for the candidate. Run from the repository root in
+each selected Python environment with Git available.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+python tests/check_warnings.py --tb=short -q tests/test_generative_cohort.py tests/test_upstream.py tests/test_verify.py tests/test_config.py tests/test_recurrent_numerics.py -k rwkv
+(
+  set -e
+  repo=$PWD
+  pkg=$(python -c 'import importlib.util as u;print(next(iter(u.find_spec("transformers").submodule_search_locations)))')
+  work=$(mktemp -d)
+  mkdir "$work/src"
+  cp -R "$pkg" "$work/src/transformers"
+  (cd "$work" && git apply "$repo/calibration/rwkv-batch.patch")
+  export PYTHONPATH="$work/src:$repo/src:$repo/tests${PYTHONPATH:+:$PYTHONPATH}"
+  python -c 'import transformers; print(transformers.__file__)'
+  python tests/check_warnings.py --tb=short -q tests/test_generative_cohort.py tests/test_upstream.py tests/test_verify.py tests/test_config.py tests/test_recurrent_numerics.py -k rwkv
+  python tests/recurrent_numerics.py > "$work/rwkv-candidate.json"
+)
+```
+
+The [RWKV candidate](rwkv-batch.patch) changes only two reads
+of the previous token. It leaves storage, accumulator updates and
+the prefill path intact. It is never applied by the tracer.

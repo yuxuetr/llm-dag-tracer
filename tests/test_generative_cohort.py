@@ -2594,6 +2594,49 @@ def test_rwkv_decode_arithmetic(dtype):
   assert check_paths(graph)[key] == "match"
 
 
+@pytest.mark.parametrize("role", ["attention", "feed_forward"])
+def test_rwkv_decode_shift_axes(role):
+  from test_semantics import find, parent
+  from transformers import RwkvConfig
+
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = RwkvConfig(hidden_size=32, num_hidden_layers=2, intermediate_size=64, vocab_size=64)
+  graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
+  key = "rwkv_state"
+  assert check_paths(graph)[key] == "match"
+  graph.trace.batch_size = 2
+  assert check_paths(graph)[key] == "mismatch"
+  graph.trace.batch_size = 1
+  plane = next(n for n in graph.nodes if n.label == "present_recurrent_0_4")
+  plane.outputs[0].dtype = "float16"
+  assert check_paths(graph)[key] == "mismatch"
+  plane.outputs[0].dtype = "float32"
+  mix = parent(graph, find(graph, f"0.{role}.key.weight"))
+  product = parent(graph, mix, 1)
+  shift = parent(graph, product)
+  # At B=1 inserting the wrong singleton axis also produces [1, 1, H].
+  if shift.op == "aten.select.int":
+    edge = next(e for e in graph.edges if e.dst_node == product.id and e.dst_port == 0)
+    view = product.model_copy(deep=True)
+    view.id = "explicit_time"
+    view.op = "aten.unsqueeze.default"
+    view.inputs = view.inputs[:1]
+    graph.nodes.append(view)
+    graph.edges.append(edge.model_copy(update={"dst_node": view.id}))
+    product.inputs[0].source_node_id = edge.src_node = view.id
+    product.inputs[0].shape = edge.shape = [1, 1, 32]
+    shift = view
+  shift.attrs = {"arg_1": "1"}
+  assert check_paths(graph)[key] == "match"
+  shift.attrs["arg_1"] = "0"
+  assert check_paths(graph)[key] == "mismatch"
+  shift.attrs["arg_1"] = "1"
+  graph.nodes.remove(shift)
+  assert check_paths(graph)[key] == "unsupported"
+
+
 @pytest.mark.parametrize("rescale", [0, 2])
 def test_rwkv_state_paths(rescale):
   import torch

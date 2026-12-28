@@ -2156,6 +2156,20 @@ class _Paths:
       or self.by_weight[prefix + "time_mix_" + name] not in (current, complement)
     ):
       raise ValueError(prefix + name)
+    if self.trace.mode == "decode":
+      batch, width = self.trace.batch_size, self.model.hidden_size
+      token = [batch, 1, width]
+      if self.trace.seq_len != 1 or any(
+        n.outputs[0].shape != token for n in (hidden, current, previous, mix)
+      ):
+        raise ValueError(prefix + name + " token shape")
+      # [B,H] aligns B with the time axis of [B,1,H] unless B is one.
+      if shifted.op == "aten.unsqueeze.default":
+        if shifted.outputs[0].shape != token:
+          raise ValueError(prefix + name + " time axis")
+        shifted = self.unary(shifted, "unsqueeze.default", 1)
+      elif batch != 1:
+        raise ValueError(prefix + name + " batch broadcast")
     return shifted
 
   def rwkv_residuals(self, cfg) -> None:
@@ -2231,7 +2245,9 @@ class _Paths:
       reads, values = [], []
       for plane in range(5):
         label = f"recurrent_{i}_{plane}"
-        result = source(self.slot("output", "present_" + label))
+        past = self.slot("input", "past_" + label)
+        present = self.slot("output", "present_" + label)
+        result = source(present)
         if result.op != "aten.select.int" or result.attrs != {"arg_1": "2", "arg_2": str(i)}:
           return False
         stack = source(result)
@@ -2239,7 +2255,7 @@ class _Paths:
           stack.op != "aten.stack.default"
           or stack.attrs.get("arg_1") != "-1"
           or len(stack.inputs) != self.depth
-          or source(stack, i) != self.slot("input", "past_" + label)
+          or source(stack, i) is not past
         ):
           return False
         selects = [n for n in local if n.op == "aten.select.int" and source(n) == stack]
@@ -2250,6 +2266,12 @@ class _Paths:
         )
         reads.append(self.unique(n for n in selects if n != source(write)))
         values.append(self.binary(write, "copy_.default")[1])
+        for node in (past, reads[-1], values[-1], result, present):
+          spec = node.outputs[0]
+          if spec.shape != [self.trace.batch_size, self.model.hidden_size] or spec.dtype != (
+            self.model.dtype if plane < 2 else "float32"
+          ):
+            return False
 
       for plane, role, norm in ((0, "feed_forward", "ln2"), (1, "attention", "ln1")):
         hidden = self.by_weight[base + norm + ".weight"]

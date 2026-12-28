@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **2/7 tasks complete** (T631–T637).
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **3/7 tasks complete** (T631–T637).
 See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
 
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
@@ -3405,9 +3405,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P382 — Measure Stable Audio duration conditioning
 
-**Progress** — **0/1 engine tasks complete** (T633). **P1**
+**Progress** — **1/1 engine tasks complete** (T633). **P1**
 
-- [ ] **T633** *(TODO)* T632. Check raw seconds and text through their projections, both joins and one DiT step against independent arithmetic, including export replay.
+- [x] **T633** *(DONE)* T632. Check raw seconds and text through their projections, both joins and one DiT step against independent arithmetic, including export replay. — Both builds passed 146 tests and 30/30 diffusion profiles. [T633](calibration/verification.md#t633-results).
 
 ## P383 — Challenge diffusion operand order
 

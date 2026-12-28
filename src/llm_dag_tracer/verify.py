@@ -3130,10 +3130,34 @@ def _parameter_layout(model, graph: GraphIR, stack: str) -> dict:
   }
 
 
-def layer_structure(model, graph: GraphIR) -> dict:
-  """Verify one causal stack against the original, full-depth meta modules."""
+def _decoder_layout(model, depth: int) -> tuple[str, list[dict], list[int]]:
+  """Number distinct full-model blocks in order of first appearance."""
   from torch.nn import ModuleList
 
+  stacks = [
+    (k, v) for k, v in model.named_modules() if isinstance(v, ModuleList) and len(v) == depth
+  ]
+  if len(stacks) != 1 or depth <= 0:
+    raise ValueError("expected one full decoder stack")
+  stack, blocks = stacks[0]
+  signatures = {}
+  layouts = []
+  ranks = []
+  for block in blocks:
+    shapes = {k: tuple(p.shape) for k, p in block.named_parameters()}
+    # Shape alone cannot distinguish alternating window and rotary behavior.
+    modules = tuple(
+      (k, type(m), getattr(m, "sliding_window", None), getattr(m, "use_rope", None))
+      for k, m in block.named_modules()
+    )
+    signature = modules, tuple(shapes.items())
+    ranks.append(signatures.setdefault(signature, len(signatures)))
+    layouts.append(shapes)
+  return stack, layouts, ranks
+
+
+def layer_structure(model, graph: GraphIR) -> dict:
+  """Verify one causal stack against the original, full-depth meta modules."""
   folding = graph.layer_folding
   depth = folding.original_num_layers
   if (
@@ -3146,12 +3170,7 @@ def layer_structure(model, graph: GraphIR) -> dict:
     or any(not p.is_meta for p in model.parameters())
   ):
     raise ValueError("expected the full causal meta model for this graph")
-  stacks = [
-    (k, v) for k, v in model.named_modules() if isinstance(v, ModuleList) and len(v) == depth
-  ]
-  if len(stacks) != 1:
-    raise ValueError("expected one full decoder stack")
-  stack, blocks = stacks[0]
+  stack, layouts, ranks = _decoder_layout(model, depth)
   representatives = {}
   for group in folding.mappings:
     if not group.original_layer_indices or group.repeat_count != len(group.original_layer_indices):
@@ -3177,23 +3196,14 @@ def layer_structure(model, graph: GraphIR) -> dict:
       raise ValueError(f"invalid layer parameter {w.fqn}")
     traced[int(layer)][key] = tuple(w.shape)
 
-  signatures = {}
-  for i, block in enumerate(blocks):
-    shapes = {k: tuple(p.shape) for k, p in block.named_parameters()}
+  for i, shapes in enumerate(layouts):
     observed = traced[representatives[i]]
     if not shapes or shapes != observed:
       key = next(
         (k for k in sorted(shapes.keys() | observed.keys()) if shapes.get(k) != observed.get(k)), ""
       )
       raise ValueError(f"parameter mismatch at {stack}.{i}.{key}")
-    # Shape alone cannot distinguish alternating window and rotary behavior.
-    modules = tuple(
-      (k, type(m), getattr(m, "sliding_window", None), getattr(m, "use_rope", None))
-      for k, m in block.named_modules()
-    )
-    signature = modules, tuple(shapes.items())
-    rank = signatures.setdefault(signature, len(signatures))
-    expected = rank if folding.folded else i
+    expected = ranks[i] if folding.folded else i
     if representatives[i] != expected:
       raise ValueError(
         f"wrong representative at {stack}.{i}: expected {expected}, got {representatives[i]}"
@@ -3201,7 +3211,7 @@ def layer_structure(model, graph: GraphIR) -> dict:
   return {
     "stack": stack,
     "layers": depth,
-    "signatures": len(signatures),
+    "signatures": len(set(ranks)),
     "representatives": count,
     "parameters": _parameter_layout(model, graph, stack),
   }
@@ -8262,6 +8272,41 @@ def _locked_text_class(
   return row
 
 
+def _representative_row(model, doc, layers, path, folded, source):
+  try:
+    _, _, ranks = _decoder_layout(model, model.config.num_hidden_layers)
+  except (AttributeError, TypeError, ValueError) as error:
+    row = _row(doc, "representative", path, None, None, source, "indices")
+    return dict(row, status="unsupported", reason="unresolved_decoder_stack", detail=str(error))
+  expected = ranks if folded else list(range(len(ranks)))
+  key = "representative" if folded else "index"
+  observed = [layer.get(key) for layer in layers]
+  row = _row(doc, "representative", path, observed or None, expected, source, "indices")
+  if not layers or folded is None:
+    return dict(row, status="unknown", reason="missing_layer_map")
+  indices = []
+  missing = False
+  for i, layer in enumerate(layers):
+    if (
+      i >= len(expected)
+      or layer.get("stack") != "layers"
+      or type(layer.get("index")) is not int
+      or layer["index"] != i
+      or type(observed[i]) is not int
+      or observed[i] != expected[i]
+    ):
+      indices.append(i)
+    for name in {"stack", "index", key}:
+      entry = _field_evidence(doc, f"{path}/{i}/{name}", layer.get(name))
+      missing |= entry.get("state") != "known" or not entry.get("sources")
+  indices.extend(range(len(layers), len(expected)))
+  if indices:
+    return dict(row, status="mismatch", reason="wrong_representative", indices=indices)
+  if missing:
+    return dict(row, status="unknown", reason="missing_layer_evidence")
+  return row
+
+
 def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
   from llm_dag_tracer.causal_inventory import (
     active_inventory,
@@ -8295,6 +8340,7 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
     row = _row(doc, "unique", path + "/unique", counts.get("unique"), None, source, "parameters")
     row.update(status="unsupported", reason="meta_inventory_unavailable", detail=str(error))
     return [*rows, row]
+  rows.append(_representative_row(model, doc, layers, base + "/layers", folded, source))
   for key, unit in (
     ("unique", "parameters"),
     ("tie_word_embeddings", "boolean"),

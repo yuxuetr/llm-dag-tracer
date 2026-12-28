@@ -961,6 +961,11 @@ is reported as unsupported. Each trace must also supply a `folded` flag
 consistent with the component's layer map. Folded layers all have a
 representative. Full-depth layers omit it. Mixed layouts fail and a
 missing map or missing flag cannot establish a strict match.
+The `representative` row compares the whole original stack with the
+local full model. Blocks with identical named module classes, window
+and rotary settings and parameter layouts share the rank of their first
+occurrence when folded. For full depth the original index is the owner.
+The diagnostic lists the zero-based original indices in disagreement.
 A header match still describes only the
 stored inventory. Without a lock this full causal check is skipped.
 

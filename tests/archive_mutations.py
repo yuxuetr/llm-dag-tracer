@@ -23,7 +23,7 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
   data = path.read_bytes()
   check_capture(pin, read_json_unique(data))
 
-  def check(case, *fields):
+  def check(case, *fields, changes=None):
     doc = read_json_unique(data)
     (item,) = doc["components"]
     params = item["parameters"]
@@ -48,6 +48,9 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
       prompt["cache_len"] = 127
     elif case == "folded":
       prompt["folded"] = not prompt["folded"]
+    elif changes:
+      for i, owner in changes.items():
+        item["layers"][i]["representative"] = owner
     elif case == "hidden":
       item["architecture"]["hidden_size"] += 1
     elif case == "logits":
@@ -70,6 +73,10 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
     mismatches = {row["field"] for row in result["rows"] if row["status"] == "mismatch"}
     if result["passed"] != (not fields) or not mismatches.issuperset(fields):
       raise ValueError(f"{path.stem} {case}: {result['failures']}")
+    if changes:
+      (row,) = [r for r in result["rows"] if r["field"] == "representative"]
+      if row["indices"] != sorted(changes):
+        raise ValueError(f"{path.stem} {case}: wrong original layer")
     counts[case] += 1
 
   check("original")
@@ -79,6 +86,15 @@ def check_report(binary: Path, path: Path, pin: dict, cache: Path) -> Counter:
   check("active", *active)
   check("history", "cache_len")
   check("folded", "folded")
+  groups = {}
+  for layer in read_json_unique(data)["components"][0]["layers"]:
+    if "representative" in layer:
+      owners = groups.setdefault(layer["type"], {})
+      owners.setdefault(layer["representative"], []).append(layer["index"])
+  for owners in groups.values():
+    if len(owners) > 1:
+      first, second = owners
+      check("representative", "representative", changes={owners[second][-1]: first})
   check("hidden", "hidden_size")
   check("logits", "prefill_output")
   check("restored")
@@ -95,6 +111,8 @@ def replay(binary: Path, first: Path, second: Path, expansion_cache: Path) -> Co
       counts.update(check_report(binary, path, pin, cache))
   if counts["active"] != 18:
     raise ValueError(f"expected 18 routed reports, got {counts['active']}")
+  if counts["representative"] != 8:
+    raise ValueError(f"expected eight representative edits, got {counts['representative']}")
   return counts
 
 

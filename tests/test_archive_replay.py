@@ -310,6 +310,34 @@ def test_locked_folding_matches_shared_layer_map(archive, paired, folded):
   assert "field:folded" in replay(cfg, doc)["failures"]
 
 
+def test_representatives_are_compared_by_original_layer(archive):
+  cfg, doc = archive
+  item = doc["components"][0]
+  item["traces"] = [dict(text_prefill("logits", [1, 8, cfg["vocab_size"]]), folded=True)]
+  layers = item["layers"]
+  clean = replay(cfg, doc)
+  assert clean["passed"]
+  layers[-1]["representative"] = 1
+  changed = replay(cfg, doc)
+  assert changed["failures"] == ["field:representative"]
+  row = field(changed, "representative")
+  assert row["indices"] == [len(layers) - 1]
+  assert row["expected"] == [0] * cfg["num_hidden_layers"]
+  layers[-1]["representative"] = 0
+  assert replay(cfg, doc) == clean
+  pointer = f"/components/0/layers/{len(layers) - 1}/representative"
+  doc["evidence"][pointer] = {"state": "unknown"}
+  assert field(replay(cfg, doc), "representative")["status"] == "unknown"
+  del doc["evidence"][pointer]
+  for key, value in (("index", 0), ("stack", "other"), ("representative", False)):
+    saved = layers[-1][key]
+    layers[-1][key] = value
+    assert field(replay(cfg, doc), "representative")["indices"] == [len(layers) - 1]
+    layers[-1][key] = saved
+  layers.pop()
+  assert "field:representative" in replay(cfg, doc)["failures"]
+
+
 @pytest.mark.parametrize("length", [1, 8])
 def test_prompt_has_no_history_or_state_ports(archive, length):
   cfg, doc = archive

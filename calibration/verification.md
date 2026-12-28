@@ -20427,3 +20427,25 @@ passed. A synthetic storage test lacked the new prompt observation.
 Supply its actual folding flag and preserve all its expected failures.
 Both builds passed 62 focused archive and storage tests after that fix,
 plus Ruff and Pyright on changed Python files.
+
+### P453 acceptance
+
+In each successful T702 capture group members by attention label,
+then by representative in encounter order. For each label with two
+representatives, assign the final member of the second to the first.
+At 1c69d67 these edits still satisfy the cache geometry. Require the
+source verifier to identify all eight original indices independently
+of cache checks. Reuse the full model already constructed for parameter
+ownership. Do not run the exporter's folding planner as an oracle.
+
+### T704 results
+
+Before the change, changing only the last Qwen3 representative in
+a prefill-only report passed on both builds. The T702 archive command
+now rejects all eight same-label transfers with the original layer
+index on both T703 installations. These are DeepSeek R1, V2, V2 Lite,
+V3 and V3.2, LFM2-8B-A1B, dots.llm1.base and SmolLM3-3B. All 69
+originals and restorations passed. The 69 flag edits, previous 294
+edits and 138 width controls still failed. Each build passed 69 tests
+covering archived reports, storage overrides, original graph bindings
+and late-layer mutations. Ruff and Pyright on changed files passed.

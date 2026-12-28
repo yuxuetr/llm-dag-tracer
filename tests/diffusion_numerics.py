@@ -498,6 +498,236 @@ def measure_flux(guided: bool, *, exported: bool = False):
   return row
 
 
+WAN_IMAGE: dict[str, Any] = {
+  "num_attention_heads": 2,
+  "attention_head_dim": 16,
+  "num_layers": 2,
+  "in_channels": 4,
+  "out_channels": 4,
+  "text_dim": 24,
+  "freq_dim": 32,
+  "ffn_dim": 64,
+  "rope_max_seq_len": 16,
+  "image_dim": 20,
+  "added_kv_proj_dim": 32,
+}
+
+
+def wan_config(profile: str) -> dict:
+  if profile not in ("text", "image", "paired"):
+    raise ValueError(f"Unexpected Wan profile {profile}")
+  cfg = WAN_IMAGE.copy()
+  if profile == "text":
+    del cfg["image_dim"], cfg["added_kv_proj_dim"]
+  if profile == "paired":
+    cfg["pos_embed_seq_len"] = 14
+  return cfg
+
+
+def wan_fixture(profile: str) -> tuple[Any, dict[str, Tensor]]:
+  from diffusers.models.transformers.transformer_wan import WanTransformer3DModel
+
+  with torch.random.fork_rng(devices=[]), torch.no_grad():
+    torch.default_generator.manual_seed(626)
+    model = WanTransformer3DModel(**wan_config(profile)).eval().float()
+    inputs = {
+      "hidden_states": torch.randn(2, 4, 3, 4, 6),
+      "encoder_hidden_states": torch.randn(2, 5 if profile == "text" else 512, 24),
+      "timestep": torch.tensor([7, 31]),
+    }
+    if profile == "image":
+      inputs["encoder_hidden_states_image"] = torch.randn(2, 16, 20)
+    if profile == "paired":
+      # Default zeros would hide a dropped or reordered positional table.
+      image = model.condition_embedder.image_embedder
+      if image is None or image.pos_embed is None:
+        raise NumericalConflict("missing Wan paired positions")
+      image.pos_embed.normal_(std=0.2)
+      inputs["encoder_hidden_states_image"] = torch.randn(4, 7, 20)
+  return model, inputs
+
+
+def wan_image(layer, features: Tensor) -> Tensor:
+  def affine(norm, x):
+    return rms(x - x.mean(-1, keepdim=True), 1e-5) * norm.weight + norm.bias
+
+  x = features.double()
+  if layer.pos_embed is not None:
+    x = torch.cat([x[::2], x[1::2]], dim=1) + layer.pos_embed
+  net = layer.ff.net
+  x = project(net[0].proj, affine(layer.norm1, x))
+  # The image projection uses exact GELU, unlike the text and block MLPs.
+  x = x * 0.5 * (1 + torch.erf(x / math.sqrt(2)))
+  return affine(layer.norm2, project(net[2], x))
+
+
+def wan_attention(layer, x, context, *, phase=None, image=None):
+  def heads(t, norm=None):
+    # Wan normalizes the entire model width before splitting heads.
+    if norm is not None:
+      t = rms(t, 1e-6) * norm.weight
+    return t.unflatten(-1, (2, 16)).transpose(1, 2)
+
+  q = heads(project(layer.to_q, x), layer.norm_q)
+  keys = project(layer.to_k, context)
+  values = project(layer.to_v, context)
+  k = heads(keys, layer.norm_k)
+  if phase is not None:
+    q, k = rotated(q, phase), rotated(k, phase)
+  out, _ = attend(q, k, heads(values), torch.tensor(True))
+  projections = {} if phase is not None else {"text_k": keys, "text_v": values}
+  if image is not None:
+    keys = project(layer.add_k_proj, image)
+    values = project(layer.add_v_proj, image)
+    projections.update(image_k=keys, image_v=values)
+    # Each modality has its own softmax denominator.
+    extra, _ = attend(q, heads(keys, layer.norm_added_k), heads(values), torch.tensor(True))
+    out = out + extra
+  return project(layer.to_out[0], out), projections
+
+
+def wan_reference(weights, inputs: dict[str, Tensor]):
+  latent = inputs["hidden_states"].double()
+  conv = weights.patch_embedding
+  patches = latent.unfold(3, 2, 2).unfold(4, 2, 2)
+  grid = torch.einsum("bctyxij,ocij->btyxo", patches, conv.weight[:, :, 0]) + conv.bias
+  batch, frames, height, width, _ = grid.shape
+  x = grid.flatten(1, 3)
+  coords = torch.cartesian_prod(torch.arange(frames), torch.arange(height), torch.arange(width))
+  phase = axial_phase(coords, (8, 4, 4))
+  expected = {
+    "patches": grid.movedim(-1, 1),
+    "cos": phase.real.repeat_interleave(2, -1)[None, :, None],
+    "sin": phase.imag.repeat_interleave(2, -1)[None, :, None],
+  }
+  embed = weights.condition_embedder
+  time = scalar_embedding(embed.time_embedder, inputs["timestep"])
+  mod = project(embed.time_proj, F.silu(time))
+  caption = embed.text_embedder
+  text = project(caption.linear_1, inputs["encoder_hidden_states"].double())
+  text = project(caption.linear_2, gelu(text))
+  expected.update(time=time, modulation=mod, caption=text)
+  image = None
+  if "encoder_hidden_states_image" in inputs:
+    image = wan_image(embed.image_embedder, inputs["encoder_hidden_states_image"])
+    expected["image"] = image
+
+  for i, block in enumerate(weights.blocks):
+    key = f"block.{i}."
+    factors = mod.reshape(batch, 6, -1) + block.scale_shift_table
+    shift, scale, gate, ff_shift, ff_scale, ff_gate = factors.chunk(6, 1)
+    query = normalized(x) * (1 + scale) + shift
+    local, _ = wan_attention(block.attn1, query, query, phase=phase)
+    x = x + gate * local
+    query = normalized(x) * block.norm2.weight + block.norm2.bias
+    cross, projections = wan_attention(block.attn2, query, text, image=image)
+    x = x + cross
+    ff = block.ffn.net
+    update = project(ff[2], gelu(project(ff[0].proj, normalized(x) * (1 + ff_scale) + ff_shift)))
+    x = x + ff_gate * update
+    expected[key + "self"] = local
+    expected.update({key + name: t for name, t in projections.items()})
+    expected[key + "cross"] = cross
+    expected[key + "ff"] = update
+    expected[key + "output"] = x
+
+  shift, scale = (time[:, None] + weights.scale_shift_table).chunk(2, 1)
+  rows = project(weights.proj_out, normalized(x) * (1 + scale) + shift)
+  expected["projection"] = rows
+  # Rearrange each frame's four neighbors independently of the model's 3D permutation.
+  pixels = rows.reshape(batch * frames, height, width, 4, 4).permute(0, 4, 3, 1, 2)
+  decoded = F.pixel_shuffle(pixels.flatten(1, 2), 2)
+  expected["sample"] = decoded.unflatten(0, (batch, frames)).transpose(1, 2)
+  return expected
+
+
+def wan_eager(model, inputs):
+  with observations() as (seen, observe):
+    observe(model.patch_embedding, "patches")
+    observe(model.rope, "cos", "sin")
+    embed = model.condition_embedder
+    observe(embed.time_embedder, "time")
+    observe(embed.time_proj, "modulation")
+    observe(embed.text_embedder, "caption")
+    if embed.image_embedder is not None:
+      observe(embed.image_embedder, "image")
+    for i, block in enumerate(model.blocks):
+      key = f"block.{i}."
+      observe(block.attn1, key + "self")
+      observe(block.attn2.to_k, key + "text_k")
+      observe(block.attn2.to_v, key + "text_v")
+      if embed.image_embedder is not None:
+        observe(block.attn2.add_k_proj, key + "image_k")
+        observe(block.attn2.add_v_proj, key + "image_v")
+      observe(block.attn2, key + "cross")
+      observe(block.ffn, key + "ff")
+      observe(block, key + "output")
+    observe(model.proj_out, "projection")
+    seen["sample"] = model(**inputs).sample
+  return seen
+
+
+@torch.no_grad()
+def measure_wan(profile: str, *, exported: bool = False):
+  errors = {}
+  row = {
+    "family": "wan",
+    "profile": profile,
+    "seed": 626,
+    "mode": "export" if exported else "eager",
+    "max_absolute_errors": errors,
+  }
+  try:
+    import diffusers
+
+    row["diffusers"] = diffusers.__version__
+    model, inputs = wan_fixture(profile)
+    if len(model.blocks) != 2:
+      raise NumericalConflict("unexpected Wan depth")
+    image = model.condition_embedder.image_embedder
+    if (image is not None) != (profile != "text"):
+      raise NumericalConflict("unexpected Wan image embedding")
+    if image is not None and (image.pos_embed is not None) != (profile == "paired"):
+      raise NumericalConflict("unexpected Wan paired positions")
+    for i, block in enumerate(model.blocks):
+      layer = block.attn2
+      if any((p is not None) != (profile != "text") for p in (layer.add_k_proj, layer.add_v_proj)):
+        raise NumericalConflict(f"block.{i}.added_kv: inconsistent Wan projections")
+    shapes: dict[str, tuple[int, ...]] = {
+      "hidden_states": (2, 4, 3, 4, 6),
+      "encoder_hidden_states": (2, 5 if profile == "text" else 512, 24),
+      "timestep": (2,),
+    }
+    if profile != "text":
+      shapes["encoder_hidden_states_image"] = (2, 16, 20) if profile == "image" else (4, 7, 20)
+    check_inputs(inputs, shapes, timestep_dtype=torch.long)
+    row.update(
+      config_sha256=hashlib.sha256(model.to_json_string().encode()).hexdigest(),
+      latent_shape=list(inputs["hidden_states"].shape),
+      caption_shape=list(inputs["encoder_hidden_states"].shape),
+      image_shape=list(inputs["encoder_hidden_states_image"].shape) if profile != "text" else None,
+      timesteps=inputs["timestep"].tolist(),
+    )
+    expected = wan_reference(deepcopy(model).double(), inputs)
+    if exported:
+      actual = {
+        "sample": replay_denoiser(
+          model, inputs, wan_config(profile), height=32, width=48, num_frames=9
+        )
+      }
+      expected = {"sample": expected["sample"]}
+    else:
+      actual = wan_eager(model, inputs)
+    for name, target in expected.items():
+      errors[name] = compare(name, actual.get(name), target)
+    row.update(status="verified", sample_shape=list(actual["sample"].shape))
+  except NumericalConflict as exc:
+    row.update(status="conflict", reason=str(exc))
+  except (RuntimeError, ValueError, ImportError, KeyError) as exc:
+    row.update(status="unknown", reason=str(exc))
+  return row
+
+
 if __name__ == "__main__":
   profiles = [
     measure(8),
@@ -510,6 +740,11 @@ if __name__ == "__main__":
     *(
       measure_flux(guided, exported=exported)
       for guided in (False, True)
+      for exported in (False, True)
+    ),
+    *(
+      measure_wan(profile, exported=exported)
+      for profile in ("text", "image", "paired")
       for exported in (False, True)
     ),
   ]

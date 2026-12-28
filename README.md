@@ -1116,6 +1116,14 @@ Both eager and exported runs cover guided and unguided inputs. Guided runs
 recompute the scalar phases in FP32 before independent FP64 evaluation.
 The JSON also reports sensitivity to pure FP64 phases.
 
+[Wan](calibration/verification.md#t626-results) compares a three-frame
+latent video with an independent FP64 calculation. The six runs cover
+text alone, one image and a pair of endpoint images in eager and exported
+programs. Eager checks include per-layer image and text projections,
+time and spatial rotations and frame reconstruction. These measurements
+start from synthetic embeddings and latents. The GraphIR conditioning
+check still reports separate image and text attention as unsupported.
+
 The command exits 1 on conflict or unknown. These inputs cover a single
 denoising step and exclude scheduling and VAE decoding.
 

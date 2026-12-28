@@ -367,3 +367,139 @@ def test_flux_input_contract(monkeypatch, fault):
   assert row["status"] == ("unknown" if fault == "nonfinite" else "conflict")
   assert "guidance" in row["reason"]
   json.dumps(row, allow_nan=False)
+
+
+@pytest.mark.parametrize("profile", ["text", "image", "paired"])
+@pytest.mark.parametrize("exported", [False, True])
+def test_wan_video(profile, exported):
+  from diffusion_numerics import measure_wan
+
+  row = measure_wan(profile, exported=exported)
+  assert row["status"] == "verified", row
+  assert row["sample_shape"] == row["latent_shape"] == [2, 4, 3, 4, 6]
+  assert row["caption_shape"] == [2, 5 if profile == "text" else 512, 24]
+  assert row["image_shape"] == {"text": None, "image": [2, 16, 20], "paired": [4, 7, 20]}[profile]
+  errors = row["max_absolute_errors"]
+  assert errors["sample"] < 1e-5
+  if exported:
+    assert set(errors) == {"sample"}
+  else:
+    assert {"cos", "sin", "patches", "time", "caption", "modulation", "projection"} <= errors.keys()
+    for i in range(2):
+      assert {
+        f"block.{i}.{k}" for k in ("self", "text_k", "text_v", "cross", "ff", "output")
+      } <= errors.keys()
+      for role in ("image_k", "image_v"):
+        assert (f"block.{i}." + role in errors) == (profile != "text")
+
+
+@pytest.mark.parametrize(
+  "field,site",
+  [
+    ("patches", "patch_embedding"),
+    ("time", "condition_embedder.time_embedder"),
+    ("modulation", "condition_embedder.time_proj"),
+    ("caption", "condition_embedder.text_embedder"),
+    ("image", "condition_embedder.image_embedder"),
+    ("block.0.self", "blocks.0.attn1.norm_q"),
+    ("block.1.text_k", "blocks.1.attn2.to_k"),
+    ("block.0.text_v", "blocks.0.attn2.to_v"),
+    ("block.0.image_k", "blocks.0.attn2.add_k_proj"),
+    ("block.1.image_v", "blocks.1.attn2.add_v_proj"),
+    ("block.0.cross", "blocks.0.attn2.norm_added_k"),
+    ("block.1.ff", "blocks.1.ffn"),
+    ("block.1.output", "blocks.1"),
+    ("projection", "proj_out"),
+  ],
+)
+def test_wan_intermediates(monkeypatch, field, site):
+  import diffusion_numerics as d
+
+  model, inputs = d.wan_fixture("paired")
+  model.get_submodule(site).register_forward_hook(lambda m, args, y: y.flip(0))
+  monkeypatch.setattr(d, "wan_fixture", lambda profile: (model, inputs))
+  row = d.measure_wan("paired")
+  assert row["status"] == "conflict", row
+  assert row["reason"].startswith(field + ":")
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("axis", "cos"),
+    ("frame", "sample"),
+    ("pair", "image"),
+    ("missing", "block.0.image_v"),
+    ("length", "encoder_hidden_states"),
+    ("absent", "encoder_hidden_states_image"),
+  ],
+)
+def test_wan_layout(monkeypatch, fault, field):
+  import diffusion_numerics as d
+
+  model, inputs = d.wan_fixture("paired")
+  if fault == "axis":
+    model.rope.register_forward_hook(lambda m, args, out: tuple(t.roll(6, 1) for t in out))
+  elif fault == "frame":
+
+    def reverse(m, args, out):
+      out.sample = out.sample.flip(2)
+
+    model.register_forward_hook(reverse)
+  elif fault == "pair":
+    model.condition_embedder.image_embedder.register_forward_pre_hook(
+      lambda m, args: (args[0][[1, 0, 2, 3]],)
+    )
+  elif fault == "missing":
+    layer = model.blocks[0].attn2.add_v_proj
+    monkeypatch.setattr(layer, "_call_impl", layer.forward)
+  elif fault == "length":
+    inputs["encoder_hidden_states"] = inputs["encoder_hidden_states"][:, :508]
+  else:
+    del inputs["encoder_hidden_states_image"]
+  monkeypatch.setattr(d, "wan_fixture", lambda profile: (model, inputs))
+  row = d.measure_wan("paired")
+  assert row["status"] == ("unknown" if fault in ("missing", "absent") else "conflict"), row
+  assert row["reason"].startswith(field + ":")
+
+
+@pytest.mark.parametrize(
+  "key,dim",
+  [
+    ("hidden_states", 2),
+    ("timestep", 0),
+    ("encoder_hidden_states", 0),
+    ("encoder_hidden_states_image", 0),
+  ],
+)
+def test_wan_export_live(monkeypatch, key, dim):
+  import diffusion_numerics as d
+
+  replay = d.replay_program
+
+  def swapped(prepared, inputs, *args):
+    return replay(prepared, {**inputs, key: inputs[key].flip(dim)}, *args)
+
+  monkeypatch.setattr(d, "replay_program", swapped)
+  row = d.measure_wan("paired", exported=True)
+  assert row["status"] == "conflict", row
+  assert row["reason"].startswith("sample:")
+
+
+@pytest.mark.parametrize("fault", ["image", "positions", "added_kv", "depth"])
+def test_wan_model_contract(monkeypatch, fault):
+  import diffusion_numerics as d
+
+  model, inputs = d.wan_fixture("paired")
+  if fault == "image":
+    model.condition_embedder.image_embedder = None
+  elif fault == "positions":
+    model.condition_embedder.image_embedder.pos_embed = None
+  elif fault == "added_kv":
+    model.blocks[1].attn2.add_k_proj = None
+  else:
+    model.blocks = model.blocks[:1]
+  monkeypatch.setattr(d, "wan_fixture", lambda profile: (model, inputs))
+  row = d.measure_wan("paired")
+  assert row["status"] == "conflict"
+  assert fault in row["reason"]

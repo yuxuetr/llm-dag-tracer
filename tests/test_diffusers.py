@@ -8,6 +8,7 @@ import struct
 from pathlib import Path
 
 import pytest
+from diffusion_numerics import WAN_IMAGE
 
 from llm_dag_tracer import (
   diffusers_loader,
@@ -519,21 +520,6 @@ def test_wan_frame_rounding(requested, effective):
       else [f"Wan adjusted {requested} requested frames to {effective}"]
     )
     assert prepared.warnings == expected
-
-
-WAN_IMAGE = {
-  "num_attention_heads": 2,
-  "attention_head_dim": 16,
-  "num_layers": 2,
-  "in_channels": 4,
-  "out_channels": 4,
-  "text_dim": 24,
-  "freq_dim": 32,
-  "ffn_dim": 64,
-  "rope_max_seq_len": 16,
-  "image_dim": 20,
-  "added_kv_proj_dim": 32,
-}
 
 
 @pytest.mark.parametrize("length", [5, 496, 508, 511, 513, 520])

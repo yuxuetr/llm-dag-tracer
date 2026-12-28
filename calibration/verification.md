@@ -17729,3 +17729,65 @@ the paired export. These checks do not cover an upstream image
 encoder or learned weights. The current GraphIR conditioning check
 expects one attention call per cross-attention module and reports
 `unsupported` for the two-call image path.
+
+### T626 results
+
+Run the [T624 commands](#t624-results) and the [T622 regression
+selection](#t622-results) in separate offline environments. Each used
+Python 3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0. Transformers was
+5.26.0 on the lock, or 5.28.0.dev0 from
+`/Users/hal/build/google-ai/transformers` at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+
+The seed 626 Wan fixture starts with two FP32 videos of shape
+[4,3,4,6] and integer timesteps 7 and 31. An FP64 contraction with
+1 × 2 × 2 patch weights gives a 3 × 2 × 3 grid. Cartesian coordinates
+drive 8, 4 and 4 rotary channels. The reference normalizes Q and K
+across heads, evaluates image and text attention independently before
+addition, then reconstructs each frame with pixel shuffle. For paired
+images the positional table is seeded with nonzero values. The
+reference joins even and odd input rows. Separate hooks compare each
+block's projected image and text keys and values. The export checks
+only the final sample with all inputs live.
+
+| Wan conditioning | Eager tensors | Maximum eager error | Export sample error |
+| --- | ---: | ---: | ---: |
+| Five text positions | 20 | 3.602e-7 | 3.602e-7 |
+| 512 text and 16 synthetic image positions | 25 | 6.177e-7 | 5.633e-7 |
+| 512 text and two groups of seven image positions | 25 | 7.001e-7 | 3.904e-7 |
+
+All six Wan profiles passed on both builds. The tests caught reversed
+frames, crossed endpoints, rolled temporal phases, missing projections,
+an incorrect text length and changed inputs during replay. Suppressing
+the image value hook gave unknown. In an isolated interpreter, setting
+`sys.modules["diffusers"] = None` before running the script yielded
+17 unknown profiles and exit 1. Repeating the T625 CLI probe with
+`--granularity aten --dtype bfloat16` gave the same parameter counts,
+image shapes and warning behavior. That probe checks graph metadata.
+The numerical video comparisons above use FP32 execution.
+
+All four scripts reproduced their respective JSON files byte for
+byte within each environment. Diffusion accounted for 186 comparisons
+in 17 profiles, including 62 PixArt, 51 FLUX and 73 Wan comparisons.
+The 17 diffusion profiles were identical between installations.
+The table counts synthetic profiles only.
+
+| Group | Lock | Source |
+| --- | ---: | ---: |
+| Attention | 38/38 | 38/38 |
+| Multimodal | 2/3 | 3/3 |
+| Recurrent | 55/57 | 55/57 |
+| Diffusion | 17/17 | 17/17 |
+| Total | 112/115 | 113/115 |
+
+Both recurrent scripts exited 1 for the two [T623](#t623-results)
+conflicts. The locked multimodal script exited 1 for the long-video
+position conflict from [T617](#t617-results). The remaining scripts
+exited 0. No released weights, media preprocessing, scheduler steps or
+VAE decoding were used in the new numerical controls.
+
+The targeted regression gate passed 627 tests per installation with
+the three reviewed Oobleck warnings from T622. Both Pyright runs on
+`src tests` and Ruff lint and formatting on all 90 files passed.
+This selection excludes the full repository suite, the Rust unit
+suites and a new public-cohort qualification.

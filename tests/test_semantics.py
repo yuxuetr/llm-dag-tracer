@@ -3022,7 +3022,9 @@ def test_bart_cross_attention(cls, folded, mode):
     assert cache is not None and cache.fixed_state_bytes == 2 * 6 * 12 * 768 * 4
     assert len(ir.inputs) == 2 + 4 * ir.layer_folding.traced_num_layers
   assert check_paths(ir)[path] == "match"
-  assert check_paths(ir)["decoder_self_attention"] == "unsupported"
+  assert check_paths(ir)["decoder_self_attention"] == (
+    "match" if mode == "prefill" else "unsupported"
+  )
   assert_renumbering_preserves_paths(ir)
   calls = [
     n
@@ -3052,6 +3054,51 @@ def test_bart_cross_attention(cls, folded, mode):
     assert check_paths(ir)[path] == "mismatch"
     mask.attrs["arg_1"] = "0"
   idx = next(i for i, e in enumerate(ir.edges) if e.dst_node == calls[0].id and e.dst_port == 3)
+  edge = ir.edges.pop(idx)
+  assert check_paths(ir)[path] == "unsupported"
+  ir.edges.insert(idx, edge)
+  assert ir.model_dump_json() == original and check_paths(ir)[path] == "match"
+
+
+@pytest.mark.parametrize("tokens, folded", [(1, True), (12, False)])
+def test_bart_self_attention(tokens, folded):
+  from test_upstream import public_config
+
+  ir = extract_graph(
+    public_config("bart-base"),
+    component="decoder",
+    seq_len=tokens,
+    batch_size=2,
+    fold_layers=folded,
+    enrich=False,
+  )
+  original = ir.model_dump_json()
+  path = "decoder_self_attention"
+  assert check_paths(ir)[path] == "match"
+  calls = [
+    n
+    for n in ir.nodes
+    if n.namespace.endswith("/self_attn") and n.op == "aten.scaled_dot_product_attention.default"
+  ]
+  for i in {0, len(calls) - 1}:
+    call = calls[i]
+    reject_rewire(ir, path, call, 1, parent(ir, call, 2))
+    join = parent(ir, find(ir, f"layers.{i}.self_attn_layer_norm.weight"))
+    reject_rewire(ir, path, join, 0, parent(ir, join, 1))
+    q = find(ir, f"layers.{i}.self_attn.q_proj.weight")
+    reject_rewire(ir, path, q, 0, next(n for n in ir.nodes if n.label == "encoder_hidden_states"))
+    for node, key, value in [(call, "scale", "1.0"), (parent(ir, call), "arg_2", "1")]:
+      saved = node.attrs[key]
+      node.attrs[key] = value
+      assert check_paths(ir)[path] == "mismatch"
+      node.attrs[key] = saved
+  order = parent(ir, parent(ir, calls[0], 3))
+  assert order.op == "aten.le.Tensor"
+  order.op = "aten.ge.Tensor"
+  assert check_paths(ir)[path] == "mismatch"
+  assert check_paths(ir)["cross_attention"] == "match"
+  order.op = "aten.le.Tensor"
+  idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == order.id)
   edge = ir.edges.pop(idx)
   assert check_paths(ir)[path] == "unsupported"
   ir.edges.insert(idx, edge)

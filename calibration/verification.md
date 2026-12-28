@@ -19376,3 +19376,13 @@ documents per build still passed structural validation and failed strict
 source comparison on cache_storage or decoder_output, respectively.
 Memory length seven and self history nine are independent here.
 The per-sequence fixed reference is 2 × 768 × 6 × 7 × 4 bytes.
+
+### T669 results
+
+Run the semantics and attention numerics suites with `-k 'bart or
+whisper'`. Both builds passed 28 cases. Four BART prefill cases
+returned unsupported before the change. The pinned base and the
+generation control now match. Single-token and twelve-token controls
+reject reversed causal order, wrong head axes, scale, K/V substitution,
+encoder-fed queries and residual replacement. A removed mask edge
+returns unsupported. Restored GraphIR is byte-identical.

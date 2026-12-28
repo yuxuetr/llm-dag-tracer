@@ -952,29 +952,43 @@ class _Paths:
       first = self.unary(first, "slice.Tensor", 1, 0, 1)
     return values is ids and first is ids
 
-  def bart_cross_mask(self, attn: OpNode, frames: int) -> bool:
-    # No padded encoder positions are supplied by this wrapper. Every row sees all keys.
+  def bart_mask(self, attn: OpNode, frames: int, cross: bool, base: str) -> bool:
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     mask = attn.inputs[3]
     if mask.dtype != "bool" or mask.shape != [batch, 1, tokens, frames]:
       return False
     valid = self.unary(self.source(attn, 3), "expand.default", [batch, -1, tokens, frames])
-    row = self.unary(valid, "ge.Scalar", 0)
-    for axis in (3, 1, 0):
-      row = self.unary(row, "unsqueeze.default", axis)
-    start = self.unary(row, "add.Tensor", 0)
-    device = start.attrs.get("device")
-    return (
-      start.op == "aten.arange.default"
-      and not start.inputs
-      and start.namespace in ("decoder", "model/decoder")
-      and device in ("cpu", "meta")
-      and start.attrs == {"arg_0": str(tokens), "device": device, "pin_memory": "False"}
-      and all(
-        n.attrs.get("device") == device
-        for n in self.nodes.values()
-        if n.namespace == start.namespace and n.op == "aten.arange.default"
+    devices = {
+      n.attrs.get("device")
+      for n in self.nodes.values()
+      if n.namespace.replace("/", ".") == base and n.op == "aten.arange.default"
+    }
+    if devices not in ({"cpu"}, {"meta"}):
+      return False
+
+    def positions(node, axes, length, offset):
+      for axis in reversed(axes):
+        node = self.unary(node, "unsqueeze.default", axis)
+      start = self.unary(node, "add.Tensor", offset)
+      return (
+        start.op == "aten.arange.default"
+        and not start.inputs
+        and start.namespace.replace("/", ".") == base
+        and start.attrs
+        == {"arg_0": str(length), "device": next(iter(devices)), "pin_memory": "False"}
       )
+
+    if cross:
+      # No encoder padding is supplied. Every query sees all memory keys.
+      return positions(self.unary(valid, "ge.Scalar", 0), (0, 1, 3), tokens, 0)
+    if valid.op != "aten.le.Tensor" or valid.attrs or len(valid.inputs) != 2:
+      return False
+    table = self.by_weight[base + ".embed_positions.weight"]
+    ids = self.unary(self.source(table, 1), "add.Tensor", 2)
+    return (
+      positions(self.source(valid), (0, 1, 2), frames, 0)
+      and positions(self.source(valid, 1), (0, 1, 3), tokens, 0)
+      and positions(ids, (0,), tokens, 0)
     )
 
   def decoder_attention(self, graph: GraphIR, i: int, *, cross: bool) -> bool | None:
@@ -1049,9 +1063,33 @@ class _Paths:
         "scale": str(scale)
       }:
         return False
-      if bart:
-        if not self.bart_cross_mask(attn, frames):
+      if bart and not self.bart_mask(attn, frames, cross, base):
+        return False
+      if bart and not cross:
+        join = self.layer_norm(norm_site, hidden, 1e-5)
+        # BART projects the residual stream before post-normalization.
+        norm = kv_source = self.source(join)
+        if i:
+          previous = f"{base}.layers.{i - 1}.final_layer_norm"
+          self.layer_norm(previous, hidden, 1e-5)
+          if norm is not self.by_weight[previous + ".weight"]:
+            return False
+        else:
+          self.layer_norm(base + ".layernorm_embedding", hidden, 1e-5)
+          if (
+            norm.op != "aten.dropout.default"
+            or len(norm.inputs) != 1
+            or norm.attrs.get("arg_2") != "False"
+            or self.source(norm) is not self.by_weight[base + ".layernorm_embedding.weight"]
+          ):
+            return False
+        self.decoder_residual(join, norm, self._condition_linear(prefix + "out_proj"))
+        if (
+          self.source(self._condition_linear(layer + "encoder_attn.q_proj"))
+          is not self.by_weight[norm_site + ".weight"]
+        ):
           return False
+      elif bart:
         self.layer_norm(norm_site, hidden, 1e-5)
         post = layer + "encoder_attn_layer_norm"
         join = self.layer_norm(post, hidden, 1e-5)
@@ -5308,7 +5346,8 @@ def check_paths(
     "decoder_self_attention": _status(
       paths.decoder_attention(graph, i, cross=False)
       for i in range(paths.depth)
-      if family == "whisper" and graph.model.component == "decoder"
+      if (family == "whisper" or family == "bart" and graph.trace.mode == "prefill")
+      and graph.model.component == "decoder"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

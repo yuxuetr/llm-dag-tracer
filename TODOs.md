@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P369–P371](#p369--restore-pixart-size-inputs) — **1/3 tasks complete** (T620–T622).
+[P369–P371](#p369--restore-pixart-size-inputs) — **2/3 tasks complete** (T620–T622).
 See the [design and acceptance checks](calibration/verification.md#p369p371-pixart-size-conditioning).
 
 [P367–P368](#p367--verify-pixart-conditioning) — **2/2 tasks complete** (T618–T619).
@@ -3321,9 +3321,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P370 — Verify PixArt size numerics
 
-**Progress** — **0/1 engine tasks complete** (T621). **P1**
+**Progress** — **1/1 engine tasks complete** (T621). **P1**
 
-- [ ] **T621** *(TODO)* T620. Recompute both size embeddings and the conditioned denoising sample in FP64. Replay with live inputs and localize single-condition changes.
+- [x] **T621** *(DONE)* T620. Recompute both size embeddings and the conditioned denoising sample in FP64. Replay with live inputs and localize single-condition changes. — Both builds passed 38 tests and 62 numerical comparisons in seven profiles. [T621](calibration/verification.md#t621-results).
 
 ## P371 — Check PixArt conditioning paths
 

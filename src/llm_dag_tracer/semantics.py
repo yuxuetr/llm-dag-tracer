@@ -885,8 +885,10 @@ class _Paths:
   def whisper_mask(self, attn: OpNode) -> bool:
     """Check causal order and the segment boundaries derived from decoder positions."""
     batch, length = self.trace.batch_size, self.trace.seq_len
+    past = self.trace.cache_len if self.trace.mode == "decode" else 0
+    keys = length + past
     mask = attn.inputs[3]
-    if mask.dtype != "bool" or mask.shape != [batch, 1, length, length]:
+    if mask.dtype != "bool" or mask.shape != [batch, 1, length, keys]:
       return False
     embedding = self.by_weight["model.decoder.embed_positions.weight"]
     ids = self.source(embedding, 1)
@@ -913,8 +915,13 @@ class _Paths:
         node = self.unary(node, "add.Tensor", start)
       read(node, "arange.default", 0, arg_0=str(size), device=device, pin_memory="False")
 
-    positions(offset, (), length, 0)
-    joined = self.unary(self.source(attn, 3), "expand.default", [batch, -1, length, length])
+    positions(offset, (), length, past)
+    joined = self.unary(self.source(attn, 3), "expand.default", [batch, -1, length, keys])
+    if self.trace.mode == "decode":
+      key, query = read(joined, "le.Tensor", 2)
+      positions(key, (0, 1, 2), keys, 0)
+      positions(query, (0, 1, 3), length, past)
+      return True
     limits, segments = read(joined, "__and__.Tensor", 2)
     seed, order = read(limits, "__and__.Tensor", 2)
     key, query = read(boolean(order), "le.Tensor", 2)
@@ -964,9 +971,10 @@ class _Paths:
       if len(node.outputs) != 1 or node.outputs[0].shape != shape or node.outputs[0].dtype != dtype:
         raise ValueError(node.id)
 
-    def fixed_bank(head, bank, layout):
-      # DynamicCache initializes each fixed bank by appending to an empty tensor.
-      slot = self.state_slot(graph, "input", f"past_cross_{bank}_{i}", layout, dtype)
+    def seed_bank(head, bank, layout):
+      # Both self and cross caches append their initial history to an empty tensor.
+      slot = self.state_slot(graph, "input", "past_" + bank, layout, dtype)
+      require(head, layout)
       if (
         head.op != "aten.cat.default"
         or head.attrs != {"arg_1": "-2"}
@@ -1018,10 +1026,25 @@ class _Paths:
         length = frames if port else tokens
         head = self.source(attn, port)
         layout = [batch, heads, length, width]
-        require(head, layout)
         if decode and port:
-          fixed_bank(head, "key" if port == 1 else "value", layout)
-          continue
+          bank = f"{'key' if port == 1 else 'value'}_{i}"
+          if cross:
+            seed_bank(head, "cross_" + bank, layout)
+            continue
+          past = self.trace.cache_len
+          total = [batch, heads, past + 1, width]
+          present = self.state_slot(graph, "output", "present_" + bank, total, dtype)
+          if (
+            self.source(present) is not head
+            or head.op != "aten.cat.default"
+            or head.attrs != {"arg_1": "-2"}
+            or len(head.inputs) != 2
+          ):
+            return False
+          require(head, total)
+          seed_bank(self.source(head), bank, [batch, heads, past, width])
+          head = self.source(head, 1)
+        require(head, layout)
         if head.op == "aten.contiguous.default":
           head = self.unary(head, "contiguous.default")
           require(head, layout)
@@ -5238,9 +5261,7 @@ def check_paths(
     "decoder_self_attention": _status(
       paths.decoder_attention(graph, i, cross=False)
       for i in range(paths.depth)
-      if family == "whisper"
-      and graph.model.component == "decoder"
-      and graph.trace.mode == "prefill"
+      if family == "whisper" and graph.model.component == "decoder"
     ),
     "visual_injection": _status([paths.injection(image_token_id)]),
     "audio_injection": _status([paths.injection(audio_token_id, audio=True)]),

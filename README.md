@@ -1096,7 +1096,7 @@ They verify that both graph validation and the FP64 comparison detect it.
 The command exits 1 on a conflict or unknown. No trained checkpoint
 is loaded or scored.
 
-### Whisper decoder cross-attention
+### Whisper decoder attention
 
 For an SDPA decoder graph, `check_paths(graph)["cross_attention"]`
 in `llm_dag_tracer.semantics` verifies the query scaling, head layout,
@@ -1107,13 +1107,19 @@ inputs for each traced layer. Folded graphs cover representative layers.
 The [Large v3 replay](calibration/verification.md#t658-results)
 also checks the full 32-layer decoder on meta.
 
+`check_paths(graph)["decoder_self_attention"]` checks Whisper's
+causal mask, Q/K/V projections and head layout. In decode it follows
+the prior self cache through the one-token append to both SDPA and
+the returned state. Both diagnostics check the decoder's LayerNorm
+parameters, epsilon and residual connections.
+
 Run the [separate CPU regression](calibration/verification.md#t657-results)
 to compare synthetic logits and cache values against a full-prefix
 FP64 calculation. It runs outside the 50-profile attention report.
 
 ```sh
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/check_warnings.py -q \
-  tests/test_semantics.py tests/test_attention_numerics.py -k whisper_cross_attention
+  tests/test_semantics.py tests/test_attention_numerics.py -k whisper
 ```
 
 ### Offline multimodal numerical checks

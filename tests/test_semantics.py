@@ -2877,6 +2877,49 @@ def test_whisper_self_attention(tokens, folded, granularity):
   assert check_paths(ir)[path] == "match"
 
 
+@pytest.mark.parametrize("folded,dtype", [(False, "float32"), (True, "float16")])
+def test_whisper_self_attention_cache(folded, dtype):
+  ir = whisper_decoder("decode", folded=folded, dtype=dtype)
+  original = ir.model_dump_json()
+  path = "decoder_self_attention"
+  assert check_paths(ir)[path] == "match"
+  assert_renumbering_preserves_paths(ir)
+  calls = [
+    n
+    for n in ir.nodes
+    if n.namespace.endswith("/self_attn") and n.op == "aten.scaled_dot_product_attention.default"
+  ]
+  slots = {n.label: n for n in ir.nodes if n.kind in ("input", "output")}
+  assert len(calls) == (1 if folded else 2)
+  for i, call in enumerate(calls):
+    for port, role in ((1, "key"), (2, "value")):
+      update, other = parent(ir, call, port), parent(ir, call, 3 - port)
+      present = slots[f"present_{role}_{i}"]
+      assert parent(ir, present) is update
+      reject_rewire(ir, path, present, 0, other)
+      reject_rewire(ir, path, call, port, other)
+      reject_rewire(ir, path, update, 0, parent(ir, other))
+      reject_rewire(ir, path, update, 1, parent(ir, other, 1))
+      reject_rewire(ir, path, parent(ir, update), 1, slots[f"past_cross_{role}_{i}"])
+      if i:
+        reject_rewire(ir, path, update, 0, parent(ir, parent(ir, calls[0], port)))
+      update.attrs["arg_1"] = "-1"
+      assert check_paths(ir)[path] == "mismatch"
+      update.attrs["arg_1"] = "-2"
+      idx = next(j for j, e in enumerate(ir.edges) if e.dst_node == present.id)
+      edge = ir.edges.pop(idx)
+      assert check_paths(ir)[path] == "unsupported"
+      ir.edges.insert(idx, edge)
+  (order,) = [n for n in ir.nodes if n.op == "aten.le.Tensor"]
+  offset = parent(ir, parent(ir, parent(ir, parent(ir, order, 1))))
+  assert offset.attrs["arg_1"] == "4"
+  offset.attrs["arg_1"] = "0"
+  assert check_paths(ir)[path] == "mismatch"
+  offset.attrs["arg_1"] = "4"
+  assert ir.model_dump_json() == original
+  assert check_paths(ir)[path] == "match"
+
+
 def test_official_visual_merger_reaches_text_positions():
   import torch
   from transformers import PreTrainedConfig, Qwen2_5_VLConfig, Qwen2_5_VLModel

@@ -19191,3 +19191,18 @@ Substituting V for K or removing the mask in the T657 CPU prefill
 caused maximum absolute logits errors of 0.001381 and 0.129276
 or less. Both edits failed the new path and numerical comparison
 on both builds. Restored logits were identical.
+
+### T664 results
+
+The T662 selection passed 16 tests per build. At each of two CPU
+steps substitute V at the K input, read V history for K, or append
+the current K instead of V. Both checks rejected all six edits and
+restoration was exact. The T657 fixture now has 24 live edits.
+
+Repeat T658 on the self attention calls. Change each transpose,
+either scale and either K/V read. For decode also change the history,
+current token or returned state for each bank and exchange layers
+where available. Per build, folded prefill and decode rejected 8/8
+and 14/14 edits. Full graphs rejected 24/24 and 46/46. All 92 kept
+the original port counts and restoration reproduced identical JSON.
+The public run measures graph and cache geometry only.

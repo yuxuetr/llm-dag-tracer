@@ -761,6 +761,15 @@ def check_whisper_edit(ep, prepared, strategy, warnings, args, original, target,
   cross_count = len(edits)
   if not start:
     edits.extend([(self_attn, 1, self_attn.args[2]), (self_attn, None, self_attn.args[:3])])
+  else:
+    key, value = self_attn.args[1:3]
+    edits.extend(
+      [
+        (self_attn, 1, value),
+        (key, 0, [value.args[0][0], key.args[0][1]]),
+        (value, 0, [value.args[0][0], key.args[0][1]]),
+      ]
+    )
   for index, (node, port, wrong) in enumerate(edits):
     if index == cross_count:
       path = "decoder_self_attention"

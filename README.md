@@ -1093,13 +1093,15 @@ logits through two decode steps.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/multimodal_numerics.py > multimodal.json
 ```
 
-The command exits 1 for a conflict or unknown. All three profiles
-passed on the tested source checkout. Transformers 5.26.0 passed both
-short-interval profiles, including the two-frame patch case. It resumed
-text too early in the longer timing profile. The report retains the
-observed positions. The [explicit position control](calibration/verification.md#t628-results)
-repeats that profile with the same pixels and tokens, passing independently
-computed positions into each call. Both builds then agree with the reference.
+The command exits 1 for a conflict or unknown. All four profiles
+passed on the tested source checkout. Transformers 5.26.0 passed the
+two unpadded short-interval profiles. It resumed text too early for
+longer intervals. With [left padding](calibration/verification.md#t641-results)
+and a full attention mask, it supplied 18 positions for one new token.
+The report records the shape at the decoder boundary and the model
+file digest. The [explicit position control](calibration/verification.md#t628-results)
+repeats the two affected cases with independently computed positions
+and the same pixels, masks and tokens. Both builds then agree with the reference.
 These synthetic checks exclude raw media processing and trained checkpoints.
 
 ### Offline diffusion numerical checks

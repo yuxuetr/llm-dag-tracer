@@ -1,0 +1,12 @@
+--- a/src/transformers/models/qwen2_5_vl/modeling_qwen2_5_vl.py
++++ b/src/transformers/models/qwen2_5_vl/modeling_qwen2_5_vl.py
+@@ -1036,3 +1036,3 @@
+                     llm_pos_ids_list.append(vision_position_ids)
+-                    current_pos += max(grid_thw[1], grid_thw[2]) // spatial_merge_size
++                    current_pos = vision_position_ids.max() + 1
+             llm_positions = torch.cat(llm_pos_ids_list, dim=1).reshape(3, -1)
+@@ -1156,3 +1156,3 @@
+                 position_ids = attention_mask.long().cumsum(-1) - 1
+-                position_ids = position_ids.masked_fill(attention_mask == 0, 0)
++                position_ids = position_ids.masked_fill(attention_mask == 0, 0)[:, -seq_length:]
+                 position_ids = position_ids.view(1, batch_size, -1).repeat(3, 1, 1).to(inputs_embeds.device)

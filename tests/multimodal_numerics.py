@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
 from functools import partial
+from pathlib import Path
 
 import torch
 import transformers
@@ -13,8 +14,12 @@ from attention_numerics import attend, dense, rotate
 from recurrent_numerics import NumericalConflict, compare, project, rms
 from torch import Tensor
 from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
+from transformers.models.qwen2_5_vl import modeling_qwen2_5_vl
 
 from llm_dag_tracer.verify import _vision_windows
+
+MODEL_SHA256 = hashlib.sha256(Path(modeling_qwen2_5_vl.__file__).read_bytes()).hexdigest()
+LOCKED_SHA256 = "2f1118824e9621907ff4d62870fe0256b82780420332cff16c0905e054053ad3"
 
 
 def fixture(*, mixed: bool = False):
@@ -197,7 +202,7 @@ def coordinates(seconds: tuple[float, float]):
   return torch.tensor(positions).permute(2, 0, 1)
 
 
-def language(weights, hidden: Tensor, pos: Tensor):
+def language(weights, hidden: Tensor, pos: Tensor, mask: Tensor | None = None):
   model = weights.model.language_model
   layer = model.layers[0]
   attn = layer.self_attn
@@ -213,7 +218,10 @@ def language(weights, hidden: Tensor, pos: Tensor):
   q, k = qk(attn.q_proj), qk(attn.k_proj)
   v = project(attn.v_proj, x).reshape_as(k.transpose(1, 2)).transpose(1, 2)
   index = torch.arange(hidden.size(1))
-  y, _ = attend(q, k, v, index[:, None] >= index)
+  allowed = index[:, None] >= index
+  if mask is not None:
+    allowed = allowed & mask[:, None, None, None, :].bool()
+  y, _ = attend(q, k, v, allowed)
   hidden = hidden + project(attn.o_proj, y)
   hidden = hidden + dense(layer.mlp, rms(hidden, eps) * layer.post_attention_layernorm.weight)
   logits = project(weights.lm_head, rms(hidden, eps) * model.norm.weight)
@@ -221,7 +229,7 @@ def language(weights, hidden: Tensor, pos: Tensor):
 
 
 @torch.no_grad()
-def measure(seconds: tuple[float, float], *, mixed: bool = False) -> dict:
+def measure(seconds: tuple[float, float], *, mixed: bool = False, padded: bool = False) -> dict:
   if len(seconds) != 2 or any(
     type(s) not in (int, float) or not 0 < s <= torch.finfo(torch.float32).max for s in seconds
   ):
@@ -234,20 +242,25 @@ def measure(seconds: tuple[float, float], *, mixed: bool = False) -> dict:
   except (ValueError, RuntimeError) as exc:
     return {"seconds_per_grid": seconds, "status": "unknown", "reason": str(exc)}
   # Keep the same pixels, token rows and weights. Do not inherit native rope_deltas.
-  control = deepcopy(model) if seconds[0] != seconds[1] else None
-  row = _measure(model, inputs, seconds, timing, mixed, explicit=False)
+  control = deepcopy(model) if padded or seconds[0] != seconds[1] else None
+  if padded:
+    inputs["input_ids"] = inputs["input_ids"].clone()
+    inputs["input_ids"][1, 0] = 0
+  row = _measure(model, inputs, seconds, timing, mixed, padded, explicit=False)
   if control is not None:
     row["explicit_position_control"] = _measure(
-      control, inputs, seconds, timing, mixed, explicit=True
+      control, inputs, seconds, timing, mixed, padded, explicit=True
     )
   return row
 
 
-def _measure(model, inputs, seconds, timing, mixed, *, explicit: bool) -> dict:
+def _measure(model, inputs, seconds, timing, mixed, padded, *, explicit: bool) -> dict:
   errors = {}
   conflicts = []
   row = {"seconds_per_grid": seconds, "max_absolute_errors": errors, "conflicts": conflicts}
   row["effective_seconds_per_grid"] = timing.tolist()
+  row["left_padding"] = [0, int(padded)]
+  row["position_shapes"] = {}
 
   def check(name, actual, target):
     dtype = torch.float32 if target.is_floating_point() else target.dtype
@@ -288,8 +301,15 @@ def _measure(model, inputs, seconds, timing, mixed, *, explicit: bool) -> dict:
     if 4 * timing.max().item() >= limit:
       raise ValueError("video time exceeds the fixture context")
     pos = coordinates(tuple(timing.tolist()))
+    mask = None
+    if padded:
+      # Replace only the second BOS. Both visual spans stay in the same columns.
+      mask = torch.ones_like(ids)
+      mask[1, 0] = 0
+      pos[:, 1, 1:] -= 1
     if pos.max().item() >= limit:
       raise ValueError("continuation time exceeds the fixture context")
+    row["expected_next_positions"] = pos[0, :, 17].tolist()
     visual = {
       "image": visual_reference(
         weights.model.visual, inputs["pixel_values"], inputs["image_grid_thw"]
@@ -305,6 +325,11 @@ def _measure(model, inputs, seconds, timing, mixed, *, explicit: bool) -> dict:
         if kwargs.get(field) is None:
           raise ValueError(f"missing decoder {field}")
         seen[field] = kwargs[field].clone()
+      positions = seen["position_ids"]
+      row["position_shapes"][stage] = list(positions.shape)
+      # Catch a prefix-sized rotary table before it breaks the attention product.
+      if positions.shape != pos[:, :, start:end].shape:
+        check(f"{stage}.positions", positions, pos[:, :, start:end])
 
     cache = None
     with model.model.language_model.register_forward_pre_hook(capture, with_kwargs=True):
@@ -315,6 +340,9 @@ def _measure(model, inputs, seconds, timing, mixed, *, explicit: bool) -> dict:
         start = end - 1 if step else 0
         # Never let a model-side in-place change modify the independent reference.
         positions = {"position_ids": pos[:, :, start:end].clone()} if explicit else {}
+        active = mask[:, :end] if mask is not None else None
+        if active is not None:
+          positions["attention_mask"] = active.clone()
         if step:
           out = model(input_ids=ids[:, start:end], cache=cache, use_cache=True, **positions)
         else:
@@ -340,11 +368,19 @@ def _measure(model, inputs, seconds, timing, mixed, *, explicit: bool) -> dict:
         check(f"{stage}.positions", seen.get("position_ids"), pos[:, :, start:end])
         if step == 1:
           row["next_positions"] = seen["position_ids"][0, :, 0].tolist()
-          row["expected_next_positions"] = pos[0, :, 17].tolist()
-        key, value, logits = language(weights, hidden[:, :end], pos[:, :, :end])
+        key, value, logits = language(weights, hidden[:, :end], pos[:, :, :end], active)
         check(f"{stage}.key", cache.layers[0].keys, key)
         check(f"{stage}.value", cache.layers[0].values, value)
-        check(f"{stage}.logits", out.logits, logits[:, start:])
+        actual, target = out.logits, logits[:, start:]
+        if (
+          active is not None
+          and not step
+          and isinstance(actual, Tensor)
+          and actual.shape == target.shape
+        ):
+          # The padded query has no legal keys.
+          actual, target = actual[active.bool()], target[active.bool()]
+        check(f"{stage}.logits", actual, target)
   except NumericalConflict as exc:
     row.update(status="conflict", reason=str(exc))
   except (ValueError, RuntimeError) as exc:
@@ -355,13 +391,19 @@ def _measure(model, inputs, seconds, timing, mixed, *, explicit: bool) -> dict:
 
 
 if __name__ == "__main__":
-  profiles = [measure((0.25, 0.25)), measure((0.5, 1.25)), measure((0.25, 0.25), mixed=True)]
+  profiles = [
+    measure((0.25, 0.25)),
+    measure((0.5, 1.25)),
+    measure((0.25, 0.25), mixed=True),
+    measure((0.25, 0.25), padded=True),
+  ]
   counts = Counter(p["status"] for p in profiles)
   report = {
     "scope": "synthetic_cpu_from_packed_pixels",
     "seed": 614,
     "torch": torch.__version__,
     "transformers": transformers.__version__,
+    "modeling_qwen2_5_vl_sha256": MODEL_SHA256,
     "profiles": profiles,
     "counts": counts,
   }

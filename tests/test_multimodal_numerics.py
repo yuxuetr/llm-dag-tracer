@@ -1,7 +1,62 @@
 """Synthetic controls at the Qwen2.5-VL vision to language boundary."""
 
 import pytest
-import transformers
+
+
+def test_padded_video_continuation():
+  from multimodal_numerics import LOCKED_SHA256, MODEL_SHA256, measure
+
+  row = measure((0.25, 0.25), padded=True)
+  assert row["left_padding"] == [0, 1]
+  assert row["position_shapes"]["prefill"] == [3, 2, 17]
+  assert row["expected_next_positions"] == [12, 11]
+  control = row["explicit_position_control"]
+  assert control["status"] == "verified"
+  assert control["next_positions"] == [12, 11]
+  assert len(control["max_absolute_errors"]) == 35
+  if MODEL_SHA256 == LOCKED_SHA256:
+    assert row["status"] == "conflict"
+    assert row["position_shapes"]["decode.1"] == [3, 2, 18]
+    assert row["conflicts"] == ["decode.1.positions"]
+    assert row["reason"] == "decode.1.positions: expected (3, 2, 1), got (3, 2, 18)"
+    assert "decode.2" not in row["position_shapes"]
+  else:
+    assert row["status"] == "verified"
+    assert row["next_positions"] == [12, 11]
+    assert row["position_shapes"]["decode.2"] == [3, 2, 1]
+    assert len(row["max_absolute_errors"]) == 35
+
+
+@pytest.mark.parametrize("fault", ["missing", "repeat", "unmask"])
+def test_padded_decoder_evidence(monkeypatch, fault):
+  import multimodal_numerics as m
+
+  model, inputs = m.fixture()
+  lengths = []
+
+  def change(module, args, kwargs):
+    mask = kwargs["attention_mask"]
+    lengths.append(mask.size(1))
+    assert mask[1, 0] == 0
+    if mask.size(1) != 19:
+      return
+    if fault == "missing":
+      kwargs["position_ids"] = None
+    elif fault == "repeat":
+      kwargs["position_ids"] = kwargs["position_ids"].expand(-1, -1, 19)
+    else:
+      kwargs["attention_mask"] = mask.clone().fill_(1)
+
+  model.model.language_model.register_forward_pre_hook(change, with_kwargs=True)
+  monkeypatch.setattr(m, "fixture", lambda **kw: (model, inputs))
+  row = m.measure((0.25, 0.25), padded=True)["explicit_position_control"]
+  assert lengths[-3:] == [17, 18, 19]
+  if fault == "missing":
+    assert row["status"] == "unknown"
+    assert "position" in row["reason"]
+  else:
+    assert row["status"] == "conflict"
+    assert row["conflicts"] == ["decode.2." + ("logits" if fault == "unmask" else "positions")]
 
 
 def test_mixed_media_numerics():
@@ -38,11 +93,11 @@ def test_invalid_video_timing_is_unknown(seconds):
 
 
 def test_video_timing_effect():
-  from multimodal_numerics import measure
+  from multimodal_numerics import LOCKED_SHA256, MODEL_SHA256, measure
 
   result = measure((0.5, 1.25))
   assert result["expected_next_positions"] == [13, 16]
-  if transformers.__version__ == "5.26.0":
+  if MODEL_SHA256 == LOCKED_SHA256:
     assert result["status"] == "conflict"
     assert result["next_positions"] == [12, 12]
     for stage in ("prefill", "decode.1", "decode.2"):

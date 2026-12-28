@@ -18419,3 +18419,45 @@ tests/test_multimodal_numerics.py -k 'qwen_vl or multimodal_numerics'`.
 Both builds passed all 109 selected tests, then all 42 multimodal
 cases including a further over-context control. Ruff and Pyright
 passed for the changed files.
+
+### T641 results
+
+The fourth synthetic profile masks the second prompt's first token.
+It passes masks of length 17, 18 and 19 through the parent, checks
+the observed positions before attention, and excludes only the padded
+query from the prefill logits. A full-history FP64 calculation masks
+that key at every step. The expected next positions are [12,11].
+Missing positions yield unknown. Repeating a position or exposing the
+padded key only at step two fails the position or logit check.
+
+The [two edits](qwen2-5-vl-positions.patch) come from the local
+Transformers checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The tests identify the legacy fixture by the model file digest.
+The numerical verdict itself always comes from observed tensors.
+
+| Qwen2.5-VL implementation | Passed | Observations |
+| --- | ---: | --- |
+| Unmodified lock | 2/4 | Long-video timing and full-mask decode conflicts |
+| Only advance past the largest coordinate | 3/4 | Decode still supplies 18 positions |
+| Only slice the cached positions | 3/4 | Long timing still gives [12,12] instead of [13,16] |
+| Both edits on a copy of the lock | 4/4 | The implementation file matches source byte for byte |
+| Unmodified source | 4/4 | Maximum absolute error below 2.73e-7 |
+
+Use the [T638 subshell](#t638-results) and insert the following
+after setting `PYTHONPATH` on the **lock copy only**. Run the last
+two commands without applying the patch on source. To repeat either
+single-edit control, apply only that hunk on a fresh copy and run
+the numerical command. Each single-edit control exits 1.
+
+```sh
+(cd "$work" && git apply "$repo/calibration/qwen2-5-vl-positions.patch")
+python tests/check_warnings.py -q -rs --tb=short tests/test_verify.py tests/test_multimodal_numerics.py -k 'qwen_vl or multimodal_numerics'
+python tests/multimodal_numerics.py > "$work/video-candidate.json"
+```
+
+All 114 selected tests passed on each native build and each
+private copy. The untouched lock file SHA-256 was
+`2f1118824e9621907ff4d62870fe0256b82780420332cff16c0905e054053ad3`.
+On source and on the lock with both edits this was
+`9a2b8121ff75f36946a63c8f77e47c348d70ee50b26411820db2ec50701d79bf`.
+Ruff and Pyright passed on the changed files.

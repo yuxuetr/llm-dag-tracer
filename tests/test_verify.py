@@ -5554,11 +5554,11 @@ def test_qwen_vl_batch_live_rows(monkeypatch, change):
 
 
 def test_qwen_vl_batched_video_time_dominates_space():
-  import transformers
+  from multimodal_numerics import LOCKED_SHA256, MODEL_SHA256
   from test_upstream import public_config
 
   raw = public_config("qwen2-5-vl-72b")
-  if transformers.__version__ == "5.26.0":
+  if MODEL_SHA256 == LOCKED_SHA256:
     with pytest.raises(ValueError, match="positions.*row 0.*21.*18"):
       verify.qwen_vl_batch(raw, seconds_per_grid=(1.25, 0.5))
   else:
